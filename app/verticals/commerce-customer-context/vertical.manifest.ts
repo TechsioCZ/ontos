@@ -123,6 +123,8 @@ import { grantCounterpartyCommerceAccessAction } from './src/actions/grant-count
 import { GuestAttributionStatusApi } from './shared/apis/guest-attribution-status.ts';
 import { GuestPaymentTermsResolutionApi } from './shared/apis/guest-payment-terms-resolution.ts';
 import { guestPaymentTermsResolutionRead } from './src/api/guest-payment-terms-resolution.read.ts';
+import { GuestStorefrontDiscoveryContextApi } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
+import { guestStorefrontDiscoveryContextRead } from './src/api/guest-storefront-discovery-context.read.ts';
 import { InvoiceRecipientResolutionApi } from './shared/apis/invoice-recipient-resolution.ts';
 import { invoiceRecipientResolutionRead } from './src/api/invoice-recipient-resolution.read.ts';
 import { MarketAffectedUseAssessmentApi } from '@app/customer-market-retirement-contracts/market-affected-use-assessment';
@@ -276,6 +278,8 @@ const priceGroupCompatibilityCurrentEvidence =
 const priceGroupCompatibilityEntrypoint = 'pricing.price-group-catalog.api.validate-price-group-compatibility';
 const priceGroupCatalogModuleId = 'pricing.price-group-catalog';
 
+const marketCatalogModuleId = 'commerce.market-catalog';
+const guestDiscoveryCondition = 'commerce.customer-context.condition.guest-storefront-discovery';
 export const commerceCustomerContextManifest: OntosModuleManifestInput = defineOntosModuleManifest({
   activation: {
     defaultState: 'inactive',
@@ -425,6 +429,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       'ensure-retail-customer-profile-action': EnsureRetailCustomerProfileActionApi,
       'guest-attribution-status': GuestAttributionStatusApi,
       'guest-payment-terms-resolution': GuestPaymentTermsResolutionApi,
+      'guest-storefront-discovery-context': GuestStorefrontDiscoveryContextApi,
       'invoice-recipient-resolution': InvoiceRecipientResolutionApi,
       'market-affected-use-assessment': MarketAffectedUseAssessmentApi,
       'market-bootstrap-policy-current': MarketBootstrapPolicyCurrentApi,
@@ -596,6 +601,11 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         apiKey: 'guest-payment-terms-resolution',
         operationKey: 'guestPaymentTermsResolution.execute',
         registration: guestPaymentTermsResolutionRead,
+      },
+      {
+        apiKey: 'guest-storefront-discovery-context',
+        operationKey: 'guestStorefrontDiscoveryContext.execute',
+        registration: guestStorefrontDiscoveryContextRead,
       },
       {
         apiKey: 'market-affected-use-assessment',
@@ -1442,6 +1452,42 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         },
       },
       {
+        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+        condition: guestDiscoveryCondition,
+        entrypointKey: guestStorefrontDiscoveryContextRead.descriptor.entrypoint.entrypointKey,
+        evidence: ['commerce.customer-context.evidence.discovery.storefront-application-current'],
+        key: 'commerce.customer-context.requirement.guest-storefront-current',
+        provider: {
+          entrypointKey: 'commerce.storefront-registry.api.current-storefront-application',
+          moduleId: 'commerce.storefront-registry',
+          schemaVersion: '1',
+        },
+      },
+      {
+        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+        condition: guestDiscoveryCondition,
+        entrypointKey: guestStorefrontDiscoveryContextRead.descriptor.entrypoint.entrypointKey,
+        evidence: ['commerce.customer-context.evidence.discovery.eligible-tuples-current'],
+        key: 'commerce.customer-context.requirement.guest-market-eligible',
+        provider: {
+          entrypointKey: 'commerce.market-catalog.api.eligible-market-tuples',
+          moduleId: marketCatalogModuleId,
+          schemaVersion: '1',
+        },
+      },
+      {
+        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+        condition: guestDiscoveryCondition,
+        entrypointKey: guestStorefrontDiscoveryContextRead.descriptor.entrypoint.entrypointKey,
+        evidence: ['commerce.customer-context.evidence.discovery.selection-current'],
+        key: 'commerce.customer-context.requirement.guest-market-resolve',
+        provider: {
+          entrypointKey: 'commerce.market-catalog.api.resolve-commerce-market',
+          moduleId: marketCatalogModuleId,
+          schemaVersion: '1',
+        },
+      },
+      {
         // Every requester (a person, a verified workload, a recovery or a system principal) is relayed as
         // itself with its subject Legal Entity, as the hand-built delegation did: no registered caller.
         callers: [{ kind: 'person', legalEntityScope: 'subject' }],
@@ -1454,7 +1500,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         key: 'commerce.customer-context.requirement.bootstrap-eligible',
         provider: {
           entrypointKey: 'commerce.market-catalog.api.eligible-market-tuples',
-          moduleId: 'commerce.market-catalog',
+          moduleId: marketCatalogModuleId,
           schemaVersion: '1',
         },
       },
@@ -1471,7 +1517,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         key: 'commerce.customer-context.requirement.bootstrap-resolve',
         provider: {
           entrypointKey: 'commerce.market-catalog.api.resolve-commerce-market',
-          moduleId: 'commerce.market-catalog',
+          moduleId: marketCatalogModuleId,
           schemaVersion: '1',
         },
       },

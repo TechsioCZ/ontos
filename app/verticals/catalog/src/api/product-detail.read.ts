@@ -75,6 +75,12 @@ export const readProductDetail = Effect.fn('ProductDetailRead.read')(function* r
 
 export const productDetailRead = defineRead(
   {
+    accessActor: {
+      callers: ['commerce-search'],
+      reason: 'Commerce Search observes Current Product titles for its currently bound Storefront requester',
+      subject: 'identity',
+      subjectWorkloads: ['commerce.storefront.guest-discovery'],
+    },
     accessDeclaration: {
       key: 'commerce.catalog.product-detail.read',
       kind: 'read',

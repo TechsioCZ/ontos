@@ -43,9 +43,13 @@
     "@app/pricing-contracts": "workspace:*",
     "@app/privacy": "workspace:*",
     "@app/shared-contracts": "workspace:*",
+    "@app/storefront-registry-contracts": "workspace:*",
+
     "@app/symmy-integration": "workspace:*",
     "@authzed/authzed-node": "1.6.1",
     "@better-auth/api-key": "1.7.23",
+    "@better-auth/oauth-provider": "1.7.23",
+
     "@effect/opentelemetry": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/effect-opentelemetry-4.1.4.tgz",
     "@effect/sql-pg": "4.1.4",
     "@modern-js/backend-federation-contracts": "catalog:ultramodern",

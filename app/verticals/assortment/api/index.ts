@@ -53,6 +53,7 @@ import { createClosedAssortmentBoundaryActionApiLive } from './create-closed-ass
 import { createRuleActionApiLive } from './create-rule-action-server.ts';
 import { createRuleRevisionActionApiLive } from './create-rule-revision-action-server.ts';
 import { decisionExplanationReadApiLive } from './decision-explanation-read-server.ts';
+import { discoveryDisclosureReadApiLive } from './discovery-disclosure-read-server.ts';
 import { endApplicabilityBindingActionApiLive } from './end-applicability-binding-action-server.ts';
 import { endClosedAssortmentBoundaryActionApiLive } from './end-closed-assortment-boundary-action-server.ts';
 import { importSymmyRuleActionApiLive } from './import-symmy-rule-action-server.ts';
@@ -221,6 +222,7 @@ export const makeAssortmentApiRuntime = (...args: AssortmentApiRuntimeArguments)
     createRuleActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     createRuleRevisionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     decisionExplanationReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    discoveryDisclosureReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     endApplicabilityBindingActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     endClosedAssortmentBoundaryActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     importSymmyRuleActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),

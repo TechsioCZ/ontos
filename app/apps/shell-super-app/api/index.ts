@@ -8,6 +8,7 @@ import { withShellGatewayReleaseDiagnostic } from './auth/gateway-release-diagno
 import { GatewayDelegationVerificationLive } from './auth/gateway-delegation-verification.ts';
 import {
   staffAuthenticationNamespaceRegistration,
+  storefrontOAuthAuthenticationNamespaceRegistration,
   STAFF_AUTHENTICATION_NAMESPACE_ID,
 } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { GatewayDelegationExchangeLedgerLive } from './auth/gateway-delegation-exchanges.service.ts';
@@ -108,7 +109,7 @@ import {
   Struct,
   Tracer,
 } from 'effect';
-import { FetchHttpClient, HttpClient, HttpServerRequest } from 'effect/http';
+import { FetchHttpClient, HttpClient, HttpRouter, HttpServerRequest } from 'effect/http';
 import { flow } from 'effect/Function';
 import type { TrustedPrincipalContext } from '@app/core-runtime/actions/principal-context';
 import {
@@ -340,6 +341,8 @@ import type { SupportImpersonationError } from './auth/impersonation-service.ts'
 import type { LegalEntitySelectionForbiddenError } from './auth/legal-entity-selection.ts';
 import { validateAuthorizedLegalEntity } from './auth/legal-entity-selection.ts';
 import { AuthPersistenceFromConfigLive, AuthPersistenceLive } from './auth/runtime-infrastructure.ts';
+import { StorefrontOAuthTransportLive } from './auth/storefront-oauth-transport.ts';
+import { StorefrontSearchOAuthTransportLive } from './auth/storefront-search-oauth-transport.ts';
 import { AuthenticationService, AuthenticationServiceLive } from './auth/service.ts';
 import type { ShellContextResult } from './auth/service.ts';
 import { ShellInstalledModuleCatalog, ShellInstalledModuleCatalogLive } from './modules/installed-module-catalog.ts';
@@ -2027,11 +2030,16 @@ const requireGatewayRelease = Effect.fn('ShellGateway.requireRelease')(function*
 
 /** The staff namespace is registered for exactly the source apps the module credentials are enrolled for. */
 const delegationNamespaceRegistryEffect = loadGatewayModuleCredentialBindings.pipe(
-  Effect.flatMap((bindings) =>
-    staffAuthenticationNamespaceRegistration([...new Set(bindings.map((binding) => binding.sourceAppId))]).pipe(
-      Effect.flatMap((registration) => makeAuthenticationNamespaceRegistryEffect([registration])),
-    ),
-  ),
+  Effect.flatMap((bindings) => {
+    const audiences = [...new Set(bindings.map((binding) => binding.sourceAppId))];
+    return Effect.all(
+      [
+        staffAuthenticationNamespaceRegistration(audiences),
+        storefrontOAuthAuthenticationNamespaceRegistration(audiences),
+      ],
+      { concurrency: 2 },
+    ).pipe(Effect.flatMap(makeAuthenticationNamespaceRegistryEffect));
+  }),
   Effect.mapError(delegationUnavailable),
 );
 
@@ -3796,12 +3804,34 @@ export const makeShellAuthenticationApiRuntime = (
     Layer.provide(outboxMatcherLayer),
     Layer.provide(handlerDependenciesLive),
     Layer.provide(compositionSourceLive),
-    Layer.orDie,
+  );
+
+  const storefrontIssuerLayer =
+    runtimeDatabase === undefined
+      ? authenticationServiceLive
+      : AuthenticationServiceLive.pipe(
+          Layer.provide(Layer.mergeAll(runtimeAuthPersistenceLive, runtimePrincipalResolverLive)),
+        );
+  const storefrontOAuthTransport = Layer.mergeAll(
+    StorefrontOAuthTransportLive,
+    StorefrontSearchOAuthTransportLive,
+  ).pipe(
+    HttpRouter.provideRequest(
+      Layer.mergeAll(
+        storefrontIssuerLayer,
+        runtimeAuthConfigLive,
+        runtimeCorePersistenceLive,
+        ShellCryptoLive,
+        accessEnforcementLive,
+        moduleCatalogLayer,
+        issuerLayer,
+      ),
+    ),
   );
 
   return assembleEffectBffRuntime({
     api: ShellAuthenticationApi,
-    handlers: apiHandlersLive,
+    handlers: Layer.mergeAll(apiHandlersLive, storefrontOAuthTransport).pipe(Layer.orDie),
     transport: Layer.mergeAll(
       ModuleApiTransportLive.pipe(Layer.provide(activeApplicationCompositionLive)),
       SymmyIngressTransportLive.pipe(Layer.provide(SymmyHostMountLive)),

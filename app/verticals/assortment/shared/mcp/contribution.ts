@@ -87,6 +87,7 @@ export const assortmentMcpContribution = defineOntosMcpContribution({
         en: 'Assortment decision explanation',
       },
     },
+    'discovery-disclosure': OntosMcpHidden,
     purchase: {
       title: {
         cs: 'Posouzení možnosti nákupu sortimentu',

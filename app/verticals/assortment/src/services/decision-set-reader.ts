@@ -29,6 +29,7 @@ import type {
   AssortmentOrdinaryCandidateQueryV1,
 } from '../../shared/domain/decision-set-query.ts';
 import { DecisionSetProofRefSchema } from '../../shared/resources/decision-set-proof.ts';
+import { OrdinaryCompletenessPredicate, OrdinaryCompletenessScope } from '../../shared/domain/ordinary-resolution.ts';
 import { AssortmentPolicyPersistenceUnavailable } from '../../shared/domain/policy-errors.ts';
 import {
   admissionSetEntries,
@@ -783,9 +784,9 @@ const readOrdinaryCandidates = Effect.fn('AssortmentDecisionSetReader.readOrdina
     const materialRows = materialized.map(({ materialRow }) => materialRow);
     const proofRef = yield* proofRefFor(fenceToken, query, materialRows);
     const completeness = yield* decode(AssortmentSetCompletenessEvidenceSchema, {
-      predicate: 'all effective Candidate-producing Assortment Bindings and Rule Revisions for this exact decision',
+      predicate: OrdinaryCompletenessPredicate,
       proof: { evidenceRef: proofRef, ownerModuleId: assortmentOwnerModule },
-      scope: 'commerce.assortment.ordinary-candidates.v1',
+      scope: OrdinaryCompletenessScope,
       state: 'COMPLETE',
     });
     const factCurrentness = yield* Effect.forEach(

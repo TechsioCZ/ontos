@@ -23,6 +23,7 @@
     "*.config.ts"
   ],
   "references": [
+    { "path": "../../packages/assortment-contracts" },
     {
       "path": "../../packages/shared-contracts"
     },

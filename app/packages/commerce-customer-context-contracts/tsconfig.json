@@ -17,5 +17,13 @@
     "src",
     "tests",
     "*.config.ts"
+  ],
+  "references": [
+    {
+      "path": "../core-runtime"
+    },
+    {
+      "path": "../shared-contracts"
+    }
   ]
 }

@@ -44,6 +44,7 @@ import {
   issuePrivacyDispatchGatewayContextAssertion,
   issueOrganizationGovernanceReadGatewayContextAssertion,
   issueOrganizationProcessingReadGatewayContextAssertion,
+  issueStorefrontOAuthRelay,
 } from './gateway-issuer.ts';
 import {
   admitOrganizationGovernanceRead,
@@ -126,7 +127,12 @@ interface AdmittedSubject {
  * exists only inside a Legal Entity, so it is dropped with it.
  */
 const tenantScopedPrincipal = (principal: TrustedPrincipalContext): TrustedPrincipalContext => {
-  const { legalEntityId: _legalEntityId, trustedStorefrontId: _trustedStorefrontId, ...tenantPrincipal } = principal;
+  const {
+    legalEntityId: _legalEntityId,
+    trustedStorefrontChannel: _trustedStorefrontChannel,
+    trustedStorefrontId: _trustedStorefrontId,
+    ...tenantPrincipal
+  } = principal;
   return preserveSystemPrincipalContextTrust(principal, tenantPrincipal);
 };
 
@@ -687,6 +693,20 @@ export const issueDelegatedGatewayContextAssertion = Effect.fn('GatewayDelegatio
             : delegationUnavailable(cause),
         ),
       );
+
+    if (subject.principal.authMethod === 'oauth_client') {
+      if (subject.sourceValidity === undefined) {
+        return yield* delegationForbidden();
+      }
+      return yield* issueStorefrontOAuthRelay({
+        actor,
+        audience: payload.audience,
+        compositionRevision: payload.compositionRevision,
+        scope: payload.legalEntityScope,
+        source: subject.scopePrincipal,
+        sourceValidity: subject.sourceValidity,
+      });
+    }
 
     const issuer = yield* GatewayIssuer;
     return yield* issuer.issue({

@@ -1,5 +1,6 @@
 import { TrustedPrincipalContextSchema, extractVerticalRuntimeSafeDescriptors } from '@app/core-runtime';
 import { makeAccessDecisionService } from '@app/core-runtime/access/enforcement';
+import { STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import {
   RegisteredGatewayWorkloadSchema,
   trustVerifiedGatewayPrincipalContext,
@@ -14,6 +15,7 @@ const principalId = '11111111-1111-4111-8111-111111111111';
 const tenantId = '22222222-2222-4222-8222-222222222222';
 const jobKey = 'commerce.search.rebuild-product-title-projection-worker';
 const workloadKey = 'commerce.search.product-title-projection';
+const guestWorkloadKey = 'commerce.storefront.guest-discovery';
 const carriers = [catalogProductInventoryRead.descriptor, productDetailRead.descriptor];
 
 const workerScope = (declarationKey: string, entrypointKey: string, key: string) =>
@@ -52,7 +54,7 @@ const workerScope = (declarationKey: string, entrypointKey: string, key: string)
     }),
   );
 
-const gateWith = (keys: readonly string[]) =>
+const gateWith = (keys: readonly string[], kind: 'service' | 'system' = 'system') =>
   makeAccessDecisionService({
     authorityFor: () => ({
       readCells: () => Effect.die('worker must not read human grants'),
@@ -63,7 +65,7 @@ const gateWith = (keys: readonly string[]) =>
     check: { checkBulk: () => Effect.die('worker must not check human grants') },
     decisionLog: { record: () => Effect.void },
     legalEntities: { listCandidateIds: () => Effect.succeed([]) },
-    principalKinds: { readKind: () => Effect.succeed(Option.some('system' as const)) },
+    principalKinds: { readKind: () => Effect.succeed(Option.some(kind)) },
     workloadBindings: {
       readActiveWorkloadKeys: (query) =>
         Effect.succeed(new Set(query.principalId === principalId && query.tenantId === tenantId ? keys : [])),
@@ -88,17 +90,11 @@ describe('registered Catalog reads for Commerce Search title projection', () => 
           return;
         }
         const scope = workerScope(accessDeclaration.key, entrypoint.entrypointKey, workloadKey);
-        const wrongScope = workerScope(
-          accessDeclaration.key,
-          entrypoint.entrypointKey,
-          'commerce.storefront.guest-discovery',
-        );
+        const wrongScope = workerScope(accessDeclaration.key, entrypoint.entrypointKey, guestWorkloadKey);
         const otherReadScope = workerScope(accessDeclaration.key, 'commerce.catalog.api.other-read', workloadKey);
         expect((yield* decide(carrier, scope, [workloadKey])).outcome).toBe('ALLOWED');
         expect((yield* decide(carrier, scope, [])).outcome).toBe('DENIED');
-        expect((yield* decide(carrier, wrongScope, [workloadKey, 'commerce.storefront.guest-discovery'])).outcome).toBe(
-          'DENIED',
-        );
+        expect((yield* decide(carrier, wrongScope, [workloadKey, guestWorkloadKey])).outcome).toBe('DENIED');
         expect((yield* decide(carrier, otherReadScope, [workloadKey])).outcome).toBe('DENIED');
       }
     }),
@@ -116,14 +112,55 @@ describe('registered Catalog reads for Commerce Search title projection', () => 
         schemaVersion: '1',
         workloadCarrier: {
           declarationKey: 'commerce.catalog.catalog-product-inventory.read',
-          workloads: [workloadKey],
+          workloads: [workloadKey, guestWorkloadKey],
         },
       }),
       expect.objectContaining({
         entrypoint: expect.objectContaining({ entrypointKey: 'commerce.catalog.api.product-detail' }),
         schemaVersion: '1',
-        workloadCarrier: { declarationKey: 'commerce.catalog.product-detail.read', workloads: [workloadKey] },
+        workloadCarrier: {
+          declarationKey: 'commerce.catalog.product-detail.read',
+          workloads: [workloadKey, guestWorkloadKey],
+        },
       }),
     ]);
   });
+
+  it.effect('admits the bound OAuth subject only through the signed Commerce Search caller', () =>
+    Effect.gen(function* guestCurrentTitleAdmission() {
+      const principal = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+        authBindingId: '88888888-8888-4888-8888-888888888888',
+        authContextRef: 'better-auth-oauth-access-token:guest-title-test',
+        authenticationNamespaceId: STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID,
+        authMethod: 'oauth_client',
+        principalId,
+        tenantId,
+      });
+      for (const carrier of carriers) {
+        for (const [appId, bindings, expected] of [
+          ['commerce-search', [guestWorkloadKey], 'ALLOWED'],
+          ['commerce-search', [], 'DENIED'],
+          ['commerce-search', [workloadKey], 'DENIED'],
+          ['assortment', [guestWorkloadKey], 'DENIED'],
+          [undefined, [guestWorkloadKey], 'DENIED'],
+        ] as const) {
+          const scope = trustVerifiedGatewayPrincipalContext(
+            { ...principal, correlationId: 'guest-title-admission-test' },
+            'c'.repeat(64),
+            undefined,
+            appId === undefined
+              ? undefined
+              : { appId, buildMarker: 'caller-build', principalId: '99999999-9999-4999-8999-999999999999' },
+          );
+          const decision = yield* gateWith(bindings, 'service').decide({
+            carrier,
+            legalEntityScope: carrier.legalEntityScope,
+            now: DateTime.toDateUtc(DateTime.makeUnsafe('2026-12-02T18:00:00Z')),
+            scope,
+          });
+          expect(decision.outcome).toBe(expected);
+        }
+      }
+    }),
+  );
 });

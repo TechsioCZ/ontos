@@ -20,21 +20,23 @@ import { assortmentDecisionExplainPermission } from './shared/permissions/assort
 import { assortmentRuleCreatePermission } from './shared/permissions/assortment-rule-create.ts';
 import { assortmentRuleRetirePermission } from './shared/permissions/assortment-rule-retire.ts';
 import { assortmentRuleRevisionCreatePermission } from './shared/permissions/assortment-rule-revision-create.ts';
+import { assortmentFixtureOwnerRequirements } from './src/adapters/assortment-fixture-owner-currentness.ts';
 // <generated-module-manifest-imports>
 import { applicabilityBindingResourceDescriptor } from './shared/resources/applicability-binding.ts';
 import { closedAssortmentBoundaryResourceDescriptor } from './shared/resources/closed-assortment-boundary.ts';
 import { ConfigurationApi } from './shared/apis/configuration.ts';
-import { assortmentFixtureOwnerRequirements } from './src/adapters/assortment-fixture-owner-currentness.ts';
 import { createApplicabilityBindingAction } from './src/actions/create-applicability-binding.action.ts';
 import { createClosedAssortmentBoundaryAction } from './src/actions/create-closed-assortment-boundary.action.ts';
 import { createRuleAction } from './src/actions/create-rule.action.ts';
 import { createRuleRevisionAction } from './src/actions/create-rule-revision.action.ts';
 import { DecisionExplanationApi } from './shared/apis/decision-explanation.ts';
 import { decisionSetProofResourceDescriptor } from './shared/resources/decision-set-proof.ts';
+import { DiscoveryDisclosureApi } from '@app/assortment-contracts/discovery-disclosure';
+import { assortmentDiscoveryRequirements, discoveryDisclosureRead } from './src/api/discovery-disclosure.read.ts';
 import { endApplicabilityBindingAction } from './src/actions/end-applicability-binding.action.ts';
 import { endClosedAssortmentBoundaryAction } from './src/actions/end-closed-assortment-boundary.action.ts';
-import { ImportSymmyRuleActionApi } from './shared/apis/import-symmy-rule-action.ts';
 import { importSymmyRuleAction } from './src/actions/import-symmy-rule.action.ts';
+import { ImportSymmyRuleActionApi } from './shared/apis/import-symmy-rule-action.ts';
 import { issueAssortmentCommitmentConfirmationAction } from './src/actions/issue-assortment-commitment-confirmation.action.ts';
 import { PurchaseApi } from './shared/apis/purchase.ts';
 import { replaceApplicabilityBindingAction } from './src/actions/replace-applicability-binding.action.ts';
@@ -98,6 +100,7 @@ export const assortmentManifest = defineOntosModuleManifest({
       // <generated-module-manifest-apis>
       configuration: ConfigurationApi,
       'decision-explanation': DecisionExplanationApi,
+      'discovery-disclosure': DiscoveryDisclosureApi,
       'import-symmy-rule-action': ImportSymmyRuleActionApi,
       purchase: PurchaseApi,
       visibility: VisibilityApi,
@@ -124,6 +127,11 @@ export const assortmentManifest = defineOntosModuleManifest({
     mcp: assortmentMcpContribution,
     operationContracts: [
       // <generated-module-manifest-operation-contracts>
+      {
+        apiKey: 'discovery-disclosure',
+        operationKey: 'discoveryDisclosure.execute',
+        registration: discoveryDisclosureRead,
+      },
       {
         apiKey: 'import-symmy-rule-action',
         operationKey: 'importSymmyRuleAction.execute',
@@ -178,7 +186,7 @@ export const assortmentManifest = defineOntosModuleManifest({
   requirements: {
     coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],
     intrinsic: [],
-    operations: assortmentFixtureOwnerRequirements,
+    operations: [...assortmentFixtureOwnerRequirements, ...assortmentDiscoveryRequirements],
     schemaVersion: '1',
   },
 });

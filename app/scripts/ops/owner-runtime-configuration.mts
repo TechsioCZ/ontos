@@ -66,6 +66,7 @@ export const moduleCredentialVariable = (unitId: string): string =>
 const ASSORTMENT_UNIT = 'assortment';
 const CART_UNIT = 'commerce-cart';
 const CUSTOMER_CONTEXT_UNIT = 'commerce-customer-context';
+const SEARCH_UNIT = 'commerce-search';
 const ORDER_UNIT = 'commerce-order';
 const PRICING_UNIT = 'pricing';
 const MARKET_CATALOG_UNIT = 'commerce-market-catalog';
@@ -100,6 +101,14 @@ export const SHELL_CREDENTIAL_VARIABLES: readonly string[] = ['ONTOS_PAYMENT_NOT
  * the deployment contract test derives the callers from both and fails when an entry is missing.
  */
 export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] = [
+  {
+    apiDependencies: [shellGateway],
+    credentialVariables: [],
+    moduleCredentialHolders: SERVICE_AND_WORKER,
+    moduleCredentialVariable: moduleCredentialVariable(SEARCH_UNIT),
+    operatorValues: [],
+    unitId: SEARCH_UNIT,
+  },
   {
     apiDependencies: [shellGateway],
     credentialVariables: [],

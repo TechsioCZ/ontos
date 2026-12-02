@@ -1,10 +1,13 @@
 import { PrincipalResolver, recoverSqlTransactionError } from '@app/core-runtime';
 import type { GatewayTrustedPrincipalContext } from '@app/shared-contracts';
-import { eq } from 'drizzle-orm';
-import { Effect, Predicate } from 'effect';
+import { and, eq, gt, isNull } from 'drizzle-orm';
+import { DateTime, Effect, Predicate } from 'effect';
 
+import { STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { resolveStorefrontOAuthClient } from '@app/core-runtime/auth/storefront-oauth-client-binding';
+import { STOREFRONT_OAUTH_REFERENCE_PREFIX, STOREFRONT_OAUTH_SCOPE } from './storefront-oauth-provider.ts';
 import { AuthDatabase } from './db/client.ts';
-import { apikey, session, user } from './db/schema.ts';
+import { apikey, oauthAccessToken, oauthClient, session, user } from './db/schema.ts';
 import { delegationForbidden as forbidden, delegationUnavailable as unavailable } from './gateway-delegation-errors.ts';
 
 /** A Better Auth user ban holds while it is unexpired; an open-ended ban holds until lifted. */
@@ -154,12 +157,64 @@ const validateImpersonation = Effect.fn('GatewayDelegation.validateImpersonation
   return yield* Effect.void;
 });
 
+/** The private relays carry a storage hash, not the bearer. Recheck the exact native token row. */
+const validateStorefrontOAuth = Effect.fn('GatewayDelegation.validateStorefrontOAuth')(
+  function* validateStorefrontOAuth(original: GatewayTrustedPrincipalContext, reference: string, now: number) {
+    const hash = reference.startsWith(STOREFRONT_OAUTH_REFERENCE_PREFIX)
+      ? reference.slice(STOREFRONT_OAUTH_REFERENCE_PREFIX.length)
+      : '';
+    if (
+      original.authenticationNamespaceId !== STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID ||
+      !/^[A-Za-z0-9_-]{43}$/u.test(hash)
+    ) {
+      return yield* forbidden();
+    }
+    const db = yield* AuthDatabase;
+    const [token] = yield* db.executor
+      .select({ clientId: oauthAccessToken.clientId, scopes: oauthAccessToken.scopes })
+      .from(oauthAccessToken)
+      .innerJoin(oauthClient, eq(oauthClient.clientId, oauthAccessToken.clientId))
+      .where(
+        and(
+          eq(oauthAccessToken.token, hash),
+          eq(oauthClient.disabled, false),
+          gt(oauthAccessToken.expiresAt, DateTime.toDateUtc(DateTime.makeUnsafe(now * 1000))),
+          isNull(oauthAccessToken.revoked),
+          isNull(oauthAccessToken.sessionId),
+          isNull(oauthAccessToken.userId),
+          isNull(oauthAccessToken.resources),
+        ),
+      )
+      .limit(1)
+      .pipe(recoverSqlTransactionError, Effect.mapError(unavailable));
+    if (token?.scopes.length !== 1 || token.scopes[0] !== STOREFRONT_OAUTH_SCOPE) {
+      return yield* forbidden();
+    }
+    const current = yield* resolveStorefrontOAuthClient(token.clientId).pipe(
+      Effect.mapError((cause) =>
+        Predicate.isTagged(cause, 'PrincipalResolverUnavailableError') ? unavailable(cause) : forbidden(cause),
+      ),
+    );
+    if (
+      current.authBindingId !== original.authBindingId ||
+      current.principalId !== original.principalId ||
+      current.tenantId !== original.tenantId
+    ) {
+      return yield* forbidden();
+    }
+    return yield* Effect.void;
+  },
+);
+
 /** Rechecks the signed authentication reference of the subject; the calling module credential is never the subject. */
 export const validateDelegationAuthentication = Effect.fn('GatewayDelegation.validateAuthentication')(
   function* validateDelegationAuthentication(original: GatewayTrustedPrincipalContext, now: number) {
     const reference = original.authContextRef;
     if (reference === undefined) {
       return yield* forbidden();
+    }
+    if (original.authMethod === 'oauth_client') {
+      return yield* validateStorefrontOAuth(original, reference, now);
     }
     if (original.authMethod === 'api_key' && reference.startsWith('better-auth-api-key:')) {
       return yield* validateApiKey(original, reference.slice('better-auth-api-key:'.length), now);

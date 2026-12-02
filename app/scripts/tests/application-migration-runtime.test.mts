@@ -22,6 +22,7 @@ import { PARTY_REGISTRY_WORKER_DATABASE_GRANTS } from '../../verticals/party-reg
 
 const statementBreakpoint = '--> statement-breakpoint';
 const coreOwner = 'core-runtime';
+const commerceSearchOwner = 'commerce-search';
 const first = { hash: 'a'.repeat(64), name: '20260101000000_first' };
 const second = { hash: 'b'.repeat(64), name: '20260102000000_second' };
 const stream: ApplicationMigrationStream = {
@@ -246,6 +247,7 @@ it.effect(
         'payment',
         'promotion',
         'communications',
+        commerceSearchOwner,
       ]);
       // Controller metadata is asserted at its actual source inventory, rather than its former inline location.
       expect(
@@ -261,6 +263,7 @@ it.effect(
         'commerce_customer_context',
         'commerce_market_catalog',
         'commerce_order',
+        'commerce_search',
         'communications',
         'contacts',
         'core',
@@ -292,6 +295,13 @@ it.effect(
           runtimeIdentityIds: ['shared_runtime'],
           schemas: ['catalog'],
           verifierPaths: ['verticals/catalog/scripts/verify-db-schema.mts'],
+        },
+        {
+          journalName: '__drizzle_migrations_commerce_search',
+          ownerId: commerceSearchOwner,
+          runtimeIdentityIds: ['shared_runtime'],
+          schemas: ['commerce_search'],
+          verifierPaths: ['verticals/commerce-search/scripts/verify-db-schema.mts'],
         },
         {
           journalName: '__drizzle_migrations_inventory',
@@ -369,6 +379,17 @@ it.effect(
       expect(inventory.find((owner) => owner.ownerId === 'promotion')?.prerequisites).toEqual([
         { migrate: true, ownerId: coreOwner, verify: true },
       ]);
+      for (const [ownerId, name] of [
+        [coreOwner, '20261202184201_storefront-oauth-subject'],
+        ['shell-super-app', '20261202183722_storefront-oauth'],
+        [commerceSearchOwner, '20261202184428_gateway_assertion_redemptions'],
+      ]) {
+        expect(
+          inventory
+            .filter((owner) => owner.migrations.some((migration) => migration.name === name))
+            .map((owner) => owner.ownerId),
+        ).toEqual([ownerId]);
+      }
       const coreStreams = inventory.filter((owner) => owner.ownerId === coreOwner);
       expect(coreStreams).toHaveLength(1);
       for (const core of coreStreams) {

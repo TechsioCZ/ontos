@@ -55,6 +55,10 @@ it('keeps every shared runtime exception within its exact owner privileges', () 
     },
     {
       privileges: ['select', 'insert', 'delete'],
+      table: 'commerce_search.gateway_assertion_redemptions',
+    },
+    {
+      privileges: ['select', 'insert', 'delete'],
       table: 'inventory.gateway_assertion_redemptions',
     },
     {

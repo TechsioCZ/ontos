@@ -1,6 +1,9 @@
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from '@modern-js/bff-effect/effect-client';
 import type { MicroVerticalOperationContext } from '@modern-js/bff-effect/microvertical-api';
 // <generated-governed-http-api-imports>
+import { RebuildProductTitleProjectionActionApi } from './apis/rebuild-product-title-projection-action.ts';
+import { StorefrontProductSearchApi } from './apis/storefront-product-search.ts';
+import { StorefrontSearchApi } from './apis/storefront-search.ts';
 // </generated-governed-http-api-imports>
 
 import { identity as governedHttpApiIdentity } from 'effect';
@@ -15,15 +18,16 @@ export const commerceSearchFoundationApi = HttpApi.make('CommerceSearchApiFounda
   ),
 );
 
-/** No business endpoint is published before Current D24 admission and owner disclosure are wired. */
 export const commerceSearchApi = HttpApi.make('CommerceSearchApi')
   .addHttpApi(commerceSearchFoundationApi)
   // <generated-governed-http-api-additions>
+  .addHttpApi(RebuildProductTitleProjectionActionApi)
+  .addHttpApi(StorefrontProductSearchApi)
+  .addHttpApi(StorefrontSearchApi)
   // </generated-governed-http-api-additions>
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })
   .pipe(governedHttpApiIdentity);
 
-export const governedHttpApi = commerceSearchApi;
 export const commerceSearchOperationContexts = {} satisfies Record<string, MicroVerticalOperationContext>;
 export const commerceSearchApiContract = {
   apiPrefix: '/commerce-search-api',

@@ -105,6 +105,7 @@ export const ShellNativeRelaySourceSchema = Schema.Struct({
 });
 export const ShellNativeModuleAppIdSchema = Schema.Literals([
   'assortment',
+  'commerce-search',
   'party-registry',
   customerContextAppId,
   'privacy',

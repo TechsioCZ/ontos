@@ -1,4 +1,5 @@
 import {
+  isVerifiedGatewayPrincipalContext,
   RegisteredGatewayRouteScopeSchema,
   RegisteredGatewayWorkloadSchema,
   RegisteredGatewayPrivacyDispatchSchema,
@@ -62,6 +63,8 @@ import type { AdmittedOrganizationGovernanceRead } from './gateway-organization-
 import { takeAdmittedOrganizationProcessingRead } from './gateway-registered-assertion.ts';
 import type { AdmittedOrganizationProcessingRead } from './gateway-registered-assertion.ts';
 
+import { readStorefrontOAuthScope, storefrontRegistryAudience } from './storefront-oauth-admission.ts';
+
 const withOptionalProperty = <Base extends object, Key extends PropertyKey, Value, Trailing extends object>(
   base: Base,
   condition: boolean,
@@ -73,6 +76,7 @@ const withOptionalProperty = <Base extends object, Key extends PropertyKey, Valu
 const SIGNING_CONFIGURATION_REFRESH = Duration.seconds(30);
 export const SYMMY_INGRESS_AUDIENCE = 'symmy-integration';
 const symmyIngressIssuance = Symbol('Symmy ingress issuance');
+const storefrontOAuthIssuance = Symbol('Admitted Storefront OAuth issuance');
 const routeScopedIssuance = Symbol('Verified route scoped issuance');
 const privacyDispatchIssuance = Symbol('Verified finite Privacy dispatch issuance');
 const organizationGovernanceReadIssuance = Symbol('Verified organization governance Read issuance');
@@ -110,6 +114,7 @@ export interface IssueGatewayAssertionInput<Principal = GatewayTrustedPrincipalC
   readonly [routeScopedIssuance]?: true;
   /** Delegated paths keep the requester's exact signing interval; fresh issuance uses the default window. */
   readonly sourceValidity?: { readonly expiresAt: number; readonly issuedAt: number } | undefined;
+  readonly [storefrontOAuthIssuance]?: true;
   readonly [symmyIngressIssuance]?: true;
   readonly workload?: RegisteredGatewayWorkload;
 }
@@ -367,12 +372,26 @@ const validateProcessingIssuance = Effect.fn('GatewayIssuer.validateProcessingIs
   return yield* Effect.void;
 });
 
+const invalidStorefrontOAuthIssuance = <Principal>(
+  input: IssueGatewayAssertionInput<Principal>,
+  principal: GatewayTrustedPrincipalContext,
+): boolean =>
+  (principal.authMethod === 'oauth_client') !== (input[storefrontOAuthIssuance] === true) ||
+  (principal.authMethod === 'oauth_client' &&
+    (input.workload !== undefined ||
+      (input.actor === undefined &&
+        principal.trustedStorefrontId === undefined &&
+        input.audience !== storefrontRegistryAudience)));
+
 const decodeIssuanceIdentity = Effect.fn('GatewayIssuer.decodeIdentity')(function* decodeIdentity<Principal>(
   input: IssueGatewayAssertionInput<Principal>,
 ) {
   const principal = yield* Schema.decodeUnknownEffect(GatewayTrustedPrincipalContextSchema, {
     onExcessProperty: 'error',
   })(input.principal).pipe(Effect.mapError((failureCause) => unavailable('principal', failureCause)));
+  if (invalidStorefrontOAuthIssuance(input, principal)) {
+    return yield* unavailable('principal');
+  }
   if (deniesSymmyAudience(input, principal)) {
     return yield* symmyAudienceForbidden();
   }
@@ -639,6 +658,86 @@ export const issueGatewayContextAssertion = Effect.fn('GatewayIssuer.issueGatewa
   function* issueGatewayContextAssertionEffect<Principal>(input: IssueGatewayAssertionInput<Principal>) {
     const gatewayIssuer = yield* GatewayIssuer;
     return yield* gatewayIssuer.issue(input);
+  },
+);
+
+/** Used by Shell's machine-only relay; no raw gateway assertion is sent back to the OAuth client. */
+export const issueStorefrontOperationGatewayContextAssertion = Effect.fn('GatewayIssuer.issueStorefrontOperation')(
+  function* issueStorefrontOperation(
+    input: Omit<Parameters<typeof readStorefrontOAuthScope>[0], 'issueRegistryLookup'> & {
+      readonly audience: 'commerce-search';
+    },
+  ) {
+    const issuer = yield* GatewayIssuer;
+    const compositionRevision = input.catalog.composition.revision;
+    const principal = yield* readStorefrontOAuthScope({
+      ...input,
+      issueRegistryLookup: (current) =>
+        issuer.issue({
+          audience: storefrontRegistryAudience,
+          compositionRevision,
+          principal: current,
+          [storefrontOAuthIssuance]: true,
+        }),
+    });
+    return yield* issuer.issue({
+      audience: input.audience,
+      compositionRevision,
+      principal,
+      [storefrontOAuthIssuance]: true,
+    });
+  },
+);
+
+const commerceSearchAudience = 'commerce-search';
+const customerContextAudience = 'commerce-customer-context';
+const storefrontOAuthRelayEdges = [
+  { scope: 'subject', source: commerceSearchAudience, target: customerContextAudience },
+  { scope: 'subject', source: commerceSearchAudience, target: 'assortment' },
+  { scope: 'tenant', source: commerceSearchAudience, target: 'catalog' },
+  { scope: 'subject', source: customerContextAudience, target: 'storefront-registry' },
+  { scope: 'subject', source: customerContextAudience, target: 'commerce-market-catalog' },
+  { scope: 'subject', source: 'assortment', target: customerContextAudience },
+  { scope: 'subject', source: 'assortment', target: 'catalog' },
+] as const;
+
+/** A verified, rechecked source can only be relayed on the Guest discovery call graph. */
+export const issueStorefrontOAuthRelay = Effect.fn('GatewayIssuer.issueStorefrontOAuthRelay')(
+  function* issueStorefrontOAuthRelay(input: {
+    readonly actor: GatewayActorClaim;
+    readonly audience: string;
+    readonly compositionRevision: string;
+    readonly scope: 'subject' | 'tenant';
+    readonly source: GatewayTrustedPrincipalContext;
+    readonly sourceValidity: { readonly expiresAt: number; readonly issuedAt: number };
+  }) {
+    const { actor, audience, compositionRevision, scope, source, sourceValidity } = input;
+    if (
+      !isVerifiedGatewayPrincipalContext(source) ||
+      source.authMethod !== 'oauth_client' ||
+      source.trustedStorefrontId === undefined ||
+      source.trustedStorefrontChannel !== 'B2C' ||
+      !storefrontOAuthRelayEdges.some(
+        (edge) => edge.source === actor.appId && edge.target === audience && edge.scope === scope,
+      )
+    ) {
+      return yield* unavailable('principal');
+    }
+    const {
+      legalEntityId: _legalEntityId,
+      trustedStorefrontChannel: _channel,
+      trustedStorefrontId: _storefrontId,
+      ...tenantOnly
+    } = source;
+    const issuer = yield* GatewayIssuer;
+    return yield* issuer.issue({
+      actor,
+      audience,
+      compositionRevision,
+      principal: scope === 'tenant' ? tenantOnly : source,
+      sourceValidity,
+      [storefrontOAuthIssuance]: true,
+    });
   },
 );
 

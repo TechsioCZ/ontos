@@ -2,7 +2,9 @@ import { Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http';
 
-import { makeCommerceSearchApiRuntime } from '../../api/index.ts';
+import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
+import { commerceSearchInfrastructureReadinessLive } from '../../api/infrastructure-health.ts';
+import { commerceSearchFoundationApi } from '../../shared/api.ts';
 import {
   CommerceSearchInfrastructureClient,
   CommerceSearchInfrastructureClientLive,
@@ -12,7 +14,12 @@ import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 it.effect('reuses the injected native client and decodes real infrastructure health without Search methods', () =>
   Effect.gen(function* infrastructureClientRoundTrip() {
     const runtime = yield* Effect.acquireRelease(
-      Effect.sync(() => makeCommerceSearchApiRuntime().createHandler()),
+      Effect.sync(() =>
+        assembleEffectBffRuntime({
+          api: commerceSearchFoundationApi,
+          handlers: commerceSearchInfrastructureReadinessLive,
+        }).createHandler(),
+      ),
       (resource) => Effect.promise(() => resource.dispose()).pipe(Effect.orDie),
     );
     const requests: HttpClientRequest.HttpClientRequest[] = [];
@@ -46,8 +53,8 @@ it.effect('reuses the injected native client and decodes real infrastructure hea
           unitId: ultramodernApiMarker.unitId,
         },
         moduleId: 'commerce.search',
-        searchPublished: false,
-        status: 'foundation_only',
+        searchPublished: true,
+        status: 'full_search_unavailable',
       });
     }).pipe(
       Effect.provide(CommerceSearchInfrastructureClientLive),

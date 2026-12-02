@@ -14,6 +14,7 @@ import { CreateClosedAssortmentBoundaryActionApi } from './apis/create-closed-as
 import { CreateRuleActionApi } from './apis/create-rule-action.ts';
 import { CreateRuleRevisionActionApi } from './apis/create-rule-revision-action.ts';
 import { DecisionExplanationApi } from './apis/decision-explanation.ts';
+import { DiscoveryDisclosureApi } from '@app/assortment-contracts/discovery-disclosure';
 import { EndApplicabilityBindingActionApi } from './apis/end-applicability-binding-action.ts';
 import { EndClosedAssortmentBoundaryActionApi } from './apis/end-closed-assortment-boundary-action.ts';
 import { ImportSymmyRuleActionApi } from './apis/import-symmy-rule-action.ts';
@@ -57,6 +58,7 @@ export const assortmentApi = HttpApi.make('AssortmentApi')
   .addHttpApi(CreateRuleActionApi)
   .addHttpApi(CreateRuleRevisionActionApi)
   .addHttpApi(DecisionExplanationApi)
+  .addHttpApi(DiscoveryDisclosureApi)
   .addHttpApi(EndApplicabilityBindingActionApi)
   .addHttpApi(EndClosedAssortmentBoundaryActionApi)
   .addHttpApi(ImportSymmyRuleActionApi)

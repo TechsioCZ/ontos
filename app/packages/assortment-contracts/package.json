@@ -1,0 +1,26 @@
+{
+  "name": "@app/assortment-contracts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./discovery-disclosure": "./src/apis/discovery-disclosure.ts",
+    "./discovery-disclosure/client": "./src/api/discovery-disclosure-client.ts",
+    "./references": "./src/references.ts"
+  },
+  "dependencies": {
+    "@app/catalog-selection-contracts": "workspace:*",
+    "@app/commerce-customer-context-contracts": "workspace:*",
+    "@app/core-runtime": "workspace:*",
+    "@app/shared-contracts": "workspace:*",
+    "effect": "4.1.4"
+  },
+  "ontosContractOwner": {
+    "appId": "assortment",
+    "moduleApis": [
+      "discovery-disclosure"
+    ],
+    "moduleId": "commerce.assortment",
+    "packageName": "@app/assortment"
+  }
+}

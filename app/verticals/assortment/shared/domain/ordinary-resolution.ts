@@ -34,11 +34,11 @@ import {
 import type { AssortmentCategoryClassification, AssortmentCustomerGroupMembershipSet } from './ports/owner-evidence.ts';
 
 const InstantSchema = Schema.DateTimeUtcFromString;
-const OrdinaryCompletenessPredicate =
+export const OrdinaryCompletenessPredicate =
   'all current Candidate-producing bindings and immutable revisions for this exact decision';
-const OrdinaryCompletenessScope = 'commerce.assortment.ordinary-candidates';
-const CategoryCompletenessPredicate = 'all current Catalog classifications and ancestry for the exact product';
-const CategoryCompletenessScope = 'catalog.category-classification';
+export const OrdinaryCompletenessScope = 'commerce.assortment.ordinary-candidates';
+export const CategoryCompletenessPredicate = 'all current Catalog classifications and ancestry for the exact product';
+export const CategoryCompletenessScope = 'catalog.category-classification';
 const MembershipCompletenessPredicate = 'all current customer-group memberships';
 const MembershipCompletenessScope = 'customer-context.memberships';
 
@@ -55,7 +55,7 @@ const OrdinaryTargetSchema = Schema.Union([
 ]);
 type OrdinaryTarget = typeof OrdinaryTargetSchema.Type;
 
-const OrdinaryCompletenessScopeSchema = Schema.Struct({
+export const OrdinaryCompletenessScopeSchema = Schema.Struct({
   commercialScope: AssortmentCommercialScopeSchema,
   decisionPurpose: AssortmentDecisionPurposeSchema,
   kind: Schema.Literal('ORDINARY_CANDIDATES'),

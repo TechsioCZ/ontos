@@ -24,25 +24,31 @@
   ],
   "references": [
     {
-      "path": "../../packages/core-runtime"
-    },
-    {
-      "path": "../../packages/shared-contracts"
+      "path": "../../packages/assortment-contracts"
     },
     {
       "path": "../../packages/catalog-selection-contracts"
+    },
+    {
+      "path": "../../packages/commerce-customer-context-contracts"
+    },
+    {
+      "path": "../../packages/core-runtime"
+    },
+    {
+      "path": "../../packages/gateway-principal-verifier"
+    },
+    {
+      "path": "../../packages/party-registry-contracts"
+    },
+    {
+      "path": "../../packages/shared-contracts"
     },
     {
       "path": "../../packages/storefront-registry-contracts"
     },
     {
       "path": "../catalog"
-    },
-    {
-      "path": "../commerce-customer-context"
-    },
-    {
-      "path": "../../packages/party-registry-contracts"
     }
   ]
 }

@@ -10,6 +10,7 @@ import { createApplicabilityBindingAction } from './src/actions/create-applicabi
 import { createClosedAssortmentBoundaryAction } from './src/actions/create-closed-assortment-boundary.action.ts';
 import { createRuleAction } from './src/actions/create-rule.action.ts';
 import { createRuleRevisionAction } from './src/actions/create-rule-revision.action.ts';
+import { discoveryDisclosureRead } from './src/api/discovery-disclosure.read.ts';
 import { endApplicabilityBindingAction } from './src/actions/end-applicability-binding.action.ts';
 import { endClosedAssortmentBoundaryAction } from './src/actions/end-closed-assortment-boundary.action.ts';
 import { importSymmyRuleAction } from './src/actions/import-symmy-rule.action.ts';
@@ -40,6 +41,7 @@ export const assortmentRegistration = defineVerticalRuntimeRegistration({
       // <generated-module-registration-apis>
       configuration: () => import('./src/api/configuration-client.ts'),
       'decision-explanation': () => import('./src/api/decision-explanation-client.ts'),
+      'discovery-disclosure': () => import('@app/assortment-contracts/discovery-disclosure/client'),
       purchase: () => import('./src/api/purchase-client.ts'),
       visibility: () => import('./src/api/visibility-client.ts'),
       // </generated-module-registration-apis>
@@ -66,7 +68,13 @@ export const assortmentRegistration = defineVerticalRuntimeRegistration({
     // <generated-module-registration-workers>
     // </generated-module-registration-workers>
   ],
-  reads: [configurationRead, decisionExplanationRead],
+  reads: [
+    // <generated-module-registration-reads>
+    configurationRead,
+    decisionExplanationRead,
+    discoveryDisclosureRead,
+    // </generated-module-registration-reads>
+  ],
 });
 
 // <generated-public-component-registrations>

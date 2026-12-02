@@ -2,12 +2,12 @@ import { Context, Effect, Layer } from 'effect';
 import { HttpClient } from 'effect/http';
 import { HttpApiClient } from 'effect/http-api';
 
-import { commerceSearchApi } from './api.ts';
+import { commerceSearchFoundationApi } from './api.ts';
 
-/** The native client exposes only foundation.readiness; no customer Search operation exists. */
+/** Infrastructure-only client. Use the generated purpose-specific operation clients for Search. */
 export class CommerceSearchInfrastructureClient extends Context.Service<
   CommerceSearchInfrastructureClient,
-  HttpApiClient.ForApi<typeof commerceSearchApi>
+  HttpApiClient.ForApi<typeof commerceSearchFoundationApi>
 >()('@app/commerce-search/shared/commerce-search-client/CommerceSearchInfrastructureClient') {}
 
 /**
@@ -18,6 +18,14 @@ export const CommerceSearchInfrastructureClientLive = Layer.effect(
   CommerceSearchInfrastructureClient,
   Effect.gen(function* makeInfrastructureClient() {
     const httpClient = yield* HttpClient.HttpClient;
-    return yield* HttpApiClient.makeWith(commerceSearchApi, { httpClient });
+    return yield* HttpApiClient.makeWith(commerceSearchFoundationApi, { httpClient });
   }),
 );
+
+// <generated-action-http-client-exports>
+export {
+  executeRebuildProductTitleProjection,
+  executeRebuildProductTitleProjectionWithAuthorization,
+} from '../src/api/rebuild-product-title-projection-action-client.ts';
+export type { RebuildProductTitleProjectionActionClientOptions } from '../src/api/rebuild-product-title-projection-action-client.ts';
+// </generated-action-http-client-exports>

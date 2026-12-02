@@ -84,6 +84,9 @@
     },
     {
       "path": "../../packages/party-registry-contracts"
+    },
+    {
+      "path": "../../packages/commerce-customer-context-contracts"
     }
   ],
   "files": [

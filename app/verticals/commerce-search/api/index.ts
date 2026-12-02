@@ -1,14 +1,48 @@
+import {
+  ContextAccessLive,
+  CorePersistenceLive,
+  CoreSearchQueryRuntimeLive,
+  DatabaseConfigLive,
+  TenantModuleStateServiceLive,
+  makeActionRuntimeLive,
+  makeReadRuntimeLive,
+} from '@app/core-runtime';
+import {
+  AccessDecisionLive,
+  AccessEnforcementPortsLive,
+  ActionPermissionLive,
+  ActionRepositoryLive,
+  ModuleEntrypointGatewayLive,
+  ModuleStateGateLive,
+  OperationalScopeResolverLive,
+  TenantIntentLoaderLive,
+} from '@app/core-runtime/actions/runtime-wiring';
+import { ActiveApplicationCompositionConfigLive } from '@app/core-runtime/modules/active-application-composition';
+import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
+import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
+import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
+import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
+import { FetchHttpClient } from 'effect/http';
+import { Reactivity } from 'effect/reactivity';
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
-import { Effect, HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { Layer, Logger, References, Result, Schema, Tracer } from 'effect';
+import { Layer, Layer as GovernedReadLayer, Logger, References, Tracer } from 'effect';
 
 import { commerceSearchApi } from '../shared/api.ts';
-import { CommerceSearchInfrastructureHealthSchema } from '../shared/infrastructure-health.ts';
-import { ultramodernApiMarker } from '../shared/ultramodern-build.ts';
-import { commerceSearchManifest } from '../vertical.manifest.ts';
+import { ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
+import { productTitleProjectionStoreLive } from '../src/projection/product-title-store.ts';
+import { commerceSearchRegistration } from '../vertical.registration.ts';
+import { commerceSearchReadinessLive } from './infrastructure-health.ts';
 // <generated-governed-http-handler-support-imports>
+import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
+import {
+  GatewayAssertionRedemptionDatabaseLive,
+  GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive,
+} from './auth/gateway-assertion-redemption.ts';
 // </generated-governed-http-handler-support-imports>
 // <generated-governed-http-handler-imports>
+import { rebuildProductTitleProjectionActionApiLive } from './rebuild-product-title-projection-action-server.ts';
+import { storefrontProductSearchReadApiLive } from './storefront-product-search-read-server.ts';
+import { storefrontSearchReadApiLive } from './storefront-search-read-server.ts';
 // </generated-governed-http-handler-imports>
 
 const runtimeObservabilityLive = Layer.mergeAll(
@@ -17,36 +51,83 @@ const runtimeObservabilityLive = Layer.mergeAll(
   Layer.succeed(References.MinimumLogLevel, 'Info'),
 );
 
-const infrastructureHealth = Result.getOrThrow(
-  Schema.decodeUnknownResult(CommerceSearchInfrastructureHealthSchema)({
-    activationDefault: commerceSearchManifest.activation.defaultState,
-    marker: ultramodernApiMarker,
-    moduleId: commerceSearchManifest.module.id,
-    searchPublished: Object.keys(commerceSearchManifest.publicSurface.api).length > 0,
-    status: 'foundation_only',
-  }),
+const productTitleQueryLive = CoreSearchQueryRuntimeLive.pipe(Layer.provide(productTitleProjectionStoreLive));
+
+const nativeHttpClientLive = FetchHttpClient.layer.pipe(
+  Layer.provide(Layer.succeed(FetchHttpClient.RequestInit, { cache: 'no-store', redirect: 'manual' })),
+);
+const compositionSourceLive = ActiveApplicationCompositionSourceLive.pipe(Layer.provide(nativeHttpClientLive));
+const compositionLive = ActiveApplicationCompositionConfigLive.pipe(Layer.provide(compositionSourceLive));
+const accessEnforcementLive = AccessDecisionLive.pipe(
+  Layer.provideMerge(AccessEnforcementPortsLive),
+  Layer.provide(TenantIntentLoaderLive),
+  Layer.provide(CorePersistenceLive),
+);
+const moduleStateGateLive = ModuleStateGateLive.pipe(
+  Layer.provide(TenantModuleStateServiceLive.pipe(Layer.provide(CorePersistenceLive))),
+);
+const governedReadRuntimeDependenciesLive = Layer.mergeAll(
+  CorePersistenceLive,
+  ContextAccessLive,
+  accessEnforcementLive,
+  ModuleEntrypointGatewayLive.pipe(Layer.provide(moduleStateGateLive)),
+  OperationalScopeResolverLive.pipe(
+    Layer.provide(Layer.mergeAll(CorePersistenceLive, ContextAccessLive, accessEnforcementLive)),
+  ),
+);
+const governedReadRuntimeLive = makeReadRuntimeLive(ultramodernDeliveryUnit, commerceSearchRegistration).pipe(
+  GovernedReadLayer.provide(governedReadRuntimeDependenciesLive),
+  Layer.provide(compositionLive),
+  Layer.provide(ModuleCallRouteLive.pipe(Layer.provide(nativeHttpClientLive))),
+  Layer.provideMerge(nodeCryptoLayer),
+  Layer.provide(DatabaseConfigLive),
 );
 
-const infrastructureHealthLive = HttpApiBuilder.group(commerceSearchApi, 'foundation', (handlers) =>
-  handlers.handle('readiness', () => Effect.succeed(infrastructureHealth)),
+const governedActionRuntimeLive = makeActionRuntimeLive(ultramodernDeliveryUnit, commerceSearchRegistration).pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      governedReadRuntimeDependenciesLive,
+      moduleStateGateLive,
+      ActionPermissionLive,
+      ActionRepositoryLive,
+    ),
+  ),
+  Layer.provide(compositionLive),
+  Layer.provideMerge(nodeCryptoLayer),
+  Layer.provide(DatabaseConfigLive),
 );
 
 export const governedReadApiHandlersLive = Layer.mergeAll(
-  Layer.empty,
   // <generated-governed-http-handler-layers>
+  rebuildProductTitleProjectionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  storefrontProductSearchReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  storefrontSearchReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   // </generated-governed-http-handler-layers>
 ).pipe(
   // <generated-governed-http-handler-support-layers>
+  GovernedReadLayer.provide(
+    GovernedReadLayer.mergeAll(GovernedActionPrincipalVerifierLive, GovernedGatewayAssertionRedemptionLive),
+  ),
   // </generated-governed-http-handler-support-layers>
-  Layer.provide(Layer.empty),
+  Layer.provide(productTitleQueryLive),
+  Layer.provide(CorePersistenceLive),
+  Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+  Layer.provide(
+    Layer.mergeAll(
+      DatabaseConfigLive,
+      Reactivity.layer,
+      RequestSchemaProblemLive,
+      compositionSourceLive,
+      nodeCryptoLayer,
+    ),
+  ),
+  Layer.orDie,
 );
 
-/** The one infrastructure route does not publish or admit customer Search. */
-export const makeCommerceSearchApiRuntime = () =>
-  assembleEffectBffRuntime({
-    api: commerceSearchApi,
-    handlers: Layer.mergeAll(infrastructureHealthLive, governedReadApiHandlersLive),
-    transport: runtimeObservabilityLive,
-  });
+const apiHandlersLive = Layer.mergeAll(commerceSearchReadinessLive, governedReadApiHandlersLive);
 
-export default makeCommerceSearchApiRuntime();
+export default assembleEffectBffRuntime({
+  api: commerceSearchApi,
+  handlers: apiHandlersLive,
+  transport: runtimeObservabilityLive,
+});

@@ -76,6 +76,7 @@ import { executePrivacyMeasureAction } from './src/actions/execute-privacy-measu
 import { executePrivacyMeasureWorker } from './src/workers/execute-privacy-measure.worker.ts';
 import { grantCounterpartyCommerceAccessAction } from './src/actions/grant-counterparty-commerce-access.action.ts';
 import { guestPaymentTermsResolutionRead } from './src/api/guest-payment-terms-resolution.read.ts';
+import { guestStorefrontDiscoveryContextRead } from './src/api/guest-storefront-discovery-context.read.ts';
 import { invoiceRecipientResolutionRead } from './src/api/invoice-recipient-resolution.read.ts';
 import { marketAffectedUseAssessmentRead } from './src/api/market-affected-use-assessment.read.ts';
 import { marketBootstrapResolutionRead } from './src/api/market-bootstrap-resolution.read.ts';
@@ -275,6 +276,8 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
       'effective-customer-group-memberships': () => import('./src/api/effective-customer-group-memberships-client.ts'),
       'guest-attribution-status': () => import('./src/api/guest-attribution-status-client.ts'),
       'guest-payment-terms-resolution': () => import('./src/api/guest-payment-terms-resolution-client.ts'),
+      'guest-storefront-discovery-context': () =>
+        import('@app/commerce-customer-context-contracts/guest-storefront-discovery-context/client'),
       'invoice-recipient-resolution': () => import('./src/api/invoice-recipient-resolution-client.ts'),
       'market-affected-use-assessment': () =>
         import('@app/customer-market-retirement-contracts/market-affected-use-assessment/client'),
@@ -393,6 +396,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     deliveryDestinationResolutionRead,
     effectiveCustomerGroupMembershipSetV1Read,
     guestPaymentTermsResolutionRead,
+    guestStorefrontDiscoveryContextRead,
     invoiceRecipientResolutionRead,
     marketAffectedUseAssessmentRead,
     marketBootstrapResolutionRead,

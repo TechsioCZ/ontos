@@ -4,16 +4,23 @@
 import { defineVerticalRuntimeRegistration } from '@app/core-runtime';
 import { commerceSearchManifest } from './vertical.manifest.ts';
 // <generated-module-registration-imports>
+import { rebuildProductTitleProjectionAction } from './src/actions/rebuild-product-title-projection.action.ts';
+import { rebuildProductTitleProjectionWorkerWorker } from './src/workers/rebuild-product-title-projection-worker.worker.ts';
+import { storefrontProductSearchRead } from './src/api/storefront-product-search.read.ts';
+import { storefrontSearchRead } from './src/api/storefront-search.read.ts';
 // </generated-module-registration-imports>
 
 export const commerceSearchRegistration = defineVerticalRuntimeRegistration({
   actions: [
     // <generated-module-registration-actions>
+    rebuildProductTitleProjectionAction,
     // </generated-module-registration-actions>
   ],
   entrypoints: {
     api: {
       // <generated-module-registration-apis>
+      'storefront-product-search': () => import('./src/api/storefront-product-search-client.ts'),
+      'storefront-search': () => import('./src/api/storefront-search-client.ts'),
       // </generated-module-registration-apis>
     },
     components: {
@@ -36,10 +43,13 @@ export const commerceSearchRegistration = defineVerticalRuntimeRegistration({
   manifest: commerceSearchManifest,
   outboxWorkers: [
     // <generated-module-registration-workers>
+    rebuildProductTitleProjectionWorkerWorker,
     // </generated-module-registration-workers>
   ],
   reads: [
     // <generated-module-registration-reads>
+    storefrontProductSearchRead,
+    storefrontSearchRead,
     // </generated-module-registration-reads>
   ],
 });

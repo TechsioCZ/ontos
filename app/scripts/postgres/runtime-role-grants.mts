@@ -41,6 +41,11 @@ export const SHARED_RUNTIME_TABLE_GRANT_EXCEPTIONS = [
   },
   {
     privileges: ['select', 'insert', 'delete'],
+    reason: 'Commerce Search redeems one-use assertions before Tenant scope and deletes expired receipts',
+    table: 'commerce_search.gateway_assertion_redemptions',
+  },
+  {
+    privileges: ['select', 'insert', 'delete'],
     reason: 'Inventory atomically redeems one-use assertions before Tenant scope without storing business data',
     table: 'inventory.gateway_assertion_redemptions',
   },

@@ -8,6 +8,7 @@ import { outboxWorkerEntry as commerceOrderOutboxWorkerEntry } from '@app/commer
 import { outboxWorkerEntry as paymentOutboxWorkerEntry } from '@app/payment/outbox-worker-host';
 import { outboxWorkerEntry as symmyIntegrationOutboxWorkerEntry } from '@app/symmy-integration/outbox-worker-host';
 import { outboxWorkerEntry as communicationsOutboxWorkerEntry } from '@app/communications/outbox-worker-host';
+import { outboxWorkerEntry as commerceSearchOutboxWorkerEntry } from '@app/commerce-search/outbox-worker-host';
 
 startOutboxWorkerHost({
   entries: [
@@ -22,6 +23,7 @@ startOutboxWorkerHost({
     hostedOutboxWorkerEntry(paymentOutboxWorkerEntry, 'ONTOS_GATEWAY_MODULE_API_KEY_PAYMENT'),
     hostedOutboxWorkerEntry(symmyIntegrationOutboxWorkerEntry, 'ONTOS_GATEWAY_MODULE_API_KEY_SYMMY_INTEGRATION'),
     hostedOutboxWorkerEntry(communicationsOutboxWorkerEntry, 'ONTOS_GATEWAY_MODULE_API_KEY_COMMUNICATIONS'),
+    hostedOutboxWorkerEntry(commerceSearchOutboxWorkerEntry, 'ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_SEARCH'),
   ],
   health: true,
 });
