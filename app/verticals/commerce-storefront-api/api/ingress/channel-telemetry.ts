@@ -7,7 +7,7 @@ import {
 import type { StorefrontProblemCode } from '@app/commerce-storefront-api-contracts';
 import { Effect, Option, Schema, Struct } from 'effect';
 
-import { channelRouteKeys } from './channel-routes.ts';
+import { channelRouteKeys, channelRoutes } from './channel-routes.ts';
 
 const OutcomeClassSchema = Schema.Literals([
   'accepted',
@@ -92,17 +92,77 @@ const ChannelRequestRecordSchema = Schema.Struct({
   clientPrincipalId: omittedWhenUnusable(clientPrincipalId),
   compositionRevision: omittedWhenUnusable(identifier),
   correlationId: StorefrontCorrelationIdSchema,
+  /** The owner whose answer ended the request as it did: a delegation audience, never a customer value. */
+  failedOwner: omittedWhenUnusable(identifier),
   invocationId: omittedWhenUnusable(invocationId),
   latencyMillis: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
   noticeCodes: Schema.optionalKey(Schema.Array(noticeCode).check(Schema.isMaxLength(10))),
   outcomeCode: Schema.Literals([...Struct.keys(storefrontProblemCatalogue), 'PARTIAL', 'PROPOSAL_ACCEPTED', 'SUCCESS']),
   ownerCapability: omittedWhenUnusable(identifier),
+  /** Every owner the request called, in the order it first asked each of them. */
+  ownersCalled: Schema.optionalKey(Schema.Array(identifier).check(Schema.isMaxLength(20))),
   routeKey: Schema.Literals([...channelRouteKeys, 'unmatched']),
   status: Schema.Int.check(Schema.isBetween({ maximum: 599, minimum: 100 })),
   storefrontAppId: omittedWhenUnusable(storefrontAppId),
   tenantId: omittedWhenUnusable(tenantId),
 });
 export type ChannelRequestRecord = typeof ChannelRequestRecordSchema.Type;
+
+/** The capability prefix of each owner a request delegates to, by the audience it asks for. */
+const ownerCapabilityPrefixes = {
+  assortment: 'commerce.assortment.',
+  availability: 'commerce.availability.',
+  catalog: 'commerce.catalog.',
+  'commerce-customer-context': 'commerce.customer-context.',
+  'payment-term-catalog': 'payment.term-catalog.',
+  pricing: 'commerce.pricing.',
+  'storefront-registry': 'commerce.storefront-registry.',
+} as const;
+
+/**
+ * The declared capability of one owner on a route, when the route declares exactly one for it. An owner a route reads
+ * through several capabilities is named by its audience alone: the request does not say which of them failed.
+ */
+export const ownerCapabilityOf = (declared: readonly string[], owner: string): string | undefined => {
+  const prefix = Object.entries(ownerCapabilityPrefixes).find(([audience]) => audience === owner)?.[1];
+  const own = prefix === undefined ? [] : declared.filter((capability) => capability.startsWith(prefix));
+  return own.length === 1 ? own[0] : undefined;
+};
+
+/** Whether a declared capability belongs to an owner this edge names, so a new owner cannot be left unnamed. */
+export const isNamedOwnerCapability = (capability: string): boolean =>
+  Object.values(ownerCapabilityPrefixes).some((prefix) => capability.startsWith(prefix));
+
+/**
+ * The owners one request called, in order, and the owner whose answer ended it with the public code that answer became.
+ * The code lets the record ignore a failure the request recovered from, such as an optional read.
+ */
+export interface OwnerTrail {
+  readonly called: readonly string[];
+  readonly failed?: { readonly code: string; readonly owner: string };
+}
+
+type OwnerFacts = Pick<ChannelRequestRecord, 'failedOwner' | 'ownerCapability' | 'ownersCalled'>;
+
+/** What a request's owner trail adds to its record: the owners called, and the owner behind a failure it ended with. */
+export const ownerFactsOf = (
+  trail: OwnerTrail,
+  { outcomeCode, routeKey }: Pick<ChannelRequestRecord, 'outcomeCode' | 'routeKey'>,
+): OwnerFacts => {
+  const facts: { -readonly [Key in keyof OwnerFacts]: OwnerFacts[Key] } = {};
+  if (trail.called.length > 0) {
+    facts.ownersCalled = trail.called;
+  }
+  if (trail.failed?.code === outcomeCode) {
+    facts.failedOwner = trail.failed.owner;
+    const declared = routeKey === 'unmatched' ? [] : channelRoutes[routeKey].ownerCalls;
+    const capability = ownerCapabilityOf(declared, trail.failed.owner);
+    if (capability !== undefined) {
+      facts.ownerCapability = capability;
+    }
+  }
+  return facts;
+};
 
 const noticed = { notices: Schema.optionalKey(Schema.Array(Schema.Struct({ code: noticeCode }))) };
 

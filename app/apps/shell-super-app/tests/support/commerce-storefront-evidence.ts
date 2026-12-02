@@ -13,6 +13,9 @@ import type { Answer, Unit, World } from './commerce-storefront-world.ts';
  * the Reads one correlation id followed.
  */
 
+/** The message of the edge's request record. */
+export const edgeRequestRecord = 'Commerce storefront request';
+
 /** What a suite handled that no log or refusal may repeat, and every refusal it was answered. */
 export interface Ledger {
   readonly refusals: string[];
@@ -163,7 +166,11 @@ export const keepsSecretsOutOfLogs = (
   }
   expect([...new Set(found)]).toStrictEqual([]);
   for (const source of exercised) {
-    expect(logOf(logs, source), source).toContain('Sent HTTP response');
+    // The edge keeps the URL path, which holds personal identifiers, out of the platform's request log: its own request
+    // record, which names the route key, is the live entry of its log.
+    expect(logOf(logs, source), source).toContain(
+      source === 'commerce-storefront-api' ? edgeRequestRecord : 'Sent HTTP response',
+    );
   }
 };
 
@@ -189,4 +196,29 @@ export const expectServedReads = (
     const records = entriesOf(logOf(logs, unit), correlationId, 'A governed Read was served');
     expect(records.join('\n'), `${unit} ${readKey}`).toContain(`'${readKey}'`);
   }
+};
+
+/** One printed `key: value,` line of a log record, without its quotes and comma. */
+const fieldOf = (line: string) => {
+  const colon = line.indexOf(': ');
+  const value = line.slice(colon + 2).replaceAll("'", '');
+  return [line.slice(0, colon).trim(), value.endsWith(',') ? value.slice(0, -1) : value] as const;
+};
+
+/** The request records the edge wrote under one correlation id; `raw` is the printed entry, lists included. */
+export const recordsOf = (transcript: string, correlationId: string): Record<string, string>[] =>
+  entriesOf(transcript, correlationId, `${edgeRequestRecord} {`).map((entry) => ({
+    ...Object.fromEntries(
+      entry
+        .split('\n')
+        .filter((line) => line.startsWith(' '))
+        .map(fieldOf),
+    ),
+    raw: entry,
+  }));
+
+/** Every owner a followed request called, in the order the edge asked them, as its record lists them. */
+export const expectOwnersCalled = (record: Readonly<Record<string, string>> | undefined, owners: readonly string[]) => {
+  const listed = owners.map((owner) => `'${owner}'`).join(', ');
+  expect(record?.['raw']?.replaceAll(/\s+/gu, ' ')).toContain(`ownersCalled: [ ${listed} ]`);
 };

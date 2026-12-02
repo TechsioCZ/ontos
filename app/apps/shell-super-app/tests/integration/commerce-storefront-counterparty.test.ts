@@ -554,6 +554,10 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
               expect(client).toBeDefined();
               const bearer = yield* world.accessToken(client ?? world.storefront);
               const seeded = yield* seedCounterparties(world);
+              for (const counterparty of [seeded.administered, seeded.bought, seeded.elsewhere]) {
+                remember(ledger, 'counterparty id', counterparty.counterpartyId);
+                remember(ledger, 'counterparty profile id', counterparty.profileId);
+              }
               for (const value of [seeded.representative.email, seeded.colleague.email, ...personalValues]) {
                 remember(ledger, 'personal value', value);
               }

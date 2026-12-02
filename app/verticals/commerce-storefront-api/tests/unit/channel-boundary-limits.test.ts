@@ -22,7 +22,7 @@ import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 
 import { makeCommerceStorefrontApiApiRuntime } from '../../api/index.ts';
 import { ChannelClientSlotsLive } from '../../api/ingress/channel-concurrency.ts';
-import { publicRead, storefrontChannelBoundaryLive } from '../../api/ingress/channel-gateway.ts';
+import { callStorefrontOwner, publicRead, storefrontChannelBoundaryLive } from '../../api/ingress/channel-gateway.ts';
 import {
   CHANGE_BODY_CEILING_BYTES,
   channelRouteOwnerAttempts,
@@ -134,6 +134,7 @@ const makeOwners = Effect.fnUntraced(function* makeOwners(compositionRevision: s
   const calls: (readonly [pathname: string, headers: Headers])[] = [];
   const state = { delegations: 0, holding: false };
   let refusal: Response | null = null;
+  let registryAnswer: Response | null = null;
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
     calls.push([new URL(request.url).pathname, request.headers]);
@@ -155,6 +156,9 @@ const makeOwners = Effect.fnUntraced(function* makeOwners(compositionRevision: s
         token: 'delegated',
       });
     }
+    if (registryAnswer !== null) {
+      return registryAnswer.clone();
+    }
     const asked = Schema.decodeUnknownSync(CurrentStorefrontApplicationRequestSchema)(await request.json());
     return json(200, {
       ...asked,
@@ -174,6 +178,10 @@ const makeOwners = Effect.fnUntraced(function* makeOwners(compositionRevision: s
     /** Answers every further delegation with this refusal. */
     refuse: (response: Response) => {
       refusal = response;
+    },
+    /** Answers every Storefront Registry read with this response. */
+    answerRegistry: (response: Response) => {
+      registryAnswer = response;
     },
     release: () => {
       state.holding = false;
@@ -196,7 +204,7 @@ interface EdgeOptions {
   readonly handle?: Handle;
   readonly moduleState?: 'active' | 'deprecated' | 'read_only';
   /** What the `context` route answers as the published public read, in place of `handle`. */
-  readonly published?: () => Effect.Effect<unknown>;
+  readonly published?: (channel: StorefrontChannelRequestContext) => Effect.Effect<unknown, StorefrontProblem>;
   /** With the platform's request logger, which, as in the runtime, brings its server span. */
   readonly serverSpan?: boolean;
 }
@@ -305,7 +313,9 @@ const makeEdge = Effect.fnUntraced(function* makeEdge({
         'read',
         published === undefined
           ? answer(handle)
-          : publicRead({ channels: ['B2C', 'B2B'], routeKey: 'context.read' }, published),
+          : publicRead({ channels: ['B2C', 'B2B'], routeKey: 'context.read' }, (_request, channel) =>
+              published(channel),
+            ),
       ),
     ).pipe(Layer.provide(storefrontChannelBoundaryLive(entrypoint('context', access)))),
     HttpApiBuilder.group(probeApi, 'me', (handlers) => handlers.handle('read', answer(handle))).pipe(
@@ -998,6 +1008,143 @@ describe('Commerce Storefront edge diagnostics', () => {
       ]);
       edge.owners.release();
       yield* held ?? Effect.void;
+    }),
+  );
+});
+
+/** The owner capability each probe call stands for: Customer Context's market read, asked after the Registry. */
+const marketRead = 'commerce.customer-context.api.market-bootstrap-resolution';
+const registryRead = 'commerce.storefront-registry.api.current-storefront-application';
+
+/** A read that asks Customer Context and fails there, as an owner that cannot answer. */
+const failsAtCustomerContext = (channel: StorefrontChannelRequestContext) =>
+  channel
+    .delegate('commerce-customer-context')
+    .pipe(Effect.andThen(callStorefrontOwner(channel, Effect.fail({ status: 503 }))));
+
+describe('Commerce Storefront owner record', () => {
+  it.effect('names every owner a public read called, and none as failed when it succeeds', () =>
+    Effect.gen(function* publicSuccess() {
+      const edge = yield* makeEdge({
+        published: (channel) => channel.delegate('commerce-customer-context').pipe(Effect.as('served')),
+      });
+      expect((yield* edge.get(shopA)).status).toBe(200);
+      const [record] = annotationsOf(edge.logs, 'Commerce storefront request');
+      expect(record).toMatchObject({
+        outcomeCode: 'SUCCESS',
+        ownersCalled: ['storefront-registry', 'commerce-customer-context'],
+      });
+      expect(record?.['failedOwner']).toBeUndefined();
+    }),
+  );
+
+  it.effect('names the owner whose call failed on a public read, with its declared capability', () =>
+    Effect.gen(function* ownerFailed() {
+      const edge = yield* makeEdge({ published: failsAtCustomerContext });
+      expect((yield* edge.get(shopA)).status).toBe(503);
+      const [record] = annotationsOf(edge.logs, 'Commerce storefront request');
+      expect(record).toMatchObject({
+        failedOwner: 'commerce-customer-context',
+        outcomeClass: 'owner_unavailable',
+        outcomeCode: 'AUTHORIZATION_UNAVAILABLE',
+        ownerCapability: marketRead,
+        ownersCalled: ['storefront-registry', 'commerce-customer-context'],
+      });
+    }),
+  );
+
+  it.effect('names the first owner when the Shell cannot issue its credential, not the last declared one', () =>
+    Effect.gen(function* registryFailed() {
+      const edge = yield* makeEdge({ published: failsAtCustomerContext });
+      edge.owners.refuse(json(503, { status: 503, title: 'unavailable' }));
+      expect((yield* edge.get(shopA)).status).toBe(503);
+      const [record] = annotationsOf(edge.logs, 'Commerce storefront request');
+      expect(record).toMatchObject({
+        failedOwner: 'storefront-registry',
+        ownerCapability: registryRead,
+        ownersCalled: ['storefront-registry'],
+      });
+    }),
+  );
+
+  it.effect('names Storefront Registry when its own answer ends the request', () =>
+    Effect.gen(function* registryAnswered() {
+      const edge = yield* makeEdge({ published: failsAtCustomerContext });
+      edge.owners.answerRegistry(json(503, { status: 503, title: 'unavailable' }));
+      expect((yield* edge.get(shopA)).status).toBe(503);
+      const [record] = annotationsOf(edge.logs, 'Commerce storefront request');
+      expect(record).toMatchObject({
+        failedOwner: 'storefront-registry',
+        outcomeClass: 'owner_unavailable',
+        ownerCapability: registryRead,
+        ownersCalled: ['storefront-registry'],
+      });
+    }),
+  );
+
+  it.effect('names no owner for a refusal the edge decides, but still the owners it had called', () =>
+    Effect.gen(function* edgeRefusal() {
+      const edge = yield* makeEdge({
+        published: (channel) =>
+          channel
+            .delegate('commerce-customer-context')
+            .pipe(Effect.andThen(channel.refuse({ code: 'REQUEST_INVALID' }))),
+      });
+      expect((yield* edge.get(shopA)).status).toBe(400);
+      const [record] = annotationsOf(edge.logs, 'Commerce storefront request');
+      expect(record).toMatchObject({
+        outcomeCode: 'REQUEST_INVALID',
+        ownersCalled: ['storefront-registry', 'commerce-customer-context'],
+      });
+      expect(record?.['failedOwner']).toBeUndefined();
+      expect(record?.['ownerCapability']).toBeUndefined();
+    }),
+  );
+});
+
+describe('Commerce Storefront defect record', () => {
+  it.effect('records a thrown defect as the internal problem, with the owners called and none named as failed', () =>
+    Effect.gen(function* thrownDefect() {
+      const edge = yield* makeEdge({
+        published: (channel) =>
+          channel
+            .delegate('commerce-customer-context')
+            .pipe(Effect.andThen(Effect.die(new TypeError('person-secret')))),
+      });
+      const answered = yield* edge.get(shopA);
+      expect(answered.status).toBe(500);
+      expect(JSON.parse(answered.text)).toMatchObject({ code: 'INTERNAL_ERROR' });
+      expect(answered.text).not.toContain('person-secret');
+      const [record] = annotationsOf(edge.logs, 'Commerce storefront request');
+      expect(record).toMatchObject({
+        outcomeClass: 'defect',
+        outcomeCode: 'INTERNAL_ERROR',
+        ownersCalled: ['storefront-registry', 'commerce-customer-context'],
+        routeKey: 'context.read',
+        status: 500,
+      });
+      expect(record?.['failedOwner']).toBeUndefined();
+      expect(JSON.stringify(edge.logs)).not.toContain('person-secret');
+    }),
+  );
+});
+
+describe('Commerce Storefront request log', () => {
+  it.effect('leaves the concrete URL path out of the platform log: the request record names the route key', () =>
+    Effect.gen(function* routeKeyOnly() {
+      const edge = yield* makeEdge({ serverSpan: true });
+      expect((yield* edge.get(shopA)).status).toBe(200);
+      expect(edge.logs.map(({ message }) => message)).not.toContain('Sent HTTP response');
+      expect(JSON.stringify(edge.logs)).not.toContain('http.url');
+      expect(annotationsOf(edge.logs, 'Commerce storefront request')).toMatchObject([{ routeKey: 'context.read' }]);
+    }),
+  );
+
+  it.effect('leaves it out of the platform log of a refused request too', () =>
+    Effect.gen(function* refusedRoute() {
+      const edge = yield* makeEdge({ serverSpan: true });
+      expect((yield* edge.get(shopA, { token: 'not-a-token' })).status).toBe(401);
+      expect(JSON.stringify(edge.logs)).not.toContain('http.url');
     }),
   );
 });
