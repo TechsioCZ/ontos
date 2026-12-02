@@ -56,7 +56,7 @@ or format (#1415).
 | Business context (Seller, Channel, Market)              | Published                                                    |
 | Product list and detail                                 | Published for anonymous `B2C` visitors only                  |
 | Product browsing of a signed-in customer                | Not published; visibility for it is undecided                |
-| Display price (before Tax, no Quotation)                | Routes published; no amount resolvable yet (#895); no `B2B`  |
+| Display price (before Tax, no Quotation)                | Routes published, `B2C` only; owner gate #895 open; no `B2B` |
 | Guest Quotation                                         | Not published                                                |
 | Availability                                            | On Product detail, on request; production is `INDETERMINATE` |
 | Content and media                                       | Not published; no owner contract is consumed (#1460, #1462)  |

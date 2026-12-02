@@ -1,19 +1,21 @@
 ---
-status: accepted
+status: proposed
 ---
 
 # ADR-0034: Shell may delegate a signed-in shop customer once, over reviewed owner pairs
 
-Accepted for [D24 / #1412](https://github.com/TechsioCZ/ontos/issues/1412), and reduced on 2 December
-2026, at the Product Owner's instruction, to the one use a published route has: the signed-in customer's
-own display price ([ADR-0035](0035-display-price-before-a-cart.md)). The pairs built for the customer's own
-Consent and for the Retail payment-term preference left with the routes that needed them; that code is kept
-on the local branch `d24/customer-delegation`. The rule was reviewed on 2 December 2026 against its code
-(`gateway-delegation-external-session.ts`) and by an independent agent review of the whole branch; it matches:
-the pairs are fixed in code and checked against the installed catalog, only a single-hop customer assertion is
-relayed, the opt-in is per Tenant and destination, and every missing fact is refused. **No person has reviewed
-it: a Product Owner security review of the Pricing relay is required before it is released**, and the residual
-risks below are open until then. Refines [ADR-0033](0033-commerce-storefront-api-edge.md) and
+Proposed for [D24 / #1412](https://github.com/TechsioCZ/ontos/issues/1412), and reduced on 2 December
+2026, at the user's instruction ("move out", an answer to the extras question; no Product Owner approval is
+on record), to the one use a published route has: the signed-in customer's own display price
+([ADR-0035](0035-display-price-before-a-cart.md)). The pairs built for the customer's own Consent and for the
+Retail payment-term preference left with the routes that needed them; that code is kept on the local branch
+`d24/customer-delegation`. The rule was checked on 2 December 2026 against its code
+(`gateway-delegation-external-session.ts`) by an agent, and by an independent agent review of the whole
+branch; it matches: the pairs are fixed in code and checked against the installed catalog, only a single-hop
+customer assertion is relayed, the opt-in is per Tenant and destination, and every missing fact is refused.
+**No person has reviewed it. A Product Owner security review of the Pricing relay is required before it is
+released**, and the residual risks below are open until then; the relay stays off until that review is
+recorded with a name, a date and a source. Refines [ADR-0033](0033-commerce-storefront-api-edge.md) and
 [ADR-0014](0014-authenticated-principal-session.md); it replaces neither. Mechanics:
 [Commerce Storefront API](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#delegating-a-signed-in-customer).
 

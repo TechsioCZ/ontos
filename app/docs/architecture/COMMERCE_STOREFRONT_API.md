@@ -276,8 +276,8 @@ subject. A relayed customer is different: see
 
 ## Request admission
 
-_Implemented_: all steps. A public route refuses a presented customer session as
-`CUSTOMER_SESSION_INVALID`; a customer route refuses a missing one.
+_Implemented_: all steps. A public route ignores a presented customer session: it neither verifies nor
+refuses it and answers as it does when none is presented. A customer route refuses a missing one.
 
 1. Match a published route; anything else is 404 with no downstream call.
 2. Enforce header and body size (the server drops, unread, every body but a bounded JSON one of a
@@ -292,7 +292,7 @@ _Implemented_: all steps. A public route refuses a presented customer session as
 4. Call Storefront Registry Current application as the storefront workload with the token's
    `storefrontAppId` and Tenant. `CURRENT` continues; `NOT_FOUND`, `NOT_CURRENT` and
    `CHANNEL_NOT_ALLOWED` are 403; `UNVERIFIABLE` and `UNAVAILABLE` are 503.
-5. If `Ontos-Customer-Session` is present, verify it, whatever the route.
+5. On a customer route, verify `Ontos-Customer-Session`. A public route does not look at it.
 
 An expired session is `CUSTOMER_SESSION_INVALID` too. The portal realm's provider answers an expired
 session like an unknown one and removes it, so the realm reports no session.
@@ -553,8 +553,8 @@ evidence, and is not an owner-verified Guest. Owner-protected anonymous operatio
 until an owner-backed Guest reader exists (#895, #1419).
 
 Public product routes answer the public visibility context, stated as `visibilityContext: "PUBLIC"`.
-Like every public route they refuse a presented customer session; customer-specific Assortment is not
-published in v1.
+Like every public route they ignore a presented customer session (it neither changes the answer nor
+is refused); customer-specific Assortment is not published in v1.
 
 ### Anonymous Product list and detail
 
@@ -591,7 +591,8 @@ the `PRODUCT_TRANSLATION_MISSING` notice; no other language is substituted.
 - **Detail**: Assortment first (`storefront-product-visibility`), Catalog only for a disclosable
   Product. A hidden, absent, draft or retired Product answers the same 404
   `PRODUCT_NOT_FOUND_OR_VISIBLE`.
-- **Page filling.** The edge's own design, pending product owner confirmation
+- **Page filling.** The edge's own design, changed on 2 December 2026 by decision AD-5 to complete-or-error and not
+  confirmed by the product owner
   ([ADR-0033](../../../docs/adr/0033-commerce-storefront-api-edge.md#open-domain-decisions)). A page
   lists up to `limit` visible Products and carries `nextCursor` only when the edge found at least one
   more; the next page starts after the last listed one. No `nextCursor` means the end of the visible
@@ -813,19 +814,35 @@ without them gets `INDETERMINATE`.
 
 ## Price
 
-_The routes are implemented; no amount can be resolved yet_
-([ADR-0035](../../../docs/adr/0035-display-price-before-a-cart.md),
+_Implemented_ ([ADR-0035](../../../docs/adr/0035-display-price-before-a-cart.md),
 [#895](https://github.com/TechsioCZ/ontos/issues/895)). Display on `B2C` only. A price is no Quotation,
 reserves and commits nothing and is never an input to an Order. It needs no Cart, login or Guest
-session.
+session. An amount is answered only while Pricing holds a Current decision for a Catalog meaning that
+states a finite validity ([Catalog's validity lease](#catalogs-validity-lease)).
 
-**What is missing for an amount.** A Variant that has a Current price is answered `INDETERMINATE`
-(`PRICE_TEMPORARILY_UNAVAILABLE`). A Variant without one is Pricing's own `NO_PRICE`.
+### Catalog's validity lease
 
-| Missing                                                                                                                                                                                                                                                                        | Owner            |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------- |
-| Catalog's pricing-purpose equivalence needs a finite validity window (`verticals/catalog/src/api/pricing-purpose-equivalence.read.ts`, `finiteCurrentInterval`), and Pricing asks it for every priced line.                                                                    | Catalog, Pricing |
-| Catalog states a window only for a configured selection with a scheduled Configuration successor (`verticals/catalog/src/persistence/catalog-selection-current-basis.ts`, `withScheduledConfigurationBoundary`). A plain Variant, which is what the storefront asks, has none. | Catalog          |
+_Implemented_ (`verticals/catalog/src/api/pricing-purpose-equivalence.read.ts`, `finiteCurrentInterval`).
+This is a rule of Catalog's owner contract, recorded here because Catalog has no document of its own for
+it; the contract schema is `@app/catalog-selection-contracts/pricing-purpose-equivalence`. Pricing asks
+Catalog's pricing-purpose equivalence for every priced line and needs a finite validity window for it.
+Catalog states a window of its own only for a configured selection with a scheduled Configuration
+successor (`verticals/catalog/src/persistence/catalog-selection-current-basis.ts`,
+`withScheduledConfigurationBoundary`). For every other exact selection, a plain Variant being what the
+storefront asks, Catalog states a **lease**: a validity that ends 5 to 10 minutes after the instant it
+assessed the meaning, on a fixed five-minute grid, so that two reads of the same meaning state the same
+end.
+
+- **For every consumer.** The lease applies to every read of the pricing-purpose equivalence, not only the
+  display price, and it is not limited to a display-only request. Pricing's owner final fence still
+  replays Catalog before a decision is published; anything that trusts the stated end alone is not
+  protected by it.
+- **A decision of the user** (2 December 2026, chat): keep the lease and record it in Catalog's contract.
+  No Catalog owner has reviewed it. **The Catalog owner must review it before release**; until then it is
+  a proposed rule, and a Cart or Quotation must not use this read without that review
+  ([ADR-0035](../../../docs/adr/0035-display-price-before-a-cart.md#consequences-and-residual-risk)).
+- **Narrowing it** would need a display-only flag through Pricing's decision request, the Catalog read
+  and their contracts.
 
 | Route                                                                                                    | Route key                   | Who                       |
 | -------------------------------------------------------------------------------------------------------- | --------------------------- | ------------------------- |
@@ -1008,6 +1025,14 @@ unconfirmed-commit result. Reads may be retried only for a retryable outcome ins
 Managed keys have no provider rate limit (`apps/shell-super-app/api/auth/api-key-service.ts:250`).
 Numbers are set from measurement before release. Token endpoint limits are Shell's, above.
 
+**Missing configuration.** A missing or unusable deployment value (a route's entry of
+`ONTOS_STOREFRONT_ROUTE_LIMITS`, the module credential, the Shell gateway URL, the Commerce Portal URL or a
+client limit) answers 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE` (a `proposed` code), not
+`AUTHORIZATION_UNAVAILABLE`, which means an authority could not be asked. The limits of a route are read with
+that request, so a missing or unusable entry fails only the route it belongs to; another route, Product
+reads included, keeps serving. A missing or unparsable `ONTOS_STOREFRONT_ROUTE_LIMITS` document, and the two
+client-wide limits below, fail every route.
+
 ### Request rate per client
 
 _Implemented_ (`api/ingress/channel-concurrency.ts`).
@@ -1015,8 +1040,8 @@ _Implemented_ (`api/ingress/channel-concurrency.ts`).
 - **Limit.** `ONTOS_STOREFRONT_REQUEST_RATE_PER_CLIENT` is optional JSON
   `{ "requests": n, "windowSeconds": s }` and defaults to 300 requests in 5 seconds. It is a token
   bucket: a client may send `requests` at once and gets them back evenly over the window. A stated
-  value that is not usable answers every route 503. There is no unlimited value. One value applies to
-  every client; no client has its own.
+  value that is not usable answers every route 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE`, because the value
+  is client-wide. There is no unlimited value. One value applies to every client; no client has its own.
 - **Client.** As for requests in flight, below: the Tenant and Storefront Application of the verified
   access token. All visitors of a storefront share its allowance. Revocation is decided at Shell,
   after the request was counted, so a revoked but unexpired token still spends it. A request without
@@ -1042,7 +1067,8 @@ _Implemented_ (`api/ingress/channel-concurrency.ts`). The product owner chose to
 edge, per instance, rather than in deployment ingress.
 
 - **Limit.** `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT` is optional and defaults to 32. A stated
-  value that is not a positive whole number answers every route 503. There is no unlimited value.
+  value that is not a positive whole number answers every route 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE`,
+  because the value is client-wide. There is no unlimited value.
 - **Client.** The Tenant and Storefront Application of the verified access token. Its Principals,
   Selling Legal Entities, Channels and routes share one allowance; nothing else the caller states
   changes it. A request without a valid token takes no slot and is answered 401 even while a client
