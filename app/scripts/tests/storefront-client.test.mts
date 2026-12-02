@@ -59,6 +59,8 @@ describe('storefront client operator arguments', () => {
         { ...register, storefrontAppId: 'Shop CZ' },
         { ...register, shellOrigin: 'https://shell.example.test/api' },
         { ...register, shellOrigin: 'ftp://shell.example.test' },
+        { ...register, shellOrigin: 'http://shell.example.test' },
+        { ...register, shellOrigin: 'http://localhost.example.test' },
         { ...register, reason: '   ' },
         { ...register, reason: 'line one\nline two' },
         { ...register, reason: 'r'.repeat(501) },
@@ -71,6 +73,15 @@ describe('storefront client operator arguments', () => {
         { ...revoke, shellOrigin: 'not a url' },
       ]) {
         expect(Schema.is(StorefrontClientCommandError)(yield* Effect.flip(decodeRevokeArguments(invalid)))).toBe(true);
+      }
+    }),
+  );
+
+  it.effect('sends the operator key in clear text only to a loopback Shell', () =>
+    Effect.gen(function* loopback() {
+      for (const loopbackOrigin of ['http://localhost:3000', 'http://127.0.0.1:3000', 'http://[::1]:3000']) {
+        const decoded = yield* decodeRegisterArguments({ ...register, shellOrigin: loopbackOrigin });
+        expect(decoded.shellOrigin.protocol).toBe('http:');
       }
     }),
   );
