@@ -253,8 +253,15 @@ export const reserveFencedRetirement = Effect.fn('PaymentTermRetirement.reserveF
   const resourceIds = input.equivalentPaymentTermRefs.map(({ resourceId }) => resourceId);
   yield* Effect.forEach(
     yield* ledger.value.releasable(scope.tenantId, key, resourceIds),
+    // The owner holds a reservation under the scope that made it: another company's attempt cannot release it.
     ([earlierKey, earlier]) =>
-      releaseEntry(authority, earlier).pipe(Effect.andThen(ledger.value.forget(earlierKey, earlier))),
+      (earlier.attemptScope === scope
+        ? Effect.succeed(authority)
+        : customerPaymentTermRetirementAuthorityFromEnvironment(earlier.attemptScope)
+      ).pipe(
+        Effect.flatMap((owner) => releaseEntry(owner, earlier)),
+        Effect.andThen(ledger.value.forget(earlierKey, earlier)),
+      ),
     { concurrency: 1, discard: true },
   ).pipe(
     Effect.catchTag('PaymentTermRetirementReservationUnavailable', () =>
