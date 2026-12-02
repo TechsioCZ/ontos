@@ -132,8 +132,8 @@ references; `pnpm env:local:ensure` writes local defaults.
    Assortment and Catalog admit; no grant or membership is needed.
 4. **Data.** A Current B2C application, an eligible Market associated with it, Catalog-ready Products
    and, for the selling company, canonical Assortment visibility rules with at least one ALLOW.
-   Without an applicable rule both routes answer 503. Staff publish them as
-   [below](#staff-publish-and-revoke-visibility-rules).
+   Without an applicable rule both routes answer 503. How rules are published is outside D24
+   ([above](#visibility-rules)).
 
 ## Availability on Product detail
 
@@ -189,100 +189,13 @@ customer ([design](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#price)
    [Pricing relay](#display-price-pricing-to-customer-context-catalog-and-market-catalog), after its
    security review. Without it the signed-in route answers without a Pricing decision.
 
-## Staff: publish and revoke visibility rules
+## Visibility rules
 
-A staff person does these steps over HTTP; there is no screen for them. "Shop" below means the
-selling company's `B2C` channel across **all** its storefronts. Meaning and limits:
-[design](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#staff-administration-of-visibility-rules).
-
-### Permissions
-
-The Tenant needs `commerce.assortment` and `commerce.catalog` active, and Assortment needs its module
-credential, its binding and `ONTOS_SHELL_GATEWAY_BASE_URL` (Product and Category rules ask Catalog
-through Shell). Give the person two Role assignments in Access administration:
-
-| Assignment            | Capabilities                                                                                                                                                                                                                          |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Tenant context        | `commerce.assortment.rule.create`, `commerce.assortment.rule-revision.create`, `commerce.assortment.rule.retire`                                                                                                                       |
-| Tenant context        | `commerce.catalog.assortment-product-classification-batch-v1.read`, `commerce.catalog.assortment-category-existence-v1.read` (needed only to hide by Product or Category)                                                              |
-| Each selling company  | `commerce.assortment.applicability-binding.create`, `commerce.assortment.applicability-binding.end`, `commerce.assortment.applicability-binding.replace`, `commerce.assortment.configuration.read`                                       |
-| Each selling company  | the field groups `commerce.assortment.applicability-binding.customer-subject`, `commerce.assortment.applicability-binding.policy-detail`, `commerce.assortment.applicability-binding-replacement.customer-subject`, `commerce.assortment.applicability-binding-replacement.policy-detail` |
-
-An existing Tenant does not receive new capabilities by itself, also not through "Plný přístup",
-which covers what existed when it was granted. Adopt them in Novinky v oprávněních into a Role first,
-in particular the two Catalog reads, which are new in this release.
-
-### Calling
-
-1. Use the person's **own** API key (`POST /shell-super-app-api/auth/identity/api-keys/self` from
-   their signed-in session). A browser session cannot make Rule commands: its gateway assertion
-   carries the selected company, which they refuse.
-2. Before each request get a gateway context:
-   `POST /shell-super-app-api/auth/api-key/gateway-context` with header `x-api-key` and body
-   `{"audience":"assortment","compositionRevision":"<current>","legalEntityId":"<company>"}`. Omit
-   `legalEntityId` for Create Rule, Create Rule Revision and Retire Rule; state it for every Binding
-   command and read. `<current>` is the composition revision of the running release, the value
-   `ONTOS_GATEWAY_MODULE_BINDINGS` pins; no staff route lists it, so ask the operator. A stale one is 409.
-3. Send the request to `<Shell origin><apiBaseUrl of the context>` followed by
-   `/assortment/actions/<command>` or `/reads/configuration`, with `Authorization: Bearer <token>`,
-   `x-ontos-composition-revision: <compositionRevision of the context>`, an `x-correlation-id`,
-   `Content-Type: application/json` and, for a command, `Idempotency-Key`. Repeat the same key only
-   for the same intent.
-
-### Commands
-
-Every reference carries `moduleId`, `resourceType`, `resourceId` and `tenantId`. Every command body
-carries a `reason` and a `provenanceRef`. **Keep every reference a command answers: there is no list
-read**, so a lost reference cannot be found again over HTTP.
-
-| Intent                     | Command                                       | Body besides `reason` and `provenanceRef`                                                                                                                            |
-| -------------------------- | --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| State a rule               | `create-rule`                                 | `effect` (`ALLOW`/`DENY`), `purpose: "VISIBILITY"`, `selector`, a new `stableCode`                                                                                     |
-| Put it in force            | `create-applicability-binding`                | `audience: {"kind":"SHARED"}`, `commercialScope`, `effectiveFrom`, `ruleRevisionRef` (the answered `initialRuleRevisionRef`)                                           |
-| Take it out of force       | `end-applicability-binding`                   | `applicabilityBindingRef`, `effectiveAt`, `expectedBasisFingerprint`                                                                                                   |
-| Change what a rule says    | `create-rule-revision`                        | `stableRuleRef`, `expectedLatestRevision`, `effect`, `purpose`, `selector`                                                                                             |
-| Put the new Revision live  | `replace-applicability-binding`               | `existingBindingRef`, `expectedExistingBasisFingerprint`, `effectiveAt` and the equal `proposedEffectiveFrom`, `proposedAudience`, `proposedCommercialScope`, `proposedRuleRevisionRef` |
-| Close a rule to new use    | `retire-rule`                                 | `stableRuleRef`, `effectiveAt`, `expectedBasisFingerprint`                                                                                                             |
-
-- `selector` is `{"kind":"ALL"}`, `{"kind":"PRODUCT","productRef":{…}}`
-  (`commerce.catalog` / `commerce.catalog.product`) or `{"kind":"CATEGORY","categoryRef":{…}}`
-  (`commerce.catalog` / `commerce.catalog.product-category`).
-- `commercialScope` is exactly a `channelRef` (`commerce.channel` / `commerce.channel.channel`, id
-  `B2C`) and a `sellingLegalEntityRef` (`core.identity` / `core.identity.legal-entity`, the company
-  of the gateway context).
-- `expectedBasisFingerprint` is the `basisFingerprint` that `/reads/configuration` with body
-  `{"resource":{…}}` answers for that Binding or Rule. Read it just before the command.
-- Create, End and Replace Binding accept only an instant that is **not later than now**; nothing can
-  be scheduled. State a time slightly in the past if your clock may run ahead.
-- Retire Rule accepts a later `effectiveAt`, but the Rule takes no new Revision or Binding from the
-  moment the command commits, and there is no way to undo a retirement. State the current time.
-
-### What to expect
-
-1. "Show all": `create-rule` `ALLOW` `ALL`, then bind it. Until some `ALLOW` applies, both anonymous
-   Product routes answer 503.
-2. "Hide": `create-rule` `DENY` for a Product or Category, then bind it. "Unhide": **end that
-   Binding**.
-3. Retiring a Rule does **not** stop its Binding; the Product stays hidden or shown until the Binding
-   is ended. A retired Rule takes no new Revision or Binding and can no longer be read.
-4. A new Revision changes **nothing** until the Binding is replaced.
-5. Ending the last "allow" makes the Product routes answer 503, not an empty list.
-6. Two rules of equal specificity with opposite effects (for example `ALLOW` `ALL` and `DENY` `ALL`)
-   are both accepted and leave the Products undecided, so they are not listed. End one.
-7. An ended Binding can no longer be read.
-
-| Answer | Typical cause                                                                                                            |
-| ------ | ------------------------------------------------------------------------------------------------------------------------ |
-| 400    | A malformed body or header                                                                                               |
-| 403    | A missing capability, an unknown Product or Category, another company, or a record that is not Current                   |
-| 409    | `assortment_policy_stale_basis` (read again), `assortment_policy_lifecycle_conflict` (already ended, or a later instant), `assortment_policy_conflict` (retired Rule, used `stableCode`, later `effectiveFrom`) |
-| 503    | Catalog or another authority did not answer; retry with the same `Idempotency-Key`                                       |
-
-**Residual risk.** The policy Actions' permission, Current and audit controls apply to requests that
-go through them. The database routines that write policy do not: any holder of the shared runtime
-database login can call them for any Tenant. The repository is public; protect that login
-accordingly
-([design](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#residual-database-risk-of-the-policy-routines)).
+Staff administration of visibility rules is not part of D24 and is not published by this release (the
+product owner moved it out; the work is kept on the local branch `d24/assortment-policy-routines`).
+The Rule and Binding Actions are the ones `main` already has: they write the Assortment policy tables
+directly and no storefront document describes them. Visibility policy for a Tenant is therefore
+provisioned by the owner, not by this runbook.
 
 ## Deployment configuration (signed-in customer routes)
 
