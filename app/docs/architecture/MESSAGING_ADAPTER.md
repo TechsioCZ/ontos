@@ -132,7 +132,8 @@ asked for that slot and may not fill it.
   attempt and the original recipient, and asked again for each as the last question before anything
   is bound. A right withdrawn, an owner unreachable or an answer that names another Asset,
   recipient or attempt by then stops the whole message; only the link of that last answer is sent.
-  What changes after it is caught only when the recipient opens the link. It answers with the exact Core Media Asset (revision 1) and,
+  What changes after that is not detected before the call; a check when the link is opened is the
+  document owner's and is not proven. Each answer names the exact Core Media Asset (revision 1) and,
   for a link, one https link prepared for that attempt, and echoes the attempt and recipient it
   approved. An answer for another attempt is `DOCUMENT_OWNER_UNAVAILABLE` (unproven), for another
   recipient `DOCUMENT_RECIPIENT_MISMATCH` (proven); neither link is used. The echo is the owner's

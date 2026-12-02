@@ -74,10 +74,12 @@ import { approvedDraft, domainFor } from '../../verticals/communications/tests/s
  * Communications worker host process.
  *
  * REAL: the Communications production HTTP assembly (assertion redemption, workload gate, intake and relay Actions), the
- * worker host as its own Node process started from `src/worker-host/main.ts` bundled as the deployment bundles it (its own
- * composition admission, claim loop, production owner ports and Messaging Adapter, reading its configuration from its
- * environment), the Core outbox between them, and native PostgreSQL. The host claims whatever communications work the
- * environment's database holds, so every assertion names this run's Tenant, issuance, address or relay key.
+ * worker host (its own composition admission, claim loop, production owner ports and Messaging Adapter, reading its
+ * configuration from its environment) as its own Node process, the Core outbox between them, and native PostgreSQL. The
+ * host is started from `src/worker-host/main.ts` bundled here with a plain esbuild run, NOT the deployment's bundle
+ * (`scripts/materialize-outbox-worker.mjs`): it proves the host's source in its own process, not the deployed artifact or
+ * its packaging. The host claims whatever communications work the environment's database holds, so every assertion names
+ * this run's Tenant, issuance, address or relay key.
  *
  * LABELLED doubles and seeds, all on one loopback server: the Shell (it signs the assertion of the relay's key and answers
  * every delegated ask), Portal Auth's two Reads, Privacy's Read, and the provider's HTTP side (the bundle's `fetch` sends

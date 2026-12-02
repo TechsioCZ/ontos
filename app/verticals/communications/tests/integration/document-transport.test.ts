@@ -225,14 +225,15 @@ describe('a document message on the wire of the composed Messaging Adapter (#168
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
-  it.live('a lost provider answer leaves the document message unknown with one request and one owner question', () =>
+  it.live('a lost provider answer leaves the document message unknown with one request and one owner evaluation', () =>
     Effect.gen(function* unknown() {
       const { adapter, intentId, step, world } = yield* messageNaming({ provider: answerLost });
       yield* step();
       world.documents.assign('doc-1', assetRef('asset-9'));
       expect(kindOf(yield* step())).toBe('SKIPPED:RECONCILIATION_REQUIRED');
       expect(adapter.requests).toHaveLength(1);
-      expect(world.documents.asked).toHaveLength(1);
+      // the owner is asked twice in one evaluation: when the message is composed and as the last question before the call
+      expect(world.documents.asked).toHaveLength(2);
       expect(yield* pinnedAssets(world, intentId)).toEqual(['LINK:asset-1']);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
