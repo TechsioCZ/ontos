@@ -474,6 +474,8 @@ queues `message-handoff-requested` for the pre-handoff worker. It calls no owner
 is no second send path. Its principal can pass Core's gate of the owner Reads with its own key, and the
 module may act for it; every owner handler refuses both.
 
+The reconciliation gaps that remain (no provider lookup, no registered endpoint at Resend) are owned by #1605.
+
 The reconcile worker has no registered call, and its delivery comes from the ingest, from which the
 Shell issues none. It asks no owner. Where the history allows another attempt it asks the relay in the
 same way, and the pre-handoff worker evaluates the same intent with every Current gate and a new

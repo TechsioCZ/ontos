@@ -58,8 +58,9 @@ refusal must not be answered as `REJECTED`, which Communications reads as proven
 
 Only qualified observations end the doubt, through the one `ingest-provider-observation` Action. With
 Resend the only acquisition path D22 plans is its webhook: deliveries, the provider's own retries and an
-operator's manual replay. **No webhook route is mounted today** (#1651 to #1655, and the inbound
-boundary needs approval), so no Resend evidence reaches Communications yet. Obtaining evidence is never
+operator's manual replay. The webhook route is mounted (#1651 to #1655, approved), but nothing is registered
+at Resend yet and the ingress limits are the platform's to set, so no real Resend evidence reaches
+Communications until an operator registers the endpoint. Obtaining evidence is never
 a submission: the send endpoint is not used to look anything up, and reconciliation has no Messaging
 Adapter in its requirements.
 
@@ -85,8 +86,8 @@ The history Reads show it for as long as it is true, from the stored facts:
   original provider, account, environment, safe provider reference and last observation, with the failure
   class of a bounce or drop. No role holds this permission until its owner adopts it.
 
-What an operator may do: redrive a `dead` delivery and, once a webhook route exists, replay the event in
-Resend. Neither sends an unresolved message. There is no resend button and no way to mark an attempt as not accepted by hand.
+What an operator may do: redrive a `dead` delivery and replay the event in Resend through the mounted
+webhook route. Neither sends an unresolved message. There is no resend button and no way to mark an attempt as not accepted by hand.
 An Explicit Resend of an unresolved original is refused (`RESEND_ORIGINAL_EFFECT_UNKNOWN`). A new source
 occurrence is the source owner's own decision, never a recovery step.
 
