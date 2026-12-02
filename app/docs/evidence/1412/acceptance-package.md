@@ -1,6 +1,6 @@
 # D24 acceptance package — #1412 / #1427 (2 December 2026)
 
-**State: 23 of 30 matrix rows pass, 4 are accepted on a contract only (outside D24), 3 are partial, none is blocked or fails.** 1 of 15 sub-issues is fully met
+**State: 23 of 30 matrix rows pass and 7 are accepted on a contract only (outside D24); none is partial, blocked or fails.** 1 of 15 sub-issues is fully met
 (#1415, a decision); 14 are partial. Nothing is on `main`; the branch `feat/d24-commerce-storefront-api` is local, not
 pushed, with no pull request. Evidence: [acceptance](acceptance.md), [roll-ups](rollups.md), [handoff](handoff.md).
 
@@ -15,12 +15,6 @@ pushed, with no pull request. Evidence: [acceptance](acceptance.md), [roll-ups](
 - One independent security review of the whole diff: no cross-customer, cross-Tenant or cross-profile leak; nine
   findings recorded as open risks in the handoff.
 
-## Rows still open
-| Row | State | Owner | Exact unblock |
-|---|---|---|---|
-| RD-10, SEC-03 | partial | deployment | Deployment snapshot, load measurement, rate-limit values |
-| SEC-01 | partial | Core + deployment | Core change for storefront scope in the lookup; deployment |
-
 ## Before #1412 can be accepted
 1. A human security review of ADR-0034 and ADR-0035 and the open risks in the handoff.
 2. Product-owner approvals: handoff questions still open (business-customer visibility, public `REJECTED` answer,
@@ -33,6 +27,8 @@ pushed, with no pull request. Evidence: [acceptance](acceptance.md), [roll-ups](
 |---|---|---|
 | RD-05 | #874, Catalog, Assortment | `@app/availability-contracts` consumer contract; owner ports `AvailabilityCatalogOwner`, `AvailabilityAssortmentOwner` |
 | RD-07 | D23_CONTENT (#1448, `feat/d23-content`) | `product-content.ts` (draft) |
+| RD-10, SEC-03 | Operator of the first deployment | `deployment-and-core-contracts.md` |
+| SEC-01 | Core | `deployment-and-core-contracts.md` |
 | ACT-06, SEC-02 | D22 (#1405, `feat/d22-messaging-adapter`), D21 (#326) | `counterparty-invitation.ts` (draft) |
 
 ## Contract drafts for D22 and D23 (not published)
