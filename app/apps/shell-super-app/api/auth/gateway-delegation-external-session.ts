@@ -36,18 +36,6 @@ const PRICING = { appId: 'pricing', moduleId: 'commerce.pricing' } as const;
 
 /** The only owner pairs a customer may be relayed over. Reviewed code, never deployment configuration. */
 const CUSTOMER_DELEGATION_PAIRS = [
-  {
-    destination: { appId: 'payment-term-catalog', moduleId: 'payment.term-catalog' },
-    source: CUSTOMER_CONTEXT,
-  },
-  {
-    destination: CUSTOMER_CONTEXT,
-    source: { appId: 'privacy', moduleId: 'privacy.core' },
-  },
-  {
-    destination: { appId: 'party-registry', moduleId: 'party.registry' },
-    source: { appId: 'privacy', moduleId: 'privacy.core' },
-  },
   // A signed-in customer's own display price (ADR-0035): the owners one Pricing decision asks, and no other.
   {
     destination: CUSTOMER_CONTEXT,

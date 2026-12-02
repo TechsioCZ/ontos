@@ -4,7 +4,6 @@ import { expect, it } from 'effect-rstest';
 
 import { StorefrontCounterpartyPaymentTermsReadResponseSchema } from '../../../../packages/commerce-storefront-api-contracts/src/counterparty-payment-terms.ts';
 import { StorefrontRetailPaymentTermsReadResponseSchema } from '../../../../packages/commerce-storefront-api-contracts/src/retail-payment-terms.ts';
-import { CurrentPaymentTermsResponseSchema } from '../../../../packages/payment-term-catalog-contracts/src/apis/current-payment-terms.ts';
 import { GatewayContextResponseSchema } from '../../../../packages/shared-contracts/src/gateway-context.ts';
 import { CreatePaymentTermResultSchema } from '../../../../verticals/payment-term-catalog/shared/actions/create-payment-term.ts';
 import { makeCommerceExternalIdentityDeployment } from '../../api/auth/commerce-external-identity-deployment.ts';
@@ -53,21 +52,16 @@ import {
  * Shell, the edge, Customer Context and Payment Term Catalog. Payment terms and the Counterparty's entitlement are made
  * by staff through the owners' own Actions.
  *
- * No owner operation grants a Retail profile a payment term. The relay of a signed-in customer from Customer Context to
- * the catalog is therefore proven with the one Customer Context Action a customer can be permitted that asks the catalog,
- * the Counterparty change, which the edge does not publish.
+ * No owner operation grants a Retail profile a payment term. No customer is relayed to the catalog: the edge asks it as
+ * the storefront workload.
  */
 
 const B2B_APP = 'shop-b2b';
 const { apiPrefix } = shellAuthenticationApiContract;
-const namespace = 'ontos.commerce.portal.better-auth.v1';
 const activeFrom = '2026-01-01T00:00:00.000Z';
 
 const TokenSchema = Schema.fromJsonString(GatewayContextResponseSchema);
-const RelayedSchema = Schema.fromJsonString(Schema.Struct({ token: Schema.String }));
-const SessionSchema = Schema.Struct({ session_id: Schema.String, user_id: Schema.String });
 const CreatedSchema = Schema.fromJsonString(Schema.toEncoded(CreatePaymentTermResultSchema));
-const CatalogSchema = Schema.fromJsonString(Schema.toEncoded(CurrentPaymentTermsResponseSchema));
 const ChangedSchema = Schema.fromJsonString(
   Schema.Struct({ changed: Schema.Boolean, state: Schema.Struct({ revision: Schema.Number }) }),
 );
@@ -127,13 +121,6 @@ const staffCommand = Effect.fn(function* staffCommand(
   });
   const { apiBaseUrl, token } = yield* decoded(world, context, TokenSchema);
   return yield* act(world, `${world.shellOrigin}${apiBaseUrl}${path}`, token, body);
-});
-
-const paymentTermRef = (world: World, resourceId: string) => ({
-  moduleId: 'payment.term-catalog',
-  resourceId,
-  resourceType: 'payment.term-catalog.payment-term',
-  tenantId: world.tenantA,
 });
 
 const counterpartyChange = (
@@ -314,130 +301,11 @@ const readsRetailTerms = Effect.fn(function* readsRetailTerms(world: World) {
   );
 });
 
-/** The customer's own first hop for Customer Context, exactly as the storefront edge asks the Shell for it. */
-const customerAssertion = Effect.fn(function* customerAssertion(
-  world: World,
-  input: { readonly authBindingId: string; readonly bearer: string; readonly cookie: string },
-) {
-  const [row] = yield* world.accessCase.admin
-    .unsafe(
-      `select s.id as session_id, s.user_id from core.principal_auth_bindings b
-       join commerce_auth.session s on s.user_id = b.provider_subject_id
-       where b.principal_auth_binding_id = '${input.authBindingId}'
-       order by s.created_at desc limit 1`,
-    )
-    .pipe(Effect.orDie);
-  const session = Schema.decodeUnknownSync(SessionSchema)(row);
-  const answer = yield* send(`${world.shellOrigin}${apiPrefix}/auth/identity/external/gateway-context`, {
-    body: JSON.stringify({
-      audience: customerContext,
-      authenticationNamespaceId: namespace,
-      authenticationRef: `better-auth-session:${namespace}:${session.session_id}`,
-      channelClient: input.bearer,
-      compositionRevision: world.compositionRevision,
-      legalEntityId: world.companyA,
-      providerSubjectId: session.user_id,
-      sessionCredential: input.cookie,
-      subjectType: 'user',
-    }),
-    headers: {
-      'content-type': 'application/json',
-      'x-api-key': world.edgeModule.secret,
-      'x-correlation-id': storefrontCorrelationId,
-    },
-    method: 'POST',
-  });
-  return yield* decoded(world, answer, TokenSchema);
-});
-
-/** What the Shell answers when Customer Context asks to relay the customer on to the catalog. */
-const relay = Effect.fn(function* relay(world: World, assertion: string) {
-  return yield* send(`${world.shellOrigin}${apiPrefix}/auth/delegated/gateway-context`, {
-    body: JSON.stringify({
-      audience: paymentTermCatalog,
-      compositionRevision: world.compositionRevision,
-      exchangeId: yield* uuid,
-      legalEntityScope: 'subject',
-      subject: { _tag: 'Assertion', sourceAssertion: assertion },
-    }),
-    headers: {
-      'content-type': 'application/json',
-      'x-api-key': world.customerModule.secret,
-      'x-correlation-id': storefrontCorrelationId,
-    },
-    method: 'POST',
-  });
-});
-
-const revalidationKey = (world: World, enabled: boolean) =>
-  world.sql(`update auth.apikey set enabled = ${String(enabled)} where id = '${world.revalidator.providerKeyId}'`);
-
-/**
- * A signed-in customer's Customer Context Action asks the catalog over the relay, after the Shell rechecks the login;
- * the relayed context reaches the Current catalog read and no catalog Action.
- */
-const relaysTheCustomerToTheCatalog = Effect.fn(function* relaysTheCustomer(
-  world: World,
-  session: { readonly bearer: string; readonly cookie: string },
-  { held, representative }: Counterparties,
-  { immediateId, netId }: Terms,
-) {
-  const first = yield* customerAssertion(world, { authBindingId: representative.authBindingId, ...session });
-  const change = counterpartyChange(world, held, 2, [
-    {
-      _tag: 'SET_PREFERENCE',
-      effectiveFrom: yield* databaseNow(world),
-      paymentTermRef: paymentTermRef(world, immediateId),
-    },
-  ]);
-  const url = (apiBaseUrl: string) =>
-    `${world.shellOrigin}${apiBaseUrl}/commerce-customer-context/actions/change-customer-payment-terms`;
-
-  // The login cannot be rechecked: the Action asks the catalog nothing and changes nothing.
-  yield* revalidationKey(world, false);
-  const refused = yield* act(world, url(first.apiBaseUrl), first.token, change);
-  yield* expectStatus(world, refused, 503);
-  yield* revalidationKey(world, true);
-
-  const again = yield* customerAssertion(world, { authBindingId: representative.authBindingId, ...session });
-  const accepted = yield* act(world, url(again.apiBaseUrl), again.token, change);
-  expect(yield* decoded(world, accepted, ChangedSchema)).toStrictEqual({ changed: true, state: { revision: 3 } });
-
-  const source = yield* customerAssertion(world, { authBindingId: representative.authBindingId, ...session });
-  const { token } = yield* decoded(world, yield* relay(world, source.token), RelayedSchema);
-  const catalogOrigin = world.processes.get(paymentTermCatalog)?.origin ?? '';
-  const catalogCall = (path: string, bearer: string, body: Schema.JsonObject) =>
-    act(world, `${catalogOrigin}/payment-term-catalog-api${path}`, bearer, body);
-  const current = yield* catalogCall('/reads/current-payment-terms', token, {
-    at: yield* databaseNow(world),
-    limit: 1,
-    references: [{ paymentTermRef: paymentTermRef(world, netId) }],
-  });
-  const { referenceOutcomes } = yield* decoded(world, current, CatalogSchema);
-  expect(referenceOutcomes.map(({ kind }) => kind)).toStrictEqual(['USABLE']);
-
-  const second = yield* customerAssertion(world, { authBindingId: representative.authBindingId, ...session });
-  const relayed = yield* decoded(world, yield* relay(world, second.token), RelayedSchema);
-  const written = yield* catalogCall('/payment-term-catalog/actions/create-payment-term', relayed.token, {
-    activeFrom,
-    code: 'CUSTOMER_TERM',
-    description: 'A customer cannot author a payment term',
-    name: 'Customer term',
-    reason: 'D24 payment terms proof',
-    semantics: { calculationRuleVersion: 2, calendarRule: 'NOT_APPLICABLE', kind: 'IMMEDIATE' },
-  });
-  yield* expectStatus(world, written, 403);
-
-  yield* revalidationKey(world, false);
-  const third = yield* customerAssertion(world, { authBindingId: representative.authBindingId, ...session });
-  yield* expectStatus(world, yield* relay(world, third.token), 403);
-});
-
 it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 seconds' })(
   'payment terms on the Commerce Storefront API',
   (suite) => {
     suite.effect(
-      'reads the signed-in customer’s terms and relays only to the Current catalog read',
+      'reads the signed-in customer’s terms',
       () =>
         withAccessAdminCase((accessCase) =>
           Effect.scoped(
@@ -474,7 +342,6 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
               const staffPrincipalId = accessCase.ids.get('member')?.principalId ?? '';
               const { secret } = yield* world.bindKey(staffPrincipalId, world.tenantA);
               remember(ledger, 'staff key', secret);
-              remember(ledger, 'revalidation key', world.revalidator.secret);
               yield* accessCase.assignRole({
                 capabilityKeys: [
                   'commerce.customer-context.customer-payment-terms.change',
@@ -501,7 +368,6 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
                 200,
               );
               // Last: it changes the preference and leaves the revalidation key disabled.
-              yield* relaysTheCustomerToTheCatalog(world, session, counterparties, terms);
               const logs = yield* logsOf(world, shellLog);
               expectServedReads(logs, correlationId, [
                 { readKey: 'commerce.storefront-registry.api.current-storefront-application', unit: registry },
@@ -514,7 +380,6 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
               keepsSecretsOutOfLogs(ledger, logs, [edge, registry, customerContext, paymentTermCatalog, 'shell']);
 
               // The catalog is gone: terms it named just before are not served from anywhere else.
-              yield* revalidationKey(world, true);
               yield* world.processes.get(paymentTermCatalog)?.child.kill().pipe(Effect.orDie) ?? Effect.void;
               const gone = yield* world.storefrontCall({ ...session, channel: 'B2B', path });
               yield* expectProblem(world, gone, 503, 'CUSTOMER_DATA_UNAVAILABLE');

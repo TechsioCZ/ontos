@@ -326,7 +326,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
                   makeInstalledModuleCatalogLoader,
                   makeShellAuthenticationApiRuntime,
                 },
-                { customerDelegation: true, paymentTerms: true, routeDeadlineMillis: 60_000 },
+                { paymentTerms: true, routeDeadlineMillis: 60_000 },
               );
               yield* refusesEveryPublishedRoute(world);
             }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),

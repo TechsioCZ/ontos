@@ -103,8 +103,6 @@ export const marketCatalog = 'commerce-market-catalog';
 export const catalog = 'catalog';
 export const assortment = 'assortment';
 export const paymentTermCatalog = 'payment-term-catalog';
-export const privacy = 'privacy';
-export const partyRegistry = 'party-registry';
 export const inventory = 'inventory';
 export const availability = 'availability';
 export const pricing = 'pricing';
@@ -113,10 +111,8 @@ export type Unit =
   | (typeof owners)[number]
   | typeof availability
   | typeof inventory
-  | typeof partyRegistry
   | typeof paymentTermCatalog
-  | typeof pricing
-  | typeof privacy;
+  | typeof pricing;
 const prefixes = {
   [assortment]: '/assortment-api',
   [availability]: '/availability-api',
@@ -125,10 +121,8 @@ const prefixes = {
   [edge]: '/commerce-storefront-api-api',
   [inventory]: '/inventory-api',
   [marketCatalog]: '/commerce-market-catalog-api',
-  [partyRegistry]: '/party-registry-api',
   [paymentTermCatalog]: '/payment-term-catalog-api',
   [pricing]: '/pricing-api',
-  [privacy]: '/privacy-api',
   [registry]: '/storefront-registry-api',
 } as const;
 const moduleKeys = [
@@ -275,12 +269,7 @@ export interface WorldOptions {
    */
   readonly additionalStorefronts?: readonly ConfiguredStorefront[];
   readonly availability?: AvailabilityOption;
-  /** The operator's setup for relaying a signed-in customer from Privacy: its release, enrolment and grants. */
-  readonly customerDelegation?: boolean;
-  /**
-   * Payment Term Catalog as a real process, and the operator's grant that lets the Shell relay a signed-in customer
-   * from Customer Context to it.
-   */
+  /** Payment Term Catalog as a real process, which the edge asks as the storefront workload. */
   readonly paymentTerms?: boolean;
   readonly pricing?: PricingOption;
   /** The deadline of every route, for a suite whose proof is not about time and must hold on a loaded machine. */
@@ -318,50 +307,35 @@ interface ConfiguredStorefront {
 
 const revalidation = 'delegation-revalidate';
 
-/** What differs with that setup: the releases the Shell relays between, which need no process, and their grants. */
-const delegationSetupOf = (input: {
-  readonly privacyModule: { readonly providerKeyId: string };
-  readonly relays: boolean;
-  readonly revalidator: { readonly principalId: string; readonly tenantId: string };
-  readonly storefrontPrincipalId: string;
-}) => {
-  const { privacyModule, relays, revalidator, storefrontPrincipalId } = input;
-  if (!relays) {
-    return { grants: [], installedApps: [...owners], moduleKeys, relayingModules: [], verifiers: [] };
-  }
-  const { principalId, tenantId } = revalidator;
-  return {
-    grants: [
-      externalIdentityGrant(storefrontContext, storefrontPrincipalId, tenantId, 'privacy'),
-      externalIdentityGrant(revalidation, principalId, tenantId, customerContext),
-      externalIdentityGrant(revalidation, principalId, tenantId, partyRegistry),
-    ],
-    installedApps: [...owners, privacy, partyRegistry],
-    moduleKeys: [...moduleKeys, 'privacy.core', 'party.registry'],
-    relayingModules: [{ appId: 'privacy' as const, key: privacyModule }],
-    verifiers: [revalidator],
-  };
-};
+interface DelegationSetup {
+  readonly grants: readonly ReturnType<typeof externalIdentityGrant>[];
+  readonly installedApps: readonly string[];
+  readonly moduleKeys: readonly string[];
+  readonly relayingModules: readonly { readonly appId: Unit; readonly key: { readonly providerKeyId: string } }[];
+  readonly verifiers: readonly { readonly principalId: string; readonly tenantId: string }[];
+}
 
-/** The same setup with Payment Term Catalog installed and the customer's relay to it granted. */
-const withPaymentTerms = (
-  setup: ReturnType<typeof delegationSetupOf>,
-  options: WorldOptions,
-  revalidator: { readonly principalId: string; readonly tenantId: string },
-) => {
+/** The releases the Shell relays between need no process; with no relay configured there is no grant either. */
+const delegationSetupOf = (): DelegationSetup => ({
+  grants: [],
+  installedApps: [...owners],
+  moduleKeys: [...moduleKeys],
+  relayingModules: [],
+  verifiers: [],
+});
+
+/** The same setup with Payment Term Catalog installed. */
+const withPaymentTerms = (setup: ReturnType<typeof delegationSetupOf>, options: WorldOptions) => {
   const units: readonly Unit[] = owners;
   if (options.paymentTerms !== true) {
     return { ...setup, units };
   }
-  const { principalId, tenantId } = revalidator;
   const withCatalog: readonly Unit[] = [...units, paymentTermCatalog];
   return {
     ...setup,
-    grants: [...setup.grants, externalIdentityGrant(revalidation, principalId, tenantId, paymentTermCatalog)],
     installedApps: [...setup.installedApps, paymentTermCatalog],
     moduleKeys: [...setup.moduleKeys, 'payment.term-catalog'],
     units: withCatalog,
-    verifiers: [revalidator],
   };
 };
 
@@ -714,24 +688,13 @@ export const makeWorld = Effect.fn(function* makeWorld(
   const edgeModule = yield* principal(tenantA, 'module');
   const customerModule = yield* principal(tenantA, 'module');
   const assortmentModule = yield* principal(tenantA, 'module');
-  const privacyModule = yield* principal(tenantA, 'module');
   // A service Principal that exists only so the Shell can ask Commerce about a customer session.
   const revalidator = yield* principal(tenantA, 'module');
   const pricingModule = yield* principal(tenantA, 'module');
-  const delegation = withPricing(
-    withPaymentTerms(
-      delegationSetupOf({
-        privacyModule,
-        relays: worldOptions.customerDelegation === true,
-        revalidator,
-        storefrontPrincipalId: storefront.principalId,
-      }),
-      worldOptions,
-      revalidator,
-    ),
-    worldOptions,
-    { revalidator, storefrontPrincipalId: storefront.principalId },
-  );
+  const delegation = withPricing(withPaymentTerms(delegationSetupOf(), worldOptions), worldOptions, {
+    revalidator,
+    storefrontPrincipalId: storefront.principalId,
+  });
   yield* preparePricing(accessCase, worldOptions);
   const stock = yield* prepareStockOwners(accessCase, worldOptions, yield* principal(tenantA, 'module'));
   for (const tenant of [tenantA, tenantB]) {
@@ -989,9 +952,6 @@ export const makeWorld = Effect.fn(function* makeWorld(
   expect(routeLimits).not.toBe(localLimits);
   /** Only the three modules that call other modules hold a module credential. */
   const environmentOf = (unit: Unit) => {
-    if (unit === privacy) {
-      return { ...ownerEnvironment, ONTOS_GATEWAY_MODULE_API_KEY: privacyModule.secret };
-    }
     if (unit === edge) {
       return {
         ...ownerEnvironment,
@@ -1176,7 +1136,6 @@ export const makeWorld = Effect.fn(function* makeWorld(
     otherCompanyProfile,
     otherProfile,
     portal,
-    privacyModule,
     processes,
     revalidator,
     shellOrigin: shell.origin,

@@ -125,29 +125,30 @@ const workloadGrant = (
 });
 type Grant = ReturnType<typeof workloadGrant> & { readonly sourceAudience?: string };
 
-const storefrontGrant = workloadGrant('gateway-context', storefrontPrincipalId, 'privacy');
-const revalidationGrants = [
-  workloadGrant('delegation-revalidate', verifierPrincipalId, customerContext),
-  workloadGrant('delegation-revalidate', verifierPrincipalId, 'party-registry'),
-  workloadGrant('delegation-revalidate', verifierPrincipalId, 'payment-term-catalog'),
-];
-/** What a customer who first reached Customer Context needs: the storefront's grant for that audience. */
-const customerContextGrants: readonly Grant[] = [
-  workloadGrant('gateway-context', storefrontPrincipalId, customerContext),
-  ...revalidationGrants,
-];
-const operatorGrants: readonly Grant[] = [storefrontGrant, ...revalidationGrants];
 /** Pricing's own opt-in names it as the source; the opt-in of a destination alone never admits it. */
 const pricingRevalidation = (destination: string): Grant => ({
   ...workloadGrant('delegation-revalidate', verifierPrincipalId, destination),
   sourceAudience: 'pricing',
 });
+const storefrontGrant = workloadGrant('gateway-context', storefrontPrincipalId, 'pricing');
 /** What a customer who first reached Pricing needs: the storefront's grant there and the three destinations. */
 const pricingGrants: readonly Grant[] = [
-  workloadGrant('gateway-context', storefrontPrincipalId, 'pricing'),
+  storefrontGrant,
   pricingRevalidation(customerContext),
   pricingRevalidation('catalog'),
   pricingRevalidation('commerce-market-catalog'),
+];
+const operatorGrants = pricingGrants;
+/**
+ * What an operator who had granted the pairs of an earlier release still holds: every destination, for every source.
+ * The reviewed list in code, not the grants, decides which pair is relayed.
+ */
+const formerGrants: readonly Grant[] = [
+  workloadGrant('gateway-context', storefrontPrincipalId, 'privacy'),
+  workloadGrant('gateway-context', storefrontPrincipalId, customerContext),
+  workloadGrant('delegation-revalidate', verifierPrincipalId, customerContext),
+  workloadGrant('delegation-revalidate', verifierPrincipalId, 'party-registry'),
+  workloadGrant('delegation-revalidate', verifierPrincipalId, 'payment-term-catalog'),
 ];
 
 const alsoGranting = (destination: string) => [
@@ -360,7 +361,7 @@ const subjectFor = (token: string, input: CustomerCase) => {
     return { _tag: 'Originator', actionInvocationId: '70000000-0000-4000-8000-000000000001', tenantId };
   }
   return input.registeredAssertion === true
-    ? { _tag: 'RegisteredAssertion', declarationKey: 'privacy.core.own-consent', sourceAssertion: token }
+    ? { _tag: 'RegisteredAssertion', declarationKey: 'commerce.pricing.display-price', sourceAssertion: token }
     : { _tag: 'Assertion', sourceAssertion: token };
 };
 
@@ -376,9 +377,9 @@ const customerCase = Effect.fn('CustomerDelegationTest.case')(function* customer
   const privateJwk = yield* Effect.promise(() => exportJWK(privateKey));
   const publicJwk = yield* Effect.promise(() => exportJWK(publicKey));
   const publicJwks = JSON.stringify({ keys: [{ ...publicJwk, alg: 'EdDSA', kid: 'delegation-unit', use: 'sig' }] });
-  const caller = input.caller ?? 'privacy';
+  const caller = input.caller ?? 'pricing';
   const principal = presentClaims({ ...customer, ...input.principal });
-  const actor = { appId: 'privacy', buildMarker: 'privacy-build', principalId: modulePrincipalId };
+  const actor = { appId: caller, buildMarker: `${caller}-build`, principalId: modulePrincipalId };
   const sourceClaims = {
     aud: caller,
     compositionRevision: revision,
@@ -601,9 +602,6 @@ const expectRefusals = Effect.fn(function* expectRefusals(
 it.effect('relays a signed-in shop customer once, over each allowlisted owner pair, unchanged', () =>
   Effect.gen(function* relaysCustomer() {
     const pairs = [
-      { audience: customerContext, caller: 'privacy', grants: operatorGrants },
-      { audience: 'party-registry', caller: 'privacy', grants: operatorGrants },
-      { audience: 'payment-term-catalog', caller: customerContext, grants: customerContextGrants },
       { audience: customerContext, caller: 'pricing', grants: pricingGrants },
       { audience: 'catalog', caller: 'pricing', grants: pricingGrants },
       { audience: 'commerce-market-catalog', caller: 'pricing', grants: pricingGrants },
@@ -662,18 +660,33 @@ it.effect('relays a signed-in shop customer once, over each allowlisted owner pa
   }),
 );
 
+it.effect('refuses the pairs withdrawn from the reviewed list although an operator granted them', () =>
+  Effect.gen(function* withdrawnPairs() {
+    yield* expectRefusals(
+      {
+        'Customer Context to Payment Term Catalog': {
+          audience: 'payment-term-catalog',
+          caller: customerContext,
+          grants: formerGrants,
+        },
+        'Privacy to Customer Context': { audience: customerContext, caller: 'privacy', grants: formerGrants },
+        'Privacy to Party Registry': { audience: 'party-registry', caller: 'privacy', grants: formerGrants },
+      },
+      'forbidden',
+      { commerceAsked: false },
+    );
+  }),
+);
+
 it.effect('stays dormant until an operator grants the destination in the customer’s Tenant', () =>
   Effect.gen(function* dormant() {
     yield* expectRefusals(
       {
         'granted for the other destination only': {
-          grants: [storefrontGrant, workloadGrant('delegation-revalidate', verifierPrincipalId, 'party-registry')],
+          grants: [storefrontGrant, pricingRevalidation('catalog')],
         },
         'granted in another Tenant only': {
-          grants: [
-            storefrontGrant,
-            workloadGrant('delegation-revalidate', verifierPrincipalId, customerContext, otherTenantId),
-          ],
+          grants: [storefrontGrant, { ...pricingRevalidation(customerContext), tenantId: otherTenantId }],
         },
         'no grant at all': { grants: [storefrontGrant] },
       },
@@ -697,7 +710,7 @@ it.effect('keeps Pricing’s relay off until an opt-in names it, whatever the Te
     ];
     const namedForAnother = [
       storefront,
-      { ...workloadGrant('delegation-revalidate', verifierPrincipalId, customerContext), sourceAudience: 'privacy' },
+      { ...workloadGrant('delegation-revalidate', verifierPrincipalId, customerContext), sourceAudience: 'catalog' },
     ];
     yield* expectRefusals(
       {
@@ -711,7 +724,8 @@ it.effect('keeps Pricing’s relay off until an opt-in names it, whatever the Te
         },
         // The other way round: switching Pricing on switches nothing else on.
         'Pricing’s opt-in alone admits no relay of Privacy': {
-          grants: [storefrontGrant, pricingRevalidation(customerContext)],
+          caller: 'privacy',
+          grants: [...formerGrants, pricingRevalidation(customerContext)],
         },
       },
       'forbidden',
@@ -732,16 +746,19 @@ it.effect('signs verification only as a Principal dedicated to it, never as anot
         'its key is a module deployment credential': { verifier: { moduleCredential: true } },
         'its key is disabled': { verifier: { disabledKey: true } },
         'the granted Principal also holds another external identity operation': {
-          grants: [...operatorGrants, workloadGrant('gateway-context', verifierPrincipalId, 'privacy')],
+          grants: [...operatorGrants, workloadGrant('gateway-context', verifierPrincipalId, 'pricing')],
         },
         'the granted Principal ever was a storefront client': { verifier: { storefrontClient: true } },
         'the grant names the storefront client': {
-          grants: [storefrontGrant, workloadGrant('delegation-revalidate', storefrontPrincipalId, customerContext)],
+          grants: [
+            storefrontGrant,
+            { ...pricingRevalidation(customerContext), workloadPrincipalId: storefrontPrincipalId },
+          ],
         },
         'two Principals are granted': {
           grants: [
             ...operatorGrants,
-            workloadGrant('delegation-revalidate', '60000000-0000-4000-8000-000000000009', customerContext),
+            { ...pricingRevalidation(customerContext), workloadPrincipalId: '60000000-0000-4000-8000-000000000009' },
           ],
         },
       },
@@ -770,7 +787,7 @@ it.effect('relays nothing but a single-hop customer session over an allowlisted 
         'a Commerce reference of an unsafe session id': {
           principal: { authContextRef: `${sessionRef}:second` },
         },
-        'a destination outside the allowlist': { audience: 'catalog', grants: alsoGranting('catalog') },
+        'a destination outside the allowlist': { audience: 'party-registry', grants: alsoGranting('party-registry') },
         'an API-key method in the Commerce namespace': {
           principal: { authContextRef: 'better-auth-api-key:revalidation-key', authMethod: 'api_key' },
         },
@@ -781,15 +798,10 @@ it.effect('relays nothing but a single-hop customer session over an allowlisted 
         'a support impersonation of the customer': {
           principal: { authMethod: 'support_impersonation', impersonatedByPrincipalId: modulePrincipalId },
         },
-        'Customer Context to a destination of another pair': {
-          audience: 'party-registry',
-          caller: customerContext,
-          grants: customerContextGrants,
-        },
         'Customer Context to itself': {
           audience: customerContext,
           caller: customerContext,
-          grants: customerContextGrants,
+          grants: formerGrants,
         },
         'no company': { principal: { legalEntityId: null, trustedStorefrontId: null } },
         'no trusted storefront': { principal: { trustedStorefrontId: null } },
@@ -798,9 +810,8 @@ it.effect('relays nothing but a single-hop customer session over an allowlisted 
           caller: 'pricing',
           grants: [...pricingGrants, pricingRevalidation('party-registry')],
         },
-        'the calling module itself': { audience: 'privacy', grants: alsoGranting('privacy') },
+        'the calling module itself': { audience: 'pricing', grants: alsoGranting('pricing') },
         'the Commerce namespace with a staff session reference': { principal: { authContextRef: staffRef } },
-        'the Payment Term Catalog from another module than Customer Context': { audience: 'payment-term-catalog' },
         'the Shell as the audience': { audience: 'shell-super-app', grants: alsoGranting('shell-super-app') },
         'the staff namespace with a Commerce session reference': {
           principal: { authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID },
@@ -820,7 +831,7 @@ it.effect('refuses once any Current fact behind the session no longer holds', ()
         'another customer claims the session': { principal: { principalId: otherCustomerPrincipalId } },
         'a storefront the deployment does not bind': { principal: { trustedStorefrontId: 'shop-sk' } },
         'only another workload holds a gateway-context grant for the module': {
-          grants: [...revalidationGrants, workloadGrant('gateway-context', modulePrincipalId, 'privacy')],
+          grants: [...pricingGrants.slice(1), workloadGrant('gateway-context', modulePrincipalId, 'pricing')],
         },
         'the company is inactive': { storefront: { companyInactive: true } },
         'the customer binding was revoked': { customerBinding: 'revoked' },
@@ -830,7 +841,7 @@ it.effect('refuses once any Current fact behind the session no longer holds', ()
           storefront: { bindings: [{ ...storefrontBinding, sellingLegalEntityIds: [otherCompany] }] },
         },
         'the storefront binding was removed': { storefront: { bindings: [] } },
-        'the storefront lost its gateway-context grant': { grants: revalidationGrants },
+        'the storefront lost its gateway-context grant': { grants: pricingGrants.slice(1) },
         'the storefront Principal is inactive': { storefront: { principal: 'inactive' } },
         'the storefront workload binding was revoked': { storefront: { workloadRevoked: true } },
       },
