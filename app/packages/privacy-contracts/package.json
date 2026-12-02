@@ -21,7 +21,8 @@
     "./resources/privacy-subject": "./src/resources/privacy-subject.ts",
     "./source-processing-eligibility/commit-interlock": "./src/source-eligibility-commit-interlock.ts",
     "./source-processing-eligibility": "./src/apis/source-processing-eligibility.ts",
-    "./source-processing-eligibility/client": "./src/api/source-processing-eligibility-client.ts"
+    "./source-processing-eligibility/client": "./src/api/source-processing-eligibility-client.ts",
+    "./source-processing-identity": "./src/domain/source-processing-identity.ts"
   },
   "scripts": {
     "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json"

@@ -1,4 +1,4 @@
-import { SourceProcessingEligibilityRequestSchema } from '@app/privacy-contracts/source-processing-eligibility';
+import { SourceProcessingIdentityWireSchema } from '@app/privacy-contracts/source-processing-identity';
 import { Schema } from 'effect';
 import { AddressBookDomainErrorSchema } from './address-errors.ts';
 import { AddressBookProfileSchema, SavedAddressPurposesSchema, SavedAddressPurposeSchema } from './address-book.ts';
@@ -11,7 +11,7 @@ const KeySchema = Schema.toEncoded(
 );
 export const SavedAddressSourceAssertionSchema = Schema.Struct({
   effectId: KeySchema,
-  identity: SourceProcessingEligibilityRequestSchema.fields.source,
+  identity: SourceProcessingIdentityWireSchema,
   mappingRevision: KeySchema,
   nativeAddressId: Schema.optionalKey(SavedAddressRefSchema.fields.resourceId),
   order: Schema.Int.check(Schema.isBetween({ maximum: 2_147_483_647, minimum: 0 })),

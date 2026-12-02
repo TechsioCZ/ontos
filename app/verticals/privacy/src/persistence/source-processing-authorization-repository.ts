@@ -1,3 +1,4 @@
+import type { PrivacySourceRecordIdentity } from '@app/privacy-contracts/source-processing-identity';
 import type { Effect, Option } from 'effect';
 import type {
   SourceChildPreparationSchema,
@@ -10,7 +11,7 @@ import type {
   SourceProcessingRoute,
 } from '../../shared/domain/privacy-source-processing-authorization.ts';
 import { PrivacyIsoTimestampSchema } from '../../shared/domain/privacy-subject.ts';
-import type { PrivacySourceRecordIdentity } from '../../shared/domain/privacy-subject.ts';
+
 import type { PrivacyOperationPersistenceError } from './privacy-operation-persistence-error.ts';
 
 /** A SUBJECT record is the subject's own source; a CHILD record (contact, address) describes that subject. */

@@ -1,3 +1,4 @@
+import { PrivacySourceRecordIdentitySchema } from '@app/privacy-contracts/source-processing-identity';
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { OperationContextUnavailable } from '@app/core-runtime';
 import {
@@ -14,7 +15,7 @@ import {
 } from '../../shared/domain/privacy-source-processing-authorization.ts';
 import type { SourceProcessingAuthorization } from '../../shared/domain/privacy-source-processing-authorization.ts';
 import { sourceChildBindingCommitment } from '../services/source-child-binding-commitment.ts';
-import { PrivacySourceRecordIdentitySchema } from '../../shared/domain/privacy-subject.ts';
+
 import { privacySubjects, sourceProcessingAdmissions, sourceProcessingAuthorizations } from '../database/schema.ts';
 import {
   PrivacyOperationPersistenceError,

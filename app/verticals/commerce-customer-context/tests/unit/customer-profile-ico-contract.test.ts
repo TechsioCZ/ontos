@@ -1,3 +1,4 @@
+import { SourceProcessingEligibilityRequestSchema } from '@app/privacy-contracts/source-processing-eligibility';
 import { randomUUID } from 'node:crypto';
 import { Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
@@ -10,6 +11,8 @@ import type {
   CustomerProfileIcoMigrationPlan,
   CustomerProfileIcoMigrationTargetSchema,
 } from '../../shared/domain/customer-profile-ico-migration.ts';
+
+import { changeCustomerProfileIcoRequestIdentity } from '../../shared/domain/native-action-request-identity.ts';
 
 const tenantId = randomUUID();
 const legalEntityId = randomUUID();
@@ -100,6 +103,23 @@ it.effect('preserves exact original input and uses the published Czech syntax/ch
       reason: 'Declare supplied Czech registration number',
     };
     const decoded = yield* Schema.decodeUnknownEffect(ChangeCustomerProfileIcoPayloadSchema)(payload);
+    const privacySource = SourceProcessingEligibilityRequestSchema.fields.source;
+    for (const candidate of [sourceContext, null]) {
+      const expectedSource = yield* Schema.decodeUnknownEffect(privacySource, { onExcessProperty: 'error' })(candidate);
+      const identity = yield* changeCustomerProfileIcoRequestIdentity({
+        ...payload,
+        provenance: { ...payload.provenance, sourceContext: candidate },
+      });
+      expect(identity.normalizedPayload.provenance.sourceContext).toEqual(expectedSource);
+      expect(identity.target.targetResourceId).toBe(profileRef.resourceId);
+    }
+    const invalidIdentity = yield* Effect.flip(
+      changeCustomerProfileIcoRequestIdentity({
+        ...payload,
+        provenance: { ...payload.provenance, sourceContext: { ...sourceContext, occurrenceId: 123 } },
+      }),
+    );
+    expect(Schema.isSchemaError(invalidIdentity)).toBe(true);
     expect(decoded).toMatchObject({ identifier: { value: '19' }, originalInput: ' 19 ' });
     expect(
       Schema.is(ChangeCustomerProfileIcoPayloadSchema)({

@@ -1,5 +1,5 @@
 import { OfficialIdentifierInputSchema } from '@app/party-registry/domain/identifier-contracts';
-import { SourceProcessingEligibilityRequestSchema } from '@app/privacy-contracts/source-processing-eligibility';
+import { SourceProcessingIdentityWireSchema } from '@app/privacy-contracts/source-processing-identity';
 import { LegacyIcoInventoryAssertionSchema } from '@app/party-registry/apis/legacy-ico-inventory';
 import { Schema } from 'effect';
 import { CustomerProfileReadRequestSchema } from '../apis/customer-profile-read.ts';
@@ -11,7 +11,7 @@ const ProvenanceSchema = Schema.Struct({
   countryCode: Schema.Literal('CZ'),
   evidenceRef: ProfileBoundedKeySchema,
   source: ProfileBoundedKeySchema,
-  sourceContext: SourceProcessingEligibilityRequestSchema.fields.source,
+  sourceContext: SourceProcessingIdentityWireSchema,
   sourceRevision: ProfileBoundedKeySchema,
 });
 const changeFields = {

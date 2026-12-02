@@ -1,3 +1,5 @@
+import { PrivacySourceRecordIdentitySchema } from './source-processing-identity.ts';
+import type { PrivacySourceRecordIdentity } from './source-processing-identity.ts';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/principal-context';
 
 import { PrincipalRefSchema } from '@app/core-runtime/permissions/principal-ref';
@@ -45,17 +47,6 @@ export const AnonymousPrivacyContextSchema = Schema.Struct({
     source: NonEmptyText,
   }),
 });
-
-/** Qualified source subject locator before Party identity exists. It supplies no identity proof,
- * processing permission, legal basis or independently verified statement about the subject. */
-export const PrivacySourceRecordIdentitySchema = Schema.Struct({
-  issuer: NonEmptyText,
-  namespace: NonEmptyText,
-  recordId: NonEmptyText.pipe(Schema.brand('PrivacySourceSubjectRecordId'), Schema.decodeTo(Schema.String)),
-  recordType: NonEmptyText,
-  routeRef: NonEmptyText,
-});
-export type PrivacySourceRecordIdentity = typeof PrivacySourceRecordIdentitySchema.Type;
 
 /** Canonical length-prefixed key for the ordered tuple; punctuation inside an ID cannot collide. */
 export const privacySourceSubjectIdentityKey = (source: PrivacySourceRecordIdentity): string =>

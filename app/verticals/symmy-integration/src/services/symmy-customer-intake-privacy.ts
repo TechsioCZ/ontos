@@ -1,10 +1,10 @@
+import { SourceProcessingIdentitySchema } from '@app/privacy-contracts/source-processing-identity';
 import { requireModuleOperation } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import { OrganizationMembershipSourcePayloadSchema } from '@app/commerce-customer-context/domain/organization-membership-source';
 import { OrganizationBusinessUpdateInputSchema } from '@app/party-registry/apis/organization-record-facts';
 import {
   SourceProcessingEligibilityRequestSchema,
-  SourceProcessingIdentitySchema,
   SymmyCustomerSourceIntakeConsumerModule,
   SymmyCustomerSourceIntakeOperation,
 } from '@app/privacy-contracts/source-processing-eligibility';

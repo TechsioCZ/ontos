@@ -1,3 +1,5 @@
+import { PrivacySourceRecordIdentitySchema } from '@app/privacy-contracts/source-processing-identity';
+import type { PrivacySourceRecordIdentity } from '@app/privacy-contracts/source-processing-identity';
 import { PrincipalRefSchema } from '@app/core-runtime/permissions/principal-ref';
 import {
   SourceChildPreparationSchema,
@@ -17,12 +19,7 @@ import { PrivacyLegalBasisKindSchema } from './privacy-legal-basis.ts';
 import { IntendedProcessingScopeSchema, SourceRouteProcessingOperation } from './privacy-processing-eligibility.ts';
 import type { IntendedProcessingScope } from './privacy-processing-eligibility.ts';
 import { ProcessingScopeRefSchema } from './privacy-responsibility-assignment.ts';
-import {
-  PrivacyIsoTimestampSchema,
-  PrivacySourceRecordIdentitySchema,
-  privacySourceSubjectIdentityKey,
-} from './privacy-subject.ts';
-import type { PrivacySourceRecordIdentity } from './privacy-subject.ts';
+import { PrivacyIsoTimestampSchema, privacySourceSubjectIdentityKey } from './privacy-subject.ts';
 
 const Ref = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(300));
 const Uuid = Schema.String.check(Schema.isUUID(), Schema.isLowercased());

@@ -5,7 +5,7 @@ import {
 } from '@app/party-registry/apis/legacy-ico-inventory';
 import type { IcoCorrelationWitness, LegacyIcoInventoryResponse } from '@app/party-registry/apis/legacy-ico-inventory';
 import { CounterpartyMigrationCorrelationResponseSchema } from '@app/party-registry/apis/counterparty-migration-correlation';
-import { SourceProcessingEligibilityRequestSchema } from '@app/privacy-contracts/source-processing-eligibility';
+import { SourceProcessingIdentityWireSchema } from '@app/privacy-contracts/source-processing-identity';
 import { Schema } from 'effect';
 import { OrganizationProfileIcoApplicabilityResponseSchema } from '@app/privacy/api/organization-profile-ico-applicability';
 import { CounterpartyOrganizationIcoFactsResponseSchema } from '@app/party-registry/apis/counterparty-organization-ico-facts';
@@ -46,7 +46,7 @@ const CustomerProfileIcoMigrationPlanInputSchema = Schema.Struct({
   asOf: ProfileInstantSchema,
   planId: ProfileBoundedKeySchema,
   reason: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(1000)),
-  sourceContext: SourceProcessingEligibilityRequestSchema.fields.source,
+  sourceContext: SourceProcessingIdentityWireSchema,
 });
 export const CustomerProfileIcoMigrationInputSchema = Schema.Struct({
   ...CustomerProfileIcoMigrationPlanInputSchema.fields,
