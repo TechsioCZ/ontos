@@ -437,10 +437,11 @@ except the parts listed under Open points.
       within each runtime and rejects wrong dependency cohorts and artifact digests before
       execution. It keeps a durable retry pinned to its original build while the other serves new
       work. It then proves that the retired selection admits no new work, that the pinned retry
-      still completes on its recorded build unless a validated handover moves it, and that the
-      retired build cannot execute once that work is settled. The same proof must pass on the hosted
-      adapter. A hand-written container or HTTPS routing alone is insufficient. Zerops delivery can
-      proceed first.
+      still completes on its recorded build unless a validated handover moves it, and that nothing
+      executes under the retired selection once that work is settled. A build that an admitted
+      revision still selects stays executable. The same proof must pass on the hosted adapter. A
+      hand-written container or HTTPS routing alone is insufficient. Zerops delivery can proceed
+      first.
 
 ### Package and migration
 
