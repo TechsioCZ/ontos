@@ -234,7 +234,26 @@ export const makePrivacyDispatchNativeFixture = Effect.fn('PrivacyDispatchNative
         },
       ],
     });
-  const template = yield* Schema.encodeEffect(SymmyInternalExecutionPlanSchema)(yield* planFor('INTERNAL_TEMPLATE'));
+  const plan = yield* Schema.encodeEffect(SymmyInternalExecutionPlanSchema)(yield* planFor('INTERNAL_TEMPLATE'));
+  // A new batch naming an identified product reads the Variant ids Catalog already holds, so the route enrolls that
+  // read next to the create (#1785).
+  const template = {
+    ...plan,
+    items: plan.items.map((item) => ({
+      ...item,
+      effects: [
+        ...item.effects,
+        {
+          effectKey: 'catalog-source-read',
+          operation: {
+            entrypointKey: 'commerce.catalog.api.catalog-source-products',
+            moduleId: 'commerce.catalog',
+            schemaVersion: '1',
+          },
+        },
+      ],
+    })),
+  };
   yield* admin`insert into symmy_integration.job_routes(route_id,tenant_id,principal_id,active,fixture_ids,fixture_plan,mapping_version,route_key,route_revision,lifecycle_policy)
     values(${routeId},${tenantId},${integration.principalId},true,array['INTERNAL_C14'],${yield* json({ ...template, sourceRouteId })}::jsonb,'v1','productsBatch','v1',${yield* json(policy)}::jsonb)`;
   const environment = {
