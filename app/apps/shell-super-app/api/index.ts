@@ -3761,7 +3761,7 @@ export const makeShellAuthenticationApiRuntime = (
     // @ontos-codesmith-core-action-server-layers:start
 
     // @ontos-core-action rename-display-filename
-    coreActionRenameDisplayFilenameGroupLive,
+    coreActionRenameDisplayFilenameGroupLive.pipe(Layer.provide(coreMediaRestoreHoldLive)),
 
     // @ontos-core-action confirm-asset
     coreActionConfirmAssetHandlersLive,

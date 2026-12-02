@@ -126,10 +126,22 @@ export class MediaRestoreHold extends Context.Service<MediaRestoreHold, MediaRes
 
 const WITHHELD = 'The stored bytes of this tenant are withheld until its restore is reconciled';
 
-/** The service over a fixed policy. A refusal is logged with its cause (`held` or `config_invalid`), never silently. */
-export const makeMediaRestoreHold = (policy: MediaRestoreHoldPolicy): MediaRestoreHoldService => ({
+/**
+ * What several sources say about one tenant: the strictest reading wins, so a hold in any source stands and a source
+ * that cannot be read holds every tenant. No source can lift what another one holds.
+ */
+const combinedVerdict = (policies: readonly MediaRestoreHoldPolicy[], tenantId: string): MediaRestoreHoldVerdict => {
+  const verdicts = policies.map((policy) => restoreHoldVerdict(policy, tenantId));
+  if (verdicts.some((verdict) => verdict === 'config_invalid')) {
+    return 'config_invalid';
+  }
+  return verdicts.some((verdict) => verdict === 'held') ? 'held' : 'allowed';
+};
+
+/** The service over fixed policies. A refusal is logged with its cause (`held` or `config_invalid`), never silently. */
+export const makeMediaRestoreHold = (...policies: readonly MediaRestoreHoldPolicy[]): MediaRestoreHoldService => ({
   assertReleased: (tenantId) => {
-    const verdict = restoreHoldVerdict(policy, tenantId);
+    const verdict = combinedVerdict(policies, tenantId);
     return verdict === 'allowed'
       ? Effect.void
       : Effect.logWarning('core.media.restore-hold.denied', { tenantId, verdict }).pipe(
@@ -144,10 +156,17 @@ const textOf = (provider: ConfigProvider.ConfigProvider) =>
     .pipe(Config.option, Config.map(Option.filter((value) => value.length > 0)))
     .parse(provider);
 
-const announce = (policy: MediaRestoreHoldPolicy) => {
+/** One source judged on its own: an empty or blank value is no hold, anything unreadable holds every tenant. */
+const policyIn = (provider: ConfigProvider.ConfigProvider) =>
+  textOf(provider).pipe(
+    Effect.map((text) => parseRestoreHold(Option.getOrUndefined(text))),
+    Effect.orElseSucceed((): MediaRestoreHoldPolicy => ({ kind: 'invalid' })),
+  );
+
+const announce = (policy: MediaRestoreHoldPolicy, source: 'environment' | 'root environment file') => {
   if (policy.kind === 'invalid') {
     return Effect.logWarning('core.media.restore-hold.invalid').pipe(
-      Effect.annotateLogs({ effect: 'every tenant is held', key: RESTORE_HOLD_KEY }),
+      Effect.annotateLogs({ effect: 'every tenant is held', key: RESTORE_HOLD_KEY, source }),
     );
   }
   const lifted = policy.entries.flatMap(({ state, tenantId }) =>
@@ -155,14 +174,15 @@ const announce = (policy: MediaRestoreHoldPolicy) => {
   );
   const held = policy.entries.flatMap(({ state, tenantId }) => (state.kind === 'held' ? [tenantId] : []));
   return Effect.logInfo('core.media.restore-hold.configured').pipe(
-    Effect.annotateLogs({ held: held.join(',') || 'none', lifted: lifted.join(',') || 'none' }),
+    Effect.annotateLogs({ held: held.join(',') || 'none', lifted: lifted.join(',') || 'none', source }),
   );
 };
 
 /**
  * The hold a host provides, read from the process environment and the application's root environment file like
- * every other `CORE_MEDIA_*` key. It cannot fail: an unreadable root file or a malformed key is the policy that holds
- * every tenant, announced once at boot. It is read once, so changing the key means restarting the host.
+ * every other `CORE_MEDIA_*` key, each source judged on its own with the strictest reading winning (a hold in either one
+ * stands). It cannot fail: an unreadable root file or a malformed key is the policy that holds every tenant, announced
+ * once at boot. It is read once, so changing the key means restarting the host.
  */
 export const mediaRestoreHoldLayer = (
   options: { readonly environment?: MediaRestoreHoldEnvironment; readonly envPath?: string } = {},
@@ -174,21 +194,20 @@ export const mediaRestoreHoldLayer = (
         options.environment === undefined
           ? ConfigProvider.fromEnv({ preserveEmptyStrings: true })
           : ConfigProvider.fromUnknown(options.environment, { preserveEmptyStrings: true });
-      const policy = yield* loadDotEnvProvider(options.envPath ?? APP_ENV_PATH, (reason) => reason).pipe(
-        Effect.flatMap((fileProvider) =>
-          textOf(environmentProvider).pipe(
-            Effect.flatMap(
-              Option.match({
-                onNone: () => textOf(fileProvider),
-                onSome: (value) => Effect.succeed(Option.some(value)),
-              }),
-            ),
+      // Each source is read and judged on its own, and the strictest reading wins: a hold in the root file survives a
+      // stray or empty value in the environment, and the other way round.
+      const [fromEnvironment, fromFile] = yield* Effect.all(
+        [
+          policyIn(environmentProvider),
+          loadDotEnvProvider(options.envPath ?? APP_ENV_PATH, (reason) => reason).pipe(
+            Effect.flatMap(policyIn),
+            Effect.orElseSucceed((): MediaRestoreHoldPolicy => ({ kind: 'invalid' })),
           ),
-        ),
-        Effect.map((text) => parseRestoreHold(Option.getOrUndefined(text))),
-        Effect.orElseSucceed((): MediaRestoreHoldPolicy => ({ kind: 'invalid' })),
+        ],
+        { concurrency: 2 },
       );
-      yield* announce(policy);
-      return makeMediaRestoreHold(policy);
+      yield* announce(fromEnvironment, 'environment');
+      yield* announce(fromFile, 'root environment file');
+      return makeMediaRestoreHold(fromEnvironment, fromFile);
     }),
   );

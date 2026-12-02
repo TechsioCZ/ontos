@@ -677,6 +677,7 @@ const renameAs = (
         transport: transport(key),
       }),
     ),
+    Effect.provideService(MediaRestoreHold, releasedMediaRestoreHold),
   );
 
 const readAs = (
@@ -1589,15 +1590,17 @@ it.layer(suiteLayer, { excludeTestServices: true })(
             );
             expect(Schema.is(ReadHandlerNotFound)(failureOf(read))).toBe(true);
             const rename = yield* Effect.exit(
-              world.live.runAction({
-                payload: {
-                  displayFilename: displayFilenameOf('Stolen.pdf'),
-                  mediaAssetRef: own,
-                },
-                principal: foreignScope,
-                registration: renameDisplayFilenameAction,
-                transport: transport('foreign-rename'),
-              }),
+              world.live
+                .runAction({
+                  payload: {
+                    displayFilename: displayFilenameOf('Stolen.pdf'),
+                    mediaAssetRef: own,
+                  },
+                  principal: foreignScope,
+                  registration: renameDisplayFilenameAction,
+                  transport: transport('foreign-rename'),
+                })
+                .pipe(Effect.provideService(MediaRestoreHold, releasedMediaRestoreHold)),
             );
             expect(Schema.is(MediaAssetNotFound)(failureOf(rename))).toBe(true);
             expect((yield* rowOf(world, own.resourceId))?.display_filename).toBe('Brochure.pdf');

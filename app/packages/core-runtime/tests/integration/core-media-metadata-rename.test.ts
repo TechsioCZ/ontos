@@ -265,13 +265,15 @@ const openHarness = Effect.fn('CoreMediaMetadataTest.harness')(function* openHar
       },
       legalEntityId?: string,
     ) =>
-      runtime.runAction({
-        payload: { displayFilename: input.displayFilename, mediaAssetRef: input.mediaAssetRef },
-        principal: principalOf(world, legalEntityId),
-        registration: renameDisplayFilenameAction,
-        savedReply: input.savedReply,
-        transport: { correlationId: `media-rename-${input.idempotencyKey}`, idempotencyKey: input.idempotencyKey },
-      });
+      runtime
+        .runAction({
+          payload: { displayFilename: input.displayFilename, mediaAssetRef: input.mediaAssetRef },
+          principal: principalOf(world, legalEntityId),
+          registration: renameDisplayFilenameAction,
+          savedReply: input.savedReply,
+          transport: { correlationId: `media-rename-${input.idempotencyKey}`, idempotencyKey: input.idempotencyKey },
+        })
+        .pipe(Effect.provideService(MediaRestoreHold, releasedMediaRestoreHold));
   };
   const evidenceOf = (tenantId: string) =>
     admin.unsafe<EvidenceRow>(

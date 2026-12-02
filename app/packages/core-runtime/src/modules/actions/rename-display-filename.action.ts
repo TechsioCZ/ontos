@@ -7,6 +7,8 @@ import { defineAction } from '../../actions/definition.ts';
 import { MediaAssetNotFound, MediaUnavailable } from '../../media/errors.ts';
 import { CORE_MEDIA_MODULE_ID, resolveMediaAssetRef } from '../../media/identity.ts';
 import { mediaAssetRepositoryFromTransaction } from '../../media/repository.ts';
+import { MediaRestoreHold } from '../../media/restore-hold.ts';
+import type { MediaRestoreHoldService } from '../../media/restore-hold.ts';
 import { RenameDisplayFilenamePayloadSchema, RenameDisplayFilenameResultSchema } from '../../media/rename-contract.ts';
 import type { RenameDisplayFilenamePayload } from '../../media/rename-contract.ts';
 import { defineSystemModuleEntrypoint } from '../module-entrypoint.ts';
@@ -22,6 +24,7 @@ import { defineSystemModuleEntrypoint } from '../module-entrypoint.ts';
 const domainEvents = {};
 interface RenameDisplayFilenameServices {
   readonly repository: ReturnType<typeof mediaAssetRepositoryFromTransaction>;
+  readonly restoreHold: MediaRestoreHoldService;
 }
 
 type RenameDisplayFilenameContext = ActionHandlerContext<typeof domainEvents, RenameDisplayFilenameServices>;
@@ -30,6 +33,9 @@ const RenameDisplayFilenameFailureSchema = Schema.Union([MediaAssetNotFound, Med
 
 const handleRenameDisplayFilename = Effect.fn('RenameDisplayFilenameAction.handle')(
   function* handleRenameDisplayFilename(payload: RenameDisplayFilenamePayload, context: RenameDisplayFilenameContext) {
+    // A tenant under a restore hold may not rewrite a restored row, and an existing id and an unknown one get the same
+    // answer, so the rename is no way to learn which ids exist (#1792).
+    yield* context.services.restoreHold.assertReleased(context.scope.tenantId);
     // A ref of another tenant is the very answer a missing asset gets.
     const mediaAssetId = yield* resolveMediaAssetRef(payload.mediaAssetRef, context.scope.tenantId);
     yield* context.services.repository.renameDisplayFilename(mediaAssetId, payload.displayFilename);
@@ -75,5 +81,7 @@ export const renameDisplayFilenameAction = defineAction(
     schemaVersion: '1',
   },
   handleRenameDisplayFilename,
-  (transaction) => Effect.succeed({ repository: mediaAssetRepositoryFromTransaction(transaction) }),
+  Effect.fn('RenameDisplayFilenameAction.services')(function* makeServices(transaction) {
+    return { repository: mediaAssetRepositoryFromTransaction(transaction), restoreHold: yield* MediaRestoreHold };
+  }),
 );

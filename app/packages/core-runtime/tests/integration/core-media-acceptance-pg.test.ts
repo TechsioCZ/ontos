@@ -1043,7 +1043,17 @@ const restoreHoldRuns = (harness: Harness, world: World, hold: typeof MediaResto
     harness.currentOf(world, ids).pipe(Effect.provideService(MediaRestoreHold, hold));
   const metadata = (mediaAssetId: string) =>
     harness.metadataOf(world, mediaAssetId).pipe(Effect.provideService(MediaRestoreHold, hold), Effect.exit);
-  return { byteSource, current, download, metadata };
+  const rename = (mediaAssetId: string) =>
+    harness
+      .runtimeFor(world.human)
+      .runAction({
+        payload: { displayFilename: 'Held rename.pdf', mediaAssetRef: refOf(world, mediaAssetId) },
+        principal: principalOf(world, world.human),
+        registration: renameDisplayFilenameAction,
+        transport: transportOf(`restore-hold-rename-${mediaAssetId}`),
+      })
+      .pipe(Effect.provideService(MediaRestoreHold, hold), Effect.exit);
+  return { byteSource, current, download, metadata, rename };
 };
 
 it.layer(Layer.mergeAll(NodeCrypto.layer, mediaRestoreHoldReleasedLayer), { excludeTestServices: true })(
@@ -1080,7 +1090,10 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, mediaRestoreHoldReleasedLayer), { excl
             expect(source.offered).toBe(false);
             // Metadata names the file, its type and size and claims `contentVerified`: withheld alike, and it says nothing of existence.
             expect(failureTagOf(yield* heldRuns.metadata(id))).toBe('ReadHandlerUnavailable');
+            // Rename answers an existing id and an unknown one alike, and rewrites nothing.
+            expect(failureTagOf(yield* heldRuns.rename(id))).toBe('MediaUnavailable');
           }
+          expect((yield* harness.rowOf(held.tenantId, heldUpload.mediaAssetId))?.display_filename).toBe('Brochure.pdf');
           expect((yield* harness.storage.calls).length).toBe(callsBefore);
           // The hold changed nothing durable: the row is still the sealed ready identity.
           expect((yield* harness.rowOf(held.tenantId, heldUpload.mediaAssetId))?.processing_status).toBe('ready');
@@ -1094,6 +1107,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, mediaRestoreHoldReleasedLayer), { excl
           expect(otherDownload.offered).toBe(true);
           expect((yield* otherRuns.byteSource(otherUpload.mediaAssetId)).offered).toBe(true);
           expect(Exit.isSuccess(yield* otherRuns.metadata(otherUpload.mediaAssetId))).toBe(true);
+          expect(Exit.isSuccess(yield* otherRuns.rename(otherUpload.mediaAssetId))).toBe(true);
         }).pipe(Effect.scoped),
     );
 
@@ -1107,6 +1121,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, mediaRestoreHoldReleasedLayer), { excl
         expect(failureTagOf((yield* runs.download(upload.mediaAssetId)).exit)).toBe('ReadHandlerUnavailable');
         expect((yield* runs.byteSource(upload.mediaAssetId)).offered).toBe(false);
         expect(failureTagOf(yield* runs.metadata(upload.mediaAssetId))).toBe('ReadHandlerUnavailable');
+        expect(failureTagOf(yield* runs.rename(upload.mediaAssetId))).toBe('MediaUnavailable');
       }).pipe(Effect.scoped),
     );
 
@@ -1123,6 +1138,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, mediaRestoreHoldReleasedLayer), { excl
         expect((yield* runs.current([upload.mediaAssetId])).entries.map(({ kind }) => kind)).toEqual(['AVAILABLE']);
         expect((yield* runs.download(upload.mediaAssetId)).offered).toBe(true);
         expect(Exit.isSuccess(yield* runs.metadata(upload.mediaAssetId))).toBe(true);
+        expect(Exit.isSuccess(yield* runs.rename(upload.mediaAssetId))).toBe(true);
       }).pipe(Effect.scoped),
     );
   },

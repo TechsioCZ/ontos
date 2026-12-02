@@ -142,9 +142,17 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('restore hold root e
             true,
           ]);
         }
-        // A non-empty environment value still wins over the file.
-        const overridden = yield* layerWith({ CORE_MEDIA_RESTORE_HOLD: jsonText([{ tenantId: B }]) }, envPath);
-        expect([Exit.isSuccess(overridden.a), Exit.isFailure(overridden.b)]).toEqual([true, true]);
+        // Neither source lifts the other: a hold in either one stands (the stricter reading), so a stray `[]`, a lifted
+        // entry or another tenant's list in the environment does not release the tenant the root file holds.
+        for (const value of ['[]', jsonText([{ reconciliationRef: REF, tenantId: A }])]) {
+          const stray = yield* layerWith({ CORE_MEDIA_RESTORE_HOLD: value }, envPath);
+          expect(Exit.isFailure(stray.a), `environment value ${value}`).toBe(true);
+        }
+        const both = yield* layerWith({ CORE_MEDIA_RESTORE_HOLD: jsonText([{ tenantId: B }]) }, envPath);
+        expect([Exit.isFailure(both.a), Exit.isFailure(both.b)]).toEqual([true, true]);
+        // A malformed value in either source holds every tenant.
+        const bad = yield* layerWith({ CORE_MEDIA_RESTORE_HOLD: 'not json' }, envPath);
+        expect([Exit.isFailure(bad.a), Exit.isFailure(bad.b)]).toEqual([true, true]);
       }).pipe(Effect.scoped),
   );
 });
