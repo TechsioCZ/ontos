@@ -6,7 +6,7 @@ import path from 'node:path';
 
 import { hasCompleteGeneratedModuleApiSeam } from '../../generated-governed-http-boundary.mts';
 import { planGovernedContributionScaffold } from '../governed-contribution/scaffold.mts';
-import { readWorkspaceManifests } from '../../tests/module-entrypoint-boundary-fixtures.mts';
+import { readValueContractPackage, readWorkspaceManifests } from '../../tests/module-entrypoint-boundary-fixtures.mts';
 import { readGeneratedSlotEntries, removeGeneratedSlotEntry } from '../shared.mts';
 
 const paymentVertical = 'payment-term-catalog';
@@ -64,8 +64,8 @@ const loadSources = Effect.fn(function* loadSources(folders: readonly string[]) 
 
 const loadPaymentContractSources = () => loadSources([paymentVerticalPath, publicContractPackagePath]);
 
-const loadCustomerContractSources = () =>
-  loadSources([
+const loadCustomerContractSources = Effect.fn(function* customerContractSources() {
+  const sources = yield* loadSources([
     customerVerticalPath,
     customerContractPackagePath,
     // The module's other contract package: a seam reads every contract package its module owns.
@@ -73,6 +73,9 @@ const loadCustomerContractSources = () =>
     'packages/portal-auth-contracts',
     publicContractPackagePath,
   ]);
+  const valueContracts = yield* readValueContractPackage(appRoot, 'packages/commerce-customer-context-contracts');
+  return new Map([...sources, ...valueContracts]);
+});
 
 /** The reads the module's other contract packages publish, which stay beside the focused one. */
 const otherPackageReads = [

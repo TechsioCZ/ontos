@@ -1305,7 +1305,7 @@ const ValueContractManifestSchema = Schema.Struct({
  * A value-publication fixture holds the package's non-API exports and their real relative-source closure.
  * Its manifest describes that same subset; package reads and their clients belong to owner-runtime fixtures.
  */
-const readValueContractPackage = Effect.fn(function* valueContractPackage(root: string, folder: string) {
+export const readValueContractPackage = Effect.fn(function* valueContractPackage(root: string, folder: string) {
   const sources = new Map(yield* readPricingSourceTree(root, folder));
   const manifestPath = `${folder}/package.json`;
   const manifest = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))(
