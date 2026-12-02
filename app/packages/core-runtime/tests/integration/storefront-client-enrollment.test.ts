@@ -30,6 +30,7 @@ import { makeTestDatabaseFromClient, makeTestPgClient } from '../support/databas
  * is admitted by. Access intent is append-only (D27), so this run's Tenants and Principals stay behind under random ids.
  */
 const CLIENT = 'commerce.storefront-client';
+const LOOKUP = 'commerce.storefront-registry.storefront-client';
 const IDENTITY = 'core.identity-provider';
 const operator = 'ops@example.test';
 const reason = 'A new shop of the Tenant goes live';
@@ -127,36 +128,44 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('storefront client enr
       const world = yield* fixture;
       const client = yield* world.principal();
 
-      expect(yield* world.register(client)).toEqual({ activeWorkloads: [CLIENT], changedWorkloads: [CLIENT] });
-      expect(yield* world.admitted(client)).toEqual([CLIENT]);
-      expect(yield* world.register(client)).toEqual({ activeWorkloads: [CLIENT], changedWorkloads: [] });
+      expect(yield* world.register(client)).toEqual({
+        activeWorkloads: [CLIENT, LOOKUP],
+        changedWorkloads: [CLIENT, LOOKUP],
+      });
+      expect(yield* world.admitted(client)).toEqual([CLIENT, LOOKUP]);
+      expect(yield* world.register(client)).toEqual({ activeWorkloads: [CLIENT, LOOKUP], changedWorkloads: [] });
       // Customer sessions are added later to the same client.
       expect(yield* world.register(client, { identityProvider: true })).toEqual({
-        activeWorkloads: [CLIENT, IDENTITY],
+        activeWorkloads: [CLIENT, LOOKUP, IDENTITY],
         changedWorkloads: [IDENTITY],
       });
-      expect(yield* world.admitted(client)).toEqual([CLIENT, IDENTITY]);
+      expect(yield* world.admitted(client)).toEqual([CLIENT, LOOKUP, IDENTITY]);
       const first = yield* world.rows(client);
-      expect(first).toHaveLength(2);
+      expect(first).toHaveLength(3);
 
-      expect(yield* world.revoke(client)).toEqual({ activeWorkloads: [], changedWorkloads: [CLIENT, IDENTITY] });
+      expect(yield* world.revoke(client)).toEqual({
+        activeWorkloads: [],
+        changedWorkloads: [CLIENT, LOOKUP, IDENTITY],
+      });
       expect(yield* world.admitted(client)).toEqual([]);
       expect(yield* world.revoke(client)).toEqual({ activeWorkloads: [], changedWorkloads: [] });
 
       expect(yield* refusalCodes(world.register(client))).toEqual(['revoked_binding_not_confirmed']);
       expect(yield* world.admitted(client)).toEqual([]);
       expect(yield* world.register(client, { rebindRevoked: true })).toEqual({
-        activeWorkloads: [CLIENT],
-        changedWorkloads: [CLIENT],
+        activeWorkloads: [CLIENT, LOOKUP],
+        changedWorkloads: [CLIENT, LOOKUP],
       });
       // The revoked rows stay as history and the new binding is a new incarnation.
       const after = yield* world.rows(client);
       expect(after.map(({ status }) => status).toSorted((left, right) => left.localeCompare(right))).toEqual([
         'active',
+        'active',
+        'revoked',
         'revoked',
         'revoked',
       ]);
-      expect(new Set(after.map(({ incarnation }) => incarnation)).size).toBe(3);
+      expect(new Set(after.map(({ incarnation }) => incarnation)).size).toBe(5);
 
       // One audit event per run that changed something, none for a repeated or refused run.
       const events = yield* world.audited(client);
@@ -246,8 +255,8 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('storefront client enr
         .set({ revokedAt: sql`now()`, status: 'revoked' })
         .where(eq(principalAuthBindings.principalAuthBindingId, authBindingId));
       expect(yield* world.register(client, { rebindRevoked: true })).toEqual({
-        activeWorkloads: [CLIENT],
-        changedWorkloads: [CLIENT],
+        activeWorkloads: [CLIENT, LOOKUP],
+        changedWorkloads: [CLIENT, LOOKUP],
       });
     }),
   );
@@ -263,8 +272,8 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('storefront client enr
 
       expect(
         receipts.map(({ changedWorkloads }) => changedWorkloads.length).toSorted((left, right) => left - right),
-      ).toEqual([0, 1]);
-      expect(yield* world.rows(client)).toHaveLength(1);
+      ).toEqual([0, 2]);
+      expect(yield* world.rows(client)).toHaveLength(2);
       expect(yield* world.audited(client)).toHaveLength(1);
     }),
   );

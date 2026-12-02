@@ -6,20 +6,23 @@ import type { WorkloadBindingStatus } from './store.ts';
 /*
  * Operator enrollment of one Storefront Client's workload bindings (#1417): every decision, without I/O.
  *
- * A Storefront Client is one `service` Principal of one Tenant. It runs the storefront workload and, when its
- * storefront signs customers in, reads their Principal Auth Binding as an identity provider. Holding the storefront
- * workload, even revoked, makes the Principal's keys usable by the token endpoint alone, for good: so the same
- * Principal never runs another workload, and a Principal that already has an API key is not made a client, whatever
+ * A Storefront Client is one `service` Principal of one Tenant. It runs the storefront workload, reads its own
+ * binding at Storefront Registry through the lookup workload and, when its storefront signs customers in, reads their
+ * Principal Auth Binding as an identity provider. Holding the storefront workload, even revoked, makes the
+ * Principal's keys usable by the token endpoint alone, for good: so the same Principal never runs another workload, and a Principal that already has an API key is not made a client, whatever
  * else it serves. A revoked binding is final: binding the client again is a new binding the operator has to ask for,
  * never what a repeated run does, and only with every earlier key revoked, so no old secret obtains tokens again. `storefront-client-enrollment-store.ts` reads the facts and writes the decision.
  */
 
 /** The workload that makes a Principal a Storefront Client. */
 const STOREFRONT_CLIENT_WORKLOAD = 'commerce.storefront-client';
+/** The workload with which a client reads its own binding at Storefront Registry before a token exists. */
+const STOREFRONT_CLIENT_BINDING_LOOKUP_WORKLOAD = 'commerce.storefront-registry.storefront-client';
 /** The workload a client of signed-in customers also holds. */
 const STOREFRONT_IDENTITY_PROVIDER_WORKLOAD = 'core.identity-provider';
 export const StorefrontClientEnrollmentWorkloadSchema = Schema.Literals([
   STOREFRONT_CLIENT_WORKLOAD,
+  STOREFRONT_CLIENT_BINDING_LOOKUP_WORKLOAD,
   STOREFRONT_IDENTITY_PROVIDER_WORKLOAD,
 ]);
 export type StorefrontClientEnrollmentWorkload = typeof StorefrontClientEnrollmentWorkloadSchema.Type;
@@ -88,7 +91,7 @@ export const decideStorefrontClientRegistration = (
   const active = workloadKeysWithStatus(facts, 'active');
   const requested: readonly StorefrontClientEnrollmentWorkload[] = request.identityProvider
     ? StorefrontClientEnrollmentWorkloadSchema.literals
-    : [STOREFRONT_CLIENT_WORKLOAD];
+    : [STOREFRONT_CLIENT_WORKLOAD, STOREFRONT_CLIENT_BINDING_LOOKUP_WORKLOAD];
   const missing = requested.filter((workloadKey) => !active.has(workloadKey));
   const neverClient = !facts.bindings.some(({ workloadKey }) => workloadKey === STOREFRONT_CLIENT_WORKLOAD);
   // Before it ever was a client, a Principal's identity provider workload serves something else.
