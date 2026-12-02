@@ -166,7 +166,7 @@ Approved by the same person on 2026-11-26:
 - Upload keeps two capabilities; a byte `PUT` past `uploaded` is decided under the confirm capability; an unanswered digest step is a retryable `503`; no cleanup code ships without a caller; CI runs the Core Media suites against an emulator and fails on a skip.
 - The deviation from #1443 recorded below ("The Catalog port of #1443").
 
-Approved by the user on 2026-11-30, for D23 (#1456): naming `content` beside `catalog` in the Current read's allow-list, so Content can resolve for its requester the Current of the assets a published page places. Nothing else of Core Media accepts Content.
+Naming `content` beside `catalog` in the Current read's allow-list, so Content can resolve for its requester the Current of the assets a published page places, was approved for D23 (#1456): the question, the answer, its date and the commit are in the [Content approval trail](CONTENT_GAPS.md#approval-trail). Nothing else of Core Media accepts Content.
 
 ## Known gaps
 
