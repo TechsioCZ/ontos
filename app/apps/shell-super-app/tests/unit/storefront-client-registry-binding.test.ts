@@ -226,3 +226,24 @@ it.effect('finds the client of a Storefront among the candidates by what Registr
     expect(Schema.is(StorefrontClientUnavailable)(outage)).toBe(true);
   }),
 );
+
+it.effect('stops at the first match, and fails on an unreadable candidate only when nothing matched', () =>
+  Effect.gen(function* stopsEarly() {
+    const asked: string[] = [];
+    const base = ports({ [principalId]: 'storefront-a' });
+    const admission = storefrontClientAdmissionOf({
+      ...base,
+      binding: (identity) => {
+        asked.push(identity.principalId);
+        return base.binding(identity);
+      },
+    });
+    const find = (candidates: readonly string[]) =>
+      admission.clientOfStorefront({ candidates, storefrontAppId: 'storefront-a', tenantId });
+    expect(yield* find(['unreadable', principalId, otherPrincipalId])).toEqual(Option.some(principalId));
+    expect(asked).toEqual(['unreadable', principalId]);
+    expect(yield* find([otherPrincipalId])).toEqual(Option.none());
+    const outage = yield* find([otherPrincipalId, 'unreadable']).pipe(Effect.flip);
+    expect(Schema.is(StorefrontClientUnavailable)(outage)).toBe(true);
+  }),
+);
