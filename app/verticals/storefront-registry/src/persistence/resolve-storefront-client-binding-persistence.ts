@@ -36,7 +36,6 @@ export type StorefrontClientBinding = Omit<BoundPayload, '_tag'>;
 export interface ResolveStorefrontClientBindingPersistence {
   readonly load: (request: {
     readonly principalId: string;
-    readonly storefrontAppId?: string;
   }) => Effect.Effect<Option.Option<StorefrontClientBinding>, PersistenceFailure>;
 }
 

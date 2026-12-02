@@ -6,7 +6,7 @@ import { getActionHandler } from '../../../../packages/core-runtime/src/actions/
 import {
   RegisterStorefrontClientBindingPayloadSchema,
   RevokeStorefrontClientBindingPayloadSchema,
-} from '../../shared/client-binding-contracts.ts';
+} from '../../shared/actions/storefront-client-binding.ts';
 import { registerStorefrontClientBindingAction } from '../../src/actions/register-storefront-client-binding.action.ts';
 import { revokeStorefrontClientBindingAction } from '../../src/actions/revoke-storefront-client-binding.action.ts';
 import { storefrontAdministrationPersistence } from '../../src/persistence/storefront-administration-persistence.ts';

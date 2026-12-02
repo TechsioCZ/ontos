@@ -103,8 +103,6 @@ const revoke = (runtime: Runtime, index: number, client: string, expectedRevisio
   });
 const resolve = (runtime: Runtime, client: string, tenant = tenantId) =>
   call(runtime, tenant, 'read_storefront_client_binding', { principalId: client });
-const resolveApplication = (runtime: Runtime, client: string, storefrontAppId: string) =>
-  call(runtime, tenantId, 'read_storefront_client_binding', { principalId: client, storefrontAppId });
 const registerApplication = (runtime: Runtime, index: number, storefrontAppId: string) =>
   call(runtime, tenantId, 'register_storefront_application', {
     ...context(index),
@@ -135,7 +133,6 @@ it.layer(services, { excludeTestServices: true })('Storefront Registry client bi
             storefrontAppId: 'shop-cz',
             storefrontApplicationId: shop,
           });
-          expect(yield* resolveApplication(runtime, clientId, 'shop-sk')).toEqual({ outcome: 'not_bound' });
           expect(yield* resolve(runtime, secondClientId)).toEqual({ outcome: 'not_bound' });
 
           expect(yield* bind(runtime, 2, 'shop-cz', clientId, [entityId])).toMatchObject({

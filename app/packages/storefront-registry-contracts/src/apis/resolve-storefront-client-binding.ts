@@ -12,10 +12,7 @@ import { StorefrontApplicationIdSchema, StorefrontRegistryResourceIdSchema } fro
 export const StorefrontClientSellingLegalEntityIdSchema = LegalEntityIdSchema.check(Schema.isPattern(/^[\da-f-]+$/u));
 
 /** The caller is the Principal; Tenant and Principal come from its verified assertion, never from the request. */
-export const ResolveStorefrontClientBindingRequestSchema = Schema.Struct({
-  /** When given, the binding answers only if it is the binding of this application. */
-  storefrontAppId: Schema.optionalKey(StorefrontApplicationIdSchema),
-});
+export const ResolveStorefrontClientBindingRequestSchema = Schema.Struct({});
 export type ResolveStorefrontClientBindingRequest = typeof ResolveStorefrontClientBindingRequestSchema.Type;
 
 export const ResolveStorefrontClientBindingBoundSchema = Schema.Struct({

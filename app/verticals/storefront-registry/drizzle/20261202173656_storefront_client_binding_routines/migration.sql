@@ -236,10 +236,6 @@ begin
   end if;
   select * into strict v_application from storefront_registry.storefront_applications
   where tenant_id = p_tenant_id and storefront_application_id = v_binding.storefront_application_id;
-  if p_payload->>'storefrontAppId' is not null and p_payload->>'storefrontAppId' <> v_application.storefront_app_id then
-    return query select jsonb_build_object('_tag', 'not_bound');
-    return;
-  end if;
   select * into strict v_current from storefront_registry.storefront_client_binding_revisions
   where tenant_id = p_tenant_id and storefront_client_binding_id = v_binding.storefront_client_binding_id
     and revision_number = v_binding.current_revision;

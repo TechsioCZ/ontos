@@ -52,7 +52,7 @@ describe('Resolve Storefront client binding governed owner read', () => {
     Effect.gen(function* answerOwnBinding() {
       const seen: unknown[] = [];
       const output = yield* handleResolveStorefrontClientBinding(
-        decode({ storefrontAppId: 'shop-cz' }),
+        decode({}),
         context({
           load: (request) => {
             seen.push(request);
@@ -60,7 +60,7 @@ describe('Resolve Storefront client binding governed owner read', () => {
           },
         }),
       );
-      expect(seen).toEqual([{ principalId: clientId, storefrontAppId: 'shop-cz' }]);
+      expect(seen).toEqual([{ principalId: clientId }]);
       expect(output.result).toEqual({ ...bound, outcome: 'BOUND' });
       expect(Schema.is(ResolveStorefrontClientBindingResponseSchema)(output.result)).toBe(true);
     }),

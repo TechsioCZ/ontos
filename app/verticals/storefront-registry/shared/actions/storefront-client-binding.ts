@@ -1,7 +1,7 @@
 import { LegalEntityIdSchema, PrincipalIdSchema } from '@app/core-runtime/access/ids';
 import { StorefrontApplicationIdSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import { Schema } from 'effect';
-import { StorefrontApplicationRefSchema } from './resources/storefront-application.ts';
+import { StorefrontApplicationRefSchema } from '../resources/storefront-application.ts';
 
 const positiveRevision = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
 const reason = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500), Schema.isTrimmed());

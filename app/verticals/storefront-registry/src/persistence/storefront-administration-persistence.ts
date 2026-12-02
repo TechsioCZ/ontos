@@ -7,7 +7,7 @@ import type {
 import type {
   RegisterStorefrontClientBindingPayload,
   RevokeStorefrontClientBindingPayload,
-} from '../../shared/client-binding-contracts.ts';
+} from '../../shared/actions/storefront-client-binding.ts';
 import { StorefrontApplicationResourceIdSchema } from '../../shared/resources/storefront-application.ts';
 import { Effect, Schema } from 'effect';
 

@@ -2,8 +2,8 @@ import type { OutboxMessage, PersistenceFailure } from '@app/core-runtime';
 import { DateTime, Effect, Schema } from 'effect';
 import type { StorefrontApplicationCommandRejected } from '../../shared/action-contracts.ts';
 import { StorefrontApplicationCommandRejected as CommandRejected } from '../../shared/action-contracts.ts';
-import type { StorefrontClientBindingCommandRejected } from '../../shared/client-binding-contracts.ts';
-import { StorefrontClientBindingCommandRejected as BindingCommandRejected } from '../../shared/client-binding-contracts.ts';
+import type { StorefrontClientBindingCommandRejected } from '../../shared/actions/storefront-client-binding.ts';
+import { StorefrontClientBindingCommandRejected as BindingCommandRejected } from '../../shared/actions/storefront-client-binding.ts';
 import type { StorefrontApplicationRef } from '../../shared/resources/storefront-application.ts';
 import { StorefrontAdministrationPersistenceUnavailable } from './storefront-administration-persistence-unavailable.ts';
 

@@ -8,8 +8,8 @@ import {
   RegisterStorefrontClientBindingPayloadSchema,
   RegisterStorefrontClientBindingResultSchema,
   StorefrontClientBindingCommandRejected,
-} from '../../shared/client-binding-contracts.ts';
-import type { RegisterStorefrontClientBindingPayload } from '../../shared/client-binding-contracts.ts';
+} from '../../shared/actions/storefront-client-binding.ts';
+import type { RegisterStorefrontClientBindingPayload } from '../../shared/actions/storefront-client-binding.ts';
 import type { StorefrontAdministrationService } from '../services/storefront-administration.service.ts';
 import { storefrontAdministrationService } from '../services/storefront-administration.service.ts';
 import {
@@ -23,8 +23,8 @@ import {
   storefrontRecordedAt,
 } from './storefront-action-support.ts';
 
-export { RegisterStorefrontClientBindingPayloadSchema } from '../../shared/client-binding-contracts.ts';
-export type { RegisterStorefrontClientBindingPayload } from '../../shared/client-binding-contracts.ts';
+export { RegisterStorefrontClientBindingPayloadSchema } from '../../shared/actions/storefront-client-binding.ts';
+export type { RegisterStorefrontClientBindingPayload } from '../../shared/actions/storefront-client-binding.ts';
 
 const domainEvents = {} as const;
 const ErrorSchema = Schema.Union([
