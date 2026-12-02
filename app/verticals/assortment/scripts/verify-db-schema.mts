@@ -40,7 +40,7 @@ interface InfrastructureRow extends Readonly<Record<string, boolean | number>> {
 const redemptionTable = getTableConfig(gatewayAssertionRedemptions).name;
 const permitsTable = getTableConfig(c14RuleFixturePermits).name;
 const permitUsingExpression =
-  'SESSION_USER = CURRENT_USER OR tenant_id = ( SELECT trust.current_tenant_id() AS current_tenant_id) AND legal_entity_id = ( SELECT trust.current_legal_entity_id() AS current_legal_entity_id)';
+  'SESSION_USER = CURRENT_USER OR tenant_id = (( SELECT trust.current_tenant_id() AS current_tenant_id)) AND legal_entity_id = (( SELECT trust.current_legal_entity_id() AS current_legal_entity_id))';
 const permitDiagnosticTokens = new Set([
   'SESSION_USER',
   'CURRENT_USER',
