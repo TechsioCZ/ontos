@@ -256,11 +256,11 @@ describe('One-time code e-mail: real Auth source -> public Action -> durable dec
       const older = yield* onlyIntent(world, 0);
       const newer = yield* onlyIntent(world, 1);
       expect((yield* step(world, world.messageHandoff, older)).kind).not.toBe('HANDED_OFF');
-      const reasons = (yield* (yield* historyReads(world)).list()).items.flatMap(
-        ({ headline }) => headline.reasonCodes,
-      );
+      // the newer message, not yet evaluated, reads HANDOFF_NOT_EVALUATED (#1672): the older one is told by its own headline
+      const { items } = yield* (yield* historyReads(world)).list();
+      const reasons = items.find(({ intentId }) => intentId === older)?.headline.reasonCodes ?? [];
       expect(reasons[0]).toBe('SOURCE_SUPERSEDED');
-      expect(reasons).not.toContain('SOURCE_STALE');
+      expect(items.flatMap(({ headline }) => headline.reasonCodes)).not.toContain('SOURCE_STALE');
       expect((yield* step(world, world.messageHandoff, newer)).kind).toBe('HANDED_OFF');
       expect(world.mailbox).toHaveLength(1);
       expect(codeIn(textOf(world.mailbox[0]))).toBe(realm.issued[1]);

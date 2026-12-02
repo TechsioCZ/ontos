@@ -294,7 +294,9 @@ describe('Verification e-mail: real Auth source -> public Action -> durable deci
       const { create, realm, world } = yield* setup();
       yield* create();
       const older = yield* onlyIntent(world);
-      // the account holder asks Auth again while the first message is still queued: Auth's own operation, a new issuance
+      // the account holder asks Auth again while the first message is still queued: Auth's own operation, a new issuance.
+      // A verification link is a signed token with a one-second issue time: two within one second are the same link.
+      yield* Effect.sleep('1100 millis');
       yield* Effect.promise(
         async () =>
           await realm.auth.api.sendVerificationEmail({ body: { email: realm.email }, headers: headersOf(realm.ip) }),
@@ -308,9 +310,9 @@ describe('Verification e-mail: real Auth source -> public Action -> durable deci
       expect((yield* step(world, world.messageHandoff, older)).kind).not.toBe('HANDED_OFF');
       expect(world.mailbox).toHaveLength(0);
       expect(yield* attemptsOf(world)).toHaveLength(0);
-      const reasons = (yield* (yield* historyReads(world)).list()).items.flatMap(
-        ({ headline }) => headline.reasonCodes,
-      );
+      // the newer message, not yet evaluated, reads HANDOFF_NOT_EVALUATED (#1672): the older one is told by its own headline
+      const { items } = yield* (yield* historyReads(world)).list();
+      const reasons = items.find(({ intentId }) => intentId === older)?.headline.reasonCodes ?? [];
       expect(reasons[0]).toBe('SOURCE_SUPERSEDED');
 
       expect((yield* step(world, world.messageHandoff, newer)).kind).toBe('HANDED_OFF');
