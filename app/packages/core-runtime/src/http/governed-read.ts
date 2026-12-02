@@ -6,6 +6,7 @@ import type { HttpServerRequest } from 'effect/http';
 import type { OperationalScopeRequest } from '../operations/context.ts';
 import type { TrustedPrincipalContext } from '../actions/context.ts';
 import { describeFailures } from '../actions/request-record.ts';
+import { recordPrincipalRefusal } from './principal-refusal-record.ts';
 import { transportIdentifier } from '../actions/string-schemas.ts';
 import type { ReadRegistration } from '../reads/definition.ts';
 import type { ReadCoreError } from '../reads/errors.ts';
@@ -505,10 +506,21 @@ export function makeGovernedReadHttpHandler<
       if (Result.isFailure(Schema.decodeUnknownResult(ReadCorrelationIdSchema)(correlationId))) {
         return yield* Effect.fail(options.problems.invalid());
       }
-      const principal = yield* options.authenticatePrincipal(Redacted.make(request.headers['authorization']), {
-        authentication: options.problems.authentication,
-        unavailable: options.problems.unavailable,
-      });
+      const { owningModuleKey, readKey: refusedReadKey } = options.registration.descriptor;
+      const authentication = options
+        .authenticatePrincipal(Redacted.make(request.headers['authorization']), {
+          authentication: options.problems.authentication,
+          unavailable: options.problems.unavailable,
+        })
+        .pipe(
+          // A call the owner refuses here never reaches the Read runtime, so this record is the only trace of it.
+          recordPrincipalRefusal({ key: refusedReadKey, kind: 'Read', owningModuleKey }),
+          Effect.annotateLogs('correlationId', correlationId),
+        );
+      const traceId = request.headers['x-trace-id'];
+      const principal = yield* traceId !== undefined && Schema.is(ReadCorrelationIdSchema)(traceId)
+        ? authentication.pipe(Effect.annotateLogs('traceId', traceId))
+        : authentication;
       // HttpApi has decoded the payload; Core validates the schema's encoded input itself.
       const encodedInput = yield* Schema.encodeEffect(options.registration.descriptor.inputSchema)(payload).pipe(
         Effect.orDie,
