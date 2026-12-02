@@ -145,21 +145,37 @@ Permission, a visibility decision or a price.
 
 ## Diagnostic records
 
-| Record                                                                                                          | Written by           | Holds                                                                                                                                                                                                          |
-| --------------------------------------------------------------------------------------------------------------- | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Log `Commerce storefront request`                                                                               | Edge, per request    | route key, Tenant, Storefront Application, client Principal, Channel, actor kind, outcome code and class, notice codes, status, latency, owner capability, Composition revision, correlation id, invocation id |
-| Logs `A governed Read was served`, `A governed Read did not succeed`                                            | Core, per owner Read | read key, correlation id, failure tags and codes                                                                                                                                                               |
-| Logs `Commerce storefront client limit reached`, `Unexpected Commerce storefront defect`                        | Edge                 | correlation and trace identifiers; for a defect the route key and reason classes                                                                                                                               |
-| Logs of a refused or failed change ([design](./COMMERCE_STOREFRONT_API.md#correlation-and-redaction))           | Core and the owner   | identifiers, failure tags and codes                                                                                                                                                                            |
-| Data Access Events, Action Invocations, Audit Events ([Data access](./DATA_ACCESS.md), [Actions](./ACTIONS.md)) | Core                 | governed evidence of owner Reads and Actions under each owner's evidence policy                                                                                                                                |
-| Assortment Decision Evidence of a Product detail                                                                | Assortment           | the visibility decision facts                                                                                                                                                                                  |
-| Audit Event of `pnpm storefront:client`                                                                         | Core                 | operator, reason, database login, binding identifiers                                                                                                                                                          |
+| Record                                                                                                          | Written by           | Holds                                                                                                                                                                                                                                        |
+| --------------------------------------------------------------------------------------------------------------- | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Log `Commerce storefront request`                                                                               | Edge, per request    | route key, Tenant, Storefront Application, client Principal, Channel, actor kind, outcome code and class, notice codes, status, latency, owners called, failed owner and its capability, Composition revision, correlation id, invocation id |
+| Logs `A governed Read was served`, `A governed Read did not succeed`                                            | Core, per owner Read | read key, correlation id, failure tags and codes                                                                                                                                                                                             |
+| Logs `Commerce storefront client limit reached`, `Unexpected Commerce storefront defect`                        | Edge                 | correlation and trace identifiers; for a defect the route key and reason classes                                                                                                                                                             |
+| Logs of a refused or failed change ([design](./COMMERCE_STOREFRONT_API.md#correlation-and-redaction))           | Core and the owner   | identifiers, failure tags and codes                                                                                                                                                                                                          |
+| Data Access Events, Action Invocations, Audit Events ([Data access](./DATA_ACCESS.md), [Actions](./ACTIONS.md)) | Core                 | governed evidence of owner Reads and Actions under each owner's evidence policy                                                                                                                                                              |
+| Assortment Decision Evidence of a Product detail                                                                | Assortment           | the visibility decision facts                                                                                                                                                                                                                |
+| Audit Event of `pnpm storefront:client`                                                                         | Core                 | operator, reason, database login, binding identifiers                                                                                                                                                                                        |
 
 **Rates.** The request record is the only operational measure. Its outcome class (`success`,
 `partial`, `accepted`, `rejected`, `limit`, `owner_unavailable`, `commit_unconfirmed`, `defect`),
 route key and Composition revision allow refusals, limit failures, owner outages and partial answers
 to be counted per published operation and release in the deployment's logs. The request record holds no
-customer identifier. The platform exports no metrics and this repository has no rate view or alert over them.
+customer identifier. `ownersCalled` lists every owner the request asked, in order; `failedOwner` names the owner whose
+answer ended a failed request (its delegation audience, such as `catalog` or `assortment`), and `ownerCapability`
+adds that owner's declared capability where the route declares exactly one for it. A defect, a refusal the edge decides
+itself and a success name no failed owner. The platform exports no metrics and this repository has no rate view or
+alert over them.
+
+**BLOCKED on the platform owner (#1426 AC-07, AC-08, OBS-07; #1427 SEC-03).** Neither this tree nor `main` has a
+platform Metric or diagnostic-access facility: no `Metric` instrument is created anywhere and no Permission governs
+reading operational records. OntOS does not build a monitoring product for this API. The platform owner has to provide
+(1) a metric export that counts, per route key and Composition revision, each outcome class of the request record and
+the request-rate and in-flight limit refusals, with no customer identifier as a label; (2) a diagnostic-access
+Permission, declared in the authorization catalogue, that a lookup of these records by correlation id must check and
+that refuses an unauthorised caller; (3) the retention rule of the records below; (4) for any tracer a deployment
+configures, the redaction of the platform's server span, which takes the request URL path (`url.path`, `url.full`) when
+it ends and so would carry Retail profile and Counterparty identifiers: this edge cannot change it from inside a route,
+and no tracer or exporter is configured in this repository, so it is not scanned. Until then the rate view, the
+unauthorised-lookup rejection and the retention rule have no code to prove.
 
 **Access.** No Storefront or edge route returns any of these, and knowing a correlation or invocation
 identifier grants no lookup. A storefront or its customer quotes the identifier to the operator. Logs
@@ -173,14 +189,14 @@ inferred ([Privacy language](../../../docs/contexts/privacy/CONTEXT.md#retention
 They remain Privacy's (#509) and have to be decided before production use. "Kept today" states
 behaviour, not an approved period.
 
-| Record                                               | Identifies a person by                                                   | Kept today                                                                 |
-| ---------------------------------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------------------- |
-| Process logs of the edge, Shell, Core and the owners | client Principal, Tenant, correlation, trace and invocation identifiers  | as long as the deployment's log store keeps them; the repository sets none |
-| Platform request log of the edge                     | URL paths, which carry Retail profile and Counterparty identifiers       | as long as the deployment's log store keeps it; the repository sets none   |
-| Action Invocations and Audit Events                  | acting Principal (the customer or the client) and Tenant                 | never deleted; a saved reply answers a repeated change key for seven days  |
-| Data Access Events                                   | acting Principal and Tenant                                              | never deleted; one row for each admitted owner Read                        |
-| Assortment Decision Evidence                         | no person: company, anonymous browse context, Product and decision facts | append-only, never deleted                                                 |
-| Audit Event of `pnpm storefront:client`              | operator, database login                                                 | never deleted                                                              |
+| Record                                               | Identifies a person by                                                                                                          | Kept today                                                                 |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| Process logs of the edge, Shell, Core and the owners | client Principal, Tenant, correlation, trace and invocation identifiers                                                         | as long as the deployment's log store keeps them; the repository sets none |
+| Platform request log of the edge                     | URL paths of requests outside the storefront routes only; storefront routes are logged by their route key in the request record | as long as the deployment's log store keeps it; the repository sets none   |
+| Action Invocations and Audit Events                  | acting Principal (the customer or the client) and Tenant                                                                        | never deleted; a saved reply answers a repeated change key for seven days  |
+| Data Access Events                                   | acting Principal and Tenant                                                                                                     | never deleted; one row for each admitted owner Read                        |
+| Assortment Decision Evidence                         | no person: company, anonymous browse context, Product and decision facts                                                        | append-only, never deleted                                                 |
+| Audit Event of `pnpm storefront:client`              | operator, database login                                                                                                        | never deleted                                                              |
 
 ## Limits
 
