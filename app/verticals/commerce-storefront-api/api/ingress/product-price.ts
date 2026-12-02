@@ -10,6 +10,7 @@ import type {
   StorefrontChannelRequestContext,
   StorefrontOwnerDelegation,
 } from '@app/commerce-storefront-api-contracts/channel-request';
+import { STOREFRONT_DISPLAY_PRICE_REQUEST } from '@app/commerce-storefront-api-contracts/price';
 import type { StorefrontPrice } from '@app/commerce-storefront-api-contracts/price';
 import type { StorefrontNotice } from '@app/commerce-storefront-api-contracts/notices';
 import { StorefrontProblemSchema } from '@app/commerce-storefront-api-contracts/problems';
@@ -22,9 +23,6 @@ import { BigDecimal, Clock, Duration, Effect, Option, Redacted, Schema } from 'e
 
 import { channelOutboundTransport } from './channel-gateway.ts';
 import { mapOwnerReadFailure, mapPricingOutcome } from './owner-outcome-mapping.ts';
-
-/** The one line of a display price; Pricing answers it back under this identity. */
-const OCCURRENCE_ID = 'storefront-display';
 
 export interface ExactPurchase {
   readonly productId: string;
@@ -53,7 +51,7 @@ export interface PricedPurchase {
 }
 
 const asked = ({ quantity, unitId, variantId }: ExactPurchase) => ({
-  authority: 'DISPLAY_ONLY' as const,
+  authority: STOREFRONT_DISPLAY_PRICE_REQUEST.authority,
   quantity,
   unitId,
   variantId,
@@ -152,14 +150,21 @@ export const projectPricingDecision = (
     decision.outcome !== 'PRICE_RESOLVED' ||
     decision.result.lines.length !== 1 ||
     line === undefined ||
-    line.occurrenceId !== OCCURRENCE_ID
+    line.occurrenceId !== STOREFRONT_DISPLAY_PRICE_REQUEST.occurrenceId
   ) {
     return unansweredPrice(purchase);
   }
   const { amount, currencyCode } = line.publishedPreTaxAmount;
   return {
     notices: [],
-    price: { ...asked(purchase), amount, currencyCode, evaluatedAt, outcome: 'PRICED', taxBasis: 'PRE_TAX' },
+    price: {
+      ...asked(purchase),
+      amount,
+      currencyCode,
+      evaluatedAt,
+      outcome: 'PRICED',
+      taxBasis: STOREFRONT_DISPLAY_PRICE_REQUEST.monetaryBoundary,
+    },
   };
 };
 
@@ -186,11 +191,14 @@ const askPrice = Effect.fn('StorefrontPrice.ask')(function* ask<PricingError>(
       lines: [
         {
           catalog: handoff.value,
-          occurrenceId: OCCURRENCE_ID,
-          pricingBasis: { quantity: '1', unitRef: handoff.value.unitRef },
+          occurrenceId: STOREFRONT_DISPLAY_PRICE_REQUEST.occurrenceId,
+          pricingBasis: {
+            quantity: STOREFRONT_DISPLAY_PRICE_REQUEST.pricingBasisQuantity,
+            unitRef: handoff.value.unitRef,
+          },
         },
       ],
-      monetaryBoundary: 'PRE_TAX',
+      monetaryBoundary: STOREFRONT_DISPLAY_PRICE_REQUEST.monetaryBoundary,
       operationTime,
       purchasingContext: context.purchasingContext,
       tenantId: channel.tenantId,
