@@ -176,16 +176,16 @@ Stated without reproduction detail; the repository is public.
 - No independent security review of the final revision is recorded here. Shell availability bounds
   all public traffic.
 
-## Open product-owner questions
+## Product-owner questions (only 21 is still open)
 
 Design decisions ([ADR-0033](../../../../docs/adr/0033-commerce-storefront-api-edge.md#open-domain-decisions)).
 Only that anonymous visitors see Products is settled there; the list's page filling is the
 implementer's design.
 
-1. Should a signed-in customer browse Products, and with which visibility?
-2. How does a Customer Context consent grant authorize a Privacy Action?
+1. Should a signed-in customer browse Products, and with which visibility? **Answered 2 December 2026: later, not Launch.**
+2. How does a Customer Context consent grant authorize a Privacy Action? **Answered 2 December 2026: as built.**
 3. A selling company without an applicable visibility rule gets 503 on both Product routes, also for
-   an empty Catalog, not an empty list. Accept as the public behaviour?
+   an empty Catalog, not an empty list. Accept as the public behaviour? **Answered 2 December 2026: accepted.**
 4. Confirm the anonymous list's page filling and its stated limitation, or ask for another mechanism
    (ADR-0033, open domain decision 3). **Answered 2 December 2026: confirmed by the requester.**
 
@@ -195,50 +195,50 @@ Wording and error contract:
    [error catalogue](../../../packages/commerce-storefront-api-contracts/src/error-catalogue.ts).
    **Answered 2 December 2026: approved by the requester; the entries keep the `proposed` marker in code.**
 6. A repeated key whose commit is stored answers the original success again; #1423/#1427 describe
-   `ACTION_ALREADY_COMMITTED`, which now appears only when the owner cannot replay. Accept?
+   `ACTION_ALREADY_COMMITTED`, which now appears only when the owner cannot replay. Accept? **Answered 2 December 2026: accepted.**
 7. No public commit resolution exists; "read Current state" replaces resolving the original
-   invocation. Accept for Launch?
+   invocation. Accept for Launch? **Answered 2 December 2026: accepted.**
 8. A foreign and an unknown profile answer alike with 403 (`PROFILE_ACCESS_DENIED` on reads,
-   `ACTION_PERMISSION_DENIED` on changes), not 404. Accept?
+   `ACTION_PERMISSION_DENIED` on changes), not 404. Accept? **Answered 2 December 2026: accepted.**
 
 Permission and reconciliation behaviour:
 
-9. Binding recovery restores no Permission; each is granted again one by one. Accept the operator work?
-10. A Permission withdrawn on a retired profile stays withheld when that person binds the survivor.
+9. Binding recovery restores no Permission; each is granted again one by one. Accept the operator work? **Answered 2 December 2026: accepted.**
+10. A Permission withdrawn on a retired profile stays withheld when that person binds the survivor. **Answered 2 December 2026: accepted.**
 11. Reconciliation revokes the losing profile's bindings and moves none, so a person bound only there
-    loses access until bound again.
-12. An operator may leave retired address facts on the losing profile. Confirm who may decide that.
+    loses access until bound again. **Answered 2 December 2026: accepted.**
+12. An operator may leave retired address facts on the losing profile. Confirm who may decide that. **Answered 2 December 2026: accepted, the operator decides.**
 13. Existing open cases drop the retired `CURRENCY_PREFERENCE` requirement, and no case needing
-    `APPROVAL` or `CONNECTOR_CORRELATION` can complete until they publish. Accept for Launch?
+    `APPROVAL` or `CONNECTOR_CORRELATION` can complete until they publish. Accept for Launch? **Answered 2 December 2026: accepted for Launch.**
 14. A storefront client Principal permanently loses direct API-key calls, including enrollment
-    Actions the edge does not publish. Is a replacement path needed?
+    Actions the edge does not publish. Is a replacement path needed? **Answered 2 December 2026: no replacement path needed.**
 
 Current-user profiles (`GET /storefront/v1/me`):
 
 15. A profile is listed only with `retail.profile.read`. A customer holding, say, only address book
-    grants on it is not told its identifier. Accept?
+    grants on it is not told its identifier. Accept? **Answered 2 December 2026: accepted.**
 16. One profile under reconciliation withholds the whole list for that company, including the
-    customer's unaffected profiles. Accept?
+    customer's unaffected profiles. Accept? **Answered 2 December 2026: accepted.**
 17. A customer with no portal access in the company is answered 403, indistinguishable from another
-    seller or Tenant. Should a storefront instead be able to tell "signed in, no profile yet"?
+    seller or Tenant. Should a storefront instead be able to tell "signed in, no profile yet"? **Answered 2 December 2026: accepted.**
 18. For a profile in an open reconciliation case `/me` answers `PROFILE_RECONCILIATION_REQUIRED`,
     while the per-profile routes answer `PROFILE_ACCESS_DENIED` (the owner gate refuses first), although
-    the inventory lists the former for the profile read. Which meaning should those routes give?
+    the inventory lists the former for the profile read. Which meaning should those routes give? **Answered 2 December 2026: accepted as built; the inventory keeps declaring the code as a possible answer of those routes.**
 
 Staff visibility administration
 ([design](../../architecture/COMMERCE_STOREFRONT_API.md#staff-administration-of-visibility-rules)):
 
 19. Accept the shared-database-login risk of the policy routines, or fund a dedicated Assortment
-    database identity?
+    database identity? **Answered 2 December 2026: accepted for Launch; a dedicated identity later.**
 20. #682 permits a later start and a scheduled End. Staff commands refuse both, because neither could
-    be cancelled. Is scheduling needed, together with a way to cancel it?
-21. Is "this shop" the seller's `B2C` channel across all storefronts, or one storefront application?
-22. Is operating without a staff screen and without a list of Rules and Bindings acceptable?
+    be cancelled. Is scheduling needed, together with a way to cancel it? **Answered 2 December 2026: no scheduling for Launch.**
+21. Is "this shop" the seller's `B2C` channel across all storefronts, or one storefront application? **Open: no default recommended.**
+22. Is operating without a staff screen and without a list of Rules and Bindings acceptable? **Answered 2 December 2026: accepted for Launch.**
 
 Observed on 1 December 2026:
 
 23. A repeated change key still answers the original reply after the Retail manage Permission was
-    revoked, within Core's seven days; it adds nothing and a new key is refused. Accept?
+    revoked, within Core's seven days; it adds nothing and a new key is refused. Accept? **Answered 2 December 2026: accepted.**
 24. **Answered 2 December 2026: keep `CUSTOMER_SESSION_INVALID` for Launch.** An idle-expired session is reported as invalid, not expired. Is `CUSTOMER_SESSION_EXPIRED`
     required for it? The portal realm would have to keep evidence of removed sessions, with retention
     under #509.
