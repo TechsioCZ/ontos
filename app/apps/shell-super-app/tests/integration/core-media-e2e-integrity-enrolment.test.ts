@@ -5,7 +5,10 @@ import { expect, it } from 'effect-rstest';
 import { makeShellAuthenticationApiRuntime } from '../../api/index.ts';
 import { makeActionRepository } from '../../../../packages/core-runtime/src/actions/repository.ts';
 import { makeActionRuntime } from '../../../../packages/core-runtime/src/actions/runtime.ts';
+import { ProvenMediaIntegrityFinding } from '../../../../packages/core-runtime/src/media/integrity-contract.ts';
+import { verifyReadyMediaAsset } from '../../../../packages/core-runtime/src/media/verified-read.ts';
 import { changeSystemWorkloadEnrollmentAction } from '../../../../packages/core-runtime/src/modules/actions/change-system-workload-enrollment.action.ts';
+import { recordAssetIntegrityFailureAction } from '../../../../packages/core-runtime/src/modules/actions/record-asset-integrity-failure.action.ts';
 import {
   InstalledModuleCatalogService,
   buildInstalledModuleCatalog,
@@ -15,7 +18,16 @@ import { makeCompositionSnapshot } from '../fixtures/application-composition.ts'
 import { templateDatabaseLayer } from '../support/access-admin-real-gate-fixture.ts';
 import { MEDIA_CAPABILITIES, principalOf, withMediaE2eWorld } from '../support/core-media-e2e-fixture.ts';
 import type { E2eActor, MediaE2eWorld } from '../support/core-media-e2e-fixture.ts';
-import { currentOf, patternBytes, putBytes, refOf, reserve, rowOf } from '../support/core-media-e2e-steps.ts';
+import {
+  currentOf,
+  failureTagOf,
+  needed,
+  patternBytes,
+  putBytes,
+  refOf,
+  reserve,
+  rowOf,
+} from '../support/core-media-e2e-steps.ts';
 
 /*
  * EVIDENCE: INTEGRATION EXECUTED on the real composition (production Shell, Core runtime, PostgreSQL, SpiceDB) over an
@@ -37,6 +49,10 @@ import { currentOf, patternBytes, putBytes, refOf, reserve, rowOf } from '../sup
  * through the world's Action runtime and the real access gate, with NO `tenant_module_states` row and NO installed
  * contract for `core.media` (Core declares its own system modules in `core-system-workloads.ts`), and the Shell then
  * records proven corruption as `failed`.
+ *
+ * The enrolment is also bounded to its tenant: the last scenario hands the enrolled principal of one tenant a genuine
+ * finding and the asset of ANOTHER tenant, through the real Action runtime and the real access gate, and the answer is
+ * the one a missing asset gets.
  */
 
 const platform = {
@@ -136,6 +152,64 @@ const enrolAs = (
         Effect.provide(NodeCrypto.layer),
       );
   });
+
+/** The row facts a verified read needs, read by the harness's privileged connection (an observation, never a request). */
+const verifiableRowOf = (world: MediaE2eWorld, mediaAssetId: string) =>
+  world.admin
+    .unsafe<{
+      readonly byte_size: string;
+      readonly content_sha256: string;
+      readonly processing_status: 'ready';
+      readonly sealed_at: Date;
+      readonly storage_key: string;
+      readonly storage_object_version_ref: string | null;
+      readonly storage_provider: string;
+    }>(
+      `select byte_size::text as byte_size, content_sha256, processing_status, sealed_at, storage_key,
+              storage_object_version_ref, storage_provider
+         from core.media_assets where tenant_id = $1 and media_asset_id = $2`,
+      [world.tenantId, mediaAssetId],
+    )
+    .pipe(
+      Effect.flatMap((rows) => needed(rows[0], `asset ${mediaAssetId}`)),
+      Effect.map((row) => ({
+        byteSize: BigInt(row.byte_size),
+        contentSha256: row.content_sha256,
+        processingStatus: row.processing_status,
+        sealedAt: row.sealed_at,
+        storageKey: row.storage_key,
+        storageObjectVersionRef: row.storage_object_version_ref,
+        storageProvider: row.storage_provider,
+      })),
+      Effect.orDie,
+    );
+
+/** The finding the verified read produces for a corrupt asset of this world's tenant (on the real adapter). */
+const findingOf = Effect.fn('CoreMediaE2e.findingOf')(function* findingOf(world: MediaE2eWorld, mediaAssetId: string) {
+  const outcome = yield* world.withStorage(verifyReadyMediaAsset(yield* verifiableRowOf(world, mediaAssetId)));
+  if (outcome.outcome !== 'integrity_failed') {
+    return yield* Effect.die(`expected a finding, got ${outcome.outcome}`);
+  }
+  return outcome.finding;
+});
+
+/** The status of an asset of ANY tenant, and how often the integrity Action ran there. */
+const foreignObservation = (world: MediaE2eWorld, tenantId: string, mediaAssetId: string) =>
+  Effect.all({
+    invocations: world.admin
+      .unsafe<{ readonly count: string }>(
+        `select count(*)::text as count from core.action_invocations
+           where tenant_id = $1 and action_key = 'core.media.record-asset-integrity-failure'`,
+        [tenantId],
+      )
+      .pipe(Effect.map((rows) => Number(rows[0]?.count ?? '0'))),
+    status: world.admin
+      .unsafe<{ readonly processing_status: string }>(
+        'select processing_status from core.media_assets where tenant_id = $1 and media_asset_id = $2',
+        [tenantId, mediaAssetId],
+      )
+      .pipe(Effect.map((rows) => rows[0]?.processing_status)),
+  }).pipe(Effect.orDie);
 
 const unrecordedOf = (entries: readonly string[]) => entries.filter((entry) => entry.includes(UNRECORDED));
 
@@ -295,6 +369,61 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
               // Current no longer vouches for the closed asset.
               const current = yield* currentOf(world, person(world, 'currentOnly'), [refOf(world.tenantId, id)]);
               expect(current.entries.map(({ kind }) => kind)).toEqual(['CURRENT_UNVERIFIED']);
+            }),
+          ),
+        ),
+    );
+
+    suite.effect(
+      'the enrolled integrity principal of one tenant is refused the asset of another tenant, even with a genuine finding: nothing is recorded in either tenant, and the same principal still records its own',
+      (ctx) =>
+        withMediaE2eWorld(ctx, platform, (world) =>
+          Effect.scoped(
+            Effect.gen(function* enrolmentStaysInItsTenant() {
+              const uploader = person(world, 'uploader');
+              const foreignOwner = yield* needed(world.foreign.get('owner'), 'foreign owner');
+              yield* world.grant(uploader, uploaderCapabilities);
+              const { principal } = yield* world.bindSystemWorkload(WORKLOAD_KEY);
+              const edge = yield* world.shell;
+
+              // This tenant's asset is corrupt, and the verified read produces the one finding the Action accepts.
+              const ownId = yield* corruptReadyAsset(world, edge);
+              const finding = yield* findingOf(world, ownId);
+
+              // Another tenant's asset, uploaded by that tenant's own owner through the real routes: ready, untouched.
+              const foreignBytes = patternBytes(4099);
+              const foreignId = (yield* reserve(world, foreignOwner, foreignBytes, { idempotencyKey: 'foreign-1' }))
+                .mediaAssetRef.resourceId;
+              expect((yield* putBytes(edge, foreignOwner, foreignId, foreignBytes)).status).toBe(200);
+              const foreignBefore = yield* foreignObservation(world, foreignOwner.tenantId, foreignId);
+              expect(foreignBefore).toEqual({ invocations: 0, status: 'ready' });
+
+              const recordFor = (mediaAssetRef: ReturnType<typeof refOf>, key: string) =>
+                failureTagOf(
+                  world.actions
+                    .runAction({
+                      payload: { mediaAssetRef },
+                      principal,
+                      registration: recordAssetIntegrityFailureAction,
+                      transport: { correlationId: `e2e-integrity-${key}`, idempotencyKey: key },
+                    })
+                    .pipe(Effect.provideService(ProvenMediaIntegrityFinding, finding)),
+                );
+
+              // Naming the other tenant in the reference, or its asset id under this tenant: both are "not found".
+              expect(yield* recordFor(refOf(foreignOwner.tenantId, foreignId), 'foreign-ref')).toBe(
+                'MediaAssetNotFound',
+              );
+              expect(yield* recordFor(refOf(world.tenantId, foreignId), 'foreign-id-own-tenant')).toBe(
+                'MediaAssetNotFound',
+              );
+              expect(yield* foreignObservation(world, foreignOwner.tenantId, foreignId)).toEqual(foreignBefore);
+              expect((yield* rowOf(world, ownId))?.processing_status).toBe('ready');
+
+              // The refusal is the tenant bound, not a broken principal: the same call for its own asset records it.
+              expect(yield* recordFor(refOf(world.tenantId, ownId), 'own-asset')).toBe('none');
+              expect((yield* rowOf(world, ownId))?.processing_status).toBe('failed');
+              expect(yield* foreignObservation(world, foreignOwner.tenantId, foreignId)).toEqual(foreignBefore);
             }),
           ),
         ),
