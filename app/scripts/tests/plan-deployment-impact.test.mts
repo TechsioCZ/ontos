@@ -804,6 +804,7 @@ for (const changedPath of [
   'app/scripts/postgres/runtime-role-bootstrap.mts',
   'scripts/postgres/database-login-roles.mts',
   'scripts/postgres/database-role-manifest.mts',
+  'scripts/postgres/runtime-role-grants.mts',
 ]) {
   it.live(`includes the migrator for root migration contract ${changedPath}`, () =>
     Effect.gen(function* testEffect14() {

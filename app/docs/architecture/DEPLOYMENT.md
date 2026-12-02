@@ -496,10 +496,10 @@ Use this sequence for a new or changed MicroVertical:
 1. **Plan:** generate the impacted delivery-unit graph from topology and capture compatibility, migration, flag, smoke, and rollback declarations.
 2. **Preflight:** validate configuration and record last-known-good artifacts.
 3. **Build:** produce and verify immutable target-shaped artifacts.
-4. **Migrate:** expand PostgreSQL, verify schemas, publish the SpiceDB schema, publish the [access catalog release](#access-catalog-release), and reconcile the v2 projection before deploying a consumer.
+4. **Migrate:** expand PostgreSQL, verify schemas, publish the SpiceDB schema, and reconcile the v2 projection before deploying a consumer. The migrator never publishes the [access catalog release](#access-catalog-release); that is a separate step after step 7.
 5. **Deploy providers:** deploy affected MicroVerticals in dependency order, initially dark.
 6. **Expose providers:** verify readiness, module manifest, BFF, remote assets, and public endpoint. Stage public subdomains are declared at service creation in `zerops-import.yaml`, never re-enabled per deploy.
-7. **Promote composition:** validate and explicitly promote one immutable candidate revision. A compatible MicroVertical update or installation does not redeploy Shell.
+7. **Promote composition:** validate and explicitly promote one immutable candidate revision. A compatible MicroVertical update or installation does not redeploy Shell. Once every instance of every service serves the new build, publish the access catalog release (last step of a promotion; see [Access catalog release](#access-catalog-release)).
 8. **Smoke:** open a new browser document pinned to that revision and execute the authenticated distributed smoke suite.
 9. **Canary:** activate the selected module—and its explicit implementation once supported—plus affected Storefront Clients for one approved tenant/cohort.
 10. **Observe:** hold expansion until the canary window and required signals are healthy.
