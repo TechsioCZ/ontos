@@ -155,7 +155,7 @@ describe('Commerce Storefront customer session', () => {
       expect(unreachable.result).toMatchObject({ refused: 'AUTHORIZATION_UNAVAILABLE' });
       expect(JSON.stringify(unreachable.result)).not.toContain(token);
       const unconfigured = yield* ask(cookie, authenticated, { ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: '' });
-      expect(unconfigured.result).toMatchObject({ refused: 'AUTHORIZATION_UNAVAILABLE' });
+      expect(unconfigured.result).toMatchObject({ refused: 'STOREFRONT_CONFIGURATION_UNAVAILABLE' });
       expect(unconfigured.calls).toStrictEqual([]);
     }),
   );

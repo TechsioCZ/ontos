@@ -51,7 +51,7 @@ import { HttpApiError } from 'effect/http-api';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { admitChannelBodyLength, admitChannelRequestHeaders, channelBodyLimit } from './channel-admission.ts';
 import { ChannelClientSlots, clientInFlightLimit, clientRequestRate } from './channel-concurrency.ts';
-import { ChannelRouteLimitsSchema, channelRouteKeys, channelRoutes } from './channel-routes.ts';
+import { channelRouteKeys, channelRouteLimits, channelRoutes } from './channel-routes.ts';
 import type { ChannelRouteKey } from './channel-routes.ts';
 import { answeredOutcome, recordChannelRequest } from './channel-telemetry.ts';
 import type { ChannelRequestRecord } from './channel-telemetry.ts';
@@ -163,7 +163,6 @@ export const channelOutboundTransport = Context.make(FetchHttpClient.RequestInit
 });
 
 /** Required deployment configuration, read per request so that a missing value fails only that request. */
-const routeLimits = Config.schema(Schema.fromJsonString(ChannelRouteLimitsSchema), 'ONTOS_STOREFRONT_ROUTE_LIMITS');
 const ownerCallConfiguration = Config.all({
   apiKey: Config.Redacted('ONTOS_GATEWAY_MODULE_API_KEY'),
   shellBaseUrl: Config.schema(Schema.URLFromString, 'ONTOS_SHELL_GATEWAY_BASE_URL'),
@@ -174,6 +173,8 @@ type Refuse = (cause: StorefrontProblemCause) => Effect.Effect<never, Storefront
 
 const authenticationFailed: StorefrontProblemCause = { code: 'STOREFRONT_AUTHENTICATION_FAILED' };
 const authorizationUnavailable: StorefrontProblemCause = { code: 'AUTHORIZATION_UNAVAILABLE' };
+/** A missing or unusable deployment setting: the edge is misconfigured, which no authority outage is. */
+const configurationUnavailable: StorefrontProblemCause = { code: 'STOREFRONT_CONFIGURATION_UNAVAILABLE' };
 const notPermitted: StorefrontProblemCause = { code: 'STOREFRONT_NOT_PERMITTED' };
 
 const isStorefrontToken = ({
@@ -196,7 +197,7 @@ const verifyStorefrontToken = Effect.fn('ChannelGateway.verifyToken')(function* 
 ) {
   const claims = yield* principalVerifier.verifyAssertionClaims(authorization).pipe(
     Effect.catchTags({
-      ActionPrincipalConfigurationError: () => refuse(authorizationUnavailable),
+      ActionPrincipalConfigurationError: () => refuse(configurationUnavailable),
       ActionPrincipalExpiredError: () => refuse(authenticationFailed),
       ActionPrincipalInvalidError: () => refuse(authenticationFailed),
       ActionPrincipalMissingError: () => refuse(authenticationFailed),
@@ -287,7 +288,7 @@ const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationI
     const { claimAttempt, refuse, token } = input;
     yield* claimAttempt;
     const configuration = yield* ownerCallConfiguration.pipe(
-      Effect.catchTag('ConfigError', () => refuse(authorizationUnavailable)),
+      Effect.catchTag('ConfigError', () => refuse(configurationUnavailable)),
     );
     const exchangeId = yield* crypto.uuidV4();
     const issued = yield* issueDelegatedGatewayContext(
@@ -320,7 +321,7 @@ const makeCustomerDelegate = Effect.fnUntraced(function* makeCustomerDelegate(
     const { change, claimAttempt, refuse, session, token } = input;
     yield* claimAttempt;
     const configuration = yield* ownerCallConfiguration.pipe(
-      Effect.catchTag('ConfigError', () => refuse(authorizationUnavailable)),
+      Effect.catchTag('ConfigError', () => refuse(configurationUnavailable)),
     );
     const payload = yield* Schema.decodeUnknownEffect(ExternalGatewayContextRequestSchema)({
       audience,
@@ -555,14 +556,14 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
     if (routeKey === undefined) {
       return yield* fail({ code: 'INTERNAL_ERROR' });
     }
-    const limits = (yield* routeLimits.pipe(Effect.catchTag('ConfigError', () => fail(authorizationUnavailable))))[
-      routeKey
-    ];
+    const limits = yield* channelRouteLimits(routeKey).pipe(
+      Effect.catchTag('ConfigError', () => fail(configurationUnavailable)),
+    );
     const route = channelRoutes[routeKey];
     const sent = yield* Ref.make(false);
 
     const [inFlightLimit, requestRate] = yield* Config.all([clientInFlightLimit, clientRequestRate]).pipe(
-      Effect.catchTag('ConfigError', () => fail(authorizationUnavailable)),
+      Effect.catchTag('ConfigError', () => fail(configurationUnavailable)),
     );
     const slots = yield* ChannelClientSlots;
 

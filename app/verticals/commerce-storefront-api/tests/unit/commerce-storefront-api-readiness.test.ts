@@ -115,7 +115,7 @@ it.live('answers unavailable while the required route limits are not configured'
     const send = yield* startRuntime({});
     const response = yield* send('/storefront/v1/context', { headers: { 'ontos-channel': 'B2C' } });
     expect(response.status).toBe(503);
-    expect(yield* Effect.promise(() => response.text())).toContain('AUTHORIZATION_UNAVAILABLE');
+    expect(yield* Effect.promise(() => response.text())).toContain('STOREFRONT_CONFIGURATION_UNAVAILABLE');
   }),
 );
 

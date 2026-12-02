@@ -295,6 +295,13 @@ export const storefrontProblemCatalogue = {
     retry: 'no',
     statuses: [403],
   }),
+  STOREFRONT_CONFIGURATION_UNAVAILABLE: proposed({
+    csCZ: 'Služba teď není správně nastavena. Zkuste to prosím později.',
+    messageKey: 'storefront.app.configurationUnavailable',
+    recovery: 'RETRY_READ',
+    retry: 'yes',
+    statuses: [503],
+  }),
   STOREFRONT_NOT_CURRENT: proposed({
     csCZ: 'E-shop teď není aktivní.',
     messageKey: 'storefront.app.notCurrent',

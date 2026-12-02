@@ -24,6 +24,7 @@ import { makeCommerceStorefrontApiApiRuntime } from '../../api/index.ts';
 import { ChannelClientSlotsLive } from '../../api/ingress/channel-concurrency.ts';
 import { publicRead, storefrontChannelBoundaryLive } from '../../api/ingress/channel-gateway.ts';
 import { channelRouteOwnerAttempts, channelRoutes } from '../../api/ingress/channel-routes.ts';
+import { finishByOf } from '../../api/ingress/visible-product.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 
 /*
@@ -61,17 +62,25 @@ const entrypoint = (group: string, access: 'read' | 'write' = 'read') =>
     role: 'api',
   });
 
-const routeLimitsOf = (millis: number) =>
+const routeLimitEntries = (millis: number) =>
+  Struct.keys(channelRoutes).map((routeKey) => [
+    routeKey,
+    {
+      deadlineMillis: millis,
+      maxBodyBytes,
+      maxOwnerAttempts: Math.max(maxOwnerAttempts, channelRouteOwnerAttempts(routeKey)),
+    },
+  ]);
+
+const routeLimitsOf = (millis: number) => JSON.stringify(Object.fromEntries(routeLimitEntries(millis)));
+
+const routeLimitsWithout = (routeKey: string) =>
+  JSON.stringify(Object.fromEntries(routeLimitEntries(deadlineMillis).filter(([key]) => key !== routeKey)));
+
+const routeLimitsWithUnusable = (routeKey: string) =>
   JSON.stringify(
     Object.fromEntries(
-      Struct.keys(channelRoutes).map((routeKey) => [
-        routeKey,
-        {
-          deadlineMillis: millis,
-          maxBodyBytes,
-          maxOwnerAttempts: Math.max(maxOwnerAttempts, channelRouteOwnerAttempts(routeKey)),
-        },
-      ]),
+      routeLimitEntries(deadlineMillis).map(([key, limit]) => [key, key === routeKey ? { deadlineMillis: 0 } : limit]),
     ),
   );
 
@@ -530,7 +539,7 @@ describe('Commerce Storefront requests in flight per client', () => {
       const edge = yield* makeEdge({ environment: { [limitVariable]: '0' } });
       const response = yield* edge.get(shopA);
       expect(response.status).toBe(503);
-      expect(response.text).toContain('AUTHORIZATION_UNAVAILABLE');
+      expect(response.text).toContain('STOREFRONT_CONFIGURATION_UNAVAILABLE');
       expect(edge.owners.state.delegations).toBe(0);
     }),
   );
@@ -604,7 +613,7 @@ describe('Commerce Storefront request rate per client', () => {
         const edge = yield* makeEdge({ environment: { [rateVariable]: value } });
         const response = yield* edge.get(shopA);
         expect(response.status, value).toBe(503);
-        expect(response.text, value).toContain('AUTHORIZATION_UNAVAILABLE');
+        expect(response.text, value).toContain('STOREFRONT_CONFIGURATION_UNAVAILABLE');
         expect(edge.owners.state.delegations, value).toBe(0);
       }
     }),
@@ -752,6 +761,56 @@ describe('Commerce Storefront request budgets', () => {
       expect(answered.status).toBe(504);
       expect(answered.text).toContain('OWNER_SERVICE_TIMEOUT');
     }),
+  );
+});
+
+describe('Commerce Storefront edge configuration', () => {
+  it.effect('fails only the route whose limits are missing and serves every other route', () =>
+    Effect.gen(function* isolatedLimits() {
+      const edge = yield* makeEdge({ environment: { ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimitsWithout('me.read') } });
+      const missing = yield* edge.get(shopA, { group: 'me' });
+      expect(missing.status).toBe(503);
+      expect(missing.text).toContain('STOREFRONT_CONFIGURATION_UNAVAILABLE');
+      expect(edge.owners.state.delegations).toBe(0);
+      expect((yield* edge.get(shopA, { group: 'context' })).status).toBe(200);
+    }),
+  );
+
+  it.effect('reads the deadline of a Product route while another route has no limits', () =>
+    finishByOf('products.list', 1000).pipe(
+      Effect.provideService(
+        ConfigProvider.ConfigProvider,
+        environmentOf({ ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimitsWithout('me.read') }),
+      ),
+      Effect.map((finishBy) => expect(finishBy).toBe(1000 + (deadlineMillis * 3) / 4)),
+    ),
+  );
+
+  it.effect('refuses a route whose limits cannot cover its owner calls without touching the others', () =>
+    Effect.gen(function* unusableRouteLimits() {
+      const edge = yield* makeEdge({
+        environment: { ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimitsWithUnusable('me.read') },
+      });
+      expect((yield* edge.get(shopA, { group: 'me' })).text).toContain('STOREFRONT_CONFIGURATION_UNAVAILABLE');
+      expect((yield* edge.get(shopA, { group: 'context' })).status).toBe(200);
+    }),
+  );
+
+  it.effect.each([
+    ['route limits', { ONTOS_STOREFRONT_ROUTE_LIMITS: 'not json' }],
+    ['module key', { ONTOS_GATEWAY_MODULE_API_KEY: '' }],
+    ['Shell URL', { ONTOS_SHELL_GATEWAY_BASE_URL: 'not a url' }],
+  ] as const)(
+    'answers a missing or unusable %s as the configuration, never as an unavailable authority',
+    ([, change]) =>
+      Effect.gen(function* missingSetting() {
+        const edge = yield* makeEdge({ environment: change });
+        const response = yield* edge.get(shopA);
+        expect(response.status).toBe(503);
+        expect(response.text).toContain('STOREFRONT_CONFIGURATION_UNAVAILABLE');
+        expect(response.text).not.toContain('AUTHORIZATION_UNAVAILABLE');
+        expect(edge.owners.state.delegations).toBe(0);
+      }),
   );
 });
 

@@ -14,7 +14,12 @@ import type { Option } from 'effect';
 
 /** A presented session that is not usable now. It carries no cause: provider values may quote the credential. */
 export class CustomerSessionRefused extends Schema.TaggedError<CustomerSessionRefused>()('CustomerSessionRefused', {
-  code: Schema.Literals(['AUTHORIZATION_UNAVAILABLE', 'CUSTOMER_SESSION_EXPIRED', 'CUSTOMER_SESSION_INVALID']),
+  code: Schema.Literals([
+    'AUTHORIZATION_UNAVAILABLE',
+    'CUSTOMER_SESSION_EXPIRED',
+    'CUSTOMER_SESSION_INVALID',
+    'STOREFRONT_CONFIGURATION_UNAVAILABLE',
+  ]),
 }) {}
 
 const refused = (code: CustomerSessionRefused['code']) => Effect.fail(new CustomerSessionRefused({ code }));
@@ -75,7 +80,9 @@ export const verifyCustomerSession = Effect.fn('CustomerSession.verify')(functio
   const credential = yield* Effect.fromOption(portalCredential(presented)).pipe(
     Effect.catchTag('NoSuchElementError', () => refused('CUSTOMER_SESSION_INVALID')),
   );
-  const baseUrl = yield* portalBaseUrl.pipe(Effect.catchTag('ConfigError', () => refused('AUTHORIZATION_UNAVAILABLE')));
+  const baseUrl = yield* portalBaseUrl.pipe(
+    Effect.catchTag('ConfigError', () => refused('STOREFRONT_CONFIGURATION_UNAVAILABLE')),
+  );
   const view = yield* readPortalSession(credential, { baseUrl, requestCorrelation }).pipe(
     Effect.catch((error) => refused(refusalOf(error))),
   );
