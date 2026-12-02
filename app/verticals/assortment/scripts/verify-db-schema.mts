@@ -41,6 +41,37 @@ const redemptionTable = getTableConfig(gatewayAssertionRedemptions).name;
 const permitsTable = getTableConfig(c14RuleFixturePermits).name;
 const permitUsingExpression =
   'SESSION_USER = CURRENT_USER OR tenant_id = ( SELECT trust.current_tenant_id() AS current_tenant_id) AND legal_entity_id = ( SELECT trust.current_legal_entity_id() AS current_legal_entity_id)';
+const permitDiagnosticTokens = new Set([
+  'SESSION_USER',
+  'CURRENT_USER',
+  'tenant_id',
+  'legal_entity_id',
+  'SELECT',
+  'AS',
+  'AND',
+  'OR',
+  'trust.current_tenant_id',
+  'trust.current_legal_entity_id',
+  'current_tenant_id',
+  'current_legal_entity_id',
+]);
+const describePermitPolicy = (expression: string | null | undefined): string => {
+  if (expression === null || expression === undefined) {
+    return '[missing]';
+  }
+  // Quoting or escapes could make an otherwise allowed identifier part of a literal.
+  if (expression.length > 512 || /['"$\\]/u.test(expression)) {
+    return '[redacted]';
+  }
+  return expression
+    .replaceAll(/[A-Za-z0-9_.]+|[^A-Za-z0-9_.()= \t\n\r]+|[ \t\n\r]+/gu, (token) => {
+      if (/^[ \t\n\r]+$/u.test(token)) {
+        return ' ';
+      }
+      return permitDiagnosticTokens.has(token) ? token : '[redacted]';
+    })
+    .slice(0, 512);
+};
 const expectedTables = EffectArray.sort(
   [...ASSORTMENT_TABLE_INVENTORY, redemptionTable, permitsTable].map((name) => `${ASSORTMENT_SCHEMA_NAME}.${name}`),
   Order.String,
@@ -87,32 +118,52 @@ const verifyFixtureInfrastructure = Effect.gen(function* verifyAssortmentFixture
     return yield* new AssortmentVerificationError({ reason: 'Assortment gateway replay evidence or grants mismatch' });
   }
   const [fixturePermits] = yield* database.executor.execute<
-    Readonly<Record<string, boolean>> & { readonly valid: boolean }
+    Readonly<Record<string, boolean | string | null>> & {
+      readonly using_expr: string | null;
+      readonly write_expr: string | null;
+    }
   >(
-    sql`select (
-      relation.relrowsecurity
-      and relation.relforcerowsecurity
-      and (select count(*) = 1 and bool_and(
-        policy.polname = 'c14_rule_fixture_permits_owner'
-        and policy.polcmd = '*'
-        and policy.polpermissive
-        and policy.polroles = array[relation.relowner]
-        and pg_catalog.regexp_replace(pg_catalog.pg_get_expr(policy.polqual, policy.polrelid, true), '[[:space:]]+', ' ', 'g') = ${permitUsingExpression}
-        and pg_catalog.pg_get_expr(policy.polwithcheck, policy.polrelid, true) = 'SESSION_USER = CURRENT_USER'
-      ) from pg_catalog.pg_policy as policy where policy.polrelid = relation.oid)
-      and not has_table_privilege('ontos_runtime', relation.oid,
-        'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
-      and not exists(select from pg_catalog.aclexplode(
+    sql`select
+      relation.relrowsecurity and relation.relforcerowsecurity as rls,
+      (select count(*) = 1 from pg_catalog.pg_policy as policy where policy.polrelid = relation.oid) as policy_count,
+      policy.polcmd = '*' and policy.polpermissive as policy_command,
+      policy.polroles = array[relation.relowner] as policy_owner,
+      pg_catalog.left(pg_catalog.pg_get_expr(policy.polqual, policy.polrelid, true), 513) as using_expr,
+      pg_catalog.left(pg_catalog.pg_get_expr(policy.polwithcheck, policy.polrelid, true), 513) as write_expr,
+      pg_catalog.regexp_replace(pg_catalog.pg_get_expr(policy.polqual, policy.polrelid, true), '[[:space:]]+', ' ', 'g') = ${permitUsingExpression} as policy_using,
+      pg_catalog.pg_get_expr(policy.polwithcheck, policy.polrelid, true) = 'SESSION_USER = CURRENT_USER' as policy_write,
+      not has_table_privilege('ontos_runtime', relation.oid,
+        'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') as shared_denied,
+      not exists(select from pg_catalog.aclexplode(
         coalesce(relation.relacl, pg_catalog.acldefault('r', relation.relowner))
-      ) as acl where acl.grantee <> relation.relowner)
-    ) as valid
+      ) as acl where acl.grantee <> relation.relowner) as owner_acl_only
     from pg_catalog.pg_class as relation
+    left join pg_catalog.pg_policy as policy
+      on policy.polrelid = relation.oid and policy.polname = 'c14_rule_fixture_permits_owner'
     where relation.oid = 'assortment.c14_rule_fixture_permits'::regclass`,
     'objects',
   );
-  if (fixturePermits?.valid !== true) {
+  const failedPermitChecks = [
+    'rls',
+    'policy_count',
+    'policy_command',
+    'policy_owner',
+    'policy_using',
+    'policy_write',
+    'shared_denied',
+    'owner_acl_only',
+  ].filter((check) => fixturePermits?.[check] !== true);
+  if (failedPermitChecks.length !== 0) {
+    const policyDiagnostics = [
+      ...(failedPermitChecks.includes('policy_using')
+        ? [`USING: ${describePermitPolicy(fixturePermits?.using_expr)}`]
+        : []),
+      ...(failedPermitChecks.includes('policy_write')
+        ? [`WITH CHECK: ${describePermitPolicy(fixturePermits?.write_expr)}`]
+        : []),
+    ];
     return yield* new AssortmentVerificationError({
-      reason: 'Assortment fixture permit row security or grants mismatch',
+      reason: `Assortment fixture permit row security or grants mismatch: ${[...failedPermitChecks, ...policyDiagnostics].join(', ')}`,
     });
   }
   const [fixtureRoutine] = yield* database.executor.execute<
