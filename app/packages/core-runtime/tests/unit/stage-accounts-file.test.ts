@@ -183,6 +183,8 @@ it.effect('accepts only the workloads a carrier declares, and refuses module-to-
     });
     for (const workloadKey of [
       'commerce.storefront-client',
+      'commerce.storefront.guest-discovery',
+      'commerce.search.product-title-projection',
       'core.identity-provider',
       'payment.provider-notification-ingress',
       'payment.provider-reconciliation',

@@ -51,6 +51,8 @@ const StageAccountSchema = Schema.Struct({
  */
 export const STAGE_DECLARED_WORKLOAD_KEYS: ReadonlySet<string> = new Set([
   'commerce.storefront-client',
+  'commerce.storefront.guest-discovery',
+  'commerce.search.product-title-projection',
   'core.identity-provider',
   'core.media.ingest',
   'payment.source-ingress',
