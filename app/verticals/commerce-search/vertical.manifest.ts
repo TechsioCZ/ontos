@@ -2,6 +2,7 @@
 // @ontos-deployment-app-id commerce-search
 // @ontos-module-id commerce.search
 import { ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY, defineOntosModuleManifest } from '@app/core-runtime';
+import type { OntosModuleManifestInput } from '@app/core-runtime';
 import { productTitleCatalogWorkloadCalls } from './src/workers/product-title-catalog-workload-calls.ts';
 // <generated-module-manifest-imports>
 import { rebuildProductTitleProjectionAction } from './src/actions/rebuild-product-title-projection.action.ts';
@@ -11,7 +12,27 @@ import { StorefrontSearchApi } from './shared/apis/storefront-search.ts';
 import { storefrontSearchRead } from './src/api/storefront-search.read.ts';
 // </generated-module-manifest-imports>
 
-export const commerceSearchManifest = defineOntosModuleManifest({
+interface CommerceSearchManifest extends OntosModuleManifestInput {
+  readonly activation: OntosModuleManifestInput['activation'] & {
+    readonly defaultState: 'inactive';
+    readonly preservesHistoryWhenInactive: true;
+    readonly scope: 'tenant';
+  };
+  readonly module: OntosModuleManifestInput['module'] & {
+    readonly id: 'commerce.search';
+    readonly implementedAs: 'ultramodern_microvertical';
+    readonly kind: 'business_module';
+  };
+  readonly originatorActions: readonly string[];
+  readonly publicSurface: OntosModuleManifestInput['publicSurface'] & {
+    readonly api: {
+      readonly 'storefront-product-search': typeof StorefrontProductSearchApi;
+      readonly 'storefront-search': typeof StorefrontSearchApi;
+    };
+  };
+}
+
+export const commerceSearchManifest: CommerceSearchManifest = defineOntosModuleManifest({
   activation: {
     defaultState: 'inactive',
     preservesHistoryWhenInactive: true,

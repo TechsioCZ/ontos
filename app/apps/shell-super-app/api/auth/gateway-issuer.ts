@@ -64,6 +64,7 @@ import { takeAdmittedOrganizationProcessingRead } from './gateway-registered-ass
 import type { AdmittedOrganizationProcessingRead } from './gateway-registered-assertion.ts';
 
 import { readStorefrontOAuthScope, storefrontRegistryAudience } from './storefront-oauth-admission.ts';
+import type { StorefrontOAuthAdmissionRequest } from './storefront-oauth-admission.ts';
 
 const withOptionalProperty = <Base extends object, Key extends PropertyKey, Value, Trailing extends object>(
   base: Base,
@@ -664,7 +665,7 @@ export const issueGatewayContextAssertion = Effect.fn('GatewayIssuer.issueGatewa
 /** Used by Shell's machine-only relay; no raw gateway assertion is sent back to the OAuth client. */
 export const issueStorefrontOperationGatewayContextAssertion = Effect.fn('GatewayIssuer.issueStorefrontOperation')(
   function* issueStorefrontOperation(
-    input: Omit<Parameters<typeof readStorefrontOAuthScope>[0], 'issueRegistryLookup'> & {
+    input: StorefrontOAuthAdmissionRequest & {
       readonly audience: 'commerce-search';
     },
   ) {

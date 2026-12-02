@@ -14,6 +14,7 @@ import {
 import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
 import { apiKey } from '@better-auth/api-key';
 import { jwt } from 'better-auth/plugins';
+import type { StorefrontOAuthIssuerContract } from './storefront-oauth-issuer.ts';
 import { StorefrontOAuthIssuer } from './storefront-oauth-issuer.ts';
 import { STOREFRONT_OAUTH_BASE_PATH, storefrontOAuthProvider } from './storefront-oauth-provider.ts';
 import { APIError, betterAuth } from 'better-auth';
@@ -1097,16 +1098,14 @@ const assembleAuthenticationService = (
         ),
       ),
   };
-  return {
-    oauth: {
-      adminCreateOAuthClient: auth.api.adminCreateOAuthClient,
-      adminUpdateOAuthClient: auth.api.adminUpdateOAuthClient,
-      handler: auth.handler,
-      inspectStorefrontBearerForGateway: auth.api.inspectStorefrontBearerForGateway,
-      introspectStorefrontBearer: auth.api.introspectStorefrontBearer,
-    },
-    service,
+  const oauth: StorefrontOAuthIssuerContract = {
+    adminCreateOAuthClient: auth.api.adminCreateOAuthClient,
+    adminUpdateOAuthClient: auth.api.adminUpdateOAuthClient,
+    handler: auth.handler,
+    inspectStorefrontBearerForGateway: auth.api.inspectStorefrontBearerForGateway,
+    introspectStorefrontBearer: auth.api.introspectStorefrontBearer,
   };
+  return { oauth, service };
 };
 
 export interface AuthenticationServiceOptions {
@@ -1134,7 +1133,6 @@ const makeAuthenticationRuntime = Effect.fn('AuthenticationService.makeRuntime')
 export const makeAuthenticationService = (options?: AuthenticationServiceOptions) =>
   makeAuthenticationRuntime(options).pipe(Effect.map(({ service }) => service));
 
-export type StorefrontOAuthIssuerContract = Effect.Success<ReturnType<typeof makeAuthenticationRuntime>>['oauth'];
 export { StorefrontOAuthIssuer } from './storefront-oauth-issuer.ts';
 
 export const AuthenticationServiceLive = Layer.effectContext(

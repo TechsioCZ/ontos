@@ -30,10 +30,31 @@ const awaitNative = <A>(call: () => A) =>
     }),
   );
 
+export interface StorefrontBearerIdentity {
+  readonly clientId: string;
+}
+
+export interface StorefrontBearerGatewayIdentity extends StorefrontBearerIdentity {
+  readonly authContextRef: string;
+}
+
+type NativeOAuthProvider = ReturnType<typeof oauthProvider<OAuthOptions<Scope[]>>>;
+type StorefrontBearerEndpoint<Output> = ReturnType<
+  typeof createAuthEndpoint.serverOnly<string, { method: 'POST'; requireHeaders: true }, Output>
+>;
+
+interface StorefrontBearerPlugin {
+  readonly endpoints: {
+    readonly inspectStorefrontBearerForGateway: StorefrontBearerEndpoint<StorefrontBearerGatewayIdentity>;
+    readonly introspectStorefrontBearer: StorefrontBearerEndpoint<StorefrontBearerIdentity>;
+  };
+  readonly id: 'ontos-storefront-oauth-ingress';
+}
+
 export const storefrontOAuthProvider = (
   privileges: NonNullable<OAuthOptions['clientPrivileges']>,
   run: typeof Effect.runPromise,
-) => {
+): readonly [NativeOAuthProvider, StorefrontBearerPlugin] => {
   const options = {
     allowDynamicClientRegistration: false,
     allowUnauthenticatedClientRegistration: false,
@@ -49,7 +70,7 @@ export const storefrontOAuthProvider = (
     prefix: { opaqueAccessToken: opaqueTokenPrefix },
     scopes: [STOREFRONT_OAUTH_SCOPE],
   } satisfies OAuthOptions<Scope[]>;
-  const provider = oauthProvider(options);
+  const provider = oauthProvider<OAuthOptions<Scope[]>>(options);
   const inspect = Effect.fn('StorefrontOAuth.inspect')(function* inspect(ctx: GenericEndpointContext) {
     const token = tokenFormat.exec(ctx.headers?.get('authorization') ?? '')?.groups?.['token'];
     if (token === undefined || !token.startsWith(opaqueTokenPrefix)) {

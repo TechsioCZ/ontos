@@ -88,6 +88,12 @@ const readCurrentBinding = Effect.fn('StorefrontOAuth.readCurrentBinding')(funct
   );
 });
 
+export interface StorefrontOAuthAdmissionRequest {
+  readonly catalog: ShellInstalledCatalog;
+  readonly headers: Headers;
+  readonly scope: StorefrontOAuthRequestScope;
+}
+
 /** Current provider and Registry observations are used only within one assertion issuance. */
 export const readStorefrontOAuthScope = Effect.fn('StorefrontOAuth.readScope')(function* readScope(input: {
   readonly catalog: ShellInstalledCatalog;

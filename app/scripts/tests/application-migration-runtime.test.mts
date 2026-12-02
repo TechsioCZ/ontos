@@ -1,6 +1,8 @@
+import { fileURLToPath } from 'node:url';
+
 import { NodeServices } from '@effect/platform-node';
 import { Reactivity } from 'effect/reactivity';
-import { Array as EffectArray, ConfigProvider, Effect, FileSystem, Order } from 'effect';
+import { Array as EffectArray, ConfigProvider, Effect, FileSystem, Order, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { selectApplicationMigrationPlan } from '../application-migration-plan.mts';
@@ -23,6 +25,12 @@ import { PARTY_REGISTRY_WORKER_DATABASE_GRANTS } from '../../verticals/party-reg
 const statementBreakpoint = '--> statement-breakpoint';
 const coreOwner = 'core-runtime';
 const commerceSearchOwner = 'commerce-search';
+const workspacePackageSchema = Schema.fromJsonString(
+  Schema.Struct({
+    name: Schema.String,
+    scripts: Schema.Record(Schema.String, Schema.String),
+  }),
+);
 const first = { hash: 'a'.repeat(64), name: '20260101000000_first' };
 const second = { hash: 'b'.repeat(64), name: '20260102000000_second' };
 const stream: ApplicationMigrationStream = {
@@ -64,6 +72,25 @@ const plan: ApplicationMigrationPlan = {
   ],
   schemaVersion: 1,
 };
+
+it.effect('runs every required primary owner through the real workspace migration command', () =>
+  Effect.gen(function* actualMigrationCommandCoverage() {
+    const fs = yield* FileSystem.FileSystem;
+    const root = yield* fs
+      .readFileString(fileURLToPath(new URL('../../package.json', import.meta.url)))
+      .pipe(Effect.flatMap(Schema.decodeUnknownEffect(workspacePackageSchema)));
+    const inventory = yield* loadApplicationMigrationInventory();
+    const commands = root.scripts['db:migrate']?.split(' && ') ?? [];
+    for (const owner of inventory.filter(({ database, optional }) => database === 'primary' && !optional)) {
+      const ownerPackage = yield* fs
+        .readFileString(fileURLToPath(new URL(`../../${owner.directory}/package.json`, import.meta.url)))
+        .pipe(Effect.flatMap(Schema.decodeUnknownEffect(workspacePackageSchema)));
+      expect(ownerPackage.scripts['db:migrate'], ownerPackage.name).toBeDefined();
+      expect(commands, ownerPackage.name).toContain(`pnpm --filter ${ownerPackage.name} db:migrate`);
+    }
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
 it.effect('rejects a native whole-folder migration beyond the reviewed bound before execution', () =>
   Effect.gen(function* rejectsBound() {
     const failure = yield* assertNativeMigrationBounds(plan, [stream]).pipe(Effect.flip);
