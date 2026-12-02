@@ -1,4 +1,6 @@
-import { Config, ConfigProvider, Effect, Schema } from 'effect';
+import { readFileSync } from 'node:fs';
+
+import { Config, ConfigProvider, Effect, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -220,3 +222,12 @@ it.effect('writes storefront defaults the Shell reads back from dotenv, and keep
     ).toEqual({});
   }),
 );
+
+it('keeps the route limits of the environment template complete, because a missing key stops every route', () => {
+  const line = readFileSync(new URL('../.env.example', import.meta.url), 'utf8')
+    .split('\n')
+    .find((candidate) => candidate.startsWith('ONTOS_STOREFRONT_ROUTE_LIMITS='));
+  expect(line).toBeDefined();
+  const value = line?.slice('ONTOS_STOREFRONT_ROUTE_LIMITS='.length) ?? '';
+  expect(Option.isSome(Schema.decodeUnknownOption(Schema.fromJsonString(ChannelRouteLimitsSchema))(value))).toBe(true);
+});
