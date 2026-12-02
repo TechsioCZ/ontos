@@ -85,7 +85,7 @@ export const createRuleCurrentnessTarget = (
   scope: OperationalScope,
 ): AssortmentCurrentnessTarget => {
   assertTrustedRefs(scope, payload.selector.kind === 'ALL' ? [] : [selectorRef(payload.selector)]);
-  return { kind: 'assortment_rule', mode: 'create', selectorKind: payload.selector.kind };
+  return { kind: 'assortment_rule', mode: 'create', proposal: payload, selectorKind: payload.selector.kind };
 };
 
 export const createRuleRevisionCurrentnessTarget = (
@@ -120,6 +120,7 @@ export const createBindingCurrentnessTarget = (
   return {
     kind: 'assortment_binding',
     mode: 'create',
+    proposal: payload,
     ruleRevision: toResourceAccessTarget(payload.ruleRevisionRef.sourceRef),
   };
 };

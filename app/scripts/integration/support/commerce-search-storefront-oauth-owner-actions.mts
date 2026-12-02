@@ -81,6 +81,7 @@ const capabilityKeys = [
   'commerce.assortment.applicability-binding.policy-detail',
   'commerce.assortment.rule.create',
   'commerce.catalog.assortment-product-classification-v1.read',
+  'commerce.catalog.assortment-product-current.read',
   'commerce.catalog.product-category.create',
   'commerce.catalog.product-category-classification.read',
   'commerce.catalog.product-localized-facts.set',
@@ -89,9 +90,11 @@ const capabilityKeys = [
   'commerce.catalog.variant-axes.govern',
   'commerce.catalog.variant-combination.confirm',
   'commerce.market-catalog.market.create',
+  'commerce.market-catalog.market-catalog.read',
   'commerce.market-catalog.storefront-association.create',
   'commerce.search.product-title-projection.rebuild',
   'commerce.storefront-registry.current-storefront-application.read',
+  'commerce.storefront-registry.storefront-application.read-current',
 ];
 
 const decodeResponse = <A, I, RD, RE>(response: Response, schema: Schema.Codec<A, I, RD, RE>) =>
@@ -343,7 +346,14 @@ export const prepareGovernedDiscovery = Effect.fn('CommerceSearchStorefrontOAuth
                 resourceType: 'commerce.channel.channel',
                 tenantId,
               },
+              commerceMarketRef: created.marketRef,
               sellingLegalEntityRef,
+              storefrontRef: {
+                moduleId: 'commerce.storefront-registry',
+                resourceId: storefrontAppId,
+                resourceType: 'commerce.storefront-registry.storefront-application',
+                tenantId,
+              },
             },
             effectiveFrom,
             provenanceRef: reason,

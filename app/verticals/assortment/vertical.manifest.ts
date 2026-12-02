@@ -20,6 +20,7 @@ import { assortmentDecisionExplainPermission } from './shared/permissions/assort
 import { assortmentRuleCreatePermission } from './shared/permissions/assortment-rule-create.ts';
 import { assortmentRuleRetirePermission } from './shared/permissions/assortment-rule-retire.ts';
 import { assortmentRuleRevisionCreatePermission } from './shared/permissions/assortment-rule-revision-create.ts';
+import { assortmentProposedOwnerRequirements } from './src/adapters/assortment-proposed-owner-currentness.ts';
 import { assortmentFixtureOwnerRequirements } from './src/adapters/assortment-fixture-owner-currentness.ts';
 // <generated-module-manifest-imports>
 import { applicabilityBindingResourceDescriptor } from './shared/resources/applicability-binding.ts';
@@ -186,7 +187,11 @@ export const assortmentManifest = defineOntosModuleManifest({
   requirements: {
     coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],
     intrinsic: [],
-    operations: [...assortmentFixtureOwnerRequirements, ...assortmentDiscoveryRequirements],
+    operations: [
+      ...assortmentFixtureOwnerRequirements,
+      ...assortmentDiscoveryRequirements,
+      ...assortmentProposedOwnerRequirements,
+    ],
     schemaVersion: '1',
   },
 });

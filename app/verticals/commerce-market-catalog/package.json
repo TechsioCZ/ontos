@@ -5,6 +5,7 @@
   "exports": {
     "./api": "./shared/api.ts",
     "./api/assortment-fixture-market-association": "./shared/apis/assortment-fixture-market-association.ts",
+    "./api/current-market-catalog": "./shared/apis/current-market-catalog.ts",
     "./api/client": "./src/api/commerce-market-catalog-client.ts",
     "./api/eligible-market-tuples": "./shared/apis/eligible-market-tuples.ts",
     "./api/pricing-current-market-evidence": "./shared/apis/pricing-current-market-evidence.ts",

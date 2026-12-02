@@ -1,12 +1,25 @@
-import { Context, DateTime, Effect, Layer, Match, Schema } from 'effect';
+import { Context, DateTime, Effect, Layer, Match, Option, Result, Schema } from 'effect';
 import { failClosedOwnerAuthorizationOverlay, OwnerAuthorizationOverlay } from '@app/core-runtime';
 import type {
   OperationalScope,
   OwnerAccessFacts,
   OwnerAuthorizationDecision,
+  OwnerAuthorizationInput,
   OwnerAuthorizationOverlayService,
   ScopedTransactionExecutor,
 } from '@app/core-runtime';
+import {
+  CreateApplicabilityBindingPayloadSchema,
+  CreateRulePayloadSchema,
+} from '../../shared/actions/policy-administration.ts';
+import type {
+  CreateApplicabilityBindingPayload,
+  CreateRulePayload,
+} from '../../shared/actions/policy-administration.ts';
+import { assortmentMeaningFingerprint } from '../../shared/domain/policy-fingerprint.ts';
+import { ruleRetirementFacts, ruleRevisions } from '../database/schema.ts';
+import { and, eq } from 'drizzle-orm';
+import { CatalogProductRefSchema } from '../../shared/domain/decision-contracts.ts';
 import { AssortmentConfigurationRequestSchema } from '../../shared/domain/governed-read-contracts.ts';
 import type {
   AssortmentConfigurationRequest,
@@ -14,6 +27,7 @@ import type {
 } from '../../shared/domain/governed-read-contracts.ts';
 import { AssortmentPolicyPersistenceUnavailable } from '../../shared/domain/policy-errors.ts';
 import { assortmentConfigurationReadSourceForScope } from './governed-configuration-read.service.ts';
+import { AssortmentProposedOwnerCurrentness } from './assortment-proposed-owner-currentness.ts';
 import { importSymmyRuleActionKey } from './symmy-rule-fixture-enrollment.ts';
 
 type Configuration = AssortmentConfigurationResponse['configuration'];
@@ -45,6 +59,7 @@ export type AssortmentCurrentnessTarget =
   | Readonly<{
       readonly kind: 'assortment_rule';
       readonly mode: 'create';
+      readonly proposal?: CreateRulePayload;
       readonly selectorKind: string;
     }>
   | Readonly<{
@@ -57,6 +72,7 @@ export type AssortmentCurrentnessTarget =
   | Readonly<{
       readonly kind: 'assortment_binding';
       readonly mode: 'create';
+      readonly proposal?: CreateApplicabilityBindingPayload;
       readonly ruleRevision: AssortmentRecordRef;
     }>
   | Readonly<{ readonly binding: AssortmentRecordRef; readonly kind: 'assortment_binding'; readonly mode: 'end' }>
@@ -97,11 +113,38 @@ const secondaryRecordFacts = (record: AssortmentRecordRef): OwnerAccessFacts => 
   [secondaryTypeKey]: record.resourceType,
 });
 
+const proposedPayloadKey = `${CURRENTNESS}.proposedPayload`;
+const proposedFingerprintKey = `${CURRENTNESS}.proposedFingerprint`;
+const RuleProposal = Schema.fromJsonString(CreateRulePayloadSchema);
+const BindingProposal = Schema.fromJsonString(CreateApplicabilityBindingPayloadSchema);
+
+const appendProposalFacts = (
+  facts: OwnerAccessFacts,
+  result: Result.Result<string, Schema.SchemaError>,
+): OwnerAccessFacts => {
+  const encoded = Result.getOrThrow(result);
+  return {
+    ...facts,
+    [proposedFingerprintKey]: assortmentMeaningFingerprint({ encoded }),
+    [proposedPayloadKey]: encoded,
+  };
+};
+
+const verifiedProposalBytes = (facts: OwnerAccessFacts): string | undefined => {
+  const encoded = facts[proposedPayloadKey];
+  return encoded !== undefined && facts[proposedFingerprintKey] === assortmentMeaningFingerprint({ encoded })
+    ? encoded
+    : undefined;
+};
+
 const bindingFacts = (
   value: Extract<AssortmentCurrentnessTarget, { readonly kind: 'assortment_binding' }>,
 ): OwnerAccessFacts => {
   if (value.mode === 'create') {
-    return { [kindKey]: value.kind, [modeKey]: value.mode, ...recordFacts(value.ruleRevision) };
+    const facts = { [kindKey]: value.kind, [modeKey]: value.mode, ...recordFacts(value.ruleRevision) };
+    return value.proposal === undefined
+      ? facts
+      : appendProposalFacts(facts, Schema.encodeResult(BindingProposal)(value.proposal));
   }
   if (value.mode === 'end') {
     return { [kindKey]: value.kind, [modeKey]: value.mode, ...recordFacts(value.binding) };
@@ -125,7 +168,10 @@ const ruleFacts = (
   value: Extract<AssortmentCurrentnessTarget, { readonly kind: 'assortment_rule' }>,
 ): OwnerAccessFacts => {
   if (value.mode === 'create') {
-    return { [kindKey]: value.kind, [modeKey]: value.mode, [selectorKindKey]: value.selectorKind };
+    const facts = { [kindKey]: value.kind, [modeKey]: value.mode, [selectorKindKey]: value.selectorKind };
+    return value.proposal === undefined
+      ? facts
+      : appendProposalFacts(facts, Schema.encodeResult(RuleProposal)(value.proposal));
   }
   if (value.mode === 'retire') {
     return { [kindKey]: value.kind, [modeKey]: value.mode, ...recordFacts(value.stableRule) };
@@ -220,6 +266,37 @@ const boundaryTargetFromFacts = (
   return mode === 'end' || mode === 'replace' ? { boundary, kind: 'assortment_boundary', mode } : undefined;
 };
 
+const decodeRuleTarget = (facts: OwnerAccessFacts, mode: string | undefined, selectorKind: string) => {
+  const target = ruleTargetFromFacts(facts, mode, selectorKind);
+  const encoded = verifiedProposalBytes(facts);
+  if (target?.kind !== 'assortment_rule' || target.mode !== 'create' || encoded === undefined) {
+    return target;
+  }
+  const proposal = Schema.decodeUnknownOption(RuleProposal, { onExcessProperty: 'error' })(encoded);
+  return Option.isSome(proposal) && proposal.value.selector.kind === selectorKind
+    ? { ...target, proposal: proposal.value }
+    : target;
+};
+
+const decodeBindingTarget = (facts: OwnerAccessFacts, mode: string | undefined) => {
+  const target = bindingTargetFromFacts(facts, mode);
+  const encoded = verifiedProposalBytes(facts);
+  if (target?.kind !== 'assortment_binding' || target.mode !== 'create' || encoded === undefined) {
+    return target;
+  }
+  const proposal = Schema.decodeUnknownOption(BindingProposal, { onExcessProperty: 'error' })(encoded);
+  if (Option.isNone(proposal)) {
+    return target;
+  }
+  const { sourceRef } = proposal.value.ruleRevisionRef;
+  return recordModuleKey in facts &&
+    sourceRef.moduleId === target.ruleRevision.moduleId &&
+    sourceRef.resourceType === target.ruleRevision.resourceType &&
+    sourceRef.resourceId === target.ruleRevision.resourceId
+    ? { ...target, proposal: proposal.value }
+    : target;
+};
+
 /**
  * The Current question a request asks, decoded fail-safe: a fact bag that does not name one exact
  * target answers no question, so the caller keeps whatever the gate alone decided.
@@ -245,10 +322,10 @@ export const assortmentCurrentnessTargetFromFacts = (
     return resource === undefined ? undefined : { kind, resource };
   }
   if (kind === 'assortment_rule') {
-    return ruleTargetFromFacts(facts, mode, selectorKind);
+    return decodeRuleTarget(facts, mode, selectorKind);
   }
   if (kind === 'assortment_binding') {
-    return bindingTargetFromFacts(facts, mode);
+    return decodeBindingTarget(facts, mode);
   }
   return kind === 'assortment_boundary' ? boundaryTargetFromFacts(facts, mode) : undefined;
 };
@@ -539,8 +616,100 @@ export class AssortmentFixtureOwnerCurrentness extends Context.Service<
   { readonly check: FixtureCurrentnessCheck }
 >()('@app/assortment/services/assortment-currentness/AssortmentFixtureOwnerCurrentness') {}
 
+const proposedBindingProduct = Effect.fn('Assortment.proposedBindingProduct')(function* readBindingProduct(
+  transaction: ScopedTransactionExecutor,
+  scope: OperationalScope,
+  at: DateTime.Utc,
+  proposed: CreateApplicabilityBindingPayload,
+) {
+  const { ownerModuleId, revision, sourceRef } = proposed.ruleRevisionRef;
+  if (sourceRef.tenantId !== scope.tenantId || ownerModuleId !== 'commerce.assortment') {
+    return Option.none();
+  }
+  const [row] = yield* transaction
+    .select()
+    .from(ruleRevisions)
+    .where(and(eq(ruleRevisions.tenantId, scope.tenantId), eq(ruleRevisions.ruleRevisionId, sourceRef.resourceId)))
+    .limit(1);
+  if (
+    row === undefined ||
+    String(row.revisionNumber) !== revision ||
+    row.recordedAt.getTime() > DateTime.toEpochMillis(at) ||
+    row.purpose !== 'VISIBILITY' ||
+    row.selectorKind !== 'PRODUCT'
+  ) {
+    return Option.none();
+  }
+  const [retired] = yield* transaction
+    .select()
+    .from(ruleRetirementFacts)
+    .where(
+      and(eq(ruleRetirementFacts.tenantId, scope.tenantId), eq(ruleRetirementFacts.stableRuleId, row.stableRuleId)),
+    )
+    .limit(1);
+  if (retired !== undefined && retired.effectiveAt.getTime() <= DateTime.toEpochMillis(at)) {
+    return Option.none();
+  }
+  return Schema.decodeUnknownOption(CatalogProductRefSchema)({
+    moduleId: row.selectorTargetOwnerModuleId,
+    resourceId: row.selectorTargetResourceId,
+    resourceType: row.selectorTargetResourceType,
+    tenantId: scope.tenantId,
+  });
+});
+
+type ProposedCurrentnessCheck = (
+  transaction: ScopedTransactionExecutor,
+  input: OwnerAuthorizationInput,
+  target: AssortmentCurrentnessTarget,
+) => Effect.Effect<OwnerAuthorizationDecision> | null;
+
+const proposedOwnerCheck = Effect.gen(function* proposedOwnerCheck() {
+  const { bindingScope, product } = yield* AssortmentProposedOwnerCurrentness;
+  const check: ProposedCurrentnessCheck = (transaction, { operation, operationAt, operationKey, scope }, target) => {
+    if (operation !== 'action') {
+      return null;
+    }
+    if (
+      target.kind === 'assortment_rule' &&
+      target.mode === 'create' &&
+      operationKey === 'commerce.assortment.create-rule'
+    ) {
+      const { proposal } = target;
+      if (
+        proposal?.purpose !== 'VISIBILITY' ||
+        proposal.selector.kind !== 'PRODUCT' ||
+        scope.legalEntityId !== undefined
+      ) {
+        return null;
+      }
+      return product(scope, operationAt, proposal.selector.productRef).pipe(
+        Effect.map((isCurrent) => (isCurrent ? ('allowed' as const) : ('unavailable' as const))),
+      );
+    }
+    if (
+      target.kind !== 'assortment_binding' ||
+      target.mode !== 'create' ||
+      operationKey !== 'commerce.assortment.create-applicability-binding' ||
+      target.proposal === undefined
+    ) {
+      return null;
+    }
+    const binding = target.proposal;
+    return Effect.gen(function* proveProposedBinding() {
+      const selected = yield* proposedBindingProduct(transaction, scope, operationAt, binding);
+      if (Option.isNone(selected) || !(yield* bindingScope(scope, operationAt, binding))) {
+        return 'unavailable' as const;
+      }
+      return (yield* product(scope, operationAt, selected.value)) ? ('allowed' as const) : ('unavailable' as const);
+    }).pipe(Effect.orElseSucceed(() => 'unavailable' as const));
+  };
+  return check;
+});
+
 const makeAssortmentOwnerAuthorizationOverlay = (
   checkFixture?: FixtureCurrentnessCheck,
+  checkProposed?: ProposedCurrentnessCheck,
 ): OwnerAuthorizationOverlayService => ({
   authorize: (transaction, input) => {
     const target = assortmentCurrentnessTargetFromFacts(input.ownerFacts);
@@ -567,6 +736,10 @@ const makeAssortmentOwnerAuthorizationOverlay = (
     ) {
       return checkFixture(input.scope, input.operationAt, target.commandFingerprint);
     }
+    const proposal = checkProposed?.(transaction, input, target);
+    if (proposal !== undefined && proposal !== null) {
+      return proposal;
+    }
     const currentService = assortmentAuthorizationCurrentForTransaction(transaction);
     return currentService
       .assess({ operationAt: input.operationAt, scope: input.scope, target })
@@ -578,5 +751,9 @@ export const assortmentOwnerAuthorizationOverlay = makeAssortmentOwnerAuthorizat
 
 export const assortmentOwnerAuthorizationOverlayLive = Layer.effect(
   OwnerAuthorizationOverlay,
-  AssortmentFixtureOwnerCurrentness.pipe(Effect.map(({ check }) => makeAssortmentOwnerAuthorizationOverlay(check))),
+  Effect.gen(function* installAssortmentOwnerCurrentness() {
+    const { check } = yield* AssortmentFixtureOwnerCurrentness;
+    const proposed = yield* proposedOwnerCheck;
+    return makeAssortmentOwnerAuthorizationOverlay(check, proposed);
+  }),
 );

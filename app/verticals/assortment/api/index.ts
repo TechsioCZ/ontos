@@ -35,11 +35,16 @@ import { Reactivity } from 'effect/reactivity';
 import { assortmentApi, assortmentMarkerSchema, assortmentOperationContexts } from '../shared/api.ts';
 import type { OperationContext } from '../shared/api.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
+import {
+  proveProposedProductCurrent,
+  proveProposedBindingScope,
+} from '../src/adapters/assortment-proposed-owner-currentness.ts';
 import { checkAssortmentFixtureOwnerCurrentness } from '../src/adapters/assortment-fixture-owner-currentness.ts';
 import {
   AssortmentFixtureOwnerCurrentness,
   assortmentOwnerAuthorizationOverlayLive,
 } from '../src/services/assortment-currentness.ts';
+import { AssortmentProposedOwnerCurrentness } from '../src/services/assortment-proposed-owner-currentness.ts';
 import { AssortmentDatabaseLive, AssortmentPgClientLive } from '../src/database/client.ts';
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
@@ -143,10 +148,28 @@ const assortmentFixtureOwnerCurrentnessLive = Layer.effect(
   }),
 );
 
+const assortmentProposedOwnerCurrentnessLive = Layer.effect(
+  AssortmentProposedOwnerCurrentness,
+  Effect.gen(function* assortmentProposedOwnerOverlay() {
+    const crypto = yield* SecureRandom.SecureRandom;
+    const client = yield* HttpClient.HttpClient;
+    return {
+      bindingScope: (scope, at, binding) =>
+        proveProposedBindingScope({ at, binding, crypto, scope }).pipe(
+          Effect.provideService(HttpClient.HttpClient, client),
+        ),
+      product: (scope, at, product) =>
+        proveProposedProductCurrent({ at, crypto, product, scope }).pipe(
+          Effect.provideService(HttpClient.HttpClient, client),
+        ),
+    };
+  }),
+);
+
 /** Installs owner Current checks without replacing Core's separate exact Permission checks. */
 export const withAssortmentOwnerAuthorizationOverlay = Layer.provide(
   assortmentOwnerAuthorizationOverlayLive.pipe(
-    Layer.provide(assortmentFixtureOwnerCurrentnessLive),
+    Layer.provide(Layer.merge(assortmentFixtureOwnerCurrentnessLive, assortmentProposedOwnerCurrentnessLive)),
     Layer.provide(Layer.merge(compositionHttpClientLive, nodeCryptoLayer)),
   ),
 );

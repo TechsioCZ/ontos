@@ -230,9 +230,9 @@ export const handleCurrentStorefrontApplication = Effect.fn('CurrentStorefrontAp
 export const currentStorefrontApplicationRead = defineRead(
   {
     accessActor: {
-      callers: ['commerce-market-catalog', 'commerce-customer-context'],
+      callers: ['commerce-market-catalog', 'commerce-customer-context', 'assortment'],
       reason:
-        'Market and customer modules check current Storefront applicability; guest discovery is bound to the OAuth client’s exact Storefront.',
+        'Market, customer and Assortment modules check Current Storefront applicability; guest discovery is bound to the OAuth client’s exact Storefront.',
       subject: 'identity',
       subjectWorkloads: [guestDiscoveryWorkload],
     },

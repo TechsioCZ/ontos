@@ -1121,6 +1121,38 @@
         },
         {
           "accessDeclaration": {
+            "key": "commerce.catalog.assortment-product-current.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "assortment-product-current",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.catalog.api.assortment-product-current",
+            "moduleKey": "commerce.catalog",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "assortment"
+            ],
+            "subject": "identity"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.catalog.assortment-selection-assessment-v1.read",
             "kind": "read",
             "modes": [
@@ -11798,6 +11830,7 @@
           },
           "actor": {
             "callers": [
+              "assortment",
               "pricing"
             ],
             "subject": "identity",
@@ -14063,6 +14096,7 @@
           },
           "actor": {
             "callers": [
+              "assortment",
               "commerce-customer-context",
               "commerce-market-catalog"
             ],
