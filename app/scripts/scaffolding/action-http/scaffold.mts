@@ -1129,7 +1129,9 @@ const patchClientRoot = (
   root: ReturnType<typeof resolvePublishedClientRoot>,
   exports: readonly CanonicalClientExport[],
 ): string => {
-  const entry = `export * from '${root.shared ? '../src/api/' : './'}${action}-action-client.ts';`;
+  const module = `${root.shared ? '../src/api/' : './'}${action}-action-client.ts`;
+  const type = toPascalCase(action);
+  const entry = `export { execute${type}, execute${type}WithAuthorization } from '${module}';\nexport type { ${type}ActionClientOptions } from '${module}';`;
   let nextContent = content;
   if (!nextContent.includes(CLIENT_SLOT_START)) {
     const anchor = "export { Effect, runEffectRequest } from '@modern-js/bff-effect/effect-client';";
@@ -1139,16 +1141,17 @@ const patchClientRoot = (
     nextContent = nextContent.replace(anchor, `${anchor}\n${CLIENT_SLOT_START}\n${CLIENT_SLOT_END}`);
   }
   if (exports.some((existing) => existing.action === action)) {
-    return nextContent;
+    const star = readGeneratedSlotEntries(nextContent, CLIENT_SLOT_START, CLIENT_SLOT_END).find((candidate) => {
+      const parsed = decodeCanonicalClientExport(candidate, root.shared);
+      return Option.isSome(parsed) && parsed.value.action === action && parsed.value.kind === 'star';
+    });
+    return star === undefined
+      ? nextContent
+      : replaceGeneratedSlotEntry(nextContent, CLIENT_SLOT_START, CLIENT_SLOT_END, star, entry);
   }
-  if (exports.some((existing) => existing.kind !== 'star')) {
-    // Canonical named exports are an existing public surface: preserve their exact bytes and order.
-    const end = nextContent.indexOf(CLIENT_SLOT_END);
-    return `${nextContent.slice(0, end)}${entry}\n${nextContent.slice(end)}`;
-  }
-  return insertIdempotently(nextContent, CLIENT_SLOT_START, CLIENT_SLOT_END, entry, (candidate) =>
-    Option.isSome(decodeCanonicalClientExport(candidate, root.shared)),
-  );
+  // Preserve every other Action's existing public exports and their order.
+  const end = nextContent.indexOf(CLIENT_SLOT_END);
+  return `${nextContent.slice(0, end)}${entry}\n${nextContent.slice(end)}`;
 };
 
 const NODE_CRYPTO_IMPORT = "import { NodeCrypto } from '@effect/platform-node';";

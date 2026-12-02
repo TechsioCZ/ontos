@@ -5,7 +5,7 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 const boundedText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1000), Schema.isTrimmed());
 const checkedUuid = Schema.String.check(Schema.isUUID(), Schema.isTrimmed());
-const StorefrontRegistryResourceIdSchema = checkedUuid.pipe(
+export const StorefrontRegistryResourceIdSchema = checkedUuid.pipe(
   Schema.brand('StorefrontRegistryResourceId'),
   Schema.decodeTo(checkedUuid),
 );

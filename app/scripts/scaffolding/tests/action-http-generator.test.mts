@@ -1060,8 +1060,12 @@ it.live(
           const originalPackage = yield* Effect.promise(() => readFile(path.join(root, OWNER_PACKAGE_PATH), 'utf-8'));
           yield* scaffoldHttp(root);
           const clientRoot = yield* Effect.promise(() => readFile(path.join(root, publishedPath), 'utf-8'));
-          const expectedExport = `export * from '${shared ? SHARED_CLIENT_PREFIX : './'}change-rate-action-client.ts';`;
+          const expectedExport = `export { executeChangeRate, executeChangeRateWithAuthorization } from '${shared ? SHARED_CLIENT_PREFIX : './'}change-rate-action-client.ts';`;
           expect(clientRoot).toContain(expectedExport);
+          expect(clientRoot).toContain(
+            `export type { ChangeRateActionClientOptions } from '${shared ? SHARED_CLIENT_PREFIX : './'}change-rate-action-client.ts';`,
+          );
+          expect(clientRoot).not.toContain('export *');
           const afterFirst = yield* snapshotTree(root, ['node_modules']);
           yield* scaffoldHttp(root);
           expect(yield* snapshotTree(root, ['node_modules'])).toEqual(afterFirst);
@@ -1194,13 +1198,19 @@ it.live(
           const client = yield* Effect.promise(() => readFile(path.join(root, relative), 'utf-8'));
           const target = `${shared ? SHARED_CLIENT_PREFIX : './'}change-rate-action-client.ts`;
           const star = `export * from '${target}';`;
+          const generated = `export { executeChangeRate, executeChangeRateWithAuthorization } from '${target}';\nexport type { ChangeRateActionClientOptions } from '${target}';`;
           const named = `export {
   executeChangeRateWithAuthorization,
   executeChangeRate,
 } from '${target}';
 export type { ChangeRateActionClientOptions } from '${target}';`;
-          expect(client).toContain(star);
-          const preserved = client.replace(star, named);
+          expect(client).toContain(generated);
+          for (const legacy of [star, `export  *\n from "${target}" ;`]) {
+            yield* write(root, relative, client.replace(generated, legacy));
+            yield* scaffoldHttp(root);
+            expect(yield* Effect.promise(() => readFile(path.join(root, relative), 'utf-8'))).toBe(client);
+          }
+          const preserved = client.replace(generated, named);
           yield* write(root, relative, preserved);
           const before = yield* snapshotTree(root, ['node_modules']);
           yield* scaffoldHttp(root);
@@ -1225,7 +1235,7 @@ export type { ChangeRateActionClientOptions } from '${target}';`;
             `${named}\n${star}`,
             named.replace(target, `${shared ? SHARED_CLIENT_PREFIX : './'}other-action-client.ts`),
           ]) {
-            yield* write(root, relative, client.replace(star, invalid));
+            yield* write(root, relative, client.replace(generated, invalid));
             const invalidBefore = yield* snapshotTree(root, ['node_modules']);
             const result = yield* Effect.exit(scaffoldHttp(root));
             expect(Exit.isFailure(result)).toBe(true);
@@ -1260,7 +1270,7 @@ export type { ChangeRateActionClientOptions } from '${target}';`;
           yield* Effect.promise(() => rm(path.join(root, generatedClientPath)));
           yield* write(root, generatedClientPath, generatedClient);
           const canonicalNamed = `export { executeChangeRateWithAuthorization, executeChangeRate } from '${target}';\nexport type { ChangeRateActionClientOptions } from '${target}';`;
-          yield* write(root, relative, client.replace(star, canonicalNamed));
+          yield* write(root, relative, client.replace(generated, canonicalNamed));
           yield* scaffoldFixture(root, 'action', [
             VERTICAL_FLAG,
             OWNER_SLUG,
@@ -1298,7 +1308,7 @@ export const ReviseRateResultSchema = Schema.Struct({ accepted: Schema.Boolean }
           expect(withNew).toContain(canonicalNamed);
           expect(withNew).not.toContain(star);
           expect(withNew).toContain(
-            `export * from '${shared ? SHARED_CLIENT_PREFIX : './'}revise-rate-action-client.ts';`,
+            `export { executeReviseRate, executeReviseRateWithAuthorization } from '${shared ? SHARED_CLIENT_PREFIX : './'}revise-rate-action-client.ts';`,
           );
           const appended = yield* snapshotTree(root, ['node_modules']);
           yield* scaffoldFixture(root, ACTION_HTTP_COMMAND, [VERTICAL_FLAG, OWNER_SLUG, '--action', NEXT_ACTION]);

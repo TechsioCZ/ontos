@@ -137,7 +137,8 @@ const verification = Effect.gen(function* verifyStorefrontRegistryDatabase() {
               join pg_catalog.pg_class as relation on relation.oid = trigger_record.tgrelid
               join pg_catalog.pg_namespace as namespace on namespace.oid = relation.relnamespace
              where namespace.nspname = $1 and not trigger_record.tgisinternal
-               and trigger_record.tgname = 'storefront_registry_revisions_append_only') as append_only_trigger_count,
+               and trigger_record.tgname in ('storefront_registry_revisions_append_only',
+                 'storefront_client_binding_revisions_append_only')) as append_only_trigger_count,
            (select count(*)::integer
               from pg_catalog.pg_class as relation
               join pg_catalog.pg_namespace as namespace on namespace.oid = relation.relnamespace
@@ -170,6 +171,7 @@ const verification = Effect.gen(function* verifyStorefrontRegistryDatabase() {
                  'read_current_storefront_application',
                  'register_storefront_application',
                  'revise_storefront_application'
+                 ,'configure_storefront_client_binding','read_current_storefront_client_binding'
                )
                and has_function_privilege('ontos_runtime', routine.oid, 'EXECUTE')) as runtime_routine_count,
            (select count(*)::integer
@@ -180,6 +182,7 @@ const verification = Effect.gen(function* verifyStorefrontRegistryDatabase() {
                  'read_current_storefront_application',
                  'register_storefront_application',
                  'revise_storefront_application'
+                 ,'configure_storefront_client_binding','read_current_storefront_client_binding'
                )
                and (not routine.prosecdef
                  or not coalesce(routine.proconfig @> array['search_path=pg_catalog, pg_temp']::text[], false)))
@@ -201,12 +204,12 @@ const verification = Effect.gen(function* verifyStorefrontRegistryDatabase() {
   );
   if (
     row === undefined ||
-    row.append_only_trigger_count !== 1 ||
+    row.append_only_trigger_count !== 2 ||
     row.forced_rls_count !== STOREFRONT_REGISTRY_TABLES.length - 1 ||
     row.journal_count !== 1 ||
     row.policy_count !== expectedPolicyCount ||
     row.raw_runtime_privilege_count !== 0 ||
-    row.runtime_routine_count !== 3 ||
+    row.runtime_routine_count !== 5 ||
     !row.runtime_schema_usage ||
     row.runtime_schema_create ||
     row.unsafe_runtime_routine_count !== 0

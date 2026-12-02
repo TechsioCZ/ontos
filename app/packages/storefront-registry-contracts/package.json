@@ -6,6 +6,9 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./storefront-client-binding": "./src/storefront-client-binding.ts",
+    "./current-storefront-client-binding": "./src/apis/current-storefront-client-binding.ts",
+    "./current-storefront-client-binding/client": "./src/api/current-storefront-client-binding-client.ts",
     "./current-storefront-application": "./src/apis/current-storefront-application.ts",
     "./current-storefront-application/client": "./src/api/current-storefront-application-client.ts",
     "./verify-current-storefront-application-v1": "./src/apis/verify-current-storefront-application-v1.ts",
@@ -16,6 +19,7 @@
     "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json"
   },
   "dependencies": {
+    "@app/core-runtime": "workspace:*",
     "@app/shared-contracts": "workspace:*",
     "effect": "4.1.4"
   },
@@ -27,6 +31,7 @@
   "ontosContractOwner": {
     "appId": "storefront-registry",
     "moduleApis": [
+      "current-storefront-client-binding",
       "current-storefront-application",
       "verify-current-storefront-application-v1"
     ],

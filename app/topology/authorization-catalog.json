@@ -13809,6 +13809,32 @@
       "descriptors": [
         {
           "accessDeclaration": {
+            "key": "commerce.storefront-registry.current-storefront-client-binding.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "current-storefront-client-binding",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.storefront-registry.api.current-storefront-client-binding",
+            "moduleKey": "commerce.storefront-registry",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.storefront-registry.storefront-application.read-current",
             "kind": "read",
             "modes": [
@@ -13919,6 +13945,34 @@
             "entrypointKey": "commerce.storefront-registry.api.verify-current-storefront-application-v1",
             "moduleKey": "commerce.storefront-registry",
             "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "commerce.storefront-registry.storefront-client-binding.configure",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "storefront-client-binding",
+              "level": "extended"
+            },
+            "risk": "critical",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.storefront-registry.configure-storefront-client-binding",
+            "moduleKey": "commerce.storefront-registry",
+            "role": "action",
             "scope": "tenant"
           }
         }

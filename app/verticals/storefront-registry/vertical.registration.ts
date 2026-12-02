@@ -4,14 +4,17 @@
 import { defineVerticalRuntimeRegistration } from '@app/core-runtime';
 import { storefrontRegistryManifest } from './vertical.manifest.ts';
 // <generated-module-registration-imports>
+import { configureStorefrontClientBindingAction } from './src/actions/configure-storefront-client-binding.action.ts';
+import { currentStorefrontApplicationRead } from './src/api/current-storefront-application.read.ts';
+import { currentStorefrontClientBindingRead } from './src/api/current-storefront-client-binding.read.ts';
 import { registerStorefrontApplicationAction } from './src/actions/register-storefront-application.action.ts';
 import { reviseStorefrontApplicationAction } from './src/actions/revise-storefront-application.action.ts';
-import { currentStorefrontApplicationRead } from './src/api/current-storefront-application.read.ts';
 // </generated-module-registration-imports>
 
 export const storefrontRegistryRegistration = defineVerticalRuntimeRegistration({
   actions: [
     // <generated-module-registration-actions>
+    configureStorefrontClientBindingAction,
     registerStorefrontApplicationAction,
     reviseStorefrontApplicationAction,
     // </generated-module-registration-actions>
@@ -21,6 +24,8 @@ export const storefrontRegistryRegistration = defineVerticalRuntimeRegistration(
       // <generated-module-registration-apis>
       'current-storefront-application': () =>
         import('@app/storefront-registry-contracts/current-storefront-application/client'),
+      'current-storefront-client-binding': () =>
+        import('@app/storefront-registry-contracts/current-storefront-client-binding/client'),
       'verify-current-storefront-application-v1': () =>
         import('@app/storefront-registry-contracts/verify-current-storefront-application-v1/client'),
       // </generated-module-registration-apis>
@@ -50,6 +55,7 @@ export const storefrontRegistryRegistration = defineVerticalRuntimeRegistration(
   reads: [
     // <generated-module-registration-reads>
     currentStorefrontApplicationRead,
+    currentStorefrontClientBindingRead,
     // </generated-module-registration-reads>
   ],
 });

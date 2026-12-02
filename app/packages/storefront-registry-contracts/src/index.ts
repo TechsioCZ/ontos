@@ -2,3 +2,4 @@
 export * from './apis/current-storefront-application.ts';
 export * from './apis/verify-current-storefront-application-v1.ts';
 export * from './api/current-storefront-application-client.ts';
+export * from './apis/current-storefront-client-binding.ts';
