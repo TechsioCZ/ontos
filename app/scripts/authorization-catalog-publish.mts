@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 import { pathToFileURL } from 'node:url';
 
-import { NodeRuntime, NodeServices } from '@effect/platform-node';
+import { NodeServices } from '@effect/platform-node';
 import { AccessChangesStoreLive } from '@app/core-runtime/access/changes/persistence/drizzle-store';
 import { AccessReleasePublicationStoreLive } from '@app/core-runtime/access/changes/persistence/publication-store';
+import { TenantIntentLoaderLive } from '@app/core-runtime/access/intent/tenant-intent-loader';
 import { publishAccessCatalogRelease } from '@app/core-runtime/access/changes/release-publication';
 import type { AccessReleaseReport } from '@app/core-runtime/access/changes/release-publication';
 import { CoreDatabaseLive } from '@app/core-runtime/db/client';
 import { DatabaseConfig, parseDatabaseConfig } from '@app/core-runtime';
-import { Config, Console, Deferred, Effect, Layer, Option, Path, Redacted, Schema } from 'effect';
+import { Config, Console, Deferred, Effect, Exit, Layer, Option, Path, Redacted, Schema } from 'effect';
 import { Command, Flag } from 'effect/cli';
 
 import { readAccessCatalogArtifact } from './authorization-catalog-artifact.mts';
@@ -28,6 +29,11 @@ import { readAccessCatalogArtifact } from './authorization-catalog-artifact.mts'
  * pending Novinky items; it grants nothing. Running it again repairs an interrupted run and changes
  * nothing else. No request can publish a release.
  *
+ * `--check` plans the same run without publishing or recording anything and exits non-zero when the build
+ * differs from the current release, which is what the migrator logs as a reminder. Before publishing, each
+ * tenant is planned with the successor as its newest declaration; a tenant the compiler would then refuse
+ * stops the publication unless `--accept-frozen-tenants <id,...>` names it.
+ *
  * Declarations that equal a superseded release are refused. `--keep-superseded` keeps the current
  * release whenever the build does not declare everything the current release declares (an older build,
  * or one without a released module or capability), so an application rollback is never followed by a
@@ -42,14 +48,13 @@ class AccessCatalogPublishError extends Schema.TaggedError<AccessCatalogPublishE
 
 const publishFailure = (reason: string): AccessCatalogPublishError => new AccessCatalogPublishError({ reason });
 
-/** A refusal the operator reads: the error value alone prints no reason. */
-const refuse = (reason: string) =>
-  Console.error(`Access catalog publication refused: ${reason}`).pipe(
-    Effect.andThen(Effect.fail(publishFailure(reason))),
-  );
+/** A refusal is the reason alone: the entry point prints it once, without a stack trace. */
+const refuse = (reason: string) => Effect.fail(publishFailure(reason));
 
 const runAccessCatalogPublication = Effect.fn('AccessCatalogPublication.run')(
   function* runAccessCatalogPublicationEffect(input: {
+    readonly acceptFrozen: readonly string[];
+    readonly check: boolean;
     readonly databaseAdminUrl: string;
     readonly root: string;
     readonly superseded: 'keep' | 'publish' | 'refuse';
@@ -61,15 +66,20 @@ const runAccessCatalogPublication = Effect.fn('AccessCatalogPublication.run')(
       Effect.mapError((error) => publishFailure(error.reason)),
     );
     const database = CoreDatabaseLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, configuration)));
-    const stores = Layer.mergeAll(AccessChangesStoreLive, AccessReleasePublicationStoreLive).pipe(
-      Layer.provide(database),
-    );
+    const stores = Layer.mergeAll(
+      AccessChangesStoreLive,
+      AccessReleasePublicationStoreLive,
+      TenantIntentLoaderLive,
+    ).pipe(Layer.provide(database));
     const report = yield* Deferred.make<AccessReleaseReport>();
     yield* Layer.build(
       Layer.effectDiscard(
-        publishAccessCatalogRelease({ modules, superseded: input.superseded }).pipe(
-          Effect.flatMap((published) => Deferred.succeed(report, published)),
-        ),
+        publishAccessCatalogRelease({
+          acceptFrozen: input.acceptFrozen,
+          check: input.check,
+          modules,
+          superseded: input.superseded,
+        }).pipe(Effect.flatMap((published) => Deferred.succeed(report, published))),
       ).pipe(Layer.provide(stores)),
     ).pipe(
       Effect.catchTags({
@@ -92,14 +102,16 @@ const supersededChoiceOf = (keep: boolean, republish: boolean): 'keep' | 'publis
 const command = Command.make(
   'authorization-catalog-publish',
   {
+    acceptFrozenTenants: Flag.String('accept-frozen-tenants').pipe(Flag.optional),
     applicationLive: Flag.Boolean('application-live').pipe(Flag.withDefault(false)),
+    check: Flag.Boolean('check').pipe(Flag.withDefault(false)),
     keepSuperseded: Flag.Boolean('keep-superseded').pipe(Flag.withDefault(false)),
     republishSuperseded: Flag.Boolean('republish-superseded').pipe(Flag.withDefault(false)),
     root: Flag.String('root').pipe(Flag.optional),
   },
-  ({ applicationLive, keepSuperseded, republishSuperseded, root }) =>
+  ({ acceptFrozenTenants, applicationLive, check, keepSuperseded, republishSuperseded, root }) =>
     Effect.gen(function* accessCatalogPublishCommand() {
-      if (!applicationLive) {
+      if (!check && !applicationLive) {
         return yield* refuse(
           'Publish after every instance serves this build and pass --application-live; an older instance cannot read the items a release records',
         );
@@ -110,27 +122,50 @@ const command = Command.make(
       const path = yield* Path.Path;
       const databaseAdminUrl = yield* Config.Redacted('DATABASE_ADMIN_URL');
       const report = yield* runAccessCatalogPublication({
+        acceptFrozen: Option.match(acceptFrozenTenants, {
+          onNone: () => [],
+          onSome: (tenants) => tenants.split(',').flatMap((tenant) => (tenant.trim() === '' ? [] : [tenant.trim()])),
+        }),
+        check,
         databaseAdminUrl: Redacted.value(databaseAdminUrl),
         root: Option.getOrElse(root, () => path.join(import.meta.dirname, '..')),
         superseded: supersededChoiceOf(keepSuperseded, republishSuperseded),
-      }).pipe(Effect.tapError((failure) => Console.error(`Access catalog publication failed: ${failure.reason}`)));
+      });
       yield* Console.log(
-        `Access catalog publication: ${report.outcome} release=${report.catalogSnapshotId ?? 'none'} tenants=${report.tenants} newItems=${report.recordedItems}`,
+        `Access catalog publication${check ? ' (check)' : ''}: ${report.outcome} release=${report.catalogSnapshotId ?? 'none'} tenants=${report.tenants} newItems=${report.recordedItems}`,
       );
+      for (const { issue, tenantId } of report.frozen) {
+        yield* Console.log(
+          `Tenant ${tenantId} could not reconcile once the release is the newest declaration: ${issue}`,
+        );
+      }
       if (report.unpublished.length > 0) {
         // The build adds capabilities but also lacks something released, so nothing was published.
         return yield* refuse(
           `The current release was kept, so these capabilities reach no tenant: ${report.unpublished.join(', ')}. Run again without --keep-superseded to publish them with the removal`,
         );
       }
+      if (check && report.outcome !== 'unchanged' && report.outcome !== 'no_release_yet') {
+        return yield* refuse(
+          `This build differs from the current release (${report.outcome}). After every instance serves it, run: node scripts/authorization-catalog-publish.mts --keep-superseded --application-live`,
+        );
+      }
       return yield* Effect.void;
     }),
 );
 
-const [, invokedPath] = process.argv;
-if (invokedPath !== undefined && import.meta.url === pathToFileURL(invokedPath).href) {
-  const mainLayer = Layer.effectDiscard(Command.run(command, { version: '1.0.0' })).pipe(
-    Layer.provide(NodeServices.layer),
+const isPublishFailure = Schema.is(AccessCatalogPublishError);
+
+const isMain = process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (isMain) {
+  const exit = await Effect.runPromiseExit(
+    Command.run(command, { version: '1.0.0' }).pipe(
+      // A refusal prints its reason alone, never the stack of a failure the operator can act on.
+      Effect.tapError((error) =>
+        Console.error(`Access catalog publication failed: ${isPublishFailure(error) ? error.reason : String(error)}`),
+      ),
+      Effect.provide(NodeServices.layer),
+    ),
   );
-  NodeRuntime.runMain(Effect.scoped(Layer.build(mainLayer)).pipe(Effect.asVoid));
+  process.exitCode = Exit.match(exit, { onFailure: () => 1, onSuccess: () => 0 });
 }

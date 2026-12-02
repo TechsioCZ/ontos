@@ -43,6 +43,10 @@ it('keeps every shared runtime exception within its exact owner privileges', () 
     return;
   }
   expect(entry.tableGrantExceptions?.map(({ privileges, table }) => ({ privileges, table }))).toEqual([
+    { privileges: ['select', 'insert'], table: 'core.access_write_provenance' },
+    // Releases are published by the promotion step over the administrative identity; the runtime role only reads.
+    { privileges: ['select'], table: 'core.access_catalog_snapshots' },
+    { privileges: ['select'], table: 'core.access_catalog_entries' },
     { privileges: [], table: 'core.source_execution_fences' },
     { privileges: [], table: 'core.source_execution_gate_actions' },
     { privileges: [], table: 'core.source_execution_gates' },

@@ -1,4 +1,7 @@
-import { Result, Schema } from 'effect';
+import { fileURLToPath } from 'node:url';
+
+import { NodeServices } from '@effect/platform-node';
+import { Effect, FileSystem, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { diffCatalogSnapshots } from '../../src/access/changes/catalog-diff.ts';
@@ -110,13 +113,25 @@ it('suggests a new capability to the roles that hold the whole catalog and to it
   expect(draft && suggestRoleIds(draft, roles, entries, new Set([emptyRole.role.id]))).toEqual([emptyRole.role.id]);
 });
 
-it('is why a release is published only after the application is live: the previous build cannot read the new kind', () => {
-  // The kinds the build before #1777 stored and decoded; it read each item through exactly this literal.
-  const previousKinds = Schema.decodeUnknownResult(
-    Schema.Literals(['new', 'renamed', 'split', 'removed', 'risk_changed']),
+const PREVIOUS_KINDS = ['new', 'renamed', 'split', 'removed', 'risk_changed'] as const;
+const FIRST_MIGRATION = fileURLToPath(
+  new URL('../../drizzle/20261103093547_authorization-v2-access-intent/migration.sql', import.meta.url),
+);
+
+it.layer(NodeServices.layer)('what the previous build could read', (suite) => {
+  suite.effect('is exactly what its migration allowed, and excludes the new kind', () =>
+    Effect.gen(function* previousBuildKinds() {
+      // The previous build decoded every stored item through a literal of exactly these kinds, the ones the
+      // migration that created the table allowed; reading that migration pins the copy below to the source.
+      const migration = yield* (yield* FileSystem.FileSystem).readFileString(FIRST_MIGRATION);
+      const allowed = /"access_change_items_kind_ck" CHECK \("kind" in \((?<kinds>[^)]*)\)\)/u.exec(migration)
+        ?.groups?.['kinds'];
+      expect(allowed?.split(',').map((kind) => kind.trim().replaceAll("'", ''))).toEqual([...PREVIOUS_KINDS]);
+      const previousKinds = Schema.decodeUnknownResult(Schema.Literals(PREVIOUS_KINDS));
+      expect(Result.isSuccess(previousKinds('risk_changed'))).toBe(true);
+      expect(Result.isFailure(previousKinds('declaration_changed'))).toBe(true);
+      // This build reads what it knows and leaves out what a later build records, instead of failing the tenant.
+      expect([isAccessChangeKind('declaration_changed'), isAccessChangeKind('a_later_kind')]).toEqual([true, false]);
+    }),
   );
-  expect(Result.isSuccess(previousKinds('risk_changed'))).toBe(true);
-  expect(Result.isFailure(previousKinds('declaration_changed'))).toBe(true);
-  // This build reads what it knows and leaves out what a later build records, instead of failing the tenant.
-  expect([isAccessChangeKind('declaration_changed'), isAccessChangeKind('a_later_kind')]).toEqual([true, false]);
 });

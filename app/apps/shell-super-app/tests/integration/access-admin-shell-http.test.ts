@@ -1,6 +1,7 @@
 import { AccessChangesStoreLive } from '@app/core-runtime/access/changes/persistence/drizzle-store';
 import { AccessReleasePublicationStoreLive } from '@app/core-runtime/access/changes/persistence/publication-store';
 import { publishAccessCatalogRelease } from '@app/core-runtime/access/changes/release-publication';
+import { TenantIntentLoaderLive } from '@app/core-runtime/access/intent/tenant-intent-loader';
 import { DatabaseConfig, parseDatabaseConfig } from '@app/core-runtime';
 import type { TrustedPrincipalContext } from '@app/core-runtime';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/principal-context';
@@ -296,7 +297,9 @@ const publishCurrentBuild = Effect.fn('NovinkyProof.publish')(function* publishE
   const database = CoreDatabaseLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, configuration)));
   return yield* publishAccessCatalogRelease({ modules: accessCase.catalog }).pipe(
     Effect.provide(
-      Layer.mergeAll(AccessChangesStoreLive, AccessReleasePublicationStoreLive).pipe(Layer.provide(database)),
+      Layer.mergeAll(AccessChangesStoreLive, AccessReleasePublicationStoreLive, TenantIntentLoaderLive).pipe(
+        Layer.provide(database),
+      ),
     ),
     Effect.orDie,
   );

@@ -375,20 +375,32 @@ Rollback restores the previous application artifact. A rollback must not resurre
 
 ### Access catalog release
 
-A later build's declarations reach existing Tenants only through a published release ([Granular Authorization](./AUTHORIZATION.md)). `scripts/authorization-catalog-publish.mts` (`pnpm authorization:catalog:publish`) reads the committed `topology/authorization-catalog.json` with `DATABASE_ADMIN_URL`. It grants nothing: each Tenant receives pending Novinky items that a person adopts or declines.
+A later build's declarations reach existing Tenants only through a published release ([Granular Authorization](./AUTHORIZATION.md)). `scripts/authorization-catalog-publish.mts` reads the committed `topology/authorization-catalog.json` and records a pending Novinky item per Tenant that a person adopts or declines. It grants nothing.
 
-**Publication is the last step of a promotion, and the migrator never runs it.** An instance of the previous build cannot read the items a release records: it does not know the kind `declaration_changed`, and reading a Tenant's changes fails for the whole Tenant, which breaks Novinky and the role editor. The migrator runs before the application deploys, so publishing there would break those Tenants for the whole rolling deploy.
+**Publication is the last step of a promotion, and nothing runs it for you.** The migrator runs before the application deploys and never publishes. An instance of the previous build does not know the item kind `declaration_changed`, and reading a Tenant's changes then fails for the whole Tenant, which breaks Novinky and the role editor. So:
 
-1. Apply the additive Core migration (the migrator does it).
+1. Apply the additive Core migration (the migrator does it). The migrator also runs the command with `--check`, read-only, and logs whether a publication is owed (`Access catalog release publication is pending…`); a forgotten step shows there. It never publishes.
 2. Deploy the application and wait until every instance of every service serves the new build.
-3. Run `mise exec -- pnpm authorization:catalog:publish --keep-superseded --application-live`. The command refuses to run without `--application-live`, which states that step 2 is done.
-4. After publishing, do not roll the application back to a build that predates this change: it cannot read the recorded items. Roll forward. A build that knows the kinds can be rolled back freely; from this build on, a kind recorded by a later build is left out of what an older one reads instead of failing the Tenant.
+3. Publish, on the `migrator` service, which the plan deploys first and which keeps running, so it carries the promoted build's `app/scripts` and `app/topology`:
 
-- A release that needs no migration needs no migrator run; run the command as the release step.
-- The command is idempotent. An interrupted run is repaired by running it again, which also records items for a module a Tenant installed since.
-- There is no release rollback. `--keep-superseded` keeps the current release for a build that does not declare everything the current release declares (an older build, or one without a module or capability that was released), whatever it equals, and publishes a build that declares all of it and more as the next release. So a run with the flag never publishes a removal.
-- A kept run whose build also adds a capability publishes nothing and **fails**, naming the capabilities that reach no Tenant. Run again without `--keep-superseded` to publish the addition together with the removal; each Tenant then reviews the removal in Novinky.
+   ```sh
+   cd app && PATH="$PWD/.zerops/node/bin:$PATH" node scripts/authorization-catalog-publish.mts --keep-superseded --application-live
+   ```
+
+   The migrator artifact ships Node and `app/scripts` only, so `mise exec -- pnpm authorization:catalog:publish` does not exist there; that form is for a workstation. The administrative identity is `DATABASE_ADMIN_URL`, a variable of the `migrator` service itself (`zerops.yaml` builds it from the database superuser), so nothing is set by hand.
+
+4. Roll forward after publishing. A build from before this change cannot read the recorded items of that kind, so rolling the application back to one breaks the Tenants that hold such an item. A build that knows the kind can be rolled back freely, and from this build on an item of a kind it does not know is left out of what it reads instead of failing the Tenant.
+
+`--application-live` is an attestation, not a measurement: nothing in the repository can observe which build an instance serves, so the command trusts the operator that step 2 is done and refuses to run without the flag. The deployment plan (`pnpm deployment-impact:plan`) reports `catalogPublication: true` when the committed catalog changed or the whole plan deploys, and a changed catalog also deploys the migrator, so the publish step runs from the right artifact.
+
+- **`--check`** plans the same run without publishing or recording anything and exits non-zero when the build differs from the current release (`publication_required`, or a kept release). It needs no `--application-live`.
+- **Tenants it would freeze.** Before publishing, each Tenant is planned with the successor as its newest declaration. A Tenant the compiler would then refuse (for instance a capped delegation over a role whose cell carries no ceiling, for a capability that gains an amount input) stops the publication with its reason. `--check` lists such Tenants without failing on them. Repair their roles in the role editor, or name them with `--accept-frozen-tenants <id,...>` to accept it. Such a Tenant keeps recording what people change but cannot reconcile its graph until the role is repaired; a revoked cell is already refused at the gate, because the gate proves each cell from intent too.
+- **Idempotent.** An interrupted run is repaired by running it again, which also records items for a module a Tenant installed since.
+- **No release rollback.** `--keep-superseded` keeps the current release for a build that does not declare everything the current release declares (an older build, or one without a module or capability that was released), whatever it equals, and publishes a build that declares all of it and more as the next release. A run with the flag never publishes a removal.
+- **A kept run that also adds a capability fails**, naming the capabilities that reach no Tenant. Run again without `--keep-superseded` to publish the addition together with the removal; each Tenant then reviews the removal in Novinky.
 - Without a flag the command refuses content that equals an earlier release and publishes any other. `--republish-superseded` publishes the earlier content as a new release.
+- A refusal prints its reason once, without a stack trace, and ends with a non-zero status.
+- The shared runtime role holds `SELECT` only on the release tables (`core.access_catalog_snapshots`, `core.access_catalog_entries`). A release is global, so only this command, over the administrative identity, can publish one.
 
 ### Stage accounts bootstrap
 

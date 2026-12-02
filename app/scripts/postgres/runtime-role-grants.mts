@@ -10,6 +10,18 @@ export const SHARED_RUNTIME_TABLE_GRANT_EXCEPTIONS = [
     table: 'core.access_write_provenance',
   },
   {
+    privileges: ['select'],
+    reason:
+      'Access catalog releases are global and published only by the promotion step over the administrative identity; the runtime role reads them',
+    table: 'core.access_catalog_snapshots',
+  },
+  {
+    privileges: ['select'],
+    reason:
+      'Access catalog releases are global and published only by the promotion step over the administrative identity; the runtime role reads them',
+    table: 'core.access_catalog_entries',
+  },
+  {
     privileges: [],
     reason: 'Only hardened trust routines may access source execution fence state',
     table: 'core.source_execution_fences',

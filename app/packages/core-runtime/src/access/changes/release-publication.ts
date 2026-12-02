@@ -1,6 +1,8 @@
 import { Clock, DateTime, Effect, Result, Schema } from 'effect';
 
+import { TrustedPrincipalContextSchema } from '../../actions/principal-context.ts';
 import type { AccessCatalogModule } from '../../authorization/access-declaration.ts';
+import type { OperationalScope } from '../../operations/context.ts';
 import { releaseRefusal } from '../catalog/errors.ts';
 import type { AccessCatalogReleaseError } from '../catalog/errors.ts';
 import { buildAccessCatalogRelease, catalogReleaseDigest, catalogReleaseId } from '../catalog/release.ts';
@@ -12,9 +14,11 @@ import { diffCatalogSnapshots, lineageParents } from './catalog-diff.ts';
 import type { CatalogChangeDraft } from './catalog-diff.ts';
 import { blueprintChangeItems, changeItemIdentityKey, planChangeItems } from './items.ts';
 import type { AccessChangesStoreError } from './persistence/errors/index.ts';
+import { TenantIntentLoader } from '../intent/tenant-intent-loader.ts';
 import { AccessReleasePublicationStore } from './persistence/publication-store.ts';
 import type { AccessReleaseTenant } from './persistence/publication-store.ts';
 import { AccessChangesStore } from './persistence/store.ts';
+import { projectionIssueOf } from './prospective-projection.ts';
 
 /*
  * The publication of a later release (#1553). Only the promotion job runs it, after the migrations:
@@ -31,6 +35,13 @@ import { AccessChangesStore } from './persistence/store.ts';
  */
 
 export interface PublishAccessReleaseInput {
+  /**
+   * Tenants that may be left unable to reconcile by the release (see `frozen`), named on purpose. A tenant
+   * the release would freeze that is not named here refuses the publication.
+   */
+  readonly acceptFrozen?: readonly string[];
+  /** Plans and reports without publishing or recording anything. */
+  readonly check?: boolean;
   /** Every module the promoted build declares. */
   readonly modules: readonly AccessCatalogModule[];
   /**
@@ -47,7 +58,14 @@ export interface PublishAccessReleaseInput {
 export interface AccessReleaseReport {
   /** The current release after the run; absent while no tenant has been bootstrapped. */
   readonly catalogSnapshotId?: CatalogSnapshotId;
-  readonly outcome: 'kept_current' | 'no_release_yet' | 'published' | 'unchanged';
+  /**
+   * The tenants the compiler would refuse once the successor is the newest declaration, with the reason. A
+   * role saved after the release, or an adoption, pins it, and a tenant that cannot reconcile then keeps
+   * every revocation recorded but not projected until its roles are repaired.
+   */
+  readonly frozen: readonly { readonly issue: string; readonly tenantId: string }[];
+  /** `publication_required` is only reported by a check: the build differs from the current release. */
+  readonly outcome: 'kept_current' | 'no_release_yet' | 'publication_required' | 'published' | 'unchanged';
   /** Items this run recorded; a repeated run records none. */
   readonly recordedItems: number;
   readonly tenants: number;
@@ -228,6 +246,39 @@ const recordTenantItems = Effect.fn('AccessReleasePublication.recordTenantItems'
   return yield* publication.recordItems(tenantId, items.flat()).pipe(Effect.mapError(storeRefusal));
 });
 
+/** The identity the planner reads under; no person of any tenant. */
+const PUBLICATION_ACTOR = '00000000-0000-4000-8000-000000000a11';
+
+/** Nobody acts here: reading a tenant's intent needs a request scope, and the planner writes nothing. */
+const publicationScope = (tenantId: string) =>
+  Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+    authBindingId: PUBLICATION_ACTOR,
+    authContextRef: 'job:access-catalog-publication',
+    authMethod: 'session',
+    principalId: PUBLICATION_ACTOR,
+    tenantId,
+  }).pipe(
+    Effect.map((context) => ({ ...context, correlationId: 'access-catalog-publication' }) satisfies OperationalScope),
+    Effect.mapError((issue) => releaseRefusal('access_catalog_release_declarations_refused', issue.message)),
+  );
+
+/** Why the compiler would refuse the tenant once the successor is the newest declaration, if it would. */
+const freezeOf = Effect.fn('AccessReleasePublication.freezeOf')(function* freezeOfEffect(
+  successor: CatalogSnapshot,
+  tenantId: string,
+) {
+  const loader = yield* TenantIntentLoader;
+  const scope = yield* publicationScope(tenantId);
+  const intent = yield* loader
+    .loadProjection(scope)
+    .pipe(
+      Effect.mapError((error) =>
+        releaseRefusal('access_catalog_release_store_refused', `tenant ${tenantId}: ${error.code}: ${error.reason}`),
+      ),
+    );
+  return projectionIssueOf({ catalog: successor, edits: [], intent });
+});
+
 export const publishAccessCatalogRelease = Effect.fn('AccessReleasePublication.publish')(
   function* publishAccessCatalogReleaseEffect(input: PublishAccessReleaseInput) {
     const store = yield* AccessChangesStore;
@@ -235,7 +286,13 @@ export const publishAccessCatalogRelease = Effect.fn('AccessReleasePublication.p
     const releases = yield* store.loadReleaseHistory().pipe(Effect.mapError(storeRefusal));
     const current = releases.at(-1);
     if (current === undefined) {
-      const empty: AccessReleaseReport = { outcome: 'no_release_yet', recordedItems: 0, tenants: 0, unpublished: [] };
+      const empty: AccessReleaseReport = {
+        frozen: [],
+        outcome: 'no_release_yet',
+        recordedItems: 0,
+        tenants: 0,
+        unpublished: [],
+      };
       return empty;
     }
     const tenantIds = yield* publication.loadTenantIds().pipe(Effect.mapError(storeRefusal));
@@ -255,6 +312,38 @@ export const publishAccessCatalogRelease = Effect.fn('AccessReleasePublication.p
       new Set(tenants.flatMap(({ tenant }) => [...tenant.installedModuleKeys])),
     );
     const successor = planned.outcome === 'published' ? planned.successor : undefined;
+    const frozen =
+      successor === undefined
+        ? []
+        : (yield* Effect.forEach(
+            tenants,
+            ({ tenantId }) =>
+              freezeOf(successor, tenantId).pipe(
+                Effect.map((issue) => (issue === undefined ? [] : [{ issue, tenantId }])),
+              ),
+            { concurrency: 1 },
+          )).flat();
+    if (input.check === true) {
+      const checked: AccessReleaseReport = {
+        catalogSnapshotId: current.id,
+        frozen,
+        outcome: planned.outcome === 'published' ? 'publication_required' : planned.outcome,
+        recordedItems: 0,
+        tenants: tenants.length,
+        unpublished: planned.unpublished,
+      };
+      return checked;
+    }
+    const accepted = new Set<string>(input.acceptFrozen);
+    const refused = frozen.filter(({ tenantId }) => !accepted.has(tenantId));
+    if (refused.length > 0) {
+      return yield* releaseRefusal(
+        'access_catalog_release_tenants_would_freeze',
+        `publishing would leave ${refused.length} tenant(s) unable to reconcile, so a revocation would stay recorded but not projected: ${refused
+          .map(({ issue, tenantId }) => `${tenantId} (${issue.slice(0, 240)})`)
+          .join('; ')}. Repair their roles first, or name them to accept it`,
+      );
+    }
     if (successor !== undefined) {
       yield* store
         .publishCatalog({ expectedCurrentId: current.id, snapshot: successor })
@@ -268,6 +357,7 @@ export const publishAccessCatalogRelease = Effect.fn('AccessReleasePublication.p
     );
     const report: AccessReleaseReport = {
       catalogSnapshotId: (successor ?? current).id,
+      frozen,
       outcome: planned.outcome,
       recordedItems: recorded.reduce((total, count) => total + count, 0),
       tenants: tenants.length,

@@ -1,8 +1,11 @@
 import { v1 } from '@authzed/authzed-node';
+import { fileURLToPath } from 'node:url';
+
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
-import { Context, DateTime, Effect, Layer, Option, Schema } from 'effect';
+import { Context, DateTime, Effect, FileSystem, Layer, Option, Path, Schema, Stream } from 'effect';
 import { SecureRandom } from 'effect/crypto';
+import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 import { expect, it } from 'effect-rstest';
 
 import { AccessDecisionGate } from '../../src/access/enforcement/contract.ts';
@@ -42,6 +45,7 @@ import { spiceDbTransport } from '#spicedb-transport';
 import {
   CapabilityKeySchema,
   CatalogSnapshotIdSchema,
+  CurrencyCodeSchema,
   ModuleKeySchema,
   RecordKeySchema,
   RoleIdSchema,
@@ -242,6 +246,8 @@ type StageServices =
 
 interface Stage {
   readonly admin: PgClient.PgClient;
+  /** The administrative connection of this case's own database, which the publish command reads. */
+  readonly adminUrl: string;
   /** One protected capability of the release, asked the way an entrypoint asks it. */
   readonly decide: (input: {
     readonly carrier: { readonly accessDeclaration: ReturnType<typeof decodeAccessDeclarationOrThrow> };
@@ -269,7 +275,10 @@ interface Stage {
   readonly uuid: Effect.Effect<string>;
 }
 
-const withStage = <Value, Failure>(run: (stage: Stage) => Effect.Effect<Value, Failure>) =>
+/** What a case may ask of the platform beside the installation: files and processes of its own. */
+type PlatformServices = FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner;
+
+const withStage = <Value, Failure>(run: (stage: Stage) => Effect.Effect<Value, Failure, PlatformServices>) =>
   Effect.gen(function* stageScenario() {
     const crypto = yield* SecureRandom.SecureRandom;
     const [connections, spiceDb] = yield* Effect.all([loadDatabaseConnectionPair(), loadSpiceDbConfig()], {
@@ -337,6 +346,7 @@ const withStage = <Value, Failure>(run: (stage: Stage) => Effect.Effect<Value, F
     const projectionWriter = Context.get(context, AccessProjectionWriter);
     return yield* run({
       admin,
+      adminUrl: replacedDatabase(connections.admin.connectionString, database),
       decide: ({ carrier, principalId, target, tenantId }) =>
         Effect.flatMap(scopeFor(tenantId, principalId), (scope) =>
           gate.decide(
@@ -634,11 +644,59 @@ const gateOutcome = (stage: Stage, tenant: Tenant, key: keyof typeof releaseCarr
     .decide({ carrier: releaseCarriers[key], principalId: tenant.owner, tenantId: tenant.tenantId })
     .pipe(Effect.map((decision) => decision.outcome));
 
+const PUBLISH_COMMAND = fileURLToPath(
+  new URL('../../../../scripts/authorization-catalog-publish.mts', import.meta.url),
+);
+const jsonOf = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+/** Everything a run printed, in one text. */
+const printedBy = (result: PublishRun) => `${result.stdout}${result.stderr}`;
+
+interface PublishRun {
+  readonly status: number;
+  readonly stderr: string;
+  readonly stdout: string;
+}
+
+/** The publish command as the promotion runs it: its own process, over this case's database and a build's artifact. */
+const runPublishCommand = Effect.fnUntraced(function* runPublishCommandEffect(
+  stage: Stage,
+  build: readonly AccessCatalogModule[],
+  args: readonly string[],
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const root = yield* fileSystem.makeTempDirectoryScoped();
+  yield* fileSystem.makeDirectory(path.join(root, 'topology'));
+  yield* fileSystem.writeFileString(
+    path.join(root, 'topology', 'authorization-catalog.json'),
+    jsonOf({ modules: build, schemaVersion: 1 }),
+  );
+  const handle = yield* spawner.spawn(
+    ChildProcess.make(process.execPath, [PUBLISH_COMMAND, ...args, '--root', root], {
+      env: { DATABASE_ADMIN_URL: stage.adminUrl },
+      stdin: 'ignore',
+    }),
+  );
+  const [stdout, stderr, status] = yield* Effect.all(
+    [
+      Stream.mkString(handle.stdout.pipe(Stream.decodeText())),
+      Stream.mkString(handle.stderr.pipe(Stream.decodeText())),
+      handle.exitCode,
+    ],
+    { concurrency: 3 },
+  );
+  const result: PublishRun = { status: Number(status), stderr, stdout };
+  return result;
+}, Effect.scoped);
+
 const publish = (
   stage: Stage,
   build: readonly AccessCatalogModule[],
   superseded: 'keep' | 'publish' | 'refuse' = 'refuse',
-) => stage.run(publishAccessCatalogRelease({ modules: build, superseded }));
+  more: { readonly acceptFrozen?: readonly string[]; readonly check?: boolean } = {},
+) => stage.run(publishAccessCatalogRelease({ modules: build, superseded, ...more }));
 
 const commandsOf = (stage: Stage) => stage.run(AccessChangesCommands);
 const storeOf = (stage: Stage) => stage.run(AccessChangesStore);
@@ -1098,6 +1156,184 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
         }),
       ),
     { timeout: 120_000 },
+  );
+
+  suite.effect(
+    'refuses a release that would leave a tenant unable to reconcile, and shows the freeze and its repair once accepted',
+    () =>
+      withStage((stage) =>
+        Effect.gen(function* releaseThatFreezes() {
+          const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          const tenantId = TenantIdSchema.make(tenant.tenantId);
+          const scopeId = yield* tenantScopeIdOf(stage.admin, tenantId);
+          const store = yield* storeOf(stage);
+          const first = Option.getOrThrow(yield* store.loadPublishedCatalog());
+          const delegatedRoleId = yield* stage.uuid;
+          const delegatedRevisionId = yield* stage.uuid;
+          const delegationId = yield* stage.uuid;
+          const until = '2035-01-01T00:00:00.000Z';
+          // A capped delegation hands a person a role whose cell has no ceiling, because the capability
+          // handled no money when the role was saved. The suite's clock starts at the epoch.
+          yield* insertRoleWithCells(stage.admin, tenantId, {
+            capabilityKeys: [TAG_CHANGE],
+            catalogSnapshotId: first.id,
+            createdBy: tenant.owner,
+            roleId: delegatedRoleId,
+            roleRevisionId: delegatedRevisionId,
+            scopeId,
+          });
+          yield* stage.admin
+            .unsafe(
+              `insert into core.access_delegations
+                 (delegation_id, tenant_id, scope_id, manager_id, granted_by, people, capability_keys, role_ids,
+                  amount_ceiling_json, status, valid_from, until, can_redelegate)
+               values ('${delegationId}', '${tenantId}', '${scopeId}', '${uid(3)}', '${tenant.owner}',
+                       array['${unassigned}']::uuid[], array['${TAG_CHANGE}']::text[], array['${delegatedRoleId}']::uuid[],
+                       '{"currency":"CZK","limitMinor":100000}'::jsonb, 'active', 'epoch'::timestamptz,
+                       '${until}', false)`,
+            )
+            .pipe(Effect.orDie);
+          yield* stage.admin
+            .unsafe(
+              `insert into core.access_assignments
+                 (incarnation_id, tenant_id, scope_id, principal_id, role_id, role_revision_id, status, assigned_by,
+                  valid_from, valid_until, delegated_by, delegation_envelope_json)
+               values ('${yield* stage.uuid}', '${tenantId}', '${scopeId}', '${unassigned}', '${delegatedRoleId}',
+                       '${delegatedRevisionId}', 'active', '${tenant.owner}', 'epoch'::timestamptz, '${until}',
+                       '${delegationId}',
+                       '{"amountCeiling":{"currency":"CZK","limitMinor":100000},"capabilityKeys":["${TAG_CHANGE}"],"delegationId":"${delegationId}","until":"${until}"}'::jsonb)`,
+            )
+            .pipe(Effect.orDie);
+          expect((yield* stage.project(tenant.scope)).verified).toBe(true);
+
+          // The next release gives that capability an amount input.
+          const withAmount = composition([
+            shellRead,
+            partyRead,
+            partyChange,
+            declared(TAG_CHANGE, { amountInput: 'payload.amountMinor', modes: ['run', 'propose'] }),
+          ]);
+          const checked = yield* publish(stage, withAmount, 'refuse', { check: true });
+          expect([checked.outcome, checked.frozen.map(({ tenantId: frozenId }) => frozenId)]).toEqual([
+            'publication_required',
+            [tenant.tenantId],
+          ]);
+          expect(checked.frozen[0]?.issue).toContain('access_projection_delegation_containment');
+          // A check publishes nothing, and so does the refusal that follows without a name.
+          expect(Option.getOrThrow(yield* store.loadPublishedCatalog()).id).toBe(first.id);
+          const refused = yield* Effect.flip(publish(stage, withAmount));
+          expect(refused).toMatchObject({ code: 'access_catalog_release_tenants_would_freeze' });
+          expect(Option.getOrThrow(yield* store.loadPublishedCatalog()).id).toBe(first.id);
+
+          // Naming the tenant accepts it. A person's revocation made afterwards is recorded, and the tenant
+          // cannot reconcile: the graph stays behind its intent until the roles are repaired.
+          const accepted = yield* publish(stage, withAmount, 'refuse', { acceptFrozen: [tenant.tenantId] });
+          expect(accepted.outcome).toBe('published');
+          const release = Option.getOrThrow(yield* store.loadPublishedCatalog());
+          const owned = (yield* store.loadTenantChanges(tenant.scope)).roles.find(
+            ({ role }) => role.id !== delegatedRoleId,
+          );
+          if (owned === undefined) {
+            return yield* Effect.die(new Error('The tenant has no full access role'));
+          }
+          const revocation = planRoleCellEdit(
+            owned,
+            [],
+            owned.revision.cells.filter(({ capabilityKey }) => capabilityKey === PARTY_READ),
+            yield* stage.uuid,
+          );
+          if (revocation === undefined) {
+            return yield* Effect.die(new Error('The revocation changes nothing'));
+          }
+          yield* store.recordRoleRevision({
+            catalogSnapshotId: release.id,
+            decidedAt: yield* DateTime.nowAsDate,
+            edit: { ...revocation, targetRevisionId: RoleRevisionIdSchema.make(revocation.targetRevisionId) },
+            scope: tenant.scope,
+          });
+          const frozen = yield* Effect.flip(stage.project(tenant.scope));
+          expect(frozen.reason).toContain('access_projection_delegation_containment');
+          // The gate proves each cell from intent as well as from the graph, so the revocation already holds.
+          expect(yield* gateOutcome(stage, tenant, PARTY_READ)).toBe('DENIED');
+          // ...and only that: what the owner still holds stays allowed while the tenant waits for its repair.
+          expect(yield* gateOutcome(stage, tenant, PARTY_CHANGE)).toBe('ALLOWED');
+
+          // Giving the delegated role a ceiling in the role editor repairs it, and the revocation lands.
+          const delegated = (yield* store.loadTenantChanges(tenant.scope)).roles.find(
+            ({ role }) => role.id === delegatedRoleId,
+          );
+          if (delegated === undefined) {
+            return yield* Effect.die(new Error('The delegated role is gone'));
+          }
+          const repair = planRoleCellEdit(
+            delegated,
+            delegated.revision.cells.map((cell) => ({
+              ...cell,
+              amountCeiling: { currency: CurrencyCodeSchema.make('CZK'), limitMinor: 50_000 },
+            })),
+            delegated.revision.cells,
+            yield* stage.uuid,
+          );
+          if (repair === undefined) {
+            return yield* Effect.die(new Error('The repair changes nothing'));
+          }
+          yield* stage.run(
+            writeRoleRevision({
+              catalogSnapshotId: release.id,
+              decidedAt: yield* DateTime.nowAsDate,
+              edit: { ...repair, targetRevisionId: RoleRevisionIdSchema.make(repair.targetRevisionId) },
+              scope: tenant.scope,
+            }),
+          );
+          expect((yield* stage.project(tenant.scope)).verified).toBe(true);
+          expect(yield* gateOutcome(stage, tenant, PARTY_READ)).toBe('DENIED');
+          return yield* Effect.void;
+        }),
+      ),
+    { timeout: 120_000 },
+  );
+
+  suite.effect(
+    'the publish command checks, publishes and refuses with its own exit status and no stack trace',
+    () =>
+      withStage((stage) =>
+        Effect.gen(function* publishCommand() {
+          yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          const withNote = composition([shellRead, partyRead, partyChange, tagChange, noteAdd]);
+          expect((yield* publish(stage, withNote)).outcome).toBe('published');
+          const publishedWithExport = composition([shellRead, partyRead, partyChange, tagChange, noteAdd, partyExport]);
+          const mixed = composition([shellRead, partyRead, partyChange, noteAdd, partyExport]);
+
+          const run = (build: readonly AccessCatalogModule[], args: readonly string[]) =>
+            runPublishCommand(stage, build, args);
+
+          // A check publishes nothing: the current build is current, another is owed, and only the second fails.
+          const current = yield* run(withNote, ['--check']);
+          expect([current.status, printedBy(current)]).toEqual([0, expect.stringContaining('(check): unchanged')]);
+          const owed = yield* run(publishedWithExport, ['--check']);
+          expect(owed.status).toBe(1);
+          expect(printedBy(owed)).toContain('publication_required');
+          expect(owed.stderr).not.toContain('\n    at ');
+          // Publishing needs the statement that the application is live, and says so without a stack trace.
+          const unstated = yield* run(publishedWithExport, ['--keep-superseded']);
+          expect(unstated.status).toBe(1);
+          expect(unstated.stderr).toContain('--application-live');
+          expect(unstated.stderr).not.toContain('\n    at ');
+          // A build that adds a capability and drops one is kept, and the addition fails the step.
+          const kept = yield* run(mixed, ['--keep-superseded', '--application-live']);
+          expect(kept.status).toBe(1);
+          expect(kept.stderr).toContain(PARTY_EXPORT);
+          expect(kept.stderr).not.toContain('\n    at ');
+          // A build that only adds is published.
+          const rolledForward = yield* run(publishedWithExport, ['--keep-superseded', '--application-live']);
+          expect([rolledForward.status, printedBy(rolledForward)]).toEqual([
+            0,
+            expect.stringContaining(': published '),
+          ]);
+          return yield* Effect.void;
+        }),
+      ),
+    { timeout: 180_000 },
   );
 
   suite.effect(

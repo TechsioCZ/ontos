@@ -126,6 +126,7 @@ const CLOUDFLARE_PLACEMENT_PATH = 'topology/cloudflare-placement.json';
 const OWNERSHIP_PATH = 'topology/ownership.json';
 const TOPOLOGY_PATH = 'topology/reference-topology.json';
 const RELEASE_INTENT_PATH = 'topology/application-release-intent.json';
+const PUBLISH_COMMAND_PATH = 'scripts/authorization-catalog-publish.mts';
 const WORKSPACE_MANIFEST_PATH = 'pnpm-workspace.yaml';
 const DOCUMENTATION_PATH = 'docs/README.md';
 const SHARED_CONTRACT_PATH = 'packages/shared-contracts/src/gateway-context.ts';
@@ -774,9 +775,29 @@ it.live('does not repeat already journaled SQL because an owner artifact changed
   ),
 );
 
+for (const [changedPath, owed] of [
+  ['topology/authorization-catalog.json', true],
+  ['app/topology/authorization-catalog.json', true],
+  [PUBLISH_COMMAND_PATH, false],
+  [TOPOLOGY_PATH, false],
+] as const) {
+  it.live(`${owed ? 'flags' : 'does not flag'} the catalog publication step for ${changedPath}`, () =>
+    Effect.gen(function* catalogPublicationStep() {
+      yield* withFixture((root) =>
+        Effect.gen(function* catalogPublicationPlan() {
+          const plan = yield* planDeploymentImpact({ changedPaths: [changedPath], rootDirectory: root });
+          expect(plan.catalogPublication).toBe(owed);
+          // The migrator carries the catalog the publish step reads, so a changed one deploys it.
+          expect(!owed || plan.units.migrator).toBe(true);
+        }),
+      );
+    }),
+  );
+}
+
 for (const changedPath of [
   'scripts/run-zerops-migrator.mjs',
-  'scripts/authorization-catalog-publish.mts',
+  PUBLISH_COMMAND_PATH,
   'scripts/verify-application-db-schema.mts',
   'scripts/postgres/bootstrap-runtime-role.mts',
   'scripts/postgres/runtime-role-bootstrap.mts',
