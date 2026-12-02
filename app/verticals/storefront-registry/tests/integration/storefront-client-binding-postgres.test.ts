@@ -350,14 +350,12 @@ const holdActualSuspensionRace = Effect.fn('BindingTest.holdActualSuspensionRace
       ),
     );
     const waiterPid = yield* Deferred.await(bindingStarted);
-    yield* TestClock.withLive(
-      f.admin
-        .unsafe<{ readonly blocked: boolean }>(
-          `select $1::integer = any(pg_blocking_pids(pid)) and query like $3 as blocked from pg_stat_activity where pid = $2::integer`,
-          [holderPid, waiterPid, '%configure_storefront_client_binding%'],
-        )
-        .pipe(Effect.repeat({ until: (rows) => rows[0]?.blocked === true }), Effect.timeout('5 seconds')),
-    );
+    yield* f.admin
+      .unsafe<{ readonly blocked: boolean }>(
+        `select $1::integer = any(pg_blocking_pids(pid)) and query like $3 as blocked from pg_stat_activity where pid = $2::integer`,
+        [holderPid, waiterPid, '%configure_storefront_client_binding%'],
+      )
+      .pipe(Effect.repeat({ until: (rows) => rows[0]?.blocked === true }), Effect.timeout('5 seconds'));
     yield* Deferred.succeed(releaseSuspension, null);
     yield* Fiber.join(suspension);
     yield* Schema.decodeUnknownEffect(applicationDeniedSchema)(yield* Fiber.join(binding));
@@ -418,7 +416,7 @@ const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeCrypto.layer),
   Layer.provideMerge(Reactivity.layer),
 );
-it.layer(services, { excludeTestServices: true })('persistent Storefront client binding', (suite) => {
+it.layer(services)('persistent Storefront client binding', (suite) => {
   suite.effect('Current exact scope, revocation, replay and explicit regrant survive native persistence', () =>
     fixture().pipe(Effect.flatMap(nativeCurrentLifecycle), TestClock.withLive, Effect.scoped),
   );
