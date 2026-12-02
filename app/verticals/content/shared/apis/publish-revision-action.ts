@@ -46,7 +46,7 @@ export const PublishRevisionActionConflictProblemSchema = makeProblemDetailsSche
 export const PublishRevisionActionIneligibleProblemSchema = makeProblemDetailsSchema(
   'PublishRevisionActionIneligibleProblem',
   422,
-  { code: Schema.Literal('action_policy_denied') },
+  { code: Schema.Literals(['action_policy_denied', 'published_content_too_large']) },
 );
 export const PublishRevisionActionPreconditionProblemSchema = makeProblemDetailsSchema(
   'PublishRevisionActionPreconditionProblem',

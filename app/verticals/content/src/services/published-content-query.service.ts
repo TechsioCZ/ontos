@@ -116,6 +116,54 @@ const fitting = (target: ContentScope) =>
       : undefined,
   );
 
+/**
+ * The reads of the named blocks a text places, which only the Tenant's rows decide: the published read answers with
+ * them, and publishing measures with them what it is about to make readable.
+ */
+export const placedBlockReads = (transaction: ScopedTransactionExecutor, tenantId: string) => ({
+  /** Each named block variant with the size and revision of what it publishes now. */
+  blockVariants: Effect.fn('PublishedContent.blockVariants')(function* blockVariants(variantIds: readonly string[]) {
+    const rows = yield* transaction
+      .select({
+        bytes: documentBytes,
+        contentId: contentVariants.contentId,
+        publicationState: contentVariants.publicationState,
+        publishedRevisionId: contentVariants.publishedRevisionId,
+        variantId: contentVariants.id,
+      })
+      .from(contentVariants)
+      .leftJoin(
+        contentRevisions,
+        and(
+          eq(contentRevisions.tenantId, contentVariants.tenantId),
+          eq(contentRevisions.variantId, contentVariants.id),
+          eq(contentRevisions.id, contentVariants.publishedRevisionId),
+        ),
+      )
+      .where(and(eq(contentVariants.tenantId, tenantId), inArray(contentVariants.id, [...variantIds])));
+    return yield* Effect.forEach(
+      rows,
+      ({ bytes, contentId, publicationState, publishedRevisionId, variantId }) =>
+        publicationOf(publicationState, publishedRevisionId).pipe(
+          Effect.map((publication) => ({ bytes, contentId, publication, variantId })),
+        ),
+      { concurrency: 1 },
+    );
+  }, withContentPersistenceFailure),
+  /** The stored documents of the named revisions, each with the variant that holds it. */
+  documents: Effect.fn('PublishedContent.documents')(function* documents(revisionIds: readonly string[]) {
+    return yield* transaction
+      .select({
+        document: contentRevisions.document,
+        formatVersion: contentRevisions.documentFormatVersion,
+        revisionId: contentRevisions.id,
+        variantId: contentRevisions.variantId,
+      })
+      .from(contentRevisions)
+      .where(and(eq(contentRevisions.tenantId, tenantId), inArray(contentRevisions.id, [...revisionIds])));
+  }, withContentPersistenceFailure),
+});
+
 const makeService = (transaction: ScopedTransactionExecutor, scope: OperationalScope) => {
   const { tenantId } = scope;
 
@@ -143,6 +191,7 @@ const makeService = (transaction: ScopedTransactionExecutor, scope: OperationalS
   );
 
   return {
+    ...placedBlockReads(transaction, tenantId),
     /** The allowed hosts among those named. */
     allowedHosts: Effect.fn('PublishedContent.allowedHosts')(function* allowedHosts(hosts: readonly string[]) {
       const rows = yield* transaction
@@ -156,35 +205,6 @@ const makeService = (transaction: ScopedTransactionExecutor, scope: OperationalS
           ),
         );
       return rows.map(({ host }) => host);
-    }, withContentPersistenceFailure),
-    /** Each named block variant with the size and revision of what it publishes now. */
-    blockVariants: Effect.fn('PublishedContent.blockVariants')(function* blockVariants(variantIds: readonly string[]) {
-      const rows = yield* transaction
-        .select({
-          bytes: documentBytes,
-          contentId: contentVariants.contentId,
-          publicationState: contentVariants.publicationState,
-          publishedRevisionId: contentVariants.publishedRevisionId,
-          variantId: contentVariants.id,
-        })
-        .from(contentVariants)
-        .leftJoin(
-          contentRevisions,
-          and(
-            eq(contentRevisions.tenantId, contentVariants.tenantId),
-            eq(contentRevisions.variantId, contentVariants.id),
-            eq(contentRevisions.id, contentVariants.publishedRevisionId),
-          ),
-        )
-        .where(and(eq(contentVariants.tenantId, tenantId), inArray(contentVariants.id, [...variantIds])));
-      return yield* Effect.forEach(
-        rows,
-        ({ bytes, contentId, publicationState, publishedRevisionId, variantId }) =>
-          publicationOf(publicationState, publishedRevisionId).pipe(
-            Effect.map((publication) => ({ bytes, contentId, publication, variantId })),
-          ),
-        { concurrency: 1 },
-      );
     }, withContentPersistenceFailure),
     /**
      * The changes of the committed positions in `(after, upTo]` that can concern the context: its exact target's
@@ -289,18 +309,6 @@ const makeService = (transaction: ScopedTransactionExecutor, scope: OperationalS
           determinationOf(row, target).pipe(Effect.map((determination) => ({ determination, useKey: row.useKey }))),
         { concurrency: 1 },
       );
-    }, withContentPersistenceFailure),
-    /** The stored documents of the named revisions, each with the variant that holds it. */
-    documents: Effect.fn('PublishedContent.documents')(function* documents(revisionIds: readonly string[]) {
-      return yield* transaction
-        .select({
-          document: contentRevisions.document,
-          formatVersion: contentRevisions.documentFormatVersion,
-          revisionId: contentRevisions.id,
-          variantId: contentRevisions.variantId,
-        })
-        .from(contentRevisions)
-        .where(and(eq(contentRevisions.tenantId, tenantId), inArray(contentRevisions.id, [...revisionIds])));
     }, withContentPersistenceFailure),
     /**
      * The languages of each named Content's variants that could be chosen for the asked use in this context, each with

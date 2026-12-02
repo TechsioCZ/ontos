@@ -398,44 +398,75 @@ describe('Content media placements over the production HTTP assembly', () => {
   );
 
   it.live(
-    'refuses a page whose images of data would answer too much, however small its stored text',
+    'refuses to publish a page whose images of data would answer too much, and still refuses to answer one whose block grew',
     () =>
       Effect.gen(function* widestAnswer() {
         const content = yield* mediaTenant();
-        const { askPublished, publishedVariant, select, set, tenantId, variantRef } = content;
+        const { askPublished, editor, newVariant, post, publish, publishedVariant, save, select, set, tenantId } =
+          content;
+        const { variantRef } = content;
         const block = yield* publishedVariant('NAMED_BLOCK', { blocks: widestData(tenantId), title: 'Data' });
-        const placing = (places: number, ...own: readonly object[]) => ({
+        const placing = (named: { readonly variantId: string }, places: number, ...own: readonly object[]) => ({
           blocks: [
             ...each(places, (index) => ({
               blockId: `place-${index}`,
-              blockVariantRef: variantRef(block.variantId),
+              blockVariantRef: variantRef(named.variantId),
               type: 'blockReference',
             })),
             ...own,
           ],
           title: 'Data',
         });
-        // The widest page the Actions accept: every block reference a document may hold, and data of its own.
-        const widest = yield* publishedVariant('PAGE', placing(20, ...widestData(tenantId)));
-        yield* select(widest, { useKey: 'widest' });
-        const fitting = yield* publishedVariant('PAGE', placing(2));
-        yield* select(fitting, { useKey: 'fitting' });
-        const over = yield* publishedVariant('PAGE', placing(3));
-        yield* select(over, { useKey: 'over' });
+        /** Saves a page and asks to publish it, whatever the answer. */
+        const attempt = Effect.fnUntraced(function* attempt<Document>(document: Document) {
+          const variant = yield* newVariant('PAGE');
+          const revisionId = yield* save(variant, document);
+          const response = yield* post(editor, 'publish-revision', {
+            contentId: variant.contentId,
+            expectedPublicationVersion: 0,
+            revisionId,
+            variantId: variant.variantId,
+          });
+          return { response, variant };
+        });
         const ask = (useKey: string) => askPublished({ context: {}, language: 'cs', use: { useKey } });
 
+        const fitting = yield* publishedVariant('PAGE', placing(block, 2));
+        yield* select(fitting, { useKey: 'fitting' });
         const answered = yield* ask('fitting');
         expect(answered.status).toBe(200);
         expect(Buffer.byteLength(answered.text)).toBeLessThanOrEqual(PUBLISHED_ANSWER_MAX_BYTES);
-        for (const useKey of ['over', 'widest']) {
-          const refused = yield* ask(useKey);
-          expect(Buffer.byteLength(refused.text)).toBeLessThan(4096);
-          expect(refused.status).toBe(422);
-          expect(refused.text).toContain('PublishedContentPolicyProblem');
+
+        // The widest page the Actions accept is refused when it is published, not answered 422 to every consumer.
+        const refusals = [
+          yield* attempt(placing(block, 3)),
+          yield* attempt(placing(block, 20, ...widestData(tenantId))),
+        ];
+        for (const { response, variant } of refusals) {
+          expect(response.status, response.text).toBe(422);
+          expect(response.text).toContain('published_content_too_large');
+          expect(Buffer.byteLength(response.text)).toBeLessThan(4096);
+          // Nothing was published, so the use shows a selection with nothing to show.
+          yield* select(variant, { useKey: `refused-${variant.variantId}` });
         }
-        // The set states what a use is determined to show, not that it can be answered.
         const { entries } = yield* set({ context: {} });
-        expect(entries.map(({ outcome }) => outcome)).toEqual(['PUBLISHED', 'PUBLISHED', 'PUBLISHED']);
+        expect(entries.map(({ outcome }) => outcome).toSorted()).toEqual([
+          'PUBLISHED',
+          'SELECTED_NOT_PUBLISHED',
+          'SELECTED_NOT_PUBLISHED',
+        ]);
+
+        // What a block grows into after a page was published is not seen when the page was: the read still refuses.
+        const small = yield* publishedVariant('NAMED_BLOCK', { blocks: [], title: 'Small' });
+        const growing = yield* publishedVariant('PAGE', placing(small, 3));
+        yield* select(growing, { useKey: 'growing' });
+        expect((yield* ask('growing')).status).toBe(200);
+        const grown = yield* save(small, { blocks: widestData(tenantId), title: 'Data' }, small.revisionId);
+        yield* publish(small, grown, 1);
+        const refused = yield* ask('growing');
+        expect(refused.status).toBe(422);
+        expect(Buffer.byteLength(refused.text)).toBeLessThan(4096);
+        expect(refused.text).toContain('PublishedContentPolicyProblem');
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     300_000,
   );

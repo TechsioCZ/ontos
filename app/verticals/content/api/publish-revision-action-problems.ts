@@ -28,6 +28,7 @@ type ProblemOf<Tag extends PublishRevisionActionProblem['_tag']> = Extract<
 >;
 type DomainProblemIdentity =
   | { readonly code: 'stale_version'; readonly kind: 'conflict' }
+  | { readonly code: 'published_content_too_large'; readonly kind: 'ineligible' }
   | { readonly code: 'content_record_not_found'; readonly kind: 'notFound' }
   | {
       readonly code: 'content_persistence_unavailable' | 'content_read_unavailable' | 'storefront_context_unavailable';
@@ -144,6 +145,7 @@ export const publishRevisionActionProblem = {
 const mapDomainIdentity = (identity: DomainProblemIdentity): PublishRevisionActionProblem =>
   Match.value(identity).pipe(
     Match.when({ kind: 'conflict' as const }, (matched) => publishRevisionActionProblem.conflict(matched.code)),
+    Match.when({ kind: 'ineligible' as const }, (matched) => publishRevisionActionProblem.ineligible(matched.code)),
     Match.when({ kind: 'notFound' as const }, (matched) => publishRevisionActionProblem.notFound(matched.code)),
     Match.when({ kind: 'unavailable' as const }, (matched) => publishRevisionActionProblem.unavailable(matched.code)),
     Match.exhaustive,
@@ -154,6 +156,7 @@ const mapDomainProblem = (error: DomainError): PublishRevisionActionProblem =>
     Match.tags({
       ContentRecordNotFound: () => publishRevisionActionProblem.notFound('content_record_not_found'),
       ContentUnavailable: (failure) => mapDomainIdentity(contentUnavailableProblemByCode[failure.code]),
+      PublishedTextTooLarge: () => publishRevisionActionProblem.ineligible('published_content_too_large'),
       StaleVersion: () => publishRevisionActionProblem.conflict('stale_version'),
     }),
     Match.exhaustive,

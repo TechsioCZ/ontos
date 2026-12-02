@@ -630,26 +630,43 @@ describe('the published read over the production HTTP assembly', () => {
   );
 
   it.live(
-    '1460-R2 refuses an answer that placed blocks would grow past its bound, and answers it no partial text',
+    '1460-R2 refuses an answer that a placed block grew past its bound, and answers it no partial text',
     () =>
       Effect.gen(function* bounded() {
         const content = yield* publishedTenant(makeContentApiRuntime);
-        const { askPublished, publishedVariant, select } = content;
-        const long = yield* publishedVariant('NAMED_BLOCK', {
-          blocks: Array.from({ length: 30 }, (_ignored, index) => paragraph(`p${index}`, words('x'.repeat(10_000)))),
-          title: 'Long',
-        });
-        const page = yield* publishedVariant('PAGE', {
-          blocks: Array.from({ length: 20 }, (_ignored, index) => place(content, `place-${index}`, long.variantId)),
+        const { askPublished, editor, newVariant, post, publish, publishedVariant, save, select } = content;
+        const named = yield* publishedVariant('NAMED_BLOCK', { blocks: [paragraph('p0')], title: 'Short' });
+        const places = (variantId: string) => ({
+          blocks: Array.from({ length: 20 }, (_ignored, index) => place(content, `place-${index}`, variantId)),
           title: 'Placed twenty times',
         });
+        const page = yield* publishedVariant('PAGE', places(named.variantId));
         yield* select(page);
+        expect((yield* askPublished(asked('about-us'))).status).toBe(200);
 
+        // The block grows after the page was published, so the page is no longer answerable.
+        const long = {
+          blocks: Array.from({ length: 30 }, (_ignored, index) => paragraph(`p${index}`, words('x'.repeat(10_000)))),
+          title: 'Long',
+        };
+        yield* publish(named, yield* save(named, long, named.revisionId), 1);
         const response = yield* askPublished(asked('about-us'));
 
         expect(response.status).toBe(422);
         expect(response.text.length).toBeLessThan(1000);
         expect(response.text).not.toContain('xxxx');
+
+        // A page that places the grown block is refused when it is published, not answered 422 afterwards.
+        const another = yield* newVariant('PAGE');
+        const revisionId = yield* save(another, places(named.variantId));
+        const refused = yield* post(editor, 'publish-revision', {
+          contentId: another.contentId,
+          expectedPublicationVersion: 0,
+          revisionId,
+          variantId: another.variantId,
+        });
+        expect(refused.status, refused.text).toBe(422);
+        expect(refused.text).toContain('published_content_too_large');
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     120_000,
   );

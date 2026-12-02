@@ -111,7 +111,9 @@ describe('concurrent drafting and publication on native PostgreSQL', () => {
       const withdrawalWon = Result.isSuccess(withdrawal);
 
       expect(Result.isSuccess(publication)).toBe(!withdrawalWon);
-      const lost = [Result.getFailure(withdrawal), Result.getFailure(publication)].flatMap(Option.toArray);
+      const lost = [Result.getFailure(withdrawal), Result.getFailure(publication)].flatMap((failure) =>
+        Option.toArray<unknown>(failure),
+      );
       expect(lost.map((failure) => Schema.is(StaleVersion)(failure))).toEqual([true]);
       expect(yield* model.variantRow(page.variantId)).toMatchObject({
         publicationState: withdrawalWon ? 'WITHDRAWN' : 'PUBLISHED',

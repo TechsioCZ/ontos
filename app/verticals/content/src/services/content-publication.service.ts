@@ -6,7 +6,11 @@ import { Effect, Option, Schema } from 'effect';
 
 import { contentPersistenceUnavailable, withContentPersistenceFailure } from '../database/persistence-failure.ts';
 import { contentRevisions, contentVariants, contents, publicationEvents } from '../database/schema.ts';
+import { storedDocument } from '../domain/stored-document.ts';
+import { unpublishedBlock } from '../domain/public-projection.ts';
+import type { PlacedBlockVariant } from '../domain/public-projection.ts';
 import { contentChangeFeed } from './content-change-feed.service.ts';
+import { placedBlockReads } from './published-content-query.service.ts';
 
 const decodedState = Schema.decodeUnknownOption(PublicationStateSchema);
 
@@ -81,6 +85,40 @@ const makeService = (transaction: ScopedTransactionExecutor) => {
           ),
         );
       return Option.fromNullishOr(row);
+    }, withContentPersistenceFailure),
+    /**
+     * The named blocks a revision places, as the published read finds each now: its Current text, or why it has none.
+     * A published text this release cannot read keeps the publication unavailable, as it does the read.
+     */
+    placedBlocks: Effect.fn('ContentPublication.placedBlocks')(function* placedBlocks(variantIds: readonly string[]) {
+      const placed = new Map<string, PlacedBlockVariant>();
+      if (variantIds.length === 0) {
+        return placed;
+      }
+      const queries = placedBlockReads(transaction, tenantId);
+      const variants = yield* queries.blockVariants(variantIds);
+      const revisionIds = variants.flatMap(({ publication }) =>
+        publication.state === 'PUBLISHED' ? [publication.revisionId] : [],
+      );
+      const rows = revisionIds.length === 0 ? [] : yield* queries.documents(revisionIds);
+      for (const { contentId, publication, variantId } of variants) {
+        if (publication.state !== 'PUBLISHED') {
+          placed.set(variantId, unpublishedBlock(contentId, publication.state));
+          continue;
+        }
+        const row = rows.find(({ revisionId }) => revisionId === publication.revisionId);
+        const document = row === undefined ? Option.none() : storedDocument(row.formatVersion, row.document);
+        if (Option.isNone(document)) {
+          return yield* contentPersistenceUnavailable();
+        }
+        placed.set(variantId, {
+          contentId,
+          document: document.value,
+          revisionId: publication.revisionId,
+          state: 'PUBLISHED',
+        });
+      }
+      return placed;
     }, withContentPersistenceFailure),
     /**
      * The only writer of publication facts: the variant's state and Current pointer, the history row and the changes in

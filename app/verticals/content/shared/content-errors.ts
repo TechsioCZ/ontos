@@ -50,6 +50,14 @@ export const VariantLimitReached = Schema.TaggedError<typeof variantLimitContrac
   variantLimitFields,
 );
 
+const publishedTooLargeFields = { code: Schema.Literal('published_content_too_large') };
+const publishedTooLargeContract = Schema.TaggedStruct('PublishedTextTooLarge', publishedTooLargeFields);
+/** The published read could not answer this revision's text, so it is not published; nothing is stored. */
+export const PublishedTextTooLarge = Schema.TaggedError<typeof publishedTooLargeContract.Type>()(
+  'PublishedTextTooLarge',
+  publishedTooLargeFields,
+);
+
 const notPublishedFields = { code: Schema.Literals(['publication_state_conflict', 'revision_not_current_conflict']) };
 const notPublishedContract = Schema.TaggedStruct('NotPublished', notPublishedFields);
 /** What was asked needs a published text, or the named revision to be the Current one. */
@@ -123,6 +131,7 @@ export const ContentDomainErrorSchema = Schema.Union([
   ContentUnavailable,
   ForeignTenantReference,
   NotPublished,
+  PublishedTextTooLarge,
   StaleRevision,
   StaleVersion,
   VariantAlreadyExists,
@@ -140,6 +149,7 @@ export const CONTENT_ERROR_STATUS = {
   ContentUnavailable: 503,
   ForeignTenantReference: 422,
   NotPublished: 409,
+  PublishedTextTooLarge: 422,
   StaleRevision: 409,
   StaleVersion: 409,
   VariantAlreadyExists: 409,

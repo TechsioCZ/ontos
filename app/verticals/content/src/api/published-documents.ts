@@ -3,6 +3,8 @@ import type { ReadHandlerUnavailable } from '@app/core-runtime';
 import { Effect, Option } from 'effect';
 import type { Schema } from 'effect';
 
+import { PUBLISHED_ANSWER_MAX_BYTES } from '../domain/answer-size.ts';
+import { unpublishedBlock } from '../domain/public-projection.ts';
 import type { PlacedBlockVariant } from '../domain/public-projection.ts';
 import { storedDocument } from '../domain/stored-document.ts';
 import { referencedBlockVariantIds } from '../domain/wording.ts';
@@ -10,13 +12,7 @@ import type { PublishedContentQueries } from '../services/published-content-quer
 import { publicReadRefused } from './public-read.ts';
 import { answerableOrUnavailable, contentReadUnavailable } from './read-failures.ts';
 
-/**
- * The most one answer is built from and the most it sends, far above any text a person reads. The published read counts
- * the stored text, a block once per place, before it loads the placed blocks, and then what it would send, which can
- * state much more than is stored: an image of data restates every product of that data. A set page counts the stored
- * text it loads, each once, and again what its entries answer.
- */
-export const PUBLISHED_ANSWER_MAX_BYTES = 4 * 1024 * 1024;
+export { PUBLISHED_ANSWER_MAX_BYTES } from '../domain/answer-size.ts';
 
 /** The publication stands and no part of it is answered. */
 export const publishedContentTooLarge = () =>
@@ -80,8 +76,7 @@ export const readPublishedDocuments = Effect.fnUntraced(function* readDocuments(
   const placed = new Map<string, PlacedBlockVariant>();
   for (const { contentId, publication, variantId } of variants) {
     if (publication.state !== 'PUBLISHED') {
-      const reason = publication.state === 'WITHDRAWN' ? 'WITHDRAWN' : 'NOT_PUBLISHED';
-      placed.set(variantId, { contentId, reason, state: 'UNAVAILABLE' });
+      placed.set(variantId, unpublishedBlock(contentId, publication.state));
       continue;
     }
     const { revisionId } = publication;

@@ -44,6 +44,13 @@ export type PlacedBlockVariant =
     }
   | { readonly contentId: string; readonly reason: 'NOT_PUBLISHED' | 'WITHDRAWN'; readonly state: 'UNAVAILABLE' };
 
+/** A placed named block variant that publishes nothing now, with the reason the read gives. */
+export const unpublishedBlock = (contentId: string, state: 'NEVER_PUBLISHED' | 'WITHDRAWN'): PlacedBlockVariant => ({
+  contentId,
+  reason: state === 'WITHDRAWN' ? 'WITHDRAWN' : 'NOT_PUBLISHED',
+  state: 'UNAVAILABLE',
+});
+
 interface Projection {
   readonly judgements: LinkJudgements;
   /** By block variant id. */

@@ -6,7 +6,15 @@ import { commitActionThenReject, defineAction, defineTenantModuleEntrypoint } fr
 import { Effect, Option, Schema } from 'effect';
 
 import { PublishRevisionPayloadSchema, PublishRevisionResultSchema } from '../../shared/action-contracts.ts';
-import { ContentRecordNotFound, ContentUnavailable, StaleVersion } from '../../shared/content-errors.ts';
+import {
+  ContentRecordNotFound,
+  ContentUnavailable,
+  PublishedTextTooLarge,
+  StaleVersion,
+} from '../../shared/content-errors.ts';
+import { PUBLISHED_ANSWER_MAX_BYTES, publishedTextFits } from '../domain/answer-size.ts';
+import { storedDocument } from '../domain/stored-document.ts';
+import { referencedBlockVariantIds } from '../domain/wording.ts';
 import { contentPublicationService } from '../services/content-publication.service.ts';
 import { MODULE_KEY, auditId, refusedAttempt } from './content-action-support.ts';
 import {
@@ -21,7 +29,7 @@ import type { PublicationServices } from './publication-support.ts';
 import { createPublishRevisionCommerceContentPublicationChangedV1OutboxMessage as publicationChanged } from './publish-revision-commerce-content-publication-changed-v1.outbox-message.ts';
 import { createPublishRevisionCommerceContentReferenceBindingChangedV1OutboxMessage as bindingChanged } from './publish-revision-commerce-content-reference-binding-changed-v1.outbox-message.ts';
 
-const ErrorSchema = Schema.Union([ContentRecordNotFound, ContentUnavailable, StaleVersion]);
+const ErrorSchema = Schema.Union([ContentRecordNotFound, ContentUnavailable, PublishedTextTooLarge, StaleVersion]);
 
 const handlePublishRevision = Effect.fn('PublishRevisionAction.handle')(function* publishRevision(
   { contentId, expectedPublicationVersion, revisionId, variantId }: typeof PublishRevisionPayloadSchema.Type,
@@ -55,6 +63,16 @@ const handlePublishRevision = Effect.fn('PublishRevisionAction.handle')(function
   const next = revisionBindings(revision.value, variant.subjectKey);
   if (Option.isNone(next)) {
     return yield* new ContentUnavailable({ code: 'content_persistence_unavailable' });
+  }
+  // A text the published read could not answer, with the named blocks it places as they are published now, is not
+  // published: the editor is told here, not by every consumer later. A block that grows afterwards is not seen here.
+  const document = storedDocument(revision.value.formatVersion, revision.value.document);
+  if (Option.isNone(document)) {
+    return yield* new ContentUnavailable({ code: 'content_persistence_unavailable' });
+  }
+  const placed = yield* context.services.placedBlocks(referencedBlockVariantIds(document.value));
+  if (!publishedTextFits(document.value, placed, context.scope.tenantId, PUBLISHED_ANSWER_MAX_BYTES)) {
+    return yield* new PublishedTextTooLarge({ code: 'published_content_too_large' });
   }
   const bindingsChanged = yield* referencesChange(variant, next.value, context);
   return yield* applyPublication(
