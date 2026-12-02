@@ -49,7 +49,6 @@ import { storefrontProductVisibilityRead } from './src/api/storefront-product-vi
 import { VisibilityApi } from './shared/apis/visibility.ts';
 // </generated-module-manifest-imports>
 import { assortmentFixtureOwnerRequirements } from './src/adapters/assortment-fixture-owner-currentness.ts';
-import { assortmentSelectorOwnerRequirements } from './src/adapters/assortment-selector-owner-currentness.ts';
 import { assortmentMcpContribution } from './shared/mcp/contribution.ts';
 import { assortmentRegisteredWorkloadCalls } from './src/registered-workload-calls.ts';
 
@@ -247,11 +246,7 @@ export const assortmentManifest = defineOntosModuleManifest({
   requirements: {
     coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],
     intrinsic: [],
-    operations: [
-      ...assortmentFixtureOwnerRequirements,
-      ...assortmentSelectorOwnerRequirements,
-      ...storefrontVisibilityRequirements,
-    ],
+    operations: [...assortmentFixtureOwnerRequirements, ...storefrontVisibilityRequirements],
     schemaVersion: '1',
   },
 });

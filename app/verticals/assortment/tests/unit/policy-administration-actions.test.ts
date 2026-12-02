@@ -29,8 +29,6 @@ import {
 import type { AssortmentPolicyPersistence } from '../../src/services/policy-administration.service.ts';
 import {
   createBindingCurrentnessTarget,
-  createRuleCurrentnessTarget,
-  createRuleRevisionCurrentnessTarget,
   replaceBindingCurrentnessTarget,
 } from '../../src/actions/policy-administration-support.ts';
 import { handleCreateRule } from '../../src/actions/create-rule.action.ts';
@@ -220,14 +218,11 @@ const replacePayload = Schema.decodeUnknownSync(ReplaceApplicabilityBindingPaylo
 });
 
 const unused = () => Effect.die('unused policy service method');
-/** A trusted operation time after every instant the payloads above state. */
-const operationAt = DateTime.makeUnsafe('2026-10-01T00:00:00.000Z');
 const services = (overrides: Partial<AssortmentPolicyPersistence>): AssortmentPolicyPersistence => ({
   createBinding: unused,
   createRule: unused,
   createRuleRevision: unused,
   endBinding: unused,
-  operationAt: Effect.succeed(operationAt),
   replaceBinding: unused,
   retireRule: unused,
   ...overrides,
@@ -412,40 +407,6 @@ it.effect('does not emit projection invalidation for replayed Rule Revision and 
   }),
 );
 
-it.effect('schedules no Binding change after the trusted operation time', () =>
-  Effect.gen(function* refuseScheduledBindingChanges() {
-    const later = '2026-10-01T00:00:00.001Z';
-    const unwritten = services({ createBinding: unused, endBinding: unused, replaceBinding: unused });
-    const created = yield* handleCreateApplicabilityBinding(
-      { ...createBindingPayload, effectiveFrom: DateTime.makeUnsafe(later) },
-      context(unwritten).value,
-    ).pipe(Effect.flip);
-    const ended = yield* handleEndApplicabilityBinding(
-      { ...endPayload, effectiveAt: DateTime.makeUnsafe(later) },
-      context(unwritten).value,
-    ).pipe(Effect.flip);
-    const replaced = yield* handleReplaceApplicabilityBinding(
-      {
-        ...replacePayload,
-        effectiveAt: DateTime.makeUnsafe(later),
-        proposedEffectiveFrom: DateTime.makeUnsafe(later),
-      },
-      context(unwritten).value,
-    ).pipe(Effect.flip);
-    expect([created, ended, replaced].map(({ code }) => code)).toEqual([
-      'assortment_policy_conflict',
-      'assortment_policy_lifecycle_conflict',
-      'assortment_policy_lifecycle_conflict',
-    ]);
-
-    // The operation time itself is not later.
-    const atOperationTime = context(services({ endBinding: () => Effect.succeed({ ended: true }) }));
-    expect(
-      yield* handleEndApplicabilityBinding({ ...endPayload, effectiveAt: operationAt }, atOperationTime.value),
-    ).toMatchObject({ ended: true });
-  }),
-);
-
 it('requires one effective instant for replacement and keeps the half-open boundary', () => {
   expect(replacePayload.effectiveAt).toStrictEqual(replacePayload.proposedEffectiveFrom);
   expect(() =>
@@ -508,82 +469,12 @@ it('resolves replacement as one conjunctive Current question naming both the liv
     },
     kind: 'assortment_binding',
     mode: 'replace',
-    reach: 'SHOP_WIDE',
     ruleRevision: {
       moduleId: 'commerce.assortment',
       resourceId: replacePayload.proposedRuleRevisionRef.sourceRef.resourceId,
       resourceType: 'commerce.assortment.rule-revision',
     },
   });
-});
-
-const referenceOf = (moduleId: string, resourceType: string) => ({
-  moduleId,
-  resourceId: '50000000-0000-4000-8000-000000000001',
-  resourceType,
-  tenantId,
-});
-
-/** The reach a proposed Binding of this audience and Commercial Scope states to the owner Current question. */
-const reachOf = <Audience, CommercialScope>(audience: Audience, commercialScope: CommercialScope) => {
-  const target = createBindingCurrentnessTarget(
-    Schema.decodeUnknownSync(CreateApplicabilityBindingPayloadSchema)({
-      audience,
-      commercialScope,
-      effectiveFrom: '2026-09-22T12:00:00.000Z',
-      provenanceRef: 'test:binding-reach',
-      reason: 'State the reach',
-      ruleRevisionRef: revisionRef,
-    }),
-    scope,
-  );
-  return target.kind === 'assortment_binding' && target.mode === 'create' ? target.reach : undefined;
-};
-
-it('names the selected record of a Rule command so its owner can be asked about it', () => {
-  const productRef = referenceOf('commerce.catalog', 'commerce.catalog.product');
-  const selector = { kind: 'PRODUCT', productRef };
-  const selected = { selectorKind: 'PRODUCT', selectorTargetId: productRef.resourceId };
-  const attribution = { provenanceRef: 'test:selected-record', reason: 'Hide one Product' };
-  const create = Schema.decodeUnknownSync(CreateRulePayloadSchema)({
-    ...attribution,
-    effect: 'DENY',
-    purpose: 'VISIBILITY',
-    selector,
-    stableCode: 'hide-one-product',
-  });
-  const revise = Schema.decodeUnknownSync(CreateRuleRevisionPayloadSchema)({
-    ...attribution,
-    effect: 'DENY',
-    expectedLatestRevision: 1,
-    purpose: 'VISIBILITY',
-    selector,
-    stableRuleRef: referenceOf('commerce.assortment', 'commerce.assortment.stable-rule'),
-  });
-  expect(createRuleCurrentnessTarget(create, scope)).toMatchObject(selected);
-  expect(createRuleRevisionCurrentnessTarget(revise, scope)).toMatchObject(selected);
-  expect(createRuleCurrentnessTarget(createRulePayload, scope)).not.toHaveProperty('selectorTargetId');
-});
-
-it('states a whole-shop reach only for the unnarrowed SHARED audience of the B2C channel', () => {
-  const marketRef = referenceOf('commerce.market-catalog', 'commerce.market-catalog.market');
-  const storefrontRef = referenceOf(
-    'commerce.storefront-registry',
-    'commerce.storefront-registry.storefront-application',
-  );
-  const shopWide = { channelRef, sellingLegalEntityRef };
-  const group = {
-    groupRef: referenceOf('commerce.customer-context', 'commerce.customer-context.customer-group'),
-    kind: 'COMMERCE_CUSTOMER_GROUP',
-  };
-
-  expect(reachOf({ kind: 'SHARED' }, shopWide)).toBe('SHOP_WIDE');
-  expect([
-    reachOf(group, shopWide),
-    reachOf({ kind: 'SHARED' }, { ...shopWide, channelRef: { ...channelRef, resourceId: 'B2B' } }),
-    reachOf({ kind: 'SHARED' }, { ...shopWide, commerceMarketRef: marketRef }),
-    reachOf({ kind: 'SHARED' }, { ...shopWide, storefrontRef }),
-  ]).toEqual(['OTHER', 'OTHER', 'OTHER', 'OTHER']);
 });
 
 it('rejects a cross-tenant Binding target before authorization can use it', () => {

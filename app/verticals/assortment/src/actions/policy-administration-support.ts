@@ -11,7 +11,7 @@ import type {
 } from '../../shared/actions/policy-administration.ts';
 import type { AssortmentCommercialScope } from '../../shared/domain/decision-contracts.ts';
 import { AssortmentPolicyTargetInvariant } from '../../shared/domain/policy-errors.ts';
-import type { AssortmentBindingReach, AssortmentCurrentnessTarget } from '../services/assortment-currentness.ts';
+import type { AssortmentCurrentnessTarget } from '../services/assortment-currentness.ts';
 import { assortmentMeaningFingerprint } from '../services/policy-administration.service.ts';
 
 interface ResourceRefLike {
@@ -45,12 +45,6 @@ const selectorRef = (selector: Exclude<CreateRulePayload['selector'], { readonly
       VARIANT: variantSelectorRef,
     }),
   );
-
-/** What a proposed Rule selects. The owner Current question needs the target's identity to prove it exists. */
-const selectorFacts = (selector: CreateRulePayload['selector']) =>
-  selector.kind === 'ALL'
-    ? { selectorKind: selector.kind }
-    : { selectorKind: selector.kind, selectorTargetId: selectorRef(selector).resourceId };
 
 const refsForAudience = (audience: AssortmentBindingAudience): readonly TenantResourceRefLike[] => {
   if (audience.kind === 'SHARED') {
@@ -86,24 +80,12 @@ const assertTrustedRefs = (scope: OperationalScope, refs: readonly TenantResourc
   }
 };
 
-/** Whether a proposed Binding reaches every visitor of the Seller's B2C channel and nothing narrower or wider. */
-const bindingReach = (
-  audience: AssortmentBindingAudience,
-  { channelRef, commerceMarketRef, storefrontRef }: AssortmentCommercialScope,
-): AssortmentBindingReach =>
-  audience.kind === 'SHARED' &&
-  channelRef.resourceId === 'B2C' &&
-  commerceMarketRef === undefined &&
-  storefrontRef === undefined
-    ? 'SHOP_WIDE'
-    : 'OTHER';
-
 export const createRuleCurrentnessTarget = (
   payload: CreateRulePayload,
   scope: OperationalScope,
 ): AssortmentCurrentnessTarget => {
   assertTrustedRefs(scope, payload.selector.kind === 'ALL' ? [] : [selectorRef(payload.selector)]);
-  return { kind: 'assortment_rule', mode: 'create', purpose: payload.purpose, ...selectorFacts(payload.selector) };
+  return { kind: 'assortment_rule', mode: 'create', selectorKind: payload.selector.kind };
 };
 
 export const createRuleRevisionCurrentnessTarget = (
@@ -118,8 +100,7 @@ export const createRuleRevisionCurrentnessTarget = (
   return {
     kind: 'assortment_rule',
     mode: 'revision_create',
-    purpose: payload.purpose,
-    ...selectorFacts(payload.selector),
+    selectorKind: payload.selector.kind,
     stableRule: toResourceAccessTarget(payload.stableRuleRef),
   };
 };
@@ -139,7 +120,6 @@ export const createBindingCurrentnessTarget = (
   return {
     kind: 'assortment_binding',
     mode: 'create',
-    reach: bindingReach(payload.audience, payload.commercialScope),
     ruleRevision: toResourceAccessTarget(payload.ruleRevisionRef.sourceRef),
   };
 };
@@ -161,7 +141,6 @@ export const replaceBindingCurrentnessTarget = (
     binding: toResourceAccessTarget(payload.existingBindingRef),
     kind: 'assortment_binding',
     mode: 'replace',
-    reach: bindingReach(payload.proposedAudience, payload.proposedCommercialScope),
     ruleRevision: toResourceAccessTarget(payload.proposedRuleRevisionRef.sourceRef),
   };
 };

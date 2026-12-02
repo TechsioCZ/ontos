@@ -37,8 +37,6 @@ export const AssortmentConfigurationRequestSchema = Schema.Struct({
 export type AssortmentConfigurationRequest = typeof AssortmentConfigurationRequestSchema.Type;
 
 export const AssortmentConfigurationRuleSchema = Schema.Struct({
-  /** The `expectedBasisFingerprint` Retire Rule accepts now; absent once the Rule is retired. */
-  basisFingerprint: Schema.optionalKey(MeaningFingerprintSchema),
   createdAt: InstantSchema,
   retiredAt: Schema.optionalKey(InstantSchema),
   stableCode: NonEmptyTextSchema,
@@ -56,8 +54,6 @@ export const AssortmentConfigurationRevisionSchema = Schema.Struct({
 
 export const AssortmentConfigurationBindingSchema = Schema.Struct({
   audience: BindingAudienceSchema,
-  /** The basis End and Replace Binding expect of this stored Binding. */
-  basisFingerprint: Schema.optionalKey(MeaningFingerprintSchema),
   bindingRef: ApplicabilityBindingRefSchema,
   commercialScope: AssortmentCommercialScopeSchema,
   effectiveFrom: InstantSchema,
