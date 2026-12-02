@@ -7,7 +7,7 @@ import type {
   ContactPointCounterpartyLinkResponse,
 } from '../../shared/apis/contact-point-counterparty-link.ts';
 import { PartyContactPointPersistenceUnavailable } from '../../shared/domain/contact-point-errors.ts';
-import { partyAliases, partyRelationships } from '../db/schema.ts';
+import { parties, partyAliases, partyRelationships } from '../db/schema.ts';
 import type { PartyTransaction } from '../db/types.ts';
 import { findCounterpartyRecord } from './counterparty-persistence.service.ts';
 import { findPartyContactPointRecord } from './party-contact-point-persistence.service.ts';
@@ -45,6 +45,21 @@ const partyIdsResolvingTo = (
             return partyIdsResolvingTo(transaction, tenantId, fresh, new Set([...known, ...fresh]));
           }),
         );
+
+/** An archived Party (left, duplicate, erased) keeps its contacts ACTIVE, so it is checked itself. */
+const isLiveParty = Effect.fn('ContactPointCounterpartyLink.isLiveParty')(function* isLive(
+  transaction: LinkTransaction,
+  tenantId: string,
+  partyId: string,
+) {
+  const rows = yield* transaction
+    .select({ partyId: parties.partyId })
+    .from(parties)
+    .where(and(eq(parties.tenantId, tenantId), eq(parties.partyId, partyId), isNull(parties.archivedAt)))
+    .limit(1)
+    .pipe(Effect.mapError(unavailable));
+  return rows.length > 0;
+});
 
 /** A Current ACTIVE `CONTACT_PERSON_OF` from the person (or a Party merged into it) to the organization likewise. */
 const hasCurrentContactPersonOf = Effect.fn('ContactPointCounterpartyLink.hasCurrentContactPersonOf')(
@@ -115,6 +130,10 @@ export const contactPointCounterpartyLink = Effect.fn('ContactPointCounterpartyL
   }
   const organizationPartyId = counterparty.value.party.canonicalPartyRef.resourceId;
   const contactPartyId = contactPoint.partyRef.resourceId;
+  // the contact's Party is the Counterparty's own or the person endpoint of the relationship: neither may be archived
+  if (!(yield* isLiveParty(transaction, tenantId, contactPartyId))) {
+    return NOT_TIED;
+  }
   const tied =
     contactPartyId === organizationPartyId ||
     (yield* hasCurrentContactPersonOf(transaction, tenantId, contactPartyId, organizationPartyId));

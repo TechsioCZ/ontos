@@ -210,6 +210,13 @@ it.live(
         yield* rows.contactPersonOf(absorbed, organization);
         const former = yield* rows.party(tenantId, 'PERSON');
         yield* rows.contactPersonOf(former, organization, 'ended');
+        // an archived person keeps their relationship and contacts ACTIVE, and is still not the company's to invite
+        const archived = yield* rows.party(tenantId, 'PERSON');
+        yield* rows.contactPersonOf(archived, organization);
+        yield* fixture.admin.execute(
+          sql`update party.parties set archived_at = now() where party_id = ${archived}::uuid`,
+          'objects',
+        );
         // company B, in the same Tenant, with its own Counterparty and Party
         const otherCompany = randomUUID();
         const otherRegistration = `b-${otherCompany}`;
@@ -236,6 +243,7 @@ it.live(
         const ofMerged = yield* rows.contact(tenantId, survivor, 'EMAIL', 'fictional.merged@example.test');
         const ofStranger = yield* rows.contact(tenantId, stranger, 'EMAIL', 'fictional.stranger@example.test');
         const ofFormer = yield* rows.contact(tenantId, former, 'EMAIL', 'fictional.former@example.test');
+        const ofArchived = yield* rows.contact(tenantId, archived, 'EMAIL', 'fictional.archived@example.test');
         const ofCompanyB = yield* rows.contact(tenantId, organizationB, 'EMAIL', 'fictional.b@example.test');
         const ofEnded = yield* rows.contact(tenantId, colleague, 'EMAIL', 'fictional.ended@example.test');
         yield* rows.endContact(ofEnded);
@@ -291,6 +299,7 @@ it.live(
         const administratorRefusals = [
           yield* create(`${ofStranger}:1`, PREPARE),
           yield* create(`${ofFormer}:1`, PREPARE),
+          yield* create(`${ofArchived}:1`, PREPARE),
           yield* create(`${ofCompanyB}:1`, PREPARE),
           yield* create(`${foreign}:1`, PREPARE),
           yield* create(`${randomUUID()}:1`, PREPARE),

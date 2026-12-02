@@ -50,6 +50,8 @@ export const CounterpartyInvitationRefusalSchema = Schema.Literals([
   'CLAIMED',
   /** The original delivery binding names no address that is still Current. */
   'CONTACT_NOT_CURRENT',
+  /** The contact was admitted because it belonged to the Counterparty's company, and no longer does. */
+  'CONTACT_NOT_TIED',
   'EXPIRED',
   'REVOKED',
   'SUPERSEDED',

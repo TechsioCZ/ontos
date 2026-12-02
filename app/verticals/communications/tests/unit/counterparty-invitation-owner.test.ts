@@ -165,6 +165,7 @@ describe('The invitation decision over the production owner ports (#1405 AC-01)'
     // nothing is queued, so no delivery waits on configuration or on a Contact Point nobody can repair
     ['CLAIM_LINK_MISSING', 'SOURCE_CONTENT_NOT_APPROVED'],
     ['CONTACT_NOT_CURRENT', 'SOURCE_NO_LONGER_VALID'],
+    ['CONTACT_NOT_TIED', 'SOURCE_NO_LONGER_VALID'],
   ] as const satisfies readonly (readonly [InvitationOwnerState, string])[];
 
   it.effect.each(STOPS)('an owner answer %s creates no message and says %s', ([state, reason]) =>

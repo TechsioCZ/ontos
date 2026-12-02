@@ -5,7 +5,7 @@ import {
 } from '@app/counterparty-invitation-contracts/counterparty-invitation-release';
 import { ReadHandlerUnavailable } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
-import { Effect, Match, Option, Redacted, Result, Schema, Tracer } from 'effect';
+import { Effect, Exit, Match, Option, Redacted, Result, Schema, Tracer } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -82,6 +82,7 @@ const facts = (calls: Calls, overrides: Partial<CounterpartyInvitationMessageFac
         return Redacted.make(LINK);
       }),
     claimLinkConfigured: () => Effect.succeed(true),
+    contactTied: () => Effect.succeed(true),
     originalAddress: () => Effect.succeedSome(Redacted.make(ADDRESS)),
     ...overrides,
   });
@@ -285,5 +286,21 @@ it.effect('encodes both answers into the published wire form a consumer decodes 
     expect(wire).toMatchObject({ claimLink: LINK, endpoint: ADDRESS, kind: 'RELEASED' });
     const decoded = yield* Schema.decodeEffect(CounterpartyInvitationReleaseResponseSchema)(wire);
     expect(decoded.kind === 'RELEASED' && Redacted.value(decoded.claimLink)).toBe(LINK);
+  }),
+);
+
+it.effect('refuses for good a contact that no longer belongs to the company, releasing and opening nothing', () =>
+  Effect.gen(function* untied() {
+    const calls = noCalls();
+    const left = services(calls, { facts: facts(calls, { contactTied: () => Effect.succeed(false) }) });
+    const refusal = { kind: 'REFUSED', reason: 'CONTACT_NOT_TIED' };
+    expect(yield* counterpartyInvitationAssessmentAnswer(request, left)).toEqual(refusal);
+    expect(yield* counterpartyInvitationReleaseAnswer(request, left)).toEqual(refusal);
+    // no claim link is composed, so no address, link or proof is in the answer
+    expect(calls.links).toBe(0);
+    // a tie Party Registry could not answer is unavailable, never a refusal and never a release
+    const down = services(noCalls(), { facts: facts(noCalls(), { contactTied: ownerDown }) });
+    expect(Exit.isFailure(yield* Effect.exit(counterpartyInvitationReleaseAnswer(request, down)))).toBe(true);
+    expect(Exit.isFailure(yield* Effect.exit(counterpartyInvitationAssessmentAnswer(request, down)))).toBe(true);
   }),
 );

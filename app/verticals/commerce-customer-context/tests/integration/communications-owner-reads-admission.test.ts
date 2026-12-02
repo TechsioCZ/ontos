@@ -331,6 +331,7 @@ const invitationMessageFactsDouble = Context.make(CounterpartyInvitationMessageF
   approvedCompanyName: () => Effect.succeed(Option.some(INVITING_COMPANY)),
   claimLink: ({ proof }) => Effect.succeed(Redacted.make(`${CLAIM_LINK}${Redacted.value(proof)}`)),
   claimLinkConfigured: () => Effect.succeed(true),
+  contactTied: () => Effect.succeed(true),
   originalAddress: () => Effect.succeedSome(Redacted.make(INVITEE_ADDRESS)),
 });
 

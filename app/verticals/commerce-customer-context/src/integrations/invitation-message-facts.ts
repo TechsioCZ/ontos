@@ -8,6 +8,12 @@ import type {
   ContactPointOriginalEmailResponse,
 } from '@app/party-registry/apis/contact-point-original-email';
 import { executeContactPointOriginalEmailWithAuthorization } from '@app/party-registry/apis/contact-point-original-email/client';
+import { ContactPointCounterpartyLinkRequestSchema } from '@app/party-registry/apis/contact-point-counterparty-link';
+import type {
+  ContactPointCounterpartyLinkRequest,
+  ContactPointCounterpartyLinkResponse,
+} from '@app/party-registry/apis/contact-point-counterparty-link';
+import { executeContactPointCounterpartyLinkWithAuthorization } from '@app/party-registry/apis/contact-point-counterparty-link/client';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
 import { Config, Context, Effect, Layer, Option, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -20,7 +26,10 @@ import type {
   CounterpartyInvitationMessageFactsService,
   InvitationOwnerScope,
 } from '../../shared/domain/invitation-release-owner-ports.ts';
-import { INVITATION_ORIGINAL_ADDRESS_REQUIREMENTS } from '../portal-auth/communications/requirement-keys.ts';
+import {
+  INVITATION_CONTACT_TIE_REQUIREMENTS,
+  INVITATION_ORIGINAL_ADDRESS_REQUIREMENTS,
+} from '../portal-auth/communications/requirement-keys.ts';
 import { UNRESOLVED_REFERENCE } from './invitation-proof-sealer.ts';
 
 /**
@@ -35,6 +44,11 @@ import { UNRESOLVED_REFERENCE } from './invitation-proof-sealer.ts';
  *
  * Anything absent, unresolved, ambiguous or unusable is not supplied. A binding that names no Contact Point revision, and
  * a revision Party Registry says is not Current, have no address for good. No value is logged or kept in an error.
+ *
+ * A contact is also asked about as the Counterparty's: an invitation is admitted because its contact belongs to the
+ * Counterparty's company (Create and Resend), and every assessment and release asks Party Registry again, so it ends with
+ * the tie. It is not recorded which rule admitted the invitation: a proof is releasable only while its inviter still holds
+ * `counterparty.access.manage`, and the holder of that is held to the tie, so every releasable invitation is asked.
  */
 
 /** `[{ tenantId, legalEntityId, displayName }]`, one entry per company. */
@@ -216,6 +230,87 @@ const askPartyRegistry = (crypto: SecureRandom.SecureRandom['Service']): Invitat
     ).pipe(Effect.mapError(unavailable));
   });
 
+/** How one tie question reaches Party Registry's Read, for one asking Read of this module. */
+export type InvitationContactTieTransport = (
+  request: ContactPointCounterpartyLinkRequest,
+  operation: OperationalScope,
+) => Effect.Effect<ContactPointCounterpartyLinkResponse, CounterpartyAccessUnavailable>;
+
+/** A composition's own transport (a native test seam); production calls the owner under the Read's own authority. */
+export const InvitationContactTieTransportOverride = Context.Reference<Option.Option<InvitationContactTieTransport>>(
+  '@app/commerce-customer-context/integrations/invitation-message-facts/InvitationContactTieTransportOverride',
+  { defaultValue: () => Option.none() },
+);
+
+const tieRequirementOf = (operation: OperationalScope) => {
+  const entrypointKey = readVerifiedGatewayWorkload(operation)?.entrypointKey;
+  return Option.fromNullishOr(
+    Object.entries(INVITATION_CONTACT_TIE_REQUIREMENTS).find(([key]) => key === entrypointKey)?.[1],
+  );
+};
+
+const askPartyRegistryForTie = (crypto: SecureRandom.SecureRandom['Service']): InvitationContactTieTransport =>
+  Effect.fn('CounterpartyInvitationMessageFacts.askPartyRegistryForTie')(function* ask(request, operation) {
+    const requirement = yield* Effect.fromOption(tieRequirementOf(operation)).pipe(Effect.mapError(unavailable));
+    yield* requireModuleOperation(requirement.key).pipe(Effect.mapError(unavailable));
+    const issued = yield* acquireDelegatedGatewayContext(
+      {
+        audience: 'party-registry',
+        legalEntityScope: 'subject',
+        requestCorrelation: operation.correlationId,
+        subject: {
+          _tag: 'RegisteredAssertion',
+          declarationKey: 'party.registry.contact-point-counterparty-link.read',
+          operationRequirementKey: requirement.key,
+          scope: operation,
+        },
+      },
+      crypto,
+    ).pipe(Effect.mapError(unavailable));
+    return yield* executeContactPointCounterpartyLinkWithAuthorization(
+      request,
+      issued.authorization,
+      operation.correlationId,
+      { baseUrl: new URL(issued.apiBaseUrl), compositionRevision: issued.compositionRevision },
+      // a failed answer can repeat what it carried, so only its kind is kept
+    ).pipe(Effect.mapError(unavailable));
+  });
+
+const PARTY_REF = { moduleId: 'party.registry' } as const;
+const decodeTieRequest = Schema.decodeUnknownOption(ContactPointCounterpartyLinkRequestSchema);
+
+const contactTiedOver = (
+  production: InvitationContactTieTransport,
+): CounterpartyInvitationMessageFactsService['contactTied'] =>
+  Effect.fn('CounterpartyInvitationMessageFacts.contactTied')(function* contactTied(binding) {
+    const named = invitationContactPointOf(binding);
+    const request = named.pipe(
+      Option.flatMap(({ contactPointId }) =>
+        decodeTieRequest({
+          contactPointRef: {
+            ...PARTY_REF,
+            resourceId: contactPointId,
+            resourceType: 'party.registry.party-contact-point',
+            tenantId: binding.tenantId,
+          },
+          counterpartyRef: {
+            ...PARTY_REF,
+            resourceId: binding.counterpartyResourceId,
+            resourceType: 'party.registry.counterparty',
+            tenantId: binding.tenantId,
+          },
+        }),
+      ),
+    );
+    // a binding or Counterparty that names nothing Party Registry could tie is tied to nothing, and no owner is asked
+    if (Option.isNone(named) || Option.isNone(request)) {
+      return false;
+    }
+    const transport = Option.getOrElse(yield* InvitationContactTieTransportOverride, () => production);
+    const answer = yield* transport(request.value, binding.operation);
+    return answer.outcome === 'TIED' && answer.revision === named.value.revision;
+  });
+
 const decodeAddressRequest = Schema.decodeUnknownEffect(ContactPointOriginalEmailRequestSchema);
 
 const originalAddressOver = (
@@ -262,6 +357,7 @@ export const counterpartyInvitationMessageFactsLive = Layer.effect(
       approvedCompanyName,
       claimLink,
       claimLinkConfigured,
+      contactTied: contactTiedOver(askPartyRegistryForTie(crypto)),
       originalAddress: originalAddressOver(askPartyRegistry(crypto)),
     };
   }),

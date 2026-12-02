@@ -1,5 +1,8 @@
 import { registerSystemWorkload } from '@app/core-runtime';
 
+const RELEASABLE_PROOF_CONDITION = 'commerce.customer-context.condition.releasable-invitation-proof';
+const COMPANY_CONTACT_EVIDENCE = 'commerce.customer-context.evidence.counterparty-invitation.company-contact';
+
 /**
  * The operation requirements of the Portal Auth source worker (#1618): the manifest declares them, and the gateways name
  * one on every delegated call, so the Shell issues an assertion only for the provider operation the worker declares. The
@@ -74,13 +77,13 @@ const INVITATION_ORIGINAL_ADDRESS_PROVIDER = {
 } as const;
 export const INVITATION_ORIGINAL_ADDRESS_REQUIREMENTS = {
   'commerce.customer-context.api.counterparty-invitation-assessment': {
-    condition: 'commerce.customer-context.condition.releasable-invitation-proof',
+    condition: RELEASABLE_PROOF_CONDITION,
     evidence: ['commerce.customer-context.evidence.counterparty-invitation.original-delivery-binding'],
     key: 'commerce.customer-context.requirement.invitation-assessment-original-address',
     provider: INVITATION_ORIGINAL_ADDRESS_PROVIDER,
   },
   'commerce.customer-context.api.counterparty-invitation-release': {
-    condition: 'commerce.customer-context.condition.releasable-invitation-proof',
+    condition: RELEASABLE_PROOF_CONDITION,
     evidence: ['commerce.customer-context.evidence.counterparty-invitation.original-delivery-binding'],
     key: 'commerce.customer-context.requirement.invitation-release-original-address',
     provider: INVITATION_ORIGINAL_ADDRESS_PROVIDER,
@@ -120,13 +123,13 @@ const INVITATION_CONTACT_LINK_PROVIDER = partyRegistryProvider('party.registry.a
 export const INVITATION_CONTACT_LINK_REQUIREMENTS = {
   [CREATE_INVITATION_ENTRYPOINT]: {
     condition: 'commerce.customer-context.condition.administrator-named-company-contact',
-    evidence: ['commerce.customer-context.evidence.counterparty-invitation.company-contact'],
+    evidence: [COMPANY_CONTACT_EVIDENCE],
     key: 'commerce.customer-context.requirement.create-invitation-contact-link',
     provider: INVITATION_CONTACT_LINK_PROVIDER,
   },
   [RESEND_INVITATION_ENTRYPOINT]: {
     condition: 'commerce.customer-context.condition.administrator-named-company-contact',
-    evidence: ['commerce.customer-context.evidence.counterparty-invitation.company-contact'],
+    evidence: [COMPANY_CONTACT_EVIDENCE],
     key: 'commerce.customer-context.requirement.resend-invitation-contact-link',
     provider: INVITATION_CONTACT_LINK_PROVIDER,
   },
@@ -140,4 +143,23 @@ export const CREATE_INVITATION_CONTACT_REQUIREMENTS = {
 export const RESEND_INVITATION_CONTACT_REQUIREMENTS = {
   link: INVITATION_CONTACT_LINK_REQUIREMENTS[RESEND_INVITATION_ENTRYPOINT].key,
   read: INVITATION_CONTACT_READ_REQUIREMENTS[RESEND_INVITATION_ENTRYPOINT].key,
+} as const;
+
+/**
+ * What the two invitation Reads ask Party Registry besides the address (#1405): whether the contact still belongs to the
+ * Counterparty's company. Core binds a requirement to one consuming entrypoint, so each Read names its own.
+ */
+export const INVITATION_CONTACT_TIE_REQUIREMENTS = {
+  'commerce.customer-context.api.counterparty-invitation-assessment': {
+    condition: RELEASABLE_PROOF_CONDITION,
+    evidence: [COMPANY_CONTACT_EVIDENCE],
+    key: 'commerce.customer-context.requirement.invitation-assessment-contact-tie',
+    provider: INVITATION_CONTACT_LINK_PROVIDER,
+  },
+  'commerce.customer-context.api.counterparty-invitation-release': {
+    condition: RELEASABLE_PROOF_CONDITION,
+    evidence: [COMPANY_CONTACT_EVIDENCE],
+    key: 'commerce.customer-context.requirement.invitation-release-contact-tie',
+    provider: INVITATION_CONTACT_LINK_PROVIDER,
+  },
 } as const;

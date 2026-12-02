@@ -242,8 +242,15 @@ identity:
 
 Every refusal is the same `invitation_invalid`, so none says whether a contact exists. **Open handoff, PROPOSED until the
 Party Registry owner confirms it:** (1) both ties count, the Counterparty's own Party and its contact persons; (2) staff
-keep maintaining `CONTACT_PERSON_OF`, the only writers of the relationship the Read trusts. The revision is asked again
-when the message is prepared.
+keep maintaining `CONTACT_PERSON_OF`, the only writers of the relationship the Read trusts; (3) the contact's purpose
+is not asked, so every Current e-mail of a tied Party counts, a person's private one included (accepted). An archived
+Party is never tied.
+
+The revision and the tie are asked again whenever the message is assessed and released: a contact that no longer belongs
+to the company (the person left) is refused for good (`CONTACT_NOT_TIED`), nothing is released and nothing is sent. Which
+rule admitted the contact is not stored: a proof is releasable only while its inviter holds `counterparty.access.manage`,
+and the holder is held to the tie, so every releasable invitation is asked (`contactTied`, through the invitation
+workload).
 
 A revision that is not Current is refused for good (`CONTACT_NOT_CURRENT`), and the assessment states a missing
 company name or claim-link template, so Communications records the message as not sent and its delivery completes.

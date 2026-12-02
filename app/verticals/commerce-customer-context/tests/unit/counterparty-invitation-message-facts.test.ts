@@ -1,17 +1,23 @@
 import type { OperationalScope } from '@app/core-runtime';
+import type { ContactPointCounterpartyLinkRequest } from '@app/party-registry/apis/contact-point-counterparty-link';
 import type { ContactPointOriginalEmailRequest } from '@app/party-registry/apis/contact-point-original-email';
 import { NodeCrypto } from '@effect/platform-node';
 import { Cause, ConfigProvider, Effect, Exit, Layer, Option, Redacted } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
+import { CounterpartyAccessUnavailable } from '../../shared/domain/counterparty-access-unavailable.ts';
 import { CounterpartyInvitationMessageFacts } from '../../shared/domain/invitation-release-owner-ports.ts';
 import {
   INVITATION_CLAIM_LINK_TEMPLATES_VARIABLE,
   INVITATION_COMPANY_NAMES_VARIABLE,
+  InvitationContactTieTransportOverride,
   InvitationOriginalAddressTransportOverride,
   counterpartyInvitationMessageFactsLive,
 } from '../../src/integrations/invitation-message-facts.ts';
-import type { InvitationOriginalAddressTransport } from '../../src/integrations/invitation-message-facts.ts';
+import type {
+  InvitationContactTieTransport,
+  InvitationOriginalAddressTransport,
+} from '../../src/integrations/invitation-message-facts.ts';
 
 /**
  * #1405: the three suppliers of the invitation message. Party Registry is a LABELLED transport double here; its real
@@ -27,7 +33,11 @@ const PROOF = 'FICTIONAL+proof/value=$&#';
 const ADDRESS = 'invitee@example.test';
 const TEMPLATE = 'https://shop.example/invitation/{invitationId}#reference={proofReference}&proof={proof}';
 
-const scope = { counterpartyResourceId: 'counterparty-one', legalEntityId: COMPANY, tenantId: TENANT };
+const scope = {
+  counterpartyResourceId: '30000000-0000-4000-8000-0000000000b1',
+  legalEntityId: COMPANY,
+  tenantId: TENANT,
+};
 const claim: typeof scope & {
   readonly invitationId: string;
   readonly proof: Redacted.Redacted;
@@ -279,6 +289,103 @@ describe('The original address of the invitation’s delivery binding', () => {
         Effect.exit,
       );
       refused(exit);
+    }),
+  );
+});
+
+const tieOf = (
+  binding: {
+    readonly deliveryMethod: 'VERIFIED_CONTACT_POINT' | 'APPROVED_RECIPIENT_DISCOVERY';
+    readonly deliveryReference: string;
+  },
+  answer: InvitationContactTieTransport,
+) =>
+  factsUnder({}).pipe(
+    Effect.flatMap((facts) => facts.contactTied({ ...scope, ...binding, operation, storefrontResourceId: null })),
+    Effect.provideService(InvitationContactTieTransportOverride, Option.some(answer)),
+    Effect.exit,
+  );
+
+const tieDouble = (outcome: 'NOT_TIED' | 'TIED', revision = 3) => {
+  const asked: ContactPointCounterpartyLinkRequest[] = [];
+  const answer: InvitationContactTieTransport = (request) => {
+    asked.push(request);
+    return Effect.succeed(
+      outcome === 'TIED'
+        ? { current: true, outcome: 'TIED', revision, state: 'ACTIVE', type: 'EMAIL' }
+        : { outcome: 'NOT_TIED' },
+    );
+  };
+  return { answer, asked };
+};
+
+describe('Whether the invitation’s contact still belongs to the Counterparty’s company', () => {
+  it.effect('asks Party Registry about exactly the bound revision of exactly this Counterparty', () =>
+    Effect.gen(function* tied() {
+      const party = tieDouble('TIED');
+      expect(yield* tieOf(bound, party.answer)).toStrictEqual(Exit.succeed(true));
+      expect(party.asked).toStrictEqual([
+        {
+          contactPointRef: {
+            moduleId: 'party.registry',
+            resourceId: CONTACT,
+            resourceType: 'party.registry.party-contact-point',
+            tenantId: TENANT,
+          },
+          counterpartyRef: {
+            moduleId: 'party.registry',
+            resourceId: scope.counterpartyResourceId,
+            resourceType: 'party.registry.counterparty',
+            tenantId: TENANT,
+          },
+        },
+      ]);
+    }),
+  );
+
+  it.effect('is not tied when Party Registry says so, or answers about another revision', () =>
+    Effect.gen(function* untied() {
+      expect(yield* tieOf(bound, tieDouble('NOT_TIED').answer)).toStrictEqual(Exit.succeed(false));
+      expect(yield* tieOf(bound, tieDouble('TIED', 4).answer)).toStrictEqual(Exit.succeed(false));
+    }),
+  );
+
+  it.effect(
+    'is tied to nothing, asking no owner, for a binding that names no contact or a Counterparty that is no Party id',
+    () =>
+      Effect.gen(function* nothing() {
+        const party = tieDouble('TIED');
+        for (const binding of [
+          { ...bound, deliveryMethod: 'APPROVED_RECIPIENT_DISCOVERY' as const },
+          { ...bound, deliveryReference: CONTACT },
+          { ...bound, deliveryReference: 'not-a-contact-point:1' },
+        ]) {
+          expect(yield* tieOf(binding, party.answer)).toStrictEqual(Exit.succeed(false));
+        }
+        expect(party.asked).toStrictEqual([]);
+      }),
+  );
+
+  it.effect('fails, proving nothing, when Party Registry cannot answer', () =>
+    Effect.gen(function* unproven() {
+      refused(
+        yield* tieOf(bound, () =>
+          Effect.fail(
+            new CounterpartyAccessUnavailable({ code: 'counterparty_access_unavailable', reason: 'FICTIONAL' }),
+          ),
+        ),
+      );
+    }),
+  );
+
+  it.effect('asks no owner outside one of the two invitation Reads', () =>
+    Effect.gen(function* outsideARead() {
+      refused(
+        yield* factsUnder({}).pipe(
+          Effect.flatMap((facts) => facts.contactTied({ ...scope, ...bound, operation, storefrontResourceId: null })),
+          Effect.exit,
+        ),
+      );
     }),
   );
 });

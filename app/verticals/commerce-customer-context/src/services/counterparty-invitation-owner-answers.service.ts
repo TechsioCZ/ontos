@@ -157,6 +157,26 @@ const approvedCompanyName = Effect.fn('CounterpartyInvitationOwnerAnswers.approv
   return Option.isNone(approved) ? approved : Option.some(yield* releasedText(approved.value));
 });
 
+const contactTied = Effect.fn('CounterpartyInvitationOwnerAnswers.contactTied')(function* tied(
+  services: CounterpartyInvitationReadServices,
+  input: CounterpartyInvitationAssessmentRequest,
+  binding: {
+    readonly deliveryMethod: 'VERIFIED_CONTACT_POINT' | 'APPROVED_RECIPIENT_DISCOVERY';
+    readonly deliveryReference: string;
+  },
+) {
+  const facts = yield* messageFacts(services);
+  const { deliveryMethod, deliveryReference } = binding;
+  return yield* contained(() =>
+    facts.contactTied({
+      ...ownerScopeOf(input, services.owner),
+      deliveryMethod,
+      deliveryReference,
+      operation: services.operation,
+    }),
+  );
+});
+
 const claimLinkConfigured = Effect.fn('CounterpartyInvitationOwnerAnswers.claimLinkConfigured')(function* configured(
   services: CounterpartyInvitationReadServices,
   input: CounterpartyInvitationAssessmentRequest,
@@ -184,6 +204,9 @@ export const counterpartyInvitationAssessmentAnswer = Effect.fn('CounterpartyInv
     const address = yield* originalAddress(services, input, decision.sealBinding);
     if (Option.isNone(address)) {
       return refused('CONTACT_NOT_CURRENT');
+    }
+    if (!(yield* contactTied(services, input, decision.sealBinding))) {
+      return refused('CONTACT_NOT_TIED');
     }
     const [company, linkConfigured] = yield* Effect.all(
       [approvedCompanyName(services, input), claimLinkConfigured(services, input)],
@@ -227,6 +250,9 @@ export const counterpartyInvitationReleaseAnswer = Effect.fn('CounterpartyInvita
     const endpoint = yield* originalAddress(services, input, released);
     if (Option.isNone(endpoint)) {
       return refused('CONTACT_NOT_CURRENT');
+    }
+    if (!(yield* contactTied(services, input, released))) {
+      return refused('CONTACT_NOT_TIED');
     }
     const company = yield* approvedCompanyName(services, input);
     if (Option.isNone(company)) {

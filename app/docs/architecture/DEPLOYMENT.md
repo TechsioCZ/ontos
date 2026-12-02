@@ -1147,6 +1147,11 @@ What a missing one does to the delivery is [below](#what-stops-an-invitation-mes
   contact exists. Party Registry that cannot answer makes the Action unavailable and writes nothing. Today every
   principal that can run Create or Resend holds `counterparty.access.manage` (the owner rule requires it of all),
   so the second rule is the fallback only.
+- The tie is asked again whenever the message is assessed and released, so an invitation ends with it: if the person
+  leaves the company (the `CONTACT_PERSON_OF` ends), or their Party is archived, nothing is released and nothing is
+  sent (`CONTACT_NOT_TIED`, final). It is not stored which rule admitted the contact: a proof is releasable only while
+  its inviter still holds `counterparty.access.manage`, and the holder of that is held to the tie, so every releasable
+  invitation is asked. An archived Party, the contact's or the person's, is never tied.
 - `party.registry` active, and the tenant's `ENROLL` of (`communications.core`,
   `communications.core.message-handoff`) run after it, so its system principal also holds
   `party.registry.invitation-original-address-read`.
@@ -1163,7 +1168,7 @@ never released. No deployment was changed. See the
 
 ### Open handoff to the Party Registry owner: which contacts belong to a company
 
-`contact-point-counterparty-link` is built and tested, but two points are the Party Registry owner's to confirm
+`contact-point-counterparty-link` is built and tested, but three points are the Party Registry owner's to confirm
 before production relies on it. Until then the rule below is **PROPOSED**:
 
 1. **Both ties count.** A contact is the Counterparty's when its Party is the Counterparty's own Party, or a Party
@@ -1172,9 +1177,15 @@ before production relies on it. Until then the rule below is **PROPOSED**:
 2. **Staff keep maintaining `CONTACT_PERSON_OF`.** The Read trusts that relationship as Party Registry's own record,
    and a customer administrator can invite exactly the people it lists. Party Registry's relationship Actions are
    the only writers; if that is not the owner's intent, the colleague-address case has no source.
+3. **The purpose of the contact is not asked.** The tie is by Party: every Current ACTIVE e-mail contact of a tied
+   Party counts, whatever its purpose or privacy classification, a tied person's private (`PERSONAL`) e-mail
+   included. The administrator never sees the address, and the message still passes the invitee's Privacy binding.
+   This is **accepted** for the PROPOSED rule; if only business contacts should be invitable, the Read must
+   limit the tie by purpose.
 
 The Read is declared for `commerce-customer-context` with the verified identity relayed (`subject: identity`, as
-`counterparty-read`), answers `TIED` or one `NOT_TIED`, and never an address.
+`counterparty-read`) and for the invitation workload that assesses and releases the message, and its handler refuses any
+other caller. It answers `TIED` or one `NOT_TIED`, and never an address.
 
 ### What stops an invitation message, and what recovers it
 
@@ -1185,6 +1196,7 @@ completes, and nothing is left `dead` to block a publication.
 | Cause                                                        | Recorded reason               | Recovery                                                   |
 | ------------------------------------------------------------ | ----------------------------- | ---------------------------------------------------------- |
 | The Contact Point revision is no longer Current              | `SOURCE_NO_LONGER_VALID`      | Revoke, then create a new invitation with the new revision |
+| The contact no longer belongs to the company (person left)   | `SOURCE_NO_LONGER_VALID`      | Revoke; a new invitation needs a contact the company owns  |
 | No company display name is configured                        | `SOURCE_CONTENT_NOT_APPROVED` | Configure it, then Resend                                  |
 | No usable claim-link template for the company and Storefront | `SOURCE_CONTENT_NOT_APPROVED` | Configure it, then Resend                                  |
 

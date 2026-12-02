@@ -8,6 +8,7 @@ const portalAuthSourceWorker = 'commerce.customer-context.submit-portal-auth-com
 const invitationSourceWorker = 'commerce.customer-context.submit-counterparty-invitation-communication-request';
 const invitationReleaseWorkload = 'commerce.customer-context.communications-invitation-release';
 const partyRegistry = 'party-registry';
+const invitationAssessmentWorkload = 'commerce.customer-context.communications-invitation-assessment';
 const partyRegistryApiCounterpartyOrganizationIcoFacts = 'party.registry.api.counterparty-organization-ico-facts';
 const partyRegistryApiSourceCounterpartyAdmission = 'party.registry.api.source-counterparty-admission';
 const partyRegistryApiSourcePersonAdmission = 'party.registry.api.source-person-admission';
@@ -83,18 +84,28 @@ export const commerceCustomerContextRegisteredWorkloadCalls = [
   // #1405: while it answers Communications about an invitation, the owner asks Party Registry for the e-mail of the one
   // Contact Point revision the invitation was bound to. Follow-ups of the Communications handoff job, so the system
   // Principal that already holds the incoming Read's key holds this one too.
-  ...['commerce.customer-context.communications-invitation-assessment', invitationReleaseWorkload].map(
-    (sourceWorkloadKey) => ({
-      audience: 'party-registry',
-      declarationKey: 'party.registry.contact-point-original-email.read',
-      entrypointKey: 'party.registry.api.contact-point-original-email',
-      jobKey: 'communications.core.message-handoff',
-      legalEntityScope: 'optional' as const,
-      schemaVersion: '1',
-      sourceWorkloadKey,
-      workloadKey: 'party.registry.invitation-original-address-read',
-    }),
-  ),
+  ...[invitationAssessmentWorkload, invitationReleaseWorkload].map((sourceWorkloadKey) => ({
+    audience: partyRegistry,
+    declarationKey: 'party.registry.contact-point-original-email.read',
+    entrypointKey: 'party.registry.api.contact-point-original-email',
+    jobKey: 'communications.core.message-handoff',
+    legalEntityScope: 'optional' as const,
+    schemaVersion: '1',
+    sourceWorkloadKey,
+    workloadKey: 'party.registry.invitation-original-address-read',
+  })),
+  // #1405: and whether that contact still belongs to the Counterparty's company, which admitted the invitation. The same
+  // workload and job: the one system Principal that asks for the address asks this too.
+  ...[invitationAssessmentWorkload, invitationReleaseWorkload].map((sourceWorkloadKey) => ({
+    audience: partyRegistry,
+    declarationKey: 'party.registry.contact-point-counterparty-link.read',
+    entrypointKey: 'party.registry.api.contact-point-counterparty-link',
+    jobKey: 'communications.core.message-handoff',
+    legalEntityScope: 'required' as const,
+    schemaVersion: '1',
+    sourceWorkloadKey,
+    workloadKey: 'party.registry.invitation-original-address-read',
+  })),
   // origin/main 5608aae1d: symmy-c14-customer-rules.mts — INTERNAL_C14 actual customer revisions and GET round-trip retain native targets under current Privacy
   {
     audience: 'privacy',

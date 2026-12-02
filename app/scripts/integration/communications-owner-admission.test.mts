@@ -158,6 +158,12 @@ import {
   ContactPointOriginalEmailResponseSchema,
 } from '../../verticals/party-registry/shared/apis/contact-point-original-email.ts';
 import type { ContactPointOriginalEmailRequest } from '../../verticals/party-registry/shared/apis/contact-point-original-email.ts';
+import {
+  ContactPointCounterpartyLinkRequestSchema,
+  ContactPointCounterpartyLinkResponseSchema,
+} from '../../verticals/party-registry/shared/apis/contact-point-counterparty-link.ts';
+import type { ContactPointCounterpartyLinkRequest } from '../../verticals/party-registry/shared/apis/contact-point-counterparty-link.ts';
+import { contactPointCounterpartyLinkRead } from '../../verticals/party-registry/src/api/contact-point-counterparty-link.read.ts';
 import { contactPointOriginalEmailRead } from '../../verticals/party-registry/src/api/contact-point-original-email.read.ts';
 import { partyRegistryRegistration } from '../../verticals/party-registry/vertical.registration.ts';
 import { submitCommunicationRequestAction } from '../../verticals/communications/src/actions/submit-communication-request.action.ts';
@@ -1203,6 +1209,7 @@ const COMPANY_DISPLAY_NAME = 'FICTIONAL Invitation Shop';
 const CLAIM_PAGE = 'https://shop.fictional.example/invitation';
 const SHELL_ISSUE_PATH = '/shell-super-app-api/auth/delegated/gateway-context';
 const PARTY_READ_PATH = '/party-registry-api/reads/contact-point-original-email';
+const PARTY_LINK_PATH = '/party-registry-api/reads/contact-point-counterparty-link';
 const SUBMIT_DECLARATION = 'communications.core.communication-request.submit';
 const BIND_DECLARATION = 'privacy.core.pre-verification-subject.bind';
 const PARTY_DECLARATION = 'party.registry.contact-point-original-email.read';
@@ -1258,12 +1265,20 @@ const invitationChain = Effect.gen(function* chain() {
   const partyId = randomUUID();
   const contactPointId = randomUUID();
   yield* sql`insert into party.parties (party_id, tenant_id, current_type) values (${partyId}::uuid, ${tenantId}::uuid, 'PERSON')`;
+  // the company's Counterparty, and the person as its contact person: why Create admitted this contact
+  const counterpartyId = randomUUID();
+  const organizationId = randomUUID();
+  yield* sql`insert into party.parties (party_id, tenant_id, current_type) values (${organizationId}::uuid, ${tenantId}::uuid, 'ORGANIZATION')`;
+  yield* sql`insert into party.counterparties (counterparty_id, tenant_id, party_id, legal_entity_id, creation_reason, evidence_refs, source_record_refs, provenance_source, provenance_method, accepted_by_action_invocation_id, accepted_by_principal_id, policy_version)
+    values (${counterpartyId}::uuid, ${tenantId}::uuid, ${organizationId}::uuid, ${legalEntityId}::uuid, 'FICTIONAL', '["fictional-evidence"]'::jsonb, '[]'::jsonb, 'USER_ASSERTION', 'MANUAL_CONFIRMATION', ${randomUUID()}::uuid, ${w.adminPrincipal}::uuid, 'counterparty.v1')`;
+  yield* sql`insert into party.party_relationships (tenant_id, from_party_id, to_party_id, relationship_type, valid_from, provenance_source, provenance_method, accepted_by_action_invocation_id, accepted_by_principal_id, policy_version)
+    values (${tenantId}::uuid, ${partyId}::uuid, ${organizationId}::uuid, 'CONTACT_PERSON_OF', now() - interval '10 days', 'USER_ASSERTION', 'MANUAL_CONFIRMATION', ${randomUUID()}::uuid, ${w.adminPrincipal}::uuid, 'party-relationship.v1')`;
   yield* sql`insert into party.party_contact_points (contact_point_id, tenant_id, party_id, contact_point_type, display_value, normalized_value, normalization_version, privacy_classification, provenance_method, provenance_source, policy_version, accepted_by_action_invocation_id, accepted_by_principal_id, valid_from)
     values (${contactPointId}::uuid, ${tenantId}::uuid, ${partyId}::uuid, 'EMAIL', ${INVITEE_ADDRESS}, ${INVITEE_ADDRESS}, 'v1', 'PERSONAL', 'MANUAL_CONFIRMATION', 'USER_ASSERTION', 'party-contact-point.v1', ${randomUUID()}::uuid, ${w.adminPrincipal}::uuid, now() - interval '1 day')`;
 
   const realm: CounterpartyInvitationRealm = {
     counterpartyPurchasingProfileId: randomUUID(),
-    counterpartyResourceId: `counterparty-${randomUUID()}`,
+    counterpartyResourceId: counterpartyId,
     inviterAuthBindingId: randomUUID(),
     inviterPrincipalId: w.adminPrincipal,
     legalEntityId,
@@ -1356,6 +1371,7 @@ const invitationChain = Effect.gen(function* chain() {
     contactPointId,
     delivery: wire,
     otherCompany,
+    personId: partyId,
     reference: Schema.decodeUnknownSync(DeliveryReferenceSchema)(wire),
     releaseInput: Schema.decodeUnknownSync(CounterpartyInvitationReleaseRequestSchema)({
       ...assessmentInput,
@@ -1505,6 +1521,16 @@ describe('The company invitation chain (#1405, owner decision OD-5 option B)', (
               transport: transport(PARTY_MODULE),
             });
           }).pipe(Effect.provide(w.party), Effect.provideService(Tracer.Tracer, recordingInto(ownerSpans)));
+        const readLink = (principal: TrustedPrincipalContext, input: ContactPointCounterpartyLinkRequest) =>
+          Effect.gen(function* run() {
+            const reads = yield* ReadRuntime;
+            return yield* reads.runRead({
+              input,
+              principal,
+              registration: contactPointCounterpartyLinkRead,
+              transport: transport(PARTY_MODULE),
+            });
+          }).pipe(Effect.provide(w.party), Effect.provideService(Tracer.Tracer, recordingInto(ownerSpans)));
         const partyAsked: TrustedPrincipalContext[] = [];
         const server = Context.get(yield* Layer.build(NodeHttpServer.layerTest), HttpServer.HttpServer);
         yield* server.serve(
@@ -1535,6 +1561,16 @@ describe('The company invitation chain (#1405, owner decision OD-5 option B)', (
                   const answer = yield* readParty(principal, input);
                   return yield* HttpServerResponse.json(
                     yield* Schema.encodeEffect(ContactPointOriginalEmailResponseSchema)(answer),
+                  );
+                }
+                if (pathname === PARTY_LINK_PATH) {
+                  const token = (incoming.headers['authorization'] ?? '').replace(/^Bearer /u, '');
+                  const principal = yield* w.received(PARTY_APP, token);
+                  partyAsked.push(principal);
+                  const input = yield* Schema.decodeUnknownEffect(ContactPointCounterpartyLinkRequestSchema)(body);
+                  const answer = yield* readLink(principal, input);
+                  return yield* HttpServerResponse.json(
+                    yield* Schema.encodeEffect(ContactPointCounterpartyLinkResponseSchema)(answer),
                   );
                 }
                 return HttpServerResponse.empty({ status: 404 });
@@ -1633,7 +1669,11 @@ describe('The company invitation chain (#1405, owner decision OD-5 option B)', (
               where tenant_id = ${w.tenantId}::uuid and serving_module_key = ${PARTY_MODULE}`;
           }).pipe(Effect.provide(w.admin)),
         ).toEqual([{ target_module_key: PARTY_MODULE, target_resource_id: c.contactPointId }]);
-        expect(partyAsked.map((asked) => [companyOf(asked), asked.principalId])).toEqual([[company, w.handoffSystem]]);
+        // the address, and whether the contact still belongs to the Counterparty's company: both of the one invitation system
+        expect(partyAsked.map((asked) => [companyOf(asked), asked.principalId])).toEqual([
+          [company, w.handoffSystem],
+          [company, w.handoffSystem],
+        ]);
         const intakeEligibility = yield* w.intakeAsk('eligibility', submitContext.token);
         expect(
           yield* askEligibility(yield* w.received(PRIVACY_APP, intakeEligibility.token), bound.bindingRef, bindPayload),
@@ -1775,6 +1815,39 @@ describe('The company invitation chain (#1405, owner decision OD-5 option B)', (
             sourceAssertion: otherIncoming.token,
           }),
         );
+
+        // N4: the link Read is Customer Context's alone, whatever a principal holds
+        const linkInput = Schema.decodeUnknownSync(ContactPointCounterpartyLinkRequestSchema)({
+          contactPointRef: partyInput.contactPointRef,
+          counterpartyRef: {
+            moduleId: PARTY_MODULE,
+            resourceId: c.assessmentInput.counterpartyId,
+            resourceType: 'party.registry.counterparty',
+            tenantId: w.tenantId,
+          },
+        });
+        expect(yield* refusalTagOf(readLink(relayItself, linkInput))).toMatch(OWNER_REFUSAL);
+
+        // N1: the person leaves the company after the invitation was created, and nothing is released
+        const leave = (leaves: boolean) =>
+          Effect.gen(function* contactPersonOf() {
+            const sql = yield* PgClient.PgClient;
+            yield* sql`update party.party_relationships
+              set valid_to = ${leaves ? sql`now() - interval '1 hour'` : null}
+              where tenant_id = ${w.tenantId}::uuid and from_party_id = ${c.personId}::uuid`;
+          }).pipe(Effect.provide(w.admin));
+        yield* leave(true);
+        const untied = { kind: 'REFUSED', reason: 'CONTACT_NOT_TIED' };
+        const untiedRelease = yield* observed(w.handoffAsk('invitationRelease', handoff.prepare, inCompany));
+        expect(yield* releaseInvitation(yield* w.received(CUSTOMER_CONTEXT_APP, untiedRelease.token))).toEqual(untied);
+        const untiedAssessment = yield* observed(w.handoffAsk('invitationAssessment', handoff.prepare, inCompany));
+        expect(yield* assess(yield* w.received(CUSTOMER_CONTEXT_APP, untiedAssessment.token))).toEqual(untied);
+        // and still tied, it sends: the relationship back, the same invitation is released again
+        yield* leave(false);
+        const tiedAgain = yield* observed(w.handoffAsk('invitationRelease', handoff.prepare, inCompany));
+        expect(yield* releaseInvitation(yield* w.received(CUSTOMER_CONTEXT_APP, tiedAgain.token))).toMatchObject({
+          kind: 'RELEASED',
+        });
 
         // a replaced revision is no longer the original address: refused for good, and no other address stands in
         yield* Effect.gen(function* replaced() {

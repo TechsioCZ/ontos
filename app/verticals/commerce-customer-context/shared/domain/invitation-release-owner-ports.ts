@@ -33,6 +33,18 @@ export interface CounterpartyInvitationMessageFactsService {
   /** Whether a usable link can be composed for this company and Storefront, asked without any proof. */
   readonly claimLinkConfigured: (scope: InvitationOwnerScope) => Effect.Effect<boolean, CounterpartyAccessUnavailable>;
   /**
+   * Whether the contact the ORIGINAL delivery binding names still belongs to the Counterparty's company: Party Registry's
+   * own answer, asked again at every assessment and release, because an invitation is admitted through that tie and
+   * must not outlive it. False only when Party Registry says the tie no longer holds; it fails where nothing is proven.
+   */
+  readonly contactTied: (
+    binding: InvitationOwnerScope & {
+      readonly deliveryMethod: 'VERIFIED_CONTACT_POINT' | 'APPROVED_RECIPIENT_DISCOVERY';
+      readonly deliveryReference: string;
+      readonly operation: OperationalScope;
+    },
+  ) => Effect.Effect<boolean, CounterpartyAccessUnavailable>;
+  /**
    * The address the ORIGINAL delivery binding of the invitation stands for. Never a later contact of the invitee. It MUST
    * answer none for a contact point that was revoked or replaced, and for a binding that names no address: the release
    * judges the invitation, not whether the original address still is the recipient's. It fails only where nothing is
