@@ -16,9 +16,14 @@ const ProviderSubjectIdSchema = Schema.String.check(Schema.isMinLength(1), Schem
   Schema.brand('ProviderSubjectId'),
 );
 const AuthBindingIdSchema = Schema.String.check(Schema.isUUID()).pipe(Schema.brand('AuthBindingId'));
+const ReplacedBindingSchema = Schema.Struct({
+  authBindingId: AuthBindingIdSchema,
+  reason: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
+});
 const BindManagedApiKeyPayloadSchema = Schema.Struct({
   principalId: PrincipalIdSchema,
   providerSubjectId: ProviderSubjectIdSchema,
+  replaces: Schema.optionalKey(ReplacedBindingSchema),
 });
 export type BindManagedApiKeyPayload = Schema.Schema.Type<typeof BindManagedApiKeyPayloadSchema>;
 const BindManagedApiKeyResultSchema = Schema.Struct({
@@ -32,13 +37,16 @@ const handle = Effect.fn('BindManagedApiKeyAction.handle')(function* bindManaged
     { readonly bind: PrincipalManagementRepositoryService['bindApiKey'] }
   >,
 ) {
-  const result = yield* context.services.bind({
+  const binding = {
     createdByInvocationId: context.actionInvocationId,
     managed: true,
     principalId: payload.principalId,
     providerSubjectId: payload.providerSubjectId,
     tenantId: context.scope.tenantId,
-  });
+  };
+  const result = yield* context.services.bind(
+    payload.replaces === undefined ? binding : { ...binding, replaces: payload.replaces },
+  );
   yield* context.recordDataAccess({
     accessKind: 'read',
     queryHash: `principal-api-key-eligibility:${payload.principalId}`,

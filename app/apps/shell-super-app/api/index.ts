@@ -1920,7 +1920,6 @@ const identityGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'identity
                 payload.name,
                 {
                   oldAuthBindingId: payload.oldAuthBindingId,
-                  oldManagedPrincipalId: payload.principalId,
                   reason: payload.reason,
                   requestHeaders: requestHeaders(request.headers),
                 },

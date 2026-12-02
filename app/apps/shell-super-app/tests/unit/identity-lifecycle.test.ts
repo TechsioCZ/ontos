@@ -1,5 +1,4 @@
 import {
-  ActionTransactionError,
   IdentityTargetInvalidError,
   PrincipalBindingMissingError,
   TrustedPrincipalContextSchema,
@@ -14,7 +13,6 @@ import {
 } from '../../api/auth/api-key-service.ts';
 import { makeIdentityLifecycleService } from '../../api/auth/identity-lifecycle.ts';
 import {
-  actionCoreFailure,
   actionDefect,
   actionDomainFailure,
   actionSuccess,
@@ -46,8 +44,6 @@ const resolver = makePrincipalResolverDouble({
       status: 'active',
     }),
 });
-const actionTransactionFailure = (reason: string) =>
-  new ActionTransactionError({ code: 'action_transaction_failed', reason });
 const pendingMetadata = (
   lifecycleOperationId: string,
   scope: {
@@ -233,23 +229,26 @@ it.effect('returns a secret only after bind succeeds and strips the private prov
   }),
 );
 
-it.effect('revokes the replacement before failing when closing the old Core binding fails', () =>
+const oldBindingId = '00000000-0000-4000-8000-000000000005';
+const replacementBinding = actionSuccess({ authBindingId: '00000000-0000-4000-8000-000000000004', status: 'active' });
+const rotateInput = {
+  correlationId: 'correlation-rotate',
+  idempotencyKey: 'rotate-1',
+  oldAuthBindingId: oldBindingId,
+  principal,
+  reason: 'Scheduled credential rotation',
+  requestHeaders: new Headers(),
+};
+
+it.effect('installs the replacement and closes the old Core binding in one Action, then disables the old key', () =>
   Effect.gen(function* testProgram5() {
-    const actionRuntime = makeActionRuntimeDouble([
-      actionSuccess({
-        authBindingId: '00000000-0000-4000-8000-000000000004',
-        status: 'active',
-      }),
-      actionCoreFailure(actionTransactionFailure('old binding unavailable')),
-      actionSuccess({ previousStatus: 'active', status: 'revoked' }),
-    ]);
+    const actionRuntime = makeActionRuntimeDouble([replacementBinding]);
     const disabled: string[] = [];
     const service = makeIdentityLifecycleService(
       actionRuntime.runtime,
       makeApiKeyServiceDouble({
         clearPendingCleanup: () => Effect.void,
         issue: () => Effect.succeed(issued),
-        metadata: () => Effect.succeed(issued),
         pendingCleanup: () => Effect.succeed({ hasMore: false, providerKeyIds: [] }),
         setEnabled: (keyId, enabled) => {
           if (!enabled) {
@@ -261,169 +260,95 @@ it.effect('revokes the replacement before failing when closing the old Core bind
       resolver,
     );
 
-    expect(
-      yield* Effect.flip(
-        service.rotate({
-          correlationId: 'correlation-3',
-          idempotencyKey: 'rotate-1',
-          oldAuthBindingId: '00000000-0000-4000-8000-000000000005',
-          principal,
-          reason: 'Scheduled credential rotation',
-          requestHeaders: new Headers(),
-        }),
-      ),
-    ).toBeDefined();
-    expect(actionRuntime.invocationCount()).toBe(3);
+    const result = yield* service.rotate(rotateInput);
+
+    expect(Redacted.value(result.secret)).toBe('ontos-secret');
+    expect(result.cleanupPending).toBe(false);
+    expect(actionRuntime.invocationCount()).toBe(1);
+    expect(actionRuntime.payloads).toEqual([
+      {
+        providerSubjectId: 'private-provider-key-id',
+        replaces: { authBindingId: oldBindingId, reason: 'Scheduled credential rotation' },
+      },
+    ]);
     expect(disabled).toEqual(['old-provider-key-id']);
   }),
 );
 
-it.effect('returns the replacement secret when both old closure and replacement rollback are unavailable', () =>
+it.effect('answers the new secret with cleanup debt when only the old provider key could not be disabled', () =>
   Effect.gen(function* testProgram6() {
-    const actionRuntime = makeActionRuntimeDouble([
-      actionSuccess({
-        authBindingId: '00000000-0000-4000-8000-000000000004',
-        status: 'active',
-      }),
-      actionCoreFailure(actionTransactionFailure('Core unavailable')),
-      actionCoreFailure(actionTransactionFailure('Core unavailable')),
-    ]);
+    const providerUnavailable = new ApiKeyProviderUnavailableError({
+      code: 'api_key_provider_unavailable',
+      reason: 'The provider is unavailable',
+    });
+    const actionRuntime = makeActionRuntimeDouble([replacementBinding]);
     const service = makeIdentityLifecycleService(
       actionRuntime.runtime,
       makeApiKeyServiceDouble({
         clearPendingCleanup: () => Effect.void,
         issue: () => Effect.succeed(issued),
         pendingCleanup: () => Effect.succeed({ hasMore: false, providerKeyIds: [] }),
+        setEnabled: () => Effect.fail(providerUnavailable),
       }),
       resolver,
     );
 
-    const result = yield* service.rotate({
-      correlationId: 'correlation-4',
-      idempotencyKey: 'rotate-2',
-      oldAuthBindingId: '00000000-0000-4000-8000-000000000005',
-      principal,
-      reason: 'Scheduled credential rotation',
-      requestHeaders: new Headers(),
-    });
+    const result = yield* service.rotate(rotateInput);
+
     expect(Redacted.value(result.secret)).toBe('ontos-secret');
     expect(result.cleanupPending).toBe(true);
-    expect(actionRuntime.invocationCount()).toBe(3);
+    expect(actionRuntime.invocationCount()).toBe(1);
   }),
 );
 
-it.effect('returns the replacement secret when old Core closure committed but provider state is unavailable', () =>
+it.effect('leaves the old key and binding untouched and disables the new key when the atomic Action fails', () =>
   Effect.gen(function* testProgram7() {
-    let resolverCalls = 0;
-    const providerUnavailable = new ApiKeyProviderUnavailableError({
-      code: 'api_key_provider_unavailable',
-      reason: 'The provider is unavailable',
-    });
-    const actionRuntime = makeActionRuntimeDouble([
-      actionSuccess({
-        authBindingId: '00000000-0000-4000-8000-000000000004',
-        status: 'active',
-      }),
-      actionSuccess({ previousStatus: 'active', status: 'revoked' }),
-    ]);
-    const service = makeIdentityLifecycleService(
-      actionRuntime.runtime,
-      makeApiKeyServiceDouble({
-        clearPendingCleanup: () => Effect.void,
-        issue: () => Effect.succeed(issued),
-        metadata: () => Effect.fail(providerUnavailable),
-        pendingCleanup: () => Effect.succeed({ hasMore: false, providerKeyIds: [] }),
-        setEnabled: (keyId, enabled) =>
-          keyId === 'old-provider-key-id' && !enabled
-            ? Effect.fail(providerUnavailable)
-            : Effect.succeed({ ...issued, providerKeyId: keyId }),
-      }),
-      makePrincipalResolverDouble({
-        loadApiKeyBindingForAdministration: () => {
-          resolverCalls += 1;
-          return Effect.succeed({
-            providerSubjectId: 'old-provider-key-id',
-            status: resolverCalls === 1 ? 'active' : 'revoked',
-          });
-        },
-      }),
-    );
-
-    const result = yield* service.rotate({
-      correlationId: 'correlation-old-core-closed',
-      idempotencyKey: 'rotate-old-core-closed',
-      oldAuthBindingId: '00000000-0000-4000-8000-000000000005',
-      principal,
-      reason: 'Scheduled credential rotation',
-      requestHeaders: new Headers(),
-    });
-
-    expect(Redacted.value(result.secret)).toBe('ontos-secret');
-    expect(result.cleanupPending).toBe(true);
-    expect(actionRuntime.invocationCount()).toBe(2);
-    expect(resolverCalls).toBe(2);
-  }),
-);
-
-it.effect('does not return a replacement secret after rollback definitely revoked its Core binding', () =>
-  Effect.gen(function* testProgram8() {
-    let replacementReads = 0;
-    const providerUnavailable = new ApiKeyProviderUnavailableError({
-      code: 'api_key_provider_unavailable',
-      reason: 'The provider is unavailable',
-    });
     const oldFailure = new IdentityTargetInvalidError({
       code: 'identity_target_invalid',
       reason: 'The old binding could not be closed',
     });
-    const actionRuntime = makeActionRuntimeDouble([
-      actionSuccess({
-        authBindingId: '00000000-0000-4000-8000-000000000004',
-        status: 'active',
-      }),
-      actionDomainFailure(oldFailure),
-      actionSuccess({ previousStatus: 'active', status: 'revoked' }),
-    ]);
+    const actionRuntime = makeActionRuntimeDouble([actionDomainFailure(oldFailure)]);
+    const disabled: string[] = [];
     const service = makeIdentityLifecycleService(
       actionRuntime.runtime,
       makeApiKeyServiceDouble({
         clearPendingCleanup: () => Effect.void,
         issue: () => Effect.succeed(issued),
-        metadata: () => Effect.fail(providerUnavailable),
         pendingCleanup: () => Effect.succeed({ hasMore: false, providerKeyIds: [] }),
-        setEnabled: () => Effect.fail(providerUnavailable),
-      }),
-      makePrincipalResolverDouble({
-        loadApiKeyBindingForAdministration: (input) => {
-          if (input.authBindingId === '00000000-0000-4000-8000-000000000004') {
-            replacementReads += 1;
-            return Effect.succeed({
-              providerSubjectId: 'replacement-provider-key-id',
-              status: replacementReads === 1 ? 'active' : 'revoked',
-            });
+        setEnabled: (keyId, enabled) => {
+          if (!enabled) {
+            disabled.push(keyId);
           }
-          return Effect.succeed({
-            providerSubjectId: 'old-provider-key-id',
-            status: 'active',
-          });
+          return Effect.succeed({ ...issued, providerKeyId: keyId });
         },
       }),
+      resolver,
     );
 
-    const failure = yield* Effect.flip(
-      service.rotate({
-        correlationId: 'correlation-definite-replacement-rollback',
-        idempotencyKey: 'definite-replacement-rollback',
-        oldAuthBindingId: '00000000-0000-4000-8000-000000000005',
-        principal,
-        reason: 'Scheduled credential rotation',
-        requestHeaders: new Headers(),
+    expect(yield* Effect.flip(service.rotate(rotateInput))).toBe(oldFailure);
+    expect(actionRuntime.invocationCount()).toBe(1);
+    expect(disabled).toEqual(['private-provider-key-id']);
+  }),
+);
+
+it.effect('issues nothing when the binding to rotate out cannot be found', () =>
+  Effect.gen(function* testProgram8() {
+    let issueCalls = 0;
+    const missing = new PrincipalBindingMissingError();
+    const service = makeIdentityLifecycleService(
+      makeActionRuntimeDouble([actionDefect('must not run')]).runtime,
+      makeApiKeyServiceDouble({
+        issue: () => {
+          issueCalls += 1;
+          return Effect.succeed(issued);
+        },
+        pendingCleanup: () => Effect.succeed({ hasMore: false, providerKeyIds: [] }),
       }),
+      makePrincipalResolverDouble({ loadApiKeyBindingForAdministration: () => Effect.fail(missing) }),
     );
 
-    expect(failure).toBe(oldFailure);
-    expect(actionRuntime.invocationCount()).toBe(3);
-    expect(replacementReads).toBe(2);
+    expect(yield* Effect.flip(service.rotate(rotateInput))).toBe(missing);
+    expect(issueCalls).toBe(0);
   }),
 );
 

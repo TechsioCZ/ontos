@@ -160,11 +160,12 @@ Current facts, writes the bindings and records an audit event. It makes a client
 Principal has no unrevoked API key: token-only status is permanent, and binding a revoked client
 again must not revive an old secret.
 
-Rotation can answer `cleanupPending: true`
-(`apps/shell-super-app/api/auth/identity-lifecycle.ts:366`). While the old Core auth binding is
-still active, the old secret may still obtain tokens; once it is revoked the old secret is refused
-even if the provider key is still enabled. Rotation is complete only after a status read shows the
-old binding revoked with no pending cleanup.
+Rotation installs the replacement binding and revokes the old one in one Core Action
+(`core.identity.bind-managed-api-key` with `replaces`), so the old secret is refused from the
+moment the new one exists, even if the provider key is still enabled. Rotation can answer
+`cleanupPending: true` only for that provider key (`apps/shell-super-app/api/auth/identity-lifecycle.ts`);
+a status read shows it disabled once the cleanup is done. A token the old secret obtained earlier
+lives at most 300 s and stops on its next exchange, because its binding is revoked.
 
 ### Token endpoint
 
