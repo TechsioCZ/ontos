@@ -8,7 +8,9 @@ import {
   ContextAccessLive,
   CorePersistenceLive,
   DatabaseConfigLive,
+  makeActionRuntimeLive,
   makeReadRuntimeLive,
+  ActionRuntime,
   ReadRuntime,
   GatewayAssertionRedemptionService,
   TenantModuleStateServiceLive,
@@ -17,6 +19,8 @@ import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/module
 import {
   AccessDecisionLive,
   AccessEnforcementPortsLive,
+  ActionPermissionLive,
+  ActionRepositoryLive,
   ModuleEntrypointGatewayLive,
   ModuleStateGateLive,
   OperationalScopeResolverLive,
@@ -40,6 +44,9 @@ import {
 // </generated-governed-http-handler-support-imports>
 // <generated-governed-http-handler-imports>
 import { currentStorefrontApplicationReadApiLive } from './current-storefront-application-read-server.ts';
+import { registerStorefrontClientBindingActionApiLive } from './register-storefront-client-binding-action-server.ts';
+import { resolveStorefrontClientBindingReadApiLive } from './resolve-storefront-client-binding-read-server.ts';
+import { revokeStorefrontClientBindingActionApiLive } from './revoke-storefront-client-binding-action-server.ts';
 import { verifyCurrentStorefrontApplicationV1ReadApiLive } from './verify-current-storefront-application-v1-read-server.ts';
 // </generated-governed-http-handler-imports>
 import {
@@ -132,6 +139,23 @@ const productionReadRuntimeLive = makeReadRuntimeLive(ultramodernDeliveryUnit, s
   Layer.provide(ModuleCallRouteLive.pipe(Layer.provide(Layer.mergeAll(nodeCryptoLayer, moduleCallHttpClientLive)))),
 );
 
+const productionActionRuntimeLive = makeActionRuntimeLive(ultramodernDeliveryUnit, storefrontRegistryRegistration).pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      activeApplicationCompositionLive,
+      CorePersistenceLive,
+      ActionRepositoryLive,
+      ActionPermissionLive,
+      ContextAccessLive,
+      moduleStateGateLive,
+      moduleEntrypointGatewayLive,
+      operationalScopeResolverLive,
+      accessEnforcementLive,
+    ),
+  ),
+  Layer.provide(Layer.mergeAll(DatabaseConfigLive, nodeCryptoLayer)),
+);
+
 const productionGatewayAssertionRedemptionLive = GovernedGatewayAssertionRedemptionLive.pipe(
   Layer.provide(GatewayAssertionRedemptionDatabaseLive),
   Layer.provide(DatabaseConfigLive),
@@ -139,6 +163,7 @@ const productionGatewayAssertionRedemptionLive = GovernedGatewayAssertionRedempt
 
 type StorefrontRegistryApiRuntimeArguments = readonly [
   readRuntime: Layer.Layer<ReadRuntime, Layer.Error<typeof productionReadRuntimeLive>>,
+  actionRuntime: Layer.Layer<ActionRuntime, Layer.Error<typeof productionActionRuntimeLive>>,
   gatewayAssertionRedemption: Layer.Layer<
     GatewayAssertionRedemptionService,
     Layer.Error<typeof productionGatewayAssertionRedemptionLive>
@@ -148,14 +173,20 @@ type StorefrontRegistryApiRuntimeArguments = readonly [
 export const makeStorefrontRegistryApiRuntime = (
   ...args: StorefrontRegistryApiRuntimeArguments
 ): EffectBffDefinition<typeof storefrontRegistryApi> & EffectBffRuntime<typeof storefrontRegistryApi> => {
-  const [governedReadRuntimeLive, gatewayAssertionRedemption] = args;
+  const [governedReadRuntimeLive, governedActionRuntimeLive, gatewayAssertionRedemption] = args;
+  const actionPrincipalVerifierLive = GovernedActionPrincipalVerifierLive.pipe(
+    Layer.provide(governedActionRuntimeLive),
+  );
   const apiHandlersLive = Layer.mergeAll(
     storefrontRegistryReadinessLayer,
     // <generated-governed-http-handler-layers>
     currentStorefrontApplicationReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    registerStorefrontClientBindingActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    resolveStorefrontClientBindingReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    revokeStorefrontClientBindingActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     verifyCurrentStorefrontApplicationV1ReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     // </generated-governed-http-handler-layers>
-  ).pipe(Layer.provide(Layer.mergeAll(GovernedActionPrincipalVerifierLive, gatewayAssertionRedemption)));
+  ).pipe(Layer.provide(Layer.mergeAll(actionPrincipalVerifierLive, gatewayAssertionRedemption)));
   const resolvedApiHandlersLive = apiHandlersLive.pipe(
     Layer.provide(Layer.mergeAll(runtimeObservabilityLive, RequestSchemaProblemLive, nativeCompositionSourceLive)),
     Layer.orDie,
@@ -177,15 +208,18 @@ export const makeStorefrontRegistryApiRuntime = (
 /** Explicit owner assembly from already verified caller-owned test/runtime services. */
 export const storefrontRegistryApiRuntimeFromContext = Effect.gen(function* assembleStorefrontRegistryApiRuntime() {
   const readRuntime = yield* ReadRuntime;
+  const actionRuntime = yield* ActionRuntime;
   const redemption = yield* GatewayAssertionRedemptionService;
   return makeStorefrontRegistryApiRuntime(
     Layer.succeed(ReadRuntime, readRuntime),
+    Layer.succeed(ActionRuntime, actionRuntime),
     Layer.succeed(GatewayAssertionRedemptionService, redemption),
   );
 });
 
 const apiRuntime = makeStorefrontRegistryApiRuntime(
   productionReadRuntimeLive,
+  productionActionRuntimeLive,
   productionGatewayAssertionRedemptionLive,
 );
 

@@ -11,6 +11,16 @@ A Storefront Client is one `service` Principal of one Tenant for one Storefront 
 `client_id` is the Principal ID and `client_secret` is its managed API key. Never share one client
 between applications or Tenants.
 
+## Which Storefront a client serves
+
+The binding of a client Principal to its Tenant, Storefront application and Selling Legal Entities is a
+**Storefront Registry record**, not deployment configuration: adding or removing an e-shop is the command below, and
+needs no deployment. One Principal has one binding, an application has at most one active client, and a revoked
+binding is final, so a client that is ended is replaced by a **new** Principal, never bound again. Shell reads the
+record on every token request and every exchange. If Registry cannot answer, the token endpoint and every exchange
+answer 503; a Principal Registry does not bind, or one that lacks the lookup workload (see
+[the command](#register-and-revoke-a-client)), is refused as `unauthorized_client`.
+
 ## Every secret and configuration value of the Storefront API
 
 One list of what the Commerce Storefront API added to a deployment. An operator sets every value; an
@@ -19,11 +29,11 @@ limits are **per instance**: N instances together admit N times a limit that say
 
 | Value | Read by | Kind | Rotation or change effect | Per-instance limit |
 | --- | --- | --- | --- | --- |
-| `ONTOS_STOREFRONT_CLIENT_BINDINGS` | Shell | JSON, not secret | See [ADR-0033](../adr/0033-commerce-storefront-api-edge.md); the section below states today's behaviour. | none |
+| Storefront client binding | Shell (reads), Storefront Registry (owns) | Registry record, not configuration | Changed only by the register and revoke Actions; see [Which Storefront a client serves](#which-storefront-a-client-serves). | none |
 | `ONTOS_STOREFRONT_TOKEN_LIMITS` | Shell | JSON, not secret | Read at start; a change needs a Shell restart and resets the counters. A malformed value makes the token endpoint unavailable (503). | The counters are per Shell instance (`requestsPerSource`, `failedAttemptsPerSource`, `requestsTotal`); trusted proxy count `forwardedForHops` is a deployment fact. |
-| `ONTOS_STOREFRONT_ROUTE_LIMITS` | Commerce Storefront API edge | JSON, not secret | Read at start; a missing or too small route entry answers every route 503. Raise it before or with a release that adds routes. | `deadlineMillis`, `maxBodyBytes` and `maxOwnerAttempts` hold for one request; none is shared across instances. |
-| `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT` | Edge | optional number, default 32 | Read at start; `0` or an unusable value answers every route 503. | Requests in flight per Storefront Client **on one instance**. |
-| `ONTOS_STOREFRONT_REQUEST_RATE_PER_CLIENT` | Edge | optional JSON, default 300 per 5 s | Read at start; an unusable value answers every route 503. | Request rate per Storefront Client **to one instance**. |
+| `ONTOS_STOREFRONT_ROUTE_LIMITS` | Commerce Storefront API edge | JSON, not secret | Read at start; a missing, invalid or too small entry answers 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE` for that route only. Raise it before or with a release that adds routes. | `deadlineMillis`, `maxBodyBytes` and `maxOwnerAttempts` hold for one request; none is shared across instances. |
+| `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT` | Edge | optional number, default 32 | Read at start; `0` or an unusable value answers 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE`. | Requests in flight per Storefront Client **on one instance**. |
+| `ONTOS_STOREFRONT_REQUEST_RATE_PER_CLIENT` | Edge | optional JSON, default 300 per 5 s | Read at start; an unusable value answers 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE`. | Request rate per Storefront Client **to one instance**. |
 | `ONTOS_STOREFRONT_CURSOR_KEY` | Edge | **secret**, 32 random bytes in base64 | Replacing it invalidates only the Product list cursors already issued (at most 30 minutes old). Every instance needs the same value. Without a usable value the Product list answers 503. | none |
 | `ONTOS_PURCHASING_CONTEXT_KEY` | Commerce Customer Context (and its worker, and the outbox worker host) | **secret**, 32 random bytes in base64 | See [ADR-0035](../adr/0035-display-price-before-a-cart.md); there is no default and no unsealed context. | none |
 | `COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS` | Commerce Customer Context | JSON grants, not secret | Absent or unreadable grants nobody, so customer routes fail closed. Removing a grant stops that workload from verifying sessions after a restart. | none |
@@ -31,26 +41,6 @@ limits are **per instance**: N instances together admit N times a limit that say
 | `delegation-revalidate` grants (entries of `ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT.grants` on Shell and of `COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS` on Customer Context) and the revalidation Principal's managed key | Shell, Customer Context | grant entries plus one managed API key | Removing an entry turns the delegation off, and disabling the key stops the Tenant's delegations; nobody needs to keep the key's value. See [Delegating a signed-in customer](#delegating-a-signed-in-customer-between-owners). | none |
 
 ## Deployment configuration (Shell)
-
-Both values are required. In Zerops they are `migrator` service variables that only `shellsuperapp`
-references; `pnpm env:local:ensure` writes local defaults.
-
-- `ONTOS_STOREFRONT_CLIENT_BINDINGS`: JSON array, `[]` when no client is enrolled.
-
-  ```json
-  [
-    {
-      "tenantId": "<tenant uuid>",
-      "principalId": "<service principal uuid>",
-      "storefrontAppId": "<Storefront Registry application id>",
-      "sellingLegalEntityIds": ["<legal entity uuid>"]
-    }
-  ]
-  ```
-
-  Identifiers are lower-case. One Principal appears once, and one application of a Tenant has one
-  client. An unknown member or a malformed value makes the token endpoint and every token exchange
-  unavailable (503).
 
 - `ONTOS_STOREFRONT_TOKEN_LIMITS`: JSON object; every member is required.
 
@@ -364,7 +354,7 @@ Public routes need none of this. The customer routes need all of it; each missin
 4. **Workload binding `core.identity-provider`** for the storefront Principal in its Tenant, next to
    `commerce.storefront-client`. Shell reads the customer's Principal Auth Binding as that Principal;
    without it every customer request answers `PROFILE_ACCESS_DENIED`. Register both with
-   [`--identity-provider`](#register-and-revoke-the-workload-bindings).
+   [`--identity-provider`](#register-and-revoke-a-client).
 
 The customer's own data is not configuration: an Active Principal Auth Binding of its portal subject
 in the Tenant (`provider` `better-auth`) and a Retail Portal Profile Binding, which also gives it its
@@ -438,8 +428,7 @@ storefront client. Move any other caller of such a Principal to a different Prin
 The release before this one accepts a storefront client's secret as an ordinary `x-api-key`, so a
 rollback would let it call owners directly, around the Commerce Storefront API. **Before rolling
 Shell back past this release, revoke every managed key of every storefront client**, that is, of
-every Principal the query above lists, whether or not it is still in
-`ONTOS_STOREFRONT_CLIENT_BINDINGS`:
+every Principal the query above lists, whether or not its Registry binding is still active:
 
 1. `POST /shell-super-app-api/auth/identity/api-keys/managed/list` for the Principal.
 2. Revoke each key with `POST /shell-super-app-api/auth/identity/api-keys/managed/status`.
@@ -455,54 +444,69 @@ back past the release that added it: an older Shell does not know the operation 
 1. In the Tenant, run `core.identity.create-non-human-principal`
    (`POST /shell-super-app-api/auth/identity/principals`) with `kind: service`. Record the
    Principal ID: this is `client_id`.
-2. [Register the workload bindings](#register-and-revoke-the-workload-bindings) for that Principal
-   **before** issuing a key. From then on the Principal's keys are accepted only by the token
-   endpoint, even if the binding is later revoked.
-3. Issue a managed API key (`POST /shell-super-app-api/auth/identity/api-keys/managed`). The
+2. Activate the modules `commerce.storefront-api` and `commerce.storefront-registry` for the Tenant, and have
+   the application and its Channels registered in Storefront Registry (`register-storefront-application`).
+3. [Register the client](#register-and-revoke-a-client) for that Principal and application **before**
+   issuing a key. From then on the Principal's keys are accepted only by the token endpoint, even after
+   the client is ended.
+4. Issue a managed API key (`POST /shell-super-app-api/auth/identity/api-keys/managed`). The
    response carries the secret once. Confirm `cleanupPending: false`.
-4. Add the entry to `ONTOS_STOREFRONT_CLIENT_BINDINGS` and deploy Shell.
-5. Activate the module `commerce.storefront-api` for the Tenant and register the application and
-   its Channels in Storefront Registry. For Product browsing also complete
-   [the anonymous Product routes](#anonymous-product-routes).
+5. For Product browsing also complete [the anonymous Product routes](#anonymous-product-routes).
 6. For customer (protected) operations, also complete
    [the signed-in customer configuration](#deployment-configuration-signed-in-customer-routes).
 
-## Register and revoke the workload bindings
+## Register and revoke a client
 
-An operator command, not an HTTP route: whoever holds the administrative database identity may run
-it. Run it from a checkout of the deployed release with `DATABASE_ADMIN_URL` and `DATABASE_URL` set,
-as the [dead-delivery commands](../../app/docs/architecture/DEPLOYMENT.md#dead-outbox-deliveries-during-a-composition-drain).
+An operator command, not an HTTP route of its own. It calls Storefront Registry's Actions through Shell's API-key
+gateway **as the operator**, so the record names the operator's Principal and no free-text name exists. The operator
+needs a managed API key of their own in the client's Tenant, passed only as `ONTOS_OPERATOR_API_KEY` (never a flag),
+the Registry capabilities `commerce.storefront-registry.storefront-client-binding.register` and `.revoke`
+(**critical** risk, granted to a Role), and `commerce.storefront-registry` active in the Tenant. The Core workload
+bindings are written afterwards over the administrative database identity, so run the command from a checkout of the
+deployed release with `DATABASE_ADMIN_URL` and `DATABASE_URL` set, as the
+[dead-delivery commands](../../app/docs/architecture/DEPLOYMENT.md#dead-outbox-deliveries-during-a-composition-drain).
 The administrative role must bypass row security (the first query under
 [Before the first deployment](#before-the-first-deployment-of-this-release)); otherwise it sees no
 rows and answers that the Tenant and Principal do not exist.
 
 ```sh
-mise exec -- pnpm storefront:client register --tenant-id <uuid> --principal-id <uuid> \
-  --operator <who> --reason <why> [--identity-provider] [--rebind-revoked]
-mise exec -- pnpm storefront:client revoke --tenant-id <uuid> --principal-id <uuid> \
-  --operator <who> --reason <why>
+ONTOS_OPERATOR_API_KEY=… mise exec -- pnpm storefront:client register \
+  --shell-origin https://<shell> --tenant-id <uuid> --principal-id <uuid> \
+  --storefront-app-id <registry application id> --legal-entity-id <uuid> [--legal-entity-id <uuid> …] \
+  --reason <why> [--identity-provider]
+ONTOS_OPERATOR_API_KEY=… mise exec -- pnpm storefront:client revoke \
+  --shell-origin https://<shell> --tenant-id <uuid> --principal-id <uuid> \
+  --expected-revision <n> --reason <why>
 ```
 
-`register` binds `commerce.storefront-client`, and with `--identity-provider` also
-`core.identity-provider` for a storefront with signed-in customers. A later run may add the second
-one. It refuses, and writes nothing, when:
+`register` first asks Core whether the Principal may be a client, so nothing final is recorded for one that
+cannot be. It then records the binding in Registry as the operator, and binds in Core `commerce.storefront-client`,
+`commerce.storefront-registry.storefront-client` (the workload with which the client reads its own binding) and,
+with `--identity-provider`, `core.identity-provider` for a storefront with signed-in customers. It prints the
+binding **revision**, which `revoke` needs as `--expected-revision`: a binding changed since is refused. It refuses,
+and writes nothing, when:
 
 - the Tenant is not active, or the Principal is not an active `service` Principal of that Tenant;
 - the Principal runs another workload, which for a Principal that never was a Storefront Client
   includes `core.identity-provider`;
 - the Principal never was a Storefront Client but has an API key that is not revoked. Being a client
   is permanent and would cut off whatever uses that key, so create a new Principal;
-- a requested workload was revoked before and `--rebind-revoked` is absent;
-- `commerce.storefront-client` is bound again while the client has a managed key that is not revoked,
-  which would obtain tokens again. First revoke every managed key (steps under
-  [Roll back](#roll-back)), then register, then issue a new key.
+- the operator's API key belongs to another Tenant than `--tenant-id`;
+- Registry refuses: the application is not registered, already has an active client, or the Principal is bound
+  elsewhere or was revoked.
 
-`revoke` ends both workloads, also for a disabled Principal or Tenant, and stops the next request,
-including one with an unexpired token. It does not revoke keys or remove the configuration entry.
+Repeating `register` with the same application and companies changes nothing in Registry. A client registered
+before the lookup workload existed gets that workload by repeating `register` once; until then the token endpoint
+refuses it as `unauthorized_client`. `--rebind-revoked` is gone: a revoked client is final in Registry.
 
-Repeating either command changes nothing. Each run that changes something adds one `core.audit_events`
-row (`core.identity.storefront-client-workloads.registered` or `.revoked`) with the operator, the
-reason, the database login and the binding IDs.
+`revoke` makes the Registry binding final first, so the token endpoint stops at once, then ends the Core workloads,
+also for a disabled Principal or Tenant. If the second step fails, repeat the command: the Registry step changes
+nothing the second time. It does not revoke keys.
+
+Each run that changes something in Core adds one `core.audit_events` row
+(`core.identity.storefront-client-workloads.registered` or `.revoked`) with the operator **Principal** the Registry
+Action recorded, the reason, the database login and the binding IDs; Registry's revision history carries the same
+operator.
 
 The local development seed also binds its own `service` client. Do not declare these workloads in
 the stage accounts file: its `workloads` entry binds only that file's account Principals, which are
@@ -563,11 +567,8 @@ Each of these stops the next request, including requests with an unexpired token
 Setting `commerce.storefront-api` to `read_only` or `deprecated` does not stop a client: tokens are
 still issued and reads served, while the edge refuses changes.
 
-[Revoking the workload bindings](#register-and-revoke-the-workload-bindings) ends the client for
-good, until an operator binds it again.
-
-Removing the binding entry also stops the client, but only after a deployment. It does not return
-the key to direct API use.
+[Revoking the client](#register-and-revoke-a-client) ends it for good: a new client is a new Principal. It does
+not return the key to direct API use.
 
 For a leaked secret, revoke the key first, then rotate.
 

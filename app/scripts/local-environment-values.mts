@@ -85,14 +85,13 @@ const localStorefrontRouteLimits = () =>
     .join(',')}}`;
 
 /**
- * The Shell's Storefront Client enrollment and token endpoint limits and the Storefront API edge's route limits and
- * Product cursor key. All are required and none has an unlimited default, so a missing value gets the local one: no
- * enrolled client, and a fresh random key. An existing value is kept.
+ * The Shell's token endpoint limits and the Storefront API edge's route limits and Product cursor key. All are
+ * required and none has an unlimited default, so a missing value gets the local one: a fresh random key where it is
+ * one. An existing value is kept.
  */
 export const localStorefrontValues = (lines: readonly string[]) => {
   const existing = existingValues(lines);
   const defaults = {
-    ONTOS_STOREFRONT_CLIENT_BINDINGS: '[]',
     // Customer Context authenticates its display purchasing context references with it (ADR-0035).
     ONTOS_PURCHASING_CONTEXT_KEY: randomBytes(32).toString('base64'),
     ONTOS_STOREFRONT_CURSOR_KEY: randomBytes(32).toString('base64'),

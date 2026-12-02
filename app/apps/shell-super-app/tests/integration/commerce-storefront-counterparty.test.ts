@@ -548,6 +548,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
               yield* seedStorefront(accessCase, {
                 allowedChannels: '["B2B"]',
                 appId: B2B_APP,
+                client: world.additionalStorefronts.at(0),
                 tenantId: world.tenantA,
               });
               const client = world.additionalStorefronts.at(0);

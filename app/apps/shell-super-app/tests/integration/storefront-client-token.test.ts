@@ -1,6 +1,12 @@
 import { apiKey } from '@better-auth/api-key';
 import { NodeCrypto } from '@effect/platform-node';
-import { ContextAccessLive, DatabaseConfig } from '@app/core-runtime';
+import {
+  ContextAccessLive,
+  DatabaseConfig,
+  applicationCompositionContentRevision,
+  validateActiveApplicationCompositionSnapshot,
+} from '@app/core-runtime';
+import { PrincipalIdSchema, TenantIdSchema } from '@app/core-runtime/access/ids';
 import { AuthenticationNamespaceRegistrationSchema } from '@app/core-runtime/auth/external-identity-contracts';
 import { CoreDatabase, CoreDatabaseLive } from '@app/core-runtime/db/client';
 import {
@@ -70,6 +76,10 @@ const authSecret = 'storefront-client-token-integration-secret';
 const workloadKey = 'commerce.storefront-client';
 /** The second workload a storefront Principal holds: Shell reads the customer's Principal Auth Binding with it. */
 const identityProviderWorkloadKey = 'core.identity-provider';
+/** The third: the client reads its own binding at Storefront Registry with it. */
+const bindingLookupWorkloadKey = 'commerce.storefront-registry.storefront-client';
+const registryAppId = 'storefront-registry';
+const registryModuleId = 'commerce.storefront-registry';
 
 const ProblemSchema = Schema.Struct({
   detail: Schema.String,
@@ -98,12 +108,35 @@ interface Actor {
   readonly tenantId: string;
 }
 
-const bindingOf = (actor: Actor, storefrontAppId: string, sellingLegalEntityIds: readonly string[]) => ({
-  principalId: actor.principalId,
-  sellingLegalEntityIds,
-  storefrontAppId,
-  tenantId: actor.tenantId,
-});
+interface RegistryBinding {
+  readonly sellingLegalEntityIds: readonly string[];
+  readonly storefrontAppId: string;
+}
+
+const bindingOf = (actor: Actor, storefrontAppId: string, sellingLegalEntityIds: readonly string[]) =>
+  [`${actor.tenantId}:${actor.principalId}`, { sellingLegalEntityIds, storefrontAppId }] as const;
+
+const AssertedPrincipalSchema = Schema.Struct({ principalId: PrincipalIdSchema, tenantId: TenantIdSchema });
+
+/**
+ * What Storefront Registry answers a client about its own binding. The real answer, behind the real gate, is proved
+ * by the composed Storefront suites; here the Shell side is exercised alone, so the Principal is read from the
+ * assertion the Shell issued.
+ */
+const registryStandIn = (bindings: ReadonlyMap<string, RegistryBinding>) => async (request: Request) => {
+  const token = (request.headers.get('authorization') ?? '').replace(/^Bearer /u, '');
+  const principal = Schema.decodeUnknownSync(AssertedPrincipalSchema)(decodeJwt(token)['principal']);
+  const bound = bindings.get(`${principal.tenantId}:${principal.principalId}`);
+  return bound === undefined
+    ? Response.json({ outcome: 'NOT_BOUND' })
+    : Response.json({
+        outcome: 'BOUND',
+        revision: 1,
+        sellingLegalEntityIds: bound.sellingLegalEntityIds,
+        storefrontAppId: bound.storefrontAppId,
+        storefrontApplicationId: globalThis.crypto.randomUUID(),
+      });
+};
 
 const clientOf = (actor: Actor) => ({ clientId: actor.principalId, secret: actor.key.secret });
 
@@ -177,6 +210,8 @@ const makeKeyFactory = Effect.fn('StorefrontClientToken.keyFactory')(function* m
              (binding_id, tenant_id, principal_id, workload_key, incarnation, status)
            values (gen_random_uuid(), '${tenantId}', '${principalId}', '${workloadKey}', gen_random_uuid(), 'active'),
                   (gen_random_uuid(), '${tenantId}', '${principalId}', '${identityProviderWorkloadKey}',
+                   gen_random_uuid(), 'active'),
+                  (gen_random_uuid(), '${tenantId}', '${principalId}', '${bindingLookupWorkloadKey}',
                    gen_random_uuid(), 'active')`,
         )
         .pipe(Effect.orDie);
@@ -187,14 +222,31 @@ const makeKeyFactory = Effect.fn('StorefrontClientToken.keyFactory')(function* m
   return { issueKey, principal };
 });
 
-const publish = Effect.fn('StorefrontClientToken.publish')(function* publishRelease(accessCase: AccessAdminCase) {
-  const snapshot = yield* makeCompositionSnapshot(
+const publish = Effect.fn('StorefrontClientToken.publish')(function* publishRelease(
+  accessCase: AccessAdminCase,
+  registryOrigin: string,
+) {
+  const base = yield* makeCompositionSnapshot(
     [
       makeModuleContractFixture({ appId: edgeAppId, moduleId: edgeModuleId }),
       makeModuleContractFixture({ appId: ownerAppId, moduleId: ownerModuleId }),
+      makeModuleContractFixture({ appId: registryAppId, moduleId: registryModuleId }),
     ],
     600_000,
   );
+  // The Registry release is the stand-in below: the Shell reaches it only through its owner release relay.
+  const composition = {
+    ...base.composition,
+    modules: base.composition.modules.map((module) =>
+      module.deployment.appId === registryAppId
+        ? { ...module, backend: { baseUrl: `${registryOrigin}/`, transport: 'node-http' as const } }
+        : module,
+    ),
+  };
+  const snapshot = yield* validateActiveApplicationCompositionSnapshot({
+    ...base,
+    composition: { ...composition, revision: yield* applicationCompositionContentRevision(composition) },
+  });
   const context = yield* Layer.build(
     CoreDatabaseLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, accessCase.databases.admin))),
   );
@@ -270,7 +322,18 @@ const makeWorld = Effect.fn('StorefrontClientToken.world')(function* makeWorld(a
   // Mis-wired on purpose: a storefront client whose key is also enrolled as a module credential.
   const storefrontModule = yield* keys.principal(tenantA, 'service', 'bound');
 
-  const snapshot = yield* publish(accessCase);
+  const registry = yield* startNativeHttpServer(
+    registryStandIn(
+      new Map([
+        bindingOf(storefrontA1, 'storefront-a1', [companyA1]),
+        bindingOf(storefrontA2, 'storefront-a2', [companyA1, companyA2]),
+        bindingOf(storefrontB, 'storefront-b', [companyB]),
+        bindingOf(noWorkload, 'storefront-no-workload', [companyA1]),
+        bindingOf(integration, 'storefront-integration', [companyA1]),
+      ]),
+    ),
+  );
+  const snapshot = yield* publish(accessCase, registry.origin);
   const { revision } = snapshot.composition;
   const markerOf = (appId: string) =>
     snapshot.composition.modules.find((module) => module.deployment.appId === appId)?.deployment.buildMarker ?? '';
@@ -300,13 +363,6 @@ const makeWorld = Effect.fn('StorefrontClientToken.world')(function* makeWorld(a
       moduleBinding(storefrontModule, ownerAppId),
     ]),
     ONTOS_GATEWAY_PUBLIC_JWKS: JSON.stringify({ keys: [jwk] }),
-    ONTOS_STOREFRONT_CLIENT_BINDINGS: JSON.stringify([
-      bindingOf(storefrontA1, 'storefront-a1', [companyA1]),
-      bindingOf(storefrontA2, 'storefront-a2', [companyA1, companyA2]),
-      bindingOf(storefrontB, 'storefront-b', [companyB]),
-      bindingOf(noWorkload, 'storefront-no-workload', [companyA1]),
-      bindingOf(integration, 'storefront-integration', [companyA1]),
-    ]),
     ONTOS_STOREFRONT_TOKEN_LIMITS: JSON.stringify({
       failedAttemptsPerSource: 5,
       forwardedForHops: 1,

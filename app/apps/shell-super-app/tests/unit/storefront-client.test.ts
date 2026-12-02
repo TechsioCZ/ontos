@@ -4,7 +4,6 @@ import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
 import { parseBasicClientCredentials } from '../../api/auth/storefront-client/basic-credentials.ts';
-import { loadStorefrontClientBindings } from '../../api/auth/storefront-client/bindings.ts';
 import {
   StorefrontClientAdmission,
   StorefrontClientRefused,
@@ -36,53 +35,23 @@ const authBindingId = '10000000-0000-4000-8000-000000000001';
 
 const binding = { principalId, sellingLegalEntityIds: [legalEntityId], storefrontAppId: 'storefront-a', tenantId };
 
-const configured = (bindings: Schema.Json) =>
-  Effect.provideService(
-    ConfigProvider.ConfigProvider,
-    ConfigProvider.fromEnvRecord({ ONTOS_STOREFRONT_CLIENT_BINDINGS: JSON.stringify(bindings) }),
-  );
+type ClientBinding = typeof binding;
 
-it.effect('reads the storefront client bindings, `[]` meaning no client is enrolled', () =>
-  Effect.gen(function* readsBindings() {
-    expect(yield* loadStorefrontClientBindings.pipe(configured([]))).toEqual([]);
-    expect(yield* loadStorefrontClientBindings.pipe(configured([binding]))).toEqual([binding]);
-  }),
-);
+/** What Storefront Registry answers a client Principal about its own binding; `'unreadable'` is an outage. */
+const registry = (bindings: readonly ClientBinding[] | 'unreadable'): Pick<StorefrontClientPorts, 'binding'> => ({
+  binding: ({ principalId: asked, tenantId: tenant }) =>
+    bindings === 'unreadable'
+      ? Effect.fail(new StorefrontClientUnavailable({}))
+      : Effect.succeed(
+          Option.fromNullishOr(bindings.find((bound) => bound.principalId === asked && bound.tenantId === tenant)),
+        ),
+});
 
-it.effect('refuses an absent, malformed or ambiguous binding configuration', () =>
-  Effect.gen(function* refusesBindings() {
-    const secondApplication = { ...binding, principalId: otherPrincipalId, storefrontAppId: 'storefront-b' };
-    const invalid: readonly Schema.Json[] = [
-      {},
-      [{ ...binding, principalId: 'not-a-uuid' }],
-      [{ ...binding, tenantId: tenantId.toUpperCase().replace('5', 'A') }],
-      [{ ...binding, sellingLegalEntityIds: [] }],
-      [{ ...binding, sellingLegalEntityIds: [legalEntityId, legalEntityId] }],
-      [{ ...binding, storefrontAppId: '' }],
-      // A misspelt member is not silently ignored.
-      [{ ...binding, channels: ['B2C'] }],
-      // One Principal is one application.
-      [binding, { ...secondApplication, principalId }],
-      // One application of a Tenant has one client.
-      [binding, { ...secondApplication, storefrontAppId: binding.storefrontAppId }],
-    ];
-    for (const value of invalid) {
-      const outcome = yield* Effect.result(loadStorefrontClientBindings.pipe(configured(value)));
-      expect(Result.isFailure(outcome), JSON.stringify(value)).toBe(true);
-    }
-    const absent = yield* Effect.result(
-      loadStorefrontClientBindings.pipe(
-        Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnvRecord({})),
-      ),
-    );
-    expect(Result.isFailure(absent)).toBe(true);
-    // The same application identifier in another Tenant is another application.
-    const twoTenants = [binding, { ...binding, principalId: otherPrincipalId, tenantId: otherTenantId }];
-    expect(yield* loadStorefrontClientBindings.pipe(configured(twoTenants))).toEqual(twoTenants);
-  }),
-);
-
-const ports = (overrides: Partial<StorefrontClientPorts> = {}): StorefrontClientPorts => ({
+const ports = (
+  overrides: Partial<StorefrontClientPorts> = {},
+  bindings: readonly ClientBinding[] | 'unreadable' = [binding],
+): StorefrontClientPorts => ({
+  ...registry(bindings),
   companyActive: () => Effect.succeed(true),
   credential: () => Effect.succeed({ authBindingId, principalId, tenantId }),
   edgeModuleReadable: () => Effect.succeed(true),
@@ -102,26 +71,28 @@ const current = { principalId, tenantId };
 
 it.effect('admits the bound client for its application and the one company its binding lists', () =>
   Effect.gen(function* admitsClient() {
-    const admission = storefrontClientAdmissionOf(ports());
-    expect(yield* admission.requireCurrent(current).pipe(configured([binding]))).toEqual({
+    expect(yield* storefrontClientAdmissionOf(ports()).requireCurrent(current)).toEqual({
       legalEntityId,
       storefrontAppId: 'storefront-a',
     });
     const twoCompanies = { ...binding, sellingLegalEntityIds: [legalEntityId, secondLegalEntityId] };
-    expect(
-      yield* admission
-        .requireCurrent({ ...current, legalEntityId: secondLegalEntityId })
-        .pipe(configured([twoCompanies])),
-    ).toEqual({ legalEntityId: secondLegalEntityId, storefrontAppId: 'storefront-a' });
-    expect(yield* refusalOf(admission.requireCurrent(current).pipe(configured([twoCompanies])))).toBe(
-      'company_required',
-    );
+    const admission = storefrontClientAdmissionOf(ports({}, [twoCompanies]));
+    expect(yield* admission.requireCurrent({ ...current, legalEntityId: secondLegalEntityId })).toEqual({
+      legalEntityId: secondLegalEntityId,
+      storefrontAppId: 'storefront-a',
+    });
+    expect(yield* refusalOf(admission.requireCurrent(current))).toBe('company_required');
   }),
 );
 
 it.effect('refuses every client fact that is not Current, and never turns an outage into a refusal', () =>
   Effect.gen(function* refusesNotCurrent() {
-    const cases: readonly (readonly [string, Partial<StorefrontClientPorts>, object, Schema.Json])[] = [
+    const cases: readonly (readonly [
+      string,
+      Partial<StorefrontClientPorts>,
+      object,
+      readonly ClientBinding[] | 'unreadable',
+    ])[] = [
       ['unbound', {}, current, []],
       ['unbound', {}, { principalId, tenantId: otherTenantId }, [binding]],
       ['unbound', {}, { ...current, storefrontAppId: 'storefront-b' }, [binding]],
@@ -135,14 +106,11 @@ it.effect('refuses every client fact that is not Current, and never turns an out
         current,
         [binding],
       ],
-      ['StorefrontClientUnavailable', {}, current, 'not-a-list'],
+      ['StorefrontClientUnavailable', {}, current, 'unreadable'],
     ];
     for (const [expected, overrides, input, bindings] of cases) {
-      const admission = storefrontClientAdmissionOf(ports(overrides));
-      expect(
-        yield* refusalOf(admission.requireCurrent({ ...current, ...input }).pipe(configured(bindings))),
-        expected,
-      ).toBe(expected);
+      const admission = storefrontClientAdmissionOf(ports(overrides, bindings));
+      expect(yield* refusalOf(admission.requireCurrent({ ...current, ...input })), expected).toBe(expected);
     }
   }),
 );
@@ -179,37 +147,28 @@ it.effect('rechecks the credential and the client of a presented access token', 
         },
       }),
     );
-    yield* admission.requireCurrentAccessToken(accessTokenPrincipal, 1).pipe(configured([binding]));
+    yield* admission.requireCurrentAccessToken(accessTokenPrincipal, 1);
     expect(requested).toEqual(['key-a']);
     expect(
       yield* refusalOf(
-        admission
-          .requireCurrentAccessToken({ ...accessTokenPrincipal, authBindingId: otherPrincipalId }, 1)
-          .pipe(configured([binding])),
+        admission.requireCurrentAccessToken({ ...accessTokenPrincipal, authBindingId: otherPrincipalId }, 1),
       ),
     ).toBe('credential');
     expect(
       yield* refusalOf(
-        admission
-          .requireCurrentAccessToken({ ...accessTokenPrincipal, authContextRef: 'better-auth-session:a' }, 1)
-          .pipe(configured([binding])),
+        admission.requireCurrentAccessToken({ ...accessTokenPrincipal, authContextRef: 'better-auth-session:a' }, 1),
       ),
     ).toBe('credential');
     expect(
       yield* refusalOf(
-        admission
-          .requireCurrentAccessToken({ ...accessTokenPrincipal, trustedStorefrontId: 'storefront-b' }, 1)
-          .pipe(configured([binding])),
+        admission.requireCurrentAccessToken({ ...accessTokenPrincipal, trustedStorefrontId: 'storefront-b' }, 1),
       ),
     ).toBe('unbound');
     // A binding that no longer lists the token's company stops the token.
-    expect(
-      yield* refusalOf(
-        admission
-          .requireCurrentAccessToken(accessTokenPrincipal, 1)
-          .pipe(configured([{ ...binding, sellingLegalEntityIds: [secondLegalEntityId] }])),
-      ),
-    ).toBe('company_not_allowed');
+    const relisted = storefrontClientAdmissionOf(
+      ports({}, [{ ...binding, sellingLegalEntityIds: [secondLegalEntityId] }]),
+    );
+    expect(yield* refusalOf(relisted.requireCurrentAccessToken(accessTokenPrincipal, 1))).toBe('company_not_allowed');
   }),
 );
 

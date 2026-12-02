@@ -96,7 +96,8 @@ and [Deployment](../../architecture/DEPLOYMENT.md). An operator must, before fir
 3. Provision the new `commerce-storefront-api` service, its module credential and its entry in the
    gateway module bindings (updated every release). Product routes also need Assortment's module
    credential and binding: Assortment calls three owners while it answers.
-4. Set on Shell `ONTOS_STOREFRONT_CLIENT_BINDINGS` and `ONTOS_STOREFRONT_TOKEN_LIMITS`; on the edge
+4. Set on Shell `ONTOS_STOREFRONT_TOKEN_LIMITS` (clients are Storefront Registry records, enrolled with
+   `pnpm storefront:client`); on the edge
    `ONTOS_STOREFRONT_ROUTE_LIMITS`, with an entry for **every declared** route, mounted or not, and
    the new secret `ONTOS_STOREFRONT_CURSOR_KEY`. New route keys (`products.list`, `products.detail`)
    must be in the value before or with the release: a missing key stops every route. `products.list`

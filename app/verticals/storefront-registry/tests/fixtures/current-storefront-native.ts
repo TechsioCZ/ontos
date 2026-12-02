@@ -163,6 +163,7 @@ export const makeCurrentStorefrontNativeFixture = Effect.fn('CurrentStorefrontNa
     // Static imports describe the owner runtime; acquire it only after validated fixture setup.
     const runtime = yield* storefrontRegistryApiRuntimeFromContext.pipe(
       Effect.provideService(ReadRuntime, readRuntime),
+      Effect.provideService(ActionRuntime, actionRuntime),
       Effect.provideContext(redemption),
       Effect.catchDefect((cause) => Effect.fail(unavailable(cause))),
       Effect.timeoutOrElse({ duration: Duration.seconds(10), orElse: () => Effect.fail(unavailable()) }),

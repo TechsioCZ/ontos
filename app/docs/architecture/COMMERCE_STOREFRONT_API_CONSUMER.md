@@ -153,7 +153,7 @@ Permission, a visibility decision or a price.
 | Logs of a refused or failed change ([design](./COMMERCE_STOREFRONT_API.md#correlation-and-redaction))           | Core and the owner   | identifiers, failure tags and codes                                                                                                                                                                            |
 | Data Access Events, Action Invocations, Audit Events ([Data access](./DATA_ACCESS.md), [Actions](./ACTIONS.md)) | Core                 | governed evidence of owner Reads and Actions under each owner's evidence policy                                                                                                                                |
 | Assortment Decision Evidence of a Product detail                                                                | Assortment           | the visibility decision facts                                                                                                                                                                                  |
-| Audit Event of `pnpm storefront:client`                                                                         | Core                 | operator, reason, database login, binding identifiers                                                                                                                                                          |
+| Audit Event of `pnpm storefront:client`                                                                         | Core                 | operator Principal, reason, database login, binding identifiers                                                                                                                                                |
 
 **Rates.** The request record is the only operational measure. Its outcome class (`success`,
 `partial`, `accepted`, `rejected`, `limit`, `owner_unavailable`, `commit_unconfirmed`, `defect`),
@@ -180,7 +180,7 @@ behaviour, not an approved period.
 | Action Invocations and Audit Events                  | acting Principal (the customer or the client) and Tenant                 | never deleted; a saved reply answers a repeated change key for seven days  |
 | Data Access Events                                   | acting Principal and Tenant                                              | never deleted; one row for each admitted owner Read                        |
 | Assortment Decision Evidence                         | no person: company, anonymous browse context, Product and decision facts | append-only, never deleted                                                 |
-| Audit Event of `pnpm storefront:client`              | operator, database login                                                 | never deleted                                                              |
+| Audit Event of `pnpm storefront:client`              | operator Principal, database login                                       | never deleted                                                              |
 
 ## Limits
 

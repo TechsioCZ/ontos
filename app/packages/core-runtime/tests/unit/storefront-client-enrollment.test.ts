@@ -14,6 +14,7 @@ import type { StorefrontClientFacts } from '../../src/access/workloads/storefron
  */
 
 const CLIENT = 'commerce.storefront-client';
+const LOOKUP = 'commerce.storefront-registry.storefront-client';
 const IDENTITY = 'core.identity-provider';
 
 const facts = (overrides: Partial<StorefrontClientFacts> = {}): StorefrontClientFacts => ({
@@ -37,13 +38,15 @@ const codesOf = (decision: Result.Result<unknown, readonly { readonly code: stri
   Result.isFailure(decision) ? decision.failure.map(({ code }) => code) : [];
 
 describe('Storefront Client workload registration', () => {
-  it('binds the storefront workload alone unless customer sessions are asked for', () => {
-    expect(decideStorefrontClientRegistration(client, facts())).toEqual(Result.succeed([CLIENT]));
-    expect(decideStorefrontClientRegistration(customerClient, facts())).toEqual(Result.succeed([CLIENT, IDENTITY]));
+  it('binds the storefront and its binding lookup workload unless customer sessions are asked for', () => {
+    expect(decideStorefrontClientRegistration(client, facts())).toEqual(Result.succeed([CLIENT, LOOKUP]));
+    expect(decideStorefrontClientRegistration(customerClient, facts())).toEqual(
+      Result.succeed([CLIENT, LOOKUP, IDENTITY]),
+    );
   });
 
   it('writes nothing when every requested workload is already bound', () => {
-    const bound = facts({ bindings: [held(CLIENT, 'active'), held(IDENTITY, 'active')] });
+    const bound = facts({ bindings: [held(CLIENT, 'active'), held(LOOKUP, 'active'), held(IDENTITY, 'active')] });
     expect(decideStorefrontClientRegistration(customerClient, bound)).toEqual(Result.succeed([]));
     // A binding the run does not ask for stays; registration never revokes.
     expect(decideStorefrontClientRegistration(client, bound)).toEqual(Result.succeed([]));
@@ -51,8 +54,14 @@ describe('Storefront Client workload registration', () => {
 
   it('adds only the workload that is missing', () => {
     expect(decideStorefrontClientRegistration(customerClient, facts({ bindings: [held(CLIENT, 'active')] }))).toEqual(
-      Result.succeed([IDENTITY]),
+      Result.succeed([LOOKUP, IDENTITY]),
     );
+  });
+
+  it('gives a client registered before the lookup workload existed that workload, whatever keys it holds', () => {
+    expect(
+      decideStorefrontClientRegistration(client, facts({ bindings: [held(CLIENT, 'active')], hasApiKey: true })),
+    ).toEqual(Result.succeed([LOOKUP]));
   });
 
   it('refuses a Principal the Tenant does not have', () => {
@@ -90,7 +99,7 @@ describe('Storefront Client workload registration', () => {
     expect(Result.isFailure(other) && other.failure[0]?.detail).toContain('party.registry-import');
     expect(
       decideStorefrontClientRegistration(client, facts({ bindings: [held('party.registry-import', 'revoked')] })),
-    ).toEqual(Result.succeed([CLIENT]));
+    ).toEqual(Result.succeed([CLIENT, LOOKUP]));
   });
 
   it('refuses to make a client of a Principal that already has an API key, but keeps a client that has one', () => {
@@ -100,7 +109,7 @@ describe('Storefront Client workload registration', () => {
     expect(
       decideStorefrontClientRegistration(
         customerClient,
-        facts({ bindings: [held(CLIENT, 'active')], hasApiKey: true }),
+        facts({ bindings: [held(CLIENT, 'active'), held(LOOKUP, 'active')], hasApiKey: true }),
       ),
     ).toEqual(Result.succeed([IDENTITY]));
   });
@@ -116,7 +125,10 @@ describe('Storefront Client workload registration', () => {
     expect(
       decideStorefrontClientRegistration(
         { ...customerClient, rebindRevoked: true },
-        facts({ bindings: [held(CLIENT, 'active'), held(IDENTITY, 'revoked')], hasApiKey: true }),
+        facts({
+          bindings: [held(CLIENT, 'active'), held(LOOKUP, 'active'), held(IDENTITY, 'revoked')],
+          hasApiKey: true,
+        }),
       ),
     ).toEqual(Result.succeed([IDENTITY]));
   });
@@ -134,7 +146,7 @@ describe('Storefront Client workload registration', () => {
     const revoked = facts({ bindings: [held(CLIENT, 'revoked')] });
     expect(codesOf(decideStorefrontClientRegistration(client, revoked))).toEqual(['revoked_binding_not_confirmed']);
     expect(decideStorefrontClientRegistration({ ...client, rebindRevoked: true }, revoked)).toEqual(
-      Result.succeed([CLIENT]),
+      Result.succeed([CLIENT, LOOKUP]),
     );
   });
 
@@ -142,13 +154,15 @@ describe('Storefront Client workload registration', () => {
     expect(
       decideStorefrontClientRegistration(
         client,
-        facts({ bindings: [held(CLIENT, 'revoked'), held(CLIENT, 'active', 'second')] }),
+        facts({ bindings: [held(CLIENT, 'revoked'), held(CLIENT, 'active', 'second'), held(LOOKUP, 'active')] }),
       ),
     ).toEqual(Result.succeed([]));
   });
 
   it('asks the same confirmation for a revoked identity provider workload', () => {
-    const revoked = facts({ bindings: [held(CLIENT, 'active'), held(IDENTITY, 'revoked')] });
+    const revoked = facts({
+      bindings: [held(CLIENT, 'active'), held(LOOKUP, 'active'), held(IDENTITY, 'revoked')],
+    });
     expect(codesOf(decideStorefrontClientRegistration(customerClient, revoked))).toEqual([
       'revoked_binding_not_confirmed',
     ]);
@@ -157,12 +171,13 @@ describe('Storefront Client workload registration', () => {
 });
 
 describe('Storefront Client workload revocation', () => {
-  it('ends both storefront workloads and leaves any other binding', () => {
+  it('ends every storefront workload and leaves any other binding', () => {
     expect(
       decideStorefrontClientRevocation(
         facts({
           bindings: [
             held(CLIENT, 'active', 'client'),
+            held(LOOKUP, 'active', 'lookup'),
             held(IDENTITY, 'active', 'identity'),
             held('party.registry-import', 'active', 'other'),
           ],
@@ -171,6 +186,7 @@ describe('Storefront Client workload revocation', () => {
     ).toEqual(
       Result.succeed([
         { bindingId: 'client', workloadKey: CLIENT },
+        { bindingId: 'lookup', workloadKey: LOOKUP },
         { bindingId: 'identity', workloadKey: IDENTITY },
       ]),
     );
