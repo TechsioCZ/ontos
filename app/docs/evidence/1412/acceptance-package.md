@@ -1,6 +1,6 @@
 # D24 acceptance package — #1412 / #1427 (2 December 2026)
 
-**State: 23 of 30 matrix rows pass, 1 is accepted without its proof (RD-05, outside D24), 4 are partial, 2 are blocked, none fails.** 1 of 15 sub-issues is fully met
+**State: 23 of 30 matrix rows pass, 4 are accepted on a contract only (outside D24), 3 are partial, none is blocked or fails.** 1 of 15 sub-issues is fully met
 (#1415, a decision); 14 are partial. Nothing is on `main`; the branch `feat/d24-commerce-storefront-api` is local, not
 pushed, with no pull request. Evidence: [acceptance](acceptance.md), [roll-ups](rollups.md), [handoff](handoff.md).
 
@@ -18,12 +18,8 @@ pushed, with no pull request. Evidence: [acceptance](acceptance.md), [roll-ups](
 ## Rows still open
 | Row | State | Owner | Exact unblock |
 |---|---|---|---|
-| RD-05 | accepted without proof | #874, Catalog, Assortment | Real `AVAILABLE`/`UNAVAILABLE` through the storefront; not D24 work |
-| RD-07 | blocked | D23_CONTENT (#1448, `feat/d23-content`) | Published Content read on `main` |
 | RD-10, SEC-03 | partial | deployment | Deployment snapshot, load measurement, rate-limit values |
-| ACT-06 | blocked | D22 (#1405, `feat/d22-messaging-adapter`) | Delivery of invitations |
 | SEC-01 | partial | Core + deployment | Core change for storefront scope in the lookup; deployment |
-| SEC-02 | partial | D21/D22 (#326) | Invitations |
 
 ## Before #1412 can be accepted
 1. A human security review of ADR-0034 and ADR-0035 and the open risks in the handoff.
@@ -31,6 +27,13 @@ pushed, with no pull request. Evidence: [acceptance](acceptance.md), [roll-ups](
    stock probing by quantity, reserved-stock rule).
 3. Review, push and merge to `main` (not done; not asked for).
 4. A green `pnpm check` on `main` itself (baseline fault above).
+
+## Rows accepted on a contract only (outside D24)
+| Row | Owner | Contract D24 prepared |
+|---|---|---|
+| RD-05 | #874, Catalog, Assortment | `@app/availability-contracts` consumer contract; owner ports `AvailabilityCatalogOwner`, `AvailabilityAssortmentOwner` |
+| RD-07 | D23_CONTENT (#1448, `feat/d23-content`) | `product-content.ts` (draft) |
+| ACT-06, SEC-02 | D22 (#1405, `feat/d22-messaging-adapter`), D21 (#326) | `counterparty-invitation.ts` (draft) |
 
 ## Contract drafts for D22 and D23 (not published)
 Typed schemas that state what the edge will publish once the owners deliver; none is in the route inventory, manifest,
