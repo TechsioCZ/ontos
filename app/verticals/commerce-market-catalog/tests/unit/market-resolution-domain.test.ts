@@ -50,6 +50,7 @@ const tuple = (
   },
   marketRef: marketRef(`30000000-0000-4000-8000-00000000000${number}`),
   sellingLegalEntityRef: sellerRef(sellerId),
+  supportedLocales: ['cs-CZ', 'en-GB'],
 });
 
 const snapshot = (

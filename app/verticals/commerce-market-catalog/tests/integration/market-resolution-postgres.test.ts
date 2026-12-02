@@ -282,6 +282,7 @@ it.live('returns complete exact-predicate Market eligibility snapshots from Post
           marketDefinitionRevisionRef: { resourceId: definitionRevisionId, tenantId },
           marketRef: { resourceId: marketId, tenantId },
           sellingLegalEntityRef: { resourceId: sellerId, tenantId },
+          supportedLocales: ['cs-CZ'],
         },
       });
       expect(formatBoundary(afterApplicability.nextApplicabilityBoundary)).toBe('2036-01-01T00:00:00.000Z');

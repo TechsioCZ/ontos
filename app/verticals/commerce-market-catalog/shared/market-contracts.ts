@@ -81,7 +81,7 @@ const uniqueValues = <A>(values: readonly A[]) =>
   new Set(values).size === values.length ? undefined : 'values must be unique';
 const channels = Schema.Array(MarketChannelSchema).check(Schema.isMinLength(1), Schema.makeFilter(uniqueValues));
 const jurisdictions = Schema.Array(JurisdictionRefSchema).check(Schema.isMinLength(1));
-const supportedLocales = Schema.Array(
+export const MarketSupportedLocalesSchema = Schema.Array(
   Schema.String.check(
     Schema.isMinLength(2),
     Schema.isMaxLength(35),
@@ -101,7 +101,7 @@ export const MarketDefinitionSchema = Schema.Struct({
   purpose: boundedText,
   revision: positiveRevision,
   sellingLegalEntityRef: SellingLegalEntityRefSchema,
-  supportedLocales,
+  supportedLocales: MarketSupportedLocalesSchema,
 }).check(
   Schema.makeFilter(({ definitionRevisionRef, marketRef, previousDefinitionRevisionRef, sellingLegalEntityRef }) =>
     marketRef.tenantId === sellingLegalEntityRef.tenantId &&
@@ -217,6 +217,7 @@ export const EligibleMarketTupleSchema = Schema.Struct({
   marketDefinitionRevisionRef: MarketDefinitionRevisionRefSchema,
   marketRef: MarketRefSchema,
   sellingLegalEntityRef: SellingLegalEntityRefSchema,
+  supportedLocales: MarketSupportedLocalesSchema,
 }).check(
   Schema.makeFilter(({ associationRef, marketDefinitionRevisionRef, marketRef, sellingLegalEntityRef }) =>
     associationRef.tenantId === marketRef.tenantId &&

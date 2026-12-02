@@ -111,9 +111,26 @@ const eligibleTuple = {
   marketDefinitionRevisionRef: definitionRevisionRef,
   marketRef,
   sellingLegalEntityRef: sellerRef,
+  supportedLocales: ['cs-CZ', 'en-GB'],
 } as const;
 
 describe('Commerce Market public contracts', () => {
+  it('requires the definition locale list on every eligible tuple', () => {
+    const decode = Schema.decodeUnknownSync(EligibleMarketTupleSetSchema);
+    const set = {
+      completenessEvidence,
+      effectiveAt: '2026-09-21T09:00:00.000Z',
+      evaluatedAt: '2026-09-21T10:00:00.000Z',
+      outcome: 'ELIGIBLE_MARKET_TUPLES',
+    };
+    expect(decode({ ...set, tuples: [eligibleTuple] }).tuples[0]?.supportedLocales).toEqual(['cs-CZ', 'en-GB']);
+    const { supportedLocales: _locales, ...missingLocales } = eligibleTuple;
+    expect(() => decode({ ...set, tuples: [missingLocales] })).toThrow();
+    for (const supportedLocales of [[], ['cs-CZ', 'cs-CZ'], ['cs-cz']]) {
+      expect(() => decode({ ...set, tuples: [{ ...eligibleTuple, supportedLocales }] })).toThrow();
+    }
+  });
+
   it('models one Tenant-scoped immutable Market definition revision', () => {
     const definition = Schema.decodeUnknownSync(MarketDefinitionSchema)({
       channels: ['B2C', 'B2B'],
@@ -248,11 +265,13 @@ describe('Commerce Market public contracts', () => {
       callers: ['commerce-customer-context'],
       reason: expect.any(String),
       subject: 'identity',
+      subjectWorkloads: ['commerce.storefront.guest-discovery'],
     });
     expect(resolveCommerceMarketRead.descriptor.accessActor).toEqual({
       callers: ['commerce-customer-context'],
       reason: expect.any(String),
       subject: 'rights',
+      subjectWorkloads: ['commerce.storefront.guest-discovery'],
     });
   });
 

@@ -1,5 +1,8 @@
 import type { OperationalScope } from '@app/core-runtime';
 import { PersistenceFailure, ReadPermissionDenied, ScopedRoutineInvocationError } from '@app/core-runtime';
+import { STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
+import { CurrentStorefrontClientBindingResponseSchema } from '@app/storefront-registry-contracts/current-storefront-client-binding';
 import {
   CurrentStorefrontApplicationRequestSchema,
   CurrentStorefrontApplicationResponseSchema,
@@ -40,10 +43,21 @@ const persistence = (
 ): CurrentStorefrontApplicationPersistence => ({
   load: () => Effect.succeed({ generation: 7, observedAt: active.observedAt, snapshot }),
 });
-const context = (services: CurrentStorefrontApplicationPersistence, scopeOverride: OperationalScope = scope) => ({
+const staffAdmission = {
+  currentBinding: () => Effect.die('Unexpected binding lookup'),
+  guestAdmitted: false,
+};
+const context = (
+  services: CurrentStorefrontApplicationPersistence,
+  scopeOverride: OperationalScope = scope,
+  admission: Pick<
+    Parameters<typeof handleCurrentStorefrontApplication>[1]['services'],
+    'guestAdmitted' | 'currentBinding'
+  > = staffAdmission,
+) => ({
   readKey: 'commerce.storefront-registry.api.current-storefront-application',
   scope: scopeOverride,
-  services,
+  services: { ...services, ...admission },
 });
 
 describe('Current Storefront Application governed owner read', () => {
@@ -123,6 +137,88 @@ describe('Current Storefront Application governed owner read', () => {
       ).pipe(Effect.flip);
       expect(Schema.is(ReadPermissionDenied)(failure)).toBe(true);
       expect(calls).toHaveLength(0);
+    }),
+  );
+
+  it.effect('rejects an OAuth request without a Core seal before loading the application', () =>
+    Effect.gen(function* rejectUnsealedOAuth() {
+      const failure = yield* handleCurrentStorefrontApplication(
+        request,
+        context(persistence(Option.some(active)), {
+          ...scope,
+          authMethod: 'oauth_client',
+          trustedStorefrontChannel: 'B2C',
+          trustedStorefrontId: request.storefrontAppId,
+        }),
+      ).pipe(Effect.flip);
+      expect(failure).toBeInstanceOf(ReadPermissionDenied);
+    }),
+  );
+
+  it.effect('requires the CCC relay, exact scope and a current binding on each guest read', () =>
+    Effect.gen(function* guestAdmission() {
+      const actorScope = (appId: string, storefrontAppId: string = request.storefrontAppId): OperationalScope =>
+        trustVerifiedGatewayPrincipalContext(
+          {
+            ...scope,
+            authBindingId: '33333333-3333-4333-8333-333333333333',
+            authContextRef: 'better-auth-oauth-client:unit-fixture',
+            authenticationNamespaceId: STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID,
+            authMethod: 'oauth_client',
+            legalEntityId: '44444444-4444-4444-8444-444444444444',
+            trustedStorefrontChannel: 'B2C',
+            trustedStorefrontId: storefrontAppId,
+          },
+          'c'.repeat(64),
+          undefined,
+          { appId, buildMarker: 'caller-build', principalId: '55555555-5555-4555-8555-555555555555' },
+        );
+      const binding = yield* Schema.decodeUnknownEffect(CurrentStorefrontClientBindingResponseSchema)({
+        fact: {
+          allowedChannels: ['B2C'],
+          applicationRevision: active.revision,
+          bindingRevision: 1,
+          effectiveAt: active.observedAt,
+          effectiveInterval: { effectiveFrom: active.effectiveFrom, effectiveTo: active.effectiveTo },
+          observedAt: active.observedAt,
+          principalRef: { principalId: scope.principalId, tenantId },
+          requestedChannel: request.requestedChannel,
+          storefrontAppId: request.storefrontAppId,
+          storefrontApplicationId: '66666666-6666-4666-8666-666666666666',
+        },
+        outcome: 'CURRENT',
+      });
+      let revoked = false;
+      let bindingReads = 0;
+      const admission = {
+        currentBinding: () =>
+          Effect.sync(() => {
+            bindingReads += 1;
+            return revoked ? { outcome: 'NOT_CURRENT' as const } : binding;
+          }),
+        guestAdmitted: true,
+      };
+      const application = persistence(Option.some(active));
+      const ccc = actorScope('commerce-customer-context');
+      for (const invalid of [actorScope('commerce-market-catalog'), actorScope('commerce-customer-context', 'other')]) {
+        const refusal = yield* handleCurrentStorefrontApplication(
+          request,
+          context(application, invalid, admission),
+        ).pipe(Effect.flip);
+        expect(refusal).toBeInstanceOf(ReadPermissionDenied);
+      }
+      expect(bindingReads).toBe(0);
+      const current = yield* handleCurrentStorefrontApplication(request, context(application, ccc, admission));
+      expect(current.result.outcome).toBe('CURRENT');
+      const changed = persistence(Option.some({ ...active, revision: active.revision + 1 }));
+      const skew = yield* handleCurrentStorefrontApplication(request, context(changed, ccc, admission));
+      expect(skew.result.outcome).toBe('UNAVAILABLE');
+      revoked = true;
+      const refusal = yield* handleCurrentStorefrontApplication(request, context(application, ccc, admission)).pipe(
+        Effect.flip,
+      );
+      expect(refusal).toBeInstanceOf(ReadPermissionDenied);
+      expect(bindingReads).toBe(3);
     }),
   );
 

@@ -5,7 +5,11 @@ import { defineScopedRoutine } from '@app/core-runtime';
 import { DateTime, Effect, Schema } from 'effect';
 
 import type { EligibleMarketTuplesRequest } from '../../shared/apis/eligible-market-tuples.ts';
-import { EligibleMarketTupleSchema, MarketLifecycleSchema } from '../../shared/market-contracts.ts';
+import {
+  EligibleMarketTupleSchema,
+  MarketLifecycleSchema,
+  MarketSupportedLocalesSchema,
+} from '../../shared/market-contracts.ts';
 import type { MarketEligibilityFact, MarketEligibilitySnapshot } from '../domain/market-resolution.ts';
 import type { MarketSubjectRestrictionSnapshot } from '../integrations/market-subject-restrictions.ts';
 
@@ -29,6 +33,7 @@ const StoredFactSchema = Schema.Struct({
   marketDefinitionRevisionId: DefinitionRevisionIdSchema,
   marketId: MarketIdSchema,
   sellingLegalEntityId: SellingLegalEntityIdSchema,
+  supportedLocales: MarketSupportedLocalesSchema,
 });
 const SnapshotPayloadSchema = Schema.Struct({
   facts: Schema.Array(StoredFactSchema),
@@ -117,6 +122,7 @@ const decodeFact = (
       resourceType: 'core.identity.legal-entity',
       tenantId,
     },
+    supportedLocales: fact.supportedLocales,
   }).pipe(
     Effect.map((tuple) => ({ lifecycle: fact.lifecycle, tuple })),
     Effect.mapError(unavailable),

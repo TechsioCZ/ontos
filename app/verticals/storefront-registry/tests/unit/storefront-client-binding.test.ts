@@ -1,4 +1,6 @@
 import { PersistenceFailure, ReadPermissionDenied } from '@app/core-runtime';
+import { STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import {
   CurrentStorefrontClientBindingRequestSchema,
   CurrentStorefrontClientBindingResponseSchema,
@@ -48,7 +50,7 @@ const command = Schema.decodeSync(ConfigureStorefrontClientBindingPayloadSchema)
 const context = (services: StorefrontClientBindingPersistence) => ({
   readKey: 'commerce.storefront-registry.api.current-storefront-client-binding',
   scope,
-  services,
+  services: { ...services, guestAdmitted: false },
 });
 const unexpected = () => Effect.die('Unexpected binding owner call');
 const services: StorefrontClientBindingPersistence = { configure: unexpected, current: unexpected };
@@ -91,6 +93,52 @@ describe('Storefront client binding owner boundaries', () => {
         context(services),
       ).pipe(Effect.flip);
       expect(failure).toBeInstanceOf(ReadPermissionDenied);
+    }),
+  );
+
+  it.effect('limits the pre-seal OAuth lookup to the admitted client’s own B2C binding', () =>
+    Effect.gen(function* oauthBindingAdmission() {
+      const oauthScope = {
+        ...scope,
+        authBindingId: '55555555-5555-4555-8555-555555555555',
+        authContextRef: 'better-auth-oauth-client:unit-fixture',
+        authenticationNamespaceId: STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID,
+        authMethod: 'oauth_client' as const,
+      };
+      const sealed = trustVerifiedGatewayPrincipalContext(oauthScope, 'c'.repeat(64));
+      const base = context(services);
+      let lookups = 0;
+      const admitted = {
+        ...base,
+        scope: sealed,
+        services: {
+          current: () =>
+            Effect.sync(() => {
+              lookups += 1;
+              return { outcome: 'NOT_CURRENT' as const };
+            }),
+          guestAdmitted: true,
+        },
+      };
+      for (const [invalidRequest, invalidContext] of [
+        [input, { ...admitted, scope: { ...sealed } }],
+        [input, { ...base, scope: sealed }],
+        [{ ...input, requestedChannel: 'B2B' }, admitted],
+        [
+          { ...input, principalRef: { ...input.principalRef, principalId: '33333333-3333-4333-8333-333333333333' } },
+          admitted,
+        ],
+      ] satisfies readonly (readonly [
+        Parameters<typeof handleCurrentStorefrontClientBinding>[0],
+        Parameters<typeof handleCurrentStorefrontClientBinding>[1],
+      ])[]) {
+        const refusal = yield* handleCurrentStorefrontClientBinding(invalidRequest, invalidContext).pipe(Effect.flip);
+        expect(refusal).toBeInstanceOf(ReadPermissionDenied);
+      }
+      expect(lookups).toBe(0);
+      const binding = yield* handleCurrentStorefrontClientBinding(input, admitted);
+      expect(binding.result.outcome).toBe('NOT_CURRENT');
+      expect(lookups).toBe(1);
     }),
   );
 
