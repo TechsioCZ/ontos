@@ -3,11 +3,7 @@ import {
   ActiveApplicationCompositionSnapshotSchema,
   DatabaseConfig,
   ONTOS_SHELL_CONTRIBUTION_ABI,
-  PARTY_REGISTRY_REQUEST_IDENTITY,
-  SHARED_RUNTIME_IDENTITY,
-  SHELL_GATEWAY_ISSUER_IDENTITY,
   applicationCompositionContentRevision,
-  loadDatabaseConfig,
   validateActiveApplicationCompositionSnapshot,
 } from '@app/core-runtime';
 import type { ActiveApplicationCompositionSnapshot } from '@app/core-runtime';
@@ -18,7 +14,6 @@ import {
   ActiveApplicationCompositionService,
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime/modules/active-application-composition';
-import { makeGatewayScopeGrantRegistrar } from '@app/core-runtime/testing/actions';
 import { createEffectBffTestHandler, defineEffectBff } from '@modern-js/bff-effect/effect-edge';
 import { betterAuth } from 'better-auth';
 import {
@@ -57,11 +52,6 @@ import {
   startProductOwner,
 } from '../../../../scripts/integration/support/symmy-c14-product-runtime.mts';
 import { localStorefrontValues } from '../../../../scripts/local-environment-values.mts';
-import {
-  explicitEntries,
-  grantExplicitRole,
-  grantTrustAuthority,
-} from '../../../../scripts/postgres/runtime-role-bootstrap.mts';
 import type { makeCommerceExternalIdentityDeployment } from '../../api/auth/commerce-external-identity-deployment.ts';
 import type { makeAuthDatabase } from '../../api/auth/db/client.ts';
 import { parseGatewayIssuerConfig } from '../../api/auth/gateway-issuer-config.ts';
@@ -85,9 +75,8 @@ import {
   seedRetailProfile,
   sqlOf,
 } from '../support/commerce-storefront-customer.ts';
-import { openPgPool } from '../support/access-admin-real-gate-fixture.ts';
 import type { AccessAdminCase } from '../support/access-admin-real-gate-fixture.ts';
-import { noopScopeGrantRegistrar, scopeGrantRegistrarLayer } from '../support/gateway-issuer-layer.ts';
+import { scopeGrantRegistrarLayer } from '../support/gateway-issuer-layer.ts';
 import { startNativeHttpServer } from '../support/native-http-server.ts';
 
 /*
@@ -218,13 +207,6 @@ const applyMigrations = Effect.fn(function* applyMigrations(accessCase: AccessAd
   }
 });
 
-/** The same login on the case database instead of the configured one. */
-const onCaseDatabase = (connectionString: string, accessCase: AccessAdminCase) => {
-  const url = new URL(connectionString);
-  url.pathname = `/${new URL(accessCase.databases.admin.connectionString).pathname.slice(1)}`;
-  return url.toString();
-};
-
 /** The committed owner migrations, applied to the isolated case database only, with the runtime role's grants. */
 const migrateOwners = Effect.fn(function* migrateOwners(accessCase: AccessAdminCase) {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -293,11 +275,6 @@ export interface WorldOptions {
    */
   readonly additionalStorefronts?: readonly ConfiguredStorefront[];
   readonly availability?: AvailabilityOption;
-  /**
-   * Privacy and Party Registry as real processes, so that the relayed customer reaches them. Needs
-   * `customerDelegation`.
-   */
-  readonly consentOwners?: boolean;
   /** The operator's setup for relaying a signed-in customer from Privacy: its release, enrolment and grants. */
   readonly customerDelegation?: boolean;
   /**
@@ -330,28 +307,6 @@ interface ShellTraffic {
 
 const storefrontContext = 'gateway-context';
 
-/**
- * The setup with Privacy and Party Registry running, and a workload the operator lets obtain a customer context for
- * Privacy as itself, without a storefront. It is not the revalidation Principal, which holds no other grant.
- */
-const withConsentOwners = (
-  setup: ReturnType<typeof withPaymentTerms>,
-  options: WorldOptions,
-  direct: { readonly principalId: string; readonly tenantId: string },
-) => {
-  if (options.consentOwners !== true) {
-    return setup;
-  }
-  const units: readonly Unit[] = [...setup.units, partyRegistry, privacy];
-  const { principalId, tenantId } = direct;
-  return {
-    ...setup,
-    grants: [...setup.grants, externalIdentityGrant(storefrontContext, principalId, tenantId, privacy)],
-    units,
-    verifiers: [...setup.verifiers, direct],
-  };
-};
-
 /** What one process is given: the world's environment, with the suite's own settings applied over it. */
 const processEnvironment = (options: WorldOptions, unit: Unit, environment: Readonly<Record<string, string>>) =>
   options.unitEnvironment?.(unit, environment) ?? environment;
@@ -362,63 +317,6 @@ interface ConfiguredStorefront {
 }
 
 const revalidation = 'delegation-revalidate';
-
-/**
- * Privacy under the shared runtime role, and Party Registry under its own request role: the grants and the trust
- * enrollment of the deployment's role bootstrap, for these identities and this case database only. No role or password
- * of the server changes. Party Registry reads its scope from grants the Shell's issuer registers.
- */
-const prepareConsentOwners = Effect.fn(function* prepareConsentOwners(
-  accessCase: AccessAdminCase,
-  options: WorldOptions,
-  direct: { readonly principalId: string; readonly tenantId: string },
-) {
-  if (options.consentOwners !== true) {
-    return { partyDatabaseUrl: '', registrar: noopScopeGrantRegistrar };
-  }
-  const sql = sqlOf(accessCase);
-  // What lets the Shell read a customer's Principal Auth Binding while it admits them for the direct workload.
-  yield* sql(
-    `insert into core.access_workload_bindings (binding_id, incarnation, tenant_id, principal_id, workload_key, status)
-     values (gen_random_uuid(), gen_random_uuid(), '${direct.tenantId}', '${direct.principalId}',
-             'core.identity-provider', 'active')`,
-  );
-  for (const directory of [
-    `${c14AppRoot}/verticals/${partyRegistry}/drizzle-contacts`,
-    `${c14AppRoot}/verticals/${partyRegistry}/drizzle`,
-    `${c14AppRoot}/verticals/${privacy}/drizzle`,
-  ]) {
-    yield* applyMigrations(accessCase, directory);
-  }
-  yield* sql('grant usage on schema privacy to ontos_runtime');
-  yield* sql('grant select, insert, update, delete on all tables in schema privacy to ontos_runtime');
-  yield* sql('grant usage, select on all sequences in schema privacy to ontos_runtime');
-  yield* sql('grant execute on all functions in schema privacy to ontos_runtime');
-  const identities = [PARTY_REGISTRY_REQUEST_IDENTITY, SHELL_GATEWAY_ISSUER_IDENTITY];
-  for (const { id } of identities) {
-    const entry = explicitEntries.find(({ identity }) => identity.id === id);
-    if (entry === undefined) {
-      return yield* new ComposedFixtureFailure({ reason: `No role grants of ${id}` });
-    }
-    yield* grantExplicitRole(accessCase.admin, entry).pipe(Effect.orDie);
-  }
-  yield* grantTrustAuthority(accessCase.admin, [SHARED_RUNTIME_IDENTITY.id, ...identities.map(({ id }) => id)]).pipe(
-    Effect.orDie,
-  );
-  const [party, issuer] = yield* Effect.forEach(
-    identities,
-    (identity) =>
-      loadDatabaseConfig({ identity }).pipe(
-        Effect.map(({ connectionString }) => onCaseDatabase(connectionString, accessCase)),
-        Effect.orDie,
-      ),
-    { concurrency: 1 },
-  );
-  return {
-    partyDatabaseUrl: party ?? '',
-    registrar: makeGatewayScopeGrantRegistrar(yield* openPgPool(issuer ?? '', 2)),
-  };
-});
 
 /** What differs with that setup: the releases the Shell relays between, which need no process, and their grants. */
 const delegationSetupOf = (input: {
@@ -476,7 +374,7 @@ const purchasingContextKeyOf = ({ availability: stock, pricing: prices }: WorldO
 
 /** Pricing installed, the storefront's customer context for it, and the destinations its relay would reach. */
 const withPricing = (
-  setup: ReturnType<typeof withConsentOwners>,
+  setup: ReturnType<typeof withPaymentTerms>,
   options: WorldOptions,
   input: {
     readonly revalidator: { readonly principalId: string; readonly tenantId: string };
@@ -819,28 +717,22 @@ export const makeWorld = Effect.fn(function* makeWorld(
   const privacyModule = yield* principal(tenantA, 'module');
   // A service Principal that exists only so the Shell can ask Commerce about a customer session.
   const revalidator = yield* principal(tenantA, 'module');
-  const directWorkload = yield* principal(tenantA, 'module');
   const pricingModule = yield* principal(tenantA, 'module');
   const delegation = withPricing(
-    withConsentOwners(
-      withPaymentTerms(
-        delegationSetupOf({
-          privacyModule,
-          relays: worldOptions.customerDelegation === true,
-          revalidator,
-          storefrontPrincipalId: storefront.principalId,
-        }),
-        worldOptions,
+    withPaymentTerms(
+      delegationSetupOf({
+        privacyModule,
+        relays: worldOptions.customerDelegation === true,
         revalidator,
-      ),
+        storefrontPrincipalId: storefront.principalId,
+      }),
       worldOptions,
-      directWorkload,
+      revalidator,
     ),
     worldOptions,
     { revalidator, storefrontPrincipalId: storefront.principalId },
   );
   yield* preparePricing(accessCase, worldOptions);
-  const consent = yield* prepareConsentOwners(accessCase, worldOptions, directWorkload);
   const stock = yield* prepareStockOwners(accessCase, worldOptions, yield* principal(tenantA, 'module'));
   for (const tenant of [tenantA, tenantB]) {
     for (const moduleKey of [...delegation.moduleKeys, ...stock.moduleKeys]) {
@@ -958,7 +850,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
       }),
       loadConfig: Effect.succeed(issuerConfiguration),
     })
-    .pipe(Layer.provide(scopeGrantRegistrarLayer(consent.registrar)));
+    .pipe(Layer.provide(scopeGrantRegistrarLayer()));
   const installed = yield* composed.makeInstalledModuleCatalogLoader(Effect.succeed(snapshot));
   const composition = makeActiveApplicationCompositionService(Effect.succeed(snapshot));
   // The production Commerce external-identity deployment, asking the real Customer Context process about sessions.
@@ -1099,9 +991,6 @@ export const makeWorld = Effect.fn(function* makeWorld(
   const environmentOf = (unit: Unit) => {
     if (unit === privacy) {
       return { ...ownerEnvironment, ONTOS_GATEWAY_MODULE_API_KEY: privacyModule.secret };
-    }
-    if (unit === partyRegistry) {
-      return { ...ownerEnvironment, PARTY_REGISTRY_DATABASE_URL: consent.partyDatabaseUrl };
     }
     if (unit === edge) {
       return {
@@ -1277,7 +1166,6 @@ export const makeWorld = Effect.fn(function* makeWorld(
     customer,
     customerInvocations,
     customerModule,
-    directWorkload,
     edgeModule,
     edgeOrigin,
     foreignShop,

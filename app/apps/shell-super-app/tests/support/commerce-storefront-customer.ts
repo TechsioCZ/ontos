@@ -184,10 +184,9 @@ export const seedRetailProfile = Effect.fn(function* seedRetailProfile(
   scope: { readonly legalEntityId: string; readonly tenantId: string },
   actorPrincipalId: string,
   customer?: { readonly authBindingId: string; readonly principalId: string },
-  /** A Party the suite made in Party Registry; otherwise a reference of its own that no Party stands behind. */
-  partyId: string = randomUUID(),
 ) {
   const { legalEntityId, tenantId } = scope;
+  const partyId = randomUUID();
   const [ensured] = yield* ownerRoutine(
     accessCase,
     scope,

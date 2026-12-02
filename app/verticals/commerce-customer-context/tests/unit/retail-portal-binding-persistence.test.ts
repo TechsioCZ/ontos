@@ -248,17 +248,14 @@ const context = { actionInvocationId: invocationId, scope: { legalEntityId, tena
 const accessCall = (roleKey: string, revision: number) =>
   `${roleKey}:${customer}:${legalEntityId}:commerce.customer-context.retail-portal-binding:${bindingId}:${String(revision)}`;
 const retailRole = 'commerce.customer-context.retail-customer';
-const consentRole = 'privacy.core.consent-subject';
 const pricingRole = 'commerce.pricing.customer';
-/** One activation stands for all three roles; a grant writes the Retail role first, a revocation ends it last. */
+/** One activation stands for both roles; a grant writes the Retail role first, a revocation ends it last. */
 const granted = (revision: number) => [
   `grant:${accessCall(retailRole, revision)}`,
-  `grant:${accessCall(consentRole, revision)}`,
   `grant:${accessCall(pricingRole, revision)}`,
 ];
 const ended = (revision: number) => [
   `revoke:${accessCall(pricingRole, revision)}`,
-  `revoke:${accessCall(consentRole, revision)}`,
   `revoke:${accessCall(retailRole, revision)}`,
 ];
 
@@ -368,13 +365,13 @@ describe('Retail Portal binding persistence', () => {
     }),
   );
 
-  it.effect('binds without the Consent Subject role where no release carries it, and fails on any other refusal', () =>
-    Effect.gen(function* consentRoleRelease() {
+  it.effect('binds without the Pricing customer role where no release carries it, and fails on any other refusal', () =>
+    Effect.gen(function* pricingRoleRelease() {
       const { transaction } = transactionWith({
         mutate_retail_portal_binding: [bindingRow('BINDING_ACTIVATED', 1)],
       });
       const bindWith = (failure: AccessPortalError) => {
-        const portal = recordingPortalAccess(failure, consentRole);
+        const portal = recordingPortalAccess(failure, pricingRole);
         return profilePersistenceServicesForTransaction(transaction, customerScope, {
           portalAccess: portal.portalAccess,
         })
@@ -386,7 +383,7 @@ describe('Retail Portal binding persistence', () => {
       };
 
       const unreleased = yield* bindWith(
-        new AccessPortalError({ code: 'access_portal_role_unreleased', reason: 'Privacy is not released' }),
+        new AccessPortalError({ code: 'access_portal_role_unreleased', reason: 'Pricing is not released' }),
       );
       expect(Result.isSuccess(unreleased.result)).toBe(true);
       expect(unreleased.calls).toEqual(granted(1));

@@ -25,8 +25,6 @@ import { MeChannelApi } from '../../src/me.ts';
 import { ProductsChannelApi } from '../../src/products.ts';
 import { RetailAddressBookChannelApi } from '../../src/retail-address-book.ts';
 import { RetailChangeResolutionChannelApi } from '../../src/retail-change-resolution.ts';
-import { RetailConsentChannelApi } from '../../src/retail-consent.ts';
-import { RetailConsentsChannelApi } from '../../src/retail-consents.ts';
 import { RetailPaymentTermsChannelApi } from '../../src/retail-payment-terms.ts';
 import { RetailProductPriceChannelApi } from '../../src/retail-product-price.ts';
 import { RetailProfileChannelApi } from '../../src/retail-profile.ts';
@@ -49,8 +47,6 @@ const api = HttpApi.make('StorefrontExamples')
   .addHttpApi(ProductsChannelApi)
   .addHttpApi(RetailAddressBookChannelApi)
   .addHttpApi(RetailChangeResolutionChannelApi)
-  .addHttpApi(RetailConsentChannelApi)
-  .addHttpApi(RetailConsentsChannelApi)
   .addHttpApi(RetailPaymentTermsChannelApi)
   .addHttpApi(RetailProductPriceChannelApi)
   .addHttpApi(RetailProfileChannelApi);

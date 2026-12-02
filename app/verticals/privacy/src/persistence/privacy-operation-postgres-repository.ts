@@ -380,7 +380,6 @@ const dsrTaskEquivalent = Schema.toEquivalence(DsrOwnerTaskSchema);
 const deliveryEvidenceEquivalent = Schema.toEquivalence(DsrDeliveryEvidenceSchema);
 const temporaryExportEquivalent = Schema.toEquivalence(TemporaryDsrExportSchema);
 const DSR_DELIVERY_EVIDENCE_LABEL = 'DSR Delivery Evidence';
-const CONSENT_DECISION_LABEL = 'Consent Decision';
 
 const latestRecordsByRef = <
   Row extends { readonly record: StoredPrivacyRecord; readonly recordedAt: Date; readonly ref: string },
@@ -638,67 +637,6 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
       rows.map(({ record }) => record),
       'Privacy Subject',
     );
-  });
-
-  const listCurrentConsentsByParty: PrivacyOperationRepositoryService['listCurrentConsentsByParty'] = Effect.fn(
-    'PrivacyOperationPostgresRepository.listCurrentConsentsByParty',
-  )(function* listCurrentConsentsByPartyEffect(tenantId, legalEntityId, partyResourceId) {
-    yield* assertScope(tenantId, legalEntityId);
-    const rows = yield* transaction
-      .select({
-        privacySubjectId: consentScopeBindings.privacySubjectId,
-        record: consentDecisions.decisionRecord,
-        scopeRef: consentScopeBindings.scopeRef,
-      })
-      .from(privacySubjects)
-      .innerJoin(
-        consentScopeBindings,
-        and(
-          eq(consentScopeBindings.tenantId, privacySubjects.tenantId),
-          eq(consentScopeBindings.legalEntityId, privacySubjects.legalEntityId),
-          eq(consentScopeBindings.privacySubjectId, privacySubjects.privacySubjectId),
-        ),
-      )
-      .innerJoin(
-        consentDecisions,
-        and(
-          eq(consentDecisions.tenantId, consentScopeBindings.tenantId),
-          eq(consentDecisions.legalEntityId, consentScopeBindings.legalEntityId),
-          eq(consentDecisions.scopeRef, consentScopeBindings.scopeRef),
-        ),
-      )
-      .where(
-        and(
-          eq(privacySubjects.tenantId, tenantId),
-          eq(privacySubjects.legalEntityId, legalEntityId),
-          eq(privacySubjects.subjectKind, 'DATA_SUBJECT'),
-          sql`${privacySubjects.subjectRecord}->'subject'->'partyRef'->>'resourceId' = ${partyResourceId}`,
-        ),
-      )
-      .orderBy(asc(consentScopeBindings.scopeRef), asc(consentDecisions.effectiveAt), asc(consentDecisions.recordedAt))
-      .pipe(Effect.mapError((cause) => persistenceFailure('Party Consent history could not be loaded', cause)));
-    const decisions = yield* decodeAll(
-      ConsentDecisionSchema,
-      rows.map(({ record }) => record),
-      CONSENT_DECISION_LABEL,
-    );
-    const histories = new Map<string, { readonly decisions: ConsentDecision[]; foreign: boolean }>();
-    for (const [index, { privacySubjectId, scopeRef }] of rows.entries()) {
-      const decision = decisions[index];
-      if (decision !== undefined) {
-        const history = histories.get(scopeRef) ?? { decisions: [], foreign: false };
-        history.decisions.push(decision);
-        // A decision of another Subject than the one bound to the scope leaves nothing to claim about it.
-        history.foreign ||= decision.scope.privacySubjectRef.resourceId !== privacySubjectId;
-        histories.set(scopeRef, history);
-      }
-    }
-    return [...histories].map(([scopeRef, history]) => ({
-      resolution: history.foreign
-        ? { decisions: history.decisions, outcome: 'CONFLICT' as const, reason: 'SUBJECT_BINDING_CONFLICT' as const }
-        : resolveCurrentConsent(history.decisions),
-      scopeRef,
-    }));
   });
 
   const listResponsibilities: PrivacyOperationRepositoryService['listResponsibilities'] = Effect.fn(
@@ -1148,7 +1086,7 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
       return yield* decodeAll(
         ConsentDecisionSchema,
         rows.map(({ record }) => record),
-        CONSENT_DECISION_LABEL,
+        'Consent Decision',
       );
     },
   );
@@ -2380,7 +2318,6 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
     ),
     listApplicabilityDecisions,
     listApplicabilityPolicies,
-    listCurrentConsentsByParty,
     listDsrCases,
     listDsrWorkflow,
     listLegalBasisAssignments,
@@ -2520,7 +2457,7 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
           .pipe(Effect.mapError((cause) => persistenceFailure('Consent replay could not be resolved', cause)));
         const replay = replayRows.at(0);
         if (replay !== undefined) {
-          const previous = yield* decode(ConsentDecisionSchema, replay.record, CONSENT_DECISION_LABEL);
+          const previous = yield* decode(ConsentDecisionSchema, replay.record, 'Consent Decision');
           return consentEquivalent(previous, decision)
             ? previous
             : yield* conflict('Consent Action invocation was replayed with a different decision');

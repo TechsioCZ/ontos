@@ -19,7 +19,6 @@ import { AdmitCustomerGroupMembershipSnapshotActionApi } from './apis/admit-cust
 import { ApplyCustomerGroupMembershipSourceActionApi } from './apis/apply-customer-group-membership-source-action.ts';
 import { ArchiveCustomerGroupActionApi } from './apis/archive-customer-group-action.ts';
 import { ArchiveCustomerProfileActionApi } from './apis/archive-customer-profile-action.ts';
-import { AssignConsentPortalRolesActionApi } from './apis/assign-consent-portal-roles-action.ts';
 import { AssignCounterpartyPriceGroupActionApi } from './apis/assign-counterparty-price-group-action.ts';
 import { AssignCustomerGroupActionApi } from './apis/assign-customer-group-action.ts';
 import { AssignCustomerPriceGroupActionApi } from './apis/assign-customer-price-group-action.ts';
@@ -221,7 +220,6 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof ApplyCustomerGroupMembershipSourceActionApi
   | typeof ArchiveCustomerGroupActionApi
   | typeof ArchiveCustomerProfileActionApi
-  | typeof AssignConsentPortalRolesActionApi
   | typeof AssignCounterpartyPriceGroupActionApi
   | typeof AssignCustomerGroupActionApi
   | typeof AssignCustomerPriceGroupActionApi
@@ -388,7 +386,6 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(ApplyCustomerGroupMembershipSourceActionApi)
   .addHttpApi(ArchiveCustomerGroupActionApi)
   .addHttpApi(ArchiveCustomerProfileActionApi)
-  .addHttpApi(AssignConsentPortalRolesActionApi)
   .addHttpApi(AssignCounterpartyPriceGroupActionApi)
   .addHttpApi(AssignCustomerGroupActionApi)
   .addHttpApi(AssignCustomerPriceGroupActionApi)

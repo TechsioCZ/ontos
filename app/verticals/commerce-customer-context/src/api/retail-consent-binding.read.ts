@@ -25,12 +25,6 @@ const retailConsentBindingEntrypoint = defineTenantModuleEntrypoint({
  */
 export const retailConsentBindingRead = defineRead(
   {
-    accessActor: {
-      callers: ['privacy'],
-      // `rights`: a relayed customer needs its own capability and the owner rule below, as in a direct call.
-      reason: "Privacy verifies the requester's own binding and Consent Permission before it serves Consent",
-      subject: 'rights',
-    },
     accessDeclaration: {
       key: 'commerce.customer-context.retail-consent-binding.read',
       kind: 'read',

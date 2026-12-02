@@ -2208,144 +2208,6 @@
         }
       ]
     },
-    "retail-consents.list": {
-      "availability": "PUBLISHED",
-      "exchanges": [
-        {
-          "request": {
-            "method": "GET",
-            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/consents",
-            "headers": {
-              "ontos-channel": "B2C",
-              "x-correlation-id": "example-correlation-1"
-            },
-            "query": {
-              "scopeRef": [
-                "example-scope-1",
-                "example-scope-2"
-              ]
-            }
-          },
-          "response": {
-            "status": 200,
-            "body": {
-              "consents": [
-                {
-                  "decisionId": "example-decision-1",
-                  "effectiveAt": "2026-01-01T00:00:00.000Z",
-                  "materialDimensions": [
-                    {
-                      "kind": "channel",
-                      "value": "email"
-                    }
-                  ],
-                  "purposeMeaning": "Example product news",
-                  "scopeRef": "example-scope-1",
-                  "state": "GRANTED"
-                },
-                {
-                  "scopeRef": "example-scope-2",
-                  "state": "UNRESOLVED"
-                }
-              ]
-            }
-          }
-        },
-        {
-          "request": {
-            "method": "GET",
-            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/consents",
-            "headers": {
-              "ontos-channel": "B2C",
-              "x-correlation-id": "example-correlation-1"
-            }
-          },
-          "response": {
-            "status": 429,
-            "body": {
-              "_tag": "StorefrontRetryableRateLimitedProblem",
-              "detail": "Bylo odesláno příliš mnoho požadavků. Zkuste to později.",
-              "status": 429,
-              "title": "request limit exceeded",
-              "type": "https://ontos.dev/problems/commerce-storefront/request-limit-exceeded",
-              "retryable": true,
-              "code": "REQUEST_LIMIT_EXCEEDED",
-              "correlationId": "example-correlation-1",
-              "messageKey": "storefront.request.limitExceeded",
-              "severity": "error"
-            }
-          }
-        }
-      ]
-    },
-    "retail-consent.withdraw": {
-      "availability": "PUBLISHED",
-      "exchanges": [
-        {
-          "request": {
-            "method": "POST",
-            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/consents/withdrawal",
-            "headers": {
-              "ontos-channel": "B2C",
-              "x-correlation-id": "example-correlation-1",
-              "idempotency-key": "example-intent-1"
-            },
-            "body": {
-              "expectedDecisionId": "example-decision-1",
-              "scopeRef": "example-scope-1"
-            }
-          },
-          "response": {
-            "status": 200,
-            "body": {
-              "consent": {
-                "decisionId": "example-decision-2",
-                "effectiveAt": "2026-01-01T00:00:00.000Z",
-                "materialDimensions": [
-                  {
-                    "kind": "channel",
-                    "value": "email"
-                  }
-                ],
-                "purposeMeaning": "Example product news",
-                "scopeRef": "example-scope-1",
-                "state": "WITHDRAWN"
-              },
-              "outcome": "WITHDRAWN"
-            }
-          }
-        },
-        {
-          "request": {
-            "method": "POST",
-            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/consents/withdrawal",
-            "headers": {
-              "ontos-channel": "B2C",
-              "x-correlation-id": "example-correlation-1",
-              "idempotency-key": "example-intent-1"
-            },
-            "body": {
-              "expectedDecisionId": "example-decision-1",
-              "scopeRef": "example-scope-1"
-            }
-          },
-          "response": {
-            "status": 422,
-            "body": {
-              "_tag": "StorefrontIneligibleProblem",
-              "detail": "Tento souhlas se nepodařilo změnit. Zkontrolujte jeho aktuální stav.",
-              "status": 422,
-              "title": "consent update rejected",
-              "type": "https://ontos.dev/problems/commerce-storefront/consent-update-rejected",
-              "code": "CONSENT_UPDATE_REJECTED",
-              "correlationId": "example-correlation-1",
-              "messageKey": "storefront.consent.updateRejected",
-              "severity": "error"
-            }
-          }
-        }
-      ]
-    },
     "retail-change-resolution.resolve": {
       "availability": "PUBLISHED",
       "exchanges": [
@@ -2359,10 +2221,9 @@
             },
             "body": {
               "change": {
-                "operation": "withdraw-consent",
+                "operation": "clear-default-billing",
                 "request": {
-                  "expectedDecisionId": "example-decision-1",
-                  "scopeRef": "example-scope-1"
+                  "expectedDefaultsRevision": 1
                 }
               },
               "idempotencyKey": "example-intent-1"
@@ -2387,10 +2248,9 @@
             },
             "body": {
               "change": {
-                "operation": "withdraw-consent",
+                "operation": "clear-default-billing",
                 "request": {
-                  "expectedDecisionId": "example-decision-1",
-                  "scopeRef": "example-scope-1"
+                  "expectedDefaultsRevision": 1
                 }
               },
               "idempotencyKey": "example-intent-1"
@@ -2415,10 +2275,9 @@
             },
             "body": {
               "change": {
-                "operation": "withdraw-consent",
+                "operation": "clear-default-billing",
                 "request": {
-                  "expectedDecisionId": "example-decision-1",
-                  "scopeRef": "example-scope-1"
+                  "expectedDefaultsRevision": 1
                 }
               },
               "idempotencyKey": "example-intent-1"

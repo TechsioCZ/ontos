@@ -13,31 +13,25 @@ import {
   RetailPortalProfileBindingSchema,
 } from '../resources/retail-portal-profile-binding.ts';
 
-/**
- * The profile the caller is bound to. A caller that already holds a Party states it, and the answer is then given
- * only if the profile belongs to that Party; a caller that does not yet know it leaves it out.
- */
+/** The profile the caller is bound to, and the Party the caller expects that profile to belong to. */
 export const RetailConsentBindingRequestSchema = Schema.Struct({
-  partyRef: Schema.optionalKey(PartyRefSchema),
+  partyRef: PartyRefSchema,
   profileRef: RetailCustomerProfileRefSchema,
 }).check(
   Schema.makeFilter(({ partyRef, profileRef }) =>
-    partyRef === undefined || partyRef.tenantId === profileRef.tenantId
-      ? undefined
-      : 'Party and profile references must share one Tenant',
+    partyRef.tenantId === profileRef.tenantId ? undefined : 'Party and profile references must share one Tenant',
   ),
 );
 export type RetailConsentBindingRequest = typeof RetailConsentBindingRequestSchema.Type;
 /**
- * The caller's own Active binding to that profile while it may manage Consent: the relation, its freshness and the
- * Party the profile belongs to, and no other profile or Permission data.
+ * The caller's own Active binding to that profile while it may manage Consent: the relation and its freshness,
+ * and no profile or Permission data.
  */
 export const RetailConsentBindingResponseSchema = Schema.Struct({
   bindingRef: RetailPortalProfileBindingRefSchema,
   bindingRevision: RetailPortalRevisionSchema,
   enrollmentEvidenceRef: ProfileBoundedKeySchema,
   freshness: DependencyFreshnessSchema,
-  partyRef: PartyRefSchema,
   principalRef: RetailPortalPrincipalRefSchema,
   profileRef: RetailCustomerProfileRefSchema,
   sellingLegalEntityRef: RetailPortalProfileBindingSchema.fields.sellingLegalEntityRef,

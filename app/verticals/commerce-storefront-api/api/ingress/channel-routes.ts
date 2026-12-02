@@ -47,8 +47,6 @@ const addressDetail = `${customerContext}.api.saved-address-detail`;
 const addressDefaults = `${customerContext}.api.saved-address-defaults`;
 const paymentTermEntitlements = `${customerContext}.api.customer-payment-term-entitlement-read`;
 const currentPaymentTerms = 'payment.term-catalog.api.current-payment-terms';
-const ownConsents = 'privacy.core.api.own-consents';
-const ownConsentWithdrawal = 'privacy.core.own-consent-withdraw';
 
 /**
  * The signed-in customer's current payment terms: Customer Context answers which terms the stated profile holds, as the
@@ -65,7 +63,6 @@ const paymentTermsRead = <const Channels extends ChannelRouteDeclaration['channe
  * change for that customer. Nothing is dispatched, and one request asks one owner.
  */
 const customerChangeCommit = `${customerContext}.api.customer-change-commit`;
-const ownChangeCommit = 'privacy.core.api.own-change-commit';
 const counterpartyChangeResolution = counterpartyRead(customerChangeCommit);
 
 const catalogProductPage = 'commerce.catalog.api.customer-product-page';
@@ -163,11 +160,8 @@ export const channelRoutes = {
     channels: retailOnly,
     form: 'customerRead',
     ownerAttempts: 2,
-    ownerCalls: [currentApplication, customerChangeCommit, ownChangeCommit],
+    ownerCalls: [currentApplication, customerChangeCommit],
   },
-  /** Privacy itself asks the profile and Party owners for the customer; the edge calls Privacy once. */
-  'retail-consent.withdraw': ownerCheckedRoute(retailOnly, 'customerAction', ownConsentWithdrawal),
-  'retail-consents.list': retailProfileRead(ownConsents),
   'retail-payment-terms.read': paymentTermsRead(retailOnly),
   /**
    * A signed-in Retail customer's display price (ADR-0035), only for a Product the public visibility already shows.

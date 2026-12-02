@@ -6855,32 +6855,6 @@
         },
         {
           "accessDeclaration": {
-            "key": "commerce.customer-context.consent-portal-roles.assign",
-            "kind": "admin",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "portal-access",
-              "level": "manage"
-            },
-            "risk": "critical",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.customer-context.assign-consent-portal-roles",
-            "moduleKey": "commerce.customer-context",
-            "role": "action",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
             "key": "commerce.customer-context.counterparty-access-administrator.bootstrap",
             "kind": "admin",
             "modes": [
@@ -10470,12 +10444,6 @@
             "moduleKey": "commerce.customer-context",
             "role": "api",
             "scope": "tenant"
-          },
-          "actor": {
-            "callers": [
-              "privacy"
-            ],
-            "subject": "rights"
           }
         },
         {
@@ -18546,40 +18514,6 @@
         },
         {
           "accessDeclaration": {
-            "key": "party.registry.person-party-evidence.read",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "person-party-evidence",
-              "level": "basic"
-            },
-            "risk": "sensitive",
-            "selectors": [
-              "all"
-            ]
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "read",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "party.registry.api.person-party-evidence",
-            "moduleKey": "party.registry",
-            "role": "api",
-            "scope": "tenant"
-          },
-          "actor": {
-            "callers": [
-              "privacy"
-            ],
-            "subject": "identity"
-          }
-        },
-        {
-          "accessDeclaration": {
             "key": "party.registry.privacy-measure.execute",
             "kind": "action",
             "modes": [
@@ -20825,85 +20759,6 @@
             "subjectWorkloads": [
               "privacy.core.organization-profile-ico-check"
             ]
-          }
-        },
-        {
-          "accessDeclaration": {
-            "key": "privacy.core.own-change-commit.read",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "consent",
-              "level": "basic"
-            },
-            "risk": "sensitive",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "read",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "privacy.core.api.own-change-commit",
-            "moduleKey": "privacy.core",
-            "role": "api",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "key": "privacy.core.own-consent.read",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "consent",
-              "level": "basic"
-            },
-            "risk": "sensitive",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "read",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "privacy.core.api.own-consents",
-            "moduleKey": "privacy.core",
-            "role": "api",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "key": "privacy.core.own-consent.withdraw",
-            "kind": "action",
-            "modes": [
-              "run",
-              "propose"
-            ],
-            "placement": {
-              "group": "consent",
-              "level": "manage"
-            },
-            "risk": "sensitive",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "privacy.core.own-consent-withdraw",
-            "moduleKey": "privacy.core",
-            "role": "action",
-            "scope": "tenant"
           }
         },
         {

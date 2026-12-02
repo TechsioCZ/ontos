@@ -58,7 +58,6 @@ const bodyOf = (routeKey: string, { addressId, id, principalId }: Targets) => {
   return new Map<string, Schema.JsonObject>([
     ['counterparty-access-change.grant', access],
     ['counterparty-access-change.revoke', access],
-    ['retail-consent.withdraw', { expectedDecisionId: id, scopeRef: `consent:${id}` }],
     ['counterparty-change-resolution.access', lookup('grant', access)],
     ['counterparty-change-resolution.profile', lookup('clear-default-billing', { expectedDefaultsRevision: 0 })],
     ['retail-change-resolution.resolve', lookup('clear-default-billing', { expectedDefaultsRevision: 0 })],
@@ -200,13 +199,12 @@ const businessFacts = Effect.fn(function* businessFacts(world: World) {
   const tables = yield* admin
     .unsafe(
       `select format('%I.%I', table_schema, table_name) as name from information_schema.tables
-       where table_schema in ('commerce_customer_context', 'privacy') and table_type = 'BASE TABLE'
+       where table_schema = 'commerce_customer_context' and table_type = 'BASE TABLE'
          and table_name <> 'gateway_assertion_redemptions' order by 1`,
     )
     .pipe(Effect.orDie);
   const names = tables.map((table) => Schema.decodeUnknownSync(TableSchema)(table).name);
   expect(names).toContain('commerce_customer_context.saved_addresses');
-  expect(names).toContain('privacy.consent_decisions');
   const digests = names.map(
     (name) =>
       `select '${name}' as name, md5(coalesce(string_agg(t::text, ';' order by t::text), '')) as digest from ${name} t`,
@@ -328,7 +326,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
                   makeInstalledModuleCatalogLoader,
                   makeShellAuthenticationApiRuntime,
                 },
-                { consentOwners: true, customerDelegation: true, paymentTerms: true, routeDeadlineMillis: 60_000 },
+                { customerDelegation: true, paymentTerms: true, routeDeadlineMillis: 60_000 },
               );
               yield* refusesEveryPublishedRoute(world);
             }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),

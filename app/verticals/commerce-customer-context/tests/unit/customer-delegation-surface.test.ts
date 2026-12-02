@@ -9,13 +9,9 @@ import {
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
 
 /*
- * The Shell can delegate a signed-in shop customer from Privacy to this module. A delegated context is addressed to
- * the module, not to one operation, so every operation admitting `privacy` can be asked with it. `rights` still asks
- * the customer's own Permission; `identity` asks none, and the operation itself must tell whose record is whose.
- * A change to this list changes what a customer can reach, and needs the security review of that delegation.
- *
- * `source-profile-subject` admits `identity` for Privacy's staff and job callers and refuses a customer itself
- * (`source-profile-subject-caller.test.ts`).
+ * The Shell can delegate a signed-in shop customer from Pricing to this module. A delegated context is addressed to the
+ * module, not to one operation, so every operation admitting `pricing` can be asked with it. A change to this list
+ * changes what a customer can reach, and needs the security review of that delegation.
  */
 const decodeActorOperation = Schema.decodeUnknownOption(
   Schema.Struct({
@@ -24,7 +20,7 @@ const decodeActorOperation = Schema.decodeUnknownOption(
   }),
 );
 
-const admittedFor = (caller: 'pricing' | 'privacy') =>
+const admittedFor = (caller: 'pricing') =>
   [
     ...getVerticalRuntimeActions(commerceCustomerContextRegistration),
     ...getVerticalRuntimeReads(commerceCustomerContextRegistration),
@@ -38,16 +34,8 @@ const admittedFor = (caller: 'pricing' | 'privacy') =>
     )
     .toSorted((left, right) => left.localeCompare(right));
 
-it('admits delegated Privacy calls to exactly the reviewed operations', () => {
-  expect(admittedFor('privacy')).toStrictEqual([
-    'identity commerce.customer-context.api.source-profile-subject',
-    'rights commerce.customer-context.api.customer-profile-organization-ico-facts',
-    'rights commerce.customer-context.api.retail-consent-binding',
-  ]);
-});
-
 /*
- * Pricing is the second reviewed source (ADR-0035). Purchase Context verification answers a context bound to the
+ * Pricing is the reviewed source (ADR-0035). Purchase Context verification answers a context bound to the
  * calling Principal; the Price Group resolution refuses a relayed customer any profile but their own; the proposal
  * basis completion binds the basis to its buyer. The `purchase-proposal-basis` Read, which also admits `pricing`, is
  * served outside this registration and binds every basis to its buyer too.

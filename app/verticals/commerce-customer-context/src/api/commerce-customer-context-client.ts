@@ -21,7 +21,6 @@ export * from './admit-customer-group-membership-snapshot-action-client.ts';
 export * from './apply-customer-group-membership-source-action-client.ts';
 export * from './archive-customer-group-action-client.ts';
 export * from './archive-customer-profile-action-client.ts';
-export * from './assign-consent-portal-roles-action-client.ts';
 export * from './assign-counterparty-price-group-action-client.ts';
 export * from './assign-customer-group-action-client.ts';
 export * from './assign-customer-price-group-action-client.ts';

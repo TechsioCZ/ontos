@@ -123,7 +123,6 @@ const binding = {
   bindingRevision: 2,
   enrollmentEvidenceRef: 'enrollment:original',
   freshness: freshness('commerce.customer-context', '2'),
-  partyRef,
   principalRef: {
     moduleId: 'core.identity',
     resourceId: principalId,

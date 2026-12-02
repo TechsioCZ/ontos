@@ -158,8 +158,6 @@ export * from './legacy-ico-inventory-client.ts';
 
 export * from './party-source-effect-receipt-client.ts';
 
-export * from './person-party-evidence-client.ts';
-
 export * from './counterparty-migration-correlation-client.ts';
 
 export * from './source-person-admission-client.ts';

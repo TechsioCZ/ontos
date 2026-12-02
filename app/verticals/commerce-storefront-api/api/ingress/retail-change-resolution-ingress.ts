@@ -7,9 +7,8 @@ import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
 import { Effect } from 'effect';
 
 import { commerceStorefrontApiApi } from '../../shared/api.ts';
-import { addressChangeLookup, askCustomerContext, askPrivacy } from './change-resolution-owner.ts';
+import { addressChangeLookup, askCustomerContext } from './change-resolution-owner.ts';
 import { customerRead, storefrontChannelBoundaryLive } from './channel-gateway.ts';
-import { withdrawalPayload } from './retail-consent-owner.ts';
 import { retailAddressBookProfile } from './retail-projection.ts';
 import type { AddressBookScope } from './retail-projection.ts';
 
@@ -24,7 +23,7 @@ export const retailChangeResolutionChannelEntrypoint = defineTenantModuleEntrypo
 const profileOf = (scope: AddressBookScope, { profileId }: { readonly profileId: string }) =>
   retailAddressBookProfile(scope, profileId);
 
-/** A Consent withdrawal is Privacy's; every other change of a Retail profile is Customer Context's. */
+/** Every change of a Retail profile is Customer Context's. */
 export const answerResolve = Effect.fn('RetailChangeResolutionIngress.resolve')(function* resolveRetailChange(
   {
     params,
@@ -36,12 +35,6 @@ export const answerResolve = Effect.fn('RetailChangeResolutionIngress.resolve')(
   channel: StorefrontCustomerChannelContext,
 ) {
   const { change, idempotencyKey } = payload;
-  if (change.operation === 'withdraw-consent') {
-    return yield* askPrivacy(channel, idempotencyKey, {
-      action: 'own-consent-withdraw',
-      payload: withdrawalPayload({ params, payload: change.request }),
-    });
-  }
   return yield* askCustomerContext(channel, idempotencyKey, addressChangeLookup(profileOf, channel, params, change));
 });
 

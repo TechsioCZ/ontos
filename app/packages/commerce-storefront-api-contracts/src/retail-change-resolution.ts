@@ -11,18 +11,11 @@ import {
 } from './change-resolution.ts';
 import { storefrontProblemSchemas } from './problems.ts';
 import { StorefrontSelectorSchema } from './retail-address.ts';
-import { StorefrontRetailConsentWithdrawRequestSchema } from './retail-consent.ts';
 
 const StorefrontRetailChangeResolutionResolveParamsSchema = Schema.Struct({ profileId: StorefrontSelectorSchema });
-/** A change of this Retail profile: its saved addresses, their defaults, or a Consent withdrawal. */
+/** A change of this Retail profile: its saved addresses and their defaults. */
 export const StorefrontRetailChangeResolutionResolveRequestSchema = storefrontChangeResolutionRequest(
-  Schema.Union([
-    ...storefrontAddressChanges,
-    Schema.Struct({
-      operation: Schema.Literal('withdraw-consent'),
-      request: StorefrontRetailConsentWithdrawRequestSchema,
-    }),
-  ]),
+  Schema.Union(storefrontAddressChanges),
 );
 export type StorefrontRetailChangeResolutionResolveRequest =
   typeof StorefrontRetailChangeResolutionResolveRequestSchema.Type;

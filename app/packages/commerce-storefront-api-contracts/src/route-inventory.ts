@@ -276,25 +276,6 @@ const paymentTermsRead = <
   return { ...owned, ownerOperations: [...owned.ownerOperations, 'payment.term-catalog.api.current-payment-terms'] };
 };
 
-/** The withdrawal names no saved record: one refusal covers every scope that cannot be withdrawn. */
-const consentWithdrawalCodes = [
-  ...customerBoundaryCodes,
-  'ACTION_ALREADY_COMMITTED',
-  'ACTION_APPROVAL_REQUIRED',
-  'ACTION_AUTHENTICATION_REQUIRED',
-  'ACTION_COMMIT_UNCONFIRMED',
-  'ACTION_IDEMPOTENCY_CONFLICT',
-  'ACTION_IDEMPOTENCY_KEY_REQUIRED',
-  'ACTION_INVALID_INPUT',
-  'ACTION_PERMISSION_DENIED',
-  'ACTION_REVISION_CONFLICT',
-  'ACTION_SERVICE_UNAVAILABLE',
-  'CONSENT_UPDATE_REJECTED',
-] as const satisfies readonly StorefrontProblemCode[];
-
-const ownConsentPermission = (capability: string) =>
-  `privacy.core.own-consent.${capability}; Privacy then asks Customer Context for the customer’s own Active binding with Retail grant retail.consent.manage on the profile, and Party Registry whether its Party is a current person`;
-
 /** What happened to a change already sent; the owner alone finds it, and nothing is sent to an Action. */
 const changeResolutionRoute = <
   const RouteKey extends string,
@@ -312,7 +293,7 @@ const changeResolutionRoute = <
   ownerOperations: entry.ownerOperations,
   path: entry.path,
   permission:
-    'the portal role’s change lookup capability (commerce.customer-context.customer-change-commit.read, privacy.core.own-change-commit.read); the signed-in customer’s own invocation only (same Tenant, company, Principal, Action and content), also after the change’s own Permission was revoked',
+    'the portal role’s change lookup capability (commerce.customer-context.customer-change-commit.read); the signed-in customer’s own invocation only (same Tenant, company, Principal, Action and content), also after the change’s own Permission was revoked',
   purpose:
     'States whether a change sent under an Idempotency-Key is committed, still open or rejected. The caller states the change again; anything else under that key answers like not found. Only an open change may be sent again.',
   requestFields: entry.requestFields,
@@ -733,41 +714,9 @@ export const storefrontRouteInventory = {
       responseFields: ['counterpartyId', ...paymentTermsFields],
       routeKey: 'counterparty-payment-terms.read',
     }),
-    {
-      ...retail,
-      errorCodes: [...customerReadCodes].toSorted(),
-      method: 'GET',
-      ownerOperations: [CURRENT_APPLICATION, 'privacy.core.api.own-consents'],
-      path: '/storefront/v1/retail-profiles/:profileId/consents',
-      permission: ownConsentPermission('read'),
-      purpose:
-        'The Current Consent of the signed-in customer behind their own Retail profile. A requested scope that is not theirs is left out like an unknown one. No Subject, Party or evidence is published.',
-      requestFields: ['profileId', 'scopeRef'],
-      requestHeaders: customerRequestHeaders,
-      responseFields: ['consents'],
-      routeKey: 'retail-consents.list',
-    },
-    {
-      ...retail,
-      errorCodes: [...consentWithdrawalCodes].toSorted(),
-      method: 'POST',
-      ownerOperations: [CURRENT_APPLICATION, 'privacy.core.own-consent-withdraw'],
-      path: '/storefront/v1/retail-profiles/:profileId/consents/withdrawal',
-      permission: ownConsentPermission('withdraw'),
-      purpose:
-        'Withdraws exactly one granted Consent scope of the signed-in customer, named with the decision they saw. A foreign, unknown, changed or not withdrawable scope answers one refusal. It grants nothing.',
-      requestFields: ['expectedDecisionId', 'profileId', 'scopeRef'],
-      requestHeaders: [...customerRequestHeaders, 'idempotency-key'],
-      responseFields: ['consent', 'outcome'],
-      routeKey: 'retail-consent.withdraw',
-    },
     changeResolutionRoute({
       audience: retail,
-      ownerOperations: [
-        CURRENT_APPLICATION,
-        `${CUSTOMER_CONTEXT}.api.customer-change-commit`,
-        'privacy.core.api.own-change-commit',
-      ],
+      ownerOperations: [CURRENT_APPLICATION, `${CUSTOMER_CONTEXT}.api.customer-change-commit`],
       path: '/storefront/v1/retail-profiles/:profileId/change-resolutions',
       requestFields: ['change', 'idempotencyKey', 'profileId'],
       routeKey: 'retail-change-resolution.resolve',

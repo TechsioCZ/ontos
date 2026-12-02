@@ -4,13 +4,11 @@ import type { AddressBookProfileView } from '@app/commerce-customer-context-cont
 import type { StorefrontCustomerChannelContext } from '@app/commerce-storefront-api-contracts/channel-request';
 import type { StorefrontChangeResolutionResponse } from '@app/commerce-storefront-api-contracts/change-resolution';
 import type { StorefrontCounterpartyChangeResolutionProfileRequest } from '@app/commerce-storefront-api-contracts/counterparty-change-resolution';
-import type { OwnChangeLookup } from '@app/privacy-contracts/own-consent';
-import { ownChangeCommitClient } from '@app/privacy-contracts/own-consent/client';
 import { Effect, Match } from 'effect';
 
 import { addressBookPayloads } from './address-book-changes.ts';
 import { callCustomerOwner } from './channel-gateway.ts';
-import { customerOwnerRequest, retailOwnerRequest } from './retail-owner.ts';
+import { retailOwnerRequest } from './retail-owner.ts';
 import type { AddressBookScope } from './retail-projection.ts';
 
 /*
@@ -85,21 +83,6 @@ export const askCustomerContext = Effect.fn('ChangeResolution.customerContext')(
     channel,
     customerChangeCommitClient(owner).pipe(
       Effect.flatMap((client) => client.customerChangeCommit.execute({ payload: { change: lookup, idempotencyKey } })),
-    ),
-  );
-  return answer(commit);
-});
-
-export const askPrivacy = Effect.fn('ChangeResolution.privacy')(function* askPrivacyOwner(
-  channel: StorefrontCustomerChannelContext,
-  idempotencyKey: string,
-  lookup: OwnChangeLookup,
-) {
-  const owner = yield* customerOwnerRequest(channel, 'privacy');
-  const commit = yield* callCustomerOwner(
-    channel,
-    ownChangeCommitClient(owner).pipe(
-      Effect.flatMap((client) => client.ownChangeCommit.execute({ payload: { change: lookup, idempotencyKey } })),
     ),
   );
   return answer(commit);

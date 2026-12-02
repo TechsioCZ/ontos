@@ -15,7 +15,6 @@ import {
   DatabaseConfigLive,
   makeReadRuntimeLive,
   TenantModuleStateServiceLive,
-  ActionCommitLookupLive,
 } from '@app/core-runtime';
 import type { ActionRuntime, GatewayAssertionRedemptionService, ReadRuntime } from '@app/core-runtime';
 import {
@@ -76,9 +75,6 @@ import { noticeVersionsReadApiLive } from './notice-versions-read-server.ts';
 import { organizationBusinessApplicabilityReadApiLive } from './organization-business-applicability-read-server.ts';
 import { organizationIcoApplicabilityReadApiLive } from './organization-ico-applicability-read-server.ts';
 import { organizationProfileIcoApplicabilityReadApiLive } from './organization-profile-ico-applicability-read-server.ts';
-import { ownChangeCommitReadApiLive } from './own-change-commit-read-server.ts';
-import { ownConsentsReadApiLive } from './own-consents-read-server.ts';
-import { ownConsentWithdrawActionApiLive } from './own-consent-withdraw-action-server.ts';
 import { ownerInventoryReadApiLive } from './owner-inventory-read-server.ts';
 import { preVerificationBindingsReadApiLive } from './pre-verification-bindings-read-server.ts';
 import { preVerificationEligibilityReadApiLive } from './pre-verification-eligibility-read-server.ts';
@@ -135,7 +131,6 @@ import { DsrVerificationAuthorityUnavailableLive } from '../src/actions/record-d
 import { NoticeChannelDeliveryAuthorityUnavailableLive } from '../src/actions/record-notice-provision.action.ts';
 import { PrivacyNoticePresentationUnavailableLive } from '../src/services/privacy-notice-presentation.service.ts';
 import { CommerceCustomerContextNoticeSubjectAuthorityUnavailableLive } from '../src/integrations/commerce-customer-context/commerce-customer-context-notice-subject-authority.service.ts';
-import { OwnConsentAuthorityLive } from '../src/integrations/commerce-customer-context/own-consent-authority.service.ts';
 import { DsrDeliveryAccessAuthorityUnavailableLive } from '../src/actions/dsr-delivery-access-authority.ts';
 import { ProcessingInterventionAuthorityUnavailableLive } from '../src/actions/processing-intervention-authority.ts';
 
@@ -209,11 +204,6 @@ const moduleEntrypointGatewayLive = ModuleEntrypointGatewayLive.pipe(Layer.provi
 const privacySubjectPartyOwnerLive = PrivacySubjectPartyOwnerLive.pipe(
   Layer.provide(PrivacySubjectPartyCredentialsLive.pipe(Layer.provide(nodeCryptoLayer))),
 );
-/**
- * A storefront customer's own Consent, and nothing else, may reach the profile and Party owners for the requester.
- * The wider Consent Self-Service authority stays unavailable.
- */
-const ownConsentAuthorityLive = OwnConsentAuthorityLive.pipe(Layer.provide(nodeCryptoLayer));
 /** The module route's fetch client: no cache, no redirect, so the delegated credential reaches only the named provider. */
 const moduleCallHttpClientLive = FetchHttpClient.layer.pipe(
   Layer.provide(Layer.succeed(FetchHttpClient.RequestInit, { cache: 'no-store', redirect: 'manual' })),
@@ -233,20 +223,12 @@ const productionReadRuntimeLive = makeReadRuntimeLive(ultramodernDeliveryUnit, p
     Layer.mergeAll(
       PrivacyApplicabilityBusinessFactAuthorityLive.pipe(Layer.provide(nodeCryptoLayer)),
       privacySubjectPartyOwnerLive,
-      ownConsentAuthorityLive,
       PrivacyNoticePresentationUnavailableLive,
       CommerceCustomerContextNoticeSubjectAuthorityUnavailableLive,
     ),
   ),
   Layer.provide(activeApplicationCompositionLive),
   Layer.provide(ModuleCallRouteLive.pipe(Layer.provide(Layer.mergeAll(nodeCryptoLayer, moduleCallHttpClientLive)))),
-  // Reads the caller's own invocation for the customer's change lookup Read; it needs persistence only.
-  Layer.provideMerge(
-    ActionCommitLookupLive.pipe(
-      Layer.provide(Layer.mergeAll(CorePersistenceLive, ActionRepositoryLive)),
-      Layer.provide(Layer.mergeAll(DatabaseConfigLive, nodeCryptoLayer)),
-    ),
-  ),
 );
 
 const privacyActionAuthorityUnavailableLive = Layer.mergeAll(
@@ -273,7 +255,6 @@ const privacyActionAuthorityUnavailableLive = Layer.mergeAll(
   CommerceCustomerContextNoticeSubjectAuthorityUnavailableLive,
   ProcessingInterventionAuthorityUnavailableLive,
   privacySubjectPartyOwnerLive,
-  ownConsentAuthorityLive,
 );
 
 const productionActionRuntimeLive = makeActionRuntimeLive(ultramodernDeliveryUnit, privacyRegistration).pipe(
@@ -353,9 +334,6 @@ export const makePrivacyApiRuntime = (
     organizationBusinessApplicabilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     organizationIcoApplicabilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     organizationProfileIcoApplicabilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
-    ownChangeCommitReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
-    ownConsentsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
-    ownConsentWithdrawActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     ownerInventoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     preVerificationBindingsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     preVerificationEligibilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

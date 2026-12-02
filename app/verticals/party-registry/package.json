@@ -47,8 +47,6 @@
     "./apis/counterparty-migration-correlation/client": "./src/api/counterparty-migration-correlation-client.ts",
     "./apis/party-source-effect-receipt": "./shared/apis/party-source-effect-receipt.ts",
     "./apis/party-source-effect-receipt/client": "./src/api/party-source-effect-receipt-client.ts",
-    "./apis/person-party-evidence": "./shared/apis/person-party-evidence.ts",
-    "./apis/person-party-evidence/client": "./src/api/person-party-evidence-client.ts",
     "./apis/source-person-admission": "./shared/apis/source-person-admission.ts",
     "./apis/source-person-admission/client": "./src/api/source-person-admission-client.ts",
     "./apis/source-party-search": "./shared/apis/source-party-search.ts",

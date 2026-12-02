@@ -6,8 +6,7 @@ import type { PrivacySubjectOwnerEvidence } from '../../../shared/domain/privacy
 
 /*
  * The one Commerce answer Privacy needs before Consent management or a Notice acknowledgement: the caller's own
- * binding while it may manage Consent, and the Party of that profile. It discloses no other profile data and needs no
- * right to read the profile.
+ * binding while it may manage Consent. It discloses no profile data and needs no right to read the profile.
  */
 
 export type ConsentBinding = Effect.Success<ReturnType<typeof executeRetailConsentBindingWithAuthorization>>;
@@ -24,13 +23,10 @@ export const sameConsentBinding = (left: ConsentBinding, right: ConsentBinding):
   left.bindingRevision === right.bindingRevision &&
   left.enrollmentEvidenceRef === right.enrollmentEvidenceRef;
 
-/** Every part of the owner's answer is held to the trusted scope, and to the Party where the caller stated one. */
+/** Every part of the owner's answer is held to the trusted scope. */
 const verified = <Failure>(
   binding: ConsentBinding,
-  {
-    partyRef,
-    profileId,
-  }: { readonly partyRef: PrivacySubjectOwnerEvidence['partyRef'] | undefined; readonly profileId: string },
+  profileId: string,
   scope: OperationalScope,
   failures: ConsentBindingFailures<Failure>,
 ): Effect.Effect<ConsentBinding, Failure> => {
@@ -44,8 +40,6 @@ const verified = <Failure>(
   }
   return profileRef.resourceId === profileId &&
     profileRef.tenantId === scope.tenantId &&
-    binding.partyRef.tenantId === scope.tenantId &&
-    (partyRef === undefined || partyRef.resourceId === binding.partyRef.resourceId) &&
     binding.bindingRef.tenantId === scope.tenantId &&
     principalRef.resourceId === scope.principalId &&
     principalRef.tenantId === scope.tenantId &&
@@ -68,25 +62,24 @@ interface ConsentBindingAuthority<Failure> {
   readonly scope: OperationalScope;
 }
 
-/**
- * One fresh observation with a fresh credential: the owner decides the Consent permission each time. Without a Party
- * the owner answers the Party of the profile.
- */
+/** One fresh observation with a fresh credential: the owner decides the Consent permission each time. */
 export const observeConsentBinding = Effect.fn('CommerceConsentBinding.observe')(function* observe<Failure>(
   authority: ConsentBindingAuthority<Failure>,
-  partyRef: PrivacySubjectOwnerEvidence['partyRef'] | undefined,
+  partyRef: PrivacySubjectOwnerEvidence['partyRef'],
   profileId: string,
 ) {
   const { failures, scope } = authority;
   const transport = yield* authority.acquire(scope);
-  const profileRef = {
-    moduleId: 'commerce.customer-context' as const,
-    resourceId: profileId,
-    resourceType: 'commerce.customer-context.retail-customer-profile' as const,
-    tenantId: scope.tenantId,
-  };
   const binding = yield* executeRetailConsentBindingWithAuthorization(
-    partyRef === undefined ? { profileRef } : { partyRef, profileRef },
+    {
+      partyRef,
+      profileRef: {
+        moduleId: 'commerce.customer-context',
+        resourceId: profileId,
+        resourceType: 'commerce.customer-context.retail-customer-profile',
+        tenantId: scope.tenantId,
+      },
+    },
     Redacted.value(transport.authorization),
     scope.correlationId,
     { baseUrl: transport.baseUrl, compositionRevision: transport.compositionRevision },
@@ -99,5 +92,5 @@ export const observeConsentBinding = Effect.fn('CommerceConsentBinding.observe')
       ),
     ),
   );
-  return yield* verified(binding, { partyRef, profileId }, scope, failures);
+  return yield* verified(binding, profileId, scope, failures);
 });

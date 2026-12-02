@@ -178,8 +178,7 @@ type IsolatedNativeDatabaseInput = (
         | 'stabilization-1272-party-controller'
         | 'stabilization-1225-whole-candidate'
         | 'stabilization-1225-cart-population'
-        | 'stabilization-1280-person-owner'
-        | 'github-1412-consent-owner-reads';
+        | 'stabilization-1280-person-owner';
     }
   | {
       readonly mode: 'empty';
@@ -284,7 +283,6 @@ const supportsPurpose = (input: IsolatedNativeDatabaseInput) =>
         'stabilization-1225-whole-candidate',
         'stabilization-1225-cart-population',
         'stabilization-1280-person-owner',
-        'github-1412-consent-owner-reads',
       ].includes(input.purpose)
     : input.mode === 'empty' &&
       [

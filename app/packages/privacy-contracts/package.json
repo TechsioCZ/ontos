@@ -6,7 +6,6 @@
   "type": "module",
   "exports": {
     "./domain/anti-resurrection": "./src/domain/anti-resurrection.ts",
-    "./domain/own-consent": "./src/domain/own-consent.ts",
     "./domain/party-reference": "./src/domain/party-reference.ts",
     "./domain/pre-verification-binding-ref": "./src/domain/pre-verification-binding-ref.ts",
     "./domain/privacy-eligibility-evidence": "./src/domain/privacy-eligibility-evidence.ts",
@@ -15,17 +14,14 @@
     "./domain/privacy-subject": "./src/domain/privacy-subject.ts",
     "./domain/processing-scope-ref": "./src/domain/processing-scope-ref.ts",
     "./outbox/privacy-measure-dispatched": "./src/outbox/privacy-measure-dispatched.ts",
-    "./own-consent": "./src/own-consent.ts",
-    "./own-consent/client": "./src/own-consent-client.ts",
-    "./portal-roles": "./src/portal-roles.ts",
     "./pre-verification-eligibility": "./src/apis/pre-verification-eligibility.ts",
     "./pre-verification-eligibility/client": "./src/api/pre-verification-eligibility-client.ts",
     "./record-owner-execution-outcome": "./src/apis/record-owner-execution-outcome.ts",
     "./record-owner-execution-outcome/client": "./src/api/record-owner-execution-outcome-client.ts",
     "./resources/privacy-subject": "./src/resources/privacy-subject.ts",
+    "./source-processing-eligibility/commit-interlock": "./src/source-eligibility-commit-interlock.ts",
     "./source-processing-eligibility": "./src/apis/source-processing-eligibility.ts",
-    "./source-processing-eligibility/client": "./src/api/source-processing-eligibility-client.ts",
-    "./source-processing-eligibility/commit-interlock": "./src/source-eligibility-commit-interlock.ts"
+    "./source-processing-eligibility/client": "./src/api/source-processing-eligibility-client.ts"
   },
   "scripts": {
     "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json"

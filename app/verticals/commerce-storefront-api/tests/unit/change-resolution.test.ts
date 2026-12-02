@@ -87,26 +87,11 @@ const ownerProblem = (tag: string, status: number) => () =>
   );
 
 const customerContextRead = 'https://owner.example.test/commerce-customer-context-api/reads/customer-change-commit';
-const privacyRead = 'https://owner.example.test/privacy-api/reads/own-change-commit';
 
 const clearDefault = { operation: 'clear-default-billing', request: { expectedDefaultsRevision: 1 } } as const;
 
 const retailAddress = (channel: StorefrontCustomerChannelContext) =>
   answerResolve({ params: { profileId }, payload: { change: clearDefault, idempotencyKey } }, channel);
-const retailConsent = (channel: StorefrontCustomerChannelContext) =>
-  answerResolve(
-    {
-      params: { profileId },
-      payload: {
-        change: {
-          operation: 'withdraw-consent',
-          request: { expectedDecisionId: 'decision:1', scopeRef: 'scope:newsletter' },
-        },
-        idempotencyKey,
-      },
-    },
-    channel,
-  );
 const counterpartyAddress = (channel: StorefrontCustomerChannelContext) =>
   answerProfile({ params: { counterpartyId, profileId }, payload: { change: clearDefault, idempotencyKey } }, channel);
 const counterpartyRevoke = (channel: StorefrontCustomerChannelContext) =>
@@ -143,14 +128,6 @@ describe('uncertain change resolution', () => {
       problemPrefix: 'CustomerChangeCommit',
       question: retailAddress,
       url: customerContextRead,
-    },
-    {
-      action: 'own-consent-withdraw',
-      audience: 'privacy',
-      name: 'a Consent withdrawal',
-      problemPrefix: 'OwnChangeCommit',
-      question: retailConsent,
-      url: privacyRead,
     },
     {
       action: 'clear-default-billing-address',

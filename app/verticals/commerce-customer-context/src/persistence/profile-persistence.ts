@@ -136,10 +136,8 @@ import {
   retailPartyRefFor,
   retailSelfEnrollmentRequestDigest,
 } from '../enrollment/journeys/retail-self-enrollment-contracts.ts';
-import {
-  grantRetailBindingPortalAccess,
-  revokeRetailBindingPortalAccess,
-} from '../portal-access/retail-binding-portal-access.ts';
+import { RETAIL_CUSTOMER_PORTAL_ROLE } from '../portal-access/portal-roles.ts';
+import { retailPortalBindingActivationSource } from '../portal-access/portal-sources.ts';
 import type { CommerceCustomerProfile, CommerceCustomerProfileRef } from '../../shared/domain/profile-decisions.ts';
 import type {
   MarketSubjectRestrictionProfileResult,
@@ -1816,6 +1814,18 @@ const bindingRejection = (
 ): RetailPortalBindingActionRejected => new RetailPortalBindingActionRejected({ code, reason, retryable });
 
 /** Core refused or could not write the bound person's portal access, so the binding rolls back with it. */
+/** The portal access one activation of a Retail Portal binding stands for. */
+const retailBindingPortalAccess = (
+  legalEntityId: string,
+  principalId: string,
+  bindingId: string,
+  activationRevision: number,
+) => ({
+  legalEntityId,
+  principalId,
+  role: RETAIL_CUSTOMER_PORTAL_ROLE,
+  source: retailPortalBindingActivationSource(bindingId, activationRevision),
+});
 
 const portalAccessRejection = (failure: AccessPortalError): RetailPortalBindingActionRejected =>
   bindingRejection(
@@ -1989,17 +1999,16 @@ function bindingServices(
         bindingRejection('OUTCOME_INDETERMINATE', 'The revoked binding names no activation to end', true),
       );
     }
-    const activation = {
+    const input = retailBindingPortalAccess(
+      scope.legalEntityId,
+      payload.principalRef.resourceId,
+      result.bindingRef.resourceId,
       activationRevision,
-      bindingId: result.bindingRef.resourceId,
-      legalEntityId: scope.legalEntityId,
-      principalId: payload.principalRef.resourceId,
-    };
-    return (
-      operation === 'REVOKE'
-        ? revokeRetailBindingPortalAccess(portal, activation)
-        : grantRetailBindingPortalAccess(portal, activation)
-    ).pipe(Effect.mapError(portalAccessRejection));
+    );
+    return (operation === 'REVOKE' ? portal.revoke(input) : portal.grant(input)).pipe(
+      Effect.mapError(portalAccessRejection),
+      Effect.asVoid,
+    );
   };
   const mutate = Effect.fn('ProfilePersistence.mutateRetailPortalBinding')(function* mutateRetailPortalBinding(
     payload: RetailPortalBindingPayload,
@@ -2184,12 +2193,7 @@ const reconciliationServices = (
     yield* Effect.forEach(
       retiredBindings,
       ({ activationRevision, bindingId, principalId }) =>
-        revokeRetailBindingPortalAccess(portalAccess, {
-          activationRevision,
-          bindingId,
-          legalEntityId: scope.legalEntityId,
-          principalId,
-        }),
+        portalAccess.revoke(retailBindingPortalAccess(scope.legalEntityId, principalId, bindingId, activationRevision)),
       { concurrency: 1, discard: true },
     ).pipe(
       Effect.mapError((failure) =>
@@ -3317,7 +3321,7 @@ const readServices = (
         if (input.profileRef.tenantId !== scope.tenantId) {
           return yield* consentBindingNotFound();
         }
-        // A stated Party is the caller's claim about the profile; only the Party of the profile is ever returned.
+        // The Party is the caller's claim about the profile; nothing of the profile itself is returned.
         const [profileRow] = yield* transaction
           .invoke(readProfileRoutine, [input.profileRef.resourceId, 'RETAIL'])
           .pipe(Effect.mapError(readUnavailableFromRoutineFailure));
@@ -3328,10 +3332,7 @@ const readServices = (
           return yield* readUnavailable('The Retail Customer Profile cannot be verified');
         }
         const { subject } = profileRow.payload;
-        if (
-          subject.kind !== 'RETAIL' ||
-          (input.partyRef !== undefined && subject.partyResourceId !== input.partyRef.resourceId)
-        ) {
+        if (subject.kind !== 'RETAIL' || subject.partyResourceId !== input.partyRef.resourceId) {
           return yield* consentBindingNotFound();
         }
         const [principalRow] = yield* transaction
@@ -3363,12 +3364,6 @@ const readServices = (
             revision: String(binding.revision),
             sourceModuleId: 'commerce.customer-context',
             status: 'CURRENT',
-          },
-          partyRef: {
-            moduleId: 'party.registry',
-            resourceId: subject.partyResourceId,
-            resourceType: 'party.registry.party',
-            tenantId: scope.tenantId,
           },
           principalRef: {
             moduleId: 'core.identity',

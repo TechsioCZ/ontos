@@ -37,7 +37,6 @@ import { PartyOfficialIdentifierHistoryApi } from './apis/party-official-identif
 import { PartyRelationshipDetailApi } from './apis/party-relationship-detail.ts';
 import { PartySourceEffectReceiptApi } from './apis/party-source-effect-receipt.ts';
 import { PersonEngagementProfileApi } from './apis/person-engagement-profile.ts';
-import { PersonPartyEvidenceApi } from './apis/person-party-evidence.ts';
 import { PrivacyMeasureExecutionApi } from './apis/privacy-measure-execution.ts';
 import { SourceCounterpartyAdmissionApi } from './apis/source-counterparty-admission.ts';
 import { SourcePartySearchApi } from './apis/source-party-search.ts';
@@ -141,7 +140,6 @@ export const partyRegistryApi = HttpApi.make('PartyRegistryApi')
   .addHttpApi(PartyRelationshipDetailApi)
   .addHttpApi(PartySourceEffectReceiptApi)
   .addHttpApi(PersonEngagementProfileApi)
-  .addHttpApi(PersonPartyEvidenceApi)
   .addHttpApi(PrivacyMeasureExecutionApi)
   .addHttpApi(SourceCounterpartyAdmissionApi)
   .addHttpApi(SourcePartySearchApi)
