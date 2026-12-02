@@ -73,6 +73,126 @@ const place = (quantity: number, expectedUnitPriceMinor: number, inputState = st
     { actor, now: DateTime.makeUnsafe(at), resourceId: 'order-1', tax: TEST_TAX },
   );
 
+it.effect('prices and stores an exact pilot cut while debiting the whole bar once', () =>
+  Effect.gen(function* cutPilot() {
+    const product = requireFixture(state.products[0]);
+    const variant = requireFixture(product.variants?.[0]);
+    const input = {
+      ...state,
+      movements: [{ ...requireFixture(state.movements[0]), delta: 6 }],
+      products: [
+        {
+          ...product,
+          unit: 'm',
+          variants: [
+            {
+              ...variant,
+              minimumQuantity: 1,
+              orderQuantityMode: 'MINIMUM_MULTIPLE',
+              packageQuantity: 6,
+              priceMinor: 10_000,
+              priceTiers: [],
+              sku: 'AKROS-CUT-PILOT-6M',
+              sourceUnit: 'm',
+            },
+          ],
+        },
+      ],
+    } satisfies typeof state;
+    const decode = Schema.decodeUnknownSync(MerchandiseCommandSchema, { onExcessProperty: 'error' });
+    const cut = { cutLengthMm: 1000, pieceCount: 2 };
+    const line = { cut, expectedUnitPriceMinor: 12_100, productId: product.id, quantity: 2, variantId: variant.id };
+    const command = {
+      _tag: 'PlaceStorefrontOrder',
+      clientRequestId: 'akros-cut-unit-order',
+      contact: { email: 'preview@example.invalid', name: 'Preview Buyer' },
+      deliveryAddress: { city: 'Brno', postalCode: '60200', street: 'Ukázková 1' },
+      lines: [line],
+      shippingMethod: 'OSOBNI_ODBER',
+    };
+    const context = {
+      actor,
+      cutPilotEnabled: true,
+      now: DateTime.makeUnsafe(at),
+      resourceId: 'cut-order',
+      tax: TEST_TAX,
+    };
+    const disabled = yield* evolveMerchandiseState(input, decode({ ...command, dryRun: true }), {
+      ...context,
+      cutPilotEnabled: false,
+    });
+    expect(disabled.storefrontOrder?.outcome).toBe('REJECTED');
+    const preview = (cutLengthMm: number, pieceCount: number, stock = 6) =>
+      evolveMerchandiseState(
+        { ...input, movements: input.movements.map((movement) => ({ ...movement, delta: stock })) },
+        decode({
+          ...command,
+          dryRun: true,
+          lines: [{ ...line, cut: { cutLengthMm, pieceCount }, quantity: (cutLengthMm * pieceCount) / 1000 }],
+        }),
+        context,
+      );
+    expect((yield* preview(500, 1)).storefrontOrder?.outcome).toBe('REJECTED');
+    expect((yield* preview(1500, 1)).storefrontOrder?.outcome).toBe('REJECTED');
+    expect((yield* preview(2000, 2)).storefrontOrder).toMatchObject({
+      lines: [{ cut: { bars: 1, billableCutCount: 1, cutCount: 2, cuttingGrossMinor: 3630 } }],
+      outcome: 'VALID',
+    });
+    expect((yield* preview(2000, 3)).storefrontOrder).toMatchObject({
+      lines: [{ cut: { bars: 1, billableCutCount: 1, cutCount: 2, cuttingGrossMinor: 3630, kerfMm: 0 } }],
+      outcome: 'VALID',
+      totalMinor: 76_230,
+    });
+    expect((yield* preview(2000, 4)).storefrontOrder).toMatchObject({
+      issues: [{ code: 'INSUFFICIENT_STOCK' }],
+      outcome: 'REJECTED',
+    });
+    expect((yield* preview(3000, 2)).storefrontOrder).toMatchObject({
+      lines: [{ cut: { bars: 1, billableCutCount: 0, cutCount: 1, cuttingGrossMinor: 0 } }],
+      outcome: 'VALID',
+    });
+    expect((yield* preview(1000, 1)).storefrontOrder).toMatchObject({
+      lines: [{ cut: { bars: 1, billableCutCount: 0, cutCount: 1, cuttingGrossMinor: 0 } }],
+      outcome: 'VALID',
+    });
+    expect((yield* preview(6000, 1)).storefrontOrder).toMatchObject({
+      lines: [{ cut: { bars: 1, billableCutCount: 0, cutCount: 0, cuttingGrossMinor: 0 } }],
+      outcome: 'VALID',
+    });
+    expect((yield* preview(2000, 4, 12)).storefrontOrder).toMatchObject({
+      lines: [{ cut: { bars: 2, billableCutCount: 1, cutCount: 3, cuttingGrossMinor: 3630 } }],
+      outcome: 'VALID',
+    });
+    const quote = yield* evolveMerchandiseState(input, decode({ ...command, dryRun: true }), context);
+    expect(quote.storefrontOrder).toMatchObject({ outcome: 'VALID', totalMinor: 27_830 });
+    expect(quote.state.orders).toHaveLength(0);
+    const stale = yield* evolveMerchandiseState(
+      input,
+      decode({ ...command, lines: [{ ...line, expectedCutGrossMinor: 2420 }] }),
+      context,
+    );
+    expect(stale.storefrontOrder?.issues[0]?.code).toBe('PRICE_CHANGED');
+    expect(stale.state).toBe(input);
+    const placedCommand = decode({ ...command, lines: [{ ...line, expectedCutGrossMinor: 3630 }] });
+    const placed = yield* evolveMerchandiseState(input, placedCommand, context);
+    expect(placed.storefrontOrder).toMatchObject({ outcome: 'PLACED', totalMinor: 27_830 });
+    expect(placed.state.orders[0]?.lines[0]).toMatchObject({
+      cut: { ...cut, bars: 1, billableCutCount: 1, cutCount: 2, cuttingGrossMinor: 3630, cuttingVatMinor: 630 },
+      quantity: 2,
+    });
+    expect(placed.state.movements.at(-1)?.delta).toBe(-6);
+    const replay = yield* evolveMerchandiseState(placed.state, placedCommand, context);
+    expect(replay.storefrontOrder?.outcome).toBe('REPLAYED');
+    expect(replay.state.movements).toEqual(placed.state.movements);
+    const sold = yield* evolveMerchandiseState(
+      placed.state,
+      decode({ ...command, clientRequestId: 'other-order', dryRun: true }),
+      context,
+    );
+    expect(sold.storefrontOrder?.outcome).toBe('REJECTED');
+  }),
+);
+
 it.effect('accepts minimum multiples while retaining physical packaging and rejects off-step orders', () =>
   Effect.gen(function* minimumMultipleOrders() {
     const configured = {

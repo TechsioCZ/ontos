@@ -477,7 +477,36 @@ export const CustomerGroupPriceSchema = Schema.Struct({
 });
 export type CustomerGroupPrice = typeof CustomerGroupPriceSchema.Type;
 
+/** Local checkout fixture. Inventory for this variant consists exclusively of whole bars. */
+export const AKROS_CUT_PILOT = {
+  // AKROS tariff for welded tubes Ø 6–12 mm. The pilot treats the first cut on each bar as free.
+  cuttingNetMinorPerCut: 3000,
+  freeCutsPerBar: 1,
+  maximumPieces: 100,
+  minimumLengthMm: 1000,
+  productionLengthMm: 6000,
+  sku: 'AKROS-CUT-PILOT-6M',
+  stepMm: 1000,
+} as const;
+
+export const OrderCutRequestSchema = Schema.Struct({
+  cutLengthMm: Schema.Int.check(Schema.isBetween({ maximum: AKROS_CUT_PILOT.productionLengthMm, minimum: 1 })),
+  pieceCount: Schema.Int.check(Schema.isBetween({ maximum: AKROS_CUT_PILOT.maximumPieces, minimum: 1 })),
+});
+
+export const OrderCutSnapshotSchema = Schema.Struct({
+  ...OrderCutRequestSchema.fields,
+  bars: Schema.Int.check(Schema.isGreaterThan(0)),
+  billableCutCount: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  cutCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  cuttingGrossMinor: MinorAmountSchema,
+  cuttingVatMinor: MinorAmountSchema,
+  kerfMm: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  productionLengthMm: Schema.Int.check(Schema.isGreaterThan(0)),
+});
+
 export const OrderLineSchema = Schema.Struct({
+  cut: Schema.optionalKey(OrderCutSnapshotSchema),
   productId: ProductIdSchema,
   productName: TextSchema(200),
   quantity: Schema.Finite.check(Schema.isGreaterThan(0)),

@@ -7,15 +7,24 @@ export interface ReorderResult {
   notices: string[];
 }
 
-const skipNotice = (cs: Dictionary, sku: string, reason: ReorderSkipReason) =>
-  reason === "price-unavailable"
-    ? cs.account.reorder.priceUnavailable(sku)
-    : reason === "availability-unknown"
-      ? cs.account.reorder.availabilityUnknown(sku)
-      : cs.account.reorder.notOffered(sku);
+const skipNotice = (cs: Dictionary, sku: string, reason: ReorderSkipReason) => {
+  switch (reason) {
+    case "price-unavailable":
+      return cs.account.reorder.priceUnavailable(sku);
+    case "availability-unknown":
+      return cs.account.reorder.availabilityUnknown(sku);
+    case "configure-cut":
+      return cs.account.reorder.configureCut(sku);
+    case "not-offered":
+      return cs.account.reorder.notOffered(sku);
+  }
+};
 
 const isReason = (value: unknown): value is ReorderSkipReason =>
-  value === "not-offered" || value === "price-unavailable" || value === "availability-unknown";
+  value === "not-offered" ||
+  value === "price-unavailable" ||
+  value === "availability-unknown" ||
+  value === "configure-cut";
 
 /** The `/api/ontos/account/reorder` body, or null when it is not a resolution. */
 export function parseReorderResolution(value: unknown): ReorderResolution | null {

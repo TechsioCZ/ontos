@@ -13,11 +13,22 @@ const configured = (name: string, fallback: string, valid: RegExp): string => {
   return value;
 };
 
-export const getConfig = () => ({
-  apiKey: process.env.ONTOS_AKROS_STOREFRONT_API_KEY,
-  shellUrl: (process.env.ONTOS_SHELL_URL ?? "http://localhost:3020").replace(/\/+$/, ""),
-  /** Storefront Application id of this instance (`ONTOS_STOREFRONT_APP_ID`): its market associations. */
-  appId: configured("ONTOS_STOREFRONT_APP_ID", DEFAULT_APP_ID, APP_ID),
-  /** Selling Legal Entity (`ONTOS_STOREFRONT_LEGAL_ENTITY_ID`): every read/action carries it. */
-  legalEntityId: configured("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", DEFAULT_LEGAL_ENTITY_ID, UUID),
-});
+export const getConfig = () => {
+  const legalEntityId = configured(
+    "ONTOS_STOREFRONT_LEGAL_ENTITY_ID",
+    DEFAULT_LEGAL_ENTITY_ID,
+    UUID,
+  );
+  return {
+    apiKey: process.env.ONTOS_AKROS_STOREFRONT_API_KEY,
+    cutPilotEnabled:
+      legalEntityId === DEFAULT_LEGAL_ENTITY_ID &&
+      process.env.ULTRAMODERN_DEPLOYMENT_ENVIRONMENT === "development" &&
+      process.env.ONTOS_AKROS_CUT_PILOT === "true",
+    shellUrl: (process.env.ONTOS_SHELL_URL ?? "http://localhost:3020").replace(/\/+$/, ""),
+    /** Storefront Application id of this instance (`ONTOS_STOREFRONT_APP_ID`): its market associations. */
+    appId: configured("ONTOS_STOREFRONT_APP_ID", DEFAULT_APP_ID, APP_ID),
+    /** Selling Legal Entity (`ONTOS_STOREFRONT_LEGAL_ENTITY_ID`): every read/action carries it. */
+    legalEntityId,
+  };
+};

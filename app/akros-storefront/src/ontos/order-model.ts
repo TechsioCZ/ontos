@@ -1,3 +1,4 @@
+import type { OrderCutRequestSchema } from "@app/merchandise/domain/merchandise-model";
 import { CZK_MONEY, isStoreCurrency, type MoneyFormat } from "@/lib/format";
 
 export const orderStatusLabels = {
@@ -33,6 +34,7 @@ export interface CustomerOrder {
     vatRate: number;
     variantId?: string;
     variantName?: string;
+    cut?: typeof OrderCutRequestSchema.Type;
   }[];
   history?: { kind: string; at: string; before?: string; after?: string; reason?: string }[];
   /** Market the order was placed in (merchandise snapshot); orders without it are CZK. */

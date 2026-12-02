@@ -1,4 +1,8 @@
-import { Effect } from "effect";
+import { Effect, Option, Schema } from "effect";
+import {
+  OrderCutRequestSchema,
+  OrderCutSnapshotSchema,
+} from "@app/merchandise/domain/merchandise-model";
 import { createOperation, type OperationOptions } from "@ontos/storefront-runtime";
 import "server-only";
 import { createHash, randomUUID } from "node:crypto";
@@ -7,7 +11,7 @@ import { cs } from "@/i18n/cs";
 import { priceUnavailableText } from "@/lib/format";
 import { RequestError } from "./http";
 import { purchaseConstraints } from "./purchase-constraints";
-import type { CartState, CartLine } from "@/features/cart/cart-state";
+import { cartLineKey, type CartState, type CartLine } from "@/features/cart/cart-state";
 import { createCatalog } from "./catalog-model";
 import { readCartProducts } from "./catalog-server";
 import { getActiveMarket, marketReadsFor } from "./active-market";
@@ -16,7 +20,20 @@ import { callAction } from "./gateway";
 import { ownerIssueText, type OwnerIssue } from "./owner-issues";
 import { groupPriceClaimOf } from "./customer-prices";
 import type { ProductPage } from "./catalog-projection";
-export function assertCart(value: unknown, t: Dictionary = cs): asserts value is CartState {
+import { getConfig } from "./config";
+
+const decodeCutRequest = Schema.decodeUnknownOption(OrderCutRequestSchema, {
+  onExcessProperty: "error",
+});
+const decodeCutQuote = Schema.decodeUnknownOption(OrderCutSnapshotSchema, {
+  onExcessProperty: "error",
+});
+
+export function assertCart(
+  value: unknown,
+  t: Dictionary = cs,
+  submitting = false,
+): asserts value is CartState {
   const cart = value as CartState;
   if (
     cart?.version !== 3 ||
@@ -27,7 +44,29 @@ export function assertCart(value: unknown, t: Dictionary = cs): asserts value is
     throw new RequestError(400, t.server.cart.invalid);
   const seen = new Set<string>();
   for (const l of cart.lines) {
-    const key = `${l.productId}:${l.variantId ?? ""}`;
+    if (
+      typeof l !== "object" ||
+      l === null ||
+      "cutLengthMm" in l ||
+      "pieceCount" in l ||
+      "catalogSelection" in l
+    )
+      throw new RequestError(400, t.server.cart.invalidLine);
+    if ("cut" in l) {
+      const cut = Option.getOrUndefined(decodeCutRequest(l.cut));
+      const offer = Option.getOrUndefined(decodeCutQuote(l.cutQuote));
+      if (
+        !getConfig().cutPilotEnabled ||
+        !l.variantId ||
+        l.unit !== "m" ||
+        cut === undefined ||
+        (cut.cutLengthMm * cut.pieceCount) / 1000 !== l.quantity ||
+        ((submitting || "cutQuote" in l) &&
+          (offer?.cutLengthMm !== cut.cutLengthMm || offer.pieceCount !== cut.pieceCount))
+      )
+        throw new RequestError(400, t.server.cart.invalidLine);
+    } else if ("cutQuote" in l) throw new RequestError(400, t.server.cart.invalidLine);
+    const key = cartLineKey(l);
     if (
       seen.has(key) ||
       typeof l.productId !== "string" ||
@@ -104,6 +143,7 @@ interface OwnerDryRun {
     totalVatMinor?: number;
     shippingPriceMinor?: number;
     issues?: OwnerIssue[];
+    lines?: { productId: string; variantId?: string; cut?: CartLine["cutQuote"] }[];
   };
 }
 
@@ -128,6 +168,7 @@ async function ownerDryRun(
       ...(l.variantId ? { variantId: l.variantId } : {}),
       quantity: l.quantity,
       expectedUnitPriceMinor: l.priceMinor,
+      ...(l.cut === undefined ? {} : { cut: l.cut }),
       ...(customerGroupPrice === undefined ? {} : { customerGroupPrice }),
     };
   });
@@ -340,6 +381,27 @@ export async function quoteCart(
           code,
           message,
         });
+      }
+      if (order.outcome === "VALID") {
+        for (const [index, line] of lines.entries()) {
+          if (!line.cut) continue;
+          const matched = order.lines?.find((quoted) => cartLineKey(quoted) === cartLineKey(line));
+          const offer = Option.getOrUndefined(decodeCutQuote(matched?.cut));
+          if (offer === undefined) {
+            lineIssues.push({
+              productId: line.productId,
+              code: "OWNER_REJECTED",
+              message: t.product.cutting.offerUnavailable,
+            });
+            continue;
+          }
+          if (
+            line.cutQuote !== undefined &&
+            line.cutQuote.cuttingGrossMinor !== offer.cuttingGrossMinor
+          )
+            priceChanged = true;
+          lines[index] = { ...line, cutQuote: offer };
+        }
       }
       if (
         order.outcome === "VALID" &&

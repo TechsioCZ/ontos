@@ -17,7 +17,9 @@ import {
   type CartAction,
   type CartState,
   type CartLine,
+  type CartSelection,
   type CartItemSnapshot,
+  cartLineKey,
   cartReducer,
   createEmptyCart,
   getCartItemCount,
@@ -51,7 +53,7 @@ const marketStorageKey = (key: string, scope: string | undefined) =>
 
 interface CartContextValue {
   addItem: (
-    item: CartItemSnapshot,
+    item: CartSelection,
     quantity: number,
     priceTiers?: readonly CatalogPriceTier[],
   ) => Promise<boolean>;
@@ -119,14 +121,9 @@ const providerReducer = (
   action: CartProviderAction,
 ): CartProviderState => {
   if (action.type === "verified-add") {
-    const line = action.cart.lines.find(
-      (entry) =>
-        entry.productId === action.item.productId && entry.variantId === action.item.variantId,
-    );
-    const previous = state.cart.lines.find(
-      (entry) =>
-        entry.productId === action.item.productId && entry.variantId === action.item.variantId,
-    );
+    const key = cartLineKey(action.item);
+    const line = action.cart.lines.find((entry) => cartLineKey(entry) === key);
+    const previous = state.cart.lines.find((entry) => cartLineKey(entry) === key);
     if (!line) return state;
     return {
       ...state,
@@ -136,7 +133,7 @@ const providerReducer = (
         id: state.sequence + 1,
         kind: "added",
         line,
-        quantity: getAddedQuantity(line, previous),
+        quantity: line.cut ? line.quantity : getAddedQuantity(line, previous),
         limited: false,
       },
     };
@@ -196,14 +193,18 @@ const providerReducer = (
   if (action.type === "undo-remove") {
     const removed = state.removedItem;
     if (!removed || removed.id !== action.id) return state;
-    const matches = (line: CartLine) =>
-      line.productId === removed.line.productId && line.variantId === removed.line.variantId;
+    const key = cartLineKey(removed.line);
+    const matches = (line: CartLine) => cartLineKey(line) === key;
     const previous = state.cart.lines.find(matches);
-    let cart = cartReducer(state.cart, {
-      type: "add",
-      item: removed.line,
-      quantity: removed.line.quantity,
-    });
+    let cart = removed.line.cut
+      ? previous
+        ? state.cart
+        : { ...state.cart, lines: [...state.cart.lines, removed.line] }
+      : cartReducer(state.cart, {
+          type: "add",
+          item: removed.line,
+          quantity: removed.line.quantity,
+        });
     const line = cart.lines.find(matches);
     if (!line) return { ...state, removedItem: null };
     if (!previous) {
@@ -242,9 +243,7 @@ const providerReducer = (
     return { ...state, cart: cartReducer(state.cart, action), feedback: null, removedItem: null };
   }
   if (action.type === "remove") {
-    const index = state.cart.lines.findIndex(
-      (line) => line.productId === action.productId && line.variantId === action.variantId,
-    );
+    const index = state.cart.lines.findIndex((line) => cartLineKey(line) === action.lineKey);
     if (index < 0) return state;
     const id = state.sequence + 1;
     return {
@@ -256,8 +255,8 @@ const providerReducer = (
     };
   }
   if (action.type === "add") {
-    const matches = (line: CartLine) =>
-      line.productId === action.item.productId && line.variantId === action.item.variantId;
+    const key = cartLineKey(action.item);
+    const matches = (line: CartLine) => cartLineKey(line) === key;
     const previous = state.cart.lines.find(matches);
     const cart = cartReducer(state.cart, action);
     const line = cart.lines.find(matches) ?? { ...action.item, quantity: 0 };
@@ -313,7 +312,7 @@ export function CartProvider({
   const addBusy = useRef(false);
   const addItem = useCallback(
     async (
-      item: CartItemSnapshot,
+      item: CartSelection,
       quantity: number,
       priceTiers: readonly CatalogPriceTier[] = [],
     ): Promise<boolean> => {
@@ -325,10 +324,10 @@ export function CartProvider({
       try {
         if (!current.ready || !Number.isFinite(quantity) || quantity <= 0)
           throw new CartAddError(cs.cart.add.notReady);
-        const previous = current.cart.lines.find(
-          (line) => line.productId === item.productId && line.variantId === item.variantId,
-        );
-        const cumulativeQuantity = (previous?.quantity ?? 0) + quantity;
+        const key = cartLineKey(item);
+        const previous = current.cart.lines.find((line) => cartLineKey(line) === key);
+        if (item.cut && !item.cutQuote) throw new CartAddError(cs.product.cutting.offerUnavailable);
+        const cumulativeQuantity = item.cut ? quantity : (previous?.quantity ?? 0) + quantity;
         const tier = [...priceTiers]
           .filter((entry) => entry.minimumQuantity <= cumulativeQuantity)
           .sort((left, right) => right.minimumQuantity - left.minimumQuantity)[0];

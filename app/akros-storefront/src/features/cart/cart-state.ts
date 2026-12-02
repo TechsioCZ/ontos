@@ -1,3 +1,12 @@
+import { Schema } from "effect";
+import { OrderCutSnapshotSchema } from "@app/merchandise/domain/merchandise-model";
+
+/** Requested cut, pending Catalog, Pricing and Inventory confirmation. */
+export const CartCutRequestSchema = Schema.Struct({
+  cutLengthMm: Schema.Int.check(Schema.isGreaterThan(0)),
+  pieceCount: Schema.Int.check(Schema.isGreaterThan(0)),
+});
+
 export interface CartItemSnapshot {
   vatRate?: number;
   /**
@@ -23,7 +32,12 @@ export interface CartItemSnapshot {
   variantLabel?: string;
 }
 
-export interface CartLine extends CartItemSnapshot {
+export interface CartSelection extends CartItemSnapshot {
+  cut?: typeof CartCutRequestSchema.Type;
+  cutQuote?: typeof OrderCutSnapshotSchema.Type;
+}
+
+export interface CartLine extends CartSelection {
   quantity: number;
 }
 
@@ -36,8 +50,8 @@ export type CartAction =
   | { type: "revalidate"; cart: CartState }
   | { type: "add"; item: CartItemSnapshot; quantity: number }
   | { type: "reorder"; items: CartLine[] }
-  | { type: "set-quantity"; productId: string; variantId?: string; quantity: number }
-  | { type: "remove"; productId: string; variantId?: string }
+  | { type: "set-quantity"; lineKey: string; quantity: number }
+  | { type: "remove"; lineKey: string }
   | { type: "clear" };
 
 export const createEmptyCart = (): CartState => ({ version: 3, lines: [] });
@@ -113,8 +127,15 @@ export const normalizeOrderQuantity = (item: CartItemSnapshot, quantity: number)
   return Math.min(normalized, maximum) / scale;
 };
 
-const isSameLine = (line: CartLine, productId: string, variantId?: string) =>
-  line.productId === productId && line.variantId === variantId;
+export const cartLineKey = ({
+  productId,
+  variantId,
+  cut,
+}: Pick<CartLine, "productId" | "variantId" | "cut">) =>
+  JSON.stringify([productId, variantId, cut?.cutLengthMm, cut?.pieceCount]);
+
+export const formatCartCut = (cut: typeof CartCutRequestSchema.Type, locale: string) =>
+  `${cut.pieceCount.toLocaleString(locale)} × ${cut.cutLengthMm.toLocaleString(locale)} mm`;
 
 /** Why a batch addition (reorder) added less than requested; the caller words it from the dictionary. */
 interface CartBatchNotice {
@@ -131,9 +152,7 @@ export function addCartItems(state: CartState, items: CartLine[]) {
   const added = new Set<string>();
   const notices: CartBatchNotice[] = [];
   for (const item of items) {
-    const index = lines.findIndex((line) => isSameLine(line, item.productId, item.variantId));
-    const previous = index < 0 ? 0 : lines[index].quantity;
-    if (!Number.isFinite(item.quantity) || item.quantity <= 0 || item.priceMinor <= 0) {
+    if (item.cut || !Number.isFinite(item.quantity) || item.quantity <= 0 || item.priceMinor <= 0) {
       notices.push({
         sku: item.sku,
         kind: "unorderable",
@@ -143,6 +162,9 @@ export function addCartItems(state: CartState, items: CartLine[]) {
       });
       continue;
     }
+    const key = cartLineKey(item);
+    const index = lines.findIndex((line) => cartLineKey(line) === key);
+    const previous = index < 0 ? 0 : lines[index].quantity;
     const target = Math.round((previous + item.quantity) * 1_000_000) / 1_000_000;
     const normalized = normalizeOrderQuantity(item, target);
     const quantity = normalized <= target ? Math.max(previous, normalized) : previous;
@@ -151,7 +173,7 @@ export function addCartItems(state: CartState, items: CartLine[]) {
       const next = { ...item, quantity };
       if (index < 0) lines.push(next);
       else lines[index] = next;
-      added.add(`${item.productId}/${item.variantId ?? ""}`);
+      added.add(key);
     }
     if (increment !== item.quantity)
       notices.push({
@@ -169,17 +191,15 @@ export const cartReducer = (state: CartState, action: CartAction): CartState => 
   if (action.type === "revalidate") return action.cart;
   if (action.type === "clear") return createEmptyCart();
   if (action.type === "reorder") return addCartItems(state, action.items).cart;
+  if (action.type === "add" && "cut" in action.item) return state;
 
-  if (action.type === "remove") {
-    return {
-      ...state,
-      lines: state.lines.filter((line) => !isSameLine(line, action.productId, action.variantId)),
-    };
-  }
-
-  const productId = action.type === "add" ? action.item.productId : action.productId;
-  const variantId = action.type === "add" ? action.item.variantId : action.variantId;
-  const currentLine = state.lines.find((line) => isSameLine(line, productId, variantId));
+  const key = action.type === "add" ? cartLineKey(action.item) : action.lineKey;
+  const matches = (line: CartLine) => cartLineKey(line) === key;
+  if (action.type === "remove")
+    return { ...state, lines: state.lines.filter((line) => !matches(line)) };
+  const currentLine = state.lines.find(matches);
+  // Changing the number of pieces requires a new configuration quote; a metre edit cannot do that.
+  if (currentLine?.cut) return state;
   if (!currentLine && action.type !== "add") return state;
 
   const item = action.type === "add" ? (currentLine ?? action.item) : currentLine;
@@ -192,7 +212,7 @@ export const cartReducer = (state: CartState, action: CartAction): CartState => 
   if (nextQuantity === 0) {
     return {
       ...state,
-      lines: state.lines.filter((line) => !isSameLine(line, productId, variantId)),
+      lines: state.lines.filter((line) => !matches(line)),
     };
   }
 
@@ -213,9 +233,7 @@ export const cartReducer = (state: CartState, action: CartAction): CartState => 
 
   return {
     ...state,
-    lines: state.lines.map((line) =>
-      isSameLine(line, productId, variantId) ? { ...line, quantity: nextQuantity } : line,
-    ),
+    lines: state.lines.map((line) => (matches(line) ? { ...line, quantity: nextQuantity } : line)),
   };
 };
 
@@ -224,7 +242,8 @@ export const getCartItemCount = (cart: CartState): number => cart.lines.length;
 export const getCartSubtotal = (cart: CartState): number =>
   cart.lines.reduce((total, line) => total + getLineTotal(line), 0);
 
-export const getLineTotal = (line: CartLine): number => Math.round(line.priceMinor * line.quantity);
+export const getLineTotal = (line: CartLine): number =>
+  Math.round(line.priceMinor * line.quantity) + (line.cutQuote?.cuttingGrossMinor ?? 0);
 
 export const formatQuantity = (quantity: number): string =>
   quantity.toLocaleString("cs-CZ", { maximumFractionDigits: 6 });

@@ -5,7 +5,11 @@ import type { CustomerOrder } from "./order-model";
 import { purchaseConstraints } from "./purchase-constraints";
 
 /** Why one saved order line cannot go back into the cart; the browser words it from its dictionary. */
-export type ReorderSkipReason = "not-offered" | "price-unavailable" | "availability-unknown";
+export type ReorderSkipReason =
+  | "not-offered"
+  | "price-unavailable"
+  | "availability-unknown"
+  | "configure-cut";
 
 /** Saved order lines resolved against the current OntOS catalogue of the active market. */
 export interface ReorderResolution {
@@ -33,6 +37,10 @@ export function resolveReorder(
     // The read carries only the requested variants, so a variant group is recognised by its summary.
     if (!product || (line.variantId ? !variant : product.variantSummary.count > 0)) {
       skipped.push({ sku: line.sku, reason: "not-offered" });
+      continue;
+    }
+    if (line.cut) {
+      skipped.push({ sku: line.sku, reason: "configure-cut" });
       continue;
     }
     const item = variant ?? product;

@@ -172,6 +172,7 @@ const submit = async (
   company = "Company",
   deliveryId = "PPL",
   overrides: Partial<CheckoutDraft> = {},
+  lineDetails: object = {},
 ) => {
   const draft = {
     ...createCheckoutDraft(),
@@ -200,11 +201,66 @@ const submit = async (
       customerAccountId: "attacker",
       clientRequestId,
       draft,
-      cart: { version: 3, lines: [{ productId: "product-1", quantity: 5, priceMinor: 105 }] },
+      cart: {
+        version: 3,
+        lines: [{ productId: "product-1", quantity: 5, priceMinor: 105, ...lineDetails }],
+      },
     }),
   });
 };
 describe("real order boundary", () => {
+  it("forwards the exact cut and the accepted cutting charge on pilot checkout", async () => {
+    vi.stubEnv("ONTOS_AKROS_CUT_PILOT", "true");
+    vi.stubEnv("ULTRAMODERN_DEPLOYMENT_ENVIRONMENT", "development");
+    vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", undefined);
+    const cut = { cutLengthMm: 1000, pieceCount: 2 };
+    const response = await submit(
+      "Company",
+      "PPL",
+      {},
+      {
+        cut,
+        cutQuote: {
+          ...cut,
+          bars: 1,
+          cutCount: 2,
+          productionLengthMm: 6000,
+          kerfMm: 3,
+          cuttingGrossMinor: 2420,
+          cuttingVatMinor: 420,
+        },
+        quantity: 2,
+        unit: "m",
+        variantId: "variant-profile",
+      },
+    );
+    expect(response.status).toBe(200);
+    expect(await actionPayload()).toMatchObject({
+      command: { lines: [{ cut, expectedCutGrossMinor: 2420, quantity: 2 }] },
+    });
+  });
+
+  it("does not turn a cut-to-length request into an ordinary order for the same metres", async () => {
+    const response = await submit("Company", "PPL", {}, { cutLengthMm: 2500, pieceCount: 2 });
+    expect(response.status).toBe(400);
+    expect(actions()).toHaveLength(0);
+  });
+
+  it("refuses an unquoted cut line from the persisted cart without invoking the order action", async () => {
+    const response = await submit(
+      "Company",
+      "PPL",
+      {},
+      {
+        cut: { cutLengthMm: 2500, pieceCount: 2 },
+        unit: "m",
+        variantId: "variant-profile",
+      },
+    );
+    expect(response.status).toBe(400);
+    expect(actions()).toHaveLength(0);
+  });
+
   it("shares directory and selected offer through checkout and revision reads without switcher fanout", async () => {
     for (let attempt = 0; attempt < 2; attempt++) {
       const before = (await ownerReads()).length;

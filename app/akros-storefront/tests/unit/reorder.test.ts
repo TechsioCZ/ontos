@@ -119,6 +119,20 @@ describe("repeat order resolution", () => {
     ]);
   });
 
+  it("repeats ordinary items but asks to configure cut items again", () => {
+    const cutLine = { ...orderLine("a", 2), cut: { cutLengthMm: 1000, pieceCount: 2 } };
+    const resolution = resolveReorder(
+      { lines: [cutLine, orderLine("b", 20)] },
+      catalog(variantRecord("a"), variantRecord("b")),
+    );
+    expect(resolution.items.map((item) => item.variantId)).toEqual(["b"]);
+    expect(parseReorderResolution(resolution)).toEqual(resolution);
+    expect(prepareReorder(createEmptyCart(), resolution, cs).result).toEqual({
+      addedLines: 1,
+      notices: ["SKU-a: délku a počet dílů zadejte znovu na stránce produktu."],
+    });
+  });
+
   it("words skipped lines and stock limits from the market dictionary", () => {
     const resolution = resolveReorder(
       { lines: [orderLine("a", 2000), orderLine("gone", 10)] },

@@ -253,6 +253,8 @@ function CheckoutCartProvider({
         lines: cart.lines.map((line) => ({
           productId: line.productId,
           variantId: line.variantId || undefined,
+          cut: line.cut,
+          expectedCutGrossMinor: line.cutQuote?.cuttingGrossMinor,
           quantity: line.quantity,
           priceMinor: line.priceMinor,
         })),

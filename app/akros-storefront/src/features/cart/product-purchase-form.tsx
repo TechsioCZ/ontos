@@ -1,14 +1,26 @@
 "use client";
 
-import { useCallback, useEffect, useId, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { Schema } from "effect";
+import { OrderCutSnapshotSchema } from "@app/merchandise/domain/merchandise-model";
+import { Badge } from "@techsio/ui-kit/atoms/badge";
+import { Link } from "@techsio/ui-kit/atoms/link";
+import { useOptionalBrand } from "@/brand/brand-context";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { NumericInput } from "@techsio/ui-kit/atoms/numeric-input";
+import { StatusText } from "@techsio/ui-kit/atoms/status-text";
+import { Dialog } from "@techsio/ui-kit/molecules/dialog";
+import { FormNumericInput } from "@techsio/ui-kit/molecules/form-numeric-input";
+import { Slider } from "@techsio/ui-kit/molecules/slider";
 import { Table } from "@techsio/ui-kit/organisms/table";
 import { ProductVariantLink } from "@/components/product-variant-link";
+import StoreLink from "@/components/store-link";
 import { useProductVariants } from "@/features/cart/product-variants-context";
 
 import { useCart } from "@/features/cart/cart-provider";
 import { useDictionary, useFormatPrice, useMoney } from "@/ontos/market-context";
+import type { CartQuote } from "@/ontos/quote";
+import { marketRequestHeaders } from "@/ontos/market-locale";
 import type { Dictionary } from "@/i18n";
 import { priceUnavailableText } from "@/lib/format";
 import { getProductStockStatus, stockStatusLabel } from "@/lib/product-stock";
@@ -20,10 +32,12 @@ import {
 } from "@/lib/product-variant-search";
 import {
   getMaximumOrderQuantity,
+  getLineTotal,
   getPackageQuantityConstraints,
   getPackagePurchaseQuantity,
   normalizeOrderQuantity,
 } from "@/features/cart/cart-state";
+import type { CartLine } from "@/features/cart/cart-state";
 import type { CatalogPurchaseProduct, CatalogPurchaseVariant } from "@/ontos/catalog-types";
 import {
   compareVariants,
@@ -35,6 +49,14 @@ import {
 interface ProductPurchaseFormProps {
   product: CatalogPurchaseProduct;
   variant?: CatalogPurchaseVariant;
+  /** Settings for the selected metre-based variant, supplied only when it is offered for cutting. */
+  cuttingSettings?: {
+    productionLengthMm: number;
+    minimumLengthMm: number;
+    stepMm: number;
+    maximumPieces?: number;
+    cuttingNetMinorPerCut?: number;
+  };
   /** Every variant of the table, or only its first page when `variantPage` is set. */
   variants?: CatalogPurchaseVariant[];
   /** A long table: the server sent its first page; filters, pages and search read every variant on demand. */
@@ -43,6 +65,7 @@ interface ProductPurchaseFormProps {
 }
 
 const noVariants: CatalogPurchaseVariant[] = [];
+const isCutQuote = Schema.is(OrderCutSnapshotSchema);
 
 const variantAvailabilityLabel = (cs: Dictionary, variant: CatalogPurchaseVariant): string =>
   stockStatusLabel(cs, getProductStockStatus(variant), variant.belowPackage, variant.unit);
@@ -330,14 +353,124 @@ function VariantPager({
 export function ProductPurchaseForm({
   product,
   variant,
+  cuttingSettings,
   variants,
   variantPage,
   initialVariantSearch,
 }: ProductPurchaseFormProps) {
-  const { addItem, adding } = useCart();
+  const { addItem, adding, purchaseError } = useCart();
   const cs = useDictionary();
   const money = useMoney();
   const formatPrice = useFormatPrice();
+  const contact = useOptionalBrand()?.contact;
+  const cuttingId = useId();
+  const cuttingTrigger = useRef<HTMLButtonElement>(null);
+  const [cuttingOpen, setCuttingOpen] = useState(false);
+  const [cutLength, setCutLength] = useState(0);
+  const [lastValidCutLength, setLastValidCutLength] = useState(0);
+  const [cutPieces, setCutPieces] = useState(1);
+  const [cutOffer, setCutOffer] = useState<{
+    key: string;
+    line?: CartLine;
+    netMinor?: number;
+    message?: string;
+    retryable?: boolean;
+  }>();
+  const [cutAttempt, setCutAttempt] = useState(0);
+  const validCutPieces =
+    Number.isSafeInteger(cutPieces) &&
+    cutPieces > 0 &&
+    cutPieces <= (cuttingSettings?.maximumPieces ?? Infinity);
+  const validCutLength = cutLength > 0 && cutLength === lastValidCutLength;
+  const cutKey = `${product.id}:${variant?.id}:${cutLength}:${cutPieces}:${cutAttempt}`;
+  const pilot = cuttingSettings?.maximumPieces !== undefined;
+  const canQuoteCut =
+    pilot && cuttingOpen && variant?.unit === "m" && validCutLength && validCutPieces;
+  const currentCutOffer = canQuoteCut && cutOffer?.key === cutKey ? cutOffer : undefined;
+  const quotedCut = currentCutOffer?.line?.cutQuote;
+  const billableCutCount = quotedCut?.billableCutCount;
+  const cuttingNetMinor = quotedCut && quotedCut.cuttingGrossMinor - quotedCut.cuttingVatMinor;
+  useEffect(() => {
+    if (!canQuoteCut || !variant) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      const quantity = (cutLength * cutPieces) / 1000;
+      const price =
+        variant.priceTiers.reduce(
+          (best, tier) =>
+            tier.minimumQuantity <= quantity &&
+            (!best || tier.minimumQuantity > best.minimumQuantity)
+              ? tier
+              : best,
+          undefined as CatalogPurchaseVariant["priceTiers"][number] | undefined,
+        )?.priceMinor ?? variant.priceMinor;
+      const line = {
+        ...getVariantCartItem(product, variant),
+        priceMinor: price,
+        quantity,
+        cut: { cutLengthMm: cutLength, pieceCount: cutPieces },
+      };
+      try {
+        const response = await fetch("/api/ontos/cart", {
+          method: "POST",
+          headers: { "content-type": "application/json", ...marketRequestHeaders() },
+          body: JSON.stringify({ cart: { version: 3, lines: [line] } }),
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]),
+          cache: "no-store",
+        });
+        const body: Partial<CartQuote> = await response.json();
+        const confirmed = body.cart?.lines?.[0]?.cutQuote;
+        if (controller.signal.aborted) return;
+        if (
+          response.ok &&
+          body.canCheckout === true &&
+          isCutQuote(confirmed) &&
+          confirmed.cutLengthMm === cutLength &&
+          confirmed.pieceCount === cutPieces
+        ) {
+          const netMinor = body.totals?.netMinor;
+          setCutOffer({
+            key: cutKey,
+            line: { ...line, cutQuote: confirmed },
+            netMinor:
+              typeof netMinor === "number" && Number.isSafeInteger(netMinor) ? netMinor : undefined,
+          });
+        } else {
+          const issue = body.lineIssues?.[0]?.code;
+          const stockIssue = issue === "INSUFFICIENT_STOCK" || issue === "OUT_OF_STOCK";
+          setCutOffer({
+            key: cutKey,
+            message: stockIssue
+              ? cs.product.cutting.insufficientBars
+              : typeof body.issues?.[0] === "string"
+                ? body.issues[0]
+                : cs.product.cutting.offerUnavailable,
+            retryable: response.status >= 500 || !issue || issue === "AVAILABILITY_UNKNOWN",
+          });
+        }
+      } catch {
+        if (!controller.signal.aborted)
+          setCutOffer({
+            key: cutKey,
+            message: cs.product.cutting.offerUnavailable,
+            retryable: true,
+          });
+      }
+    }, 180);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [
+    canQuoteCut,
+    cs.product.cutting.insufficientBars,
+    cs.product.cutting.offerUnavailable,
+    cutKey,
+    cutLength,
+    cutPieces,
+    product,
+    variant,
+  ]);
   const { list, load } = useProductVariants();
   // A long table holds every variant only once the shopper filtered or paged (one read for the product page).
   const allVariants = variantPage
@@ -403,6 +536,7 @@ export function ProductPurchaseForm({
 
   if (!variants?.length) {
     const purchaseItem = variant ?? product;
+    const cutting = cuttingSettings;
     // kg per sales unit (source feed index); absent stays unknown.
     const unitWeightKg = variant ? variant.sourceNetWeight : product.netWeight;
     const productCartItem = {
@@ -445,87 +579,358 @@ export function ProductPurchaseForm({
 
     return (
       <div className="sf-purchase-form">
-        <NumericInput
-          className="col-span-full grid! grid-cols-subgrid gap-(--dimension-8)!"
-          id={`quantity-${product.id}`}
-          locale={money.locale}
-          // Nothing to buy (stock below one first order): the quantity cannot be edited either.
-          disabled={maximumQuantity <= 0}
-          min={purchaseItem.minimumQuantity}
-          max={Math.max(maximumQuantity, purchaseItem.minimumQuantity)}
-          step={step}
-          onChange={(value) => {
-            setQuantity(value);
-            setShowQuantityError(false);
-          }}
-          // A typed quantity out of range is clamped on blur; an off-step one is flagged then.
-          onValueCommit={() => setShowQuantityError(true)}
-          invalid={!!error}
-          size="lg"
-          value={quantity}
-        >
-          <NumericInput.Control className="sf-purchase-form__quantity-control">
-            <NumericInput.DecrementTrigger
-              aria-label={cs.product.decrementQuantity}
-              className="sf-purchase-form__quantity-trigger h-full"
-              icon="token-icon-minus"
-            />
-            <NumericInput.Input aria-label={cs.cart.quantity} />
-            <NumericInput.IncrementTrigger
-              aria-label={cs.product.incrementQuantity}
-              className="sf-purchase-form__quantity-trigger h-full"
-              icon="token-icon-plus"
-            />
-          </NumericInput.Control>
-          <Button
-            block
-            className="max-lg:order-last"
-            disabled={
-              adding ||
-              maximumQuantity <= 0 ||
-              !validQuantity ||
-              purchaseItem.priceMinor <= 0 ||
-              !!purchaseItem.priceUnavailableReason ||
-              !!purchaseItem.availabilityUnknown
-            }
-            title={
-              purchaseItem.priceUnavailableReason
-                ? cs.product.priceUnavailableTitle(
-                    priceUnavailableText(purchaseItem.priceUnavailableReason, cs, money),
-                  )
-                : purchaseItem.availabilityUnknown
-                  ? stockStatusLabel(cs, "unknown")
-                  : undefined
-            }
-            icon="token-icon-cart"
-            onClick={() => {
-              void addItem(
-                productCartItem,
-                quantity,
-                variant?.priceTiers ?? product.detail.priceTiers,
-              );
+        {!pilot && (
+          <NumericInput
+            className="col-span-full grid! grid-cols-subgrid gap-(--dimension-8)!"
+            id={`quantity-${product.id}`}
+            locale={money.locale}
+            // Nothing to buy (stock below one first order): the quantity cannot be edited either.
+            disabled={maximumQuantity <= 0}
+            min={purchaseItem.minimumQuantity}
+            max={Math.max(maximumQuantity, purchaseItem.minimumQuantity)}
+            step={step}
+            onChange={(value) => {
+              setQuantity(value);
+              setShowQuantityError(false);
             }}
-            size="md"
-            uppercase
-            severity="primary"
+            // A typed quantity out of range is clamped on blur; an off-step one is flagged then.
+            onValueCommit={() => setShowQuantityError(true)}
+            invalid={!!error}
+            size="lg"
+            value={quantity}
           >
-            {cs.product.buy}
-          </Button>
-          {step !== 1 && (
-            <NumericInput.StatusText
-              className="col-start-1 justify-center text-center"
-              size="sm"
-              align="center"
+            <NumericInput.Control className="sf-purchase-form__quantity-control">
+              <NumericInput.DecrementTrigger
+                aria-label={cs.product.decrementQuantity}
+                className="sf-purchase-form__quantity-trigger h-full"
+                icon="token-icon-minus"
+              />
+              <NumericInput.Input aria-label={cs.cart.quantity} />
+              <NumericInput.IncrementTrigger
+                aria-label={cs.product.incrementQuantity}
+                className="sf-purchase-form__quantity-trigger h-full"
+                icon="token-icon-plus"
+              />
+            </NumericInput.Control>
+            <Button
+              block
+              className="max-lg:order-last"
+              disabled={
+                adding ||
+                maximumQuantity <= 0 ||
+                !validQuantity ||
+                purchaseItem.priceMinor <= 0 ||
+                !!purchaseItem.priceUnavailableReason ||
+                !!purchaseItem.availabilityUnknown
+              }
+              title={
+                purchaseItem.priceUnavailableReason
+                  ? cs.product.priceUnavailableTitle(
+                      priceUnavailableText(purchaseItem.priceUnavailableReason, cs, money),
+                    )
+                  : purchaseItem.availabilityUnknown
+                    ? stockStatusLabel(cs, "unknown")
+                    : undefined
+              }
+              icon="token-icon-cart"
+              onClick={() => {
+                void addItem(
+                  productCartItem,
+                  quantity,
+                  variant?.priceTiers ?? product.detail.priceTiers,
+                );
+              }}
+              size="md"
+              uppercase
+              severity="primary"
             >
-              {cs.product.orderIncrement(step.toLocaleString(money.locale), purchaseItem.unit)}
-            </NumericInput.StatusText>
-          )}
-          {error && (
-            <NumericInput.StatusText className="col-span-full text-start" size="sm" status="error">
-              {error}
-            </NumericInput.StatusText>
-          )}
-        </NumericInput>
+              {cs.product.buy}
+            </Button>
+            {step !== 1 && (
+              <NumericInput.StatusText
+                className="col-start-1 justify-center text-center"
+                size="sm"
+                align="center"
+              >
+                {cs.product.orderIncrement(step.toLocaleString(money.locale), purchaseItem.unit)}
+              </NumericInput.StatusText>
+            )}
+            {error && (
+              <NumericInput.StatusText
+                className="col-span-full text-start"
+                size="sm"
+                status="error"
+              >
+                {error}
+              </NumericInput.StatusText>
+            )}
+          </NumericInput>
+        )}
+        {cutting && variant?.unit === "m" && (
+          <div className="col-span-full justify-self-end">
+            <Button
+              ref={cuttingTrigger}
+              size="sm"
+              type="button"
+              appearance="outline"
+              severity="danger"
+              icon="icon-[mdi--ruler]"
+              aria-haspopup="dialog"
+              onClick={() => {
+                setCutOffer(undefined);
+                setCutLength(cutting.minimumLengthMm);
+                setLastValidCutLength(cutting.minimumLengthMm);
+                setCutPieces(1);
+                setCuttingOpen(true);
+              }}
+            >
+              {cs.product.cutting.title}
+            </Button>
+            <Dialog
+              customTrigger
+              open={cuttingOpen}
+              onOpenChange={({ open }) => setCuttingOpen(open)}
+              finalFocusEl={() => cuttingTrigger.current}
+              size="full"
+              className="max-w-6xl! [--color-dialog-content-bg:var(--color-base)] [--height-dialog-center-h-max:calc(100dvh_-_var(--dimension-32))] max-lg:[--padding-dialog-content:var(--dimension-16)] max-lg:[--spacing-dialog-content:var(--dimension-8)]"
+              closeLabel={cs.variants.close}
+              title={
+                <span className="flex flex-wrap items-center justify-between gap-(--dimension-16)">
+                  <span className="text-xl font-bold md:text-2xl">{cs.product.cutting.title}</span>
+                  <Badge severity="primary" size="lg">
+                    {cs.product.cutting.pilot}
+                  </Badge>
+                </span>
+              }
+              description={
+                <>
+                  <span className="block font-medium">{formatVariantLabel(variant)}</span>
+                  <span className="mt-(--dimension-4) block text-xs">
+                    {cs.product.cutting.variantCode(variant.sku)}
+                  </span>
+                </>
+              }
+            >
+              <div className="grid min-w-0 gap-(--dimension-12) lg:gap-(--dimension-16)">
+                <section
+                  className="min-w-0 rounded-sm border-(length:--border-sm) border-border-primary bg-fill-surface p-(--dimension-16)"
+                  aria-label={cs.product.cutting.requestedPieces}
+                >
+                  <div className="px-(--dimension-24)">
+                    {(["sm", "lg"] as const).map((size) => (
+                      <Slider
+                        key={size}
+                        id={`${cuttingId}-${size}-ruler`}
+                        className={size === "sm" ? "md:hidden" : "hidden md:flex"}
+                        aria-label={[cs.product.length]}
+                        min={cutting.minimumLengthMm}
+                        max={cutting.productionLengthMm}
+                        step={cutting.stepMm}
+                        size={size}
+                        showMarkers
+                        markerCount={size === "sm" ? 2 : 6}
+                        formatValue={(value) => `${value.toLocaleString(money.locale)} mm`}
+                        value={[lastValidCutLength]}
+                        onChange={([value]) => {
+                          if (value === undefined) return;
+                          setCutLength(value);
+                          setLastValidCutLength(value);
+                        }}
+                      />
+                    ))}
+                  </div>
+                  <div className="mt-(--dimension-12) grid min-w-0 gap-(--dimension-16) md:grid-cols-2 lg:mt-(--dimension-24) lg:gap-(--dimension-24)">
+                    <FormNumericInput
+                      id={`${cuttingId}-length`}
+                      label={cs.product.length}
+                      locale={money.locale}
+                      min={cutting.minimumLengthMm}
+                      max={cutting.productionLengthMm}
+                      step={cutting.stepMm}
+                      value={cutLength}
+                      allowOverflow
+                      clampValueOnBlur={false}
+                      validateStatus={validCutLength ? "default" : "error"}
+                      helpText={validCutLength ? undefined : cs.product.cutting.invalidLength}
+                      onChange={(value) => {
+                        setCutLength(value);
+                        if (
+                          Number.isSafeInteger(value) &&
+                          value >= cutting.minimumLengthMm &&
+                          value <= cutting.productionLengthMm &&
+                          (value - cutting.minimumLengthMm) % cutting.stepMm === 0
+                        ) {
+                          setLastValidCutLength(value);
+                        }
+                      }}
+                    >
+                      <NumericInput.Control>
+                        <NumericInput.Input />
+                        <NumericInput.TriggerContainer>
+                          <NumericInput.IncrementTrigger
+                            aria-label={cs.product.incrementQuantity}
+                          />
+                          <NumericInput.DecrementTrigger
+                            aria-label={cs.product.decrementQuantity}
+                          />
+                        </NumericInput.TriggerContainer>
+                      </NumericInput.Control>
+                    </FormNumericInput>
+                    <FormNumericInput
+                      id={`${cuttingId}-pieces`}
+                      label={cs.product.cutting.pieceCount}
+                      locale={money.locale}
+                      min={1}
+                      max={cutting.maximumPieces}
+                      step={1}
+                      value={cutPieces}
+                      allowOverflow
+                      clampValueOnBlur={false}
+                      validateStatus={validCutPieces ? "default" : "error"}
+                      helpText={validCutPieces ? undefined : cs.product.cutting.invalidPieceCount}
+                      onChange={setCutPieces}
+                    >
+                      <NumericInput.Control>
+                        <NumericInput.Input />
+                        <NumericInput.TriggerContainer>
+                          <NumericInput.IncrementTrigger
+                            aria-label={cs.product.incrementQuantity}
+                          />
+                          <NumericInput.DecrementTrigger
+                            aria-label={cs.product.decrementQuantity}
+                          />
+                        </NumericInput.TriggerContainer>
+                      </NumericInput.Control>
+                    </FormNumericInput>
+                  </div>
+                </section>
+                <dl className="m-0 grid gap-(--dimension-12) rounded-sm border-(length:--border-sm) border-border-primary bg-fill-surface p-(--dimension-16) md:grid-cols-3">
+                  <div className="flex flex-wrap items-baseline gap-(--dimension-8) text-sm">
+                    <dt className="font-semibold">{cs.product.cutting.productionLength}</dt>
+                    <dd className="m-0">
+                      {cutting.productionLengthMm.toLocaleString(money.locale)} mm
+                    </dd>
+                  </div>
+                  <div className="flex flex-wrap items-baseline gap-(--dimension-8) text-sm md:justify-center">
+                    <dt className="font-semibold">{cs.product.cutting.increment}</dt>
+                    <dd className="m-0">{cutting.stepMm.toLocaleString(money.locale)} mm</dd>
+                  </div>
+                  {cutting.cuttingNetMinorPerCut !== undefined && (
+                    <div className="flex flex-wrap items-baseline gap-(--dimension-8) text-sm md:justify-end">
+                      <dt className="font-semibold">{cs.product.cutting.rate}</dt>
+                      <dd className="m-0">
+                        {cs.product.cutting.excludingVat(
+                          formatPrice(cutting.cuttingNetMinorPerCut),
+                        )}
+                      </dd>
+                    </div>
+                  )}
+                </dl>
+                <div className="grid min-w-0 gap-(--dimension-24) md:grid-cols-2 md:items-end">
+                  <aside
+                    className="grid min-w-0 gap-(--dimension-8) md:order-last"
+                    aria-label={cs.product.cutting.summary}
+                    aria-live="polite"
+                    aria-busy={canQuoteCut && !currentCutOffer}
+                  >
+                    {currentCutOffer?.netMinor !== undefined && cuttingNetMinor !== undefined && (
+                      <dl className="m-0 grid gap-(--dimension-8) text-sm">
+                        <div className="flex flex-wrap items-baseline justify-between gap-(--dimension-12) bg-fill-surface p-(--dimension-8) lg:p-(--dimension-12)">
+                          <dt>{cs.product.cutting.excludingVat(cs.product.cutting.material)}</dt>
+                          <dd className="m-0 font-semibold tabular-nums">
+                            {formatPrice(currentCutOffer.netMinor - cuttingNetMinor)}
+                          </dd>
+                        </div>
+                        <div className="flex flex-wrap items-baseline justify-between gap-(--dimension-12) bg-fill-surface p-(--dimension-8) lg:p-(--dimension-12)">
+                          <dt>
+                            {billableCutCount === undefined
+                              ? cs.product.cutting.cuts(quotedCut?.cutCount ?? 0)
+                              : cs.product.cutting.billableCuts(billableCutCount)}
+                          </dt>
+                          <dd className="m-0 font-semibold tabular-nums">
+                            {cs.product.cutting.excludingVat(formatPrice(cuttingNetMinor))}
+                          </dd>
+                        </div>
+                      </dl>
+                    )}
+                    <div className="grid min-w-0 gap-(--dimension-8) rounded-sm bg-primary-light p-(--dimension-12) lg:gap-(--dimension-12) lg:p-(--dimension-16)">
+                      {currentCutOffer?.line ? (
+                        <>
+                          {currentCutOffer.netMinor !== undefined && (
+                            <div className="flex flex-wrap items-baseline justify-between gap-(--dimension-12)">
+                              <span className="font-semibold">
+                                {cs.product.cutting.totalExcludingVat}
+                              </span>
+                              <strong className="text-2xl tabular-nums">
+                                {formatPrice(currentCutOffer.netMinor)}
+                              </strong>
+                            </div>
+                          )}
+                          <p className="m-0 text-right font-semibold tabular-nums">
+                            {cs.product.cutting.includingVat(
+                              formatPrice(getLineTotal(currentCutOffer.line)),
+                            )}
+                          </p>
+                        </>
+                      ) : !pilot || currentCutOffer?.message ? (
+                        <StatusText status="warning" size="sm">
+                          {currentCutOffer?.message ?? cs.product.cutting.offerUnavailable}
+                        </StatusText>
+                      ) : canQuoteCut ? (
+                        <StatusText size="sm">{cs.cart.quote.checking}</StatusText>
+                      ) : null}
+                      {currentCutOffer?.retryable && (
+                        <div>
+                          <Button
+                            appearance="outline"
+                            severity="secondary"
+                            size="sm"
+                            onClick={() => setCutAttempt((attempt) => attempt + 1)}
+                          >
+                            {cs.cart.quote.retry}
+                          </Button>
+                        </div>
+                      )}
+                      {pilot && purchaseError && (
+                        <StatusText status="error" role="alert">
+                          {purchaseError}
+                        </StatusText>
+                      )}
+                      <Button
+                        className="w-full"
+                        size="lg"
+                        disabled={!currentCutOffer?.line || adding}
+                        severity="primary"
+                        onClick={async () => {
+                          const line = currentCutOffer?.line;
+                          if (line && (await addItem(line, line.quantity, variant.priceTiers)))
+                            setCuttingOpen(false);
+                        }}
+                      >
+                        {cs.product.cutting.add}
+                      </Button>
+                    </div>
+                  </aside>
+                  <section className="grid min-w-0 justify-items-start gap-(--dimension-12) md:order-first">
+                    <h3 className="m-0 text-xl font-semibold">{cs.product.cutting.help}</h3>
+                    {contact?.phone && (
+                      <Link href={contact.phone.href} size="lg">
+                        {contact.phone.display}
+                      </Link>
+                    )}
+                    {contact?.email ? (
+                      <Link href={`mailto:${contact.email}`} size="lg" className="break-all">
+                        {contact.email}
+                      </Link>
+                    ) : (
+                      <StoreLink href="/kontakty">{cs.header.contacts}</StoreLink>
+                    )}
+                  </section>
+                </div>
+              </div>
+            </Dialog>
+          </div>
+        )}
       </div>
     );
   }

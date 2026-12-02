@@ -18,6 +18,7 @@ import {
   MerchandiseCommandSchema,
   MerchandiseNotFound,
   MerchandiseRevisionConflict,
+  PlaceStorefrontOrderPayloadSchema,
   merchandiseMarketCommandSchemas,
 } from '../../shared/actions/apply-command.ts';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
@@ -56,6 +57,7 @@ import {
 } from '../../src/services/market-store.ts';
 import {
   loadHead,
+  loadOrderLines,
   loadWorkingSet,
   persistChange,
   replaceSnapshot,
@@ -136,6 +138,101 @@ const configureListing = (fixture: MerchandiseFixture, storefrontAppId: string, 
       );
     }),
   );
+
+const placePilotOrder = ({ db, scope }: MerchandiseFixture, now: DateTime.Utc, requestId: string) =>
+  db.transaction((transaction) =>
+    Effect.gen(function* placePilotOrderTransaction() {
+      const command = Schema.decodeUnknownSync(PlaceStorefrontOrderPayloadSchema.fields.command)({
+        _tag: 'PlaceStorefrontOrder',
+        clientRequestId: requestId,
+        contact: { email: 'preview@example.invalid', name: 'Preview Buyer' },
+        deliveryAddress: { city: 'Brno', postalCode: '60200', street: 'Test 1' },
+        lines: [
+          {
+            cut: { cutLengthMm: 2000, pieceCount: 3 },
+            expectedCutGrossMinor: 3630,
+            expectedUnitPriceMinor: 12_100,
+            productId: 'p1',
+            quantity: 6,
+            variantId: 'v1',
+          },
+        ],
+        shippingMethod: 'OSOBNI_ODBER',
+      });
+      const head = yield* Effect.fromNullishOr(yield* loadHead(transaction, scope, { lock: true }));
+      const working = yield* loadWorkingSet(transaction, scope, head, workingSetRequestOf(command, requestId));
+      const change = yield* evolveMerchandiseState(working.state, command, {
+        actor: { principalId: '20000000-0000-4000-8000-000000000002', tenantId: scope.tenantId },
+        cutPilotEnabled: true,
+        now,
+        resourceId: requestId,
+        tax: TEST_TAX,
+      });
+      if (change.state !== working.state) {
+        yield* persistChange(transaction, scope, working, change.state, now, TEST_RATES, {});
+      }
+      return change.storefrontOrder;
+    }),
+  );
+
+it.live('writes only one exact pilot cut and one whole-bar debit when two orders compete for one bar', () => {
+  const [base] = catalogInput.products;
+  const at = base.updatedAt;
+  const initial = decodeState({
+    ...catalogInput,
+    homepageFeaturedProductIds: [],
+    movements: [{ at, delta: 6, id: 'one-bar', productId: 'p1', reason: 'RECEIPT', variantId: 'v1' }],
+    orders: [],
+    products: [
+      {
+        ...base,
+        currentPriceMinor: 10_000,
+        unit: 'm',
+        variants: [
+          {
+            active: true,
+            attributes: '',
+            id: 'v1',
+            minimumQuantity: 1,
+            name: 'Test 6 m',
+            orderQuantityMode: 'MINIMUM_MULTIPLE',
+            packageQuantity: 6,
+            priceMinor: 10_000,
+            sku: 'AKROS-CUT-PILOT-6M',
+            sourceUnit: 'm',
+          },
+        ],
+      },
+    ],
+  });
+  return withMerchandise(initial, (fixture) =>
+    Effect.gen(function* verifyPilotOrder() {
+      const { db, scope } = fixture;
+      const place = (requestId: string) => placePilotOrder(fixture, DateTime.makeUnsafe(at), requestId);
+      const results = yield* Effect.all([place('cut-test-first'), place('cut-test-second')], { concurrency: 2 });
+      expect(results.map((order) => order?.outcome)).toEqual(expect.arrayContaining(['PLACED', 'REJECTED']));
+      const order = yield* Effect.fromNullishOr(results.find((result) => result?.outcome === 'PLACED'));
+      const orderId = yield* Effect.fromNullishOr(order.orderId);
+      expect(order.totalMinor).toBe(76_230);
+      expect(yield* loadOrderLines(db, scope, orderId)).toMatchObject([
+        {
+          cut: { bars: 1, billableCutCount: 1, cutCount: 2, cutLengthMm: 2000, cuttingGrossMinor: 3630, pieceCount: 3 },
+          quantity: 6,
+        },
+      ]);
+      const replay = yield* place(orderId);
+      expect(replay).toMatchObject({ orderId, outcome: 'REPLAYED' });
+      const ledger = yield* productMovements(db, scope, 'p1');
+      expect(ledger.movements).toHaveLength(2);
+      expect(ledger.movements).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ balanceAfter: 0, delta: -6 }),
+          expect.objectContaining({ balanceAfter: 6, delta: 6 }),
+        ]),
+      );
+    }),
+  );
+});
 
 it.live('lists only main source products where the storefront policy says so and keeps direct reads', () => {
   const [base] = catalogInput.products;

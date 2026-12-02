@@ -73,6 +73,9 @@ export function CheckoutLayout({
   const router = useRouter();
   const storeHref = useStoreHref();
   const { cart } = useCart();
+  const pendingCut = cart.lines.some(
+    (line) => line.cut !== undefined && line.cutQuote === undefined,
+  );
   const {
     draft,
     methodsError,
@@ -87,7 +90,7 @@ export function CheckoutLayout({
     hasUnconfirmedOrder,
   } = useCheckout();
   const canCheckout = accountEmail !== null || guestCheckout;
-  const cartBlocked = quote ? !quote.canContinue : false;
+  const cartBlocked = pendingCut || (quote ? !quote.canContinue : false);
   const step = Math.max(
     0,
     checkoutSteps.findIndex((item) => item.href === pathname),
@@ -95,7 +98,7 @@ export function CheckoutLayout({
   // Steps follow the last verified list; a deep link past delivery waits (null) for the first one.
   const navigable = navigationMethods ?? [];
   const reachable =
-    !canCheckout || cart.lines.length === 0
+    !canCheckout || pendingCut || cart.lines.length === 0
       ? 0
       : navigationMethods === null && step > 1
         ? null
@@ -139,6 +142,7 @@ export function CheckoutLayout({
                   <Steps.Trigger
                     disabled={
                       !ready ||
+                      (pendingCut && index > 0) ||
                       (!canCheckout && index > 0) ||
                       getReachableStep(index, cart, draft, navigable) !== index
                     }
@@ -166,7 +170,11 @@ export function CheckoutLayout({
               </output>
             ) : (
               <Steps.Content index={step} className="order-1 min-w-0">
-                {pricesVisible ? children : <output>{cs.checkout.pricesNotVerified}</output>}
+                {pricesVisible || (pendingCut && step === 0) ? (
+                  children
+                ) : (
+                  <output>{cs.checkout.pricesNotVerified}</output>
+                )}
               </Steps.Content>
             )}
             {ready &&
@@ -250,9 +258,11 @@ export function CheckoutLayout({
           {ready && (
             <div className="order-2 grid min-w-0 gap-(--dimension-16) 2xl:order-none">
               <CartSelector />
-              {!hasUnconfirmedOrder && pricesVisible && cart.lines.length > 0 && step < 3 && (
-                <CheckoutSummary />
-              )}
+              {!hasUnconfirmedOrder &&
+                !pendingCut &&
+                pricesVisible &&
+                cart.lines.length > 0 &&
+                step < 3 && <CheckoutSummary />}
             </div>
           )}
         </div>

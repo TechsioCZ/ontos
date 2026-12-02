@@ -54,6 +54,7 @@ import type {
   RecordsView,
 } from '../../shared/apis/records.ts';
 import {
+  AKROS_CUT_PILOT,
   EntityIdSchema,
   OrderIdSchema,
   OrderLineSchema,
@@ -324,6 +325,7 @@ export interface PreparedTax {
 
 export interface MerchandiseCommandInput {
   readonly actor: PrincipalRef;
+  readonly cutPilotEnabled?: boolean;
   /** PlaceStorefrontOrder with `marketId`: the market's price list and offer, resolved by persistence. */
   readonly market?: OrderMarketContext;
   readonly now: DateTime.Utc;
@@ -2194,6 +2196,9 @@ const changeOrderStatus = Effect.fn('Merchandise.changeOrderStatus')(function* c
   if (existing.demoCleanup !== undefined) {
     return yield* conflict('Odstraněnou DEMO objednávku nelze dále zpracovávat');
   }
+  if (existing.lines.some((line) => line.cut !== undefined) && value.status !== 'CANCELLED') {
+    return yield* conflict('Objednávka testovacího řezání je určena pouze k ověření zápisu.');
+  }
   const allowed: readonly OrderStatus[] = orderTransitions[existing.status];
   const terminalDemoCancel =
     existing.demo === true &&
@@ -2234,15 +2239,18 @@ const availabilityMessage = {
 } satisfies Readonly<Record<Availability, string>>;
 
 const storefrontLines = (order: Pick<Order, 'lines' | 'pricesIncludeVat'>): StorefrontOrderResult['lines'] =>
-  order.lines.map((line) => ({
-    lineTotalMinor: lineGrossMinor(line, order.pricesIncludeVat),
-    name: line.productName,
-    productId: line.productId,
-    quantity: normalizeQuantity(line.quantity),
-    sku: line.sku,
-    unitPriceMinor: line.unitPriceMinor,
-    ...variantFields(line.variantId, line.variantName),
-  }));
+  order.lines.map((line) => {
+    const result = {
+      lineTotalMinor: lineGrossMinor(line, order.pricesIncludeVat),
+      name: line.productName,
+      productId: line.productId,
+      quantity: normalizeQuantity(line.quantity),
+      sku: line.sku,
+      unitPriceMinor: line.unitPriceMinor,
+      ...variantFields(line.variantId, line.variantName),
+    };
+    return line.cut === undefined ? result : { ...result, cut: line.cut };
+  });
 const storefrontResultOf = (order: Order, outcome: 'PLACED' | 'REPLAYED'): StorefrontOrderResult => {
   const result = {
     issues: [],
@@ -2394,13 +2402,86 @@ const sellableUnitOf = (
 };
 
 type StorefrontLineRequest = CommandOf<'PlaceStorefrontOrder'>['lines'][number];
+
+const pilotCutOf = (
+  line: StorefrontLineRequest,
+  unit: PricedUnit,
+  tax: LineTax,
+): NonNullable<OrderLine['cut']> | undefined => {
+  const { cut } = line;
+  const rule = AKROS_CUT_PILOT;
+  if (
+    cut === undefined ||
+    unit.sku !== rule.sku ||
+    unit.unitLabel !== 'm' ||
+    unit.variantId === undefined ||
+    unit.packageQuantity !== rule.productionLengthMm / 1000 ||
+    cut.cutLengthMm < rule.minimumLengthMm ||
+    (cut.cutLengthMm - rule.minimumLengthMm) % rule.stepMm !== 0 ||
+    cut.cutLengthMm * cut.pieceCount !== line.quantity * 1000
+  ) {
+    return undefined;
+  }
+  const capacity = Math.floor(rule.productionLengthMm / cut.cutLengthMm);
+  const bars = Math.ceil(cut.pieceCount / capacity);
+  // The pilot allocates nominal lengths. On an exactly filled bar the last piece uses the existing end.
+  const fullBars = rule.productionLengthMm % cut.cutLengthMm === 0 ? Math.floor(cut.pieceCount / capacity) : 0;
+  const cutCount = cut.pieceCount - fullBars;
+  const billableCutCount = Math.max(0, cutCount - bars * rule.freeCutsPerBar);
+  const net = billableCutCount * rule.cuttingNetMinorPerCut;
+  const cuttingGrossMinor = grossUnitPriceMinor(net, tax.vatRate);
+  return {
+    ...cut,
+    bars,
+    billableCutCount,
+    cutCount,
+    cuttingGrossMinor,
+    cuttingVatMinor: cuttingGrossMinor - net,
+    kerfMm: 0,
+    productionLengthMm: rule.productionLengthMm,
+  };
+};
+
+const orderDebitQuantity = (quantity: number, cut: OrderLine['cut']) =>
+  cut === undefined ? quantity : (cut.bars * cut.productionLengthMm) / 1000;
+
+const checkStorefrontCut = (
+  line: StorefrontLineRequest,
+  unit: PricedUnit,
+  tax: LineTax,
+  settings: {
+    readonly currency: ReturnType<typeof currencyOf>;
+    readonly dryRun: boolean;
+    readonly ids: Pick<StorefrontIssue, 'productId' | 'variantId'>;
+    readonly label: string;
+    readonly pilotEnabled: boolean;
+  },
+): { readonly cut?: OrderLine['cut'] } | { readonly issue: StorefrontIssue } => {
+  const { currency, dryRun, ids, label, pilotEnabled } = settings;
+  if (line.cut === undefined && line.expectedCutGrossMinor === undefined && unit.sku !== AKROS_CUT_PILOT.sku) {
+    return {};
+  }
+  const cut = pilotCutOf(line, unit, tax);
+  if (!pilotEnabled || cut === undefined || currency !== 'CZK') {
+    return { issue: { ...ids, code: 'NOT_AVAILABLE', message: `${label}: dělení profilů není dostupné.` } };
+  }
+  if (unit.stock % (cut.productionLengthMm / 1000) !== 0) {
+    return { issue: { ...ids, code: 'AVAILABILITY_UNKNOWN', message: `${label}: sklad celých tyčí nelze ověřit.` } };
+  }
+  if ((!dryRun || line.expectedCutGrossMinor !== undefined) && line.expectedCutGrossMinor !== cut.cuttingGrossMinor) {
+    return { issue: { ...ids, code: 'PRICE_CHANGED', message: `${label}: potvrďte znovu cenu řezání.` } };
+  }
+  return { cut };
+};
+
 const checkedStorefrontUnit = (
   state: MerchandiseState,
   line: StorefrontLineRequest,
   requested: Map<string, number>,
   market: OrderMarket | undefined,
   input: MerchandiseCommandInput,
-): ReturnType<typeof sellableUnitOf> => {
+  dryRun: boolean,
+): SellableUnit & { readonly cut?: OrderLine['cut'] } => {
   const sellable = sellableUnitOf(state.products, state.movements, line, input);
   if ('issue' in sellable) {
     return sellable;
@@ -2414,12 +2495,23 @@ const checkedStorefrontUnit = (
           unit: { ...sellable.unit, grossPriceMinor: convertGrossMinor(sellable.unit.grossPriceMinor, market) },
         };
   const currency = currencyOf(market);
-  const { product, unit } = resolved;
+  const { product, tax, unit } = resolved;
   const ids = { productId: product.id, ...stockVariantFields(unit.variantId) };
   const key = `${product.id}|${unit.variantId ?? ''}`;
-  const quantity = applyStockDelta(requested.get(key) ?? 0, line.quantity);
-  requested.set(key, quantity);
   const label = unit.variantName === undefined ? unit.name : `${unit.name} (${unit.variantName})`;
+  const cutCheck = checkStorefrontCut(line, unit, tax, {
+    currency,
+    dryRun,
+    ids,
+    label,
+    pilotEnabled: input.cutPilotEnabled === true,
+  });
+  if ('issue' in cutCheck) {
+    return cutCheck;
+  }
+  const { cut } = cutCheck;
+  const quantity = applyStockDelta(requested.get(key) ?? 0, orderDebitQuantity(line.quantity, cut));
+  requested.set(key, quantity);
   // A zero or missing owner price is never sellable, whatever price the storefront claims it saw.
   if (!Number.isSafeInteger(unit.grossPriceMinor) || unit.grossPriceMinor <= 0) {
     return {
@@ -2492,7 +2584,7 @@ const checkedStorefrontUnit = (
       },
     };
   }
-  return resolved;
+  return cut === undefined ? resolved : { ...resolved, cut };
 };
 
 /** Checkout shipping methods, priced in the catalog market's currency when the read names a market. */
@@ -2592,6 +2684,37 @@ const foldAppendedStock = (state: MerchandiseState, added: Parameters<typeof fol
   return foldStockMovements(added, (productId) => stockLevelsOf(previous.get(productId) ?? [], productId));
 };
 
+const replayStorefrontOrder = Effect.fn('Merchandise.replayStorefrontOrder')(function* replayStorefrontOrder(
+  replay: Order,
+  value: CommandOf<'PlaceStorefrontOrder'>,
+  state: MerchandiseState,
+) {
+  if (replay.customerAccountId !== value.customerAccountId) {
+    return yield* conflict('Submission belongs to another customer');
+  }
+  if (replay.lines.some((line) => line.cut !== undefined) || value.lines.some((line) => line.cut !== undefined)) {
+    const repeatsOrder =
+      replay.lines.length === value.lines.length &&
+      replay.lines.every((line, index) => {
+        const request = value.lines[index];
+        return (
+          request?.productId === line.productId &&
+          request.variantId === line.variantId &&
+          request.quantity === line.quantity &&
+          request.expectedUnitPriceMinor === line.unitPriceMinor &&
+          request.cut?.cutLengthMm === line.cut?.cutLengthMm &&
+          request.cut?.pieceCount === line.cut?.pieceCount &&
+          request.expectedCutGrossMinor === line.cut?.cuttingGrossMinor
+        );
+      });
+    if (!repeatsOrder) {
+      return yield* conflict('Submission already names a different configuration');
+    }
+  }
+  const entity = yield* entityIdOf(replay.id);
+  return { entityIds: [entity], state, storefrontOrder: storefrontResultOf(replay, 'REPLAYED') };
+});
+
 const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(function* placeStorefrontOrder(
   state: MerchandiseState,
   value: CommandOf<'PlaceStorefrontOrder'>,
@@ -2599,11 +2722,7 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
 ) {
   const replay = state.orders.find((entry) => entry.clientRequestId === value.clientRequestId);
   if (replay !== undefined) {
-    if (replay.customerAccountId !== value.customerAccountId) {
-      return yield* conflict('Submission belongs to another customer');
-    }
-    const entity = yield* entityIdOf(replay.id);
-    return { entityIds: [entity], state, storefrontOrder: storefrontResultOf(replay, 'REPLAYED') };
+    return yield* replayStorefrontOrder(replay, value, state);
   }
   const orderMarket = storefrontOrderMarketOf(value.marketId, input.market);
   if (orderMarket.kind === 'unavailable') {
@@ -2620,13 +2739,13 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
         issues.push(notOfferedIssue(state, line));
         return;
       }
-      const resolved = checkedStorefrontUnit(state, line, requested, market, input);
+      const resolved = checkedStorefrontUnit(state, line, requested, market, input, value.dryRun === true);
       if ('issue' in resolved) {
         issues.push(resolved.issue);
         return;
       }
-      const { product, tax, unit } = resolved;
-      const priced = {
+      const { cut, product, tax, unit } = resolved;
+      const pricing = {
         productId: product.id,
         productName: product.name,
         quantity: normalizeQuantity(line.quantity),
@@ -2635,6 +2754,7 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
         ...tax,
         ...customerGroupPriceFields(unit.customerGroupPrice),
       } satisfies OrderLine;
+      const priced = cut === undefined ? pricing : { ...pricing, cut };
       const withVariant =
         unit.variantId === undefined
           ? priced
@@ -2648,7 +2768,7 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
   const draftLines = storefrontLines({ lines, pricesIncludeVat: true });
   // Quotes check the same ordered product and variant prefixes the submission would post, without minting movements.
   const plannedDebits = lines.map((line) => ({
-    delta: -line.quantity,
+    delta: -orderDebitQuantity(line.quantity, line.cut),
     productId: line.productId,
     ...stockVariantFields(line.variantId),
   }));
@@ -3047,6 +3167,9 @@ const editOrder = Effect.fn('Merchandise.editOrder')(function* editOrder(
   let order = existing;
   let { movements } = state;
   if (value.lines !== undefined) {
+    if (existing.lines.some((line) => line.cut !== undefined)) {
+      return yield* conflict('Položky testovacího řezání mají pevné zadání.');
+    }
     const nextLines = yield* editedOrderLines(state, existing, value.lines, input);
     // A line priced again as new (removed and added back) can keep its words and still take another VAT snapshot.
     const withVat = !sameLineTax(existing.lines, nextLines);
@@ -4009,6 +4132,18 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       scope.authMethod === 'api_key' &&
       Predicate.isTagged(command, 'ChangeProductImages') &&
       Predicate.isTagged(command.change, 'Upload');
+    const isCutPilotEnabled = Effect.fn('Merchandise.isCutPilotEnabled')(function* isCutPilotEnabled(
+      command: Exclude<MerchandiseCommand, AiCommand>,
+    ) {
+      return (
+        legalEntityId === AKROS_LEGAL_ENTITY_ID &&
+        Predicate.isTagged(command, 'PlaceStorefrontOrder') &&
+        command.lines.some((line) => line.cut !== undefined) &&
+        (yield* Config.String('ULTRAMODERN_DEPLOYMENT_ENVIRONMENT').pipe(Effect.orElseSucceed(() => ''))) ===
+          'development' &&
+        (yield* Config.String('ONTOS_AKROS_CUT_PILOT').pipe(Effect.orElseSucceed(() => ''))) === 'true'
+      );
+    });
     const applyOnce = Effect.fn('Merchandise.applyOnce')(function* applyOnce(
       command: Exclude<MerchandiseCommand, AiCommand>,
       expectedRevision: number,
@@ -4095,7 +4230,8 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
             ).pipe(Effect.mapError(unavailable))
           : undefined;
       const storefrontBrand = storefrontBrandOf(legalEntityId);
-      const baseInput = { actor, now, resourceId, tax } satisfies MerchandiseCommandInput;
+      const cutPilotEnabled = yield* isCutPilotEnabled(command);
+      const baseInput = { actor, cutPilotEnabled, now, resourceId, tax } satisfies MerchandiseCommandInput;
       const marketInput = market === undefined ? baseInput : { ...baseInput, market };
       const commandInput: MerchandiseCommandInput =
         storefrontBrand === undefined ? marketInput : { ...marketInput, storefrontBrand };

@@ -35,6 +35,8 @@ import {
   OpportunityIdSchema,
   OrderAddressSchema,
   OrderContactSchema,
+  OrderCutRequestSchema,
+  OrderCutSnapshotSchema,
   OrderDeliveryRecipientSchema,
   OrderIdSchema,
   OrderStatusSchema,
@@ -135,6 +137,8 @@ export const StorefrontOrderLineRequestSchema = Schema.Struct({
    * Pricing through Commerce's portal (never a browser value). Used only when it names the unit's own Catalog variant.
    */
   customerGroupPrice: Schema.optionalKey(CustomerGroupPriceSchema),
+  cut: Schema.optionalKey(OrderCutRequestSchema),
+  expectedCutGrossMinor: Schema.optionalKey(MinorAmountSchema),
   expectedUnitPriceMinor: MinorAmountSchema,
   productId: ProductIdSchema,
   quantity: QuantitySchema,
@@ -622,6 +626,7 @@ export const StorefrontIssueSchema = Schema.Struct({
 export type StorefrontIssue = typeof StorefrontIssueSchema.Type;
 
 export const StorefrontOrderLineResultSchema = Schema.Struct({
+  cut: Schema.optionalKey(OrderCutSnapshotSchema),
   lineTotalMinor: MinorAmountSchema,
   name: Schema.String,
   productId: ProductIdReferenceSchema,
