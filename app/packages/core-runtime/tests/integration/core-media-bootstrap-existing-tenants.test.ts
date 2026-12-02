@@ -53,7 +53,7 @@ import {
   TenantIdSchema,
 } from '../../src/access/ids.ts';
 import { withOptional } from '../../src/access/decision/optional.ts';
-import type { ModuleKey, RecordKey } from '../../src/access/ids.ts';
+import type { CatalogSnapshotId, ModuleKey, RecordKey } from '../../src/access/ids.ts';
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
 import { decodeAccessDeclarationOrThrow } from '../../src/authorization/access-declaration.ts';
 import type { AccessCatalogModule, AccessDeclarationInput } from '../../src/authorization/access-declaration.ts';
@@ -724,6 +724,62 @@ const fullAccessRole = Effect.fnUntraced(function* fullAccessRoleEffect(stage: S
   return { ...role, revisions: state.revisions.length };
 });
 
+/** Every role of the tenant with the revision it holds now. */
+const rolesOf = (stage: Stage, tenant: Tenant) =>
+  storeOf(stage).pipe(
+    Effect.flatMap((store) => store.loadTenantChanges(tenant.scope)),
+    Effect.map(({ roles }) => roles),
+  );
+
+/** One save in the role editor: the production write, with the compile check it runs first. */
+const saveInEditor = Effect.fnUntraced(function* saveInEditorEffect(
+  stage: Stage,
+  tenant: Tenant,
+  save: {
+    readonly additions: (cells: readonly Cell[]) => readonly Cell[];
+    readonly releaseId: CatalogSnapshotId;
+    readonly removals: (cells: readonly Cell[]) => readonly Cell[];
+    readonly roleId: string;
+  },
+) {
+  const role = (yield* rolesOf(stage, tenant)).find(({ role: held }) => held.id === save.roleId);
+  const edit =
+    role === undefined
+      ? undefined
+      : planRoleCellEdit(
+          role,
+          save.additions(role.revision.cells),
+          save.removals(role.revision.cells),
+          yield* stage.uuid,
+        );
+  if (edit === undefined) {
+    return yield* Effect.die(new Error('The save changes nothing'));
+  }
+  return yield* stage.run(
+    writeRoleRevision({
+      catalogSnapshotId: save.releaseId,
+      decidedAt: yield* DateTime.nowAsDate,
+      edit: { ...edit, targetRevisionId: RoleRevisionIdSchema.make(edit.targetRevisionId) },
+      scope: tenant.scope,
+    }),
+  );
+});
+
+/** The cells of the party read capability, which the freeze case revokes. */
+const partyReadCells = (cells: readonly Cell[]) => cells.filter(({ capabilityKey }) => capabilityKey === PARTY_READ);
+
+/** A cell with the ceiling a delegated role needs once its capability handles money. */
+const withCeiling = (cell: Cell): Cell => ({
+  ...cell,
+  amountCeiling: { currency: CurrencyCodeSchema.make('CZK'), limitMinor: 50_000 },
+});
+
+/** What the gate answers one person for one capability, with the reasons it gives. */
+const answerFor = (stage: Stage, tenant: Tenant, principalId: string, key: keyof typeof releaseCarriers) =>
+  stage
+    .decide({ carrier: releaseCarriers[key], principalId, tenantId: tenant.tenantId })
+    .pipe(Effect.map(({ outcome, reasons }) => `${outcome} ${reasons.map(({ code }) => code).join(',')}`));
+
 const held = (cells: readonly Cell[]) => cells.map((cell) => `${cell.capabilityKey} ${cell.mode}`).toSorted();
 
 /** A person's own edit of the role, through the role editor's write path. */
@@ -1159,7 +1215,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
   );
 
   suite.effect(
-    'refuses a release that would leave a tenant unable to reconcile, and shows the freeze and its repair once accepted',
+    'refuses a release that would leave a tenant unable to reconcile; once accepted, the role editor refuses every save until the repair',
     () =>
       withStage((stage) =>
         Effect.gen(function* releaseThatFreezes() {
@@ -1225,68 +1281,66 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
           expect(refused).toMatchObject({ code: 'access_catalog_release_tenants_would_freeze' });
           expect(Option.getOrThrow(yield* store.loadPublishedCatalog()).id).toBe(first.id);
 
-          // Naming the tenant accepts it. A person's revocation made afterwards is recorded, and the tenant
-          // cannot reconcile: the graph stays behind its intent until the roles are repaired.
+          // Naming the tenant accepts it, and nothing is lost by publishing: no role pins the release yet.
           const accepted = yield* publish(stage, withAmount, 'refuse', { acceptFrozen: [tenant.tenantId] });
           expect(accepted.outcome).toBe('published');
           const release = Option.getOrThrow(yield* store.loadPublishedCatalog());
-          const owned = (yield* store.loadTenantChanges(tenant.scope)).roles.find(
-            ({ role }) => role.id !== delegatedRoleId,
-          );
+          expect((yield* stage.project(tenant.scope)).verified).toBe(true);
+
+          // The role editor saves against the newest release, so every save in the tenant, a revocation of
+          // another role's cell included, would introduce the delegated role's violation and is refused until
+          // that role is repaired. Fail closed: nothing is written, the revoked access stays as it was.
+          const owned = (yield* rolesOf(stage, tenant)).find(({ role }) => role.id !== delegatedRoleId);
           if (owned === undefined) {
             return yield* Effect.die(new Error('The tenant has no full access role'));
           }
-          const revocation = planRoleCellEdit(
-            owned,
-            [],
-            owned.revision.cells.filter(({ capabilityKey }) => capabilityKey === PARTY_READ),
-            yield* stage.uuid,
+          const revocation = {
+            additions: () => [],
+            releaseId: release.id,
+            removals: partyReadCells,
+            roleId: owned.role.id,
+          };
+          const refusedRevocation = yield* Effect.flip(saveInEditor(stage, tenant, revocation));
+          expect(refusedRevocation.code).toBe('access_changes_projection_refused');
+          expect(refusedRevocation.reason).toContain('access_projection_delegation_containment');
+          expect((yield* rolesOf(stage, tenant)).find(({ role }) => role.id === owned.role.id)?.revision.id).toBe(
+            owned.revision.id,
           );
-          if (revocation === undefined) {
-            return yield* Effect.die(new Error('The revocation changes nothing'));
-          }
-          yield* store.recordRoleRevision({
-            catalogSnapshotId: release.id,
-            decidedAt: yield* DateTime.nowAsDate,
-            edit: { ...revocation, targetRevisionId: RoleRevisionIdSchema.make(revocation.targetRevisionId) },
-            scope: tenant.scope,
-          });
-          const frozen = yield* Effect.flip(stage.project(tenant.scope));
-          expect(frozen.reason).toContain('access_projection_delegation_containment');
-          // The gate proves each cell from intent as well as from the graph, so the revocation already holds.
-          expect(yield* gateOutcome(stage, tenant, PARTY_READ)).toBe('DENIED');
-          // ...and only that: what the owner still holds stays allowed while the tenant waits for its repair.
-          expect(yield* gateOutcome(stage, tenant, PARTY_CHANGE)).toBe('ALLOWED');
+          expect(yield* gateOutcome(stage, tenant, PARTY_READ)).toBe('ALLOWED');
 
-          // Giving the delegated role a ceiling in the role editor repairs it, and the revocation lands.
-          const delegated = (yield* store.loadTenantChanges(tenant.scope)).roles.find(
-            ({ role }) => role.id === delegatedRoleId,
-          );
-          if (delegated === undefined) {
-            return yield* Effect.die(new Error('The delegated role is gone'));
-          }
-          const repair = planRoleCellEdit(
-            delegated,
-            delegated.revision.cells.map((cell) => ({
-              ...cell,
-              amountCeiling: { currency: CurrencyCodeSchema.make('CZK'), limitMinor: 50_000 },
-            })),
-            delegated.revision.cells,
-            yield* stage.uuid,
-          );
-          if (repair === undefined) {
-            return yield* Effect.die(new Error('The repair changes nothing'));
-          }
-          yield* stage.run(
-            writeRoleRevision({
-              catalogSnapshotId: release.id,
-              decidedAt: yield* DateTime.nowAsDate,
-              edit: { ...repair, targetRevisionId: RoleRevisionIdSchema.make(repair.targetRevisionId) },
-              scope: tenant.scope,
-            }),
-          );
+          // Giving the delegated role a ceiling in the role editor repairs it, and the revocation then succeeds.
+          yield* saveInEditor(stage, tenant, {
+            additions: (cells) => cells.map(withCeiling),
+            releaseId: release.id,
+            removals: (cells) => cells,
+            roleId: delegatedRoleId,
+          });
+          yield* saveInEditor(stage, tenant, revocation);
           expect((yield* stage.project(tenant.scope)).verified).toBe(true);
           expect(yield* gateOutcome(stage, tenant, PARTY_READ)).toBe('DENIED');
+          expect(yield* gateOutcome(stage, tenant, PARTY_CHANGE)).toBe('ALLOWED');
+          return yield* Effect.void;
+        }),
+      ),
+    { timeout: 120_000 },
+  );
+
+  suite.effect(
+    'enforces a membership suspension at the gate before any reconcile projects it',
+    () =>
+      withStage((stage) =>
+        Effect.gen(function* suspensionAtTheGate() {
+          const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          const colleague = uid(3);
+          expect(yield* answerFor(stage, tenant, colleague, PARTY_READ)).toMatch(/^ALLOWED/u);
+          // Intent changes and nothing reconciles, as in a tenant that cannot: the graph still has the member.
+          yield* stage.admin
+            .unsafe(
+              `update core.access_memberships set status = 'suspended'
+                 where tenant_id = '${tenant.tenantId}' and principal_id = '${colleague}'`,
+            )
+            .pipe(Effect.orDie);
+          expect(yield* answerFor(stage, tenant, colleague, PARTY_READ)).toMatch(/^DENIED/u);
           return yield* Effect.void;
         }),
       ),
@@ -1310,6 +1364,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
           // A check publishes nothing: the current build is current, another is owed, and only the second fails.
           const current = yield* run(withNote, ['--check']);
           expect([current.status, printedBy(current)]).toEqual([0, expect.stringContaining('(check): unchanged')]);
+          // An older build under the migrator's flags keeps the current release and owes nothing.
+          const older = yield* run(FIRST_BUILD, ['--check', '--keep-superseded']);
+          expect([older.status, printedBy(older)]).toEqual([0, expect.stringContaining('(check): kept_current')]);
           const owed = yield* run(publishedWithExport, ['--check']);
           expect(owed.status).toBe(1);
           expect(printedBy(owed)).toContain('publication_required');

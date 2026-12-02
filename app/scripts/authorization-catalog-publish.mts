@@ -30,7 +30,8 @@ import { readAccessCatalogArtifact } from './authorization-catalog-artifact.mts'
  * nothing else. No request can publish a release.
  *
  * `--check` plans the same run without publishing or recording anything and exits non-zero when the build
- * differs from the current release, which is what the migrator logs as a reminder. Before publishing, each
+ * would be published as the next release, which is what the migrator logs as a reminder; an older build that
+ * keeps the current release owes nothing. Before publishing, each
  * tenant is planned with the successor as its newest declaration; a tenant the compiler would then refuse
  * stops the publication unless `--accept-frozen-tenants <id,...>` names it.
  *
@@ -145,9 +146,10 @@ const command = Command.make(
           `The current release was kept, so these capabilities reach no tenant: ${report.unpublished.join(', ')}. Run again without --keep-superseded to publish them with the removal`,
         );
       }
-      if (check && report.outcome !== 'unchanged' && report.outcome !== 'no_release_yet') {
+      if (check && report.outcome === 'publication_required') {
+        // A kept release (an older build, with --keep-superseded) owes nothing: it is never published.
         return yield* refuse(
-          `This build differs from the current release (${report.outcome}). After every instance serves it, run: node scripts/authorization-catalog-publish.mts --keep-superseded --application-live`,
+          `This build would be published as the next release (${report.outcome}). After every instance serves it, run: node scripts/authorization-catalog-publish.mts --keep-superseded --application-live`,
         );
       }
       return yield* Effect.void;
