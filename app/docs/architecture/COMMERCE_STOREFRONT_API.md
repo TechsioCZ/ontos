@@ -510,7 +510,8 @@ one.
 ### Delegating a signed-in customer
 
 _Implemented in Shell, dormant_ ([ADR-0034](../../../docs/adr/0034-delegation-for-signed-in-shop-customers.md)).
-No deployment grants it. Its only published user is the signed-in [price](#price).
+No deployment grants it. Its only published user is the signed-in [price](#price). The ADR is proposed: a
+Product Owner security review of this relay is required before it is released.
 
 An owner that calls another owner while serving a customer relays the customer assertion through
 `POST /auth/delegated/gateway-context`. For a Commerce-namespace session subject, `Assertion` only,

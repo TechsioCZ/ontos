@@ -326,7 +326,7 @@ deployment runs on their defaults until they are set on the edge service:
 client and per instance; see the Storefront Client runbook.
 
 A release that adds edge routes needs their keys in `ONTOS_STOREFRONT_ROUTE_LIMITS` before or with
-it, because a missing key stops every route. The uncertain change resolution routes add
+it, because a route without its key answers 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE` (the other routes keep serving). The uncertain change resolution routes add
 `retail-change-resolution.resolve`, `counterparty-change-resolution.profile` and
 `counterparty-change-resolution.access`
 ([runbook](../../../docs/runbooks/commerce-storefront-client-credentials.md#uncertain-change-resolution)).

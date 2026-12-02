@@ -281,9 +281,8 @@ behaviour, not an approved period.
 Body size, deadline and owner attempts per route, the request rate and requests in flight per client
 and the token endpoint limits are deployment configuration
 ([runbook](../../../docs/runbooks/commerce-storefront-client-credentials.md)). Their meaning is in
-[Limits](./COMMERCE_STOREFRONT_API.md#limits). Product pages hold at most 50 Products and one Consent
-list request names at most 20 scopes. The rate and in-flight limits count one Storefront Application
-of one Tenant on one edge instance: all its visitors share one allowance, and a revoked but unexpired
+[Limits](./COMMERCE_STOREFRONT_API.md#limits). Product pages hold at most 50 Products. The rate and in-flight
+limits count one Storefront Application of one Tenant on one edge instance: all its visitors share one allowance, and a revoked but unexpired
 token still spends it. Either answers 429 `REQUEST_LIMIT_EXCEEDED`: wait the
 `Retry-After` seconds, then the request, a change with its same `Idempotency-Key`, can be sent again.
 

@@ -79,28 +79,30 @@ limits are **per instance**: N instances together admit N times a limit that say
   `maxBodyBytes` of a saved address change must cover its JSON body; a change body over 65536 bytes is
   dropped before authentication whatever the value says.
 
-  A missing or incomplete value answers every route 503. `maxOwnerAttempts` is at least the route's
-  declared owner calls, and for `products.list`, which repeats them while it fills a page, at
-  least 49 (the registry call and 4 candidate pages of 12 calls). A smaller value also answers every
-  route 503. An existing value with a smaller number must be raised **before or with** the release; a
+  A missing or unusable entry answers 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE` on that route only; every
+  other route keeps serving (a missing or unparsable value as a whole fails every route). `maxOwnerAttempts`
+  is at least the route's declared owner calls, and for `products.list`, which repeats them while it fills a
+  page, at least 49 (the registry call and 4 candidate pages of 12 calls). A smaller value answers that
+  route 503 in the same way. An existing value with a smaller number must be raised **before or with** the release; a
   local `.env` keeps its old value until you change it. Set numbers from measurement; `pnpm env:local:ensure` writes local ones.
 
   The `deadlineMillis` of `products.list` also bounds its candidate scan: a further candidate page
   starts only if one lasting as long as the last would end within three quarters of it. The first
   page is never cut short and grows with `limit`, so set it to at least twice the measured time of a
   one-page `limit=50` request (50 Catalog-ready Products; locally about 2.5 times a default page), with
-  headroom for concurrent visitors, otherwise requests time out. A short deadline also makes pages
-  with fewer than `limit` Products and a `nextCursor` more frequent.
+  headroom for concurrent visitors, otherwise requests time out. A short deadline also makes the
+  declared 503 `PRODUCT_DATA_UNAVAILABLE`, which the list answers instead of a short page, more frequent.
 
   A release that adds routes needs their keys in this value **before or with** the release, here
-  `products.list` and `products.detail`. A missing key stops every route, not only the new ones.
+  `products.list` and `products.detail`. A route without its key answers 503; no other route is affected.
 
 - `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT`: optional positive whole number, default `32`: the most
   requests one Storefront Client (one application of one Tenant, with all its Sellers) may have in
   flight **on one instance** of the edge. N instances admit up to N times as many together. A request
   over it answers 429 `REQUEST_LIMIT_EXCEEDED` with `Retry-After: 1` and calls no owner; the edge log
   then has `Commerce storefront client limit reached`, which tells it apart from other 429 answers.
-  An absent value uses the default; `0` or any other unusable value answers every route 503.
+  An absent value uses the default; `0` or any other unusable value answers every route 503
+  `STOREFRONT_CONFIGURATION_UNAVAILABLE`, because the limit is client-wide.
   `zerops.yaml` does not declare it, so a deployment there runs on the default until the variable is
   set on the edge service. The default is not measured: size it from load measurement, together with
   the number of instances and the owners' capacity.
@@ -111,7 +113,7 @@ limits are **per instance**: N instances together admit N times a limit that say
   to N times the rate together. A request over it answers 429 `REQUEST_LIMIT_EXCEEDED` with
   `Retry-After` and calls no owner; the edge log then has
   `Commerce storefront client request rate reached`. An absent value uses the default; an unusable one
-  answers every route 503. `zerops.yaml` does not declare it, so a deployment there runs on the
+  answers every route 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE`, because the limit is client-wide. `zerops.yaml` does not declare it, so a deployment there runs on the
   default until the variable is set on the edge service. The default is not measured.
   All visitors of a storefront share its allowance, and a revoked but unexpired token still spends it.
   Requests without a valid token are not counted; limit those at the ingress.
@@ -152,8 +154,7 @@ limits are **per instance**: N instances together admit N times a limit that say
 Set these **before or with** the release:
 
 1. **Route limit.** `products.detail` in `ONTOS_STOREFRONT_ROUTE_LIMITS` needs `maxOwnerAttempts` of
-   at least 7, availability and [price](#display-price) together. A smaller value answers every route
-   503.
+   at least 7, availability and [price](#display-price) together. A smaller value answers that route 503.
 2. **Availability database.** Run the `availability` migration stream (gateway assertion redemptions).
 3. **Availability's module binding.** Its module credential (`ONTOS_GATEWAY_MODULE_API_KEY`, in Zerops
    `ONTOS_GATEWAY_MODULE_API_KEY_AVAILABILITY`) and its entry in `ONTOS_GATEWAY_MODULE_BINDINGS`,
@@ -173,15 +174,16 @@ answered `INDETERMINATE` with `AVAILABILITY_INDETERMINATE`, and the edge log has
 
 ## Display price
 
-No amount is resolvable yet, see
-[what is missing](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#price). The Product detail asks Pricing when the request names `variantId`, `quantity` and `unitId`, and
+An amount is answered only while Pricing holds a Current decision for a Catalog meaning that states a
+validity, which for a plain Variant is Catalog's 5 to 10 minute lease, a rule the Catalog owner has not yet
+reviewed ([Catalog's validity lease](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#catalogs-validity-lease)). The Product detail asks Pricing when the request names `variantId`, `quantity` and `unitId`, and
 `GET /storefront/v1/retail-profiles/{profileId}/products/{productId}/price` prices a signed-in Retail
 customer ([design](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#price)). Set these
 **before or with** the release:
 
 1. **Route limits.** `products.detail` needs `maxOwnerAttempts` of at least 7, and the new key
    `retail-product-price.read` at least 7 with a deadline for several relays (locally 30000). A
-   missing key or a smaller number answers every route 503.
+   missing key or a smaller number answers that route 503.
 2. **Modules active** for the Tenant: `commerce.pricing`, `commerce.customer-context`,
    `commerce.market-catalog` and `commerce.catalog`. Pricing's database migrations are applied.
 3. **Pricing's module binding.** Pricing calls Customer Context, Catalog and Market Catalog while it
@@ -298,7 +300,7 @@ makes up to three owner calls.
 
 A release with these routes needs the route limit keys `retail-change-resolution.resolve`,
 `counterparty-change-resolution.profile` and `counterparty-change-resolution.access` in
-`ONTOS_STOREFRONT_ROUTE_LIMITS`, **before or with** the release: a missing key stops every route.
+`ONTOS_STOREFRONT_ROUTE_LIMITS`, **before or with** the release: a route without its key answers 503.
 Each needs `maxOwnerAttempts` of at least 2 and, with a change body, a `maxBodyBytes` that covers it.
 
 Customer Context answers them from one governed Read, opened by one capability of a portal role:
