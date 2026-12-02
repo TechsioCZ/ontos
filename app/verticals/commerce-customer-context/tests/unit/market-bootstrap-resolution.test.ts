@@ -43,7 +43,7 @@ import {
 import { CallUnavailableSchema, RequestExecutionSchema } from '@app/core-runtime/sdk';
 import type { CallOutcome } from '@app/core-runtime/sdk';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
-import { DateTime, Effect, Schema } from 'effect';
+import { DateTime, Effect, Option, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -935,7 +935,7 @@ describe('Public Guest storefront discovery', () => {
       { sellingLegalEntityId: sellerOneId },
       { evaluatedAt },
     ]) {
-      expect(decode({ ...guestRequest, ...evidence })._tag).toBe('None');
+      expect(Option.isNone(decode({ ...guestRequest, ...evidence }))).toBe(true);
     }
   });
 });

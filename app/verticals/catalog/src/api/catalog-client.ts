@@ -98,11 +98,6 @@ export * from './set-variant-localized-facts-action-client.ts';
 export * from './update-product-action-client.ts';
 // </generated-action-http-client-exports>
 export {
-  executeAssortmentProductClassificationV1,
-  executeAssortmentProductClassificationV1WithAuthorization,
-} from '@app/catalog-selection-contracts/assortment-product-classification-v1/client';
-export type { AssortmentProductClassificationV1ClientOptions } from '@app/catalog-selection-contracts/assortment-product-classification-v1/client';
-export {
   executeAssortmentSelectionAssessmentV1,
   executeAssortmentSelectionAssessmentV1WithAuthorization,
 } from './assortment-selection-assessment-v1-client.ts';
@@ -112,11 +107,6 @@ export {
   executeAssortmentSetCompositionV1WithAuthorization,
 } from './assortment-set-composition-v1-client.ts';
 export type { AssortmentSetCompositionV1ClientOptions } from './assortment-set-composition-v1-client.ts';
-export {
-  executeProductDetail,
-  executeProductDetailWithAuthorization,
-} from '@app/catalog-selection-contracts/product-detail/client';
-export type { ProductDetailClientOptions } from '@app/catalog-selection-contracts/product-detail/client';
 export { executeProductHistory, executeProductHistoryWithAuthorization } from './product-history-client.ts';
 export type { ProductHistoryClientOptions } from './product-history-client.ts';
 export {

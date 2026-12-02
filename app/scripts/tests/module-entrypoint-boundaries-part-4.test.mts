@@ -566,6 +566,7 @@ it.live('publishes the CCC recovery read from its package and rejects every owne
           `${owner}/api`,
           `${owner}/shared`,
           `${owner}/src`,
+          'packages/commerce-customer-context-contracts',
           'packages/customer-market-retirement-contracts',
           'packages/customer-payment-term-contracts',
           // the Portal Auth issuance source Read is published through its own contracts package

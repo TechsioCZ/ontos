@@ -60,15 +60,8 @@ if [[ "${1:-}" == --execute ]]; then
     whole:preproposal-approval)
       exec timeout --kill-after=3s 20m mise exec -- pnpm --filter @app/commerce-customer-context run test:integration:native-preproposal -t 'submits and approves' ;;
   esac
-  if [[ "$task" == root:* ]]; then
-    exec mise exec -- pnpm exec rstest --project integration --pool.maxWorkers 1 --shard "${task#root:}" \
-      --exclude scripts/integration/organization-source-customer-owner-conformance.test.mts \
-      --exclude scripts/integration/organization-source-customer-identity-conformance.test.mts \
-      --exclude scripts/integration/symmy-c14-customer-owner-conformance.test.mts \
-      --exclude scripts/integration/symmy-c14-customer-roundtrip-conformance.test.mts \
-      --exclude scripts/integration/symmy-c14-pricing-routes-conformance.test.mts \
-      --exclude scripts/integration/scoped-owner-migrations.test.mts \
-      --exclude scripts/integration/core-media-catalog-handoff.test.mts
+  if [[ "$task" =~ ^root:scripts/integration/([a-zA-Z0-9_.-]+/)*[a-zA-Z0-9_.-]+\.test\.mts$ ]]; then
+    exec mise exec -- pnpm exec rstest --project integration --pool.maxWorkers 1 --include "${task#root:}"
   fi
   if [[ "$task" == ./verticals/party-registry#* ]]; then
     exec mise exec -- pnpm --filter ./verticals/party-registry run test:integration:shared --pool.maxWorkers 1 --shard "${task##*#}"

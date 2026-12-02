@@ -314,7 +314,7 @@ export const taskDirectory = (task: string) =>
 
 /** Every task form run-integration-suites.sh executes; anything else widens the plan instead of vanishing. */
 export const knownTask = (task: string) =>
-  /^root:\d+\/\d+$/u.test(task) ||
+  /^root:scripts\/integration\/(?:[a-zA-Z0-9_.-]+\/)*[a-zA-Z0-9_.-]+\.test\.mts$/u.test(task) ||
   /^whole:(?:organization|organization-identity|customer-readback|customer-roundtrip|pricing-routes|privacy|privacy-recovery|pricing|migrations|party-worker|core-media|preproposal-basis|preproposal-approval)$/u.test(
     task,
   ) ||
