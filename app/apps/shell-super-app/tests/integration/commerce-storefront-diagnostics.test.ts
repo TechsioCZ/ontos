@@ -46,6 +46,7 @@ import {
   rememberAccessToken,
   rememberClient,
   rememberEnvironment,
+  rememberGuestCookie,
   recordsOf,
   rememberSession,
   seen,
@@ -368,18 +369,28 @@ const followsVisibilityOnAnOldCursor = Effect.fn(function* followsVisibility(wor
   expect(down.text).not.toContain(first);
 });
 
-/** SEC-01: the two public reads, each under its own correlation id, for their owners' records. */
+/**
+ * SEC-01: the two public reads, each under its own correlation id, for their owners' records. SEC-02: both carry the
+ * visitor's own technical Guest cookie, and so does a refused request, so that the scan holds its value.
+ */
 const followsPublicReads = Effect.fn(function* followsPublicReads(world: World, ledger: Ledger) {
   const bearer = yield* accessTokenOf(world, ledger);
   const context = yield* follow('context');
   const products = yield* follow('products');
+  const guestCookie = `storefront-guest=visitor-${(yield* uuid).slice(0, 12)}`;
+  rememberGuestCookie(ledger, guestCookie);
   const answered = [
-    yield* world.storefrontCall({ bearer, path: 'context', ...traceOf(context) }),
-    yield* world.storefrontCall({ bearer, path: 'products?locale=en', ...traceOf(products) }),
+    yield* world.storefrontCall({ bearer, guestCookie, path: 'context', ...traceOf(context) }),
+    yield* world.storefrontCall({ bearer, guestCookie, path: 'products?locale=en', ...traceOf(products) }),
   ];
   for (const answer of answered) {
     yield* expectStatus(world, answer, 200);
   }
+  const refused = seen(
+    ledger,
+    yield* world.storefrontCall({ bearer, guestCookie, path: `products/${yield* uuid}?locale=en` }),
+  );
+  yield* expectCatalogued(world, refused, { code: 'PRODUCT_NOT_FOUND_OR_VISIBLE', status: 404 });
   return { context, products };
 });
 

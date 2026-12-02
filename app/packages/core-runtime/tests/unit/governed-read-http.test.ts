@@ -549,6 +549,70 @@ it.effect('records what became of every Read under its correlation, without any 
   }),
 );
 
+it.effect(
+  'records a Read refused at principal authentication under its correlation and trace, without its credential',
+  () =>
+    Effect.gen(function* recordRefusedAuthentication() {
+      const logEntries: string[] = [];
+      let runtimeCalls = 0;
+      const countingRuntime: ReadRuntimeService = {
+        ...readRuntime,
+        runRead: (input) => {
+          runtimeCalls += 1;
+          return readRuntime.runRead(input);
+        },
+      };
+      const answers: unknown[] = [];
+      for (const refusal of [problems.authentication(), problems.unavailable()]) {
+        const handler = makeGovernedReadHttpHandler({
+          authenticatePrincipal: () => Effect.fail(refusal),
+          problems,
+          registration,
+        });
+        const exit = yield* handler({
+          payload: { query: 'PRIVATE_PAYLOAD' },
+          request: {
+            headers: Headers.fromInput({
+              authorization: 'Bearer PRIVATE_CREDENTIAL',
+              'x-correlation-id': 'correlation-refused',
+              'x-trace-id': 'trace-refused',
+            }),
+          },
+        }).pipe(
+          Effect.exit,
+          Effect.provideService(ReadRuntime, countingRuntime),
+          Effect.provideService(HttpServerRequest.HttpServerRequest, requestService),
+          Effect.provide(capturedLoggerLayer(logEntries)),
+        );
+        answers.push(Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined);
+      }
+      // The answer is the owner's declared problem, as before, and the Read did not run.
+      expect(answers).toEqual([problems.authentication(), problems.unavailable()]);
+      expect(runtimeCalls).toBe(0);
+      const records = yield* Schema.decodeUnknownEffect(
+        Schema.Array(
+          Schema.fromJsonString(
+            Schema.Struct({
+              annotations: Schema.Record(Schema.String, Schema.Unknown),
+              level: Schema.String,
+              message: Schema.Unknown,
+            }),
+          ),
+        ),
+      )(logEntries);
+      const { owningModuleKey, readKey } = registration.descriptor;
+      const annotations = { correlationId: 'correlation-refused', traceId: 'trace-refused' };
+      expect(records).toEqual(
+        ['unauthenticated', 'unavailable'].map((refusal) => ({
+          annotations,
+          level: 'WARN',
+          message: ['A governed Read was refused at principal authentication', { owningModuleKey, readKey, refusal }],
+        })),
+      );
+      expect(logEntries.join('\n')).not.toMatch(/PRIVATE_/u);
+    }),
+);
+
 it.effect('sanitizes unexpected defects at the complete governed handler boundary', () =>
   Effect.gen(function* sanitizeHandlerDefects() {
     // SAFETY: This test double exercises only the handler's runRead call and deliberately omits no

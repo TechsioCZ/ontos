@@ -1200,6 +1200,7 @@ export const expectProblem = Effect.fn(function* expectProblem(
   answer: Answer,
   status: number,
   code: string,
+  correlationId: string = storefrontCorrelationId,
 ) {
   const log = answer.status === status ? '' : yield* diagnostics(world);
   expect({ status: answer.status, text: answer.text }, log).toMatchObject({ status });
@@ -1207,7 +1208,7 @@ export const expectProblem = Effect.fn(function* expectProblem(
   expect(answer.headers.get('cache-control')).toBe('no-store');
   expect(Schema.decodeUnknownSync(ProblemSchema)(answer.text)).toMatchObject({
     code,
-    correlationId: storefrontCorrelationId,
+    correlationId,
     status,
   });
 });

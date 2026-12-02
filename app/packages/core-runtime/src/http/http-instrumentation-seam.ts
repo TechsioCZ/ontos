@@ -13,6 +13,7 @@ import type { OperationalScopeRequest } from '../operations/context.ts';
 import type { TrustedPrincipalContext } from '../actions/principal-context.ts';
 import { ActionRuntime } from '../actions/runtime.ts';
 import type { ActionReplay } from '../actions/runtime.ts';
+import { recordPrincipalRefusal } from './principal-refusal-record.ts';
 
 export { ActionProposalAcceptedSchema } from '../actions/proposal-accepted.ts';
 
@@ -281,7 +282,11 @@ export const runGovernedActionHttp = <
       return yield* Effect.fail(input.invalidCorrelationProblem());
     }
 
-    const principal = yield* input.principal.authenticate(input.requestHeaders.authorization);
+    const { actionKey, owningModuleKey } = input.registration.descriptor;
+    // A call the owner refuses here never reaches the Action runtime, so this record is the only trace of it.
+    const principal = yield* input.principal
+      .authenticate(input.requestHeaders.authorization)
+      .pipe(recordPrincipalRefusal({ key: actionKey, kind: 'Action', owningModuleKey }));
     const encodedPayload = yield* Schema.encodeEffect(input.registration.descriptor.payloadSchema)(input.payload).pipe(
       Effect.orDie,
     );

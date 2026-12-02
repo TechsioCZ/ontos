@@ -48,6 +48,12 @@ export const rememberSession = (ledger: Ledger, cookie: string) => {
   }
 };
 
+/** The visitor's own technical Guest cookie, whole and by value: the edge knows no such session and must never repeat it. */
+export const rememberGuestCookie = (ledger: Ledger, cookie: string) => {
+  remember(ledger, 'guest cookie', cookie);
+  remember(ledger, 'guest cookie value', cookie.slice(cookie.indexOf('=') + 1));
+};
+
 export const rememberAccessToken = (ledger: Ledger, bearer: string) => {
   remember(ledger, 'access token', bearer);
   remember(ledger, 'access token signature', bearer.split('.')[2] ?? '');
@@ -93,6 +99,9 @@ export const recordingWorld = (world: World, ledger: Ledger): World => {
       rememberAccessToken(ledger, call.bearer);
       if (call.cookie !== undefined) {
         rememberSession(ledger, call.cookie);
+      }
+      if (call.guestCookie !== undefined) {
+        rememberGuestCookie(ledger, call.guestCookie);
       }
       return world.storefrontCall(call).pipe(Effect.map((answer) => seen(ledger, answer)));
     },
@@ -221,4 +230,40 @@ export const recordsOf = (transcript: string, correlationId: string): Record<str
 export const expectOwnersCalled = (record: Readonly<Record<string, string>> | undefined, owners: readonly string[]) => {
   const listed = owners.map((owner) => `'${owner}'`).join(', ');
   expect(record?.['raw']?.replaceAll(/\s+/gu, ' ')).toContain(`ownersCalled: [ ${listed} ]`);
+};
+
+/** What each governed owner writes under a request's correlation id: a Read served or not, an Action not completed, a refusal. */
+const ownerRecordMessages = [
+  'A governed Read was served',
+  'A governed Read did not succeed',
+  'A governed Read was refused at principal authentication',
+  'A governed Action was refused at principal authentication',
+  'An Action request did not succeed',
+] as const;
+
+/** The owners an edge record lists as called, in the order it lists them. */
+const ownersListedBy = (record: Readonly<Record<string, string>> | undefined) => {
+  const listed = /ownersCalled: \[(?<listed>[^\]]*)\]/u.exec(record?.['raw'] ?? '')?.groups?.['listed'] ?? '';
+  return [...listed.matchAll(/'(?<owner>[^']+)'/gu)].map((found) => found.groups?.['owner'] ?? '');
+};
+
+/**
+ * SEC-03: one followed request of a route resolves from its correlation id alone: the edge wrote one record that names
+ * the route, and every owner it lists as called wrote its own record under the same id.
+ */
+export const expectRouteRecorded = (
+  logs: readonly (readonly [string, string])[],
+  followed: { readonly correlationId: string; readonly routeKey: string },
+) => {
+  const { correlationId, routeKey } = followed;
+  const records = recordsOf(logOf(logs, 'commerce-storefront-api'), correlationId);
+  expect(records, `${routeKey} ${correlationId}`).toHaveLength(1);
+  expect(records[0], routeKey).toMatchObject({ routeKey });
+  const owners = ownersListedBy(records[0]);
+  expect(owners.length, `${routeKey} calls an owner`).toBeGreaterThan(0);
+  for (const owner of owners) {
+    const written = ownerRecordMessages.flatMap((message) => entriesOf(logOf(logs, owner), correlationId, message));
+    expect(written.length, `${routeKey}: no record of ${owner} under ${correlationId}`).toBeGreaterThan(0);
+  }
+  return owners;
 };
