@@ -1,6 +1,6 @@
 # D24 acceptance package — #1412 / #1427 (2 December 2026)
 
-**State: 20 of 30 matrix rows pass, 8 are partial, 2 are blocked, none fails.** 1 of 15 sub-issues is fully met
+**State: 21 of 30 matrix rows pass, 7 are partial, 2 are blocked, none fails.** 1 of 15 sub-issues is fully met
 (#1415, a decision); 14 are partial. Nothing is on `main`; the branch `feat/d24-commerce-storefront-api` is local, not
 pushed, with no pull request. Evidence: [acceptance](acceptance.md), [roll-ups](rollups.md), [handoff](handoff.md).
 
@@ -18,7 +18,6 @@ pushed, with no pull request. Evidence: [acceptance](acceptance.md), [roll-ups](
 ## Rows still open
 | Row | State | Owner | Exact unblock |
 |---|---|---|---|
-| ID-09 | partial | D24 follow-up | Exercise the price of one of several Markets (409 until chosen, then that Market's price) |
 | RD-05 | partial | none (no open issue) | Catalog selection meaning and Assortment `PURCHASE` eligibility; #874 publication |
 | RD-07 | blocked | D23_CONTENT (#1448, `feat/d23-content`) | Published Content read on `main` |
 | RD-08 | partial | requester | Answer handoff question 24 (idle-expired session code; needs portal realm retention, #509) |

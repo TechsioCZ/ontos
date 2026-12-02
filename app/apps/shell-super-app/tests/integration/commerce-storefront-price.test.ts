@@ -21,6 +21,7 @@ import {
   expectProblem,
   makeWorld,
   productRequests,
+  seedMarket,
   signIn,
 } from '../support/commerce-storefront-world.ts';
 import type { Answer, World } from '../support/commerce-storefront-world.ts';
@@ -176,11 +177,11 @@ const anonymousAmount = Effect.fn(function* anonymousAmount({ requests, world }:
 const retailCalls = Effect.fn(function* retailCalls({ world }: PriceWorld) {
   const bearer = yield* world.accessToken(world.storefront);
   const cookie = yield* signIn(world);
-  const ask = (purchase: Purchase, profileId: string = world.customer.profileId) =>
+  const ask = (purchase: Purchase, profileId: string = world.customer.profileId, selected = '') =>
     world.storefrontCall({
       bearer,
       cookie,
-      path: `retail-profiles/${profileId}/products/${purchase.productId}/price?${query(purchase)}`,
+      path: `retail-profiles/${profileId}/products/${purchase.productId}/price?${query(purchase)}${selected}`,
     });
   const expectPrice = Effect.fn(function* expectPrice(purchase: Purchase, expected: Expected) {
     const body = Schema.decodeUnknownSync(RetailPriceSchema)(yield* answered(world, yield* ask(purchase)));
@@ -238,6 +239,53 @@ const decidesThroughPricing = withAccessAdminCase((accessCase) =>
   ),
 );
 
+/** ID-09: the Market, not the Storefront application, decides the price; with two Markets one must be chosen. */
+const decidesPerMarket = withAccessAdminCase((accessCase) =>
+  Effect.scoped(
+    Effect.gen(function* storefrontPricesPerMarket() {
+      const setup = yield* priceWorld(accessCase, true);
+      const { priced, requests, world } = setup;
+      const other = yield* seedMarket(accessCase, {
+        businessCode: 'D24_M2',
+        sellingLegalEntityId: world.companyA,
+        tenantId: world.tenantA,
+      });
+      const bind = yield* assortmentPolicyOf(accessCase, {
+        legalEntityId: world.companyA,
+        marketId: other,
+        storefrontApplicationId: world.applicationId,
+        tenantId: world.tenantA,
+      });
+      yield* bind({ effect: 'ALLOW' }).pipe(Effect.orDie);
+      const retail = yield* retailCalls(setup);
+
+      yield* expectProblem(
+        world,
+        yield* requests.detail(priced.productId, query(priced)),
+        409,
+        'MARKET_SELECTION_REQUIRED',
+      );
+      yield* expectProblem(world, yield* retail.ask(priced), 409, 'MARKET_SELECTION_REQUIRED');
+
+      // The price is the chosen Market's: the first holds one, the second holds none.
+      const priceOf = Effect.fn(function* priceOf(marketId: string) {
+        const text = yield* answered(
+          world,
+          yield* requests.detail(priced.productId, `${query(priced)}&marketId=${marketId}`),
+        );
+        return Schema.decodeUnknownSync(DetailSchema)(text).price;
+      });
+      expect(yield* priceOf(world.marketId)).toMatchObject(withAmount(priced));
+      expect(yield* priceOf(other)).toMatchObject(withoutAmount(priced, noPrice));
+      const signedIn = Schema.decodeUnknownSync(RetailPriceSchema)(
+        yield* answered(world, yield* retail.ask(priced, world.customer.profileId, `&marketId=${world.marketId}`)),
+      );
+      expect(signedIn.price).toMatchObject(withAmount(priced));
+      return yield* Effect.void;
+    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
+  ),
+);
+
 const refusesWithoutOptIn = withAccessAdminCase((accessCase) =>
   Effect.scoped(
     Effect.gen(function* relayNotOptedIn() {
@@ -257,6 +305,11 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '300 secon
     suite.effect(
       'answers an anonymous visitor and a signed-in Retail customer with Pricing’s own decision',
       () => decidesThroughPricing,
+      1_200_000,
+    );
+    suite.effect(
+      'prices the Market the customer chose and asks for a choice between two',
+      () => decidesPerMarket,
       1_200_000,
     );
     suite.effect(
