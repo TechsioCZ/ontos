@@ -128,22 +128,21 @@ credential. No production caller was found in this repository.
 
 Stated without reproduction detail; the repository is public.
 
-- Review of 2 December 2026, accepted as open risks (none leaks data across customers, Tenants or profiles):
+- Review of 2 December 2026. Fixed the same day: the lookup read no longer locks the invocation row; the price group
+  resolution of a relayed customer answers only ACTIVE profiles; the nine verticals that still used the default logger
+  use the redacting one; `OPEN` now means "no commit is recorded yet", not "nothing is committed"; a test keeps the route
+  limits of `.env.example` complete (it was missing a budget: `products.detail` needs 7 attempts). Still open, none leaks
+  data across customers, Tenants or profiles:
   - Catalog's 5 to 10 minute lease for a Pricing-purpose meaning with no scheduled end applies to every Pricing
-    caller, not only the display price. The owner final fence still replays Catalog before a decision is published,
-    so a stale price is caught there; anything that trusts `validThrough` alone is not protected. Limit the lease to a
-    display-only request before a cart or Quotation uses this read.
-  - `ONTOS_STOREFRONT_ROUTE_LIMITS` is decoded before the token is verified, so a missing key answers 503 to anonymous
-    callers too. A readiness check that the variable covers every route key is not built.
+    caller, not only the display price (ADR-0035). The owner final fence still replays Catalog before a decision is
+    published. Limiting it needs a display-only flag through Pricing's decision request, the Catalog read and their
+    contracts; do it before a Cart or Quotation uses this read.
+  - `ONTOS_STOREFRONT_ROUTE_LIMITS` is decoded before the token is verified (the body limit is judged before it), so a
+    missing key answers 503 to anonymous callers too; only a deployment readiness check could prevent it.
   - A price request for another customer's profile answers 200 without an amount while the Market question is
-    unanswered, instead of `PROFILE_ACCESS_DENIED`; no data is disclosed.
-  - A lookup of an `indeterminate` commit with no completion time is `OPEN` with `retryCommand: true`; the same key and
-    body may be sent again, but "nothing is committed" is not proven.
-  - The lookup reads the Action invocation `FOR UPDATE` and so can wait behind its own in-flight commit.
+    unanswered, instead of `PROFILE_ACCESS_DENIED`; no data is disclosed. The profile check needs the Market context.
   - The change-commit lookup reads do not recheck the Counterparty grant; they answer only the caller's own commit.
-  - The relayed Pricing credential is admitted per application pair, not per read.
-  - Several other verticals still use the default logger instead of the redacting one (cart, order, communications,
-    payment, price-group-catalog, projects, promotion, symmy-integration, tax).
+  - The relayed Pricing credential is admitted per application pair, not per read (ADR-0034).
 - A customer assertion names no channel actor, so owners cannot limit a protected call to the edge's
   routes ([design](../../architecture/COMMERCE_STOREFRONT_API.md#session-handoff)).
 - Any holder of the shared runtime database login can call the Assortment policy routines, and so
