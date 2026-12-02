@@ -43,7 +43,10 @@ import {
   TenantIdSchema,
 } from '../../packages/core-runtime/src/auth/external-identity-contracts.ts';
 import { resolveStorefrontOAuthClient } from '../../packages/core-runtime/src/auth/storefront-oauth-client-binding.ts';
-import { StorefrontProductSearchResponseSchema } from '../../verticals/commerce-search/shared/apis/storefront-product-search.ts';
+import {
+  StorefrontProductSearchForbiddenProblemSchema,
+  StorefrontProductSearchResponseSchema,
+} from '../../verticals/commerce-search/shared/apis/storefront-product-search.ts';
 import { makeNativeSearchIngress } from './support/commerce-search-storefront-oauth-native-hosts.mts';
 import { prepareGovernedDiscovery } from './support/commerce-search-storefront-oauth-owner-actions.mts';
 import { prepareStorefrontRegistry } from './support/commerce-search-storefront-oauth-registry-facts.mts';
@@ -51,6 +54,27 @@ import { runSearchProjectionCycle } from './support/commerce-search-storefront-o
 import { policyFixtureServices } from './support/symmy-c14-policy-fixture.mts';
 
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));
+
+const describeStorefrontSearchRefusal = Effect.fn('CommerceSearchStorefrontOAuth.describeSearchRefusal')(
+  function* describeStorefrontSearchRefusal(response: Response) {
+    if (response.status !== 403) {
+      return '';
+    }
+    const body = yield* Effect.tryPromise(() => response.text()).pipe(Effect.option);
+    if (Option.isNone(body)) {
+      return 'Storefront search returned a 403 without a recognized Problem';
+    }
+    if (body.value.length === 0) {
+      return 'Storefront search returned an empty 403';
+    }
+    const problem = Schema.decodeUnknownOption(Schema.fromJsonString(StorefrontProductSearchForbiddenProblemSchema), {
+      onExcessProperty: 'error',
+    })(body.value);
+    return Option.isSome(problem) && problem.value.type === 'https://ontos.dev/problems/read-forbidden'
+      ? 'Storefront search returned the governed read-forbidden Problem'
+      : 'Storefront search returned a 403 without a recognized Problem';
+  },
+);
 
 const checkAssortmentDatabaseIsolation = Effect.fn('CommerceSearchStorefrontOAuth.assortmentDatabaseIsolation')(
   function* checkAssortmentDatabaseIsolation(
@@ -450,7 +474,7 @@ it.live('serves only the visible Product to a Current OAuth storefront and reche
           ),
         );
       const admitted = yield* search(bearer);
-      expect(admitted.status).toBe(200);
+      expect(admitted.status, yield* describeStorefrontSearchRefusal(admitted)).toBe(200);
       const result = yield* Effect.tryPromise(() => admitted.json()).pipe(
         Effect.flatMap(
           Schema.decodeUnknownEffect(StorefrontProductSearchResponseSchema, { onExcessProperty: 'error' }),
