@@ -68,7 +68,12 @@ import { catalogMediaCurrentReadApiLive } from '../../api/catalog-media-current-
 import { reorderCatalogMediaRecoveryReadApiLive } from '../../api/reorder-catalog-media-recovery-read-server.ts';
 import { catalogApi } from '../../shared/api.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
-import { CATALOG_TABLES, catalogRelations, gatewayAssertionRedemptions } from '../../src/database/schema.ts';
+import {
+  CATALOG_TABLES,
+  catalogRelations,
+  gatewayAssertionRedemptions,
+  productInventoryEpochs,
+} from '../../src/database/schema.ts';
 import { catalogRegistration } from '../../vertical.registration.ts';
 
 export const mediaOrderingProtocol = 'ontos.catalog.media-ordering.fixture.v1' as const;
@@ -313,11 +318,12 @@ const grantCatalogRuntimeAccess = Effect.fn('MediaOrdering.grantCatalogRuntimeAc
     );
     const admin = yield* makeWithDefaults({ relations: catalogRelations }).pipe(Effect.provide(context));
     const runtimeRole = sql.identifier(bootstrap.database.runtimeRole);
+    const writableTenantTables = tenantTables.filter((table) => table !== productInventoryEpochs);
     // Same finite current-owner privileges as normal bootstrap, in this certified owned DB only.
-    // Never modify global/default privileges or bypass RLS and immutable-history protections.
+    // The inventory fence migration owns its read-only ACL; only its trigger may advance the epoch.
     yield* admin.execute(sql`grant usage on schema catalog to ${runtimeRole}`, 'objects');
     yield* Effect.forEach(
-      tenantTables,
+      writableTenantTables,
       (table) => admin.execute(sql`grant select,insert,update,delete on table ${table} to ${runtimeRole}`, 'objects'),
       { concurrency: 1, discard: true },
     );
@@ -330,7 +336,7 @@ const grantCatalogRuntimeAccess = Effect.fn('MediaOrdering.grantCatalogRuntimeAc
     }>`
     select count(*)::integer as tables,
       count(*) filter (where c.relrowsecurity and c.relforcerowsecurity)::integer as forced,
-      count(*) filter (where c.relname <> 'gateway_assertion_redemptions' and
+      count(*) filter (where c.relname not in ('gateway_assertion_redemptions','product_inventory_epochs') and
         has_table_privilege(${bootstrap.database.runtimeRole},c.oid,'SELECT') and
         has_table_privilege(${bootstrap.database.runtimeRole},c.oid,'INSERT') and
         has_table_privilege(${bootstrap.database.runtimeRole},c.oid,'UPDATE') and
@@ -343,11 +349,16 @@ const grantCatalogRuntimeAccess = Effect.fn('MediaOrdering.grantCatalogRuntimeAc
       after !== undefined &&
         after.tables === CATALOG_TABLES.length &&
         after.forced === tenantTables.length &&
-        after.complete === tenantTables.length &&
+        after.complete === writableTenantTables.length &&
         after.can_use &&
         !after.can_create,
       'owned-catalog-after-acl',
     );
+    const [inventory] = yield* client<{ valid: boolean }>`select
+      has_table_privilege(${bootstrap.database.runtimeRole},'catalog.product_inventory_epochs','SELECT')
+      and not has_table_privilege(${bootstrap.database.runtimeRole},'catalog.product_inventory_epochs',
+        'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') as valid`;
+    yield* requireCondition(inventory !== undefined && inventory.valid, 'owned-catalog-inventory-epoch-read-only');
     const [replay] = yield* client<{ valid: boolean }>`select
       (count(*) = 1 and bool_and(
         not c.relrowsecurity and not c.relforcerowsecurity
