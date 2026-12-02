@@ -1,4 +1,4 @@
-import { tenantLegalEntityRlsPolicies, tenantRlsPolicies } from '@app/core-runtime';
+import { ASSORTMENT_REQUEST_IDENTITY, tenantLegalEntityRlsPolicies, tenantRlsPolicies } from '@app/core-runtime';
 import { defineRelations, sql } from 'drizzle-orm';
 import type { Schema } from 'effect';
 import {
@@ -106,11 +106,49 @@ const attribution = () => ({
   recordedAt: timestamp('recorded_at', { withTimezone: true }).defaultNow().notNull(),
 });
 
-const scopedPolicies = (prefix: string, table: Readonly<Record<'tenantId' | 'legalEntityId', AnyPgColumn>>) =>
-  tenantLegalEntityRlsPolicies(prefix, table.tenantId, table.legalEntityId);
+const trustedTenant = (table: Readonly<Record<'tenantId', AnyPgColumn>>) =>
+  sql`${table.tenantId} = (select trust.current_tenant_id())`;
+const trustedSeller = (table: Readonly<Record<'tenantId' | 'legalEntityId', AnyPgColumn>>) =>
+  sql`${trustedTenant(table)} and ${table.legalEntityId} = (select trust.current_legal_entity_id())`;
 
-const tenantPolicies = (prefix: string, table: Readonly<Record<'tenantId', AnyPgColumn>>) =>
-  tenantRlsPolicies(prefix, table.tenantId);
+const requestPolicies = (prefix: string, predicate: ReturnType<typeof trustedTenant>, insertPredicate = predicate) => [
+  pgPolicy(`${prefix}_request_select`, { for: 'select', to: ASSORTMENT_REQUEST_IDENTITY.role, using: predicate }),
+  pgPolicy(`${prefix}_request_insert`, {
+    for: 'insert',
+    to: ASSORTMENT_REQUEST_IDENTITY.role,
+    withCheck: insertPredicate,
+  }),
+];
+
+const nonFixtureProvenance = (column: AnyPgColumn) => sql`not starts_with(${column}, 'internal-c14-assortment:')`;
+
+const scopedPolicies = (
+  prefix: string,
+  table: Readonly<Record<'tenantId' | 'legalEntityId', AnyPgColumn>>,
+  ordinaryGuard?: ReturnType<typeof trustedTenant>,
+) => {
+  const scope = trustedSeller(table);
+  return [
+    ...tenantLegalEntityRlsPolicies(prefix, table.tenantId, table.legalEntityId),
+    ...requestPolicies(prefix, scope, ordinaryGuard === undefined ? scope : sql`${scope} and ${ordinaryGuard}`),
+  ];
+};
+
+const tenantPolicies = (
+  prefix: string,
+  table: Readonly<Record<'tenantId', AnyPgColumn>>,
+  ordinaryGuard?: ReturnType<typeof trustedTenant>,
+) => {
+  const scope = sql`${trustedTenant(table)} and (select trust.current_legal_entity_id()) is null`;
+  return [
+    ...tenantRlsPolicies(prefix, table.tenantId),
+    ...requestPolicies(
+      prefix,
+      trustedTenant(table),
+      ordinaryGuard === undefined ? scope : sql`${scope} and ${ordinaryGuard}`,
+    ),
+  ];
+};
 
 const fixtureRoutineInsert = (
   prefix: string,
@@ -118,14 +156,12 @@ const fixtureRoutineInsert = (
   legalEntityColumn?: AnyPgColumn,
 ) => {
   const legalEntityMatches =
-    legalEntityColumn === undefined
-      ? sql`true`
-      : sql`${legalEntityColumn} = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid`;
+    legalEntityColumn === undefined ? sql`true` : sql`${legalEntityColumn} = (select trust.current_legal_entity_id())`;
   return pgPolicy(`${prefix}_c14_fixture_insert`, {
     for: 'insert',
     to: 'public',
     withCheck: sql`current_user <> session_user
-      and ${table.tenantId} = nullif(current_setting('ontos.tenant_id', true), '')::uuid
+      and ${table.tenantId} = (select trust.current_tenant_id())
       and ${table.provenanceRef} ~ '^internal-c14-assortment:[0-9a-f]{64}$'
       and ${legalEntityMatches}`,
   });
@@ -152,7 +188,17 @@ export const stableRules = assortmentSchema.table.withRLS(
     unique('assortment_stable_rules_idempotency_uk').on(table.tenantId, table.idempotencyKey),
     check('assortment_stable_rules_code_ck', sql`${table.stableCode} ~ '^[a-z][a-z0-9._-]{0,127}$'`),
     trimmed('assortment_stable_rules_provenance_ck', table.provenanceRef),
-    ...tenantPolicies('assortment_stable_rules_scope', table),
+    ...tenantPolicies(
+      'assortment_stable_rules_scope',
+      table,
+      sql`${table.stableCode} !~ '^symmy-[0-9a-f]{64}$' and ${nonFixtureProvenance(table.provenanceRef)}`,
+    ),
+    pgPolicy('assortment_stable_rules_request_lock', {
+      for: 'update',
+      to: ASSORTMENT_REQUEST_IDENTITY.role,
+      using: trustedTenant(table),
+      withCheck: sql`false`,
+    }),
     fixtureRoutineInsert('assortment_stable_rules', table),
   ],
 );
@@ -197,7 +243,7 @@ export const ruleRevisions = assortmentSchema.table.withRLS(
     ),
     check('assortment_rule_revisions_fingerprint_ck', sql`${table.semanticFingerprint} ~ '^[0-9a-f]{64}$'`),
     trimmed('assortment_rule_revisions_provenance_ck', table.provenanceRef),
-    ...tenantPolicies('assortment_rule_revisions_scope', table),
+    ...tenantPolicies('assortment_rule_revisions_scope', table, nonFixtureProvenance(table.provenanceRef)),
     fixtureRoutineInsert('assortment_rule_revisions', table),
   ],
 );
@@ -276,7 +322,11 @@ export const applicabilityBindings = assortmentSchema.table.withRLS(
         and ${table.storefrontResourceId} is not null
       )`,
     ),
-    ...scopedPolicies('assortment_bindings_scope', table),
+    ...scopedPolicies(
+      'assortment_bindings_scope',
+      table,
+      sql`${table.fixtureScopeVersion} is null and ${nonFixtureProvenance(table.provenanceRef)}`,
+    ),
     fixtureRoutineInsert('assortment_bindings', table, table.legalEntityId),
   ],
 );
@@ -516,9 +566,9 @@ export const decisionSetFences = assortmentSchema.table.withRLS(
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => {
-    const predicate = sql`${table.tenantId} = nullif(current_setting('ontos.tenant_id', true), '')::uuid`;
+    const predicate = sql`${table.tenantId} = case when session_user = 'assortment_runtime' then (select trust.current_tenant_id()) else nullif(current_setting('ontos.tenant_id', true), '')::uuid end`;
     return [
-      ...tenantPolicies('assortment_decision_set_fences_scope', table),
+      ...tenantRlsPolicies('assortment_decision_set_fences_scope', table.tenantId),
       // SECURITY DEFINER fence routines remain tenant-scoped under FORCE RLS; runtime has no raw table grants.
       pgPolicy('assortment_decision_set_fences_owner_routine', {
         for: 'all',

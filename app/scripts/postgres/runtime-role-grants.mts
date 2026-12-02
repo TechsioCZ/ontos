@@ -35,8 +35,8 @@ export const SHARED_RUNTIME_TABLE_GRANT_EXCEPTIONS = [
     table: 'core.source_execution_gates',
   },
   {
-    privileges: ['select', 'insert', 'delete'],
-    reason: 'Assortment atomically redeems one-use assertions before Tenant scope without storing business data',
+    privileges: [],
+    reason: 'Only the dedicated Assortment request login may redeem or prune its gateway assertions',
     table: 'assortment.gateway_assertion_redemptions',
   },
   {

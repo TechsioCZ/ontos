@@ -12,6 +12,7 @@ import {
   unitApiBaseUrl,
 } from './ops/owner-runtime-configuration.mts';
 import {
+  ASSORTMENT_REQUEST_SECRET,
   PARTY_REGISTRY_REQUEST_SECRET,
   migratorSecretReference,
   zeropsIdentityDatabaseUrl,
@@ -65,14 +66,18 @@ const EnvironmentEntryOrder = Order.mapInput(Order.String, ([key]: readonly [str
 
 const SHARED_RUNTIME_DATABASE_URL = `postgresql://ontos_runtime:\${db18_password}@\${db18_hostname}:\${db18_port}/\${db18_dbName}`;
 
-/**
- * The database URL environment of one provider: Party Registry connects only as its dedicated request
- * identity (design D11); every other data-plane provider keeps the shared runtime role.
- */
-const providerDatabaseEnvironment = (id: string): readonly (readonly [string, string])[] =>
-  id === 'party-registry'
-    ? [[PARTY_REGISTRY_REQUEST_SECRET.identity.urlKey, zeropsIdentityDatabaseUrl(PARTY_REGISTRY_REQUEST_SECRET, id)]]
-    : [['DATABASE_URL', SHARED_RUNTIME_DATABASE_URL]];
+/** Dedicated request owners receive only their own request login. */
+const providerDatabaseEnvironment = (id: string): readonly (readonly [string, string])[] => {
+  if (id === 'assortment') {
+    return [[ASSORTMENT_REQUEST_SECRET.identity.urlKey, zeropsIdentityDatabaseUrl(ASSORTMENT_REQUEST_SECRET, id)]];
+  }
+  if (id === 'party-registry') {
+    return [
+      [PARTY_REGISTRY_REQUEST_SECRET.identity.urlKey, zeropsIdentityDatabaseUrl(PARTY_REGISTRY_REQUEST_SECRET, id)],
+    ];
+  }
+  return [['DATABASE_URL', SHARED_RUNTIME_DATABASE_URL]];
+};
 
 const isPort = (port: number): boolean => Number.isInteger(port) && port >= 1 && port <= 65_535;
 

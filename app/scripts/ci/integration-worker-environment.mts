@@ -21,6 +21,7 @@ export const isIntegrationWorkerEndpoint = (input: {
 export const IntegrationWorkerSettingsSchema = Schema.Union([
   Schema.Struct({ ONTOS_CI_ISOLATED_WORKERS: Schema.optionalKey(Schema.Undefined) }),
   Schema.Struct({
+    ASSORTMENT_DATABASE_URL: LocalDatabaseUrl,
     DATABASE_ADMIN_URL: LocalDatabaseUrl,
     DATABASE_URL: LocalDatabaseUrl,
     // A suite that cuts the engine connection reaches it through a relay its harness starts on this port.
@@ -62,6 +63,7 @@ export const integrationWorkerEnvironment = (settings: IntegrationWorkerSettings
       : { D20_E2E_ENGINE_UPSTREAM: engine, SPICEDB_ENDPOINT: `localhost:${settings.ONTOS_CI_ENGINE_RELAY_PORT}` };
   return Option.some({
     ...engineEndpoints,
+    ASSORTMENT_DATABASE_URL: retargetDatabase(settings.ASSORTMENT_DATABASE_URL, worker),
     DATABASE_ADMIN_URL: retargetDatabase(settings.DATABASE_ADMIN_URL, worker),
     DATABASE_URL: retargetDatabase(settings.DATABASE_URL, worker),
     ONTOS_TEST_DB_CONTAINER: `ontos-ci-db-${worker}`,

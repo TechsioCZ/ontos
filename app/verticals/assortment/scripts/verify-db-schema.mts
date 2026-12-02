@@ -40,7 +40,7 @@ interface InfrastructureRow extends Readonly<Record<string, boolean | number>> {
 const redemptionTable = getTableConfig(gatewayAssertionRedemptions).name;
 const permitsTable = getTableConfig(c14RuleFixturePermits).name;
 const permitUsingExpression =
-  "SESSION_USER = CURRENT_USER OR tenant_id = NULLIF(current_setting('ontos.tenant_id'::text, true), ''::text)::uuid AND legal_entity_id = NULLIF(current_setting('ontos.legal_entity_id'::text, true), ''::text)::uuid";
+  'SESSION_USER = CURRENT_USER OR tenant_id = ( SELECT trust.current_tenant_id() AS current_tenant_id) AND legal_entity_id = ( SELECT trust.current_legal_entity_id() AS current_legal_entity_id)';
 const expectedTables = EffectArray.sort(
   [...ASSORTMENT_TABLE_INVENTORY, redemptionTable, permitsTable].map((name) => `${ASSORTMENT_SCHEMA_NAME}.${name}`),
   Order.String,
@@ -71,14 +71,15 @@ const verifyFixtureInfrastructure = Effect.gen(function* verifyAssortmentFixture
         where schemaname = ${ASSORTMENT_SCHEMA_NAME} and tablename = ${redemptionTable}
           and indexdef like '% USING btree (expires_at)')
       and has_schema_privilege('ontos_runtime', ${ASSORTMENT_SCHEMA_NAME}, 'USAGE')
-      and has_table_privilege('ontos_runtime', 'assortment.gateway_assertion_redemptions', 'SELECT')
-      and has_table_privilege('ontos_runtime', 'assortment.gateway_assertion_redemptions', 'INSERT')
-      and has_table_privilege('ontos_runtime', 'assortment.gateway_assertion_redemptions', 'DELETE')
+      and not has_table_privilege('ontos_runtime', 'assortment.gateway_assertion_redemptions', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+      and has_table_privilege('assortment_runtime', 'assortment.gateway_assertion_redemptions', 'SELECT')
+      and has_table_privilege('assortment_runtime', 'assortment.gateway_assertion_redemptions', 'INSERT')
+      and has_table_privilege('assortment_runtime', 'assortment.gateway_assertion_redemptions', 'DELETE')
       and not exists(select from pg_catalog.pg_class as relation,
         lateral pg_catalog.aclexplode(coalesce(relation.relacl, pg_catalog.acldefault('r', relation.relowner))) as acl
         where relation.oid = 'assortment.gateway_assertion_redemptions'::regclass
           and (acl.grantee = 0 or
-            (acl.grantee = 'ontos_runtime'::regrole and acl.privilege_type not in ('SELECT', 'INSERT', 'DELETE'))))
+            (acl.grantee = 'assortment_runtime'::regrole and (acl.is_grantable or acl.privilege_type not in ('SELECT', 'INSERT', 'DELETE')))))
     ) as valid`,
     'objects',
   );
@@ -96,7 +97,7 @@ const verifyFixtureInfrastructure = Effect.gen(function* verifyAssortmentFixture
         and policy.polcmd = '*'
         and policy.polpermissive
         and policy.polroles = array[relation.relowner]
-        and pg_catalog.pg_get_expr(policy.polqual, policy.polrelid, true) = ${permitUsingExpression}
+        and pg_catalog.regexp_replace(pg_catalog.pg_get_expr(policy.polqual, policy.polrelid, true), '[[:space:]]+', ' ', 'g') = ${permitUsingExpression}
         and pg_catalog.pg_get_expr(policy.polwithcheck, policy.polrelid, true) = 'SESSION_USER = CURRENT_USER'
       ) from pg_catalog.pg_policy as policy where policy.polrelid = relation.oid)
       and not has_table_privilege('ontos_runtime', relation.oid,
@@ -133,12 +134,13 @@ const verifyFixtureInfrastructure = Effect.gen(function* verifyAssortmentFixture
       and exists(select from pg_catalog.pg_constraint
         where conrelid = 'assortment.assortment_applicability_bindings'::regclass
           and conname = 'assortment_bindings_fixture_scope_version_ck' and contype = 'c' and convalidated)
-      and has_function_privilege('ontos_runtime', routine.oid, 'EXECUTE')
+      and not has_function_privilege('ontos_runtime', routine.oid, 'EXECUTE')
+      and has_function_privilege('assortment_runtime', routine.oid, 'EXECUTE')
       and to_regprocedure('assortment.import_c14_rule_fixture(uuid,uuid,uuid,uuid,uuid,uuid,jsonb)') is null
       and not has_function_privilege('ontos_runtime', writer.oid, 'EXECUTE')
       and (select count(*) = 2
         and count(*) filter (where acl.grantee = routine.proowner) = 1
-        and count(*) filter (where acl.grantee = 'ontos_runtime'::regrole) = 1
+        and count(*) filter (where acl.grantee = 'assortment_runtime'::regrole) = 1
         and bool_and(acl.grantor = routine.proowner and acl.privilege_type = 'EXECUTE' and not acl.is_grantable)
         from pg_catalog.aclexplode(
           coalesce(routine.proacl, pg_catalog.acldefault('f', routine.proowner))
@@ -225,7 +227,7 @@ const verification = Effect.gen(function* verifyAssortmentDatabase() {
     infrastructure === undefined ||
     infrastructure.table_count !== ASSORTMENT_TABLES.length ||
     infrastructure.force_rls_count !== ASSORTMENT_TABLES.length ||
-    infrastructure.policy_count !== ASSORTMENT_TABLES.length * 4 + 4 ||
+    infrastructure.policy_count !== ASSORTMENT_TABLES.length * 4 + 4 + (ASSORTMENT_TABLES.length - 1) * 2 + 1 ||
     infrastructure.append_only_trigger_count !== ASSORTMENT_TABLES.length - 1 ||
     fenceTriggers[0]?.trigger_count !== DECISION_SET_FENCE_SOURCE_TABLES.length ||
     infrastructure.journal_count !== 1 ||

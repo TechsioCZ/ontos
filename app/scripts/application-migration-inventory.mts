@@ -79,7 +79,7 @@ const orderedSources: readonly OwnerStreamSource[] = [
       [],
     ),
     // Core's own verifier checks the registrar's exclusive executor before Shell migrations run.
-    runtimeIdentityIds: ['shared_runtime', 'shell_gateway_issuer'],
+    runtimeIdentityIds: ['shared_runtime', 'shell_gateway_issuer', 'assortment_request'],
   },
   {
     ...primary(
@@ -128,7 +128,12 @@ const orderedSources: readonly OwnerStreamSource[] = [
       ['tax', 'tax'],
     ] as const
   ).map(([ownerId, schema]) =>
-    primary(ownerId, `verticals/${ownerId}`, [schema], [`verticals/${ownerId}/scripts/verify-db-schema.mts`]),
+    ownerId === 'assortment'
+      ? {
+          ...primary(ownerId, `verticals/${ownerId}`, [schema], [`verticals/${ownerId}/scripts/verify-db-schema.mts`]),
+          runtimeIdentityIds: ['shared_runtime', 'assortment_request'],
+        }
+      : primary(ownerId, `verticals/${ownerId}`, [schema], [`verticals/${ownerId}/scripts/verify-db-schema.mts`]),
   ),
 ];
 const portal: OwnerStreamSource = {

@@ -1,4 +1,5 @@
 import {
+  ASSORTMENT_REQUEST_IDENTITY,
   PARTY_REGISTRY_REQUEST_IDENTITY,
   PARTY_REGISTRY_WORKER_IDENTITY,
 } from '../../packages/core-runtime/src/db/database-identities.ts';
@@ -18,6 +19,10 @@ export interface DatabaseIdentitySecret {
   readonly secretKey: string;
 }
 
+export const ASSORTMENT_REQUEST_SECRET: DatabaseIdentitySecret = {
+  identity: ASSORTMENT_REQUEST_IDENTITY,
+  secretKey: 'ASSORTMENT_DB_PASSWORD',
+};
 export const PARTY_REGISTRY_REQUEST_SECRET: DatabaseIdentitySecret = {
   identity: PARTY_REGISTRY_REQUEST_IDENTITY,
   secretKey: 'PARTY_REGISTRY_DB_PASSWORD',

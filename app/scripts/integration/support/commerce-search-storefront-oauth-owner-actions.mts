@@ -142,6 +142,17 @@ const describeOwnerFailure = (path: string, response: Response) =>
       onSuccess: (body) => summarizeProblem(path, response.status, body),
     }),
   );
+const describeAssortmentPersistence = (path: string, child: Effect.Effect<string>) =>
+  child.pipe(
+    Effect.map((output) => {
+      const marker =
+        /assortment-policy-db-failure action=(?:create-rule|create-applicability-binding) stage=(?:rule-replay|rule-revision-replay|rule-code|rule-insert|revision-insert|binding-replay|binding-rule-revision|binding-rule-lock|binding-rule-retirement|binding-insert) sqlstate=(?:[0-9A-Z]{5}|none)\b/gu;
+      const action = path.slice(path.lastIndexOf('/') + 1);
+      const latest = [...output.matchAll(marker)].findLast(([line]) => line.includes(` action=${action} stage=`))?.[0];
+      return latest === undefined ? '' : ` (${latest})`;
+    }),
+  );
+
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));
 
 export const prepareGovernedDiscovery = Effect.fn('CommerceSearchStorefrontOAuth.ownerActions')(
@@ -177,6 +188,7 @@ export const prepareGovernedDiscovery = Effect.fn('CommerceSearchStorefrontOAuth
     const session = yield* shell.fixtureHumanSession();
     const invoke = <A, I, RD, RE>(input: {
       readonly gateway: Parameters<typeof shell.issueFixtureSetupGateway>[0];
+      readonly idempotencyKey?: string;
       readonly path: string;
       readonly payload: Schema.Json;
       readonly result: Schema.Codec<A, I, RD, RE>;
@@ -195,7 +207,7 @@ export const prepareGovernedDiscovery = Effect.fn('CommerceSearchStorefrontOAuth
               headers: {
                 authorization: `Bearer ${authority.token}`,
                 'content-type': 'application/json',
-                'idempotency-key': randomUUID(),
+                'idempotency-key': input.idempotencyKey ?? randomUUID(),
                 'x-correlation-id': randomUUID(),
                 'x-ontos-composition-revision': compositionRevision,
               },
@@ -203,7 +215,12 @@ export const prepareGovernedDiscovery = Effect.fn('CommerceSearchStorefrontOAuth
             }),
         );
         const problem = response.ok ? '' : yield* describeOwnerFailure(input.path, response);
-        expect(response.ok, `${input.path} owner status ${response.status}${problem}`).toBe(true);
+        const assortmentDiagnostic = ingress.ownerDiagnostics.get('assortment');
+        const persistence =
+          response.status === 503 && input.gateway.audience === 'assortment' && assortmentDiagnostic !== undefined
+            ? yield* describeAssortmentPersistence(input.path, assortmentDiagnostic)
+            : '';
+        expect(response.ok, `${input.path} owner status ${response.status}${problem}${persistence}`).toBe(true);
         return yield* decodeResponse(response, input.result);
       });
     const catalog = <A, I, RD, RE>(action: string, payload: Schema.Json, result: Schema.Codec<A, I, RD, RE>) =>
@@ -321,8 +338,9 @@ export const prepareGovernedDiscovery = Effect.fn('CommerceSearchStorefrontOAuth
 
     const bindVisibility = (effect: 'ALLOW' | 'DENY', productRef: typeof permitted) =>
       Effect.gen(function* configureVisibility() {
-        const rule = yield* invoke({
+        const createRule = invoke({
           gateway: { audience: 'assortment' },
+          idempotencyKey: randomUUID(),
           path: '/assortment-api/assortment/actions/create-rule',
           payload: {
             effect,
@@ -334,6 +352,11 @@ export const prepareGovernedDiscovery = Effect.fn('CommerceSearchStorefrontOAuth
           },
           result: CreateRuleResultSchema,
         });
+        const rule = yield* createRule;
+        if (effect === 'ALLOW') {
+          const replay = yield* createRule;
+          expect(replay).toEqual(rule);
+        }
         yield* invoke({
           gateway: { audience: 'assortment', legalEntityId },
           path: '/assortment-api/assortment/actions/create-applicability-binding',

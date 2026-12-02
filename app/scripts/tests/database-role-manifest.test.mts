@@ -50,7 +50,7 @@ it('keeps every shared runtime exception within its exact owner privileges', () 
     { privileges: [], table: 'core.source_execution_gate_actions' },
     { privileges: [], table: 'core.source_execution_gates' },
     {
-      privileges: ['select', 'insert', 'delete'],
+      privileges: [],
       table: 'assortment.gateway_assertion_redemptions',
     },
     {
@@ -200,7 +200,7 @@ it('derives trust routine executors from the identity flags', () => {
       routine.signature === readSourceExecutionFenceSignature
     ) {
       expect(executors).toEqual(actionRunners);
-      expect(executors).toEqual(['ontos_runtime', 'party_registry_runtime']);
+      expect(executors).toEqual(['assortment_runtime', 'ontos_runtime', 'party_registry_runtime']);
       expect(routine.securityDefiner).toBe(true);
     } else if (
       routine.signature === openSourceExecutionFenceSignature ||
@@ -217,7 +217,7 @@ it('derives trust routine executors from the identity flags', () => {
       expect(routine.securityDefiner).toBe(true);
     } else if (routine.signature === registeredWorkloadDeliverySignature) {
       expect(executors).toEqual(EffectArray.sort(['ontos_runtime', ...gatewayGrantRoles], Order.String));
-      expect(executors).toEqual(['ontos_runtime', 'party_registry_runtime']);
+      expect(executors).toEqual(['assortment_runtime', 'ontos_runtime', 'party_registry_runtime']);
       expect(routine.securityDefiner).toBe(true);
     } else if (routine.securityDefiner) {
       expect(executors, routine.signature).toEqual(gatewayGrantRoles);
@@ -265,4 +265,35 @@ it('pins the bearer-assertion logging settings exactly on the roles that handle 
     );
     expect(entry.databaseTemporary, entry.identity.role).toBe(entry.kind === 'legacy_shared');
   }
+});
+
+it('enrolls Assortment without giving the shared login owner data or giving the request login broad writes', () => {
+  const request = manifestEntryForRole('assortment_runtime');
+  expect(request?.kind).toBe('explicit');
+  if (request?.kind !== 'explicit') {
+    throw new Error('Assortment must have an explicit grant manifest');
+  }
+  expect(request.identity.gatewayScopeAudiences).toEqual(['assortment']);
+  const ownerTables = request.grants.tables.filter(({ table }) => table.startsWith('assortment.assortment_'));
+  expect(
+    EffectArray.sort(
+      ownerTables.filter(({ privileges }) => privileges.includes('insert')).map(({ table }) => table),
+      Order.String,
+    ),
+  ).toEqual([
+    'assortment.assortment_applicability_bindings',
+    'assortment.assortment_decision_evidence',
+    'assortment.assortment_rule_revisions',
+    'assortment.assortment_stable_rules',
+  ]);
+  expect(ownerTables.filter(({ privileges }) => privileges.includes('delete'))).toEqual([]);
+  expect(
+    ownerTables
+      .filter(({ privileges }) => privileges.includes('update'))
+      .map(({ columns, table }) => ({ columns, table })),
+  ).toEqual([{ columns: { update: ['stable_rule_id'] }, table: 'assortment.assortment_stable_rules' }]);
+  expect(request.grants.tables.find(({ table }) => table === 'core.action_invocations')).toMatchObject({
+    columns: { update: ['status', 'completed_at', 'committed_reply_json'] },
+    privileges: ['select', 'insert', 'update'],
+  });
 });

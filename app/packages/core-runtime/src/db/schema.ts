@@ -22,6 +22,7 @@ import type { OutboxWorkerSubscription } from '../outbox/definition.ts';
 import type { TenantThemeDefaults } from '../themes/contract.ts';
 import { defineAccessTables } from './access-schema.ts';
 import {
+  ASSORTMENT_REQUEST_IDENTITY,
   PARTY_REGISTRY_REQUEST_IDENTITY,
   PARTY_REGISTRY_WORKER_IDENTITY,
   SHARED_RUNTIME_IDENTITY,
@@ -81,6 +82,9 @@ const moduleKeyPolicyLiteral = (moduleKey: string | null, suffix: '' | '.'): SQL
 };
 
 const SHARED_RUNTIME_ROLE = SHARED_RUNTIME_IDENTITY.role;
+const ASSORTMENT_REQUEST_ROLE = ASSORTMENT_REQUEST_IDENTITY.role;
+const ASSORTMENT_MODULE_KEY = moduleKeyPolicyLiteral(ASSORTMENT_REQUEST_IDENTITY.ownerModuleKey, '');
+const ASSORTMENT_ACTION_KEY_PREFIX = moduleKeyPolicyLiteral(ASSORTMENT_REQUEST_IDENTITY.ownerModuleKey, '.');
 const PARTY_REGISTRY_REQUEST_ROLE = PARTY_REGISTRY_REQUEST_IDENTITY.role;
 const PARTY_REGISTRY_WORKER_ROLE = PARTY_REGISTRY_WORKER_IDENTITY.role;
 const PARTY_REGISTRY_ROLES = [PARTY_REGISTRY_REQUEST_ROLE, PARTY_REGISTRY_WORKER_ROLE];
@@ -128,7 +132,7 @@ export const applicationCompositionAuthority = enableCoreGovernedRls(
       ),
       pgPolicy('core_application_composition_authority_select', {
         for: 'select',
-        to: [SHARED_RUNTIME_ROLE, ...PARTY_REGISTRY_ROLES],
+        to: [SHARED_RUNTIME_ROLE, ...PARTY_REGISTRY_ROLES, ASSORTMENT_REQUEST_ROLE],
         using: sql`true`,
       }),
     ],
@@ -182,9 +186,20 @@ export const tenants = enableCoreGovernedRls(
       check('core_tenants_status_ck', sql`${table.status} in ('active', 'suspended', 'archived')`),
       sharedRuntimeAllPolicy('tenants'),
       pgPolicy('core_tenants_party_registry_select', { for: 'select', to: PARTY_REGISTRY_ROLES, using: sql`true` }),
+      pgPolicy('core_tenants_assortment_request_select', {
+        for: 'select',
+        to: ASSORTMENT_REQUEST_ROLE,
+        using: sql`true`,
+      }),
       pgPolicy('core_tenants_party_registry_request_lock', {
         for: 'update',
         to: PARTY_REGISTRY_REQUEST_ROLE,
+        using: sql`${table.tenantId} = ${TRUSTED_TENANT_ID}`,
+        withCheck: sql`false`,
+      }),
+      pgPolicy('core_tenants_assortment_request_lock', {
+        for: 'update',
+        to: ASSORTMENT_REQUEST_ROLE,
         using: sql`${table.tenantId} = ${TRUSTED_TENANT_ID}`,
         withCheck: sql`false`,
       }),
@@ -232,6 +247,11 @@ export const legalEntities = enableCoreGovernedRls(
         to: PARTY_REGISTRY_REQUEST_ROLE,
         using: sql`${table.tenantId} = ${TRUSTED_TENANT_ID}`,
       }),
+      pgPolicy('core_legal_entities_assortment_request_select', {
+        for: 'select',
+        to: ASSORTMENT_REQUEST_ROLE,
+        using: sql`${table.tenantId} = ${TRUSTED_TENANT_ID}`,
+      }),
       pgPolicy('core_legal_entities_party_registry_worker_select', {
         for: 'select',
         to: PARTY_REGISTRY_WORKER_ROLE,
@@ -269,6 +289,11 @@ export const principals = enableCoreGovernedRls(
       pgPolicy('core_principals_party_registry_request_select', {
         for: 'select',
         to: PARTY_REGISTRY_REQUEST_ROLE,
+        using: sql`${table.tenantId} = ${TRUSTED_TENANT_ID}`,
+      }),
+      pgPolicy('core_principals_assortment_request_select', {
+        for: 'select',
+        to: ASSORTMENT_REQUEST_ROLE,
         using: sql`${table.tenantId} = ${TRUSTED_TENANT_ID}`,
       }),
     ],
@@ -404,6 +429,11 @@ export const principalAuthBindings = enableCoreGovernedRls(
         to: PARTY_REGISTRY_REQUEST_ROLE,
         using: sql`${table.tenantId} = ${TRUSTED_TENANT_ID}`,
       }),
+      pgPolicy('core_principal_auth_bindings_assortment_request_select', {
+        for: 'select',
+        to: ASSORTMENT_REQUEST_ROLE,
+        using: sql`${table.tenantId} = ${TRUSTED_TENANT_ID}`,
+      }),
     ],
   ),
 );
@@ -437,6 +467,11 @@ export const tenantModuleStates = enableCoreGovernedRls(
         sql`${table.state} in ('inactive', 'active', 'read_only', 'suspended', 'quarantined', 'deprecated', 'archived')`,
       ),
       sharedRuntimeAllPolicy('tenant_module_states'),
+      pgPolicy('core_tenant_module_states_assortment_request_select', {
+        for: 'select',
+        to: ASSORTMENT_REQUEST_ROLE,
+        using: sql`true`,
+      }),
       pgPolicy('core_tenant_module_states_party_registry_select', {
         for: 'select',
         to: PARTY_REGISTRY_ROLES,
@@ -547,16 +582,32 @@ export const actionInvocations = enableCoreGovernedRls(
         to: PARTY_REGISTRY_REQUEST_ROLE,
         using: sql`${trustedTenantLegalEntityPredicate(table.tenantId, table.legalEntityId)} and starts_with(${table.actionKey}, ${PARTY_REGISTRY_ACTION_KEY_PREFIX})`,
       }),
+      pgPolicy('core_action_invocations_assortment_request_select', {
+        for: 'select',
+        to: ASSORTMENT_REQUEST_ROLE,
+        using: sql`${trustedTenantLegalEntityPredicate(table.tenantId, table.legalEntityId)} and starts_with(${table.actionKey}, ${ASSORTMENT_ACTION_KEY_PREFIX})`,
+      }),
       pgPolicy('core_action_invocations_party_registry_request_insert', {
         for: 'insert',
         to: PARTY_REGISTRY_REQUEST_ROLE,
         withCheck: sql`${trustedTenantLegalEntityPredicate(table.tenantId, table.legalEntityId)} and starts_with(${table.actionKey}, ${PARTY_REGISTRY_ACTION_KEY_PREFIX})`,
+      }),
+      pgPolicy('core_action_invocations_assortment_request_insert', {
+        for: 'insert',
+        to: ASSORTMENT_REQUEST_ROLE,
+        withCheck: sql`${trustedTenantLegalEntityPredicate(table.tenantId, table.legalEntityId)} and starts_with(${table.actionKey}, ${ASSORTMENT_ACTION_KEY_PREFIX})`,
       }),
       pgPolicy('core_action_invocations_party_registry_request_update', {
         for: 'update',
         to: PARTY_REGISTRY_REQUEST_ROLE,
         using: sql`${trustedTenantLegalEntityPredicate(table.tenantId, table.legalEntityId)} and starts_with(${table.actionKey}, ${PARTY_REGISTRY_ACTION_KEY_PREFIX})`,
         withCheck: sql`${trustedTenantLegalEntityPredicate(table.tenantId, table.legalEntityId)} and starts_with(${table.actionKey}, ${PARTY_REGISTRY_ACTION_KEY_PREFIX})`,
+      }),
+      pgPolicy('core_action_invocations_assortment_request_update', {
+        for: 'update',
+        to: ASSORTMENT_REQUEST_ROLE,
+        using: sql`${trustedTenantLegalEntityPredicate(table.tenantId, table.legalEntityId)} and starts_with(${table.actionKey}, ${ASSORTMENT_ACTION_KEY_PREFIX})`,
+        withCheck: sql`${trustedTenantLegalEntityPredicate(table.tenantId, table.legalEntityId)} and starts_with(${table.actionKey}, ${ASSORTMENT_ACTION_KEY_PREFIX})`,
       }),
       pgPolicy('core_action_invocations_party_registry_worker_select', {
         for: 'select',
@@ -654,10 +705,20 @@ export const auditEvents = enableCoreGovernedRls(
         to: PARTY_REGISTRY_REQUEST_ROLE,
         using: sql`${trustedTenantLegalEntityPredicate(table.tenantId, table.legalEntityId)} and exists (select 1 from core.action_invocations as i where i.action_invocation_id = ${table.actionInvocationId} and starts_with(i.action_key, ${PARTY_REGISTRY_ACTION_KEY_PREFIX}))`,
       }),
+      pgPolicy('core_audit_events_assortment_request_select', {
+        for: 'select',
+        to: ASSORTMENT_REQUEST_ROLE,
+        using: sql`${trustedTenantLegalEntityPredicate(table.tenantId, table.legalEntityId)} and exists (select 1 from core.action_invocations as i where i.action_invocation_id = ${table.actionInvocationId} and starts_with(i.action_key, ${ASSORTMENT_ACTION_KEY_PREFIX}))`,
+      }),
       pgPolicy('core_audit_events_party_registry_request_insert', {
         for: 'insert',
         to: PARTY_REGISTRY_REQUEST_ROLE,
         withCheck: sql`${trustedTenantLegalEntityPredicate(table.tenantId, table.legalEntityId)} and exists (select 1 from core.action_invocations as i where i.action_invocation_id = ${table.actionInvocationId} and starts_with(i.action_key, ${PARTY_REGISTRY_ACTION_KEY_PREFIX}))`,
+      }),
+      pgPolicy('core_audit_events_assortment_request_insert', {
+        for: 'insert',
+        to: ASSORTMENT_REQUEST_ROLE,
+        withCheck: sql`${trustedTenantLegalEntityPredicate(table.tenantId, table.legalEntityId)} and exists (select 1 from core.action_invocations as i where i.action_invocation_id = ${table.actionInvocationId} and starts_with(i.action_key, ${ASSORTMENT_ACTION_KEY_PREFIX}))`,
       }),
     ],
   ),
@@ -781,6 +842,11 @@ export const dataAccessEvents = enableCoreGovernedRls(
         to: PARTY_REGISTRY_REQUEST_ROLE,
         withCheck: sql`${trustedTenantLegalEntityPredicate(table.tenantId, table.legalEntityId)} and ${table.servingModuleKey} = ${PARTY_REGISTRY_MODULE_KEY}`,
       }),
+      pgPolicy('core_data_access_events_assortment_request_insert', {
+        for: 'insert',
+        to: ASSORTMENT_REQUEST_ROLE,
+        withCheck: sql`${trustedTenantLegalEntityPredicate(table.tenantId, table.legalEntityId)} and ${table.servingModuleKey} = ${ASSORTMENT_MODULE_KEY}`,
+      }),
     ],
   ),
 );
@@ -835,6 +901,11 @@ export const domainEvents = enableCoreGovernedRls(
         for: 'insert',
         to: PARTY_REGISTRY_REQUEST_ROLE,
         withCheck: sql`${trustedTenantLegalEntityPredicate(table.tenantId, table.legalEntityId)} and ${table.producerModuleKey} = ${PARTY_REGISTRY_MODULE_KEY}`,
+      }),
+      pgPolicy('core_domain_events_assortment_request_insert', {
+        for: 'insert',
+        to: ASSORTMENT_REQUEST_ROLE,
+        withCheck: sql`${trustedTenantLegalEntityPredicate(table.tenantId, table.legalEntityId)} and ${table.producerModuleKey} = ${ASSORTMENT_MODULE_KEY}`,
       }),
       pgPolicy('core_domain_events_party_registry_worker_select', {
         for: 'select',
@@ -894,6 +965,11 @@ export const outboxMessages = enableCoreGovernedRls(
         for: 'insert',
         to: PARTY_REGISTRY_REQUEST_ROLE,
         withCheck: sql`${table.tenantId} = ${TRUSTED_TENANT_ID} and ${table.producerModuleKey} = ${PARTY_REGISTRY_MODULE_KEY}`,
+      }),
+      pgPolicy('core_outbox_messages_assortment_request_insert', {
+        for: 'insert',
+        to: ASSORTMENT_REQUEST_ROLE,
+        withCheck: sql`${table.tenantId} = ${TRUSTED_TENANT_ID} and ${table.producerModuleKey} = ${ASSORTMENT_MODULE_KEY}`,
       }),
       pgPolicy('core_outbox_messages_party_registry_worker_select', {
         for: 'select',
@@ -1518,7 +1594,7 @@ export const workerCheckpoints = coreSchema.table(
 const accessTables = defineAccessTables({
   legalEntities,
   principals,
-  requestRoles: [PARTY_REGISTRY_REQUEST_ROLE],
+  requestRoles: [PARTY_REGISTRY_REQUEST_ROLE, ASSORTMENT_REQUEST_ROLE],
   tenants,
 });
 

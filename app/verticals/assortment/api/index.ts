@@ -6,7 +6,8 @@ import {
   makeActionRuntimeLive,
   ContextAccessLive,
   CorePersistenceLive,
-  DatabaseConfigLive,
+  ASSORTMENT_REQUEST_IDENTITY,
+  makeDatabaseConfigLive,
   makeReadRuntimeLive,
   TenantModuleStateServiceLive,
 } from '@app/core-runtime';
@@ -105,6 +106,8 @@ const assortmentReadinessLayer = HttpApiBuilder.group(assortmentApi, 'foundation
   ),
 );
 
+const assortmentDatabaseConfigLive = makeDatabaseConfigLive(ASSORTMENT_REQUEST_IDENTITY);
+
 const compositionHttpClientLive = FetchHttpClient.layer.pipe(
   Layer.provide(Layer.succeed(FetchHttpClient.RequestInit, { cache: 'no-store', redirect: 'manual' })),
 );
@@ -119,7 +122,7 @@ const accessEnforcementLive = AccessDecisionLive.pipe(
   Layer.provideMerge(AccessEnforcementPortsLive),
   Layer.provide(TenantIntentLoaderLive),
   Layer.provide(CorePersistenceLive),
-  Layer.provide(DatabaseConfigLive),
+  Layer.provide(assortmentDatabaseConfigLive),
   Layer.provide(nodeCryptoLayer),
 );
 const operationalScopeResolverLive = OperationalScopeResolverLive.pipe(
@@ -177,7 +180,7 @@ const productionReadRuntimeLive = withAssortmentOwnerAuthorizationOverlay(
   makeReadRuntimeLive(ultramodernDeliveryUnit, assortmentRegistration),
 ).pipe(
   Layer.provide(readRuntimeDependenciesLive),
-  Layer.provide(Layer.mergeAll(DatabaseConfigLive, nodeCryptoLayer)),
+  Layer.provide(Layer.mergeAll(assortmentDatabaseConfigLive, nodeCryptoLayer)),
   Layer.provide(activeApplicationCompositionLive),
   Layer.provide(ModuleCallRouteLive.pipe(Layer.provide(Layer.mergeAll(nodeCryptoLayer, compositionHttpClientLive)))),
 );
@@ -207,12 +210,12 @@ const actionRuntimeCoreLive = withAssortmentOwnerAuthorizationOverlay(
   ),
 );
 const productionActionRuntimeLive = actionRuntimeCoreLive.pipe(
-  Layer.provide(Layer.mergeAll(DatabaseConfigLive, nodeCryptoLayer)),
+  Layer.provide(Layer.mergeAll(assortmentDatabaseConfigLive, nodeCryptoLayer)),
 );
 const productionGatewayAssertionRedemptionLive = GovernedGatewayAssertionRedemptionLive.pipe(
   Layer.provide(AssortmentDatabaseLive),
   Layer.provide(AssortmentPgClientLive),
-  Layer.provide(Layer.mergeAll(DatabaseConfigLive, Reactivity.layer)),
+  Layer.provide(Layer.mergeAll(assortmentDatabaseConfigLive, Reactivity.layer)),
 );
 const runtimeObservabilityLive = Layer.mergeAll(
   Logger.layer([Logger.defaultLogger, Logger.tracerLogger]),

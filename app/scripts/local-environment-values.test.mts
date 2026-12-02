@@ -104,6 +104,7 @@ it.effect('derives each missing dedicated identity URL from a loopback runtime U
         existingParty,
       ]),
     ).toStrictEqual({
+      ASSORTMENT_DATABASE_URL: 'postgresql://assortment_runtime:assortment_runtime@127.0.0.1:5544/ontos_l6',
       PARTY_REGISTRY_WORKER_DATABASE_URL:
         'postgresql://party_registry_worker:party_registry_worker@127.0.0.1:5544/ontos_l6',
       SHELL_GATEWAY_ISSUER_DATABASE_URL:
@@ -114,6 +115,7 @@ it.effect('derives each missing dedicated identity URL from a loopback runtime U
         'DATABASE_URL=postgresql://ontos_runtime:ontos_runtime@localhost:5433/ontos',
       ]),
     ).toStrictEqual({
+      ASSORTMENT_DATABASE_URL: 'postgresql://assortment_runtime:assortment_runtime@localhost:5433/ontos',
       PARTY_REGISTRY_DATABASE_URL: 'postgresql://party_registry_runtime:party_registry_runtime@localhost:5433/ontos',
       PARTY_REGISTRY_WORKER_DATABASE_URL:
         'postgresql://party_registry_worker:party_registry_worker@localhost:5433/ontos',
@@ -131,6 +133,7 @@ for (const assignment of [
   it.effect(`decodes dotenv syntax before deriving identity URLs: ${assignment}`, () =>
     Effect.gen(function* parsesDotenvDatabaseUrl() {
       expect(yield* localDatabaseIdentityValues([assignment])).toStrictEqual({
+        ASSORTMENT_DATABASE_URL: 'postgresql://assortment_runtime:assortment_runtime@localhost:5544/ontos_fixture',
         PARTY_REGISTRY_DATABASE_URL:
           'postgresql://party_registry_runtime:party_registry_runtime@localhost:5544/ontos_fixture',
         PARTY_REGISTRY_WORKER_DATABASE_URL:
@@ -147,6 +150,7 @@ it.effect('preserves explicit dotenv identity assignments, including empty value
     expect(
       yield* localDatabaseIdentityValues([
         'DATABASE_URL="postgresql://ontos_runtime:ontos_runtime@localhost:5544/ontos_fixture"',
+        'ASSORTMENT_DATABASE_URL= # intentionally empty',
         ' export PARTY_REGISTRY_DATABASE_URL = "postgresql://custom:custom@localhost:6543/other" # custom',
         "PARTY_REGISTRY_WORKER_DATABASE_URL=''",
         'SHELL_GATEWAY_ISSUER_DATABASE_URL= # intentionally empty',

@@ -10,6 +10,7 @@ import { compareApplicationCatalog } from '../src/db/catalog.ts';
 import { CoreDatabase, CoreDatabaseLive } from '../src/db/client.ts';
 import { DatabaseConfigLive, loadDatabaseConnectionPair } from '../src/db/config.ts';
 import {
+  ASSORTMENT_REQUEST_IDENTITY,
   PARTY_REGISTRY_REQUEST_IDENTITY,
   PARTY_REGISTRY_WORKER_IDENTITY,
   SHARED_RUNTIME_IDENTITY,
@@ -65,7 +66,8 @@ type RuntimeRoleRow = typeof RuntimeRoleRowSchema.Type;
 const SHARED_ROLE = SHARED_RUNTIME_IDENTITY.role;
 const REQUEST_ROLE = PARTY_REGISTRY_REQUEST_IDENTITY.role;
 const WORKER_ROLE = PARTY_REGISTRY_WORKER_IDENTITY.role;
-const COMPOSITION_AUTHORITY_ROLES = [SHARED_ROLE, REQUEST_ROLE, WORKER_ROLE];
+const ASSORTMENT_ROLE = ASSORTMENT_REQUEST_IDENTITY.role;
+const COMPOSITION_AUTHORITY_ROLES = [SHARED_ROLE, REQUEST_ROLE, WORKER_ROLE, ASSORTMENT_ROLE];
 
 interface ExpectedPolicy {
   readonly command: 'ALL' | 'SELECT' | 'INSERT' | 'UPDATE' | 'DELETE';
@@ -127,6 +129,13 @@ const EXPECTED_CORE_POLICIES: ReadonlyMap<string, readonly ExpectedPolicy[]> = n
         trustedTenant: true,
       },
       {
+        command: 'SELECT',
+        name: 'core_action_invocations_assortment_request_select',
+        roles: [ASSORTMENT_ROLE],
+        trustedLegalEntity: true,
+        trustedTenant: true,
+      },
+      {
         command: 'INSERT',
         name: 'core_action_invocations_party_registry_request_insert',
         roles: [REQUEST_ROLE],
@@ -134,9 +143,23 @@ const EXPECTED_CORE_POLICIES: ReadonlyMap<string, readonly ExpectedPolicy[]> = n
         trustedTenant: true,
       },
       {
+        command: 'INSERT',
+        name: 'core_action_invocations_assortment_request_insert',
+        roles: [ASSORTMENT_ROLE],
+        trustedLegalEntity: true,
+        trustedTenant: true,
+      },
+      {
         command: 'UPDATE',
         name: 'core_action_invocations_party_registry_request_update',
         roles: [REQUEST_ROLE],
+        trustedLegalEntity: true,
+        trustedTenant: true,
+      },
+      {
+        command: 'UPDATE',
+        name: 'core_action_invocations_assortment_request_update',
+        roles: [ASSORTMENT_ROLE],
         trustedLegalEntity: true,
         trustedTenant: true,
       },
@@ -152,9 +175,23 @@ const EXPECTED_CORE_POLICIES: ReadonlyMap<string, readonly ExpectedPolicy[]> = n
         trustedTenant: true,
       },
       {
+        command: 'SELECT',
+        name: 'core_audit_events_assortment_request_select',
+        roles: [ASSORTMENT_ROLE],
+        trustedLegalEntity: true,
+        trustedTenant: true,
+      },
+      {
         command: 'INSERT',
         name: 'core_audit_events_party_registry_request_insert',
         roles: [REQUEST_ROLE],
+        trustedLegalEntity: true,
+        trustedTenant: true,
+      },
+      {
+        command: 'INSERT',
+        name: 'core_audit_events_assortment_request_insert',
+        roles: [ASSORTMENT_ROLE],
         trustedLegalEntity: true,
         trustedTenant: true,
       },
@@ -168,6 +205,13 @@ const EXPECTED_CORE_POLICIES: ReadonlyMap<string, readonly ExpectedPolicy[]> = n
         trustedLegalEntity: true,
         trustedTenant: true,
       },
+      {
+        command: 'INSERT',
+        name: 'core_data_access_events_assortment_request_insert',
+        roles: [ASSORTMENT_ROLE],
+        trustedLegalEntity: true,
+        trustedTenant: true,
+      },
     ],
     domain_events: [
       sharedRuntimeAll('domain_events'),
@@ -175,6 +219,13 @@ const EXPECTED_CORE_POLICIES: ReadonlyMap<string, readonly ExpectedPolicy[]> = n
         command: 'INSERT',
         name: 'core_domain_events_party_registry_request_insert',
         roles: [REQUEST_ROLE],
+        trustedLegalEntity: true,
+        trustedTenant: true,
+      },
+      {
+        command: 'INSERT',
+        name: 'core_domain_events_assortment_request_insert',
+        roles: [ASSORTMENT_ROLE],
         trustedLegalEntity: true,
         trustedTenant: true,
       },
@@ -189,6 +240,12 @@ const EXPECTED_CORE_POLICIES: ReadonlyMap<string, readonly ExpectedPolicy[]> = n
         roles: [REQUEST_ROLE],
         trustedTenant: true,
       },
+      {
+        command: 'SELECT',
+        name: 'core_legal_entities_assortment_request_select',
+        roles: [ASSORTMENT_ROLE],
+        trustedTenant: true,
+      },
       { command: 'SELECT', name: 'core_legal_entities_party_registry_worker_select', roles: [WORKER_ROLE] },
     ],
     outbox_messages: [
@@ -197,6 +254,12 @@ const EXPECTED_CORE_POLICIES: ReadonlyMap<string, readonly ExpectedPolicy[]> = n
         command: 'INSERT',
         name: 'core_outbox_messages_party_registry_request_insert',
         roles: [REQUEST_ROLE],
+        trustedTenant: true,
+      },
+      {
+        command: 'INSERT',
+        name: 'core_outbox_messages_assortment_request_insert',
+        roles: [ASSORTMENT_ROLE],
         trustedTenant: true,
       },
       { command: 'SELECT', name: 'core_outbox_messages_party_registry_worker_select', roles: [WORKER_ROLE] },
@@ -210,6 +273,12 @@ const EXPECTED_CORE_POLICIES: ReadonlyMap<string, readonly ExpectedPolicy[]> = n
         roles: [REQUEST_ROLE],
         trustedTenant: true,
       },
+      {
+        command: 'SELECT',
+        name: 'core_principal_auth_bindings_assortment_request_select',
+        roles: [ASSORTMENT_ROLE],
+        trustedTenant: true,
+      },
     ],
     principals: [
       sharedRuntimeAll('principals'),
@@ -217,6 +286,12 @@ const EXPECTED_CORE_POLICIES: ReadonlyMap<string, readonly ExpectedPolicy[]> = n
         command: 'SELECT',
         name: 'core_principals_party_registry_request_select',
         roles: [REQUEST_ROLE],
+        trustedTenant: true,
+      },
+      {
+        command: 'SELECT',
+        name: 'core_principals_assortment_request_select',
+        roles: [ASSORTMENT_ROLE],
         trustedTenant: true,
       },
     ],
@@ -259,15 +334,23 @@ const EXPECTED_CORE_POLICIES: ReadonlyMap<string, readonly ExpectedPolicy[]> = n
         name: 'core_tenant_module_states_party_registry_select',
         roles: [REQUEST_ROLE, WORKER_ROLE],
       },
+      { command: 'SELECT', name: 'core_tenant_module_states_assortment_request_select', roles: [ASSORTMENT_ROLE] },
       { command: 'UPDATE', name: 'core_tenant_module_states_party_registry_worker_lock', roles: [WORKER_ROLE] },
     ],
     tenants: [
       sharedRuntimeAll('tenants'),
       { command: 'SELECT', name: 'core_tenants_party_registry_select', roles: [REQUEST_ROLE, WORKER_ROLE] },
+      { command: 'SELECT', name: 'core_tenants_assortment_request_select', roles: [ASSORTMENT_ROLE] },
       {
         command: 'UPDATE',
         name: 'core_tenants_party_registry_request_lock',
         roles: [REQUEST_ROLE],
+        trustedTenant: true,
+      },
+      {
+        command: 'UPDATE',
+        name: 'core_tenants_assortment_request_lock',
+        roles: [ASSORTMENT_ROLE],
         trustedTenant: true,
       },
       { command: 'UPDATE', name: 'core_tenants_party_registry_worker_lock', roles: [WORKER_ROLE] },
@@ -595,7 +678,7 @@ const verifyDedicatedIdentityPolicies = Effect.gen(function* verifyDedicatedIden
       });
     }
     if (
-      policy.roles.includes(REQUEST_ROLE) &&
+      (policy.roles.includes(REQUEST_ROLE) || policy.roles.includes(ASSORTMENT_ROLE)) &&
       (predicate.includes('current_setting') ||
         (expected?.trustedTenant === true && !predicate.includes('trust.current_tenant_id()')))
     ) {

@@ -383,10 +383,17 @@ export const startProductOwner = Effect.fn('SymmyC14ProductFixture.startOwner')(
     process.execPath,
     input.artifacts.receiverArtifact,
   ];
+  const ownerEnvironment = { ...input.environment };
+  if (input.contract.deployment.appId === 'assortment') {
+    const assortment = yield* Config.schema(Schema.URLFromString, 'ASSORTMENT_DATABASE_URL');
+    const clone = yield* Schema.decodeUnknownEffect(Schema.URLFromString)(ownerEnvironment['DATABASE_URL']);
+    assortment.pathname = clone.pathname;
+    ownerEnvironment['ASSORTMENT_DATABASE_URL'] = assortment.href;
+  }
   const child = yield* ChildProcess.make('env', args, {
     cwd: `${c14AppRoot}/verticals/${input.contract.deployment.appId}`,
     env: {
-      ...input.environment,
+      ...ownerEnvironment,
       ONTOS_C14_OWNER_ARTIFACT: input.artifacts.ownerArtifact,
       ONTOS_C14_OWNER_PORT: String(input.port),
       ONTOS_C14_OWNER_PREFIX: input.prefix,

@@ -5,11 +5,11 @@ import {
 } from '@app/core-runtime/auth/gateway-assertion-redemption';
 import { GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS } from '@app/shared-contracts';
 import { eq } from 'drizzle-orm';
-import { Clock, DateTime, Effect, Result, Schema } from 'effect';
+import { Clock, Config, DateTime, Effect, Redacted, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
   makeTestDatabaseFromClient,
-  testDatabaseClients,
+  makeTestPgClient,
 } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { GatewayAssertionRedemptionLive } from '../../api/auth/gateway-assertion-redemption.ts';
 import { AssortmentDatabase } from '../../src/database/client.ts';
@@ -18,7 +18,8 @@ import { assortmentRelations, gatewayAssertionRedemptions } from '../../src/data
 it.live('atomically redeems one current assertion and refuses the replay, wrong audience and stale assertions', () =>
   Effect.scoped(
     Effect.gen(function* verifyRedemption() {
-      const { runtime } = yield* testDatabaseClients;
+      const url = yield* Config.Redacted('ASSORTMENT_DATABASE_URL');
+      const runtime = yield* makeTestPgClient(Redacted.value(url));
       const executor = yield* makeTestDatabaseFromClient(runtime, assortmentRelations);
       const now = Math.floor((yield* Clock.currentTimeMillis) / 1000);
       const assertion = {

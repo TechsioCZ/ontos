@@ -60,6 +60,7 @@ const ServiceEnvironmentSchema = Schema.Struct({
   ),
 });
 const DATABASE_URL_KEYS = [
+  'ASSORTMENT_DATABASE_URL',
   'DATABASE_URL',
   'PARTY_REGISTRY_DATABASE_URL',
   'PARTY_REGISTRY_WORKER_DATABASE_URL',
@@ -655,6 +656,14 @@ it.effect('passes a custom reviewed intent to only the remote host build in the 
   }),
 );
 
+it('connects Assortment only as its dedicated request identity', () => {
+  const assortment = serviceEnvironments().get('assortment') ?? {};
+  expect(databaseUrlKeys(assortment)).toStrictEqual(['ASSORTMENT_DATABASE_URL']);
+  expect(assortment['ASSORTMENT_DATABASE_URL']).toBe(
+    identityUrl('assortment_runtime', 'migrator_ASSORTMENT_DB_PASSWORD'),
+  );
+});
+
 it('connects Party Registry only as its dedicated request identity', () => {
   const party = serviceEnvironments().get('party-registry') ?? {};
 
@@ -696,6 +705,7 @@ it('lets only the migrator hold every database identity URL', () => {
   // Zerops resolves a service's own variables without the hostname prefix, so the migrator, which owns
   // the identity passwords as its sensitive secrets, references `${<KEY>}` rather than `${migrator_<KEY>}`.
   expect(environments.get('migrator')).toMatchObject({
+    ASSORTMENT_DATABASE_URL: identityUrl('assortment_runtime', 'ASSORTMENT_DB_PASSWORD'),
     PARTY_REGISTRY_DATABASE_URL: identityUrl('party_registry_runtime', 'PARTY_REGISTRY_DB_PASSWORD'),
     PARTY_REGISTRY_WORKER_DATABASE_URL: identityUrl('party_registry_worker', 'PARTY_REGISTRY_WORKER_DB_PASSWORD'),
     SHELL_GATEWAY_ISSUER_DATABASE_URL: identityUrl('shell_gateway_issuer', 'SHELL_GATEWAY_ISSUER_DB_PASSWORD'),
@@ -705,6 +715,7 @@ it('lets only the migrator hold every database identity URL', () => {
 it('references each identity password only from the migrator and the services that own it', () => {
   const environments = serviceEnvironments();
   const owners = {
+    ASSORTMENT_DB_PASSWORD: ['migrator', 'assortment'],
     PARTY_REGISTRY_DB_PASSWORD: ['migrator', 'party-registry'],
     PARTY_REGISTRY_WORKER_DB_PASSWORD: ['migrator', PARTY_REGISTRY_WORKER_SETUP, OUTBOX_WORKER_HOST.stageSetup],
     SHELL_GATEWAY_ISSUER_DB_PASSWORD: ['migrator', 'shellsuperapp'],

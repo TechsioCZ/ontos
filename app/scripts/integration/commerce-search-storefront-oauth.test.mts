@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 
-import { PrincipalResolverLive } from '@app/core-runtime';
+import { findPostgresFailure, PrincipalResolverLive } from '@app/core-runtime';
 import {
   AccessDecisionLive,
   AccessEnforcementPortsLive,
@@ -9,7 +9,7 @@ import {
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { eq } from 'drizzle-orm';
-import { Clock, Context, DateTime, Effect, Layer, Redacted, Schema } from 'effect';
+import { Clock, Config, Context, DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
 import { HttpRouter, HttpServer } from 'effect/http';
 
 import { AuthConfig } from '../../apps/shell-super-app/api/auth/config.ts';
@@ -51,6 +51,119 @@ import { runSearchProjectionCycle } from './support/commerce-search-storefront-o
 import { policyFixtureServices } from './support/symmy-c14-policy-fixture.mts';
 
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));
+
+const checkAssortmentDatabaseIsolation = Effect.fn('CommerceSearchStorefrontOAuth.assortmentDatabaseIsolation')(
+  function* checkAssortmentDatabaseIsolation(
+    ingress: Effect.Success<ReturnType<typeof makeNativeSearchIngress>>,
+    legalEntityId: string,
+  ) {
+    const { tenantId } = ingress.staff;
+    const clone = new URL(ingress.database.runtime.connectionString);
+    const assortment = yield* Config.schema(Schema.URLFromString, 'ASSORTMENT_DATABASE_URL');
+    assortment.pathname = clone.pathname;
+    const shared = yield* makeTestPgClient(clone.href);
+    const dedicated = yield* makeTestPgClient(assortment.href);
+    const sharedRefusal = yield* Effect.flip(
+      shared.withTransaction(
+        Effect.gen(function* sharedForgery() {
+          yield* shared`select set_config('ontos.tenant_id', ${tenantId}, true)`;
+          return yield* shared`select stable_rule_id from assortment.assortment_stable_rules`;
+        }),
+      ),
+    );
+    expect(Option.map(findPostgresFailure(sharedRefusal), ({ code }) => code)).toEqual(Option.some('42501'));
+    const ownerRefusal = yield* Effect.flip(
+      dedicated.withTransaction(
+        Effect.gen(function* unsealedForgery() {
+          yield* dedicated`select set_config('ontos.tenant_id', ${tenantId}, true)`;
+          return yield* dedicated`insert into assortment.assortment_stable_rules
+        (tenant_id, stable_code, action_invocation_id, actor_principal_id, idempotency_key, provenance_ref, reason)
+        values (${tenantId}, 'storefront-unsealed-probe', ${randomUUID()}, ${ingress.staff.principalId},
+          ${randomUUID()}, 'scope-probe', 'Must be rejected by sealed row scope')`;
+        }),
+      ),
+    );
+    expect(Option.map(findPostgresFailure(ownerRefusal), ({ code }) => code)).toEqual(Option.some('42501'));
+    const authority = yield* ingress.shell.issueFixtureSetupGateway({ audience: 'assortment', legalEntityId });
+    const foreignId = randomUUID();
+    yield* dedicated.withTransaction(
+      Effect.gen(function* sealedScopeCannotBeReplaced() {
+        yield* dedicated`select * from trust.establish_gateway_scope(${authority.token})`;
+        yield* dedicated`select set_config('ontos.tenant_id', ${foreignId}, true), set_config('ontos.legal_entity_id', ${foreignId}, true)`;
+        const bindings = yield* dedicated<{ legal_entity_id: string; tenant_id: string }>`
+          select tenant_id, legal_entity_id from assortment.assortment_applicability_bindings`;
+        expect(bindings.length).toBeGreaterThan(0);
+        expect(
+          bindings.every((binding) => binding.tenant_id === tenantId && binding.legal_entity_id === legalEntityId),
+        ).toBe(true);
+        const foreign = yield* dedicated`select 1 from assortment.assortment_applicability_bindings
+          where tenant_id = ${foreignId} or legal_entity_id = ${foreignId}`;
+        expect(foreign).toEqual([]);
+      }),
+    );
+    const wrongSellerRefusal = yield* Effect.flip(
+      dedicated.withTransaction(
+        Effect.gen(function* sealedSellerCannotWriteAnotherSeller() {
+          yield* dedicated`select * from trust.establish_gateway_scope(${authority.token})`;
+          return yield* dedicated`insert into assortment.assortment_applicability_bindings
+            (tenant_id, legal_entity_id, rule_revision_id, binding_kind, channel_resource_id, effective_from,
+              action_invocation_id, actor_principal_id, idempotency_key, provenance_ref, reason)
+            select tenant_id, ${foreignId}, rule_revision_id, 'SHARED', channel_resource_id, effective_from,
+              action_invocation_id, actor_principal_id, ${randomUUID()}, 'scope-probe', 'Wrong seller must be rejected'
+            from assortment.assortment_applicability_bindings limit 1`;
+        }),
+      ),
+    );
+    expect(Option.map(findPostgresFailure(wrongSellerRefusal), ({ code }) => code)).toEqual(Option.some('42501'));
+    for (const [fixtureMarker, provenance] of [
+      ['C14_CANONICAL_V1', 'scope-probe'],
+      [null, `internal-c14-assortment:${'1'.repeat(64)}`],
+    ] as const) {
+      const fixtureRefusal = yield* Effect.flip(
+        dedicated.withTransaction(
+          Effect.gen(function* sealedSellerCannotMintFixtureBinding() {
+            yield* dedicated`select * from trust.establish_gateway_scope(${authority.token})`;
+            return yield* dedicated`insert into assortment.assortment_applicability_bindings
+              (tenant_id, legal_entity_id, rule_revision_id, binding_kind, fixture_scope_version,
+                customer_group_resource_id, channel_resource_id, market_resource_id, storefront_resource_id,
+                effective_from, action_invocation_id, actor_principal_id, idempotency_key, provenance_ref, reason)
+              select tenant_id, legal_entity_id, rule_revision_id, 'COMMERCE_CUSTOMER_GROUP', ${fixtureMarker},
+                ${randomUUID()}, 'B2C', market_resource_id, storefront_resource_id,
+                effective_from, action_invocation_id, actor_principal_id, ${randomUUID()}, ${provenance},
+                'Fixture binding requires the permit and source fence'
+              from assortment.assortment_applicability_bindings
+              where market_resource_id is not null and storefront_resource_id is not null limit 1`;
+          }),
+        ),
+      );
+      expect(Option.map(findPostgresFailure(fixtureRefusal), ({ code }) => code)).toEqual(Option.some('42501'));
+    }
+    const invocationRescopeRefusal = yield* Effect.flip(
+      dedicated.withTransaction(
+        Effect.gen(function* sealedSellerCannotTurnAnInvocationIntoATenantInvocation() {
+          yield* dedicated`select * from trust.establish_gateway_scope(${authority.token})`;
+          const invocations = yield* dedicated`select i.action_invocation_id from core.action_invocations i
+            join assortment.assortment_applicability_bindings b using (action_invocation_id)
+            where i.tenant_id = ${tenantId} and i.legal_entity_id = ${legalEntityId}`;
+          expect(invocations.length).toBeGreaterThan(0);
+          return yield* dedicated`update core.action_invocations set legal_entity_id = null
+            where action_invocation_id in (select action_invocation_id from assortment.assortment_applicability_bindings)`;
+        }),
+      ),
+    );
+    expect(Option.map(findPostgresFailure(invocationRescopeRefusal), ({ code }) => code)).toEqual(Option.some('42501'));
+    const mutationRefusal = yield* Effect.flip(
+      dedicated.withTransaction(
+        Effect.gen(function* lockedRuleRemainsImmutable() {
+          yield* dedicated`select * from trust.establish_gateway_scope(${authority.token})`;
+          return yield* dedicated`update assortment.assortment_stable_rules set stable_rule_id = stable_rule_id`;
+        }),
+      ),
+    );
+    const mutationCode = Option.getOrNull(Option.map(findPostgresFailure(mutationRefusal), ({ code }) => code));
+    expect(['42501', '55000']).toContain(mutationCode);
+  },
+);
 
 const tokenResponse = Schema.Struct({
   access_token: Schema.String.check(Schema.isMinLength(1)),
@@ -327,6 +440,7 @@ it.live('serves only the visible Product to a Current OAuth storefront and reche
         tenantId,
       });
       const ownerFacts = yield* prepareGovernedDiscovery(ingress, scope);
+      yield* checkAssortmentDatabaseIsolation(ingress, legalEntityId);
       yield* runSearchProjectionCycle(ingress.projectionWorker);
       const rawQuery = '  HoRNÍ   hrNeK  ';
       const search = (headers: Record<string, string>, requestedScope = scope) =>

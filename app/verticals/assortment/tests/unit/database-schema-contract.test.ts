@@ -51,11 +51,14 @@ it('owns only the private, tenant/legal-entity-scoped Assortment policy catalog'
       config.name === 'assortment_decision_set_fences';
     expect(config.columns.some(({ name, notNull }) => name === 'legal_entity_id' && notNull)).toBe(!isTenantOwned);
     const regularPolicies = config.policies.filter((policy) => !policy.name.endsWith('_c14_fixture_insert'));
-    expect(regularPolicies.map((policy) => policy.for)).toEqual(
-      config.name === 'assortment_decision_set_fences'
-        ? ['select', 'insert', 'update', 'delete', 'all']
-        : ['select', 'insert', 'update', 'delete'],
-    );
+    const legacy = regularPolicies.filter((policy) => policy.to === 'ontos_runtime');
+    const request = regularPolicies.filter((policy) => policy.to === 'assortment_runtime');
+    const isFence = config.name === 'assortment_decision_set_fences';
+    expect(legacy.map((policy) => policy.for)).toEqual(['select', 'insert', 'update', 'delete']);
+    const requestCommands =
+      config.name === 'assortment_stable_rules' ? ['select', 'insert', 'update'] : ['select', 'insert'];
+    expect(request.map((policy) => policy.for)).toEqual(isFence ? [] : requestCommands);
+    expect(regularPolicies).toHaveLength(legacy.length + request.length + (isFence ? 1 : 0));
   }
 });
 
@@ -95,9 +98,7 @@ it('records gateway replay identities separately from tenant policy data', () =>
   ]);
   const sql = migrations();
   expect(sql).toContain('REVOKE ALL ON TABLE "assortment"."gateway_assertion_redemptions" FROM PUBLIC, ontos_runtime');
-  expect(sql).toContain(
-    'GRANT SELECT, INSERT, DELETE ON TABLE "assortment"."gateway_assertion_redemptions" TO ontos_runtime',
-  );
+  expect(sql).toContain('REVOKE ALL ON TABLE assortment.gateway_assertion_redemptions FROM ontos_runtime');
 });
 
 it('models immutable lifecycle facts and collection provenance', () => {
@@ -132,7 +133,10 @@ it('models immutable lifecycle facts and collection provenance', () => {
   expect(evidence.columns.map(({ name }) => name)).toContain('decision_json');
   expect(evidence.columns.some(({ name, notNull }) => name === 'tenant_id' && notNull)).toBe(true);
   expect(evidence.columns.some(({ name, notNull }) => name === 'legal_entity_id' && notNull)).toBe(true);
-  expect(evidence.policies.map((policy) => policy.for)).toEqual(['select', 'insert', 'update', 'delete']);
+  expect(evidence.policies.filter((policy) => policy.to === 'assortment_runtime').map((policy) => policy.for)).toEqual([
+    'select',
+    'insert',
+  ]);
   expect(sql).toContain('assortment_decision_evidence_append_only');
   expect(sql).toContain('assortment_decision_evidence_lookup_idx');
   const confirmations = getTableConfig(commitmentConfirmations);
@@ -151,7 +155,14 @@ it('models immutable lifecycle facts and collection provenance', () => {
       'actor_principal_id',
     ]),
   );
-  expect(confirmations.policies.map((policy) => policy.for)).toEqual(['select', 'insert', 'update', 'delete']);
+  expect(confirmations.policies.map((policy) => policy.for)).toEqual([
+    'select',
+    'insert',
+    'update',
+    'delete',
+    'select',
+    'insert',
+  ]);
   expect(sql).toContain('assortment_commitment_confirmations_append_only');
   expect(sql).toContain('assortment_commitment_confirmations_active_idx');
   expect(sql).toContain('assortment_commitment_confirmations_validity_ck');
@@ -217,11 +228,9 @@ it('uses a tenant fence whose database triggers invalidate exact sets atomically
 it('keeps the tenant-owned Rule lineage reusable across Selling Legal Entities', () => {
   for (const table of [getTableConfig(stableRules), getTableConfig(ruleRevisions)]) {
     expect(table.columns.some(({ name }) => name === 'legal_entity_id')).toBe(false);
-    expect(
-      table.policies
-        .filter((policy) => !policy.name.endsWith('_c14_fixture_insert'))
-        .every((policy) => policy.to === 'ontos_runtime'),
-    ).toBe(true);
+    expect(table.policies.filter((policy) => policy.to === 'assortment_runtime').map((policy) => policy.for)).toEqual(
+      table.name === 'assortment_stable_rules' ? ['select', 'insert', 'update'] : ['select', 'insert'],
+    );
   }
   const selectorOwner = getTableConfig(ruleRevisions).columns.find(
     ({ name }) => name === 'selector_target_owner_module_id',
