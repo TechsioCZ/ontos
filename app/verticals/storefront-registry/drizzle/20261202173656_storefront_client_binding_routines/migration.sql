@@ -36,6 +36,7 @@ declare
   v_entity_count integer;
   v_distinct_entity_count integer;
   v_binding_id uuid;
+  v_constraint text;
 begin
   if p_tenant_id is distinct from nullif(current_setting('ontos.tenant_id', true), '')::uuid then
     raise exception 'Storefront client binding scope mismatch';
@@ -112,17 +113,28 @@ begin
     return;
   end if;
 
-  insert into storefront_registry.storefront_client_bindings (
-    tenant_id, principal_id, storefront_application_id, lifecycle, current_revision, created_at
-  ) values (p_tenant_id, v_client_id, v_application.storefront_application_id, 'ACTIVE', 1, v_recorded_at)
-  returning storefront_client_binding_id into v_binding_id;
-  insert into storefront_registry.storefront_client_binding_revisions (
-    tenant_id, storefront_client_binding_id, revision_number, lifecycle, selling_legal_entity_ids,
-    reason, action_invocation_id, acting_principal_id, recorded_at
-  ) values (
-    p_tenant_id, v_binding_id, 1, 'ACTIVE', v_entities, p_payload->>'reason',
-    v_action_invocation_id, v_actor_id, v_recorded_at
-  );
+  -- The application is locked, the Principal is not: a concurrent register of the same Principal for another
+  -- application loses on the Principal's unique key and is answered like the sequential one.
+  begin
+    insert into storefront_registry.storefront_client_bindings (
+      tenant_id, principal_id, storefront_application_id, lifecycle, current_revision, created_at
+    ) values (p_tenant_id, v_client_id, v_application.storefront_application_id, 'ACTIVE', 1, v_recorded_at)
+    returning storefront_client_binding_id into v_binding_id;
+    insert into storefront_registry.storefront_client_binding_revisions (
+      tenant_id, storefront_client_binding_id, revision_number, lifecycle, selling_legal_entity_ids,
+      reason, action_invocation_id, acting_principal_id, recorded_at
+    ) values (
+      p_tenant_id, v_binding_id, 1, 'ACTIVE', v_entities, p_payload->>'reason',
+      v_action_invocation_id, v_actor_id, v_recorded_at
+    );
+  exception when unique_violation then
+    get stacked diagnostics v_constraint = constraint_name;
+    if v_constraint is distinct from 'storefront_registry_client_bindings_principal_uk' then
+      raise;
+    end if;
+    return query select jsonb_build_object('_tag', 'principal_already_bound');
+    return;
+  end;
   return query select jsonb_build_object(
     '_tag', 'created', 'changed', true, 'revision', 1,
     'storefrontApplicationId', v_application.storefront_application_id
