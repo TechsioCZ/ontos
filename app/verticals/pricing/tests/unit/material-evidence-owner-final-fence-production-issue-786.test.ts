@@ -5,7 +5,7 @@ import {
   PricingSetBackedMaterialEvidenceFenceSourceSchema,
 } from '@app/pricing-contracts/domain/material-evidence';
 import { PricingSourceEvidenceVerifiedPresentSchema } from '@app/pricing-contracts/domain/source-revision-evidence';
-import { Effect, Layer, Option, Schema } from 'effect';
+import { Deferred, Effect, Fiber, Layer, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
@@ -193,6 +193,146 @@ const sources = [
   sourceFor('commerce.customer-context', 'COMMERCIAL_CONTEXT', '2026-09-28T12:00:00.400Z', 'group'),
   sourceFor('commerce.promotion', 'PROMOTION', '2026-09-28T12:00:00.500Z', 'promotion'),
 ];
+
+describe('shared-transaction Pricing fence phase isolation', () => {
+  it.effect('completes every remote owner concurrently before local Pricing in both successful phases', () =>
+    Effect.gen(function* remotePhasesPrecedeLocalSql() {
+      const ownerIds = [
+        'commerce.pricing',
+        'commerce.catalog',
+        'commerce.market-catalog',
+        'commerce.customer-context',
+        'commerce.promotion',
+      ];
+      const remoteIds = ownerIds.filter((owner) => owner !== 'commerce.pricing');
+      const phaseReady = {
+        confirm: yield* Deferred.make<boolean>(),
+        verify: yield* Deferred.make<boolean>(),
+      };
+      const started = { confirm: 0, verify: 0 };
+      const events: string[] = [];
+      const confirmedThrough: string[] = [];
+      const unchanged = gateway('2026-09-28T12:00:10.100Z', '2026-09-28T12:00:10.550Z');
+      const observe = <Success>(
+        owner: string,
+        phase: 'confirm' | 'verify',
+        operation: Effect.Effect<Success, PricingOwnerMaterialEvidenceFenceGatewayUnavailable>,
+      ) =>
+        Effect.gen(function* observeOwnerPhase() {
+          events.push(`${owner}:${phase}:started`);
+          if (owner !== 'commerce.pricing') {
+            started[phase] += 1;
+            if (started[phase] === remoteIds.length) {
+              yield* Deferred.succeed(phaseReady[phase], true);
+            }
+            yield* Deferred.await(phaseReady[phase]);
+          }
+          const result = yield* operation;
+          events.push(`${owner}:${phase}:completed`);
+          return result;
+        });
+      const observedGateway = (owner: string): PricingOwnerMaterialEvidenceFenceGateway => ({
+        confirmObservedGenerationsThrough: (request) => {
+          confirmedThrough.push(request.through);
+          return observe(owner, 'confirm', unchanged.confirmObservedGenerationsThrough(request));
+        },
+        verifyOpaqueProofsAgainstCurrentState: (request) =>
+          observe(owner, 'verify', unchanged.verifyOpaqueProofsAgainstCurrentState(request)),
+      });
+      const fence = makePricingMaterialEvidenceOwnerFinalFenceFromGateways(
+        {
+          'commerce.catalog': observedGateway('commerce.catalog'),
+          'commerce.customer-context': observedGateway('commerce.customer-context'),
+          'commerce.market-catalog': observedGateway('commerce.market-catalog'),
+          'commerce.pricing': observedGateway('commerce.pricing'),
+          'commerce.promotion': observedGateway('commerce.promotion'),
+        },
+        'revision:786',
+      );
+      const result = yield* verifyPricingMaterialEvidenceOwnerFence('candidate-786', scope, sources).pipe(
+        Effect.provideService(PricingMaterialEvidenceOwnerFinalFence, fence),
+      );
+      for (const phase of ['verify', 'confirm']) {
+        const beforeLocal = events.slice(0, events.indexOf(`commerce.pricing:${phase}:started`));
+        expect(beforeLocal).toEqual(expect.arrayContaining(remoteIds.map((owner) => `${owner}:${phase}:completed`)));
+        expect(events.filter((event) => event.endsWith(`:${phase}:completed`))).toHaveLength(ownerIds.length);
+      }
+      expect(result.observedAt).toBe('2026-09-28T12:00:10.550Z');
+      expect(confirmedThrough).toEqual(ownerIds.map(() => result.observedAt));
+      expect(result.sources.map(({ ownerModuleId }) => ownerModuleId)).toEqual(ownerIds);
+    }),
+  );
+
+  for (const phase of ['verify', 'confirm'] as const) {
+    it.effect(`rejects the remote ${phase} phase before starting local Pricing SQL`, () =>
+      Effect.scoped(
+        Effect.gen(function* remoteRejectionDoesNotInterruptLocalSql() {
+          const marketStarted = yield* Deferred.make<boolean>();
+          const rejectMarket = yield* Deferred.make<boolean>();
+          let localStarted = false;
+          let localInterrupted = false;
+          const heldLocal = Effect.sync(() => {
+            localStarted = true;
+          }).pipe(
+            Effect.andThen(Effect.never),
+            Effect.onInterrupt(() =>
+              Effect.sync(() => {
+                localInterrupted = true;
+              }),
+            ),
+          );
+          const marketRejection = Deferred.succeed(marketStarted, true).pipe(
+            Effect.andThen(Deferred.await(rejectMarket)),
+            Effect.andThen(
+              Effect.fail(
+                new PricingOwnerMaterialEvidenceFenceGatewayUnavailable({
+                  ownerModuleId: 'commerce.market-catalog',
+                  reason: 'Controlled Market currentness rejection',
+                  retryable: true,
+                }),
+              ),
+            ),
+          );
+          const unchanged = gateway('2026-09-28T12:00:10.100Z', '2026-09-28T12:00:10.550Z');
+          const pricing: PricingOwnerMaterialEvidenceFenceGateway = {
+            confirmObservedGenerationsThrough: (request) =>
+              phase === 'confirm' ? heldLocal : unchanged.confirmObservedGenerationsThrough(request),
+            verifyOpaqueProofsAgainstCurrentState: (request) =>
+              phase === 'verify' ? heldLocal : unchanged.verifyOpaqueProofsAgainstCurrentState(request),
+          };
+          const market: PricingOwnerMaterialEvidenceFenceGateway = {
+            confirmObservedGenerationsThrough: (request) =>
+              phase === 'confirm' ? marketRejection : unchanged.confirmObservedGenerationsThrough(request),
+            verifyOpaqueProofsAgainstCurrentState: (request) =>
+              phase === 'verify' ? marketRejection : unchanged.verifyOpaqueProofsAgainstCurrentState(request),
+          };
+          const fence = makePricingMaterialEvidenceOwnerFinalFenceFromGateways(
+            {
+              'commerce.catalog': unchanged,
+              'commerce.customer-context': unchanged,
+              'commerce.market-catalog': market,
+              'commerce.pricing': pricing,
+              'commerce.promotion': unchanged,
+            },
+            'revision:786',
+          );
+          const fiber = yield* verifyPricingMaterialEvidenceOwnerFence('candidate-786', scope, sources).pipe(
+            Effect.provideService(PricingMaterialEvidenceOwnerFinalFence, fence),
+            Effect.flip,
+            Effect.forkChild,
+          );
+          yield* Deferred.await(marketStarted);
+          yield* Deferred.succeed(rejectMarket, true);
+          const failure = yield* Fiber.join(fiber);
+          expect(failure).toBeInstanceOf(PricingMaterialEvidenceUnverifiableFailure);
+          expect(failure.retryable).toBe(true);
+          expect(localStarted).toBe(false);
+          expect(localInterrupted).toBe(false);
+        }),
+      ),
+    );
+  }
+});
 
 describe('Pricing material-evidence production owner fence #786', () => {
   it.layer(live())((test) => {
