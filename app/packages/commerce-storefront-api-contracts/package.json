@@ -35,7 +35,9 @@
     "./examples/storefront-v1.json": "./examples/storefront-v1.json",
     "./retail-product-price": "./src/retail-product-price.ts",
     "./counterparty-change-resolution": "./src/counterparty-change-resolution.ts",
-    "./retail-change-resolution": "./src/retail-change-resolution.ts"
+    "./retail-change-resolution": "./src/retail-change-resolution.ts",
+    "./counterparty-invitation": "./src/counterparty-invitation.ts",
+    "./product-content": "./src/product-content.ts"
   },
   "scripts": {
     "test:unit": "rstest --project unit",

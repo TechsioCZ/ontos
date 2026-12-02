@@ -34,3 +34,18 @@ pushed, with no pull request. Evidence: [acceptance](acceptance.md), [roll-ups](
    stock probing by quantity, reserved-stock rule, question 24).
 3. Review, push and merge to `main` (not done; not asked for).
 4. A green `pnpm check` on `main` itself (baseline fault above).
+
+## Contract drafts for D22 and D23 (not published)
+Typed schemas that state what the edge will publish once the owners deliver; none is in the route inventory, manifest,
+route limits or examples, and neither changes a row's status.
+- D22 (#326 lifecycle, #1405 delivery; rows ACT-06, SEC-02):
+  [counterparty-invitation.ts](../../../packages/commerce-storefront-api-contracts/src/counterparty-invitation.ts), four
+  change operations (create, resend, revoke, claim). The secret travels only in the claim's `claimProof`; the inviter and
+  claimant come from the token; `delivery.state` is absent until a transport answers, and an unconfirmed delivery keeps the
+  `INVITATION_DELIVERY_UNCONFIRMED` notice.
+- D23 (#1460 read, #1462 handoff; row RD-07):
+  [product-content.ts](../../../packages/commerce-storefront-api-contracts/src/product-content.ts), the published content
+  of one Product in one language; a media reference states `PUBLIC` or `ENTITLED` and is never a download right. Field
+  names are provisional until #1460 is on `main`.
+- Pinned by `tests/unit/owner-contract-drafts.test.ts`. To publish: add the route to the channel inventory and manifest,
+  its route-limit key, ingress and owner calls, then the composed proof.
