@@ -63,7 +63,7 @@ export interface StorefrontClientEnrollmentReceipt {
 
 const readFacts = Effect.fn('StorefrontClientEnrollment.readFacts')(function* readFacts(
   transaction: CoreTransaction,
-  { principalId, tenantId }: StorefrontClientEnrollmentCommand,
+  { principalId, tenantId }: { readonly principalId: string; readonly tenantId: string },
 ) {
   const [principal] = yield* transaction
     .select({ kind: principals.kind, sessionUser: sql<string>`session_user`, status: principals.status })
@@ -161,6 +161,26 @@ const revokeWorkloads = Effect.fn('StorefrontClientEnrollment.revoke')(function*
     )
     .pipe(Effect.mapError(unavailable));
   return bindings;
+});
+
+/** What a registration would bind now, decided from the Current facts and writing nothing; a refusal is the run's. */
+export const previewStorefrontClientRegistration = Effect.fn('StorefrontClientEnrollment.preview')(function* preview(
+  executor: CoreDatabaseExecutor,
+  request: { readonly identityProvider: boolean; readonly principalId: string; readonly tenantId: string },
+) {
+  return yield* executor
+    .transaction(
+      Effect.fn('StorefrontClientEnrollment.previewInTransaction')(function* previewInTransaction(transaction) {
+        const facts = yield* readFacts(transaction, request);
+        return yield* Effect.fromResult(
+          decideStorefrontClientRegistration({ ...request, rebindRevoked: false }, facts),
+        ).pipe(Effect.mapError(refused));
+      }),
+    )
+    .pipe(
+      recoverSqlTransactionError,
+      Effect.catchTag('SqlError', (cause) => Effect.fail(unavailable(cause))),
+    );
 });
 
 /**

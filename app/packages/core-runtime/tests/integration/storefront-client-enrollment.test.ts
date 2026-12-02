@@ -9,6 +9,7 @@ import { makeDrizzleAccessWorkloadBindings } from '../../src/access/workloads/bi
 import {
   StorefrontClientEnrollmentError,
   changeStorefrontClientEnrollment,
+  previewStorefrontClientRegistration,
 } from '../../src/access/workloads/storefront-client-enrollment-store.ts';
 import type { StorefrontClientEnrollmentCommand } from '../../src/access/workloads/storefront-client-enrollment-store.ts';
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
@@ -118,8 +119,10 @@ const fixture = Effect.gen(function* storefrontClientFixture() {
     } satisfies StorefrontClientEnrollmentCommand);
   const revoke = (principalId: string) =>
     changeStorefrontClientEnrollment(admin, { action: 'revoke', operator, principalId, reason, tenantId });
+  const preview = (principalId: string) =>
+    previewStorefrontClientRegistration(admin, { identityProvider: false, principalId, tenantId });
 
-  return { admin, admitted, audited, foreignTenantId, principal, register, revoke, rows, tenantId };
+  return { admin, admitted, audited, foreignTenantId, preview, principal, register, revoke, rows, tenantId };
 });
 
 it.layer(NodeCrypto.layer, { excludeTestServices: true })('storefront client enrollment', (suite) => {
@@ -258,6 +261,20 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('storefront client enr
         activeWorkloads: [CLIENT, LOOKUP],
         changedWorkloads: [CLIENT, LOOKUP],
       });
+    }),
+  );
+
+  suite.effect('previews a registration without writing anything, and refuses what a run would refuse', () =>
+    Effect.gen(function* previewsRegistration() {
+      const world = yield* fixture;
+      const client = yield* world.principal();
+      const human = yield* world.principal('human');
+      expect(yield* world.preview(client)).toEqual([CLIENT, LOOKUP]);
+      expect(yield* world.rows(client)).toEqual([]);
+      expect(yield* world.audited(client)).toEqual([]);
+      expect(yield* refusalCodes(world.preview(human))).toEqual(['principal_not_service']);
+      yield* world.register(client);
+      expect(yield* world.preview(client)).toEqual([]);
     }),
   );
 
