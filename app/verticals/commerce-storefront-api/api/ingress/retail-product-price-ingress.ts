@@ -8,8 +8,13 @@ import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
 import { Effect, Option } from 'effect';
 
 import { commerceStorefrontApiApi } from '../../shared/api.ts';
-import { callCustomerOwner, customerRead, storefrontChannelBoundaryLive } from './channel-gateway.ts';
-import { readPrice } from './product-price.ts';
+import {
+  callCustomerOwner,
+  callStorefrontOwner,
+  customerRead,
+  storefrontChannelBoundaryLive,
+} from './channel-gateway.ts';
+import { readStandalonePrice } from './product-price.ts';
 import type { ExactPurchase } from './product-price.ts';
 import { askStorefrontPurchasingContext, issuedPriceContext } from './purchasing-context.ts';
 import { finishByOf, readVisibleProduct } from './visible-product.ts';
@@ -24,28 +29,23 @@ export const retailProductPriceChannelEntrypoint = defineTenantModuleEntrypoint(
 
 /**
  * The customer's own context, from the storefront's Market and currency reference of the same request. The profile is
- * checked by Customer Context alone. `none`: no context can be issued now, so there is no price to state.
+ * checked by Customer Context alone. A context that cannot be issued is a declared refusal: this read has no price to
+ * state without it.
  */
 const customerPriceContext = Effect.fn('RetailProductPriceIngress.context')(function* customerContext(
   channel: StorefrontCustomerChannelContext,
   marketId: string,
   profileId: string,
 ) {
-  // The storefront's own question states nothing about the profile; without its answer the price is unverified.
-  const market = yield* askStorefrontPurchasingContext(channel, marketId).pipe(
-    Effect.tapError(({ _tag }) =>
-      Effect.logWarning('No purchasing context was issued for the price', { failure: _tag }),
-    ),
-    Effect.option,
-  );
-  if (Option.isNone(market) || market.value.outcome !== 'ISSUED') {
-    return Option.none();
+  const market = yield* callStorefrontOwner(channel, askStorefrontPurchasingContext(channel, marketId));
+  if (market.outcome !== 'ISSUED') {
+    return yield* channel.refuse({ code: 'CUSTOMER_DATA_UNAVAILABLE' });
   }
   const delegation = yield* channel.customer.delegate('commerce-customer-context');
   const view = yield* callCustomerOwner(
     channel,
     executeCustomerPurchasingContextViewWithAuthorization(
-      { marketContextRef: market.value.marketContextRef, subject: { kind: 'RETAIL', profileId } },
+      { marketContextRef: market.marketContextRef, subject: { kind: 'RETAIL', profileId } },
       delegation.authorization,
       channel.correlationId,
       { baseUrl: delegation.apiBaseUrl, compositionRevision: delegation.compositionRevision },
@@ -57,7 +57,8 @@ const customerPriceContext = Effect.fn('RetailProductPriceIngress.context')(func
   if (view.outcome === 'PROFILE_RECONCILIATION_REQUIRED') {
     return yield* channel.refuse({ code: 'PROFILE_RECONCILIATION_REQUIRED' });
   }
-  return issuedPriceContext(view);
+  const issued = issuedPriceContext(view);
+  return Option.isSome(issued) ? issued.value : yield* channel.refuse({ code: 'CUSTOMER_DATA_UNAVAILABLE' });
 });
 
 /*
@@ -85,10 +86,10 @@ const answerRead = Effect.fn('RetailProductPriceIngress.read')(function* readRet
   );
   const purchase: ExactPurchase = { productId, quantity, unitId, variantId };
   const context = yield* customerPriceContext(channel, visible.marketId, profileId);
-  const { notices, price } = yield* readPrice(
+  const { notices, price } = yield* readStandalonePrice(
     channel,
     purchase,
-    Effect.succeed(context),
+    context,
     channel.customer.delegate('pricing'),
     finishBy,
   );

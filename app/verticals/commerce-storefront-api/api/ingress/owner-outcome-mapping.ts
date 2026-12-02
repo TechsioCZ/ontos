@@ -1,6 +1,7 @@
 import type { StorefrontProductListingResponse } from '@app/assortment-storefront-contracts/storefront-product-listing';
 import type { StorefrontProductVisibilityResponse } from '@app/assortment-storefront-contracts/storefront-product-visibility';
 import type { StorefrontNoticeCode, StorefrontProblemCause } from '@app/commerce-storefront-api-contracts';
+import type { StorefrontPrice } from '@app/commerce-storefront-api-contracts/price';
 import type { ActionCoreError } from '@app/core-runtime';
 import type { CurrentPricingDecisionResponse } from '@app/pricing-contracts/current-pricing-decision';
 import { Match, Option, Schema, Struct } from 'effect';
@@ -11,26 +12,37 @@ import { Match, Option, Schema, Struct } from 'effect';
  * contract package yet, so its vocabulary is restated here and everything outside it is
  * unverifiable.
  */
-type OptionalComponent =
+type PriceNoticeCode = Extract<StorefrontNoticeCode, `PRICE_${string}`>;
+type PriceOutcome = Exclude<StorefrontPrice['outcome'], 'PRICED'>;
+type PriceComponent =
   | { readonly status: 'RESOLVED' }
-  | { readonly noticeCode: StorefrontNoticeCode; readonly status: 'UNRESOLVED' };
+  | { readonly noticeCode: PriceNoticeCode; readonly priceOutcome: PriceOutcome; readonly status: 'UNRESOLVED' };
 
-const unresolved = (noticeCode: StorefrontNoticeCode) => ({ noticeCode, status: 'UNRESOLVED' as const });
+const unresolved = <const Code extends StorefrontNoticeCode>(noticeCode: Code) => ({
+  noticeCode,
+  status: 'UNRESOLVED' as const,
+});
+const unpriced = (noticeCode: PriceNoticeCode, priceOutcome: PriceOutcome) => ({
+  noticeCode,
+  priceOutcome,
+  status: 'UNRESOLVED' as const,
+});
 
+/** Each Pricing owner outcome keeps its own public outcome and notice; none is written over another. */
 const pricingComponents = {
-  NO_APPLICABLE_PRICE: unresolved('PRICE_NOT_APPLICABLE'),
+  NO_APPLICABLE_PRICE: unpriced('PRICE_NOT_APPLICABLE', 'NO_PRICE'),
   PRICE_RESOLVED: { status: 'RESOLVED' },
-  PRICING_CONFIGURATION_ERROR: unresolved('PRICE_CONFIGURATION_ERROR'),
-  PRICING_CONFLICT: unresolved('PRICE_CONTEXT_CONFLICT'),
-  PRICING_INDETERMINATE: unresolved('PRICE_TEMPORARILY_UNAVAILABLE'),
-  PRICING_STALE: unresolved('PRICE_STALE'),
-} as const satisfies Record<CurrentPricingDecisionResponse['outcome'], OptionalComponent>;
+  PRICING_CONFIGURATION_ERROR: unpriced('PRICE_CONFIGURATION_ERROR', 'CONFIGURATION_ERROR'),
+  PRICING_CONFLICT: unpriced('PRICE_CONTEXT_CONFLICT', 'CONFLICT'),
+  PRICING_INDETERMINATE: unpriced('PRICE_TEMPORARILY_UNAVAILABLE', 'INDETERMINATE'),
+  PRICING_STALE: unpriced('PRICE_STALE', 'STALE'),
+} as const satisfies Record<CurrentPricingDecisionResponse['outcome'], PriceComponent>;
 
 const isPricingOutcome = Schema.is(Schema.Literals(Struct.keys(pricingComponents)));
 
 /** The price component of a composed answer. An unanswered or unknown owner has no amount. */
-export const mapPricingOutcome = (outcome: string): OptionalComponent =>
-  isPricingOutcome(outcome) ? pricingComponents[outcome] : unresolved('PRICE_TEMPORARILY_UNAVAILABLE');
+export const mapPricingOutcome = (outcome: string): PriceComponent =>
+  isPricingOutcome(outcome) ? pricingComponents[outcome] : pricingComponents.PRICING_INDETERMINATE;
 
 interface AvailabilityDecisionFacts {
   readonly authority: string;
@@ -40,7 +52,7 @@ interface AvailabilityDecisionFacts {
 
 type AvailabilityComponent =
   | { readonly authority: 'CURRENT_EXACT_USE' | 'INFORMATIONAL_ONLY'; readonly status: 'RESOLVED' }
-  | { readonly noticeCode: StorefrontNoticeCode; readonly status: 'UNRESOLVED' };
+  | { readonly noticeCode: 'AVAILABILITY_INDETERMINATE' | 'PRODUCT_NOT_AVAILABLE'; readonly status: 'UNRESOLVED' };
 
 /**
  * Only an owner-verified current answer says anything. A negative needs proof for the exact use;

@@ -21,29 +21,32 @@ import type { ActionErrorFailure } from '../../api/ingress/owner-outcome-mapping
 
 describe('Pricing outcome mapping', () => {
   const expected = {
-    NO_APPLICABLE_PRICE: 'PRICE_NOT_APPLICABLE',
+    NO_APPLICABLE_PRICE: { noticeCode: 'PRICE_NOT_APPLICABLE', priceOutcome: 'NO_PRICE' },
     PRICE_RESOLVED: null,
-    PRICING_CONFIGURATION_ERROR: 'PRICE_CONFIGURATION_ERROR',
-    PRICING_CONFLICT: 'PRICE_CONTEXT_CONFLICT',
-    PRICING_INDETERMINATE: 'PRICE_TEMPORARILY_UNAVAILABLE',
-    PRICING_STALE: 'PRICE_STALE',
+    PRICING_CONFIGURATION_ERROR: { noticeCode: 'PRICE_CONFIGURATION_ERROR', priceOutcome: 'CONFIGURATION_ERROR' },
+    PRICING_CONFLICT: { noticeCode: 'PRICE_CONTEXT_CONFLICT', priceOutcome: 'CONFLICT' },
+    PRICING_INDETERMINATE: { noticeCode: 'PRICE_TEMPORARILY_UNAVAILABLE', priceOutcome: 'INDETERMINATE' },
+    PRICING_STALE: { noticeCode: 'PRICE_STALE', priceOutcome: 'STALE' },
   };
 
   it('covers exactly the six outcomes of the owner contract and keeps them distinct', () => {
     const outcomes = CurrentPricingDecisionResponseSchema.members.map((member) => member.fields.outcome.literal);
     expect(outcomes.toSorted()).toEqual(Object.keys(expected).toSorted());
     for (const outcome of outcomes) {
-      const code = expected[outcome];
+      const entry = expected[outcome];
       expect(mapPricingOutcome(outcome)).toEqual(
-        code === null ? { status: 'RESOLVED' } : { noticeCode: code, status: 'UNRESOLVED' },
+        entry === null ? { status: 'RESOLVED' } : { ...entry, status: 'UNRESOLVED' },
       );
     }
+    const priceOutcomes = outcomes.flatMap((outcome) => expected[outcome]?.priceOutcome ?? []);
+    expect(new Set(priceOutcomes).size).toBe(priceOutcomes.length);
   });
 
   it('never turns an unknown answer into a price', () => {
     for (const outcome of ['', 'price_resolved', 'PRICE_RESOLVED ', 'constructor', '__proto__', 'toString']) {
       expect(mapPricingOutcome(outcome)).toEqual({
         noticeCode: 'PRICE_TEMPORARILY_UNAVAILABLE',
+        priceOutcome: 'INDETERMINATE',
         status: 'UNRESOLVED',
       });
     }

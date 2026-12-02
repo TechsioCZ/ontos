@@ -23,17 +23,25 @@ const asked = {
   variantId: variantSelector,
 } as const;
 
-/** `NO_PRICE`: Pricing holds none for this purchase. `INDETERMINATE`: it cannot be verified now. */
+/**
+ * Pricing's own outcome, kept apart: `NO_PRICE` Pricing holds none for this purchase, `INDETERMINATE` it cannot be
+ * verified now, `STALE` the price it held is no longer Current, `CONFIGURATION_ERROR` Pricing is not configured to
+ * price it, `CONFLICT` its Current state contradicts itself. None of them carries an amount.
+ */
 export const StorefrontPriceSchema = Schema.Union([
   Schema.Struct({
     ...asked,
     /** The total of the asked quantity, before Tax. */
     amount,
     currencyCode: StorefrontCurrencyCodeSchema,
+    /** The operation time Pricing was asked to decide at: its customer answer states no instant of its own. */
     evaluatedAt: instant,
     outcome: Schema.Literal('PRICED'),
     taxBasis: Schema.Literal('PRE_TAX'),
   }),
-  Schema.Struct({ ...asked, outcome: Schema.Literals(['NO_PRICE', 'INDETERMINATE']) }),
+  Schema.Struct({
+    ...asked,
+    outcome: Schema.Literals(['NO_PRICE', 'INDETERMINATE', 'STALE', 'CONFIGURATION_ERROR', 'CONFLICT']),
+  }),
 ]);
 export type StorefrontPrice = typeof StorefrontPriceSchema.Type;
