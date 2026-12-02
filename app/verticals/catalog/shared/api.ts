@@ -91,6 +91,7 @@ import { GovernVariantAxesActionApi } from './apis/govern-variant-axes-action.ts
 import { GovernVariantAxesRecoveryApi } from './apis/govern-variant-axes-recovery.ts';
 import { GtinCurrentApi } from './apis/gtin-current.ts';
 import { GtinHistoryApi } from './apis/gtin-history.ts';
+import { GuestProductClassificationApi } from './apis/guest-product-classification.ts';
 import { ImportSourceAssertionActionApi } from './apis/import-source-assertion-action.ts';
 import { ImportSourceAssertionRecoveryApi } from './apis/import-source-assertion-recovery.ts';
 import { ListRecordedVariantsApi } from './apis/list-recorded-variants.ts';
@@ -327,6 +328,7 @@ type CatalogApiGroups = GroupsOf<
   | typeof GovernVariantAxesRecoveryApi
   | typeof GtinCurrentApi
   | typeof GtinHistoryApi
+  | typeof GuestProductClassificationApi
   | typeof ImportSourceAssertionActionApi
   | typeof ImportSourceAssertionRecoveryApi
   | typeof ListRecordedVariantsApi
@@ -540,6 +542,7 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(GovernVariantAxesRecoveryApi)
   .addHttpApi(GtinCurrentApi)
   .addHttpApi(GtinHistoryApi)
+  .addHttpApi(GuestProductClassificationApi)
   .addHttpApi(ImportSourceAssertionActionApi)
   .addHttpApi(ImportSourceAssertionRecoveryApi)
   .addHttpApi(ListRecordedVariantsApi)
@@ -862,6 +865,14 @@ export const catalogPublicOperationContracts = {
     scope: 'tenant',
     version: '1',
   },
+  'commerce.catalog.api.catalog-product-inventory': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.catalog-product-inventory',
+    scope: 'tenant',
+    version: '1',
+  },
   'commerce.catalog.api.catalog-source-product-page': {
     accessKind: 'read',
     authorityBundle: 'CATALOG_READER',
@@ -1131,6 +1142,14 @@ export const catalogPublicOperationContracts = {
     authorityBundle: 'CATALOG_READER',
     businessTarget: 'product',
     permission: 'commerce.catalog.read.gtin-history',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.guest-product-classification': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.guest-product-classification',
     scope: 'tenant',
     version: '1',
   },
@@ -2402,6 +2421,7 @@ export const catalogAuthorityBundles = {
   CATALOG_READER: [
     'commerce.catalog.read.bind-initial-variant-source-recovery',
     'commerce.catalog.read.catalog-source-products',
+    'commerce.catalog.read.catalog-product-inventory',
     'commerce.catalog.read.catalog-source-product-page',
     'commerce.catalog.read.activate-local-override-recovery',
     'commerce.catalog.read.change-local-override-recovery',
@@ -2495,6 +2515,7 @@ export const catalogAuthorityBundles = {
     'commerce.catalog.read.color-history',
     'commerce.catalog.read.gtin-current',
     'commerce.catalog.read.gtin-history',
+    'commerce.catalog.read.guest-product-classification',
     'commerce.catalog.read.media',
     'commerce.catalog.read.manufacturer-relation-current',
     'commerce.catalog.read.manufacturer-relation-history',

@@ -65,6 +65,7 @@ export const catalogRegistration = defineVerticalRuntimeRegistration({
       'govern-variant-axes-recovery': () => import('./src/api/govern-variant-axes-recovery-client.ts'),
       'gtin-current': () => import('./src/api/gtin-current-client.ts'),
       'gtin-history': () => import('./src/api/gtin-history-client.ts'),
+      'guest-product-classification': () => import('./src/api/guest-product-classification-client.ts'),
       'import-source-assertion-recovery': () => import('./src/api/import-source-assertion-recovery-client.ts'),
       'list-recorded-variants': () => import('./src/api/list-recorded-variants-client.ts'),
       'manufacturer-relation-current': () => import('./src/api/manufacturer-relation-current-client.ts'),

@@ -86,6 +86,8 @@ import { colorHistoryRead } from '../../src/api/color-history.read.ts';
 import { catalogMediaCurrentRead } from '../../src/api/catalog-media-current.read.ts';
 import { catalogDocumentCurrentRead } from '../../src/api/catalog-document-current.read.ts';
 import { catalogSourceResolutionRead } from '../../src/api/catalog-source-resolution.read.ts';
+import { catalogProductInventoryRead } from '../../src/api/catalog-product-inventory.read.ts';
+import { guestProductClassificationRead } from '../../src/api/guest-product-classification.read.ts';
 import { externalTargetResolutionRead } from '../../src/api/external-target-resolution.read.ts';
 import { selectionEvidenceRead } from '../../src/api/selection-evidence.read.ts';
 import { assortmentSelectionAssessmentV1Read } from '../../src/api/assortment-selection-assessment-v1.read.ts';
@@ -215,6 +217,8 @@ const reads = [
   catalogMediaCurrentRead,
   catalogDocumentCurrentRead,
   catalogSourceResolutionRead,
+  catalogProductInventoryRead,
+  guestProductClassificationRead,
   externalTargetResolutionRead,
   selectionEvidenceRead,
   assortmentSelectionAssessmentV1Read,

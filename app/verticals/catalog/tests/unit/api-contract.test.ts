@@ -311,7 +311,7 @@ it.effect(
             kind: 'PRESENT' as const,
             locale: 'cs-CZ',
             name: 'Police Alfa',
-            revision: 1,
+            revision: 17,
           }),
       });
       expect(present.localized).toEqual({
@@ -319,6 +319,7 @@ it.effect(
         kind: 'PRESENT',
         locale: 'cs-CZ',
         name: 'Police Alfa',
+        revision: 17,
       });
       expect(present.product.name).toBeUndefined();
       expect(present.product.description).toBeUndefined();
@@ -343,7 +344,7 @@ it.effect(
       expect(Schema.is(ProductDetailResponseSchema)(missing)).toBe(true);
       const legacyPresent = {
         ...present,
-        localized: { kind: 'PRESENT' as const, locale: 'cs-cz', name: 'Původní název' },
+        localized: { kind: 'PRESENT' as const, locale: 'cs-cz', name: 'Původní název', revision: 17 },
       };
       const legacyMissing = {
         ...missing,

@@ -98,6 +98,7 @@ import { GovernVariantAxesActionApi } from './shared/apis/govern-variant-axes-ac
 import { GovernVariantAxesRecoveryApi } from './shared/apis/govern-variant-axes-recovery.ts';
 import { GtinCurrentApi } from './shared/apis/gtin-current.ts';
 import { GtinHistoryApi } from './shared/apis/gtin-history.ts';
+import { GuestProductClassificationApi } from './shared/apis/guest-product-classification.ts';
 import { importSourceAssertionAction } from './src/actions/import-source-assertion.action.ts';
 import { ImportSourceAssertionRecoveryApi } from './shared/apis/import-source-assertion-recovery.ts';
 import { ListRecordedVariantsApi } from './shared/apis/list-recorded-variants.ts';
@@ -115,6 +116,7 @@ import { ProductBrandHistoryApi } from './shared/apis/product-brand-history.ts';
 import { ProductCategoryClassificationApi } from './shared/apis/product-category-classification.ts';
 import { ProductCategoryHistoryApi } from './shared/apis/product-category-history.ts';
 import { ProductDetailApi } from './shared/apis/product-detail.ts';
+import { productDetailRead } from './src/api/product-detail.read.ts';
 import { ProductHistoryApi } from './shared/apis/product-history.ts';
 import { ProductRelationshipCurrentApi } from './shared/apis/product-relationship-current.ts';
 import { ProductRelationshipHistoryApi } from './shared/apis/product-relationship-history.ts';
@@ -230,6 +232,7 @@ import { pricingPurposeEquivalenceRead } from './src/api/pricing-purpose-equival
 import { productVariantSnapshotRead } from './src/api/product-variant-snapshot.read.ts';
 import { confirmGtinRecoveryRead } from './src/api/confirm-gtin-recovery.read.ts';
 import { gtinCurrentRead } from './src/api/gtin-current.read.ts';
+import { guestProductClassificationRead } from './src/api/guest-product-classification.read.ts';
 import { catalogDocumentCurrentRead } from './src/api/catalog-document-current.read.ts';
 import { manufacturerRelationCurrentRead } from './src/api/manufacturer-relation-current.read.ts';
 import { assortmentProductClassificationV1Read } from './src/api/assortment-product-classification-v1.read.ts';
@@ -439,6 +442,7 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'govern-variant-axes-recovery': GovernVariantAxesRecoveryApi,
       'gtin-current': GtinCurrentApi,
       'gtin-history': GtinHistoryApi,
+      'guest-product-classification': GuestProductClassificationApi,
       'import-source-assertion-recovery': ImportSourceAssertionRecoveryApi,
       'list-recorded-variants': ListRecordedVariantsApi,
       'manufacturer-relation-current': ManufacturerRelationCurrentApi,
@@ -532,6 +536,11 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         registration: confirmGtinRecoveryRead,
       },
       { apiKey: 'gtin-current', operationKey: 'gtinCurrent.execute', registration: gtinCurrentRead },
+      {
+        apiKey: 'guest-product-classification',
+        operationKey: 'guestProductClassification.execute',
+        registration: guestProductClassificationRead,
+      },
       {
         apiKey: 'add-product-category-assignment-action',
         operationKey: 'addProductCategoryAssignmentAction.execute',
@@ -688,6 +697,7 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         operationKey: 'catalogSourceProducts.execute',
         registration: catalogSourceProductsRead,
       },
+      { apiKey: 'product-detail', operationKey: 'productDetail.execute', registration: productDetailRead },
       // </generated-module-manifest-operation-contracts>
     ],
     shellContributions: {
@@ -801,6 +811,7 @@ export const catalogRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     productVariantSnapshotRead,
     confirmGtinRecoveryRead,
     gtinCurrentRead,
+    guestProductClassificationRead,
     manufacturerRelationCurrentRead,
     catalogDocumentCurrentRead,
     assortmentProductClassificationV1Read,
@@ -818,6 +829,7 @@ export const catalogRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     decideProductTypeUnnecessaryRecoveryRead,
     catalogSourceProductPageRead,
     catalogSourceProductsRead,
+    productDetailRead,
     // </generated-module-registration-reads>
   ],
 };

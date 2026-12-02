@@ -55,21 +55,20 @@ export const readProductDetail = Effect.fn('ProductDetailRead.read')(function* r
   }
   const localized = yield* services.currentProduct(input.productRef, input.locale).pipe(Effect.mapError(unavailable));
   const { description: _legacyDescription, name: _legacyName, ...canonicalProduct } = product.value;
-  let localizedResult: ProductDetailResponse['localized'];
   if (localized.kind !== 'PRESENT' || localized.name === undefined) {
-    localizedResult = { kind: 'MISSING_TRANSLATION', requestedLocale: input.locale };
-  } else if (localized.description === undefined) {
-    localizedResult = { kind: 'PRESENT', locale: localized.locale, name: localized.name };
-  } else {
-    localizedResult = {
-      description: localized.description,
-      kind: 'PRESENT',
-      locale: localized.locale,
-      name: localized.name,
+    return {
+      localized: { kind: 'MISSING_TRANSLATION', requestedLocale: input.locale },
+      product: canonicalProduct,
     };
   }
+  const title = {
+    kind: 'PRESENT',
+    locale: localized.locale,
+    name: localized.name,
+    revision: localized.revision,
+  } satisfies ProductDetailResponse['localized'];
   return {
-    localized: localizedResult,
+    localized: localized.description === undefined ? title : { ...title, description: localized.description },
     product: canonicalProduct,
   };
 });
@@ -85,6 +84,10 @@ export const productDetailRead = defineRead(
       selectors: [],
     },
     accessKind: 'detail',
+    accessWorkload: {
+      reason: 'The registered Commerce Search title projection reads the current Catalog Product translation',
+      workloads: ['commerce.search.product-title-projection'],
+    },
     entrypoint: productDetailEntrypoint,
     evidencePolicy: {
       captureMode: 'metadata_only',

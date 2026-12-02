@@ -619,6 +619,7 @@ export const catalogMcpContribution = defineOntosMcpContribution({
         en: 'GTIN identifier history',
       },
     },
+    'guest-product-classification': 'hidden',
     'import-source-assertion-recovery': 'hidden',
     'list-recorded-variants': {
       title: {
