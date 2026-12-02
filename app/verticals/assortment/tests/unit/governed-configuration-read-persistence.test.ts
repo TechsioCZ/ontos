@@ -9,9 +9,6 @@ import {
   assortmentConfigurationReadSourceForScope,
 } from '../../src/services/governed-configuration-read.service.ts';
 import { readConfiguration } from '../../src/api/configuration.read.ts';
-import { assortmentMeaningFingerprint } from '../../shared/domain/policy-fingerprint.ts';
-import { policyRoutineRow } from '../support/policy-record-rows.ts';
-import type { TestPolicyRow } from '../support/policy-record-rows.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const legalEntityId = '30000000-0000-4000-8000-000000000001';
@@ -39,24 +36,14 @@ const query = <Rows extends readonly object[]>(rows: Rows | Effect.Effect<Rows, 
   effect.where = () => effect;
   return effect;
 };
-const transaction = (
-  selects: readonly (readonly TestPolicyRow[] | Effect.Effect<readonly TestPolicyRow[], unknown>)[],
-) => {
+const transaction = (selects: readonly (readonly object[] | Effect.Effect<readonly object[], unknown>)[]) => {
   let index = 0;
-  const answerNext = () => {
-    const current = index;
-    index += 1;
-    return selects[current] ?? [];
-  };
   return {
-    // Rules, Revisions and Bindings answer through owner routines, Boundaries through selects, in one stated order.
-    invoke: () => {
-      const rows = answerNext();
-      return (Effect.isEffect(rows) ? rows : Effect.succeed(rows)).pipe(
-        Effect.map((found) => found.map(policyRoutineRow)),
-      );
+    select: () => {
+      const current = index;
+      index += 1;
+      return query(selects[current] ?? []);
     },
-    select: () => query(answerNext()),
   } as unknown as ScopedTransactionExecutor;
 };
 
@@ -106,7 +93,7 @@ const boundaryRow = {
 
 it.effect('loads each exact configuration resource and only its lifecycle evidence', () =>
   Effect.gen(function* exactConfigurationRows() {
-    const source = assortmentConfigurationReadSourceForScope(transaction([[stableRow], [{ effectiveAt: at }]]), scope);
+    const source = assortmentConfigurationReadSourceForScope(transaction([[stableRow], [{ retiredAt: at }]]), scope);
     const rule = yield* source.resolve(
       Schema.decodeUnknownSync(AssortmentConfigurationRequestSchema)({
         resource: resource('commerce.assortment.stable-rule', 'stable-rule-1'),
@@ -123,7 +110,7 @@ it.effect('loads each exact configuration resource and only its lifecycle eviden
     expect(revision.configuration.kind).toStrictEqual('REVISION');
 
     const binding = yield* assortmentConfigurationReadSourceForScope(
-      transaction([[bindingRow], [revisionRow], [{ effectiveAt: at }]]),
+      transaction([[bindingRow], [revisionRow], [{ effectiveTo: at }]]),
       scope,
     ).resolve(resource('commerce.assortment.applicability-binding', 'binding-1'), scope);
     expect(binding.configuration.kind).toStrictEqual('BINDING');
@@ -135,44 +122,6 @@ it.effect('loads each exact configuration resource and only its lifecycle eviden
     ).resolve(resource('commerce.assortment.closed-assortment-boundary', 'boundary-1'), scope);
     expect(boundary.configuration.kind).toStrictEqual('BOUNDARY');
     expect(boundary.configuration.value).not.toHaveProperty('admissionSet');
-  }),
-);
-
-it.effect('answers the basis fingerprints End, Replace and Retire expect', () =>
-  Effect.gen(function* basisFingerprints() {
-    const readRule = (retirements: readonly TestPolicyRow[], revisions: readonly TestPolicyRow[] = [revisionRow]) =>
-      assortmentConfigurationReadSourceForScope(transaction([[stableRow], retirements, revisions]), scope).resolve(
-        resource('commerce.assortment.stable-rule', 'stable-rule-1'),
-        scope,
-      );
-    expect((yield* readRule([])).configuration.value).toMatchObject({
-      basisFingerprint: assortmentMeaningFingerprint({
-        latestRevisionId: 'rule-revision-1',
-        latestRevisionNumber: 1,
-        retired: false,
-        stableCode: 'policy.example',
-      }),
-    });
-    // A retired Rule has no Retire left to state a basis for.
-    expect((yield* readRule([{ effectiveAt: at }])).configuration.value).not.toHaveProperty('basisFingerprint');
-
-    const binding = yield* assortmentConfigurationReadSourceForScope(
-      transaction([[bindingRow], [revisionRow], []]),
-      scope,
-    ).resolve(resource('commerce.assortment.applicability-binding', 'binding-1'), scope);
-    expect(binding.configuration.value).toMatchObject({
-      basisFingerprint: assortmentMeaningFingerprint({
-        bindingKind: 'SHARED',
-        channelResourceId: 'channel-1',
-        customerGroupResourceId: null,
-        effectiveFrom: at.toISOString(),
-        marketResourceId: null,
-        ruleRevisionId: 'rule-revision-1',
-        storefrontResourceId: null,
-        subjectKind: null,
-        subjectResourceId: null,
-      }),
-    });
   }),
 );
 

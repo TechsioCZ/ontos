@@ -1,6 +1,6 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
-import { DateTime, Result, Schema } from 'effect';
+import { Result, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
 import type { CreateRulePayload } from '../actions/policy-administration.ts';
 
@@ -44,43 +44,3 @@ export const ruleMeaning = (input: Pick<CreateRulePayload, 'effect' | 'purpose' 
   purpose: input.purpose,
   selector: input.selector,
 });
-
-/**
- * The basis End and Replace Binding expect, and the configuration read answers: what the stored Binding applies, to
- * whom, where and since when.
- */
-export const bindingBasisFingerprint = (binding: {
-  readonly bindingKind: string;
-  readonly channelResourceId: string;
-  readonly customerGroupResourceId: string | null;
-  readonly effectiveFrom: Date;
-  readonly marketResourceId: string | null;
-  readonly ruleRevisionId: string;
-  readonly storefrontResourceId: string | null;
-  readonly subjectKind: string | null;
-  readonly subjectResourceId: string | null;
-}): string =>
-  assortmentMeaningFingerprint({
-    bindingKind: binding.bindingKind,
-    channelResourceId: binding.channelResourceId,
-    customerGroupResourceId: binding.customerGroupResourceId,
-    effectiveFrom: DateTime.formatIso(DateTime.makeUnsafe(binding.effectiveFrom)),
-    marketResourceId: binding.marketResourceId,
-    ruleRevisionId: binding.ruleRevisionId,
-    storefrontResourceId: binding.storefrontResourceId,
-    subjectKind: binding.subjectKind,
-    subjectResourceId: binding.subjectResourceId,
-  });
-
-/** The basis Retire Rule expects, and the configuration read answers while the Rule is not retired. */
-export const ruleBasisFingerprint = (rule: {
-  readonly latestRevisionId: string;
-  readonly latestRevisionNumber: number;
-  readonly stableCode: string;
-}): string =>
-  assortmentMeaningFingerprint({
-    latestRevisionId: rule.latestRevisionId,
-    latestRevisionNumber: rule.latestRevisionNumber,
-    retired: false,
-    stableCode: rule.stableCode,
-  });

@@ -47,7 +47,6 @@ const makeClient = ({ credential, options, requestCorrelation }: MakeClientOptio
       api: ReplaceApplicabilityBindingActionApi,
       credential,
       defaultApiPrefix: '/assortment-api',
-      idempotencyKey: options.idempotencyKey,
       intent: options.intent,
       requestCorrelation,
     },
@@ -61,7 +60,12 @@ export const executeReplaceApplicabilityBindingWithAuthorization = (
   Schema.encodeUnknownEffect(ReplaceApplicabilityBindingPayloadSchema)(payload).pipe(
     Effect.flatMap((encoded) =>
       makeClient({ credential: Redacted.make(credential), options, requestCorrelation }).pipe(
-        Effect.flatMap((client) => client.replaceApplicabilityBindingAction.execute({ payload: encoded })),
+        Effect.flatMap((client) =>
+          client.replaceApplicabilityBindingAction.execute({
+            headers: { 'idempotency-key': options.idempotencyKey },
+            payload: encoded,
+          }),
+        ),
       ),
     ),
   );

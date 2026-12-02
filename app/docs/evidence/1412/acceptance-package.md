@@ -10,7 +10,7 @@ pushed, with no pull request. Evidence: [acceptance](acceptance.md), [roll-ups](
 
 - Composed suites are sensitive to machine load: under a load average of 16 the price suite twice answered `INDETERMINATE`
   (an owner read timed out into the retry budget) and passed unchanged on the next run. Run them one at a time.
-- All 12 `commerce-storefront-*` composed suites, one at a time: pass (actions, identity and staff-visibility each
+- The 11 remaining `commerce-storefront-*` composed suites (the staff-visibility suite moved out with AD-7), one at a time: pass (actions and identity each
   failed once with an owner-bootstrap error or a port clash with another session and passed on the immediate rerun).
 - Unit tests of 13 packages (edge, contracts, Catalog, Pricing, Customer Context, Privacy, Availability, Inventory,
   Assortment, Shell, Core): pass.

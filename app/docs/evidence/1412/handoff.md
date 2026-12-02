@@ -65,16 +65,16 @@ are absent from the inventory are not mounted.
 
 ## Blocked scope
 
-| Scope                                  | Blocked on                                                                                                                                                                                              | Who decides or delivers           |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
-| Staff policy beyond the whole shop     | Market, Storefront, `B2B` and subject or group audiences, `PURCHASE`, closed Boundaries, list reads, scheduling and a staff screen are not built; whole-shop `VISIBILITY` rules are published over HTTP | Assortment, referenced owners, PO |
-| Signed-in customer browsing            | Customer-specific visibility is undecided; public routes refuse a session                                                                                                                               | PO, Assortment                    |
-| Guest Quotation                        | Quotation use of a price is not published on the storefront                                                                                                                                             | not D24                           |
-| Availability                           | Production Catalog selection meaning and Assortment `PURCHASE` eligibility, so the answer is `INDETERMINATE`                                                                                            | #874 and its owners               |
-| Content and media                      | Published owner contract is not consumed                                                                                                                                                                | #1460/#1462                       |
-| Invitations                            | Lifecycle and real delivery                                                                                                                                                                             | #326, #1405                       |
-| Reconciliation completion              | `APPROVAL` and `CONNECTOR_CORRELATION` evidence                                                                                                                                                         | Their owners, #327                |
-| Production exposure of customer routes | #325, #327, #328, #332 (and #326 for invitations) accepted and closed per #253                                                                                                                          | Owner issues, PO                  |
+| Scope                                  | Blocked on                                                                                                                      | Who decides or delivers |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ----------------------- |
+| Staff administration of visibility     | Moved out of D24 (AD-7): no staff Action, routine or screen is delivered here; the anonymous routes read policy the owner seeds | Assortment, PO          |
+| Signed-in customer browsing            | Customer-specific visibility is undecided; public routes refuse a session                                                       | PO, Assortment          |
+| Guest Quotation                        | Quotation use of a price is not published on the storefront                                                                     | not D24                 |
+| Availability                           | Production Catalog selection meaning and Assortment `PURCHASE` eligibility, so the answer is `INDETERMINATE`                    | #874 and its owners     |
+| Content and media                      | Published owner contract is not consumed                                                                                        | #1460/#1462             |
+| Invitations                            | Lifecycle and real delivery                                                                                                     | #326, #1405             |
+| Reconciliation completion              | `APPROVAL` and `CONNECTOR_CORRELATION` evidence                                                                                 | Their owners, #327      |
+| Production exposure of customer routes | #325, #327, #328, #332 (and #326 for invitations) accepted and closed per #253                                                  | Owner issues, PO        |
 
 ## Deployment prerequisites
 
@@ -115,9 +115,8 @@ and [Deployment](../../architecture/DEPLOYMENT.md). An operator must, before fir
    `commerce.storefront-api`; register the application, Channels and Market association; give
    administrators the Retail grant and revoke permissions where needed. Product browsing also needs
    `commerce.storefront-registry`, `commerce.market-catalog`, `commerce.catalog` and
-   `commerce.assortment` active, and visibility rules with at least one `ALLOW`. Staff publish them
-   ([runbook](../../../../docs/runbooks/commerce-storefront-client-credentials.md#staff-publish-and-revoke-visibility-rules));
-   an existing Tenant must first adopt the new Catalog permissions into a Role.
+   `commerce.assortment` active, and visibility rules with at least one `ALLOW`; D24 delivers no
+   way for staff to publish them ([runbook](../../../../docs/runbooks/commerce-storefront-client-credentials.md#visibility-rules)).
 7. Limit requests without a valid token at the ingress, verify the trusted proxy hop count, size
    `ONTOS_STOREFRONT_REQUEST_RATE_PER_CLIENT` and `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT` for the
    number of edge instances, and replace placeholder limits with measured values.
@@ -146,10 +145,6 @@ Stated without reproduction detail; the repository is public.
   - The relayed Pricing credential is admitted per application pair, not per read (ADR-0034).
 - A customer assertion names no channel actor, so owners cannot limit a protected call to the edge's
   routes ([design](../../architecture/COMMERCE_STOREFRONT_API.md#session-handoff)).
-- Any holder of the shared runtime database login can call the Assortment policy routines, and so
-  change visibility policy of any Tenant outside the policy Actions' controls
-  ([design](../../architecture/COMMERCE_STOREFRONT_API.md#residual-database-risk-of-the-policy-routines)).
-  The repository is public.
 - The request rate and in-flight limits count per client and per edge instance, are not measured and
   do not count requests without a valid token; token endpoint counters are per instance. All visitors
   of a storefront share its allowance. One anonymous Product list request may cost up to 44 Catalog
@@ -226,15 +221,8 @@ Current-user profiles (`GET /storefront/v1/me`):
     while the per-profile routes answer `PROFILE_ACCESS_DENIED` (the owner gate refuses first), although
     the inventory lists the former for the profile read. Which meaning should those routes give? **Answered 2 December 2026: accepted as built; the inventory keeps declaring the code as a possible answer of those routes.**
 
-Staff visibility administration
-([design](../../architecture/COMMERCE_STOREFRONT_API.md#staff-administration-of-visibility-rules)):
-
-19. Accept the shared-database-login risk of the policy routines, or fund a dedicated Assortment
-    database identity? **Answered 2 December 2026: accepted for Launch; a dedicated identity later.**
-20. #682 permits a later start and a scheduled End. Staff commands refuse both, because neither could
-    be cancelled. Is scheduling needed, together with a way to cancel it? **Answered 2 December 2026: no scheduling for Launch.**
-21. Is "this shop" the seller's `B2C` channel across all storefronts, or one storefront application? **Answered 2 December 2026: "this shop" is the seller's `B2C` channel across all its storefronts, as built; a rule for one storefront application or Market is a later staff command, not Launch.**
-22. Is operating without a staff screen and without a list of Rules and Bindings acceptable? **Answered 2 December 2026: accepted for Launch.**
+Staff visibility administration was moved out of D24 on 2 December 2026 (AD-7); questions 19 to 22 about it
+moved with it to `d24/assortment-policy-routines` and are not answered for D24.
 
 Observed on 1 December 2026:
 

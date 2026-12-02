@@ -4,7 +4,7 @@
 import type { ActionHandlerContext } from '@app/core-runtime';
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { assortmentCurrentnessFacts } from '../services/assortment-currentness.ts';
-import { DateTime, Effect, Schema } from 'effect';
+import { Effect, Schema } from 'effect';
 import {
   CreateApplicabilityBindingPayloadSchema,
   CreateApplicabilityBindingResultSchema,
@@ -87,13 +87,6 @@ export const handleCreateApplicabilityBinding = Effect.fn('CreateApplicabilityBi
     context: ActionHandlerContext<typeof domainEvents, AssortmentPolicyPersistence>,
   ) {
     const legalEntityId = payload.commercialScope.sellingLegalEntityRef.resourceId;
-    if (DateTime.isGreaterThan(payload.effectiveFrom, yield* context.services.operationAt)) {
-      return yield* new AssortmentPolicyConflict({
-        code: 'assortment_policy_conflict',
-        conflict: 'LIFECYCLE',
-        reason: 'An Applicability Binding cannot be scheduled to start later',
-      });
-    }
     const outcome = yield* context.services.createBinding({
       ...payload,
       actionInvocationId: context.actionInvocationId,

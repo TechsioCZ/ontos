@@ -527,7 +527,6 @@ export const catalogMcpContribution = defineOntosMcpContribution({
     'assert-size-equivalence-recovery': 'hidden',
     'assign-catalog-media-recovery': 'hidden',
     'assign-sku-recovery': 'hidden',
-    'assortment-category-existence-v1': OntosMcpHidden,
     'assortment-product-classification-batch-v1': OntosMcpHidden,
     'assortment-product-classification-v1': 'hidden',
     'assortment-selection-assessment-v1': 'hidden',

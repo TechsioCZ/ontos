@@ -5,7 +5,7 @@ import type { ActionHandlerContext } from '@app/core-runtime';
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { assortmentCurrentnessFacts } from '../services/assortment-currentness.ts';
 import { endBindingCurrentnessTarget } from './policy-administration-support.ts';
-import { DateTime, Effect, Schema } from 'effect';
+import { Effect, Schema } from 'effect';
 import {
   EndApplicabilityBindingPayloadSchema,
   EndApplicabilityBindingResultSchema,
@@ -49,12 +49,6 @@ export const handleEndApplicabilityBinding = Effect.fn('EndApplicabilityBindingA
     return yield* new AssortmentPolicyPersistenceUnavailable({
       code: 'assortment_policy_persistence_unavailable',
       reason: 'A trusted Legal Entity is required to end a Binding',
-    });
-  }
-  if (DateTime.isGreaterThan(payload.effectiveAt, yield* context.services.operationAt)) {
-    return yield* new AssortmentPolicyLifecycleConflict({
-      code: 'assortment_policy_lifecycle_conflict',
-      reason: 'An Applicability Binding cannot be scheduled to end later',
     });
   }
   const outcome = yield* context.services.endBinding({

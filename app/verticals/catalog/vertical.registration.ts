@@ -18,7 +18,6 @@ export const catalogRegistration = defineVerticalRuntimeRegistration({
       'assert-size-equivalence-recovery': () => import('./src/api/assert-size-equivalence-recovery-client.ts'),
       'assign-catalog-media-recovery': () => import('./src/api/assign-catalog-media-recovery-client.ts'),
       'assign-sku-recovery': () => import('./src/api/assign-sku-recovery-client.ts'),
-      'assortment-category-existence-v1': () => import('./src/api/assortment-category-existence-v1-client.ts'),
       'assortment-product-classification-batch-v1': () =>
         import('./src/api/assortment-product-classification-batch-v1-client.ts'),
       'assortment-product-classification-v1': () => import('./src/api/assortment-product-classification-v1-client.ts'),

@@ -230,36 +230,6 @@ it('reaches anonymous visibility only through scoped owner routines, never raw t
   expect(sql).not.toMatch(/GRANT (?:SELECT|INSERT|UPDATE).*"assortment"\."assortment_/u);
 });
 
-it('reaches ordinary policy administration only through lookup and append owner routines', () => {
-  const sql = migrations();
-  const tenantRoutines = [
-    'find_policy_stable_rule',
-    'find_policy_rule_revision',
-    'find_policy_rule_retirement',
-    'append_policy_stable_rule',
-    'append_policy_rule_revision',
-    'append_policy_rule_retirement',
-  ].map((routine) => ({ routine, signature: '(uuid, jsonb)' }));
-  const companyRoutines = [
-    'find_policy_binding',
-    'find_policy_binding_end',
-    'append_policy_binding',
-    'append_policy_binding_end',
-  ].map((routine) => ({ routine, signature: '(uuid, uuid, jsonb)' }));
-
-  for (const { routine, signature } of [...tenantRoutines, ...companyRoutines]) {
-    expect(sql).toContain(`REVOKE ALL ON FUNCTION "assortment"."${routine}"${signature} FROM PUBLIC`);
-    expect(sql).toContain(`GRANT EXECUTE ON FUNCTION "assortment"."${routine}"${signature} TO "ontos_runtime"`);
-  }
-  // No routine changes or removes a stored record: the only write an administration routine has is an append.
-  const administration = readFileSync(
-    new URL('20261129231635_policy_administration_routines/migration.sql', migrationRoot),
-    'utf-8',
-  );
-  expect(administration.match(/CREATE FUNCTION/gu)).toHaveLength(tenantRoutines.length + companyRoutines.length);
-  expect(administration).not.toMatch(/\bUPDATE "|\bDELETE FROM\b|GRANT (?:SELECT|INSERT|UPDATE|DELETE)\b/u);
-});
-
 it('keeps the tenant-owned Rule lineage reusable across Selling Legal Entities', () => {
   for (const table of [getTableConfig(stableRules), getTableConfig(ruleRevisions)]) {
     expect(table.columns.some(({ name }) => name === 'legal_entity_id')).toBe(false);

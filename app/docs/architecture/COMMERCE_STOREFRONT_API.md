@@ -728,85 +728,24 @@ proof identifies the browse context, the rules and the fence generation, not the
   references of type `commerce.catalog.product` or `commerce.catalog.product-category`. The Rule,
   Rule Revision, Create Binding and Replace Binding payloads require those identities; a Binding
   stored otherwise still fails every anonymous request for that company, and Assortment logs its id.
-- The runtime role holds no privilege on Assortment policy tables. Anonymous reads, browse contexts,
-  Decision Evidence, the policy Actions, their Current check and the Rule, Revision and Binding
-  configuration reads reach the tables through scoped owner routines. Closed Boundary Actions and
-  reads still query tables directly, so PostgreSQL refuses them under that role.
+- Anonymous reads, browse contexts and Decision Evidence reach the Assortment policy tables through
+  scoped owner routines. The policy Actions, their Current check and the configuration reads, as on
+  `main`, query the tables directly, as do the closed Boundary Actions and reads.
 
 ### Staff administration of visibility rules
 
-_Implemented_ for the whole shop only, meaning the company's `B2C` channel across all its
-storefronts, over HTTP and without a staff screen
-([runbook](../../../docs/runbooks/commerce-storefront-client-credentials.md#staff-publish-and-revoke-visibility-rules)):
-
-- Create Rule and Create Rule Revision with purpose `VISIBILITY` and selector `ALL`, `PRODUCT` or
-  `CATEGORY`. A Product or Category selector is published only after Catalog, asked as the staff
-  person, says the target exists: an unknown target or a Catalog refusal is 403, and a Catalog that
-  does not answer within three seconds is 503. Nothing asks again later; a target that vanishes
-  matches nothing.
-- Create and Replace Binding with the `SHARED` audience, Channel `B2C`, no Market and no Storefront,
-  pinning such a Revision.
-- End and Replace of any live `SHARED` `VISIBILITY` Binding of the company, whatever scope or
-  selector it stores, so a Binding that fails anonymous requests can be revoked.
-- Retire of a Rule whose latest Revision is `VISIBILITY`.
-- Configuration reads of those Rules, of those Revisions with any of the three selectors and of
-  `SHARED` Bindings that pin them. A Binding and a Rule answer `basisFingerprint`, the basis End,
-  Replace and Retire require. Only a Current record is read: an ended or not yet effective Binding and
-  a retired Rule are 403.
-
-"Show all" is an `ALLOW` `ALL` Rule plus its Binding; "hide" is a `DENY` Rule plus its Binding.
-Ending a Binding revokes it. A Revision changes nothing until the Binding is replaced, because a
-Binding pins one Revision. Retirement leaves an existing Binding in force. A Rule with any retirement
-fact, also one effective later, answers no `basisFingerprint` and refuses new Revisions and Bindings
-at once. Two Bindings with opposite effects at the same specificity are accepted and leave Products
-undecided. With no applicable Binding at all both anonymous Product routes are 503. While a `DENY`
-Binding applies and no `ALLOW` does, they are not: the list answers 200 with nothing listed.
-
-**Staff commands do not schedule.** Create, End and Replace Binding refuse an effective instant later
-than the Action's transaction time (409). #682 permits a later start and a scheduled End, and
-Assortment still stores and evaluates such periods, but a Binding that is not yet effective cannot be
-ended and one with an End fact cannot be ended or replaced again, so a later instant could not be
-taken back. Offering scheduling needs a way to cancel it first.
-
-**Not available:**
-
-- Other audiences, `B2B`, Market or Storefront narrowing, `PURCHASE`, closed Boundaries.
-- A list of Rules or Bindings: the client keeps the references the Actions return.
-- Scheduled changes, and ending a stored Binding that is not yet effective.
-- A browser session for Rule commands: a session's gateway assertion carries the selected company,
-  which those tenant-wide Actions refuse. Use the staff person's own API key.
-- The closed Boundary and Commitment Confirmation Action endpoints over real HTTP: their contracts
-  still declare the header codec that made the six staff endpoints refuse every ordinary request
-  (400). They are outside this slice, not repaired and not separately exercised.
-
-`commerce-storefront-staff-visibility.test.ts` proves the flow over HTTP: the real access gate, a
-staff person holding only these roles, their own API key, Shell gateway contexts and module
-transport, and the Assortment and Catalog processes, with the anonymous list asserted after each
-step.
+_Not part of D24._ #1412 asks for no staff screens before activation of D28 and #1422 asks for no
+administrative functions, so the product owner moved this out (AD-7, 2 December 2026). The Rule and
+Binding Actions are the ones `main` has: they write the Assortment policy tables directly, a Product or
+Category selector is not proven against Catalog, and there is no `assortment-category-existence-v1`
+read. The storefront routes only read policy; how a Tenant's rules are published is not delivered here.
+The work (owner routines, local Currentness, existence proofs, `basisFingerprint`, the HTTP codec
+repair and the composed test) is kept on the local branch `d24/assortment-policy-routines`.
 
 Every anonymous request loads every current `SHARED` Binding of the company, so its cost grows with
 the number of hide rules
-([measured figures](../evidence/1412/acceptance.md#anonymous-list-with-many-hide-rules)).
-
-### Residual database risk of the policy routines
-
-Ordinary policy is read and appended through `SECURITY DEFINER` routines granted to the shared
-runtime database role, like the other routine-based owners (Storefront Registry, Market Catalog,
-Price Group Catalog, Customer Context). A routine refuses a Tenant or company other than the one of
-its transaction scope, and that scope is the shared role's session-setting authority. A routine checks
-no Permission and no Current question, and records no Action or audit evidence.
-
-**Any holder of the shared runtime database login can call these routines, and so can publish, change
-or revoke Assortment policy of any Tenant outside every control of the policy Actions.** This is not
-a separation between deployments. Append-only guards still prevent altering or erasing recorded
-policy, and the routines cannot state the fixture scope version. Only a dedicated Assortment database
-identity would remove the risk; it is not built. See
-[Database Trust Boundaries](DATABASE_TRUST_BOUNDARIES.md).
-
-The tables force row-level security and have no policy that lets their owner read them; the only
-policies for the owner's routines are the fixture-only `INSERT` policies of the C14 import on Stable
-Rules, Revisions and Bindings. The migration identity that owns the policy routines must therefore be
-able to bypass row-level security (superuser or `BYPASSRLS`).
+([measured figures](../evidence/1412/acceptance.md#anonymous-list-with-many-hide-rules), taken with
+the moved-out staff commands).
 
 ### Availability on Product detail
 

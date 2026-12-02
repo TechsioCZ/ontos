@@ -9,25 +9,12 @@ import { Context, DateTime, Effect, Layer, Option } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { withAssortmentOwnerAuthorizationOverlay } from '../../api/index.ts';
 import {
-  AssortmentOwnerCurrentness,
   assortmentAuthorizationCurrentForTransaction,
   assortmentCurrentnessFacts,
   assortmentCurrentnessTargetFromFacts,
   assortmentOwnerAuthorizationOverlay,
-  assortmentOwnerAuthorizationOverlayLive,
 } from '../../src/services/assortment-currentness.ts';
-import type {
-  AssortmentCurrentnessTarget,
-  AssortmentSelectorTarget,
-} from '../../src/services/assortment-currentness.ts';
-import { policyRoutineRow } from '../support/policy-record-rows.ts';
-import type { TestPolicyRow } from '../support/policy-record-rows.ts';
-import {
-  categoryReadPath,
-  productReadPath,
-  relayingScope,
-  selectorOwnerNetwork,
-} from '../support/selector-owner-network.ts';
+import type { AssortmentCurrentnessTarget } from '../../src/services/assortment-currentness.ts';
 import { historicalOwnerTarget } from '../../../../packages/core-runtime/tests/support/historical-owner-targets.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
@@ -60,22 +47,10 @@ const revisionTarget = {
   effect: 'ALLOW',
   kind: 'assortment_rule',
   mode: 'revision_create',
-  purpose: 'VISIBILITY',
+  purpose: 'PURCHASE',
   selectorKind: 'ALL',
   stableRule: stableRuleTarget,
 } as const;
-const visibilityRevision = {
-  effect: 'ALLOW',
-  purpose: 'VISIBILITY',
-  recordedAt: at,
-  revisionNumber: 1,
-  ruleRevisionId: 'rule-revision-1',
-  selectorKind: 'ALL',
-  semanticFingerprint: 'a'.repeat(64),
-  stableRuleId: 'stable-rule-1',
-};
-/** One live VISIBILITY Rule as stored. */
-const liveRule = { revision: [visibilityRevision], rule: [stableRule] };
 
 const query = <Rows extends readonly object[]>(rows: Rows | Effect.Effect<Rows, unknown>) => {
   const effect = (Effect.isEffect(rows) ? rows : Effect.succeed(rows)) as Effect.Effect<Rows> & {
@@ -88,61 +63,21 @@ const query = <Rows extends readonly object[]>(rows: Rows | Effect.Effect<Rows, 
   effect.where = () => effect;
   return effect;
 };
-const transaction = (
-  selects: readonly (readonly TestPolicyRow[] | Effect.Effect<readonly TestPolicyRow[], unknown>)[],
-) => {
+const transaction = (selects: readonly (readonly object[] | Effect.Effect<readonly object[], unknown>)[]) => {
   let index = 0;
-  const answerNext = () => {
-    const current = index;
-    index += 1;
-    return selects[current] ?? [];
-  };
   return {
-    // Rules, Revisions and Bindings answer through owner routines, Boundaries through selects, in one stated order.
-    invoke: () => {
-      const rows = answerNext();
-      return (Effect.isEffect(rows) ? rows : Effect.succeed(rows)).pipe(
-        Effect.map((found) => found.map(policyRoutineRow)),
-      );
+    scope: { legalEntityId, tenantId },
+    select: () => {
+      const current = index;
+      index += 1;
+      return query(selects[current] ?? []);
     },
-    scope: { legalEntityId, tenantId },
-    select: () => query(answerNext()),
-  } as unknown as ScopedTransactionExecutor;
-};
-
-interface Stored {
-  readonly binding?: readonly TestPolicyRow[];
-  readonly bindingEnd?: readonly TestPolicyRow[];
-  readonly retirement?: readonly TestPolicyRow[];
-  readonly revision?: readonly TestPolicyRow[];
-  readonly rule?: readonly TestPolicyRow[];
-}
-
-/** Stored records answered by lookup routine and key, in whatever order the owner asks. */
-const recordsOf = (records: Stored) => {
-  const lookups = new Map([
-    ['find_policy_binding', records.binding],
-    ['find_policy_binding_end', records.bindingEnd],
-    ['find_policy_rule_retirement', records.retirement],
-    ['find_policy_rule_revision', records.revision],
-    ['find_policy_stable_rule', records.rule],
-  ]);
-  return {
-    invoke: ({ name }: { readonly name: string }, [key]: readonly [TestPolicyRow]) =>
-      Effect.succeed(
-        (lookups.get(name) ?? [])
-          .filter((row) => Object.entries(key).every(([column, value]) => column === 'lock' || row[column] === value))
-          // The Revision lookup answers the latest matching Revision.
-          .toSorted((left, right) => Number(right['revisionNumber'] ?? 0) - Number(left['revisionNumber'] ?? 0))
-          .map(policyRoutineRow),
-      ),
-    scope: { legalEntityId, tenantId },
   } as unknown as ScopedTransactionExecutor;
 };
 
 it.effect('rejects an authorization scope that differs from the installed transaction scope', () =>
   Effect.gen(function* rejectsCrossScope() {
-    const result = yield* assortmentAuthorizationCurrentForTransaction(recordsOf(liveRule)).assess({
+    const result = yield* assortmentAuthorizationCurrentForTransaction(transaction([[stableRule], []])).assess({
       operationAt,
       scope: { ...scope, tenantId: '90000000-0000-4000-8000-000000000009' },
       target: revisionTarget,
@@ -153,24 +88,31 @@ it.effect('rejects an authorization scope that differs from the installed transa
 
 it.effect('proves a current self-contained stable Rule and ALL revision target', () =>
   Effect.gen(function* currentRule() {
-    for (const target of [
-      { kind: 'assortment_rule', mode: 'retire', stableRule: stableRuleTarget },
-      revisionTarget,
-    ] as const) {
-      const result = yield* assortmentAuthorizationCurrentForTransaction(recordsOf(liveRule)).assess({
-        operationAt,
-        scope,
-        target,
-      });
-      expect(result.status).toBe('CURRENT');
-    }
+    const service = assortmentAuthorizationCurrentForTransaction(transaction([[stableRule], []]));
+    const result = yield* service.assess({
+      operationAt,
+      scope,
+      target: {
+        kind: 'assortment_rule',
+        mode: 'retire',
+        stableRule: stableRuleTarget,
+      },
+    });
+    expect(result.status).toBe('CURRENT');
+
+    const revision = yield* assortmentAuthorizationCurrentForTransaction(transaction([[stableRule], []])).assess({
+      operationAt,
+      scope,
+      target: revisionTarget,
+    });
+    expect(revision.status).toBe('CURRENT');
   }),
 );
 
 it.effect('evaluates Rule retirement at the trusted operation time', () =>
   Effect.gen(function* retirementTime() {
     const futureRetirement = yield* assortmentAuthorizationCurrentForTransaction(
-      transaction([[stableRule], [{ effectiveAt: futureAt }], [visibilityRevision]]),
+      transaction([[stableRule], [{ retiredAt: futureAt }]]),
     ).assess({
       operationAt,
       scope,
@@ -183,7 +125,7 @@ it.effect('evaluates Rule retirement at the trusted operation time', () =>
     expect(futureRetirement.status).toBe('CURRENT');
 
     const effectiveRetirement = yield* assortmentAuthorizationCurrentForTransaction(
-      transaction([[stableRule], [{ effectiveAt: futureAt }]]),
+      transaction([[stableRule], [{ retiredAt: futureAt }]]),
     ).assess({
       operationAt: afterFutureAt,
       scope,
@@ -210,7 +152,7 @@ it.effect('evaluates Rule retirement at the trusted operation time', () =>
 
 it.effect('keeps Catalog-dependent Rule targets unavailable without foreign Currentness', () =>
   Effect.gen(function* foreignSelector() {
-    const result = yield* assortmentAuthorizationCurrentForTransaction(recordsOf(liveRule)).assess({
+    const result = yield* assortmentAuthorizationCurrentForTransaction(transaction([[stableRule], []])).assess({
       operationAt,
       scope,
       target: { ...revisionTarget, selectorKind: 'PRODUCT' },
@@ -273,6 +215,64 @@ it.effect('evaluates Boundary intervals and keeps live foreign references unavai
   }),
 );
 
+it.effect('evaluates Binding intervals while preserving foreign failure for active rows', () =>
+  Effect.gen(function* bindingEnd() {
+    const binding = {
+      applicabilityBindingId: 'binding-1',
+      bindingKind: 'SHARED',
+      channelResourceId: 'channel-1',
+      customerGroupResourceId: null,
+      effectiveFrom: at,
+      legalEntityId,
+      marketResourceId: null,
+      ruleRevisionId: 'rule-revision-1',
+      storefrontResourceId: null,
+      subjectKind: null,
+      subjectResourceId: null,
+      tenantId,
+    };
+    const revision = {
+      effect: 'ALLOW',
+      purpose: 'PURCHASE',
+      recordedAt: at,
+      revisionNumber: 1,
+      ruleRevisionId: 'rule-revision-1',
+      selectorKind: 'ALL',
+      semanticFingerprint: 'a'.repeat(64),
+      tenantId,
+    };
+    const target = {
+      binding: {
+        moduleId: 'commerce.assortment',
+        resourceId: 'binding-1',
+        resourceType: 'commerce.assortment.applicability-binding',
+        tenantId,
+      },
+      kind: 'assortment_binding',
+      mode: 'end',
+    } as const;
+    const ended = yield* assortmentAuthorizationCurrentForTransaction(
+      transaction([[binding], [revision], [{ effectiveTo: futureAt }]]),
+    ).assess({ operationAt, scope, target });
+    expect(ended).toEqual({ reason: 'foreign_currentness_unavailable', status: 'UNAVAILABLE' });
+
+    const effectiveEnd = yield* assortmentAuthorizationCurrentForTransaction(
+      transaction([[binding], [revision], [{ effectiveTo: futureAt }]]),
+    ).assess({ operationAt: afterFutureAt, scope, target });
+    expect(effectiveEnd).toEqual({ reason: 'resource_ended', status: 'NOT_CURRENT' });
+
+    const notYetEffective = yield* assortmentAuthorizationCurrentForTransaction(
+      transaction([[{ ...binding, effectiveFrom: futureAt }], [revision], []]),
+    ).assess({ operationAt, scope, target });
+    expect(notYetEffective).toEqual({ reason: 'resource_not_yet_effective', status: 'NOT_CURRENT' });
+
+    const active = yield* assortmentAuthorizationCurrentForTransaction(transaction([[binding], [revision], []])).assess(
+      { operationAt, scope, target },
+    );
+    expect(active).toEqual({ reason: 'foreign_currentness_unavailable', status: 'UNAVAILABLE' });
+  }),
+);
+
 const ownerInput = (
   target: AssortmentCurrentnessTarget | undefined,
   overrides: Partial<OwnerAuthorizationInput> = {},
@@ -315,19 +315,13 @@ it('round-trips every Current question through the owner facts the descriptor de
   const targets: readonly AssortmentCurrentnessTarget[] = [
     { kind: 'assortment_configuration', resource: ruleRef },
     { kind: 'assortment_decision' },
-    {
-      kind: 'assortment_rule',
-      mode: 'create',
-      purpose: 'VISIBILITY',
-      selectorKind: 'PRODUCT',
-      selectorTargetId: 'product-1',
-    },
+    { kind: 'assortment_rule', mode: 'create', selectorKind: 'PRODUCT' },
     { kind: 'assortment_fixture', selectorKind: 'PRODUCT' },
-    { kind: 'assortment_rule', mode: 'revision_create', purpose: 'PURCHASE', selectorKind: 'ALL', stableRule: ruleRef },
+    { kind: 'assortment_rule', mode: 'revision_create', selectorKind: 'ALL', stableRule: ruleRef },
     { kind: 'assortment_rule', mode: 'retire', stableRule: ruleRef },
-    { kind: 'assortment_binding', mode: 'create', reach: 'SHOP_WIDE', ruleRevision: revisionRef },
+    { kind: 'assortment_binding', mode: 'create', ruleRevision: revisionRef },
     { binding: bindingRef, kind: 'assortment_binding', mode: 'end' },
-    { binding: bindingRef, kind: 'assortment_binding', mode: 'replace', reach: 'OTHER', ruleRevision: revisionRef },
+    { binding: bindingRef, kind: 'assortment_binding', mode: 'replace', ruleRevision: revisionRef },
     { kind: 'assortment_boundary', mode: 'create' },
     { boundary: boundaryRef, kind: 'assortment_boundary', mode: 'end' },
     { boundary: boundaryRef, kind: 'assortment_boundary', mode: 'replace' },
@@ -358,32 +352,22 @@ it('never invents a Current question from incomplete or unknown owner facts', ()
   ).toBeUndefined();
 });
 
-it.effect('never allows an Assortment question that misses one of its facts', () =>
-  Effect.gen(function* missingFacts() {
-    const noReads = transaction([Effect.die(new Error('An unreadable question reads no owner state'))]);
-    const complete: readonly (readonly [AssortmentCurrentnessTarget, string])[] = [
-      [{ kind: 'assortment_rule', mode: 'create', purpose: 'VISIBILITY', selectorKind: 'ALL' }, 'purpose'],
-      [{ kind: 'assortment_rule', mode: 'create', purpose: 'VISIBILITY', selectorKind: 'ALL' }, 'selectorKind'],
-      [{ kind: 'assortment_binding', mode: 'create', reach: 'SHOP_WIDE', ruleRevision: revisionRef }, 'reach'],
-    ];
-    for (const [target, missing] of complete) {
-      const ownerFacts = Object.fromEntries(
-        Object.entries(assortmentCurrentnessFacts(target)).filter(([key]) => !key.endsWith(`.${missing}`)),
-      );
-      expect(assortmentCurrentnessTargetFromFacts(ownerFacts)).toBeUndefined();
-      expect(yield* assortmentOwnerAuthorizationOverlay.authorize(noReads, ownerInput(undefined, { ownerFacts }))).toBe(
-        'unavailable',
-      );
-    }
-  }),
-);
-
 const configurationTarget = {
   kind: 'assortment_configuration',
   resource: stableRuleTarget,
 } as const;
+const allRevision = {
+  effect: 'ALLOW',
+  purpose: 'PURCHASE',
+  recordedAt: at,
+  revisionNumber: 1,
+  ruleRevisionId: 'rule-revision-1',
+  selectorKind: 'ALL',
+  semanticFingerprint: 'a'.repeat(64),
+  tenantId,
+};
 
-it.effect('allows the self-contained Rule commands and reads through the overlay', () =>
+it.effect('allows only currently provable local Rule and ALL Revision targets through the overlay', () =>
   Effect.gen(function* allowsOwnedCurrent() {
     const retireTarget = {
       kind: 'assortment_rule',
@@ -391,10 +375,24 @@ it.effect('allows the self-contained Rule commands and reads through the overlay
       stableRule: stableRuleTarget,
     } as const;
     for (const target of [retireTarget, revisionTarget, configurationTarget]) {
-      expect(yield* assortmentOwnerAuthorizationOverlay.authorize(recordsOf(liveRule), ownerInput(target))).toBe(
-        'allowed',
-      );
+      expect(
+        yield* assortmentOwnerAuthorizationOverlay.authorize(transaction([[stableRule], []]), ownerInput(target)),
+      ).toBe('allowed');
     }
+    const revisionConfiguration = {
+      ...configurationTarget,
+      resource: {
+        moduleId: 'commerce.assortment',
+        resourceId: 'rule-revision-1',
+        resourceType: 'commerce.assortment.rule-revision',
+      },
+    } as const;
+    expect(
+      yield* assortmentOwnerAuthorizationOverlay.authorize(
+        transaction([[allRevision]]),
+        ownerInput(revisionConfiguration, { operation: 'read' }),
+      ),
+    ).toBe('allowed');
   }),
 );
 
@@ -402,13 +400,13 @@ it.effect('uses Core operationAt for retired Rule denial and permits a not-yet-e
   Effect.gen(function* overlayTrustedTime() {
     expect(
       yield* assortmentOwnerAuthorizationOverlay.authorize(
-        transaction([[stableRule], [{ effectiveAt: futureAt }], [visibilityRevision]]),
+        transaction([[stableRule], [{ retiredAt: futureAt }]]),
         ownerInput(revisionTarget),
       ),
     ).toBe('allowed');
     expect(
       yield* assortmentOwnerAuthorizationOverlay.authorize(
-        transaction([[stableRule], [{ effectiveAt: futureAt }], [visibilityRevision]]),
+        transaction([[stableRule], [{ retiredAt: futureAt }]]),
         ownerInput(revisionTarget, { operationAt: afterFutureAt }),
       ),
     ).toBe('denied');
@@ -489,220 +487,77 @@ it.effect('rejects wrong owner or installed scope and preserves the existing no-
   }),
 );
 
-const liveBinding = {
-  applicabilityBindingId: 'binding-1',
-  bindingKind: 'SHARED',
-  channelResourceId: 'B2C',
-  customerGroupResourceId: null,
-  effectiveFrom: at,
-  marketResourceId: null,
-  ruleRevisionId: 'rule-revision-1',
-  storefrontResourceId: null,
-  subjectKind: null,
-  subjectResourceId: null,
-};
-const groupBinding = { ...liveBinding, bindingKind: 'COMMERCE_CUSTOMER_GROUP', customerGroupResourceId: 'group-1' };
-const subjectBinding = {
-  ...liveBinding,
-  bindingKind: 'SUBJECT',
-  subjectKind: 'COUNTERPARTY',
-  subjectResourceId: 'counterparty-1',
-};
-const productRevision = {
-  ...visibilityRevision,
-  selectorKind: 'PRODUCT',
-  selectorTargetOwnerModuleId: 'commerce.catalog',
-  selectorTargetResourceId: 'product-1',
-  selectorTargetResourceType: 'commerce.catalog.product',
-};
-const categoryRevision = {
-  ...productRevision,
-  selectorKind: 'CATEGORY',
-  selectorTargetResourceType: 'commerce.catalog.product-category',
-};
-const purchaseRevision = { ...visibilityRevision, purpose: 'PURCHASE' };
-
-const stored = (overrides: Stored = {}): Stored => ({ ...liveRule, binding: [liveBinding], ...overrides });
-
-const verdict = (target: AssortmentCurrentnessTarget, records: Stored, operation: 'action' | 'read' = 'action') =>
-  assortmentOwnerAuthorizationOverlay.authorize(recordsOf(records), ownerInput(target, { operation }));
-
-const createBindingTarget = {
-  kind: 'assortment_binding',
-  mode: 'create',
-  reach: 'SHOP_WIDE',
-  ruleRevision: revisionRef,
-} as const;
-const endBindingTarget = { binding: bindingRef, kind: 'assortment_binding', mode: 'end' } as const;
-const replaceBindingTarget = {
-  binding: bindingRef,
-  kind: 'assortment_binding',
-  mode: 'replace',
-  reach: 'SHOP_WIDE',
-  ruleRevision: revisionRef,
-} as const;
-const retireRuleTarget = { kind: 'assortment_rule', mode: 'retire', stableRule: ruleRef } as const;
-
-/** The deployed overlay over a stand-in Catalog answer, recording which targets it was asked about. */
-const ownerAnswering = (answer: 'allowed' | 'denied' | 'unavailable') => {
-  const asked: AssortmentSelectorTarget[] = [];
-  const overlay = OwnerAuthorizationOverlay.pipe(
-    Effect.provide(
-      assortmentOwnerAuthorizationOverlayLive.pipe(
-        Layer.provide(
-          Layer.succeed(AssortmentOwnerCurrentness, {
-            checkFixture: () => Effect.die(new Error('No fixture is imported here')),
-            checkSelectorTarget: (_scope, _operationAt, target) =>
-              Effect.sync(() => {
-                asked.push(target);
-                return answer;
-              }),
-          }),
-        ),
-      ),
-    ),
-  );
-  const verdictOf = (target: AssortmentCurrentnessTarget, records: Stored) =>
-    overlay.pipe(
-      Effect.flatMap((service) => service.authorize(recordsOf(records), ownerInput(target, { operation: 'action' }))),
-    );
-  return { asked, verdictOf };
-};
-
-const productSelector = { selectorKind: 'PRODUCT', selectorTargetId: 'product-1' } as const;
-const categorySelector = { selectorKind: 'CATEGORY', selectorTargetId: 'category-1' } as const;
-const createRuleTarget = {
-  kind: 'assortment_rule',
-  mode: 'create',
-  purpose: 'VISIBILITY',
-  selectorKind: 'ALL',
-} as const;
-const reviseRuleTarget = { ...revisionTarget, stableRule: ruleRef };
-const retiredRule = stored({ retirement: [{ effectiveAt: at, stableRuleId: 'stable-rule-1' }] });
-/** The latest stored Revision decides whether the Rule is a visibility Rule. */
-const purchaseRule = stored({
-  revision: [visibilityRevision, { ...purchaseRevision, revisionNumber: 2, ruleRevisionId: 'rule-revision-2' }],
-});
-
-it.effect('creates a VISIBILITY Rule for the whole shop on Assortment state alone', () =>
-  Effect.gen(function* ruleCreation() {
-    const owner = ownerAnswering('unavailable');
-    expect(yield* owner.verdictOf(createRuleTarget, {})).toBe('allowed');
-    expect(yield* verdict(createRuleTarget, {})).toBe('allowed');
-    for (const selectorKind of ['VARIANT', 'PACKAGE_OPTION']) {
-      const target = { ...createRuleTarget, selectorKind, selectorTargetId: 'target-1' };
-      expect(yield* owner.verdictOf(target, {})).toBe('unavailable');
-    }
-    expect(yield* owner.verdictOf({ ...createRuleTarget, purpose: 'PURCHASE' }, {})).toBe('unavailable');
-    expect(owner.asked).toEqual([]);
-  }),
-);
-
-it.effect('publishes a Product or Category Rule only when Catalog proves the record', () =>
-  Effect.gen(function* selectedRuleProof() {
-    for (const selector of [productSelector, categorySelector]) {
-      const commands = [
-        [{ ...createRuleTarget, ...selector }, {}],
-        [{ ...reviseRuleTarget, ...selector }, stored()],
-      ] as const;
-      for (const [target, records] of commands) {
-        for (const answer of ['allowed', 'denied', 'unavailable'] as const) {
-          const owner = ownerAnswering(answer);
-          expect(yield* owner.verdictOf(target, records)).toBe(answer);
-          expect(owner.asked).toEqual([{ kind: selector.selectorKind, targetId: selector.selectorTargetId }]);
-        }
-        // Without an installed owner check nothing proves the target.
-        expect(yield* verdict(target, records)).toBe('unavailable');
-      }
-    }
-  }),
-);
-
-it.effect('asks Catalog nothing about a command its own state already refuses', () =>
-  Effect.gen(function* localChecksFirst() {
-    const owner = ownerAnswering('allowed');
-    const revise = { ...reviseRuleTarget, ...productSelector };
-    const { selectorTargetId: _selectorTargetId, ...untargeted } = revise;
-    const refused = [
-      [{ ...createRuleTarget, ...productSelector, purpose: 'PURCHASE' }, {}, 'unavailable'],
-      [{ ...createRuleTarget, selectorKind: 'PRODUCT' }, {}, 'unavailable'],
-      [untargeted, stored(), 'unavailable'],
-      [{ ...revise, purpose: 'PURCHASE' }, stored(), 'unavailable'],
-      [revise, purchaseRule, 'unavailable'],
-      [revise, stored({ rule: [] }), 'unavailable'],
-      [revise, retiredRule, 'denied'],
-    ] as const;
-    for (const [target, records, expected] of refused) {
-      expect(yield* owner.verdictOf(target, records)).toBe(expected);
-    }
-    expect(owner.asked).toEqual([]);
-  }),
-);
-
-it.effect('revises and retires only a live VISIBILITY Rule', () =>
-  Effect.gen(function* ruleRevisionAndRetirement() {
-    expect(yield* verdict(reviseRuleTarget, stored())).toBe('allowed');
-    expect(yield* verdict(retireRuleTarget, stored())).toBe('allowed');
-    for (const selectorKind of ['VARIANT', 'PACKAGE_OPTION']) {
-      expect(yield* verdict({ ...reviseRuleTarget, selectorKind }, stored())).toBe('unavailable');
-    }
-    expect(yield* verdict({ ...reviseRuleTarget, purpose: 'PURCHASE' }, stored())).toBe('unavailable');
-    for (const target of [reviseRuleTarget, retireRuleTarget]) {
-      expect(yield* verdict(target, purchaseRule)).toBe('unavailable');
-      expect(yield* verdict(target, stored({ revision: [] }))).toBe('unavailable');
-      expect(yield* verdict(target, stored({ rule: [] }))).toBe('unavailable');
-      expect(yield* verdict(target, retiredRule)).toBe('denied');
-    }
-  }),
-);
-
-it.effect('binds only a VISIBILITY Revision of a staff selector to the whole shop', () =>
-  Effect.gen(function* bindingCreation() {
-    expect(yield* verdict(createBindingTarget, stored())).toBe('allowed');
-    // Another audience, Channel, Market or Storefront, whatever the Revision.
-    expect(yield* verdict({ ...createBindingTarget, reach: 'OTHER' }, stored())).toBe('unavailable');
-    // The Rule command proved the target; one that vanished since is inert, so nothing is asked again.
-    for (const revision of [productRevision, categoryRevision]) {
-      expect(yield* verdict(createBindingTarget, stored({ revision: [revision] }))).toBe('allowed');
-    }
-    for (const revision of [purchaseRevision, { ...productRevision, selectorKind: 'VARIANT' }]) {
-      expect(yield* verdict(createBindingTarget, stored({ revision: [revision] }))).toBe('unavailable');
-    }
-    expect(yield* verdict(createBindingTarget, stored({ revision: [] }))).toBe('unavailable');
-  }),
-);
-
-it.effect('ends every live SHARED VISIBILITY Binding from the stored records alone', () =>
-  Effect.gen(function* bindingEnd() {
-    // Revocation needs no scope or selector proof: a narrowed or legacy-spelled Binding can still be ended.
-    for (const records of [
-      stored(),
-      stored({ binding: [{ ...liveBinding, channelResourceId: 'b2c', storefrontResourceId: 'not-a-uuid' }] }),
-      stored({ revision: [{ ...productRevision, selectorTargetOwnerModuleId: null }] }),
-      stored({ revision: [categoryRevision] }),
-      stored({ bindingEnd: [{ applicabilityBindingId: 'binding-1', effectiveAt: futureAt }] }),
-    ]) {
-      expect(yield* verdict(endBindingTarget, records)).toBe('allowed');
-    }
-    for (const records of [
-      stored({ binding: [groupBinding] }),
-      stored({ binding: [subjectBinding] }),
-      stored({ revision: [purchaseRevision] }),
-      stored({ revision: [] }),
-      stored({ binding: [] }),
-    ]) {
-      expect(yield* verdict(endBindingTarget, records)).toBe('unavailable');
-    }
-    for (const records of [
-      stored({ binding: [{ ...liveBinding, effectiveFrom: futureAt }] }),
-      stored({ bindingEnd: [{ applicabilityBindingId: 'binding-1', effectiveAt: at }] }),
-    ]) {
-      expect(yield* verdict(endBindingTarget, records)).toBe('denied');
-    }
+it.effect('keeps live Binding state unavailable even when its Revision is self-contained', () =>
+  Effect.gen(function* liveBindingNeedsForeignCurrentness() {
+    const binding = {
+      applicabilityBindingId: 'binding-1',
+      bindingKind: 'SHARED',
+      channelResourceId: 'channel-1',
+      customerGroupResourceId: null,
+      effectiveFrom: at,
+      legalEntityId,
+      marketResourceId: null,
+      ruleRevisionId: 'rule-revision-1',
+      storefrontResourceId: null,
+      subjectKind: null,
+      subjectResourceId: null,
+      tenantId,
+    };
+    const target = {
+      binding: {
+        moduleId: 'commerce.assortment',
+        resourceId: 'binding-1',
+        resourceType: 'commerce.assortment.applicability-binding',
+        tenantId,
+      },
+      kind: 'assortment_binding',
+      mode: 'end',
+    } as const;
     expect(
       yield* assortmentOwnerAuthorizationOverlay.authorize(
-        transaction([Effect.fail('owner persistence unavailable')]),
-        ownerInput(endBindingTarget),
+        transaction([[binding], [allRevision], []]),
+        ownerInput(target),
+      ),
+    ).toBe('unavailable');
+  }),
+);
+
+it.effect('keeps proposed creation, Catalog-dependent and decision questions unavailable', () =>
+  Effect.gen(function* unresolvedOwnerTargets() {
+    const targets: readonly AssortmentCurrentnessTarget[] = [
+      { kind: 'assortment_rule', mode: 'create', selectorKind: 'ALL' },
+      { kind: 'assortment_fixture', selectorKind: 'PRODUCT' },
+      { ...revisionTarget, selectorKind: 'PRODUCT' },
+      { kind: 'assortment_decision' },
+      { kind: 'assortment_boundary', mode: 'create' },
+    ];
+    for (const target of targets) {
+      expect(
+        yield* assortmentOwnerAuthorizationOverlay.authorize(transaction([[stableRule], []]), ownerInput(target)),
+      ).toBe('unavailable');
+    }
+    // A Revision whose selector is Catalog-dependent proves no Current meaning for this owner yet.
+    expect(
+      yield* assortmentOwnerAuthorizationOverlay.authorize(
+        transaction([
+          [
+            {
+              ...allRevision,
+              selectorKind: 'PRODUCT',
+              selectorTargetOwnerModuleId: 'commerce.catalog',
+              selectorTargetResourceId: 'product-1',
+              selectorTargetResourceType: 'catalog.product',
+            },
+          ],
+        ]),
+        ownerInput({
+          ...configurationTarget,
+          resource: {
+            moduleId: 'commerce.assortment',
+            resourceId: 'rule-revision-1',
+            resourceType: 'commerce.assortment.rule-revision',
+          },
+        }),
       ),
     ).toBe('unavailable');
   }),
@@ -710,58 +565,48 @@ it.effect('ends every live SHARED VISIBILITY Binding from the stored records alo
 
 it.effect('requires both ends of a Replacement to be Current', () =>
   Effect.gen(function* replacementConjunction() {
-    expect(yield* verdict(replaceBindingTarget, stored())).toBe('allowed');
-    expect(yield* verdict({ ...replaceBindingTarget, reach: 'OTHER' }, stored())).toBe('unavailable');
-    expect(yield* verdict(replaceBindingTarget, stored({ binding: [groupBinding] }))).toBe('unavailable');
+    const binding = {
+      applicabilityBindingId: 'binding-1',
+      bindingKind: 'SHARED',
+      channelResourceId: 'channel-1',
+      customerGroupResourceId: null,
+      effectiveFrom: at,
+      legalEntityId,
+      marketResourceId: null,
+      ruleRevisionId: 'rule-revision-1',
+      storefrontResourceId: null,
+      subjectKind: null,
+      subjectResourceId: null,
+      tenantId,
+    };
+    const replacement = {
+      binding: {
+        moduleId: 'commerce.assortment',
+        resourceId: 'binding-1',
+        resourceType: 'commerce.assortment.applicability-binding',
+      },
+      kind: 'assortment_binding',
+      mode: 'replace',
+      ruleRevision: {
+        moduleId: 'commerce.assortment',
+        resourceId: 'rule-revision-1',
+        resourceType: 'commerce.assortment.rule-revision',
+      },
+    } as const;
+    // The live Binding itself carries foreign references, so the replacement stays unavailable even
+    // though its own Revision target cannot be proven either: one unprovable end is never ignored.
     expect(
-      yield* verdict(
-        { ...replaceBindingTarget, ruleRevision: { ...revisionRef, resourceId: 'rule-revision-2' } },
-        stored({ revision: [visibilityRevision, { ...productRevision, ruleRevisionId: 'rule-revision-2' }] }),
+      yield* assortmentOwnerAuthorizationOverlay.authorize(
+        transaction([[binding], [allRevision], []]),
+        ownerInput(replacement),
       ),
-    ).toBe('allowed');
-    expect(
-      yield* verdict(
-        replaceBindingTarget,
-        stored({ bindingEnd: [{ applicabilityBindingId: 'binding-1', effectiveAt: at }] }),
-      ),
-    ).toBe('denied');
-  }),
-);
-
-it.effect('reads back only VISIBILITY Rules, Revisions and SHARED Bindings', () =>
-  Effect.gen(function* configurationReads() {
-    const read = (resource: typeof ruleRef | typeof revisionRef | typeof bindingRef, records: Stored) =>
-      verdict({ kind: 'assortment_configuration', resource }, records, 'read');
-    for (const resource of [ruleRef, revisionRef, bindingRef]) {
-      expect(yield* read(resource, stored())).toBe('allowed');
-      expect(yield* read(resource, stored({ revision: [purchaseRevision] }))).toBe('unavailable');
-    }
-    for (const revision of [productRevision, categoryRevision]) {
-      expect(yield* read(revisionRef, stored({ revision: [revision] }))).toBe('allowed');
-      expect(yield* read(bindingRef, stored({ revision: [revision] }))).toBe('allowed');
-    }
-    expect(yield* read(bindingRef, stored({ binding: [groupBinding] }))).toBe('unavailable');
-    expect(yield* read(bindingRef, stored({ binding: [subjectBinding] }))).toBe('unavailable');
-    expect(
-      yield* read(bindingRef, stored({ bindingEnd: [{ applicabilityBindingId: 'binding-1', effectiveAt: at }] })),
-    ).toBe('denied');
-    // A selector stored without its Catalog owner cannot be answered.
-    expect(
-      yield* read(revisionRef, stored({ revision: [{ ...productRevision, selectorTargetOwnerModuleId: null }] })),
     ).toBe('unavailable');
-  }),
-);
-
-it.effect('keeps the fixture, decision and Boundary creation questions unavailable', () =>
-  Effect.gen(function* unresolvedOwnerTargets() {
-    const targets: readonly AssortmentCurrentnessTarget[] = [
-      { kind: 'assortment_fixture', selectorKind: 'PRODUCT' },
-      { kind: 'assortment_decision' },
-      { kind: 'assortment_boundary', mode: 'create' },
-    ];
-    for (const target of targets) {
-      expect(yield* verdict(target, stored())).toBe('unavailable');
-    }
+    expect(
+      yield* assortmentOwnerAuthorizationOverlay.authorize(
+        transaction([Effect.fail('owner persistence unavailable')]),
+        ownerInput(replacement),
+      ),
+    ).toBe('unavailable');
   }),
 );
 
@@ -807,52 +652,18 @@ it.effect('installs the real owner overlay through the production read and actio
       const omitted = yield* InstalledOwnerRuntime.pipe(Effect.provide(runtime));
       // Without the owner adapter Core's own fail-closed default answers, and the Assortment rule is
       // the only owner-held state this module had: no adapter means no Assortment Current question.
-      expect(yield* omitted.authorize(recordsOf(liveRule), ownerInput(revisionTarget, { operation }))).toBe('allowed');
+      expect(yield* omitted.authorize(transaction([[stableRule], []]), ownerInput(revisionTarget, { operation }))).toBe(
+        'allowed',
+      );
       const installed = yield* InstalledOwnerRuntime.pipe(
         Effect.provide(withAssortmentOwnerAuthorizationOverlay(runtime)),
       );
-      expect(yield* installed.authorize(recordsOf(liveRule), ownerInput(revisionTarget, { operation }))).toBe(
-        'allowed',
-      );
+      expect(
+        yield* installed.authorize(transaction([[stableRule], []]), ownerInput(revisionTarget, { operation })),
+      ).toBe('allowed');
       expect(yield* installed.authorize(transaction([]), ownerInput(revisionTarget, { operation }))).toBe(
         'unavailable',
       );
-    }
-  }),
-);
-
-it.effect('asks Catalog from the overlay the deployment composes', () =>
-  Effect.gen(function* composedSelectorProof() {
-    const targetId = '40000000-0000-4000-8000-000000000001';
-    const asked = relayingScope({ ...scope, authBindingId: '50000000-0000-4000-8000-000000000001' });
-    const installed = yield* InstalledOwnerRuntime.pipe(
-      Effect.provide(
-        withAssortmentOwnerAuthorizationOverlay(
-          Layer.effect(
-            InstalledOwnerRuntime,
-            Effect.serviceOption(OwnerAuthorizationOverlay).pipe(
-              Effect.map(Option.getOrElse(() => failClosedOwnerAuthorizationOverlay)),
-            ),
-          ),
-        ),
-      ),
-    );
-    const asks = [
-      ['PRODUCT', productReadPath],
-      ['CATEGORY', categoryReadPath],
-    ] as const;
-    const answers = [
-      [new Set<string>(), 'allowed'],
-      [new Set([targetId]), 'denied'],
-    ] as const;
-    for (const [selectorKind, path] of asks) {
-      for (const [absent, expected] of answers) {
-        const network = selectorOwnerNetwork(() => ({ absent, tenantId }));
-        const target = { ...createRuleTarget, selectorKind, selectorTargetId: targetId };
-        const proved = network.over(installed.authorize(recordsOf({}), ownerInput(target, { scope: asked })));
-        expect(yield* proved).toBe(expected);
-        expect(network.calls.at(-1)?.path).toBe(path);
-      }
     }
   }),
 );

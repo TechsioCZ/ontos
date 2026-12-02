@@ -11,6 +11,10 @@ import {
 } from '../actions/end-applicability-binding.ts';
 
 export { EndApplicabilityBindingPayloadSchema } from '../actions/end-applicability-binding.ts';
+const EndApplicabilityBindingActionHeadersSchema = Schema.Struct({
+  'idempotency-key': Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+});
+
 export const EndApplicabilityBindingActionInvalidProblemSchema = makeProblemDetailsSchema(
   'EndApplicabilityBindingActionInvalidProblem',
   400,
@@ -136,6 +140,7 @@ export const EndApplicabilityBindingActionApi = HttpApi.make('EndApplicabilityBi
     .add(
       HttpApiEndpoint.post('execute', '/assortment/actions/end-applicability-binding', {
         error: actionErrors,
+        headers: EndApplicabilityBindingActionHeadersSchema,
         payload: Schema.toEncoded(EndApplicabilityBindingPayloadSchema),
         success: [ActionProposalAcceptedSchema, EndApplicabilityBindingResultSchema],
       }),

@@ -4,7 +4,6 @@
   "private": true,
   "exports": {
     "./api": "./shared/api.ts",
-    "./api/assortment-category-existence-v1": "./shared/apis/assortment-category-existence-v1.ts",
     "./api/assortment-product-classification-batch-v1": "./shared/apis/assortment-product-classification-batch-v1.ts",
     "./api/assortment-product-classification-v1": "./shared/apis/assortment-product-classification-v1.ts",
     "./api/client": "./src/api/catalog-client.ts",
