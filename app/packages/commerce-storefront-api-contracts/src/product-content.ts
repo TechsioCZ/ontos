@@ -1,7 +1,8 @@
 /**
- * CONTRACT DRAFT for D23 (#1460 Content read, #1462 handoff); not published. The edge answers no content today
- * (`OPTIONAL_CONTENT_UNAVAILABLE`, row RD-07). This states what the edge will take from Content and publish on a
- * Product detail once the owner reads exist; field names are aligned to the owner's DTO when #1460 is on `main`.
+ * CONTRACT DRAFT for D23 (#1460 Content read, #1462 handoff); not published. The edge calls no Content owner and
+ * publishes no content on a Product detail, and it emits no `OPTIONAL_CONTENT_UNAVAILABLE` notice: the code exists
+ * only in the catalogue, and row RD-07 stays BLOCKED. This states what the edge will take from Content once the owner
+ * reads exist; field names are aligned to the owner's DTO when #1460 is on `main`.
  *
  * Rules the owner must keep:
  * - Only a published revision, in the real language the Product detail was asked for or its stated fallback, is
