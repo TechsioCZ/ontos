@@ -415,16 +415,23 @@ const customerRecoveryRead = 'market-retirement-reservation-recovery';
 const customerRecoveryContracts = 'packages/customer-market-retirement-contracts';
 const customerSlug = 'commerce-customer-context';
 
+const isFixtureSource = (name: string): boolean =>
+  !['node_modules', 'dist', '.modern-js'].includes(name) && !name.startsWith('.ontos-contract-');
+
 const sourceTree = async (root: string, directory: string): Promise<readonly (readonly [string, string])[]> => {
   const entries = await readdir(path.join(root, directory), { withFileTypes: true });
   const nested = await Promise.all(
-    entries.map(async (entry): Promise<readonly (readonly [string, string])[]> => {
-      const relative = path.posix.join(directory, entry.name);
-      if (entry.isDirectory()) {
-        return ['node_modules', 'dist', '.modern-js'].includes(entry.name) ? [] : await sourceTree(root, relative);
-      }
-      return /\.(?:ts|json)$/u.test(entry.name) ? [[relative, await readFile(path.join(root, relative), 'utf-8')]] : [];
-    }),
+    entries
+      .filter((entry) => isFixtureSource(entry.name))
+      .map(async (entry): Promise<readonly (readonly [string, string])[]> => {
+        const relative = path.posix.join(directory, entry.name);
+        if (entry.isDirectory()) {
+          return await sourceTree(root, relative);
+        }
+        return /\.(?:ts|json)$/u.test(entry.name)
+          ? [[relative, await readFile(path.join(root, relative), 'utf-8')]]
+          : [];
+      }),
   );
   return nested.flat();
 };
@@ -483,16 +490,37 @@ const workspaceManifests = async (): Promise<readonly string[]> => {
   return manifests.flatMap(([file, source]) => (source === '' ? [] : [file]));
 };
 
-/** A copy of actual modules or packages and the topology, outside their dependencies, beside the workspace's manifests. */
+const copyFixtureEntry = (source: string, destination: string) =>
+  cp(source, destination, {
+    filter: (entry) => isFixtureSource(path.basename(entry)),
+    recursive: true,
+  });
+
+it.live(
+  'copies module sources without contract generator scratch directories',
+  Effect.fn(function* copyOnlyOwnedSources() {
+    yield* withCreatedFixture(Effect.promise(() => mkdtemp(path.join(tmpdir(), 'ontos-retire-copy-'))))((root) =>
+      Effect.gen(function* checkFixture() {
+        const source = path.join(root, 'source');
+        const copy = path.join(root, 'copy');
+        const apiSource = 'export {};';
+        yield* write(source, 'vertical/shared/api.ts', apiSource);
+        yield* write(source, 'vertical/.ontos-contract-probe/entry.mts', apiSource);
+        yield* write(source, 'vertical/.ontos-contract-probe/probe.json', '{}');
+        yield* Effect.promise(() => copyFixtureEntry(path.join(source, 'vertical'), path.join(copy, 'vertical')));
+        expect(yield* snapshotTree(copy)).toEqual({ 'vertical/shared/api.ts': apiSource });
+        const sources = yield* Effect.promise(() => sourceTree(source, 'vertical'));
+        expect(sources).toEqual([['vertical/shared/api.ts', apiSource]]);
+      }),
+    );
+  }),
+);
+
+/** A copy of actual modules or packages and the topology, without dependencies or scratch output, beside the workspace's manifests. */
 const copyModule = Effect.fn(function* copyModule(root: string, folders: readonly string[]) {
   const manifests = yield* Effect.promise(workspaceManifests);
   for (const relative of [...manifests, ...folders, 'topology/reference-topology.json']) {
-    yield* Effect.promise(() =>
-      cp(path.join(appRoot, relative), path.join(root, relative), {
-        filter: (source) => !source.includes(`${path.sep}node_modules`),
-        recursive: true,
-      }),
-    );
+    yield* Effect.promise(() => copyFixtureEntry(path.join(appRoot, relative), path.join(root, relative)));
   }
 });
 
