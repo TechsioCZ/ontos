@@ -86,7 +86,7 @@ it.layer(ScenarioLive.pipe(Layer.provideMerge(services)), { excludeTestServices:
           s.reset();
           const term = yield* s.createTerm();
           const key = randomUUID();
-          s.arm({ mode: 'DROP_REQUEST', operation: 'RELEASE' });
+          s.setReleaseDown(true);
           s.fixture.faultNextTransaction('rollback');
           yield* s.retire(term, key);
           expect(yield* observe(term)).toEqual({ catalog: 'ACTIVE', reservation: ['RESERVED'] });
@@ -165,7 +165,7 @@ it.layer(ScenarioLive.pipe(Layer.provideMerge(services)), { excludeTestServices:
         s.reset();
         const term = yield* s.createTerm();
         const key = randomUUID();
-        s.arm({ mode: 'DROP_REQUEST', operation: 'RELEASE' });
+        s.setReleaseDown(true);
         // The caller's error is the Catalog's; it is not evidence that the owner released.
         expect(tagOf(yield* s.retire(term, key, { inUse: true }))).toBe('PaymentTermInUse');
         expect(yield* observe(term)).toEqual({ catalog: 'ACTIVE', reservation: ['RESERVED'] });
@@ -284,7 +284,7 @@ it.layer(ScenarioLive.pipe(Layer.provideMerge(services)), { excludeTestServices:
             s.grant({ from, profileId: profile, resourceId, to });
           // An existing open-ended use from before the retirement instant (2030-01-01).
           expect(Result.isSuccess(yield* grant('2025-01-01T00:00:00Z', null))).toBe(true);
-          s.arm({ mode: 'DROP_REQUEST', operation: 'RELEASE' });
+          s.setReleaseDown(true);
           yield* s.retire(term, randomUUID(), { inUse: true });
           expect(yield* observe(term)).toEqual({ catalog: 'ACTIVE', reservation: ['RESERVED'] });
           // A new reference beyond the instant is refused while the reservation exists...
@@ -463,6 +463,63 @@ it.layer(ScenarioLive.pipe(Layer.provideMerge(services)), { excludeTestServices:
         expect(tagOf(yield* s.retire(term, key))).toBe('SUCCESS');
         expect(tagOf(yield* s.retire(term, key))).toBe('SUCCESS');
         expect(yield* observe(term)).toEqual({ catalog: 'RETIRED', reservation: ['COMMITTED'] });
+      }),
+    );
+
+    suite.effect(
+      'a release that fails after a terminal abort is retried, and any later attempt on the term clears it',
+      () =>
+        Effect.gen(function* abortedUnreleased() {
+          const s = yield* Scenario;
+          s.reset();
+          const term = yield* s.createTerm();
+          // One lost release request is retried inside the hook.
+          s.arm({ mode: 'DROP_REQUEST', operation: 'RELEASE' });
+          expect(tagOf(yield* s.retire(term, randomUUID(), { inUse: true }))).toBe('PaymentTermInUse');
+          expect(yield* observe(term)).toEqual({ catalog: 'ACTIVE', reservation: ['RELEASED'] });
+          // An outage outlasts the retries: the owner stays RESERVED, the caller's answer is terminal and its key is not resent.
+          const other = yield* s.createTerm();
+          s.setReleaseDown(true);
+          expect(tagOf(yield* s.retire(other, randomUUID(), { inUse: true }))).toBe('PaymentTermInUse');
+          expect(yield* observe(other)).toEqual({ catalog: 'ACTIVE', reservation: ['RESERVED'] });
+          // A fresh identity first releases what the aborted attempt left, then retires.
+          s.setReleaseDown(false);
+          expect(tagOf(yield* s.retire(other, randomUUID()))).toBe('SUCCESS');
+          expect(yield* observe(other)).toEqual({ catalog: 'RETIRED', reservation: ['RELEASED', 'COMMITTED'] });
+        }),
+    );
+
+    suite.effect('a RESERVE whose replies are all lost is found again and released', () =>
+      Effect.gen(function* reserveReplyLost() {
+        const s = yield* Scenario;
+        s.reset();
+        const term = yield* s.createTerm();
+        s.setLostReserveReplies(3);
+        expect(tagOf(yield* s.retire(term, randomUUID()))).toBe('PaymentTermRetirementReservationUnavailable');
+        // The owner applied it both times: the attempt's own key finds it again and the hook releases it.
+        expect(yield* observe(term)).toEqual({ catalog: 'ACTIVE', reservation: ['RELEASED'] });
+        expect(tagOf(yield* s.retire(term, randomUUID()))).toBe('SUCCESS');
+      }),
+    );
+
+    suite.effect("an earlier attempt's hook never releases the reservation a later attempt of the same key took", () =>
+      Effect.gen(function* lateHook() {
+        const s = yield* Scenario;
+        s.reset();
+        const term = yield* s.createTerm();
+        const { resourceId } = term.paymentTermRef;
+        const invocationId = randomUUID();
+        const first = yield* s.freshScope();
+        const second = yield* s.freshScope();
+        yield* s.reserveAs(first, term, invocationId);
+        // The second attempt takes the lock before the first one's hook runs: it releases the first reservation
+        // and reserves its own.
+        yield* s.reserveAs(second, term, invocationId);
+        expect(lifecycles(yield* s.reservations(resourceId))).toEqual(['RELEASED', 'RESERVED']);
+        yield* s.hookAs(first, term, invocationId, 'DefinitelyUncommitted');
+        expect(lifecycles(yield* s.reservations(resourceId))).toEqual(['RELEASED', 'RESERVED']);
+        yield* s.hookAs(second, term, invocationId, 'DefinitelyUncommitted');
+        expect(lifecycles(yield* s.reservations(resourceId))).toEqual(['RELEASED', 'RELEASED']);
       }),
     );
   },

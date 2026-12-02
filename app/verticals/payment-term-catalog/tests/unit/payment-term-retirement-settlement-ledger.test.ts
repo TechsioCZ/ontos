@@ -10,12 +10,27 @@ const ref = {
   resourceType: 'payment.term-catalog.payment-term',
   tenantId: '00000000-0000-4000-8000-000000000002',
 } as const;
-const record = (reservationRef: string): PaymentTermRetirementSettlementRecord => ({
+const scope = {
+  authBindingId: '00000000-0000-4000-8000-000000000003',
+  authContextRef: 'ledger',
+  authMethod: 'session',
+  correlationId: 'ledger',
+  principalId: '00000000-0000-4000-8000-000000000004',
+  tenantId: ref.tenantId,
+} as const;
+const record = (
+  reservationRef: string,
+  resourceId: string = ref.resourceId,
+): PaymentTermRetirementSettlementRecord => ({
+  aborted: false,
+  attemptId: `attempt-${reservationRef}`,
+  attemptScope: { ...scope },
   effectiveAt: '2030-01-01T00:00:00.000Z',
-  equivalentPaymentTermRefs: [ref],
+  equivalentPaymentTermRefs: [{ ...ref, resourceId }],
+  invocationId: `invocation-${reservationRef}`,
   paymentTermRef: ref,
   reason: 'ledger',
-  reservationRef,
+  reservationRef: Option.some(reservationRef),
   settled: false,
 });
 
@@ -57,5 +72,23 @@ it.effect('a full ledger refuses a new reservation and never drops an unsettled 
     expect(yield* ledger.admit('one')).toBe(true);
     expect(yield* ledger.recall('one')).toEqual(Option.some(record('a')));
     expect(yield* ledger.recall('two')).toEqual(Option.some(record('b')));
+  }),
+);
+
+it.effect('a later attempt clears its own entry and every aborted entry of the tenant on the same terms only', () =>
+  Effect.gen(function* releasable() {
+    const ledger = yield* makePaymentTermRetirementSettlementLedger(8);
+    const own = record('own');
+    const abortedOther = record('aborted');
+    const liveOther = record('live');
+    const abortedElsewhere = record('elsewhere', '00000000-0000-4000-8000-0000000000ff');
+    yield* ledger.record(`${ref.tenantId}:mine`, own);
+    yield* ledger.record(`${ref.tenantId}:aborted`, abortedOther);
+    yield* ledger.record(`${ref.tenantId}:live`, liveOther);
+    yield* ledger.record(`${ref.tenantId}:elsewhere`, abortedElsewhere);
+    yield* ledger.abort(`${ref.tenantId}:aborted`, abortedOther);
+    yield* ledger.abort(`${ref.tenantId}:elsewhere`, abortedElsewhere);
+    const cleared = yield* ledger.releasable(ref.tenantId, `${ref.tenantId}:mine`, [ref.resourceId]);
+    expect(cleared.map(([key]) => key).toSorted()).toEqual([`${ref.tenantId}:aborted`, `${ref.tenantId}:mine`]);
   }),
 );

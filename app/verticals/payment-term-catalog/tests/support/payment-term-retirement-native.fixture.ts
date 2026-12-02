@@ -29,11 +29,17 @@ import { expect } from 'effect-rstest';
 
 import { CustomerContextGatewayCredentialService } from '../../shared/domain/customer-context-gateway-credential.ts';
 import { createPaymentTermAction } from '../../src/actions/create-payment-term.action.ts';
-import { retirePaymentTermAction } from '../../src/actions/retire-payment-term.action.ts';
+import {
+  RetirePaymentTermPayloadSchema,
+  retirePaymentTermAction,
+} from '../../src/actions/retire-payment-term.action.ts';
+import { customerPaymentTermRetirementAuthorityFromEnvironment } from '../../src/integrations/customer-payment-term-retirement.ts';
 import {
   PaymentTermRetirementSettlements,
   PaymentTermRetirementSettlementsLive,
   paymentTermRetirementSettlementKey,
+  reserveFencedRetirement,
+  settlePaymentTermRetirementAttempt,
 } from '../../src/integrations/customer-payment-term-retirement-settlement.ts';
 import { paymentTermCatalogPersistenceForScope } from '../../src/persistence/payment-term-catalog-persistence.ts';
 import { paymentTermCatalogRegistration } from '../../vertical.registration.ts';
@@ -121,6 +127,23 @@ const refusalProblem = (status: 404 | 409 | 422) =>
     },
     { status },
   );
+
+const retirePayload = (
+  term: { readonly metadataRevision: number; readonly paymentTermRef: unknown },
+  overrides: { readonly expectedMetadataRevision?: number; readonly inUse?: boolean } = {},
+) => ({
+  affectedUseAssessment: {
+    currentCustomerEntitlementCount: overrides.inUse === true ? 1 : 0,
+    evidenceReference: 'native-1807-evidence',
+    observedAt: '2026-12-01T00:00:00.000Z',
+    openPurchaseCount: 0,
+  },
+  affectedUseDisposition: { kind: 'REJECT_IF_IN_USE' },
+  effectiveAt: EFFECTIVE_AT,
+  expectedMetadataRevision: overrides.expectedMetadataRevision ?? term.metadataRevision,
+  paymentTermRef: term.paymentTermRef,
+  reason: 'Retire with injected Customer Context faults',
+});
 
 const migrateOwner = Effect.fn('PaymentTermRetirement.migrateOwner')(function* migrateOwner(
   packageName: string,
@@ -261,6 +284,8 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
   let armed: Option.Option<Fault> = Option.none();
   let governance: 'REJECT' | 'UNAVAILABLE' | 'VERIFY' = 'VERIFY';
   let down = false;
+  let releaseDown = false;
+  let lostReserveReplies = 0;
   let duringAssessment = Option.none<Effect.Effect<unknown, unknown>>();
   const requests: Operation[] = [];
   const injected: Fault[] = [];
@@ -295,7 +320,7 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
     );
     const key = request.headers['idempotency-key'] ?? '';
     requests.push(body.operation);
-    if (down) {
+    if (down || (releaseDown && body.operation === 'RELEASE')) {
       return unavailableProblem();
     }
     const fault = armed.pipe(Option.filter((candidate) => candidate.operation === body.operation));
@@ -318,6 +343,10 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
       saved.set(key, applied);
     }
     if (Option.isSome(fault)) {
+      return unavailableProblem();
+    }
+    if (body.operation === 'RESERVE' && lostReserveReplies > 0) {
+      lostReserveReplies -= 1;
       return unavailableProblem();
     }
     if (applied.outcome === 'CONFLICT') {
@@ -423,25 +452,49 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
     } = {},
   ) =>
     runAction({
-      payload: {
-        affectedUseAssessment: {
-          currentCustomerEntitlementCount: overrides.inUse === true ? 1 : 0,
-          evidenceReference: 'native-1807-evidence',
-          observedAt: '2026-12-01T00:00:00.000Z',
-          openPurchaseCount: 0,
-        },
-        affectedUseDisposition: { kind: 'REJECT_IF_IN_USE' },
-        effectiveAt: EFFECTIVE_AT,
-        expectedMetadataRevision: overrides.expectedMetadataRevision ?? term.metadataRevision,
-        paymentTermRef: term.paymentTermRef,
-        reason: 'Retire with injected Customer Context faults',
-      },
+      payload: retirePayload(term, overrides),
       principal,
       registration: retirePaymentTermAction,
       transport: transport(key, overrides.correlationId),
       // A transport that asks gets the saved reply of an invocation that already committed, as an HTTP caller does.
       savedReply: 'answer',
     }).pipe(Effect.provideContext(context), Effect.result);
+  /** A fresh Core scope: each attempt of an invocation resolves its own, which is what tells attempts apart. */
+  const freshScope = () =>
+    fixture
+      .prepareOwner((_transaction, scope) => Effect.succeed(scope), 'required')
+      .pipe(Effect.provideContext(context));
+  /** The handler's reservation step and the hook, driven by hand so an interleaving of two attempts is exact. */
+  const reserveAs = (
+    scope: Effect.Success<ReturnType<typeof freshScope>>,
+    term: { readonly paymentTermRef: Parameters<typeof reserveFencedRetirement>[2]['paymentTermRef'] },
+    invocationId: string,
+  ) =>
+    customerPaymentTermRetirementAuthorityFromEnvironment(scope).pipe(
+      Effect.flatMap((authority) =>
+        reserveFencedRetirement(scope, authority, {
+          actionInvocationId: invocationId,
+          effectiveAt: EFFECTIVE_AT,
+          equivalentPaymentTermRefs: [term.paymentTermRef],
+          paymentTermRef: term.paymentTermRef,
+          reason: 'Interleaved attempt',
+        }),
+      ),
+      Effect.provideContext(context),
+    );
+  const hookAs = (
+    scope: Effect.Success<ReturnType<typeof freshScope>>,
+    term: { readonly metadataRevision: number; readonly paymentTermRef: unknown },
+    invocationId: string,
+    outcome: 'DefinitelyUncommitted' | 'Interrupted',
+  ) =>
+    settlePaymentTermRetirementAttempt({
+      actionInvocationId: invocationId,
+      compositionRevision: 'c'.repeat(64),
+      outcome: { _tag: outcome },
+      payload: Schema.decodeUnknownSync(RetirePaymentTermPayloadSchema)(retirePayload(term)),
+      scope,
+    }).pipe(Effect.provideContext(context));
 
   // --- Observation ----------------------------------------------------------------------------------------------
   const reservations = (resourceId: string) =>
@@ -531,12 +584,17 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
       duringAssessment = Option.some(effect);
     },
     fixture,
+    freshScope,
     grant,
+    hookAs,
     injected: () => injected.length,
     lifecycleOf,
     loseLedger,
     reservations,
+    reserveAs,
     reset: () => {
+      releaseDown = false;
+      lostReserveReplies = 0;
       armed = Option.none();
       governance = 'VERIFY';
       down = false;
@@ -552,6 +610,12 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
     },
     setGovernance: (value: 'REJECT' | 'UNAVAILABLE' | 'VERIFY') => {
       governance = value;
+    },
+    setLostReserveReplies: (count: number) => {
+      lostReserveReplies = count;
+    },
+    setReleaseDown: (value: boolean) => {
+      releaseDown = value;
     },
   };
 });
