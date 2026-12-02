@@ -215,11 +215,10 @@ const runStorefrontPurchasingContext = Effect.fn('StorefrontPurchasingContextRea
     return yield* unavailable();
   }
   const issuedAtMillis = DateTime.toEpochMillis(issuedAt);
-  const facts: PurchasingContextFacts = {
+  const decided: PurchasingContextFacts = {
     audience: input.channel === 'B2C' ? 'GUEST' : 'MARKET',
     channel: input.channel,
     currencyCode: currency.currencyCode,
-    currencySource: currency.source,
     expiresAt: issuedAtMillis + Duration.toMillis(PURCHASING_CONTEXT_LIFETIME),
     issuedAt: issuedAtMillis,
     marketId: marketRef.resourceId,
@@ -227,6 +226,8 @@ const runStorefrontPurchasingContext = Effect.fn('StorefrontPurchasingContextRea
     principalId,
     supportedCurrencies: supportedCurrencies.join(','),
   };
+  const facts: PurchasingContextFacts =
+    currency.source === 'EXPLICIT_CHOICE' ? { ...decided, explicitCurrency: '1' } : decided;
   const marketContextRef = yield* sealPurchasingContextReference(
     key,
     { sellingLegalEntityId: legalEntityId, storefrontAppId: trustedStorefrontId, tenantId },

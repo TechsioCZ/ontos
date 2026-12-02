@@ -27,10 +27,10 @@ export const reselectDisplayCurrency = ({
   source,
 }: {
   readonly policy: CurrencyPolicyDecision;
-  readonly source: Pick<PurchasingContextFacts, 'currencyCode' | 'currencySource' | 'supportedCurrencies'>;
+  readonly source: Pick<PurchasingContextFacts, 'currencyCode' | 'explicitCurrency' | 'supportedCurrencies'>;
 }) =>
   selectPurchaseCurrency({
-    explicitChoice: source.currencySource === 'EXPLICIT_CHOICE' ? source.currencyCode : undefined,
+    explicitChoice: source.explicitCurrency === '1' ? source.currencyCode : undefined,
     policy,
     pricing: { supportedCurrencies: source.supportedCurrencies?.split(',') ?? [] },
   });

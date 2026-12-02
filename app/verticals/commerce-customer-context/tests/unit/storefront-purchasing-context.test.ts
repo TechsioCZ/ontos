@@ -480,7 +480,7 @@ describe('Purchase Currency of a signed-in customer’s display context (#1419 C
     factsAt(0, 'COUNTERPARTY', { counterpartyId: legalEntityId, profileId }),
     tenantId,
   );
-  const source = { currencyCode: 'CZK', currencySource: 'POLICY_DEFAULT', supportedCurrencies: 'CZK,EUR' } as const;
+  const source = { currencyCode: 'CZK', supportedCurrencies: 'CZK,EUR' } as const;
 
   it('decides again for the Counterparty, whose currency differs from the storefront default', () => {
     expect(reselectDisplayCurrency({ policy: policyFor(NO_SUBJECT_YET_CURRENCY_SUBJECT), source })).toMatchObject({
@@ -493,7 +493,7 @@ describe('Purchase Currency of a signed-in customer’s display context (#1419 C
   });
 
   it('keeps a visitor’s explicit choice only while the subject’s policy and Pricing still allow it', () => {
-    const explicit = { ...source, currencySource: 'EXPLICIT_CHOICE' } as const;
+    const explicit = { ...source, explicitCurrency: '1' } as const;
     const policy = policyOf(['CZK', 'EUR'], 'EUR');
     expect(reselectDisplayCurrency({ policy, source: explicit })).toMatchObject({
       currencyCode: 'CZK',
@@ -507,15 +507,18 @@ describe('Purchase Currency of a signed-in customer’s display context (#1419 C
     });
   });
 
-  it.effect('seals how the currency was decided and what Pricing supported, within the reference limit', () =>
+  it.effect('seals how the currency was decided and what Pricing supported without a longer reference to Pricing', () =>
     Effect.gen(function* sealsCurrencyFacts() {
-      const supported = 'AAA,BBB,CCC,DDD,EEE,FFF,GGG,HHH,III,JJJ,KKK,LLL';
       const now = DateTime.toEpochMillis(yield* DateTime.now);
       const key = yield* purchasingContextKey;
-      const facts = factsAt(now, 'MARKET', { currencySource: 'EXPLICIT_CHOICE', supportedCurrencies: supported });
+      const facts = factsAt(now, 'GUEST', {
+        explicitCurrency: '1',
+        supportedCurrencies: 'AAA,BBB,CCC,DDD,EEE,FFF,GGG,HHH',
+      });
       const contextRef = yield* sealPurchasingContextReference(key, binding, facts);
-      expect(contextRef.length).toBeLessThanOrEqual(300);
       expect(yield* openPurchasingContextReference(key, binding, contextRef)).toEqual(Option.some(facts));
+      // A Retail customer's reference, the longest Pricing is composed to accept, is 237 characters.
+      expect(contextRef.length).toBeLessThanOrEqual(237);
     }).pipe(Effect.provide(configured)),
   );
 });

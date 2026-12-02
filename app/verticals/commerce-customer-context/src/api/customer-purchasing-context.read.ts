@@ -195,7 +195,6 @@ const loadCustomerPurchasingContext = Effect.fn('CustomerPurchasingContextRead.l
   const facts: PurchasingContextFacts = {
     ...provisional,
     currencyCode: currency.currencyCode,
-    currencySource: currency.source,
   };
   const contextRef = yield* sealPurchasingContextReference(key, binding, facts);
   return {

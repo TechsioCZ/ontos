@@ -29,18 +29,18 @@ const CounterpartyIdSchema = Schema.toEncoded(uuidText.pipe(Schema.brand('Counte
 const AudienceSchema = Schema.Literals(['MARKET', 'GUEST', 'RETAIL', 'COUNTERPARTY']);
 
 /** The currencies Pricing supported when a storefront context was issued, so a customer's own context can decide again. */
-const SupportedCurrenciesSchema = Schema.String.check(Schema.isPattern(/^[A-Z]{3}(?:,[A-Z]{3}){0,11}$/u));
-export const MAX_SEALED_CURRENCIES = 12;
-const CurrencySourceSchema = Schema.Literals(['EXPLICIT_CHOICE', 'POLICY_DEFAULT']);
+const SupportedCurrenciesSchema = Schema.String.check(Schema.isPattern(/^[A-Z]{3}(?:,[A-Z]{3}){0,7}$/u));
+/** A reference travels to Pricing: it stays short, so only a few currencies are sealed. */
+export const MAX_SEALED_CURRENCIES = 8;
 
 const PurchasingContextFactsSchema = Schema.Struct({
   audience: AudienceSchema,
   channel: Schema.Literals(['B2C', 'B2B']),
   counterpartyId: Schema.optionalKey(CounterpartyIdSchema),
   currencyCode: Schema.String.check(Schema.isPattern(/^[A-Z]{3}$/u)),
-  /** How `currencyCode` was decided: the visitor's explicit choice, or the policy default for the subject. */
-  currencySource: Schema.optionalKey(CurrencySourceSchema),
   expiresAt: Schema.NumberFromString,
+  /** `1` when `currencyCode` was the visitor's explicit choice, absent when it is the policy default. */
+  explicitCurrency: Schema.optionalKey(Schema.Literal('1')),
   issuedAt: Schema.NumberFromString,
   marketId: MarketIdSchema,
   nonce: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{22}$/u)),
@@ -93,7 +93,7 @@ const FIELDS = [
   'issuedAt',
   'expiresAt',
   'nonce',
-  'currencySource',
+  'explicitCurrency',
   'supportedCurrencies',
 ] as const;
 
