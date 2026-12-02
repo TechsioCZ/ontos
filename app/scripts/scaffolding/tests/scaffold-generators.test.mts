@@ -1401,6 +1401,52 @@ const compactGovernedSource = (source: string): string =>
   source.replaceAll(/\s+/gu, '').replaceAll(/,(?=[)}\]])/gu, '');
 const inventorySharedApiFile = 'verticals/inventory-stock/shared/api.ts';
 
+const scaffoldInventorySearch = Effect.fn(function* scaffoldInventorySearch(fixture: Fixture) {
+  yield* run(fixture, scaffoldCommand.searchProvider, [
+    scaffoldFlag.vertical,
+    inventorySlug,
+    '--name',
+    fixtureName.inventoryItems,
+    scaffoldFlag.resource,
+    'item',
+  ]);
+});
+
+const regenerateSearchWithOptionalHeaderCodec = Effect.fn(function* regenerateSearchWithOptionalHeaderCodec(
+  fixture: Fixture,
+) {
+  const original = yield* readFixtureFile(fixture.root, inventorySearchContractFile);
+  const contract = original.replace(
+    'payload: InventoryItemsProviderRequestSchema,',
+    'headers: Schema.Struct({ authorization: Schema.optionalKey(Schema.String) }),\n      payload: InventoryItemsProviderRequestSchema,',
+  );
+  expect(contract).not.toBe(original);
+  yield* write(fixture.root, inventorySearchContractFile, contract);
+  yield* Effect.promise(() => rm(path.join(fixture.root, inventorySearchClientFile)));
+  yield* scaffoldInventorySearch(fixture);
+  expect(yield* readFixtureFile(fixture.root, inventorySearchContractFile)).toBe(contract);
+});
+
+it.live(
+  'client generation follows the authoritative optional header codec without adding headers to header-free contracts',
+  Effect.fn(function* generatedHeaderCodecEnvelope() {
+    yield* withFixture(
+      Effect.fn(function* headerCodecFixture(fixture) {
+        yield* addInventoryItemResourceType(fixture);
+        yield* scaffoldInventorySearch(fixture);
+        const headerFree = yield* readFixtureFile(fixture.root, inventorySearchClientFile);
+        expect(compactGovernedSource(headerFree)).toContain('.execute({payload})');
+        expect(headerFree).not.toContain('headers:');
+        yield* regenerateSearchWithOptionalHeaderCodec(fixture);
+        const withHeaders = yield* readFixtureFile(fixture.root, inventorySearchClientFile);
+        expect(compactGovernedSource(withHeaders)).toContain('.execute({headers:{},payload})');
+        yield* scaffoldInventorySearch(fixture);
+        expect(yield* readFixtureFile(fixture.root, inventorySearchClientFile)).toBe(withHeaders);
+      }),
+    );
+  }),
+);
+
 it.live(
   'all live Party read and search transports match actual scaffold output',
   Effect.fn(function* livePartyTransports() {
@@ -1413,14 +1459,8 @@ it.live(
           '--name',
           fixtureName.resourceDetail,
         ]);
-        yield* run(fixture, scaffoldCommand.searchProvider, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--name',
-          fixtureName.inventoryItems,
-          scaffoldFlag.resource,
-          'item',
-        ]);
+        yield* scaffoldInventorySearch(fixture);
+        yield* regenerateSearchWithOptionalHeaderCodec(fixture);
         const owner = path.join(appRoot, 'verticals/party-registry');
         const ownerFiles = yield* Effect.promise(() => readdir(path.join(owner, 'api')));
         const serverNames = ownerFiles.filter((name) => /-(?:read|search)-server\.ts$/u.test(name));
