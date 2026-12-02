@@ -42,7 +42,6 @@ const apiNames = [
   'partySourceEffectReceipt',
   'personEngagementMutations',
   'personEngagementProfile',
-  'personPartyEvidence',
   'privacyMeasureExecution',
   'sourceCounterpartyAdmission',
   'sourcePartySearch',
