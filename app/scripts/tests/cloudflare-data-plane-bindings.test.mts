@@ -7,6 +7,7 @@ import { Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
+  ASSORTMENT_REQUEST_IDENTITY,
   PARTY_REGISTRY_REQUEST_IDENTITY,
   PARTY_REGISTRY_WORKER_IDENTITY,
   SHARED_RUNTIME_IDENTITY,
@@ -20,11 +21,13 @@ import {
   createCloudflareWorkerConfig,
 } from '../../packages/shared-contracts/tooling/modern-config.ts';
 
+const ASSORTMENT_HYPERDRIVE_ID = 'ULTRAMODERN_CLOUDFLARE_ASSORTMENT_HYPERDRIVE_ID';
 const HYPERDRIVE_ID = 'ULTRAMODERN_CLOUDFLARE_HYPERDRIVE_ID';
 const PARTY_REGISTRY_HYPERDRIVE_ID = 'ULTRAMODERN_CLOUDFLARE_PARTY_REGISTRY_HYPERDRIVE_ID';
 const GATEWAY_ISSUER_HYPERDRIVE_ID = 'ULTRAMODERN_CLOUDFLARE_GATEWAY_ISSUER_HYPERDRIVE_ID';
 const SPICEDB_VPC_SERVICE_ID = 'ULTRAMODERN_CLOUDFLARE_SPICEDB_VPC_SERVICE_ID';
 const COMPOSITION_KV_ID = 'ULTRAMODERN_CLOUDFLARE_COMPOSITION_KV_ID';
+const ASSORTMENT_HYPERDRIVE_CONFIG = 'assortment-hyperdrive-id';
 const HYPERDRIVE_CONFIG = 'hyperdrive-id';
 const PARTY_REGISTRY_HYPERDRIVE_CONFIG = 'party-registry-hyperdrive-id';
 const GATEWAY_ISSUER_HYPERDRIVE_CONFIG = 'gateway-issuer-hyperdrive-id';
@@ -244,6 +247,7 @@ it('generates Commerce without a retired mutable owner binding while preserving 
 });
 
 const IDENTITY_BINDING_VALUES = {
+  [ASSORTMENT_HYPERDRIVE_ID]: ASSORTMENT_HYPERDRIVE_CONFIG,
   [COMPOSITION_KV_ID]: COMPOSITION_KV,
   [GATEWAY_ISSUER_HYPERDRIVE_ID]: GATEWAY_ISSUER_HYPERDRIVE_CONFIG,
   [HYPERDRIVE_ID]: HYPERDRIVE_CONFIG,
@@ -294,7 +298,10 @@ it('refuses a Worker build with a duplicate binding or an identity without a Wor
   ).toThrow('has no Worker Hyperdrive binding');
 });
 
-it('refuses a dedicated-identity Worker build without its Hyperdrive ID', () => {
+it.each([
+  [ASSORTMENT_HYPERDRIVE_ID, ASSORTMENT_REQUEST_IDENTITY.cloudflareHyperdrive],
+  [PARTY_REGISTRY_HYPERDRIVE_ID, PARTY_REGISTRY_REQUEST_IDENTITY.cloudflareHyperdrive],
+] as const)('refuses a dedicated-identity Worker build without %s even if the shared ID is set', (name, hyperdrive) => {
   expect(() =>
     createCloudflareDataPlaneBindings(
       reader({
@@ -302,9 +309,9 @@ it('refuses a dedicated-identity Worker build without its Hyperdrive ID', () => 
         [HYPERDRIVE_ID]: HYPERDRIVE_CONFIG,
         [SPICEDB_VPC_SERVICE_ID]: SPICEDB_VPC_SERVICE,
       }),
-      [PARTY_REGISTRY_REQUEST_IDENTITY.cloudflareHyperdrive],
+      [hyperdrive],
     ),
-  ).toThrow(`${PARTY_REGISTRY_HYPERDRIVE_ID} is required for a Cloudflare Worker build`);
+  ).toThrow(`${name} is required for a Cloudflare Worker build`);
 });
 
 const appRoot = path.resolve(import.meta.dirname, '../..');
@@ -397,7 +404,11 @@ it('declares each unit Worker Hyperdrive from the database identities it serves'
   expect(declarations.map(({ id }) => id)).toEqual(units.map(({ id }) => id));
   for (const { dataPlane, id, infrastructureSurface } of declarations) {
     const shared = { binding: 'HYPERDRIVE', id: HYPERDRIVE_CONFIG };
-    if (id === 'party-registry') {
+    if (id === 'assortment') {
+      expect(dataPlane.hyperdrive, id).toEqual([
+        { binding: 'ASSORTMENT_HYPERDRIVE', id: ASSORTMENT_HYPERDRIVE_CONFIG },
+      ]);
+    } else if (id === 'party-registry') {
       expect(dataPlane.hyperdrive, id).toEqual([
         { binding: 'PARTY_REGISTRY_HYPERDRIVE', id: PARTY_REGISTRY_HYPERDRIVE_CONFIG },
       ]);
@@ -433,6 +444,7 @@ it('loads the canonical identity facts synchronously and every Modern configurat
       '--input-type=module',
       '--eval',
       `
+        import { deepStrictEqual } from 'node:assert/strict';
         import { createRequire } from 'node:module';
         import path from 'node:path';
         const require = createRequire(import.meta.url);
@@ -441,7 +453,13 @@ it('loads the canonical identity facts synchronously and every Modern configurat
         const { createJiti } = pluginRequire('jiti');
         const jiti = createJiti(import.meta.url, { fsCache: false, requireCache: false, interopDefault: true });
         const facts = jiti('./packages/core-runtime/src/db/database-identity-manifest.ts');
-        if (facts.DATABASE_IDENTITIES.length !== 4) throw new Error('Missing canonical database identities');
+        deepStrictEqual(facts.DATABASE_IDENTITIES.map(({ id }) => id).sort(), [
+          'assortment_request',
+          'party_registry_request',
+          'party_registry_worker',
+          'shared_runtime',
+          'shell_gateway_issuer',
+        ]);
         const units = JSON.parse(process.argv[1]);
         for (const unit of units) {
           const configuration = await jiti.import(path.resolve(unit.path, 'modern.config.ts'));
