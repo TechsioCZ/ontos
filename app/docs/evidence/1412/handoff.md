@@ -34,7 +34,7 @@ are absent from the inventory are not mounted.
   a presented session. Sign-in and sign-out go to the Commerce Portal Auth realm, not the edge.
 - Browse Products without any customer session
   ([design](../../architecture/COMMERCE_STOREFRONT_API.md#anonymous-product-list-and-detail)): `B2C`
-  only, `locale` required, no price or content; a detail answers availability when asked
+  only, `locale` required, no content; a detail answers its display price (ADR-0035) and availability when asked
   ([design](../../architecture/COMMERCE_STOREFRONT_API.md#availability-on-product-detail)), in
   production as `INDETERMINATE`. The list states no total. `limit` is
   the most Products a page lists. A page may be short or empty and still carry `nextCursor` when the
@@ -69,7 +69,7 @@ are absent from the inventory are not mounted.
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
 | Staff policy beyond the whole shop     | Market, Storefront, `B2B` and subject or group audiences, `PURCHASE`, closed Boundaries, list reads, scheduling and a staff screen are not built; whole-shop `VISIBILITY` rules are published over HTTP | Assortment, referenced owners, PO |
 | Signed-in customer browsing            | Customer-specific visibility is undecided; public routes refuse a session                                                                                                                               | PO, Assortment                    |
-| Price, Guest Quotation                 | Pricing adoption, Purchasing Context and Guest evidence authority                                                                                                                                       | #895                              |
+| Guest Quotation                        | Quotation use of a price is not published on the storefront                                                                                                                                             | not D24                           |
 | Availability                           | Production Catalog selection meaning and Assortment `PURCHASE` eligibility, so the answer is `INDETERMINATE`                                                                                            | #874 and its owners               |
 | Content and media                      | Published owner contract is not consumed                                                                                                                                                                | #1460/#1462                       |
 | Invitations                            | Lifecycle and real delivery                                                                                                                                                                             | #326, #1405                       |
@@ -128,6 +128,22 @@ credential. No production caller was found in this repository.
 
 Stated without reproduction detail; the repository is public.
 
+- Review of 2 December 2026, accepted as open risks (none leaks data across customers, Tenants or profiles):
+  - Catalog's 5 to 10 minute lease for a Pricing-purpose meaning with no scheduled end applies to every Pricing
+    caller, not only the display price. The owner final fence still replays Catalog before a decision is published,
+    so a stale price is caught there; anything that trusts `validThrough` alone is not protected. Limit the lease to a
+    display-only request before a cart or Quotation uses this read.
+  - `ONTOS_STOREFRONT_ROUTE_LIMITS` is decoded before the token is verified, so a missing key answers 503 to anonymous
+    callers too. A readiness check that the variable covers every route key is not built.
+  - A price request for another customer's profile answers 200 without an amount while the Market question is
+    unanswered, instead of `PROFILE_ACCESS_DENIED`; no data is disclosed.
+  - A lookup of an `indeterminate` commit with no completion time is `OPEN` with `retryCommand: true`; the same key and
+    body may be sent again, but "nothing is committed" is not proven.
+  - The lookup reads the Action invocation `FOR UPDATE` and so can wait behind its own in-flight commit.
+  - The change-commit lookup reads do not recheck the Counterparty grant; they answer only the caller's own commit.
+  - The relayed Pricing credential is admitted per application pair, not per read.
+  - Several other verticals still use the default logger instead of the redacting one (cart, order, communications,
+    payment, price-group-catalog, projects, promotion, symmy-integration, tax).
 - A customer assertion names no channel actor, so owners cannot limit a protected call to the edge's
   routes ([design](../../architecture/COMMERCE_STOREFRONT_API.md#session-handoff)).
 - Any holder of the shared runtime database login can call the Assortment policy routines, and so
