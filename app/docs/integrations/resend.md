@@ -82,8 +82,8 @@ The history Reads show it for as long as it is true, from the stored facts:
   unknown, unanswered, contradicted or disputed effect. A disputed non-acceptance reads as
   `INDETERMINATE`, never as `FAILED`;
 - on the detail, under `communications.core.message-history-provider-correlation.read`: per attempt the
-  original provider, account, environment, safe provider reference and last observation. No role holds
-  this permission until its owner adopts it.
+  original provider, account, environment, safe provider reference and last observation, with the failure
+  class of a bounce or drop. No role holds this permission until its owner adopts it.
 
 What an operator may do: redrive a `dead` delivery and, once a webhook route exists, replay the event in
 Resend. Neither sends an unresolved message. There is no resend button and no way to mark an attempt as not accepted by hand.
@@ -91,6 +91,38 @@ An Explicit Resend of an unresolved original is refused (`RESEND_ORIGINAL_EFFECT
 occurrence is the source owner's own decision, never a recovery step.
 
 Provider lookups and logs return personal data. None is built, and nothing archives a provider payload.
+
+## Waiting work in the history
+
+Every message whose headline `attention` is not `NO_FAILURE` names its reason, the capability that owns
+that reason (`responsibleCapability`) and one `permittedNextStep`. All of it is derived on each Read
+(`domain/history/diagnosis.ts`); nothing is stored, acted on or authorized by it.
+
+| Stored facts                                         | Reason shown                                           | Next step                       |
+| ---------------------------------------------------- | ------------------------------------------------------ | ------------------------------- |
+| No evaluation recorded                               | `HANDOFF_NOT_EVALUATED`                                | `INSPECT_CORE_DELIVERY`         |
+| No request possible: broken provider configuration   | `configuration`                                        | `REPAIR_PROVIDER_CONFIGURATION` |
+| No adapter, refused call permit, provider refusal    | The attempt's closed reason                            | `CURRENT_RECOVERY_ELIGIBILITY`  |
+| Non-acceptance proven by reconciliation              | `NON_ACCEPTANCE_PROVEN`                                | `CURRENT_RECOVERY_ELIGIBILITY`  |
+| Stop that proved nothing                             | The stop's code                                        | `CURRENT_GATES_REEVALUATION`    |
+| Proven stop, halted recovery, message never sendable | The stop, recovery or decision code                    | `SOURCE_OWNER_DECIDES`          |
+| Permanent bounce or provider drop after acceptance   | `BOUNCED_PERMANENT` or `DROPPED_BY_PROVIDER`           | `SOURCE_OWNER_DECIDES`          |
+| Soft bounce                                          | `BOUNCED_TRANSIENT`                                    | `RECORD_QUALIFIED_EVIDENCE`     |
+| Unknown, contradicted or disputed                    | `EFFECT_UNKNOWN_RECONCILIATION_REQUIRED` if unresolved | `RECORD_QUALIFIED_EVIDENCE`     |
+
+`DROPPED_BY_PROVIDER` covers the provider's suppression list and its other drops; the published
+observation contract does not tell them apart. A suppression known before the send is the stop
+`PROVIDER_SUPPRESSED`.
+
+The list takes `attention` (one or more of the published attention values) as the backlog filter of its
+exact scope. `decidedAt` and `lastEventAt` give the age. A page is bounded by the rows scanned, so it may
+hold fewer rows, even none, and still have a `nextCursor`. Request-level rows are not part of a filtered
+list.
+
+**Not shown: Core's delivery of a message.** Core publishes no Read of outbox delivery state to a
+MicroVertical, so a delivery that waits, is deferred or is `dead` reads the same as the facts it left
+behind. A dead relay delivery reads as `HANDOFF_NOT_EVALUATED`. Operators find dead deliveries with the
+Core dead-delivery command ([Deployment](../architecture/DEPLOYMENT.md#dead-outbox-deliveries-during-a-composition-drain)).
 
 ## Proof and limits
 

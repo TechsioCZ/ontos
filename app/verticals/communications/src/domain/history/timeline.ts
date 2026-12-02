@@ -401,7 +401,7 @@ const resolveAttempts = (facts: IntentTimelineFacts) =>
  * The latest CONCLUSIVE delivery fact by the owner's own order (attempt number, then `recordedSeq`), never by the provider's
  * clock. Conclusive is a delivery, a permanent bounce or a drop; a transient bounce concludes nothing.
  */
-const latestConclusiveDelivery = (facts: IntentTimelineFacts): ObservationFacts | undefined => {
+export const latestConclusiveDelivery = (facts: IntentTimelineFacts): ObservationFacts | undefined => {
   const attemptNumbers = new Map(facts.attempts.map(({ attemptId, attemptNumber }) => [attemptId, attemptNumber]));
   const byDecisionOrder = Order.combine(
     Order.mapInput(Order.Number, ({ attemptId }: ObservationFacts) => attemptNumbers.get(attemptId) ?? 0),

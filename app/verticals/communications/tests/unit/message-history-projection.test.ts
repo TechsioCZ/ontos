@@ -33,6 +33,7 @@ import {
   factsOf,
   minute,
   observation,
+  recovery,
   stop,
 } from './support/history-fixtures.ts';
 
@@ -482,7 +483,7 @@ describe('An unresolved external effect stays visible with the capability that h
     }),
   );
 
-  it.effect('names nothing once the effect is known: accepted, refused, never submitted or reconciled', () =>
+  it.effect('claims no unresolved effect once it is known: accepted, refused, never submitted or reconciled', () =>
     Effect.gen(function* known() {
       for (const facts of [
         factsOf({}),
@@ -498,14 +499,13 @@ describe('An unresolved external effect stays visible with the capability that h
           attempts: [attempt('INDETERMINATE', { reason: 'timeout' })],
           observations: [observation('NON_ACCEPTANCE_PROVEN', { observed: 3 })],
         }),
-        // a disputed event of a message the provider is known to have accepted leaves no doubt about the effect
         factsOf({
           attempts: [attempt('ACCEPTED')],
           conflicts: [conflict('DELIVERY_PROVEN', { observed: 4 })],
           observations: [observation('DELIVERY_PROVEN', { observed: 3 })],
         }),
       ]) {
-        expect(yield* reasonsAndCapability(facts)).toEqual({ capability: null, nextStep: null, unresolved: false });
+        expect((yield* reasonsAndCapability(facts)).unresolved).toBe(false);
       }
     }),
   );
@@ -634,4 +634,208 @@ describe('Provider correlation is its own field group of the detail (#1672)', ()
       }
     }),
   );
+});
+
+interface Diagnosed {
+  readonly capability?: string;
+  readonly nextStep?: string;
+  readonly reasons: readonly string[];
+}
+const diagnosisShown = (intent: ReturnType<typeof intentRecord>) =>
+  project(withMask, intent).pipe(
+    Effect.map(({ headline }) => ({
+      capability: headline.responsibleCapability,
+      nextStep: headline.permittedNextStep,
+      reasons: headline.reasonCodes,
+    })),
+  );
+const unfinished: readonly (readonly [string, ReturnType<typeof intentRecord>, Diagnosed])[] = [
+  [
+    'waiting for its first evaluation, which a dead relay delivery also looks like',
+    intentRecord(),
+    { capability: 'CORE_DELIVERY', nextStep: 'INSPECT_CORE_DELIVERY', reasons: ['HANDOFF_NOT_EVALUATED'] },
+  ],
+  [
+    'a broken provider configuration',
+    intentRecord({ facts: factsOf({ attempts: [attempt('UNAVAILABLE', { reason: 'configuration' })] }) }),
+    { capability: 'MESSAGING_ADAPTER', nextStep: 'REPAIR_PROVIDER_CONFIGURATION', reasons: ['configuration'] },
+  ],
+  [
+    'no adapter composed',
+    intentRecord({ facts: factsOf({ attempts: [attempt('NOT_ATTEMPTED', { reason: 'NO_ADAPTER_CONFIGURED' })] }) }),
+    {
+      capability: 'MESSAGING_ADAPTER',
+      nextStep: 'CURRENT_RECOVERY_ELIGIBILITY',
+      reasons: ['NO_ADAPTER_CONFIGURED'],
+    },
+  ],
+  [
+    'a refused call permit',
+    intentRecord({ facts: factsOf({ attempts: [attempt('NOT_ATTEMPTED', { reason: 'CALL_NOT_AUTHORIZED' })] }) }),
+    { capability: 'COMMUNICATIONS', nextStep: 'CURRENT_RECOVERY_ELIGIBILITY', reasons: ['CALL_NOT_AUTHORIZED'] },
+  ],
+  [
+    'a proven provider refusal',
+    intentRecord({ facts: factsOf({ attempts: [attempt('REJECTED', { reason: 'rate_limited' })] }) }),
+    { capability: 'MESSAGING_ADAPTER', nextStep: 'CURRENT_RECOVERY_ELIGIBILITY', reasons: ['rate_limited'] },
+  ],
+  [
+    'a reconciled non-acceptance',
+    intentRecord({
+      facts: factsOf({
+        attempts: [attempt('INDETERMINATE', { reason: 'timeout' })],
+        observations: [observation('NON_ACCEPTANCE_PROVEN', { observed: 3 })],
+      }),
+    }),
+    {
+      capability: 'MESSAGING_ADAPTER',
+      nextStep: 'CURRENT_RECOVERY_ELIGIBILITY',
+      reasons: ['NON_ACCEPTANCE_PROVEN'],
+    },
+  ],
+  [
+    'a message proven malformed',
+    intentRecord({ facts: factsOf({ attempts: [attempt('MESSAGE_INVALID', { reason: 'invalid_format' })] }) }),
+    { capability: 'COMMUNICATIONS', nextStep: 'SOURCE_OWNER_DECIDES', reasons: ['invalid_format'] },
+  ],
+  [
+    'a halted recovery',
+    intentRecord({
+      facts: factsOf({
+        attempts: [attempt('REJECTED', { reason: 'rate_limited' })],
+        recoveries: [recovery({ code: 'RECOVERY_LIMIT_REACHED' })],
+      }),
+    }),
+    { capability: 'COMMUNICATIONS', nextStep: 'SOURCE_OWNER_DECIDES', reasons: ['RECOVERY_LIMIT_REACHED'] },
+  ],
+  [
+    'a recovery held by an owner that could not answer',
+    intentRecord({
+      facts: factsOf({
+        attempts: [attempt('REJECTED', { reason: 'rate_limited' })],
+        recoveries: [recovery({ code: 'PRIVACY_AUTHORITY_UNAVAILABLE', outcome: 'STOPPED' })],
+      }),
+    }),
+    { capability: 'PRIVACY', nextStep: 'CURRENT_GATES_REEVALUATION', reasons: ['PRIVACY_AUTHORITY_UNAVAILABLE'] },
+  ],
+  [
+    'a bounce after acceptance',
+    intentRecord({
+      facts: factsOf({
+        attempts: [attempt('ACCEPTED')],
+        observations: [observation('DELIVERY_FAILED', { failureClass: 'BOUNCED_PERMANENT', observed: 3 })],
+      }),
+    }),
+    { capability: 'MESSAGING_ADAPTER', nextStep: 'SOURCE_OWNER_DECIDES', reasons: ['BOUNCED_PERMANENT'] },
+  ],
+  [
+    'a provider drop, its suppression list among them',
+    intentRecord({
+      facts: factsOf({
+        attempts: [attempt('ACCEPTED')],
+        observations: [observation('DELIVERY_FAILED', { failureClass: 'DROPPED_BY_PROVIDER', observed: 3 })],
+      }),
+    }),
+    { capability: 'MESSAGING_ADAPTER', nextStep: 'SOURCE_OWNER_DECIDES', reasons: ['DROPPED_BY_PROVIDER'] },
+  ],
+  [
+    'a soft bounce the provider may still deliver',
+    intentRecord({
+      facts: factsOf({
+        attempts: [attempt('ACCEPTED')],
+        observations: [observation('DELIVERY_FAILED', { failureClass: 'BOUNCED_TRANSIENT', observed: 3 })],
+      }),
+    }),
+    { capability: 'MESSAGING_ADAPTER', nextStep: 'RECORD_QUALIFIED_EVIDENCE', reasons: ['BOUNCED_TRANSIENT'] },
+  ],
+  [
+    'disputed evidence of an accepted message',
+    intentRecord({
+      facts: factsOf({
+        attempts: [attempt('ACCEPTED')],
+        conflicts: [conflict('DELIVERY_PROVEN', { observed: 4 })],
+        observations: [observation('DELIVERY_PROVEN', { observed: 3 })],
+      }),
+    }),
+    { capability: 'MESSAGING_ADAPTER', nextStep: 'RECORD_QUALIFIED_EVIDENCE', reasons: [] },
+  ],
+  [
+    'a message the decision never made sendable',
+    intentRecord({
+      decisionReason: 'CZECH_REVISION_UNAVAILABLE',
+      facts: factsOf({ intentStatus: 'NOT_SENT', reason: 'CZECH_REVISION_UNAVAILABLE' }),
+    }),
+    { capability: 'COMMUNICATIONS', nextStep: 'SOURCE_OWNER_DECIDES', reasons: ['CZECH_REVISION_UNAVAILABLE'] },
+  ],
+];
+const stoppedBy: readonly (readonly [string, boolean, string])[] = [
+  ['PRIVACY_NOT_ALLOWED', true, 'PRIVACY'],
+  ['SOURCE_PROTECTED', true, 'PRIVACY'],
+  ['PRIVACY_INDETERMINATE', false, 'PRIVACY'],
+  ['SOURCE_EXPIRED', true, 'SOURCE_OWNER'],
+  ['PROTECTED_RELEASE_UNAVAILABLE', false, 'SOURCE_OWNER'],
+  ['RECIPIENT_AUTHORITY_UNAVAILABLE', false, 'RECIPIENT_OWNER'],
+  ['RECIPIENT_INVALID', true, 'RECIPIENT_OWNER'],
+  ['DOCUMENT_OWNER_UNAVAILABLE', false, 'DOCUMENT_OWNER'],
+  ['DOCUMENT_NOT_APPROVED_FOR_TYPE', true, 'COMMUNICATIONS'],
+  ['PROVIDER_SUPPRESSED', true, 'MESSAGING_ADAPTER'],
+  ['TYPE_RULE_CHANGED', true, 'COMMUNICATIONS'],
+];
+
+describe('Every unfinished message names why, who owns that and the one permitted next step (#1672, #1660)', () => {
+  it.effect.each(unfinished)('names them for %s', ([, intent, expected]) =>
+    Effect.gen(function* named() {
+      expect(yield* diagnosisShown(intent)).toEqual(expected);
+    }),
+  );
+
+  it.effect.each(stoppedBy)('names the owner of the stop %s', ([code, proven, capability]) =>
+    Effect.gen(function* stoppedOwner() {
+      const intent = intentRecord({ facts: factsOf({ stops: [stop({ proven, reasonCodes: [code] })] }) });
+      expect(yield* diagnosisShown(intent)).toEqual({
+        capability,
+        nextStep: proven ? 'SOURCE_OWNER_DECIDES' : 'CURRENT_GATES_REEVALUATION',
+        reasons: [code],
+      });
+    }),
+  );
+
+  it.effect('names nothing for a message the provider accepted or delivered', () =>
+    Effect.gen(function* settled() {
+      for (const facts of [
+        factsOf({ attempts: [attempt('ACCEPTED')] }),
+        factsOf({ attempts: [attempt('ACCEPTED')], observations: [observation('DELIVERY_PROVEN', { observed: 3 })] }),
+      ]) {
+        const shown = encodeItem(yield* project(withMask, intentRecord({ facts })));
+        expect(shown.headline).not.toHaveProperty('responsibleCapability');
+        expect(shown.headline).not.toHaveProperty('permittedNextStep');
+        expect(shown.headline.reasonCodes).toEqual([]);
+      }
+    }),
+  );
+
+  it.effect('tells a provider drop apart from a permanent bounce in the last observation of the attempt', () =>
+    Effect.gen(function* failureClass() {
+      const dropped = intentRecord({
+        facts: factsOf({
+          attempts: [attempt('ACCEPTED')],
+          observations: [observation('DELIVERY_FAILED', { failureClass: 'DROPPED_BY_PROVIDER', observed: 3 })],
+        }),
+      });
+      const item = yield* projectMessageHistoryItem(requestRecord([dropped]), dropped, {
+        includeEndpointMask: false,
+        includeProviderCorrelation: true,
+      });
+      expect(item.providerCorrelation?.[0]?.lastObservation?.failureClass).toBe('DROPPED_BY_PROVIDER');
+    }),
+  );
+
+  it('takes the backlog filter as the published attention values only', () => {
+    const decodeRequest = Schema.decodeUnknownSync(Schema.toEncoded(MessageHistoryListRequestFieldsSchema), strict);
+    expect(decodeRequest({ attention: ['IN_PROGRESS', 'UNKNOWN'] })).toEqual({
+      attention: ['IN_PROGRESS', 'UNKNOWN'],
+    });
+    expect(() => decodeRequest({ attention: [] })).toThrow();
+    expect(() => decodeRequest({ attention: ['DEAD'] })).toThrow();
+  });
 });

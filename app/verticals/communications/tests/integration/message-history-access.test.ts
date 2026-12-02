@@ -781,9 +781,123 @@ describe('Operational diagnostics are the same safe history (#1672, #1660)', () 
         status: 'INDETERMINATE',
       });
       expect(byId.get(stopped)).toMatchObject({ reasonCodes: ['PRIVACY_NOT_ALLOWED'], status: 'SUPPRESSED' });
-      expect(byId.get(dropped)).toMatchObject({ providerAccepted: true, reasonCodes: [], status: 'FAILED' });
-      expect(byId.get(stopped)).not.toHaveProperty('responsibleCapability');
-      expect(byId.get(dropped)).not.toHaveProperty('responsibleCapability');
+      expect(byId.get(dropped)).toMatchObject({
+        permittedNextStep: 'SOURCE_OWNER_DECIDES',
+        providerAccepted: true,
+        reasonCodes: ['DROPPED_BY_PROVIDER'],
+        responsibleCapability: 'MESSAGING_ADAPTER',
+        status: 'FAILED',
+      });
+      expect(byId.get(stopped)).toMatchObject({
+        permittedNextStep: 'SOURCE_OWNER_DECIDES',
+        responsibleCapability: 'PRIVACY',
+      });
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+});
+
+describe('The history list is the backlog of its exact scope (#1672, #1660)', () => {
+  it.live(
+    'lists only the waiting and unresolved messages, with their reason, owner, age and next step, and writes nothing',
+    () =>
+      Effect.gen(function* backlog() {
+        const { client, world } = yield* setup();
+        // oldest first, so the finished messages are the NEWEST rows a filtered page has to step over
+        const waiting = yield* submitOne(world, { occurrenceId: 'waiting' });
+        const unknown = yield* submitOne(world, { occurrenceId: 'unknown' });
+        yield* stepWith(world, handoffDouble(providerAnswers.timeout), unknown);
+        const stopped = yield* submitOne(world, { occurrenceId: 'privacy', recipient: 'customer-2' });
+        world.privacy.answers.set('customer-2', privacyNotAllowed());
+        yield* stepWith(world, handoffDouble(providerAnswers.accepted), stopped);
+        const accepted = yield* submitOne(world, { occurrenceId: 'accepted' });
+        const handoff = handoffDouble(providerAnswers.accepted);
+        yield* stepWith(world, handoff, accepted);
+        const before = JSON.stringify(yield* historyRows(world));
+        const reads = yield* readsOf(client, world);
+        const visibility = visibleToAll();
+
+        const open = yield* reads
+          .list({ attention: ['IN_PROGRESS', 'NEEDS_RECONCILIATION', 'NEEDS_REEVALUATION', 'UNKNOWN'] })
+          .pipe(Effect.provide(visibility.layer));
+        expect(open.nextCursor).toBeUndefined();
+        expect(open.items.map(({ headline, intentId }) => [intentId, headline])).toMatchObject([
+          [
+            unknown,
+            {
+              attention: 'UNKNOWN',
+              permittedNextStep: 'RECORD_QUALIFIED_EVIDENCE',
+              responsibleCapability: 'MESSAGING_ADAPTER',
+            },
+          ],
+          [
+            waiting,
+            {
+              attention: 'IN_PROGRESS',
+              permittedNextStep: 'INSPECT_CORE_DELIVERY',
+              reasonCodes: ['HANDOFF_NOT_EVALUATED'],
+              responsibleCapability: 'CORE_DELIVERY',
+            },
+          ],
+        ]);
+        expect(
+          open.items.every(({ decidedAt, lastEventAt }) => decidedAt !== undefined && lastEventAt !== undefined),
+        ).toBe(true);
+
+        const failed = yield* reads.list({ attention: ['FAILURE'] }).pipe(Effect.provide(visibility.layer));
+        expect(failed.items).toMatchObject([
+          {
+            headline: {
+              permittedNextStep: 'SOURCE_OWNER_DECIDES',
+              reasonCodes: ['PRIVACY_NOT_ALLOWED'],
+              responsibleCapability: 'PRIVACY',
+            },
+            intentId: stopped,
+          },
+        ]);
+
+        // a page is bounded by the rows it scanned: following the cursor reaches every waiting row exactly once
+        const seen: string[] = [];
+        let page = yield* reads
+          .list({ attention: ['IN_PROGRESS', 'UNKNOWN'], limit: 1 })
+          .pipe(Effect.provide(visibility.layer));
+        seen.push(...idsOf(page));
+        while (page.nextCursor !== undefined) {
+          page = yield* reads
+            .list({ attention: ['IN_PROGRESS', 'UNKNOWN'], cursor: yield* cursorOf(page), limit: 1 })
+            .pipe(Effect.provide(visibility.layer));
+          seen.push(...idsOf(page));
+        }
+        expect(seen).toEqual([unknown, waiting]);
+
+        expect(JSON.stringify([open, failed])).not.toMatch(ADDRESS_LIKE);
+        expect(handoff.calls).toHaveLength(1);
+        expect(JSON.stringify(yield* historyRows(world))).toBe(before);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('shows another Tenant nothing of the backlog and refuses it without the list permission', () =>
+    Effect.gen(function* foreignBacklog() {
+      const { client, world } = yield* setup();
+      const waiting = yield* submitOne(world, { occurrenceId: 'waiting' });
+      const unknown = yield* submitOne(world, { occurrenceId: 'unknown' });
+      yield* stepWith(world, handoffDouble(providerAnswers.timeout), unknown);
+      const other = yield* intakeWorld(yield* makeRuntimeDatabase(), { recipients: RECIPIENTS });
+      const visibility = visibleToAll();
+      const foreign = yield* readsOf(client, other);
+
+      const page = yield* foreign
+        .list({ attention: ['IN_PROGRESS', 'UNKNOWN'] })
+        .pipe(Effect.provide(visibility.layer));
+      expect(page.items).toEqual([]);
+      expect(page.nextCursor).toBeUndefined();
+      expect(JSON.stringify(page)).not.toContain(waiting);
+      expect(yield* failureOf(foreign.detail({ intentId: unknown }).pipe(Effect.provide(visibility.layer)))).toBe(
+        'ReadHandlerNotFound',
+      );
+      const unpermitted = yield* readsOf(client, world, { access: {} });
+      expect(
+        yield* failureOf(unpermitted.list({ attention: ['UNKNOWN'] }).pipe(Effect.provide(visibility.layer))),
+      ).toBe('ReadPermissionDenied');
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 });

@@ -2,7 +2,8 @@ import type { CommunicationRequestScope } from '@app/communications-contracts/co
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { ReadHandlerExecutionError, ReadHandlerNotFound, ReadHandlerUnavailable } from '@app/core-runtime';
 import type { ListAccessPredicate } from '@app/core-runtime/access/decision/list-access';
-import { and, desc, eq, or, sql } from 'drizzle-orm';
+import { and, desc, eq, exists, ne, notExists, notInArray, or, sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
 import { Array as EffectArray, DateTime, Effect, Option, Order, Schema } from 'effect';
 
 import { CommunicationRequestIdSchema, MessageIntentIdSchema } from '../../shared/communication-intake.ts';
@@ -17,7 +18,14 @@ import { MessageHistoryDetailByRequestSchema } from '../../shared/apis/message-h
 import type { MessageHistoryDetailRequest } from '../../shared/apis/message-history-detail.ts';
 import type { MessageHistoryListRequest } from '../../shared/apis/message-history-list.ts';
 import type { TemplateUseAudit } from '../../shared/template-revision.ts';
-import { communicationDecisions, communicationRequests, messageIntents } from '../database/schema.ts';
+import {
+  communicationDecisions,
+  communicationRequests,
+  deliveryAttempts,
+  messageIntents,
+  providerObservationConflicts,
+  providerObservations,
+} from '../database/schema.ts';
 import { scopeDemandsSourceVisibility, SourceScopeVisibility } from '../domain/access/source-visibility.ts';
 import type { SourceScopeVisibilityUnavailable } from '../domain/access/source-visibility-errors.ts';
 import { exactScopeOf } from '../domain/access/exact-scope.ts';
@@ -150,6 +158,67 @@ const cursorOf = ({ at, id, kind }: PageRow): MessageHistoryCursor =>
     ? { createdAt: at, intentId: MessageIntentIdSchema.make(id) }
     : { createdAt: at, requestId: CommunicationRequestIdSchema.make(id) };
 
+/**
+ * Every message except those the store itself proves finished with nothing to report: at least one attempt, every attempt
+ * answered ACCEPTED, no evidence but acceptance or delivery and no conflict, so their `attention` can only be NO_FAILURE.
+ */
+const notCleanlyAccepted = (transaction: ScopedTransactionExecutor) => {
+  const one = { one: sql`1` };
+  const attempts = (condition?: SQL) =>
+    transaction
+      .select(one)
+      .from(deliveryAttempts)
+      .where(
+        and(
+          eq(deliveryAttempts.tenantId, messageIntents.tenantId),
+          eq(deliveryAttempts.intentId, messageIntents.intentId),
+          condition,
+        ),
+      );
+  const otherEvidence = transaction
+    .select(one)
+    .from(providerObservations)
+    .where(
+      and(
+        eq(providerObservations.tenantId, messageIntents.tenantId),
+        eq(providerObservations.intentId, messageIntents.intentId),
+        notInArray(providerObservations.kind, ['ACCEPTANCE_PROVEN', 'DELIVERY_PROVEN']),
+      ),
+    );
+  const conflicts = transaction
+    .select(one)
+    .from(providerObservationConflicts)
+    .where(
+      and(
+        eq(providerObservationConflicts.tenantId, messageIntents.tenantId),
+        eq(providerObservationConflicts.intentId, messageIntents.intentId),
+      ),
+    );
+  return or(
+    notExists(attempts()),
+    exists(attempts(ne(deliveryAttempts.state, 'ACCEPTED'))),
+    exists(otherEvidence),
+    exists(conflicts),
+  );
+};
+
+/**
+ * Which messages of the scope can carry one of the asked `attention` values (#1672). It only leaves out rows that provably
+ * cannot; the headline of every remaining row is derived by the one derivation and compared after the projection. This is a
+ * business filter over rows the caller may all read, never an access filter.
+ */
+const backlogCandidates = (
+  transaction: ScopedTransactionExecutor,
+  attention: ReadonlySet<MessageHistoryItem['headline']['attention']> | undefined,
+) =>
+  attention === undefined || attention.has('NO_FAILURE')
+    ? undefined
+    : and(
+        // a message the decision itself stopped is always a failure
+        attention.has('FAILURE') ? undefined : eq(messageIntents.status, 'PENDING_HANDOFF'),
+        notCleanlyAccepted(transaction),
+      );
+
 const projectItem = (request: RequestHistoryRecord, intent: IntentHistoryRecord, options: ProjectionOptions) =>
   projectMessageHistoryItem(request, intent, options).pipe(Effect.mapError(unavailable));
 
@@ -230,6 +299,7 @@ export const messageHistoryReadService = Effect.fn('Communications.messageHistor
       return yield* notFound();
     }
     const key = scopeKey(exact);
+    const attention = input.attention === undefined ? undefined : new Set(input.attention);
     const requestFilters = and(
       eq(communicationRequests.scopeKey, key),
       input.sourceModule === undefined ? undefined : eq(communicationRequests.sourceModule, input.sourceModule),
@@ -254,6 +324,7 @@ export const messageHistoryReadService = Effect.fn('Communications.messageHistor
         and(
           eq(messageIntents.tenantId, tenantId),
           requestFilters,
+          backlogCandidates(transaction, attention),
           cursorPredicate(input.cursor, messageIntents.createdAt, messageIntents.intentId),
         ),
       )
@@ -281,7 +352,8 @@ export const messageHistoryReadService = Effect.fn('Communications.messageHistor
       .orderBy(desc(communicationDecisions.decidedAt), desc(communicationDecisions.requestId))
       .limit(limit + 1);
     const { decisionRows, messageRows } = yield* Effect.all(
-      { decisionRows: decisionQuery, messageRows: messageQuery },
+      // a request-level row has no attention, so the backlog never lists one
+      { decisionRows: attention === undefined ? decisionQuery : Effect.succeed([]), messageRows: messageQuery },
       { concurrency: 1 },
     ).pipe(Effect.mapError(unavailable));
     const merged = EffectArray.sort(
@@ -307,7 +379,11 @@ export const messageHistoryReadService = Effect.fn('Communications.messageHistor
     // one bounded set of statements for the whole page, never one per row
     const records = yield* loadRequestHistories(transaction, tenantId, requestIds).pipe(Effect.mapError(unavailable));
     const rows = yield* Effect.forEach(page, (row) => projectPageRow(records, key, row, options), { concurrency: 1 });
-    const items = rows.flatMap((row) => (row.kind === 'message' ? [row.item] : []));
+    const items = rows.flatMap((row) =>
+      row.kind === 'message' && (attention === undefined || attention.has(row.item.headline.attention))
+        ? [row.item]
+        : [],
+    );
     const requests = rows.flatMap((row) => (row.kind === 'request' ? [row.item] : []));
     const last = page.at(-1);
     return {

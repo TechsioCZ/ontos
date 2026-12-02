@@ -1,5 +1,9 @@
 import { CommunicationResourceRefSchema } from '@app/communications-contracts/communication-request';
-import { ProviderKeySchema, ProviderRefSchema } from '@app/communications-contracts/message-handoff';
+import {
+  FailureClassSchema,
+  ProviderKeySchema,
+  ProviderRefSchema,
+} from '@app/communications-contracts/message-handoff';
 import { ProviderBindingSchema } from '@app/communications-contracts/prepared-submission';
 import { OntosModuleIdSchema } from '@app/core-runtime/modules/manifest';
 import { LegalEntityRefSchema } from '@app/core-runtime/resources/legal-entity';
@@ -41,12 +45,48 @@ export const MESSAGE_HISTORY_MAX_PAGE_SIZE = 50;
  */
 export const EFFECT_UNKNOWN_REASON_CODE = 'EFFECT_UNKNOWN_RECONCILIATION_REQUIRED';
 export const RECONCILIATION_CAPABILITY = 'MESSAGING_ADAPTER';
-const ResponsibleCapabilitySchema = Schema.Literal(RECONCILIATION_CAPABILITY);
+const ReconciliationCapabilitySchema = Schema.Literal(RECONCILIATION_CAPABILITY);
 /**
  * The ONE next step permitted on such a message (#1660 AC2): that capability records further qualified evidence about the
  * original attempt. The value is closed and grants nothing: no send, no resend and no manual outcome can be named by it.
  */
 export const UNRESOLVED_PERMITTED_NEXT_STEP = 'RECORD_QUALIFIED_EVIDENCE';
+
+/**
+ * The capability that owns the reason of an unfinished message (#1672), named after the existing owner of the gate, fact or
+ * work behind it. It is derived on every Read, is not a business state and assigns no authority.
+ */
+export const ResponsibleCapabilitySchema = Schema.Literals([
+  'COMMUNICATIONS',
+  'CORE_DELIVERY',
+  'DOCUMENT_OWNER',
+  RECONCILIATION_CAPABILITY,
+  'PRIVACY',
+  'RECIPIENT_OWNER',
+  'SOURCE_OWNER',
+]);
+export type ResponsibleCapability = typeof ResponsibleCapabilitySchema.Type;
+
+/**
+ * The ONE next step an existing owner procedure permits on an unfinished message (#1672, #1660). It grants nothing and no value
+ * names a send, a resend or a manual outcome:
+ * - RECORD_QUALIFIED_EVIDENCE: further qualified evidence about the original attempt;
+ * - CURRENT_GATES_REEVALUATION: only a new evaluation of every Current gate may continue a message that is held unproven;
+ * - CURRENT_RECOVERY_ELIGIBILITY: nothing left or the provider provably did not take it; only Communications recovery (#1403)
+ *   may allow another attempt;
+ * - SOURCE_OWNER_DECIDES: final for this message; the source workflow decides what follows;
+ * - REPAIR_PROVIDER_CONFIGURATION: no request was possible; repair the configuration, which by itself sends nothing;
+ * - INSPECT_CORE_DELIVERY: no evaluation is recorded; Core owns whether its delivery waits or is dead.
+ */
+export const PermittedNextStepSchema = Schema.Literals([
+  UNRESOLVED_PERMITTED_NEXT_STEP,
+  'CURRENT_GATES_REEVALUATION',
+  'CURRENT_RECOVERY_ELIGIBILITY',
+  'INSPECT_CORE_DELIVERY',
+  'REPAIR_PROVIDER_CONFIGURATION',
+  'SOURCE_OWNER_DECIDES',
+]);
+export type PermittedNextStep = typeof PermittedNextStepSchema.Type;
 
 /** Closed marker every returned template pin carries: the revision is a preview, not proof of the sent text. */
 export const TEMPLATE_PREVIEW_MARKER = 'TEMPLATE_PREVIEW_NOT_EXACT_SENT_EMAIL';
@@ -153,12 +193,16 @@ export const MessageHistoryHeadlineSchema = Schema.Struct({
   contradictory: Schema.Boolean,
   deliveryProven: Schema.Boolean,
   needsReconciliation: Schema.Boolean,
-  /** Present exactly while the effect is unresolved. */
-  permittedNextStep: Schema.optionalKey(Schema.Literal(UNRESOLVED_PERMITTED_NEXT_STEP)),
+  /** Present on every message that is not accepted or delivered without dispute (`attention` other than NO_FAILURE). */
+  permittedNextStep: Schema.optionalKey(PermittedNextStepSchema),
   providerAccepted: Schema.Boolean,
-  /** Closed reasons of a suppression or of a held or stopped handoff, in the order they were recorded. */
+  /**
+   * Closed reasons of a suppression, of a held or stopped handoff, of an answer or bounce that left the message unfinished
+   * (a provider drop, its suppression list among them, is `DROPPED_BY_PROVIDER`), in the order they were recorded.
+   * `HANDOFF_NOT_EVALUATED` means no evaluation is recorded at all.
+   */
   reasonCodes: Schema.Array(ClosedCodeSchema),
-  /** Present exactly while the effect is unresolved (`EFFECT_UNKNOWN_REASON_CODE` is then among the reasons). */
+  /** Present together with `permittedNextStep`. */
   responsibleCapability: Schema.optionalKey(ResponsibleCapabilitySchema),
   status: HistoryStatusSchema,
 });
@@ -236,6 +280,7 @@ const MessageHistoryProviderCorrelationSchema = Schema.Struct({
   environment: Schema.optionalKey(ProviderBindingSchema.fields.environment),
   lastObservation: Schema.optionalKey(
     Schema.Struct({
+      failureClass: Schema.optionalKey(FailureClassSchema),
       kind: TimelineObservationKindSchema,
       observedAt: Schema.DateTimeUtcFromString,
       recordedAt: Schema.DateTimeUtcFromString,
@@ -243,7 +288,7 @@ const MessageHistoryProviderCorrelationSchema = Schema.Struct({
   ),
   providerKey: Schema.optionalKey(ProviderKeySchema),
   providerRef: Schema.optionalKey(ProviderRefSchema),
-  responsibleCapability: Schema.optionalKey(ResponsibleCapabilitySchema),
+  responsibleCapability: Schema.optionalKey(ReconciliationCapabilitySchema),
   unresolvedReason: Schema.optionalKey(Schema.Literal(EFFECT_UNKNOWN_REASON_CODE)),
 });
 
@@ -348,6 +393,12 @@ export const MessageHistoryCursorSchema = Schema.Union([
 export type MessageHistoryCursor = typeof MessageHistoryCursorSchema.Type;
 
 export const MessageHistoryListRequestFieldsSchema = Schema.Struct({
+  /**
+   * The backlog filter (#1672): only messages whose headline `attention` is one of these. Request-level rows have no attention
+   * and are left out. The page is bounded by `limit` rows SCANNED, so it may hold fewer, even none, and still have a
+   * `nextCursor`; follow it to the end.
+   */
+  attention: Schema.optionalKey(Schema.NonEmptyArray(MessageAttentionSchema)),
   cursor: Schema.optionalKey(MessageHistoryCursorSchema),
   limit: Schema.optionalKey(
     Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(MESSAGE_HISTORY_MAX_PAGE_SIZE)),
