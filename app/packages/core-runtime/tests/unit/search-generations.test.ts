@@ -296,6 +296,136 @@ it.effect('unknown inventory count can stage over ten thousand documents without
   }),
 );
 
+it.effect('paged lexical search matches whole tokens and phrase alternatives without using denied text', () =>
+  Effect.gen(function* verifyLexicalPage() {
+    const store = makeInMemoryCoreSearchProjectionStore([registration]);
+    const runtime = yield* createCoreSearchQueryRuntime.pipe(Effect.provideService(CoreSearchProjectionStore, store));
+    yield* store.rebuildGeneration(begin, worker());
+    const progress = yield* store.rebuildGeneration(
+      {
+        ...unit,
+        documents: [
+          { ...document('exact', 'Červená růže'), sourceRevision: '14' },
+          { ...document('other-exact', 'Žlutá rose'), facets: [{ key: 'test.colour', values: ['yellow'] }] },
+          document('substring', 'Červená růženec'),
+        ],
+        generationKey,
+        kind: 'stage',
+        page: 0,
+      },
+      worker(),
+    );
+    yield* store.rebuildGeneration(
+      {
+        ...unit,
+        coverage: proof(progress),
+        expectedActiveRevision: '0',
+        expectedDigest: progress.digest,
+        expectedDocumentCount: 3,
+        expectedInvalidationRevision: '0',
+        generationKey,
+        kind: 'activate',
+      },
+      worker(),
+    );
+    const request = {
+      countFacets: [{ key: 'test.colour', value: 'yellow' }],
+      lexicalSlots: [
+        { alternatives: [{ kind: 'token', text: 'public' }], id: 'public' },
+        {
+          alternatives: [
+            { kind: 'token', text: 'rose' },
+            { kind: 'phrase', text: 'cervena ruze' },
+          ],
+          id: 'flower',
+        },
+      ],
+      pageSize: 1,
+      query: { ...query, query: 'public rose' },
+    };
+    const result = yield* runtime.searchPage(request, scope);
+    expect(result.total).toBe(2);
+    expect(result.hits.map(({ ref }) => ref.resourceId)).toEqual(['exact']);
+    expect(result.facetCounts).toEqual([{ count: 1, key: 'test.colour', value: 'yellow' }]);
+    const next = yield* runtime.searchPage({ ...request, after: result.next }, scope);
+    expect(next.hits.map(({ ref }) => ref.resourceId)).toEqual(['other-exact']);
+    expect(next.facetCounts).toEqual(result.facetCounts);
+    const changed = yield* Effect.flip(
+      runtime.searchPage(
+        {
+          ...request,
+          after: result.next,
+          countFacets: [{ key: 'test.colour', value: 'red' }],
+        },
+        scope,
+      ),
+    );
+    expect(Predicate.isTagged(changed, 'CoreSearchProjectionInvalid')).toBe(true);
+    const hidden = yield* runtime.searchPage(request, scope, { hiddenTextFields: ['title'] });
+    expect(hidden.total).toBe(0);
+    expect(hidden.facetCounts).toEqual([{ count: 0, key: 'test.colour', value: 'yellow' }]);
+    const titleOnly = {
+      lexicalSlots: [{ alternatives: [{ kind: 'token', text: 'ruze' }], id: 'flower' }],
+      pageSize: 1,
+      query: { ...query, query: 'ruze' },
+    };
+    const titleEvidence = [{ resourceId: 'exact', sourceRevision: '14', title: 'Červená růže' }];
+    const requiredStore = makeInMemoryCoreSearchProjectionStore([{ ...registration, requiresTitleEvidence: true }]);
+    const requiredRuntime = yield* createCoreSearchQueryRuntime.pipe(
+      Effect.provideService(CoreSearchProjectionStore, requiredStore),
+    );
+    const writerContext = worker();
+    expect((yield* requiredStore.readGenerationForWorker(unit, writerContext)).activeRevision).toBe('0');
+    const copiedContext = yield* Effect.flip(requiredStore.readGenerationForWorker(unit, { ...writerContext }));
+    expect(Predicate.isTagged(copiedContext, 'CoreSearchProjectionInvalid')).toBe(true);
+    yield* requiredStore.rebuildGeneration(begin, writerContext);
+    const staged = yield* requiredStore.rebuildGeneration(
+      {
+        ...unit,
+        documents: [{ ...document('exact', 'Červená růže'), sourceRevision: '14' }],
+        generationKey,
+        kind: 'stage',
+        page: 0,
+      },
+      writerContext,
+    );
+    yield* requiredStore.rebuildGeneration(
+      {
+        ...unit,
+        coverage: proof(staged),
+        expectedActiveRevision: '0',
+        expectedDigest: staged.digest,
+        expectedDocumentCount: 1,
+        expectedInvalidationRevision: '0',
+        generationKey,
+        kind: 'activate',
+      },
+      writerContext,
+    );
+    const noEvidence = yield* Effect.flip(requiredRuntime.searchPage(titleOnly, scope));
+    expect(Predicate.isTagged(noEvidence, 'CoreSearchProjectionUnavailable')).toBe(true);
+    const legacy = yield* Effect.flip(requiredRuntime.search(titleOnly.query, scope));
+    expect(Predicate.isTagged(legacy, 'CoreSearchProjectionUnavailable')).toBe(true);
+    expect((yield* requiredRuntime.searchPage(titleOnly, scope, { titleEvidence })).total).toBe(1);
+    const admitted = yield* runtime.searchPage(titleOnly, scope, { titleEvidence });
+    expect(admitted.total).toBe(1);
+    expect(admitted.hits.map(({ ref, sourceRevision }) => [ref.resourceId, sourceRevision])).toEqual([['exact', '14']]);
+    expect(
+      (yield* runtime.searchPage(
+        { ...titleOnly, lexicalSlots: [{ alternatives: [{ kind: 'token', text: 'public' }], id: 'body' }] },
+        scope,
+        { titleEvidence },
+      )).total,
+    ).toBe(0);
+    const stale = yield* Effect.flip(
+      runtime.searchPage(titleOnly, scope, {
+        titleEvidence: [{ resourceId: 'exact', sourceRevision: '15', title: 'Červená růže' }],
+      }),
+    );
+    expect(Predicate.isTagged(stale, 'CoreSearchProjectionUnavailable')).toBe(true);
+  }),
+);
+
 it.effect('failed changes leave durable invalidations and late coverage cannot clear newer changes', () =>
   Effect.gen(function* verifySearchGenerationScenario3() {
     const store = makeInMemoryCoreSearchProjectionStore([registration]);

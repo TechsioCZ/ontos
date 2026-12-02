@@ -10,6 +10,7 @@ import type {
   LexicalRequestInput,
   LexicalScope,
   LexiconRule,
+  LexicalSlot,
   MorphologyIdentity,
 } from './contracts.ts';
 import { tokenizeLexicalText } from './text.ts';
@@ -134,11 +135,14 @@ const sourceEnds = (
   return [...ends];
 };
 
-const compileOriginalSlots = (request: LexicalRequest) =>
+const compileOriginalSlots = (slots: readonly LexicalSlot[]) =>
   Result.gen(function* compileOriginalSlotGraph() {
+    if (new Set(slots.map(({ id }) => id)).size !== slots.length) {
+      return yield* Result.fail(new LexicalInvalid({ code: 'slots' }));
+    }
     const edges: LexicalEdge[] = [];
     const originals: (readonly (readonly LexicalToken[])[])[] = [];
-    for (const [index, slot] of request.slots.entries()) {
+    for (const [index, slot] of slots.entries()) {
       const alternatives: (readonly LexicalToken[])[] = [];
       for (const alternative of slot.alternatives) {
         const tokens = yield* phraseTokens(alternative.text, 'slots');
@@ -152,6 +156,10 @@ const compileOriginalSlots = (request: LexicalRequest) =>
     }
     return { edges, originals };
   });
+
+/** Exact projection queries use the same validated original phrase/token edges. */
+export const compileExactLexicalSlots = (slots: readonly LexicalSlot[]) =>
+  compileOriginalSlots(slots).pipe(Result.map(({ originals }) => originals));
 
 const compileSynonymEdges = (
   request: LexicalRequest,
@@ -204,9 +212,6 @@ const compileSynonymEdges = (
 
 const compileLexicalQuery = (request: LexicalRequest) =>
   Result.gen(function* compileLexicalGraph() {
-    if (new Set(request.slots.map(({ id }) => id)).size !== request.slots.length) {
-      return yield* Result.fail(new LexicalInvalid({ code: 'slots' }));
-    }
     const typoExceptions = new Set<string>();
     if (request.policy.typo.kind === 'enabled') {
       for (const exception of request.policy.typo.exceptions) {
@@ -217,7 +222,7 @@ const compileLexicalQuery = (request: LexicalRequest) =>
         typoExceptions.add(tokens[0].normalized);
       }
     }
-    const { edges: originalEdges, originals } = yield* compileOriginalSlots(request);
+    const { edges: originalEdges, originals } = yield* compileOriginalSlots(request.slots);
     const edges = request.policy.synonyms
       ? yield* compileSynonymEdges(request, originals, originalEdges)
       : originalEdges;

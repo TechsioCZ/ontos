@@ -337,7 +337,7 @@ it.layer(NodeCrypto.layer, {
         const progress = yield* store.rebuildGeneration(
           {
             ...unit,
-            documents: [document('last-match', 'ZZZ exact match')],
+            documents: [{ ...document('last-match', 'ZZZ exact match'), sourceRevision: '14' }],
             generationKey,
             kind: 'stage',
             page: 0,
@@ -368,7 +368,7 @@ it.layer(NodeCrypto.layer, {
       (tenant_id, source_module_key, source_resource_type, source_resource_id, writer_module_key, projection_key, slice_key, generation_key,
        title, body_text, facets_json, projection_version)
       select $1, $2, $3, 'noise-' || n::text, $4, $5, $6, $7, 'AAA unrelated', 'unrelated',
-        '{"schemaVersion":"1","archived":false,"facets":[],"metadata":[],"sourceSearchableText":["unrelated"],"normalizedText":{"title":"aaa unrelated","searchableText":["unrelated"],"temporalSearchableText":[],"aliases":[]}}'::jsonb, 1
+        '{"schemaVersion":"1","archived":false,"facets":[],"metadata":[],"sourceSearchableText":["unrelated"],"normalizedText":{"title":"aaa unrelated","searchableText":["unrelated"],"temporalSearchableText":[],"aliases":[]},"lexicalTextV1":{"title":" 616161 756e72656c61746564 ","searchableText":[" 756e72656c61746564 "],"temporalSearchableText":[],"aliases":[]}}'::jsonb, 1
       from generate_series(1,15000) as n`,
           [
             unit.tenantId,
@@ -407,6 +407,72 @@ it.layer(NodeCrypto.layer, {
           scope,
         );
         expect(browse.total).toBe(15_001);
+        const lexicalRequest = {
+          countFacets: [{ key: 'test.colour', value: 'blue' }],
+          lexicalSlots: [
+            {
+              alternatives: [
+                { kind: 'token', text: 'exact' },
+                { kind: 'token', text: 'aaa' },
+              ],
+              id: 'label',
+            },
+            {
+              alternatives: [
+                { kind: 'token', text: 'unrelated' },
+                { kind: 'token', text: 'SKU-ONLY-15000' },
+              ],
+              id: 'body',
+            },
+          ],
+          pageSize: 1,
+          query: { ...query, query: 'exact unrelated' },
+        };
+        const lexical = yield* runtime.searchPage(lexicalRequest, scope);
+        expect(lexical.total).toBe(15_001);
+        expect(lexical.hits.map(({ ref }) => ref.resourceId)).toEqual(['noise-1']);
+        expect(lexical.facetCounts).toEqual([{ count: 1, key: 'test.colour', value: 'blue' }]);
+        expect(lexical.next).toBeDefined();
+        const nextLexical = yield* runtime.searchPage({ ...lexicalRequest, after: lexical.next }, scope);
+        expect(nextLexical.total).toBe(15_001);
+        expect(nextLexical.facetCounts).toEqual(lexical.facetCounts);
+        expect(nextLexical.hits.map(({ ref }) => ref.resourceId)).toEqual(['noise-10']);
+        expect((yield* runtime.searchPage(lexicalRequest, scope, { hiddenTextFields: ['title'] })).total).toBe(0);
+        const titleRequest = {
+          lexicalSlots: [{ alternatives: [{ kind: 'token', text: 'exact' }], id: 'label' }],
+          pageSize: 1,
+          query: { ...query, query: 'exact' },
+        };
+        const titleEvidence = [{ resourceId: 'last-match', sourceRevision: '14', title: 'ZZZ exact match' }];
+        const titleOnly = yield* runtime.searchPage(titleRequest, scope, { titleEvidence });
+        expect(titleOnly.total).toBe(1);
+        expect(titleOnly.hits.map(({ ref, sourceRevision }) => [ref.resourceId, sourceRevision])).toEqual([
+          ['last-match', '14'],
+        ]);
+        const requiredStore = makePostgresCoreSearchProjectionStore({ executor }, [
+          { ...registration, requiresTitleEvidence: true },
+        ]);
+        const requiredRuntime = yield* createCoreSearchQueryRuntime.pipe(
+          Effect.provideService(CoreSearchProjectionStore, requiredStore),
+        );
+        expect((yield* requiredStore.readGenerationForWorker(unit, context)).activeGenerationKey).toBe(generationKey);
+        const copiedContext = yield* Effect.flip(requiredStore.readGenerationForWorker(unit, { ...context }));
+        expect(Predicate.isTagged(copiedContext, 'CoreSearchProjectionInvalid')).toBe(true);
+        const noTitleEvidence = yield* Effect.flip(requiredRuntime.searchPage(titleRequest, scope));
+        expect(Predicate.isTagged(noTitleEvidence, 'CoreSearchProjectionUnavailable')).toBe(true);
+        expect((yield* requiredRuntime.searchPage(titleRequest, scope, { titleEvidence })).total).toBe(1);
+        const staleTitle = yield* Effect.flip(
+          runtime.searchPage(titleRequest, scope, {
+            titleEvidence: [{ resourceId: 'last-match', sourceRevision: '15', title: 'ZZZ exact match' }],
+          }),
+        );
+        expect(Predicate.isTagged(staleTitle, 'CoreSearchProjectionUnavailable')).toBe(true);
+        yield* admin.unsafe(
+          "update core.search_index_entries set facets_json = facets_json - 'lexicalTextV1' where tenant_id = $1 and source_resource_id = 'noise-15000'",
+          [unit.tenantId],
+        );
+        const unmigrated = yield* Effect.flip(runtime.searchPage(lexicalRequest, scope));
+        expect(Predicate.isTagged(unmigrated, 'CoreSearchProjectionUnavailable')).toBe(true);
         const bad = {
           ...document('last-match', 'x'.repeat(301)),
           facets: [

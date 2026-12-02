@@ -1,4 +1,4 @@
-import { and, asc, count, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, count, eq, isNull, or, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { Clock, DateTime, Effect, Layer, Option, Result, Schema } from 'effect';
 import { isSqlError } from 'effect/sql/SqlError';
@@ -12,6 +12,7 @@ import { lockApplicationCompositionAuthority } from '../modules/application-comp
 import type { OperationalScope } from '../operations/context.ts';
 import type { OutboxWorkerHandlerContext } from '../outbox/definition.ts';
 import type {
+  CoreSearchPageRequest,
   CoreSearchProjectionDocument,
   CoreSearchProjectionMutation,
   CoreSearchProjectionReplacement,
@@ -24,18 +25,18 @@ import type {
   CoreSearchGenerationProgress,
   CoreSearchGenerationState,
   CoreSearchProjectionUnit,
-  CoreSearchPageRequest,
   CoreSearchCheckpoint,
 } from './projection.ts';
 import {
   CORE_SEARCH_EMPTY_GENERATION_DIGEST,
   CoreSearchGenerationCommandSchema,
   CoreSearchGenerationKeySchema,
-  CoreSearchProjectionUnitSchema,
+  decodeProjectionUnit,
   CoreSearchInvalidationSchema,
   CoreSearchCheckpointSchema,
   coreSearchGenerationPageFingerprint,
   coreSearchGenerationDigest,
+  coreSearchRegistrationAllowsRead,
   findCoreSearchProjectionRegistration,
   validateCoreSearchProjectionWriter,
   validateCoreSearchProjectionDocument,
@@ -58,9 +59,11 @@ import {
   validateCoreSearchProjectionWorkerContext,
 } from './projection.ts';
 
+import { encodeExactLexicalSurface } from './lexical/exact.ts';
+import type { ExactLexicalSlots } from './lexical/exact.ts';
 import { coreSearchQueryMatchesScope } from './projection-store.ts';
 import type { CoreSearchAuthorization } from './visibility.ts';
-import { searchVisibilitySql } from './visibility.ts';
+import { searchVisibilitySql, SearchTitleEvidenceSchema } from './visibility.ts';
 
 const NormalizedTemporalTextSchema = Schema.Struct({
   validFrom: Schema.Number,
@@ -83,6 +86,7 @@ const PersistedDocumentPayloadSchema = Schema.Struct({
   archived: Schema.Boolean,
   assignedPrincipalId: Schema.optionalKey(PrincipalIdSchema),
   facets: Schema.Array(CoreSearchFacetSchema),
+  lexicalTextV1: Schema.optionalKey(NormalizedSearchSurfacesSchema),
   matchedRef: Schema.optionalKey(CoreSearchResourceRefSchema),
   matchedSubjectRef: Schema.optionalKey(CoreSearchResourceRefSchema),
   metadata: Schema.Array(CoreSearchMetadataFieldSchema),
@@ -98,6 +102,7 @@ const PersistedDocumentPayloadSchema = Schema.Struct({
   ),
   normalizedText: Schema.optionalKey(NormalizedSearchSurfacesSchema),
   schemaVersion: Schema.Literal('1'),
+  sourceRevision: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300))),
   sourceSearchableText: Schema.optionalKey(Schema.Array(Schema.String)),
   subjectRef: Schema.optionalKey(CoreSearchResourceRefSchema),
   temporalFacets: Schema.optionalKey(Schema.Array(CoreSearchTemporalFacetSchema)),
@@ -134,6 +139,7 @@ interface PersistedDocumentInput {
   }>;
   searchableText: readonly string[];
   selectedLegalEntityId?: string;
+  sourceRevision?: string;
   subjectRef?: PersistedDocumentPayload['subjectRef'];
   temporalFacets?: PersistedDocumentPayload['temporalFacets'];
   temporalSearchableText?: PersistedDocumentPayload['temporalSearchableText'];
@@ -163,6 +169,9 @@ const unavailable = (cause?: CoreSearchPersistenceCause) =>
         reason: 'Core Search projection is temporarily unavailable',
       });
 
+// Database and schema failures can retain bound customer text. Preserve the error kind only.
+const privateQueryUnavailable = (failure: { readonly _tag: string }) => unavailable({ kind: failure._tag });
+const encodeTitleEvidence = Schema.encodeUnknownEffect(Schema.fromJsonString(SearchTitleEvidenceSchema));
 const normalize = (value: string): string => value.normalize('NFKC').toLocaleLowerCase('und');
 const bodyText = (document: CoreSearchProjectionDocument): string =>
   [document.title, ...document.searchableText].map(normalize).join('\n');
@@ -181,7 +190,22 @@ const normalizedPeriod = (value: { readonly validFrom: string; readonly validTo?
         validTo: periodInstant(value.validTo),
       };
 };
-const payload = (document: CoreSearchProjectionDocument): PersistedDocumentPayload => {
+const encodeSearchSurfaces = (document: CoreSearchProjectionDocument, encode: (text: string) => string) => ({
+  aliases: (document.aliases ?? []).map((alias) => ({
+    searchableText: alias.searchableText.map(encode),
+    temporalSearchableText: (alias.temporalSearchableText ?? []).map((value) => ({
+      ...normalizedPeriod(value),
+      value: encode(value.value),
+    })),
+  })),
+  searchableText: document.searchableText.map(encode),
+  temporalSearchableText: (document.temporalSearchableText ?? []).map((value) => ({
+    ...normalizedPeriod(value),
+    value: encode(value.value),
+  })),
+  title: encode(document.title),
+});
+const payload = (document: CoreSearchProjectionDocument, registered = false): PersistedDocumentPayload => {
   const persisted: MutablePersistedDocumentPayload = {
     archived: document.archived,
     facets: document.facets,
@@ -191,24 +215,16 @@ const payload = (document: CoreSearchProjectionDocument): PersistedDocumentPaylo
       value: value.value,
       ...normalizedPeriod(value),
     })),
-    normalizedText: {
-      aliases: (document.aliases ?? []).map((alias) => ({
-        searchableText: alias.searchableText.map(normalize),
-        temporalSearchableText: (alias.temporalSearchableText ?? []).map((value) => ({
-          ...normalizedPeriod(value),
-          value: normalize(value.value),
-        })),
-      })),
-      searchableText: document.searchableText.map(normalize),
-      temporalSearchableText: (document.temporalSearchableText ?? []).map((value) => ({
-        ...normalizedPeriod(value),
-        value: normalize(value.value),
-      })),
-      title: normalize(document.title),
-    },
+    normalizedText: encodeSearchSurfaces(document, normalize),
     schemaVersion: '1',
     sourceSearchableText: document.searchableText,
   };
+  if (registered) {
+    persisted.lexicalTextV1 = encodeSearchSurfaces(document, encodeExactLexicalSurface);
+  }
+  if (document.sourceRevision !== undefined) {
+    persisted.sourceRevision = document.sourceRevision;
+  }
   if (document.assignedPrincipalId !== undefined) {
     persisted.assignedPrincipalId = document.assignedPrincipalId;
   }
@@ -236,12 +252,14 @@ const payload = (document: CoreSearchProjectionDocument): PersistedDocumentPaylo
 const payloadEquivalence = Schema.toEquivalence(PersistedDocumentPayloadSchema);
 const persistedPayloadEquivalence = (left: PersistedDocumentPayload, right: PersistedDocumentPayload): boolean => {
   const {
+    lexicalTextV1: _leftLexical,
     normalizedTemporalFacets: _leftPeriods,
     normalizedText: _left,
     sourceSearchableText: _leftText,
     ...leftPayload
   } = left;
   const {
+    lexicalTextV1: _rightLexical,
     normalizedTemporalFacets: _rightPeriods,
     normalizedText: _right,
     sourceSearchableText: _rightText,
@@ -324,65 +342,81 @@ const unitPredicate = (unit: ProjectionUnit) => {
   );
 };
 
-/** JSON arrays, temporal intervals and NFKC substring semantics have no Drizzle builder operation.
- * These parameterized predicates run over the authorized relation, never over a capped page.
- */
+const facetMatchesSql = (key: string, value: string, at: number) => sql`(
+  exists (select 1 from jsonb_array_elements(${searchIndexEntries.facetsJson}->'facets') as facet(value)
+    where facet.value->>'key' = ${key} and (facet.value->'values') @> ${Result.getOrThrow(encodeProjectionUnitKey([value]))}::jsonb)
+  or exists (
+    select 1 from jsonb_array_elements(coalesce(${searchIndexEntries.facetsJson}->'normalizedTemporalFacets', '[]'::jsonb)) as facet(value)
+    where facet.value->>'key' = ${key} and facet.value->>'value' = ${value}
+      and (facet.value->>'validFrom')::numeric <= ${at}
+      and (facet.value->>'validTo' is null or ${at} < (facet.value->>'validTo')::numeric)
+  )
+)`;
+
+const searchSurfaces = (slots: ExactLexicalSlots | undefined) =>
+  slots === undefined
+    ? sql`${searchIndexEntries.facetsJson}->'normalizedText'`
+    : sql`${searchIndexEntries.facetsJson}->'lexicalTextV1'`;
+
 const searchMatchSql = (
   input: CoreSearchQuery,
   authorization: CoreSearchAuthorization | undefined,
   matchingAt: number,
+  slots: ExactLexicalSlots | undefined,
 ) => {
+  const archived = input.includeArchived
+    ? undefined
+    : sql`(${searchIndexEntries.facetsJson}->>'archived')::boolean = false`;
   if (input.projection === undefined) {
-    return input.includeArchived ? undefined : sql`(${searchIndexEntries.facetsJson}->>'archived')::boolean = false`;
+    return archived;
+  }
+  const at = input.effectiveAt === undefined ? matchingAt : DateTime.toEpochMillis(input.effectiveAt);
+  const facets = (input.facets ?? []).flatMap(({ key, values }) =>
+    values.map((value) => facetMatchesSql(key, value, at)),
+  );
+  if (input.mode === 'browse') {
+    return and(archived, ...facets);
   }
   const hidden = new Set(authorization?.hiddenTextFields);
-  const needle = normalize(input.query);
-  const at = input.effectiveAt === undefined ? matchingAt : DateTime.toEpochMillis(input.effectiveAt);
-  // Normalize once with the SAME JavaScript NFKC/und-lowercase implementation as the legacy
-  // runtime. PostgreSQL lower()/ICU locale/version is not an interchangeable normalization proof.
-  const surfaces = sql`${searchIndexEntries.facetsJson}->'normalizedText'`;
-  const visibleTitle = hidden.has('title') ? sql`false` : sql`strpos(${surfaces}->>'title', ${needle}) > 0`;
-  const visibleBody = hidden.has('searchableText')
-    ? sql`false`
-    : sql`exists (select 1 from jsonb_array_elements_text(${surfaces}->'searchableText') as text(value) where strpos(text.value, ${needle}) > 0)`;
-  const temporalText = (values: ReturnType<typeof sql>) =>
-    hidden.has('temporalSearchableText')
-      ? sql`false`
-      : sql`exists (
-    select 1 from jsonb_array_elements(coalesce(${values}, '[]'::jsonb)) as temporal(value)
-    where (temporal.value->>'validFrom')::numeric <= ${at}
-      and (temporal.value->>'validTo' is null or ${at} < (temporal.value->>'validTo')::numeric)
-      and strpos(temporal.value->>'value', ${needle}) > 0
-  )`;
-  const aliasStatic = hidden.has('searchableText')
-    ? sql`false`
-    : sql`exists (select 1 from jsonb_array_elements_text(alias.value->'searchableText') as text(value) where strpos(text.value, ${needle}) > 0)`;
-  const aliasTemporal = temporalText(sql`alias.value->'temporalSearchableText'`);
-  const documentTemporal = temporalText(sql`${surfaces}->'temporalSearchableText'`);
-  const aliases = sql`exists (
-    select 1 from jsonb_array_elements(coalesce(${surfaces}->'aliases', '[]'::jsonb)) as alias(value)
-    where ${aliasStatic} or ${aliasTemporal}
-  )`;
-  const facets = (input.facets ?? []).flatMap(({ key, values }) =>
-    values.map(
-      (value) => sql`(
-    exists (select 1 from jsonb_array_elements(${searchIndexEntries.facetsJson}->'facets') as facet(value)
-      where facet.value->>'key' = ${key} and (facet.value->'values') @> ${Result.getOrThrow(encodeProjectionUnitKey([value]))}::jsonb)
-    or exists (
-      select 1 from jsonb_array_elements(coalesce(${searchIndexEntries.facetsJson}->'normalizedTemporalFacets', '[]'::jsonb)) as facet(value)
-      where facet.value->>'key' = ${key} and facet.value->>'value' = ${value}
-        and (facet.value->>'validFrom')::numeric <= ${at}
-        and (facet.value->>'validTo' is null or ${at} < (facet.value->>'validTo')::numeric)
+  const surfaces = searchSurfaces(slots);
+  const required = slots ?? [[normalize(input.query)]];
+  // One hit must cover all slots in the document or in ONE alias, never across aliases.
+  const matches = (surface: SQL, hasTitle: boolean) =>
+    and(
+      ...required.map((alternatives) =>
+        or(
+          ...alternatives.map((needle) =>
+            or(
+              !hasTitle || hidden.has('title') ? undefined : sql`strpos(${surface}->>'title', ${needle}) > 0`,
+              hidden.has('searchableText')
+                ? undefined
+                : sql`exists (
+        select 1 from jsonb_array_elements_text(${surface}->'searchableText') as text(value)
+        where strpos(text.value, ${needle}) > 0
+      )`,
+              hidden.has('temporalSearchableText')
+                ? undefined
+                : sql`exists (
+        select 1 from jsonb_array_elements(${surface}->'temporalSearchableText') as temporal(value)
+        where (temporal.value->>'validFrom')::numeric <= ${at}
+          and (temporal.value->>'validTo' is null or ${at} < (temporal.value->>'validTo')::numeric)
+          and strpos(temporal.value->>'value', ${needle}) > 0
+      )`,
+              sql`false`,
+            ),
+          ),
+        ),
+      ),
+    ) ?? sql`false`;
+  return and(
+    archived,
+    ...facets,
+    sql`(
+    ${surfaces} is null or ${matches(surfaces, true)} or exists (
+      select 1 from jsonb_array_elements(${surfaces}->'aliases') as alias(value)
+      where ${matches(sql`alias.value`, false)}
     )
   )`,
-    ),
-  );
-  return and(
-    input.includeArchived ? undefined : sql`(${searchIndexEntries.facetsJson}->>'archived')::boolean = false`,
-    input.mode === 'browse' || input.projection === undefined
-      ? undefined
-      : sql`(${surfaces} is null or ${visibleTitle} or ${visibleBody} or ${documentTemporal} or ${aliases})`,
-    ...facets,
   );
 };
 
@@ -466,6 +500,9 @@ const decodeRow = Effect.fn('CoreSearchPersistence.decodeRow')(function* decodeP
   }
   if (row.legalEntityId !== null) {
     document.selectedLegalEntityId = row.legalEntityId;
+  }
+  if (decoded.sourceRevision !== undefined) {
+    document.sourceRevision = decoded.sourceRevision;
   }
   if (decoded.subjectRef !== undefined) {
     document.subjectRef = decoded.subjectRef;
@@ -566,6 +603,64 @@ const coreSearchReadTransaction = {
   accessMode: 'read only',
   isolationLevel: 'repeatable read',
 } satisfies Parameters<CoreTransaction['setTransaction']>[0];
+
+const facetCountSql = (request: Omit<CoreSearchPageRequest, 'lexicalSlots'>, matchingAt: number) => {
+  const at = request.query.effectiveAt === undefined ? matchingAt : DateTime.toEpochMillis(request.query.effectiveAt);
+  return sql.join(
+    (request.countFacets ?? []).map(
+      ({ key, value }) => sql`count(*) filter (where ${facetMatchesSql(key, value, at)})`,
+    ),
+    sql`, `,
+  );
+};
+
+const titleEvidenceSql = Effect.fn('CoreSearchPersistence.titleEvidenceSql')(function* prepareTitleEvidenceSql(
+  authorization: CoreSearchAuthorization | undefined,
+) {
+  if (authorization?.titleEvidence === undefined) {
+    return null;
+  }
+  const evidenceJson = yield* encodeTitleEvidence(authorization.titleEvidence).pipe(
+    Effect.mapError(privateQueryUnavailable),
+  );
+  return sql`exists (
+    select 1 from jsonb_to_recordset(${evidenceJson}::jsonb) as approved("resourceId" text, "sourceRevision" text, title text)
+    where ${searchIndexEntries.sourceResourceId} collate "C" = approved."resourceId"
+      and ${searchIndexEntries.title} collate "C" = approved.title
+      and (${searchIndexEntries.facetsJson}->>'sourceRevision') collate "C" = approved."sourceRevision"
+      and (${searchIndexEntries.facetsJson}->>'archived')::boolean = false
+  )`;
+});
+
+const pageOrdering = (after: CoreSearchPageRequest['after'], titleHidden: boolean) => {
+  const title = sql`${searchIndexEntries.title} collate "C"`;
+  const resource = sql`${searchIndexEntries.sourceResourceId} collate "C"`;
+  const order = titleHidden ? [asc(resource)] : [asc(title), asc(resource)];
+  if (after === undefined) {
+    return { order };
+  }
+  const keyset = titleHidden
+    ? sql`${resource} > ${after.resourceId} collate "C"`
+    : sql`(${title}, ${resource}) > (${after.title} collate "C", ${after.resourceId} collate "C")`;
+  return { keyset, order };
+};
+
+const decodeFacetCounts = Effect.fn('CoreSearchPersistence.decodeFacetCounts')(function* decodeFacetCountRows(
+  requested: readonly NonNullable<CoreSearchPageRequest['countFacets']>[number][],
+  raw: CoreSearchPersistenceCause,
+) {
+  const counts = yield* Schema.decodeUnknownEffect(Schema.Array(storedCount))(raw).pipe(
+    Effect.mapError(privateQueryUnavailable),
+  );
+  const facetCounts = requested.flatMap(({ key, value }, index) => {
+    const matchingCount = counts[index];
+    return matchingCount === undefined ? [] : [{ count: matchingCount, key, value }];
+  });
+  if (facetCounts.length !== requested.length) {
+    return yield* unavailable();
+  }
+  return facetCounts;
+});
 
 const makeTransactionOperations = (registrations: readonly CoreSearchProjectionRegistration[]) => {
   const installTenantScope = Effect.fn('CoreSearchPersistence.installTenantScope')(function* installTenantScopeEffect(
@@ -674,7 +769,7 @@ const makeTransactionOperations = (registrations: readonly CoreSearchProjectionR
         .set({
           bodyText: bodyText(document),
           deleted: false,
-          facetsJson: payload(document),
+          facetsJson: payload(document, location.writerModuleKey !== ''),
           legalEntityId: document.selectedLegalEntityId ?? null,
           projectionVersion: version,
           title: document.title,
@@ -688,7 +783,7 @@ const makeTransactionOperations = (registrations: readonly CoreSearchProjectionR
       ...location,
       bodyText: bodyText(document),
       deleted: false,
-      facetsJson: payload(document),
+      facetsJson: payload(document, location.writerModuleKey !== ''),
       legalEntityId: document.selectedLegalEntityId ?? null,
       projectionVersion: version,
       sourceModuleKey: document.ref.moduleId,
@@ -1283,22 +1378,8 @@ const makeTransactionOperations = (registrations: readonly CoreSearchProjectionR
       };
     },
   );
-  const readGenerationTransaction = Effect.fn('CoreSearchPersistence.readGenerationTransaction')(
-    function* readGenerationTransactionEffect(
-      transaction: CoreTransaction,
-      input: CoreSearchProjectionUnit,
-      scope: OperationalScope,
-    ) {
-      if (
-        scope.tenantId !== input.tenantId ||
-        findCoreSearchProjectionRegistration(registrations, input.projection, input) === undefined
-      ) {
-        return yield* unavailable();
-      }
-      yield* transaction.setTransaction(coreSearchReadTransaction).pipe(Effect.mapError(unavailable));
-      yield* installOperationalScope(transaction, scope).pipe(
-        Effect.catchTag('OperationContextUnavailable', (failure) => Effect.fail(unavailable(failure))),
-      );
+  const readGenerationState = Effect.fn('CoreSearchPersistence.readGenerationState')(
+    function* readGenerationStateEffect(transaction: CoreTransaction, input: CoreSearchProjectionUnit) {
       const current = yield* currentRebuild(transaction, input);
       if (Option.isNone(current)) {
         return {
@@ -1330,6 +1411,31 @@ const makeTransactionOperations = (registrations: readonly CoreSearchProjectionR
       };
     },
   );
+  const readGenerationTransaction = Effect.fn('CoreSearchPersistence.readGenerationTransaction')(
+    function* readGenerationTransactionEffect(
+      transaction: CoreTransaction,
+      input: CoreSearchProjectionUnit,
+      scope: OperationalScope,
+    ) {
+      if (
+        scope.tenantId !== input.tenantId ||
+        findCoreSearchProjectionRegistration(registrations, input.projection, input) === undefined
+      ) {
+        return yield* unavailable();
+      }
+      yield* transaction.setTransaction(coreSearchReadTransaction).pipe(Effect.mapError(unavailable));
+      yield* installOperationalScope(transaction, scope).pipe(
+        Effect.catchTag('OperationContextUnavailable', (failure) => Effect.fail(unavailable(failure))),
+      );
+      return yield* readGenerationState(transaction, input);
+    },
+  );
+  const readWorkerGenerationTransaction = Effect.fn('CoreSearchPersistence.readWorkerGenerationTransaction')(
+    function* readWorkerGenerationTransactionEffect(transaction: CoreTransaction, input: CoreSearchProjectionUnit) {
+      yield* installTenantScope(transaction, input.tenantId);
+      return yield* readGenerationState(transaction, input);
+    },
+  );
 
   const prepareQueryRelation = Effect.fn('CoreSearchPersistence.prepareQueryRelation')(
     function* prepareQueryRelationEffect(
@@ -1338,11 +1444,15 @@ const makeTransactionOperations = (registrations: readonly CoreSearchProjectionR
       scope: OperationalScope,
       authorization: CoreSearchAuthorization | undefined,
       matchingAt: number,
+      mode: { readonly kind: 'candidates' } | { readonly kind: 'page'; readonly slots: ExactLexicalSlots | undefined },
     ) {
       if (
         !coreSearchQueryMatchesScope(input, scope) ||
-        (input.projection !== undefined &&
-          findCoreSearchProjectionRegistration(registrations, input.projection, input) === undefined)
+        !coreSearchRegistrationAllowsRead(
+          registrations,
+          input,
+          mode.kind === 'page' && authorization?.titleEvidence !== undefined,
+        )
       ) {
         return yield* unavailable();
       }
@@ -1364,16 +1474,18 @@ const makeTransactionOperations = (registrations: readonly CoreSearchProjectionR
         Option.isSome(rebuild) ? rebuild.value.activeGenerationKey : 'live',
       );
       const listAccess = authorization?.listAccess;
+      const evidencePredicate = yield* titleEvidenceSql(authorization);
       return {
         activeRevision: Option.isSome(rebuild) ? rebuild.value.activeRevision.toString() : '0',
+        evidencePredicate,
         invalidationRevision: Option.isSome(rebuild) ? rebuild.value.invalidationRevision.toString() : '0',
-        predicate: and(
+        matchPredicate: searchMatchSql(input, authorization, matchingAt, mode.kind === 'page' ? mode.slots : undefined),
+        scopePredicate: and(
           eq(searchIndexEntries.deleted, false),
           eq(searchIndexEntries.writerModuleKey, location.writerModuleKey),
           eq(searchIndexEntries.projectionKey, location.projectionKey),
           eq(searchIndexEntries.sliceKey, location.sliceKey),
           eq(searchIndexEntries.generationKey, location.generationKey),
-          searchMatchSql(input, authorization, matchingAt),
           input.selectedLegalEntityId === undefined
             ? isNull(searchIndexEntries.legalEntityId)
             : eq(searchIndexEntries.legalEntityId, input.selectedLegalEntityId),
@@ -1410,11 +1522,12 @@ const makeTransactionOperations = (registrations: readonly CoreSearchProjectionR
         scope,
         authorization,
         matchingAt ?? (yield* Clock.currentTimeMillis),
+        { kind: 'candidates' },
       );
       const rows = yield* transaction
         .select()
         .from(searchIndexEntries)
-        .where(relation.predicate)
+        .where(and(relation.scopePredicate, relation.matchPredicate))
         .pipe(Effect.mapError(unavailable));
       return yield* Effect.forEach(rows, decodeRow, { concurrency: 1 });
     },
@@ -1422,16 +1535,20 @@ const makeTransactionOperations = (registrations: readonly CoreSearchProjectionR
   const queryPageTransaction = Effect.fn('CoreSearchPersistence.queryPageTransaction')(
     function* queryPageTransactionEffect(
       transaction: CoreTransaction,
-      request: CoreSearchPageRequest,
+      request: Parameters<CoreSearchProjectionStoreService['queryPage']>[0],
       scope: OperationalScope,
       authorization: CoreSearchAuthorization | undefined,
       matchingAt: number,
+      slots: ExactLexicalSlots | undefined,
     ) {
       if (request.query.projection === undefined) {
         return yield* invalid('Core Search paged queries require a registered projection');
       }
-      yield* transaction.setTransaction(coreSearchReadTransaction).pipe(Effect.mapError(unavailable));
-      const relation = yield* prepareQueryRelation(transaction, request.query, scope, authorization, matchingAt);
+      yield* transaction.setTransaction(coreSearchReadTransaction).pipe(Effect.mapError(privateQueryUnavailable));
+      const relation = yield* prepareQueryRelation(transaction, request.query, scope, authorization, matchingAt, {
+        kind: 'page',
+        slots,
+      });
       if (
         request.after !== undefined &&
         (request.after.activeRevision !== relation.activeRevision ||
@@ -1439,60 +1556,61 @@ const makeTransactionOperations = (registrations: readonly CoreSearchProjectionR
       ) {
         return yield* invalid('Core Search continuation belongs to a changed projection generation');
       }
-      // SQL C collation defines a stable keyset order independent of the process locale.
-      const title = sql`${searchIndexEntries.title} collate "C"`;
-      const resource = sql`${searchIndexEntries.sourceResourceId} collate "C"`;
       const titleHidden = authorization?.hiddenTextFields?.includes('title') === true;
-      const { after } = request;
-      let keyset: SQL | undefined;
-      if (after !== undefined) {
-        keyset = titleHidden
-          ? sql`${resource} > ${after.resourceId} collate "C"`
-          : sql`(${title}, ${resource}) > (${after.title} collate "C", ${after.resourceId} collate "C")`;
+      const { keyset, order } = pageOrdering(request.after, titleHidden);
+      const authorized = and(relation.scopePredicate, relation.evidencePredicate ?? undefined);
+      if (authorization?.titleEvidence !== undefined) {
+        const covered = yield* transaction
+          .select({ total: count() })
+          .from(searchIndexEntries)
+          .where(authorized)
+          .pipe(Effect.mapError(privateQueryUnavailable));
+        if (covered[0]?.total !== authorization.titleEvidence.length) {
+          return yield* unavailable();
+        }
       }
-      const unmigrated = yield* transaction
-        .select({
-          total: count(),
-        })
-        .from(searchIndexEntries)
-        .where(and(relation.predicate, sql`${searchIndexEntries.facetsJson}->'normalizedText' is null`))
-        .pipe(Effect.mapError(unavailable));
-      if ((unmigrated[0]?.total ?? 0) > 0) {
-        return yield* unavailable();
-      }
+      const matching = and(authorized, relation.matchPredicate);
+      const requestedCounts = request.countFacets ?? [];
       const { rows, totals } = yield* Effect.all(
         {
           rows: transaction
             .select()
             .from(searchIndexEntries)
-            .where(and(relation.predicate, keyset))
-            .orderBy(...(titleHidden ? [asc(resource)] : [asc(title), asc(resource)]))
+            .where(and(matching, keyset))
+            .orderBy(...order)
             .limit(request.pageSize + 1)
-            .pipe(Effect.mapError(unavailable)),
+            .pipe(Effect.mapError(privateQueryUnavailable)),
           totals: transaction
             .select({
+              facetCounts: sql`jsonb_build_array(${facetCountSql(request, matchingAt)})`,
               total: count(),
+              unmigrated: sql`count(*) filter (where ${searchSurfaces(slots)} is null)`.mapWith(Number),
             })
             .from(searchIndexEntries)
-            .where(relation.predicate)
-            .pipe(Effect.mapError(unavailable)),
+            .where(matching)
+            .pipe(Effect.mapError(privateQueryUnavailable)),
         },
         {
           concurrency: 1,
         },
       );
-      const documents = yield* Effect.forEach(rows.slice(0, request.pageSize), decodeRow, { concurrency: 1 });
-      const total = totals[0]?.total;
-      if (total === undefined || !Number.isSafeInteger(total)) {
+      const [aggregate] = totals;
+      if (aggregate === undefined || aggregate.unmigrated !== 0 || !Number.isSafeInteger(aggregate.total)) {
         return yield* unavailable();
       }
+      const { total } = aggregate;
+      const documents = yield* Effect.forEach(rows.slice(0, request.pageSize), decodeRow, { concurrency: 1 });
+      const facetCounts = yield* decodeFacetCounts(requestedCounts, aggregate.facetCounts);
+      const countResult = request.countFacets === undefined ? {} : { facetCounts };
       const last = documents.at(-1);
       return rows.length <= request.pageSize || last === undefined
         ? {
+            ...countResult,
             documents,
             total,
           }
         : {
+            ...countResult,
             documents,
             next: {
               activeRevision: relation.activeRevision,
@@ -1525,6 +1643,7 @@ const makeTransactionOperations = (registrations: readonly CoreSearchProjectionR
     queryCandidatesTransaction,
     queryPageTransaction,
     readGenerationTransaction,
+    readWorkerGenerationTransaction,
     rebuildGenerationTransaction,
     replaceProjectionTransaction,
   });
@@ -1583,9 +1702,11 @@ export const makePostgresCoreSearchProjectionStore = (
       transactionOperations.queryCandidatesTransaction(transaction, input, scope, authorization, matchingAt);
     return yield* (input.projection === undefined ? runTransaction : runOwnedTransaction)(transactionBody);
   });
-  const queryPage: CoreSearchProjectionStoreService['queryPage'] = (input, scope, authorization, matchingAt) =>
+  const queryPage: CoreSearchProjectionStoreService['queryPage'] = (input, scope, authorization, matchingAt, slots) =>
     runOwnedTransaction((transaction) =>
-      transactionOperations.queryPageTransaction(transaction, input, scope, authorization, matchingAt),
+      transactionOperations.queryPageTransaction(transaction, input, scope, authorization, matchingAt, slots),
+    ).pipe(
+      Effect.catchTag('CoreSearchProjectionUnavailable', (failure) => Effect.fail(privateQueryUnavailable(failure))),
     );
   const replace: CoreSearchProjectionStoreService['replace'] = Effect.fn('CoreSearchProjectionStore.replacePostgres')(
     function* replaceCoreSearchProjection(input: CoreSearchProjectionInput, context: OutboxWorkerHandlerContext) {
@@ -1686,11 +1807,23 @@ export const makePostgresCoreSearchProjectionStore = (
   const readGeneration: CoreSearchProjectionStoreService['readGeneration'] = Effect.fn(
     'CoreSearchProjectionStore.readGenerationPostgres',
   )(function* readProjectionGeneration(input: CoreSearchProjectionInput, scope: OperationalScope) {
-    const parsed = yield* Schema.decodeUnknownEffect(CoreSearchProjectionUnitSchema, {
-      onExcessProperty: 'error',
-    })(input).pipe(Effect.mapError((cause) => invalid('Core Search projection unit is invalid', cause)));
+    const parsed = yield* decodeProjectionUnit(input);
     return yield* runOwnedTransaction((transaction) =>
       transactionOperations.readGenerationTransaction(transaction, parsed, scope),
+    );
+  });
+  const readGenerationForWorker: CoreSearchProjectionStoreService['readGenerationForWorker'] = Effect.fn(
+    'CoreSearchProjectionStore.readGenerationForWorkerPostgres',
+  )(function* readWorkerGeneration(input, context) {
+    const parsed = yield* decodeProjectionUnit(input);
+    yield* validateCoreSearchProjectionWriter(registrations, parsed.projection, parsed, context);
+    return yield* runOwnedTransaction(
+      Effect.fn('CoreSearchPersistence.fencedWorkerGenerationRead')(function* fencedRead(transaction: CoreTransaction) {
+        yield* lockApplicationCompositionAuthority(transaction, context.compositionRevision, 'worker').pipe(
+          Effect.mapError(unavailable),
+        );
+        return yield* transactionOperations.readWorkerGenerationTransaction(transaction, parsed);
+      }),
     );
   });
   return Object.freeze({
@@ -1701,6 +1834,7 @@ export const makePostgresCoreSearchProjectionStore = (
     queryCandidates,
     queryPage,
     readGeneration,
+    readGenerationForWorker,
     rebuildGeneration,
     replace,
   });

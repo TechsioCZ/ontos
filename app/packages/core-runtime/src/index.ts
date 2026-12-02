@@ -585,6 +585,9 @@ export {
 } from './reads/errors.ts';
 export type { ReadCoreError } from './reads/errors.ts';
 export {
+  CORE_SEARCH_EMPTY_GENERATION_DIGEST,
+  coreSearchGenerationDigest,
+  coreSearchGenerationPageFingerprint,
   CoreSearchApplyChangeSchema,
   CoreSearchCheckpointSchema,
   CoreSearchFacetSchema,

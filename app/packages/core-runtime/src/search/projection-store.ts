@@ -2,6 +2,7 @@ import { Context } from 'effect';
 import type { Effect, Schema } from 'effect';
 import type { OperationalScope } from '../operations/context.ts';
 import type { OutboxWorkerHandlerContext } from '../outbox/definition.ts';
+import type { ExactLexicalSlots } from './lexical/exact.ts';
 import type { CoreSearchAuthorization } from './visibility.ts';
 
 import type {
@@ -13,6 +14,7 @@ import type {
   CoreSearchPageRequest,
   CoreSearchGenerationState,
   CoreSearchCursor,
+  CoreSearchFacetCount,
 } from './projection.ts';
 
 type UnparsedCoreSearchInput = typeof Schema.Unknown.Type;
@@ -69,13 +71,15 @@ export interface CoreSearchProjectionStoreService {
     matchingAt?: number,
   ) => Effect.Effect<readonly CoreSearchProjectionDocument[], CoreSearchProjectionUnavailableInstance>;
   readonly queryPage: (
-    input: CoreSearchPageRequest,
+    input: Omit<CoreSearchPageRequest, 'lexicalSlots'>,
     scope: OperationalScope,
     authorization: CoreSearchAuthorization | undefined,
     matchingAt: number,
+    slots: ExactLexicalSlots | undefined,
   ) => Effect.Effect<
     {
       readonly documents: readonly CoreSearchProjectionDocument[];
+      readonly facetCounts?: readonly CoreSearchFacetCount[];
       readonly next?: Pick<CoreSearchCursor, 'activeRevision' | 'invalidationRevision' | 'resourceId' | 'title'>;
       readonly total: number;
     },
@@ -84,6 +88,11 @@ export interface CoreSearchProjectionStoreService {
   readonly readGeneration: (
     input: UnparsedCoreSearchInput,
     scope: OperationalScope,
+  ) => Effect.Effect<CoreSearchGenerationState, CoreSearchProjectionInvalid | CoreSearchProjectionUnavailableInstance>;
+  /** Reads the CAS state under the same registered worker authority as generation writes. */
+  readonly readGenerationForWorker: (
+    input: UnparsedCoreSearchInput,
+    context: OutboxWorkerHandlerContext,
   ) => Effect.Effect<CoreSearchGenerationState, CoreSearchProjectionInvalid | CoreSearchProjectionUnavailableInstance>;
   /** Pages are staged invisibly; only registered owner-validated coverage may activate them. */
   readonly rebuildGeneration: (

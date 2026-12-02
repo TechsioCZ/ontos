@@ -2,7 +2,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
 
 import { Clock, DateTime, Effect, Option, Order, Predicate, Ref, Result, Schema } from 'effect';
-import { searchRowVisible } from './visibility.ts';
+import { searchRowVisible, SearchTitleEvidenceSchema } from './visibility.ts';
 import type { CoreSearchAuthorization, CoreSearchTextField } from './visibility.ts';
 import { Hex } from 'effect/encoding';
 import { PrincipalIdSchema } from '../access/ids.ts';
@@ -10,6 +10,9 @@ import type { OperationalScope } from '../operations/context.ts';
 import { isVerifiedOutboxWorkerHandlerContext } from '../outbox/definition.ts';
 import type { OutboxWorkerHandlerContext } from '../outbox/definition.ts';
 
+import { LexicalSlotSchema } from './lexical/contracts.ts';
+import { encodeExactLexicalSurface, prepareExactLexicalSlots } from './lexical/exact.ts';
+import type { ExactLexicalSlots } from './lexical/exact.ts';
 import { CoreSearchProjectionStore, coreSearchQueryMatchesScope } from './projection-store.ts';
 import type { CoreSearchProjectionStoreService } from './projection-store.ts';
 import type { CoreSearchQueryRuntimeService } from './query-runtime.ts';
@@ -44,6 +47,7 @@ export class CoreSearchProjectionInvalid extends Schema.TaggedError<CoreSearchPr
   },
 ) {}
 
+const projectionUnavailableReason = 'Core Search projection is temporarily unavailable';
 const projectionUnavailableFields = {
   cause: Schema.optionalKey(Schema.Unknown),
   code: Schema.Literal('core_search_projection_unavailable'),
@@ -185,6 +189,7 @@ export const CoreSearchProjectionDocumentSchema = Schema.Struct({
   ref: CoreSearchResourceRefSchema,
   searchableText: Schema.Array(boundedText).check(Schema.isMaxLength(100)),
   selectedLegalEntityId: Schema.optionalKey(selectedLegalEntityId),
+  sourceRevision: Schema.optionalKey(boundedText),
   subjectRef: Schema.optionalKey(CoreSearchResourceRefSchema),
   temporalFacets: Schema.optionalKey(Schema.Array(CoreSearchTemporalFacetSchema).check(Schema.isMaxLength(100))),
   temporalSearchableText,
@@ -200,6 +205,7 @@ export const CoreSearchProjectionHitSchema = Schema.Struct({
   metadata: Schema.Array(CoreSearchMetadataFieldSchema).check(Schema.isMaxLength(50)),
   ref: CoreSearchResourceRefSchema,
   selectedLegalEntityId: Schema.optionalKey(selectedLegalEntityId),
+  sourceRevision: Schema.optionalKey(boundedText),
   subjectRef: Schema.optionalKey(CoreSearchResourceRefSchema),
   temporalFacets: Schema.optionalKey(Schema.Array(CoreSearchTemporalFacetSchema).check(Schema.isMaxLength(100))),
   title: boundedText,
@@ -229,8 +235,13 @@ export const CoreSearchCursorSchema = Schema.Struct({
   title: Schema.String,
 });
 export type CoreSearchCursor = typeof CoreSearchCursorSchema.Type;
+const CoreSearchFacetCountRequestSchema = Schema.Struct({ key: stableKey, value: boundedText });
 export const CoreSearchPageRequestSchema = Schema.Struct({
   after: Schema.optionalKey(CoreSearchCursorSchema),
+  countFacets: Schema.optionalKey(
+    Schema.NonEmptyArray(CoreSearchFacetCountRequestSchema).check(Schema.isMaxLength(50)),
+  ),
+  lexicalSlots: Schema.optionalKey(Schema.NonEmptyArray(LexicalSlotSchema).check(Schema.isMaxLength(32))),
   pageSize: Schema.Number.check(
     Schema.isInt(),
     Schema.isBetween({
@@ -239,9 +250,11 @@ export const CoreSearchPageRequestSchema = Schema.Struct({
     }),
   ),
   query: CoreSearchQuerySchema,
-});
+}).check(Schema.makeFilter(({ lexicalSlots, query }) => lexicalSlots === undefined || query.mode !== 'browse'));
 export type CoreSearchPageRequest = typeof CoreSearchPageRequestSchema.Type;
+export type CoreSearchFacetCount = typeof CoreSearchFacetCountRequestSchema.Type & { readonly count: number };
 export interface CoreSearchPage {
+  readonly facetCounts?: readonly CoreSearchFacetCount[];
   readonly hits: readonly CoreSearchProjectionHit[];
   readonly next?: typeof CoreSearchCursorSchema.Encoded;
   readonly total: number;
@@ -251,13 +264,16 @@ export const coreSearchQueryFingerprint = (
   scope: OperationalScope,
   authorization?: CoreSearchAuthorization,
   matchingAt?: string,
+  options?: Pick<CoreSearchPageRequest, 'countFacets' | 'lexicalSlots'>,
 ): string =>
   Hex.encode(
     sha256(
       utf8ToBytes(
         stableJson({
           authorization,
+          countFacets: options?.countFacets,
           legalEntityId: scope.legalEntityId,
+          lexicalSlots: options?.lexicalSlots,
           matchingAt,
           principalId: scope.principalId,
           query: {
@@ -265,6 +281,7 @@ export const coreSearchQueryFingerprint = (
             effectiveAt: query.effectiveAt === undefined ? undefined : DateTime.formatIso(query.effectiveAt),
           },
           tenantId: scope.tenantId,
+          trustedStorefrontId: scope.trustedStorefrontId,
         }),
       ),
     ),
@@ -434,6 +451,8 @@ export type CoreSearchCoverageValidation = (
 /** Bound in the trusted deployment root, not supplied by an observation or public query. */
 export interface CoreSearchProjectionRegistration {
   readonly projectionKey: string;
+  /** Only the paged title-evidence relation may read this projection. */
+  readonly requiresTitleEvidence?: true;
   readonly sources: readonly {
     readonly moduleId: string;
     readonly resourceType: string;
@@ -468,6 +487,18 @@ export const findCoreSearchProjectionRegistration = (
       ),
   );
   return matches.length === 1 ? matches[0] : undefined;
+};
+
+export const coreSearchRegistrationAllowsRead = (
+  registrations: readonly CoreSearchProjectionRegistration[],
+  query: CoreSearchQuery,
+  titleEvidencePresent: boolean,
+): boolean => {
+  if (query.projection === undefined) {
+    return true;
+  }
+  const registration = findCoreSearchProjectionRegistration(registrations, query.projection, query);
+  return registration !== undefined && (registration.requiresTitleEvidence !== true || titleEvidencePresent);
 };
 
 export const validateCoreSearchProjectionWriter = (
@@ -877,14 +908,29 @@ const toHit = (document: CoreSearchProjectionDocument, titleVisible: boolean): C
   return hit;
 };
 
+const substringMatcher =
+  (needle: string) =>
+  (values: readonly string[]): boolean =>
+    values.some((value) => normalize(value).includes(needle));
+
+const projectionTextMatcher = (query: CoreSearchQuery, slots?: ExactLexicalSlots) => {
+  if (slots === undefined) {
+    return substringMatcher(normalize(query.query));
+  }
+  return (values: readonly string[]): boolean => {
+    const surfaces = values.map(encodeExactLexicalSurface);
+    const matchesPhrase = (phrase: string) => surfaces.some((text) => text.includes(phrase));
+    return slots.every((alternatives) => alternatives.some(matchesPhrase));
+  };
+};
+
 const matchDocument = (
   document: CoreSearchProjectionDocument,
-  needle: string,
+  matches: (values: readonly string[]) => boolean,
   effectiveAt: number,
   hiddenTextFields: ReadonlySet<CoreSearchTextField>,
 ): CoreSearchProjectionHit | undefined => {
   const hit = toHit(document, !hiddenTextFields.has('title'));
-  const matches = (values: readonly string[]) => values.some((value) => normalize(value).includes(needle));
   const activeValues = (
     values: readonly (typeof CoreSearchTemporalSearchableTextSchema.Type)[] = [],
   ): readonly string[] => {
@@ -939,6 +985,11 @@ const compareCoreSearchKeys = (left: string, right: string): number => {
   }
   return a.length - b.length;
 };
+
+export const decodeProjectionUnit = (input: UnparsedCoreSearchInput) =>
+  Schema.decodeUnknownEffect(CoreSearchProjectionUnitSchema, { onExcessProperty: 'error' })(input).pipe(
+    Effect.mapError((cause) => invalid('Core Search projection unit is invalid', cause)),
+  );
 
 export const makeInMemoryCoreSearchProjectionStore = (
   registrations: readonly CoreSearchProjectionRegistration[] = [],
@@ -1036,24 +1087,26 @@ export const makeInMemoryCoreSearchProjectionStore = (
           : Effect.fail(invalid('Registered Core Search changes require applyChange and a durable invalidation')),
       ),
     );
-  const queryCandidates: CoreSearchProjectionStoreService['queryCandidates'] = Effect.fn(
-    'CoreSearchProjectionStore.queryCandidatesMemory',
-  )(function* queryMemoryCandidates(
+  const loadCandidates = Effect.fn('CoreSearchProjectionStore.loadCandidatesMemory')(function* queryMemoryCandidates(
     input: CoreSearchQuery,
     scope: OperationalScope,
-    authorization?: CoreSearchAuthorization,
+    authorization: CoreSearchAuthorization | undefined,
+    mode: 'candidates' | 'page',
   ) {
     const key = projectionUnitKey(input.tenantId, input.moduleId, input.resourceType, input.projection);
     if (
       !coreSearchQueryMatchesScope(input, scope) ||
-      (input.projection !== undefined &&
-        findCoreSearchProjectionRegistration(registrations, input.projection, input) === undefined) ||
+      !coreSearchRegistrationAllowsRead(
+        registrations,
+        input,
+        mode === 'page' && authorization?.titleEvidence !== undefined,
+      ) ||
       (invalidationRevisions.get(key) ?? 0n) > (coveredInvalidationRevisions.get(key) ?? 0n) ||
       (input.projection !== undefined && !verifiedCoverage.has(key))
     ) {
       return yield* new CoreSearchProjectionUnavailable({
         code: 'core_search_projection_unavailable',
-        reason: 'Core Search projection is temporarily unavailable',
+        reason: projectionUnavailableReason,
       });
     }
     return [...(units.get(key)?.values() ?? [])].flatMap(({ document }) => {
@@ -1069,6 +1122,8 @@ export const makeInMemoryCoreSearchProjectionStore = (
         : [];
     });
   });
+  const queryCandidates: CoreSearchProjectionStoreService['queryCandidates'] = (input, scope, authorization) =>
+    loadCandidates(input, scope, authorization, 'candidates');
   const replace: CoreSearchProjectionStoreService['replace'] = Effect.fn('CoreSearchProjectionStore.replace')(
     function* replaceCoreSearchProjection(input: UnparsedCoreSearchInput, context: OutboxWorkerHandlerContext) {
       const replacement = yield* decodeCoreSearchProjectionReplacementEffect(input);
@@ -1379,9 +1434,16 @@ export const makeInMemoryCoreSearchProjectionStore = (
     ) {
       return yield* new CoreSearchProjectionUnavailable({
         code: 'core_search_projection_unavailable',
-        reason: 'Core Search projection is temporarily unavailable',
+        reason: projectionUnavailableReason,
       });
     }
+    return stateFor(projectionUnitKey(unit.tenantId, unit.moduleId, unit.resourceType, unit.projection));
+  });
+  const readGenerationForWorker: CoreSearchProjectionStoreService['readGenerationForWorker'] = Effect.fn(
+    'CoreSearchProjectionStore.readGenerationForWorkerMemory',
+  )(function* readWorkerGeneration(input, context) {
+    const unit = yield* decodeProjectionUnit(input);
+    yield* validateCoreSearchProjectionWriter(registrations, unit.projection, unit, context);
     return stateFor(projectionUnitKey(unit.tenantId, unit.moduleId, unit.resourceType, unit.projection));
   });
   const invalidate: CoreSearchProjectionStoreService['invalidate'] = Effect.fn(
@@ -1469,6 +1531,7 @@ export const makeInMemoryCoreSearchProjectionStore = (
     scope: OperationalScope,
     authorization: CoreSearchAuthorization | undefined,
     matchingAt: number,
+    slots: ExactLexicalSlots | undefined,
   ) {
     if (request.query.projection === undefined) {
       return yield* invalid('Core Search paged queries require a registered projection');
@@ -1480,7 +1543,27 @@ export const makeInMemoryCoreSearchProjectionStore = (
       request.query.projection,
     );
     const revision = (revisions.get(key) ?? 0n).toString();
-    const documents = yield* queryCandidates(request.query, scope, authorization);
+    const candidates = yield* loadCandidates(request.query, scope, authorization, 'page');
+    const evidence = authorization?.titleEvidence;
+    const byId = evidence === undefined ? undefined : new Map(evidence.map((row) => [row.resourceId, row]));
+    const documents =
+      byId === undefined
+        ? candidates
+        : candidates.filter((document) => {
+            const row = byId.get(document.ref.resourceId);
+            return (
+              row !== undefined &&
+              !document.archived &&
+              document.title === row.title &&
+              document.sourceRevision === row.sourceRevision
+            );
+          });
+    if (evidence !== undefined && evidence.length !== documents.length) {
+      return yield* new CoreSearchProjectionUnavailable({
+        code: 'core_search_projection_unavailable',
+        reason: projectionUnavailableReason,
+      });
+    }
     if (
       request.after !== undefined &&
       (request.after.activeRevision !== revision ||
@@ -1491,11 +1574,12 @@ export const makeInMemoryCoreSearchProjectionStore = (
     const hidden = new Set(authorization?.hiddenTextFields);
     const titleHidden = hidden.has('title');
     const { query } = request;
+    const matcher = projectionTextMatcher(query, slots);
     const matches = documents.filter(
       (document) =>
         (query.includeArchived || !document.archived) &&
         matchesFacets(document, query.facets ?? [], matchingAt) &&
-        (query.mode === 'browse' || matchDocument(document, normalize(query.query), matchingAt, hidden) !== undefined),
+        (query.mode === 'browse' || matchDocument(document, matcher, matchingAt, hidden) !== undefined),
     );
     const compare = (left: CoreSearchProjectionDocument, right: CoreSearchProjectionDocument) =>
       (titleHidden ? 0 : compareCoreSearchKeys(left.title, right.title)) ||
@@ -1513,13 +1597,22 @@ export const makeInMemoryCoreSearchProjectionStore = (
             );
           });
     const selected = eligible.slice(0, request.pageSize);
+    const facetCounts = request.countFacets?.map(({ key: facetKey, value }) => ({
+      count: matches.filter((document) => matchesFacets(document, [{ key: facetKey, values: [value] }], matchingAt))
+        .length,
+      key: facetKey,
+      value,
+    }));
+    const countResult = facetCounts === undefined ? {} : { facetCounts };
     const last = selected.at(-1);
     return eligible.length <= request.pageSize || last === undefined
       ? {
+          ...countResult,
           documents: selected,
           total: matches.length,
         }
       : {
+          ...countResult,
           documents: selected,
           next: {
             activeRevision: revision,
@@ -1538,10 +1631,39 @@ export const makeInMemoryCoreSearchProjectionStore = (
     queryCandidates,
     queryPage,
     readGeneration,
+    readGenerationForWorker,
     rebuildGeneration,
     replace,
   });
 };
+
+// Schema issues retain the submitted value; keep the error identity but not customer query text.
+const invalidPrivateQuery = (reason: string) => (failure: { readonly _tag: string }) =>
+  invalid(reason, { kind: failure._tag });
+
+const pageAuthorization = Effect.fn('CoreSearch.pageAuthorization')(function* preparePageAuthorization(
+  request: CoreSearchPageRequest,
+  authorization: CoreSearchAuthorization | undefined,
+): Effect.fn.Return<CoreSearchAuthorization | undefined, CoreSearchProjectionInvalid> {
+  if (authorization?.titleEvidence === undefined) {
+    return authorization;
+  }
+  if (
+    request.countFacets !== undefined ||
+    request.query.facets !== undefined ||
+    authorization.hiddenTextFields?.includes('title') === true
+  ) {
+    return yield* invalid('Owner title evidence admits only visible titles, not facets');
+  }
+  const evidence = yield* Schema.decodeUnknownEffect(SearchTitleEvidenceSchema, { onExcessProperty: 'error' })(
+    authorization.titleEvidence,
+  ).pipe(Effect.mapError(invalidPrivateQuery('Core Search owner title evidence is invalid')));
+  return {
+    ...authorization,
+    hiddenTextFields: ['searchableText', 'temporalSearchableText'],
+    titleEvidence: evidence.toSorted((left, right) => compareCoreSearchKeys(left.resourceId, right.resourceId)),
+  };
+});
 
 export const createCoreSearchQueryRuntime: Effect.Effect<
   CoreSearchQueryRuntimeService,
@@ -1558,9 +1680,12 @@ export const createCoreSearchQueryRuntime: Effect.Effect<
       const query = yield* Schema.decodeUnknownEffect(CoreSearchQuerySchema)(input).pipe(
         Effect.mapError((cause) => invalid('Core Search query does not match its declared contract', cause)),
       );
+      if (authorization?.titleEvidence !== undefined) {
+        return yield* invalid('Owner title evidence requires paged Core Search');
+      }
       const hiddenTextFields = new Set(authorization?.hiddenTextFields);
       const titleVisible = !hiddenTextFields.has('title');
-      const needle = normalize(query.query);
+      const matcher = projectionTextMatcher(query);
       const requestedFacets = query.facets ?? [];
       const effectiveAt =
         query.effectiveAt === undefined ? yield* Clock.currentTimeMillis : DateTime.toEpochMillis(query.effectiveAt);
@@ -1575,7 +1700,7 @@ export const createCoreSearchQueryRuntime: Effect.Effect<
           const hit =
             query.mode === 'browse'
               ? toHit(document, titleVisible)
-              : matchDocument(document, needle, effectiveAt, hiddenTextFields);
+              : matchDocument(document, matcher, effectiveAt, hiddenTextFields);
           if (hit !== undefined) {
             hits.push(hit);
           }
@@ -1596,34 +1721,56 @@ export const createCoreSearchQueryRuntime: Effect.Effect<
     function* searchCoreSearchPage(
       input: UnparsedCoreSearchInput,
       scope: OperationalScope,
-      authorization?: CoreSearchAuthorization,
+      suppliedAuthorization?: CoreSearchAuthorization,
     ) {
       const request = yield* Schema.decodeUnknownEffect(CoreSearchPageRequestSchema, {
         onExcessProperty: 'error',
-      })(input).pipe(Effect.mapError((cause) => invalid('Core Search page request is invalid', cause)));
+      })(input).pipe(Effect.mapError(invalidPrivateQuery('Core Search page request is invalid')));
+      const slots =
+        request.lexicalSlots === undefined
+          ? undefined
+          : yield* Effect.fromResult(prepareExactLexicalSlots(request.lexicalSlots)).pipe(
+              Effect.mapError(invalidPrivateQuery('Core Search lexical slots are invalid')),
+            );
+      const authorization = yield* pageAuthorization(request, suppliedAuthorization);
       const matchingAt = request.after?.matchingAt ?? request.query.effectiveAt ?? (yield* DateTime.now);
       const matchingAtText = DateTime.formatIso(matchingAt);
-      const fingerprint = coreSearchQueryFingerprint(request.query, scope, authorization, matchingAtText);
+      const fingerprint = coreSearchQueryFingerprint(request.query, scope, authorization, matchingAtText, request);
       if (request.after !== undefined && request.after.fingerprint !== fingerprint) {
         return yield* invalid('Core Search continuation is incompatible with its query or authorization');
       }
-      const page = yield* store.queryPage(request, scope, authorization, DateTime.toEpochMillis(matchingAt));
+      const at = DateTime.toEpochMillis(matchingAt);
+      const page = yield* store.queryPage(request, scope, authorization, at, slots);
+      const matcher = projectionTextMatcher(request.query, slots);
       const hidden = new Set(authorization?.hiddenTextFields);
       const hits: CoreSearchProjectionHit[] = [];
       for (const document of page.documents) {
         const hit =
           request.query.mode === 'browse'
             ? toHit(document, !hidden.has('title'))
-            : matchDocument(document, normalize(request.query.query), DateTime.toEpochMillis(matchingAt), hidden);
+            : matchDocument(document, matcher, at, hidden);
         if (hit === undefined) {
           return yield* invalid('Core Search persisted matching semantics disagree with the query runtime');
         }
-        hits.push(hit);
+        if (authorization?.titleEvidence === undefined) {
+          hits.push(hit);
+        } else {
+          if (document.sourceRevision === undefined) {
+            return yield* invalid('Core Search indexed source revision is missing');
+          }
+          hits.push({
+            archived: false,
+            facets: [],
+            metadata: [],
+            ref: document.ref,
+            sourceRevision: document.sourceRevision,
+            title: hit.title,
+          });
+        }
       }
-      const result: CoreSearchPage = {
-        hits,
-        total: page.total,
-      };
+      const basis = { hits, total: page.total };
+      const result: CoreSearchPage =
+        page.facetCounts === undefined ? basis : { ...basis, facetCounts: page.facetCounts };
       if (page.next === undefined) {
         return result;
       }
