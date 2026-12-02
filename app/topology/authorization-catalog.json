@@ -14619,6 +14619,62 @@
             "role": "api",
             "scope": "tenant"
           }
+        },
+        {
+          "accessDeclaration": {
+            "key": "commerce.storefront-registry.storefront-client-binding.register",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "storefront-applications",
+              "level": "manage"
+            },
+            "risk": "critical",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.storefront-registry.register-storefront-client-binding",
+            "moduleKey": "commerce.storefront-registry",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "commerce.storefront-registry.storefront-client-binding.revoke",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "storefront-applications",
+              "level": "manage"
+            },
+            "risk": "critical",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.storefront-registry.revoke-storefront-client-binding",
+            "moduleKey": "commerce.storefront-registry",
+            "role": "action",
+            "scope": "tenant"
+          }
         }
       ],
       "moduleId": "commerce.storefront-registry"

@@ -48,7 +48,12 @@ const revisePayload = Schema.decodeSync(ReviseStorefrontApplicationPayloadSchema
   storefrontApplicationRef: applicationRef,
 });
 const unexpected = () => Effect.die('unexpected Storefront administration service call');
-const unavailableServices: StorefrontAdministrationService = { register: unexpected, revise: unexpected };
+const unavailableServices: StorefrontAdministrationService = {
+  bindClient: unexpected,
+  register: unexpected,
+  revise: unexpected,
+  revokeClient: unexpected,
+};
 
 const collectRegister = (changed: boolean) =>
   Effect.gen(function* collectRegisterEvidence() {

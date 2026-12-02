@@ -75,6 +75,8 @@ export const GatewayAudienceSchema = nonEmptyString.check(
 export const STOREFRONT_API_AUDIENCE = 'commerce-storefront-api' as const;
 /** The Core workload binding that makes a service Principal a Storefront Client, and its API key token-only. */
 export const STOREFRONT_CLIENT_WORKLOAD_KEY = 'commerce.storefront-client' as const;
+/** The Core workload binding with which a Storefront Client reads its own binding at Storefront Registry. */
+export const STOREFRONT_CLIENT_BINDING_LOOKUP_WORKLOAD_KEY = 'commerce.storefront-registry.storefront-client' as const;
 /** Marks the version 2 assertion Shell's token endpoint issued to a Storefront Client; nothing else sets it. */
 export const STOREFRONT_ACCESS_TOKEN_USE = 'storefront_client_access' as const;
 
