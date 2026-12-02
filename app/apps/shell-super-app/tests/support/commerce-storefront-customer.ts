@@ -245,6 +245,23 @@ export const revokeRetailBinding = Effect.fn(function* revokeRetailBinding(
   return row?.outcome;
 });
 
+/** Recovers the person's REVOKED binding of revision 2 through the owner's own routine; it restores no Permission. */
+export const recoverRetailBinding = Effect.fn(function* recoverRetailBinding(
+  accessCase: AccessAdminCase,
+  scope: { readonly legalEntityId: string; readonly tenantId: string },
+  profileId: string,
+  customer: { readonly authBindingId: string; readonly principalId: string },
+) {
+  const [row] = yield* ownerRoutine(
+    accessCase,
+    scope,
+    `mutate_retail_portal_binding('${scope.tenantId}', '${scope.legalEntityId}', '${profileId}',
+       '${customer.principalId}', '${customer.authBindingId}', 'storefront-composed', 'REVOKED', 2, 'RECOVER', now(),
+       'Composed proof', '${randomUUID()}', '${customer.principalId}')`,
+  );
+  return row?.outcome;
+});
+
 /** Opens a reconciliation case over two Retail profiles of the company through the owner's own routine (#327). */
 export const openRetailReconciliation = Effect.fn(function* openRetailReconciliation(
   accessCase: AccessAdminCase,

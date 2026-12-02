@@ -199,8 +199,15 @@ const readsOnlyWithTheExactPermission = Effect.fn(function* readsOnlyPermitted(
   // A permission on one Counterparty never opens another's profile named beside it.
   const crossed = { counterpartyId: administered.counterpartyId, profileId: bought.profileId };
   yield* expectProblem(world, yield* session.call(profilePath(crossed)), 404, 'CUSTOMER_DATA_NOT_FOUND');
-  const foreignBook = yield* session.call(`${profilePath(crossed)}/addresses`);
-  expect(foreignBook.status).not.toBe(200);
+  // The exact refusal today: the owner's address-list read has no handler for a profile of another Counterparty and
+  // answers it unavailable, where the profile read above answers 404. Both give no data; the pair is a finding for the
+  // owner (a permanent mismatch should not read as a retryable outage).
+  yield* expectProblem(
+    world,
+    yield* session.call(`${profilePath(crossed)}/addresses`),
+    503,
+    'CUSTOMER_DATA_UNAVAILABLE',
+  );
   yield* expectProblem(
     world,
     yield* session.call(`counterparties/${bought.counterpartyId}/access`),
@@ -355,6 +362,41 @@ const maintainsTheSharedAddressBook = Effect.fn(function* maintainsAddressBook(
   );
 });
 
+/** What would let a shared cache, or the browser's, keep or revalidate an answer. */
+const cacheValidators = ['age', 'etag', 'expires', 'last-modified', 'set-cookie'] as const;
+
+/**
+ * RD-09: the same URL under the same storefront credential answers each signed-in person differently, so no answer
+ * of a published route, success or refusal, may be cacheable: each is `no-store` and carries nothing to revalidate it.
+ */
+const neverAnswersACacheableDifference = Effect.fn(function* neverAnswersCacheably(
+  people: { readonly colleague: Session; readonly representative: Session },
+  { administered }: Counterparties,
+) {
+  const paths = [
+    'me',
+    `${profilePath(administered)}/addresses`,
+    `counterparties/${administered.counterpartyId}/access`,
+  ];
+  const differing: string[] = [];
+  for (const path of paths) {
+    const answers = [yield* people.representative.call(path), yield* people.colleague.call(path)];
+    for (const answer of answers) {
+      expect(answer.headers.get('cache-control'), `${path} ${answer.status}`).toBe('no-store');
+      expect(
+        cacheValidators.filter((header) => answer.headers.has(header)),
+        `${path} ${answer.status}`,
+      ).toStrictEqual([]);
+    }
+    const [representative, colleague] = answers;
+    if (representative?.status !== colleague?.status || representative?.text !== colleague?.text) {
+      differing.push(path);
+    }
+  }
+  // The same URL answers the two people differently, as a success and as a refusal: that is why none may be shared.
+  expect(differing).toStrictEqual([paths[0], paths[2]]);
+});
+
 /**
  * ID-08 and ACT-03: the representative grants one colleague one permission and revokes it again. The colleague's
  * session stays valid throughout; only the owner's grant decides what it opens.
@@ -402,6 +444,7 @@ const delegatesAndRevokesAccess = Effect.fn(function* delegatesAccess(
   ]);
   yield* expectStatus(world, yield* colleagueSession.call(`${profilePath(administered)}/addresses`), 200);
   yield* expectProblem(world, yield* colleagueSession.call(access), 403, 'PROFILE_ACCESS_DENIED');
+  yield* neverAnswersACacheableDifference({ colleague: colleagueSession, representative }, seeded);
   yield* expectProblem(world, yield* colleagueSession.change(access, statement), 403, 'ACTION_PERMISSION_DENIED');
 
   const listed = yield* decoded(
