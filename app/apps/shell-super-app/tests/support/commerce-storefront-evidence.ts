@@ -78,7 +78,7 @@ export const rememberingEnvironment =
  */
 export const recordingWorld = (world: World, ledger: Ledger): World => {
   remember(ledger, 'portal password', PORTAL_PASSWORD);
-  for (const client of [world.edgeModule, world.customerModule, world.privacyModule]) {
+  for (const client of [world.edgeModule, world.customerModule]) {
     remember(ledger, 'module key', client.secret);
   }
   for (const client of [world.storefront, ...world.additionalStorefronts]) {
