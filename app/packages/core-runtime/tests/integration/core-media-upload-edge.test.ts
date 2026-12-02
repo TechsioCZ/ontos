@@ -40,6 +40,7 @@ import {
   uploadResponseHeaders,
 } from '../../src/media/ingest.ts';
 import { MediaIntegrityRecorder } from '../../src/media/integrity-recorder.ts';
+import { mediaRestoreHoldReleasedLayer } from '../../src/media/restore-hold.ts';
 import { ObjectStorage, ObjectStorageNetworkError } from '../../src/media/object-storage.ts';
 import type { ObjectStorageService } from '../../src/media/object-storage.ts';
 import { deriveMediaStorageKey } from '../../src/media/storage-key.ts';
@@ -585,322 +586,318 @@ const rawPartialPut = Effect.fn('CoreMediaUploadEdgeTest.rawPartialPut')(functio
   socket.destroy();
 });
 
-it.layer(Layer.mergeAll(NodeCrypto.layer, FetchHttpClient.layer, captureLogs), { excludeTestServices: true })(
-  'core media upload edge on PostgreSQL over HTTP',
-  (suite) => {
-    const edge = Effect.fn('CoreMediaUploadEdgeTest.edge')(function* edge(
-      options: {
-        readonly faults?: Parameters<typeof withObjectStorageFaults>[0];
-      } = {},
-    ) {
-      const harness = yield* openEdgeHarness();
-      const { foreign, personas, world } = yield* edgeWorld(harness);
-      const base = harness.storage;
-      const storage =
-        options.faults === undefined
-          ? base.service
-          : yield* withObjectStorageFaults(options.faults).pipe(Effect.provideService(ObjectStorage, base.service));
-      const address = yield* serveEdge(harness, personas, storage);
-      return { address, base, foreign, harness, personas, storage, world };
-    });
+it.layer(Layer.mergeAll(NodeCrypto.layer, FetchHttpClient.layer, captureLogs, mediaRestoreHoldReleasedLayer), {
+  excludeTestServices: true,
+})('core media upload edge on PostgreSQL over HTTP', (suite) => {
+  const edge = Effect.fn('CoreMediaUploadEdgeTest.edge')(function* edge(
+    options: {
+      readonly faults?: Parameters<typeof withObjectStorageFaults>[0];
+    } = {},
+  ) {
+    const harness = yield* openEdgeHarness();
+    const { foreign, personas, world } = yield* edgeWorld(harness);
+    const base = harness.storage;
+    const storage =
+      options.faults === undefined
+        ? base.service
+        : yield* withObjectStorageFaults(options.faults).pipe(Effect.provideService(ObjectStorage, base.service));
+    const address = yield* serveEdge(harness, personas, storage);
+    return { address, base, foreign, harness, personas, storage, world };
+  });
 
-    suite.effect('roundtrips reserve, PUT, confirm, metadata read and download, and seals ready only at the end', () =>
-      Effect.scoped(
-        Effect.gen(function* roundtrip() {
-          const { address, base, harness, personas, storage, world } = yield* edge();
-          const human = yield* personaNamed(personas, 'human');
-          const mediaAssetId = yield* reserve(harness, human, content, 'roundtrip', storage);
-          expect(yield* statusOfRow(harness, world.tenantId, mediaAssetId)).toBe('uploaded');
+  suite.effect('roundtrips reserve, PUT, confirm, metadata read and download, and seals ready only at the end', () =>
+    Effect.scoped(
+      Effect.gen(function* roundtrip() {
+        const { address, base, harness, personas, storage, world } = yield* edge();
+        const human = yield* personaNamed(personas, 'human');
+        const mediaAssetId = yield* reserve(harness, human, content, 'roundtrip', storage);
+        expect(yield* statusOfRow(harness, world.tenantId, mediaAssetId)).toBe('uploaded');
 
-          const answer = yield* putBytes(address, mediaAssetId, { body: content, persona: 'human' });
-          expect(answer.status).toBe(200);
-          expect(jsonValue(answer.text)).toEqual({
-            byteSize: content.byteLength,
-            contentSha256: digestOf(content),
-            mediaAssetRef: {
-              moduleId: 'core.media',
-              resourceId: mediaAssetId,
-              resourceType: 'core.media.asset',
-              tenantId: world.tenantId,
-            },
-            processingStatus: 'ready',
-          });
-          expect(answer.headers['cache-control']).toBe('private, no-store');
-          expect(answer.headers['x-content-type-options']).toBe('nosniff');
-          const row = yield* harness.rowOf(world.tenantId, mediaAssetId);
-          expect(row).toMatchObject({ content_sha256: digestOf(content), processing_status: 'ready' });
-          expect(row?.sealed_at).not.toBeNull();
-          expect(yield* storedBytes(base, world.tenantId, mediaAssetId)).toEqual(content);
-
-          // The metadata read now says verified, and the download delivers exactly the stored bytes.
-          const principal = principalOf(world, world.human);
-          const mediaAssetRef = {
+        const answer = yield* putBytes(address, mediaAssetId, { body: content, persona: 'human' });
+        expect(answer.status).toBe(200);
+        expect(jsonValue(answer.text)).toEqual({
+          byteSize: content.byteLength,
+          contentSha256: digestOf(content),
+          mediaAssetRef: {
             moduleId: 'core.media',
             resourceId: mediaAssetId,
             resourceType: 'core.media.asset',
             tenantId: world.tenantId,
-          } as const;
-          const metadata = yield* harness.reads.runRead({
+          },
+          processingStatus: 'ready',
+        });
+        expect(answer.headers['cache-control']).toBe('private, no-store');
+        expect(answer.headers['x-content-type-options']).toBe('nosniff');
+        const row = yield* harness.rowOf(world.tenantId, mediaAssetId);
+        expect(row).toMatchObject({ content_sha256: digestOf(content), processing_status: 'ready' });
+        expect(row?.sealed_at).not.toBeNull();
+        expect(yield* storedBytes(base, world.tenantId, mediaAssetId)).toEqual(content);
+
+        // The metadata read now says verified, and the download delivers exactly the stored bytes.
+        const principal = principalOf(world, world.human);
+        const mediaAssetRef = {
+          moduleId: 'core.media',
+          resourceId: mediaAssetId,
+          resourceType: 'core.media.asset',
+          tenantId: world.tenantId,
+        } as const;
+        const metadata = yield* harness.reads.runRead({
+          input: { mediaAssetRef },
+          principal,
+          registration: assetMetadataRead,
+          transport: { correlationId: 'edge-metadata' },
+        });
+        expect(metadata).toMatchObject({
+          byteSize: content.byteLength,
+          contentSha256: digestOf(content),
+          contentVerified: true,
+          processingStatus: 'ready',
+        });
+        let offered = Option.none<MediaVerifiableAsset>();
+        const authorization = yield* harness.reads
+          .runRead({
             input: { mediaAssetRef },
             principal,
-            registration: assetMetadataRead,
-            transport: { correlationId: 'edge-metadata' },
-          });
-          expect(metadata).toMatchObject({
-            byteSize: content.byteLength,
-            contentSha256: digestOf(content),
-            contentVerified: true,
-            processingStatus: 'ready',
-          });
-          let offered = Option.none<MediaVerifiableAsset>();
-          const authorization = yield* harness.reads
-            .runRead({
-              input: { mediaAssetRef },
-              principal,
-              registration: assetDownloadRead,
-              transport: { correlationId: 'edge-download' },
-            })
-            .pipe(
-              Effect.provideService(MediaDownloadSource, {
-                offer: (asset) =>
-                  Effect.sync(() => {
-                    offered = Option.some(asset);
-                  }),
-              }),
-            );
-          const object = yield* Option.match(offered, {
-            onNone: () => Effect.die('The download Read offered no object'),
-            onSome: (asset) => Effect.succeed(asset),
-          });
-          const download = yield* streamConfirmedBytes(object, authorization).pipe(
-            Effect.provideService(ObjectStorage, storage),
-            Effect.provideService(MediaIntegrityRecorder, { record: () => Effect.void }),
-          );
-          const chunks = yield* Stream.runCollect(download.body);
-          expect(new Uint8Array(chunks.flatMap((chunk) => [...chunk]))).toEqual(content);
-        }),
-      ),
-    );
-
-    suite.effect('refuses another principal, another tenant and a caller without the confirm capability', () =>
-      Effect.scoped(
-        Effect.gen(function* principals() {
-          const { address, base, harness, personas, storage, world } = yield* edge();
-          const human = yield* personaNamed(personas, 'human');
-          const mediaAssetId = yield* reserve(harness, human, content, 'principals', storage);
-          // Another person of the same tenant: refused before a byte is read, and nothing is stored.
-          expect((yield* putBytes(address, mediaAssetId, { body: content, persona: 'humanTwo' })).status).toBe(404);
-          // Another tenant: the very answer of an absent asset.
-          const foreign = yield* putBytes(address, mediaAssetId, { body: content, persona: 'foreign' });
-          expect(foreign.status).toBe(404);
-          const absent = yield* putBytes(address, '00000000-0000-4000-8000-0000000000ff', {
-            body: content,
-            persona: 'human',
-          });
-          expect(absent.status).toBe(404);
-          expect(yield* storedBytes(base, world.tenantId, mediaAssetId)).toBeUndefined();
-          expect(yield* statusOfRow(harness, world.tenantId, mediaAssetId)).toBe('uploaded');
-          // The reserving principal without the confirm capability may move the bytes but cannot seal them.
-          const denied = yield* putBytes(address, mediaAssetId, { body: content, persona: 'humanDenied' });
-          expect(denied.status).toBe(403);
-          expect(yield* statusOfRow(harness, world.tenantId, mediaAssetId)).toBe('uploaded');
-          // The same asset is then completed by the same intent: nothing was lost and no second asset exists.
-          expect((yield* putBytes(address, mediaAssetId, { body: content, persona: 'human' })).status).toBe(200);
-          expect(yield* statusOfRow(harness, world.tenantId, mediaAssetId)).toBe('ready');
-          expect(yield* harness.rowCount(world.tenantId)).toBe(1);
-        }),
-      ),
-    );
-
-    suite.effect(
-      'answers a replay of the same bytes as the sealed identity without a second effect, other bytes as 409',
-      () =>
-        Effect.scoped(
-          Effect.gen(function* replay() {
-            const { address, base, harness, personas, storage, world } = yield* edge();
-            const human = yield* personaNamed(personas, 'human');
-            const mediaAssetId = yield* reserve(harness, human, content, 'replay', storage);
-            const first = yield* putBytes(address, mediaAssetId, { body: content, persona: 'human' });
-            expect(first.status).toBe(200);
-            const before = yield* base.calls;
-            const sealedRow = yield* harness.rowOf(world.tenantId, mediaAssetId);
-            const again = yield* putBytes(address, mediaAssetId, { body: content, persona: 'human' });
-            expect(again).toMatchObject({ status: 200, text: first.text });
-            // No provider call and no row change: the body was only compared with the sealed digest.
-            expect((yield* base.calls).length).toBe(before.length);
-            expect(yield* harness.rowOf(world.tenantId, mediaAssetId)).toEqual(sealedRow);
-            const other = encoder.encode('Z'.repeat(content.byteLength));
-            expect((yield* putBytes(address, mediaAssetId, { body: other, persona: 'human' })).status).toBe(409);
-            expect(yield* storedBytes(base, world.tenantId, mediaAssetId)).toEqual(content);
-            expect(yield* harness.rowOf(world.tenantId, mediaAssetId)).toEqual(sealedRow);
-          }),
-        ),
-    );
-
-    suite.effect('refuses bytes for a failed or scanning asset with its own status', () =>
-      Effect.scoped(
-        Effect.gen(function* statuses() {
-          const { address, base, harness, personas, storage, world } = yield* edge();
-          const human = yield* personaNamed(personas, 'human');
-          const failed = yield* reserve(harness, human, content, 'status-failed', storage);
-          const scanning = yield* reserve(harness, human, content, 'status-scanning', storage);
-          yield* harness.admin.unsafe(
-            `update core.media_assets set processing_status = 'failed' where tenant_id = $1 and media_asset_id = $2`,
-            [world.tenantId, failed],
-          );
-          yield* harness.admin.unsafe(
-            `update core.media_assets set processing_status = 'scanning' where tenant_id = $1 and media_asset_id = $2`,
-            [world.tenantId, scanning],
-          );
-          expect((yield* putBytes(address, failed, { body: content, persona: 'human' })).status).toBe(422);
-          expect((yield* putBytes(address, scanning, { body: content, persona: 'human' })).status).toBe(409);
-          expect(yield* storedBytes(base, world.tenantId, failed)).toBeUndefined();
-          expect(yield* storedBytes(base, world.tenantId, scanning)).toBeUndefined();
-        }),
-      ),
-    );
-
-    suite.effect('requires the exact Content-Length: 411 without one, 409 for another, 409 for other bytes', () =>
-      Effect.scoped(
-        Effect.gen(function* lengths() {
-          const { address, base, harness, personas, storage, world } = yield* edge();
-          const human = yield* personaNamed(personas, 'human');
-          const mediaAssetId = yield* reserve(harness, human, content, 'lengths', storage);
-          // A chunked body states no length: typed 411, and nothing is read or stored.
-          const chunked = yield* putBytes(address, mediaAssetId, {
-            body: Stream.fromIterable([content.slice(0, 10), content.slice(10)]),
-            persona: 'human',
-          });
-          expect(chunked.status).toBe(411);
-          expect(chunked.text).toContain('media_length_required');
-          // A body of another length than the reservation fixed.
-          expect(
-            (yield* putBytes(address, mediaAssetId, { body: content.slice(0, 10), persona: 'human' })).status,
-          ).toBe(409);
-          expect(
-            (yield* putBytes(address, mediaAssetId, { body: encoder.encode('x'.repeat(200)), persona: 'human' }))
-              .status,
-          ).toBe(409);
-          // The right length with other bytes: a conflict that leaves nothing readable and does not close the asset.
-          const other = encoder.encode('Q'.repeat(content.byteLength));
-          expect((yield* putBytes(address, mediaAssetId, { body: other, persona: 'human' })).status).toBe(409);
-          expect(yield* storedBytes(base, world.tenantId, mediaAssetId)).toBeUndefined();
-          expect(yield* statusOfRow(harness, world.tenantId, mediaAssetId)).toBe('uploaded');
-          // The same asset still completes with the right bytes.
-          expect((yield* putBytes(address, mediaAssetId, { body: content, persona: 'human' })).status).toBe(200);
-        }),
-      ),
-    );
-
-    suite.effect('leaves nothing readable and the asset recoverable when the connection drops mid-body', () =>
-      Effect.scoped(
-        Effect.gen(function* dropped() {
-          const { address, base, harness, personas, storage, world } = yield* edge();
-          const human = yield* personaNamed(personas, 'human');
-          const mediaAssetId = yield* reserve(harness, human, content, 'dropped', storage);
-          yield* rawPartialPut(address, mediaAssetId, 'human', content.byteLength, content.slice(0, 12));
-          // The server settles the aborted transfer on its own time.
-          yield* Effect.sleep('200 millis');
-          expect(yield* storedBytes(base, world.tenantId, mediaAssetId)).toBeUndefined();
-          expect(yield* statusOfRow(harness, world.tenantId, mediaAssetId)).toBe('uploaded');
-          expect((yield* putBytes(address, mediaAssetId, { body: content, persona: 'human' })).status).toBe(200);
-          expect(yield* storedBytes(base, world.tenantId, mediaAssetId)).toEqual(content);
-        }),
-      ),
-    );
-
-    suite.effect('is a retryable 503 and no success while the provider is down, then completes the same asset', () =>
-      Effect.scoped(
-        Effect.gen(function* outage() {
-          const { address, harness, personas, storage, world } = yield* edge({
-            faults: [
-              {
-                failure: new ObjectStorageNetworkError({
-                  code: 'object_storage_network_error',
-                  reason: 'provider down',
+            registration: assetDownloadRead,
+            transport: { correlationId: 'edge-download' },
+          })
+          .pipe(
+            Effect.provideService(MediaDownloadSource, {
+              offer: (asset) =>
+                Effect.sync(() => {
+                  offered = Option.some(asset);
                 }),
-                operation: 'put',
-                times: 1,
-              },
-            ],
-          });
-          const human = yield* personaNamed(personas, 'human');
-          const mediaAssetId = yield* reserve(harness, human, content, 'outage', storage);
-          const down = yield* putBytes(address, mediaAssetId, { body: content, persona: 'human' });
-          expect(down.status).toBe(503);
-          expect(yield* statusOfRow(harness, world.tenantId, mediaAssetId)).toBe('uploaded');
-          const retry = yield* putBytes(address, mediaAssetId, { body: content, persona: 'human' });
-          expect(retry.status).toBe(200);
-          expect(yield* statusOfRow(harness, world.tenantId, mediaAssetId)).toBe('ready');
-          expect(yield* harness.rowCount(world.tenantId)).toBe(1);
-        }),
-      ),
-    );
-
-    suite.effect('completes the original asset when the provider stored the bytes but reported a failure', () =>
-      Effect.scoped(
-        Effect.gen(function* storedButReported() {
-          const { address, harness, personas, storage, world } = yield* edge({
-            faults: [
-              {
-                failure: new ObjectStorageNetworkError({ code: 'object_storage_network_error', reason: 'reset' }),
-                operation: 'put',
-                times: 1,
-                when: 'after',
-              },
-            ],
-          });
-          const human = yield* personaNamed(personas, 'human');
-          const mediaAssetId = yield* reserve(harness, human, content, 'reported', storage);
-          expect((yield* putBytes(address, mediaAssetId, { body: content, persona: 'human' })).status).toBe(200);
-          expect(yield* statusOfRow(harness, world.tenantId, mediaAssetId)).toBe('ready');
-          expect(yield* harness.rowCount(world.tenantId)).toBe(1);
-        }),
-      ),
-    );
-
-    suite.effect('carries a machine principal through its workload binding with the same rule', () =>
-      Effect.scoped(
-        Effect.gen(function* machine() {
-          const { address, harness, personas, storage, world } = yield* edge();
-          const integration = yield* personaNamed(personas, 'integration');
-          const mediaAssetId = yield* reserve(harness, integration, content, 'machine', storage);
-          // A human of the same tenant is not the reserving principal, whatever they may hold.
-          expect((yield* putBytes(address, mediaAssetId, { body: content, persona: 'human' })).status).toBe(404);
-          expect((yield* putBytes(address, mediaAssetId, { body: content, persona: 'integration' })).status).toBe(200);
-          expect(yield* statusOfRow(harness, world.tenantId, mediaAssetId)).toBe('ready');
-          expect((yield* harness.rowOf(world.tenantId, mediaAssetId))?.ingestion_source).toBe('integration');
-        }),
-      ),
-    );
-
-    suite.effect('applies the selected company: the reserving company completes, the tenant-wide caller too', () =>
-      Effect.scoped(
-        Effect.gen(function* company() {
-          const { address, harness, personas, storage, world } = yield* edge();
-          const inCompany = yield* personaNamed(personas, 'humanInCompany');
-          const mediaAssetId = yield* reserve(harness, inCompany, content, 'company', storage);
-          expect((yield* harness.rowOf(world.tenantId, mediaAssetId))?.legal_entity_id).toBe(world.legalEntityId);
-          expect((yield* putBytes(address, mediaAssetId, { body: content, persona: 'humanInCompany' })).status).toBe(
-            200,
+            }),
           );
+        const object = yield* Option.match(offered, {
+          onNone: () => Effect.die('The download Read offered no object'),
+          onSome: (asset) => Effect.succeed(asset),
+        });
+        const download = yield* streamConfirmedBytes(object, authorization).pipe(
+          Effect.provideService(ObjectStorage, storage),
+          Effect.provideService(MediaIntegrityRecorder, { record: () => Effect.void }),
+        );
+        const chunks = yield* Stream.runCollect(download.body);
+        expect(new Uint8Array(chunks.flatMap((chunk) => [...chunk]))).toEqual(content);
+      }),
+    ),
+  );
+
+  suite.effect('refuses another principal, another tenant and a caller without the confirm capability', () =>
+    Effect.scoped(
+      Effect.gen(function* principals() {
+        const { address, base, harness, personas, storage, world } = yield* edge();
+        const human = yield* personaNamed(personas, 'human');
+        const mediaAssetId = yield* reserve(harness, human, content, 'principals', storage);
+        // Another person of the same tenant: refused before a byte is read, and nothing is stored.
+        expect((yield* putBytes(address, mediaAssetId, { body: content, persona: 'humanTwo' })).status).toBe(404);
+        // Another tenant: the very answer of an absent asset.
+        const foreign = yield* putBytes(address, mediaAssetId, { body: content, persona: 'foreign' });
+        expect(foreign.status).toBe(404);
+        const absent = yield* putBytes(address, '00000000-0000-4000-8000-0000000000ff', {
+          body: content,
+          persona: 'human',
+        });
+        expect(absent.status).toBe(404);
+        expect(yield* storedBytes(base, world.tenantId, mediaAssetId)).toBeUndefined();
+        expect(yield* statusOfRow(harness, world.tenantId, mediaAssetId)).toBe('uploaded');
+        // The reserving principal without the confirm capability may move the bytes but cannot seal them.
+        const denied = yield* putBytes(address, mediaAssetId, { body: content, persona: 'humanDenied' });
+        expect(denied.status).toBe(403);
+        expect(yield* statusOfRow(harness, world.tenantId, mediaAssetId)).toBe('uploaded');
+        // The same asset is then completed by the same intent: nothing was lost and no second asset exists.
+        expect((yield* putBytes(address, mediaAssetId, { body: content, persona: 'human' })).status).toBe(200);
+        expect(yield* statusOfRow(harness, world.tenantId, mediaAssetId)).toBe('ready');
+        expect(yield* harness.rowCount(world.tenantId)).toBe(1);
+      }),
+    ),
+  );
+
+  suite.effect(
+    'answers a replay of the same bytes as the sealed identity without a second effect, other bytes as 409',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* replay() {
+          const { address, base, harness, personas, storage, world } = yield* edge();
+          const human = yield* personaNamed(personas, 'human');
+          const mediaAssetId = yield* reserve(harness, human, content, 'replay', storage);
+          const first = yield* putBytes(address, mediaAssetId, { body: content, persona: 'human' });
+          expect(first.status).toBe(200);
+          const before = yield* base.calls;
+          const sealedRow = yield* harness.rowOf(world.tenantId, mediaAssetId);
+          const again = yield* putBytes(address, mediaAssetId, { body: content, persona: 'human' });
+          expect(again).toMatchObject({ status: 200, text: first.text });
+          // No provider call and no row change: the body was only compared with the sealed digest.
+          expect((yield* base.calls).length).toBe(before.length);
+          expect(yield* harness.rowOf(world.tenantId, mediaAssetId)).toEqual(sealedRow);
+          const other = encoder.encode('Z'.repeat(content.byteLength));
+          expect((yield* putBytes(address, mediaAssetId, { body: other, persona: 'human' })).status).toBe(409);
+          expect(yield* storedBytes(base, world.tenantId, mediaAssetId)).toEqual(content);
+          expect(yield* harness.rowOf(world.tenantId, mediaAssetId)).toEqual(sealedRow);
         }),
       ),
-    );
+  );
 
-    suite.effect('puts no storage key, provider, version reference or credential into any answer or log line', () =>
-      Effect.gen(function* noLocator() {
-        expect(seen.length).toBeGreaterThan(0);
-        const everything = [...seen, ...logged].join('\n');
-        for (const key of keysTouched) {
-          expect(everything).not.toContain(key);
-        }
-        expect(everything).not.toMatch(/in-memory-test-double|core-media\/v1\/|x-amz|secret|credential|signature/iu);
-        yield* Effect.void;
+  suite.effect('refuses bytes for a failed or scanning asset with its own status', () =>
+    Effect.scoped(
+      Effect.gen(function* statuses() {
+        const { address, base, harness, personas, storage, world } = yield* edge();
+        const human = yield* personaNamed(personas, 'human');
+        const failed = yield* reserve(harness, human, content, 'status-failed', storage);
+        const scanning = yield* reserve(harness, human, content, 'status-scanning', storage);
+        yield* harness.admin.unsafe(
+          `update core.media_assets set processing_status = 'failed' where tenant_id = $1 and media_asset_id = $2`,
+          [world.tenantId, failed],
+        );
+        yield* harness.admin.unsafe(
+          `update core.media_assets set processing_status = 'scanning' where tenant_id = $1 and media_asset_id = $2`,
+          [world.tenantId, scanning],
+        );
+        expect((yield* putBytes(address, failed, { body: content, persona: 'human' })).status).toBe(422);
+        expect((yield* putBytes(address, scanning, { body: content, persona: 'human' })).status).toBe(409);
+        expect(yield* storedBytes(base, world.tenantId, failed)).toBeUndefined();
+        expect(yield* storedBytes(base, world.tenantId, scanning)).toBeUndefined();
       }),
-    );
-  },
-);
+    ),
+  );
+
+  suite.effect('requires the exact Content-Length: 411 without one, 409 for another, 409 for other bytes', () =>
+    Effect.scoped(
+      Effect.gen(function* lengths() {
+        const { address, base, harness, personas, storage, world } = yield* edge();
+        const human = yield* personaNamed(personas, 'human');
+        const mediaAssetId = yield* reserve(harness, human, content, 'lengths', storage);
+        // A chunked body states no length: typed 411, and nothing is read or stored.
+        const chunked = yield* putBytes(address, mediaAssetId, {
+          body: Stream.fromIterable([content.slice(0, 10), content.slice(10)]),
+          persona: 'human',
+        });
+        expect(chunked.status).toBe(411);
+        expect(chunked.text).toContain('media_length_required');
+        // A body of another length than the reservation fixed.
+        expect((yield* putBytes(address, mediaAssetId, { body: content.slice(0, 10), persona: 'human' })).status).toBe(
+          409,
+        );
+        expect(
+          (yield* putBytes(address, mediaAssetId, { body: encoder.encode('x'.repeat(200)), persona: 'human' })).status,
+        ).toBe(409);
+        // The right length with other bytes: a conflict that leaves nothing readable and does not close the asset.
+        const other = encoder.encode('Q'.repeat(content.byteLength));
+        expect((yield* putBytes(address, mediaAssetId, { body: other, persona: 'human' })).status).toBe(409);
+        expect(yield* storedBytes(base, world.tenantId, mediaAssetId)).toBeUndefined();
+        expect(yield* statusOfRow(harness, world.tenantId, mediaAssetId)).toBe('uploaded');
+        // The same asset still completes with the right bytes.
+        expect((yield* putBytes(address, mediaAssetId, { body: content, persona: 'human' })).status).toBe(200);
+      }),
+    ),
+  );
+
+  suite.effect('leaves nothing readable and the asset recoverable when the connection drops mid-body', () =>
+    Effect.scoped(
+      Effect.gen(function* dropped() {
+        const { address, base, harness, personas, storage, world } = yield* edge();
+        const human = yield* personaNamed(personas, 'human');
+        const mediaAssetId = yield* reserve(harness, human, content, 'dropped', storage);
+        yield* rawPartialPut(address, mediaAssetId, 'human', content.byteLength, content.slice(0, 12));
+        // The server settles the aborted transfer on its own time.
+        yield* Effect.sleep('200 millis');
+        expect(yield* storedBytes(base, world.tenantId, mediaAssetId)).toBeUndefined();
+        expect(yield* statusOfRow(harness, world.tenantId, mediaAssetId)).toBe('uploaded');
+        expect((yield* putBytes(address, mediaAssetId, { body: content, persona: 'human' })).status).toBe(200);
+        expect(yield* storedBytes(base, world.tenantId, mediaAssetId)).toEqual(content);
+      }),
+    ),
+  );
+
+  suite.effect('is a retryable 503 and no success while the provider is down, then completes the same asset', () =>
+    Effect.scoped(
+      Effect.gen(function* outage() {
+        const { address, harness, personas, storage, world } = yield* edge({
+          faults: [
+            {
+              failure: new ObjectStorageNetworkError({
+                code: 'object_storage_network_error',
+                reason: 'provider down',
+              }),
+              operation: 'put',
+              times: 1,
+            },
+          ],
+        });
+        const human = yield* personaNamed(personas, 'human');
+        const mediaAssetId = yield* reserve(harness, human, content, 'outage', storage);
+        const down = yield* putBytes(address, mediaAssetId, { body: content, persona: 'human' });
+        expect(down.status).toBe(503);
+        expect(yield* statusOfRow(harness, world.tenantId, mediaAssetId)).toBe('uploaded');
+        const retry = yield* putBytes(address, mediaAssetId, { body: content, persona: 'human' });
+        expect(retry.status).toBe(200);
+        expect(yield* statusOfRow(harness, world.tenantId, mediaAssetId)).toBe('ready');
+        expect(yield* harness.rowCount(world.tenantId)).toBe(1);
+      }),
+    ),
+  );
+
+  suite.effect('completes the original asset when the provider stored the bytes but reported a failure', () =>
+    Effect.scoped(
+      Effect.gen(function* storedButReported() {
+        const { address, harness, personas, storage, world } = yield* edge({
+          faults: [
+            {
+              failure: new ObjectStorageNetworkError({ code: 'object_storage_network_error', reason: 'reset' }),
+              operation: 'put',
+              times: 1,
+              when: 'after',
+            },
+          ],
+        });
+        const human = yield* personaNamed(personas, 'human');
+        const mediaAssetId = yield* reserve(harness, human, content, 'reported', storage);
+        expect((yield* putBytes(address, mediaAssetId, { body: content, persona: 'human' })).status).toBe(200);
+        expect(yield* statusOfRow(harness, world.tenantId, mediaAssetId)).toBe('ready');
+        expect(yield* harness.rowCount(world.tenantId)).toBe(1);
+      }),
+    ),
+  );
+
+  suite.effect('carries a machine principal through its workload binding with the same rule', () =>
+    Effect.scoped(
+      Effect.gen(function* machine() {
+        const { address, harness, personas, storage, world } = yield* edge();
+        const integration = yield* personaNamed(personas, 'integration');
+        const mediaAssetId = yield* reserve(harness, integration, content, 'machine', storage);
+        // A human of the same tenant is not the reserving principal, whatever they may hold.
+        expect((yield* putBytes(address, mediaAssetId, { body: content, persona: 'human' })).status).toBe(404);
+        expect((yield* putBytes(address, mediaAssetId, { body: content, persona: 'integration' })).status).toBe(200);
+        expect(yield* statusOfRow(harness, world.tenantId, mediaAssetId)).toBe('ready');
+        expect((yield* harness.rowOf(world.tenantId, mediaAssetId))?.ingestion_source).toBe('integration');
+      }),
+    ),
+  );
+
+  suite.effect('applies the selected company: the reserving company completes, the tenant-wide caller too', () =>
+    Effect.scoped(
+      Effect.gen(function* company() {
+        const { address, harness, personas, storage, world } = yield* edge();
+        const inCompany = yield* personaNamed(personas, 'humanInCompany');
+        const mediaAssetId = yield* reserve(harness, inCompany, content, 'company', storage);
+        expect((yield* harness.rowOf(world.tenantId, mediaAssetId))?.legal_entity_id).toBe(world.legalEntityId);
+        expect((yield* putBytes(address, mediaAssetId, { body: content, persona: 'humanInCompany' })).status).toBe(200);
+      }),
+    ),
+  );
+
+  suite.effect('puts no storage key, provider, version reference or credential into any answer or log line', () =>
+    Effect.gen(function* noLocator() {
+      expect(seen.length).toBeGreaterThan(0);
+      const everything = [...seen, ...logged].join('\n');
+      for (const key of keysTouched) {
+        expect(everything).not.toContain(key);
+      }
+      expect(everything).not.toMatch(/in-memory-test-double|core-media\/v1\/|x-amz|secret|credential|signature/iu);
+      yield* Effect.void;
+    }),
+  );
+});
 
 /*
  * EVIDENCE LEVEL: INTEGRATION EXECUTED against an S3-compatible EMULATOR (MinIO) and against the R2-behaviour MOCK built
@@ -926,9 +923,12 @@ const patternedBytes = (totalBytes: number, seed: number): Uint8Array => {
 };
 
 for (const provider of s3Providers) {
-  it.layer(Layer.mergeAll(NodeCrypto.layer, FetchHttpClient.layer, captureLogs, provider.layer), {
-    excludeTestServices: true,
-  })(`core media upload edge through the S3 adapter [${provider.label}]`, (suite) => {
+  it.layer(
+    Layer.mergeAll(NodeCrypto.layer, FetchHttpClient.layer, captureLogs, provider.layer, mediaRestoreHoldReleasedLayer),
+    {
+      excludeTestServices: true,
+    },
+  )(`core media upload edge through the S3 adapter [${provider.label}]`, (suite) => {
     const s3Edge = Effect.fn('CoreMediaUploadEdgeS3Test.edge')(function* s3Edge(ctx: { readonly skip: () => void }) {
       const base = yield* s3FaultInjectableConfig(ctx);
       const proxy = yield* startS3FaultProxy(base.endpoint);

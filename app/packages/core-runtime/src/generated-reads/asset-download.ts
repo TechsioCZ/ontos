@@ -11,6 +11,7 @@ import {
   toAssetDownloadAuthorization,
 } from '../media/download-contract.ts';
 import { mediaAssetRepositoryFromTransaction } from '../media/repository.ts';
+import { MediaRestoreHold } from '../media/restore-hold.ts';
 import { defineSystemModuleEntrypoint } from '../modules/module-entrypoint.ts';
 import { defineRead } from '../reads/definition.ts';
 import { ReadHandlerNotFound, ReadHandlerUnavailable } from '../reads/errors.ts';
@@ -54,7 +55,7 @@ export const assetDownloadRead = defineRead<
   'core.media',
   { readonly repository: ReturnType<typeof mediaAssetRepositoryFromTransaction> },
   ReadHandlerNotFound | ReadHandlerUnavailable | MediaNotReady,
-  MediaDownloadSource,
+  MediaDownloadSource | MediaRestoreHold,
   typeof MediaNotReady
 >(
   {
@@ -88,6 +89,9 @@ export const assetDownloadRead = defineRead<
   },
   {
     load: Effect.fn('AssetDownload.read')(function* assetDownloadHandler(input, context) {
+      // A tenant under a restore hold gets no row, no object and no byte, whatever the asset (#1792).
+      const restoreHold = yield* MediaRestoreHold;
+      yield* restoreHold.assertReleased(context.scope.tenantId).pipe(Effect.mapError(readFailureOf));
       const mediaAssetId = yield* resolveMediaAssetRef(input.mediaAssetRef, context.scope.tenantId).pipe(
         Effect.mapError(readFailureOf),
       );

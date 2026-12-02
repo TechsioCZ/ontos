@@ -126,6 +126,7 @@ import {
   makeS3ObjectStorage,
   mediaAssetNotFound,
   mediaDigestStepTimeoutLayer,
+  mediaRestoreHoldLayer,
   MediaByteSource,
   MediaDownloadSource,
   MediaIntegrityRecorder,
@@ -3167,6 +3168,12 @@ export const makeCoreMediaDigestStepTimeoutLive = (options: Parameters<typeof me
 const coreMediaDigestStepTimeoutLive = makeCoreMediaDigestStepTimeoutLive();
 
 /**
+ * The per-tenant restore hold (`CORE_MEDIA_RESTORE_HOLD`, #1792): a held tenant's bytes are withheld at the download,
+ * the byte hop and Current. It cannot fail to boot: a key that cannot be read exactly holds every tenant.
+ */
+const coreMediaRestoreHoldLive = mediaRestoreHoldLayer();
+
+/**
  * The object store of Core Media. A host without a valid S3 configuration still boots: a reservation is refused with
  * no row, and every download ends as a retryable 503, because the unconfigured port matches no asset and reaches no
  * provider.
@@ -3186,9 +3193,13 @@ const coreMediaObjectStoreLive = Layer.effect(
 
 /**
  * What every Core Media route needs from the host: the object store and, beside it, the digest step guard that the
- * routes digesting bytes (download, byte PUT, confirm) read.
+ * routes digesting bytes (download, byte PUT, confirm) read, and the restore hold.
  */
-const coreMediaObjectStorageLive = Layer.merge(coreMediaObjectStoreLive, coreMediaDigestStepTimeoutLive);
+const coreMediaObjectStorageLive = Layer.mergeAll(
+  coreMediaObjectStoreLive,
+  coreMediaDigestStepTimeoutLive,
+  coreMediaRestoreHoldLive,
+);
 
 /** The one workload that may record proven corruption: it carries no other capability (ADR-0030, `accessWorkload`). */
 const coreMediaIntegrityWorkload = registerSystemWorkload({ jobKey: 'core.media.integrity' });

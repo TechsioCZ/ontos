@@ -66,6 +66,7 @@ import { MediaDownloadAborted, streamConfirmedBytes } from '../../src/media/down
 import { MediaAssetNotFound, MediaIntegrityFailed, MediaNotReady, MediaUnavailable } from '../../src/media/errors.ts';
 import { MediaIntegrityRecorder, integrityRecordRequest } from '../../src/media/integrity-recorder.ts';
 import { ProvenMediaIntegrityFinding } from '../../src/media/integrity-contract.ts';
+import { MediaRestoreHold, releasedMediaRestoreHold } from '../../src/media/restore-hold.ts';
 import { ObjectStorage, ObjectStorageNetworkError } from '../../src/media/object-storage.ts';
 import type { ObjectStorageService } from '../../src/media/object-storage.ts';
 import { deriveMediaStorageKey } from '../../src/media/storage-key.ts';
@@ -909,6 +910,7 @@ const downloadAs = (
               offered = Option.some(asset);
             }),
         }),
+        Effect.provideService(MediaRestoreHold, releasedMediaRestoreHold),
       );
     if (Option.isNone(offered)) {
       return yield* Effect.die('The download Read offered no stored object');
@@ -951,6 +953,7 @@ const currentAs = (
       }),
     ),
     Effect.provideService(ObjectStorage, options.storage ?? world.storage.service),
+    Effect.provideService(MediaRestoreHold, releasedMediaRestoreHold),
   );
 
 /** The whole body of a download, collected, and whether it ended cleanly. */
@@ -1864,7 +1867,10 @@ it.layer(suiteLayer, { excludeTestServices: true })(
                   registration: assetDownloadRead,
                   transport: { correlationId: 'foreign-download' },
                 })
-                .pipe(Effect.provideService(MediaDownloadSource, { offer: () => Effect.die('must not be offered') })),
+                .pipe(
+                  Effect.provideService(MediaDownloadSource, { offer: () => Effect.die('must not be offered') }),
+                  Effect.provideService(MediaRestoreHold, releasedMediaRestoreHold),
+                ),
             );
             expect(Schema.is(ReadHandlerNotFound)(failureOf(reverse))).toBe(true);
             expect(yield* providerCalls(world)).toBe(callsBefore);
