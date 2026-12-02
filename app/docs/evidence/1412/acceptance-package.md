@@ -19,8 +19,8 @@ pushed, with no pull request. Evidence: [acceptance](acceptance.md), [roll-ups](
 
 ## Before #1412 can be accepted
 1. ~~A security review of ADR-0034 and ADR-0035~~ done 2 December 2026 by the requester's instruction (agent review of the ADR text against its code and of the whole diff; both ADRs updated, the open risks stay in the handoff). No person has reviewed them.
-2. Product-owner approvals: handoff questions still open (business-customer visibility, public `REJECTED` answer,
-   stock probing by quantity, reserved-stock rule).
+2. Product-owner answers: handoff questions 1 to 20 and 22 to 24 are answered (2 December 2026, as recommended).
+   Open: question 21 (is "this shop" the seller's `B2C` channel across all storefronts, or one storefront application?).
 3. Review, push and merge to `main` (not done; not asked for).
 4. A green `pnpm check` on `main` itself (baseline fault above).
 
