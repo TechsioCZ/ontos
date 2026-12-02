@@ -693,6 +693,8 @@ export const seedMarket = Effect.fn(function* seedMarket(
   const actor = yield* uuid;
   const { sellingLegalEntityId: seller, tenantId } = input;
   const { appId = storefrontAppId, businessCode = 'D24_CZ', channel = 'B2C' } = input;
+  // One instant for the Market's definition and lifecycle: Pricing compares their effective periods exactly.
+  const effectiveFrom = new Date(Date.now() - 2 * 86_400_000).toISOString();
   yield* sql(
     `insert into commerce_market_catalog.markets
        (market_id, tenant_id, selling_legal_entity_id, business_code, created_by_action_invocation_id,
@@ -705,7 +707,7 @@ export const seedMarket = Effect.fn(function* seedMarket(
        (market_definition_revision_id, tenant_id, market_id, selling_legal_entity_id, revision_number, purpose, channels,
         jurisdictions, supported_locales, effective_from, change_reason, action_invocation_id, acting_principal_id, recorded_at)
      values ('${definitionId}', '${tenantId}', '${marketId}', '${seller}', 1, 'D24 composed proof', '["${channel}"]'::jsonb,
-             '[{"code":"CZ","kind":"COUNTRY"}]'::jsonb, '["cs-CZ"]'::jsonb, now() - interval '2 day', 'D24 fixture',
+             '[{"code":"CZ","kind":"COUNTRY"}]'::jsonb, '["cs-CZ"]'::jsonb, '${effectiveFrom}', 'D24 fixture',
              '${yield* uuid}', '${actor}', now() - interval '2 day')`,
   );
   yield* sql(
@@ -716,7 +718,7 @@ export const seedMarket = Effect.fn(function* seedMarket(
     `insert into commerce_market_catalog.market_lifecycle_periods
        (tenant_id, market_id, selling_legal_entity_id, revision_number, lifecycle, effective_from, reason,
         action_invocation_id, acting_principal_id, recorded_at)
-     values ('${tenantId}', '${marketId}', '${seller}', 1, 'ACTIVE', now() - interval '2 day', 'D24 fixture',
+     values ('${tenantId}', '${marketId}', '${seller}', 1, 'ACTIVE', '${effectiveFrom}', 'D24 fixture',
              '${yield* uuid}', '${actor}', now() - interval '2 day')`,
   );
   yield* sql(

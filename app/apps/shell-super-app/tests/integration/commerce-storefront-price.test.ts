@@ -142,6 +142,18 @@ const withoutAmount = ({ unitId, variantId }: Purchase, { outcome }: Expected) =
   variantId,
 });
 
+/** Pricing's Current decision for the seeded unit price of 100 and the two units asked. */
+const withAmount = ({ unitId, variantId }: Purchase) => ({
+  amount: '200',
+  authority: 'DISPLAY_ONLY',
+  currencyCode: 'CZK',
+  outcome: 'PRICED',
+  quantity: '2',
+  taxBasis: 'PRE_TAX',
+  unitId,
+  variantId,
+});
+
 const anonymousPrice = Effect.fn(function* anonymousPrice(
   { requests, world }: PriceWorld,
   purchase: Purchase,
@@ -152,6 +164,13 @@ const anonymousPrice = Effect.fn(function* anonymousPrice(
   const log = body.price?.outcome === expected.outcome ? '' : yield* diagnostics(world);
   expect(body.price, log).toStrictEqual(withoutAmount(purchase, expected));
   expect(body.notices.map(({ code }) => code)).toContain(expected.notice);
+});
+
+const anonymousAmount = Effect.fn(function* anonymousAmount({ requests, world }: PriceWorld, purchase: Purchase) {
+  const text = yield* answered(world, yield* requests.detail(purchase.productId, query(purchase)));
+  const body = Schema.decodeUnknownSync(DetailSchema)(text);
+  expect(body.price).toMatchObject(withAmount(purchase));
+  expect(body.notices.map(({ code }) => code)).not.toContain('PRICE_TEMPORARILY_UNAVAILABLE');
 });
 
 const retailCalls = Effect.fn(function* retailCalls({ world }: PriceWorld) {
@@ -175,7 +194,17 @@ const retailCalls = Effect.fn(function* retailCalls({ world }: PriceWorld) {
       visibilityContext: 'PUBLIC',
     });
   });
-  return { ask, expectPrice };
+  const expectAmount = Effect.fn(function* expectAmount(purchase: Purchase) {
+    const body = Schema.decodeUnknownSync(RetailPriceSchema)(yield* answered(world, yield* ask(purchase)));
+    expect(body).toMatchObject({
+      channel: 'B2C',
+      price: withAmount(purchase),
+      productId: purchase.productId,
+      profileId: world.customer.profileId,
+      visibilityContext: 'PUBLIC',
+    });
+  });
+  return { ask, expectAmount, expectPrice };
 });
 
 const decidesThroughPricing = withAccessAdminCase((accessCase) =>
@@ -185,10 +214,10 @@ const decidesThroughPricing = withAccessAdminCase((accessCase) =>
       const { hidden, priced, requests, unpriced, world } = setup;
 
       yield* anonymousPrice(setup, unpriced, noPrice);
-      yield* anonymousPrice(setup, priced, unverified);
+      yield* anonymousAmount(setup, priced);
       const retail = yield* retailCalls(setup);
       yield* retail.expectPrice(unpriced, noPrice);
-      yield* retail.expectPrice(priced, unverified);
+      yield* retail.expectAmount(priced);
 
       // A hidden Product is priced for nobody, and another person's profile is not the customer's.
       yield* expectProblem(
