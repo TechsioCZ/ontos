@@ -109,7 +109,7 @@ Also for D25: the SEO texts of placed named blocks do not reach the page and Con
 | Which uses to index                                                                    | Missing: D26 decides; Content has no index flag                                        |
 | A Search workload admitted to Content reads                                            | Missing: only `commerce.storefront-client` and staff are admitted                      |
 
-Index only what a read confirmed. A `PUBLISHED` set entry does not promise that the published read can answer it: a page above the 4 MiB bound is refused with 422 ([D23-G31, G38](CONTENT_GAPS.md)).
+Index only what a read confirmed. A `PUBLISHED` set entry does not promise that the published read can answer it: a page whose placed block grew after it was published, above the 4 MiB bound, is refused with 422 ([D23-G31, G38](CONTENT_GAPS.md)); publishing a page that is already too large is refused with 422 when it is published.
 
 ## D27 Channel Publication
 
@@ -163,6 +163,6 @@ A repeat of a committed Action by a caller who has lost the permission answers `
 | [D23-G17](CONTENT_GAPS.md)      | history is append-only; a revision with personal data cannot be erased                   | `HITL_PO`, accepted as built 2026-12-02 |
 | [D23-G21, G24](CONTENT_GAPS.md) | restricted-editor visibility of other records; wording of placed blocks through the page | `HITL_PO`, accepted as built 2026-12-02 |
 | [D23-G51](CONTENT_GAPS.md)      | a Shell browser session cannot operate Content                                           | `HITL_PO`, accepted as built 2026-12-02 |
-| [D23-G31, G38](CONTENT_GAPS.md) | publishing accepts a page the read later refuses as too large                            | `DEV_DECISION`, to be revisited         |
+| [D23-G31, G38](CONTENT_GAPS.md) | a block that grows after pages placing it were published can make them unreadable        | `DEV_DECISION`, accepted                |
 | [D23-G52](CONTENT_GAPS.md)      | refused reads state no reason code                                                       | `DEV_DECISION`, stated in the contract  |
 | [D23-G53, G55](CONTENT_GAPS.md) | no module caller; no way to register a Storefront in a deployed environment              | `OWNER_HANDOFF`, open                   |
