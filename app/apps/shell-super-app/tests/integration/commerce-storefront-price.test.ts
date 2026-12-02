@@ -18,6 +18,7 @@ import { assortmentPolicyOf, seedCatalogProducts } from '../support/commerce-sto
 import {
   ComposedFixtureFailure,
   diagnostics,
+  edge,
   expectProblem,
   makeWorld,
   pricing,
@@ -25,7 +26,9 @@ import {
   seedMarket,
   seedStorefront,
   signIn,
+  storefrontCorrelationId,
 } from '../support/commerce-storefront-world.ts';
+import { logOf, logsOf, recordsOf } from '../support/commerce-storefront-evidence.ts';
 import type { Answer, World } from '../support/commerce-storefront-world.ts';
 import { makeAuthenticationServiceDouble } from '../support/impersonation-service-doubles.ts';
 
@@ -362,6 +365,17 @@ const survivesPricingOutage = withAccessAdminCase((accessCase) =>
       expect(body.price).toStrictEqual(withoutAmount(priced, unverified));
       expect(body.notices.map(({ code }) => code)).toContain(unverified.notice);
       yield* expectProblem(world, yield* retail.ask(priced), 503, 'AUTHORIZATION_UNAVAILABLE');
+      // Customer Context needs Pricing for the customer's context, so the edge meets the outage at Customer Context: the
+      // record names that owner, the one whose answer ended the request, and never Pricing (not called) or the last
+      // declared owner. The public code is the route's default for an unreadable owner (AUTHORIZATION_UNAVAILABLE).
+      const edgeLog = logOf(yield* logsOf(world, []), edge);
+      const record = recordsOf(edgeLog, storefrontCorrelationId).find(
+        (found) => found['routeKey'] === 'retail-product-price.read' && found['status'] === '503',
+      );
+      expect(record, String(record?.['raw'])).toMatchObject({
+        failedOwner: 'commerce-customer-context',
+        outcomeClass: 'owner_unavailable',
+      });
       return yield* Effect.void;
     }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
   ),
@@ -383,15 +397,12 @@ const doesNotPriceAnUnpreparedQuantity = withAccessAdminCase((accessCase) =>
 );
 
 const pricingWire = (outcome: 'PRICING_CONFIGURATION_ERROR' | 'PRICING_CONFLICT' | 'PRICING_STALE') =>
-  new Response(
-    JSON.stringify({
-      candidate: { occurrenceIds: ['storefront-display'] },
-      outcome,
-      projectionVersion: 'CURRENT_PRICING_DECISION_CUSTOMER_V1',
-      retryable: outcome === 'PRICING_STALE',
-    }),
-    { headers: { 'content-type': 'application/json' } },
-  );
+  Response.json({
+    candidate: { occurrenceIds: ['storefront-display'] },
+    outcome,
+    projectionVersion: 'CURRENT_PRICING_DECISION_CUSTOMER_V1',
+    retryable: outcome === 'PRICING_STALE',
+  });
 
 /**
  * RD-04: Pricing's `STALE` and `CONFLICT` reach the public answer as they are. The owner's call passes through the
@@ -402,6 +413,7 @@ const keepsStaleAndConflict = withAccessAdminCase((accessCase) =>
     Effect.gen(function* staleAndConflict() {
       const setup = yield* priceWorld(accessCase, true);
       const { priced, world } = setup;
+      // SAFETY: 'PRICING_STALE' is one of the literal outcomes pricingWire accepts.
       const answers = { outcome: 'PRICING_STALE' as Parameters<typeof pricingWire>[0] };
       yield* world.intercept((request, forward) =>
         request.pathname.endsWith('/pricing-api/reads/current-pricing-decision')
