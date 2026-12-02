@@ -4,10 +4,12 @@ import type { StorefrontProblem, StorefrontProblemCause } from '@app/commerce-st
 import { IssuedPurchasingContextViewSchema } from '@app/commerce-customer-context-contracts/purchasing-context';
 import { StorefrontPriceSchema } from '@app/commerce-storefront-api-contracts/price';
 import { CurrentPricingDecisionResponseSchema } from '@app/pricing-contracts/current-pricing-decision';
-import { Clock, Effect, Option, Redacted, Schema } from 'effect';
+import { Clock, Context, Effect, Option, Redacted, Ref, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
+import { ChannelRequestState } from '../../api/ingress/channel-gateway.ts';
 import { projectPricingDecision, readOptionalPrice, readStandalonePrice } from '../../api/ingress/product-price.ts';
+import type { ChannelRequestRecord, OwnerTrail } from '../../api/ingress/channel-telemetry.ts';
 import type { ExactPurchase, IssuedPriceContext } from '../../api/ingress/product-price.ts';
 
 const productId = '0b6f5a52-9d0e-4a53-9b7e-3f6f0f3c9a11';
@@ -147,6 +149,24 @@ describe('The standalone price read', () => {
         plenty,
       ).pipe(Effect.flip);
       expect(failure).toMatchObject({ code: 'CUSTOMER_DATA_UNAVAILABLE', status: 503 });
+    }),
+  );
+
+  it.live('names the owner and its failure on the request trail when an owner cannot be reached', () =>
+    Effect.gen(function* trailed() {
+      const owners = yield* Ref.make<OwnerTrail>({ called: ['pricing'] });
+      const answered = yield* Ref.make<
+        Pick<ChannelRequestRecord, 'invocationId' | 'noticeCodes' | 'outcomeCode' | 'status'>
+      >({ outcomeCode: 'SUCCESS', status: 200 });
+      const failure = yield* readStandalonePrice(
+        unreachable,
+        purchase,
+        issued,
+        unreachable.delegate('pricing'),
+        yield* finishIn(60_000),
+      ).pipe(Effect.provideContext(Context.make(ChannelRequestState, { answered, owners })), Effect.flip);
+      expect(failure).toMatchObject({ code: 'CUSTOMER_DATA_UNAVAILABLE' });
+      expect((yield* Ref.get(owners)).failed).toStrictEqual({ code: 'CUSTOMER_DATA_UNAVAILABLE', owner: 'pricing' });
     }),
   );
 

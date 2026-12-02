@@ -96,7 +96,7 @@ type Outcome = Pick<ChannelRequestRecord, 'invocationId' | 'noticeCodes' | 'outc
  * What one request leaves for the boundary to record: where a handler states what its successful answer states, and the
  * owners the request called and failed at.
  */
-class ChannelRequestState extends Context.Service<
+export class ChannelRequestState extends Context.Service<
   ChannelRequestState,
   { readonly answered: Ref.Ref<Outcome>; readonly owners: Ref.Ref<OwnerTrail> }
 >()('@app/commerce-storefront-api/api/ingress/channel-gateway/ChannelRequestState') {}
@@ -112,7 +112,7 @@ const noteOwnerFailed = (owners: Ref.Ref<OwnerTrail>, { code }: StorefrontProble
   });
 
 /** A refusal that an owner's answer caused: the owner is named before the refusal is made. */
-const refuseOwnerFailure = (channel: Pick<StorefrontChannelRequestContext, 'refuse'>, cause: StorefrontProblemCause) =>
+export const refuseOwnerFailure = (channel: Pick<StorefrontChannelRequestContext, 'refuse'>, cause: StorefrontProblemCause) =>
   Effect.serviceOption(ChannelRequestState).pipe(
     Effect.flatMap(
       Option.match({
