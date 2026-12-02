@@ -11,6 +11,25 @@ A Storefront Client is one `service` Principal of one Tenant for one Storefront 
 `client_id` is the Principal ID and `client_secret` is its managed API key. Never share one client
 between applications or Tenants.
 
+## Every secret and configuration value of the Storefront API
+
+One list of what the Commerce Storefront API added to a deployment. An operator sets every value; an
+agent never does. "Secret" means a value to keep out of tickets, chat, logs and the browser. Counters and
+limits are **per instance**: N instances together admit N times a limit that says "per instance".
+
+| Value | Read by | Kind | Rotation or change effect | Per-instance limit |
+| --- | --- | --- | --- | --- |
+| `ONTOS_STOREFRONT_CLIENT_BINDINGS` | Shell | JSON, not secret | See [ADR-0033](../adr/0033-commerce-storefront-api-edge.md); the section below states today's behaviour. | none |
+| `ONTOS_STOREFRONT_TOKEN_LIMITS` | Shell | JSON, not secret | Read at start; a change needs a Shell restart and resets the counters. A malformed value makes the token endpoint unavailable (503). | The counters are per Shell instance (`requestsPerSource`, `failedAttemptsPerSource`, `requestsTotal`); trusted proxy count `forwardedForHops` is a deployment fact. |
+| `ONTOS_STOREFRONT_ROUTE_LIMITS` | Commerce Storefront API edge | JSON, not secret | Read at start; a missing or too small route entry answers every route 503. Raise it before or with a release that adds routes. | `deadlineMillis`, `maxBodyBytes` and `maxOwnerAttempts` hold for one request; none is shared across instances. |
+| `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT` | Edge | optional number, default 32 | Read at start; `0` or an unusable value answers every route 503. | Requests in flight per Storefront Client **on one instance**. |
+| `ONTOS_STOREFRONT_REQUEST_RATE_PER_CLIENT` | Edge | optional JSON, default 300 per 5 s | Read at start; an unusable value answers every route 503. | Request rate per Storefront Client **to one instance**. |
+| `ONTOS_STOREFRONT_CURSOR_KEY` | Edge | **secret**, 32 random bytes in base64 | Replacing it invalidates only the Product list cursors already issued (at most 30 minutes old). Every instance needs the same value. Without a usable value the Product list answers 503. | none |
+| `ONTOS_PURCHASING_CONTEXT_KEY` | Commerce Customer Context (and its worker, and the outbox worker host) | **secret**, 32 random bytes in base64 | See [ADR-0035](../adr/0035-display-price-before-a-cart.md); there is no default and no unsealed context. | none |
+| `COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS` | Commerce Customer Context | JSON grants, not secret | Absent or unreadable grants nobody, so customer routes fail closed. Removing a grant stops that workload from verifying sessions after a restart. | none |
+| `ONTOS_AVAILABILITY_CUSTOMER_CONFIGURATIONS` | Availability | JSON, not secret | One entry per Tenant; a Tenant without one gets no stock conclusion. | none |
+| `delegation-revalidate` grants (entries of `ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT.grants` on Shell and of `COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS` on Customer Context) and the revalidation Principal's managed key | Shell, Customer Context | grant entries plus one managed API key | Removing an entry turns the delegation off, and disabling the key stops the Tenant's delegations; nobody needs to keep the key's value. See [Delegating a signed-in customer](#delegating-a-signed-in-customer-between-owners). | none |
+
 ## Deployment configuration (Shell)
 
 Both values are required. In Zerops they are `migrator` service variables that only `shellsuperapp`

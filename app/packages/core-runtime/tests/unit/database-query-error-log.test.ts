@@ -11,8 +11,9 @@ import { defineVerticalRuntimeRegistration } from '../../src/modules/runtime-reg
 import { makeActionTestHarness } from '../../src/testing/actions.ts';
 import { makeModuleContractFixture } from '../../src/testing/module-contract.ts';
 import { fixtureActionAccess } from '../support/access-declaration-fixtures.ts';
-// Every runtime process composes the Core database, which is what keeps bound values out of its query errors.
-import '../../src/db/client.ts';
+// A process that installs the redacting loggers is on a storefront request path, which is what keeps bound values out
+// of its query errors.
+import '../../src/observability/runtime-loggers.ts';
 
 const moduleKey = 'test.query-error';
 const statement = 'update labels set label = $1';

@@ -1,12 +1,18 @@
 import { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import { Cause, Logger, Predicate, Schema } from 'effect';
 
+import { keepBoundValuesOutOfQueryErrors } from '../db/query-error-redaction.ts';
+
 /*
  * What a runtime process may write about a failure. An error's message, its other properties and a thrown value can
  * hold a request value, customer data or a credential, so none of them is written. What stays is enough to find the
  * fault: the error's type, the identifiers a database or platform states about it, its stack frames and the same of
  * what it wraps.
  */
+
+// A process that installs these loggers is on a storefront request path, so none of them prints what a failed statement
+// bound. Other processes keep Drizzle's message as it is.
+keepBoundValuesOutOfQueryErrors();
 
 /** A failure as it is written: the shape Effect prints, holding only what may be written. */
 export interface DiagnosticFailure {

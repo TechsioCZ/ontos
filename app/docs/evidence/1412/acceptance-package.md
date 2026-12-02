@@ -53,7 +53,8 @@ The contract D24 prepared states what the owner must deliver; it is not a pass.
 ## Contract drafts for D22 and D23 (not published)
 
 Typed schemas that state what the edge will publish once the owners deliver; none is in the route inventory, manifest,
-route limits or examples, and neither changes a row's status.
+route limits or examples, and neither changes a row's status. Neither is in the package's `exports`, so nothing can
+import them as a stable contract; only the unit test below reads the files.
 
 - D22 (#326 lifecycle, #1405 delivery; rows ACT-06, SEC-02):
   [counterparty-invitation.ts](../../../packages/commerce-storefront-api-contracts/src/counterparty-invitation.ts), four
