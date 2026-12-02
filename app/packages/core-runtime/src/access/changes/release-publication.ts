@@ -37,7 +37,8 @@ export interface PublishAccessReleaseInput {
    * What to do with a build that is not a plain successor. `refuse` (the default) fails when the
    * declarations equal a superseded release, which a run from an older build also produces. `keep`
    * leaves the current release in place, and only records the items still owed, for a build that does not
-   * declare everything the current release does or that equals a superseded release. `publish` rolls
+   * declare everything the current release does or that equals a superseded release; what such a build adds
+   * is reported as `unpublished`. `publish` rolls
    * forward to equal content as a new successor.
    */
   readonly superseded?: 'keep' | 'publish' | 'refuse';
@@ -50,6 +51,12 @@ export interface AccessReleaseReport {
   /** Items this run recorded; a repeated run records none. */
   readonly recordedItems: number;
   readonly tenants: number;
+  /**
+   * Capabilities the build declares that the current release does not, when the current release was kept
+   * anyway because the build also lacks something released. They reach no tenant until an operator
+   * publishes without keeping.
+   */
+  readonly unpublished: readonly string[];
 }
 
 const storeRefusal = (error: AccessChangesStoreError): AccessCatalogReleaseError =>
@@ -70,6 +77,12 @@ const successorInstant = (millis: number, current: CatalogSnapshot): Date =>
 const declaresEverythingOf = (current: CatalogSnapshot, built: CatalogSnapshot): boolean => {
   const covered = new Set<string>([...built.entries.map(({ key }) => key), ...built.entries.flatMap(lineageParents)]);
   return current.entries.every(({ key }) => covered.has(key));
+};
+
+/** The capabilities a build declares that a release does not. */
+const additionsOf = (current: CatalogSnapshot, built: CatalogSnapshot): readonly string[] => {
+  const released = new Set(current.entries.map(({ key }) => key));
+  return built.entries.flatMap(({ key }) => (released.has(key) ? [] : [key])).toSorted();
 };
 
 /** The successor the build calls for, or why there is none. */
@@ -93,17 +106,17 @@ const planSuccessor = Effect.fn('AccessReleasePublication.planSuccessor')(functi
   }
   const content = catalogReleaseDigest(built.success.entries);
   if (catalogReleaseDigest(current.entries) === content) {
-    return { outcome: 'unchanged' } as const;
+    return { outcome: 'unchanged', unpublished: [] } as const;
   }
-  // The migrator keeps what is released unless the build only adds to it, so a rollback to an older
-  // build can never take a capability away.
+  // A run that keeps what is released never takes a capability away, so a build that lacks something
+  // released is not published; what it adds is reported, because it reaches no tenant this way.
   if (input.superseded === 'keep' && !declaresEverythingOf(current, built.success)) {
-    return { outcome: 'kept_current' } as const;
+    return { outcome: 'kept_current', unpublished: additionsOf(current, built.success) } as const;
   }
   const superseded = releases.some((release) => catalogReleaseDigest(release.entries) === content);
   if (superseded && input.superseded !== 'publish') {
     return input.superseded === 'keep'
-      ? ({ outcome: 'kept_current' } as const)
+      ? ({ outcome: 'kept_current', unpublished: additionsOf(current, built.success) } as const)
       : yield* releaseRefusal(
           'access_catalog_release_superseded',
           `these declarations equal a release that ${current.id} superseded; publish them again explicitly`,
@@ -116,7 +129,7 @@ const planSuccessor = Effect.fn('AccessReleasePublication.planSuccessor')(functi
   if (Result.isFailure(changes)) {
     return yield* changesRefusal(changes.failure);
   }
-  return { outcome: 'published', successor } as const;
+  return { outcome: 'published', successor, unpublished: [] } as const;
 });
 
 interface TenantItemsRequest {
@@ -222,7 +235,7 @@ export const publishAccessCatalogRelease = Effect.fn('AccessReleasePublication.p
     const releases = yield* store.loadReleaseHistory().pipe(Effect.mapError(storeRefusal));
     const current = releases.at(-1);
     if (current === undefined) {
-      const empty: AccessReleaseReport = { outcome: 'no_release_yet', recordedItems: 0, tenants: 0 };
+      const empty: AccessReleaseReport = { outcome: 'no_release_yet', recordedItems: 0, tenants: 0, unpublished: [] };
       return empty;
     }
     const tenantIds = yield* publication.loadTenantIds().pipe(Effect.mapError(storeRefusal));
@@ -258,6 +271,7 @@ export const publishAccessCatalogRelease = Effect.fn('AccessReleasePublication.p
       outcome: planned.outcome,
       recordedItems: recorded.reduce((total, count) => total + count, 0),
       tenants: tenants.length,
+      unpublished: planned.unpublished,
     };
     return report;
   },

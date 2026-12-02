@@ -644,22 +644,42 @@ it('reads each role revision against the release it pins, so another role saved 
   ).toContain('access_projection_agent_sensitive_run');
 });
 
-it('bounds a delegated holder by the release its role was saved against', () => {
+it('refuses a delegated holder whose role cell is unbounded by a later release that gives the capability an amount', () => {
   const newer = catalogSnapshotId(71);
   const money = { ...partyEntry(CAP_PAY), amountInput: 'payload.amountMinor' };
   const delegatedScope = {
     ...delegatedTo({ amountCeiling: ceiling(1000), capabilityKeys: [CAP_PAY] }),
     roleRevisions: [revision({ cells: [cell({ capabilityKey: CAP_PAY, mode: 'run' })] })],
   };
-  const tenant = {
-    // A later release gave the capability an amount input; this role never saw it.
-    catalogEntries: [money],
+  const released = (entry: typeof money | ReturnType<typeof partyEntry>) => ({
+    catalogEntries: [entry],
     releaseCatalogEntries: [
       { catalogSnapshotId: SNAPSHOT, entries: [partyEntry(CAP_PAY)] },
-      { catalogSnapshotId: newer, entries: [money] },
+      { catalogSnapshotId: newer, entries: [entry] },
     ],
+  });
+  // The role was saved before the capability handled money; the frozen ceiling is never projected, so the
+  // delegate would hold it without a limit.
+  expect(failureCodes(delegatedScope, released(money))).toContain('access_projection_delegation_containment');
+  // The same later release without the amount input changes nothing for the delegate.
+  expect(failureCodes(delegatedScope, released(partyEntry(CAP_PAY)))).toEqual([]);
+});
+
+it('reads an agent against the most dangerous retained declaration, whatever order they were stored in', () => {
+  const newer = catalogSnapshotId(71);
+  const scope = {
+    assignments: [assignment({ holder: agentHolder(AGENT) })],
+    roleRevisions: [revision({ catalogSnapshotId: newer, cells: [cell({ capabilityKey: CAP_PAY, mode: 'run' })] })],
   };
-  expect(failureCodes(delegatedScope, tenant)).toEqual([]);
+  const retired = [partyEntry(CAP_PAY), partyEntry(CAP_PAY, 'sensitive')];
+  const tenantOf = (retainedCatalogEntries: typeof retired) => ({
+    catalogEntries: [partyEntry(CAP_NOTE)],
+    releaseCatalogEntries: [{ catalogSnapshotId: newer, entries: [partyEntry(CAP_NOTE)] }],
+    retainedCatalogEntries,
+  });
+  // The capability left the release the role pins; two earlier releases disagreed about its risk.
+  expect(failureCodes(scope, tenantOf(retired))).toContain('access_projection_agent_sensitive_run');
+  expect(failureCodes(scope, tenantOf([...retired].toReversed()))).toContain('access_projection_agent_sensitive_run');
 });
 
 it('keeps a cell valid when the release its role pins no longer names the capability', () => {

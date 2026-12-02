@@ -16,15 +16,24 @@ import { readAccessCatalogArtifact } from './authorization-catalog-artifact.mts'
 /**
  * `authorization:catalog:publish` — the access catalog step of a promotion (#1553).
  *
- * Run it once per environment after `db:migrate`, with the administrative identity and the artifact of
- * the build being promoted. It publishes the successor release when the build's declarations differ and
- * records each tenant's pending Novinky items; it grants nothing. Running it again repairs an
- * interrupted run and changes nothing else. No request can publish a release.
+ * Run it once per environment as the LAST step of a promotion: after `db:migrate` and after every
+ * instance of the application serves the build being promoted, with the administrative identity and the
+ * artifact of that build. The migrator never runs it. An instance of the previous build cannot read the
+ * items a release records (it does not know their kinds), so publishing while one still serves would
+ * break Novinky and the role editor for the tenants concerned, and an application rollback to a build
+ * without this change after publishing would do the same; roll forward instead. `--application-live`
+ * states that the order was kept, and the command refuses to run without it.
+ *
+ * It publishes the successor release when the build's declarations differ and records each tenant's
+ * pending Novinky items; it grants nothing. Running it again repairs an interrupted run and changes
+ * nothing else. No request can publish a release.
  *
  * Declarations that equal a superseded release are refused. `--keep-superseded` keeps the current
  * release whenever the build does not declare everything the current release declares (an older build,
- * or one without a released module or capability), so an application rollback is never blocked and the
- * migrator never records a removal; `--republish-superseded` rolls forward to that content on purpose.
+ * or one without a released module or capability), so an application rollback is never followed by a
+ * removal; `--republish-superseded` rolls forward to that content on purpose. A kept run whose build also
+ * adds a capability publishes nothing and fails, so the addition is never silently dropped: publish
+ * without `--keep-superseded` to release the addition together with the removal.
  */
 
 class AccessCatalogPublishError extends Schema.TaggedError<AccessCatalogPublishError>()('AccessCatalogPublishError', {
@@ -32,6 +41,12 @@ class AccessCatalogPublishError extends Schema.TaggedError<AccessCatalogPublishE
 }) {}
 
 const publishFailure = (reason: string): AccessCatalogPublishError => new AccessCatalogPublishError({ reason });
+
+/** A refusal the operator reads: the error value alone prints no reason. */
+const refuse = (reason: string) =>
+  Console.error(`Access catalog publication refused: ${reason}`).pipe(
+    Effect.andThen(Effect.fail(publishFailure(reason))),
+  );
 
 const runAccessCatalogPublication = Effect.fn('AccessCatalogPublication.run')(
   function* runAccessCatalogPublicationEffect(input: {
@@ -77,14 +92,20 @@ const supersededChoiceOf = (keep: boolean, republish: boolean): 'keep' | 'publis
 const command = Command.make(
   'authorization-catalog-publish',
   {
+    applicationLive: Flag.Boolean('application-live').pipe(Flag.withDefault(false)),
     keepSuperseded: Flag.Boolean('keep-superseded').pipe(Flag.withDefault(false)),
     republishSuperseded: Flag.Boolean('republish-superseded').pipe(Flag.withDefault(false)),
     root: Flag.String('root').pipe(Flag.optional),
   },
-  ({ keepSuperseded, republishSuperseded, root }) =>
+  ({ applicationLive, keepSuperseded, republishSuperseded, root }) =>
     Effect.gen(function* accessCatalogPublishCommand() {
+      if (!applicationLive) {
+        return yield* refuse(
+          'Publish after every instance serves this build and pass --application-live; an older instance cannot read the items a release records',
+        );
+      }
       if (keepSuperseded && republishSuperseded) {
-        return yield* publishFailure('Choose one of --keep-superseded and --republish-superseded');
+        return yield* refuse('Choose one of --keep-superseded and --republish-superseded');
       }
       const path = yield* Path.Path;
       const databaseAdminUrl = yield* Config.Redacted('DATABASE_ADMIN_URL');
@@ -96,6 +117,12 @@ const command = Command.make(
       yield* Console.log(
         `Access catalog publication: ${report.outcome} release=${report.catalogSnapshotId ?? 'none'} tenants=${report.tenants} newItems=${report.recordedItems}`,
       );
+      if (report.unpublished.length > 0) {
+        // The build adds capabilities but also lacks something released, so nothing was published.
+        return yield* refuse(
+          `The current release was kept, so these capabilities reach no tenant: ${report.unpublished.join(', ')}. Run again without --keep-superseded to publish them with the removal`,
+        );
+      }
       return yield* Effect.void;
     }),
 );

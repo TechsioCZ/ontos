@@ -151,6 +151,17 @@ const post = Effect.fn('AccessAdminShellHttp.post')(function* postJson(
 const decodeBody = <Value, Encoded>(schema: Schema.Codec<Value, Encoded>, text: string) =>
   Schema.decodeUnknownEffect(Schema.fromJsonString(schema))(text).pipe(Effect.orDie);
 
+/** Every assignment of the tenant, which a People write would add to. */
+const assignmentCountOf = (accessCase: AccessAdminCase) =>
+  accessCase.admin
+    .unsafe<{ readonly assignments: number }>(
+      `select count(*)::int as assignments from core.access_assignments where tenant_id = '${accessCase.tenantId}'`,
+    )
+    .pipe(
+      Effect.map((rows) => rows[0]?.assignments ?? -1),
+      Effect.orDie,
+    );
+
 /** Every scope a page of people names a membership in. */
 const membershipScopesOf = (page: typeof ListAccessPeopleResponseSchema.Type) =>
   page.items.flatMap(({ memberships }) => memberships.map(({ scope }) => scope));
@@ -191,6 +202,23 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '180 secon
             expect(offered.revision).toBe(listed.revision);
             // The write gate ships closed, so every write control is reported unavailable.
             expect(Object.values(offered.writeAvailability).every((available) => !available)).toBe(true);
+            // ...and a write that is sent anyway is refused before it reaches Core, so nothing is assigned.
+            const assignmentsBefore = yield* assignmentCountOf(accessCase);
+            const unknown = '00000000-0000-4000-8000-000000000999';
+            const assigned = yield* post(handler, {
+              idempotencyKey: 'people-write-while-closed',
+              path: '/shell/access/people/assign',
+              payload: {
+                expectedRevision: offered.revision,
+                expectedRoleRevisionId: unknown,
+                principalId: companyAdmin,
+                roleId: unknown,
+                scope: { kind: 'company', legalEntityId: unknown },
+              },
+              persona: 'owner',
+            });
+            expect(assigned.status).toBe(503);
+            expect(yield* assignmentCountOf(accessCase)).toBe(assignmentsBefore);
 
             const narrowed = yield* post(handler, {
               path: '/shell/access/people/list',

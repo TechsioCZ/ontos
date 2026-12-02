@@ -309,10 +309,10 @@ const main = (requirementsPath, verifyOnly) =>
           requirementsPath === undefined ? [] : ['--requirements', requirementsPath],
         );
       }
-      // The promoted build's access catalog is published only once every selected schema is committed and
-      // verified (#1553). It grants nothing, a rerun changes nothing, and a build that does not declare
-      // everything the current release declares keeps the current release, so it never records a removal.
-      yield* runAppScript('scripts/authorization-catalog-publish.mts', ['--keep-superseded']);
+      // The access catalog release is deliberately not published here (#1553). The migrator runs before the
+      // application deploys, and an instance of the previous build cannot read the items a release records:
+      // publication is the last step of a promotion, `authorization:catalog:publish --application-live`,
+      // run once every instance serves the new build (docs/architecture/DEPLOYMENT.md, Access catalog release).
       yield* Effect.logInfo('Application migration verification complete', {
         nativeTargets: after.nativeTargets,
         owners: after.plan.owners.map((owner) => ({

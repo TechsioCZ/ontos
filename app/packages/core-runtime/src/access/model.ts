@@ -342,6 +342,12 @@ export const AccessChangeKindSchema = Schema.Literals([
   'declaration_changed',
 ]);
 export type AccessChangeKind = typeof AccessChangeKindSchema.Type;
+/**
+ * Whether this build knows a stored kind. A row of a kind a later build added is left out of what this
+ * build reads instead of failing the tenant's whole Novinky and role editor, so adding a kind never
+ * needs every reader updated at once.
+ */
+export const isAccessChangeKind = Schema.is(AccessChangeKindSchema);
 export const AccessChangeItemStatusSchema = Schema.Literals(['pending', 'adopted', 'declined', 'undone']);
 export type AccessChangeItemStatus = typeof AccessChangeItemStatusSchema.Type;
 /** A Novinky entry. Listing an item grants nothing; only an adoption decision changes roles. */

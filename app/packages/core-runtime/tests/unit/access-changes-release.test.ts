@@ -1,9 +1,11 @@
+import { Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { diffCatalogSnapshots } from '../../src/access/changes/catalog-diff.ts';
 import { itemDecisionFactsOf } from '../../src/access/changes/commands.ts';
 import { suggestRoleIds } from '../../src/access/changes/items.ts';
 import type { RoleWithRevision } from '../../src/access/changes/role-edits.ts';
+import { isAccessChangeKind } from '../../src/access/model.ts';
 import type { CatalogSnapshotEntry } from '../../src/access/model.ts';
 
 import {
@@ -106,4 +108,15 @@ it('suggests a new capability to the roles that hold the whole catalog and to it
   // Another module's row is no row of this module, and a role is not "full" by its name.
   expect(draft && suggestRoleIds(draft, roles, entries)).toEqual([]);
   expect(draft && suggestRoleIds(draft, roles, entries, new Set([emptyRole.role.id]))).toEqual([emptyRole.role.id]);
+});
+
+it('is why a release is published only after the application is live: the previous build cannot read the new kind', () => {
+  // The kinds the build before #1777 stored and decoded; it read each item through exactly this literal.
+  const previousKinds = Schema.decodeUnknownResult(
+    Schema.Literals(['new', 'renamed', 'split', 'removed', 'risk_changed']),
+  );
+  expect(Result.isSuccess(previousKinds('risk_changed'))).toBe(true);
+  expect(Result.isFailure(previousKinds('declaration_changed'))).toBe(true);
+  // This build reads what it knows and leaves out what a later build records, instead of failing the tenant.
+  expect([isAccessChangeKind('declaration_changed'), isAccessChangeKind('a_later_kind')]).toEqual([true, false]);
 });

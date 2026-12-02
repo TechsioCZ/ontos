@@ -1128,6 +1128,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
             (yield* viewOf(stage, tenant)).items.map(({ capabilityKey, kind }) => `${capabilityKey} ${kind}`),
           ).toEqual([`${NOTE_ADD} new`]);
 
+          // A build that adds a capability and drops another is kept too, and the addition is reported, not lost.
+          const mixed = yield* publish(
+            stage,
+            composition([shellRead, partyRead, partyChange, noteAdd, ruleRead, partyExport]),
+            'keep',
+          );
+          expect([mixed.outcome, mixed.unpublished]).toEqual(['kept_current', [PARTY_EXPORT]]);
+
           // A build that declares all of it and more is a roll forward, with or without the flag.
           const forward = yield* publish(
             stage,
@@ -1135,6 +1143,38 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
             'keep',
           );
           expect(forward.outcome).toBe('published');
+        }),
+      ),
+    { timeout: 120_000 },
+  );
+
+  suite.effect(
+    'still reads a tenant whose Novinky holds an item of a kind this build does not know',
+    () =>
+      withStage((stage) =>
+        Effect.gen(function* futureKind() {
+          const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          expect(
+            (yield* publish(stage, composition([shellRead, partyRead, partyChange, tagChange, noteAdd, partyExport])))
+              .outcome,
+          ).toBe('published');
+          const view = yield* viewOf(stage, tenant);
+          const [hidden, shown] = [itemOf(view, NOTE_ADD, 'new'), itemOf(view, PARTY_EXPORT, 'new')];
+          // A build that came later recorded a kind this one never heard of; the database constraint is the
+          // one a later migration widens, so the case widens it the same way.
+          yield* stage.admin
+            .unsafe('alter table core.access_change_items drop constraint access_change_items_kind_ck')
+            .pipe(Effect.orDie);
+          // The case's own database holds the row as the later build wrote it, past the immutability trigger.
+          yield* stage.admin.unsafe('alter table core.access_change_items disable trigger user').pipe(Effect.orDie);
+          yield* stage.admin
+            .unsafe(`update core.access_change_items set kind = 'a_later_kind' where item_id = '${hidden.id}'`)
+            .pipe(Effect.orDie);
+          const after = yield* viewOf(stage, tenant);
+          expect(after.items.map(({ id }) => id)).toEqual([shown.id]);
+          // Everything else of the tenant still reads and reconciles.
+          expect((yield* stage.project(tenant.scope)).verified).toBe(true);
+          return yield* Effect.void;
         }),
       ),
     { timeout: 120_000 },

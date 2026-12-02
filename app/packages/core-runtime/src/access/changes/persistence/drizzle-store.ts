@@ -45,6 +45,7 @@ import {
   RoleRevisionSchema,
   RoleSchema,
   cellSlotKey,
+  isAccessChangeKind,
   namesRoleTemplate,
 } from '../../model.ts';
 import { cellContentKey } from '../role-edits.ts';
@@ -851,7 +852,11 @@ export const readTenantChanges = Effect.fn('AccessChangesStore.readTenantChanges
     [
       Effect.forEach(roleRows, decodeRoleRow, { concurrency: 1 }),
       Effect.forEach(revisionRows, decodeRevisionRow, { concurrency: 1 }),
-      Effect.forEach(itemRows, decodeItemRow, { concurrency: 1 }),
+      Effect.forEach(
+        itemRows.filter(({ kind }) => isAccessChangeKind(kind)),
+        decodeItemRow,
+        { concurrency: 1 },
+      ),
       Effect.forEach(decisionRows, decodeDecisionRow, { concurrency: 1 }),
     ],
     { concurrency: 1 },

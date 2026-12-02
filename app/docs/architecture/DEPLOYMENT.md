@@ -375,11 +375,20 @@ Rollback restores the previous application artifact. A rollback must not resurre
 
 ### Access catalog release
 
-A later build's declarations reach existing Tenants only through a published release ([Granular Authorization](./AUTHORIZATION.md)). The native migrator publishes it after the selected schemas are committed and verified; `scripts/authorization-catalog-publish.mts` reads the committed `topology/authorization-catalog.json` with `DATABASE_ADMIN_URL`. It grants nothing: each Tenant receives pending Novinky items that a person adopts or declines.
+A later build's declarations reach existing Tenants only through a published release ([Granular Authorization](./AUTHORIZATION.md)). `scripts/authorization-catalog-publish.mts` (`pnpm authorization:catalog:publish`) reads the committed `topology/authorization-catalog.json` with `DATABASE_ADMIN_URL`. It grants nothing: each Tenant receives pending Novinky items that a person adopts or declines.
 
-- A release that needs no migration and no verification does not deploy the migrator. Run `mise exec -- pnpm authorization:catalog:publish` against that environment as a release step.
+**Publication is the last step of a promotion, and the migrator never runs it.** An instance of the previous build cannot read the items a release records: it does not know the kind `declaration_changed`, and reading a Tenant's changes fails for the whole Tenant, which breaks Novinky and the role editor. The migrator runs before the application deploys, so publishing there would break those Tenants for the whole rolling deploy.
+
+1. Apply the additive Core migration (the migrator does it).
+2. Deploy the application and wait until every instance of every service serves the new build.
+3. Run `mise exec -- pnpm authorization:catalog:publish --keep-superseded --application-live`. The command refuses to run without `--application-live`, which states that step 2 is done.
+4. After publishing, do not roll the application back to a build that predates this change: it cannot read the recorded items. Roll forward. A build that knows the kinds can be rolled back freely; from this build on, a kind recorded by a later build is left out of what an older one reads instead of failing the Tenant.
+
+- A release that needs no migration needs no migrator run; run the command as the release step.
 - The command is idempotent. An interrupted run is repaired by running it again, which also records items for a module a Tenant installed since.
-- There is no release rollback. The migrator passes `--keep-superseded`: a build that does not declare everything the current release declares (an older build, or one without a module or capability that was released) keeps the current release, whatever it equals, and a build that declares all of it and more is published as the next release. So a migrator run never publishes a removal. A removal, and a roll forward to content that equals an earlier release, is an operator run of the command: without a flag it refuses content that equals an earlier release and publishes any other; `--republish-superseded` publishes the earlier content as a new release. Each Tenant then reviews the removal in Novinky.
+- There is no release rollback. `--keep-superseded` keeps the current release for a build that does not declare everything the current release declares (an older build, or one without a module or capability that was released), whatever it equals, and publishes a build that declares all of it and more as the next release. So a run with the flag never publishes a removal.
+- A kept run whose build also adds a capability publishes nothing and **fails**, naming the capabilities that reach no Tenant. Run again without `--keep-superseded` to publish the addition together with the removal; each Tenant then reviews the removal in Novinky.
+- Without a flag the command refuses content that equals an earlier release and publishes any other. `--republish-superseded` publishes the earlier content as a new release.
 
 ### Stage accounts bootstrap
 

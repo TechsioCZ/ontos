@@ -1,5 +1,8 @@
 import { DateTime, Match, Option, Result } from 'effect';
 
+import { ACCESS_RISKS } from '../../authorization/access-declaration.ts';
+import { catalogReleaseLines } from '../catalog/release.ts';
+import { compareText } from '../changes/compare.ts';
 import { delegationCellIssue } from '../lifecycle/delegation.ts';
 import type { DelegatedCellRequest } from '../lifecycle/delegation.ts';
 import type {
@@ -192,6 +195,11 @@ interface Declarations {
   readonly releases: ReadonlyMap<string, CatalogEntries>;
   readonly retained: RetainedEntries;
 }
+
+/** Most dangerous risk first; the rest of a tie is ordered by content, never by where a row was read. */
+const compareRetained = (left: CatalogEntryProjectionIntent, right: CatalogEntryProjectionIntent): number =>
+  ACCESS_RISKS.indexOf(right.risk) - ACCESS_RISKS.indexOf(left.risk) ||
+  compareText(catalogReleaseLines([left]).join('\n'), catalogReleaseLines([right]).join('\n'));
 
 /** The declaration of one capability that applies to one role revision. */
 const declarationFor = (
@@ -540,7 +548,12 @@ const validateDelegatedCells = (
   const frozenCeiling = limits.amountCeiling;
   const revision = revisionByRole.get(roleId);
   for (const cell of revision?.cells ?? []) {
-    const entry = revision === undefined ? undefined : declarationFor(declarations, revision, cell.capabilityKey);
+    // A delegate is bounded by what the capability is now, not by what the role saw: a later release that
+    // gives a held capability an amount input leaves a cell without a ceiling unbounded for the delegate,
+    // and the frozen ceiling is never projected, so the reconcile is refused instead.
+    const entry =
+      declarations.newest.get(cell.capabilityKey) ??
+      (revision === undefined ? undefined : declarationFor(declarations, revision, cell.capabilityKey));
     if (!frozenKeys.has(cell.capabilityKey)) {
       fail(
         'access_projection_delegation_containment',
@@ -967,6 +980,11 @@ export const planAccessProjection = (
     const retained = new Map<string, CatalogEntryProjectionIntent[]>();
     for (const entry of tenant.retainedCatalogEntries ?? []) {
       retained.set(entry.key, [...(retained.get(entry.key) ?? []), entry]);
+    }
+    // Which earlier declaration answers must not depend on the order rows were read in: the most dangerous
+    // risk first, so an agent check that reads the first one fails closed.
+    for (const [key, declared] of retained) {
+      retained.set(key, declared.toSorted(compareRetained));
     }
     const releases = new Map<string, CatalogEntries>(
       (tenant.releaseCatalogEntries ?? []).map((release) => [

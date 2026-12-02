@@ -340,3 +340,21 @@ it.effect('retains mutation-only owner files as imported declaration custody evi
     }),
   ).pipe(Effect.provide(NodeServices.layer)),
 );
+
+const PUBLISH_SCRIPT = fileURLToPath(new URL('../authorization-catalog-publish.mts', import.meta.url));
+const MIGRATOR_SCRIPT = fileURLToPath(new URL('../run-zerops-migrator.mjs', import.meta.url));
+
+it.effect(
+  'publishes a release only after the application is live: the migrator never does, and the command refuses without the statement',
+  () =>
+    Effect.sync(() => {
+      // The migrator runs before the application deploys, and an instance of the previous build cannot read a
+      // later release's items, so it must not publish.
+      expect(readFileSync(MIGRATOR_SCRIPT, 'utf-8')).not.toMatch(
+        /runAppScript\(\s*'scripts\/authorization-catalog-publish/u,
+      );
+      const refused = spawnSync(process.execPath, [PUBLISH_SCRIPT], { encoding: 'utf-8' });
+      expect(refused.status).not.toBe(0);
+      expect(`${refused.stdout}${refused.stderr}`).toContain('--application-live');
+    }),
+);
