@@ -99,7 +99,6 @@ const PRICING_DECISION = 'commerce.pricing.api.current-pricing-decision';
 const anonymousProductCodes = [
   'ASSORTMENT_VERIFICATION_UNAVAILABLE',
   'AUTHORIZATION_UNAVAILABLE',
-  'CUSTOMER_SESSION_INVALID',
   'INTERNAL_ERROR',
   'MARKET_SELECTION_REQUIRED',
   'MARKET_UNAVAILABLE_FOR_SELECTION',
@@ -337,7 +336,6 @@ export const storefrontRouteInventory = {
       channels: ['B2C', 'B2B'],
       errorCodes: [
         'AUTHORIZATION_UNAVAILABLE',
-        'CUSTOMER_SESSION_INVALID',
         'INTERNAL_ERROR',
         'MARKET_UNAVAILABLE_FOR_SELECTION',
         'OWNER_SERVICE_TIMEOUT',

@@ -76,6 +76,10 @@ describe('Commerce Storefront published route inventory', () => {
       'OWNER_SERVICE_TIMEOUT',
       'CUSTOMER_DATA_UNAVAILABLE',
     ]);
+    // A public read ignores any customer session it is sent, so it never answers one.
+    if (form === 'publicRead') {
+      expect(codes.filter((code) => code.startsWith('CUSTOMER_SESSION'))).toStrictEqual([]);
+    }
     if (form === 'customerAction') {
       expect(codes.filter((code) => answersOnlyChanges.has(code))).toStrictEqual([]);
     } else {

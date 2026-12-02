@@ -119,11 +119,15 @@ const makeOwners = Effect.fnUntraced(function* makeOwners(compositionRevision: s
   /** The headers of every outbound call, by its path. */
   const calls: (readonly [pathname: string, headers: Headers])[] = [];
   const state = { delegations: 0, holding: false };
+  let refusal: Response | null = null;
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
     calls.push([new URL(request.url).pathname, request.headers]);
     if (new URL(request.url).pathname.endsWith('/auth/delegated/gateway-context')) {
       state.delegations += 1;
+      if (refusal !== null) {
+        return refusal.clone();
+      }
       if (state.holding) {
         const held = Promise.withResolvers<Response>();
         waiting.push(held.resolve);
@@ -152,6 +156,10 @@ const makeOwners = Effect.fnUntraced(function* makeOwners(compositionRevision: s
     calls,
     hold: () => {
       state.holding = true;
+    },
+    /** Answers every further delegation with this refusal. */
+    refuse: (response: Response) => {
+      refusal = response;
     },
     release: () => {
       state.holding = false;
@@ -811,6 +819,64 @@ describe('Commerce Storefront edge configuration', () => {
         expect(response.text).not.toContain('AUTHORIZATION_UNAVAILABLE');
         expect(edge.owners.state.delegations).toBe(0);
       }),
+  );
+});
+
+describe('Commerce Storefront public reads and the customer session', () => {
+  it.effect('serve a request that presents a customer session without looking at it', () =>
+    Effect.gen(function* ignoresSession() {
+      const edge = yield* makeEdge({
+        handle: (channel) => Effect.succeed(channel.customer === undefined ? 'no customer' : 'a customer'),
+      });
+      const response = yield* edge.get(shopA, {
+        headers: { 'ontos-customer-session': 'commerce-portal.session=forged' },
+      });
+      expect([response.status, response.text]).toEqual([200, JSON.stringify('no customer')]);
+      expect(edge.owners.calls.map(([pathname]) => pathname).filter((pathname) => pathname.includes('portal'))).toEqual(
+        [],
+      );
+    }),
+  );
+});
+
+const shellProblem = { detail: 'refused', title: 'refused', type: 'https://ontos.dev/problems/refused' };
+const shellThrottle = { ...shellProblem, _tag: 'GatewayRateLimitedProblem', retryAfterSeconds: 17, status: 429 };
+const shellOutage = { ...shellProblem, _tag: 'GatewayUnavailableProblem', retryable: true, status: 503 };
+
+const shellRefusal = (status: number, body: Schema.JsonObject, retryAfter: string | null) => {
+  const headers = new Headers({ 'content-type': 'application/problem+json' });
+  if (retryAfter !== null) {
+    headers.set('retry-after', retryAfter);
+  }
+  return Response.json(body, { headers, status });
+};
+
+describe('Commerce Storefront Shell Retry-After', () => {
+  it.effect('states the delay of a Shell throttle on its own refusal', () =>
+    Effect.gen(function* forwardsDelay() {
+      const edge = yield* makeEdge();
+      edge.owners.refuse(shellRefusal(429, shellThrottle, '17'));
+      const response = yield* edge.get(shopA);
+      expect([response.status, response.retryAfter]).toEqual([429, '17']);
+      expect(response.text).toContain('REQUEST_LIMIT_EXCEEDED');
+    }),
+  );
+
+  it.effect('states a delay of at least one second, rounded up', () =>
+    Effect.gen(function* roundsUp() {
+      const edge = yield* makeEdge();
+      edge.owners.refuse(shellRefusal(429, { ...shellThrottle, retryAfterSeconds: 0.2 }, null));
+      expect((yield* edge.get(shopA)).retryAfter).toBe('1');
+    }),
+  );
+
+  it.effect('states none for an outage, which names no delay in its answer', () =>
+    Effect.gen(function* noDelay() {
+      const edge = yield* makeEdge();
+      edge.owners.refuse(shellRefusal(503, shellOutage, '30'));
+      const response = yield* edge.get(shopA);
+      expect([response.status, response.retryAfter]).toEqual([503, null]);
+    }),
   );
 });
 

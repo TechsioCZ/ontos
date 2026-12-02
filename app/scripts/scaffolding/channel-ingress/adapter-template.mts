@@ -272,8 +272,21 @@ const makeAttemptBudget = (maxOwnerAttempts: number, refuse: Refuse) =>
 interface DelegationInput {
   readonly claimAttempt: Effect.Effect<void, StorefrontProblem>;
   readonly refuse: Refuse;
+  /** The delay a Shell throttle stated, for the refusal to state in its turn. */
+  readonly retryAfter: Ref.Ref<number | null>;
   readonly token: VerifiedToken;
 }
+
+const refuseExchange = ({ refuse, retryAfter }: DelegationInput, failure: { readonly _tag: string }) => {
+  const cause = exchangeCause(failure);
+  const delay =
+    cause.code === 'REQUEST_LIMIT_EXCEEDED' &&
+    Predicate.hasProperty(failure, 'retryAfterSeconds') &&
+    Predicate.isNumber(failure.retryAfterSeconds)
+      ? Math.max(1, Math.ceil(failure.retryAfterSeconds))
+      : null;
+  return (delay === null ? Effect.void : Ref.set(retryAfter, delay)).pipe(Effect.andThen(refuse(cause)));
+};
 
 const ownerDelegation = (
   issued: { readonly apiBaseUrl: string; readonly compositionRevision: string; readonly token: string },
@@ -312,7 +325,7 @@ const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationI
       { apiKey: configuration.apiKey, baseUrl: configuration.shellBaseUrl, requestCorrelation: correlationId },
     ).pipe(
       Effect.provideContext(channelOutboundTransport),
-      Effect.catch((error) => refuse(exchangeCause(error))),
+      Effect.catch((error) => refuseExchange(input, error)),
     );
     return ownerDelegation(issued, configuration.shellBaseUrl);
   });
@@ -462,12 +475,14 @@ const outcomeOf = (problem: StorefrontProblem): Outcome => {
 const answeredProblem = <Failure, Requirements>(
   failure: Failure,
   record: (outcome: Outcome) => Effect.Effect<void, never, Requirements>,
+  retryAfter: number | null,
 ) => {
   if (!isStorefrontProblem(failure)) {
     return Effect.void;
   }
   const challenge = failure.status === 401 ? addResponseHeader('www-authenticate', challengeOf(failure)) : Effect.void;
-  return record(outcomeOf(failure)).pipe(Effect.andThen(challenge));
+  const delay = failure.status === 429 && retryAfter !== null ? addResponseHeader('retry-after', String(retryAfter)) : Effect.void;
+  return record(outcomeOf(failure)).pipe(Effect.andThen(challenge), Effect.andThen(delay));
 };
 
 type RequestFacts = Pick<
@@ -525,13 +540,6 @@ const admitCustomer = Effect.fn('ChannelGateway.admitCustomer')(function* admitC
   return { change: customerChange, customer } satisfies CustomerContext;
 });
 
-/** A public read never continues with a presented session. */
-const admitGuest = (
-  presented: string | undefined,
-  refuse: Refuse,
-): Effect.Effect<CustomerContext, StorefrontProblem> =>
-  presented === undefined ? Effect.succeed({}) : refuse({ code: 'CUSTOMER_SESSION_INVALID' });
-
 /** After a change was forwarded, an elapsed deadline proves neither a commit nor a rollback. */
 const deadlineCause = Effect.fnUntraced(function* deadlineCause(routeKey: ChannelRouteKey, sent: Ref.Ref<boolean>) {
   if (channelRoutes[routeKey].form !== 'customerAction') {
@@ -563,6 +571,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
   const fail: Refuse = (cause) =>
     makeStorefrontProblem(cause, correlationId).pipe(Effect.flatMap((problem) => Effect.fail(problem)));
   const facts = yield* Ref.make<RequestFacts>({ actorKind: 'application' });
+  const retryAfter = yield* Ref.make<number | null>(null);
   const answered = yield* Ref.make<Outcome>({ outcomeCode: 'SUCCESS', status: 200 });
 
   const admitted = Effect.gen(function* admitAndAnswer() {
@@ -586,7 +595,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       const { channel, idempotencyKey } = yield* admitChannelRequestHeaders(routeKey, request.headers);
       yield* Ref.update(facts, (current) => ({ ...current, channel }));
       const claimAttempt = yield* makeAttemptBudget(limits.maxOwnerAttempts, fail);
-      const delegation = { claimAttempt, refuse: fail, token };
+      const delegation = { claimAttempt, refuse: fail, retryAfter, token };
       const delegate = yield* makeDelegate(delegation);
       const application = {
         channel,
@@ -599,11 +608,17 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
         tenantId: token.tenantId,
       };
       yield* requireCurrentApplication(application);
-      const presented = request.headers['ontos-customer-session'];
-      const customer =
+      // A public read has no customer: a presented session is neither verified nor refused.
+      const customer: CustomerContext =
         route.form === 'publicRead'
-          ? yield* admitGuest(presented, fail)
-          : yield* admitCustomer({ ...delegation, idempotencyKey, presented, routeKey, sent });
+          ? {}
+          : yield* admitCustomer({
+              ...delegation,
+              idempotencyKey,
+              presented: request.headers['ontos-customer-session'],
+              routeKey,
+              sent,
+            });
       yield* Ref.update(facts, (current) =>
         route.form === 'publicRead'
           ? { ...current, actorKind: 'guest' as const }
@@ -671,7 +686,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
   return yield* admitted.pipe(
     sanitizeChannelDefect(routeKey ?? 'unmatched'),
     Effect.tap(() => Ref.get(answered).pipe(Effect.flatMap(recorded))),
-    Effect.tapError((failure) => answeredProblem(failure, recorded)),
+    Effect.tapError((failure) => Ref.get(retryAfter).pipe(Effect.flatMap((delay) => answeredProblem(failure, recorded, delay)))),
     Effect.provideContext(
       Context.merge(propagation, Context.add(channelHeaderRedaction, ChannelRequestIdentity, identity)),
     ),
