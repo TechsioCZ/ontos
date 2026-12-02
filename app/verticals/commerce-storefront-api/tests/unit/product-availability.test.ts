@@ -19,11 +19,11 @@ const catalogRef = (resourceType: string, resourceId: string) => ({
   tenantId,
 });
 
-const answerOf = (outcome: string, currentness: string, amount = '2') =>
+const answerOf = (outcome: string, currentness: string, amount = '2', authority = 'INFORMATIONAL_ONLY') =>
   Schema.decodeUnknownSync(AvailabilityConsumerResponseSchema)({
     bundleDisposition: 'NOT_REPRESENTED',
     currentDecision: {
-      authority: 'INFORMATIONAL_ONLY',
+      authority,
       currentness,
       deliveryBoundary: {
         carrierAndMethod: 'NOT_ASSESSED',
@@ -64,12 +64,32 @@ const served = (availability: ReturnType<typeof projected>) =>
   Schema.decodeUnknownSync(StorefrontProductsDetailResponseSchema)(withProductAvailability(detail, availability));
 
 describe('Product availability projection', () => {
-  it('states a Current positive and negative decision, with a notice only for the negative', () => {
+  it('states a Current positive decision with its own authority and no notice', () => {
     expect(served(projected('AVAILABLE'))).toMatchObject({
       availability: { authority: 'INFORMATIONAL_ONLY', outcome: 'AVAILABLE', reservationProof: 'NOT_PROVIDED' },
       notices: [],
     });
-    expect(served(projected('UNAVAILABLE'))).toMatchObject({
+  });
+
+  it('never states an informational negative as unavailable: a negative needs proof for the exact use', () => {
+    for (const authority of ['INFORMATIONAL_ONLY', 'HISTORICAL_ONLY', 'UNPROVEN']) {
+      const availability = projectProductAvailability(
+        question,
+        Option.some(answerOf('UNAVAILABLE', 'OWNER_VERIFIED_CURRENT', '2', authority)),
+      );
+      expect(served(availability)).toMatchObject({
+        availability: { outcome: 'INDETERMINATE', quantity: '2' },
+        notices: [storefrontNotice('AVAILABILITY_INDETERMINATE')],
+      });
+    }
+  });
+
+  it('states an exact-use negative as unavailable', () => {
+    const availability = projectProductAvailability(
+      question,
+      Option.some(answerOf('UNAVAILABLE', 'OWNER_VERIFIED_CURRENT', '2', 'CURRENT_EXACT_USE')),
+    );
+    expect(served(availability)).toMatchObject({
       availability: { outcome: 'UNAVAILABLE' },
       notices: [storefrontNotice('PRODUCT_NOT_AVAILABLE')],
     });
