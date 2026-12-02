@@ -1444,6 +1444,7 @@ zerops:
         ONTOS_GATEWAY_MODULE_API_KEY: ${migrator_ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_CUSTOMER_CONTEXT}
         ONTOS_PRICE_GROUP_CATALOG_BASE_URL: 'http://pricegroupcatalog:4108/price-group-catalog-api'
         ONTOS_PRIVACY_API_BASE_URL: 'http://privacy:4113/privacy-api'
+        ONTOS_PURCHASING_CONTEXT_KEY: ${migrator_ONTOS_PURCHASING_CONTEXT_KEY}
         ONTOS_SHELL_GATEWAY_BASE_URL: 'http://shellsuperapp:3020/shell-super-app-api'
         PORT: '4101'
         OUTBOX_WORKER_HEALTH_PORT: '4101'
@@ -1823,6 +1824,7 @@ zerops:
         ONTOS_PRICE_GROUP_CATALOG_BASE_URL: 'http://pricegroupcatalog:4108/price-group-catalog-api'
         ONTOS_PRICING_API_BASE_URL: 'http://pricing:4106/pricing-api'
         ONTOS_PRIVACY_API_BASE_URL: 'http://privacy:4113/privacy-api'
+        ONTOS_PURCHASING_CONTEXT_KEY: ${migrator_ONTOS_PURCHASING_CONTEXT_KEY}
         ONTOS_SHELL_GATEWAY_BASE_URL: 'http://shellsuperapp:3020/shell-super-app-api'
         ONTOS_TAX_API_BASE_URL: 'http://tax:4112/tax-api'
         OUTBOX_WORKER_HEALTH_PORT: '4100'
