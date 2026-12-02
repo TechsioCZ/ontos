@@ -23,6 +23,7 @@ import type { OwnedNativeDatabaseFixture } from './isolated-native-database.ts';
 
 const fixturePurpose = 'implementation-1096-registered-workload-gateway';
 const writerWorkloads = ['commerce.customer-context.source-write', 'commerce.inventory.source-write'] as const;
+const symmySubmitWorkload = 'integration.symmy-admit';
 const priceGroupReaderWorkload = 'pricing.price-group-catalog.source-read';
 
 const WorkloadOperatorFields = {
@@ -41,7 +42,7 @@ const WorkloadControlInputSchema = Schema.Union([
   Schema.Struct({
     ...WorkloadOperatorFields,
     principalKind: Schema.Literal('integration'),
-    workloadKey: Schema.Literal(priceGroupReaderWorkload),
+    workloadKey: Schema.Literals([priceGroupReaderWorkload, symmySubmitWorkload]),
   }),
 ]);
 
@@ -58,7 +59,7 @@ export interface OwnedSystemWriterWorkloadControlInput extends OwnedWorkloadOper
   readonly workloadKey: (typeof writerWorkloads)[number];
 }
 
-export interface OwnedIntegrationPriceGroupReaderWorkloadControlInput extends OwnedWorkloadOperatorInput {
+export interface OwnedIntegrationWorkloadControlInput extends OwnedWorkloadOperatorInput {
   readonly integrationPrincipalId: string;
 }
 
@@ -66,7 +67,10 @@ type OwnedNativeWorkloadControlInput = OwnedWorkloadOperatorInput & {
   readonly targetPrincipalId: string;
 } & (
     | { readonly principalKind: 'system'; readonly workloadKey: (typeof writerWorkloads)[number] }
-    | { readonly principalKind: 'integration'; readonly workloadKey: typeof priceGroupReaderWorkload }
+    | {
+        readonly principalKind: 'integration';
+        readonly workloadKey: typeof priceGroupReaderWorkload | typeof symmySubmitWorkload;
+      }
   );
 
 export interface NativeWorkloadBindingReference {
@@ -336,7 +340,7 @@ export const makeOwnedSystemWriterWorkloadControlNative = Effect.fn('NativeWorkl
 /** TEST-only Integration reader control. No caller-selected workload or Principal kind is accepted. */
 export const makeOwnedIntegrationPriceGroupReaderWorkloadControlNative = Effect.fn(
   'NativeWorkloadBindingControl.makeIntegrationPriceGroupReader',
-)((input: OwnedIntegrationPriceGroupReaderWorkloadControlInput) =>
+)((input: OwnedIntegrationWorkloadControlInput) =>
   makeOwnedWorkloadBindingControlNative({
     operatorPrincipalId: input.operatorPrincipalId,
     operatorProviderUserId: input.operatorProviderUserId,
@@ -348,3 +352,12 @@ export const makeOwnedIntegrationPriceGroupReaderWorkloadControlNative = Effect.
     workloadKey: priceGroupReaderWorkload,
   }),
 );
+
+/** Test only: retire the original Symmy submit binding through the Core binding store. */
+export const makeOwnedSymmySubmitWorkloadControlNative = (input: OwnedIntegrationWorkloadControlInput) =>
+  makeOwnedWorkloadBindingControlNative({
+    ...input,
+    principalKind: 'integration',
+    targetPrincipalId: input.integrationPrincipalId,
+    workloadKey: symmySubmitWorkload,
+  });

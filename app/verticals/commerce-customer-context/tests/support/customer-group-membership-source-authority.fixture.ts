@@ -1,8 +1,6 @@
-import {
-  makeOperationalScopeRepository,
-  makeSystemPrincipalContextResolver,
-  registerSystemWorkload,
-} from '@app/core-runtime';
+import { makeOperationalScopeRepository, makeSystemPrincipalContextResolver } from '@app/core-runtime';
+import type { SystemWorkloadRegistration } from '@app/core-runtime';
+import { makeDrizzleAccessWorkloadBindings } from '@app/core-runtime/access/enforcement';
 import { TenantIdSchema, LegalEntityIdSchema, PrincipalIdSchema } from '@app/core-runtime/access/ids';
 import { stageScopeOf } from '@app/core-runtime/install/stage-context-bootstrap';
 import type { OwnedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
@@ -43,6 +41,7 @@ export interface CustomerGroupMembershipSourceAuthorityFixtureInput {
   readonly operatorPrincipalId: string;
   readonly operatorProviderUserId: string;
   readonly route: CustomerGroupMembershipSourceAuthorityFixtureRoute;
+  readonly worker: SystemWorkloadRegistration;
 }
 export class CustomerGroupMembershipSourceAuthorityFixtureUnavailable extends Schema.TaggedError<CustomerGroupMembershipSourceAuthorityFixtureUnavailable>()(
   'CustomerGroupMembershipSourceAuthorityFixtureUnavailable',
@@ -53,7 +52,6 @@ const unavailable = (cause?: unknown) =>
     cause: Redacted.make(cause),
     reason: 'The owned Membership source authority fixture, human operator and enrolled system writer are required',
   });
-const sourceWriter = registerSystemWorkload({ jobKey: 'commerce.customer-context.source-write' });
 const sameRoute = Schema.toEquivalence(CustomerGroupMembershipSourceAuthorityFixtureRouteSchema);
 
 /** Configures one explicit route only. It never seeds Memberships, completeness proofs or grants. */
@@ -73,7 +71,7 @@ export const seedCustomerGroupMembershipSourceAuthority = Effect.fn('MembershipS
       },
       Effect.fn('MembershipSourceAuthorityFixture.store')(function* store(transaction, database, operatorScope) {
         const enrolled = yield* makeSystemPrincipalContextResolver({ executor: database }).resolveEnrolled({
-          registration: sourceWriter,
+          registration: input.worker,
           runReference: 'membership-source-authority-fixture',
           tenantId: route.tenantId,
         });
@@ -85,6 +83,19 @@ export const seedCustomerGroupMembershipSourceAuthority = Effect.fn('MembershipS
           principalId: route.principalId,
           tenantId: route.tenantId,
         });
+        // The enrolled worker identity and the owner-write grant are separate facts. A Symmy worker
+        // holds Commerce's source-write binding without being enrolled as Commerce's own system workload.
+        const workloads = yield* makeDrizzleAccessWorkloadBindings({ executor: database }).readActiveWorkloadKeys(
+          {
+            principalId: yield* Schema.decodeUnknownEffect(PrincipalIdSchema)(route.principalId),
+            scope: target,
+            tenantId: yield* Schema.decodeUnknownEffect(TenantIdSchema)(route.tenantId),
+          },
+          transaction,
+        );
+        if (!workloads.has('commerce.customer-context.source-write')) {
+          return yield* unavailable();
+        }
         const state = yield* makeOperationalScopeRepository({ executor: transaction }).load(target);
         if (
           state.tenantStatus !== 'active' ||

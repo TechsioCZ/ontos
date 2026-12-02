@@ -624,9 +624,12 @@ export const deactivateSymmyRoute = Effect.fn('SymmyRouteEnrollment.deactivate')
         if (decision.kind === 'unchanged') {
           return yield* receipt('unchanged', route.changeToken, Option.none());
         }
-        const stranded = Option.some(yield* outstandingWork(transaction, route));
         if (run.mode === 'dry-run') {
-          return yield* receipt('would_deactivate', route.changeToken, stranded);
+          return yield* receipt(
+            'would_deactivate',
+            route.changeToken,
+            Option.some(yield* outstandingWork(transaction, route)),
+          );
         }
         yield* transaction
           .update(symmyJobRoutes)
@@ -654,7 +657,8 @@ export const deactivateSymmyRoute = Effect.fn('SymmyRouteEnrollment.deactivate')
           routeRevision: route.routeRevision,
           tenantId: route.tenantId,
         });
-        return yield* receipt('deactivated', changeToken, stranded);
+        // Gate rotation settled exact ERP pins. Report only remaining work in this transaction.
+        return yield* receipt('deactivated', changeToken, Option.some(yield* outstandingWork(transaction, route)));
       }),
     )
     .pipe(

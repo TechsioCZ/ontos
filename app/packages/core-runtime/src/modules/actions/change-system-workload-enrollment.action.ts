@@ -84,7 +84,7 @@ const ChangeSystemWorkloadEnrollmentResultSchema = Schema.Union([
     /**
      * The calls the module's installed contract declares for this workload, which this identity served: a list for the
      * operator, never a confirmation that any of them stopped. A synchronous call's executor is chosen by its route,
-     * independently of this enrollment. Absent when the module is no longer installed.
+     * independently of this enrollment. Absent when the module is no longer installed or its catalog is unavailable.
      */
     declaredCalls: Schema.optionalKey(Schema.Array(Schema.Struct(declaredCall))),
     moduleKey,
@@ -262,11 +262,14 @@ const end = Effect.fn('ChangeSystemWorkloadEnrollmentAction.end')(function* endS
   const principalId = PrincipalIdSchema.make(holder.principalId);
   const revoked = yield* repository.revokePrincipalBindings(holder.principalId);
   yield* repository.archivePrincipal(holder.principalId);
-  // The module may since have been removed or renamed: the end never needs it, only lists what it still declares. A core
-  // module declares no calls and is never read from the catalog.
+  // Optional operator metadata must not block END when the catalog is unavailable. Only this catalog lookup's typed
+  // failure is ignored: revocation, archive, evidence and transaction gates still fail closed. Core declares no calls.
   const contract = isCoreSystemModule(payload.moduleKey)
     ? undefined
-    : (yield* loadCatalog(context)).getByModuleId(payload.moduleKey);
+    : yield* loadCatalog(context).pipe(
+        Effect.map((catalog) => catalog.getByModuleId(payload.moduleKey)),
+        Effect.catchTag('IdentityPersistenceUnavailableError', () => Effect.void),
+      );
   yield* context.recordAuditEvidence({
     bindingIncarnation: holder.bindingIncarnation,
     change: 'ENDED',

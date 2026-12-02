@@ -111,8 +111,10 @@ export interface SymmyC14CustomerFixtureOptions<Failure = never, Requirements = 
     readonly moduleId: string;
     readonly schemaVersion: string;
   }[];
+  readonly includeErpMembership?: boolean;
   readonly includePriceGroup?: boolean;
   readonly initializeScopes: (input: SymmyC14CustomerFixtureScopeInput) => Effect.Effect<void, Failure, Requirements>;
+  readonly recordId?: string;
   readonly verifyPausedIntake?: boolean;
   readonly workloads?: readonly string[];
 }
@@ -250,6 +252,25 @@ const customerFixtureConfiguration = (options: Omit<SymmyC14CustomerFixtureOptio
   ],
 });
 
+// Mirror the operator's one-way provisioning from the disposable database to the Commerce receiver only.
+const ownerEnvironment = Effect.fn('SymmyC14CustomerFixture.ownerEnvironment')(function* ownerEnvironment(
+  admin: PgClient.PgClient,
+  appId: string,
+  environment: Readonly<Record<string, string>>,
+  erp = false,
+) {
+  if (appId !== commerceApp || erp !== true) {
+    return environment;
+  }
+  const [row] = yield* admin<{
+    key: string;
+  }>`select trust.scope_mac('commerce.customer-context.erp-membership-decision.v1') as key`;
+  if (row === undefined) {
+    return yield* unavailable('The isolated Commerce decision key is missing');
+  }
+  return { ...environment, ONTOS_COMMERCE_ERP_MEMBERSHIP_DECISION_KEY: row.key };
+});
+
 export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
   options: SymmyC14CustomerFixtureOptions<Failure, Requirements>,
 ) =>
@@ -286,11 +307,14 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
     const symmyPrincipal = yield* seedPrincipal(admin, tenantId, 'service', shell.relaySourceProviderUserId);
     const systemId = yield* uuid;
     const governancePrincipalId = yield* uuid;
-    yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name)
-          values(${systemId},${tenantId},'system','active','INTERNAL_C14 enrolled customer worker'),
-          (${governancePrincipalId},${tenantId},'human','active','INTERNAL_C14 explicit fixture governance')`;
+    yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name,system_workload_key)
+          values(${systemId},${tenantId},'system','active','INTERNAL_C14 enrolled customer worker',${customerWorkerKey}),
+          (${governancePrincipalId},${tenantId},'human','active','INTERNAL_C14 explicit fixture governance',null)`;
     for (const module of snapshot.composition.modules) {
       yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state) values(${tenantId},${module.moduleId},'active')`;
+    }
+    if (options.includeErpMembership === true) {
+      yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state) values(${tenantId},'core.identity','active') on conflict do nothing`;
     }
     yield* options.initializeScopes({ admin, legalEntityId, principalId: governancePrincipalId, tenantId });
     for (const principalId of [integration.principalId, systemId]) {
@@ -324,7 +348,7 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
     const customerJobKey = 'INTERNAL_C14_CUSTOMER_JOB';
     // Governance describes the route; the actual Privacy admission Action must admit this first customer.
     const occurrenceId = customerOccurrenceId(customerJobKey, 'customer-0');
-    const recordId = 'INTERNAL_C14_NAMED_PERSON';
+    const recordId = options.recordId ?? 'INTERNAL_C14_NAMED_PERSON';
     const observedAt = yield* DateTime.now;
     const customerPlan = symmyC14CustomerPlanData({
       legalEntityId,
@@ -416,36 +440,37 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
         'Explicit internal fixture authorizes named source Party creation, evidence read, and Retail profile creation separately',
       tenantId,
     };
+    const customerPrivacyContexts: Parameters<typeof seedSourceProcessingNativeFixture>[0]['contexts'] = [
+      ...intakeContexts,
+      {
+        authMethod: 'api_key',
+        principalId: integration.principalId,
+        request: { consumerModuleId: partyModuleId, operation: 'EVIDENCE_READ', source: flatSource, target: null },
+      },
+      ...(['CREATE', 'EVIDENCE_READ'] as const).map(
+        (operation) =>
+          ({
+            authMethod: 'system',
+            principalId: systemId,
+            request: { consumerModuleId: partyModuleId, operation, source: flatSource, target: null },
+          }) satisfies Parameters<typeof seedSourceProcessingNativeFixture>[0]['contexts'][number],
+      ),
+      {
+        authMethod: 'system',
+        principalId: systemId,
+        request: {
+          consumerModuleId: commerceModuleId,
+          operation: 'PROFILE_CREATE',
+          partySourceReference: { occurrenceId, recordId, source: sourceIdentity },
+          source: flatSource,
+          target: null,
+        },
+        targetAdmission: 'CURRENT_SOURCE_PERSON',
+      },
+    ];
     const standingPrivacy = yield* seedSourceProcessingNativeFixture({
       ...privacyGovernance,
-      contexts: [
-        ...intakeContexts,
-        {
-          authMethod: 'api_key',
-          principalId: integration.principalId,
-          request: { consumerModuleId: partyModuleId, operation: 'EVIDENCE_READ', source: flatSource, target: null },
-        },
-        ...(['CREATE', 'EVIDENCE_READ'] as const).map(
-          (operation) =>
-            ({
-              authMethod: 'system',
-              principalId: systemId,
-              request: { consumerModuleId: partyModuleId, operation, source: flatSource, target: null },
-            }) satisfies Parameters<typeof seedSourceProcessingNativeFixture>[0]['contexts'][number],
-        ),
-        {
-          authMethod: 'system',
-          principalId: systemId,
-          request: {
-            consumerModuleId: commerceModuleId,
-            operation: 'PROFILE_CREATE',
-            partySourceReference: { occurrenceId, recordId, source: sourceIdentity },
-            source: flatSource,
-            target: null,
-          },
-          targetAdmission: 'CURRENT_SOURCE_PERSON',
-        },
-      ],
+      contexts: customerPrivacyContexts,
     });
     expect(standingPrivacy.plans).toEqual([]);
     expect(standingPrivacy.subjectRefs).toEqual([]);
@@ -547,7 +572,15 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
       const receiver = yield* startProductOwner({
         artifacts,
         contract,
-        environment: { ...environment, ONTOS_GATEWAY_MODULE_API_KEY: moduleKey },
+        environment: yield* ownerEnvironment(
+          admin,
+          appId,
+          {
+            ...environment,
+            ONTOS_GATEWAY_MODULE_API_KEY: moduleKey,
+          },
+          options.includeErpMembership,
+        ),
         port,
         prefix: prefixes[appId],
       });
@@ -730,6 +763,7 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
       admin,
       completed,
       contracts,
+      customerPrivacyContexts,
       environment,
       flatSource,
       governancePrincipalId,

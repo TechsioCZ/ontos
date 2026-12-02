@@ -1,6 +1,7 @@
 import { ProductCategoryRefSchema } from '@app/catalog/resources/product-category';
+import { encodeSymmyGtinCandidate } from '@app/symmy-integration/symmy-internal-contracts';
 import type { SymmyProductHintKind, SymmyProductRows } from '@app/symmy-integration/symmy-internal-contracts';
-import { DateTime } from 'effect';
+import { DateTime, Effect } from 'effect';
 import type { Types } from 'effect';
 
 import { symmyOwnerRef } from './owner-ref.ts';
@@ -36,10 +37,7 @@ const unsupportedGroups = (product: Product): readonly SymmyProductHintKind[] =>
       filled(product.localized) ||
         product.sku !== undefined ||
         product.gtin !== undefined ||
-        variants.some(
-          ({ gtin, localized, sku }) =>
-            sku !== undefined || gtin !== undefined || (localized ?? []).some((text) => !hasText(text)),
-        ),
+        variants.some(({ localized, sku }) => sku !== undefined || (localized ?? []).some((text) => !hasText(text))),
     ],
     [
       'ClassificationHint',
@@ -75,7 +73,7 @@ const mapPrice = (price: Price, tenantId: string): PriceRow => {
   return mapped;
 };
 
-const mapVariant = (variant: Variant, tenantId: string): VariantRow => {
+const mapVariant = Effect.fn('SymmyProductsBatch.mapVariant')(function* mapVariant(variant: Variant, tenantId: string) {
   const mapped: Types.Mutable<VariantRow> = {
     localized: (variant.localized ?? []).filter(hasText),
     prices: (variant.prices ?? []).map((price) => mapPrice(price, tenantId)),
@@ -83,15 +81,24 @@ const mapVariant = (variant: Variant, tenantId: string): VariantRow => {
   if (variant.identifier !== undefined) {
     mapped.identifier = variant.identifier;
   }
+  if (variant.gtin !== undefined) {
+    mapped.gtin = {
+      candidateJson: yield* encodeSymmyGtinCandidate(variant.gtin.code),
+      effectiveAt: DateTime.formatIso(variant.gtin.effectiveAt),
+    };
+  }
   return mapped;
-};
+});
 
-const mapProduct = (product: Product, tenantId: string): ProductRow => {
+const mapProduct = Effect.fn('SymmyProductsBatch.mapProduct')(function* mapProduct(product: Product, tenantId: string) {
   const [initial, ...further] = product.variants;
   const mapped: Types.Mutable<ProductRow> = {
     name: product.name,
     unsupported: unsupportedGroups(product),
-    variants: [mapVariant(initial, tenantId), ...further.map((variant) => mapVariant(variant, tenantId))],
+    variants: [
+      yield* mapVariant(initial, tenantId),
+      ...(yield* Effect.forEach(further, (variant) => mapVariant(variant, tenantId), { concurrency: 1 })),
+    ],
   };
   if (product.categoryIds !== undefined) {
     mapped.categories = product.categoryIds.map((categoryId) =>
@@ -108,7 +115,7 @@ const mapProduct = (product: Product, tenantId: string): ProductRow => {
     mapped.lifecycle = product.lifecycle;
   }
   return mapped;
-};
+});
 
 /**
  * The public products as the owner admission receives them. The route never sends a reason, an evidence
@@ -116,10 +123,14 @@ const mapProduct = (product: Product, tenantId: string): ProductRow => {
  * The first variant stays first, because it is the initial variant created with the product. Every reference
  * is built from the sent id and the tenant of the admitted route.
  */
-export const mapSymmyProductsBatchRequest = (
+export const mapSymmyProductsBatchRequest = Effect.fn('SymmyProductsBatch.mapRequest')(function* mapRequest(
   { products }: SymmyProductsBatchRequest,
   tenantId: string,
-): SymmyProductRows => {
+) {
   const [first, ...rest] = products;
-  return [mapProduct(first, tenantId), ...rest.map((product) => mapProduct(product, tenantId))];
-};
+  const rows: SymmyProductRows = [
+    yield* mapProduct(first, tenantId),
+    ...(yield* Effect.forEach(rest, (product) => mapProduct(product, tenantId), { concurrency: 1 })),
+  ];
+  return rows;
+});

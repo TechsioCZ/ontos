@@ -11,6 +11,7 @@ import {
 } from '@app/catalog/api/create-product-recovery';
 import { PriceSourceResultLookupResponseSchema } from '@app/pricing/apis/price-source-result-lookup';
 import { PriceDefinitionSchema } from '@app/pricing-contracts/domain/price-definition';
+import { PriceSourceAssertionInputSchema } from '@app/pricing-contracts/domain/price-source-provenance';
 import { ProductActionInvocationIdSchema } from '@app/catalog/domain/product';
 import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
 import { VariantRefSchema } from '@app/catalog-selection-contracts/resources/variant';
@@ -91,6 +92,13 @@ const priceOperation = {
 };
 const createProductAction = 'commerce.catalog.create-product';
 const productEffectKey = 'product-create';
+const gtinEffectKey = 'variant-gtin';
+const readyProductIdentifier = 'INTERNAL_C14_READY_SOURCE_PRODUCT';
+const readyVariantIdentifier = 'INTERNAL_C14_READY_INITIAL_VARIANT';
+const readyProductName = 'INTERNAL_C14 explicitly prepared existing source Product';
+const gtinWriteWorkload = 'commerce.catalog.symmy-variant-gtin';
+const gtinReadWorkload = 'commerce.catalog.symmy-variant-gtin-read';
+const gtinRecoveryWorkload = 'commerce.catalog.symmy-variant-gtin-recovery';
 const variantFactsWorkload = 'commerce.catalog.symmy-variant-localized-facts';
 const variantFactsRecoveryWorkload = 'commerce.catalog.symmy-variant-localized-facts-recovery';
 const variantFactsOperation = {
@@ -168,6 +176,11 @@ const ledgerSchema = Schema.Struct({
   resolved_target: Schema.OptionFromNullOr(Schema.Unknown),
   state: Schema.String,
 });
+type LedgerRow = typeof ledgerSchema.Type;
+const hasSettledGtin = (rows: readonly LedgerRow[]) =>
+  rows.some((row) => row.effect_key === gtinEffectKey && row.state === 'settled');
+const gtinOutcome = (rows: readonly LedgerRow[]) =>
+  Option.getOrUndefined(rows.find((row) => row.effect_key === gtinEffectKey)?.outcome ?? Option.none());
 const sourceRecordIdSchema = Schema.String.pipe(Schema.brand('SourceRecordId'));
 const readProjectionSchema = Schema.Struct({
   count: Schema.Int,
@@ -301,9 +314,9 @@ const bindProviderKey = (
 const readyBody = (prices: readonly Schema.Json[] = []) => ({
   products: [
     {
-      identifier: { type: 'erpId', value: 'INTERNAL_C14_READY_SOURCE_PRODUCT' },
-      name: 'INTERNAL_C14 explicitly prepared existing source Product',
-      variants: [{ identifier: { type: 'variantId', value: 'INTERNAL_C14_READY_INITIAL_VARIANT' }, prices }],
+      identifier: { type: 'erpId', value: readyProductIdentifier },
+      name: readyProductName,
+      variants: [{ identifier: { type: 'variantId', value: readyVariantIdentifier }, prices }],
     },
   ],
 });
@@ -377,6 +390,7 @@ it.live(
             {
               capabilityKeys: [
                 'commerce.catalog.product-unit.create',
+                'commerce.catalog.gtin-current.read',
                 'commerce.market-catalog.market.create',
                 catalogSelectionRead,
                 'commerce.pricing.currency-support.read-current',
@@ -395,11 +409,16 @@ it.live(
           [integration.principalId, catalogImport],
           [integration.principalId, catalogRead],
           [integration.principalId, variantFactsWorkload],
+          [integration.principalId, gtinWriteWorkload],
+          [integration.principalId, gtinReadWorkload],
           [systemId, workerKey],
           [systemId, catalogImport],
           [systemId, catalogRead],
           [systemId, variantFactsWorkload],
           [systemId, variantFactsRecoveryWorkload],
+          [systemId, gtinWriteWorkload],
+          [systemId, gtinReadWorkload],
+          [systemId, gtinRecoveryWorkload],
           [systemId, priceWrite],
           [systemId, priceRead],
           [integration.principalId, priceWrite],
@@ -877,7 +896,7 @@ it.live(
             Order.String,
           ),
         );
-        yield* Effect.gen(function* proveExistingVariantFacts() {
+        const variantFactJobId = yield* Effect.gen(function* proveExistingVariantFacts() {
           const variantSource = product.variantSources.find(
             ({ sourceRecordId }) =>
               sourceRecordId === variantRecordId(internalProductSource.additionalVariantIdentifier),
@@ -944,6 +963,7 @@ it.live(
             yield* admin`select variant_id as "variantId",locale,current_revision as revision,name
     from catalog.variant_localized_facts where tenant_id=${tenantId}`,
           ).toContainEqual({ locale: 'cs', name, revision: 1, variantId: sourceVariant.variantId });
+          return variantWrite.jobId;
         });
         expect(yield* submit()).toEqual(accepted);
         const semanticReplay = yield* submit('INTERNAL_C14_NEW_CORE_SAME_PRODUCT', makeInternalC14ReplayBody());
@@ -977,7 +997,7 @@ it.live(
           Schema.Tuple([readProjectionSchema.fields.products.value]),
         )(
           readySourceReadback.products.filter(
-            (item) => item.sourceRecordId === productRecordId('INTERNAL_C14_READY_SOURCE_PRODUCT'),
+            (item) => item.sourceRecordId === productRecordId(readyProductIdentifier),
           ),
         );
         expect(readySourceProduct.product.lifecycle).toBe('DRAFT');
@@ -985,10 +1005,7 @@ it.live(
         expect(readySourceProduct.product.variants.map((variant) => variant.lifecycle)).toEqual(['WORK_IN_PROGRESS']);
         // Paging, q and fields over the two source Products now present, in ascending source record order.
         const sourceKeys = EffectArray.sort(
-          [
-            productRecordId(internalProductSource.productIdentifier),
-            productRecordId('INTERNAL_C14_READY_SOURCE_PRODUCT'),
-          ],
+          [productRecordId(internalProductSource.productIdentifier), productRecordId(readyProductIdentifier)],
           Order.String,
         );
         const readPage = (query: string) =>
@@ -1011,7 +1028,7 @@ it.live(
         const byOtherName = yield* readPage('?q=%20Prepared%20');
         expect(byOtherName.count).toBe(1);
         expect(byOtherName.products.map((item) => item.sourceRecordId)).toEqual([
-          productRecordId('INTERNAL_C14_READY_SOURCE_PRODUCT'),
+          productRecordId(readyProductIdentifier),
         ]);
         const pagedMatches = yield* readPage('?q=product&limit=1&offset=1');
         expect(pagedMatches).toMatchObject({ count: 2, offset: 1 });
@@ -1075,6 +1092,224 @@ it.live(
           productRef: readyCreated.productRef,
           variantRef: readyCreated.initialVariantRef,
         });
+        // The target was made ACTIVE through Catalog's native readiness operations above. A replay of its
+        // enrolled source identity must attach the GTIN to that actual receipt, not a newly planned UUID.
+        const gtinCode = '4006381333931';
+        const gtinEffectiveAt = '2026-01-01T00:00:00Z';
+        const gtinProduct = {
+          identifier: { type: 'erpId', value: readyProductIdentifier },
+          name: readyProductName,
+          variants: [
+            {
+              gtin: { code: gtinCode, effectiveAt: gtinEffectiveAt },
+              identifier: { type: 'variantId', value: readyVariantIdentifier },
+            },
+          ],
+        };
+        const gtinBody = { products: [gtinProduct] };
+        const gtinProbeJobIds: string[] = [];
+        const gtinJob = yield* submit('INTERNAL_C14_VARIANT_GTIN', gtinBody);
+        gtinProbeJobIds.push(gtinJob.jobId);
+        const gtinLedger = yield* observeUntil(
+          'The GTIN owner effect did not settle',
+          ledgerFor(gtinJob.jobId),
+          hasSettledGtin,
+        );
+        expect(gtinOutcome(gtinLedger)).toMatchObject({ status: 'accepted_change' });
+        const gtinReader = yield* shell.issueFixtureSetupGateway({
+          audience: catalogApp,
+          legalEntityId: governanceLegalEntityId,
+        });
+        const gtinRead = yield* client.post(`http://127.0.0.1:${catalogPort}/catalog-api/reads/gtin-current`, {
+          body: yield* HttpBody.json({ code: gtinCode }),
+          headers: {
+            authorization: `Bearer ${gtinReader.token}`,
+            'x-correlation-id': randomUUID(),
+            'x-ontos-composition-revision': snapshot.composition.revision,
+          },
+        });
+        expect(gtinRead.status).toBe(200);
+        const actualGtinCurrent = yield* gtinRead.json;
+        expect(actualGtinCurrent).toMatchObject({
+          code: gtinCode,
+          revision: 1,
+          state: 'CONFIRMED',
+          target: { kind: 'VARIANT', tenantId, variantId: readiness.selection.variantRef.resourceId },
+          targetEligible: true,
+        });
+        const replayGtin = yield* submit('INTERNAL_C14_VARIANT_GTIN_REPLAY', gtinBody);
+        gtinProbeJobIds.push(replayGtin.jobId);
+        const replayLedger = yield* observeUntil(
+          'The GTIN replay did not settle',
+          ledgerFor(replayGtin.jobId),
+          hasSettledGtin,
+        );
+        expect(gtinOutcome(replayLedger)).toMatchObject({ status: 'accepted_no_change' });
+        expect(yield* submit('INTERNAL_C14_VARIANT_GTIN', gtinBody)).toEqual(gtinJob);
+        const otherVariant = {
+          gtin: { code: gtinCode, effectiveAt: gtinEffectiveAt },
+          identifier: { type: 'variantId', value: internalProductSource.initialVariantIdentifier },
+        };
+        const otherTarget = {
+          identifier: { type: 'erpId', value: internalProductSource.productIdentifier },
+          name: 'INTERNAL_C14 native Product',
+          variants: [otherVariant],
+        };
+        const otherTargetBody = { products: [otherTarget] };
+        const conflictJob = yield* submit('INTERNAL_C14_VARIANT_GTIN_CONFLICT', otherTargetBody);
+        gtinProbeJobIds.push(conflictJob.jobId);
+        const conflictLedger = yield* observeUntil(
+          'The GTIN conflict did not settle',
+          ledgerFor(conflictJob.jobId),
+          hasSettledGtin,
+        );
+        expect(gtinOutcome(conflictLedger)).toMatchObject({ status: 'conflict' });
+        const draftBody = {
+          products: [
+            {
+              ...otherTarget,
+              variants: [{ ...otherVariant, gtin: { code: '96385074', effectiveAt: gtinEffectiveAt } }],
+            },
+          ],
+        };
+        const draftJob = yield* submit('INTERNAL_C14_VARIANT_GTIN_DRAFT', draftBody);
+        gtinProbeJobIds.push(draftJob.jobId);
+        const draftLedger = yield* observeUntil(
+          'The draft GTIN did not settle',
+          ledgerFor(draftJob.jobId),
+          hasSettledGtin,
+        );
+        expect(gtinOutcome(draftLedger)).toMatchObject({ status: 'unresolved' });
+        const draftGtinReader = yield* shell.issueFixtureSetupGateway({
+          audience: catalogApp,
+          legalEntityId: governanceLegalEntityId,
+        });
+        const draftRead = yield* client.post(`http://127.0.0.1:${catalogPort}/catalog-api/reads/gtin-current`, {
+          body: yield* HttpBody.json({ code: '96385074' }),
+          headers: {
+            authorization: `Bearer ${draftGtinReader.token}`,
+            'x-correlation-id': randomUUID(),
+            'x-ontos-composition-revision': snapshot.composition.revision,
+          },
+        });
+        expect(draftRead.status).toBe(404);
+        const [draftState] = yield* admin<{ product_state: string; variant_state: string }>`
+          select p.lifecycle_state as product_state, v.lifecycle_state as variant_state
+          from catalog.products p join catalog.product_variants v on v.tenant_id=p.tenant_id and v.product_id=p.product_id
+          where p.tenant_id=${tenantId} and p.product_id=${originalReceipt.productRef.resourceId}
+            and v.variant_id=${originalReceipt.initialVariantRef.resourceId}`;
+        expect(draftState).toEqual({ product_state: 'DRAFT', variant_state: 'WORK_IN_PROGRESS' });
+        const nativeGtinCalls = () =>
+          admin<{ count: number }>`select count(*)::integer as count from core.action_invocations
+          where tenant_id=${tenantId} and action_key='commerce.catalog.confirm-gtin'`.pipe(
+            Effect.flatMap(Schema.decodeUnknownEffect(Schema.Tuple([Schema.Struct({ count: Schema.Int })]))),
+            Effect.map((rows) => rows[0].count),
+          );
+        for (const [caseName, code] of [
+          ['BAD_CHECKSUM', '4006381333932'],
+          ['SEVEN_DIGITS', '1234567'],
+          ['NUL', '\u0000'],
+          ['LONE_SURROGATE', '\uD800'],
+        ]) {
+          assert.isDefined(caseName);
+          assert.isDefined(code);
+          const callsBefore = yield* nativeGtinCalls();
+          const invalidJob = yield* submit(`INTERNAL_C14_VARIANT_GTIN_${caseName}`, {
+            products: [
+              {
+                ...gtinProduct,
+                variants: [
+                  {
+                    gtin: { code, effectiveAt: gtinEffectiveAt },
+                    identifier: { type: 'variantId', value: readyVariantIdentifier },
+                  },
+                ],
+              },
+            ],
+          });
+          gtinProbeJobIds.push(invalidJob.jobId);
+          const invalidLedger = yield* observeUntil(
+            `The ${caseName} GTIN did not settle`,
+            ledgerFor(invalidJob.jobId),
+            hasSettledGtin,
+          );
+          expect(gtinOutcome(invalidLedger)).toMatchObject({ status: 'invalid' });
+          const [invalidEffect] = yield* admin<{
+            candidate_json: string;
+            no_auth_context: boolean;
+            no_executor: boolean;
+            no_invocation: boolean;
+            no_receipt: boolean;
+            no_request_hash: boolean;
+            no_resolution: boolean;
+          }>`
+            select owner_invocation_id is null as no_invocation, owner_receipt is null as no_receipt,
+              owner_executor_principal_id is null as no_executor, owner_request_hash is null as no_request_hash,
+              owner_auth_context_ref is null as no_auth_context,
+              resolved_effect is null as no_resolution, effect#>>'{intent,request,payload,candidateJson}' as candidate_json
+            from symmy_integration.job_effects where tenant_id=${tenantId} and job_id=${invalidJob.jobId} and effect_key=${gtinEffectKey}`;
+          expect(invalidEffect).toEqual({
+            candidate_json: JSON.stringify(code),
+            no_auth_context: true,
+            no_executor: true,
+            no_invocation: true,
+            no_receipt: true,
+            no_request_hash: true,
+            no_resolution: true,
+          });
+          const callsAfter = yield* nativeGtinCalls();
+          expect(callsAfter).toBe(callsBefore);
+          // Compare safe JSON text: binding a raw NUL as a PostgreSQL text parameter would itself be invalid.
+          const [physical] = yield* admin<{
+            count: number;
+          }>`select count(*)::integer as count from catalog.commercial_gtin_assignments
+            where tenant_id=${tenantId} and to_jsonb(gtin)::text=${JSON.stringify(code)}`;
+          expect(physical?.count).toBe(0);
+          const invalidStatus = yield* observeUntil(
+            `The ${caseName} invalid GTIN public job status did not reach a terminal result`,
+            Effect.gen(function* readInvalidPublicStatus() {
+              const response = yield* client.get(`${shell.baseUrl}/api/symmy/v1/jobs/${invalidJob.jobId}`, { headers });
+              expect(response.status).toBe(200);
+              return yield* response.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(publicJobStatusSchema)));
+            }),
+            (publicStatus) => publicStatus.status === 'completed_partial' || publicStatus.status === 'completed_none',
+          );
+          expect(['completed_partial', 'completed_none']).toContain(invalidStatus.status);
+          expect(invalidStatus.items?.flatMap((item) => item.effects)).toEqual(
+            expect.arrayContaining([expect.objectContaining({ owner: catalogModule, status: 'invalid' })]),
+          );
+          if (caseName === 'BAD_CHECKSUM') {
+            const absentGtinReader = yield* shell.issueFixtureSetupGateway({
+              audience: catalogApp,
+              legalEntityId: governanceLegalEntityId,
+            });
+            const invalidRead = yield* client.post(`http://127.0.0.1:${catalogPort}/catalog-api/reads/gtin-current`, {
+              body: yield* HttpBody.json({ code }),
+              headers: {
+                authorization: `Bearer ${absentGtinReader.token}`,
+                'x-correlation-id': randomUUID(),
+                'x-ontos-composition-revision': snapshot.composition.revision,
+              },
+            });
+            expect(invalidRead.status).toBe(404);
+          }
+          yield* Effect.logInfo('Native public GTIN candidate settled invalid without owner dispatch', {
+            caseName,
+            effect: invalidEffect,
+            gtinOutcome: gtinOutcome(invalidLedger),
+            nativeCallsAfter: callsAfter,
+            nativeCallsBefore: callsBefore,
+            physicalAssignments: physical?.count,
+            publicJobStatus: invalidStatus.status,
+          });
+        }
+        yield* Effect.logInfo('Native GTIN Current and independent replay retain the exact ACTIVE Variant', {
+          current: actualGtinCurrent,
+          draftTarget: gtinOutcome(draftLedger),
+          httpStatus: gtinRead.status,
+          otherTarget: gtinOutcome(conflictLedger),
+          replay: gtinOutcome(replayLedger),
+        });
         const priceAt = DateTime.formatIso(yield* DateTime.now);
         const priceGrant = yield* makeInternalC14ProductPriceGrant({
           effectiveFrom: priceAt,
@@ -1105,13 +1340,142 @@ it.live(
             tenantId,
           }),
         ).toEqual({ outcome: 'STORED' });
-        const supportedPayload = readyBody([{ amount: '25', currencyCode: 'CZK', effectiveFrom: priceAt }]);
+        // The grant is already verified at real NOW above. Only the original business date is future.
+        const [future] = yield* admin<{ define_calls: number; due_at: string; due_ms: number }>`
+          with deadline as (select date_trunc('milliseconds',clock_timestamp()) + interval '15 seconds' as due)
+          select to_char(due at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as due_at,
+            (extract(epoch from due) * 1000)::double precision as due_ms,
+            (select count(*)::integer from core.action_invocations where tenant_id=${tenantId}
+              and legal_entity_id=${governanceLegalEntityId} and action_key=${priceOperation.entrypointKey}) as define_calls
+          from deadline`;
+        assert.isDefined(future);
+        const supportedPayload = readyBody([{ amount: '25', currencyCode: 'CZK', effectiveFrom: future.due_at }]);
         const supportedJob = yield* submit('INTERNAL_C14_READY_SOURCE_AND_PRICE', supportedPayload);
+        const futureObservationSchema = Schema.Struct({
+          attempt_error: Schema.OptionFromNullOr(Schema.String),
+          attempt_finished: Schema.Boolean,
+          available_ms: Schema.OptionFromNullOr(Schema.Number),
+          db_now_ms: Schema.Number,
+          define_calls: Schema.Int,
+          delivery_id: Schema.OptionFromNullOr(Schema.String),
+          delivery_status: Schema.OptionFromNullOr(Schema.String),
+          no_pins: Schema.Boolean,
+          prices: Schema.Int,
+          state: Schema.String,
+        });
+        const observeFuturePrice = admin`
+          select (extract(epoch from clock_timestamp()) * 1000)::double precision as db_now_ms,
+            d.outbox_delivery_id as delivery_id,d.status as delivery_status,
+            (extract(epoch from d.available_at) * 1000)::double precision as available_ms,
+            a.error_message as attempt_error,a.finished_at is not null as attempt_finished,e.state,
+            e.owner_invocation_id is null and e.owner_receipt is null and e.resolved_effect is null
+              and e.owner_executor_principal_id is null and e.owner_request_hash is null
+              and e.owner_auth_context_ref is null as no_pins,
+            (select count(*)::integer from pricing.prices where tenant_id=${tenantId} and legal_entity_id=${governanceLegalEntityId}) as prices,
+            (select count(*)::integer from core.action_invocations where tenant_id=${tenantId}
+              and legal_entity_id=${governanceLegalEntityId} and action_key=${priceOperation.entrypointKey}) as define_calls
+          from symmy_integration.job_effects e
+          join symmy_integration.import_jobs j on j.tenant_id=e.tenant_id and j.job_id=e.job_id
+          left join lateral (
+            select delivery.* from core.outbox_deliveries delivery
+            join core.outbox_messages m on m.outbox_message_id=delivery.outbox_message_id
+            join core.domain_events event on event.domain_event_id=m.domain_event_id and event.tenant_id=m.tenant_id
+            where event.tenant_id=j.tenant_id and event.action_invocation_id=j.admission_invocation_id
+              and delivery.worker_key=${workerKey} and delivery.consumer_module_key='integration.symmy'
+              and m.producer_module_key='integration.symmy'
+          ) d on true
+          left join lateral (select error_message,finished_at from core.outbox_attempts
+            where outbox_delivery_id=d.outbox_delivery_id order by started_at desc limit 1) a on true
+          where e.tenant_id=${tenantId} and e.job_id=${supportedJob.jobId} and e.effect_key='price-define'
+        `.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(Schema.Tuple([futureObservationSchema]))),
+          Effect.map((rows) => rows[0]),
+        );
+        const beforeDue = observeFuturePrice.pipe(
+          Effect.flatMap((observation) => {
+            if (observation.db_now_ms >= future.due_ms) {
+              return Effect.fail(
+                new SymmyC14ProductFixtureUnavailable({
+                  message: `Missed real pre-due observation window (deadline unchanged): ${JSON.stringify({ dueAt: future.due_at, observation })}`,
+                }),
+              );
+            }
+            // Within the observed pre-due window, an owner call or a pin is a product regression.
+            expect(observation.define_calls).toBe(future.define_calls);
+            expect(observation.prices).toBe(0);
+            expect(observation.state).toBe('planned');
+            expect(observation.no_pins).toBe(true);
+            return Effect.succeed(observation);
+          }),
+        );
+        const durableWake = yield* observeUntil(
+          'No canonical durable future-price deferral witness',
+          beforeDue,
+          (value) =>
+            Option.contains('pending')(value.delivery_status) &&
+            Option.contains(future.due_ms)(value.available_ms) &&
+            value.attempt_finished &&
+            Option.contains('Outbox Worker deferred until its durable due time')(value.attempt_error),
+        );
+        const futureDeliveryId = yield* Schema.decodeUnknownEffect(Schema.String.check(Schema.isUUID()))(
+          Option.getOrUndefined(durableWake.delivery_id),
+        );
+        const futureCheckpoint = yield* readDeliveryCheckpoint(admin, futureDeliveryId);
+        expect(Math.round(futureCheckpoint.next_claim_ms)).toBe(future.due_ms);
+        yield* restarted.child.kill();
+        yield* restarted.child.exitCode;
+        // Prove the exited worker left this delivery untouched for its replacement, even if due has passed.
+        const stoppedWorkerCheckpoint = yield* observeFuturePrice;
+        expect(stoppedWorkerCheckpoint.delivery_id).toEqual(Option.some(futureDeliveryId));
+        expect(stoppedWorkerCheckpoint.delivery_status).toEqual(Option.some('pending'));
+        expect(stoppedWorkerCheckpoint.available_ms).toEqual(Option.some(future.due_ms));
+        expect(stoppedWorkerCheckpoint.state).toBe('planned');
+        expect(stoppedWorkerCheckpoint.no_pins).toBe(true);
+        expect(stoppedWorkerCheckpoint.prices).toBe(0);
+        expect(stoppedWorkerCheckpoint.define_calls).toBe(future.define_calls);
+        yield* Effect.logInfo('Actual future INITIAL Price deferred before owner dispatch and worker handoff', {
+          dueAt: future.due_at,
+          durableWake,
+          futureCheckpoint,
+          stoppedWorkerCheckpoint,
+        });
+        const dueWorker = yield* startProductWorker(workerArtifact, {
+          ...environment,
+          ONTOS_C14_WORKER_CLAIM_OWNER: 'INTERNAL_C14_PRODUCT_FUTURE_DUE_PROCESS',
+        });
+        // Startup may legitimately cross the original due time. The real pre-due no-dispatch witness
+        // was captured above; after restart retain the same durable delivery/date even if already settled.
+        const afterProcessRestart = yield* observeFuturePrice;
+        expect(afterProcessRestart.delivery_id).toEqual(Option.some(futureDeliveryId));
+        expect(afterProcessRestart.available_ms).toEqual(Option.some(future.due_ms));
         const supportedEffects = yield* observeUntil(
-          'The supported same-product source replay and Price did not settle',
+          'The restarted actual worker did not settle the original future Price after its due time',
           ledgerFor(supportedJob.jobId),
           (rows) => rows.length === 2 && rows.every((row) => row.state === 'settled'),
+        ).pipe(
+          Effect.catchTag('SymmyC14ProductFixtureUnavailable', (failure) =>
+            Effect.all([dueWorker.diagnostic, observeFuturePrice]).pipe(
+              Effect.flatMap(([diagnostic, observation]) =>
+                Effect.fail(
+                  new SymmyC14ProductFixtureUnavailable({
+                    message: `${failure.message}; original due=${future.due_at}; worker=${diagnostic}; actual=${JSON.stringify(observation)}`,
+                  }),
+                ),
+              ),
+            ),
+          ),
         );
+        const completedWake = yield* readDeliveryCheckpoint(admin, futureDeliveryId);
+        expect(completedWake.latest_start_ms).toBeGreaterThanOrEqual(future.due_ms);
+        const afterDue = yield* observeFuturePrice;
+        expect(afterDue.db_now_ms).toBeGreaterThanOrEqual(future.due_ms);
+        expect(afterDue.define_calls).toBe(future.define_calls + 1);
+        expect(afterDue.prices).toBe(1);
+        yield* Effect.logInfo('Actual restarted worker settled the unchanged future Price', {
+          afterDue,
+          completedWake,
+          dueAt: future.due_at,
+        });
         const [supportedCatalogEffect] = yield* Schema.decodeUnknownEffect(Schema.Tuple([Schema.toType(ledgerSchema)]))(
           supportedEffects.filter((effect) => effect.effect_key === productEffectKey),
         );
@@ -1151,14 +1515,61 @@ it.live(
           priceId: string;
         }>`select price_id as "priceId" from pricing.prices where tenant_id=${tenantId} and legal_entity_id=${governanceLegalEntityId}`;
         const supportedPriceId = supportedPriceRow?.priceId;
-        yield* restarted.child.kill();
-        yield* restarted.child.exitCode;
+        yield* dueWorker.child.kill();
+        yield* dueWorker.child.exitCode;
         const [calls] = yield* admin<{
           creates: number;
           updates: number;
           variants: number;
-        }>`select count(*) filter(where action_key=${createProductAction} and status='succeeded')::integer as creates,count(*) filter(where action_key='commerce.catalog.create-variant' and status='succeeded')::integer as variants,count(*) filter(where action_key='commerce.catalog.update-product' and status='succeeded')::integer as updates from core.action_invocations where tenant_id=${tenantId}`;
+        }>`select count(*) filter(where action_key=${createProductAction} and status='succeeded')::integer as creates,count(*) filter(where action_key='commerce.catalog.create-variant' and status='succeeded')::integer as variants,count(*) filter(where action_key='commerce.catalog.update-product' and status='succeeded')::integer as updates from core.action_invocations
+          where tenant_id=${tenantId} and action_invocation_id in (
+            select owner_invocation_id from symmy_integration.job_effects where tenant_id=${tenantId}
+              and job_id in (${accepted.jobId},${variantFactJobId},${semanticReplay.jobId},${readyPreparationJob.jobId},${supportedJob.jobId})
+          )`;
         expect(calls).toEqual({ creates: 5, updates: 0, variants: 2 });
+        expect(gtinProbeJobIds).toHaveLength(8);
+        expect(new Set(gtinProbeJobIds).size).toBe(gtinProbeJobIds.length);
+        const probeCalls = yield* admin`
+          with probes as (select value::uuid as job_id from jsonb_array_elements_text(${JSON.stringify(gtinProbeJobIds)}::jsonb))
+          select probes.job_id::text as job_id,
+            count(invocation.action_invocation_id) filter (where invocation.action_key=${createProductAction} and invocation.status='succeeded')::integer as creates
+          from probes left join symmy_integration.job_effects effect on effect.tenant_id=${tenantId}
+            and effect.job_id=probes.job_id and effect.effect_key=${productEffectKey}
+          left join core.action_invocations invocation on invocation.tenant_id=effect.tenant_id and invocation.action_invocation_id=effect.owner_invocation_id
+          group by probes.job_id order by probes.job_id
+        `.pipe(
+          Effect.flatMap(
+            Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ creates: Schema.Int, job_id: Schema.String }))),
+          ),
+        );
+        expect(probeCalls).toEqual(gtinProbeJobIds.toSorted().map((jobId) => ({ creates: 1, job_id: jobId })));
+        const [globalAudit] = yield* admin<{
+          creates: number;
+          prices: number;
+          products: number;
+          updates: number;
+          variants: number;
+        }>`
+          select (select count(*)::integer from core.action_invocations where tenant_id=${tenantId}
+            and action_key=${createProductAction} and status='succeeded') as creates,
+            (select count(*)::integer from catalog.products where tenant_id=${tenantId}) as products,
+            (select count(*)::integer from pricing.prices where tenant_id=${tenantId} and legal_entity_id=${governanceLegalEntityId}) as prices,
+            (select count(*)::integer from core.action_invocations where tenant_id=${tenantId}
+              and action_key='commerce.catalog.update-product' and status='succeeded') as updates,
+            (select count(*)::integer from core.action_invocations where tenant_id=${tenantId}
+              and action_key='commerce.catalog.create-variant' and status='succeeded') as variants`;
+        expect(globalAudit).toEqual({
+          creates: 5 + gtinProbeJobIds.length,
+          prices: 1,
+          products: 2,
+          updates: 0,
+          variants: 2,
+        });
+        yield* Effect.logInfo('Native Product invocation audit retains original and GTIN probe accounting', {
+          global: globalAudit,
+          original: calls,
+          probes: probeCalls,
+        });
         const tupleSchema = Schema.Struct({
           action_invocation_id: Schema.String.check(Schema.isUUID()),
           idempotency_key: Schema.String,
@@ -1179,6 +1590,7 @@ it.live(
         const supportedPriceInvocationId = Option.getOrThrow(supportedPriceEffect.owner_invocation_id);
         const supportedPriceTuple = yield* invocationTuple(supportedPriceInvocationId);
         const supportedDeliveryId = yield* deliveryFor(supportedJob.jobId);
+        expect(supportedDeliveryId).toBe(futureDeliveryId);
         const supportedPriceRequirement = yield* catalogRecoveryRequirementFor(symmy, {
           entrypointKey: 'commerce.pricing.api.price-source-result-lookup',
           moduleId: pricingModule,
@@ -1230,6 +1642,86 @@ it.live(
         expect(supportedReceipt.result.definition.priceRef.resourceId).toBe(supportedPriceId);
         expect(supportedReceipt.result.definition.identityKey.catalogSelection).toEqual(readiness.selection);
         expect(supportedReceipt.result.definition.identityKey.unitBasis.unitRef).toEqual(setupFacts.unit.unit);
+        expect(supportedReceipt.result.definition.revision.effectiveFrom).toBe(future.due_at);
+        expect(Number(supportedReceipt.result.definition.revision.monetaryAmount.amount)).toBe(25);
+        expect(supportedReceipt.result.definition.revision.monetaryAmount.currencyCode).toBe('CZK');
+        const [retainedSource] = yield* admin<{ admitted: unknown; resolved: unknown }>`
+          select effect#>'{intent,request,payload,sourceAssertion}' as admitted,
+            resolved_effect#>'{intent,payload,sourceAssertion}' as resolved
+          from symmy_integration.job_effects where tenant_id=${tenantId} and job_id=${supportedJob.jobId} and effect_key='price-define'`;
+        assert.isDefined(retainedSource);
+        const admittedSource = yield* Schema.decodeUnknownEffect(PriceSourceAssertionInputSchema)(
+          retainedSource.admitted,
+        );
+        expect(yield* Schema.decodeUnknownEffect(PriceSourceAssertionInputSchema)(retainedSource.resolved)).toEqual(
+          admittedSource,
+        );
+        expect(admittedSource.lineage).toEqual({ kind: 'INITIAL' });
+        expect(admittedSource.timing.sourceEffectiveAt).toBe(future.due_at);
+        expect(admittedSource.timing.ownerBusinessEffectiveAt).toBe(future.due_at);
+        const [currentPrice] = yield* admin`
+          select r.amount::text as amount,r.currency_code as currency,
+            (extract(epoch from entry.effective_from) * 1000)::double precision as effective_ms,
+            (extract(epoch from r.recorded_at) * 1000)::double precision as recorded_ms,
+            (extract(epoch from invocation.started_at) * 1000)::double precision as invocation_started_ms,
+            (extract(epoch from clock_timestamp()) * 1000)::double precision as observed_ms,
+            source.action_invocation_id as source_invocation,
+            jsonb_build_object('sourceAssertionId',source.source_assertion_id,
+              'lineage',jsonb_build_object('kind',source.lineage_kind),
+              'mapping',jsonb_build_object('mappingContractRef',source.mapping_contract_ref,'mappingContractVersion',source.mapping_contract_version),
+              'originalAssertion',source.original_assertion,
+              'sourceAuthority',jsonb_build_object('sourceAuthorityRef',source.source_authority_ref,'sourceAuthorityVersion',source.source_authority_version),
+              'sourceRecord',jsonb_build_object('sourceChangeCorrelation',source.source_change_correlation,
+                'sourceRecordRef',source.source_record_ref,'sourceRecordVersion',source.source_record_version,
+                'sourceSystem',jsonb_build_object('ownerModuleId',source.source_owner_module_id,'sourceSystemRef',source.source_system_ref)),
+              'timing',jsonb_build_object(
+                'importedAt',to_char(source.imported_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                'sourceEffectiveAt',to_char(source.source_effective_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                'ownerBusinessEffectiveAt',to_char(source.owner_business_effective_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))) as source_input
+          from pricing.price_schedule_heads head
+          join pricing.price_schedule_entries entry on entry.tenant_id=head.tenant_id and entry.legal_entity_id=head.legal_entity_id
+            and entry.price_id=head.price_id and entry.price_schedule_revision_id=head.price_schedule_revision_id
+          join pricing.price_revisions r on r.tenant_id=entry.tenant_id and r.legal_entity_id=entry.legal_entity_id
+            and r.price_id=entry.price_id and r.price_revision_id=entry.price_revision_id
+          join pricing.price_source_assertions source on source.tenant_id=r.tenant_id and source.legal_entity_id=r.legal_entity_id
+            and source.price_id=r.price_id and source.price_revision_id=r.price_revision_id
+          join core.action_invocations invocation on invocation.tenant_id=r.tenant_id and invocation.action_invocation_id=r.action_invocation_id
+          where head.tenant_id=${tenantId} and head.legal_entity_id=${governanceLegalEntityId} and head.price_id=${supportedPriceId}
+            and entry.effective_from<=clock_timestamp() and (entry.effective_to is null or clock_timestamp()<entry.effective_to)
+        `.pipe(
+          Effect.flatMap(
+            Schema.decodeUnknownEffect(
+              Schema.Tuple([
+                Schema.Struct({
+                  amount: Schema.String,
+                  currency: Schema.String,
+                  effective_ms: Schema.Number,
+                  invocation_started_ms: Schema.Number,
+                  observed_ms: Schema.Number,
+                  recorded_ms: Schema.Number,
+                  source_input: PriceSourceAssertionInputSchema,
+                  source_invocation: Schema.String,
+                }),
+              ]),
+            ),
+          ),
+        );
+        expect(Number(currentPrice.amount)).toBe(25);
+        expect(currentPrice.currency).toBe('CZK');
+        expect(currentPrice.effective_ms).toBe(future.due_ms);
+        expect(currentPrice.invocation_started_ms).toBeGreaterThanOrEqual(future.due_ms);
+        expect(currentPrice.recorded_ms).toBeGreaterThanOrEqual(future.due_ms);
+        expect(currentPrice.observed_ms).toBeGreaterThanOrEqual(future.due_ms);
+        expect(currentPrice.source_invocation).toBe(supportedPriceInvocationId);
+        expect(currentPrice.source_input).toEqual(admittedSource);
+        yield* Effect.logInfo('Native future Price current schedule, source and immutable original receipt agree', {
+          amount: currentPrice.amount,
+          currency: currentPrice.currency,
+          dueAt: future.due_at,
+          immutableReceipt: supportedReceipt.result.definition.revision,
+          invocationStartedMs: currentPrice.invocation_started_ms,
+          observedMs: currentPrice.observed_ms,
+        });
         const recoveryReaderId = randomUUID();
         yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name) values(${recoveryReaderId},${tenantId},'system','active','INTERNAL_C14 separate current recovery reader')`;
         yield* admin`update core.access_workload_bindings set status='revoked',revoked_at=now() where tenant_id=${tenantId} and ((principal_id=${systemId} and workload_key in (${catalogImport},${catalogRead})) or (principal_id=${integration.principalId} and workload_key=${catalogImport}))`;

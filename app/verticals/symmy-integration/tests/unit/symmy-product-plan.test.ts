@@ -7,6 +7,7 @@ import { describe, expect, it } from 'effect-rstest';
 import { priceSourceFactFingerprint } from '../../../pricing/src/services/price-source-provenance.service.ts';
 import { AdmitSymmyJobPayloadSchema, AdmitSymmyJobRejected } from '../../shared/domain/symmy-job-admission.ts';
 import { mapAdmitSymmyJobBusinessProblem } from '../../shared/domain/admit-symmy-job-business-problems.ts';
+import { encodeSymmyGtinCandidate } from '../../shared/domain/symmy-gtin-candidate.ts';
 import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
 import type { SymmyFixtureExecutionPlan } from '../../shared/domain/symmy-job-execution.ts';
 import {
@@ -153,6 +154,118 @@ const priceRequestOf = (effect: Effect_) =>
     ),
   );
 const requestTagOf = (effect: Effect_) => dependentOf(effect)?.request._tag;
+
+it.effect('plans a GTIN on its exact variant and waits for an explicit ACTIVE transition', () =>
+  Effect.gen(function* gtinPlan() {
+    const source = templateInput(priceDefaults);
+    const confirm = operation('commerce.catalog', 'commerce.catalog.confirm-gtin', '1');
+    const enrolled = decodeTemplate({
+      ...source,
+      items: [
+        source.items[0],
+        enroll('VARIANT', 'enrolled-variant', createVariant, variantFacts, confirm),
+        source.items[2],
+      ],
+    });
+    const gtin = {
+      candidateJson: yield* encodeSymmyGtinCandidate('4006381333931'),
+      effectiveAt: '2026-01-01T00:00:00.000Z',
+    };
+    const additionalGtin = {
+      candidateJson: yield* encodeSymmyGtinCandidate('96385074'),
+      effectiveAt: gtin.effectiveAt,
+    };
+    const plan = Option.getOrThrow(
+      yield* build(rowsOf(product({ lifecycle: 'ACTIVE' }, [variant({ gtin }), variant({ gtin: additionalGtin })])), {
+        template: enrolled,
+      }),
+    );
+    for (const [position, expectedGtin] of [gtin, additionalGtin].entries()) {
+      const itemKey = `product-0-variant-${position}`;
+      const effect = effectOf(plan, itemKey, 'variant-gtin');
+      const dependent = dependentOf(effect);
+      expect(dependent?.parent).toEqual({ effectKey: 'product-create', itemKey: 'product-0' });
+      expect(effect.dependsOn).toContainEqual({ effectKey: 'product-update', itemKey: 'product-0' });
+      if (position === 0) {
+        expect(dependent?.variantParent).toBeUndefined();
+        expect(effect.dependsOn).not.toContain('variant-create');
+      } else {
+        expect(dependent?.variantParent).toEqual({ effectKey: 'variant-create', itemKey });
+        expect(effect.dependsOn).toContain('variant-create');
+      }
+      const gtinPayload = Option.getOrThrow(
+        Match.value(dependent?.request).pipe(
+          Match.when({ _tag: 'ConfirmVariantGtin' }, ({ payload }) => payload),
+          Match.option,
+        ),
+      );
+      expect(gtinPayload).toMatchObject({ ...expectedGtin, reason: 'Symmy product import' });
+    }
+    expect(symmyProductPlanSize({ variants: [{ gtin }] })).toEqual({ effects: 2, items: 2 });
+    expect(symmyProductPlanSize({ variants: [{ gtin }, { gtin: additionalGtin }] })).toEqual({ effects: 4, items: 3 });
+    expect(Option.isNone(yield* build(rowsOf(product({}, [variant({ gtin })]))))).toBe(true);
+  }),
+);
+
+it.effect('retains bounded invalid GTIN candidates through admission and the sealed dependent plan', () =>
+  Effect.gen(function* admittedGtinCandidates() {
+    const source = templateInput(priceDefaults);
+    const enrolled = decodeTemplate({
+      ...source,
+      items: [
+        source.items[0],
+        enroll(
+          'VARIANT',
+          'enrolled-variant',
+          createVariant,
+          variantFacts,
+          operation('commerce.catalog', 'commerce.catalog.confirm-gtin', '1'),
+        ),
+        source.items[2],
+      ],
+    });
+    for (const code of [
+      '1234567',
+      'not-a-gtin',
+      ' 4006381333931 ',
+      '1'.repeat(64),
+      '4006381333932',
+      '\u0000',
+      '\uD800',
+    ]) {
+      const admitted = Schema.decodeUnknownSync(AdmitSymmyJobPayloadSchema)({
+        idempotencyKey: 'bounded-gtin-candidate',
+        priceGroupFacts: [],
+        products: Schema.encodeSync(SymmyProductRowsSchema)(
+          rowsOf(
+            product({}, [
+              variant({
+                gtin: { candidateJson: yield* encodeSymmyGtinCandidate(code), effectiveAt: '2026-01-01T00:00:00.000Z' },
+              }),
+            ]),
+          ),
+        ),
+        routeKey: 'productsBatch',
+      });
+      const roundtrip = Schema.decodeUnknownSync(AdmitSymmyJobPayloadSchema)(
+        Schema.encodeSync(AdmitSymmyJobPayloadSchema)(admitted),
+      );
+      const rows = Option.getOrThrow(Option.fromUndefinedOr(roundtrip.products));
+      for (const withoutLegalEntity of [false, true]) {
+        const built = Option.getOrThrow(yield* build(rows, { template: enrolled, withoutLegalEntity }));
+        const plan = decodeTemplate(Schema.encodeSync(SymmyFixtureExecutionPlanSchema)(built));
+        const request = dependentOf(effectOf(plan, 'product-0-variant-0', 'variant-gtin'))?.request;
+        const payload = Option.getOrThrow(
+          Match.value(request).pipe(
+            Match.when({ _tag: 'ConfirmVariantGtin' }, ({ payload: candidatePayload }) => candidatePayload),
+            Match.option,
+          ),
+        );
+        expect(payload.candidateJson).toBe(yield* encodeSymmyGtinCandidate(code));
+      }
+    }
+  }),
+);
 
 it.effect('pins source Categories after Product creation and makes every Price wait for their assignments', () =>
   Effect.gen(function* categoryPlan() {

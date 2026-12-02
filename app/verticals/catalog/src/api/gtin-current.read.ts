@@ -43,6 +43,10 @@ export const gtinCurrentRead = defineRead(
       selectors: [],
     },
     accessKind: 'detail',
+    accessWorkload: {
+      reason: 'Check the exact GTIN attribution before a registered Symmy variant import',
+      workloads: ['commerce.catalog.symmy-variant-gtin-read'],
+    },
     entrypoint: gtinCurrentEntrypoint,
     evidencePolicy: { captureMode: 'metadata_only', policyKey: 'commerce.catalog.api.gtin-current.evidence.v1' },
     inputSchema: GtinCurrentRequestSchema,
@@ -74,6 +78,7 @@ export const gtinCurrentRead = defineRead(
           revision: assignment.currentRevision,
           state,
           target: gtinTargetFromRow(assignment, context.scope.tenantId),
+          targetEligible: value.value.targetEligible,
         },
       };
     }),

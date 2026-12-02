@@ -118,6 +118,8 @@ Customers do not pin whole-product release lines. OntOS controls continuous main
 
 For each External Business System and fact family, configure exactly one Integration Route: One-time Migration, Symmy Route, or Direct Provider Route. Symmy is preferred where it supplies the required business-system integration; owner-local Direct Provider Adapters cover provider families outside Symmy or missing routes. Module-owned workers retain durable delivery, mapping, retry, reconciliation, and evidence. No route becomes a universal gateway or fact owner.
 
+Symmy product imports attach a GTIN only when `variants[].gtin` names its exact trade-item Variant. Product-level `gtin` remains unsupported: Catalog has no Product GTIN target and the integration must not infer one even when the body has one Variant. A GTIN requires an active Product and Variant, a company-enrolled route for the current-attribution read, and the Catalog confirmation, current-read, and recovery workloads. The code must be a valid GTIN-8, -12, -13 or -14 with a valid check digit. An already-confirmed code for the same Variant is unchanged; another target or attribution state is not silently corrected. Importing a GTIN does not activate a Draft Product. Existing routes need governed re-enrollment for these operations; retain their source identity and do not disturb jobs already in flight.
+
 ## Required proof
 
 Before production activation, prove:

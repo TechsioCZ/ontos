@@ -24,7 +24,9 @@ const lockSourceExecutionFenceSignature = 'trust.lock_source_execution_fence(uui
 const readSourceExecutionFenceSignature = 'trust.read_source_execution_fence(uuid,uuid)';
 const registeredWorkloadDeliverySignature = 'trust.registered_workload_delivery_is_active(uuid,text,text,text,uuid)';
 const lockAccessScopeFenceSignature = 'trust.lock_access_scope_fence(uuid,uuid)';
+const sourceEffectOutcome = 'trust.source_effect_outcome(text,text,jsonb)';
 const sharedRuntimeTrustRoutines = [
+  sourceEffectOutcome,
   openSourceExecutionFenceSignature,
   openGatedSourceExecutionFenceSignature,
   cancelSourceExecutionFenceSignature,
@@ -200,6 +202,9 @@ it('derives trust routine executors from the identity flags', () => {
     ) {
       expect(executors, routine.signature).toEqual(['ontos_runtime']);
       expect(routine.securityDefiner).toBe(true);
+    } else if (routine.signature === sourceEffectOutcome) {
+      expect(executors).toEqual(['ontos_runtime']);
+      expect(routine.securityDefiner).toBe(false);
     } else if (sourceExecutionGateAdminSignatures.includes(routine.signature)) {
       expect(executors, routine.signature).toEqual([]);
       expect(routine.securityDefiner).toBe(true);
@@ -226,6 +231,9 @@ it('derives trust routine executors from the identity flags', () => {
     'trust.current_tenant_id()',
     'trust.current_legal_entity_id()',
     lockAccessScopeFenceSignature,
+    sourceEffectOutcome,
+    'trust.source_effect_commitment(text,jsonb)',
+    'trust.hold_admitted_source_effect(uuid,uuid,uuid,text,text,jsonb)',
     'trust.verified_scope()',
     'trust.scope_payload(xid8,timestamptz,uuid,uuid)',
     'trust.scope_mac(text)',

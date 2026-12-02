@@ -1,11 +1,14 @@
+import { CustomerProfileSourceAssertionSchema } from '../domain/customer-profile-source.ts';
 import { Schema } from 'effect';
 import {
   MembershipSourceAssertionSchema,
+  MembershipEffectSettlementSchema,
   MembershipSourceIdentitySchema,
   MembershipSourceManagerSchema,
   MembershipSourceRouteSchema,
 } from '../domain/customer-group-membership-source.ts';
 import {
+  CustomerGroupDefinitionSelectorSchema,
   CommerceCustomerGroupMembershipSchema,
   CommerceCustomerProfileSubjectSchema,
   CustomerGroupIsoTimestampSchema,
@@ -53,7 +56,10 @@ export type CompleteCustomerGroupMembershipSnapshot = typeof CompleteCustomerGro
 export const ApplyCustomerGroupMembershipSourcePayloadSchema = Schema.Union([
   Schema.Struct({
     ...baseFields,
+    // An ERP assignment names the exact customer record its profile was resolved from; only an assignment does.
+    customerSource: Schema.optionalKey(CustomerProfileSourceAssertionSchema),
     groupRef: CustomerGroupRefSchema,
+    groupSource: Schema.optionalKey(CustomerGroupDefinitionSelectorSchema),
     operation: Schema.Literal('ASSIGN'),
   }),
   Schema.Struct({
@@ -90,6 +96,7 @@ const PersonCustomerGroupMembershipSourceResultSchema = Schema.Struct({
   processingKind: Schema.optionalKey(Schema.Never),
   reasonCode: Schema.optionalKey(Schema.Never),
   source: MembershipSourceAssertionSchema,
+  sourceEffectSettlement: Schema.optionalKey(MembershipEffectSettlementSchema),
 });
 export const ApplyCustomerGroupMembershipSourceResultSchema = Schema.Union([
   OrganizationMembershipSourceResultSchema,
