@@ -78,6 +78,39 @@ export const pricingPurchaseContextOwnerAuthorityUnavailableLive = Layer.succeed
   unavailablePricingPurchaseContextOwnerAuthority,
 );
 
+/**
+ * What production wiring can say about the owner-backed Profile/Guest/Party reader #1419 asks for (AC-07). The
+ * display-only context of ADR-0035 is the authority for a display price alone; it is never counted as that reader.
+ */
+export interface PricingPurchaseContextProductionPreflight {
+  readonly displayOnlyContext: 'DISPLAY_PRICE_ONLY';
+  readonly ownerBackedGuestReader: 'BLOCKED' | 'WIRED';
+}
+
+/** `BLOCKED` while the installed owner authority answers the probe request with its unavailable failure. */
+export const pricingPurchaseContextProductionPreflight = Effect.fn(
+  'PricingPurchaseContextOwnerAuthority.productionPreflight',
+)(function* productionPreflight(probe: PricingPurchaseContextVerificationRequest) {
+  const authority = yield* PricingPurchaseContextOwnerAuthority;
+  const blocked = yield* authority
+    .readCurrent({
+      callingPrincipalId: 'preflight',
+      legalEntityId: probe.purchasingContext.sellingLegalEntityId,
+      request: probe,
+      trustedTenantId: probe.tenantId,
+    })
+    .pipe(
+      Effect.match({
+        onFailure: Schema.is(PricingPurchaseContextOwnerUnavailable),
+        onSuccess: () => false,
+      }),
+    );
+  return {
+    displayOnlyContext: 'DISPLAY_PRICE_ONLY',
+    ownerBackedGuestReader: blocked ? 'BLOCKED' : 'WIRED',
+  } satisfies PricingPurchaseContextProductionPreflight;
+});
+
 export interface PricingPurchaseContextVerificationServices {
   readonly verify: (
     request: PricingPurchaseContextVerificationRequest,

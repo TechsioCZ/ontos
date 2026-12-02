@@ -28,6 +28,7 @@ import { profilePersistenceServicesForTransaction } from '../persistence/profile
 import type { ProfileScopedRoutineInvoker } from '../persistence/profile-persistence.ts';
 import {
   openPurchasingContextReference,
+  PURCHASING_CONTEXT_REFERENCE_PREFIX,
   PURCHASING_CONTEXT_REVISION,
   purchasingContextKey,
 } from './purchasing-context-reference.service.ts';
@@ -39,6 +40,7 @@ import {
 import type {
   PricingPurchaseContextOwnerAuthorityPort,
   PricingPurchaseContextOwnerUnavailableError,
+  PricingPurchaseContextVerificationServices,
 } from './pricing-purchase-context-owner-authority.ts';
 
 /** The Counterparty Permission a representative needs to see what the company is charged. */
@@ -268,6 +270,21 @@ export interface StorefrontPurchasingContextAuthority extends PricingPurchaseCon
     PricingPurchaseContextOwnerUnavailableError
   >;
 }
+
+/**
+ * Routes a verification to the display-only authority for a reference this owner issued as a display context, and to
+ * the owner-backed reader for every other reference. That reader is the one production lacks: until it exists, such a
+ * reference is unavailable, never verified by the display authority.
+ */
+export const displayContextVerificationRouter = (
+  display: PricingPurchaseContextVerificationServices,
+  ownerBacked: PricingPurchaseContextVerificationServices,
+): PricingPurchaseContextVerificationServices => ({
+  verify: (request, scope) =>
+    request.purchasingContext.contextRef.startsWith(PURCHASING_CONTEXT_REFERENCE_PREFIX)
+      ? display.verify(request, scope)
+      : ownerBacked.verify(request, scope),
+});
 
 const unavailableReason = 'The storefront purchasing context cannot currently be verified';
 const unavailable = (cause: unknown) =>

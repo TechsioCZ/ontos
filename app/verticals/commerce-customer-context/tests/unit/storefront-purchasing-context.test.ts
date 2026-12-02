@@ -14,7 +14,13 @@ import { resolveCustomerPriceGroup } from '../../src/api/customer-price-group-re
 import { PortalAccessSubjectsResponseSchema } from '../../shared/apis/portal-access-subjects.ts';
 import { PortalCounterpartySubjectsResponseSchema } from '../../shared/apis/portal-counterparty-subjects.ts';
 import { PricingPurchaseContextVerificationRequestSchema } from '../../shared/apis/pricing-purchase-context-verification.ts';
-import { makePricingPurchaseContextVerificationServices } from '../../src/services/pricing-purchase-context-owner-authority.ts';
+import { commerceCustomerContextProductionPricingAuthorityLive } from '../../api/commerce-customer-context-production-layers.ts';
+import {
+  makePricingPurchaseContextVerificationServices,
+  PricingPurchaseContextVerification,
+  pricingPurchaseContextProductionPreflight,
+  pricingPurchaseContextVerificationLive,
+} from '../../src/services/pricing-purchase-context-owner-authority.ts';
 import {
   openPurchasingContextReference,
   purchasingContextKey,
@@ -22,6 +28,7 @@ import {
 } from '../../src/services/purchasing-context-reference.service.ts';
 import type { PurchasingContextFacts } from '../../src/services/purchasing-context-reference.service.ts';
 import {
+  displayContextVerificationRouter,
   issuedPurchasingContext,
   storefrontPurchasingContextAuthority,
 } from '../../src/services/storefront-purchasing-context.service.ts';
@@ -243,6 +250,39 @@ describe('storefront purchasing context (ADR-0035)', () => {
       const fresh = yield* issue('GUEST');
       expect((yield* verify(rights(), scope(), fresh.request)).outcome).toBe('PURCHASE_CONTEXT_VERIFIED');
     }).pipe(Effect.provide(configured)),
+  );
+
+  it.effect(
+    'keeps the owner-backed Guest reader BLOCKED while the display context answers the display price only',
+    () =>
+      Effect.gen(function* displayIsNotTheOwnerBackedReader() {
+        const { request } = yield* issue('GUEST');
+        const ownerBacked = yield* PricingPurchaseContextVerification.pipe(
+          Effect.provide(
+            pricingPurchaseContextVerificationLive.pipe(
+              Layer.provide(commerceCustomerContextProductionPricingAuthorityLive),
+            ),
+          ),
+        );
+        const routed = displayContextVerificationRouter(
+          makePricingPurchaseContextVerificationServices(storefrontPurchasingContextAuthority(rights(), scope())),
+          ownerBacked,
+        );
+        expect((yield* routed.verify(request, verifiedScope)).outcome).toBe('PURCHASE_CONTEXT_VERIFIED');
+        const otherGuest = {
+          ...request,
+          purchasingContext: { ...request.purchasingContext, contextRef: 'ccc:owner:guest-session:1' },
+        };
+        expect(yield* routed.verify(otherGuest, verifiedScope)).toMatchObject({
+          outcome: 'PURCHASE_CONTEXT_UNAVAILABLE',
+          retryable: true,
+        });
+        expect(
+          yield* pricingPurchaseContextProductionPreflight(otherGuest).pipe(
+            Effect.provide(commerceCustomerContextProductionPricingAuthorityLive),
+          ),
+        ).toEqual({ displayOnlyContext: 'DISPLAY_PRICE_ONLY', ownerBackedGuestReader: 'BLOCKED' });
+      }).pipe(Effect.provide(configured)),
   );
 
   it.effect("reads a customer's rights again at every verification", () =>

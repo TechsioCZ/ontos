@@ -20,8 +20,8 @@ import {
   makePricingPurchaseContextVerificationServices,
   PricingPurchaseContextVerification,
 } from '../services/pricing-purchase-context-owner-authority.ts';
-import { PURCHASING_CONTEXT_REFERENCE_PREFIX } from '../services/purchasing-context-reference.service.ts';
 import {
+  displayContextVerificationRouter,
   purchasingContextRightsForTransaction,
   storefrontPurchasingContextAuthority,
 } from '../services/storefront-purchasing-context.service.ts';
@@ -95,16 +95,14 @@ export const pricingPurchaseContextVerificationRead = defineRead(
   Effect.fn('PricingPurchaseContextVerificationRead.serviceFactory')(
     function* serviceFactory(transaction, scope, compositionRevision) {
       const unclaimed = yield* PricingPurchaseContextVerification;
-      // A storefront context is verified from this owner's own facts, over this Read's transaction (ADR-0035).
-      const storefront = makePricingPurchaseContextVerificationServices(
-        storefrontPurchasingContextAuthority(purchasingContextRightsForTransaction(transaction, scope), scope),
+      // Only the display context of ADR-0035 is verified from this owner's own facts; every other reference stays
+      // with the owner-backed reader, which production does not have yet (#895, #1419).
+      const ordinary = displayContextVerificationRouter(
+        makePricingPurchaseContextVerificationServices(
+          storefrontPurchasingContextAuthority(purchasingContextRightsForTransaction(transaction, scope), scope),
+        ),
+        unclaimed,
       );
-      const ordinary: PricingPurchaseContextVerificationServices = {
-        verify: (request, verifiedScope) =>
-          request.purchasingContext.contextRef.startsWith(PURCHASING_CONTEXT_REFERENCE_PREFIX)
-            ? storefront.verify(request, verifiedScope)
-            : unclaimed.verify(request, verifiedScope),
-      };
       if (compositionRevision === undefined) {
         return ordinary;
       }

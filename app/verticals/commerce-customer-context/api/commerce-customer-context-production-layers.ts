@@ -63,6 +63,14 @@ const unavailableHistoryActionOwners = unavailableHistoryActionOwnerPorts();
 const unavailableRepeatCartOwnerLive = Layer.succeed(RepeatCartOwner, unavailableHistoryActionOwners.carts);
 
 /**
+ * The owner authority of Pricing's purchase-context verification in production: unavailable, because no owner-backed
+ * Profile/Guest/Party reader exists (#895, #1419). The display-only context of ADR-0035 is routed around it for a
+ * display price alone; it is not this authority.
+ */
+export const commerceCustomerContextProductionPricingAuthorityLive =
+  pricingPurchaseContextOwnerAuthorityUnavailableLive;
+
+/**
  * Production owner composition. External owner ports acquire their module-to-module context from the
  * shared delegated client, which fails closed when this deployment's module credential is not configured.
  */
@@ -71,5 +79,5 @@ export const commerceCustomerContextProductionExternalPortsLive = Layer.mergeAll
   unavailablePurchaseCurrencyPurchasingContextPortLive,
   unavailableRepeatCartOwnerLive,
   applicationCompositionMarketReferenceOwnerDeploymentStateAuthorityLive,
-  pricingPurchaseContextOwnerAuthorityUnavailableLive,
+  commerceCustomerContextProductionPricingAuthorityLive,
 );
