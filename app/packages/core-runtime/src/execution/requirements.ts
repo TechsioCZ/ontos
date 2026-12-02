@@ -5,6 +5,8 @@
  */
 import { Effect, Layer, Match } from 'effect';
 
+import type { TrustedPrincipalContext } from '../actions/principal-context.ts';
+import { readVerifiedGatewayRouteScope } from '../auth/system-principal-context-provenance.ts';
 import { isCoreOperationProvider, sameOperationProvider } from '../modules/module-dependency-contracts.ts';
 import { readModuleOperationRequirement } from '../modules/module-operation-execution.ts';
 import type { ExecutionIdentity, RequirementCaller } from '../sdk/index.ts';
@@ -63,7 +65,7 @@ export const CallRequirementsLive: Layer.Layer<CallRequirements> = Layer.succeed
 
 /** What selection reads of the execution beyond its identity. */
 interface CallerFacts {
-  readonly principalId: string;
+  readonly principal: TrustedPrincipalContext;
   readonly recoveryRequestHash: string | undefined;
 }
 
@@ -87,7 +89,7 @@ const registeredCaller = (
     kind: 'registered' as const,
     legalEntityScope: caller.legalEntityScope,
   };
-  const pinned = caller.pinPrincipal ? { ...base, expectedPrincipalId: facts.principalId } : base;
+  const pinned = caller.pinPrincipal ? { ...base, expectedPrincipalId: facts.principal.principalId } : base;
   if (!recovery) {
     return Effect.succeed(Object.freeze(pinned));
   }
@@ -111,8 +113,9 @@ const relayedCaller = (permitted: readonly RequirementCaller[]): Effect.Effect<S
  * which calls as the `registered` declaration of its requirement when the requirement declares one
  * (with `recoveryRequestHash` for a recovery and `expectedPrincipalId` when the caller pins the
  * principal; the gateway attests a workload only through a registration, and a provider that declares
- * none was always sent the relayed scope). A Core system principal has no verified workload, so it
- * relays. The chosen kind must be in `permitted`, else `CallerNotPermitted`. An Action invocation has
+ * none was always sent the relayed scope). A verified native Read system principal instead requires
+ * the registered caller, witnessed by its exact redeemed route scope. An ordinary Core system
+ * principal still relays. The chosen kind must be in `permitted`, else `CallerNotPermitted`. An Action invocation has
  * no caller kind until the Action adapter adds its admission kinds; a worker delivery calls as the
  * registered workload.
  */
@@ -125,6 +128,13 @@ export const selectCaller = (
     Match.tagsExhaustive({
       ActionInvocation: () => Effect.fail(new CallerNotPermitted({ wanted: 'none' })),
       Request: ({ via }) => {
+        if (readVerifiedGatewayRouteScope(facts.principal)?.nativeReadReceiver !== undefined) {
+          return via === 'system' && facts.principal.authMethod === 'system'
+            ? permittedOfKind(permitted, 'registered').pipe(
+                Effect.flatMap((caller) => registeredCaller(caller, facts, false)),
+              )
+            : Effect.fail(new CallerNotPermitted({ wanted: 'registered' }));
+        }
         const registered = permitted.find(
           (caller): caller is CallerOfKind<'registered'> => caller.kind === 'registered',
         );

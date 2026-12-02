@@ -68,10 +68,8 @@ import {
   ProfileLifecycleResultSchema,
 } from '../../shared/actions/suspend-customer-profile.ts';
 import type { ProfileLifecyclePayload, ProfileLifecycleResult } from '../../shared/actions/suspend-customer-profile.ts';
-import type {
-  CustomerProfileReadRequest,
-  CustomerProfileReadResponse,
-} from '../../shared/apis/customer-profile-read.ts';
+import type { CustomerProfileReadResponse } from '../../shared/apis/customer-profile-read.ts';
+import type { CustomerProfileReadRequest } from '../../shared/domain/customer-profile-read-request.ts';
 import type {
   CustomerProfileTradingGateRequest,
   CustomerProfileTradingGateResponse,

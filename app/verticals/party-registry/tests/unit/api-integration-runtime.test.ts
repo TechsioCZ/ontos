@@ -31,6 +31,7 @@ import { partyRegistryCorsAllowedHeaders, partyRegistryCorsAllowedMethods } from
 import { partyRegistryApi, partyRegistryReadinessSchema } from '../../shared/api.ts';
 import { RetailEnrollmentSubjectSchema } from '../../shared/actions/accept-retail-enrollment-evidence.ts';
 import { EnrollRetailCustomerPayloadSchema } from '../../shared/actions/enroll-retail-customer.ts';
+import { CustomerProfileExportRequestSchema } from '../../shared/apis/customer-profile-export.ts';
 import { OwnedRetailPartyResultRequestSchema } from '../../shared/apis/owned-retail-party-result.ts';
 import { PartyDetailAuthenticationProblemSchema } from '../../shared/apis/party-detail.ts';
 import {
@@ -497,7 +498,31 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
             version: 'e'.repeat(64),
           },
         });
+        const customerExportRequest = yield* Schema.decodeUnknownEffect(CustomerProfileExportRequestSchema)({
+          profiles: [
+            {
+              authorizationSubject: {
+                kind: 'RETAIL',
+                partyRef,
+                sellingLegalEntityRef: {
+                  moduleId: 'core.identity',
+                  resourceId: retailSubject.sellingLegalEntityId,
+                  resourceType: 'core.identity.legal-entity',
+                  tenantId: principal.tenantId,
+                },
+              },
+              profileRef: {
+                kind: 'RETAIL',
+                moduleId: 'commerce.customer-context',
+                resourceId: 'a7000000-0000-4000-8000-000000000001',
+                resourceType: 'commerce.customer-context.retail-customer-profile',
+                tenantId: principal.tenantId,
+              },
+            },
+          ],
+        });
         const manualPayloads = {
+          '/reads/customer-profile-export': customerExportRequest,
           '/reads/owned-retail-party-result': ownedRetailRequest,
           '/reads/retail-customer-profile': retailProfileRequest,
           '/reads/privacy-measure-execution': { idempotencyKey: 'runtime-test:1' },

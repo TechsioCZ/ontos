@@ -37,6 +37,7 @@ const commerce = 'commerce.customer-context';
 const operation = (moduleId: string, entrypointKey: string) =>
   ({ entrypointKey, moduleId, schemaVersion: '1' }) as const;
 export const createPartyOperation = operation(party, 'party.registry.create-party');
+export const updateOrganizationNameOperation = operation(party, 'party.registry.update-party');
 export const addContactOperation = operation(party, 'party.registry.add-contact-point');
 export const onboardOperation = operation(party, 'party.registry.counterparty-customer-onboard');
 export const retailProfileOperation = operation(commerce, 'commerce.customer-context.ensure-retail-customer-profile');
@@ -51,6 +52,7 @@ export const organizationIcoOperation = operation(
 );
 
 const partyKey = 'party-create';
+const organizationNameKey = 'organization-name-update';
 const retailProfileKey = 'retail-profile';
 const onboardKey = 'counterparty-onboard';
 const counterpartyProfileKey = 'counterparty-profile';
@@ -205,7 +207,10 @@ const profileEffects = (facts: ItemFacts, row: SymmyCustomerRow, itemKey: string
   const provenance = { evidenceReference: facts.recordId, source: facts.context.routeId };
   return [
     {
-      dependsOn: [partyKey],
+      dependsOn: [
+        partyKey,
+        { effectKey: organizationNameKey, itemKey: itemKey.replace(/^customer-/u, 'customer-name-') },
+      ],
       effectKey: onboardKey,
       intent: {
         _tag: 'OnboardCounterpartyCustomerFromParty',
@@ -245,6 +250,47 @@ const profileEffects = (facts: ItemFacts, row: SymmyCustomerRow, itemKey: string
     },
   ];
 };
+
+/** A distinct occurrence keeps mutable name assertions out of the CREATE/MATCH source journal. */
+const organizationNameItem = (
+  facts: ItemFacts,
+  row: Extract<SymmyCustomerRow, { readonly kind: 'ORGANIZATION' }>,
+  customerItemKey: string,
+  itemKey: string,
+) => ({
+  effects: [
+    {
+      dependsOn: [{ effectKey: partyKey, itemKey: customerItemKey }],
+      effectKey: organizationNameKey,
+      intent: {
+        _tag: 'UpdateOrganizationNameFromParty',
+        fromPartyEffect: { effectKey: partyKey, itemKey: customerItemKey },
+        payload: {
+          businessName: row.businessName,
+          provenanceMethod: 'CLIENT_SOURCE_ASSERTION',
+          provenanceSource: facts.context.routeId,
+          subjectEvidence: [
+            {
+              kind: 'CLIENT_SOURCE_ASSERTION',
+              observedSubject: 'ORGANIZATION',
+              occurrenceId: facts.occurrenceId,
+              recordId: facts.recordId,
+              source: sourceIdentity(facts),
+              sourceObservedAt: observedAt(facts),
+              statement: OrganizationBusinessSourceStatement,
+              subjectKey: facts.recordId,
+            },
+          ],
+          validFrom: observedAt(facts),
+        },
+      },
+      operation: updateOrganizationNameOperation,
+    },
+  ],
+  itemKey,
+  source: itemSource(facts),
+  sourceOccurrenceId: facts.occurrenceId,
+});
 
 const contactItem = (
   facts: ItemFacts,
@@ -386,6 +432,18 @@ const buildCustomer = Effect.fn('SymmyCustomerPlan.customer')(function* buildCus
     row,
     itemKey,
   );
+  const nameItemKey = `customer-name-${index}`;
+  const names =
+    row.kind === 'ORGANIZATION'
+      ? [
+          organizationNameItem(
+            { context, occurrenceId: yield* occurrenceOf(digest, idempotencyKey, nameItemKey), recordId },
+            row,
+            itemKey,
+            nameItemKey,
+          ),
+        ]
+      : [];
   const contacts = yield* Effect.forEach(
     row.contacts,
     Effect.fn('SymmyCustomerPlan.contact')(function* buildContact(contact, position) {
@@ -424,7 +482,7 @@ const buildCustomer = Effect.fn('SymmyCustomerPlan.customer')(function* buildCus
     }),
     { concurrency: 1 },
   );
-  return [customer, ...contacts, ...addresses];
+  return [customer, ...names, ...contacts, ...addresses];
 });
 
 export interface SymmyCustomerPlanInput<Failure> {
@@ -466,7 +524,9 @@ const enrolledSource = (
   const { source } = creation;
   const required = [
     ...(rows.some(({ kind }) => kind === 'PERSON') ? [retailProfileOperation] : []),
-    ...(rows.some(({ kind }) => kind === 'ORGANIZATION') ? [onboardOperation, counterpartyProfileOperation] : []),
+    ...(rows.some(({ kind }) => kind === 'ORGANIZATION')
+      ? [updateOrganizationNameOperation, onboardOperation, counterpartyProfileOperation]
+      : []),
     ...(rows.some(({ contacts }) => contacts.length > 0) ? [addContactOperation] : []),
     ...(rows.some(({ addresses }) => addresses.length > 0) ? [addAddressOperation] : []),
   ];
@@ -480,7 +540,8 @@ const enrolledSource = (
 
 /**
  * Maps the public customers to one internal plan: per customer an item with the Party create (an organization's
- * company ICO and DIČ with it), its profile (an organization also its counterparty role), one add per contact, and an
+ * company ICO and DIČ with it), its profile (an organization also its counterparty role after a separately authorized
+ * name update), one add per contact, and an
  * item per address that saves the address on the profile once the profile effect returned it. A route that does not
  * enroll the owner operations, the selling legal entity or the source yields no plan at all, so nothing is admitted
  * and no owner call is made.

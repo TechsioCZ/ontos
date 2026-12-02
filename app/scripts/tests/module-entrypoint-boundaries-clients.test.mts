@@ -45,64 +45,42 @@ const shellManifest = (dependencies: readonly string[]) =>
     name: SHELL_PACKAGE_SPECIFIER,
   });
 
-for (const [name, source, allowed] of [
-  [
-    'public selected operation and schemas',
-    `import { PartyDetailResponseSchema, executePartyDetailWithAuthorization } from '${PARTY_API_CLIENT_SPECIFIER}';\nimport type { PartyDetailResponse } from '${PARTY_API_CLIENT_SPECIFIER}';\n`,
-    true,
-  ],
-  [
-    'enrollment exact operations and erased types',
-    `import { createPartyWithAuthorization, executePartyMatchWithAuthorization, recoverPartyCreateWithAuthorization } from '${PARTY_API_CLIENT_SPECIFIER}';\nimport type { createParty, executePartyMatch, recoverPartyCreate } from '${PARTY_API_CLIENT_SPECIFIER}';\n`,
-    true,
-  ],
-  [
-    PRIVATE_COLOCATED_CALLABLE_CASE,
-    `import { privatePartyClientCallable } from '${PARTY_API_CLIENT_SPECIFIER}';\n`,
-    false,
-  ],
-] as const) {
-  it.live(`checks actual Party typed client ${name}`, () =>
-    Effect.gen(function* actualPartyTypedClientPublication() {
-      const root = yield* makeActualPartyClientFixture();
-      const clientFile = `${PARTY_VERTICAL_PATH}/src/api/party-registry-client.ts`;
-      const aggregate = yield* Effect.promise(() => readFile(path.join(root, clientFile), 'utf-8'));
-      yield* write(root, clientFile, `${aggregate}\nexport const privatePartyClientCallable = () => 'private';\n`);
-      const consumer = 'apps/shell-super-app/src/party-client-consumer.ts';
-      yield* write(root, consumer, source);
-      const result = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
-      const diagnostic = Exit.isFailure(result) ? Cause.pretty(result.cause) : name;
-      if (Exit.isFailure(result)) {
-        expect(diagnostic).toContain(consumer);
-        expect(diagnostic).toContain(clientFile);
-      }
-      expect(Exit.isSuccess(result), diagnostic).toBe(allowed);
-    }),
-  );
-}
+// The real-workspace static gate checks public happy paths; actual-source copies here exercise boundary violations.
+it.live(`checks actual Party typed client ${PRIVATE_COLOCATED_CALLABLE_CASE}`, () =>
+  Effect.gen(function* actualPartyTypedClientPublication() {
+    const root = yield* makeActualPartyClientFixture();
+    const clientFile = `${PARTY_VERTICAL_PATH}/src/api/party-registry-client.ts`;
+    const aggregate = yield* Effect.promise(() => readFile(path.join(root, clientFile), 'utf-8'));
+    yield* write(root, clientFile, `${aggregate}\nexport const privatePartyClientCallable = () => 'private';\n`);
+    const consumer = 'apps/shell-super-app/src/party-client-consumer.ts';
+    yield* write(root, consumer, `import { privatePartyClientCallable } from '${PARTY_API_CLIENT_SPECIFIER}';\n`);
+    const result = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
+    expect(Exit.isFailure(result)).toBe(true);
+    if (Exit.isFailure(result)) {
+      const diagnostic = Cause.pretty(result.cause);
+      expect(diagnostic).toContain(consumer);
+      expect(diagnostic).toContain(clientFile);
+    }
+  }),
+);
 
-for (const [name, imported, allowed] of [
-  ['public selected problem schema', 'PartyCommandNotFoundProblemSchema', true],
-  [PRIVATE_COLOCATED_CALLABLE_CASE, 'privatePartyApiCallable', false],
-] as const) {
-  it.live(`checks actual Party public API ${name}`, () =>
-    Effect.gen(function* actualPartyPublicApiPublication() {
-      const root = yield* makeActualPartyClientFixture();
-      const apiFile = `${PARTY_VERTICAL_PATH}/shared/api.ts`;
-      const source = yield* Effect.promise(() => readFile(path.join(root, apiFile), 'utf-8'));
-      yield* write(root, apiFile, `${source}\nexport const privatePartyApiCallable = () => 'private';\n`);
-      const consumer = 'apps/shell-super-app/src/party-api-consumer.ts';
-      yield* write(root, consumer, `import { ${imported} } from '@app/party-registry/api';\n`);
-      const result = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
-      const diagnostic = Exit.isFailure(result) ? Cause.pretty(result.cause) : name;
-      if (Exit.isFailure(result)) {
-        expect(diagnostic).toContain(consumer);
-        expect(diagnostic).toContain(apiFile);
-      }
-      expect(Exit.isSuccess(result), diagnostic).toBe(allowed);
-    }),
-  );
-}
+it.live(`checks actual Party public API ${PRIVATE_COLOCATED_CALLABLE_CASE}`, () =>
+  Effect.gen(function* actualPartyPublicApiPublication() {
+    const root = yield* makeActualPartyClientFixture();
+    const apiFile = `${PARTY_VERTICAL_PATH}/shared/api.ts`;
+    const source = yield* Effect.promise(() => readFile(path.join(root, apiFile), 'utf-8'));
+    yield* write(root, apiFile, `${source}\nexport const privatePartyApiCallable = () => 'private';\n`);
+    const consumer = 'apps/shell-super-app/src/party-api-consumer.ts';
+    yield* write(root, consumer, "import { privatePartyApiCallable } from '@app/party-registry/api';\n");
+    const result = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
+    expect(Exit.isFailure(result)).toBe(true);
+    if (Exit.isFailure(result)) {
+      const diagnostic = Cause.pretty(result.cause);
+      expect(diagnostic).toContain(consumer);
+      expect(diagnostic).toContain(apiFile);
+    }
+  }),
+);
 
 const PARTY_DETAIL_LEAF = `${PARTY_VERTICAL_PATH}/shared/apis/party-detail.ts`;
 const PARTY_DETAIL_OPERATION_DECLARATION = 'export const partyDetailOperation = moduleOperation({';
@@ -110,13 +88,6 @@ const PARTY_DETAIL_OPERATION_IMPORT = "import { partyDetailOperation } from '@ap
 
 /** Each case rewrites the actual generated leaf (or adds an owner file) and names what a consumer imports. */
 for (const [name, rewrite, extraFiles, imported, allowed] of [
-  [
-    'operation reference and schemas a read uses',
-    (leaf: string) => leaf,
-    [],
-    "import { PartyDetailResponseSchema, partyDetailOperation } from '@app/party-registry/api/party-detail';\nimport type { PartyDetailResponse } from '@app/party-registry/api/party-detail';\n",
-    true,
-  ],
   [
     'other value export of the leaf',
     (leaf: string) => `${leaf}\nexport const partyDetailCallable = () => globalThis;\n`,
@@ -255,90 +226,75 @@ it.live('checks actual Party typed client foreign API contamination', () =>
   }),
 );
 
-for (const [name, operation, allowed] of [
-  ['public generated operation', 'executeQuantityPreparationWithAuthorization', true],
-  [PRIVATE_COLOCATED_CALLABLE_CASE, 'privateQuantityClientCallable', false],
-] as const) {
-  for (const throughSymlink of [false, true]) {
-    it.live(`checks actual quantity governed client ${name}${throughSymlink ? ' through workspace symlink' : ''}`, () =>
+for (const throughSymlink of [false, true]) {
+  it.live(
+    `checks actual quantity governed client ${PRIVATE_COLOCATED_CALLABLE_CASE}${throughSymlink ? ' through workspace symlink' : ''}`,
+    () =>
       Effect.gen(function* actualQuantityGovernedClient() {
         const root = yield* makeActualQuantityClientFixture();
         const file = 'verticals/catalog/src/api/quantity-preparation-client.ts';
-        if (!allowed) {
-          const original = yield* Effect.promise(() => readFile(path.join(root, file), 'utf-8'));
-          yield* write(root, file, `${original}\nexport const privateQuantityClientCallable = () => globalThis;\n`);
-        }
+        const original = yield* Effect.promise(() => readFile(path.join(root, file), 'utf-8'));
+        yield* write(root, file, `${original}\nexport const privateQuantityClientCallable = () => globalThis;\n`);
         const consumer = 'apps/shell-super-app/src/quantity-client-consumer.ts';
-        yield* write(root, consumer, `import { ${operation} } from '@app/catalog/api/quantity-preparation-client';\n`);
+        yield* write(
+          root,
+          consumer,
+          "import { privateQuantityClientCallable } from '@app/catalog/api/quantity-preparation-client';\n",
+        );
         const checkRoot = throughSymlink ? path.join(root, 'workspace-alias') : root;
         if (throughSymlink) {
           yield* Effect.promise(() => symlink(root, checkRoot, 'dir'));
         }
         const result = yield* Effect.exit(checkModuleEntrypointBoundaries(checkRoot));
-        const diagnostic = Exit.isFailure(result) ? Cause.pretty(result.cause) : name;
+        expect(Exit.isFailure(result)).toBe(true);
         if (Exit.isFailure(result)) {
+          const diagnostic = Cause.pretty(result.cause);
           expect(diagnostic).toContain(consumer);
           expect(diagnostic).toContain(file);
         }
-        expect(Exit.isSuccess(result), diagnostic).toBe(allowed);
       }),
+  );
+}
+
+it.live(`checks actual Market typed client ${PRIVATE_COLOCATED_CALLABLE_CASE}`, () =>
+  Effect.gen(function* actualMarketTypedClient() {
+    const root = yield* makeActualMarketClientFixture();
+    const file = 'verticals/commerce-market-catalog/src/api/commerce-market-catalog-client.ts';
+    const original = yield* Effect.promise(() => readFile(path.join(root, file), 'utf-8'));
+    yield* write(root, file, `${original}\nexport const privateMarketClientCallable = () => 'private';\n`);
+    const consumer = 'apps/shell-super-app/src/market-client-consumer.ts';
+    yield* write(
+      root,
+      consumer,
+      "import { privateMarketClientCallable } from '@app/commerce-market-catalog/api/client';\n",
     );
-  }
-}
+    const result = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
+    expect(Exit.isFailure(result)).toBe(true);
+    if (Exit.isFailure(result)) {
+      const diagnostic = Cause.pretty(result.cause);
+      expect(diagnostic).toContain(consumer);
+      expect(diagnostic).toContain(file);
+    }
+  }),
+);
 
-for (const [name, source, allowed] of [
-  [
-    'actual public owner types',
-    "import type { EligibleMarketTuplesRequest, EligibleMarketTuplesResponse, ResolveCommerceMarketRequest, ResolveCommerceMarketResponse } from '@app/commerce-market-catalog/api/client';\n",
-    true,
-  ],
-  [
-    PRIVATE_COLOCATED_CALLABLE_CASE,
-    "import { privateMarketClientCallable } from '@app/commerce-market-catalog/api/client';\n",
-    false,
-  ],
-] as const) {
-  it.live(`checks actual Market typed client ${name}`, () =>
-    Effect.gen(function* actualMarketTypedClient() {
-      const root = yield* makeActualMarketClientFixture();
-      const file = 'verticals/commerce-market-catalog/src/api/commerce-market-catalog-client.ts';
-      const original = yield* Effect.promise(() => readFile(path.join(root, file), 'utf-8'));
-      yield* write(root, file, `${original}\nexport const privateMarketClientCallable = () => 'private';\n`);
-      const consumer = 'apps/shell-super-app/src/market-client-consumer.ts';
-      yield* write(root, consumer, source);
-      const result = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
-      const diagnostic = Exit.isFailure(result) ? Cause.pretty(result.cause) : name;
-      if (Exit.isFailure(result)) {
-        expect(diagnostic).toContain(consumer);
-        expect(diagnostic).toContain(file);
-      }
-      expect(Exit.isSuccess(result), diagnostic).toBe(allowed);
-    }),
-  );
-}
-
-for (const [name, imported, allowed] of [
-  ['actual worker selected operation', 'executeRecordOwnerExecutionOutcomeWithAuthorization', true],
-  [PRIVATE_COLOCATED_CALLABLE_CASE, 'privatePrivacyClientCallable', false],
-] as const) {
-  it.live(`checks actual Privacy client ${name}`, () =>
-    Effect.gen(function* actualPrivacyClientPublication() {
-      const root = yield* makeActualPrivacyClientFixture();
-      const clientFile = 'verticals/privacy/src/api/privacy-client.ts';
-      const original = yield* Effect.promise(() => readFile(path.join(root, clientFile), 'utf-8'));
-      yield* write(root, clientFile, `${original}\nexport const privatePrivacyClientCallable=()=>'private';\n`);
-      const consumer = 'apps/shell-super-app/src/privacy-client-consumer.ts';
-      yield* write(root, consumer, `import { ${imported} } from '@app/privacy/api/client';\n`);
-      const result = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
-      const diagnostic = Exit.isFailure(result) ? Cause.pretty(result.cause) : name;
-      if (Exit.isFailure(result)) {
-        expect(diagnostic).toContain(consumer);
-        expect(diagnostic).toContain(clientFile);
-      }
-      expect(Exit.isSuccess(result), diagnostic).toBe(allowed);
-    }),
-  );
-}
+it.live(`checks actual Privacy client ${PRIVATE_COLOCATED_CALLABLE_CASE}`, () =>
+  Effect.gen(function* actualPrivacyClientPublication() {
+    const root = yield* makeActualPrivacyClientFixture();
+    const clientFile = 'verticals/privacy/src/api/privacy-client.ts';
+    const original = yield* Effect.promise(() => readFile(path.join(root, clientFile), 'utf-8'));
+    yield* write(root, clientFile, `${original}\nexport const privatePrivacyClientCallable=()=>'private';\n`);
+    const consumer = 'apps/shell-super-app/src/privacy-client-consumer.ts';
+    yield* write(root, consumer, "import { privatePrivacyClientCallable } from '@app/privacy/api/client';\n");
+    const result = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
+    expect(Exit.isFailure(result)).toBe(true);
+    if (Exit.isFailure(result)) {
+      const diagnostic = Cause.pretty(result.cause);
+      expect(diagnostic).toContain(consumer);
+      expect(diagnostic).toContain(clientFile);
+    }
+  }),
+);
 
 it.live('binds actual package Read clients to their package and the owner aggregate to owner reads only', () =>
   Effect.gen(function* actualPublishedPackageClient() {
@@ -429,35 +385,25 @@ it.live('binds actual package Read clients to their package and the owner aggreg
   }),
 );
 
-for (const [name, imported, allowed] of [
-  [
-    'actual finalization selected operations',
-    'executeFinalizeOrderTaxWithAuthorization, executeFinalOrderTaxWithAuthorization',
-    true,
-  ],
-  [PRIVATE_COLOCATED_CALLABLE_CASE, 'privateTaxClientCallable', false],
-] as const) {
-  it.live(`checks actual Tax client ${name}`, () =>
-    Effect.gen(function* actualTaxClientPublication() {
-      const root = yield* makeActualTaxClientFixture();
-      const clientFile = 'verticals/tax/src/api/tax-client.ts';
-      const original = yield* Effect.promise(() => readFile(path.join(root, clientFile), 'utf-8'));
-      yield* write(root, clientFile, `${original}\nexport const privateTaxClientCallable=()=>'private';\n`);
-      const consumer = 'apps/shell-super-app/src/tax-client-consumer.ts';
-      yield* write(root, consumer, `import { ${imported} } from '@app/tax/api/client';\n`);
-      const result = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
-      const diagnostic = Exit.isFailure(result) ? Cause.pretty(result.cause) : name;
-      if (Exit.isFailure(result)) {
-        expect(diagnostic).toContain(consumer);
-        expect(diagnostic).toContain(clientFile);
-      }
-      expect(Exit.isSuccess(result), diagnostic).toBe(allowed);
-    }),
-  );
-}
+it.live(`checks actual Tax client ${PRIVATE_COLOCATED_CALLABLE_CASE}`, () =>
+  Effect.gen(function* actualTaxClientPublication() {
+    const root = yield* makeActualTaxClientFixture();
+    const clientFile = 'verticals/tax/src/api/tax-client.ts';
+    const original = yield* Effect.promise(() => readFile(path.join(root, clientFile), 'utf-8'));
+    yield* write(root, clientFile, `${original}\nexport const privateTaxClientCallable=()=>'private';\n`);
+    const consumer = 'apps/shell-super-app/src/tax-client-consumer.ts';
+    yield* write(root, consumer, "import { privateTaxClientCallable } from '@app/tax/api/client';\n");
+    const result = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
+    expect(Exit.isFailure(result)).toBe(true);
+    if (Exit.isFailure(result)) {
+      const diagnostic = Cause.pretty(result.cause);
+      expect(diagnostic).toContain(consumer);
+      expect(diagnostic).toContain(clientFile);
+    }
+  }),
+);
 
 for (const [variant, addition, privateSelection, allowed] of [
-  ['public selections', '', false, true],
   ['private callable', '\nexport const privateQuantityDispatch = () => globalThis;\n', true, false],
   [
     'eager namespace mutation',
@@ -579,36 +525,29 @@ for (const [owner, file, specifier, publicBinding] of [
     'catalogUnitConversionProves',
   ],
 ] as const) {
-  for (const privateSelection of [false, true]) {
-    it.live(`checks actual published Catalog routine ${publicBinding} private=${privateSelection}`, () =>
-      Effect.gen(function* actualPublishedCatalogRoutine() {
-        const root = yield* makeActualCatalogSelectionFixture(file);
-        const privateOrigin = `${owner}/src/handlers/private-contract.ts`;
-        yield* write(root, privateOrigin, PRIVATE_ROUTINE_SOURCE);
-        const original = yield* Effect.promise(() => readFile(path.join(root, file), 'utf-8'));
-        yield* write(
-          root,
-          file,
-          privateSelection
-            ? `${original}\nexport { privateRoutine } from '../../src/handlers/private-contract.ts';\n`
-            : original,
-        );
-        const binding = privateSelection ? 'privateRoutine' : publicBinding;
-        yield* write(
-          root,
-          'apps/shell-super-app/src/catalog-routine-consumer.ts',
-          `import { ${binding} } from '${specifier}';\n`,
-        );
-        const result = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
-        expect(Exit.isSuccess(result), Exit.isFailure(result) ? Cause.pretty(result.cause) : binding).toBe(
-          !privateSelection,
-        );
-        if (privateSelection && Exit.isFailure(result)) {
-          expect(Cause.pretty(result.cause)).toContain(privateOrigin);
-        }
-      }),
-    );
-  }
+  it.live(`checks actual published Catalog routine ${publicBinding} private=true`, () =>
+    Effect.gen(function* actualPublishedCatalogRoutine() {
+      const root = yield* makeActualCatalogSelectionFixture(file);
+      const privateOrigin = `${owner}/src/handlers/private-contract.ts`;
+      yield* write(root, privateOrigin, PRIVATE_ROUTINE_SOURCE);
+      const original = yield* Effect.promise(() => readFile(path.join(root, file), 'utf-8'));
+      yield* write(
+        root,
+        file,
+        `${original}\nexport { privateRoutine } from '../../src/handlers/private-contract.ts';\n`,
+      );
+      yield* write(
+        root,
+        'apps/shell-super-app/src/catalog-routine-consumer.ts',
+        `import { privateRoutine } from '${specifier}';\n`,
+      );
+      const result = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
+      expect(Exit.isFailure(result)).toBe(true);
+      if (Exit.isFailure(result)) {
+        expect(Cause.pretty(result.cause)).toContain(privateOrigin);
+      }
+    }),
+  );
 }
 
 for (const [name, extraImport, tail] of [

@@ -221,7 +221,8 @@ it.effect(
             compositionRevision: 'a'.repeat(64),
             scope,
             services: {
-              update: () => Effect.succeed({ _tag: 'organization_business_updated', result: minimal, replayed }),
+              update: () =>
+                Effect.succeed({ _tag: 'organization_business_updated', changed: true, result: minimal, replayed }),
             },
           },
         );

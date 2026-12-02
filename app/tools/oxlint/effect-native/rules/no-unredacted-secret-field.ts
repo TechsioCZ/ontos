@@ -412,6 +412,17 @@ const referencesOperationBinding = (
   return variable?.defs.length === 1 && variable.defs.some((definition) => definition.node === declaration);
 };
 
+const optionalWorkloadDataField = (field: ESTree.TSPropertySignature | undefined): boolean => {
+  const annotation = field?.typeAnnotation?.typeAnnotation;
+  return (
+    field?.optional === true &&
+    annotation?.type === 'TSTypeOperator' &&
+    annotation.operator === 'readonly' &&
+    annotation.typeAnnotation.type === 'TSArrayType' &&
+    annotation.typeAnnotation.elementType.type === 'TSStringKeyword'
+  );
+};
+
 /** A public API record identity is not credential material. Its declaration relationship is closed. */
 const publicOperationIdentityFields = (context: Context, program: ESTree.Program): ReadonlySet<AnyNode> => {
   const declarations = program.body.flatMap((statement) => {
@@ -423,7 +434,7 @@ const publicOperationIdentityFields = (context: Context, program: ESTree.Program
     const fields = readonlyInterfaceFields(declaration);
     const apiKey = fields?.get('apiKey');
     if (
-      fields?.size !== 3 ||
+      (fields?.size !== 3 && !(fields?.size === 4 && optionalWorkloadDataField(fields.get('integrationWorkloads')))) ||
       !apiKey ||
       apiKey.optional ||
       apiKey.typeAnnotation?.typeAnnotation.type !== 'TSStringKeyword' ||

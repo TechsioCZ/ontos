@@ -1,3 +1,4 @@
+import { symmyCustomerExportWorkload, symmySourceNameOwnershipCallAllows } from '../symmy/native-evidence-policy.ts';
 import { resolveReceiverExecutorEnrollment } from '@app/core-runtime/modules/manifest';
 import type {
   DispatchContract,
@@ -41,6 +42,31 @@ import { GatewayNativeEvidence } from './gateway-native-evidence.ts';
 
 type InstalledContract = ShellInstalledCatalog['contracts'][number];
 const paymentSourceWorkload = 'payment.source-ingress';
+/** This new original Read remains authorized only in its currently registered company. */
+const originalCustomerExportCompany = (legalEntityId: string) => sql`exists (
+  select 1 from core.access_workload_company_bindings original_company
+  join core.legal_entities original_legal_entity
+    on original_legal_entity.tenant_id=original_company.tenant_id
+    and original_legal_entity.legal_entity_id=original_company.legal_entity_id
+    and original_legal_entity.status='active'
+  where original_company.tenant_id=original_binding.tenant_id
+    and original_company.workload_binding_id=original_binding.binding_id
+    and original_company.status='active' and original_company.legal_entity_id=${legalEntityId}::uuid
+)`;
+/** Every export receiver, SYSTEM included, needs its own exact binding registered for this company. */
+const nativeExportCompanyRegistration = (bindingAlias: 'b' | 'current_source', legalEntityId: string) => {
+  const binding = sql.raw(bindingAlias);
+  return sql`exists (
+    select 1 from core.access_workload_company_bindings receiver_company
+    join core.legal_entities receiver_legal_entity
+      on receiver_legal_entity.tenant_id=receiver_company.tenant_id
+      and receiver_legal_entity.legal_entity_id=receiver_company.legal_entity_id
+      and receiver_legal_entity.status='active'
+    where receiver_company.tenant_id=${binding}.tenant_id
+      and receiver_company.workload_binding_id=${binding}.binding_id
+      and receiver_company.status='active' and receiver_company.legal_entity_id=${legalEntityId}::uuid
+  )`;
+};
 /** Payment admission needs both its ingress workload and current source-owner authority, even after ingress. */
 const originalPaymentAuthority = (principal: 'p' | 'original', workload: SQL) => {
   const original = sql.raw(principal);
@@ -120,7 +146,13 @@ const makeSelectOnwardNativeReadReceiver = (database: CoreDatabase['Service']) =
     }) {
       const native = input.routeScope.nativeReadReceiver;
       const company = input.routeScope.legalEntityId;
-      if (native === undefined || company === undefined || native.enrollmentLegalEntityId !== company) {
+      if (
+        native === undefined ||
+        company === undefined ||
+        native.enrollmentLegalEntityId !== company ||
+        (native.originalWorkloadKey === symmyCustomerExportWorkload) !==
+          (input.routeScope.routeKey === 'adminCustomerExport')
+      ) {
         return yield* delegationForbidden('workload_binding_not_active')();
       }
       const tenant = input.principal.tenantId;
@@ -138,7 +170,7 @@ const makeSelectOnwardNativeReadReceiver = (database: CoreDatabase['Service']) =
           and sp.kind='system' and sp.status='active'
         where sb.tenant_id=${tenant}::uuid and sb.workload_key=${key} and sb.status='active'
       )`;
-        return sql`(
+        const nativeEligibility = sql`(
         (${p}.kind='system' and ${systemCount}=1) or (
           ${systemCount}=0 and ${p}.kind='service' and ${p}.platform_role='internal_workload'
           and ${p}.principal_id=${internalWorkloadPrincipalId({ legalEntityId: company, tenantId: tenant, workloadKey: key })}::uuid
@@ -149,6 +181,9 @@ const makeSelectOnwardNativeReadReceiver = (database: CoreDatabase['Service']) =
           )
         )
       )`;
+        return native.originalWorkloadKey === symmyCustomerExportWorkload
+          ? sql`${nativeEligibility} and ${nativeExportCompanyRegistration(bindingAlias, company)}`
+          : nativeEligibility;
       };
       const rows = yield* database.executor
         .transaction(
@@ -179,6 +214,7 @@ const makeSelectOnwardNativeReadReceiver = (database: CoreDatabase['Service']) =
             and original_binding.principal_id=original.principal_id and original_binding.status='active'
             and original_binding.workload_key=${native.originalWorkloadKey}
             and original_binding.incarnation=${native.originalWorkloadBindingIncarnation}::uuid
+            ${native.originalWorkloadKey === symmyCustomerExportWorkload ? sql`and ${originalCustomerExportCompany(company)}` : sql``}
           where b.tenant_id=${tenant}::uuid and b.workload_key=${input.workloadKey} and b.status='active'
             and ${eligible('source_principal', 'current_source', native.workloadKey)}
             and ${eligible('receiver', 'b', input.workloadKey)}
@@ -378,6 +414,13 @@ const makeSelectNativeReadReceiver = (database: CoreDatabase['Service']) => {
     workloadKey: string,
     source: RouteSourceWorkloads,
   ) {
+    if (
+      (source.preferred === symmyCustomerExportWorkload &&
+        (legalEntityId === undefined || source.secondary !== undefined)) ||
+      source.secondary === symmyCustomerExportWorkload
+    ) {
+      return yield* delegationForbidden('symmy_route_not_admitted')();
+    }
     const systemCount = sql`(
     select count(*) from core.access_workload_bindings sb
     join core.principals sp on sp.tenant_id=sb.tenant_id and sp.principal_id=sb.principal_id
@@ -432,6 +475,7 @@ const makeSelectNativeReadReceiver = (database: CoreDatabase['Service']) => {
               where preferred.tenant_id=original.tenant_id and preferred.principal_id=original.principal_id
                 and preferred.workload_key=${source.preferred} and preferred.status='active')
           ))
+          ${source.preferred === symmyCustomerExportWorkload && legalEntityId !== undefined ? sql`and ${originalCustomerExportCompany(legalEntityId)} and ${nativeExportCompanyRegistration('b', legalEntityId)}` : sql``}
         where b.tenant_id=${principal.tenantId}::uuid and b.workload_key=${workloadKey} and b.status='active'
           and ((receiver.kind='system' and ${systemCount}=1) or (${systemCount}=0 and ${service}))
           and (${legalEntityId ?? null}::uuid is null or exists(
@@ -628,6 +672,9 @@ const makeAdmitWorkload = (database: CoreDatabase['Service']) => {
   };
   const admitWorkload = Effect.fn('GatewayNativeEvidence.admitWorkload')(function* admit(input: NativeWorkloadInput) {
     const { binding, destination, rule, source, subject } = input;
+    if (!symmySourceNameOwnershipCallAllows(input)) {
+      return yield* delegationForbidden('conditional_requirement_refused')();
+    }
     return yield* database.executor
       .transaction(
         Effect.fn('GatewayDelegation.workloadEvidence')(function* workloadEvidence(transaction) {

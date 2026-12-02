@@ -344,6 +344,7 @@ const VERTICALS = 'verticals/';
 const WORKSPACE = ['apps/', PACKAGES, VERTICALS, 'topology/'];
 const skippedCommandInputs = new Map<string, readonly string[]>([
   ['pnpm --filter ./n1-storefront run test run', ['n1-storefront/']],
+  ['pnpm --filter ./akros-storefront run test tests/unit/ontos-customer-prices.test.ts', ['akros-storefront/']],
   ['pnpm --filter ./akros-storefront run lint', ['akros-storefront/src/', 'akros-storefront/tests/']],
   ['pnpm --filter ./n1-storefront run lint', ['n1-storefront/src/', 'n1-storefront/tests/']],
   ['pnpm --filter ./packages/shared-contracts test:types', ['packages/shared-contracts/']],

@@ -5,10 +5,8 @@ import type { HttpServerRequest } from 'effect/http';
 import { authenticateOperationPrincipal } from '../../../auth/action-principal.ts';
 import { hashSubjectKey, noStoreHeaders, requireTrustedOrigin, resolveClientKey } from '../../http-transport.ts';
 import { commerceCustomerContextApi } from '../../../../shared/api.ts';
-import type {
-  CommercePortalAuthPasswordResetPendingResultSchema,
-  CommercePortalAuthRecoveryServiceProblem,
-} from '../../../../shared/portal-auth/recovery-api.ts';
+import type { CommercePortalAuthPasswordResetPendingResultSchema } from '../../../../shared/portal-auth/recovery-api.ts';
+import type { CommercePortalAuthRecoveryServiceProblem } from '../../../../shared/portal-auth/recovery-problems.ts';
 import { COMMERCE_PORTAL_AUTH_POLICY } from '../config.ts';
 import { CommercePortalAuthConfig } from '../config-service.ts';
 import type { CommercePortalAuthConfigValue } from '../config.ts';

@@ -3,8 +3,48 @@ import { describe, expect, it } from 'effect-rstest';
 import { commerceCustomerContextManifest } from '../../vertical.manifest.ts';
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
 import { commerceCustomerContextApi } from '../../shared/api.ts';
+import { customerProfileReadRead } from '../../src/api/customer-profile-read.read.ts';
 
 describe('Customer Context owner-authored dependency contracts', () => {
+  it('publishes the actual private customer-profile Read with only its existing customer-export workload carrier', () => {
+    const binding = commerceCustomerContextManifest.publicSurface.operationContracts?.find(
+      ({ apiKey }) => apiKey === 'customer-profile-read',
+    );
+    expect(binding?.registration).toBe(customerProfileReadRead);
+    const safe = extractVerticalRuntimeSafeDescriptors(commerceCustomerContextRegistration);
+    const claims = safe.operationContracts.filter(
+      ({ entrypoint }) => entrypoint.entrypointKey === 'commerce.customer-context.api.customer-profile-read',
+    );
+    expect(claims).toEqual([
+      {
+        apiKey: 'commerce.customer-context.customer-profile-read',
+        entrypoint: customerProfileReadRead.descriptor.entrypoint,
+        operationKey: 'customerProfileRead.execute',
+        schemaVersion: '1',
+        workloadCarrier: {
+          declarationKey: 'commerce.customer-context.customer-profile.read',
+          workloads: ['commerce.customer-context.customer-export'],
+        },
+      },
+    ]);
+  });
+
+  it('registers the native customer-export SDK call with its exact existing registered caller', () => {
+    const safe = extractVerticalRuntimeSafeDescriptors(commerceCustomerContextRegistration);
+    const requirement = safe.requirements?.operations.find(
+      ({ key }) => key === 'commerce.customer-context.requirement.customer-profile-export-party',
+    );
+    expect(requirement?.callers).toEqual([
+      {
+        declarationKey: 'party.registry.customer-profile-export.read',
+        kind: 'registered',
+        legalEntityScope: 'subject',
+        pinPrincipal: false,
+      },
+    ]);
+    expect(requirement?.provider.entrypointKey).toBe('party.registry.api.customer-profile-export');
+  });
+
   it('does not turn local saved-address reads, omitted updates or Commerce-only addresses into Party dependencies', () => {
     const { requirements } = commerceCustomerContextManifest;
     expect(requirements?.intrinsic).toEqual([]);

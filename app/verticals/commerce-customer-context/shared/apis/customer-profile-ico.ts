@@ -4,7 +4,7 @@ import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 import { CommerceCustomerProfileRefSchema } from '../domain/profile-decisions.ts';
-import { CustomerProfileReadRequestSchema } from './customer-profile-read.ts';
+import { CustomerProfileReadRequestSchema } from '../domain/customer-profile-read-request.ts';
 import { CustomerProfileIcoAssertionSchema } from '../domain/customer-profile-ico.ts';
 import { ProfileInstantSchema, ProfileBoundedKeySchema } from '../domain/profile-contracts.ts';
 

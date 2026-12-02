@@ -2,7 +2,6 @@ import {
   CatalogPagePricesPageSchema,
   CatalogPagePricesResponseSchema,
 } from '@app/pricing-contracts/catalog-page-prices';
-import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, Schema } from '@modern-js/bff-effect/effect-client';
 import { HttpApiMiddleware } from 'effect/http-api';
 
@@ -20,6 +19,14 @@ import {
   SavedAddressPurposesSchema,
 } from '../domain/address-book.ts';
 import { SavedAddressRefSchema } from '../resources/saved-address.ts';
+import {
+  CommercePortalAuthSessionAuthenticationProblemSchema,
+  CommercePortalAuthSessionForbiddenProblemSchema,
+  CommercePortalAuthSessionInvalidProblemSchema,
+  CommercePortalAuthSessionRateLimitedProblemSchema,
+  CommercePortalAuthSessionUnavailableProblemSchema,
+  CustomerOwnAddressBookConflictProblemSchema,
+} from './session-problems.ts';
 
 /** Subject selection stays inside the owner; callers provide no profile or account identifier. */
 export const CustomerOwnAddressBookSchema = Schema.Struct({
@@ -44,13 +51,6 @@ export const CustomerOwnAddressBookCommandSchema = Schema.Union([
   Schema.Struct({ operation: Schema.Literal('remove'), ...operationId, ...addressWriteTarget }),
 ]);
 export type CustomerOwnAddressBookCommand = typeof CustomerOwnAddressBookCommandSchema.Type;
-
-export const CUSTOMER_ADDRESS_BOOK_CONFLICT_STATUS = 409;
-export const CustomerOwnAddressBookConflictProblemSchema = makeProblemDetailsSchema(
-  'CustomerOwnAddressBookConflictProblem',
-  CUSTOMER_ADDRESS_BOOK_CONFLICT_STATUS,
-  { code: Schema.Literal('address_conflict') },
-);
 
 /**
  * The declared endpoint paths mirror the owner route allowlist
@@ -82,43 +82,6 @@ const CommercePortalAuthSessionSnapshotSchema = Schema.Struct({
 });
 
 export type CommercePortalAuthSessionSnapshotWire = typeof CommercePortalAuthSessionSnapshotSchema.Type;
-
-export const CommercePortalAuthSessionInvalidProblemSchema = makeProblemDetailsSchema(
-  'CommercePortalAuthSessionInvalidProblem',
-  400,
-  { code: Schema.Literal('invalid_request') },
-);
-export const CommercePortalAuthSessionAuthenticationProblemSchema = makeProblemDetailsSchema(
-  'CommercePortalAuthSessionAuthenticationProblem',
-  401,
-  { code: Schema.Literals(['authentication_failed', 'session_expired', 'session_revoked']) },
-);
-export const CommercePortalAuthSessionForbiddenProblemSchema = makeProblemDetailsSchema(
-  'CommercePortalAuthSessionForbiddenProblem',
-  403,
-  {
-    code: Schema.Literals([
-      'account_disabled',
-      'origin_not_trusted',
-      /** The concurrent-device cap: distinct from the 429 throttle because waiting never clears it. */
-      'session_limit_reached',
-      'verification_required',
-    ]),
-  },
-);
-export const CommercePortalAuthSessionRateLimitedProblemSchema = makeProblemDetailsSchema(
-  'CommercePortalAuthSessionRateLimitedProblem',
-  429,
-  {
-    code: Schema.Literal('rate_limited'),
-    retryAfterSeconds: Schema.Finite.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
-  },
-);
-export const CommercePortalAuthSessionUnavailableProblemSchema = makeRetryableProblemDetailsSchema(
-  'CommercePortalAuthSessionUnavailableProblem',
-  503,
-  { code: Schema.Literal('authentication_unavailable') },
-);
 
 /** A rejected payload, path parameter or header answers with the group's own 400 problem body. */
 export class CommercePortalAuthSessionSchemaErrorMiddleware extends HttpApiMiddleware.Service<CommercePortalAuthSessionSchemaErrorMiddleware>()(

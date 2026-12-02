@@ -3480,6 +3480,9 @@ importers:
       '@app/admin-ui':
         specifier: workspace:*
         version: link:../../packages/admin-ui
+      '@app/commerce-customer-context':
+        specifier: workspace:*
+        version: link:../commerce-customer-context
       '@app/core-runtime':
         specifier: workspace:*
         version: link:../../packages/core-runtime

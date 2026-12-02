@@ -116,7 +116,8 @@ Create categories before products that name their \`categoryCode\`. Use the prod
 
 \`POST /customers/batch\` imports people or organizations through Party Registry and Commerce Customer Context.
 \`POST /customer-groups/{code}/customers/batch\` assigns previously imported ERP \`customerId\` values to one group.
-Read customer results with \`GET /admin/customers\`. Personal data still requires the source's real Privacy authority.
+Read imported customer results with \`GET /admin/customers\`; it deliberately remains source-only.
+For OntOS → Abra customer synchronization, use \`GET /admin/customer-export\` with its separately enrolled company export receiver and current native Privacy authority. Shop registration alone does not grant ERP export consent or another legal basis.
 A customer whose Party is archived or is no longer a current customer of the company is left out of its page, so a
 page can hold fewer than \`limit\` customers; \`count\` still counts it. Page with \`offset += limit\` until \`offset >= count\`.
 
@@ -155,6 +156,18 @@ const testProductName = 'Šroub s půlkulatou hlavou M6×20';
 
 /** The routes that work on the Akros stage. Every other route stays undocumented. */
 export const symmyDocumentedRoutes = {
+  adminCustomerExport: {
+    description: `Export eligible native customers of the selected company, including completed shop registrations and imports.
+Requires the dedicated company customer-export receiver and current PROFILE_EXPORT Privacy authority for the original integration, actual Party, recipient and use. Missing or indeterminate authority is unavailable, not an empty customer list.
+
+Only active profiles, unarchived canonical Parties and a currently valid company CUSTOMER role are eligible. Current effective Privacy Activity category/content-scope coverage selects PERSON_NAME, ORGANIZATION_NAME, EMAIL and PHONE independently before any value query: name-only coverage does not read contacts. Addresses, identifiers and bank data are not included.
+
+Use the stable company + Party \`exportRef\` for identity. \`sourceCorrelation\` is optional and appears only after independent admission to the existing import-source reader for one exact association. Missing source-read rights omit that metadata; missing metadata is not proof that no Abra record exists. Never infer an upstream create from omission or send a native id as an Abra id. Existing source inspection \`GET /admin/customers\` keeps its original IDs and paging.
+
+\`q\`, \`offset\` and \`limit\` apply only after current eligibility and Privacy, with one row per canonical company customer. The response has \`hasMore\`, not a raw candidate count. Guest-order snapshots are not registered customers.`,
+    summary: 'Export eligible company customers to the ERP',
+    tag: 'Customers',
+  },
   adminCustomers: {
     description: `Read customers imported by this source. The response uses the public customer projection, not internal plans.`,
     summary: 'List imported customers',
@@ -567,6 +580,7 @@ const documentedOrder = [
   'inventoryStockBatch',
   'customersBatch',
   'adminCustomers',
+  'adminCustomerExport',
   'customerGroupsBatch',
   'customerGroupCustomersBatch',
   'priceListsBatchUpsert',
@@ -585,7 +599,10 @@ const tags = [
   { description: 'The result of every request that answered 202.', name: 'Jobs' },
   { description: 'Quantities on hand.', name: 'Stock' },
   { description: 'Customer groups of the ERP.', name: 'Customer groups' },
-  { description: 'Customer imports and their source-owned projections.', name: 'Customers' },
+  {
+    description: 'Source customer imports and separately authorized native company customer exports.',
+    name: 'Customers',
+  },
   { description: 'Native Merchandise categories, products and Core Media images.', name: storefrontTag },
   { description: "Read-only export of the selected company's native orders.", name: 'Orders' },
   { description: 'Price lists and their prices, for example wholesale.', name: priceListsTag },

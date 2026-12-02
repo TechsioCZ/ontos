@@ -4,6 +4,7 @@ import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { PartyRefSchema } from '@app/party-registry/resources/party';
 import { CustomerProfileSourceAuthoritySchema } from '../domain/customer-profile-source.ts';
+import { CommerceCustomerProfileRefSchema } from '../domain/profile-decisions.ts';
 import { CustomerProfileSourceItemSchema } from './customer-profile-source.ts';
 
 /**
@@ -23,15 +24,43 @@ export const CustomerProfileSourceSearchSchema = Schema.Struct({
  * One page of the current source customer Profiles of a qualified source route, in ascending source record id
  * order. `offset` skips that many Profiles of the same order.
  */
+export const CustomerProfileSourcePageTargetSchema = Schema.Struct({
+  partyRef: PartyRefSchema,
+  profileRef: CommerceCustomerProfileRefSchema,
+}).check(
+  Schema.makeFilter(
+    ({ partyRef, profileRef }) =>
+      profileRef.tenantId === partyRef.tenantId || 'The exact Profile and Party must share one Tenant',
+  ),
+);
 export const CustomerProfileSourcePageRequestSchema = Schema.Struct({
   ...CustomerProfileSourceAuthoritySchema.fields,
   includeSourceAddresses: Schema.optionalKey(Schema.Boolean),
   limit: Schema.Int.check(Schema.isBetween({ maximum: 100, minimum: 1 })),
   offset: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   search: Schema.optionalKey(CustomerProfileSourceSearchSchema),
-});
+  /** Private bounded subset for independently source-authorized canonical export metadata; never a second list scan. */
+  targets: Schema.optionalKey(
+    Schema.Array(CustomerProfileSourcePageTargetSchema).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(100),
+      Schema.makeFilter(
+        (targets) =>
+          new Set(targets.map(({ profileRef }) => `${profileRef.kind}:${profileRef.tenantId}:${profileRef.resourceId}`))
+            .size === targets.length || 'Exact association targets must be distinct',
+      ),
+    ),
+  ),
+}).check(
+  Schema.makeFilter(
+    ({ includeSourceAddresses, limit, offset, search, targets }) =>
+      targets === undefined ||
+      (offset === 0 && limit === targets.length && search === undefined && includeSourceAddresses !== true) ||
+      'Exact targets require offset zero, limit equal to their count, no search and no address selection',
+  ),
+);
 export type CustomerProfileSourcePageRequest = typeof CustomerProfileSourcePageRequestSchema.Type;
-/** `count` is the number of source customer Profiles of the route before paging. */
+/** Default count is before paging; exact-target count is only the fully current, authorized matched subset. */
 export const CustomerProfileSourcePageResponseSchema = Schema.Struct({
   count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   items: Schema.Array(CustomerProfileSourceItemSchema),

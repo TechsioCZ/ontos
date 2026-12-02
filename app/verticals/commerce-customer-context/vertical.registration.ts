@@ -25,6 +25,7 @@ import { changeCounterpartyPurchaseLimitAction } from './src/actions/change-coun
 import { changeCustomerPaymentTermsAction } from './src/actions/change-customer-payment-terms.action.ts';
 import { changeCustomerProfileIcoAction } from './src/actions/change-customer-profile-ico.action.ts';
 import { changeOrganizationCustomerProfileIcoAction } from './src/actions/change-organization-customer-profile-ico.action.ts';
+import { changeOwnCustomerPasswordAction } from './src/actions/change-own-customer-password.action.ts';
 import { changePrincipalPurchaseLimitOverrideAction } from './src/actions/change-principal-purchase-limit-override.action.ts';
 import { changeRetailPaymentTermPreferenceAction } from './src/actions/change-retail-payment-term-preference.action.ts';
 import { claimCounterpartyAccessInvitationAction } from './src/actions/claim-counterparty-access-invitation.action.ts';
@@ -58,6 +59,7 @@ import { customerPaymentTermEntitlementReadRead } from './src/api/customer-payme
 import { customerPriceGroupAssignmentReadRead } from './src/api/customer-price-group-assignment-read.read.ts';
 import { customerPriceGroupAssignmentReceiptRead } from './src/api/customer-price-group-assignment-receipt.read.ts';
 import { customerPriceGroupResolutionRead } from './src/api/customer-price-group-resolution.read.ts';
+import { customerProfileExportPageRead } from './src/api/customer-profile-export-page.read.ts';
 import { customerProfileIcoMigrationRead } from './src/api/customer-profile-ico-migration.read.ts';
 import { customerProfileIcoRead } from './src/api/customer-profile-ico.read.ts';
 import { customerProfileOrganizationIcoFactsRead } from './src/api/customer-profile-organization-ico-facts.read.ts';
@@ -134,22 +136,21 @@ import { savedAddressSourceReceiptRead } from './src/api/saved-address-source-re
 import { setDefaultBillingAddressAction } from './src/actions/set-default-billing-address.action.ts';
 import { setDefaultDeliveryDestinationAction } from './src/actions/set-default-delivery-destination.action.ts';
 import { startPortalEnrollmentAction } from './src/actions/start-portal-enrollment.action.ts';
-import { changeOwnCustomerPasswordAction } from './src/actions/change-own-customer-password.action.ts';
-import { updateOwnCustomerConsentAction } from './src/actions/update-own-customer-consent.action.ts';
-import { updateOwnCustomerProfileAction } from './src/actions/update-own-customer-profile.action.ts';
 import { submitPortalAuthCommunicationRequestWorker } from './src/workers/submit-portal-auth-communication-request.worker.ts';
 import { submitPurchaseApprovalRequestAction } from './src/actions/submit-purchase-approval-request.action.ts';
 import { suspendCustomerProfileAction } from './src/actions/suspend-customer-profile.action.ts';
 import { terminatePortalEnrollmentAction } from './src/actions/terminate-portal-enrollment.action.ts';
 import { triggerPurchaseApprovalAction } from './src/actions/trigger-purchase-approval.action.ts';
 import { updateCustomerGroupAction } from './src/actions/update-customer-group.action.ts';
+import { updateOwnCustomerConsentAction } from './src/actions/update-own-customer-consent.action.ts';
+import { updateOwnCustomerProfileAction } from './src/actions/update-own-customer-profile.action.ts';
 import { updateSavedAddressAction } from './src/actions/update-saved-address.action.ts';
 import { verifyEffectiveCustomerGroupMembershipSetV1Read } from './src/api/verify-effective-customer-group-membership-set-v1.read.ts';
-import { customerOwnConsentRead } from './src/portal-auth/reads/customer-own-consent.read.ts';
-import { customerOwnProfileRead } from './src/portal-auth/reads/customer-own-profile.read.ts';
 import { verifyRetailPurchasingSubjectCurrentV1Read } from './src/api/verify-retail-purchasing-subject-current-v1.read.ts';
 // </generated-module-registration-imports>
 /* jscpd:ignore-end */
+import { customerOwnConsentRead } from './src/portal-auth/reads/customer-own-consent.read.ts';
+import { customerOwnProfileRead } from './src/portal-auth/reads/customer-own-profile.read.ts';
 
 export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistration({
   actions: [
@@ -270,6 +271,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
       'customer-price-group-assignment-receipt': () =>
         import('./src/api/customer-price-group-assignment-receipt-client.ts'),
       'customer-price-group-resolution': () => import('./src/api/customer-price-group-resolution-client.ts'),
+      'customer-profile-export-page': () => import('./src/api/customer-profile-export-page-client.ts'),
       'customer-profile-ico': () => import('./src/api/customer-profile-ico-client.ts'),
       'customer-profile-ico-migration': () => import('./src/api/customer-profile-ico-migration-client.ts'),
       'customer-profile-organization-ico-facts': () =>
@@ -398,6 +400,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     customerGroupMembershipSourceReceiptRead,
     customerPriceGroupAssignmentReceiptRead,
     customerPriceGroupResolutionRead,
+    customerProfileExportPageRead,
     customerProfileIcoMigrationRead,
     customerProfileIcoRead,
     customerProfileOrganizationIcoFactsRead,

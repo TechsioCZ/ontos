@@ -116,7 +116,6 @@ it('shares each browser group with the server and mounts the ingress groups only
 
 it('wraps every assembled Symmy endpoint in its authentication inside the defect boundary', () => {
   const endpoints = Object.values(ShellServerApi.groups.symmy.endpoints);
-  expect(endpoints).toHaveLength(20);
   expect(endpoints.map(({ identifier }) => identifier).toSorted()).toEqual(
     [
       ...Object.keys({ ...SYMMY_ROUTES, ...SYMMY_FIXTURE_ROUTES }),

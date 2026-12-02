@@ -26,7 +26,6 @@ import { personEngagementProfileResourceDescriptor } from './shared/resources/pe
 import { partyRegistryMcpContribution } from './shared/mcp/contribution.ts';
 
 import { partyRegistryOriginatorActions, partyRegistryRuntimeManifest } from './vertical.runtime-declaration.ts';
-import { partyRegistryRegisteredWorkloadCalls } from './src/registered-workload-calls.ts';
 
 export const partyRegistryManifest: OntosModuleManifestInput = defineOntosModuleManifest({
   ...partyRegistryRuntimeManifest,
@@ -37,10 +36,11 @@ export const partyRegistryManifest: OntosModuleManifestInput = defineOntosModule
     supportedStates: ['inactive', 'active', 'read_only', 'suspended', 'quarantined', 'deprecated', 'archived'],
   },
   executorEnrollments: [
+    { uses: ['assertion'], workloadKey: 'party.registry.customer-export' },
     { uses: ['admission', 'assertion', 'recovery'], workloadKey: 'party.registry.source-write' },
     { uses: ['assertion', 'recovery'], workloadKey: 'party.registry.source-read' },
   ],
-  internalWorkloads: ['party.registry.source-write', 'party.registry.source-read'],
+  internalWorkloads: ['party.registry.source-write', 'party.registry.source-read', 'party.registry.customer-export'],
   originatorActions: partyRegistryOriginatorActions,
   publicSurface: {
     ...partyRegistryRuntimeManifest.publicSurface,
@@ -99,5 +99,4 @@ export const partyRegistryManifest: OntosModuleManifestInput = defineOntosModule
       // </generated-module-manifest-search>
     ],
   },
-  registeredWorkloadCalls: partyRegistryRegisteredWorkloadCalls,
 });

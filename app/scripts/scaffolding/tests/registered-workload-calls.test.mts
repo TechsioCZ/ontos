@@ -21,6 +21,11 @@ const { deriveOntosModuleDeploymentContract, registeredWorkloadCallTopologyIssue
   '../../generate-ontos-module-contract.mts'
 );
 
+const { discoverOntosModuleEffect } = await import(
+  /* webpackIgnore: true */
+  '../shared.mts'
+);
+
 const workspaceRoot = path.resolve(import.meta.dirname, '../../..');
 const receivers = [
   'catalog',
@@ -142,13 +147,21 @@ it.effect('reviews the calls of every topology vertical whose manifest declares 
     );
     const manifests = yield* Effect.all(
       topology.verticals.map(({ id, path: verticalPath }) =>
-        fileSystem
-          .readFileString(path.join(workspaceRoot, verticalPath, 'vertical.manifest.ts'))
-          .pipe(Effect.map((manifest) => ({ id, manifest }))),
+        Effect.gen(function* declaringOwnerSources() {
+          const manifest = yield* fileSystem.readFileString(
+            path.join(workspaceRoot, verticalPath, 'vertical.manifest.ts'),
+          );
+          if (!manifest.includes('./vertical.runtime-declaration.ts')) {
+            return { id, sources: [manifest] };
+          }
+          // Validate shared-owner provenance without applying scaffold eligibility checks to direct manifests.
+          const owner = yield* discoverOntosModuleEffect(workspaceRoot, id);
+          return { id, sources: [owner.manifestContent, owner.runtimeDeclaration?.content ?? ''] };
+        }),
       ),
     );
     const callers = manifests
-      .filter(({ manifest }) => /^\s*registeredWorkloadCalls\b/mu.test(manifest))
+      .filter(({ sources }) => sources.some((content) => /^\s*registeredWorkloadCalls\b/mu.test(content)))
       .map(({ id }) => id);
     expect(callers.toSorted()).toEqual(Object.keys(REVIEWED_REGISTERED_WORKLOAD_CALLS).toSorted());
   }).pipe(Effect.provide(NodeServices.layer)),

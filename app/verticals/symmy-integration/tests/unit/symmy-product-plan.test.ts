@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 
 import { PriceSourceAssertionInputSchema } from '@app/pricing-contracts/domain/price-source-provenance';
 import { Cause, DateTime, Effect, Exit, Match, Option, Result, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { assert, describe, expect, it } from 'effect-rstest';
 
 import { priceSourceFactFingerprint } from '../../../pricing/src/services/price-source-provenance.service.ts';
 import { AdmitSymmyJobPayloadSchema, AdmitSymmyJobRejected } from '../../shared/domain/symmy-job-admission.ts';
@@ -971,6 +971,81 @@ describe('Symmy product plan from the public rows', () => {
       expect(effectOf(resent, 'product-0', 'product-create').intent).toEqual(
         effectOf(plan, 'product-0', 'product-create').intent,
       );
+    }),
+  );
+
+  it.effect('changes only the Czech display-name intent for the same AKROS source and SKU', () =>
+    Effect.gen(function* renamedAkrosProduct() {
+      const source = templateInput(priceDefaults);
+      const enrolled = decodeTemplate({
+        ...source,
+        items: [
+          source.items[0],
+          enroll(
+            'VARIANT',
+            'enrolled-variant',
+            variantSku,
+            operation('commerce.catalog', 'commerce.catalog.confirm-gtin', '1'),
+          ),
+          source.items[2],
+        ],
+      });
+      const sku = '10799700030020';
+      const gtin = {
+        candidateJson: yield* encodeSymmyGtinCandidate('4006381333931'),
+        effectiveAt: '2026-01-01T00:00:00.000Z',
+      };
+      const row = (displayName: string) =>
+        rowsOf(
+          product(
+            {
+              identifier: { type: 'erpId', value: sku },
+              lifecycle: 'ACTIVE',
+              localized: [{ locale: 'cs', name: displayName }],
+              name: 'Vrut DIN 7997 A2',
+            },
+            [variant({ gtin, identifier: { type: 'sku', value: sku }, prices: [price()], sku })],
+          ),
+        );
+      const before = Option.getOrThrow(yield* build(row('Vrut původní'), { template: enrolled }));
+      const changedRows = row('Vrut přejmenovaný');
+      const changed = Option.getOrThrow(
+        yield* build(changedRows, { idempotencyKey: 'akros-rename', template: enrolled }),
+      );
+      const identical = Option.getOrThrow(
+        yield* build(changedRows, { idempotencyKey: 'akros-identical-resend', template: enrolled }),
+      );
+      const text = effectOf(changed, 'product-0', 'product-facts-0');
+      expect(text.operation).toEqual(productFacts);
+      expect(textRequestOf(text)).toEqual({
+        evidenceRefs: textRequestOf(effectOf(before, 'product-0', 'product-facts-0'))?.evidenceRefs,
+        facts: { name: 'Vrut přejmenovaný' },
+        locale: 'cs',
+        reason: 'Symmy product import',
+      });
+      expect(textRequestOf(text)).not.toHaveProperty('expectedRevision');
+      expect(effectOf(identical, 'product-0', 'product-facts-0')).toEqual(text);
+      expect(itemOf(changed, 'product-0').source).toEqual(itemOf(before, 'product-0').source);
+      expect(effectOf(changed, 'product-0', 'product-create')).toEqual(effectOf(before, 'product-0', 'product-create'));
+      expect(itemOf(changed, 'product-0-variant-0').source).toEqual(itemOf(before, 'product-0-variant-0').source);
+      expect(itemOf(changed, 'product-0-variant-0').effects).toEqual(itemOf(before, 'product-0-variant-0').effects);
+      const priceKey = 'product-0-variant-0-price-0';
+      const previousPrice = priceRequestOf(effectOf(before, priceKey, 'price-define'));
+      const changedPrice = priceRequestOf(effectOf(changed, priceKey, 'price-define'));
+      assert.isDefined(previousPrice);
+      assert.isDefined(changedPrice);
+      expect(changedPrice.identityKey).toEqual(previousPrice.identityKey);
+      expect(changedPrice.monetaryAmount).toEqual(previousPrice.monetaryAmount);
+      const previousAssertion = yield* Schema.decodeUnknownEffect(PriceSourceAssertionInputSchema)(
+        previousPrice.sourceAssertion,
+      );
+      const changedAssertion = yield* Schema.decodeUnknownEffect(PriceSourceAssertionInputSchema)(
+        changedPrice.sourceAssertion,
+      );
+      expect(changedAssertion.sourceRecord).toEqual(previousAssertion.sourceRecord);
+      expect(priceSourceFactFingerprint(changedAssertion)).toBe(priceSourceFactFingerprint(previousAssertion));
+      expect(itemOf(changed, priceKey).source).toEqual(itemOf(before, priceKey).source);
+      expect(itemOf(changed, 'product-0').unsupportedBranches).toBeUndefined();
     }),
   );
 

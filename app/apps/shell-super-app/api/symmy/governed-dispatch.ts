@@ -24,6 +24,7 @@ import { readSymmyStockBatchFacts } from './stock-batch-facts.ts';
 import { readSymmyCustomerGroupDefinitionFacts } from './customer-group-batch-facts.ts';
 import { readSymmyPriceBatchFacts } from './price-batch-facts.ts';
 import { readSymmyProductPriceGroupFacts } from './product-batch-facts.ts';
+import { projectSymmyCustomerExport } from './customer-export-projections.ts';
 import {
   acquireSymmyReadAssertion,
   mapSymmyOwnerReadProblem,
@@ -369,6 +370,9 @@ export const makeSymmyGovernedDispatch = (
       return yield* unavailable();
     }
     const { route } = yield* resolveRoute(admission, request, newRequestIdentifier);
+    if (request.route === 'adminCustomerExport') {
+      return yield* projectSymmyCustomerExport(route, query, admission, newRequestIdentifier);
+    }
     if (request.route === 'adminCustomers') {
       yield* requireReadOperation(
         route,

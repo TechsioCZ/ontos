@@ -1,5 +1,7 @@
 import {
+  OrganizationBusinessNameUpdateTemplateSchema,
   OrganizationBusinessOnboardTemplateSchema,
+  organizationBusinessNameUpdateTemplateDigest,
   organizationBusinessOnboardTemplateDigest,
   organizationBusinessSourceInputDigest,
 } from '@app/party-registry/apis/organization-record-facts';
@@ -126,6 +128,65 @@ const onboardProjection: (
       : Option.none();
   },
 );
+/** A name-only template is business input only through its exact accepted organization parent. */
+const nameUpdateProjection: (
+  plan: SymmyPinnedJobPlan,
+  effect: SymmyPinnedEffect,
+) => Effect.Effect<Option.Option<SymmyAcceptedOrganizationProjection>> = Effect.fn(
+  'SymmyOrganizationAccepted.nameUpdate',
+)(function* nameUpdateProjection(plan, effect) {
+  if (
+    !operationMatches(effect, partyModule, 'party.registry.update-party') ||
+    effect.ref.originalTarget !== undefined
+  ) {
+    return Option.none();
+  }
+  const template = Schema.decodeUnknownOption(OrganizationBusinessNameUpdateTemplateSchema, {
+    onExcessProperty: 'error',
+  })(effect.intent);
+  if (Option.isNone(template)) {
+    return Option.none();
+  }
+  const parent = namedParent(plan, effect, template.value.fromPartyEffect);
+  if (
+    Option.isNone(parent) ||
+    parent.value.ref.mappingVersion !== effect.ref.mappingVersion ||
+    parent.value.ref.routeRevision !== effect.ref.routeRevision
+  ) {
+    return Option.none();
+  }
+  const parentProjection = yield* baseProjection(parent.value);
+  const encoded = yield* Schema.encodeEffect(OrganizationBusinessNameUpdateTemplateSchema)(template.value).pipe(
+    Effect.option,
+  );
+  if (Option.isNone(parentProjection) || Option.isNone(encoded)) {
+    return Option.none();
+  }
+  const projection = yield* organizationBusinessNameUpdateTemplateDigest(encoded.value).pipe(Effect.option);
+  if (Option.isNone(projection)) {
+    return Option.none();
+  }
+  const source = projection.value.sourceReference;
+  const original = parentProjection.value.sourceReference;
+  if (
+    !sourceMatches(effect, source) ||
+    source.occurrenceId === original.occurrenceId ||
+    source.recordId !== original.recordId ||
+    source.source.issuer !== original.source.issuer ||
+    source.source.namespace !== original.source.namespace ||
+    source.source.recordType !== original.source.recordType ||
+    source.source.routeRef !== original.source.routeRef
+  ) {
+    return Option.none();
+  }
+  return Option.some({
+    inputDigest: projection.value.semanticInputDigest,
+    parents: [template.value.fromPartyEffect],
+    projectionVersion: projection.value.projectionVersion,
+    sourceReference: source,
+  });
+});
+
 /** Classification binds the accepted semantic DAG, never a guessed future native identifier. */
 export const projectSymmyOrganizationAcceptedEffect: (
   plan: SymmyPinnedJobPlan,
@@ -150,6 +211,10 @@ export const projectSymmyOrganizationAcceptedEffect: (
     const base = yield* baseProjection(effect);
     if (Option.isSome(base)) {
       return base;
+    }
+    const nameUpdate = yield* nameUpdateProjection(plan, effect);
+    if (Option.isSome(nameUpdate)) {
+      return nameUpdate;
     }
     const onboard = yield* onboardProjection(plan, effect);
     if (Option.isSome(onboard)) {

@@ -15,6 +15,7 @@ export const SymmyRouteContextRequestSchema = Schema.Struct({
   code: Schema.optionalKey(Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(1), Schema.isMaxLength(300))),
   replayIdempotencyKey: Schema.optionalKey(AdmitSymmyJobPayloadSchema.fields.idempotencyKey),
   routeKey: Schema.Literals([
+    'adminCustomerExport',
     'adminCustomers',
     'adminProducts',
     'adminRegions',

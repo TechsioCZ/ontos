@@ -6,6 +6,13 @@ import type {
 } from '@app/core-runtime';
 import { OwnerAuthorizationOverlay, ownerAuthorizationDenial } from '@app/core-runtime';
 import { readScopedAdmittedWorkload } from '@app/core-runtime/access/enforcement';
+import {
+  readVerifiedGatewayActor,
+  readVerifiedGatewayRouteScope,
+} from '@app/core-runtime/auth/system-principal-context-provenance';
+import { CustomerProfileReadRequestSchema } from '../../shared/domain/customer-profile-read-request.ts';
+import { sameCommerceCustomerProfileSubject } from '../api/customer-profile-read-support.ts';
+import { readCustomerExportEligibility } from './customer-profile-export-persistence.ts';
 import { DateTime, Effect, Layer, Match, Option, Result, Schema } from 'effect';
 
 import {
@@ -74,6 +81,7 @@ const ownerDecision =
  * computed from the payload by the descriptor, never supplied by the caller (O64), and it never
  * reaches the decision engine.
  */
+const partyRegistryModule = 'party.registry';
 const OWNER_FACT_COUNTERPARTY = 'counterpartyId';
 const OWNER_FACT_RETAIL_PERMISSION = 'retailPermission';
 const OWNER_FACT_RETAIL_PROFILE = 'retailProfileId';
@@ -124,7 +132,7 @@ const checkCounterpartyFacts = (
   const counterpartyId = facts[OWNER_FACT_COUNTERPARTY];
   const storefrontId = facts[OWNER_FACT_STOREFRONT];
   const counterpartyRef = Schema.decodeResult(CounterpartyRefSchema)({
-    moduleId: 'party.registry',
+    moduleId: partyRegistryModule,
     resourceId: counterpartyId ?? '',
     resourceType: 'party.registry.counterparty',
     tenantId: input.scope.tenantId,
@@ -412,6 +420,142 @@ const sourceAddressActions = new Set([
   'commerce.customer-context.update-saved-address',
   'commerce.customer-context.remove-saved-address',
 ]);
+const profileProofOperationMatches = (
+  operations: NonNullable<ReturnType<typeof readVerifiedGatewayRouteScope>>['operations'],
+) =>
+  operations.length === 1 &&
+  operations[0]?.entrypointKey === 'commerce.customer-context.api.customer-profile-read' &&
+  operations[0]?.schemaVersion === '1';
+
+/** A signed private Party callback, never the original integration's public page receiver. */
+export const nativeCustomerExportProfileProof = (input: OwnerAuthorizationInput): boolean => {
+  const { scope } = input;
+  const route = readVerifiedGatewayRouteScope(scope);
+  const native = route?.nativeReadReceiver;
+  if (route === undefined || native === undefined) {
+    return false;
+  }
+  return (
+    input.operation === 'read' &&
+    input.operationKey === 'commerce.customer-context.api.customer-profile-read' &&
+    scope.authMethod === 'system' &&
+    scope.legalEntityId !== undefined &&
+    route.routeKey === 'adminCustomerExport' &&
+    route.tenantId === scope.tenantId &&
+    route.principalId === scope.principalId &&
+    route.legalEntityId === scope.legalEntityId &&
+    native.originalWorkloadKey === 'integration.symmy-customer-export' &&
+    native.workloadKey === 'commerce.customer-context.customer-export' &&
+    native.enrollmentLegalEntityId === scope.legalEntityId &&
+    native.originalPrincipalId !== scope.principalId &&
+    readVerifiedGatewayActor(scope)?.appId === 'party-registry' &&
+    profileProofOperationMatches(route.operations)
+  );
+};
+
+const authorizeCustomerExportProfileProof = (
+  transaction: ScopedTransactionExecutor,
+  input: OwnerAuthorizationInput,
+): Effect.Effect<OwnerAuthorizationOutcome> =>
+  Effect.gen(function* authorizeExportProfile() {
+    const facts = input.ownerFacts;
+    const { legalEntityId, tenantId } = input.scope;
+    const denied = ownerAuthorizationDenial(OWNER_DENIAL_REASON.factsUnrecognized);
+    if (facts === undefined || legalEntityId === undefined) {
+      return denied;
+    }
+    const {
+      customerExportCompanyId,
+      customerExportCompanyTenantId,
+      customerExportProfileId,
+      customerExportProfileKind: kind,
+      customerExportSubjectId,
+      customerExportTenantId,
+    } = facts;
+    if (
+      customerExportTenantId !== tenantId ||
+      customerExportCompanyId !== legalEntityId ||
+      customerExportCompanyTenantId !== tenantId ||
+      (kind === 'RETAIL'
+        ? facts[OWNER_FACT_RETAIL_PROFILE] !== customerExportProfileId ||
+          facts[OWNER_FACT_RETAIL_PERMISSION] !== 'retail.profile.read'
+        : kind !== 'COUNTERPARTY' || facts[OWNER_FACT_COUNTERPARTY] !== customerExportSubjectId)
+    ) {
+      return denied;
+    }
+    const selected = yield* readScopedAdmittedWorkload(
+      transaction,
+      input.scope,
+      'commerce.customer-context.customer-export',
+    );
+    if (!selected) {
+      return denied;
+    }
+    const subject =
+      kind === 'RETAIL'
+        ? {
+            kind,
+            partyRef: {
+              moduleId: partyRegistryModule,
+              resourceId: customerExportSubjectId,
+              resourceType: 'party.registry.party',
+              tenantId,
+            },
+          }
+        : {
+            counterpartyRef: {
+              moduleId: partyRegistryModule,
+              resourceId: customerExportSubjectId,
+              resourceType: 'party.registry.counterparty',
+              tenantId,
+            },
+            kind,
+          };
+    const request = Schema.decodeUnknownResult(CustomerProfileReadRequestSchema)({
+      authorizationSubject: {
+        ...subject,
+        sellingLegalEntityRef: {
+          moduleId: 'core.identity',
+          resourceId: legalEntityId,
+          resourceType: 'core.identity.legal-entity',
+          tenantId,
+        },
+      },
+      profileRef: {
+        kind,
+        moduleId: 'commerce.customer-context',
+        resourceId: customerExportProfileId,
+        resourceType:
+          kind === 'RETAIL'
+            ? 'commerce.customer-context.retail-customer-profile'
+            : 'commerce.customer-context.counterparty-purchasing-profile',
+        tenantId,
+      },
+    });
+    if (Result.isFailure(request)) {
+      return denied;
+    }
+    if (!(yield* readCustomerExportEligibility(transaction, request.success.profileRef))) {
+      return denied;
+    }
+    const services = profilePersistenceServicesForTransaction(transaction, {
+      legalEntityId,
+      principalId: input.scope.principalId,
+      tenantId,
+    });
+    const current = yield* services.customerProfileRead.readProfile(request.success, tenantId);
+    return Match.value(current).pipe(
+      Match.tag('PROFILE_AVAILABLE', ({ profile }) =>
+        profile.state === 'ACTIVE' &&
+        sameCommerceCustomerProfileSubject(profile.subject, request.success.authorizationSubject)
+          ? 'allowed'
+          : denied,
+      ),
+      Match.tag('PROFILE_RECONCILIATION_REQUIRED', () => denied),
+      Match.exhaustive,
+    );
+  }).pipe(Effect.orElseSucceed(() => 'unavailable' as const));
+
 export const makeCommerceCustomerContextOwnerAuthorizationOverlay = (
   sessions: Option.Option<CommercePortalSessionLivenessService> = Option.none(),
 ): OwnerAuthorizationOverlayService => ({
@@ -421,6 +565,9 @@ export const makeCommerceCustomerContextOwnerAuthorizationOverlay = (
     const portalPermission = portalOwnPermissionByOperation.get(input.operationKey);
     if (portalPermission !== undefined) {
       return checkPortalSessionFacts(transaction, input, portalPermission, sessions);
+    }
+    if (nativeCustomerExportProfileProof(input)) {
+      return authorizeCustomerExportProfileProof(transaction, input);
     }
     const sourceManagedOwnerFacts =
       (sourceAddressActions.has(input.operationKey) &&

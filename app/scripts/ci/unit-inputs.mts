@@ -213,7 +213,9 @@ const IDENTITY_OVERRIDE = /^ULTRAMODERN_(?:SOURCE_REVISION|BUILD_MARKER)$/u;
 const UNIT_BUILD_VARIABLES: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ['app/apps/shell-super-app', new Set(['ONTOS_INTERNAL_SYMMY_INGRESS'])],
 ]);
-const UNIT_SCOPED_VARIABLES = new Set([...UNIT_BUILD_VARIABLES.values()].flatMap((names) => [...names]));
+export const UNIT_SCOPED_VARIABLES: ReadonlySet<string> = new Set(
+  [...UNIT_BUILD_VARIABLES.values()].flatMap((names) => [...names]),
+);
 
 /** Modern.js's file-system router scans src/routes, so nothing there counts as a test. */
 export const isTestInput = (filepath: string): boolean =>

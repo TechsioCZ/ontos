@@ -12,6 +12,7 @@ if [[ -n "$task_pid" ]]; then
 kill -TERM -- "-$task_pid" 2>/dev/null || true
 timeout --kill-after=1s 3s tail --pid="$task_pid" -f /dev/null || true
 kill -KILL -- "-$task_pid" 2>/dev/null || true
+wait "$task_pid" 2>/dev/null || true
 fi
 exit 124
 }
@@ -83,6 +84,8 @@ whole:privacy)
 @@EXEC@@ ;;
 whole:privacy-recovery)
 @@EXEC@@ ;;
+whole:shell-agent-entities-replay)
+@@EXEC@@ ;;
 whole:pricing)
 @@EXEC@@ ;;
 whole:preproposal-basis)
@@ -137,7 +140,7 @@ lanes="${INTEGRATION_LANES:-4}"
 [[ "$lanes" == 2 || "$lanes" == 4 ]] || exit 2
 started=$SECONDS
 status=0
-exclusive_tasks=(whole:pricing ./verticals/commerce-market-catalog#1/4 ./verticals/party-registry#4/4)
+exclusive_tasks=(whole:pricing ./verticals/commerce-market-catalog#1/4 ./verticals/party-registry#4/4 ./apps/shell-super-app#16/24)
 parallel_tasks=()
 for task in "${tasks[@]}"; do
 if [[ " ${exclusive_tasks[*]} " == *" $task "* ]]; then

@@ -30,7 +30,10 @@
     "./outbox/integration-symmy-job-admitted-v1": "./shared/outbox/integration-symmy-job-admitted-v1.ts",
     "./resources/import-job": "./shared/resources/import-job.ts",
     "./resources/sync-admission": "./shared/resources/sync-admission.ts",
+    "./symmy-admission-owner-operations": "./shared/domain/symmy-admission-owner-operations.ts",
     "./symmy-internal-contracts": "./shared/symmy-internal-contracts.ts",
+    "./symmy-route-original-workloads": "./shared/domain/symmy-route-workload-policy.ts",
+    "./symmy-source-name-ownership": "./shared/domain/symmy-source-name-ownership.ts",
     "./symmy-source-selector": "./shared/domain/symmy-source-selector.ts",
     "./testing/accepted-effect-native": "./tests/support/accepted-effect-native.fixture.ts"
   },

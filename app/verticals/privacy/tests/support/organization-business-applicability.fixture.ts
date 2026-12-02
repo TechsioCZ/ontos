@@ -1,5 +1,6 @@
 import { ReadHandlerUnavailable, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
+import { NativeOrganizationCustomerFactsSchema } from '@app/privacy-contracts/source-processing-eligibility';
 import {
   OrganizationBusinessSourceFields,
   OrganizationBusinessSourceProjectionVersion,
@@ -44,12 +45,14 @@ import {
 import { Effect, Match, Option, Schema } from 'effect';
 import {
   OrganizationBusinessApplicabilityContextSchema,
+  OrganizationBusinessApplicabilityLiveProofSchema,
   OrganizationBusinessApplicabilityIntentSchema,
   OrganizationBusinessApplicabilityRequestSchema,
   OrganizationBusinessSourceOnboardLiveProofSchema,
   OrganizationBusinessSourceProfileCreateLiveProofSchema,
 } from '../../shared/apis/organization-business-applicability.ts';
 import { AntiResurrectionProtectionSchema } from '../../shared/domain/anti-resurrection.ts';
+import { PrivacyResponsibilityAssignmentSchema } from '../../shared/domain/privacy-responsibility-assignment.ts';
 import {
   PrivacyApplicabilityPolicySchema,
   resolvePrivacyApplicability,
@@ -63,7 +66,14 @@ import {
 import type { OrganizationBusinessApplicabilityServices } from '../../src/services/organization-business-applicability.service.ts';
 import { makeOrganizationProfileIcoApplicabilityFixture } from './organization-profile-ico-applicability.fixture.ts';
 
-const ModeSchema = Schema.Literals(['SOURCE_CREATE', 'SOURCE_MATCH', 'MEMBERSHIP', 'PRICE', 'NAME_EXPORT']);
+const ModeSchema = Schema.Literals([
+  'SOURCE_CREATE',
+  'SOURCE_MATCH',
+  'MEMBERSHIP',
+  'PRICE',
+  'NAME_EXPORT',
+  'NATIVE_EXPORT',
+]);
 type Mode = typeof ModeSchema.Type;
 const DagModeSchema = Schema.Literals(['ONBOARD', 'PROFILE_CREATE']);
 type DagMode = typeof DagModeSchema.Type;
@@ -172,6 +182,22 @@ export const makeOrganizationBusinessApplicabilityFixture = Effect.fn('Test.orga
     );
     const isSource = mode === 'SOURCE_CREATE' || mode === 'SOURCE_MATCH';
     const intentInput = Match.value(mode).pipe(
+      Match.when('NATIVE_EXPORT', () => ({
+        consumerModuleId: partyModuleId,
+        counterpartyRef: {
+          moduleId: partyModuleId,
+          resourceId: '81000000-0000-4000-8000-000000000014',
+          resourceType: 'party.registry.counterparty',
+          tenantId: ids.tenantId,
+        },
+        fields: ['ORGANIZATION_NAME'],
+        inputDigest: 'd'.repeat(64),
+        kind: 'COUNTERPARTY_CUSTOMER',
+        operation: 'PROFILE_EXPORT',
+        partyRef: base.proof.partyRef,
+        projectionVersion: 'party.registry.customer-profile-export.organization-name.v1',
+        recipientRef: 'synthetic-configured-export-recipient',
+      })),
       Match.when('NAME_EXPORT', () => ({
         consumerModuleId: partyModuleId,
         expectedPartyRevision: 7,
@@ -320,9 +346,13 @@ export const makeOrganizationBusinessApplicabilityFixture = Effect.fn('Test.orga
         typeValidTo: organization.typeValidTo,
       },
     });
-    const proof = Match.value(mode).pipe(
-      Match.when('NAME_EXPORT', () => partyProof),
-      Match.orElse(() => (isSource ? sourceProof : profileProof)),
+    const nativeFacts = Schema.decodeUnknownSync(NativeOrganizationCustomerFactsSchema)(profileProof.organization);
+    const proof = Schema.decodeUnknownSync(OrganizationBusinessApplicabilityLiveProofSchema)(
+      Match.value(mode).pipe(
+        Match.when('NATIVE_EXPORT', () => ({ kind: 'COUNTERPARTY_CUSTOMER' as const, organization: nativeFacts })),
+        Match.when('NAME_EXPORT', () => partyProof),
+        Match.orElse(() => (isSource ? sourceProof : profileProof)),
+      ),
     );
     const business = yield* organizationBusinessFacts(context, proof, base.evaluatedAt);
     const policy = Schema.decodeUnknownSync(PrivacyApplicabilityPolicySchema)({
@@ -351,6 +381,25 @@ export const makeOrganizationBusinessApplicabilityFixture = Effect.fn('Test.orga
       sourceEvidenceRefs: ['internal:explicit-organization-business-policy'],
     });
     const responsibility = { ...base.responsibility, scopeRef: context.processingScopeRef };
+    const encodedResponsibility = yield* Schema.encodeEffect(PrivacyResponsibilityAssignmentSchema)(responsibility);
+    const recipient =
+      intent.operation === 'PROFILE_EXPORT'
+        ? Schema.decodeUnknownSync(PrivacyResponsibilityAssignmentSchema)({
+            ...encodedResponsibility,
+            assignmentRef: { ...responsibility.assignmentRef, resourceId: 'synthetic-native-recipient-assignment' },
+            holder: {
+              holder: {
+                moduleId: 'party.registry',
+                resourceId: intent.recipientRef,
+                resourceType: 'party.registry.party',
+                tenantId: ids.tenantId,
+              },
+              holderKind: 'PARTY',
+            },
+            role: 'RECIPIENT',
+          })
+        : undefined;
+    const responsibilities = [responsibility, ...(recipient === undefined ? [] : [recipient])];
     const purpose = {
       ...base.purpose,
       businessCode: 'INTERNAL_ORGANIZATION_BUSINESS',
@@ -366,7 +415,7 @@ export const makeOrganizationBusinessApplicabilityFixture = Effect.fn('Test.orga
       evaluatedAt: base.evaluatedAt,
       policies: [policy],
       proposedActivity: false,
-      responsibilityAssignmentRefs: [responsibility.assignmentRef],
+      responsibilityAssignmentRefs: responsibilities.map((assignment) => assignment.assignmentRef),
       scope: business.scope,
     });
     const services: OrganizationBusinessApplicabilityServices = {
@@ -378,7 +427,7 @@ export const makeOrganizationBusinessApplicabilityFixture = Effect.fn('Test.orga
       repository: {
         listApplicabilityDecisions: () => Effect.succeed([decision]),
         listApplicabilityPolicies: () => Effect.succeed([policy]),
-        listResponsibilities: () => Effect.succeed([responsibility]),
+        listResponsibilities: () => Effect.succeed(responsibilities),
       },
       sourceAuthority: { read: () => Effect.succeed(sourceSnapshot) },
     };
@@ -416,15 +465,25 @@ export const makeOrganizationBusinessApplicabilityFixture = Effect.fn('Test.orga
       evaluatedAt: base.evaluatedAt,
       intent,
       nameExportProjection,
+      nativeFacts,
       partyProof,
       policy,
       profileProof,
       proof,
       protection,
       purpose,
+      recipient,
       request,
       responsibility,
-      run: (ports = services) => evaluateOrganizationBusinessApplicability(request, scope, ports, base.evaluatedAt),
+      run: (ports = services) =>
+        evaluateOrganizationBusinessApplicability(
+          request,
+          scope,
+          ports,
+          base.evaluatedAt,
+          undefined,
+          mode === 'NATIVE_EXPORT' ? nativeFacts : undefined,
+        ),
       scope,
       services,
       sourceProof,

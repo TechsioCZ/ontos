@@ -30,6 +30,21 @@ it('accepts the actual full Party manifest with its optional MCP contribution an
   expect(validateParty(backend, manifest.replace(mcpProperty, ''))).toBe(true);
 });
 
+it('accepts registered-call metadata on the shared backend owner without admitting unknown authority fields', () => {
+  const calls = 'registeredWorkloadCalls: partyRegistryRegisteredWorkloadCalls,';
+  expect(backend).toContain(calls);
+  expect(manifest).not.toContain(calls);
+  expect(validateParty()).toBe(true);
+  for (const invalid of [
+    backend.replace(calls, `${calls}\n  ${calls}`),
+    backend.replace(calls, '[registeredWorkloadCalls]: partyRegistryRegisteredWorkloadCalls,'),
+    backend.replace(calls, `${calls}\n  unknownBackendAuthority: [],`),
+  ]) {
+    expect(invalid).not.toBe(backend);
+    expect(() => validateParty(invalid)).toThrow(/shared declaration provenance/u);
+  }
+});
+
 const sharedReadImports = `import {
   sourceProcessingEligibilityRead,
   sourceProcessingEligibilitySetRead,

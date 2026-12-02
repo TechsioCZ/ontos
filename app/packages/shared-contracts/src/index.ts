@@ -118,6 +118,7 @@ export {
   GatewayRegisteredWorkloadSubjectSchema,
   SupportedGatewayContextClaimsSchema,
   SymmyGatewayRouteScopeSchema,
+  originalAdmissionCustodyFromClaims,
   GatewayContextProtectedHeaderSchema,
   GatewayContextRequestSchema,
   GatewayContextResponseSchema,

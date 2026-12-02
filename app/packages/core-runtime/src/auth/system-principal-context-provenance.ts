@@ -276,10 +276,19 @@ export const RegisteredGatewayOrganizationGovernanceReadSchema = Schema.Struct({
   tenantId: TenantIdSchema,
 });
 export type RegisteredGatewayOrganizationGovernanceRead = typeof RegisteredGatewayOrganizationGovernanceReadSchema.Type;
+/** Receiver policy derived from verified claims, not a field carried by the signed or public wire. */
+export const GatewayOriginalAdmissionCustodySchema = Schema.Literals([
+  'registered_workload',
+  'native_tenant',
+  'native_company',
+]);
+export type GatewayOriginalAdmissionCustody = typeof GatewayOriginalAdmissionCustodySchema.Type;
+
 interface RedeemedGatewayProvenance {
   readonly actor?: VerifiedGatewayActor | undefined;
   readonly compositionRevision: string;
   readonly organizationGovernanceRead?: RegisteredGatewayOrganizationGovernanceRead | undefined;
+  readonly originalAdmissionCustody?: GatewayOriginalAdmissionCustody | undefined;
   readonly privacyDispatch?: RegisteredGatewayPrivacyDispatch | undefined;
   readonly routeScope?: RegisteredGatewayRouteScope | undefined;
   readonly scopeAssertion?: GatewayScopeAssertion | undefined;
@@ -528,6 +537,7 @@ export const trustVerifiedGatewayPrincipalContext = <Context extends TrustedPrin
   routeScope?: RegisteredGatewayRouteScope,
   privacyDispatch?: RegisteredGatewayPrivacyDispatch,
   organizationGovernanceRead?: RegisteredGatewayOrganizationGovernanceRead,
+  originalAdmissionCustody?: GatewayOriginalAdmissionCustody,
 ): Context => {
   if (!Schema.is(CompositionRevisionSchema)(compositionRevision)) {
     return failProvenanceInvariant('Verified gateway provenance requires its signed composition revision');
@@ -579,6 +589,7 @@ export const trustVerifiedGatewayPrincipalContext = <Context extends TrustedPrin
         : Object.freeze({ appId: actor.appId, buildMarker: actor.buildMarker, principalId: actor.principalId }),
     compositionRevision,
     organizationGovernanceRead: freezeFiniteGatewayMetadata(organizationGovernanceRead),
+    originalAdmissionCustody,
     privacyDispatch: freezeFiniteGatewayMetadata(privacyDispatch),
     routeScope: freezeRegisteredGatewayRouteScope(routeScope),
     scopeAssertion:
@@ -603,6 +614,11 @@ export const readVerifiedGatewayOrganizationGovernanceRead = <Context>(
   const read = readRedeemedGatewayProvenance(context)?.organizationGovernanceRead;
   return Schema.is(SealedFiniteGatewayTargetSchema)(read) ? read : undefined;
 };
+
+/** Only the verifier's classification sealed on this exact redeemed context can select original-binding checks. */
+export const readVerifiedOriginalAdmissionCustody = <Context>(
+  context: Context,
+): GatewayOriginalAdmissionCustody | undefined => readRedeemedGatewayProvenance(context)?.originalAdmissionCustody;
 
 /** Returns the redeemed gateway assertion carried by this exact verified context, if any. */
 export const readVerifiedGatewayScopeAssertion = <Context>(context: Context): GatewayScopeAssertion | undefined =>
@@ -693,6 +709,7 @@ export const preserveSystemPrincipalContextTrust = <Source, Context extends Trus
       redeemedGateway.routeScope,
       redeemedGateway.privacyDispatch,
       redeemedGateway.organizationGovernanceRead,
+      redeemedGateway.originalAdmissionCustody,
     );
   }
   const recoveryActionRegistration = readSupportRecoveryAction(source);

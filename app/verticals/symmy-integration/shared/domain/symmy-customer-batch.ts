@@ -125,16 +125,16 @@ interface SizedCustomer {
 }
 
 /**
- * What a customer needs in a plan: the Party and its profile (an organization also its counterparty role), one add
- * per contact and one add per address. The Party binds one source record to one contact point and Commerce binds
+ * What a customer needs in a plan: the Party and its profile (an organization also its counterparty role and a
+ * separately authorized name-update occurrence), one add per contact and one add per address. The Party binds one source record to one contact point and Commerce binds
  * one source record to one address of a profile, so each contact and each address is an item of its own with a
  * source record derived from the customer and the contact or the address.
  */
 export const symmyCustomerPlanSize = ({ addresses, contacts, kind }: SizedCustomer) => {
   const addressCount = addresses?.length ?? 0;
   return {
-    effects: (kind === 'PERSON' ? 2 : 3) + (contacts?.length ?? 0) + addressCount,
-    items: 1 + (contacts?.length ?? 0) + addressCount,
+    effects: (kind === 'PERSON' ? 2 : 4) + (contacts?.length ?? 0) + addressCount,
+    items: (kind === 'PERSON' ? 1 : 2) + (contacts?.length ?? 0) + addressCount,
   };
 };
 

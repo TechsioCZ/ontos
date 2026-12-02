@@ -83,6 +83,7 @@ export const gatewayAssertionRedemptions = symmyIntegrationSchema.table(
 );
 
 const durableRoutes = [
+  'adminCustomerExport',
   'adminCustomers',
   'adminProducts',
   'adminRegions',
@@ -150,6 +151,9 @@ export const symmyJobRoutes = symmyIntegrationSchema.table.withRLS(
         and ${table.routeCode} is not null and char_length(${table.routeCode}) between 1 and 300
       ) or (
         ${table.routeKey} in ('customersBatch', 'priceListsBatchUpsert', 'productsBatch', 'customerGroupsBatch', 'inventoryStockBatch', 'adminCustomers', 'adminProducts', 'adminRegions', 'priceLists', 'assortmentRulesFixtureBatch', 'sellerVatDeclarationsFixtureBatch') and ${table.routeCode} is null
+      ) or (
+        ${table.routeKey} = 'adminCustomerExport'
+        and ${table.routeCode} is null and ${table.legalEntityId} is not null
       ) or (
         ${table.routeKey} = 'priceListPricesBatch'
         and (${table.routeCode} is null or (not ${table.active} and char_length(${table.routeCode}) between 1 and 300))

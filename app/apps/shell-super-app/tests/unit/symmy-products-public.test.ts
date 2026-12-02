@@ -46,12 +46,14 @@ const projection = () =>
     products: [
       {
         id: readId('a'),
+        localizedNames: [],
         product: nativeProduct({ description: 'About', name: 'Named' }),
         source_record_id: 'source-product-a',
         variantSources: [{ id: readId('b'), source_record_id: 'source-variant-a', variantId }],
       },
       {
         id: readId('c'),
+        localizedNames: [],
         product: nativeProduct({}),
         source_record_id: 'source-product-b',
         variantSources: [],

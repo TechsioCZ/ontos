@@ -13,6 +13,12 @@ type SymmyRouteDefinition = Readonly<
 
 /** The approved internal route inventory. No source payload or compatibility DTO is implied. */
 export const SYMMY_ROUTES = {
+  adminCustomerExport: {
+    method: 'GET',
+    mode: 'business_read',
+    path: `${SYMMY_REST_PREFIX}/admin/customer-export`,
+    successStatus: 200,
+  },
   adminCustomers: {
     method: 'GET',
     mode: 'business_read',

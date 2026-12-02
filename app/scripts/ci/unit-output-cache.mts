@@ -40,7 +40,14 @@ import {
 } from './unit-output-receipt.mts';
 import type { CacheIdentity, CacheReceipt, OutputFile } from './unit-output-receipt.mts';
 import { loadCiMatrices } from './ci-matrices.mts';
-import { readSources, readWorkspace, unitIdentity, unitInputDigest, unitInputGraph } from './unit-inputs.mts';
+import {
+  UNIT_SCOPED_VARIABLES,
+  readSources,
+  readWorkspace,
+  unitIdentity,
+  unitInputDigest,
+  unitInputGraph,
+} from './unit-inputs.mts';
 import type { BuildDriver, UnitInputGraph } from './unit-inputs.mts';
 
 const APP_ROOT = path.resolve(import.meta.dirname, '../..');
@@ -158,19 +165,16 @@ export const gatesBuildDriver = (postBuild: string): BuildDriver => ({
 interface DigestInput {
   readonly directory: string;
   readonly driver: BuildDriver;
+  /** Named origins and unit-scoped build flags. unitIdentity selects the flags this directory consumes. */
+  readonly environment: readonly (readonly [string, string])[];
   readonly graph: UnitInputGraph;
-  /** The values of `originVariables`, in their order. */
-  readonly origins: readonly string[];
-  readonly originVariables: readonly string[];
   readonly profile: CacheProfile;
 }
 /** Derived from the receipt format, never a second hand-kept version (see RECEIPT_SCHEMA_VERSION). */
 export const gatesDigestSalt = `gates-output-receipt-v${CacheReceiptSchema.fields.schemaVersion.literal}`;
 export const gatesInputDigest = (input: DigestInput) =>
   Effect.gen(function* computeGatesDigest() {
-    // The profile carries the rest of the build environment; the origins are named so an unset one still counts.
-    const environment = input.originVariables.map((name, index) => [name, input.origins[index] ?? ''] as const);
-    const base = yield* unitInputDigest(input.directory, { driver: input.driver, environment, graph: input.graph });
+    const base = yield* unitInputDigest(input.directory, input);
     const profile = yield* encode(CacheProfileSchema, input.profile);
     return yield* Effect.succeed(hash(`${gatesDigestSalt}\n${base}\n${profile}`));
   });
@@ -245,17 +249,18 @@ export const loadCacheContext = Effect.fn('UnitOutputCache.context')(function* r
     Effect.flatMap(Schema.decodeEffect(Schema.fromJsonString(TopologySchema))),
   );
   const units = [topology.shell, ...topology.verticals];
-  const origins = yield* Effect.forEach(
-    policy.originVariables,
-    (name) => Config.String(name).pipe(Config.withDefault('')),
-    { concurrency: 1 },
+  // Keep scoped flags out of the shared profile: an ingress change must rebuild the Shell, not every vertical.
+  const environment = yield* Effect.forEach([...policy.originVariables, ...UNIT_SCOPED_VARIABLES], (name) =>
+    Config.String(name).pipe(
+      Config.withDefault(''),
+      Effect.map((value) => [name, value] as const),
+    ),
   );
   return yield* Effect.succeed({
     driver: gatesBuildDriver(policy.postBuild),
+    environment,
     graph: unitInputGraph({ ...workspace, sources: yield* readSources(workspace.entries, root) }),
     head,
-    origins,
-    originVariables: policy.originVariables,
     profile: yield* readProfile(root, policy.servedEntry),
     root,
     served: workspace.units.map((unit) => unit.id),

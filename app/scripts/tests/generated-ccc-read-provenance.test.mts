@@ -31,6 +31,8 @@ for (const file of [
   // Market Catalog's published module-api contracts.
   'packages/payment-term-catalog-contracts/package.json',
   'verticals/commerce-market-catalog/package.json',
+  // Native customer export declares the Party owner's canonical module-api operation.
+  'verticals/party-registry/package.json',
   'packages/shared-contracts/package.json',
   'packages/shared-contracts/src/external-identity-client.ts',
 ]) {
@@ -53,6 +55,12 @@ for (const name of names) {
     expect(accepts(name, sources, diagnostics), diagnostics.join('\n')).toBe(true);
   });
 }
+
+it('requires the original Party package publication for the native customer export declared call', () => {
+  const incomplete = new Map(sources);
+  expect(incomplete.delete('verticals/party-registry/package.json')).toBe(true);
+  expect(accepts('customer-profile-export-page', incomplete)).toBe(false);
+});
 
 const rootFile = `${owner}/api/index.ts`;
 const conditionalActionFile = `${owner}/src/actions/bind-retail-portal-profile.action.ts`;

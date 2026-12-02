@@ -15,10 +15,10 @@ import {
   AddSavedAddressActionInvalidProblemSchema,
   AddSavedAddressActionNotFoundProblemSchema,
   AddSavedAddressActionPreconditionProblemSchema,
-  AddSavedAddressActionSchemaErrorMiddleware,
   AddSavedAddressActionUnavailableProblemSchema,
-} from '../shared/apis/add-saved-address-action.ts';
-import type { AddSavedAddressActionProblem } from '../shared/apis/add-saved-address-action.ts';
+} from '../shared/domain/add-saved-address-problems.ts';
+import type { AddSavedAddressActionProblem } from '../shared/domain/add-saved-address-problems.ts';
+import { AddSavedAddressActionSchemaErrorMiddleware } from '../shared/apis/add-saved-address-action.ts';
 import { addSavedAddressAction } from '../src/actions/add-saved-address.action.ts';
 
 type DomainError = typeof addSavedAddressAction.descriptor.domainErrorSchema.Type;

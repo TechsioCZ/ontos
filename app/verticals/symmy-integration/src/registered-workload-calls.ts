@@ -1,4 +1,5 @@
 import type { OntosRegisteredWorkloadCallInput } from '@app/core-runtime';
+import { symmySourceNameOwnership } from '../shared/domain/symmy-source-name-ownership.ts';
 
 const commerceCustomerContext = 'commerce-customer-context';
 const commerceCatalogAssignSku = 'commerce.catalog.assign-sku';
@@ -50,7 +51,7 @@ const commercePricingRevisePrice = 'commerce.pricing.revise-price';
 const commercePricingSourceRead = 'commerce.pricing.source-read';
 const commercePricingSourceWrite = 'commerce.pricing.source-write';
 const integrationSymmyAdmitSymmySync = 'integration.symmy.admit-symmy-sync';
-const integrationSymmyExecuteSymmyJob = 'integration.symmy.execute-symmy-job';
+const integrationSymmyExecuteSymmyJob = symmySourceNameOwnership.call.workerKey;
 const partyRegistry = 'party-registry';
 const partyRegistryAddContactPoint = 'party.registry.add-contact-point';
 const partyRegistryApiPartySourceEffectReceipt = 'party.registry.api.party-source-effect-receipt';
@@ -75,6 +76,7 @@ const pricingPriceGroupCatalogSourceWrite = 'pricing.price-group-catalog.source-
  * declaration, and a tenant still needs an active registration of that workload.
  */
 export const symmyIntegrationRegisteredWorkloadCalls = [
+  symmySourceNameOwnership.call,
   {
     audience: 'catalog',
     declarationKey: 'commerce.catalog.gtin.confirm',

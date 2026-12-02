@@ -21,6 +21,7 @@
     "./resources/privacy-subject": "./src/resources/privacy-subject.ts",
     "./source-processing-eligibility": "./src/apis/source-processing-eligibility.ts",
     "./source-processing-eligibility/client": "./src/api/source-processing-eligibility-client.ts",
+    "./source-processing-eligibility/operation": "./src/operations/source-processing-eligibility.ts",
     "./source-processing-eligibility-set": "./src/apis/source-processing-eligibility-set.ts",
     "./source-processing-eligibility-set/client": "./src/api/source-processing-eligibility-set-client.ts",
     "./domain/source-sync-processing-policy": "./src/domain/source-sync-processing-policy.ts"

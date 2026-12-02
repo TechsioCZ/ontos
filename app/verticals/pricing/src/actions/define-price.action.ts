@@ -24,7 +24,7 @@ import { currencySupportPersistenceForScope } from '../persistence/currency-supp
 import { externalPriceSourceAuthorityForScope } from '../persistence/external-price-source-authority-persistence.ts';
 import { assertPreparedPricingScope } from '../integrations/commercial-fee-catalog-target-evidence.ts';
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
-import { PriceIdentityKeySchema } from '@app/pricing-contracts/domain/price-definition';
+import { PriceIdentityKeySchema, priceDecimalValuesEqual } from '@app/pricing-contracts/domain/price-definition';
 import { catalogSelectionAssessmentPortFromEnvironment } from '../integrations/catalog-selection-evidence.ts';
 import {
   requirePricingCatalogOperation,
@@ -54,6 +54,17 @@ const DEFINE_PRICE_MARKET_REQUIREMENT = 'commerce.pricing.requirement.define-pri
  * selection must name an existing, not retired Product and its Variant, not one ready for sale.
  */
 const DEFINE_PRICE_CATALOG_PURPOSE = 'PRICE_SOURCE_ASSERTION' satisfies PricingCatalogSelectionPurpose;
+
+const priceIdentityEquivalence = Schema.toEquivalence(PriceIdentityKeySchema);
+const definedPriceIdentityMatches = (
+  actual: DefinePricePayload['identityKey'],
+  expected: DefinePricePayload['identityKey'],
+): boolean =>
+  priceDecimalValuesEqual(actual.unitBasis.quantity, expected.unitBasis.quantity) &&
+  priceIdentityEquivalence(
+    { ...actual, unitBasis: { ...actual.unitBasis, quantity: expected.unitBasis.quantity } },
+    expected,
+  );
 
 export { DefinePriceRejected } from './define-price-rejected.ts';
 
@@ -310,11 +321,12 @@ export const applyPriceDefinition = Effect.fn('DefinePriceAction.apply')(functio
     provenance: outcome.provenance,
   };
   if (
-    !acceptedPriceSourceProvenanceMatches(provenanceInput) &&
-    !(
-      outcome.outcome === 'REUSED' &&
-      unchangedPriceSourceProvenanceMatches({ ...provenanceInput, monetaryAmount: payload.monetaryAmount })
-    )
+    !definedPriceIdentityMatches(outcome.definition.identityKey, payload.identityKey) ||
+    (!acceptedPriceSourceProvenanceMatches(provenanceInput) &&
+      !(
+        outcome.outcome === 'REUSED' &&
+        unchangedPriceSourceProvenanceMatches({ ...provenanceInput, monetaryAmount: payload.monetaryAmount })
+      ))
   ) {
     return yield* new PricePersistenceUnavailable({
       reason: 'Pricing Price storage returned unverifiable source provenance',

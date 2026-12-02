@@ -1468,6 +1468,7 @@ it.live(
           'counterparty-role-history-read-server.ts',
           'crm-client-intake-review-read-server.ts',
           'customer-list-read-server.ts',
+          'customer-profile-export-read-server.ts',
           'duplicate-candidate-detail-read-server.ts',
           'duplicate-candidate-list-read-server.ts',
           'guest-party-resolution-read-server.ts',

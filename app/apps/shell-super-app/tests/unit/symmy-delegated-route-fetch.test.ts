@@ -1,14 +1,15 @@
 import { readFileSync } from 'node:fs';
 
+import { executeCustomerProfileExportPageWithAuthorization } from '@app/commerce-customer-context/api/customer-profile-export-page/client';
 import { makeActiveApplicationCompositionLayer } from '@app/core-runtime';
 import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
 import { MockAgent, getGlobalDispatcher, setGlobalDispatcher } from '@effect/platform-node/Undici';
 import { executeSymmyRouteContextWithAuthorization } from '@app/symmy-integration/api/symmy-route-context/client';
-import { Effect, Layer } from 'effect';
+import { Effect, Layer, Option } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { expect, it, rs } from 'effect-rstest';
 
-import { symmyOwnerReleaseFetchLive } from '../../api/symmy/owner-release-transport.ts';
+import { forwardSymmyOwnerRelease, symmyOwnerReleaseFetchLive } from '../../api/symmy/owner-release-transport.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
 
 const response = {
@@ -100,6 +101,67 @@ it.effect(
         yield* Effect.promise(() => mock.close());
       }
     }),
+);
+
+it.effect('relays only the public customer export page, never its private owner callbacks', () =>
+  Effect.gen(function* customerExportRelay() {
+    const snapshot = yield* makeCompositionSnapshot([
+      makeModuleContractFixture({
+        appId: 'commerce-customer-context',
+        buildMarker: 'export-relay-test',
+        moduleId: 'commerce.customer-context',
+      }),
+    ]);
+    const [owner] = snapshot.composition.modules;
+    if (owner === undefined) {
+      return yield* Effect.die('Missing fixture owner');
+    }
+    const page = { customers: [], hasMore: false, limit: 50, offset: 0 };
+    const previousDispatcher = getGlobalDispatcher();
+    const mock = new MockAgent();
+    mock.disableNetConnect();
+    mock
+      .get(new URL(owner.backend.baseUrl).origin)
+      .intercept({
+        headers: { 'x-ontos-composition-revision': snapshot.composition.revision },
+        method: 'POST',
+        path: '/commerce-customer-context-api/reads/customer-profile-export-page',
+      })
+      .reply(200, { ...page, profileExportValidUntil: null }, { headers: { 'content-type': 'application/json' } });
+    setGlobalDispatcher(mock);
+    try {
+      const authority = makeActiveApplicationCompositionLayer(Effect.succeed(snapshot));
+      const result = yield* executeCustomerProfileExportPageWithAuthorization(
+        { limit: 50, offset: 0 },
+        'Bearer synthetic-export-assertion',
+        'export-page-relay',
+        {
+          baseUrl: new URL(
+            'https://symmy-owner-relay.invalid/module-api/commerce-customer-context/export-relay-test/commerce-customer-context-api',
+          ),
+          compositionRevision: snapshot.composition.revision,
+        },
+      ).pipe(Effect.provide(symmyOwnerReleaseFetchLive.pipe(Layer.provide(authority))));
+      expect(result).toEqual({ ...page, profileExportValidUntil: Option.none() });
+      for (const [app, operation] of [
+        ['commerce-customer-context', 'customer-profile-read'],
+        ['party-registry', 'customer-profile-export'],
+        ['privacy', 'source-processing-eligibility'],
+      ]) {
+        expect(
+          yield* forwardSymmyOwnerRelease(
+            `https://symmy-owner-relay.invalid/module-api/${app}/export-relay-test/${app}-api/reads/${operation}`,
+            { method: 'POST' },
+          ).pipe(Effect.provide(authority), Effect.flip),
+        ).toMatchObject({ status: 503 });
+      }
+      mock.assertNoPendingInterceptors();
+    } finally {
+      setGlobalDispatcher(previousDispatcher);
+      yield* Effect.promise(() => mock.close());
+    }
+    return yield* Effect.void;
+  }),
 );
 
 it('provides that finite relay to the actual delegated gateway handler group as well as public ingress', () => {

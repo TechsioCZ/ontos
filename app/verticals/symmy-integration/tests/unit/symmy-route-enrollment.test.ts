@@ -1,3 +1,4 @@
+import { projectOntosModuleOperationContracts } from '@app/core-runtime';
 import { Array as EffectArray, Option, Result, Schema, pipe } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -10,6 +11,7 @@ import {
   onboardOperation,
   organizationIcoOperation,
   retailProfileOperation,
+  updateOrganizationNameOperation,
 } from '../../src/persistence/symmy-customer-plan.ts';
 import { reviseOperation } from '../../src/persistence/symmy-price-batch-plan.ts';
 import { stockOperation } from '../../src/persistence/symmy-stock-plan.ts';
@@ -50,6 +52,18 @@ import type {
   SymmyRouteInventory,
 } from '../../src/ops/symmy-route-enrollment.ts';
 import { SymmyJobRetentionPolicySchema } from '../../shared/domain/symmy-job-retention.ts';
+
+it('offers only the external export original for enrollment, without advertising a registered call', () => {
+  const offered = projectOntosModuleOperationContracts(symmyIntegrationManifest).filter(
+    (operation) => operation.integrationWorkloads !== undefined,
+  );
+  expect(offered).toHaveLength(1);
+  expect(offered[0]).toMatchObject({
+    entrypoint: { entrypointKey: 'integration.symmy.api.symmy-route-context' },
+    integrationWorkloads: ['integration.symmy-customer-export'],
+  });
+  expect(offered[0]?.workloadCarrier).toBeUndefined();
+});
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const legalEntityId = '22222222-2222-4222-8222-222222222222';
@@ -201,6 +215,16 @@ type RouteFields = Omit<
 >;
 /** A valid request of every route kind; a test changes one field of it at a time. */
 const valid = {
+  adminCustomerExport: () => ({
+    configuration: {
+      items: [
+        item('CUSTOMER', [
+          operation('commerce.customer-context', 'commerce.customer-context.api.customer-profile-export-page'),
+        ]),
+      ],
+    },
+    legalEntityId,
+  }),
   adminCustomers: () => ({ configuration: { items: [item('CUSTOMER', [customerPage])] }, legalEntityId }),
   adminProducts: () => ({ configuration: { items: [item('PRODUCT', [productPage])] } }),
   adminRegions: () => ({ configuration: { items: [item('REGION', [currentMarkets, currencies])] }, legalEntityId }),
@@ -245,6 +269,7 @@ const valid = {
   }),
 } satisfies Record<Enrollable, () => RouteFields>;
 const enrollable: readonly Enrollable[] = [
+  'adminCustomerExport',
   'adminCustomers',
   'adminProducts',
   'adminRegions',
@@ -426,6 +451,7 @@ describe('Symmy route inventories', () => {
       ['priceListPricesBatch', priceOperation, 'PRICE'],
       ['priceListPricesBatch', reviseOperation, 'PRICE'],
       ['customersBatch', createPartyOperation, undefined],
+      ['customersBatch', updateOrganizationNameOperation, undefined],
       ['customersBatch', onboardOperation, undefined],
       ['customersBatch', addContactOperation, undefined],
       ['customersBatch', retailProfileOperation, undefined],
@@ -597,7 +623,7 @@ describe('Symmy route request refusals', () => {
   });
 
   it('keeps the routes of one company off a Tenant-only route', () => {
-    for (const routeKey of ['adminCustomers', 'adminRegions', 'customersBatch'] as const) {
+    for (const routeKey of ['adminCustomerExport', 'adminCustomers', 'adminRegions', 'customersBatch'] as const) {
       expect([routeKey, codes(request(routeKey, {}, ['legalEntityId']))]).toEqual([
         routeKey,
         ['company_scope_required'],
@@ -641,6 +667,13 @@ describe('Symmy route request refusals', () => {
       codes(
         withConfiguration('customersBatch', {
           items: [item('CUSTOMER', [createParty, onboard, counterpartyProfile])],
+        }),
+      ),
+    ).toEqual(['required_operation_missing']);
+    expect(
+      codes(
+        withConfiguration('customersBatch', {
+          items: [item('CUSTOMER', [createParty, updateOrganizationNameOperation, onboard, counterpartyProfile])],
         }),
       ),
     ).toEqual([]);

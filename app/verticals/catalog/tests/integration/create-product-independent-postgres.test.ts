@@ -105,6 +105,10 @@ import {
 } from '../../shared/apis/catalog-source-products.ts';
 import { catalogRegistration } from '../../vertical.registration.ts';
 import { catalogPersistenceForScope } from '../../src/persistence/catalog-persistence.ts';
+import { skuPersistenceForScope } from '../../src/persistence/sku-persistence.ts';
+import type { CatalogSourceCorrelation } from '../../shared/domain/catalog-source-correlation.ts';
+import { catalogSourceProductPageForScope } from '../../src/persistence/catalog-source-correlation.ts';
+import { readCatalogSourceProductPage } from '../../src/api/catalog-source-product-page.read.ts';
 import { executeCreateProductWithAuthorization } from '../../src/api/create-product-action-client.ts';
 import {
   catalogResultSnapshots,
@@ -120,6 +124,31 @@ const nativeServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeCrypto.layer),
 );
 const nextId = Crypto.Crypto.use((crypto) => crypto.randomUUIDv4());
+const AppliedSourceSkuSchema = Schema.TaggedStruct('applied', { revision: Schema.Int });
+
+const assignSourceSku = Effect.fn('IndependentCreate.assignSourceSku')(function* assignSourceSku(
+  store: ReturnType<typeof skuPersistenceForScope>,
+  input: {
+    readonly code: string;
+    readonly principalId: string;
+    readonly source: CatalogSourceCorrelation;
+    readonly tenantId: string;
+    readonly variantId: string;
+  },
+) {
+  return yield* store.assignFromSource(
+    {
+      actionInvocationId: yield* nextId,
+      code: input.code,
+      evidenceRefs: ['fixture:explicit-variant-sku'],
+      expectedRevision: 0,
+      principalId: input.principalId,
+      reason: 'Source SKU differs from its literal source key',
+      target: { kind: 'VARIANT', tenantId: input.tenantId, variantId: input.variantId },
+    },
+    input.source,
+  );
+});
 const emptyContext = Context.makeUnsafe<unknown>(new Map());
 
 it.live(
@@ -880,6 +909,63 @@ it.live(
           recordId: 'literal-variant-b',
         });
         expect(initialAfterNewVariant.items[0]?.variantId).toBe(sourced.variantId);
+
+        // A source key is not an SKU. Prove the real scoped page reads Current owner assignments, including a
+        // source rename, without leaking an older reservation or another issuer's otherwise valid source scope.
+        const sourceSkuPage = yield* fixture
+          .prepareOwner((transaction, scope) =>
+            Effect.gen(function* assignedVariantSkuPage() {
+              const skus = skuPersistenceForScope(transaction, scope);
+              const assignment = {
+                principalId: scope.principalId,
+                source: { ...source, recordId: 'literal-variant-b' },
+                tenantId,
+                variantId: sourced.variantId,
+              };
+              expect(
+                Schema.is(AppliedSourceSkuSchema)(
+                  yield* assignSourceSku(skus, { ...assignment, code: 'SHOP-SKU-OLD' }),
+                ),
+              ).toBe(true);
+              expect(
+                Schema.is(AppliedSourceSkuSchema)(yield* assignSourceSku(skus, { ...assignment, code: 'SHOP-SKU-1' })),
+              ).toBe(true);
+              expect(
+                Schema.is(AppliedSourceSkuSchema)(
+                  yield* assignSourceSku(skus, {
+                    ...assignment,
+                    code: 'SHOP-SKU-2',
+                    source: { ...source, recordId: 'literal-variant-a' },
+                    variantId: additionalVariantRef.resourceId,
+                  }),
+                ),
+              ).toBe(true);
+              const services = yield* catalogSourceProductPageForScope(transaction, scope);
+              const page = yield* readCatalogSourceProductPage({ ...source, limit: 100, offset: 0 }, services);
+              const wrongIssuer = yield* readCatalogSourceProductPage(
+                { ...source, issuerId: 'other-issuer', limit: 100, offset: 0 },
+                services,
+              );
+              expect(wrongIssuer).toEqual({ count: 0, items: [] });
+              expect(
+                yield* services.variantSkus({ ...source, issuerId: 'other-issuer', limit: 100, offset: 0 }, [
+                  sourced.product.productRef.resourceId,
+                ]),
+              ).toEqual([]);
+              return page;
+            }),
+          )
+          .pipe(Effect.provide(fixture.layer));
+        expect(
+          sourceSkuPage.items[0]?.variantSources.map(({ sku, source: variantSource, variantId: nativeId }) => ({
+            sku,
+            sourceRecordId: variantSource.recordId,
+            variantId: nativeId,
+          })),
+        ).toEqual([
+          { sku: 'SHOP-SKU-2', sourceRecordId: 'literal-variant-a', variantId: additionalVariantRef.resourceId },
+          { sku: 'SHOP-SKU-1', sourceRecordId: 'literal-variant-b', variantId: sourced.variantId },
+        ]);
 
         const otherIssuer = yield* create({
           ...sourcePayload,

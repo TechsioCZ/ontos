@@ -188,12 +188,6 @@ it.effect(
         },
         {
           companyScoped: false,
-          identity: 'integration',
-          purpose: 'commerce.inventory.import-source-assertion@1',
-          workloads: ['commerce.inventory.source-write'],
-        },
-        {
-          companyScoped: false,
           identity: 'executor',
           purpose: 'commerce.inventory.import-source-assertion@1',
           workloads: ['commerce.inventory.source-write'],

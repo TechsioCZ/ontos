@@ -13,7 +13,7 @@ import { GovernVariantAxesActionConflictProblemSchema } from '@app/catalog/api/g
 import { PriceGroupResultLookupResponseSchema } from '@app/price-group-catalog/apis/price-group-result-lookup';
 import { DefinePriceResultSchema } from '@app/pricing/actions/define-price';
 import { PriceSourceResultLookupResponseSchema } from '@app/pricing/apis/price-source-result-lookup';
-import { GatewayDelegatedContextRequestSchema } from '@app/shared-contracts';
+import { GatewayDelegatedContextRequestSchema, GatewayRegisteredRecoverySubjectSchema } from '@app/shared-contracts';
 import { NodeCrypto } from '@effect/platform-node';
 import {
   Array as EffectArray,
@@ -193,6 +193,7 @@ const parentState = {
   ...Schema.decodeUnknownSync(SymmyExecutionEffectStateSchema)({
     effect,
     outcome: { effectId, owner: 'commerce.catalog', status: 'accepted_change' },
+    ownerInvocationId: invocationId,
     ownerReceipt: {
       _tag: 'ProductCreated',
       actionInvocationId: invocationId,
@@ -3144,6 +3145,98 @@ describe('Symmy commands on the Product the same job creates', () => {
     }),
   );
 
+  it.effect(
+    'renames an ACTIVE Product display name at the current locale revision and makes a fresh resend a no-op',
+    () =>
+      Effect.gen(function* activeProductRename() {
+        const name = 'Vrut DIN 7997 A2 přejmenovaný';
+        const request = { ...productTextRequest, facts: { name }, locale: 'cs' };
+        const original = dependentEffect({ _tag: 'SetProductLocalizedFacts', payload: request }, productFactsOperation);
+        const activeParent = {
+          ...parentState,
+          ownerReceipt: Option.some(
+            Schema.decodeUnknownSync(SymmyCatalogPricingInventoryReceiptSchema.members[0])({
+              _tag: 'ProductCreated',
+              actionInvocationId: invocationId,
+              initialVariantRef: variantRef,
+              lifecycle: 'ACTIVE',
+              productRef,
+            }),
+          ),
+        };
+        let current: LocaleProjection = { name: 'Vrut DIN 7997 A2 původní', revision: currentSourceText.revision };
+        const h = harness(
+          false,
+          original,
+          productId,
+          priceGroupA,
+          false,
+          undefined,
+          undefined,
+          undefined,
+          priceGroupA,
+          undefined,
+          undefined,
+          () => current,
+        );
+        yield* h.provide(
+          Effect.gen(function* renameAndResend() {
+            const adapter = yield* h.adapter;
+            const input = { ...h.input, dependencies: [activeParent] };
+            expect((yield* adapter.execute(input)).status).toBe('accepted_change');
+            const [resolved] = h.resolvedEffects;
+            assert.isDefined(resolved);
+            expect(resolvedIntentOf(resolved)).toEqual({
+              payload: { ...request, expectedRevision: currentSourceText.revision, productRef },
+              tag: 'CatalogSetProductLocalizedFacts',
+            });
+            const write = h.requests.find((r) => r.url.includes('/actions/'));
+            assert.isDefined(write);
+            expect(new URL(write.url).pathname).toBe('/catalog-api/catalog/actions/set-product-localized-facts');
+            expect(yield* Effect.promise(() => write.clone().json())).toEqual({
+              ...request,
+              expectedRevision: currentSourceText.revision,
+              productRef,
+            });
+            current = { name, revision: currentSourceText.revision + 1 };
+            const resent = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+              ...original,
+              ref: {
+                ...original.ref,
+                effectId: '10000000-0000-4000-8000-0000000000dd',
+                occurrence: { ...original.ref.occurrence, occurrenceId: 'renamed-identical-resend' },
+              },
+            });
+            expect((yield* adapter.execute({ ...input, effect: resent })).status).toBe('accepted_no_change');
+            expect(resolvedIntentOf(h.resolvedEffects[1])).toEqual({
+              payload: { ...request, expectedRevision: currentSourceText.revision + 1, productRef },
+              tag: 'CatalogSetProductLocalizedFacts',
+            });
+            expect(resent.ref.occurrence.record).toEqual(original.ref.occurrence.record);
+            expect(h.requests.filter((r) => r.url.includes('/actions/'))).toHaveLength(1);
+            expect((yield* lookupLocales(h.requests)).filter((locale) => locale !== undefined)).toEqual([
+              'cs',
+              'cs',
+              'cs',
+              'cs',
+            ]);
+            const start = h.requests.length;
+            const proof = yield* originalProof({ ...input, effect: resolved });
+            expect(
+              yield* adapter.recover({ ...proof, canExecuteNewEffects: false, originalInvocationId: invocationId }),
+            ).toMatchObject({ outcome: { status: 'accepted_change' }, status: 'settled' });
+            expect(
+              h.requests
+                .slice(start)
+                .filter((r) => r.url.includes('/reads/'))
+                .map((r) => new URL(r.url).pathname),
+            ).toEqual(['/catalog-api/reads/set-product-localized-facts-recovery']);
+            expect(h.requests.filter((r) => r.url.includes('/actions/'))).toHaveLength(1);
+          }),
+        );
+      }),
+  );
+
   it.effect('resolves a Variant SKU to the Variant of the receipt and its own source record, then assigns it', () =>
     Effect.gen(function* resolvesSku() {
       const initial = yield* resolutionOf(skuEffectOf('DIN933-M8x40-A2'), [parentState]);
@@ -4037,7 +4130,274 @@ const readinessNameFixture = () => {
   return { acceptedPlan, dependencies, original };
 };
 
+const draftReplayFixture = Effect.fn('CpiAdapterFixture.draftReplay')(function* draftReplay() {
+  const currentCreateInvocationId = '10000000-0000-4000-8000-0000000000ee';
+  const request = {
+    classification: { kind: 'INDEPENDENT_PRODUCT' },
+    description: 'Nový popis z ABRY',
+    name: 'Přejmenovaný vrut z ABRY',
+    reason: 'Symmy product import',
+    sourceCorrelation: { ...sourceCorrelation, sourceOccurrenceId: 'draft-reimport-occurrence' },
+    variantId,
+  };
+  const create = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+    ...effect,
+    intent: { _tag: 'CatalogCreateProduct', payload: request },
+    ref: {
+      ...effect.ref,
+      occurrence: { ...effect.ref.occurrence, occurrenceId: request.sourceCorrelation.sourceOccurrenceId },
+    },
+  });
+  const { CatalogCreateProduct } = SymmyCatalogPricingInventoryIntentSchema.pipe(Schema.toTaggedUnion('_tag')).cases;
+  const native = Schema.decodeUnknownSync(CatalogCreateProduct)(create.intent);
+  const { payload: sourceProduct } = native;
+  const requestHash = yield* prepareSymmyCatalogPricingInventoryRequestHash(native, {
+    principalId: executorId,
+    tenantId,
+  });
+  const parent = {
+    ...Schema.decodeUnknownSync(SymmyExecutionEffectStateSchema)({
+      effect: create,
+      outcome: { effectId, originalStatus: 'accepted_change', owner: 'commerce.catalog', status: 'duplicate' },
+      ownerAuthContextRef: authContextRef,
+      ownerExecutorPrincipalId: executorId,
+      ownerInvocationId: currentCreateInvocationId,
+      ownerReceipt: {
+        _tag: 'ProductCreated',
+        actionInvocationId: invocationId,
+        initialVariantRef: variantRef,
+        productRef,
+        productRevision: 1,
+        variantRevision: 1,
+      },
+      ownerRequestHash: requestHash,
+      state: 'settled',
+      version: 1,
+    }),
+    itemKey: productParent.itemKey,
+  };
+  const plan = readinessCreatePlan();
+  const original = plan.items
+    .flatMap(({ effects }) => effects)
+    .find(({ ref }) => ref.operation.entrypointKey === 'commerce.catalog.govern-variant-axes');
+  assert.isDefined(original);
+  const acceptedPlan = Schema.decodeUnknownSync(SymmyPinnedJobPlanSchema)({
+    ...plan,
+    items: plan.items.map((item) => (item.itemKey === productParent.itemKey ? { ...item, effects: [create] } : item)),
+  });
+  const readOriginalActionInvocation: SymmyEffectAdapterInput['readOriginalActionInvocation'] = (query) =>
+    Effect.succeed(
+      query.actionKey === create.ref.operation.entrypointKey &&
+        query.idempotencyKey === create.ref.effectId &&
+        query.originalPrincipalId === executorId &&
+        query.requestHash === requestHash
+        ? Option.some({ actionInvocationId: currentCreateInvocationId, status: 'succeeded' })
+        : Option.none(),
+    );
+  return { acceptedPlan, currentCreateInvocationId, original, parent, readOriginalActionInvocation, sourceProduct };
+});
+
+const { CatalogReadinessAxes } = SymmyCatalogPricingInventoryIntentSchema.pipe(Schema.toTaggedUnion('_tag')).cases;
+const axesPath = '/catalog-api/catalog/actions/govern-variant-axes';
+const readDraftInvocation =
+  (
+    fixture: Effect.Success<ReturnType<typeof draftReplayFixture>>,
+    requests: readonly Request[],
+  ): SymmyEffectAdapterInput['readOriginalActionInvocation'] =>
+  (query) => {
+    if (query.actionKey !== fixture.original.ref.operation.entrypointKey) {
+      return fixture.readOriginalActionInvocation(query);
+    }
+    const sent = requests.find(
+      (request) =>
+        new URL(request.url).pathname === axesPath && request.headers.get('idempotency-key') === query.idempotencyKey,
+    );
+    if (
+      sent === undefined ||
+      query.idempotencyKey !== fixture.original.ref.effectId ||
+      query.originalPrincipalId !== executorId
+    ) {
+      return Effect.succeed(Option.none());
+    }
+    return Effect.gen(function* readAxesInvocation() {
+      const body = yield* Effect.promise(() => sent.clone().text());
+      const payload = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(CatalogReadinessAxes.fields.payload))(
+        body,
+      );
+      const axes = CatalogReadinessAxes.make({ payload });
+      const hash = yield* prepareSymmyCatalogPricingInventoryRequestHash(axes, { principalId: executorId, tenantId });
+      return hash === query.requestHash
+        ? Option.some({ actionInvocationId: '10000000-0000-4000-8000-0000000000ef', status: 'succeeded' })
+        : Option.none();
+    }).pipe(Effect.orDie);
+  };
+
 describe('Symmy Product readiness', () => {
+  it.effect('resumes a DRAFT reimport with original creation text and the fresh parent recovery authority', () =>
+    Effect.gen(function* resumesDraftWithOriginalWitness() {
+      const fixture = yield* draftReplayFixture();
+      for (const description of [undefined, 'Původní popis při založení']) {
+        const recoveredProduct = description === undefined ? result.product : { ...result.product, description };
+        const h = harness(
+          false,
+          fixture.original,
+          productId,
+          priceGroupA,
+          false,
+          undefined,
+          undefined,
+          undefined,
+          priceGroupA,
+          undefined,
+          { action: 'create-product', response: { ...result, initialVariantRevision: 1, product: recoveredProduct } },
+        );
+        yield* h.provide(
+          Effect.gen(function* replay() {
+            const adapter = yield* h.adapter;
+            expect(
+              (yield* adapter.execute({
+                ...h.input,
+                acceptedPlan: fixture.acceptedPlan,
+                dependencies: [fixture.parent],
+                readOriginalActionInvocation: readDraftInvocation(fixture, h.requests),
+              })).status,
+            ).toBe('accepted_change');
+            const [resolved] = h.resolvedEffects;
+            assert.isDefined(resolved);
+            const { description: _description, name: _name, ...identity } = fixture.sourceProduct;
+            const originalText = { ...identity, name: result.product.name };
+            const sourceProduct = description === undefined ? originalText : { ...originalText, description };
+            const pinned = yield* Schema.decodeUnknownEffect(CatalogReadinessAxes)(resolved.intent);
+            expect(pinned.payload).toMatchObject({ expectedAxisRevision: 0, productRef });
+            expect(pinned.payload.sourceProduct).toEqual(sourceProduct);
+            const writes = h.requests.filter((request) => request.url.includes('/actions/'));
+            expect(writes).toHaveLength(1);
+            const [write] = writes;
+            assert.isDefined(write);
+            expect(new URL(write.url).pathname).toBe(axesPath);
+            expect(yield* Effect.promise(() => write.clone().json())).toEqual(pinned.payload);
+            const recoveries = h.requests.filter((request) => request.url.includes('/reads/create-product-recovery'));
+            expect(recoveries.length).toBeGreaterThan(0);
+            for (const recovery of recoveries) {
+              expect(yield* Effect.promise(() => recovery.clone().json())).toEqual({
+                invocationId: fixture.currentCreateInvocationId,
+              });
+            }
+            const exchanges = yield* gatewayRequestsFor(h.requests);
+            const recoverySubjects = exchanges
+              .map(({ subject }) => subject)
+              .filter(Schema.is(GatewayRegisteredRecoverySubjectSchema));
+            expect(recoverySubjects).toHaveLength(recoveries.length);
+            expect(recoverySubjects).toEqual(
+              recoveries.map(() =>
+                expect.objectContaining({
+                  declarationKey: 'commerce.catalog.create-product-recovery.read',
+                  originalActionKey: 'commerce.catalog.create-product',
+                  originalIdempotencyKey: fixture.parent.effect.ref.effectId,
+                  originalPrincipalId: executorId,
+                  originalRequestHash: Option.getOrThrow(fixture.parent.ownerRequestHash ?? Option.none()),
+                }),
+              ),
+            );
+          }),
+        );
+      }
+    }),
+  );
+
+  it.effect('refuses DRAFT creation-witness recovery for a foreign invocation, Product, Variant or source', () =>
+    Effect.gen(function* rejectsForeignDraftWitness() {
+      const fixture = yield* draftReplayFixture();
+      const otherId = '10000000-0000-4000-8000-0000000000ff';
+      const originalResult = { ...result, initialVariantRevision: 1 };
+      for (const recovered of [
+        { ...originalResult, businessOriginalCreateInvocationId: otherId },
+        { ...originalResult, product: { ...result.product, productRef: { ...productRef, resourceId: otherId } } },
+        { ...originalResult, variantId: otherId },
+        { ...originalResult, initialVariantRevision: 2 },
+      ]) {
+        const h = harness(
+          false,
+          fixture.original,
+          productId,
+          priceGroupA,
+          false,
+          undefined,
+          undefined,
+          undefined,
+          priceGroupA,
+          undefined,
+          { action: 'create-product', response: recovered },
+        );
+        yield* h.provide(
+          Effect.gen(function* rejectsRecoveredResult() {
+            const adapter = yield* h.adapter;
+            expect(
+              Exit.isFailure(
+                yield* Effect.exit(
+                  adapter.execute({
+                    ...h.input,
+                    acceptedPlan: fixture.acceptedPlan,
+                    dependencies: [fixture.parent],
+                    readOriginalActionInvocation: fixture.readOriginalActionInvocation,
+                  }),
+                ),
+              ),
+            ).toBe(true);
+            expect(h.requests.filter((request) => request.url.includes('/actions/'))).toEqual([]);
+            expect(h.resolvedEffects).toEqual([]);
+          }),
+        );
+      }
+      const { CatalogCreateProduct } = SymmyCatalogPricingInventoryIntentSchema.pipe(
+        Schema.toTaggedUnion('_tag'),
+      ).cases;
+      const create = Schema.decodeUnknownSync(CatalogCreateProduct)(fixture.parent.effect.intent);
+      const wrongSource = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+        ...fixture.parent.effect,
+        intent: {
+          ...create,
+          payload: {
+            ...create.payload,
+            sourceCorrelation: { ...fixture.sourceProduct.sourceCorrelation, recordId: 'foreign-source-record' },
+          },
+        },
+        ref: {
+          ...fixture.parent.effect.ref,
+          occurrence: {
+            ...fixture.parent.effect.ref.occurrence,
+            record: { ...fixture.parent.effect.ref.occurrence.record, sourceRecordId: 'foreign-source-record' },
+          },
+        },
+      });
+      for (const parent of [
+        { ...fixture.parent, effect: wrongSource },
+        { ...fixture.parent, ownerAuthContextRef: Option.none() },
+        { ...fixture.parent, ownerInvocationId: Option.none() },
+        { ...fixture.parent, ownerRequestHash: Option.none() },
+      ]) {
+        const h = harness(false, fixture.original);
+        yield* h.provide(
+          Effect.gen(function* rejectsParentEvidence() {
+            const adapter = yield* h.adapter;
+            const exit = yield* Effect.exit(
+              adapter.execute({
+                ...h.input,
+                acceptedPlan: fixture.acceptedPlan,
+                dependencies: [parent],
+                readOriginalActionInvocation: fixture.readOriginalActionInvocation,
+              }),
+            );
+            expect(Exit.isFailure(exit)).toBe(true);
+            expect(h.requests.filter((request) => request.url.includes('/actions/'))).toEqual([]);
+            expect(h.requests.some((request) => request.url.includes('/reads/create-product-recovery'))).toBe(false);
+            expect(h.resolvedEffects).toEqual([]);
+          }),
+        );
+      }
+    }),
+  );
+
   for (const code of GovernVariantAxesActionConflictProblemSchema.fields.code.literals) {
     it.effect(`preserves the native axes conflict and records only its finite code: ${code}`, () => {
       const acceptedPlan = readinessCreatePlan();

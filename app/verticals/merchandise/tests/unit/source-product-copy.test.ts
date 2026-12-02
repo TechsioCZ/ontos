@@ -98,6 +98,40 @@ it.effect('creates the source product once and preserves the state on an identic
   }),
 );
 
+it.effect('updates a source-owned display name without changing identity, price or stock and replays unchanged', () =>
+  Effect.gen(function* renameSourceProduct() {
+    // The source-copy boundary supplies the current Czech localized name, not Catalog's immutable creation name.
+    const initial = { ...source, name: 'Vrut DIN 7997 A2 4 × 20' };
+    const created = yield* apply(empty, initial, 'initial-czech-name');
+    const [before] = created.state.products;
+    expect(before?.name).toBe(initial.name);
+    const renamed = {
+      ...initial,
+      name: 'Vrut zápustný DIN 7997 A2 4 × 20',
+      sourceUpdatedAt: '2026-11-21T10:00:00Z',
+    };
+    const updated = yield* apply(created.state, renamed, 'updated-czech-name', changedTime);
+    expect(updated.sourceUpsert?.outcome).toBe('UPDATED');
+    expect(updated.state.products).toHaveLength(1);
+    const [after] = updated.state.products;
+    expect(after?.name).toBe(renamed.name);
+    expect(after?.id).toBe(before?.id);
+    expect(after?.slug).toBe(before?.slug);
+    expect(after?.sku).toBe(before?.sku);
+    expect(after?.catalogProductId).toBe(source.catalogProductId);
+    expect(after?.catalogVariantId).toBe(source.variants[0].catalogVariantId);
+    expect(after?.createdAt).toEqual(before?.createdAt);
+    expect(after?.updatedAt).toEqual(changedTime);
+    expect(after?.currentPriceMinor).toBe(before?.currentPriceMinor);
+    expect(after?.priceHistory).toBe(before?.priceHistory);
+    expect(updated.state.movements).toBe(created.state.movements);
+    expect(updated.state.orders).toBe(created.state.orders);
+    const replay = yield* apply(updated.state, renamed, 'repeated-czech-name', newerTime);
+    expect(replay.sourceUpsert?.outcome).toBe('UNCHANGED');
+    expect(replay.state).toBe(updated.state);
+  }),
+);
+
 it.effect('updates the source price and records only the difference in on-hand', () =>
   Effect.gen(function* changeSourceFigures() {
     const created = yield* apply(empty, source, 'first');
@@ -186,6 +220,126 @@ it.effect('links the SKU holder while preserving its staff title and category', 
     expect(product?.catalogVariantId).toBe('catalog-variant-1');
     expect(linked.state.movements.map(({ delta }) => delta)).toEqual([7]);
   }),
+);
+
+it.effect('preserves staff-authored names on an existing SKU link when the localized source name changes', () =>
+  Effect.gen(function* preserveLinkedStaffName() {
+    const native = yield* apply(empty, nativeProduct, 'native');
+    const linked = yield* apply(native.state, { ...source, name: 'Vrut DIN 7997 A2' }, 'initial-source-link');
+    const renamed = {
+      ...source,
+      name: 'Vrut zápustný DIN 7997 A2',
+      sourceUpdatedAt: '2026-11-21T10:00:00Z',
+    };
+    const updated = yield* apply(linked.state, renamed, 'renamed-linked-source', changedTime);
+    expect(updated.sourceUpsert?.outcome).toBe('UNCHANGED');
+    expect(updated.state).toBe(linked.state);
+    const [product] = updated.state.products;
+    expect(product?.id).toBe('native');
+    expect(product?.name).toBe(nativeProduct.name);
+    expect(product?.category).toBe(nativeProduct.category);
+    expect(product?.catalogProductId).toBe(source.catalogProductId);
+    expect(product?.catalogVariantId).toBe(source.variants[0].catalogVariantId);
+    expect(product?.currentPriceMinor).toBe(10_000);
+    expect(updated.state.movements).toBe(linked.state.movements);
+    const replay = yield* apply(updated.state, renamed, 'repeat-renamed-linked-source', newerTime);
+    expect(replay.sourceUpsert?.outcome).toBe('UNCHANGED');
+    expect(replay.state).toBe(updated.state);
+  }),
+);
+
+it.effect(
+  'preserves the DIN2642 native parent and all four existing item references while linking their own canonical variants',
+  () =>
+    Effect.gen(function* linkExistingNativeVariants() {
+      const items = [
+        { id: 'item-33637', priceMinor: 43_608, sku: '3f264228050000054' },
+        { id: 'item-33356', priceMinor: 44_571, sku: '3f264228050000603' },
+        { id: 'item-32733', priceMinor: 50_768, sku: '3f264228065000761' },
+        { id: 'item-32996', priceMinor: 60_499, sku: '3f264228080000889' },
+      ];
+      const created = yield* apply(
+        empty,
+        {
+          ...nativeProduct,
+          sku: '3f264228',
+          variants: items.map((item) => ({ ...item, attributes: '', name: item.sku })),
+        },
+        'product-32729',
+      );
+      const stocked = yield* Effect.reduce(
+        items,
+        () => created.state,
+        (state, item, index) =>
+          apply(
+            state,
+            {
+              _tag: 'RecordStockMovement',
+              delta: 1,
+              productId: 'product-32729',
+              reason: 'RECEIPT',
+              variantId: item.id,
+            },
+            `item-opening-${String(index)}`,
+          ).pipe(Effect.map((result) => result.state)),
+      );
+      const order = yield* apply(
+        stocked,
+        {
+          _tag: 'CreateOrder',
+          id: 'existing-variant-order',
+          lines: items.map(({ id }) => ({ productId: 'product-32729', quantity: 1, variantId: id })),
+          partyId: 'party-1',
+        },
+        'existing-variant-order',
+      );
+      const command = {
+        ...source,
+        erpCode: '3f264228',
+        variants: items.map((item, index) => ({
+          catalogVariantId: `catalog-variant-${String(index)}`,
+          priceNetMinor: 2000 + index,
+          sku: item.sku,
+          stockOnHand: index + 1,
+        })),
+      };
+      const linked = yield* apply(order.state, command, 'link-native-container', changedTime);
+      expect(linked.sourceUpsert?.outcome).toBe('UPDATED');
+      expect(linked.state.products).toHaveLength(1);
+      const [parent] = linked.state.products;
+      expect(parent?.id).toBe('product-32729');
+      expect(parent?.catalogProductId).toBe(source.catalogProductId);
+      expect(parent?.catalogVariantId).toBeUndefined();
+      expect(parent?.currentPriceMinor).toBe(nativeProduct.priceMinor);
+      expect(
+        parent?.variants?.map(({ catalogVariantId, id, priceMinor, sku }) => ({
+          catalogVariantId,
+          id,
+          priceMinor,
+          sku,
+        })),
+      ).toEqual(
+        items.map((item, index) => ({
+          catalogVariantId: `catalog-variant-${String(index)}`,
+          id: item.id,
+          priceMinor: 2000 + index,
+          sku: item.sku,
+        })),
+      );
+      expect(linked.state.orders).toBe(order.state.orders);
+      expect(
+        linked.state.orders[0]?.lines.map(({ productId, unitPriceMinor, variantId }) => ({
+          productId,
+          unitPriceMinor,
+          variantId,
+        })),
+      ).toEqual(
+        items.map((item) => ({ productId: 'product-32729', unitPriceMinor: item.priceMinor, variantId: item.id })),
+      );
+      const replay = yield* apply(linked.state, command, 'replay-native-container', newerTime);
+      expect(replay.sourceUpsert?.outcome).toBe('UNCHANGED');
+      expect(replay.state).toBe(linked.state);
+    }),
 );
 
 it.effect('retires the imported row and restores it when the source becomes active again', () =>

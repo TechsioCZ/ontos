@@ -7,7 +7,7 @@ import { mapUpdateSavedAddressActionProblem } from '../../update-saved-address-a
 import {
   CUSTOMER_ADDRESS_BOOK_CONFLICT_STATUS,
   CustomerOwnAddressBookConflictProblemSchema,
-} from '../../../shared/portal-auth/session-api.ts';
+} from '../../../shared/portal-auth/session-problems.ts';
 import type { CustomerOwnAddressBookCommand } from '../../../shared/portal-auth/session-api.ts';
 import { addSavedAddressAction } from '../../../src/actions/add-saved-address.action.ts';
 import { removeSavedAddressAction } from '../../../src/actions/remove-saved-address.action.ts';

@@ -2,7 +2,7 @@
 import type { OperationalScope } from '@app/core-runtime';
 import { and, eq, gt, isNull, lte, or, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
-import { DateTime, Effect } from 'effect';
+import { DateTime, Effect, Option } from 'effect';
 import type {
   OrganizationRecordFactsRequest,
   OrganizationRecordFactsResponse,
@@ -22,6 +22,10 @@ import {
 } from '../db/schema.ts';
 import type { PartyTransaction } from '../db/types.ts';
 import { requirePartyClientSourceEnrollment } from './party-client-source-evidence.service.ts';
+import {
+  organizationSourceNameProof,
+  resolveOrganizationSourceName,
+} from './organization-source-name-ownership.service.ts';
 
 const unavailable = (cause?: unknown) =>
   Object.assign(
@@ -201,6 +205,32 @@ const customerFactsFromSnapshot = (
   return { outcome: 'CURRENT_ORGANIZATION_CUSTOMER', ...customerFacts, sourceCitation };
 };
 
+const currentPartyFacts = Effect.fn('OrganizationRecordFacts.currentParty')(function* currentParty(
+  transaction: Pick<PartyTransaction, 'select'>,
+  input: Extract<OrganizationRecordFactsRequest, { target: 'PARTY' }>,
+  facts: OrganizationMetadata,
+  sourceCitation: OrganizationSourceCitation,
+): Effect.fn.Return<OrganizationRecordFactsResponse, PartyPersistenceUnavailableError> {
+  if (input.includeSourceNameOwnership !== true) {
+    return { outcome: 'CURRENT_ORGANIZATION', ...facts, sourceCitation };
+  }
+  if (input.sourceRecord === undefined || sourceCitation === null) {
+    return yield* unavailable();
+  }
+  const snapshot = yield* resolveOrganizationSourceName(
+    transaction,
+    facts.partyRef.tenantId,
+    facts.partyRef.resourceId,
+    input.sourceRecord,
+    false,
+  );
+  if (Option.isSome(snapshot) && snapshot.value.partyRevision !== facts.partyRevision) {
+    return yield* unavailable();
+  }
+  const sourceNameOwnership = yield* organizationSourceNameProof(snapshot, input.sourceRecord);
+  return { outcome: 'CURRENT_ORGANIZATION', ...facts, sourceCitation, sourceNameOwnership };
+});
+
 /** General organization facts are classification evidence only. No Privacy callback, identifier lookup or write lock. */
 export const readOrganizationRecordFacts = Effect.fn('OrganizationRecordFacts.read')(function* readFacts(
   transaction: Pick<PartyTransaction, 'select'>,
@@ -307,7 +337,7 @@ export const readOrganizationRecordFacts = Effect.fn('OrganizationRecordFacts.re
     typeRecordedAt: row.typeRecordedAt.toISOString(),
   };
   if (input.target === 'PARTY') {
-    return { outcome: 'CURRENT_ORGANIZATION', ...facts, sourceCitation };
+    return yield* currentPartyFacts(transaction, input, facts, sourceCitation);
   }
   return customerFactsFromSnapshot(input, scope, row, facts, sourceCitation);
 });

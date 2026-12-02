@@ -19,6 +19,7 @@ import { CounterpartyRoleHistoryApi } from './apis/counterparty-role-history.ts'
 import { CreateCrmClientPartyActionApi } from './apis/create-crm-client-party-action.ts';
 import { CrmClientIntakeReviewApi } from './apis/crm-client-intake-review.ts';
 import { CustomerListApi } from './apis/customer-list.ts';
+import { CustomerProfileExportApi } from './apis/customer-profile-export.ts';
 import { DuplicateCandidateDetailApi } from './apis/duplicate-candidate-detail.ts';
 import { DuplicateCandidateListApi } from './apis/duplicate-candidate-list.ts';
 import { EnrollRetailCustomerActionApi } from './apis/enroll-retail-customer-action.ts';
@@ -640,6 +641,7 @@ export const partyRegistryApi = HttpApi.make('PartyRegistryApi')
   .addHttpApi(CreateCrmClientPartyActionApi)
   .addHttpApi(CrmClientIntakeReviewApi)
   .addHttpApi(CustomerListApi)
+  .addHttpApi(CustomerProfileExportApi)
   .addHttpApi(DuplicateCandidateDetailApi)
   .addHttpApi(DuplicateCandidateListApi)
   .addHttpApi(EnrollRetailCustomerActionApi)

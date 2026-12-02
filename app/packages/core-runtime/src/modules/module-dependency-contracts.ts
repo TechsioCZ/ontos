@@ -84,6 +84,8 @@ export const OntosOperationWorkloadCarrierSchema = Schema.Struct({
 export const OntosOperationContractSchema = Schema.Struct({
   apiKey: OntosModuleIdSchema,
   entrypoint: ModuleEntrypointSchema,
+  /** Receiver workloads explicitly offered for integration registration, not registered-workload call authority. */
+  integrationWorkloads: Schema.optionalKey(Schema.NonEmptyArray(WorkloadKeySchema).check(Schema.isUnique())),
   operationKey: OntosOperationKeySchema,
   schemaVersion: exactVersion,
   workloadCarrier: Schema.optionalKey(OntosOperationWorkloadCarrierSchema),
@@ -312,6 +314,14 @@ export const moduleDependencyDeclarationsIssue = (input: {
     return 'public operation contracts contain duplicate or conflicting operation bindings';
   }
   for (const claim of claims) {
+    if (
+      claim.integrationWorkloads !== undefined &&
+      (claim.entrypoint.access !== 'read' ||
+        claim.entrypoint.authorization.kind !== 'protected' ||
+        claim.workloadCarrier !== undefined)
+    ) {
+      return 'Separate integration enrollment requires a protected Read without a registered-workload call carrier';
+    }
     if (
       claim.entrypoint.moduleKey !== input.moduleId ||
       !owns(input.moduleId, claim.entrypoint.entrypointKey) ||

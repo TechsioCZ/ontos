@@ -67,7 +67,8 @@ export type SymmyExecutorGrant =
 /**
  * What the executor still needs for a route's workloads. A workload no system Principal holds is bound to the executor
  * (registered for the company where a call runs there); the executor's own binding not registered for the company is
- * registered. A workload held by two system Principals, or by another one, is left to the route checks, which refuse it.
+ * registered. Another receiver's existing binding is retained, never reassigned to the worker. Ambiguous holders or
+ * a missing company registration on that independent receiver are left to the route checks to refuse.
  */
 export const planSymmyExecutorGrants = (input: {
   readonly executorPrincipalId: string;
