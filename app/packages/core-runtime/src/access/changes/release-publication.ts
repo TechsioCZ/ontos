@@ -6,9 +6,9 @@ import type { AccessCatalogReleaseError } from '../catalog/errors.ts';
 import { buildAccessCatalogRelease, catalogReleaseDigest, catalogReleaseId } from '../catalog/release.ts';
 import { stableUuid } from '../catalog/stable-id.ts';
 import { ModuleKeySchema } from '../ids.ts';
-import type { CatalogSnapshotId } from '../ids.ts';
+import type { CatalogSnapshotId, RoleId } from '../ids.ts';
 import type { AccessChangeItem, CatalogSnapshot } from '../model.ts';
-import { diffCatalogSnapshots } from './catalog-diff.ts';
+import { diffCatalogSnapshots, lineageParents } from './catalog-diff.ts';
 import type { CatalogChangeDraft } from './catalog-diff.ts';
 import { blueprintChangeItems, changeItemIdentityKey, planChangeItems } from './items.ts';
 import type { AccessChangesStoreError } from './persistence/errors/index.ts';
@@ -34,9 +34,11 @@ export interface PublishAccessReleaseInput {
   /** Every module the promoted build declares. */
   readonly modules: readonly AccessCatalogModule[];
   /**
-   * What to do when the declarations equal a superseded release, which a run from an older build also
-   * produces: `refuse` (the default) fails, `keep` leaves the current release in place and only records
-   * the items still owed, and `publish` rolls forward to that content as a new successor.
+   * What to do with a build that is not a plain successor. `refuse` (the default) fails when the
+   * declarations equal a superseded release, which a run from an older build also produces. `keep`
+   * leaves the current release in place, and only records the items still owed, for a build that does not
+   * declare everything the current release does or that equals a superseded release. `publish` rolls
+   * forward to equal content as a new successor.
    */
   readonly superseded?: 'keep' | 'publish' | 'refuse';
 }
@@ -59,6 +61,16 @@ const changesRefusal = (error: { readonly code: string; readonly reason: string 
 /** The instant of a successor: now, and never at or before the release it succeeds. */
 const successorInstant = (millis: number, current: CatalogSnapshot): Date =>
   DateTime.toDateUtc(DateTime.makeUnsafe(Math.max(millis, current.publishedAt.getTime() + 1)));
+
+/**
+ * Whether a build still declares every capability of a release, directly or as the named successor of
+ * a rename or split. A build that does not may be an older one, or may have retired something; only a
+ * person's explicit run publishes that.
+ */
+const declaresEverythingOf = (current: CatalogSnapshot, built: CatalogSnapshot): boolean => {
+  const covered = new Set<string>([...built.entries.map(({ key }) => key), ...built.entries.flatMap(lineageParents)]);
+  return current.entries.every(({ key }) => covered.has(key));
+};
 
 /** The successor the build calls for, or why there is none. */
 const planSuccessor = Effect.fn('AccessReleasePublication.planSuccessor')(function* planSuccessorEffect(
@@ -83,6 +95,11 @@ const planSuccessor = Effect.fn('AccessReleasePublication.planSuccessor')(functi
   if (catalogReleaseDigest(current.entries) === content) {
     return { outcome: 'unchanged' } as const;
   }
+  // The migrator keeps what is released unless the build only adds to it, so a rollback to an older
+  // build can never take a capability away.
+  if (input.superseded === 'keep' && !declaresEverythingOf(current, built.success)) {
+    return { outcome: 'kept_current' } as const;
+  }
   const superseded = releases.some((release) => catalogReleaseDigest(release.entries) === content);
   if (superseded && input.superseded !== 'publish') {
     return input.superseded === 'keep'
@@ -105,13 +122,39 @@ const planSuccessor = Effect.fn('AccessReleasePublication.planSuccessor')(functi
 interface TenantItemsRequest {
   readonly previous: CatalogSnapshot;
   readonly release: CatalogSnapshot;
+  readonly releasesById: ReadonlyMap<string, CatalogSnapshot>;
   readonly tenant: AccessReleaseTenant;
   readonly tenantId: string;
 }
 
+/**
+ * The roles that still hold every capability the release they started on named, as far as this release
+ * still declares it. A role narrowed since, or created empty, is not among them whatever it is called.
+ */
+const wholeCatalogRoles = (
+  tenant: AccessReleaseTenant,
+  release: CatalogSnapshot,
+  releasesById: ReadonlyMap<string, CatalogSnapshot>,
+): ReadonlySet<RoleId> => {
+  const declared = new Set(release.entries.map(({ key }) => key));
+  return new Set(
+    tenant.roles.flatMap(({ revision, role }) => {
+      const first = tenant.revisions
+        .filter(({ roleId }) => roleId === role.id)
+        .toSorted((left, right) => left.revision - right.revision)
+        .at(0);
+      const started = first === undefined ? undefined : releasesById.get(first.catalogSnapshotId);
+      const keys = (started?.entries ?? []).flatMap(({ key }) => (declared.has(key) ? [key] : []));
+      const held = new Set(revision.cells.map(({ capabilityKey }) => capabilityKey));
+      return keys.length > 0 && keys.every((key) => held.has(key)) ? [role.id] : [];
+    }),
+  );
+};
+
 const itemsOfRelease = Effect.fn('AccessReleasePublication.itemsOfRelease')(function* itemsOfReleaseEffect({
   previous,
   release,
+  releasesById,
   tenant,
   tenantId,
 }: TenantItemsRequest): Effect.fn.Return<readonly AccessChangeItem[], AccessCatalogReleaseError> {
@@ -124,6 +167,7 @@ const itemsOfRelease = Effect.fn('AccessReleasePublication.itemsOfRelease')(func
     drafts: diff.success.filter(installed),
     entries: release.entries,
     roles: tenant.roles,
+    wholeCatalogRoleIds: wholeCatalogRoles(tenant, release, releasesById),
   });
   if (Result.isFailure(blueprints)) {
     return yield* changesRefusal(blueprints.failure);
@@ -157,6 +201,7 @@ const recordTenantItems = Effect.fn('AccessReleasePublication.recordTenantItems'
 ) {
   const publication = yield* AccessReleasePublicationStore;
   const order = new Map<string, number>(releases.map(({ id }, index) => [id, index]));
+  const releasesById = new Map(releases.map((release) => [release.id, release]));
   // A tenant without a role holds no configuration to change; its bootstrap pins the current release.
   const started = Math.min(
     releases.length,
@@ -164,7 +209,7 @@ const recordTenantItems = Effect.fn('AccessReleasePublication.recordTenantItems'
   );
   const steps = releases.slice(started + 1).flatMap((release, offset) => {
     const previous = releases[started + offset];
-    return previous === undefined ? [] : [{ previous, release, tenant, tenantId }];
+    return previous === undefined ? [] : [{ previous, release, releasesById, tenant, tenantId }];
   });
   const items = yield* Effect.forEach(steps, itemsOfRelease, { concurrency: 1 });
   return yield* publication.recordItems(tenantId, items.flat()).pipe(Effect.mapError(storeRefusal));

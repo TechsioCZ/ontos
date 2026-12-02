@@ -897,28 +897,40 @@ const makeIntentLoaderOver = (transactions: AccessTransactions): TenantIntentLoa
       .from(accessRoleRevisions)
       .where(eq(accessRoleRevisions.tenantId, tenantId));
     if (pinned.length === 0) {
-      return { catalogEntries: [], retainedCatalogEntries: [] };
+      return { catalogEntries: [], releaseCatalogEntries: [], retainedCatalogEntries: [] };
     }
     const [releases, rows] = yield* readReleaseRows(
       transaction,
       pinned.map(({ catalogSnapshotId }) => catalogSnapshotId),
     );
-    const newest = new Set(newestEntryByKey(rows, releases));
-    const [catalogEntries, earlier] = yield* Effect.all(
-      [decodeCatalogRows([...newest]), decodeCatalogRows(rows.filter((row) => !newest.has(row)))],
-      { concurrency: 1 },
-    );
-    // The same declaration repeats across releases; one copy of each distinct meaning is enough.
-    const seen = new Set(catalogReleaseLines(catalogEntries));
-    const retainedCatalogEntries = earlier.filter((entry) => {
-      const [line] = catalogReleaseLines([entry]);
-      if (line === undefined || seen.has(line)) {
-        return false;
-      }
-      seen.add(line);
-      return true;
+    const decoded = yield* decodeCatalogRows(rows);
+    const paired = rows.flatMap((row, index) => {
+      const entry = decoded[index];
+      return entry === undefined ? [] : [{ entry, row }];
     });
-    return { catalogEntries, retainedCatalogEntries };
+    const newest = new Set(newestEntryByKey(rows, releases));
+    const catalogEntries: (typeof decoded)[number][] = [];
+    const retainedCatalogEntries: (typeof decoded)[number][] = [];
+    const byRelease = new Map<string, (typeof decoded)[number][]>();
+    // The same declaration repeats across releases; one copy of each distinct meaning is enough.
+    const seen = new Set<string>();
+    for (const { entry, row } of paired) {
+      byRelease.set(row.catalogSnapshotId, [...(byRelease.get(row.catalogSnapshotId) ?? []), entry]);
+      if (newest.has(row)) {
+        catalogEntries.push(entry);
+        continue;
+      }
+      const [line] = catalogReleaseLines([entry]);
+      if (line !== undefined && !seen.has(line)) {
+        seen.add(line);
+        retainedCatalogEntries.push(entry);
+      }
+    }
+    const releaseCatalogEntries = pinned.map(({ catalogSnapshotId }) => ({
+      catalogSnapshotId,
+      entries: byRelease.get(catalogSnapshotId) ?? [],
+    }));
+    return { catalogEntries, releaseCatalogEntries, retainedCatalogEntries };
   });
 
   /** One candidate with its raw identifiers decoded into the branded ones a decision carries. */

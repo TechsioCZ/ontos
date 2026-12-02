@@ -395,18 +395,20 @@ const grantedCells = (request: UndoRequest, operations: readonly UndoOperation[]
   return granted;
 };
 
-const touchedRoles = (request: UndoRequest, operations: readonly UndoOperation[]): readonly Role[] => {
-  const roles: Role[] = [];
-  const seen = new Set<RoleId>();
-  for (const { remove, restore, roleId } of operations) {
-    const touched = remove.length > 0 || restore.length > 0;
+/**
+ * The roles a decision to undo is answerable for: every role the adoption wrote and every role the item
+ * suggested, whether or not this undo changes a cell there. An undo that only acknowledges still ends
+ * the item for good, so it needs the authority the adoption needed.
+ */
+const answerableRoles = (request: UndoRequest, operations: readonly UndoOperation[]): readonly Role[] => {
+  const roleIds = new Set<RoleId>([
+    ...operations.map(({ roleId }) => roleId),
+    ...request.selections.flatMap(({ item }) => item.suggestedRoleIds),
+  ]);
+  return [...roleIds].toSorted(compareText).flatMap((roleId) => {
     const role = findRole(request.roles, roleId);
-    if (touched && role !== undefined && !seen.has(roleId)) {
-      seen.add(roleId);
-      roles.push(role.role);
-    }
-  }
-  return roles;
+    return role === undefined ? [] : [role.role];
+  });
 };
 
 const revisionIdsForItem = (
@@ -506,14 +508,19 @@ export const planUndo = (request: UndoRequest): Result.Result<UndoPlan, AccessCh
     affectedHolderPrincipals: previewPrincipals(preview),
     at: request.decidedAt,
     authority: request.authority,
-    capabilityKeys: uniqueCells(ordered.flatMap(({ restore }) => restore)).map(({ capabilityKey }) => capabilityKey),
+    capabilityKeys: [
+      ...new Set<CapabilityKey>([
+        ...request.selections.map(({ item }) => item.capabilityKey),
+        ...uniqueCells(ordered.flatMap(({ restore }) => restore)).map(({ capabilityKey }) => capabilityKey),
+      ]),
+    ],
     grantedCells: grantedCells(request, ordered),
     grantorIntent: {
       assignments: request.assignments,
       membership: request.membership,
       revisions: request.roles.map(({ revision }) => revision),
     },
-    roles: touchedRoles(request, ordered),
+    roles: answerableRoles(request, ordered),
     tenantId: request.tenantId,
   });
   if (authorityProblem !== undefined) {

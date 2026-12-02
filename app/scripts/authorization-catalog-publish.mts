@@ -22,8 +22,9 @@ import { readAccessCatalogArtifact } from './authorization-catalog-artifact.mts'
  * interrupted run and changes nothing else. No request can publish a release.
  *
  * Declarations that equal a superseded release are refused. `--keep-superseded` keeps the current
- * release instead, which the migrator passes so an application rollback is never blocked and never
- * takes capabilities back; `--republish-superseded` rolls forward to that content on purpose.
+ * release whenever the build does not declare everything the current release declares (an older build,
+ * or one without a released module or capability), so an application rollback is never blocked and the
+ * migrator never records a removal; `--republish-superseded` rolls forward to that content on purpose.
  */
 
 class AccessCatalogPublishError extends Schema.TaggedError<AccessCatalogPublishError>()('AccessCatalogPublishError', {

@@ -3,7 +3,6 @@ import { expect, it } from 'effect-rstest';
 import { diffCatalogSnapshots } from '../../src/access/changes/catalog-diff.ts';
 import { itemDecisionFactsOf } from '../../src/access/changes/commands.ts';
 import { suggestRoleIds } from '../../src/access/changes/items.ts';
-import { RoleTemplateKeySchema } from '../../src/access/ids.ts';
 import type { RoleWithRevision } from '../../src/access/changes/role-edits.ts';
 import type { CatalogSnapshotEntry } from '../../src/access/model.ts';
 
@@ -13,10 +12,8 @@ import {
   ROLE,
   cell,
   changeItem,
-  decodeWith,
   entry,
   fixedId,
-  roleRevision,
   roleState,
   snapshot,
   succeeded,
@@ -99,23 +96,14 @@ it('carries a rename with exactly the grant the role still holds', () => {
   expect(carried.addedCells.map(({ cell: added }) => [added.capabilityKey, added.mode])).toEqual([[KEY, 'run']]);
 });
 
-const fullAccess = (): RoleWithRevision => {
-  const held = roleState({ cells: [], revisionId: fixedId(41), roleId: OTHER_ROLE });
-  return {
-    ...held,
-    revision: {
-      ...roleRevision({ id: fixedId(41), roleId: OTHER_ROLE }),
-      provenance: 'template',
-      templateKey: decodeWith('template key', RoleTemplateKeySchema, 'full_access'),
-    },
-  };
-};
-
-it('suggests Full access for every new capability and keeps row suggestions inside the module', () => {
+it('suggests a new capability to the roles that hold the whole catalog and to its own editor row only', () => {
   const added = entry({ group: 'parties', key: KEY });
   const foreign = entry({ group: 'parties', key: 'other.party.view', moduleKey: 'other' });
   const [draft] = succeeded(diffCatalogSnapshots(snapshot([foreign], 1), snapshot([foreign, added], 2)));
   const entries = new Map([added, foreign].map((value) => [value.key, value]));
-  const roles = [roleState({ cells: [cell(foreign.key)], roleId: ROLE }), fullAccess()];
-  expect(draft && suggestRoleIds(draft, roles, entries)).toEqual([OTHER_ROLE]);
+  const emptyRole = roleState({ cells: [], revisionId: fixedId(41), roleId: OTHER_ROLE });
+  const roles = [roleState({ cells: [cell(foreign.key)], roleId: ROLE }), emptyRole];
+  // Another module's row is no row of this module, and a role is not "full" by its name.
+  expect(draft && suggestRoleIds(draft, roles, entries)).toEqual([]);
+  expect(draft && suggestRoleIds(draft, roles, entries, new Set([emptyRole.role.id]))).toEqual([emptyRole.role.id]);
 });

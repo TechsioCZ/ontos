@@ -181,6 +181,32 @@ type CatalogEntries = ReadonlyMap<string, CatalogEntryProjectionIntent>;
 /** The earlier declarations of a capability that carried-over cells may still rest on. */
 type RetainedEntries = ReadonlyMap<string, readonly CatalogEntryProjectionIntent[]>;
 
+/**
+ * What the tenant's roles were saved against. A role revision is validated against the release it pins
+ * (O1), so another role saved against a later release never changes how this one is read; the newest
+ * entry per key only answers for a capability no release names for the revision, and for intent that
+ * carries no per-release entries.
+ */
+interface Declarations {
+  readonly newest: CatalogEntries;
+  readonly releases: ReadonlyMap<string, CatalogEntries>;
+  readonly retained: RetainedEntries;
+}
+
+/** The declaration of one capability that applies to one role revision. */
+const declarationFor = (
+  declarations: Declarations,
+  revision: RoleRevision,
+  capabilityKey: string,
+): CatalogEntryProjectionIntent | undefined => {
+  const pinned = declarations.releases.get(revision.catalogSnapshotId);
+  const earlier = declarations.retained.get(capabilityKey)?.[0];
+  // A carried cell the pinned release no longer names stays valid under the declaration it was saved with.
+  return pinned === undefined
+    ? (declarations.newest.get(capabilityKey) ?? earlier)
+    : (pinned.get(capabilityKey) ?? earlier ?? declarations.newest.get(capabilityKey));
+};
+
 /** The owning module of a capability, as the pinned catalog entry declares it (O27). */
 const owningModuleOf = (entries: CatalogEntries, capabilityKey: string): string | undefined =>
   entries.get(capabilityKey)?.moduleKey;
@@ -385,18 +411,18 @@ const declarationViolations = (
  * Every cell a revision grants is checked against a released catalog entry (guarantee 2, O1, O27): an
  * unknown or unpublished capability is never projected, a mode no declaration has is never granted, a
  * selector no declaration supports is never widened into one it does, and a money limit only rides a
- * capability that declares an amount input. The newest entry the tenant's roles pin answers first. A
- * later release that narrows or retires a capability changes no grant by itself, so a cell a role
- * carried over from an earlier release it was saved against stays what that release declared.
+ * capability that declares an amount input. The release the revision pins answers first. A later
+ * release that narrows or retires a capability changes no grant by itself, so a cell a role carried
+ * over from an earlier release it was saved against stays what that release declared.
  */
 const validateCellDeclaration = (
   cell: Cell,
-  entries: CatalogEntries,
-  retained: RetainedEntries,
+  revision: RoleRevision,
+  declarations: Declarations,
   fail: Failure,
 ): void => {
-  const current = entries.get(cell.capabilityKey);
-  const declared = [...(current === undefined ? [] : [current]), ...(retained.get(cell.capabilityKey) ?? [])];
+  const own = declarationFor(declarations, revision, cell.capabilityKey);
+  const declared = [...(own === undefined ? [] : [own]), ...(declarations.retained.get(cell.capabilityKey) ?? [])];
   const [newest] = declared;
   if (newest === undefined) {
     fail('access_projection_unknown_capability', `${cell.capabilityKey} is not a catalog entry of the pinned snapshot`);
@@ -424,8 +450,7 @@ const validateCellDeclaration = (
 const resolvePinnedRevisions = (
   intent: ScopeProjectionIntent,
   activeAssignments: ScopeProjectionIntent['assignments'],
-  entries: CatalogEntries,
-  retained: RetainedEntries,
+  declarations: Declarations,
   fail: Failure,
 ): ReadonlyMap<string, RoleRevision> => {
   const revisionById = new Map<string, RoleRevision>(
@@ -463,7 +488,7 @@ const resolvePinnedRevisions = (
         );
       }
       for (const cell of revision.cells) {
-        validateCellDeclaration(cell, entries, retained, fail);
+        validateCellDeclaration(cell, revision, declarations, fail);
       }
     }
   }
@@ -506,15 +531,16 @@ const cellOutsideFrozenCeiling = (
 const validateDelegatedCells = (
   roleId: RoleId,
   revisionByRole: ReadonlyMap<string, RoleRevision>,
-  entries: CatalogEntries,
+  declarations: Declarations,
   delegation: ScopeProjectionIntent['delegations'][number],
   limits: NonNullable<ScopeProjectionIntent['assignments'][number]['delegated']>,
   fail: Failure,
 ): void => {
   const frozenKeys = new Set<string>(limits.capabilityKeys);
   const frozenCeiling = limits.amountCeiling;
-  for (const cell of revisionByRole.get(roleId)?.cells ?? []) {
-    const entry = entries.get(cell.capabilityKey);
+  const revision = revisionByRole.get(roleId);
+  for (const cell of revision?.cells ?? []) {
+    const entry = revision === undefined ? undefined : declarationFor(declarations, revision, cell.capabilityKey);
     if (!frozenKeys.has(cell.capabilityKey)) {
       fail(
         'access_projection_delegation_containment',
@@ -572,7 +598,7 @@ const validateDelegatedAssignment = (
   assignment: ScopeProjectionIntent['assignments'][number],
   liveDelegations: ReadonlyMap<string, ScopeProjectionIntent['delegations'][number]>,
   revisionByRole: ReadonlyMap<string, RoleRevision>,
-  entries: CatalogEntries,
+  declarations: Declarations,
   fail: Failure,
 ): void => {
   const limits = assignment.delegated;
@@ -587,7 +613,7 @@ const validateDelegatedAssignment = (
   if (!validateDelegationEnvelope(assignment, delegation, limits, fail)) {
     return;
   }
-  validateDelegatedCells(assignment.roleId, revisionByRole, entries, delegation, limits, fail);
+  validateDelegatedCells(assignment.roleId, revisionByRole, declarations, delegation, limits, fail);
 };
 
 const scopeRelationships = (
@@ -795,7 +821,7 @@ const connectionCeilingsOf = (
 const validateAgentRunCells = (
   activeAssignments: ScopeProjectionIntent['assignments'],
   revisionByRole: ReadonlyMap<string, RoleRevision>,
-  entries: CatalogEntries,
+  declarations: Declarations,
   fail: Failure,
 ): void => {
   const agentHeldRoles = new Set<string>(
@@ -804,11 +830,12 @@ const validateAgentRunCells = (
       .map((assignment) => assignment.roleId),
   );
   for (const roleId of agentHeldRoles) {
-    for (const cell of revisionByRole.get(roleId)?.cells ?? []) {
-      if (cell.mode !== 'run') {
+    const revision = revisionByRole.get(roleId);
+    for (const cell of revision?.cells ?? []) {
+      if (cell.mode !== 'run' || revision === undefined) {
         continue;
       }
-      const risk = entries.get(cell.capabilityKey)?.risk;
+      const risk = declarationFor(declarations, revision, cell.capabilityKey)?.risk;
       if (risk === undefined) {
         fail(
           'access_projection_agent_sensitive_run',
@@ -834,8 +861,7 @@ const planScopeUnit = (
   tenantObject: string,
   intent: ScopeProjectionIntent,
   legalEntityObjects: ReadonlyMap<string, string>,
-  entries: CatalogEntries,
-  retained: RetainedEntries,
+  declarations: Declarations,
   violations: AccessProjectionError[],
 ): PlannedScope => {
   const scopeId = intent.scope.id;
@@ -847,7 +873,7 @@ const planScopeUnit = (
   const legalEntityObject = validateScopeIdentity(tenantId, intent, legalEntityObjects, fail);
   validateScopeMembership(tenantId, scopeId, intent, fail);
   const activeAssignments = intent.assignments.filter((assignment) => assignment.status === 'active');
-  const revisionByRole = resolvePinnedRevisions(intent, activeAssignments, entries, retained, fail);
+  const revisionByRole = resolvePinnedRevisions(intent, activeAssignments, declarations, fail);
   const revisionById = new Map<string, RoleRevision>(
     intent.roleRevisions.map((revision): [string, RoleRevision] => [revision.id, revision]),
   );
@@ -859,10 +885,10 @@ const planScopeUnit = (
     ]),
   );
   for (const assignment of activeAssignments) {
-    validateDelegatedAssignment(assignment, liveDelegationsById, revisionByRole, entries, fail);
+    validateDelegatedAssignment(assignment, liveDelegationsById, revisionByRole, declarations, fail);
   }
   const moduleKeys = new Set<string>();
-  validateAgentRunCells(activeAssignments, revisionByRole, entries, fail);
+  validateAgentRunCells(activeAssignments, revisionByRole, declarations, fail);
 
   for (const installation of intent.installations) {
     if (moduleKeys.has(installation.moduleKey)) {
@@ -876,7 +902,15 @@ const planScopeUnit = (
     ...delegationRelationships(tenantId, scopeId, scopeObject, liveDelegations),
     ...assignmentRelationships(tenantId, scopeId, scopeObject, activeAssignments, revisionById),
     ...grantRelationships(tenantId, scopeId, revisionByRole),
-    ...capabilityRelationships(tenantId, scopeId, scopeObject, moduleKeys, entries, liveDelegations, revisionByRole),
+    ...capabilityRelationships(
+      tenantId,
+      scopeId,
+      scopeObject,
+      moduleKeys,
+      declarations.newest,
+      liveDelegations,
+      revisionByRole,
+    ),
   ];
   return {
     connections: connectionCeilingsOf(tenantId, scopeId, intent.connections),
@@ -934,6 +968,13 @@ export const planAccessProjection = (
     for (const entry of tenant.retainedCatalogEntries ?? []) {
       retained.set(entry.key, [...(retained.get(entry.key) ?? []), entry]);
     }
+    const releases = new Map<string, CatalogEntries>(
+      (tenant.releaseCatalogEntries ?? []).map((release) => [
+        release.catalogSnapshotId,
+        new Map(release.entries.map((entry): [string, CatalogEntryProjectionIntent] => [entry.key, entry])),
+      ]),
+    );
+    const declarations: Declarations = { newest: entries, releases, retained };
     const failTenant: Failure = (code, reason) => {
       violations.push(new AccessProjectionError({ code, reason, unit: projectionUnitLabel(`tenant:${tenantObject}`) }));
     };
@@ -972,15 +1013,7 @@ export const planAccessProjection = (
       }
       seenScopes.add(scopeId);
       fences.push({ scopeId, tenantId });
-      const planned = planScopeUnit(
-        tenantId,
-        tenantObject,
-        scopeIntent,
-        legalEntityObjects,
-        entries,
-        retained,
-        violations,
-      );
+      const planned = planScopeUnit(tenantId, tenantObject, scopeIntent, legalEntityObjects, declarations, violations);
       units.push(...planned.relationshipUnits);
       connectionCeilings.push(...planned.connections);
     }

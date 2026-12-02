@@ -47,6 +47,7 @@ import {
   assignment,
   catalogEntry,
   cell,
+  catalogSnapshotId,
   ceiling,
   connection,
   declaredPrincipal,
@@ -607,4 +608,73 @@ it('keeps a cell a role carried over from an earlier release, and nothing no rel
   expect(failureCodes({ roleRevisions: [carried] }, { catalogEntries: moved.catalogEntries })).toContain(
     'access_projection_cell_outside_declaration',
   );
+});
+
+it('reads each role revision against the release it pins, so another role saved later changes nothing for it', () => {
+  const older = SNAPSHOT;
+  const newer = catalogSnapshotId(71);
+  // The newer release raised the capability to sensitive; the agent's role was saved against the older one.
+  const routine = [partyEntry(CAP_PAY), partyEntry(CAP_NOTE)];
+  const raised = [partyEntry(CAP_PAY, 'sensitive'), partyEntry(CAP_NOTE)];
+  const agentRevision = revision({ cells: [cell({ capabilityKey: CAP_PAY, mode: 'run' })] });
+  const otherRevision = revision({
+    catalogSnapshotId: newer,
+    cells: [cell({ capabilityKey: CAP_NOTE, mode: 'run' })],
+    id: NEXT_REVISION,
+    roleId: OTHER_ROLE,
+  });
+  const scope = {
+    assignments: [
+      assignment({ holder: agentHolder(AGENT) }),
+      assignment({ incarnationId: SECOND_ASSIGNMENT, roleId: OTHER_ROLE, roleRevisionId: NEXT_REVISION }),
+    ],
+    roleRevisions: [agentRevision, otherRevision],
+  };
+  const tenant = {
+    catalogEntries: raised,
+    releaseCatalogEntries: [
+      { catalogSnapshotId: older, entries: routine },
+      { catalogSnapshotId: newer, entries: raised },
+    ],
+  };
+  expect(failureCodes(scope, tenant)).toEqual([]);
+  // Saved against the newer release, the same cell is the sensitive run an agent may not hold.
+  expect(
+    failureCodes({ ...scope, roleRevisions: [{ ...agentRevision, catalogSnapshotId: newer }, otherRevision] }, tenant),
+  ).toContain('access_projection_agent_sensitive_run');
+});
+
+it('bounds a delegated holder by the release its role was saved against', () => {
+  const newer = catalogSnapshotId(71);
+  const money = { ...partyEntry(CAP_PAY), amountInput: 'payload.amountMinor' };
+  const delegatedScope = {
+    ...delegatedTo({ amountCeiling: ceiling(1000), capabilityKeys: [CAP_PAY] }),
+    roleRevisions: [revision({ cells: [cell({ capabilityKey: CAP_PAY, mode: 'run' })] })],
+  };
+  const tenant = {
+    // A later release gave the capability an amount input; this role never saw it.
+    catalogEntries: [money],
+    releaseCatalogEntries: [
+      { catalogSnapshotId: SNAPSHOT, entries: [partyEntry(CAP_PAY)] },
+      { catalogSnapshotId: newer, entries: [money] },
+    ],
+  };
+  expect(failureCodes(delegatedScope, tenant)).toEqual([]);
+});
+
+it('keeps a cell valid when the release its role pins no longer names the capability', () => {
+  const newer = catalogSnapshotId(71);
+  const scope = {
+    assignments: [assignment({})],
+    roleRevisions: [revision({ catalogSnapshotId: newer, cells: [cell({ capabilityKey: CAP_PAY, mode: 'run' })] })],
+  };
+  // The newer release dropped the capability; only the older release still declares it.
+  const tenant = {
+    catalogEntries: [partyEntry(CAP_PAY)],
+    releaseCatalogEntries: [
+      { catalogSnapshotId: SNAPSHOT, entries: [partyEntry(CAP_PAY)] },
+      { catalogSnapshotId: newer, entries: [partyEntry(CAP_NOTE)] },
+    ],
+  };
+  expect(failureCodes(scope, tenant)).toEqual([]);
 });

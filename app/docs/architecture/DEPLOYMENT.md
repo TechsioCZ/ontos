@@ -379,7 +379,7 @@ A later build's declarations reach existing Tenants only through a published rel
 
 - A release that needs no migration and no verification does not deploy the migrator. Run `mise exec -- pnpm authorization:catalog:publish` against that environment as a release step.
 - The command is idempotent. An interrupted run is repaired by running it again, which also records items for a module a Tenant installed since.
-- There is no release rollback. The migrator passes `--keep-superseded`, so promoting an older build keeps the current release. To roll forward to content that equals an earlier release, run the command with `--republish-superseded`. Without either flag it refuses.
+- There is no release rollback. The migrator passes `--keep-superseded`: a build that does not declare everything the current release declares (an older build, or one without a module or capability that was released) keeps the current release, whatever it equals, and a build that declares all of it and more is published as the next release. So a migrator run never publishes a removal. A removal, and a roll forward to content that equals an earlier release, is an operator run of the command: without a flag it refuses content that equals an earlier release and publishes any other; `--republish-superseded` publishes the earlier content as a new release. Each Tenant then reviews the removal in Novinky.
 
 ### Stage accounts bootstrap
 

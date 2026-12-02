@@ -1,8 +1,10 @@
-import { Result } from 'effect';
+import { Effect, Result } from 'effect';
 
 import type { TenantProjectionIntent } from '../compiler/intent.ts';
 import { planAccessProjection } from '../compiler/plan.ts';
 import type { CatalogSnapshot } from '../model.ts';
+import type { AccessChangesError } from './errors.ts';
+import { accessChangesError } from './errors.ts';
 import type { RoleCellEdit } from './role-edits.ts';
 
 /*
@@ -30,6 +32,10 @@ export const projectionIssueOf = (input: {
   const prospective: TenantProjectionIntent = {
     ...intent,
     catalogEntries: [...catalog.entries, ...intent.catalogEntries.filter(({ key }) => !released.has(key))],
+    releaseCatalogEntries: [
+      ...(intent.releaseCatalogEntries ?? []).filter(({ catalogSnapshotId }) => catalogSnapshotId !== catalog.id),
+      { catalogSnapshotId: catalog.id, entries: catalog.entries },
+    ],
     retainedCatalogEntries: [
       ...(intent.retainedCatalogEntries ?? []),
       ...intent.catalogEntries.filter(({ key }) => released.has(key)),
@@ -51,4 +57,16 @@ export const projectionIssueOf = (input: {
   const existing = new Set(violationsOf(intent));
   const introduced = violationsOf(prospective).filter((violation) => !existing.has(violation));
   return introduced.length === 0 ? undefined : introduced.join('; ');
+};
+
+/** Refuses a decision whose revisions the compiler would refuse, before any of them is written. */
+export const requireProjectable = (
+  catalog: CatalogSnapshot,
+  edits: readonly RoleCellEdit[],
+  intent: TenantProjectionIntent,
+): Effect.Effect<void, AccessChangesError> => {
+  const issue = edits.length === 0 ? undefined : projectionIssueOf({ catalog, edits, intent });
+  return issue === undefined
+    ? Effect.void
+    : Effect.fail(accessChangesError('access_changes_projection_refused', issue));
 };

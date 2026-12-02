@@ -42,6 +42,7 @@ import { compareText } from './compare.ts';
 import type { AccessChangesError } from './errors.ts';
 import { accessChangesError } from './errors.ts';
 import { AccessChangesStore } from './persistence/store.ts';
+import { requireProjectable } from './prospective-projection.ts';
 import type { AffectedHolder } from './preview.ts';
 import { AffectedHolderSchema, isActiveAssignment, isAgentHolder } from './preview.ts';
 import type { RoleCellEdit, RoleWithRevision } from './role-edits.ts';
@@ -693,6 +694,12 @@ export const writeRoleRevision = Effect.fn('RoleRevision.writeRoleRevision')(fun
   });
   if (authorityProblem !== undefined) {
     return yield* authorityProblem;
+  }
+  // The save pins the newest release, so the compiler is asked about the intent it would leave before
+  // anything is written: a tenant is never left unable to reconcile by a role edit.
+  const pinnedRelease = Option.getOrUndefined(release);
+  if (pinnedRelease !== undefined) {
+    yield* requireProjectable(pinnedRelease, [request.edit], intent);
   }
   // An edit only a delegation authorizes was checked against the role's holders as they stood; the
   // store re-checks them under the role's lock so an assignment made meanwhile is never reached.

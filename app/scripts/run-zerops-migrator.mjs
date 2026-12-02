@@ -310,8 +310,8 @@ const main = (requirementsPath, verifyOnly) =>
         );
       }
       // The promoted build's access catalog is published only once every selected schema is committed and
-      // verified (#1553). It grants nothing, a rerun changes nothing, and a rollback to an older build
-      // keeps the current release.
+      // verified (#1553). It grants nothing, a rerun changes nothing, and a build that does not declare
+      // everything the current release declares keeps the current release, so it never records a removal.
       yield* runAppScript('scripts/authorization-catalog-publish.mts', ['--keep-superseded']);
       yield* Effect.logInfo('Application migration verification complete', {
         nativeTargets: after.nativeTargets,

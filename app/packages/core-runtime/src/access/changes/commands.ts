@@ -54,13 +54,13 @@ import type { AccessChangesStoreService, AccessChangesState } from './persistenc
 import { AccessChangesStore } from './persistence/store.ts';
 import type { AccessPreviewFingerprint, AdoptionPreview, AdoptionPreviewItem, AffectedHolder } from './preview.ts';
 import { AccessPreviewFingerprintSchema, isActiveAssignment, previewAdoption } from './preview.ts';
-import type { RoleCellEdit, RoleWithRevision } from './role-edits.ts';
+import type { RoleWithRevision } from './role-edits.ts';
 import { cellsOfCapability, findRole } from './role-edits.ts';
 import type { AdoptionTarget } from './targets.ts';
 import { targetIssue, targetsCells } from './targets.ts';
 import type { UndoSelection, UndoSkip } from './undo.ts';
 import { laterRevocationsOf, planUndo } from './undo.ts';
-import { projectionIssueOf } from './prospective-projection.ts';
+import { requireProjectable } from './prospective-projection.ts';
 
 /*
  * The one administration seam of the Novinky area: what an administrator is shown, and the three
@@ -803,18 +803,6 @@ const releaseMissing = () =>
     'access_changes_command_release_missing',
     'No release has been published yet, so there is nothing to adopt',
   );
-
-/** Refuses a decision whose revisions the compiler would refuse, before any of them is written. */
-const requireProjectable = (
-  catalog: CatalogSnapshot,
-  edits: readonly RoleCellEdit[],
-  intent: TenantProjectionIntent,
-): Effect.Effect<void, AccessChangesError> => {
-  const issue = edits.length === 0 ? undefined : projectionIssueOf({ catalog, edits, intent });
-  return issue === undefined
-    ? Effect.void
-    : Effect.fail(accessChangesError('access_changes_projection_refused', issue));
-};
 
 const authorityAbsent = () =>
   accessChangesCommandError(

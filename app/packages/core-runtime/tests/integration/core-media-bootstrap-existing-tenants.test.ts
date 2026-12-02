@@ -20,12 +20,14 @@ import type { AccessReleasePublicationStore } from '../../src/access/changes/per
 import { AccessChangesStore } from '../../src/access/changes/persistence/store.ts';
 import { publishAccessCatalogRelease } from '../../src/access/changes/release-publication.ts';
 import { planRoleCellEdit } from '../../src/access/changes/role-edits.ts';
+import { writeRoleCreation, writeRoleRevision } from '../../src/access/changes/role-revision.ts';
 import { AccessPeopleStore, AccessPeopleStoreLive } from '../../src/access/intent/people-store.ts';
 import type { Cell } from '../../src/access/model.ts';
 import { AccessCatalogSnapshotWriterLive } from '../../src/access/intent/catalog-snapshot-writer.ts';
 import { AccessMembershipStoreLive } from '../../src/access/intent/memberships.ts';
 import { AccessProjectionWriter, AccessProjectionWriterLive } from '../../src/access/intent/projection-writer.ts';
 import { TenantIntentLoaderLive } from '../../src/access/intent/tenant-intent-loader.ts';
+import type { TenantIntentLoader } from '../../src/access/intent/tenant-intent-loader.ts';
 import { AccessWriteJournalStoreLive } from '../../src/access/lifecycle/persistence/journal-store.ts';
 import { TenantAccessBootstrapLive } from '../../src/access/bootstrap/bootstrap-tenant-access.ts';
 import {
@@ -38,10 +40,13 @@ import { DecisionCheck } from '../../src/access/decision/engine.ts';
 import { makeSpiceDbDecisionCheckPort } from '../../src/access/decision/spicedb-check-port.ts';
 import { spiceDbTransport } from '#spicedb-transport';
 import {
+  CapabilityKeySchema,
   CatalogSnapshotIdSchema,
   ModuleKeySchema,
   RecordKeySchema,
+  RoleIdSchema,
   RoleRevisionIdSchema,
+  TenantIdSchema,
 } from '../../src/access/ids.ts';
 import { withOptional } from '../../src/access/decision/optional.ts';
 import type { ModuleKey, RecordKey } from '../../src/access/ids.ts';
@@ -64,6 +69,7 @@ import { ONTOS_SPICEDB_SCHEMA } from '../../src/permissions/schema.ts';
 import { reconcileStageContextBootstraps } from '../../src/install/stage-context-bootstrap.ts';
 import type { StageTenantBootstrap } from '../../src/install/stage-context-bootstrap.ts';
 import { createTemplateDatabase, replacedDatabase } from '../support/access-scenarios/database.ts';
+import { insertMembership, insertRoleWithCells, tenantScopeIdOf } from '../support/access-scenarios/scenario.ts';
 import { makeTestDatabaseFromClient, makeTestPgClient } from '../support/database.ts';
 
 /*
@@ -231,7 +237,8 @@ type StageServices =
   | AccessChangesStore
   | AccessPeopleStore
   | AccessProjectionWriter
-  | AccessReleasePublicationStore;
+  | AccessReleasePublicationStore
+  | TenantIntentLoader;
 
 interface Stage {
   readonly admin: PgClient.PgClient;
@@ -950,6 +957,204 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
           const forked = yield* Effect.flip(store.publishCatalog({ expectedCurrentId: first.id, snapshot: first }));
           expect(forked.code).toBe('access_changes_catalog_conflict');
           return yield* Effect.void;
+        }),
+      ),
+    { timeout: 120_000 },
+  );
+
+  suite.effect(
+    'keeps every role savable and the tenant reconcilable when a release changes what an agent role holds',
+    () =>
+      withStage((stage) =>
+        Effect.gen(function* agentRoleAfterRelease() {
+          const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          const tenantId = TenantIdSchema.make(tenant.tenantId);
+          const scopeId = yield* tenantScopeIdOf(stage.admin, tenantId);
+          const store = yield* storeOf(stage);
+          const first = Option.getOrThrow(yield* store.loadPublishedCatalog());
+          const agent = yield* stage.uuid;
+          const agentRoleId = yield* stage.uuid;
+          // An agent holds the routine action `run`, in a role of its own pinned to the first release.
+          yield* stage.admin
+            .unsafe(
+              `insert into core.principals (principal_id, tenant_id, kind, display_name, status)
+                 values ('${agent}', '${tenantId}', 'agent', 'Agent', 'active')`,
+            )
+            .pipe(Effect.orDie);
+          yield* insertRoleWithCells(stage.admin, tenantId, {
+            capabilityKeys: [TAG_CHANGE],
+            catalogSnapshotId: first.id,
+            createdBy: tenant.owner,
+            roleId: agentRoleId,
+            roleRevisionId: yield* stage.uuid,
+            scopeId,
+          });
+          yield* insertMembership(stage.admin, tenantId, {
+            agentId: agent,
+            kind: 'member',
+            recordedBy: tenant.owner,
+            scopeId,
+            validFrom: "'epoch'::timestamptz",
+          });
+          // The suite's clock starts at the epoch, so the assignment is valid from there, as the bootstrap's own are.
+          const agentRevision = (yield* store.loadTenantChanges(tenant.scope)).roles.find(
+            ({ role }) => role.id === agentRoleId,
+          )?.revision.id;
+          yield* stage.admin
+            .unsafe(
+              `insert into core.access_assignments
+                 (incarnation_id, tenant_id, scope_id, agent_id, role_id, role_revision_id, status, assigned_by,
+                  valid_from)
+               values ('${yield* stage.uuid}', '${tenantId}', '${scopeId}', '${agent}', '${agentRoleId}',
+                       '${agentRevision}', 'active', '${tenant.owner}', 'epoch'::timestamptz)`,
+            )
+            .pipe(Effect.orDie);
+          expect((yield* stage.project(tenant.scope)).verified).toBe(true);
+
+          // The next release raises that action to sensitive. The agent's role was saved against the first
+          // release, so the tenant still reconciles.
+          const raised = composition([
+            shellRead,
+            partyRead,
+            partyChange,
+            declared(TAG_CHANGE, { modes: ['run', 'propose'], risk: 'sensitive' }),
+          ]);
+          expect((yield* publish(stage, raised)).outcome).toBe('published');
+          expect((yield* stage.project(tenant.scope)).verified).toBe(true);
+          const release = Option.getOrThrow(yield* store.loadPublishedCatalog());
+
+          // Saving another role pins the newest release and must neither fail nor strand the tenant.
+          const loaded = yield* store.loadTenantChanges(tenant.scope);
+          const fullAccess = loaded.roles.find(({ role }) => role.id !== agentRoleId);
+          if (fullAccess === undefined) {
+            return yield* Effect.die(new Error('The tenant has no full access role'));
+          }
+          const edit = planRoleCellEdit(
+            fullAccess,
+            [],
+            fullAccess.revision.cells.filter(({ capabilityKey }) => capabilityKey === PARTY_READ),
+            yield* stage.uuid,
+          );
+          if (edit === undefined) {
+            return yield* Effect.die(new Error('The edit changes nothing'));
+          }
+          yield* stage.run(
+            writeRoleRevision({
+              catalogSnapshotId: release.id,
+              decidedAt: yield* DateTime.nowAsDate,
+              edit: { ...edit, targetRevisionId: RoleRevisionIdSchema.make(edit.targetRevisionId) },
+              scope: tenant.scope,
+            }),
+          );
+          expect((yield* stage.project(tenant.scope)).verified).toBe(true);
+
+          // A new role from the newest release leaves it reconcilable too.
+          yield* stage.run(
+            writeRoleCreation({
+              catalogSnapshotId: release.id,
+              cells: [{ capabilityKey: CapabilityKeySchema.make(PARTY_READ), mode: 'run', selector: { _tag: 'all' } }],
+              decidedAt: yield* DateTime.nowAsDate,
+              name: 'Reader',
+              scope: tenant.scope,
+              targetRevisionId: RoleRevisionIdSchema.make(yield* stage.uuid),
+              targetRoleId: RoleIdSchema.make(yield* stage.uuid),
+            }),
+          );
+          expect((yield* stage.project(tenant.scope)).verified).toBe(true);
+
+          // An edit that would leave the tenant unable to reconcile is refused before anything is written.
+          const agentRole = (yield* store.loadTenantChanges(tenant.scope)).roles.find(
+            ({ role }) => role.id === agentRoleId,
+          );
+          if (agentRole === undefined) {
+            return yield* Effect.die(new Error('The agent role is gone'));
+          }
+          const widening = planRoleCellEdit(
+            agentRole,
+            [{ capabilityKey: CapabilityKeySchema.make(PARTY_CHANGE), mode: 'run', selector: { _tag: 'all' } }],
+            [],
+            yield* stage.uuid,
+          );
+          if (widening === undefined) {
+            return yield* Effect.die(new Error('The edit changes nothing'));
+          }
+          const refused = yield* Effect.flip(
+            stage.run(
+              writeRoleRevision({
+                catalogSnapshotId: release.id,
+                decidedAt: yield* DateTime.nowAsDate,
+                edit: { ...widening, targetRevisionId: RoleRevisionIdSchema.make(widening.targetRevisionId) },
+                scope: tenant.scope,
+              }),
+            ),
+          );
+          expect(refused.code).toBe('access_changes_projection_refused');
+          expect(
+            (yield* store.loadTenantChanges(tenant.scope)).roles.find(({ role }) => role.id === agentRoleId)?.revision
+              .id,
+          ).toBe(agentRole.revision.id);
+          expect((yield* stage.project(tenant.scope)).verified).toBe(true);
+          return yield* Effect.void;
+        }),
+      ),
+    { timeout: 120_000 },
+  );
+
+  suite.effect(
+    'keeps the current release for any build that does not declare all of it',
+    () =>
+      withStage((stage) =>
+        Effect.gen(function* keepCurrentRelease() {
+          const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          // A second tenant installs the second module, so a release names it.
+          yield* bootstrapTenant(stage, composition([shellRead, ruleRead]), { moduleKey: ASSORTMENT, offset: 100 });
+          const current = composition([shellRead, partyRead, partyChange, tagChange, noteAdd, ruleRead]);
+          const published = yield* publish(stage, current);
+          expect(published.outcome).toBe('published');
+
+          // An older build that lacks a module, and one that lacks released capabilities, equal no earlier release.
+          for (const older of [
+            composition([shellRead, partyRead, partyChange, tagChange, noteAdd]),
+            composition([shellRead, partyRead, partyChange]),
+          ]) {
+            const kept = yield* publish(stage, older, 'keep');
+            expect([kept.outcome, kept.catalogSnapshotId, kept.recordedItems]).toEqual([
+              'kept_current',
+              published.catalogSnapshotId,
+              0,
+            ]);
+          }
+          expect(
+            (yield* viewOf(stage, tenant)).items.map(({ capabilityKey, kind }) => `${capabilityKey} ${kind}`),
+          ).toEqual([`${NOTE_ADD} new`]);
+
+          // A build that declares all of it and more is a roll forward, with or without the flag.
+          const forward = yield* publish(
+            stage,
+            composition([shellRead, partyRead, partyChange, tagChange, noteAdd, ruleRead, partyExport]),
+            'keep',
+          );
+          expect(forward.outcome).toBe('published');
+        }),
+      ),
+    { timeout: 120_000 },
+  );
+
+  suite.effect(
+    'suggests a new capability only to roles that still hold the whole catalog or follow its editor row',
+    () =>
+      withStage((stage) =>
+        Effect.gen(function* suggestedRoles() {
+          const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          // The one role carries the "Plný přístup" template key, then a person narrows it to Core's own read.
+          yield* editRole(stage, tenant, (cell) => cell.capabilityKey.startsWith('party.registry.'));
+          const narrowed = yield* fullAccessRole(stage, tenant);
+          expect(held(narrowed.revision.cells)).toEqual([`${SHELL_READ} run`]);
+          expect(
+            (yield* publish(stage, composition([shellRead, partyRead, partyChange, tagChange, noteAdd]))).outcome,
+          ).toBe('published');
+          // Not by its template key: the role holds nothing of the module's editor row any more.
+          expect(itemOf(yield* viewOf(stage, tenant), NOTE_ADD, 'new').suggestedRoleIds).toEqual([]);
         }),
       ),
     { timeout: 120_000 },
