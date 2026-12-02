@@ -11,10 +11,10 @@ import type {
   StorefrontChannelRequestContext,
   StorefrontOwnerDelegation,
 } from '@app/commerce-storefront-api-contracts/channel-request';
-import { Config, Effect, Redacted, Schema } from 'effect';
+import { Effect, Redacted, Schema } from 'effect';
 
 import { callStorefrontOwner } from './channel-gateway.ts';
-import { ChannelRouteLimitsSchema } from './channel-routes.ts';
+import { channelRouteLimits } from './channel-routes.ts';
 import type { ChannelRouteKey } from './channel-routes.ts';
 import {
   mapAssortmentReadFailure,
@@ -42,11 +42,9 @@ export const ownerRequest = <A, I>(channel: StorefrontChannelRequestContext, sch
     Effect.catchTag('SchemaError', () => channel.refuse({ code: 'PRODUCT_DATA_UNAVAILABLE' })),
   );
 
-const routeLimits = Config.schema(Schema.fromJsonString(ChannelRouteLimitsSchema), 'ONTOS_STOREFRONT_ROUTE_LIMITS');
-
 /** Optional work ends with a quarter of the route's deadline to spare, counted from the start of the request. */
 export const finishByOf = (routeKey: ChannelRouteKey, startedAtMillis: number) =>
-  routeLimits.pipe(Effect.map((limits) => startedAtMillis + (limits[routeKey].deadlineMillis * 3) / 4));
+  channelRouteLimits(routeKey).pipe(Effect.map(({ deadlineMillis }) => startedAtMillis + (deadlineMillis * 3) / 4));
 
 export const readVisibleProduct = Effect.fn('StorefrontProduct.readVisible')(function* readVisible(
   channel: StorefrontChannelRequestContext,

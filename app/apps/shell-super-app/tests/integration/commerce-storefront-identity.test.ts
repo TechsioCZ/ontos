@@ -321,7 +321,7 @@ const protectedRequests = (world: World, bearer: string, shopper: Shopper) => {
 
 /**
  * Every protected read and change answers the same refusal, no profile data, and nothing is changed. The public routes
- * refuse the presented session too: the request never continues as an anonymous visitor's.
+ * ignore the presented session: they answer as they do to a visitor who presents none.
  */
 const refusesTheSession = Effect.fn(function* refusesTheSession(
   world: World,
@@ -343,8 +343,12 @@ const refusesTheSession = Effect.fn(function* refusesTheSession(
   }
   yield* expectProblem(world, yield* requests.change(cookie), ...input.change);
   for (const path of ['context', 'products?locale=en']) {
-    const answer = yield* world.storefrontCall({ bearer, cookie, path });
-    yield* expectProblem(world, answer, 401, 'CUSTOMER_SESSION_INVALID');
+    const alone = yield* world.storefrontCall({ bearer, path });
+    const presented = yield* world.storefrontCall({ bearer, cookie, path });
+    expect({ status: presented.status, text: presented.text }).toStrictEqual({
+      status: alone.status,
+      text: alone.text,
+    });
   }
   expect(yield* effectsOf(world, shopper)).toStrictEqual(before);
 });

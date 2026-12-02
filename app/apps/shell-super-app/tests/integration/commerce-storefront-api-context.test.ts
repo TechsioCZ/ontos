@@ -83,12 +83,12 @@ const answersContext = Effect.fn(function* answersContext(world: World) {
     422,
     'MARKET_UNAVAILABLE_FOR_SELECTION',
   );
-  yield* expectProblem(
-    world,
-    yield* world.context(token, { headers: { 'ontos-customer-session': 'commerce-portal.session=forged' } }),
-    401,
-    'CUSTOMER_SESSION_INVALID',
-  );
+  // The public context takes no customer session: a forged one is not looked at, not refused.
+  const forged = yield* world.context(token, {
+    headers: { 'ontos-customer-session': 'commerce-portal.session=forged' },
+  });
+  const alone = yield* world.context(token);
+  expect({ status: forged.status, text: forged.text }).toStrictEqual({ status: alone.status, text: alone.text });
 });
 
 /** Only an actor-less storefront access token identifies a request; nothing else reaches an owner. */
@@ -873,12 +873,14 @@ const refusesOtherProductRequests = Effect.fn(function* refusesOtherProductReque
   );
   const cookie = yield* signIn(world);
   for (const path of ['products?locale=en', `products/${shown}?locale=en`]) {
-    yield* expectProblem(
-      world,
-      yield* world.storefrontCall({ bearer: token, cookie, path }),
-      401,
-      'CUSTOMER_SESSION_INVALID',
-    );
+    // A signed-in visitor is served as anyone is: the Product routes take no customer session.
+    const alone = yield* world.storefrontCall({ bearer: token, path });
+    const presented = yield* world.storefrontCall({ bearer: token, cookie, path });
+    expect(alone.status, alone.text).toBe(200);
+    expect({ status: presented.status, text: presented.text }).toStrictEqual({
+      status: alone.status,
+      text: alone.text,
+    });
     const anonymous = yield* world.storefrontCall({ bearer: world.storefront.secret, path });
     yield* expectProblem(world, anonymous, 401, 'STOREFRONT_AUTHENTICATION_FAILED');
   }

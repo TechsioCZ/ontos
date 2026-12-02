@@ -116,6 +116,11 @@ describe('Commerce Storefront public error catalogue', () => {
     expect(rule('ACTION_PERMISSION_DENIED')).toMatchObject({ retry: 'no', statuses: [403] });
     expect(rule('REQUEST_TOO_LARGE').statuses).toEqual([413]);
     expect(rule('OWNER_SERVICE_TIMEOUT')).toMatchObject({ retry: 'yes', statuses: [504] });
+    expect(rule('STOREFRONT_CONFIGURATION_UNAVAILABLE')).toEqual({
+      recovery: 'RETRY_READ',
+      retry: 'yes',
+      statuses: [503],
+    });
     expect(storefrontNoticeCatalogue.PRICE_NOT_APPLICABLE).toMatchObject({
       recovery: 'NONE',
       retryable: false,

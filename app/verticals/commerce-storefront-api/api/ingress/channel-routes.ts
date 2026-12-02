@@ -1,5 +1,5 @@
 import type { StorefrontChannel } from '@app/commerce-storefront-api-contracts';
-import { Schema, Struct } from 'effect';
+import { Config, Effect, Schema, Struct } from 'effect';
 
 /**
  * What every route of the edge must declare before it may be mounted: the adapter form, the
@@ -199,19 +199,56 @@ export const channelRouteOwnerAttempts = (routeKey: ChannelRouteKey): number => 
 const positive = Schema.Int.check(Schema.isGreaterThan(0));
 
 /**
+ * The most bytes of a change body the server keeps for the route to read, ahead of any authentication. A route's
+ * configured body limit may not exceed it, so the limit alone decides what the route accepts. `server/modern.server.ts`
+ * states the same number.
+ */
+export const CHANGE_BODY_CEILING_BYTES = 65_536;
+
+/**
  * The deadline, body size and owner attempt budget of one route. They come from required deployment
  * configuration set from measurement: there is no default and no unlimited value.
  */
 const ChannelRouteLimitSchema = Schema.Struct({
   deadlineMillis: positive,
-  maxBodyBytes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  maxBodyBytes: Schema.Int.check(
+    Schema.isGreaterThanOrEqualTo(0),
+    Schema.isLessThanOrEqualTo(CHANGE_BODY_CEILING_BYTES),
+  ),
   maxOwnerAttempts: positive,
 });
 
+const attemptBudgetCovers = (routeKey: ChannelRouteKey, { maxOwnerAttempts }: { readonly maxOwnerAttempts: number }) =>
+  maxOwnerAttempts >= channelRouteOwnerAttempts(routeKey);
+const attemptBudgetMessage = 'An owner attempt budget must cover the owner calls of its route';
+
 export const ChannelRouteLimitsSchema = Schema.Record(Schema.Literals(channelRouteKeys), ChannelRouteLimitSchema).check(
   Schema.makeFilter((limits) =>
-    channelRouteKeys.every((routeKey) => limits[routeKey].maxOwnerAttempts >= channelRouteOwnerAttempts(routeKey))
+    channelRouteKeys.every((routeKey) => attemptBudgetCovers(routeKey, limits[routeKey]))
       ? undefined
-      : 'An owner attempt budget must cover the owner calls of its route',
+      : attemptBudgetMessage,
   ),
 );
+
+const routeLimitsDocument = Config.schema(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
+  'ONTOS_STOREFRONT_ROUTE_LIMITS',
+);
+
+const decodeRouteLimit = (routeKey: ChannelRouteKey) =>
+  Schema.decodeUnknownEffect(
+    ChannelRouteLimitSchema.check(
+      Schema.makeFilter((limit) => (attemptBudgetCovers(routeKey, limit) ? undefined : attemptBudgetMessage)),
+    ),
+  );
+
+/**
+ * The limits of one route, read from the deployment document per request. Only the entry of this route has to be
+ * present and usable, so a missing or invalid entry never takes down another route.
+ */
+export const channelRouteLimits = (routeKey: ChannelRouteKey) =>
+  routeLimitsDocument.pipe(
+    Effect.flatMap((document) =>
+      decodeRouteLimit(routeKey)(document[routeKey]).pipe(Effect.mapError((cause) => new Config.ConfigError(cause))),
+    ),
+  );

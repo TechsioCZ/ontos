@@ -155,6 +155,19 @@ const refused = Effect.fn(function* refused(
   yield* expectProblem(world, yield* world.storefrontCall(call), expected.status, expected.code);
 });
 
+/** A public route takes no customer session: what it answers to a presented one is what it answers to none. */
+const ignoresThePresentedSession = Effect.fn(function* ignoresThePresentedSession(caller: Caller, route: Route) {
+  const { bearer, cookie, targets, world } = caller;
+  const call = { bearer, path: pathOf(route, targets) };
+  const alone = yield* world.storefrontCall(call);
+  const presented = yield* world.storefrontCall({ ...call, cookie });
+  expect({ status: presented.status, text: presented.text }, route.routeKey).toStrictEqual({
+    status: alone.status,
+    text: alone.text,
+  });
+  expect(presented.text).not.toContain('CUSTOMER_SESSION');
+});
+
 /** What the edge refuses of any route before an owner is asked about the customer or the data. */
 const refusesAtTheBoundary = Effect.fn(function* refusesAtTheBoundary(caller: Caller, route: Route) {
   yield* refused(caller, route, { code: 'STOREFRONT_AUTHENTICATION_FAILED', status: 401 }, { bearer: 'not-a-token' });
@@ -168,7 +181,7 @@ const refusesAtTheBoundary = Effect.fn(function* refusesAtTheBoundary(caller: Ca
     yield* refused(caller, route, { code: missing, status: 401 }, { cookie: null });
     yield* refused(caller, route, { code: 'CUSTOMER_SESSION_INVALID', status: 401 }, { cookie: 'session=forged' });
   } else {
-    yield* refused(caller, route, { code: 'CUSTOMER_SESSION_INVALID', status: 401 }, { cookie: caller.cookie });
+    yield* ignoresThePresentedSession(caller, route);
   }
   if (isChange(route)) {
     const expected = { code: 'ACTION_IDEMPOTENCY_KEY_REQUIRED', status: 428 };

@@ -710,6 +710,8 @@ const answersCommittedIntentsLater = Effect.fn(function* answersCommittedLater(w
     permissionCode: 'retail.address_book.manage',
     tenantId: world.tenantA,
   });
+  // Core's replay window answers the original reply of a committed change even after its Permission was revoked: the
+  // edge sees the same request and cannot tell a replay from a new change, so only a new change is stopped (T3-6).
   const replayed = yield* shopper.change('addresses', body, key);
   expect({ status: replayed.status, text: replayed.text }).toStrictEqual({ status: 200, text: first.text });
   yield* expectCatalogued(world, yield* shopper.change('addresses', addition('Nová 4'), 'act05-after-revoke'), {

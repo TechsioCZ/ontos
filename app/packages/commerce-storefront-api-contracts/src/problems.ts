@@ -125,6 +125,7 @@ export const StorefrontUnavailableProblemSchema = makeRetryableProblemDetailsSch
     'AUTHORIZATION_UNAVAILABLE',
     'CUSTOMER_DATA_UNAVAILABLE',
     'PRODUCT_DATA_UNAVAILABLE',
+    'STOREFRONT_CONFIGURATION_UNAVAILABLE',
   ]),
 );
 export const StorefrontActionUnavailableProblemSchema = makeProblemDetailsSchema(
