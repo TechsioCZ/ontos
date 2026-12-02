@@ -114,6 +114,10 @@ required by the operation, resolves trusted Commerce Purchasing Context, and exp
 approved public owner reads and Actions. The Storefront Application owns its browser-facing boundary.
 Each owner retains its canonical facts and business effects. The edge owns no durable business workflows.
 
+**Medusa Store Compatibility Facade** — Optional legacy translation surface described by ADR-0017.
+The approved native Commerce Storefront API excludes this facade. Its public contract and
+versioning apply to native OntOS operations.
+
 **Commerce Operations** — Purpose-built staff application for permissioned Commerce workflows and
 Assisted Support over public module contracts. It is not Shell/Core or a fact owner.
 
@@ -349,11 +353,6 @@ no Commerce Portal identity, Retail Portal Permission Grant or Counterparty Comm
 purchase operation. The owner determines which facts it must verify, including Guest session
 evidence where applicable. It is distinct from the acting Guest and the Commerce Portal Session and
 confers no profile binding, Counterparty access or history entitlement.
-
-**Display Purchasing Context** — Short-lived Commerce Purchasing Context issued to show a price
-before a Cart exists, for a Guest or a signed-in customer's profile. Its Purchase Currency is
-resolved without a Cart. It is no Quotation and commits nothing, and an anonymous one needs no Guest
-session ([ADR-0035](../../adr/0035-display-price-before-a-cart.md)).
 
 **Guest Checkout** — B2C purchase through to an Accepted Order without requiring registration or
 sign-in to a Commerce Portal Account. At acceptance the purchase is attributable to a Party, which

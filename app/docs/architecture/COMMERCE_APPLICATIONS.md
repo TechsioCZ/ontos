@@ -69,11 +69,20 @@ unsupported semantics remain explicit fail-closed distinctions; a rejected refer
 an absent candidate that silently permits policy fallback. The existing CCC-to-Payment client
 direction introduces no upstream runtime or package dependency.
 
-## Native contracts only
+## Native contracts and Medusa compatibility
 
-Native module-owned Commerce contracts are authoritative, and Storefront Applications and Agentic
-Shopping adapters call them. OntOS has no Medusa runtime, Medusa Store compatibility route or
-facade ([ADR-0033](../../../docs/adr/0033-commerce-storefront-api-edge.md)).
+Native module-owned Commerce contracts are authoritative. A temporary Medusa Store Compatibility Facade may translate only the Store API routes/shapes required by existing `new-engine` hooks.
+
+For every compatibility route, record:
+
+- the native read/Action contracts it invokes;
+- supported request/response fields and deliberate semantic differences;
+- authentication and error mapping;
+- cache and idempotency behavior;
+- telemetry identifying compatibility traffic; and
+- retirement criteria and the native replacement.
+
+The facade cannot introduce a Medusa runtime, database schema, workflow engine, package/source derivative, administration component, or owner-specific business rule. New native Storefront or Agentic Shopping clients must target native contracts unless a reviewed delivery exception says otherwise.
 
 ## Separate BetterAuth realms
 
@@ -123,6 +132,7 @@ Before production activation, prove:
 - Guest, B2C, Counterparty Buyer/Approver/Access Administrator, narrower Counterparty Permissions, and Assisted Support checks fail closed;
 - Purchase Approval Requests require both current Counterparty Approver Permission and current Approval Route eligibility;
 - approved Purchase Proposal Revisions cannot bypass Approval Revalidation or Order Commitment Gate;
+- the Medusa facade matches its declared subset and native clients do not depend on it accidentally;
 - dependency failures produce typed partial degradation without unrelated outage;
 - once explicit alternatives exist, Customer Configuration resolves one permitted, healthy implementation for every selected contract;
 - contract/build skew is rejected and canary/rollback identifies exact artifacts;

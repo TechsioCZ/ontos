@@ -4,14 +4,15 @@ status: accepted
 
 # ADR-0033: Commerce Storefront API is a stateless channel ingress
 
-Accepted for [D24 / #1412](https://github.com/TechsioCZ/ontos/issues/1412) and
-[roadmap #253, step 24](https://github.com/TechsioCZ/ontos/issues/253#issuecomment-5661414584):
-the user directed implementation of this design. The issuer below, a token endpoint in Shell over
-managed API keys, was approved by the user as Product Owner on 2 December 2026 (source: chat
-instruction in the implementing session). Acceptance does not settle the
-[open domain decisions](#open-domain-decisions).
+Accepted on 2 December 2026 by the user as Product Owner (source: chat instruction in the implementing
+session; nothing is posted on GitHub) for [D24 / #1412](https://github.com/TechsioCZ/ontos/issues/1412) and
+[roadmap #253, step 24](https://github.com/TechsioCZ/ontos/issues/253#issuecomment-5661414584). The
+approval covers the issuer below, a token endpoint in Shell over managed API keys, with its audience and
+credential lifecycle. It does not settle the [open domain decisions](#open-domain-decisions).
 Refines [ADR-0017](0017-commerce-application-boundaries.md) and supersedes only its Medusa Store
-Compatibility Facade. Mechanics:
+Compatibility Facade. This branch leaves ADR-0017, `COMMERCE_APPLICATIONS.md`, the Commerce `CONTEXT.md` and
+the ADR index as they are on `main`, as #1415 asks; the rewrite that states the supersession in those files
+belongs to the next owner scope ([follow-up](#follow-up-outside-this-issue)). Mechanics:
 [Commerce Storefront API](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md).
 
 ## Context
@@ -83,13 +84,13 @@ decides.
    ([#332](https://github.com/TechsioCZ/ontos/issues/332)), which Privacy owns; this edge neither
    implements nor copies it. The earlier Action built in this branch is kept on the local branch
    `d24/privacy-own-consent`.
-3. **Anonymous list page filling (implemented, pending confirmation).** The implementer's design, not
-   a product owner decision: a page lists up to `limit` visible Products and continues when a further
-   one was found; the owner's cursor leaves the edge only sealed; one request scans a bounded number
-   of candidates. The stated limitation: when that budget ends first, the page is short or continues
-   with nothing behind it, which discloses a bound on how many candidates were not listed. To confirm:
-   whether this residual is acceptable under #1422, or the list needs a different mechanism, such as
-   an owner's visibility-filtered page
+3. **Anonymous list page filling (implemented, settled by default).** The implementer's design, changed on
+   2 December 2026 by decision AD-5 (a default of the remediation, not asked of the Product Owner): a page lists
+   up to `limit` visible Products and is complete, or the whole request is a declared retryable 503
+   `PRODUCT_DATA_UNAVAILABLE` when one request's candidate scan ends first. No short page carries a cursor and
+   no bound of omitted candidates is disclosed. Whether a request completes, and its response time, still vary
+   with the hidden candidates. To confirm: whether a different mechanism is wanted, such as an owner's
+   visibility-filtered page
    ([mechanics](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#anonymous-product-list-and-detail)).
 4. **Counterparties a customer may act for (implemented, pending confirmation).** The implementer's
    design: any Current grant lists the Counterparty with the customer's own permissions, because an
@@ -129,3 +130,12 @@ decides.
    business-module dependency to issue a token), then taken by the product owner on 2 December 2026: the
    dependency is one Read, relayed to the approved Registry release as the client Principal, and it leaves no
    second registry of identities.
+
+## Follow-up outside this issue
+
+[#1415](https://github.com/TechsioCZ/ontos/issues/1415) says ADR-0017, `COMMERCE_APPLICATIONS.md` and the
+Commerce `CONTEXT.md` are not rewritten in this issue. They stay as on `main`: ADR-0017 still permits a
+temporary Medusa Store Compatibility Facade, the application guide still describes it and the Commerce
+glossary still has its entry. This ADR is the decision record that supersedes that part. The owner scope that
+rewrites those files states the supersession there, sets ADR-0017's status to "Partially superseded by
+ADR-0033" and updates the ADR index entry; D24 does not.

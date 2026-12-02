@@ -21,7 +21,7 @@ relevant to the task. An accepted ADR remains current unless a later ADR explici
 | [0014](0014-authenticated-principal-session.md)            | Authenticated Principal Session                           | Accepted                          |
 | [0015](0015-party-registry-owns-shared-identity.md)        | Party Registry owns shared identity                       | Accepted                          |
 | [0016](0016-independently-deployable-microverticals.md)    | Independent MicroVertical deployment seams                | Accepted                          |
-| [0017](0017-commerce-application-boundaries.md)            | Commerce application boundaries                           | Partially superseded by 0033      |
+| [0017](0017-commerce-application-boundaries.md)            | Commerce application boundaries                           | Accepted                          |
 | [0018](0018-party-registry-operational-boundaries.md)      | Party Registry operational boundaries                     | Accepted                          |
 | [0019](0019-explicit-action-authorization.md)              | Explicit fail-closed Action authorization                 | Superseded by 0030                |
 | [0020](0020-governed-application-composition.md)           | Governed runtime Application Composition                  | Accepted                          |
@@ -38,7 +38,7 @@ relevant to the task. An accepted ADR remains current unless a later ADR explici
 | [0031](0031-core-media-launch-single-version-current.md) | Core Media Launch: one Current V1 per Media Asset | Accepted |
 | [0032](0032-one-coresdk-for-platform-and-tenant-modules.md) | One CoreSDK for Platform and Tenant Modules | Proposed |
 | [0033](0033-commerce-storefront-api-edge.md) | Commerce Storefront API is a stateless channel ingress | Accepted |
-| [0034](0034-delegation-for-signed-in-shop-customers.md) | Shell may delegate a signed-in shop customer once, over reviewed owner pairs | Accepted |
+| [0034](0034-delegation-for-signed-in-shop-customers.md) | Shell may delegate a signed-in shop customer once, over reviewed owner pairs | Proposed |
 | [0035](0035-display-price-before-a-cart.md) | A price may be shown before a Cart exists | Proposed |
 
 ## Status meanings

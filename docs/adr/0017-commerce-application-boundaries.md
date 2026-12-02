@@ -1,9 +1,6 @@
 # ADR-0017: Commerce application boundaries
 
-Status: Partially superseded by [ADR-0033](0033-commerce-storefront-api-edge.md).
-
-ADR-0033 supersedes only the Medusa Store Compatibility Facade: OntOS offers native contracts and no
-Medusa-compatible surface. Every other decision here remains accepted.
+Status: Accepted.
 
 ## Context
 
@@ -19,7 +16,7 @@ Commerce is one shared, continuously delivered Application Composition for B2C a
 
 Each Storefront Application uses a Storefront-local BFF/proxy and a distinct Tenant-bound Storefront Client credential. OntOS exposes a thin Commerce Storefront API that authenticates the Storefront Client and Commerce Portal Account or Guest Purchase Context independently, resolves trusted Commerce Purchasing Context, authorizes the exact governed read or Action, translates Channel contracts, aggregates bounded reads, and invokes public module Actions. It owns no canonical facts or durable workflows.
 
-Native Commerce contracts are authoritative. Future MCP/UCP Agentic Shopping Adapters are peer Channel adapters over native Commerce contracts. The Medusa Store Compatibility Facade formerly permitted here is [superseded](0033-commerce-storefront-api-edge.md).
+Native Commerce contracts are authoritative. A temporary Medusa Store Compatibility Facade may translate only the Store API shapes required by existing `new-engine` hooks. It does not introduce a Medusa runtime, schema, workflow owner, copied source, or permanent canonical contract. Future MCP/UCP Agentic Shopping Adapters are peer Channel adapters over native Commerce contracts, not clients of the Medusa facade.
 
 Commerce Operations is a purpose-built staff application for Order, Purchasing Approval, Fulfillment, Claim, reconciliation, recovery, and Assisted Support work over the same public module contracts. It uses the existing staff authentication boundary and does not become Shell/Core, a canonical fact owner, or a private mutation path.
 
@@ -56,6 +53,7 @@ There is no universal gateway. Customer Configuration selects one Integration Ro
 - Staff Principal, Storefront Client, Commerce Portal Account Principal, Retail Portal Profile Binding, Counterparty Commerce Permission, and Guest Purchase Context cannot be conflated.
 - Authentication and selected context never become authorization; each protected operation checks the exact current Permission and Business Policy.
 - Guest Order visibility cannot be inferred from registration or identity similarity.
+- The Medusa facade accelerates delivery but must carry an explicit supported-route inventory, semantic-difference log, observability, and retirement criteria.
 - Explicit implementation identities make exceptional customer code visible, compatible, testable, deployable, and removable.
 - Continuous forward delivery increases the need for exact artifact, compatibility, canary, and rollback evidence.
 
@@ -71,6 +69,6 @@ Production acceptance must prove Tenant/Storefront Client isolation, separate ap
 
 ## Superseded guidance
 
-This ADR supersedes statements that Customer Configuration cannot select an explicit customer-specific implementation, that Application Composition `version` is a customer-controlled release choice, or that Storefront placement is topology-neutral. It does not weaken the bans on Core forks, invisible module forks, private cross-module imports, shared business transactions, or a third-party commerce-engine runtime/derived source.
+This ADR supersedes statements that Customer Configuration cannot select an explicit customer-specific implementation, that Application Composition `version` is a customer-controlled release choice, that Storefront placement is topology-neutral, or that every compatibility facade is prohibited. It does not weaken the bans on Core forks, invisible module forks, private cross-module imports, shared business transactions, or a third-party commerce-engine runtime/derived source.
 
 Product decision: [TSNheathen/wayrepo — Commerce application boundaries](https://github.com/TSNheathen/wayrepo/blob/main/docs/product/commerce-application-boundaries.md).
