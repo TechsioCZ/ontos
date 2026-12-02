@@ -889,9 +889,11 @@ An answer that claims `configuration` and carries a `providerStatus` contradicts
 as `INDETERMINATE` / `response_invalid`. `NOT_ATTEMPTED` with `NO_ADAPTER_CONFIGURED` completes the
 delivery.
 
-Such a message reads as `PREPARED` / in progress with no reason code and no feed reason, also once its
-delivery is `dead`: the cause `configuration` is only on its `SUBMISSION_ANSWERED` history entry, and
-only an operator redrive moves it. A source with a required message cannot see that from the headline.
+Such a message reads as `PREPARED` / in progress. The history headline names the reason `configuration`,
+`responsibleCapability: MESSAGING_ADAPTER` and `permittedNextStep: REPAIR_PROVIDER_CONFIGURATION`, also
+once its delivery is `dead`, and only an operator redrive of a dead delivery moves it. Neither the
+history nor the source outcome feed shows that the delivery is dead (Core publishes no Read of it), and
+the feed still carries no reason, so a source with a required message cannot see it from the feed.
 
 **Awaiting product-owner confirmation.** Every Core delivery after such a proven non-submission starts
 a new attempt with its own protected release: up to the worker's retry budget (five deliveries) and as

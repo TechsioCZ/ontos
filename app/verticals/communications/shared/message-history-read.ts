@@ -40,6 +40,13 @@ import {
 export const MESSAGE_HISTORY_MAX_PAGE_SIZE = 50;
 
 /**
+ * The most pages one FILTERED list Read scans before it answers (#1672). It bounds the work of one Read, is not a business
+ * number, and applies only while an `attention` filter leaves rows out. A Read that spends it answers with the rows found so
+ * far, a `nextCursor` and `scanBudgetSpent: true`, so an empty page with a cursor always says why.
+ */
+export const MESSAGE_HISTORY_MAX_SCAN_PAGES = 5;
+
+/**
  * The closed reason of a message whose external effect is still unknown, contradicted or disputed, and the capability that has
  * to find out (#1660). Both are derived from the stored facts on every Read; neither is stored and neither authorizes anything.
  */
@@ -69,18 +76,26 @@ export type ResponsibleCapability = typeof ResponsibleCapabilitySchema.Type;
 
 /**
  * The ONE next step an existing owner procedure permits on an unfinished message (#1672, #1660). It grants nothing and no value
- * names a send, a resend or a manual outcome:
+ * names a send, a resend or a manual outcome.
+ *
+ * Compatibility: `permittedNextStep` was the single value `RECORD_QUALIFIED_EVIDENCE` and `responsibleCapability` the single
+ * value `MESSAGING_ADAPTER`; both are widened here under the same `schemaVersion` (no repository rule makes a widened response
+ * value a version change). A strict external decoder of the earlier schema must tolerate new values, and "a next step is
+ * present" no longer means "the effect is unresolved": it means the message needs attention (`attention` other than NO_FAILURE).
  * - RECORD_QUALIFIED_EVIDENCE: further qualified evidence about the original attempt;
  * - CURRENT_GATES_REEVALUATION: only a new evaluation of every Current gate may continue a message that is held unproven;
- * - CURRENT_RECOVERY_ELIGIBILITY: nothing left or the provider provably did not take it; only Communications recovery (#1403)
- *   may allow another attempt;
+ * - CURRENT_RECOVERY_ELIGIBILITY: the provider provably did not take it, or the call boundary refused it; only Communications
+ *   recovery (#1403) may allow another attempt;
+ * - COMPOSE_MESSAGING_ADAPTER: this deployment composes no adapter, so no request is possible; composing one sends nothing;
  * - SOURCE_OWNER_DECIDES: final for this message; the source workflow decides what follows;
- * - REPAIR_PROVIDER_CONFIGURATION: no request was possible; repair the configuration, which by itself sends nothing;
+ * - REPAIR_PROVIDER_CONFIGURATION: no request was possible; repair the configuration, which by itself sends nothing. A Core
+ *   delivery that ended `dead` meanwhile still needs its own operator redrive, which Communications cannot see;
  * - INSPECT_CORE_DELIVERY: no evaluation is recorded; Core owns whether its delivery waits or is dead.
  */
 export const PermittedNextStepSchema = Schema.Literals([
   UNRESOLVED_PERMITTED_NEXT_STEP,
   'CURRENT_GATES_REEVALUATION',
+  'COMPOSE_MESSAGING_ADAPTER',
   'CURRENT_RECOVERY_ELIGIBILITY',
   'INSPECT_CORE_DELIVERY',
   'REPAIR_PROVIDER_CONFIGURATION',
@@ -395,8 +410,10 @@ export type MessageHistoryCursor = typeof MessageHistoryCursorSchema.Type;
 export const MessageHistoryListRequestFieldsSchema = Schema.Struct({
   /**
    * The backlog filter (#1672): only messages whose headline `attention` is one of these. Request-level rows have no attention
-   * and are left out. The page is bounded by `limit` rows SCANNED, so it may hold fewer, even none, and still have a
-   * `nextCursor`; follow it to the end.
+   * and are left out: the failed required outcome of a request with no message (`NO_MESSAGE`, an unresolved slot) is read from
+   * the source outcome feed, not from here. The Read scans at most `MESSAGE_HISTORY_MAX_SCAN_PAGES` pages of `limit` rows; when it
+   * spends them before finding `limit` rows it says `scanBudgetSpent`, and the page, possibly empty, carries the `nextCursor`
+   * to follow.
    */
   attention: Schema.optionalKey(Schema.NonEmptyArray(MessageAttentionSchema)),
   cursor: Schema.optionalKey(MessageHistoryCursorSchema),
@@ -413,6 +430,8 @@ export const MessageHistoryListResultSchema = Schema.Struct({
   items: Schema.Array(MessageHistoryItemSchema),
   /** Present exactly when more rows exist after this page. */
   nextCursor: Schema.optionalKey(MessageHistoryCursorSchema),
+  /** Present, `true`, exactly when a filtered Read stopped because its scan budget was spent, not because the page was full. */
+  scanBudgetSpent: Schema.optionalKey(Schema.Literal(true)),
   /** The request-level rows of this page (no-message and unresolved decisions); absent when the page has none. */
   requests: Schema.optionalKey(Schema.Array(MessageHistoryRequestItemSchema)),
 });

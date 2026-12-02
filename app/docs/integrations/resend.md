@@ -96,13 +96,15 @@ Provider lookups and logs return personal data. None is built, and nothing archi
 
 Every message whose headline `attention` is not `NO_FAILURE` names its reason, the capability that owns
 that reason (`responsibleCapability`) and one `permittedNextStep`. All of it is derived on each Read
-(`domain/history/diagnosis.ts`); nothing is stored, acted on or authorized by it.
+(`domain/history/diagnosis.ts`); nothing is stored, acted on or authorized by it. "A next step is
+present" means the message needs attention; it no longer means that the effect is unresolved.
 
 | Stored facts                                         | Reason shown                                           | Next step                       |
 | ---------------------------------------------------- | ------------------------------------------------------ | ------------------------------- |
 | No evaluation recorded                               | `HANDOFF_NOT_EVALUATED`                                | `INSPECT_CORE_DELIVERY`         |
 | No request possible: broken provider configuration   | `configuration`                                        | `REPAIR_PROVIDER_CONFIGURATION` |
-| No adapter, refused call permit, provider refusal    | The attempt's closed reason                            | `CURRENT_RECOVERY_ELIGIBILITY`  |
+| No adapter composed in this deployment               | `NO_ADAPTER_CONFIGURED`                                | `COMPOSE_MESSAGING_ADAPTER`     |
+| Refused call permit, provider refusal                | The attempt's closed reason                            | `CURRENT_RECOVERY_ELIGIBILITY`  |
 | Non-acceptance proven by reconciliation              | `NON_ACCEPTANCE_PROVEN`                                | `CURRENT_RECOVERY_ELIGIBILITY`  |
 | Stop that proved nothing                             | The stop's code                                        | `CURRENT_GATES_REEVALUATION`    |
 | Proven stop, halted recovery, message never sendable | The stop, recovery or decision code                    | `SOURCE_OWNER_DECIDES`          |
@@ -110,19 +112,38 @@ that reason (`responsibleCapability`) and one `permittedNextStep`. All of it is 
 | Soft bounce                                          | `BOUNCED_TRANSIENT`                                    | `RECORD_QUALIFIED_EVIDENCE`     |
 | Unknown, contradicted or disputed                    | `EFFECT_UNKNOWN_RECONCILIATION_REQUIRED` if unresolved | `RECORD_QUALIFIED_EVIDENCE`     |
 
-`DROPPED_BY_PROVIDER` covers the provider's suppression list and its other drops; the published
-observation contract does not tell them apart. A suppression known before the send is the stop
-`PROVIDER_SUPPRESSED`.
+Repairing the configuration or composing the adapter sends nothing. When Core's delivery of the message
+ended `dead` meanwhile, it still needs its own operator redrive, which the history cannot show.
 
-The list takes `attention` (one or more of the published attention values) as the backlog filter of its
-exact scope. `decidedAt` and `lastEventAt` give the age. A page is bounded by the rows scanned, so it may
-hold fewer rows, even none, and still have a `nextCursor`. Request-level rows are not part of a filtered
-list.
+**Open owner decision: provider suppression after the send.** `DROPPED_BY_PROVIDER` is the published
+observation class for the provider's suppression list and for every other drop, so a suppression-list
+drop after acceptance is not told from another drop. Telling them apart needs a published observation
+field that the Messaging Adapter does not own (`communications-contracts`, `message-handoff`). Until the
+owner decides, #1672's provider-suppression criterion holds only for a suppression known before the send,
+which is the stop `PROVIDER_SUPPRESSED`.
+
+**The backlog list.** The list takes `attention` (one or more of the published attention values) as the
+backlog filter of its exact scope; `decidedAt` and `lastEventAt` give the age. The store narrows the rows
+each value can need (the unresolved conflicts, the unproven stops, the attempts whose answer leaves the
+effect unknown, and so on) and the one derived headline decides the rest. A filtered Read scans at most
+`MESSAGE_HISTORY_MAX_SCAN_PAGES` (5) pages of `limit` rows. It returns a page that holds `limit` rows or
+the end of the scope; when it spends the budget first it returns what it found, the `nextCursor` and
+`scanBudgetSpent: true`, so an empty page with a cursor always says why. Request-level outcomes (a required
+type that decided `NO_MESSAGE` or left a slot unresolved) have no attention; the source outcome feed carries
+them, and a filtered list leaves them out.
+
+**Compatibility.** `permittedNextStep` and `responsibleCapability` were single-value fields and are now
+closed lists, under the same `schemaVersion` of the Reads: the repository has no rule that makes a widened
+response value a version change. A strict external decoder of the earlier schema must tolerate new values.
+The same holds for the headline `reasonCodes`, which now also carry the closed provider reasons
+(`rate_limited`, `configuration`, `invalid_format`) and the bounce classes.
 
 **Not shown: Core's delivery of a message.** Core publishes no Read of outbox delivery state to a
 MicroVertical, so a delivery that waits, is deferred or is `dead` reads the same as the facts it left
 behind. A dead relay delivery reads as `HANDOFF_NOT_EVALUATED`. Operators find dead deliveries with the
 Core dead-delivery command ([Deployment](../architecture/DEPLOYMENT.md#dead-outbox-deliveries-during-a-composition-drain)).
+It lists the dead deliveries of every Tenant through the administrative database identity and shows the last
+sanitized error, so a Tenant operator without that identity cannot use it.
 
 ## Proof and limits
 

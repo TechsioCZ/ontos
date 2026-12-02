@@ -663,11 +663,7 @@ const unfinished: readonly (readonly [string, ReturnType<typeof intentRecord>, D
   [
     'no adapter composed',
     intentRecord({ facts: factsOf({ attempts: [attempt('NOT_ATTEMPTED', { reason: 'NO_ADAPTER_CONFIGURED' })] }) }),
-    {
-      capability: 'MESSAGING_ADAPTER',
-      nextStep: 'CURRENT_RECOVERY_ELIGIBILITY',
-      reasons: ['NO_ADAPTER_CONFIGURED'],
-    },
+    { capability: 'MESSAGING_ADAPTER', nextStep: 'COMPOSE_MESSAGING_ADAPTER', reasons: ['NO_ADAPTER_CONFIGURED'] },
   ],
   [
     'a refused call permit',

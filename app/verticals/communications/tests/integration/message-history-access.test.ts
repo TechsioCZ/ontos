@@ -6,9 +6,14 @@ import { Effect, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { MessageIntentIdSchema } from '../../shared/communication-intake.ts';
+import type { MessageHistoryListRequest } from '../../shared/apis/message-history-list.ts';
 import { messageHistoryDetailRead } from '../../src/api/message-history-detail.read.ts';
 import { messageHistoryListRead } from '../../src/api/message-history-list.read.ts';
-import { MESSAGE_HISTORY_MAX_PAGE_SIZE, MessageHistoryCursorSchema } from '../../shared/message-history-read.ts';
+import {
+  MESSAGE_HISTORY_MAX_PAGE_SIZE,
+  MESSAGE_HISTORY_MAX_SCAN_PAGES,
+  MessageHistoryCursorSchema,
+} from '../../shared/message-history-read.ts';
 import type { MessageHistoryListResultSchema } from '../../shared/message-history-read.ts';
 import {
   attemptRetryLinks,
@@ -31,8 +36,15 @@ import { decideOne, ingest, minutesFromNow, step, targetOf } from '../support/hi
 import { communicationRequest, handoffDouble, originalRecipient } from '../support/intake-fixtures.ts';
 import type { RequestInput } from '../support/intake-fixtures.ts';
 import { decided, intakeWorld } from '../support/intake-world.ts';
-import { answers as providerAnswers, stepWith } from '../support/recovery-world.ts';
-import { privacyNotAllowed } from '../unit/support/privacy-fixtures.ts';
+import {
+  answers as providerAnswers,
+  attemptsOf,
+  recoverableType,
+  reconcileOnly,
+  resolutionsOf,
+  stepWith,
+} from '../support/recovery-world.ts';
+import { privacyAllowed, privacyIndeterminate, privacyNotAllowed } from '../unit/support/privacy-fixtures.ts';
 import { makeRuntimeDatabase, nativeServices } from '../support/persistence.fixture.ts';
 import { step22Double } from '../support/step22-observation-double.ts';
 
@@ -898,6 +910,207 @@ describe('The history list is the backlog of its exact scope (#1672, #1660)', ()
       expect(
         yield* failureOf(unpermitted.list({ attention: ['UNKNOWN'] }).pipe(Effect.provide(visibility.layer))),
       ).toBe('ReadPermissionDenied');
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+});
+
+type Attention = NonNullable<MessageHistoryListRequest['attention']>;
+
+/** A provider double that answers by the number of the call: the first call gets the first answer, the rest the last. */
+const scripted = (...answers: readonly (typeof providerAnswers)[keyof typeof providerAnswers][]) => {
+  let index = 0;
+  return handoffDouble(() => {
+    const answer = answers[Math.min(index, answers.length - 1)] ?? providerAnswers.accepted;
+    index += 1;
+    return answer();
+  });
+};
+const unconfigured = () => Effect.succeed({ kind: 'UNAVAILABLE', reason: 'configuration' } as const);
+const ALL_ATTENTIONS = [
+  'FAILURE',
+  'IN_PROGRESS',
+  'NEEDS_RECONCILIATION',
+  'NEEDS_REEVALUATION',
+  'NO_FAILURE',
+  'UNKNOWN',
+] as const;
+
+describe('The SQL candidates of the backlog filter lose no message the derivation would list (#1672)', () => {
+  it.live('lists, for every attention value, exactly the messages the unfiltered list derives it for', () =>
+    Effect.gen(function* agreement() {
+      const client = yield* nativeRuntimeClient;
+      const world = yield* intakeWorld(yield* makeRuntimeDatabase(), {
+        recipients: RECIPIENTS,
+        types: [recoverableType()],
+      });
+      const make = (name: string, recipient = 'customer-1') => submitOne(world, { occurrenceId: name, recipient });
+      const targetOfFirst = (intentId: Parameters<typeof targetOf>[1]) =>
+        attemptsOf(world, intentId).pipe(
+          Effect.flatMap(([first]) =>
+            first === undefined
+              ? Effect.die(`the message ${intentId} has no attempt to observe`)
+              : Effect.succeed(targetOf(world, intentId, first.attemptId)),
+          ),
+        );
+      const now = yield* minutesFromNow(0);
+      const later = yield* minutesFromNow(5);
+      const at = (key: string, observedAt = now) => ({ key, observedAt });
+
+      yield* make('waiting');
+      const clean = yield* make('clean');
+      yield* stepWith(world, handoffDouble(providerAnswers.accepted), clean);
+      const delivered = yield* make('delivered');
+      yield* stepWith(world, handoffDouble(providerAnswers.accepted), delivered);
+      yield* ingest(world, step22Double.delivered(yield* targetOfFirst(delivered), at('d-1')));
+      const unknown = yield* make('unknown');
+      yield* stepWith(world, handoffDouble(providerAnswers.timeout), unknown);
+      const rejected = yield* make('rejected');
+      yield* stepWith(world, handoffDouble(providerAnswers.refused), rejected);
+      // two attempts, the first refused and the second accepted
+      const retried = yield* make('retried');
+      const retrying = scripted(providerAnswers.rateLimited, providerAnswers.accepted);
+      yield* stepWith(world, retrying, retried);
+      yield* stepWith(world, retrying, retried);
+      expect((yield* attemptsOf(world, retried)).map(({ state }) => state)).toEqual(['REJECTED', 'ACCEPTED']);
+      const soft = yield* make('soft');
+      yield* stepWith(world, handoffDouble(providerAnswers.accepted), soft);
+      yield* ingest(world, step22Double.bounced(yield* targetOfFirst(soft), at('b-soft'), 'BOUNCED_TRANSIENT'));
+      // an acceptance proven by reconciliation after a dispute, which a later reconciliation settled
+      const settled = yield* make('settled');
+      yield* stepWith(world, handoffDouble(providerAnswers.timeout), settled);
+      const settledTarget = yield* targetOfFirst(settled);
+      expect(yield* ingest(world, step22Double.acceptanceProven(settledTarget, at('r-1')))).toBe('RECORDED');
+      expect(yield* ingest(world, step22Double.acceptanceProven(settledTarget, at('r-1', later)))).toBe('CONFLICT');
+      yield* reconcileOnly(world, settled, [step22Double.acceptanceProven(settledTarget, at('r-2', later))]);
+      expect(yield* resolutionsOf(world, settled)).toHaveLength(1);
+      // a delivery that is disputed and not settled
+      const disputed = yield* make('disputed');
+      yield* stepWith(world, handoffDouble(providerAnswers.accepted), disputed);
+      const disputedTarget = yield* targetOfFirst(disputed);
+      yield* ingest(world, step22Double.delivered(disputedTarget, at('d-2')));
+      expect(yield* ingest(world, step22Double.delivered(disputedTarget, at('d-2', later)))).toBe('CONFLICT');
+      const reconciledAway = yield* make('reconciled-away');
+      yield* stepWith(world, handoffDouble(providerAnswers.timeout), reconciledAway);
+      yield* ingest(world, step22Double.nonAcceptanceProven(yield* targetOfFirst(reconciledAway), at('n-1')));
+      const contradicted = yield* make('contradicted');
+      yield* stepWith(world, handoffDouble(providerAnswers.accepted), contradicted);
+      yield* ingest(world, step22Double.nonAcceptanceProven(yield* targetOfFirst(contradicted), at('n-2')));
+      // a delivery proven on an attempt whose own answer was unknown, and on one that was refused
+      const lateDelivered = yield* make('late-delivered');
+      yield* stepWith(world, handoffDouble(providerAnswers.timeout), lateDelivered);
+      yield* ingest(world, step22Double.delivered(yield* targetOfFirst(lateDelivered), at('d-3')));
+      const refusedThenDelivered = yield* make('refused-delivered');
+      yield* stepWith(world, handoffDouble(providerAnswers.refused), refusedThenDelivered);
+      yield* ingest(world, step22Double.delivered(yield* targetOfFirst(refusedThenDelivered), at('d-4')));
+      const broken = yield* make('configuration');
+      yield* stepWith(world, handoffDouble(unconfigured), broken);
+      // a permanent bounce blocks the address, so the message after it is stopped before any send (a suppression known beforehand)
+      const hard = yield* make('hard');
+      yield* stepWith(world, handoffDouble(providerAnswers.accepted), hard);
+      yield* ingest(world, step22Double.bounced(yield* targetOfFirst(hard), at('b-hard'), 'BOUNCED_PERMANENT'));
+      const blocked = yield* make('blocked');
+      yield* stepWith(world, handoffDouble(providerAnswers.accepted), blocked);
+      expect(yield* attemptsOf(world, blocked)).toEqual([]);
+      // Privacy: a proven stop, a held one, a stop that an accepted attempt superseded, a recovery held after a refusal
+      const privacyStopped = yield* make('privacy-proven', 'customer-2');
+      world.privacy.answers.set('customer-2', privacyNotAllowed());
+      yield* stepWith(world, handoffDouble(providerAnswers.accepted), privacyStopped);
+      const held = yield* make('privacy-held', 'customer-2');
+      world.privacy.answers.set('customer-2', privacyIndeterminate);
+      yield* stepWith(world, handoffDouble(providerAnswers.accepted), held);
+      const superseded = yield* make('stop-then-accepted', 'customer-2');
+      yield* stepWith(world, handoffDouble(providerAnswers.accepted), superseded);
+      world.privacy.answers.set('customer-2', privacyAllowed);
+      yield* stepWith(world, handoffDouble(providerAnswers.accepted), superseded);
+      const recoveryHeld = yield* make('recovery-held', 'customer-2');
+      yield* stepWith(world, handoffDouble(providerAnswers.rateLimited), recoveryHeld);
+      world.privacy.answers.set('customer-2', privacyIndeterminate);
+      yield* stepWith(world, handoffDouble(providerAnswers.accepted), recoveryHeld);
+
+      world.privacy.answers.set('customer-2', privacyAllowed);
+      const dropped = yield* make('dropped', 'customer-2');
+      yield* stepWith(world, handoffDouble(providerAnswers.accepted), dropped);
+      yield* ingest(world, step22Double.bounced(yield* targetOfFirst(dropped), at('b-drop'), 'DROPPED_BY_PROVIDER'));
+
+      const reads = yield* readsOf(client, world);
+      const visibility = visibleToAll();
+      const everything = yield* reads.list().pipe(Effect.provide(visibility.layer));
+      expect(everything.items).toHaveLength(21);
+      const idsFiltered = Effect.fn('HistoryAccessTest.idsFiltered')(function* filteredIds(attention: Attention) {
+        const seen: string[] = [];
+        let page = yield* reads.list({ attention, limit: 3 }).pipe(Effect.provide(visibility.layer));
+        seen.push(...idsOf(page));
+        while (page.nextCursor !== undefined) {
+          page = yield* reads
+            .list({ attention, cursor: yield* cursorOf(page), limit: 3 })
+            .pipe(Effect.provide(visibility.layer));
+          seen.push(...idsOf(page));
+        }
+        return seen.toSorted();
+      });
+      for (const value of ALL_ATTENTIONS) {
+        const expected = everything.items
+          .filter(({ headline }) => headline.attention === value)
+          .map(({ intentId }) => intentId);
+        // the shapes above reach every value, so no comparison is vacuous
+        expect(expected.length).toBeGreaterThan(0);
+        expect(yield* idsFiltered([value])).toEqual(expected.toSorted());
+      }
+      const rare: Attention = ['IN_PROGRESS', 'NEEDS_RECONCILIATION', 'NEEDS_REEVALUATION', 'UNKNOWN'];
+      expect(yield* idsFiltered(rare)).toEqual(
+        everything.items
+          .filter(({ headline }) => rare.includes(headline.attention))
+          .map(({ intentId }) => intentId)
+          .toSorted(),
+      );
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+});
+
+describe('A filtered page is bounded by what it scans, and says so when the budget ends (#1672)', () => {
+  it.live('reaches a rare attention value past many old failed messages on its first page', () =>
+    Effect.gen(function* rare() {
+      const { client, world } = yield* setup();
+      const unknown = yield* submitOne(world, { occurrenceId: 'rare-unknown' });
+      yield* stepWith(world, handoffDouble(providerAnswers.timeout), unknown);
+      world.privacy.answers.set('customer-2', privacyNotAllowed());
+      for (let index = 0; index < 12; index += 1) {
+        const failed = yield* submitOne(world, {
+          occurrenceId: `old-failed-${String(index)}`,
+          recipient: 'customer-2',
+        });
+        yield* stepWith(world, handoffDouble(providerAnswers.accepted), failed);
+      }
+      const reads = yield* readsOf(client, world);
+      const page = yield* reads.list({ attention: ['UNKNOWN'], limit: 2 }).pipe(Effect.provide(visibleToAll().layer));
+      expect(idsOf(page)).toEqual([unknown]);
+      expect(page.nextCursor).toBeUndefined();
+      expect(page).not.toHaveProperty('scanBudgetSpent');
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('fills a page across several scanned pages and reports a spent budget instead of a silent empty page', () =>
+    Effect.gen(function* budget() {
+      const { client, world } = yield* setup();
+      const unknown = yield* submitOne(world, { occurrenceId: 'oldest-unknown' });
+      yield* stepWith(world, handoffDouble(providerAnswers.timeout), unknown);
+      // newer messages that the SQL candidates keep (an attempt without a request) although they are only in progress
+      for (let index = 0; index < MESSAGE_HISTORY_MAX_SCAN_PAGES + 2; index += 1) {
+        const intentId = yield* submitOne(world, { occurrenceId: `broken-${String(index)}` });
+        yield* stepWith(world, handoffDouble(unconfigured), intentId);
+      }
+      const reads = yield* readsOf(client, world);
+      const visibility = visibleToAll();
+      const first = yield* reads.list({ attention: ['UNKNOWN'], limit: 1 }).pipe(Effect.provide(visibility.layer));
+      expect(first.items).toEqual([]);
+      expect(first.nextCursor).toBeDefined();
+      expect(first.scanBudgetSpent).toBe(true);
+      const second = yield* reads
+        .list({ attention: ['UNKNOWN'], cursor: yield* cursorOf(first), limit: 1 })
+        .pipe(Effect.provide(visibility.layer));
+      expect(idsOf(second)).toEqual([unknown]);
+      expect(second.nextCursor).toBeUndefined();
+      expect(second).not.toHaveProperty('scanBudgetSpent');
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 });

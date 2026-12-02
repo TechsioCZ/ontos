@@ -88,9 +88,10 @@ const afterAttempt = ({ reason, state }: AttemptFacts): Diagnosis => {
     if (reason === NO_REQUEST_MADE_REASON) {
       return diagnosed(RECONCILIATION_CAPABILITY, 'REPAIR_PROVIDER_CONFIGURATION', reason);
     }
-    // the guard of the call boundary is Communications' own; a missing adapter is the Messaging Adapter's
-    const capability = reason === 'CALL_NOT_AUTHORIZED' ? 'COMMUNICATIONS' : RECONCILIATION_CAPABILITY;
-    return diagnosed(capability, 'CURRENT_RECOVERY_ELIGIBILITY', reason);
+    // the guard of the call boundary is Communications' own; with no adapter composed no recovery evaluation helps
+    return reason === 'NO_ADAPTER_CONFIGURED'
+      ? diagnosed(RECONCILIATION_CAPABILITY, 'COMPOSE_MESSAGING_ADAPTER', reason)
+      : diagnosed('COMMUNICATIONS', 'CURRENT_RECOVERY_ELIGIBILITY', reason);
   }
   if (technical === 'MESSAGE_INVALID') {
     return diagnosed('COMMUNICATIONS', 'SOURCE_OWNER_DECIDES', reason ?? technical);
