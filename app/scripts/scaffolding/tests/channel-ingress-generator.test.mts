@@ -35,7 +35,14 @@ const seamModules = [
   'owner-outcome-mapping.ts',
   'request-identity-seam.ts',
 ];
-const handWrittenContracts = ['error-catalogue.ts', 'index.ts', 'notices.ts', 'problems.ts', 'request-headers.ts'];
+const handWrittenContracts = [
+  'error-catalogue.ts',
+  'index.ts',
+  'notices.ts',
+  'price.ts',
+  'problems.ts',
+  'request-headers.ts',
+];
 const generatedDependencies = [
   '@app/commerce-customer-context-contracts',
   '@app/gateway-principal-verifier',
