@@ -28,7 +28,7 @@ import {
   productVisibilityRefusals,
 } from './owner-outcome-mapping.ts';
 import { readProductAvailability } from './product-availability.ts';
-import { readPrice } from './product-price.ts';
+import { readOptionalPrice } from './product-price.ts';
 import { openProductCursor, productCursorKey, sealProductCursor } from './product-cursor.ts';
 import type { ProductCursorBinding } from './product-cursor.ts';
 import {
@@ -185,7 +185,7 @@ const answerDetail = Effect.fn('ProductsIngress.detail')(function* readProduct(
   const [answer, priced] = yield* Effect.all(
     [
       readProductAvailability(channel, purchasingContext, question, finishBy),
-      readPrice(
+      readOptionalPrice(
         channel,
         question,
         purchasingContext.pipe(Effect.map(issuedPriceContext)),

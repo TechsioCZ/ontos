@@ -2130,6 +2130,78 @@
             }
           },
           "response": {
+            "status": 200,
+            "body": {
+              "channel": "B2C",
+              "notices": [
+                {
+                  "code": "PRICE_STALE",
+                  "component": "price",
+                  "messageKey": "storefront.price.stale",
+                  "retryable": true,
+                  "severity": "warning"
+                }
+              ],
+              "price": {
+                "authority": "DISPLAY_ONLY",
+                "quantity": "2",
+                "unitId": "33333333-3333-4333-8333-333333333333",
+                "variantId": "22222222-2222-4222-8222-222222222222",
+                "outcome": "STALE"
+              },
+              "productId": "11111111-1111-4111-8111-111111111111",
+              "profileId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+              "visibilityContext": "PUBLIC"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/products/11111111-1111-4111-8111-111111111111/price",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "locale": "sk-SK",
+              "variantId": "22222222-2222-4222-8222-222222222222",
+              "quantity": "2",
+              "unitId": "33333333-3333-4333-8333-333333333333"
+            }
+          },
+          "response": {
+            "status": 503,
+            "body": {
+              "_tag": "StorefrontUnavailableProblem",
+              "detail": "Vaše údaje teď nelze načíst. Zkuste to prosím později.",
+              "status": 503,
+              "title": "customer data unavailable",
+              "type": "https://ontos.dev/problems/commerce-storefront/customer-data-unavailable",
+              "retryable": true,
+              "code": "CUSTOMER_DATA_UNAVAILABLE",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.customer.dataUnavailable",
+              "severity": "error"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/products/11111111-1111-4111-8111-111111111111/price",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "locale": "sk-SK",
+              "variantId": "22222222-2222-4222-8222-222222222222",
+              "quantity": "2",
+              "unitId": "33333333-3333-4333-8333-333333333333"
+            }
+          },
+          "response": {
             "status": 404,
             "body": {
               "_tag": "StorefrontNotFoundProblem",

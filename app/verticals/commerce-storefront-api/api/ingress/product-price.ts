@@ -6,25 +6,23 @@
 import { executeQuantityPreparationViewWithAuthorization } from '@app/catalog-customer-product-contracts/quantity-preparation/client';
 import type { IssuedPurchasingContextView } from '@app/commerce-customer-context-contracts/purchasing-context';
 import { storefrontNotice } from '@app/commerce-storefront-api-contracts';
-import type { StorefrontNoticeCode } from '@app/commerce-storefront-api-contracts';
 import type {
   StorefrontChannelRequestContext,
   StorefrontOwnerDelegation,
 } from '@app/commerce-storefront-api-contracts/channel-request';
+import { STOREFRONT_DISPLAY_PRICE_REQUEST } from '@app/commerce-storefront-api-contracts/price';
 import type { StorefrontPrice } from '@app/commerce-storefront-api-contracts/price';
 import type { StorefrontNotice } from '@app/commerce-storefront-api-contracts/notices';
+import { StorefrontProblemSchema } from '@app/commerce-storefront-api-contracts/problems';
 import type { StorefrontProblem } from '@app/commerce-storefront-api-contracts/problems';
 import { CurrentPricingDecisionRequestSchema } from '@app/pricing-contracts/current-pricing-decision';
 import type { CurrentPricingDecisionResponse } from '@app/pricing-contracts/current-pricing-decision';
 import { executeCurrentPricingDecisionWithAuthorization } from '@app/pricing-contracts/current-pricing-decision/client';
 import { PricingCatalogQuantityHandoffSchema } from '@app/pricing-contracts/pricing-decision';
-import { BigDecimal, Clock, Duration, Effect, Option, Redacted, Schema, Struct } from 'effect';
+import { BigDecimal, Clock, Duration, Effect, Option, Redacted, Schema } from 'effect';
 
 import { channelOutboundTransport } from './channel-gateway.ts';
-import { mapPricingOutcome } from './owner-outcome-mapping.ts';
-
-/** The one line of a display price; Pricing answers it back under this identity. */
-const OCCURRENCE_ID = 'storefront-display';
+import { mapOwnerReadFailure, mapPricingOutcome } from './owner-outcome-mapping.ts';
 
 export interface ExactPurchase {
   readonly productId: string;
@@ -41,13 +39,19 @@ export interface IssuedPriceContext {
   readonly purchasingContext: IssuedPurchasingContextView;
 }
 
+/** What one price read needs of the request: the credentials of its owners and the declared refusal. */
+type PriceChannel = Pick<
+  StorefrontChannelRequestContext,
+  'correlationId' | 'delegate' | 'refuse' | 'sellingLegalEntityId' | 'tenantId'
+>;
+
 export interface PricedPurchase {
   readonly notices: readonly StorefrontNotice[];
   readonly price: StorefrontPrice;
 }
 
 const asked = ({ quantity, unitId, variantId }: ExactPurchase) => ({
-  authority: 'DISPLAY_ONLY' as const,
+  authority: STOREFRONT_DISPLAY_PRICE_REQUEST.authority,
   quantity,
   unitId,
   variantId,
@@ -59,22 +63,20 @@ const priceNotices = {
   PRICE_NOT_APPLICABLE: storefrontNotice('PRICE_NOT_APPLICABLE'),
   PRICE_STALE: storefrontNotice('PRICE_STALE'),
   PRICE_TEMPORARILY_UNAVAILABLE: storefrontNotice('PRICE_TEMPORARILY_UNAVAILABLE'),
-} as const satisfies Partial<Record<StorefrontNoticeCode, StorefrontNotice>>;
-type PriceNoticeCode = keyof typeof priceNotices;
-const isPriceNoticeCode = Schema.is(Schema.Literals(Struct.keys(priceNotices)));
+} as const;
 
 const withoutAmount = (
   purchase: ExactPurchase,
-  noticeCode: PriceNoticeCode,
-  outcome: 'INDETERMINATE' | 'NO_PRICE' = 'INDETERMINATE',
+  outcome: Exclude<StorefrontPrice['outcome'], 'PRICED'>,
+  noticeCode: keyof typeof priceNotices,
 ): PricedPurchase => ({
   notices: [priceNotices[noticeCode]],
   price: { ...asked(purchase), outcome },
 });
 
 /** No Current decision: the price is not verified now, which says nothing about whether one exists. */
-export const unansweredPrice = (purchase: ExactPurchase): PricedPurchase =>
-  withoutAmount(purchase, 'PRICE_TEMPORARILY_UNAVAILABLE');
+const unansweredPrice = (purchase: ExactPurchase): PricedPurchase =>
+  withoutAmount(purchase, 'INDETERMINATE', 'PRICE_TEMPORARILY_UNAVAILABLE');
 
 const ownerOptions = (delegation: StorefrontOwnerDelegation) => ({
   baseUrl: delegation.apiBaseUrl,
@@ -99,7 +101,7 @@ const sameAmount = (left: string, right: string): boolean => {
  * `none`: Catalog cannot state the exact asked quantity in the asked Unit, so there is nothing to price.
  */
 const prepareQuantity = Effect.fn('StorefrontPrice.prepareQuantity')(function* prepare(
-  channel: StorefrontChannelRequestContext,
+  channel: PriceChannel,
   purchase: ExactPurchase,
 ) {
   const { tenantId } = channel;
@@ -133,46 +135,48 @@ const prepareQuantity = Effect.fn('StorefrontPrice.prepareQuantity')(function* p
     : Option.none();
 });
 
-const projectDecision = (
+/** The Pricing owner outcome of the one line asked, kept as the owner stated it. */
+export const projectPricingDecision = (
   purchase: ExactPurchase,
   evaluatedAt: string,
   decision: CurrentPricingDecisionResponse,
 ): PricedPurchase => {
   const component = mapPricingOutcome(decision.outcome);
   if (component.status === 'UNRESOLVED') {
-    return isPriceNoticeCode(component.noticeCode)
-      ? withoutAmount(
-          purchase,
-          component.noticeCode,
-          decision.outcome === 'NO_APPLICABLE_PRICE' ? 'NO_PRICE' : 'INDETERMINATE',
-        )
-      : unansweredPrice(purchase);
+    return withoutAmount(purchase, component.priceOutcome, component.noticeCode);
   }
   const line = decision.outcome === 'PRICE_RESOLVED' ? decision.result.lines[0] : undefined;
   if (
     decision.outcome !== 'PRICE_RESOLVED' ||
     decision.result.lines.length !== 1 ||
     line === undefined ||
-    line.occurrenceId !== OCCURRENCE_ID
+    line.occurrenceId !== STOREFRONT_DISPLAY_PRICE_REQUEST.occurrenceId
   ) {
     return unansweredPrice(purchase);
   }
   const { amount, currencyCode } = line.publishedPreTaxAmount;
   return {
     notices: [],
-    price: { ...asked(purchase), amount, currencyCode, evaluatedAt, outcome: 'PRICED', taxBasis: 'PRE_TAX' },
+    price: {
+      ...asked(purchase),
+      amount,
+      currencyCode,
+      evaluatedAt,
+      outcome: 'PRICED',
+      taxBasis: STOREFRONT_DISPLAY_PRICE_REQUEST.monetaryBoundary,
+    },
   };
 };
 
 const askPrice = Effect.fn('StorefrontPrice.ask')(function* ask<PricingError>(
-  channel: StorefrontChannelRequestContext,
+  channel: PriceChannel,
   purchase: ExactPurchase,
   context: IssuedPriceContext,
   pricing: Effect.Effect<StorefrontOwnerDelegation, PricingError>,
 ) {
   const handoff = yield* prepareQuantity(channel, purchase);
   if (Option.isNone(handoff)) {
-    return withoutAmount(purchase, 'PRICE_CONTEXT_CONFLICT');
+    return unansweredPrice(purchase);
   }
   // Pricing prices only at the instant Catalog assessed the quantity; the context, issued before, covers it.
   const operationTime = handoff.value.evidence.assessedAt;
@@ -187,11 +191,14 @@ const askPrice = Effect.fn('StorefrontPrice.ask')(function* ask<PricingError>(
       lines: [
         {
           catalog: handoff.value,
-          occurrenceId: OCCURRENCE_ID,
-          pricingBasis: { quantity: '1', unitRef: handoff.value.unitRef },
+          occurrenceId: STOREFRONT_DISPLAY_PRICE_REQUEST.occurrenceId,
+          pricingBasis: {
+            quantity: STOREFRONT_DISPLAY_PRICE_REQUEST.pricingBasisQuantity,
+            unitRef: handoff.value.unitRef,
+          },
         },
       ],
-      monetaryBoundary: 'PRE_TAX',
+      monetaryBoundary: STOREFRONT_DISPLAY_PRICE_REQUEST.monetaryBoundary,
       operationTime,
       purchasingContext: context.purchasingContext,
       tenantId: channel.tenantId,
@@ -205,23 +212,26 @@ const askPrice = Effect.fn('StorefrontPrice.ask')(function* ask<PricingError>(
     channel.correlationId,
     ownerOptions(delegation),
   ).pipe(Effect.provideContext(channelOutboundTransport));
-  return projectDecision(purchase, operationTime, decision);
+  return projectPricingDecision(purchase, operationTime, decision);
 });
+
+const remainingUntil = (finishBy: number) =>
+  Clock.currentTimeMillis.pipe(Effect.map((now) => Math.max(0, finishBy - now)));
 
 /**
  * The price beside an answer that stands without it: a refusal, a failure or an answer later than `finishBy` leaves it
  * unverified. `pricing` is the credential Pricing is asked with: the storefront's, or the signed-in customer's own.
  */
-export const readPrice = Effect.fn('StorefrontPrice.read')(function* read<
+export const readOptionalPrice = Effect.fn('StorefrontPrice.readOptional')(function* readOptional<
   ContextError extends { readonly _tag: string },
 >(
-  channel: StorefrontChannelRequestContext,
+  channel: PriceChannel,
   purchase: ExactPurchase,
   context: Effect.Effect<Option.Option<IssuedPriceContext>, ContextError>,
   pricing: Effect.Effect<StorefrontOwnerDelegation, StorefrontProblem>,
   finishBy: number,
 ) {
-  const remaining = Math.max(0, finishBy - (yield* Clock.currentTimeMillis));
+  const remaining = yield* remainingUntil(finishBy);
   return yield* context.pipe(
     Effect.flatMap(
       Option.match({
@@ -232,5 +242,34 @@ export const readPrice = Effect.fn('StorefrontPrice.read')(function* read<
     Effect.timeout(Duration.millis(remaining)),
     Effect.tapError(({ _tag }) => Effect.logWarning('The price was not answered', { failure: _tag })),
     Effect.orElseSucceed(() => unansweredPrice(purchase)),
+  );
+});
+
+const isProblem = Schema.is(StorefrontProblemSchema);
+
+/**
+ * The price a standalone Pricing read states: it is not optional beside anything, so Pricing's outcome is kept, a
+ * failure is the declared refusal of the whole operation, and only an owner that did not answer in time is unverified.
+ */
+export const readStandalonePrice = Effect.fn('StorefrontPrice.readStandalone')(function* readStandalone(
+  channel: PriceChannel,
+  purchase: ExactPurchase,
+  context: IssuedPriceContext,
+  pricing: Effect.Effect<StorefrontOwnerDelegation, StorefrontProblem>,
+  finishBy: number,
+) {
+  const remaining = yield* remainingUntil(finishBy);
+  return yield* askPrice(channel, purchase, context, pricing).pipe(
+    Effect.timeoutOrElse({
+      duration: Duration.millis(remaining),
+      orElse: () => Effect.succeed(unansweredPrice(purchase)),
+    }),
+    Effect.catch((error) =>
+      isProblem(error)
+        ? Effect.fail(error)
+        : Effect.logWarning('The price was not answered').pipe(
+            Effect.andThen(channel.refuse(mapOwnerReadFailure(error))),
+          ),
+    ),
   );
 });

@@ -7,6 +7,7 @@ import type { CustomerProductSummary } from '@app/catalog-customer-product-contr
 import type { AvailabilityConsumerResponse } from '@app/availability-contracts/current-availability-values';
 import { Option } from 'effect';
 import { storefrontNotice } from '@app/commerce-storefront-api-contracts';
+import { mapAvailabilityDecision } from './owner-outcome-mapping.ts';
 import type { PricedPurchase } from './product-price.ts';
 import type {
   StorefrontProduct,
@@ -45,9 +46,15 @@ export type ProductAvailabilityQuestion = Pick<StorefrontProductAvailability, 'q
   readonly productId: string;
 };
 
+const availabilityOutcomes = {
+  AVAILABILITY_INDETERMINATE: 'INDETERMINATE',
+  PRODUCT_NOT_AVAILABLE: 'UNAVAILABLE',
+} as const;
+
 /**
  * A conclusion is only Availability's own Current decision about exactly what was asked. No answer, another
- * question's answer or an unverified one is `INDETERMINATE`, never a negative.
+ * question's answer, an unverified one or a negative without proof for the exact use is `INDETERMINATE`, never a
+ * negative.
  */
 export const projectProductAvailability = (
   question: ProductAvailabilityQuestion,
@@ -76,7 +83,8 @@ export const projectProductAvailability = (
   if (decision === undefined) {
     return { ...asked, outcome: 'INDETERMINATE' };
   }
-  const outcome = decision.currentness === 'OWNER_VERIFIED_CURRENT' ? decision.outcome : 'INDETERMINATE';
+  const component = mapAvailabilityDecision(decision);
+  const outcome = component.status === 'RESOLVED' ? decision.outcome : availabilityOutcomes[component.noticeCode];
   return { ...asked, evaluatedAt: decision.evaluatedAt, outcome };
 };
 
