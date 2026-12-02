@@ -16,6 +16,12 @@ import {
   seedCounterpartyProfile,
   seedCounterpartyRepresentative,
 } from '../support/commerce-storefront-customer.ts';
+import {
+  captureShellLog,
+  expectRouteRecorded,
+  followedCorrelationId,
+  logsOf,
+} from '../support/commerce-storefront-evidence.ts';
 import { expectProblem, makeWorld, signIn, uuid } from '../support/commerce-storefront-world.ts';
 import type { World } from '../support/commerce-storefront-world.ts';
 import { makeAuthenticationServiceDouble } from '../support/impersonation-service-doubles.ts';
@@ -108,6 +114,8 @@ interface Attempt {
   readonly bearer?: string;
   readonly channel?: 'B2B' | 'B2C';
   readonly cookie?: string | null;
+  /** A correlation id of the request's own, for a proof that follows it into the logs. */
+  readonly correlationId?: string;
   readonly idempotencyKey?: null;
 }
 
@@ -141,6 +149,9 @@ const refused = Effect.fn(function* refused(
   if (session !== null) {
     call.cookie = session;
   }
+  if (attempt.correlationId !== undefined) {
+    call.correlationId = attempt.correlationId;
+  }
   if (isChange(route) && attempt.idempotencyKey !== null) {
     call.idempotencyKey = yield* uuid;
   }
@@ -152,7 +163,7 @@ const refused = Effect.fn(function* refused(
     call.body = body;
   }
   expect(route.errorCodes, `${route.routeKey} declares ${expected.code}`).toContain(expected.code);
-  yield* expectProblem(world, yield* world.storefrontCall(call), expected.status, expected.code);
+  yield* expectProblem(world, yield* world.storefrontCall(call), expected.status, expected.code, attempt.correlationId);
 });
 
 /** A public route takes no customer session: what it answers to a presented one is what it answers to none. */
@@ -190,16 +201,16 @@ const refusesAtTheBoundary = Effect.fn(function* refusesAtTheBoundary(caller: Ca
 });
 
 /** The owner's refusal of a Current customer who holds nothing on the named subject. */
-const refusesTheForeignSubject = (caller: Caller, route: Route) => {
+const refusesTheForeignSubject = (caller: Caller, route: Route, correlationId: string) => {
   // A lookup of an uncertain change answers like not found for anything that is not the caller's own.
   if (isLookup(route)) {
-    return refused(caller, route, { code: 'CUSTOMER_DATA_NOT_FOUND', status: 404 }, {});
+    return refused(caller, route, { code: 'CUSTOMER_DATA_NOT_FOUND', status: 404 }, { correlationId });
   }
   return refused(
     caller,
     route,
     { code: isChange(route) ? 'ACTION_PERMISSION_DENIED' : 'PROFILE_ACCESS_DENIED', status: 403 },
-    {},
+    { correlationId },
   );
 };
 
@@ -313,10 +324,24 @@ const refusesEveryPublishedRoute = Effect.fn(function* refusesEveryPublishedRout
     (route) => isSigned(route) && route.path.includes(':') && !route.path.endsWith('/price'),
   );
   expect(subjectRoutes).toHaveLength(storefrontRouteInventory.routes.length - 5);
+  // SEC-03: each of these requests is found again from its correlation id in the edge's and the owners' records.
+  const followed: { readonly correlationId: string; readonly routeKey: string }[] = [];
   for (const route of subjectRoutes) {
-    yield* refusesTheForeignSubject(caller, route);
+    const correlationId = yield* followedCorrelationId(route.routeKey);
+    followed.push({ correlationId, routeKey: route.routeKey });
+    yield* refusesTheForeignSubject(caller, route, correlationId);
   }
+  const me = { correlationId: yield* followedCorrelationId('me.read'), routeKey: 'me.read' };
+  const listed = yield* world.storefrontCall({
+    bearer,
+    cookie: caller.cookie,
+    correlationId: me.correlationId,
+    path: 'me',
+  });
+  expect(listed.status, listed.text).toBe(200);
+  followed.push(me);
   expect(yield* businessFacts(world)).toStrictEqual(before);
+  return followed;
 });
 
 it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 seconds' })(
@@ -328,6 +353,8 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
         withAccessAdminCase((accessCase) =>
           Effect.scoped(
             Effect.gen(function* storefrontRefusals() {
+              const shellLog: string[] = [];
+              yield* captureShellLog(shellLog);
               const world = yield* makeWorld(
                 accessCase,
                 {
@@ -341,7 +368,11 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
                 },
                 { paymentTerms: true, routeDeadlineMillis: 60_000 },
               );
-              yield* refusesEveryPublishedRoute(world);
+              const followed = yield* refusesEveryPublishedRoute(world);
+              const logs = yield* logsOf(world, shellLog);
+              for (const request of followed) {
+                expectRouteRecorded(logs, request);
+              }
             }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
           ),
         ),

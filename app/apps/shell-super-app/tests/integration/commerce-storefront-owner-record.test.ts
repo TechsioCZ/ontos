@@ -12,6 +12,7 @@ import { templateDatabaseLayer, withAccessAdminCase } from '../support/access-ad
 import {
   captureShellLog,
   expectOwnersCalled,
+  expectRouteRecorded,
   followedCorrelationId,
   logOf,
   logsOf,
@@ -167,6 +168,16 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
               // Without a fault, the detail names every owner it called and none as failed.
               const served = yield* ask('detail-served', `products/${productId}?locale=en`, null);
               expect(served.answer.status, served.answer.text).toBe(200);
+              // SEC-03: the three public routes' served requests resolve in the edge's and every called owner's record.
+              const recorded = [{ correlationId: served.correlationId, routeKey: 'products.detail' }];
+              for (const [routeKey, path] of [
+                ['products.list', 'products?locale=en'],
+                ['context.read', 'context'],
+              ] as const) {
+                const { answer, correlationId } = yield* ask(`${routeKey}-served`, path, null);
+                expect(answer.status, `${routeKey}: ${answer.text}`).toBe(200);
+                recorded.push({ correlationId, routeKey });
+              }
               for (const outage of detailOutages) {
                 const { answer } = yield* ask(
                   `detail-${outage.unit}`,
@@ -188,11 +199,16 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
 
               const logs = yield* logsOf(world, shellLog);
               const edgeLog = logOf(logs, edge);
+              for (const request of recorded) {
+                expectRouteRecorded(logs, request);
+              }
               for (const [name, correlationId, outage] of followed) {
                 const record = recordOf(edgeLog, correlationId);
                 if (outage === undefined) {
                   expect(record?.['failedOwner'], name).toBeUndefined();
-                  expectOwnersCalled(record, ['storefront-registry', 'assortment', 'catalog']);
+                  if (name === 'detail-served') {
+                    expectOwnersCalled(record, ['storefront-registry', 'assortment', 'catalog']);
+                  }
                   continue;
                 }
                 expect(record, `${name} ${record?.['raw']}`).toMatchObject({
