@@ -472,6 +472,7 @@ const assembleAuthenticationService = (
       },
       useSecureCookies: configuration.secureCookies,
     },
+    basePath: STOREFRONT_OAUTH_BASE_PATH,
     baseURL: configuration.baseUrl,
     database: databaseAdapter,
     databaseHooks: {
