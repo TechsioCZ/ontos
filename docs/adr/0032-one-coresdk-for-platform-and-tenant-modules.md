@@ -178,6 +178,12 @@ except the parts listed under Open points.
       OntOS operator attaches it to an Environment, a domain, a Tenant, or a group of people and
       changes it at runtime, without a new deployment. An operator can, for example, run a domain on
       which every Platform Module is at its latest version.
+    - When one request matches several of these selections, the most specific one wins: a personal
+      preview, then an attachment to a group of people, then to the Tenant, then to the domain, then
+      to the Environment. The Product Owner decided this so that OntOS staff with a test account in
+      a customer's Tenant can test a new version there before it is released to that Tenant. Two
+      attachments of the same level that can match one request, such as one person in two groups on
+      different channels, are refused. Core can report which selection applied to a request.
     - An operator does not have to select every version by hand. A Release Channel can be defined
       through groups of Modules, for example "every Business Module at its stable version" or "every
       Business Module that depends on a named Module at its beta version". OntOS offers presets, and
@@ -518,11 +524,6 @@ prerequisite, not an answered product question or a completed proof. Until the p
 Product Owner decides on its report, Module migration does not proceed and no enforcement is
 claimed. Authoring, kernel, and build work may proceed. A runtime implementation that cannot meet
 decision 3 must be revised, not credited on the strength of a type check or a provider name.
-
-The following is not decided yet:
-
-- What happens when one request matches several Release Channel attachments (decision 15). The
-  Product Owner has not decided between refusing such a configuration and a fixed order.
 
 The following remain deferred beyond the first CoreSDK version:
 
