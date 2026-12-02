@@ -176,7 +176,7 @@ Stated without reproduction detail; the repository is public.
 - No independent security review of the final revision is recorded here. Shell availability bounds
   all public traffic.
 
-## Product-owner questions (only 21 is still open)
+## Product-owner questions (all answered)
 
 Design decisions ([ADR-0033](../../../../docs/adr/0033-commerce-storefront-api-edge.md#open-domain-decisions)).
 Only that anonymous visitors see Products is settled there; the list's page filling is the
@@ -232,7 +232,7 @@ Staff visibility administration
     database identity? **Answered 2 December 2026: accepted for Launch; a dedicated identity later.**
 20. #682 permits a later start and a scheduled End. Staff commands refuse both, because neither could
     be cancelled. Is scheduling needed, together with a way to cancel it? **Answered 2 December 2026: no scheduling for Launch.**
-21. Is "this shop" the seller's `B2C` channel across all storefronts, or one storefront application? **Open: no default recommended.**
+21. Is "this shop" the seller's `B2C` channel across all storefronts, or one storefront application? **Answered 2 December 2026: "this shop" is the seller's `B2C` channel across all its storefronts, as built; a rule for one storefront application or Market is a later staff command, not Launch.**
 22. Is operating without a staff screen and without a list of Rules and Bindings acceptable? **Answered 2 December 2026: accepted for Launch.**
 
 Observed on 1 December 2026:
