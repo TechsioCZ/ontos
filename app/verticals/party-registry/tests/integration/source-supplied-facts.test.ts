@@ -4,7 +4,7 @@ import { PgClient } from '@effect/sql-pg';
 import { and, eq } from 'drizzle-orm';
 import { EffectLogger } from 'drizzle-orm/effect-core';
 import { DefaultServices, make } from 'drizzle-orm/effect-postgres';
-import { ConfigProvider, Effect, Layer, Result, Schema } from 'effect';
+import { ConfigProvider, Effect, Layer, Match, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { assert, expect, it } from 'effect-rstest';
 
@@ -13,11 +13,16 @@ import { OrganizationBusinessSourceStatement } from '../../shared/apis/organizat
 import type { PartyRefSchema } from '../../shared/resources/party.ts';
 import { PartyCandidateSchema } from '../../shared/domain/identity-contracts.ts';
 import type { PartyCandidate } from '../../shared/domain/identity-contracts.ts';
-import { parties, partyRelations } from '../../src/db/schema.ts';
+import { parties, partyFactAssertions, partyRelations } from '../../src/db/schema.ts';
+import { PartyMatchDecisionResponseSchema } from '../../shared/apis/party-match-decision.ts';
+import { PartyCorrectionCommandSchema } from '../../shared/domain/correction-contracts.ts';
+import { correctPartyFactRecord } from '../../src/services/party-correction.service.ts';
+import { updatePartyIdentityRecord } from '../../src/services/party-identity-persistence.service.ts';
 import { PartyClientSourcePrivacy } from '../../src/services/party-client-source-evidence.service.ts';
 import { addContactPointSourceRecord } from '../../src/services/party-source-lifecycle.service.ts';
 import {
   createOrMatchParty,
+  findMatchDecision,
   recordSourceCreateReceipt,
   recoverPartySourceEffectReceipt,
 } from '../../src/services/party-matching-persistence.service.ts';
@@ -45,7 +50,7 @@ const services = NodeCrypto.layer.pipe(Layer.provideMerge(DefaultServices));
 
 const person = (
   chosen: typeof source,
-  names: { readonly firstName: string; readonly lastName: string },
+  names: { readonly firstName?: string; readonly lastName?: string },
   recordId: string,
   occurrenceId: string,
 ) =>
@@ -108,6 +113,22 @@ interface Harness {
   /** The Party's names as rows: one when it exists. */
   readonly current: (partyId: string) => Effect.Effect<readonly PartyNames[]>;
   readonly recover: (candidate: PartyCandidate) => Recovered;
+  /** A staff identity update of the Party's last name (a new revision). */
+  readonly updateLastName: (
+    partyId: string,
+    expectedRevision: number,
+    lastName: string,
+  ) => ReturnType<typeof updatePartyIdentityRecord>;
+  /** A staff correction of the Party's current last name assertion. */
+  readonly correctLastName: (
+    partyId: string,
+    lastName: string,
+  ) => Effect.Effect<
+    Effect.Success<ReturnType<typeof correctPartyFactRecord>>,
+    Effect.Error<ReturnType<typeof correctPartyFactRecord>> | Schema.SchemaError
+  >;
+  /** The match-decision Read's record, as the Read decodes it. */
+  readonly readDecision: (decisionId: string) => ReturnType<typeof findMatchDecision>;
   readonly addEmail: (
     partyRef: typeof PartyRefSchema.Type,
     chosen: typeof contactSource,
@@ -198,9 +219,56 @@ const inRolledBackTransaction = <Failure>(
                 validFrom: instant,
               });
             });
+          const updateLastName: Harness['updateLastName'] = (partyId, expectedRevision, lastName) =>
+            Effect.gen(function* updateName() {
+              return yield* updatePartyIdentityRecord(transaction, tenantId, {
+                actionInvocationId: yield* crypto.uuidV4(),
+                expectedRevision,
+                lastName,
+                partyId,
+                principalId,
+                provenanceMethod: 'MANUAL_REVIEW',
+                provenanceSource: 'internal-supplied-facts',
+                validFrom: '2021-01-01T00:00:00.000Z',
+              });
+            });
+          const correctLastName: Harness['correctLastName'] = (partyId, lastName) =>
+            Effect.gen(function* correctName() {
+              const [assertion] = yield* transaction
+                .select({ assertionId: partyFactAssertions.assertionId })
+                .from(partyFactAssertions)
+                .where(
+                  and(
+                    eq(partyFactAssertions.tenantId, tenantId),
+                    eq(partyFactAssertions.partyId, partyId),
+                    eq(partyFactAssertions.factKind, 'LAST_NAME'),
+                    eq(partyFactAssertions.isCurrent, true),
+                  ),
+                )
+                .pipe(Effect.orDie);
+              assert.isOk(assertion !== undefined);
+              const command = yield* Schema.decodeUnknownEffect(PartyCorrectionCommandSchema)({
+                evidenceRefs: ['internal:supplied-facts'],
+                evidenceSource: 'MANUAL_REVIEW',
+                factKind: 'LAST_NAME',
+                partyId,
+                policyVersion: 'party-correction.v1',
+                provenance: { method: 'MANUAL_REVIEW', source: 'internal:supplied-facts' },
+                reasonCode: 'WRONG_IDENTITY_VALUE',
+                replacementValue: lastName,
+                targetAssertionId: assertion.assertionId,
+              });
+              return yield* correctPartyFactRecord(transaction, tenantId, command, {
+                actionInvocationId: yield* crypto.uuidV4(),
+                principalId,
+              });
+            });
           yield* run({
             addEmail,
+            correctLastName,
             create,
+            readDecision: (decisionId) => findMatchDecision(transaction, tenantId, { decisionId }, scope),
+            updateLastName,
             current,
             recover: (candidate) =>
               recoverPartySourceEffectReceipt(transaction, scope, { operation: 'CREATE', payload: { candidate } }),
@@ -218,6 +286,21 @@ const inRolledBackTransaction = <Failure>(
     assert.isOk(Result.isFailure(completed));
     expect(completed.failure).toBe('internal_supplied_facts_rollback');
   });
+
+/** The record the match-decision Read returns, with its boolean and its JSON (to prove no name leaves). */
+const shownOf = (found: Effect.Success<ReturnType<typeof findMatchDecision>>) =>
+  Match.value(found).pipe(
+    Match.tag('found', ({ value }) =>
+      Schema.decodeUnknownEffect(PartyMatchDecisionResponseSchema)(value).pipe(
+        Effect.flatMap((record) =>
+          Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(record).pipe(
+            Effect.map((json) => ({ differs: record.evidenceEvaluation?.suppliedFactsDiffer, json })),
+          ),
+        ),
+      ),
+    ),
+    Match.orElse(() => Effect.die('The decision must exist')),
+  );
 
 it.layer(services, { excludeTestServices: true })((suite) => {
   suite.effect(
@@ -266,6 +349,87 @@ it.layer(services, { excludeTestServices: true })((suite) => {
           expect(crossOtherName.partyRef).not.toEqual(created.partyRef);
         }),
       ),
+  );
+  suite.effect(
+    'compares against the names the Party has now: after a staff update or correction the source name conflicts',
+    () =>
+      inRolledBackTransaction('ALLOWED', ({ correctLastName, create, current, updateLastName }) =>
+        Effect.gen(function* afterPartyChange() {
+          const created = yield* create(
+            yield* person(source, { firstName: 'Ada', lastName: 'Lovelace' }, 'c-1', 'c-1-a'),
+          );
+          assert.isOk(created.outcome === 'CREATED');
+          const partyId = created.partyRef.resourceId;
+          const resend = (lastName: string, occurrence: string) =>
+            Effect.gen(function* resendName() {
+              return yield* create(yield* person(source, { firstName: 'Ada', lastName }, 'c-1', occurrence));
+            });
+          // Staff changed the name: the source's unchanged name now differs from the Party's.
+          yield* updateLastName(partyId, 1, 'Byron');
+          expect(yield* current(partyId)).toMatchObject([{ lastName: 'Byron', revision: 2 }]);
+          expect(yield* resend('Lovelace', 'c-1-b')).toMatchObject({
+            outcome: 'MATCHED_EXISTING',
+            suppliedFactsDiffer: true,
+          });
+          expect(yield* resend('Byron', 'c-1-c')).not.toHaveProperty('suppliedFactsDiffer');
+          // The same holds after a staff correction of the current name assertion.
+          yield* correctLastName(partyId, 'Hopper');
+          expect(yield* current(partyId)).toMatchObject([{ lastName: 'Hopper' }]);
+          expect(yield* resend('Byron', 'c-1-d')).toMatchObject({ suppliedFactsDiffer: true });
+          expect(yield* resend('Lovelace', 'c-1-e')).toMatchObject({ suppliedFactsDiffer: true });
+          expect(yield* resend('Hopper', 'c-1-f')).not.toHaveProperty('suppliedFactsDiffer');
+        }),
+      ),
+  );
+  suite.effect('compares names byte for byte after trim and ignores a name the source does not supply', () =>
+    inRolledBackTransaction('ALLOWED', ({ create }) =>
+      Effect.gen(function* exactNames() {
+        const nfc = 'Čapek'.normalize('NFC');
+        const created = yield* create(yield* person(source, { firstName: 'Zoë', lastName: nfc }, 'n-1', 'n-1-a'));
+        assert.isOk(created.outcome === 'CREATED');
+        const resend = (names: { readonly firstName?: string; readonly lastName?: string }, occurrence: string) =>
+          Effect.gen(function* resendNames() {
+            return yield* create(yield* person(source, names, 'n-1', occurrence));
+          });
+        expect(yield* resend({ firstName: 'Zoë', lastName: nfc }, 'n-1-b')).not.toHaveProperty('suppliedFactsDiffer');
+        // Case, canonical decomposition and diacritics are not normalized: each reports a difference.
+        for (const [index, names] of [
+          { firstName: 'Zoë', lastName: 'čapek' },
+          { firstName: 'Zoë', lastName: nfc.normalize('NFD') },
+          { firstName: 'Zoe', lastName: nfc },
+          { firstName: 'zoë', lastName: nfc },
+        ].entries()) {
+          expect(yield* resend(names, `n-1-x${index}`), `variant ${index}`).toMatchObject({
+            outcome: 'MATCHED_EXISTING',
+            suppliedFactsDiffer: true,
+          });
+        }
+        // Surrounding blanks are trimmed by the contract before comparison.
+        expect(yield* resend({ firstName: ' Zoë ', lastName: nfc }, 'n-1-trim')).not.toHaveProperty(
+          'suppliedFactsDiffer',
+        );
+        // A name the candidate does not supply is not compared.
+        expect(yield* resend({ lastName: nfc }, 'n-1-last')).not.toHaveProperty('suppliedFactsDiffer');
+        expect(yield* resend({ firstName: 'Zoë' }, 'n-1-first')).not.toHaveProperty('suppliedFactsDiffer');
+      }),
+    ),
+  );
+  suite.effect('shows the remembered answer on the match-decision Read record', () =>
+    inRolledBackTransaction('ALLOWED', ({ create, readDecision }) =>
+      Effect.gen(function* decisionRead() {
+        const created = yield* create(
+          yield* person(source, { firstName: 'Ada', lastName: 'Lovelace' }, 'd-1', 'd-1-a'),
+        );
+        const agrees = yield* create(yield* person(source, { firstName: 'Ada', lastName: 'Lovelace' }, 'd-1', 'd-1-b'));
+        const differs = yield* create(yield* person(source, { firstName: 'Ada', lastName: 'Byron' }, 'd-1', 'd-1-c'));
+        const shown = yield* Effect.forEach([created, agrees, differs], (result) =>
+          readDecision(result.decisionRef.resourceId).pipe(Effect.flatMap(shownOf)),
+        );
+        expect(shown.map(({ differs: flag }) => flag)).toEqual([undefined, undefined, true]);
+        // Nothing but that boolean is added, and no name leaves the decision.
+        expect(shown[2]?.json).not.toContain('Byron');
+      }),
+    ),
   );
   suite.effect('the same e-mail from two issuers on two Parties stays two contact points and never merges them', () =>
     inRolledBackTransaction('ALLOWED', ({ addEmail, create }) =>
