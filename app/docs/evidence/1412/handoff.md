@@ -193,7 +193,7 @@ Wording and error contract:
 
 5. Approve or change every entry marked `proposed` in the
    [error catalogue](../../../packages/commerce-storefront-api-contracts/src/error-catalogue.ts).
-   **Answered 2 December 2026: approved by the requester; the entries keep the `proposed` marker in code.**
+   **Answered 2 December 2026 by the requester; that is not a Product Owner approval (AD-4). The entries keep the `proposed` marker in code and wait for Product Owner approval:** `ACTION_IDEMPOTENCY_KEY_REQUIRED`, `CUSTOMER_DATA_NOT_FOUND`, `CUSTOMER_SESSION_INVALID`, `CUSTOMER_SESSION_REQUIRED`, `MARKET_UNAVAILABLE_FOR_SELECTION`, `STOREFRONT_CHANNEL_FORBIDDEN`, `STOREFRONT_NOT_CURRENT`, `STOREFRONT_NOT_PERMITTED`.
 6. A repeated key whose commit is stored answers the original success again; #1423/#1427 describe
    `ACTION_ALREADY_COMMITTED`, which now appears only when the owner cannot replay. Accept? **Answered 2 December 2026: accepted.**
 7. No public commit resolution exists; "read Current state" replaces resolving the original
