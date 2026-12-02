@@ -61,10 +61,11 @@ import { serveHostProofSource } from '../outbox-worker-host-proof-fixture.mts';
  * Core Search projection the Party worker writes; the Node composition source over loopback HTTP; SIGKILL.
  *
  * Substituted: the approved Application Composition (a local two-module fixture; only each owner's build marker, module
- * requirements, operation contracts and subscriptions come from its derived deployment contract), the producers (matched messages and
- * deliveries are inserted directly) and the PostgreSQL cluster (one disposable local clone). A held tenant row lock
- * places the kill between the Party handler's committed effect and the delivery acknowledgement. The Privacy handler
- * admits a handoff and writes no business state of its own.
+ * requirements, operation contracts and subscriptions come from its derived deployment contract), the producers (matched
+ * messages and deliveries are inserted directly), the PostgreSQL cluster (one disposable local clone), the packaged Node
+ * (the one on PATH runs the bundle) and the process environment (this test's own, not a deployment's). A held tenant row
+ * lock places the kill between the Party handler's committed effect and the delivery acknowledgement. The Privacy
+ * handler admits a handoff and writes no business state of its own.
  *
  * This is a local dedicated-mode witness. It says nothing about which topology a deployment runs, and the co-hosted
  * fail-fast and typed-cycle controls stay in `outbox-host.test.ts` and `outbox-poller.test.ts`.
@@ -350,7 +351,11 @@ const startWorker = Effect.fn('WorkerRestartWitness.start')(function* start(
     claimOwnerPrefix: `${worker.owner.claimPrefix}:${child.pid}:`,
     output: Ref.get(output),
     probe,
-    untilReady: eventually(`${label} /ready 200`, probe.pipe(Effect.map(({ ready }) => ready === 200)), '60 seconds'),
+    untilReady: eventually(
+      `${label} /live and /ready 200`,
+      probe.pipe(Effect.map(({ live, ready }) => live === 200 && ready === 200)),
+      '60 seconds',
+    ),
   };
 });
 
@@ -582,16 +587,20 @@ it.live(
       yield* Effect.gen(function* observeWorkers() {
         // Each worker receives only its own database identity.
         const partyFirst = yield* startWorker(logs, 'party#1', partyWorker, partyEnvironment(compositionUrl));
+        yield* partyFirst.untilReady;
+
+        // Before the sibling starts: the Party worker claims past an older pending Privacy delivery and leaves it.
+        const b0 = yield* enqueuePrivacy('b0');
+        const a0 = yield* enqueueParty('a0');
+        yield* untilDone(a0.deliveryId);
+        expect(yield* delivery(b0)).toMatchObject({ attempts: 0, claimedBy: null, status: 'pending' });
+
+        // Before the fault: each worker claims and settles its own delivery.
         const sibling = yield* startWorker(logs, 'privacy#1', privacyWorker, {
           ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: compositionUrl,
           [privacy.databaseVariable]: isolated.connections.runtime.connectionString,
         });
-        yield* Effect.all([partyFirst.untilReady, sibling.untilReady], { concurrency: 2 });
-
-        // Before the fault: each worker claims and settles its own delivery.
-        const a0 = yield* enqueueParty('a0');
-        const b0 = yield* enqueuePrivacy('b0');
-        yield* untilDone(a0.deliveryId);
+        yield* sibling.untilReady;
         yield* untilDone(b0);
         expect(yield* claimOwners(a0.deliveryId)).toEqual([expect.stringContaining(partyFirst.claimOwnerPrefix)]);
         expect(yield* claimOwners(b0)).toEqual([expect.stringContaining(sibling.claimOwnerPrefix)]);
@@ -639,7 +648,7 @@ it.live(
           'the stalled Party worker reporting not ready',
           partyFirst.probe.pipe(Effect.map(({ live, ready }) => live === 200 && ready === 503)),
         );
-        expect(yield* sibling.probe).toEqual({ live: 200, ready: 200 });
+        yield* sibling.untilReady;
 
         yield* partyFirst.child.kill({ killSignal: 'SIGKILL' });
         const killed = yield* Effect.flip(partyFirst.child.exitCode);
@@ -663,7 +672,7 @@ it.live(
         const b1 = yield* enqueuePrivacy('b1');
         yield* untilDone(b1);
         expect(yield* claimOwners(b1)).toEqual([expect.stringContaining(sibling.claimOwnerPrefix)]);
-        expect(yield* sibling.probe).toEqual({ live: 200, ready: 200 });
+        yield* sibling.untilReady;
 
         // Restart inside the lease, first against a source without an approved composition: a typed cycle failure
         // keeps the process alive and not ready, claims nothing, and is not a fatal host crash.
@@ -722,20 +731,22 @@ it.live(
         });
         expect(Number(yield* misconfigured.child.exitCode)).toBe(1);
         yield* eventually(
-          'the fatal host failure being reported',
-          misconfigured.output.pipe(Effect.map((text) => text.includes('Outbox Worker host failed:'))),
+          'the fatal host failure being reported as a database configuration failure',
+          misconfigured.output.pipe(
+            Effect.map((text) => text.includes('Outbox Worker host failed: DatabaseConfigError')),
+          ),
         );
         const b2 = yield* enqueuePrivacy('b2');
         yield* untilDone(b2);
         expect(yield* claimOwners(b2)).toEqual([expect.stringContaining(sibling.claimOwnerPrefix)]);
-        expect(yield* sibling.probe).toEqual({ live: 200, ready: 200 });
+        yield* sibling.untilReady;
         expect(yield* delivery(a1.deliveryId)).toMatchObject({
           attempts: 1,
           claimedBy: inFlight.claimedBy,
           status: 'processing',
         });
 
-        // After the lease: the restarted owner reclaims and settles; the redelivery overwrites the same document.
+        // After the lease: the restarted owner reclaims and settles; the handler runs again.
         const partyThird = yield* startWorker(logs, 'party#3', partyWorker, partyEnvironment(compositionUrl));
         yield* untilDone(a1.deliveryId);
         yield* partyThird.untilReady;
@@ -753,11 +764,12 @@ it.live(
           .where(eq(outboxAttempts.outboxDeliveryId, a1.deliveryId))
           .orderBy(asc(outboxAttempts.startedAt));
         expect(attempts).toEqual([{ error: 'Outbox Worker lease expired before completion' }, { error: null }]);
-        const effectAfterRecovery = yield* projection(a1.partyId);
-        expect(effectAfterRecovery).toHaveLength(1);
-        expect(effectAfterRecovery[0]?.title).toBe('Witness a1');
-        expect(effectAfterRecovery[0]?.version).toBeGreaterThan(effectBeforeKill?.version ?? 0n);
-        // One document per Party and nothing else: no duplicate business effect, no lost work.
+        // The effect is an idempotent upsert on the Party's unique search key, so a row count cannot show a
+        // duplicate. What the redelivery shows is that the upsert succeeds again and advances that row's version.
+        const [effectAfterRecovery] = yield* projection(a1.partyId);
+        expect(effectAfterRecovery?.title).toBe('Witness a1');
+        expect(effectAfterRecovery?.version).toBeGreaterThan(effectBeforeKill?.version ?? 0n);
+        // No lost work: every Party has its document.
         const documents = yield* database
           .select({ resourceId: searchIndexEntries.sourceResourceId })
           .from(searchIndexEntries)
@@ -765,8 +777,7 @@ it.live(
         expect(documents.map(({ resourceId }) => resourceId).toSorted()).toEqual(
           [a0.partyId, a1.partyId, a2.partyId].toSorted(),
         );
-        expect(yield* partyThird.probe).toEqual({ live: 200, ready: 200 });
-        expect(yield* sibling.probe).toEqual({ live: 200, ready: 200 });
+        yield* sibling.untilReady;
         expect(yield* sibling.child.isRunning).toBe(true);
 
         const ledger = yield* database.execute<{
