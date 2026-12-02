@@ -1,4 +1,5 @@
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from '@modern-js/bff-effect/effect-client';
+import { createMicroVerticalOperationContext } from '@modern-js/bff-effect/microvertical-api';
 import type { MicroVerticalOperationContext } from '@modern-js/bff-effect/microvertical-api';
 // <generated-governed-http-api-imports>
 import { RebuildProductTitleProjectionActionApi } from './apis/rebuild-product-title-projection-action.ts';
@@ -28,7 +29,13 @@ export const commerceSearchApi = HttpApi.make('CommerceSearchApi')
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })
   .pipe(governedHttpApiIdentity);
 
-export const commerceSearchOperationContexts = {} satisfies Record<string, MicroVerticalOperationContext>;
+export const commerceSearchOperationContexts = {
+  readiness: createMicroVerticalOperationContext({
+    method: 'GET',
+    operationId: 'CommerceSearchApi:foundation:readiness',
+    routePath: '/commerce-search/readiness',
+  }),
+} satisfies Record<string, MicroVerticalOperationContext>;
 export const commerceSearchApiContract = {
   apiPrefix: '/commerce-search-api',
   basePath: '/commerce-search-api/commerce-search',
