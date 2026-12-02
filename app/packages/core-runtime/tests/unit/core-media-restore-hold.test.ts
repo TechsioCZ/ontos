@@ -1,4 +1,5 @@
-import { Context, Effect, Exit, Layer, Schema } from 'effect';
+import { NodeServices } from '@effect/platform-node';
+import { Context, Effect, Exit, FileSystem, Layer, Path, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { MediaUnavailable } from '../../src/media/errors.ts';
@@ -75,6 +76,12 @@ it('holds every tenant for anything that cannot be read exactly', () => {
     // One tenant named twice would be both held and lifted.
     jsonText([{ tenantId: A }, { reconciliationRef: REF, tenantId: A }]),
     jsonText([{ tenantId: A }, { tenantId: A.toUpperCase() }]),
+    // A repeated key would silently keep the last value: a lifted `*` here, whatever the first said.
+    `[{"tenantId":"${A}","reconciliationRef":"${REF}","tenantId":"*"}]`,
+    `[{"tenantId":"*","tenantId":"${A}"}]`,
+    `[{"tenantId":"${A}","reconciliationRef":"${REF}","reconciliationRef":"RECON-9999"}]`,
+    // A key spelt with an escape is the same key to a JSON parser; it cannot be told apart from a duplicate.
+    `[{"tenantId":"${A}","tenant\\u0049d":"*"}]`,
   ];
   for (const text of malformed) {
     expect(verdictsOf(text), text).toEqual({ a: 'config_invalid', b: 'config_invalid' });
@@ -100,6 +107,47 @@ const layerWith = (environment: { readonly CORE_MEDIA_RESTORE_HOLD?: string }, e
       b: yield* Effect.exit(hold.assertReleased(B)),
     };
   }).pipe(Effect.scoped);
+
+it.layer(NodeServices.layer, { excludeTestServices: true })('restore hold root environment file', (suite) => {
+  suite.effect('keeps the released-hold test double out of production source', () =>
+    Effect.gen(function* guard() {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const sourceRoot = yield* path.fromFileUrl(new URL('../../src/', import.meta.url));
+      const files = (yield* fileSystem.readDirectory(sourceRoot, { recursive: true })).filter(
+        (file) => file.endsWith('.ts') && !file.startsWith('testing'),
+      );
+      const importers: string[] = [];
+      for (const file of files) {
+        if ((yield* fileSystem.readFileString(path.join(sourceRoot, file))).includes('media-restore-hold')) {
+          importers.push(file);
+        }
+      }
+      expect(files.length).toBeGreaterThan(0);
+      expect(importers).toEqual([]);
+    }),
+  );
+
+  suite.effect(
+    'treats an empty or blank environment value as unset, so it never lifts a hold the root file states',
+    () =>
+      Effect.gen(function* emptyEnvironment() {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const envPath = yield* fileSystem.makeTempFileScoped();
+        yield* fileSystem.writeFileString(envPath, `CORE_MEDIA_RESTORE_HOLD='${jsonText([{ tenantId: A }])}'\n`);
+        for (const value of ['', '   ']) {
+          const held = yield* layerWith({ CORE_MEDIA_RESTORE_HOLD: value }, envPath);
+          expect([Exit.isFailure(held.a), Exit.isSuccess(held.b)], `environment value "${value}"`).toEqual([
+            true,
+            true,
+          ]);
+        }
+        // A non-empty environment value still wins over the file.
+        const overridden = yield* layerWith({ CORE_MEDIA_RESTORE_HOLD: jsonText([{ tenantId: B }]) }, envPath);
+        expect([Exit.isSuccess(overridden.a), Exit.isFailure(overridden.b)]).toEqual([true, true]);
+      }).pipe(Effect.scoped),
+  );
+});
 
 it.effect('reads the key from the environment when the host boots: unset is no hold, a hold is a hold', () =>
   Effect.gen(function* boot() {

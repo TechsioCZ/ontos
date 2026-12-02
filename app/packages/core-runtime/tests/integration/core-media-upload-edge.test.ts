@@ -40,7 +40,7 @@ import {
   uploadResponseHeaders,
 } from '../../src/media/ingest.ts';
 import { MediaIntegrityRecorder } from '../../src/media/integrity-recorder.ts';
-import { mediaRestoreHoldReleasedLayer } from '../../src/media/restore-hold.ts';
+import { mediaRestoreHoldReleasedLayer } from '../../src/testing/media-restore-hold.ts';
 import { ObjectStorage, ObjectStorageNetworkError } from '../../src/media/object-storage.ts';
 import type { ObjectStorageService } from '../../src/media/object-storage.ts';
 import { deriveMediaStorageKey } from '../../src/media/storage-key.ts';

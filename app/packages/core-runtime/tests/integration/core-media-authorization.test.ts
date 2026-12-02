@@ -66,7 +66,8 @@ import { MediaDownloadAborted, streamConfirmedBytes } from '../../src/media/down
 import { MediaAssetNotFound, MediaIntegrityFailed, MediaNotReady, MediaUnavailable } from '../../src/media/errors.ts';
 import { MediaIntegrityRecorder, integrityRecordRequest } from '../../src/media/integrity-recorder.ts';
 import { ProvenMediaIntegrityFinding } from '../../src/media/integrity-contract.ts';
-import { MediaRestoreHold, releasedMediaRestoreHold } from '../../src/media/restore-hold.ts';
+import { MediaRestoreHold } from '../../src/media/restore-hold.ts';
+import { releasedMediaRestoreHold } from '../../src/testing/media-restore-hold.ts';
 import { ObjectStorage, ObjectStorageNetworkError } from '../../src/media/object-storage.ts';
 import type { ObjectStorageService } from '../../src/media/object-storage.ts';
 import { deriveMediaStorageKey } from '../../src/media/storage-key.ts';
@@ -693,6 +694,7 @@ const readAs = (
         transport: { correlationId: `d20-read-${mediaAssetRef.resourceId}` },
       }),
     ),
+    Effect.provideService(MediaRestoreHold, releasedMediaRestoreHold),
   );
 
 type MediaRef = typeof MediaAssetRefSchema.Type;
@@ -1576,12 +1578,14 @@ it.layer(suiteLayer, { excludeTestServices: true })(
               tenantId: TenantIdSchema.make(foreignTenantId),
             });
             const read = yield* Effect.exit(
-              world.live.runRead({
-                input: { mediaAssetRef: own },
-                principal: foreignScope,
-                registration: assetMetadataRead,
-                transport: { correlationId: 'foreign-read' },
-              }),
+              world.live
+                .runRead({
+                  input: { mediaAssetRef: own },
+                  principal: foreignScope,
+                  registration: assetMetadataRead,
+                  transport: { correlationId: 'foreign-read' },
+                })
+                .pipe(Effect.provideService(MediaRestoreHold, releasedMediaRestoreHold)),
             );
             expect(Schema.is(ReadHandlerNotFound)(failureOf(read))).toBe(true);
             const rename = yield* Effect.exit(

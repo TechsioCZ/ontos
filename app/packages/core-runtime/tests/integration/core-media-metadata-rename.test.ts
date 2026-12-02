@@ -10,6 +10,8 @@ import { makeCoreDatabase } from '../../src/db/client.ts';
 import { loadDatabaseConfig, loadDatabaseConnectionPair } from '../../src/db/config.ts';
 import { SHARED_RUNTIME_IDENTITY } from '../../src/db/database-identities.ts';
 import { assetMetadataRead } from '../../src/generated-reads/asset-metadata.ts';
+import { MediaRestoreHold } from '../../src/media/restore-hold.ts';
+import { releasedMediaRestoreHold } from '../../src/testing/media-restore-hold.ts';
 import type { AssetMetadataResponse } from '../../src/generated-reads/asset-metadata.ts';
 import { MediaAssetIdSchema, MediaTenantIdSchema, mediaAssetRefFor } from '../../src/media/identity.ts';
 import { deriveMediaStorageKey } from '../../src/media/storage-key.ts';
@@ -235,12 +237,14 @@ const openHarness = Effect.fn('CoreMediaMetadataTest.harness')(function* openHar
       },
     );
     return (world: World, mediaAssetRef: ReturnType<typeof refOf>, legalEntityId?: string) =>
-      runtime.runRead({
-        input: { mediaAssetRef },
-        principal: principalOf(world, legalEntityId),
-        registration: assetMetadataRead,
-        transport: { correlationId: `media-metadata-${mediaAssetRef.resourceId}` },
-      });
+      runtime
+        .runRead({
+          input: { mediaAssetRef },
+          principal: principalOf(world, legalEntityId),
+          registration: assetMetadataRead,
+          transport: { correlationId: `media-metadata-${mediaAssetRef.resourceId}` },
+        })
+        .pipe(Effect.provideService(MediaRestoreHold, releasedMediaRestoreHold));
   };
   const renamerFor = (access: Authorization) => {
     const options = { ...openActionRuntimeOptions, accessDecision: makeScriptedBoundAccessGate(access).bound };

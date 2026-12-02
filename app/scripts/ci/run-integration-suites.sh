@@ -83,7 +83,8 @@ if [[ "${1:-}" == --execute ]]; then
       exec mise exec -- pnpm --filter ./packages/core-runtime run test:integration --pool.maxWorkers 1 \
         --shard "${task##*#}" --exclude tests/integration/core-media-s3-storage.test.ts \
         --exclude tests/integration/core-media-recovery-s3.test.ts \
-        --exclude tests/integration/core-media-upload-edge.test.ts
+        --exclude tests/integration/core-media-upload-edge.test.ts \
+        --exclude tests/integration/core-media-restore-verification-s3.test.ts
     fi
     if [[ "${task%#*}" == ./verticals/privacy ]]; then
       exec mise exec -- pnpm --filter ./verticals/privacy run test:integration --pool.maxWorkers 1 \

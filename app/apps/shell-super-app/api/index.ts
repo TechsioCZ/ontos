@@ -3752,7 +3752,7 @@ export const makeShellAuthenticationApiRuntime = (
     coreReadLegalEntityDetailGroupLive,
 
     // @ontos-core-read asset-metadata
-    coreReadAssetMetadataGroupLive,
+    coreReadAssetMetadataGroupLive.pipe(Layer.provide(coreMediaRestoreHoldLive)),
 
     // @ontos-core-read tenant-theme
     coreReadTenantThemeGroupLive,

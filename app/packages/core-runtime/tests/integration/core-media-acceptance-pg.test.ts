@@ -35,12 +35,8 @@ import type { MediaByteHopAsset } from '../../src/media/byte-stream.ts';
 import { MediaByteSource } from '../../src/media/byte-source-contract.ts';
 import { MediaDownloadSource } from '../../src/media/download-contract.ts';
 import { MediaAssetIdSchema, MediaTenantIdSchema, mediaAssetRefFor } from '../../src/media/identity.ts';
-import {
-  MediaRestoreHold,
-  makeMediaRestoreHold,
-  mediaRestoreHoldReleasedLayer,
-  parseRestoreHold,
-} from '../../src/media/restore-hold.ts';
+import { MediaRestoreHold, makeMediaRestoreHold, parseRestoreHold } from '../../src/media/restore-hold.ts';
+import { mediaRestoreHoldReleasedLayer } from '../../src/testing/media-restore-hold.ts';
 import { ObjectStorage, ObjectStorageNetworkError } from '../../src/media/object-storage.ts';
 import type { ObjectStorageService } from '../../src/media/object-storage.ts';
 import { deriveMediaStorageKey } from '../../src/media/storage-key.ts';
@@ -1045,7 +1041,9 @@ const restoreHoldRuns = (harness: Harness, world: World, hold: typeof MediaResto
   };
   const current = (ids: readonly [string, ...string[]]) =>
     harness.currentOf(world, ids).pipe(Effect.provideService(MediaRestoreHold, hold));
-  return { byteSource, current, download };
+  const metadata = (mediaAssetId: string) =>
+    harness.metadataOf(world, mediaAssetId).pipe(Effect.provideService(MediaRestoreHold, hold), Effect.exit);
+  return { byteSource, current, download, metadata };
 };
 
 it.layer(Layer.mergeAll(NodeCrypto.layer, mediaRestoreHoldReleasedLayer), { excludeTestServices: true })(
@@ -1080,6 +1078,8 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, mediaRestoreHoldReleasedLayer), { excl
             const source = yield* heldRuns.byteSource(id);
             expect(failureTagOf(source.exit)).toBe('ReadHandlerUnavailable');
             expect(source.offered).toBe(false);
+            // Metadata names the file, its type and size and claims `contentVerified`: withheld alike, and it says nothing of existence.
+            expect(failureTagOf(yield* heldRuns.metadata(id))).toBe('ReadHandlerUnavailable');
           }
           expect((yield* harness.storage.calls).length).toBe(callsBefore);
           // The hold changed nothing durable: the row is still the sealed ready identity.
@@ -1093,6 +1093,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, mediaRestoreHoldReleasedLayer), { excl
           expect(Exit.isSuccess(otherDownload.exit)).toBe(true);
           expect(otherDownload.offered).toBe(true);
           expect((yield* otherRuns.byteSource(otherUpload.mediaAssetId)).offered).toBe(true);
+          expect(Exit.isSuccess(yield* otherRuns.metadata(otherUpload.mediaAssetId))).toBe(true);
         }).pipe(Effect.scoped),
     );
 
@@ -1105,6 +1106,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, mediaRestoreHoldReleasedLayer), { excl
         expect((yield* runs.current([upload.mediaAssetId])).entries.map(({ kind }) => kind)).toEqual(['UNAVAILABLE']);
         expect(failureTagOf((yield* runs.download(upload.mediaAssetId)).exit)).toBe('ReadHandlerUnavailable');
         expect((yield* runs.byteSource(upload.mediaAssetId)).offered).toBe(false);
+        expect(failureTagOf(yield* runs.metadata(upload.mediaAssetId))).toBe('ReadHandlerUnavailable');
       }).pipe(Effect.scoped),
     );
 
@@ -1120,6 +1122,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, mediaRestoreHoldReleasedLayer), { excl
         const runs = restoreHoldRuns(harness, world, holdOf(document));
         expect((yield* runs.current([upload.mediaAssetId])).entries.map(({ kind }) => kind)).toEqual(['AVAILABLE']);
         expect((yield* runs.download(upload.mediaAssetId)).offered).toBe(true);
+        expect(Exit.isSuccess(yield* runs.metadata(upload.mediaAssetId))).toBe(true);
       }).pipe(Effect.scoped),
     );
   },

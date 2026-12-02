@@ -66,13 +66,28 @@ const stateOf = (entry: typeof HoldEntrySchema.Type): HoldState =>
     ? { kind: 'held' }
     : { kind: 'lifted', reconciliationRef: entry.reconciliationRef };
 
+const countOf = (text: string, pattern: RegExp): number => text.match(pattern)?.length ?? 0;
+
+/**
+ * Whether a key is repeated or spelt ambiguously inside an entry: a JSON parser keeps the last one, so `tenantId` twice could turn a hold
+ * into a lifted `*`. Every entry has exactly one `tenantId` and at most one `reconciliationRef`, and neither name can
+ * occur inside a value (a UUID, `*` or a reference of printable characters without quotes), so the count of each key
+ * in the text must equal what was decoded. No legal value contains a backslash, so any escape (which could spell a key
+ * another way and escape the count) is refused too.
+ */
+const hasAmbiguousKey = (text: string, entries: typeof HoldDocumentSchema.Type): boolean =>
+  text.includes('\\') ||
+  countOf(text, /"tenantId"\s*:/gu) !== entries.length ||
+  countOf(text, /"reconciliationRef"\s*:/gu) !==
+    entries.filter(({ reconciliationRef }) => reconciliationRef !== undefined).length;
+
 /** Reads the key's text. Pure and total: whatever it cannot read exactly is the policy that holds every tenant. */
 export const parseRestoreHold = (text: string | undefined): MediaRestoreHoldPolicy => {
   if (text === undefined || text.trim().length === 0) {
     return NO_HOLD;
   }
   const decoded = Schema.decodeUnknownOption(HoldDocumentSchema, { onExcessProperty: 'error' })(text);
-  if (Option.isNone(decoded)) {
+  if (Option.isNone(decoded) || hasAmbiguousKey(text, decoded.value)) {
     return { kind: 'invalid' };
   }
   const entries = decoded.value.map((entry) => ({ state: stateOf(entry), tenantId: entry.tenantId.toLowerCase() }));
@@ -123,9 +138,11 @@ export const makeMediaRestoreHold = (policy: MediaRestoreHoldPolicy): MediaResto
   },
 });
 
-/** No tenant is held. Only for a test that states it has nothing to protect; production composes the layer below. */
-export const releasedMediaRestoreHold = makeMediaRestoreHold(NO_HOLD);
-export const mediaRestoreHoldReleasedLayer = Layer.succeed(MediaRestoreHold, releasedMediaRestoreHold);
+/** The key's text in one provider: an empty or blank value is unset, so an empty environment value never hides what the root file states. */
+const textOf = (provider: ConfigProvider.ConfigProvider) =>
+  Config.schema(Schema.Trim, RESTORE_HOLD_KEY)
+    .pipe(Config.option, Config.map(Option.filter((value) => value.length > 0)))
+    .parse(provider);
 
 const announce = (policy: MediaRestoreHoldPolicy) => {
   if (policy.kind === 'invalid') {
@@ -159,9 +176,14 @@ export const mediaRestoreHoldLayer = (
           : ConfigProvider.fromUnknown(options.environment, { preserveEmptyStrings: true });
       const policy = yield* loadDotEnvProvider(options.envPath ?? APP_ENV_PATH, (reason) => reason).pipe(
         Effect.flatMap((fileProvider) =>
-          Config.schema(Schema.String, RESTORE_HOLD_KEY)
-            .pipe(Config.option)
-            .parse(ConfigProvider.orElse(environmentProvider, fileProvider)),
+          textOf(environmentProvider).pipe(
+            Effect.flatMap(
+              Option.match({
+                onNone: () => textOf(fileProvider),
+                onSome: (value) => Effect.succeed(Option.some(value)),
+              }),
+            ),
+          ),
         ),
         Effect.map((text) => parseRestoreHold(Option.getOrUndefined(text))),
         Effect.orElseSucceed((): MediaRestoreHoldPolicy => ({ kind: 'invalid' })),

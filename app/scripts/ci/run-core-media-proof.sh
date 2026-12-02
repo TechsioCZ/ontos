@@ -58,6 +58,7 @@ core_files=(
   tests/integration/core-media-s3-storage.test.ts
   tests/integration/core-media-recovery-s3.test.ts
   tests/integration/core-media-upload-edge.test.ts
+  tests/integration/core-media-restore-verification-s3.test.ts
 )
 chain_file=scripts/integration/core-media-catalog-handoff.test.mts
 
