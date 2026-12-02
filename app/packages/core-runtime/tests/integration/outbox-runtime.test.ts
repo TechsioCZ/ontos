@@ -1,8 +1,11 @@
+import { PgClient } from '@effect/sql-pg';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import type { Context } from 'effect';
-import { Clock, DateTime, Deferred, Effect, Exit, Fiber, Layer, Option, Schema, Tracer, pipe } from 'effect';
+import { Clock, DateTime, Deferred, Effect, Exit, Fiber, Layer, Option, Redacted, Schema, Tracer, pipe } from 'effect';
 import { SecureRandom } from 'effect/crypto';
+import { Reactivity } from 'effect/reactivity';
+import { isSqlError, LockTimeoutError } from 'effect/sql/SqlError';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -37,6 +40,7 @@ import { makeOutboxRepository as makeNativeOutboxRepository } from '../../src/ou
 import { makeNativeOutboxWorkerFixture } from '../support/outbox-worker-native-fixture.ts';
 import { makeOutboxRuntime } from '../../src/outbox/runtime.ts';
 import { makeIsolatedNativeDatabaseFixture } from '../../src/testing/isolated-native-database.ts';
+import { awaitTestCoreOutboxMessageLock, matchTestCoreOutbox } from '../../src/testing/owner-evidence.ts';
 import { purgeFixtureRows } from '../support/fixture-cleanup.ts';
 
 const MessageKeySchema = Schema.String.pipe(Schema.brand('MessageKey'));
@@ -139,16 +143,19 @@ const insertMessage = (
   tenantId: string,
   topic = 'producer.fixture.message-created',
   invalidPayload = false,
+  jobId?: string,
 ) =>
   Effect.gen(function* insertMessageEffect() {
     const messageKey = yield* SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
+    const payload = { messageKey: invalidPayload ? 42 : messageKey };
+    const payloadJson = jobId === undefined ? payload : { ...payload, jobId };
     const event = Option.getOrThrow(
       Option.fromNullishOr(
         (yield* database
           .insert(domainEvents)
           .values({
             eventType: topic,
-            payloadJson: { messageKey: invalidPayload ? 42 : messageKey },
+            payloadJson,
             producerModuleKey: 'producer.fixture',
             subjectModuleKey: 'producer.fixture',
             subjectResourceId: messageKey,
@@ -168,7 +175,7 @@ const insertMessage = (
           .insert(outboxMessages)
           .values({
             domainEventId: event.domainEventId,
-            payloadJson: { messageKey: invalidPayload ? 42 : messageKey },
+            payloadJson,
             producerModuleKey: 'producer.fixture',
             tenantId,
             topic,
@@ -642,6 +649,57 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
       expect(result.failed).toBe(1);
       expect(result.succeeded).toBe(0);
       expect(failures).toEqual(['module_operation_requirement_unavailable']);
+    }),
+  );
+  suite.effect('hands off the exact admitted message when another matcher owns its uncommitted delivery', () =>
+    Effect.gen(function* handsOffConcurrentMatch() {
+      const { adminDatabase, configuration, database, tenantId } = yield* tenantFixture;
+      const url = Redacted.make(configuration.runtime.connectionString);
+      const reactivity = yield* Reactivity.make;
+      const session = PgClient.make({ maxConnections: 1, url }).pipe(
+        Effect.provideService(Reactivity.Reactivity, reactivity),
+      );
+      const matcherClient = yield* session;
+      const observerClient = yield* session;
+      const topic = 'producer.fixture.message-created';
+      const jobId = yield* SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
+      const { messageId } = yield* insertMessage(database, tenantId, topic, false, jobId);
+      const workerKey = 'consumer.fixture.handoff';
+      const { revision } = yield* publishAuthority(adminDatabase, [makeWorker(workerKey, { topic })]);
+      const delivery = (client: PgClient.PgClient) =>
+        client`select worker_key from core.outbox_deliveries where outbox_message_id=${messageId} and worker_key=${workerKey}`;
+      const handoff = awaitTestCoreOutboxMessageLock({ jobId, tenantId, topic }).pipe(
+        Effect.provideService(PgClient.PgClient, observerClient),
+      );
+      const staged = yield* Deferred.make<null>();
+      const commit = yield* Deferred.make<null>();
+      const matcher = yield* matcherClient
+        .withTransaction(
+          Effect.gen(function* stageMatch() {
+            yield* matchTestCoreOutbox(revision).pipe(Effect.provideService(PgClient.PgClient, matcherClient));
+            expect(yield* delivery(matcherClient)).toEqual([{ worker_key: workerKey }]);
+            yield* Deferred.succeed(staged, null);
+            yield* Deferred.await(commit);
+          }),
+        )
+        .pipe(Effect.forkScoped);
+      yield* Effect.raceFirst(Deferred.await(staged), Fiber.join(matcher).pipe(Effect.asVoid));
+      yield* matchTestCoreOutbox(revision).pipe(Effect.provideService(PgClient.PgClient, observerClient));
+      expect(yield* delivery(observerClient)).toEqual([]);
+      // PostgreSQL itself proves that the handoff waits, without a timing-based fiber observation.
+      const blocked = yield* observerClient
+        .withTransaction(
+          Effect.gen(function* observeLockConflict() {
+            yield* observerClient`set local lock_timeout = '250ms'`;
+            yield* handoff;
+          }),
+        )
+        .pipe(Effect.flip);
+      expect(isSqlError(blocked) && Schema.is(LockTimeoutError)(blocked.reason)).toBe(true);
+      yield* Deferred.succeed(commit, null);
+      yield* handoff;
+      expect(yield* delivery(observerClient)).toEqual([{ worker_key: workerKey }]);
+      yield* Fiber.join(matcher);
     }),
   );
   suite.effect('matches zero, one, or multiple exact workers once without historical backfill', () =>

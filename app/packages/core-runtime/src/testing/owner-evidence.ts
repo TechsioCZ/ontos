@@ -1,4 +1,4 @@
-import type { PgClient } from '@effect/sql-pg';
+import { PgClient } from '@effect/sql-pg';
 import { eq } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { DateTime, Effect } from 'effect';
@@ -21,6 +21,21 @@ export const matchTestCoreOutbox = Effect.fn('OwnerEvidence.matchOutbox')(functi
   const repository = makeOutboxRepository(yield* testCoreDatabase, yield* SecureRandom.SecureRandom);
   return yield* repository.matchUnmatched(revision, yield* DateTime.nowAsDate).pipe(Effect.asVoid);
 });
+
+/** Synchronize with a concurrent matcher that may have caused the manual pass to skip this message. */
+export const awaitTestCoreOutboxMessageLock = Effect.fn('OwnerEvidence.awaitOutboxMessageLock')(
+  function* awaitLock(input: { readonly jobId: string; readonly tenantId: string; readonly topic: string }) {
+    const client = yield* PgClient.PgClient;
+    const rows = yield* client<{ outbox_message_id: string }>`select outbox_message_id from core.outbox_messages
+    where tenant_id=${input.tenantId} and topic=${input.topic} and payload_json->>'jobId'=${input.jobId}
+    limit 2 for update`.pipe(Effect.timeout('10 seconds'));
+    if (rows.length !== 1) {
+      return yield* Effect.die(`Expected exactly one admitted outbox message for ${input.topic}`);
+    }
+    // The caller must read deliveries in a new statement: this statement's snapshot can predate the matcher commit.
+    return yield* Effect.void;
+  },
+);
 
 /** Release a disposable fixture's dispatch queue without deleting append-only evidence. */
 export const deleteTestCoreOutbox = Effect.fn('OwnerEvidence.deleteTestCoreOutbox')(
