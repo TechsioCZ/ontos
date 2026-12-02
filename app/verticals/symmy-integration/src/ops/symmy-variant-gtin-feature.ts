@@ -124,14 +124,7 @@ export const symmyVariantGtinBindingDelta = Effect.fn('SymmyVariantGtinFeature.b
   }));
   const allowed = new Set(
     declarations.flatMap(({ call, companyScoped }) =>
-      call === undefined
-        ? []
-        : [
-            `executor|${call.workloadKey}|${String(companyScoped)}`,
-            ...(call.declarationKey === 'commerce.catalog.confirm-gtin-recovery.read'
-              ? []
-              : [`integration|${call.workloadKey}|false`]),
-          ],
+      call === undefined ? [] : [`executor|${call.workloadKey}|${String(companyScoped)}`],
     ),
   );
   if (

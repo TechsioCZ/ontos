@@ -16,10 +16,10 @@
  * relayed callers is made for the requester it relays, never as a registered call, and needs none. A call the owner names as an intrinsic
  * requirement, which the gateway admits from any of its operations, is followed when it is registered.
  *
- * The integration principal needs one published workload of every Symmy carrier and Shell read the route uses, and
- * the workload of every live call (the gateway checks that the original integration principal holds it). Every call,
- * recovery included, runs as the one active system principal holding its workload, and a job route also needs exactly
- * one system principal holding the Symmy job workload.
+ * The integration principal needs one published workload of every Symmy carrier and direct Shell read the route uses.
+ * For delegated calls the gateway proves the original source admission and independently selects the one active SYSTEM
+ * principal holding the receiving workload. Different receivers may have different actors; a job route separately needs
+ * exactly one SYSTEM principal holding the Symmy job workload.
  *
  * A binding a call runs under in the route's company serves it only through an active company registration of that
  * binding (D6): without one the receiving gate answers `deny.workload_unbound`. Whether a call runs in the company is
@@ -28,9 +28,9 @@
  * the company exactly when the scope the owner publishes it under admits one: a read published `forbidden` refuses a
  * company (`operation_context_invalid`), so the Shell signs it tenant-only and it needs no registration whatever
  * company the route carries; a `required` read is signed with the route's company, and so is every `optional` read
- * the Shell makes (Party's source reads of adminCustomers). The gateway checks of a live call ask only that the
- * integration principal still holds the workload. An executor call runs in the company unless it is published
- * `forbidden` or a call before it ran without one; the job worker itself runs tenant-only.
+ * the Shell makes (Party's source reads of adminCustomers). Delegated calls retain their current original source
+ * admission and receiving owner binding, not an external alias of a SYSTEM-only workload. A receiving call runs in the
+ * company unless it is published `forbidden` or a call before it ran without one; the job worker itself runs tenant-only.
  */
 import { OntosRegisteredWorkloadCallSchema, registeredWorkloadCallReceiverIssue } from '@app/core-runtime';
 import type { OntosRegisteredWorkloadCallInput, RegisteredWorkloadCallReceiver } from '@app/core-runtime';
@@ -220,7 +220,7 @@ interface RouteCall {
   readonly call: Call;
   /** The call runs in the route's company. */
   readonly company: boolean;
-  /** A live call also checks the original integration principal; a recovery runs on the executor alone. */
+  /** Selects the registered live or recovery call graph; both retain their native source-admission proof. */
   readonly live: boolean;
 }
 interface RouteCalls {
@@ -629,17 +629,8 @@ export const deriveSymmyRouteBindings = (input: RouteBindingInput): SymmyRouteBi
   for (const moduleKey of route.moduleKeys) {
     moduleKeys.add(moduleKey);
   }
-  const live = route.calls.filter((call) => call.live);
-  // The gateway and the receiving gate check only that the integration principal still holds a live call's workload,
-  // never a company of it: the executor runs the call.
-  for (const workloadKey of new Set(live.map(({ call }) => call.workloadKey))) {
-    bindings.push({
-      companyScoped: false,
-      identity: 'integration',
-      purpose: purposeOf(workloadKey, live),
-      workloads: [workloadKey],
-    });
-  }
+  // Delegated calls use the gateway-selected receiver SYSTEM binding, not an external integration alias.
+  // The original integration still needs the route's admission carrier and every Read it calls directly above.
   for (const workloadKey of new Set(route.calls.map(({ call }) => call.workloadKey))) {
     bindings.push({
       companyScoped: route.calls.some(({ call, company }) => company && call.workloadKey === workloadKey),
@@ -668,7 +659,8 @@ export const symmyBindingWorkloads = (bindings: readonly SymmyRequiredBinding[])
 /**
  * Checks each required binding by name against Core's holders: the integration principal (of kind integration, holding
  * an active, unrevoked API-key binding) holds one workload of each of its bindings, and exactly one active system
- * principal holds each executor workload, the same one for every workload, as the Symmy worker runs as one identity.
+ * principal holds each receiving workload. The gateway independently selects that workload's SYSTEM actor; the
+ * worker's own job enrollment is a separate binding, not a requirement that every receiver share its actor.
  * A company-scoped binding of a company route also needs the registration the company gate admits it by, as Core
  * reports it for the holders read with that company: the integration principal, which calls directly, any of its active
  * bindings registered for the company; the executor, which calls as a verified gateway workload, that very binding. An
@@ -754,16 +746,6 @@ export const checkSymmyRouteBindings = (input: {
         });
       }
     }
-  }
-  if (new Set(executors.values()).size > 1) {
-    refusals.push({
-      code: 'executor_principals_differ',
-      detail: `The Symmy worker runs as one system principal, and these workloads are held by different ones: ${[
-        ...executors,
-      ]
-        .map(([workloadKey, principalId]) => `${workloadKey} by ${principalId}`)
-        .join(', ')}`,
-    });
   }
   return { executors, refusals };
 };

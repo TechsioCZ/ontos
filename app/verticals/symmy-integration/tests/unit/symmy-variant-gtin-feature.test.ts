@@ -324,7 +324,7 @@ describe('append-only native GTIN feature preparation', () => {
     }),
   );
 
-  it.effect('ignores purpose text for authority differences and refuses an unrelated workload or scope repair', () =>
+  it.effect('ignores purpose text but refuses unrelated authority or external aliases of GTIN receivers', () =>
     Effect.gen(function* boundedAuthority() {
       const prepared = yield* prepare();
       expect(
@@ -342,6 +342,19 @@ describe('append-only native GTIN feature preparation', () => {
               identity: 'executor',
               purpose: 'unrelated',
               workloads: ['unrelated.receiver.write'],
+            },
+          ]),
+        ),
+      ).toEqual(['invalid_request']);
+      expect(
+        yield* codes(
+          symmyVariantGtinBindingDelta(prepared.beforePlan.bindings, [
+            ...prepared.afterPlan.bindings,
+            {
+              companyScoped: false,
+              identity: 'integration',
+              purpose: 'external alias of native GTIN confirmation',
+              workloads: ['commerce.catalog.symmy-variant-gtin'],
             },
           ]),
         ),

@@ -262,15 +262,7 @@ describe('Symmy route bindings', () => {
     const plan = derive([symmy, catalog, priceGroups]);
     expect(plan.refusals).toEqual([]);
     expect(plan.moduleKeys).toEqual(['commerce.catalog', 'integration.symmy', 'pricing.price-group-catalog']);
-    expect(workloadsOf(plan.bindings, 'integration')).toEqual([
-      `${admit} | ${poll}`,
-      admit,
-      poll,
-      groupRead,
-      productImport,
-      nestedWrite,
-      productRead,
-    ]);
+    expect(workloadsOf(plan.bindings, 'integration')).toEqual([`${admit} | ${poll}`, admit, poll, groupRead]);
     expect(workloadsOf(plan.bindings, 'executor')).toEqual([
       productImport,
       nestedWrite,
@@ -634,13 +626,12 @@ describe('Symmy route bindings', () => {
     const tenantWide = stock(false);
     expect(tenantWide.refusals).toEqual([]);
     expect(tenantWide.moduleKeys).toEqual(['commerce.inventory', 'integration.symmy']);
-    // The route context, admission and receipt, the stock-position read, then the import the gateway checks.
+    // The integration calls only the route context, admission, receipt and stock-position read directly.
     expect(workloadsOf(tenantWide.bindings, 'integration')).toEqual([
       `${admit} | ${poll}`,
       admit,
       admit,
       `commerce.inventory.source-provision | ${sourceRead}`,
-      sourceWrite,
     ]);
     expect(tenantWide.bindings).toContainEqual({
       companyScoped: false,
@@ -703,11 +694,6 @@ describe('Symmy route bindings', () => {
         .refusals,
     ).toEqual([
       {
-        code: 'integration_binding_missing',
-        detail: `The integration principal holds none of ${productImport}, needed for commerce.catalog.create-product@2`,
-        workloads: [productImport],
-      },
-      {
         code: 'executor_binding_missing',
         detail: `No active system principal holds ${productImport}, needed for commerce.catalog.create-product@2`,
         workloads: [productImport],
@@ -768,7 +754,7 @@ describe('Symmy route bindings', () => {
     ]);
   });
 
-  it('refuses executor workloads held by different system principals, as the worker is one identity', () => {
+  it('keeps independently enrolled receiver SYSTEM actors without requiring external aliases', () => {
     const { bindings } = derive([symmy, catalog, priceGroups]);
     const integration = {
       apiKey: true,
@@ -783,7 +769,9 @@ describe('Symmy route bindings', () => {
           [
             workload,
             [
-              integration,
+              ...(bindings.some((binding) => binding.identity === 'integration' && binding.workloads.includes(workload))
+                ? [integration]
+                : []),
               {
                 apiKey: false,
                 companyRegistration: 'binding' as const,
@@ -795,9 +783,12 @@ describe('Symmy route bindings', () => {
       ),
     );
     const checked = checkSymmyRouteBindings({ bindings, holders, legalEntityId: company, principalId: integrationId });
-    expect(checked.refusals.map(({ code }) => code)).toEqual(['executor_principals_differ']);
-    expect(checked.refusals[0]?.detail).toContain(`${productRead} by ${otherSystemId}`);
-    expect(checked.refusals[0]?.detail).toContain(`${SYMMY_JOB_KEY} by ${systemId}`);
+    expect(checked.refusals).toEqual([]);
+    expect(checked.executors.get(productRead)).toBe(otherSystemId);
+    expect(checked.executors.get(SYMMY_JOB_KEY)).toBe(systemId);
+    expect(
+      bindings.some((binding) => binding.identity === 'integration' && binding.workloads.includes(productImport)),
+    ).toBe(false);
   });
 
   it('refuses a route principal of another kind than integration', () => {
@@ -816,17 +807,13 @@ describe('Symmy route bindings', () => {
   });
   it('asks a registration only for the bindings whose calls run in the route company', () => {
     // The route context and the job poll run tenant-only and the admission in the company; the association read is
-    // published `optional` since 1eb14733db, so the Shell signs it in the route company; a live call's gateway check
-    // needs only the binding;
-    // Catalog's calls are published without a company.
+    // published `optional` since 1eb14733db, so the Shell signs it in the route company.
+    // Catalog's delegated calls need only their receiving SYSTEM bindings, without a company.
     expect(scoped(derive([symmy, catalog, priceGroups]))).toEqual([
       `integration ${admit} | ${poll}: false`,
       `integration ${admit}: true`,
       `integration ${poll}: false`,
       `integration ${groupRead}: true`,
-      `integration ${productImport}: false`,
-      `integration ${nestedWrite}: false`,
-      `integration ${productRead}: false`,
       `executor ${productImport}: false`,
       `executor ${nestedWrite}: false`,
       `executor ${productRead}: false`,

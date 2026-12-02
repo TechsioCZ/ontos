@@ -34,7 +34,6 @@ const SymmyRouteEnrollmentRefusalCodeSchema = Schema.Literals([
   'executor_binding_missing',
   'executor_binding_not_unique',
   'executor_company_registration_missing',
-  'executor_principals_differ',
   'route_selector_ambiguous',
   'route_id_conflict',
   'route_drift',

@@ -1179,10 +1179,17 @@ it.live(
 );
 
 it.effect(
-  'appends exactly one GTIN operation through runtime, preserves full rows/side policies and makes strict no-op passive',
+  'appends GTIN with independent receiver SYSTEM actors and no delegated integration alias, preserves rows and makes no-op passive',
   () =>
     Effect.gen(function* appendOnlyNativeFeature() {
       const fixture = yield* makeFeatureFixture({ compatiblePeer: true });
+      const receiverId = crypto.randomUUID();
+      yield* fixture.admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name)
+        values(${receiverId},${fixture.tenantId},'system','active','Independent Catalog receiver')`;
+      yield* fixture.admin`update core.access_workload_bindings set principal_id=${receiverId}
+        where tenant_id=${fixture.tenantId} and principal_id=${fixture.systemId}
+          and workload_key='commerce.catalog.symmy-product-read' and status='active'`;
+      yield* fixture.revokeBinding(yield* fixture.bindingOf(fixture.integrationId, importWorkload));
       const before = yield* fixture.facts;
       const receipt = yield* fixture.applyFeature();
       const after = yield* fixture.facts;
@@ -1311,13 +1318,13 @@ it.effect(
 );
 
 it.effect(
-  'refuses missing baseline/demo/new-integration authority, retention, sibling/stock drift, outstanding work and unknown audited operations without writes',
+  'refuses missing receiver/demo/source-admission authority, retention, sibling/stock drift, outstanding work and unknown audited operations without writes',
   () =>
     Effect.gen(function* refusedFeaturesWriteNothing() {
       for (const scenario of [
         'old-binding',
         'demo-binding',
-        'new-integration-binding',
+        'source-admission-binding',
         'retention',
         'sibling',
         'stock',
@@ -1330,11 +1337,8 @@ it.effect(
         if (scenario === 'old-binding') {
           yield* fixture.revokeBinding(yield* fixture.bindingOf(fixture.systemId, importWorkload));
         }
-        if (scenario === 'demo-binding' || scenario === 'new-integration-binding') {
-          const workload =
-            scenario === 'demo-binding'
-              ? 'demo.merchandise.symmy-catalog-import'
-              : 'commerce.catalog.symmy-variant-gtin';
+        if (scenario === 'demo-binding' || scenario === 'source-admission-binding') {
+          const workload = scenario === 'demo-binding' ? 'demo.merchandise.symmy-catalog-import' : admitWorkload;
           const [binding] =
             yield* admin`select binding_id from core.access_workload_bindings where tenant_id=${tenantId}
           and principal_id=${fixture.integrationId} and workload_key=${workload} and status='active'`.pipe(
