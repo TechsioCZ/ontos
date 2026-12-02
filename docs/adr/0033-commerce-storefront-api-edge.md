@@ -41,14 +41,17 @@ of deployment or generator for an external channel.
   gateway assertion marked as token-endpoint issued, so no second signing key, credential store or
   revocation list exists. Currentness is re-established on every exchange, never from the token
   alone.
-- **Shell owns the client binding.** Which Principal is which Storefront Application, and for which
-  Selling Legal Entities, is issuer-owned deployment enrollment. Only Shell asserts the trusted
-  Storefront. Storefront Registry stays the owner of application lifecycle and allowed Channels.
-  A storefront client credential never regains direct use when that enrollment is removed.
-  Interim: Storefront Registry holds no record of the client Principal or its Selling Legal Entities, so this
-  enrollment stays Shell configuration (`ONTOS_STOREFRONT_CLIENT_BINDINGS`) until a Registry owner record, its
-  Action and its Read exist; that is a design decision, not yet taken. The same limit applies to the client's
-  `core.identity-provider` workload, which Shell needs to admit a signed-in customer.
+- **Storefront Registry owns the client binding.** Which Principal is which Storefront Application, and for
+  which Selling Legal Entities, is a Registry record with revisions and a final revocation; its Actions record
+  the authenticated operator Principal, never free text, and fence on the observed revision (product owner
+  decision of 2 December 2026, source: chat instruction in the implementing session; it supersedes the
+  Shell-configuration interim and rejected option 5 below). Only Shell asserts the trusted Storefront, from the
+  record it reads from Registry on every token request and every exchange; it keeps no copy. A storefront client
+  credential never regains direct use when the binding ends. Core keeps the client's workload bindings, which
+  are Core's own table: they are written by the operator command after, and from, the Registry record, and one
+  of them is the Core addition this needed: `commerce.storefront-registry.storefront-client`, the workload with
+  which a client reads its own binding at Registry. The `core.identity-provider` workload, which Shell needs to
+  admit a signed-in customer, stays a Core binding of the client.
 - **Two access paths, never merged.** Public operations reach owners as the storefront workload
   acting through the edge. Protected operations reach owners as the customer Principal, under that
   customer's own grants. An application identity never stands in for a customer.
@@ -108,8 +111,10 @@ decides.
   and latency bound the edge.
 - Tokens and module credential bindings are release-bound. A release that does not update them stops
   public traffic, which is fail-closed but operationally visible.
-- Changing a client binding is a deployment change. Revoking a credential or suspending an
-  application is immediate.
+- Changing a client binding is a Registry Action, not a deployment change, and Shell asks Registry once per token
+  request and per exchange, so Registry's availability also bounds the edge. A client registered before the
+  lookup workload existed needs `pnpm storefront:client register` repeated once. Revoking a credential, ending a
+  binding or suspending an application is immediate.
 
 ## Considered options
 
@@ -120,5 +125,7 @@ decides.
    revocation authority for the same identities.
 4. **Opaque tokens with introspection.** Rejected: downstream delegation already rechecks the
    credential, so introspection would add a call without adding authority.
-5. **Store the client binding in Storefront Registry.** Rejected for Launch: Shell would need a
-   business-module dependency to issue a token. Revisit if bindings need tenant self-service.
+5. **Store the client binding in Storefront Registry.** Rejected for Launch (Shell would need a
+   business-module dependency to issue a token), then taken by the product owner on 2 December 2026: the
+   dependency is one Read, relayed to the approved Registry release as the client Principal, and it leaves no
+   second registry of identities.

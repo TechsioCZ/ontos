@@ -126,38 +126,46 @@ A Storefront Client is a Tenant-scoped `service` Principal with a managed API ke
 issue, rotate and status operations of Shell identity. `client_id` is the Principal ID;
 `client_secret` is the API key. Rotation changes the secret and keeps `client_id`.
 
-Shell owns the binding, as required deployment configuration `ONTOS_STOREFRONT_CLIENT_BINDINGS`
-(`[]` when none):
+Storefront Registry owns the binding: one record per client Principal, with its Tenant, its Storefront
+application and its Selling Legal Entities, a lifecycle (`ACTIVE`, then `REVOKED` for good) and an append-only
+revision history that names the authenticated operator Principal of every change. The Actions
+`register-storefront-client-binding` and `revoke-storefront-client-binding` change it, idempotently and fenced
+on the observed revision. Allowed Channels, lifecycle and effective interval of the application stay Registry's own
+answer per request. One client Principal has one binding, an application has at most one active client, and a
+revoked Principal is never enrolled again: a new client is a new Principal.
 
-```text
-{ tenantId, principalId, storefrontAppId, sellingLegalEntityIds: [..] }
-```
+Shell stores no binding. At the token endpoint, on every exchange that presents a token, and when it rechecks the
+Storefront of a customer delegation, it asks Registry's `resolve-storefront-client-binding` Read, as the client
+Principal: an assertion of that Principal's own current credential, relayed to the approved Registry release.
+Tenant and Principal are the assertion's, never a request field, and nothing is cached. A Registry that cannot
+answer is 503; a Principal Registry does not bind, or one that lacks the lookup workload, is refused as unbound.
 
-Identifiers are canonical lower-case. Decoding rejects an unknown member and a repeated
-`principalId` or `(tenantId, storefrontAppId)`. Allowed Channels, lifecycle and effective interval
-are not copied: Storefront Registry answers them per request.
-
-Each bound Principal also needs an active Core workload binding for the key
-`commerce.storefront-client` (`packages/core-runtime/src/install/stage-accounts-file.ts:53`).
+Each bound Principal also needs active Core workload bindings for `commerce.storefront-client` and for
+`commerce.storefront-registry.storefront-client`, the key that admits the one binding Read
+(`packages/core-runtime/src/access/workloads/storefront-client-enrollment.ts`). A client registered before the
+lookup workload existed gets it by repeating `pnpm storefront:client register`.
 
 A storefront client's API key is accepted **only** by the token endpoint. The direct API-key gateway
 (Symmy and Payment relays included), the delegated gateway caller and the external-identity routes
 refuse it with 403, so the secret cannot reach an owner or mint a customer context around the edge.
-This token-only status does not come from the removable configuration entry: it applies to any
+This token-only status does not come from the Registry record: it applies to any
 Principal that holds, or ever held, a `commerce.storefront-client` workload binding. Binding rows
 survive revocation, and Shell reads all of them for the Principal, as it already reads the registry
 for registered-workload evidence; Core is unchanged. Such a Principal therefore also loses direct
 calls to enrollment Actions. A failed read is 503, never an allow.
 
-_Implemented_: outside the stage and local installers, an operator registers and revokes the
-client's bindings with `pnpm storefront:client`
-(`packages/core-runtime/src/access/workloads/storefront-client-enrollment.ts`,
-[runbook](../../../docs/runbooks/commerce-storefront-client-credentials.md#register-and-revoke-the-workload-bindings)).
-It needs the administrative database identity; no HTTP route offers it. One transaction decides from
-Current facts, writes the bindings and records an audit event. It makes a client only of an active
+_Implemented_: outside the stage and local installers, an operator enrolls and ends a client with
+`pnpm storefront:client`
+([runbook](../../../docs/runbooks/commerce-storefront-client-credentials.md#register-and-revoke-a-client)).
+The command calls the Registry Action through Shell's API-key gateway as the operator, authenticated by the
+operator's own managed API key, so the Registry record and the Core audit event name that Principal and no free
+text. Core is a second owner's table, which Registry's transaction cannot write, so the Core workload bindings
+are written afterwards over the administrative database identity, from the Registry answer: one transaction there
+decides from Current facts, writes the bindings and records an audit event
+(`core.identity.storefront-client-workloads.registered` or `.revoked`). It makes a client only of an active
 `service` Principal that has no other workload, and binds the storefront workload only while that
-Principal has no unrevoked API key: token-only status is permanent, and binding a revoked client
-again must not revive an old secret.
+Principal has no unrevoked API key: token-only status is permanent. Core's refusals are checked before anything
+final is recorded in Registry.
 
 Rotation installs the replacement binding and revokes the old one in one Core Action
 (`core.identity.bind-managed-api-key` with `replaces`), so the old secret is refused from the
