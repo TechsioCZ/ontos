@@ -22,6 +22,7 @@ import {
   makeWorld,
   productRequests,
   seedMarket,
+  seedStorefront,
   signIn,
 } from '../support/commerce-storefront-world.ts';
 import type { Answer, World } from '../support/commerce-storefront-world.ts';
@@ -76,8 +77,19 @@ const variantOf = Effect.fn(function* variantOf(accessCase: AccessAdminCase, pro
  * One company's three Products: one shown with a Current price, one shown without any, one hidden by its Assortment
  * although it has a price.
  */
-const priceWorld = Effect.fn(function* priceWorld(accessCase: AccessAdminCase, relay: boolean) {
+const priceWorld = Effect.fn(function* priceWorld(
+  accessCase: AccessAdminCase,
+  relay: boolean,
+  secondApplication?: string,
+) {
   const world = yield* makeWorld(accessCase, composed, {
+    ...(secondApplication === undefined
+      ? {}
+      : {
+          additionalStorefronts: [
+            { sellingLegalEntityIds: [accessCase.companies[0] ?? ''], storefrontAppId: secondApplication },
+          ],
+        }),
     pricing: { purchasingContextKey, relay },
     routeDeadlineMillis: 60_000,
   });
@@ -286,6 +298,45 @@ const decidesPerMarket = withAccessAdminCase((accessCase) =>
   ),
 );
 
+const SECOND_APP = 'shop-eu';
+
+/** RD-09: the display context is the calling application's own; another application's Market prices nothing. */
+const keepsApplicationsApart = withAccessAdminCase((accessCase) =>
+  Effect.scoped(
+    Effect.gen(function* storefrontPricesPerApplication() {
+      const setup = yield* priceWorld(accessCase, true, SECOND_APP);
+      const { priced, world } = setup;
+      yield* seedStorefront(accessCase, { allowedChannels: '["B2C"]', appId: SECOND_APP, tenantId: world.tenantA });
+      const euMarket = yield* seedMarket(accessCase, {
+        appId: SECOND_APP,
+        businessCode: 'D24_EU',
+        sellingLegalEntityId: world.companyA,
+        tenantId: world.tenantA,
+      });
+      const [secondClient] = world.additionalStorefronts;
+      if (secondClient === undefined) {
+        return yield* new ComposedFixtureFailure({ reason: 'The world has no second storefront client' });
+      }
+      const other = productRequests(world, yield* world.accessToken(secondClient));
+      const asked = `${query(priced)}&sellingLegalEntityId=${world.companyA}`;
+
+      // The first application's Market is refused to the second, and neither its identifier nor its price is answered.
+      const foreign = yield* other.detail(priced.productId, `${asked}&marketId=${world.marketId}`);
+      yield* expectProblem(world, foreign, 422, 'MARKET_UNAVAILABLE_FOR_SELECTION');
+      expect(foreign.text).not.toContain(world.marketId);
+      expect(foreign.text).not.toContain('200');
+      // Its own Market shows the first application's Product no price: the Product is not visible there.
+      yield* expectProblem(
+        world,
+        yield* other.detail(priced.productId, `${asked}&marketId=${euMarket}`),
+        404,
+        'PRODUCT_NOT_FOUND_OR_VISIBLE',
+      );
+      return yield* Effect.void;
+    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
+  ),
+);
+
 const refusesWithoutOptIn = withAccessAdminCase((accessCase) =>
   Effect.scoped(
     Effect.gen(function* relayNotOptedIn() {
@@ -310,6 +361,11 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '300 secon
     suite.effect(
       'prices the Market the customer chose and asks for a choice between two',
       () => decidesPerMarket,
+      1_200_000,
+    );
+    suite.effect(
+      'keeps one application from pricing through another application’s Market',
+      () => keepsApplicationsApart,
       1_200_000,
     );
     suite.effect(
