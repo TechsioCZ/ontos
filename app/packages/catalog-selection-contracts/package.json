@@ -10,6 +10,8 @@
     "./assortment-product-classification-v1/client": "./src/api/assortment-product-classification-v1-client.ts",
     "./guest-product-classification": "./src/apis/guest-product-classification.ts",
     "./guest-product-classification/client": "./src/api/guest-product-classification-client.ts",
+    "./assortment-product-current": "./src/apis/assortment-product-current.ts",
+    "./assortment-product-current/client": "./src/api/assortment-product-current-client.ts",
     "./catalog-quantity-handoff": "./src/domain/catalog-quantity-handoff.ts",
     "./catalog-resource-reference": "./src/domain/catalog-resource-reference.ts",
     "./catalog-revision-reference": "./src/domain/catalog-revision-reference.ts",
@@ -47,6 +49,7 @@
     "appId": "catalog",
     "moduleApis": [
       "assortment-product-classification-v1",
+      "assortment-product-current",
       "catalog-product-inventory",
       "guest-product-classification",
       "product-detail"

@@ -31,6 +31,7 @@ import { AssignCatalogMediaRecoveryApi } from './shared/apis/assign-catalog-medi
 import { assignSkuAction } from './src/actions/assign-sku.action.ts';
 import { AssignSkuRecoveryApi } from './shared/apis/assign-sku-recovery.ts';
 import { AssortmentProductClassificationV1Api } from '@app/catalog-selection-contracts/assortment-product-classification-v1';
+import { AssortmentProductCurrentApi } from '@app/catalog-selection-contracts/assortment-product-current';
 import { AssortmentSelectionAssessmentV1Api } from './shared/apis/assortment-selection-assessment-v1.ts';
 import { AssortmentSetCompositionV1Api } from './shared/apis/assortment-set-composition-v1.ts';
 import { BrandCurrentApi } from './shared/apis/brand-current.ts';
@@ -236,6 +237,7 @@ import { guestProductClassificationRead } from './src/api/guest-product-classifi
 import { catalogDocumentCurrentRead } from './src/api/catalog-document-current.read.ts';
 import { manufacturerRelationCurrentRead } from './src/api/manufacturer-relation-current.read.ts';
 import { assortmentProductClassificationV1Read } from './src/api/assortment-product-classification-v1.read.ts';
+import { assortmentProductCurrentRead } from './src/api/assortment-product-current.read.ts';
 import { bindInitialVariantSourceAction } from './src/actions/bind-initial-variant-source.action.ts';
 import { BindInitialVariantSourceRecoveryApi } from './shared/apis/bind-initial-variant-source-recovery.ts';
 import { bindInitialVariantSourceRecoveryRead } from './src/api/bind-initial-variant-source-recovery.read.ts';
@@ -392,6 +394,7 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'assign-catalog-media-recovery': AssignCatalogMediaRecoveryApi,
       'assign-sku-recovery': AssignSkuRecoveryApi,
       'assortment-product-classification-v1': AssortmentProductClassificationV1Api,
+      'assortment-product-current': AssortmentProductCurrentApi,
       'assortment-selection-assessment-v1': AssortmentSelectionAssessmentV1Api,
       'assortment-set-composition-v1': AssortmentSetCompositionV1Api,
       'bind-initial-variant-source-action': BindInitialVariantSourceActionApi,
@@ -596,6 +599,11 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         apiKey: 'assortment-product-classification-v1',
         operationKey: 'assortmentProductClassificationV1.execute',
         registration: assortmentProductClassificationV1Read,
+      },
+      {
+        apiKey: 'assortment-product-current',
+        operationKey: 'assortmentProductCurrent.execute',
+        registration: assortmentProductCurrentRead,
       },
       {
         apiKey: 'bind-initial-variant-source-action',
@@ -815,6 +823,7 @@ export const catalogRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     manufacturerRelationCurrentRead,
     catalogDocumentCurrentRead,
     assortmentProductClassificationV1Read,
+    assortmentProductCurrentRead,
     correctProductRecoveryRead,
     updateProductRecoveryRead,
     setVariantLocalizedFactsRecoveryRead,

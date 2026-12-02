@@ -20,6 +20,7 @@ export const catalogRegistration = defineVerticalRuntimeRegistration({
       'assign-sku-recovery': () => import('./src/api/assign-sku-recovery-client.ts'),
       'assortment-product-classification-v1': () =>
         import('@app/catalog-selection-contracts/assortment-product-classification-v1/client'),
+      'assortment-product-current': () => import('@app/catalog-selection-contracts/assortment-product-current/client'),
       'assortment-selection-assessment-v1': () => import('./src/api/assortment-selection-assessment-v1-client.ts'),
       'assortment-set-composition-v1': () => import('./src/api/assortment-set-composition-v1-client.ts'),
       'bind-initial-variant-source-recovery': () => import('./src/api/bind-initial-variant-source-recovery-client.ts'),

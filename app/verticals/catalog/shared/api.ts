@@ -23,6 +23,7 @@ import { AssignCatalogMediaRecoveryApi } from './apis/assign-catalog-media-recov
 import { AssignSkuActionApi } from './apis/assign-sku-action.ts';
 import { AssignSkuRecoveryApi } from './apis/assign-sku-recovery.ts';
 import { AssortmentProductClassificationV1Api } from '@app/catalog-selection-contracts/assortment-product-classification-v1';
+import { AssortmentProductCurrentApi } from '@app/catalog-selection-contracts/assortment-product-current';
 import { AssortmentSelectionAssessmentV1Api } from './apis/assortment-selection-assessment-v1.ts';
 import { AssortmentSetCompositionV1Api } from './apis/assortment-set-composition-v1.ts';
 import { BindInitialVariantSourceActionApi } from './apis/bind-initial-variant-source-action.ts';
@@ -263,6 +264,7 @@ type CatalogApiGroups = GroupsOf<
   | typeof AssignSkuActionApi
   | typeof AssignSkuRecoveryApi
   | typeof AssortmentProductClassificationV1Api
+  | typeof AssortmentProductCurrentApi
   | typeof AssortmentSelectionAssessmentV1Api
   | typeof AssortmentSetCompositionV1Api
   | typeof BrandCurrentApi
@@ -474,6 +476,7 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(AssignSkuActionApi)
   .addHttpApi(AssignSkuRecoveryApi)
   .addHttpApi(AssortmentProductClassificationV1Api)
+  .addHttpApi(AssortmentProductCurrentApi)
   .addHttpApi(AssortmentSelectionAssessmentV1Api)
   .addHttpApi(AssortmentSetCompositionV1Api)
   .addHttpApi(BindInitialVariantSourceActionApi)
@@ -806,6 +809,14 @@ export const catalogPublicOperationContracts = {
     authorityBundle: 'CATALOG_READER',
     businessTarget: productCategoryBusinessTarget,
     permission: 'commerce.catalog.read.assortment-product-classification-v1',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.assortment-product-current': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.assortment-product-current',
     scope: 'tenant',
     version: '1',
   },
@@ -2434,6 +2445,7 @@ export const catalogAuthorityBundles = {
     'commerce.catalog.read.assortment-selection-assessment-v1',
     'commerce.catalog.read.assortment-set-composition-v1',
     'commerce.catalog.read.assortment-product-classification-v1',
+    'commerce.catalog.read.assortment-product-current',
     'commerce.catalog.read.decide-product-type-unnecessary-recovery',
     'commerce.catalog.read.correct-sku-recovery',
     'commerce.catalog.read.correct-product-recovery',

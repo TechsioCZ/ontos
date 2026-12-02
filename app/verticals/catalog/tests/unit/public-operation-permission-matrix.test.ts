@@ -93,6 +93,7 @@ import { selectionEvidenceRead } from '../../src/api/selection-evidence.read.ts'
 import { assortmentSelectionAssessmentV1Read } from '../../src/api/assortment-selection-assessment-v1.read.ts';
 import { assortmentSetCompositionV1Read } from '../../src/api/assortment-set-composition-v1.read.ts';
 import { assortmentProductClassificationV1Read } from '../../src/api/assortment-product-classification-v1.read.ts';
+import { assortmentProductCurrentRead } from '../../src/api/assortment-product-current.read.ts';
 import { createProductRecoveryRead } from '../../src/api/create-product-recovery.read.ts';
 import { effectiveAttributeValuesCurrentRead } from '../../src/api/effective-attribute-values-current.read.ts';
 import { gtinCurrentRead } from '../../src/api/gtin-current.read.ts';
@@ -224,6 +225,7 @@ const reads = [
   assortmentSelectionAssessmentV1Read,
   assortmentSetCompositionV1Read,
   assortmentProductClassificationV1Read,
+  assortmentProductCurrentRead,
   createProductRecoveryRead,
   effectiveAttributeValuesCurrentRead,
   gtinCurrentRead,

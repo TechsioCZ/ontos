@@ -528,6 +528,7 @@ export const catalogMcpContribution = defineOntosMcpContribution({
     'assign-catalog-media-recovery': 'hidden',
     'assign-sku-recovery': 'hidden',
     'assortment-product-classification-v1': 'hidden',
+    'assortment-product-current': 'hidden',
     'assortment-selection-assessment-v1': 'hidden',
     'assortment-set-composition-v1': 'hidden',
     // Owner-to-owner or enrolled source-workload integration read; never a general agent tool.

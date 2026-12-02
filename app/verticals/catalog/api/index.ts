@@ -59,6 +59,7 @@ import { assignCatalogMediaRecoveryReadApiLive } from './assign-catalog-media-re
 import { assignSkuActionApiLive } from './assign-sku-action-server.ts';
 import { assignSkuRecoveryReadApiLive } from './assign-sku-recovery-read-server.ts';
 import { assortmentProductClassificationV1ReadApiLive } from './assortment-product-classification-v1-read-server.ts';
+import { assortmentProductCurrentReadApiLive } from './assortment-product-current-read-server.ts';
 import { assortmentSelectionAssessmentV1ReadApiLive } from './assortment-selection-assessment-v1-read-server.ts';
 import { assortmentSetCompositionV1ReadApiLive } from './assortment-set-composition-v1-read-server.ts';
 import { bindInitialVariantSourceActionApiLive } from './bind-initial-variant-source-action-server.ts';
@@ -410,6 +411,7 @@ export const makeCatalogApiRuntime = (
     assignSkuActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     assignSkuRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     assortmentProductClassificationV1ReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    assortmentProductCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     assortmentSelectionAssessmentV1ReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     assortmentSetCompositionV1ReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     bindInitialVariantSourceActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
