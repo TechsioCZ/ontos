@@ -72,6 +72,7 @@ export const CATALOG_TABLE_INVENTORY = [
   'product_configuration_measured_rules',
   'product_configuration_option_allowances',
   'product_configuration_revision_activations',
+  'product_inventory_epochs',
   'product_lifecycle_events',
   'product_localized_fact_revisions',
   'product_localized_facts',
@@ -513,6 +514,19 @@ export const productUnitRuleRevisions = catalogSchema.table.withRLS(
       sql`${table.reason} = btrim(${table.reason}) and length(${table.reason}) between 1 and 1000`,
     ),
     ...tenantRlsPolicies('catalog_product_unit_rule_revisions_tenant', table.tenantId),
+  ],
+);
+
+/** Commit-coupled Product population/lifecycle fence; revisions are observed per page, not fenced. */
+export const productInventoryEpochs = catalogSchema.table.withRLS(
+  'product_inventory_epochs',
+  {
+    tenantId: uuid('tenant_id').primaryKey(),
+    epoch: bigint('epoch', { mode: 'bigint' }).notNull(),
+  },
+  (table) => [
+    check('catalog_product_inventory_epochs_positive_ck', sql`${table.epoch} > 0`),
+    ...tenantRlsPolicies('catalog_product_inventory_epochs_tenant', table.tenantId),
   ],
 );
 
@@ -4005,6 +4019,7 @@ export const productConfigurationContinuityDecisions = catalogSchema.table.withR
 );
 
 const catalogDatabaseSchema = {
+  productInventoryEpochs,
   catalogSourceCorrelations,
   gatewayAssertionRedemptions,
   catalogAcceptedSourceAssertions,
@@ -4090,6 +4105,7 @@ const catalogDatabaseSchema = {
 } as const;
 
 export const CATALOG_TABLES = [
+  productInventoryEpochs,
   catalogSourceCorrelations,
   gatewayAssertionRedemptions,
   catalogAcceptedSourceAssertions,

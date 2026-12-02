@@ -31,6 +31,7 @@ import { BrandCurrentApi } from './apis/brand-current.ts';
 import { BrandHistoryApi } from './apis/brand-history.ts';
 import { CatalogDocumentCurrentApi } from './apis/catalog-document-current.ts';
 import { CatalogMediaCurrentApi } from './apis/catalog-media-current.ts';
+import { CatalogProductInventoryApi } from '@app/catalog-selection-contracts/catalog-product-inventory';
 import { CatalogSourceProductPageApi } from './apis/catalog-source-product-page.ts';
 import { CatalogSourceProductsApi } from './apis/catalog-source-products.ts';
 import { CatalogSourceResolutionApi } from './apis/catalog-source-resolution.ts';
@@ -268,6 +269,7 @@ type CatalogApiGroups = GroupsOf<
   | typeof CatalogDocumentCurrentApi
   | typeof CatalogMediaCurrentApi
   | typeof CatalogSourceProductPageApi
+  | typeof CatalogProductInventoryApi
   | typeof CatalogSourceResolutionApi
   | typeof ChangeLocalOverrideActionApi
   | typeof ChangeLocalOverrideRecoveryApi
@@ -478,6 +480,7 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(BrandHistoryApi)
   .addHttpApi(CatalogDocumentCurrentApi)
   .addHttpApi(CatalogMediaCurrentApi)
+  .addHttpApi(CatalogProductInventoryApi)
   .addHttpApi(CatalogSourceProductPageApi)
   .addHttpApi(CatalogSourceProductsApi)
   .addHttpApi(CatalogSourceResolutionApi)

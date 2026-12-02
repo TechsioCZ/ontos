@@ -185,6 +185,7 @@ type IsolatedNativeDatabaseInput = (
       readonly purpose:
         | 'implementation-1118-symmy-job-admission'
         | 'implementation-1417-storefront-client-binding'
+        | 'implementation-1692-catalog-product-inventory'
         | 'stabilization-1287-core-operation-fence'
         | 'stabilization-1229-payment-entitlement'
         | 'stabilization-1234-outbox-clock'
@@ -288,6 +289,7 @@ const supportsPurpose = (input: IsolatedNativeDatabaseInput) =>
       [
         'implementation-1118-symmy-job-admission',
         'implementation-1417-storefront-client-binding',
+        'implementation-1692-catalog-product-inventory',
         'stabilization-1287-core-operation-fence',
         'stabilization-1229-payment-entitlement',
         'stabilization-1234-outbox-clock',

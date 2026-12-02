@@ -5,6 +5,16 @@ const promotionImmutableEvidenceReason = 'Promotion immutable publication, attri
 
 export const SHARED_RUNTIME_TABLE_GRANT_EXCEPTIONS = [
   {
+    privileges: ['select'],
+    reason: 'Only Catalog Product mutation triggers may advance the inventory epoch',
+    table: 'catalog.product_inventory_epochs',
+  },
+  {
+    privileges: ['select', 'insert', 'update', 'delete'],
+    reason: 'Product writes retain owner guards; TRUNCATE cannot bypass the inventory epoch',
+    table: 'catalog.products',
+  },
+  {
     privileges: ['select', 'insert'],
     reason: 'Append-only Search invalidation receipts fence delayed projection work',
     table: 'core.search_projection_invalidations',

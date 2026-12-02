@@ -181,8 +181,8 @@ const verification = Effect.gen(function* verifyCatalogDatabase() {
     (count, table) => count + getTableConfig(table).foreignKeys.length,
     0,
   );
-  // 78 existing triggers plus accepted-source, override-ledger, mutable-head and source-correlation guards.
-  const expectedTriggerCount = 82;
+  // Existing guards plus two commit-coupled Product population/lifecycle inventory triggers.
+  const expectedTriggerCount = 84;
   const expectedInfrastructure = [
     CATALOG_TABLES.filter((table) => getTableConfig(table).name !== 'gateway_assertion_redemptions').length,
     1,
@@ -197,6 +197,37 @@ const verification = Effect.gen(function* verifyCatalogDatabase() {
       reason: 'Catalog RLS, journal, trigger, or foreign-key inventory differs from its migration',
     });
   }
+  const [inventoryFence] = yield* inspect<{ valid: boolean }>(
+    'Unable to inspect Catalog Product inventory fence',
+    `select
+      (select count(*)=2 from pg_trigger t
+        where t.tgrelid='catalog.products'::regclass
+          and t.tgname in ('catalog_products_inventory_insert','catalog_products_inventory_lifecycle')
+          and t.tgdeferrable and t.tginitdeferred and t.tgenabled='O'
+          and t.tgfoid='catalog.advance_product_inventory_epoch()'::regprocedure
+          and ((t.tgname='catalog_products_inventory_insert' and t.tgtype=5)
+            or (t.tgname='catalog_products_inventory_lifecycle' and t.tgtype=17
+              and pg_get_triggerdef(t.oid) like '%lifecycle_state%'
+              and pg_get_triggerdef(t.oid) not like '%current_revision%')))
+      and (select p.prosecdef and p.proconfig=array['search_path=pg_catalog, pg_temp']
+        and not exists(select 1 from aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+          where a.grantee=0 and a.privilege_type='EXECUTE')
+        from pg_proc p where p.oid='catalog.advance_product_inventory_epoch()'::regprocedure)
+      and has_table_privilege('ontos_runtime','catalog.product_inventory_epochs','SELECT')
+      and not has_table_privilege('ontos_runtime','catalog.product_inventory_epochs','INSERT,UPDATE,DELETE,TRUNCATE')
+      and not has_table_privilege('ontos_runtime','catalog.products','TRUNCATE')
+      and exists(select 1 from pg_trigger t where t.tgrelid='catalog.products'::regclass
+        and t.tgname='catalog_products_identity_immutable' and t.tgenabled='O')
+      as valid`,
+  );
+  yield* Schema.decodeUnknownEffect(Schema.Struct({ valid: Schema.Literal(true) }))(inventoryFence).pipe(
+    Effect.mapError(
+      () =>
+        new CatalogSchemaVerificationError({
+          reason: 'Catalog Product identity/lifecycle inventory fence or immutable identity guard differs',
+        }),
+    ),
+  );
   const mediaPositionGuards = yield* inspect<{ valid: boolean }>(
     'Unable to inspect Catalog media commit-time position uniqueness',
     `select (

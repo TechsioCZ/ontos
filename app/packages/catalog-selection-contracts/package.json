@@ -2,7 +2,7 @@
   "name": "@app/catalog-selection-contracts",
   "version": "0.1.0",
   "private": true,
-  "description": "Catalog-owned schema-only requested Selection and ResourceRef value kernel.",
+  "description": "Catalog-owned Selection, ResourceRef and protected Product inventory contracts.",
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
@@ -18,7 +18,9 @@
     "./resources/product": "./src/resources/product.ts",
     "./resources/product-category": "./src/resources/product-category.ts",
     "./resources/product-unit": "./src/resources/product-unit.ts",
-    "./resources/variant": "./src/resources/variant.ts"
+    "./resources/variant": "./src/resources/variant.ts",
+    "./catalog-product-inventory": "./src/apis/catalog-product-inventory.ts",
+    "./catalog-product-inventory/client": "./src/api/catalog-product-inventory-client.ts"
   },
   "scripts": {
     "test:unit": "rstest --project unit",
@@ -26,7 +28,8 @@
   },
   "dependencies": {
     "@app/shared-contracts": "workspace:*",
-    "effect": "4.1.4"
+    "effect": "4.1.4",
+    "@app/core-runtime": "workspace:*"
   },
   "devDependencies": {
     "@rstest/core": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz",
@@ -35,7 +38,9 @@
   },
   "ontosContractOwner": {
     "appId": "catalog",
-    "moduleApis": [],
+    "moduleApis": [
+      "catalog-product-inventory"
+    ],
     "moduleId": "commerce.catalog",
     "packageName": "@app/catalog"
   },

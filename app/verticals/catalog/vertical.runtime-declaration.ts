@@ -13,6 +13,8 @@ import {
 import type { VerticalRuntimeRegistrationInput } from '@app/core-runtime';
 import { Result, Schema } from 'effect';
 // <generated-module-manifest-imports>
+import { CatalogProductInventoryApi } from '@app/catalog-selection-contracts/catalog-product-inventory';
+import { catalogProductInventoryRead } from './src/api/catalog-product-inventory.read.ts';
 import { activateLocalOverrideAction } from './src/actions/activate-local-override.action.ts';
 import { ActivateLocalOverrideRecoveryApi } from './shared/apis/activate-local-override-recovery.ts';
 import { activatePackageDefinitionAction } from './src/actions/activate-package-definition.action.ts';
@@ -395,6 +397,7 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'brand-history': BrandHistoryApi,
       'catalog-document-current': CatalogDocumentCurrentApi,
       'catalog-media-current': CatalogMediaCurrentApi,
+      'catalog-product-inventory': CatalogProductInventoryApi,
       'catalog-source-product-page': CatalogSourceProductPageApi,
       'catalog-source-products': CatalogSourceProductsApi,
       'catalog-source-resolution': CatalogSourceResolutionApi,
@@ -517,6 +520,11 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
     },
     operationContracts: [
       // <generated-module-manifest-operation-contracts>
+      {
+        apiKey: 'catalog-product-inventory',
+        operationKey: 'catalogProductInventory.execute',
+        registration: catalogProductInventoryRead,
+      },
       { apiKey: 'confirm-gtin-action', operationKey: 'confirmGtinAction.execute', registration: confirmGtinAction },
       {
         apiKey: 'confirm-gtin-recovery',
@@ -785,6 +793,7 @@ export const catalogRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
   ],
   reads: [
     // <generated-module-registration-reads>
+    catalogProductInventoryRead,
     selectionEvidenceRead,
     quantityPreparationRead,
     quantityBasisCompatibilityRead,

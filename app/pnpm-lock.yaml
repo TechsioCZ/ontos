@@ -713,6 +713,9 @@ importers:
 
   packages/catalog-selection-contracts:
     dependencies:
+      '@app/core-runtime':
+        specifier: workspace:*
+        version: link:../core-runtime
       '@app/shared-contracts':
         specifier: workspace:*
         version: link:../shared-contracts

@@ -87,7 +87,7 @@ import {
   variantLocalizedFacts,
 } from '../../src/database/schema.ts';
 
-it('owns eighty-one tenant-scoped Catalog tables plus the global gateway replay table, with RLS and immutable history', () => {
+it('owns tenant-scoped Catalog tables plus the global gateway replay table, with RLS and immutable history', () => {
   const qualifiedNames = EffectArray.sort(
     CATALOG_TABLES.map((table) => {
       const config = getTableConfig(table);
@@ -147,6 +147,7 @@ it('owns eighty-one tenant-scoped Catalog tables plus the global gateway replay 
     'product_configuration_measured_rules',
     'product_configuration_option_allowances',
     'product_configuration_revision_activations',
+    'product_inventory_epochs',
     'product_lifecycle_events',
     'product_localized_fact_revisions',
     'product_localized_facts',
