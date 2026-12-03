@@ -4928,7 +4928,6 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         ...marketMetadata,
         actorPrincipalRef: { principalId: scope.principalId, tenantId: scope.tenantId },
         ...recordCapabilities(legalEntityId, storefront, grants, canWrite),
-        canConfigureCutting: staff && isAkrosCutProfileCompany(legalEntityId, environment),
         canWrite,
         indicators: totals.indicators,
         ...ledger,
@@ -4950,7 +4949,11 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         synced === undefined
           ? withTotalOrders
           : { ...withTotalOrders, ...staffTaxFields(synced.shown, yield* DateTime.now) };
-      return storefrontOrigin === undefined ? response : { ...response, storefrontOrigin };
+      const withCuttingCapability =
+        staff && isAkrosCutProfileCompany(legalEntityId, environment)
+          ? { ...response, canConfigureCutting: true }
+          : response;
+      return storefrontOrigin === undefined ? withCuttingCapability : { ...withCuttingCapability, storefrontOrigin };
     });
     /** One rendition of a product gallery image for the governed media read. */
     const productImage = (input: {

@@ -188,6 +188,18 @@ const placeProfileOrder = ({ db, scope }: MerchandiseFixture, now: DateTime.Utc,
 it.live.each([true, false])('writes one cut order and one whole-bar debit under contention (pilot: %s)', (pilot) => {
   const [base] = catalogInput.products;
   const at = base.updatedAt;
+  const variant = {
+    active: true,
+    attributes: '',
+    id: 'v1',
+    minimumQuantity: 1,
+    name: 'Test 6 m',
+    orderQuantityMode: 'MINIMUM_MULTIPLE',
+    packageQuantity: 6,
+    priceMinor: pilot ? 10_000 : 3888,
+    sku: pilot ? 'AKROS-CUT-PILOT-6M' : '3trks021000006010',
+    sourceUnit: 'm',
+  };
   const initial = decodeState({
     ...catalogInput,
     homepageFeaturedProductIds: [],
@@ -221,21 +233,7 @@ it.live.each([true, false])('writes one cut order and one whole-bar debit under 
         ...base,
         currentPriceMinor: pilot ? 10_000 : 3888,
         unit: 'm',
-        variants: [
-          {
-            active: true,
-            attributes: '',
-            cutting: pilot ? undefined : profile,
-            id: 'v1',
-            minimumQuantity: 1,
-            name: 'Test 6 m',
-            orderQuantityMode: 'MINIMUM_MULTIPLE',
-            packageQuantity: 6,
-            priceMinor: pilot ? 10_000 : 3888,
-            sku: pilot ? 'AKROS-CUT-PILOT-6M' : '3trks021000006010',
-            sourceUnit: 'm',
-          },
-        ],
+        variants: [pilot ? variant : { ...variant, cutting: profile }],
       },
     ],
   });
