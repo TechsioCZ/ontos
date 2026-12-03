@@ -1,6 +1,19 @@
 # ADR-0020: Governed runtime Application Composition
 
-Status: Accepted.
+Status: Partially superseded by [ADR-0033](0033-release-channels-and-version-transitions.md).
+
+The Application Composition stays the one authority for what is live, with one build per Module in
+each immutable revision, strict shared singletons, and audited promotion. ADR-0033 changes four
+points:
+
+- Several complete revisions can be admitted in one Environment on the same CoreSDK version. Absence
+  from a composition means "not installed" for the selected revision only.
+- An operator can authorize a Release Channel to follow qualifying builds. Each automatic move stays
+  a validated, audited promotion.
+- A Release Channel can be attached to a Tenant or a group of people. A Tenant still never selects
+  the version of a Platform Module.
+- An open document takes a new version in place, not only on a full reload. A document still never
+  runs a mix of two selections.
 
 ## Context
 

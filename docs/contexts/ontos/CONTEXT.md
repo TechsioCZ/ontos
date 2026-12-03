@@ -69,7 +69,7 @@ composes governed module entrypoints. It is not a business fact owner.
 
 **CoreSDK** — Currently, Core's server-side boundary for public writes and governed reads, with
 shared scope, authorization, policy, evidence, transaction, event, and outbox guarantees. Under the
-proposed target in ADR-0032, it is also the one Module authoring and interface API for Platform and
+accepted target in ADR-0032, it is also the one Module authoring and interface API for Platform and
 Tenant Modules, which differ in their grants rather than their authoring model.
 It is not a BFF business layer or a direct database path.
 _Avoid_: Module SDK, customer SDK, a second or simplified SDK for Tenant Modules.
@@ -96,7 +96,7 @@ system variant, for consistent discovery and governance. It is not tenant-option
 
 **Platform Module** — A Foundational or Business Module whose implementation OntOS publishes and
 maintains for every Tenant. A Tenant never changes a Platform Module's implementation. Under the
-proposed target in ADR-0032, it configures the module, builds a Tenant Module on its public contract,
+accepted target in ADR-0032, it configures the module, builds a Tenant Module on its public contract,
 or, in a later version, uses a Module Replacement.
 _Avoid_: native module, core module, forking or patching a module for one Tenant.
 
@@ -121,14 +121,14 @@ _Avoid_: override, fork, redirecting a module's address.
 **Application Composition** — A named dependency-closed graph of compatible Foundational and
 Business Modules serving a coherent purpose.
 
-**Release Channel** — Under the proposed target in ADR-0032, a named selection of one version of
+**Release Channel** — Under the accepted target in ADR-0033, a named selection of one version of
 every Platform Module, owned by OntOS operators, that decides which Platform Module versions serve
 the people it applies to. A Tenant
 never chooses a Release Channel or the version of a Platform Module.
 _Avoid_: tag, track, bare channel (a Release Channel is not a Commerce Channel, a Channel
 Application, or a Communication Channel).
 
-**Coordinated Cutover** — Under the proposed target in ADR-0032, an operator-approved replacement of
+**Coordinated Cutover** — Under the accepted target in ADR-0033, an operator-approved replacement of
 one complete affected selection of Module versions that cannot serve together. It is a release
 transition, not a Module Replacement for one Tenant.
 _Avoid_: forced channel switch, compatibility override, Module Replacement for a version upgrade.
@@ -186,12 +186,12 @@ business obligations.
 semantics while excluding private tables, migrations, handlers, registrations, routes, fixtures,
 and tests. The exact current and target fields are owned by app-local manifest guidance.
 
-**Module Definition** — Under the proposed target in ADR-0032, the one authored description of what
+**Module Definition** — Under the accepted target in ADR-0032, the one authored description of what
 a Module publishes and what it needs from outside itself. Every other description of that Module
 would follow from it; current Modules migrate to this form gradually.
 _Avoid in that target_: a second, separately maintained description of the same Module.
 
-**Form Draft** — Under the proposed target in ADR-0032, unsubmitted entries in a Module form that
+**Form Draft** — Under the accepted target in ADR-0033, unsubmitted entries in a Module form that
 the same person and Tenant can recover in the same browser after a version change. A Form Draft is
 not a committed business record or evidence that an operation succeeded.
 _Avoid_: draft Resource, saved business record, automatic resubmission.
