@@ -170,14 +170,18 @@ administrator's part of decision 15.
       the applicable selection. OntOS stores the immutable files of every Module version itself, on
       S3-compatible object storage, and never needs Zephyr Cloud to run. The Zephyr build plugin
       stays optional.
-    - **One selection per unit of work.** Core resolves one admitted selection at ingress and
-      carries it through nested calls, durable work, and retries. A callback follows the selection
-      recorded for its operation, unless a validated handover records a successor. A handover
-      preserves the operation's origin, owner, provider binding, uncertainty, and recovery
-      obligation, and rebuilding source is not a handover. Work without a person uses the Tenant's
-      selection, or the Environment's when no Tenant selection applies. Each schedule occurrence and
-      Outbox delivery has one selected consumer. A retired selection admits no new work, and its
-      artifacts stay available until its outstanding work is settled.
+    - **One selection per unit of work.** A new document resolves the current selection at ingress.
+      A request from an open document uses the revision that document carries while it remains
+      admitted. Once admission closes, the document must switch or reload before it submits new
+      work. Core carries the admitted revision through nested calls, durable work, and retries. A
+      callback follows the selection recorded for its operation, unless a validated handover records
+      a successor. A handover is specific to the operation and owned by its Module, and this
+      decision does not require a general workflow migration engine. It preserves the operation's
+      origin, owner, provider binding, uncertainty, and recovery obligation. Rebuilding source is
+      not a handover. Work without a person uses the Tenant's selection, or the Environment's when
+      no Tenant selection applies. Each schedule occurrence and Outbox delivery has one selected
+      consumer. A retired selection admits no new work, and its artifacts stay available until its
+      outstanding work is settled.
     - **Compatibility, with no override.** Core admits builds side by side, and switches between
       them in either direction, only when their migration histories match and each build accepts the
       other's declared outputs and the stored formats both read. The trusted build records what this
@@ -200,12 +204,12 @@ administrator's part of decision 15.
       is shown that a new version exists, and OntOS replaces the running version inside the
       document. A compatible version applies when the person accepts it, or at their next navigation
       when no form holds unsaved input. When a Coordinated Cutover retires the loaded selection, the
-      replacement is mandatory: the person is warned, old submissions are blocked, and what they
-      entered is saved first. A document moves from one complete selection to another and never runs
-      a mix of the two. This is a CoreSDK lifecycle guarantee, not a Module Federation feature.
-      Module code starts its work in CoreSDK-owned scopes, so the CoreSDK can stop, fence, and
-      replace conforming Module work. It does not confine arbitrary library code or untrusted code
-      in the browser (decision 12).
+      replacement is mandatory: the person is warned, old submissions are blocked, and eligible
+      input is preserved under the Form Draft policy before the replacement. A document moves from
+      one complete selection to another and never runs a mix of the two. This is a CoreSDK lifecycle
+      guarantee, not a Module Federation feature. Module code starts its work in CoreSDK-owned
+      scopes, so the CoreSDK can stop, fence, and replace conforming Module work. It does not
+      confine arbitrary library code or untrusted code in the browser (decision 12).
     - **Form Drafts.** What a person has entered in a form lives in the form model of the CoreSDK,
       outside the Module's components, and every Module form uses that model. After a replacement,
       OntOS restores only entries whose meaning and validity are preserved. Other non-sensitive
@@ -219,25 +223,25 @@ administrator's part of decision 15.
       built against one CoreSDK version. An Environment never admits builds from two CoreSDK
       versions together, and the shared foundations of decision 14 cannot be exchanged inside a live
       document. A CoreSDK upgrade therefore moves the Environment in one validated step, and open
-      documents reload. Before the move, every SDK-authored Platform Module must pass on the new
-      CoreSDK, even one that no channel selects, and every source version that a live channel or
-      preview selects gets a new build identity without changing the selection. Archived versions
-      that nothing selects are not rebuilt. Work pinned to the outgoing CoreSDK is settled or handed
-      over first, because retained artifacts do not authorize execution on it after the move. If
-      Core cannot establish a safe transition, it postpones the upgrade and shows the operator the
-      blockers. There is no force option that abandons ownership or repeats a possible external
-      effect. An open business record or ordinary waiting for a provider is not by itself a reason
-      to delay.
+      documents reload. Every source version that a live channel or preview selects gets a new build
+      identity without changing the source selection. Archived versions that nothing selects need
+      not be rebuilt. Work pinned to the outgoing CoreSDK is settled or handed over first, because
+      retained artifacts do not authorize execution on it after the move. If Core cannot establish a
+      safe transition, it postpones the upgrade and shows the operator the blockers. There is no
+      force option that abandons ownership or repeats a possible external effect. An open business
+      record or ordinary waiting for a provider is not by itself a reason to delay.
     - **Later.** A/B tests and gradual rollout must be supported on the same model. How they are
       modelled is deferred.
-16. **A failing Tenant Module build does not veto a CoreSDK upgrade.** A Module that still uses an
-    earlier authoring form must satisfy the new shared-foundation, wire-contract, and admission
-    checks, but does not have to change its authoring form in that move. A Tenant Module that still
-    fails after the automatic codemod does not hold the Environment back. Its Tenant receives a
-    highly visible warning, before the move, that the Module will stop on the new CoreSDK version
-    unless OntOS repairs it with an agent. A Module still failing at the move stops, because
-    decision 14 admits no Module built against another version. This concerns build failure only.
-    Unresolved external effects follow the safety rule of decision 15 and can postpone the upgrade.
+16. **A failing Tenant Module build does not veto a CoreSDK upgrade.** Before an Environment moves,
+    every SDK-authored Platform Module must pass on the new CoreSDK, even if no channel selects it.
+    A Module that still uses an earlier authoring form must satisfy the new shared-foundation,
+    wire-contract, and admission checks, but does not have to change its authoring form in that
+    move. A Tenant Module that still fails after the automatic codemod does not hold the Environment
+    back. Its Tenant receives a highly visible warning, before the move, that the Module will stop
+    on the new CoreSDK version unless OntOS repairs it with an agent. A Module still failing at the
+    move stops, because decision 14 admits no Module built against another version. This concerns
+    build failure only. Unresolved external effects follow the safety rule of decision 15 and can
+    postpone the upgrade.
 
 ### Interface
 
@@ -263,10 +267,12 @@ administrator's part of decision 15.
 
 ### Proving the design
 
-21. **Proving the design.** Projects and Payment migrate first, a new Tagging Module is authored on
-    the CoreSDK, and every current Module then migrates. The three are chosen to differ as much as
-    possible. Roadmap #1754 names the evidence that qualifies each decision. This ADR establishes
-    none of it.
+21. **Proving the design.** The design is proven on three Modules chosen to differ as much as
+    possible. Projects is small and has an interface. Payment has the hardest server side, with
+    provider notifications, schedules, and recovery. A new Tagging Module extends other Modules
+    without changing them. Every current Module then migrates. [Roadmap
+    #1754](https://github.com/TechsioCZ/ontos/issues/1754) names the evidence for each decision and
+    owns the order. This ADR establishes none of it.
 
 ### Package and migration
 
@@ -286,9 +292,8 @@ administrator's part of decision 15.
     every type from it, so an author writes no type annotation. A handler that calls an operation,
     reads a setting, uses an outside dependency, or publishes an event that its declaration does not
     list does not compile. The Module Definition is one class that lists the declarations of the
-    Module. One file per declaration lets type checking and linting run in parallel across them. The
-    shape relies on type inference across files, so Module code cannot use TypeScript's
-    `isolatedDeclarations` mode.
+    Module. Separate declaration files allow parallel type checking and linting, but taking handler
+    types from their declarations requires type inference across files.
     - A page or a component is bound to its declaration in the same checked way as a handler, not
       named by a path in a string.
     - A call that writes declares the read through which its outcome is recovered.
@@ -315,16 +320,11 @@ administrator's part of decision 15.
 
 ## Deferred
 
-These are outside the first CoreSDK version.
+Each decision above names what it leaves for later. Two deferred points need more than that.
 
-- A/B tests and gradual rollout. The design must allow them, and how they are modelled is open
-  (decision 15).
 - Tenant Modules. Open are their Module Runtime and browser isolation (decisions 11 and 12), the
   state a Tenant Module enters when it stops under decision 16, and where their source lives. The
   Product Owner leans towards files that OntOS itself stores and versions.
-- Module Replacement (decision 9) and custom fields on a Platform Module's Resources (decision 10).
-- Channel Applications as Modules, and MCP Apps as an interface host (decision 19).
-- Moving the Commerce Portal realm onto a Module Audience (decision 8).
 - Audience-specific retention and physical deletion on destructive Module uninstall or Tenant
   deletion. They need their own approved lifecycle design. Until then the first CoreSDK version
   invents no retention rule, and an installation change erases no accounts, Party links, or audit.
@@ -370,9 +370,9 @@ These are outside the first CoreSDK version.
 
 ## Consequences
 
-- A CoreSDK upgrade is a rebuild of every Module, Tenant Modules included, because the shared
-  foundations move together. This is why decision 4 retains the source of every version and decision
-  16 says what happens to a Tenant Module that fails the rebuild.
+- The shared foundations move together, so a CoreSDK upgrade means new builds. Retaining source
+  (decision 4) lets OntOS rebuild a selected version against new shared foundations without changing
+  which source the operator chose. Decision 16 says what happens to a Tenant Module that fails.
 - What crosses a boundary between two runtimes is a serialized contract: operation schemas, typed
   outcomes, ResourceRefs, events, and interface contribution contracts. Live Effect values, Layers,
   and transactions do not cross it.
@@ -380,9 +380,9 @@ These are outside the first CoreSDK version.
   the CoreSDK. Confinement of a Tenant Module is the job of its Module Runtime.
 - The contract check stops comparing generated files with their source. It compares a candidate
   public contract with the released one and reports what changed.
-- The earlier ADRs below stand until the Product Owner confirms this one. Confirmation accepts this
-  ADR for everything outside the Tenant Module direction and supersedes only the points named here.
-  Roadmap #1754 owns how that is recorded.
+- Until the Product Owner confirms this ADR, the earlier ADRs below stand. Confirmation supersedes
+  only the points named here. It does not settle deferred choices or Tenant-only direction. Roadmap
+  #1754 owns how that is recorded.
   - [ADR-0020](0020-governed-application-composition.md) keeps one build per Module in each
     immutable composition revision. Decision 15 retains that rule and allows several complete
     revisions in one Environment on the same CoreSDK version. Absence from a composition means "not
