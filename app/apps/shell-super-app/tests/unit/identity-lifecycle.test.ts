@@ -1,4 +1,5 @@
 import {
+  IdentityLifecycleConflictError,
   IdentityTargetInvalidError,
   PrincipalBindingMissingError,
   TrustedPrincipalContextSchema,
@@ -373,7 +374,7 @@ it.effect('issues nothing and answers a conflict when the binding to rotate out 
       );
 
       const failure = yield* Effect.flip(service.rotate(rotateInput));
-      expect(failure).toMatchObject({ _tag: 'IdentityLifecycleConflictError', code: 'identity_lifecycle_conflict' });
+      expect(Schema.is(IdentityLifecycleConflictError)(failure)).toBe(true);
       expect(issueCalls).toBe(0);
       expect(actionRuntime.invocationCount()).toBe(0);
     }

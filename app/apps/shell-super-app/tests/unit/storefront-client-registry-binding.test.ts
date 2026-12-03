@@ -1,10 +1,10 @@
-import { PrincipalBindingMissingError, PrincipalResolver } from '@app/core-runtime';
+import { PrincipalBindingAmbiguousError, PrincipalBindingMissingError, PrincipalResolver } from '@app/core-runtime';
 import {
   ActiveApplicationCompositionService,
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime/modules/active-application-composition';
 import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
-import { Effect, Layer, Option, Schema } from 'effect';
+import { Effect, Layer, Logger, Option, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
@@ -14,7 +14,8 @@ import {
   storefrontClientAdmissionOf,
 } from '../../api/auth/storefront-client/admission.ts';
 import type { StorefrontClientPorts } from '../../api/auth/storefront-client/admission.ts';
-import { readRegistryBinding } from '../../api/auth/storefront-client/registry-binding.ts';
+import { StorefrontRegistryBindingRefused } from '../../api/auth/storefront-client/registry-binding-refused.ts';
+import { readRegistryBinding, registryBindingOf } from '../../api/auth/storefront-client/registry-binding.ts';
 import {
   StorefrontRegistryReleaseRefused,
   forwardStorefrontRegistryRelease,
@@ -49,10 +50,20 @@ const registrySnapshot = makeCompositionSnapshot([
   makeModuleContractFixture({ appId: 'storefront-registry', moduleId: 'commerce.storefront-registry' }),
 ]);
 
+const keyLookup = (keys: 'ambiguous' | 'none' | 'unavailable' | undefined) => {
+  if (keys === 'none') {
+    return Effect.fail(new PrincipalBindingMissingError({}));
+  }
+  if (keys === 'ambiguous') {
+    return Effect.fail(new PrincipalBindingAmbiguousError({}));
+  }
+  return Effect.succeed([{ authBindingId, providerKeyId: 'key-a' }]);
+};
+
 /** One Registry Read as the Shell issues it: its issuer, its credential lookup and the owner release behind a fetch. */
 const registryRead = (
   answer: (observed: Observed) => Response,
-  options: { readonly keys?: 'none' | 'unavailable' } = {},
+  options: { readonly keys?: 'ambiguous' | 'none' | 'unavailable' } = {},
 ) => {
   const observed: Observed = { assertionPrincipals: [], requests: [] };
   const fetch: typeof globalThis.fetch = async (input, init) => {
@@ -72,10 +83,7 @@ const registryRead = (
       Layer.succeed(
         PrincipalResolver,
         makePrincipalResolverDouble({
-          resolveServicePrincipalApiKeys: () =>
-            options.keys === 'none'
-              ? Effect.fail(new PrincipalBindingMissingError({}))
-              : Effect.succeed([{ authBindingId, providerKeyId: 'key-a' }]),
+          resolveServicePrincipalApiKeys: () => keyLookup(options.keys),
         }),
       ),
       Layer.succeed(ShellInstalledModuleCatalog, { load: Effect.succeed(catalog) }),
@@ -140,25 +148,95 @@ it.effect('asks Registry as the client Principal for its own binding and returns
   }),
 );
 
-it.effect('treats an unbound client, a refused workload and a Principal without a credential as not bound', () =>
+const forbiddenAnswer = () =>
+  Response.json(
+    {
+      _tag: 'ResolveStorefrontClientBindingForbiddenProblem',
+      detail: 'The Principal holds no binding lookup workload',
+      status: 403,
+      title: 'Forbidden',
+      type: 'about:blank',
+    },
+    { headers: { 'content-type': 'application/problem+json' }, status: 403 },
+  );
+
+it.effect('treats an unbound client and a Principal without a credential as not bound', () =>
   Effect.gen(function* notBound() {
     expect(yield* registryRead(() => json({ outcome: 'NOT_BOUND' })).run).toEqual(Option.none());
-    const forbidden = registryRead(() =>
-      Response.json(
-        {
-          _tag: 'ResolveStorefrontClientBindingForbiddenProblem',
-          detail: 'The Principal holds no binding lookup workload',
-          status: 403,
-          title: 'Forbidden',
-          type: 'about:blank',
-        },
-        { headers: { 'content-type': 'application/problem+json' }, status: 403 },
-      ),
-    );
-    expect(yield* forbidden.run).toEqual(Option.none());
     const withoutKey = registryRead(() => json({ outcome: 'NOT_BOUND' }), { keys: 'none' });
     expect(yield* withoutKey.run).toEqual(Option.none());
     expect(withoutKey.observed.requests).toEqual([]);
+  }),
+);
+
+it.effect('reports a credential lookup that is ambiguous as unavailable, not as a client without a credential', () =>
+  Effect.gen(function* ambiguous() {
+    const read = registryRead(() => json({ outcome: 'NOT_BOUND' }), { keys: 'ambiguous' });
+    expect(Schema.is(StorefrontClientUnavailable)(yield* read.run.pipe(Effect.flip))).toBe(true);
+    expect(read.observed.requests).toEqual([]);
+  }),
+);
+
+it.effect('surfaces a refused Registry workload as a refusal the caller must classify, never as not bound', () =>
+  Effect.gen(function* refusal() {
+    const failure = yield* registryRead(forbiddenAnswer).run.pipe(Effect.flip);
+    expect(Schema.is(StorefrontRegistryBindingRefused)(failure)).toBe(true);
+  }),
+);
+
+const classified = (
+  workload: { readonly active: boolean; readonly held: boolean },
+  read: Effect.Effect<
+    Option.Option<{ readonly sellingLegalEntityIds: string[]; readonly storefrontAppId: string }>,
+    StorefrontRegistryBindingRefused | StorefrontClientUnavailable
+  >,
+) => {
+  const logs: ReturnType<typeof Logger.formatStructured.log>[] = [];
+  const logger = Logger.layer([
+    Logger.make((log) => {
+      logs.push(Logger.formatStructured.log(log));
+    }),
+  ]);
+  const binding = registryBindingOf({
+    read: () => read,
+    workload: () => Effect.succeed(workload),
+  });
+  return { logs, run: binding({ principalId, tenantId }).pipe(Effect.provide(logger)) };
+};
+
+it.effect('reports a refusal for a Principal that holds the storefront workload as a misconfiguration', () =>
+  Effect.gen(function* misconfigured() {
+    const { logs, run } = classified(
+      { active: true, held: true },
+      Effect.fail(new StorefrontRegistryBindingRefused({})),
+    );
+    expect(Schema.is(StorefrontClientUnavailable)(yield* run.pipe(Effect.flip))).toBe(true);
+    const record = JSON.stringify(logs);
+    expect(record).toContain('StorefrontClientRegistryMisconfigured');
+    expect(record).not.toContain('signed-assertion');
+  }),
+);
+
+it.effect('keeps a refusal for a Principal without an active storefront workload an unbound client', () =>
+  Effect.gen(function* unbound() {
+    for (const workload of [
+      { active: false, held: false },
+      { active: false, held: true },
+    ]) {
+      const { logs, run } = classified(workload, Effect.fail(new StorefrontRegistryBindingRefused({})));
+      expect(yield* run).toEqual(Option.none());
+      expect(logs).toEqual([]);
+    }
+  }),
+);
+
+it.effect('passes a binding and an owner outage through without asking for the workload', () =>
+  Effect.gen(function* passesThrough() {
+    const bound = Option.some({ sellingLegalEntityIds: [legalEntityId], storefrontAppId: 'storefront-a' });
+    const { run } = classified({ active: true, held: true }, Effect.succeed(bound));
+    expect(yield* run).toEqual(bound);
+    const outage = classified({ active: true, held: true }, Effect.fail(new StorefrontClientUnavailable({})));
+    expect(Schema.is(StorefrontClientUnavailable)(yield* outage.run.pipe(Effect.flip))).toBe(true);
   }),
 );
 
