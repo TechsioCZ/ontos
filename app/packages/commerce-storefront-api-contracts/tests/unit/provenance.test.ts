@@ -41,7 +41,7 @@ describe('Answer provenance', () => {
 
   it('names the visibility owner and, only when one stated it, the owner of the price', () => {
     const accepts = Schema.is(StorefrontPriceProvenanceSchema);
-    const {visibility} = STOREFRONT_OWNER_CAPABILITIES;
+    const { visibility } = STOREFRONT_OWNER_CAPABILITIES;
     expect(accepts({ visibility })).toBe(true);
     expect(accepts({ price: STOREFRONT_OWNER_CAPABILITIES.price, visibility })).toBe(true);
     expect(accepts({ price: STOREFRONT_OWNER_CAPABILITIES.availability, visibility })).toBe(false);
