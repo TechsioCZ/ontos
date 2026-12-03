@@ -56,7 +56,7 @@ const stop = Effect.fn(function* stop(world: World, unit: typeof availability | 
   if (process === undefined) {
     return yield* new ComposedFixtureFailure({ reason: `${unit} is not running` });
   }
-  yield* process.child.kill().pipe(Effect.orDie);
+  return yield* process.child.kill().pipe(Effect.orDie);
 });
 
 const optionalComponents = withAccessAdminCase((accessCase) =>
