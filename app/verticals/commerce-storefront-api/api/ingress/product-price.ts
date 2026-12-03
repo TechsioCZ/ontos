@@ -1,5 +1,5 @@
 /**
- * One display price of one exact purchase (ADR-0035): Catalog states the quantity of the selection, and Pricing
+ * One display price of one exact purchase (ADR-0036): Catalog states the quantity of the selection, and Pricing
  * decides the price for the purchasing context Customer Context issued. The edge composes the request from owner
  * answers only; it holds no amount, currency or context of its own.
  */

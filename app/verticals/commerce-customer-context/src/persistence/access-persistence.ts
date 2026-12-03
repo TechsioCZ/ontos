@@ -793,7 +793,7 @@ const counterpartyGrantAccess = (
 });
 
 /**
- * The grantee holds the Counterparty portal role, and Pricing's customer role where a release carries it (ADR-0035),
+ * The grantee holds the Counterparty portal role, and Pricing's customer role where a release carries it (ADR-0036),
  * while this grant row is ACTIVE (one source per row).
  */
 const followActiveGrant = (dependencies: CounterpartyAccessPersistenceContext, row: AccessGrantRow) =>

@@ -22,7 +22,7 @@ import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 
 /*
  * The enrollment routes read a gateway assertion themselves instead of dispatching only through Core's gate, so they
- * apply Core's rule for an entrypoint that declares no `accessActor`: no calling module may ask them (ADR-0034).
+ * apply Core's rule for an entrypoint that declares no `accessActor`: no calling module may ask them (ADR-0035).
  */
 
 const ISSUER = 'https://shell.ontos.test';

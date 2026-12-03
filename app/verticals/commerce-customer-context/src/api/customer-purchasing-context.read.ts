@@ -107,7 +107,7 @@ type Refusal = Exclude<CustomerPurchasingContextResponse, { readonly outcome: 'I
 const refused = (outcome: Refusal) => ({ evidence: { resultCount: 0 }, result: { outcome } });
 
 /**
- * Issues the signed-in customer's own display context from the storefront reference of the same request (ADR-0035).
+ * Issues the signed-in customer's own display context from the storefront reference of the same request (ADR-0036).
  * The Market and currency were decided there; this Read decides only, from this owner's facts, whether the verified
  * Principal may be priced as the profile and whether the profile's restrictions admit that Market. It calls no other
  * owner, so it needs no customer relay.

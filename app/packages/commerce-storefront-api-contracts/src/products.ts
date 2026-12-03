@@ -118,7 +118,7 @@ export type StorefrontProductAvailability = typeof availability.Type;
 export const StorefrontProductsDetailResponseSchema = Schema.Struct({
   availability: Schema.optionalKey(availability),
   channel: Schema.Literal('B2C'),
-  /** Present exactly when the exact purchase was asked about (ADR-0035). */
+  /** Present exactly when the exact purchase was asked about (ADR-0036). */
   price: Schema.optionalKey(StorefrontPriceSchema),
   ...productFields,
   /** The owner capability each component of this answer comes from; none is named for a component no owner answered. */

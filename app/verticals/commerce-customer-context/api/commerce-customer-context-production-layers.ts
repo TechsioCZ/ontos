@@ -64,7 +64,7 @@ const unavailableRepeatCartOwnerLive = Layer.succeed(RepeatCartOwner, unavailabl
 
 /**
  * The owner authority of Pricing's purchase-context verification in production: unavailable, because no owner-backed
- * Profile/Guest/Party reader exists (#895, #1419). The display-only context of ADR-0035 is routed around it for a
+ * Profile/Guest/Party reader exists (#895, #1419). The display-only context of ADR-0036 is routed around it for a
  * display price alone; it is not this authority.
  */
 export const commerceCustomerContextProductionPricingAuthorityLive =

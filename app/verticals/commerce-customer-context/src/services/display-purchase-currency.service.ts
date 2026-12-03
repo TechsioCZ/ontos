@@ -1,5 +1,5 @@
 /**
- * The Purchase Currency of a display context is decided for the Purchasing Subject that holds it (ADR-0035, #1419
+ * The Purchase Currency of a display context is decided for the Purchasing Subject that holds it (ADR-0036, #1419
  * CTX-05/BR-04). A storefront request has no signed-in subject yet, so its decision is provisional: it is made for no
  * customer, and the customer's own context decides again for the real subject from the same Current policy and the
  * Pricing support sealed in the storefront reference. A currency that is no longer allowed for that subject is refused.

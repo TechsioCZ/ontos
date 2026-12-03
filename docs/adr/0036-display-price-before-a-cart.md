@@ -2,9 +2,9 @@
 status: accepted
 ---
 
-# ADR-0035: A price may be shown before a Cart exists
+# ADR-0036: A price may be shown before a Cart exists
 
-> **Status, 3 December 2026.** `accepted`: approved by the user as Product Owner on 3 December 2026 (chat instruction in the implementing session: "ADR-0035 approve"). The display price is display-only and is not an owner-verified Guest; the owner-backed Guest reader (#895, #1419) remains outside D24.
+> **Status, 3 December 2026.** `accepted`: approved by the user as Product Owner on 3 December 2026 (chat instruction in the implementing session: "ADR-0036 approve"). The display price is display-only and is not an owner-verified Guest; the owner-backed Guest reader (#895, #1419) remains outside D24.
 
 Proposed for [D24 / #1412](https://github.com/TechsioCZ/ontos/issues/1412) and
 [#895](https://github.com/TechsioCZ/ontos/issues/895). The display price is the requester's decision of
@@ -15,8 +15,8 @@ Product Owner's own blocks on #895 and #1422 allow an anonymous technical Guest 
 owner-unverified one passed off as owner proof, and nothing here may claim an owner verified something the owner did
 not. The mechanism below is display-only and is **not an owner-verified Guest**; no owner-backed Guest reader exists.
 An agent reviewed this ADR against its code on 2 December 2026; no person has reviewed it. It widens
-[ADR-0034](0034-delegation-for-signed-in-shop-customers.md) (accepted on 3 December 2026; the residual risks of
-the Pricing relay stay open) and refines [ADR-0033](0033-commerce-storefront-api-edge.md). Mechanics:
+[ADR-0035](0035-delegation-for-signed-in-shop-customers.md) (accepted on 3 December 2026; the residual risks of
+the Pricing relay stay open) and refines [ADR-0034](0034-commerce-storefront-api-edge.md). Mechanics:
 [Commerce Storefront API](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#price).
 
 ## Context
@@ -48,7 +48,7 @@ visitor browses, before any Cart, and Cart, checkout and Order adoption of this 
   customer relay starts at Customer Context. The customer's context decides the Purchase Currency again for their
   own Purchasing Subject, from the Current policy and the Pricing support sealed in the storefront reference, and is
   refused when the currency is no longer allowed for them.
-- **Pricing may relay a signed-in customer** under ADR-0034, over exactly `pricing` to `commerce-customer-context`,
+- **Pricing may relay a signed-in customer** under ADR-0035, over exactly `pricing` to `commerce-customer-context`,
   `catalog` and `commerce-market-catalog`. Each is dormant until the Tenant's `delegation-revalidate` grant for that
   destination that names Pricing (`sourceAudience: "pricing"`). A grant that names no source never admits Pricing, and
   Pricing's grant admits no other source: the user approved this relay only if it stays off until reviewed.
@@ -60,7 +60,7 @@ visitor browses, before any Cart, and Cart, checkout and Order adoption of this 
 - **Revocation.** Revoking a binding or grant ends a customer's context at its next use. An anonymous context cannot be
   withdrawn by itself: it ends with its five minutes, with the storefront's credential, or with rotation of the key,
   which ends every context. It grants nothing beyond what anonymous browsing may see.
-- **Only Pricing's opt-in names its source.** The other pairs of ADR-0034 stay opted in per destination: such a grant
+- **Only Pricing's opt-in names its source.** The other pairs of ADR-0035 stay opted in per destination: such a grant
   admits every reviewed source of that destination except Pricing.
 - **What a relayed customer can reach.** Delegation is addressed to a module, so besides the price decision's own reads
   a compromised Pricing could ask, for a customer it is serving: in Catalog the selection evidence and Variant snapshot
@@ -76,7 +76,7 @@ visitor browses, before any Cart, and Cart, checkout and Order adoption of this 
 - **Direct calls.** A customer assertion names no channel actor, so a signed-in customer with a live session could ask
   Pricing about any exact selection through their own verified context, not only what a storefront shows.
 - **Not priced.** A customer with an assigned Price Group: resolving it needs Price Group Catalog on a second hop, which
-  ADR-0034 refuses, and Pricing refuses a Counterparty with an assigned group for lack of Party discount evidence. The
+  ADR-0035 refuses, and Pricing refuses a Counterparty with an assigned group for lack of Party discount evidence. The
   answer is unavailable, never a general price.
 - **Catalog states a lease (a deliberate rule for every consumer).** A Catalog meaning with no scheduled end is
   stated valid for 5 to 10 minutes, on a fixed five-minute grid, so that Pricing can hold a Current decision for a

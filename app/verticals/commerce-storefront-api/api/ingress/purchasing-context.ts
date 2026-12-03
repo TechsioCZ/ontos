@@ -10,7 +10,7 @@ import { channelOutboundTransport } from './channel-gateway.ts';
 import type { IssuedPriceContext } from './product-price.ts';
 
 /**
- * Customer Context's display purchasing context of this storefront request, before any Cart (ADR-0035). Every run asks
+ * Customer Context's display purchasing context of this storefront request, before any Cart (ADR-0036). Every run asks
  * the owner again, so an answer that needs it twice caches the run. Its reference is short-lived and bound to this
  * storefront, company and Principal.
  */

@@ -2,7 +2,7 @@
 status: accepted
 ---
 
-# ADR-0033: Commerce Storefront API is a stateless channel ingress
+# ADR-0034: Commerce Storefront API is a stateless channel ingress
 
 Accepted on 2 December 2026 by the user as Product Owner (source: chat instruction in the implementing
 session; nothing is posted on GitHub) for [D24 / #1412](https://github.com/TechsioCZ/ontos/issues/1412) and
@@ -138,4 +138,4 @@ Commerce `CONTEXT.md` are not rewritten in this issue. They stay as on `main`: A
 temporary Medusa Store Compatibility Facade, the application guide still describes it and the Commerce
 glossary still has its entry. This ADR is the decision record that supersedes that part. The owner scope that
 rewrites those files states the supersession there, sets ADR-0017's status to "Partially superseded by
-ADR-0033" and updates the ADR index entry; D24 does not.
+ADR-0034" and updates the ADR index entry; D24 does not.

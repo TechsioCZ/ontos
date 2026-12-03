@@ -28,16 +28,16 @@ rows has read it.
 ## Before #1412 can be accepted
 
 1. Approvals and reviews, as they stand (none is posted on GitHub):
-   - [ADR-0033](../../../../docs/adr/0033-commerce-storefront-api-edge.md): approved by the user as Product Owner on
+   - [ADR-0034](../../../../docs/adr/0034-commerce-storefront-api-edge.md): approved by the user as Product Owner on
      2 December 2026 (chat instruction in the implementing session).
-   - [ADR-0034](../../../../docs/adr/0034-delegation-for-signed-in-shop-customers.md): accepted, reduced to the Pricing
+   - [ADR-0035](../../../../docs/adr/0035-delegation-for-signed-in-shop-customers.md): accepted, reduced to the Pricing
      relay. Approved by the user as Product Owner on 3 December 2026 (status `accepted`); no separate person has
      security-reviewed the relay, and the residual risks in the ADR stay open.
-   - [ADR-0035](../../../../docs/adr/0035-display-price-before-a-cart.md): approved by the user as Product Owner on
+   - [ADR-0036](../../../../docs/adr/0036-display-price-before-a-cart.md): approved by the user as Product Owner on
      3 December 2026 (status `accepted`); the display price is display-only, not an owner-verified Guest.
-   - Catalog's 5 to 10 minute validity lease (ADR-0035) needs a review by the Catalog owner.
+   - Catalog's 5 to 10 minute validity lease (ADR-0036) needs a review by the Catalog owner.
 2. Product-owner answers: each of the handoff questions names who answered it. Apart from the issuer approval
-   (ADR-0033), every answer is the requester's, and no record shows that "the requester" is the Product Owner (AD-4).
+   (ADR-0034), every answer is the requester's, and no record shows that "the requester" is the Product Owner (AD-4).
    Question 21: "this shop" is the seller's `B2C` channel across all its storefronts, as built. The error codes marked
    `proposed` wait for the Product Owner. The register of decisions the audit reserves for the Product Owner (AD-1 to
    AD-14) is answered only where its own file says so.

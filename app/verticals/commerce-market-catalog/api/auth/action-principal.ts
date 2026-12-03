@@ -15,7 +15,7 @@ import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 
 const ACTION_GATEWAY_AUDIENCE = 'commerce-market-catalog' as const;
 /** Owner-local trusted receiving configuration; gateway assertions keep their actual namespace.
- * The Commerce portal namespace is here for one case: Shell's delegation of a signed-in shop customer from Pricing (ADR-0034, ADR-0035).
+ * The Commerce portal namespace is here for one case: Shell's delegation of a signed-in shop customer from Pricing (ADR-0035, ADR-0036).
  * This registry grants no business permission and accepts only this deployment's audience.
  */
 export const CommerceMarketCatalogAuthenticationNamespaceRegistryLive = authenticationNamespaceRegistryLayer(

@@ -80,7 +80,7 @@ export const pricingPurchaseContextOwnerAuthorityUnavailableLive = Layer.succeed
 
 /**
  * What production wiring can say about the owner-backed Profile/Guest/Party reader #1419 asks for (AC-07). The
- * display-only context of ADR-0035 is the authority for a display price alone; it is never counted as that reader.
+ * display-only context of ADR-0036 is the authority for a display price alone; it is never counted as that reader.
  */
 export interface PricingPurchaseContextProductionPreflight {
   readonly displayOnlyContext: 'DISPLAY_PRICE_ONLY';

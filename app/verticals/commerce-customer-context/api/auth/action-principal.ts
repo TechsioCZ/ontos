@@ -36,7 +36,7 @@ export const authenticateOperationPrincipal = makeMicroverticalHttpPrincipalAuth
 
 /*
  * A route that reads an assertion itself is not behind Core's gate, so it applies that gate's rule for an entrypoint
- * declaring no `accessActor` here: no calling module may ask it, least of all one relaying a customer (ADR-0034).
+ * declaring no `accessActor` here: no calling module may ask it, least of all one relaying a customer (ADR-0035).
  */
 const verifyDirectPrincipal = (authorization: Redacted.Redacted<string | undefined>) =>
   principalVerifier.verifyAssertionClaims(authorization).pipe(

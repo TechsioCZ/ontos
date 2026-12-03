@@ -92,7 +92,7 @@ const localStorefrontRouteLimits = () =>
 export const localStorefrontValues = (lines: readonly string[]) => {
   const existing = existingValues(lines);
   const defaults = {
-    // Customer Context authenticates its display purchasing context references with it (ADR-0035).
+    // Customer Context authenticates its display purchasing context references with it (ADR-0036).
     ONTOS_PURCHASING_CONTEXT_KEY: randomBytes(32).toString('base64'),
     ONTOS_STOREFRONT_CURSOR_KEY: randomBytes(32).toString('base64'),
     ONTOS_STOREFRONT_ROUTE_LIMITS: localStorefrontRouteLimits(),

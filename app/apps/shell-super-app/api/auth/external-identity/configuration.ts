@@ -6,7 +6,7 @@ import { Context, Schema } from 'effect';
  * The operations are part of workload grant configuration, not request authority. `delegation-revalidate` has no HTTP
  * route: it is the per-Tenant opt-in under which Shell itself asks the authentication owner about a customer session
  * before it delegates that customer's request to the grant's `targetAudience`. `sourceAudience` names the calling module
- * on such a grant where the relay of that module needs an opt-in of its own (ADR-0035); no other operation reads it.
+ * on such a grant where the relay of that module needs an opt-in of its own (ADR-0036); no other operation reads it.
  */
 const ExternalIdentityWorkloadOperationSchema = Schema.Literals([
   'activate',

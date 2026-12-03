@@ -28,7 +28,7 @@ export const StorefrontRetailProductPriceReadQuerySchema = Schema.Struct({
 export type StorefrontRetailProductPriceReadQuery = typeof StorefrontRetailProductPriceReadQuerySchema.Type;
 
 /**
- * The signed-in customer's own display price of one exact purchase (ADR-0035), only for a Product the public visibility
+ * The signed-in customer's own display price of one exact purchase (ADR-0036), only for a Product the public visibility
  * context shows. Without a Current Pricing decision there is no amount.
  */
 export const StorefrontRetailProductPriceReadResponseSchema = Schema.Struct({

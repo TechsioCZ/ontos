@@ -122,7 +122,7 @@ export const channelRoutes = {
   },
   /**
    * Retail only: anonymous Assortment visibility is decided for B2C (#701). Assortment answers before Catalog.
-   * Availability and the display price (ADR-0035) are asked last, only when the storefront asks about an exact
+   * Availability and the display price (ADR-0036) are asked last, only when the storefront asks about an exact
    * purchase, for the one purchasing context Customer Context issues then; a failure of any of them never fails the
    * Product.
    */
@@ -164,7 +164,7 @@ export const channelRoutes = {
   },
   'retail-payment-terms.read': paymentTermsRead(retailOnly),
   /**
-   * A signed-in Retail customer's display price (ADR-0035), only for a Product the public visibility already shows.
+   * A signed-in Retail customer's display price (ADR-0036), only for a Product the public visibility already shows.
    * Customer Context issues the customer's own context and Pricing is asked as the customer.
    */
   'retail-product-price.read': {

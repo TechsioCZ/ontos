@@ -2,14 +2,14 @@
 status: accepted
 ---
 
-# ADR-0034: Shell may delegate a signed-in shop customer once, over reviewed owner pairs
+# ADR-0035: Shell may delegate a signed-in shop customer once, over reviewed owner pairs
 
-> **Status, 3 December 2026.** `accepted`: approved by the user as Product Owner on 3 December 2026 (chat instruction in the implementing session: "ADR-0034 ok, approve"). No separate person has security-reviewed the Pricing relay; the residual risks listed below stay open and are accepted by that approval.
+> **Status, 3 December 2026.** `accepted`: approved by the user as Product Owner on 3 December 2026 (chat instruction in the implementing session: "ADR-0035 ok, approve"). No separate person has security-reviewed the Pricing relay; the residual risks listed below stay open and are accepted by that approval.
 
 Proposed for [D24 / #1412](https://github.com/TechsioCZ/ontos/issues/1412), and reduced on 2 December
 2026, at the user's instruction ("move out", an answer to the extras question; no Product Owner approval is
 on record), to the one use a published route has: the signed-in customer's own display price
-([ADR-0035](0035-display-price-before-a-cart.md)). The pairs built for the customer's own Consent and for the
+([ADR-0036](0036-display-price-before-a-cart.md)). The pairs built for the customer's own Consent and for the
 Retail payment-term preference left with the routes that needed them; that code is kept on the local branch
 `d24/customer-delegation`. The rule was checked on 2 December 2026 against its code
 (`gateway-delegation-external-session.ts`) by an agent, and by an independent agent review of the whole
@@ -17,7 +17,7 @@ branch; it matches: the pairs are fixed in code and checked against the installe
 customer assertion is relayed, the opt-in is per Tenant and destination, and every missing fact is refused.
 **No person has reviewed it. A Product Owner security review of the Pricing relay is required before it is
 released**, and the residual risks below are open until then; the relay stays off until that review is
-recorded with a name, a date and a source. Refines [ADR-0033](0033-commerce-storefront-api-edge.md) and
+recorded with a name, a date and a source. Refines [ADR-0034](0034-commerce-storefront-api-edge.md) and
 [ADR-0014](0014-authenticated-principal-session.md); it replaces neither. Mechanics:
 [Commerce Storefront API](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#delegating-a-signed-in-customer).
 
@@ -37,8 +37,8 @@ storefront's client with Core and Shell's own configuration.**
 
 - **Dormant.** Nothing is relayed until the operator adds a `delegation-revalidate` grant for one
   Tenant and one destination. Pricing's relay needs a grant that also names it as the source
-  ([ADR-0035](0035-display-price-before-a-cart.md)).
-- **Reviewed pairs in code:** for a display price ([ADR-0035](0035-display-price-before-a-cart.md)),
+  ([ADR-0036](0036-display-price-before-a-cart.md)).
+- **Reviewed pairs in code:** for a display price ([ADR-0036](0036-display-price-before-a-cart.md)),
   `pricing` to `commerce-customer-context`, `catalog` and `commerce-market-catalog`. Configuration cannot
   add a pair.
 - **Single hop.** Only the customer's own `Assertion` is relayed, with its company and trusted
@@ -85,7 +85,7 @@ storefront's client with Core and Shell's own configuration.**
 - Each relay costs one authentication owner call.
 
 - **Pricing's three pairs** are what a relayed customer can reach in Customer Context, Catalog and
-  Market Catalog; [ADR-0035](0035-display-price-before-a-cart.md#consequences-and-residual-risk) states it.
+  Market Catalog; [ADR-0036](0036-display-price-before-a-cart.md#consequences-and-residual-risk) states it.
 
 ## Considered options
 

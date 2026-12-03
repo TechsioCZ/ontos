@@ -191,7 +191,7 @@ const ownProfileIds = (rights: PurchasingContextRightsServices, kind: 'COUNTERPA
         );
 
 /**
- * The Read asks no Permission of a delegated requester, so a shop customer relayed by Pricing (ADR-0034) is answered
+ * The Read asks no Permission of a delegated requester, so a shop customer relayed by Pricing (ADR-0035) is answered
  * about their own profile alone, and about a company only with the Permission a direct caller of this Read needs.
  */
 const requireOwnProfile = (

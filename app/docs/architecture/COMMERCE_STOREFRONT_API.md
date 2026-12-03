@@ -2,10 +2,10 @@
 
 Mechanics of the `commerce-storefront-api` channel edge. Boundaries are owned by
 [Commerce Application Boundaries](./COMMERCE_APPLICATIONS.md), rationale by
-[ADR-0033](../../../docs/adr/0033-commerce-storefront-api-edge.md).
+[ADR-0034](../../../docs/adr/0034-commerce-storefront-api-edge.md).
 
 **Status: everything here is target design unless marked _Implemented_** (design accepted, open
-domain decisions in ADR-0033). Published routes: `GET /storefront/v1/context`, the anonymous
+domain decisions in ADR-0034). Published routes: `GET /storefront/v1/context`, the anonymous
 [`GET /storefront/v1/products` and `/products/{productId}`](#anonymous-product-list-and-detail), and
 for a signed-in Retail customer [`GET /storefront/v1/me`](#signed-in-customers-profiles) and the
 profile, saved address reads and the seven saved address changes under
@@ -516,7 +516,7 @@ one.
 
 ### Delegating a signed-in customer
 
-_Implemented in Shell, dormant_ ([ADR-0034](../../../docs/adr/0034-delegation-for-signed-in-shop-customers.md)).
+_Implemented in Shell, dormant_ ([ADR-0035](../../../docs/adr/0035-delegation-for-signed-in-shop-customers.md)).
 No deployment grants it. Its only published user is the signed-in [price](#price). The ADR is proposed: a
 Product Owner security review of this relay is required before it is released.
 
@@ -612,7 +612,7 @@ the `PRODUCT_TRANSLATION_MISSING` notice; no other language is substituted.
   `PRODUCT_NOT_FOUND_OR_VISIBLE`.
 - **Page filling.** The edge's own design, changed on 2 December 2026 by decision AD-5 to complete-or-error and not
   confirmed by the product owner
-  ([ADR-0033](../../../docs/adr/0033-commerce-storefront-api-edge.md#open-domain-decisions)). A page
+  ([ADR-0034](../../../docs/adr/0034-commerce-storefront-api-edge.md#open-domain-decisions)). A page
   lists up to `limit` visible Products and carries `nextCursor` only when the edge found at least one
   more; the next page starts after the last listed one. No `nextCursor` means the end of the visible
   Products was reached at that read. A page is complete or there is none: it is full, or it is the
@@ -833,7 +833,7 @@ without them gets `INDETERMINATE`.
 
 ## Price
 
-_Implemented_ ([ADR-0035](../../../docs/adr/0035-display-price-before-a-cart.md),
+_Implemented_ ([ADR-0036](../../../docs/adr/0036-display-price-before-a-cart.md),
 [#895](https://github.com/TechsioCZ/ontos/issues/895)). Display on `B2C` only. A price is no Quotation,
 reserves and commits nothing and is never an input to an Order. It needs no Cart, login or Guest
 session. An amount is answered only while Pricing holds a Current decision for a Catalog meaning that
@@ -859,7 +859,7 @@ end.
 - **A decision of the user** (2 December 2026, chat): keep the lease and record it in Catalog's contract.
   No Catalog owner has reviewed it. **The Catalog owner must review it before release**; until then it is
   a proposed rule, and a Cart or Quotation must not use this read without that review
-  ([ADR-0035](../../../docs/adr/0035-display-price-before-a-cart.md#consequences-and-residual-risk)).
+  ([ADR-0036](../../../docs/adr/0036-display-price-before-a-cart.md#consequences-and-residual-risk)).
 - **Narrowing it** would need a display-only flag through Pricing's decision request, the Catalog read
   and their contracts.
 
@@ -937,7 +937,7 @@ own (403 `PROFILE_ACCESS_DENIED`), a profile under reconciliation (409
 
 - **B2B price.** Which Products a business customer may see is an open product-owner question, so no
   `B2B` route or field states a price.
-- **A customer with an assigned Price Group** gets no amount: resolving it needs a second hop ADR-0034
+- **A customer with an assigned Price Group** gets no amount: resolving it needs a second hop ADR-0035
   refuses. It is never answered with the general price.
 - **Price in the Product list, Tax, discounts as separate facts, Quotation.**
 

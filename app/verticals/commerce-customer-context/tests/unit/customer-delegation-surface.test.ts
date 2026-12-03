@@ -35,7 +35,7 @@ const admittedFor = (caller: 'pricing') =>
     .toSorted((left, right) => left.localeCompare(right));
 
 /*
- * Pricing is the reviewed source (ADR-0035). Purchase Context verification answers a context bound to the
+ * Pricing is the reviewed source (ADR-0036). Purchase Context verification answers a context bound to the
  * calling Principal; the Price Group resolution refuses a relayed customer any profile but their own; the proposal
  * basis completion binds the basis to its buyer. The `purchase-proposal-basis` Read, which also admits `pricing`, is
  * served outside this registration and binds every basis to its buyer too.

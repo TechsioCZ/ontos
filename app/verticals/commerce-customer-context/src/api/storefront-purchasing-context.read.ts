@@ -168,7 +168,7 @@ const decideCurrency = Effect.fn('StorefrontPurchasingContextRead.decideCurrency
 });
 
 /**
- * Issues the display context of one storefront request before any Cart exists (ADR-0035): the Market and the Current
+ * Issues the display context of one storefront request before any Cart exists (ADR-0036): the Market and the Current
  * Purchase Currency, sealed. For B2C it is also the Guest Purchase Context Pricing prices; a signed-in customer's own
  * context is issued from the same reference. It records nothing and creates no Guest session or Party.
  */

@@ -95,7 +95,7 @@ export const pricingPurchaseContextVerificationRead = defineRead(
   Effect.fn('PricingPurchaseContextVerificationRead.serviceFactory')(
     function* serviceFactory(transaction, scope, compositionRevision) {
       const unclaimed = yield* PricingPurchaseContextVerification;
-      // Only the display context of ADR-0035 is verified from this owner's own facts; every other reference stays
+      // Only the display context of ADR-0036 is verified from this owner's own facts; every other reference stays
       // with the owner-backed reader, which production does not have yet (#895, #1419).
       const ordinary = displayContextVerificationRouter(
         makePricingPurchaseContextVerificationServices(

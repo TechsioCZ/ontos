@@ -35,7 +35,7 @@ const PRICING = { appId: 'pricing', moduleId: 'commerce.pricing' } as const;
 
 /** The only owner pairs a customer may be relayed over. Reviewed code, never deployment configuration. */
 const CUSTOMER_DELEGATION_PAIRS = [
-  // A signed-in customer's own display price (ADR-0035): the owners one Pricing decision asks, and no other.
+  // A signed-in customer's own display price (ADR-0036): the owners one Pricing decision asks, and no other.
   {
     destination: CUSTOMER_CONTEXT,
     source: PRICING,
@@ -113,7 +113,7 @@ const grantsOf = (
 
 /**
  * The operator's opt-in for one Tenant and destination: it names exactly one revalidation Principal. Pricing's relay is
- * switched on by itself (ADR-0035): only a grant that names it in `sourceAudience` admits it, and that grant admits no
+ * switched on by itself (ADR-0036): only a grant that names it in `sourceAudience` admits it, and that grant admits no
  * other source.
  */
 const requireOptIn = Effect.fn('GatewayDelegation.requireCustomerOptIn')(function* requireOptIn(input: {

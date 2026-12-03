@@ -1,5 +1,5 @@
 /**
- * The reference of one display Commerce Purchasing Context (ADR-0035). It is the owner's whole record: the facts it
+ * The reference of one display Commerce Purchasing Context (ADR-0036). It is the owner's whole record: the facts it
  * was issued from, authenticated with the deployment key and bound to the Tenant, company and trusted Storefront.
  * Nothing is stored, so a reference lives only until it expires; the facts about a signed-in customer's rights are
  * never taken from it and are read again at every use. It holds identifiers its holder already knows, no secret.

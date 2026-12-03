@@ -1,5 +1,5 @@
 /**
- * The consumer view of `commerce.catalog.api.quantity-preparation` for one display price (ADR-0035): the edge states
+ * The consumer view of `commerce.catalog.api.quantity-preparation` for one display price (ADR-0036): the edge states
  * the exact Variant and quantity, and hands Catalog's answer to Pricing without reading its facts into a public
  * answer. Pricing's own contract narrows it. The owner's request and response schemas conform to these.
  */

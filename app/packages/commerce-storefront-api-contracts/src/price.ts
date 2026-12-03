@@ -1,5 +1,5 @@
 /**
- * The public price of one exact Variant, quantity and Unit, for display only (ADR-0035): no Quotation, reservation,
+ * The public price of one exact Variant, quantity and Unit, for display only (ADR-0036): no Quotation, reservation,
  * Tax or Order commitment. Without a Current Pricing decision there is no amount, never a zero or an estimate.
  */
 import { Schema } from 'effect';
@@ -17,7 +17,7 @@ const amount = Schema.String.check(Schema.isMaxLength(80), Schema.isPattern(/^(?
 const instant = Schema.toEncoded(Schema.DateTimeUtcFromString);
 
 /**
- * How the storefront asks Pricing for one display price (ADR-0035): the authority of the answer, the Tax boundary it is
+ * How the storefront asks Pricing for one display price (ADR-0036): the authority of the answer, the Tax boundary it is
  * stated in, the one line it occupies and the quantity its Unit basis counts, which is one Unit. The contract owns
  * them, so the edge states nothing about the price of its own.
  */

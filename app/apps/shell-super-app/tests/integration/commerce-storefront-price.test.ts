@@ -33,7 +33,7 @@ import type { Answer, World } from '../support/commerce-storefront-world.ts';
 import { makeAuthenticationServiceDouble } from '../support/impersonation-service-doubles.ts';
 
 /*
- * The display price through the storefront API (ADR-0035, #895), through the real Shell, edge, Customer Context,
+ * The display price through the storefront API (ADR-0036, #895), through the real Shell, edge, Customer Context,
  * Catalog, Market Catalog, Assortment and Pricing processes over one case database. An anonymous visitor and a
  * signed-in Retail customer get Pricing's own decision for a Variant without a price (`NO_PRICE`) and for one with a
  * Current price (`PRICED`, 200 CZK for two units of 100), a hidden Product is refused, and a signed-in customer is

@@ -198,7 +198,7 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
     // for the relay workload (one key per Tenant). It is optional: without it the relay is not enabled and nothing else
     // changes; once it is set, the relay requires the Shell, own-API, Communications and Privacy bases too.
     // ONTOS_PURCHASING_CONTEXT_KEY (32 random bytes in base64) authenticates display purchasing context references
-    // (ADR-0035); without it none is issued or verified.
+    // (ADR-0036); without it none is issued or verified.
     credentialVariables: ['COMMERCE_PORTAL_AUTH_COMMUNICATION_RELAY_API_KEY', 'ONTOS_PURCHASING_CONTEXT_KEY'],
     moduleCredentialHolders: SERVICE_AND_WORKER,
     moduleCredentialVariable: moduleCredentialVariable(CUSTOMER_CONTEXT_UNIT),

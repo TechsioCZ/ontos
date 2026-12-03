@@ -15,7 +15,7 @@ import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 
 const ACTION_GATEWAY_AUDIENCE = 'pricing' as const;
 /** Owner-local trusted receiving configuration; gateway assertions keep their actual namespace.
- * The Commerce portal namespace is here for one case: a signed-in shop customer prices their own display purchase (ADR-0035).
+ * The Commerce portal namespace is here for one case: a signed-in shop customer prices their own display purchase (ADR-0036).
  * This registry grants no business permission and accepts only this deployment's audience.
  */
 export const PricingAuthenticationNamespaceRegistryLive = authenticationNamespaceRegistryLayer(

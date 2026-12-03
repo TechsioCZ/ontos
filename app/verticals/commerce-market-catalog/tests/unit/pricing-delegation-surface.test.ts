@@ -9,7 +9,7 @@ import {
 import { commerceMarketCatalogRegistration } from '../../vertical.registration.ts';
 
 /*
- * The Shell can delegate a signed-in shop customer from Pricing to this module (ADR-0034, ADR-0035). A delegated
+ * The Shell can delegate a signed-in shop customer from Pricing to this module (ADR-0035, ADR-0036). A delegated
  * context is addressed to the module, not to one operation, so every operation admitting `pricing` can be asked with
  * it. A change to this list changes what a customer can reach, and needs the security review of that delegation.
  *

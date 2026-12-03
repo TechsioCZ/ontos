@@ -155,7 +155,7 @@ const verify = (
     verifiedScope,
   );
 
-describe('storefront purchasing context (ADR-0035)', () => {
+describe('storefront purchasing context (ADR-0036)', () => {
   it.effect('opens a reference only for the scope it was sealed for and only unaltered', () =>
     Effect.gen(function* opensOwnReference() {
       const { contextRef, facts, key } = yield* issue('RETAIL', { profileId });

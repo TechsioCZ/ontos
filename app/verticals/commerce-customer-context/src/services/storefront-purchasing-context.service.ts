@@ -1,5 +1,5 @@
 /**
- * The display Commerce Purchasing Context a storefront request uses before a Cart exists (ADR-0035): what it states,
+ * The display Commerce Purchasing Context a storefront request uses before a Cart exists (ADR-0036): what it states,
  * and how this owner verifies one again from its own facts. It is display-only, issued by Customer Context for five
  * minutes and bound to the Tenant, selling legal entity, Storefront and Market. An anonymous one names no Guest
  * session, no owner evidence and no owner decision: its references say so, and an owner-backed Guest reader
@@ -138,7 +138,7 @@ export interface PurchasingContextRightsServices {
   readonly retail: PortalAccessSubjectsServices;
 }
 
-/** A signed-in shop customer another module relays here (ADR-0034), not one calling for themselves. */
+/** A signed-in shop customer another module relays here (ADR-0035), not one calling for themselves. */
 export const isRelayedShopCustomer = (scope: OperationalScope): boolean =>
   scope.authenticationNamespaceId === COMMERCE_AUTHENTICATION_NAMESPACE_ID &&
   readVerifiedGatewayActor(scope) !== undefined;

@@ -240,7 +240,7 @@ export interface AvailabilityOption {
   readonly purchasingContextKey: string;
 }
 
-/** Pricing as a real process, with the operator's setup for the display price (ADR-0035). */
+/** Pricing as a real process, with the operator's setup for the display price (ADR-0036). */
 export interface PricingOption {
   /** Customer Context's purchasing context key: 32 bytes in base64. */
   readonly purchasingContextKey: string;

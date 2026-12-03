@@ -300,7 +300,7 @@ export type PurchaseCurrencySelection = typeof PurchaseCurrencySelectedSchema.Ty
 
 /**
  * The precedence of Purchase Currency Resolution over the Current policy and Pricing support alone. It needs no Cart:
- * a display price before one exists resolves its currency here too (ADR-0035).
+ * a display price before one exists resolves its currency here too (ADR-0036).
  */
 export const selectPurchaseCurrency = ({
   explicitChoice,

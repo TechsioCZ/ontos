@@ -329,7 +329,7 @@ export const resolvePricingPurposeEquivalence = Effect.fn('PricingPurposeEquival
     .toSorted()
     .at(-1);
   // A selection with no scheduled successor has no boundary of its own; Pricing is told a short lease, so that it never
-  // holds a decision longer than Catalog stood behind the meaning (display price, ADR-0035). The lease ends on a fixed
+  // holds a decision longer than Catalog stood behind the meaning (display price, ADR-0036). The lease ends on a fixed
   // grid, so that two reads of the same meaning state the same end and are not mistaken for a changed one.
   const lease =
     observedAtCandidate === undefined

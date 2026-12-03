@@ -23,7 +23,7 @@ which composed tests prove it. No payment term preference change and no Consent 
 The [consumer reference](../../architecture/COMMERCE_STOREFRONT_API_CONSUMER.md) states the context
 and owners of each route, caching, diagnostic records, access, retention and limits. Mechanics:
 [Commerce Storefront API](../../architecture/COMMERCE_STOREFRONT_API.md); decision:
-[ADR-0033](../../../../docs/adr/0033-commerce-storefront-api-edge.md).
+[ADR-0034](../../../../docs/adr/0034-commerce-storefront-api-edge.md).
 [Route declarations](../../../verticals/commerce-storefront-api/api/ingress/channel-routes.ts) that
 are absent from the inventory are not mounted.
 
@@ -38,7 +38,7 @@ are absent from the inventory are not mounted.
   a presented session and answer as they answer none, so no header needs stripping. Sign-in and sign-out go to the Commerce Portal Auth realm, not the edge.
 - Browse Products without any customer session
   ([design](../../architecture/COMMERCE_STOREFRONT_API.md#anonymous-product-list-and-detail)): `B2C`
-  only, `locale` required, no content; a detail answers its display price (ADR-0035) and availability when asked
+  only, `locale` required, no content; a detail answers its display price (ADR-0036) and availability when asked
   ([design](../../architecture/COMMERCE_STOREFRONT_API.md#availability-on-product-detail)), in
   production as `INDETERMINATE`. The list states no total. `limit` is
   the most Products a page lists. A page is full, or the proven last one without `nextCursor`; when the
@@ -170,7 +170,7 @@ Landed after `06670481f4` on this branch; they replace the open items they touch
 - **Review findings 6, 8 and 10 (Registry hardening).** A Registry binding is not rotated once it is no longer active; a
   refused Registry Read of a workload holder is reported as unavailable; the Registry's limits are documented
   (`2404a94436`, `7f6d2a87da`, `609ba02375`).
-- **ADR-0034 and ADR-0035 are `accepted`**: approved by the user as Product Owner on 3 December 2026. No separate
+- **ADR-0035 and ADR-0036 are `accepted`**: approved by the user as Product Owner on 3 December 2026. No separate
   security review of the Pricing relay is on record; its residual risks stay open.
 
 ## Residual security risks
@@ -182,7 +182,7 @@ Stated without reproduction detail; the repository is public.
   limits of `.env.example` complete (it was missing a budget: `products.detail` needs 7 attempts). Still open, none leaks
   data across customers, Tenants or profiles:
   - Catalog's 5 to 10 minute lease for a Pricing-purpose meaning with no scheduled end applies to every Pricing
-    caller, not only the display price (ADR-0035). The user decided on 2 December 2026 to keep it as a rule for
+    caller, not only the display price (ADR-0036). The user decided on 2 December 2026 to keep it as a rule for
     all consumers and to record it in Catalog's contract
     ([Catalog's validity lease](../../architecture/COMMERCE_STOREFRONT_API.md#catalogs-validity-lease)); the
     Catalog owner has not reviewed it and must before release. The owner final fence still replays Catalog before
@@ -195,7 +195,7 @@ Stated without reproduction detail; the repository is public.
   - A price request for another customer's profile answers 200 without an amount while the Market question is
     unanswered, instead of `PROFILE_ACCESS_DENIED`; no data is disclosed. The profile check needs the Market context.
   - The change-commit lookup reads do not recheck the Counterparty grant; they answer only the caller's own commit.
-  - The relayed Pricing credential is admitted per application pair, not per read (ADR-0034).
+  - The relayed Pricing credential is admitted per application pair, not per read (ADR-0035).
 - A customer assertion names no channel actor, so owners cannot limit a protected call to the edge's
   routes ([design](../../architecture/COMMERCE_STOREFRONT_API.md#session-handoff)).
 - The request rate and in-flight limits count per client and per edge instance, are not measured and
@@ -232,12 +232,12 @@ Stated without reproduction detail; the repository is public.
 **Who answered.** Every answer below is the requester's: the user, in chat in the implementing session on
 2 December 2026. No answer is recorded as a Product Owner decision on GitHub or in a document that names the Product
 Owner (AD-4), and none is posted there. The one thing the user approved as Product Owner, the Shell issuer of
-[ADR-0033](../../../../docs/adr/0033-commerce-storefront-api-edge.md), is not one of these questions. Where a
+[ADR-0034](../../../../docs/adr/0034-commerce-storefront-api-edge.md), is not one of these questions. Where a
 question was changed or withdrawn by the remediation, its entry says so. Of the 24 questions 4 (19 to 22) moved out of
 D24 with staff visibility administration and are not answered for D24; the rest carry the requester's answer, and
 three of those answers (2, 4 and 7) no longer describe the delivered code.
 
-Design decisions ([ADR-0033](../../../../docs/adr/0033-commerce-storefront-api-edge.md#open-domain-decisions)).
+Design decisions ([ADR-0034](../../../../docs/adr/0034-commerce-storefront-api-edge.md#open-domain-decisions)).
 Only that anonymous visitors see Products is settled there; the list's page filling is the
 implementer's design.
 
@@ -246,7 +246,7 @@ implementer's design.
 3. A selling company without an applicable visibility rule gets 503 on both Product routes, also for
    an empty Catalog, not an empty list. Accept as the public behaviour? **Answered by the requester, 2 December 2026: accepted.**
 4. Confirm the anonymous list's page filling and its stated limitation, or ask for another mechanism
-   (ADR-0033, open domain decision 3). **Answered by the requester, 2 December 2026: confirmed, then changed the same day by AD-5, a default of the remediation that nobody was asked: a page is complete or a declared error, never a short page with a cursor.**
+   (ADR-0034, open domain decision 3). **Answered by the requester, 2 December 2026: confirmed, then changed the same day by AD-5, a default of the remediation that nobody was asked: a page is complete or a declared error, never a short page with a cursor.**
 
 Wording and error contract:
 
