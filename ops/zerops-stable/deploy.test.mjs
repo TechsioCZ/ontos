@@ -33,7 +33,7 @@ test('the live app versions decide what an install deploys', () => {
   const none = { app: null, storefront: null, shop: null, n1: null };
   assert.equal(installKind({ ...none, storefront: COMMIT }, COMMIT), 'bootstrap-app');
   assert.equal(installKind({ ...none, app: COMMIT }, COMMIT), 'bootstrap-fronts');
-  assert.equal(installKind({ ...none, app: 'e'.repeat(40) }, COMMIT), 'update');
+  assert.equal(installKind({ ...none, app: 'e'.repeat(40) }, COMMIT), 'bootstrap-fronts');
   assert.equal(installKind({ ...none, app: COMMIT, n1: COMMIT }, COMMIT), 'update');
 });
 
@@ -114,7 +114,7 @@ const plan = (r, z, extra = {}) =>
   planInstall({ repoRoot: r.repo, configPath: r.configPath, tag: r.tag, artifacts: r.artifacts, token: 't', checkTools: () => {}, client: z.client, fetchImpl: z.fetchImpl, work: temp('stable-plan-'), ...extra });
 const steps = (planned) => planned.pushes.map((step) => `${step.service}:${step.setup}`);
 
-test('the first install deploys the app alone, the next one only the fronts, every later one all four app first', async () => {
+test('the first install deploys the app alone, then front bootstrap and updates deploy all four app first', async () => {
   const r = await release();
   const first = await plan(r, stable(r.config, none));
   assert.equal(first.kind, 'bootstrap-app');
@@ -122,8 +122,13 @@ test('the first install deploys the app alone, the next one only the fronts, eve
   assert.deepEqual(steps(first), ['app:app']);
   const second = await plan(r, stable(r.config, { ...none, app: r.release.commit }));
   assert.equal(second.kind, 'bootstrap-fronts');
-  assert.deepEqual(steps(second), ['storefront:storefront', 'shop:shop', 'n1:n1']);
+  assert.deepEqual(steps(second), ['app:app', 'storefront:storefront', 'shop:shop', 'n1:n1']);
   const old = 'e'.repeat(40);
+  // Missing fronts still require bootstrap keys when a newer release replaces the existing app.
+  const resumed = await plan(r, stable(r.config, { ...none, app: old }));
+  assert.equal(resumed.kind, 'bootstrap-fronts');
+  assert.equal(resumed.commit, r.release.commit);
+  assert.deepEqual(steps(resumed), ['app:app', 'storefront:storefront', 'shop:shop', 'n1:n1']);
   const update = await plan(r, stable(r.config, { app: old, storefront: old, shop: old, n1: old }));
   assert.equal(update.kind, 'update');
   assert.deepEqual(steps(update), ['app:app', 'storefront:storefront', 'shop:shop', 'n1:n1']);

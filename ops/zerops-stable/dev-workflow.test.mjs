@@ -1,0 +1,142 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+
+const { parse } = createRequire(new URL('../../app/package.json', import.meta.url))('yaml');
+const workflow = parse(readFileSync(new URL('../../.github/workflows/zerops-dev.yml', import.meta.url), 'utf8'));
+const pin = workflow.jobs.pin.steps.find((step) => step.id === 'pin');
+const origins = {
+  shell: 'https://ontos.web-revolution.cz',
+  storefront: 'https://ontos-akros.web-revolution.cz',
+  shop: 'https://ontos-shop.web-revolution.cz',
+  n1: 'https://ontos-n1.web-revolution.cz',
+};
+
+test('every demo branch push installs dev, without paths or candidate promotion machinery', () => {
+  assert.deepEqual(workflow.on.push, { branches: ['demo/sales-crm'] });
+  assert.equal(workflow.jobs.pin.if, "github.ref == 'refs/heads/demo/sales-crm'");
+  assert.equal(workflow.jobs.build.if, "inputs.mode != 'verify'");
+  assert.equal(workflow.jobs.deploy.if, "github.event_name == 'push' || inputs.mode == 'deploy'");
+  assert.equal(workflow.jobs.verify.if, "inputs.mode == 'verify'");
+  assert.deepEqual(workflow.jobs.deploy.needs, ['pin', 'build']);
+  assert.deepEqual(workflow.concurrency, { group: 'zerops-dev-delivery', 'cancel-in-progress': false });
+  assert.equal(pin.env.REF, "${{ github.event_name == 'push' && github.sha || inputs.ref }}");
+  assert.equal(pin.env.MODE, "${{ github.event_name == 'push' && 'deploy' || inputs.mode }}");
+  assert.equal(pin.env.EVENT_NAME, '${{ github.event_name }}');
+  assert.equal(pin.env.PUSH_SHA, '${{ github.sha }}');
+  assert.equal(workflow.jobs.pin.steps[0].with.ref, '${{ github.sha }}');
+  for (const name of ['build', 'deploy', 'verify']) {
+    const checkout = workflow.jobs[name].steps[0];
+    assert.equal(checkout.with.ref, '${{ needs.pin.outputs.sha }}', name);
+    assert.equal(checkout.with['persist-credentials'], false, name);
+  }
+  const upload = workflow.jobs.build.steps.find((step) => step.uses?.startsWith('actions/upload-artifact@'));
+  const download = workflow.jobs.deploy.steps.find((step) => step.uses?.startsWith('actions/download-artifact@'));
+  assert.equal(upload.with.name, download.with.name);
+  assert.match(upload.with.name, /needs\.pin\.outputs\.sha/u);
+});
+
+// Run the actual pin shell with local command doubles: no repository writes, commits, network or credentials.
+function runPin(overrides = {}) {
+  const directory = mkdtempSync(join(tmpdir(), 'ontos-dev-workflow-test-'));
+  const sha = 'a'.repeat(40);
+  const tag = 'sales-stable/2026-11-27';
+  const doubles = `
+    git() {
+      case "$1" in
+        rev-parse)
+          case "\${@: -1}" in
+            "$PUSH_SHA^{commit}") printf '%s\\n' "$PUSH_SHA" ;;
+            "refs/tags/$TEST_TAG^{commit}") printf '%s\\n' "$TAG_SHA" ;;
+            *) echo 'unexpected or moving git ref' >&2; return 90 ;;
+          esac ;;
+        for-each-ref) printf '%s\\n' "$TEST_TAG" ;;
+        *) echo 'unexpected git mutation' >&2; return 91 ;;
+      esac
+    }
+    node() {
+      [[ "$*" == "ops/zerops-stable/release.mjs inspect --tag $TEST_TAG" ]] || return 92
+      printf '{"published":%s}\\n' "$PUBLISHED"
+    }
+  `;
+  try {
+    const result = spawnSync('bash', ['-c', `${doubles}\n${pin.run}`], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        EVENT_NAME: 'push', REF: sha, PUSH_SHA: sha, MODE: 'deploy',
+        TEST_TAG: tag, TAG_SHA: sha, PUBLISHED: 'true',
+        RUNNER_TEMP: directory, GITHUB_OUTPUT: join(directory, 'output'), GITHUB_STEP_SUMMARY: join(directory, 'summary'),
+        ...overrides,
+      },
+    });
+    result.output = existsSync(join(directory, 'output')) ? readFileSync(join(directory, 'output'), 'utf8') : '';
+    return result;
+  } finally {
+    // directory is the exact path returned by mkdtempSync above, never a derived deletion target.
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+test('queued push pins the event SHA, not a moving branch or ambiguous origin ref', () => {
+  const result = runPin();
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.output, /tag=sales-stable\/2026-11-27/u);
+  assert.match(result.output, new RegExp(`sha=${'a'.repeat(40)}`, 'u'));
+});
+
+test('pin fails closed for a mismatching tag, unpublished tag, or non-SHA push ref', () => {
+  for (const overrides of [
+    { TAG_SHA: 'b'.repeat(40) },
+    { PUBLISHED: 'false' },
+    { REF: 'demo/sales-crm' },
+  ]) {
+    const result = runPin(overrides);
+    assert.notEqual(result.status, 0, JSON.stringify(overrides));
+    assert.doesNotMatch(result.output, /^sha=/mu);
+  }
+});
+
+test('all config consumers allow only the DEV project and exact DEV origins before operations', () => {
+  for (const name of ['build', 'deploy', 'verify']) {
+    const job = workflow.jobs[name];
+    assert.equal(job.environment.name, 'sales-stable', 'reuse existing dev-project credentials without extracting secrets');
+    const configIndex = job.steps.findIndex((step) => step.run?.includes("printf '%s\\n' \"$STABLE_CONFIG_JSON\""));
+    assert.ok(configIndex >= 0, name);
+    const config = job.steps[configIndex];
+    assert.match(config.run, /projectId == "TMULOfPyTFWAKabzFcvANQ"/u);
+    assert.match(config.run, /projectId != "t1ljmn3DRDafgi8AuPvhdQ"/u);
+    const guard = config.run.match(/jq -e '(?<predicate>[\s\S]*?)' "\$config"/u)?.groups?.predicate;
+    assert.ok(guard, name);
+    const valid = { schemaVersion: 1, projectId: 'TMULOfPyTFWAKabzFcvANQ', origins };
+    const invalid = [
+      {},
+      { ...valid, projectId: 't1ljmn3DRDafgi8AuPvhdQ' },
+      { ...valid, projectId: 'some-other-project' },
+      { ...valid, schemaVersion: 2 },
+      { ...valid, origins: null },
+      { ...valid, origins: { ...origins, extra: 'https://ontos-stage.web-revolution.cz' } },
+      ...Object.keys(origins).flatMap((key) => [
+        { ...valid, origins: { ...origins, [key]: 'https://ontos-stage.web-revolution.cz' } },
+        { ...valid, origins: { ...origins, [key]: 'https://foreign.example.com' } },
+        { ...valid, origins: { ...origins, [key]: null } },
+        { ...valid, origins: Object.fromEntries(Object.entries(origins).filter(([name]) => name !== key)) },
+      ]),
+    ];
+    for (const [value, allowed] of [[valid, true], ...invalid.map((value) => [value, false])]) {
+      const result = spawnSync('jq', ['-e', guard], { input: JSON.stringify(value), encoding: 'utf8' });
+      assert.ifError(result.error);
+      assert.equal(result.status === 0, allowed, `${name}: ${JSON.stringify(value)}`);
+    }
+    // Even the verification-only job validates its config before handing it to the operational tool.
+    const firstOperation = job.steps.findIndex((step) => /node ops\/zerops-stable\/(?:deploy|gha-bootstrap)\.mjs/u.test(step.run ?? ''));
+    assert.ok(firstOperation >= configIndex, name);
+    if (firstOperation === configIndex) {
+      assert.ok(config.run.indexOf('jq -e') < config.run.indexOf('node ops/zerops-stable/'), name);
+    }
+  }
+});

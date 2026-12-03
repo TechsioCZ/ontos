@@ -1,9 +1,7 @@
-name: Zerops Stable Infrastructure
+name: Legacy DEV infrastructure (manual only)
+# Historical sales-stable secrets now belong to DEV. Never mutate infrastructure on pushes.
 on:
   workflow_dispatch:
-  push:
-    branches: [demo/sales-crm]
-    paths: [.github/workflows/zerops-stable-infra.yml]
 permissions:
   contents: read
 concurrency:
@@ -11,6 +9,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   authorize:
+    # Retired one-time credential copying; never run through this legacy entrypoint.
+    if: false
     name: Install the existing deployment credentials in sales-stable
     runs-on: ubuntu-24.04
     timeout-minutes: 5
