@@ -138,7 +138,14 @@ Shell stores no binding. At the token endpoint, on every exchange that presents 
 Storefront of a customer delegation, it asks Registry's `resolve-storefront-client-binding` Read, as the client
 Principal: an assertion of that Principal's own current credential, relayed to the approved Registry release.
 Tenant and Principal are the assertion's, never a request field, and nothing is cached. A Registry that cannot
-answer is 503; a Principal Registry does not bind, or one that lacks the lookup workload, is refused as unbound.
+answer is 503; a Principal Registry does not bind, or one without an active storefront-client workload, is refused as
+unbound. A Principal that holds that workload while Registry refuses its Read is a misconfiguration, answered 503 with
+its own non-secret log record, never as unbound.
+
+Registry does not read Core, so its `register-storefront-client-binding` Action cannot check that the client is a
+service Principal of the Tenant or that the Selling Legal Entities are the Tenant's. The operator command asks Core
+about the Principal before recording; a Legal Entity that is not an active company of the Tenant is refused when the
+token is issued and on every exchange.
 
 Each bound Principal also needs active Core workload bindings for `commerce.storefront-client` and for
 `commerce.storefront-registry.storefront-client`, the key that admits the one binding Read
