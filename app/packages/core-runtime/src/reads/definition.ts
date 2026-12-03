@@ -839,8 +839,16 @@ export type DeclaredReadDescriptor<
 export interface AnyReadRegistration {
   readonly descriptor: Readonly<
     Pick<
-      ReadDescriptor<Schema.ConstraintDecoder<unknown>, Schema.ConstraintDecoder<unknown>, string>,
-      'entrypoint' | 'owningModuleKey' | 'readKey' | 'schemaVersion'
+      DeclaredReadDescriptor<Schema.ConstraintDecoder<unknown>, Schema.ConstraintDecoder<unknown>, string>,
+      | 'accessActor'
+      | 'accessDeclaration'
+      | 'accessKind'
+      | 'accessWorkload'
+      | 'entrypoint'
+      | 'legalEntityScope'
+      | 'owningModuleKey'
+      | 'readKey'
+      | 'schemaVersion'
     >
   >;
   readonly [registrationMarker]: true;

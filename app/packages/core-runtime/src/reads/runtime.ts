@@ -65,7 +65,7 @@ import { lockApplicationCompositionAuthority } from '../modules/application-comp
 import type { ModuleEntrypointGatewayService } from '../modules/module-entrypoint-gateway.ts';
 import { ModuleEntrypointGateway } from '../modules/module-entrypoint-gateway.ts';
 import type { OperationalScope, OperationalScopeResolverService } from '../operations/context.ts';
-import { OperationalScopeResolver } from '../operations/context.ts';
+import { admitDirectWorkloadRead, OperationalScopeResolver } from '../operations/context.ts';
 import {
   ContextAccess,
   isOwnerPermissionAccessTargetValid,
@@ -1516,6 +1516,32 @@ const readRuntimeFromDependencies = <
      * predicate the owner applies inside its own query (O25), and the field groups this caller lacks
      * are projected out of the result (D14, O58, O17).
      */
+    const ordinaryScopeRequest = withOptional(
+      withOptional(
+        { correlationId: transport.correlationId, legalEntityScope: descriptor.legalEntityScope, principal },
+        'traceId',
+        transport.traceId,
+      ),
+      'audience',
+      input.audience,
+    );
+    const admitDirect = (transaction: CoreTransaction | undefined) =>
+      options.ownerRegistration === undefined
+        ? Effect.succeed(Option.none())
+        : admitDirectWorkloadRead(
+            scopeResolver,
+            {
+              owner: options.ownerRegistration,
+              registration: input.registration,
+              request: withOptional(
+                ordinaryScopeRequest,
+                'audience',
+                input.audience ?? options.expectedDeployment?.appId,
+              ),
+            },
+            transaction,
+          );
+
     const authorizeThroughGate = Effect.fn('ReadRuntime.authorizeThroughGate')(function* authorizeThroughGateEffect(
       readScope: OperationalScope,
       readTarget: Option.Option<AccessRecordTarget>,
@@ -1707,6 +1733,7 @@ const readRuntimeFromDependencies = <
     const executeRunForm = (admitted: {
       readonly accessAnswers: AccessAnswers<AccessQuestions> | undefined;
       readonly admittedCompositionRevision: string | undefined;
+      readonly carrier: GateInput['carrier'];
       readonly executionRevision: string;
       readonly gateAuthorization: ReadGateAuthorization;
       readonly ownerQuestion: ReturnType<typeof ownerQuestionOf>;
@@ -1748,7 +1775,7 @@ const readRuntimeFromDependencies = <
                     scope: admitted.scope,
                     usesAccessGate,
                     workloadAdmission: withOptional(
-                      { carrier: accessCarrier },
+                      { carrier: admitted.carrier },
                       'decision',
                       admitted.gateAuthorization.mainAccessDecision,
                     ),
@@ -1768,25 +1795,17 @@ const readRuntimeFromDependencies = <
       executor: CoreDbExecutor,
       ownedTransaction?: CoreTransaction,
     ) {
-      const scope = yield* scopeResolver.resolve(
-        withOptionalProperty(
-          withOptionalProperty(
-            {
-              correlationId: transport.correlationId,
-              legalEntityScope: input.registration.descriptor.legalEntityScope,
-              principal,
-            },
-            transport.traceId !== undefined,
-            'traceId',
-            transport.traceId,
-            {},
-          ),
-          input.audience !== undefined,
-          'audience',
-          input.audience,
-          {},
-        ),
-      );
+      // This exact workload gate is atomic with provisional scope resolution. It runs before
+      // module state only on the direct workload branch; owner work stays behind both checks.
+      const directAdmission = yield* admitDirect(ownedTransaction);
+      const scope = yield* Option.match(directAdmission, {
+        onNone: () => scopeResolver.resolve(ordinaryScopeRequest),
+        onSome: (admitted) => Effect.succeed(admitted.scope),
+      });
+      const carrier = Option.match(directAdmission, {
+        onNone: () => accessCarrier,
+        onSome: (admitted) => admitted.carrier,
+      });
       stage('scope_validated');
       // The descriptor decides which authority answers (O62, O68): a v2 carrier is decided by the one
       // access gate, and a descriptor still on a legacy kind keeps the legacy checks until C05 moves it.
@@ -1821,9 +1840,21 @@ const readRuntimeFromDependencies = <
       yield* gateway.check(snapshot, input.registration.descriptor.entrypoint);
       stage('module_state_checked');
 
-      const gateAuthorization: ReadGateAuthorization = usesAccessGate
-        ? yield* authorizeThroughGate(scope, accessTarget, ownedTransaction)
-        : LEGACY_GATE_AUTHORIZATION;
+      const gateAuthorization: ReadGateAuthorization = yield* Option.match(directAdmission, {
+        onNone: () =>
+          usesAccessGate
+            ? authorizeThroughGate(scope, accessTarget, ownedTransaction)
+            : Effect.succeed(LEGACY_GATE_AUTHORIZATION),
+        onSome: ({ decidedAt, decision }) =>
+          decideReadFieldPaths(decidedAt, scope, accessTarget, ownedTransaction).pipe(
+            Effect.map((deniedFieldPaths) => ({
+              decidedAt,
+              decision: 'allowed' as const,
+              deniedFieldPaths,
+              mainAccessDecision: decision,
+            })),
+          ),
+      });
       const gatePermissionDecision: PermissionDecision = gateAuthorization.decision;
       const legacyPermissionDecisions: readonly PermissionDecision[] = Option.isSome(legacyAuthorization)
         ? yield* checkLegacyReadAuthorization(legacyAuthorization.value, scope)
@@ -1964,6 +1995,7 @@ const readRuntimeFromDependencies = <
           admittedRun: executeRunForm({
             accessAnswers,
             admittedCompositionRevision,
+            carrier,
             executionRevision,
             gateAuthorization,
             ownerQuestion,
@@ -1983,7 +2015,7 @@ const readRuntimeFromDependencies = <
             stage('scope_installed');
             const workloadAdmission = bindScopedWorkloadAdmission(
               scoped,
-              { carrier: accessCarrier, scope },
+              { carrier, scope },
               gateAuthorization.mainAccessDecision,
             );
             scoped = workloadAdmission.transaction;

@@ -641,6 +641,20 @@ export const isTrustedSupportRecoveryPrincipalContext = <Context, Registration e
   );
 };
 
+const sameOAuthIdentity = (source: TrustedPrincipalContext, target: TrustedPrincipalContext): boolean =>
+  source.authMethod === target.authMethod &&
+  source.tenantId === target.tenantId &&
+  source.principalId === target.principalId &&
+  source.authenticationNamespaceId === target.authenticationNamespaceId &&
+  source.authBindingId === target.authBindingId &&
+  source.authContextRef === target.authContextRef &&
+  ((source.legalEntityId === target.legalEntityId &&
+    source.trustedStorefrontId === target.trustedStorefrontId &&
+    source.trustedStorefrontChannel === target.trustedStorefrontChannel) ||
+    (target.legalEntityId === undefined &&
+      target.trustedStorefrontId === undefined &&
+      target.trustedStorefrontChannel === undefined));
+
 export const preserveSystemPrincipalContextTrust = <Source, Context extends TrustedPrincipalContext>(
   source: Source,
   context: Context,
@@ -650,6 +664,13 @@ export const preserveSystemPrincipalContextTrust = <Source, Context extends Trus
   }
   const redeemedGateway = readRedeemedGatewayProvenance(source);
   if (redeemedGateway !== undefined) {
+    if (
+      Schema.is(TrustedPrincipalContextSchema)(source) &&
+      (source.authMethod === 'oauth_client' || context.authMethod === 'oauth_client') &&
+      !sameOAuthIdentity(source, context)
+    ) {
+      return failProvenanceInvariant('A redeemed OAuth identity cannot be changed while preserving gateway trust');
+    }
     return trustVerifiedGatewayPrincipalContext(
       context,
       redeemedGateway.compositionRevision,
