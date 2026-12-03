@@ -321,6 +321,8 @@ const makeWorld = Effect.fn('StorefrontClientToken.world')(function* makeWorld(a
   const otherModule = yield* keys.principal(tenantA, 'service', 'none');
   // Mis-wired on purpose: a storefront client whose key is also enrolled as a module credential.
   const storefrontModule = yield* keys.principal(tenantA, 'service', 'bound');
+  // Registry records whatever Selling Legal Entity ids the operator names; this client's is another Tenant's company.
+  const foreignCompany = yield* keys.principal(tenantA, 'service', 'bound');
 
   const registry = yield* startNativeHttpServer(
     registryStandIn(
@@ -330,6 +332,7 @@ const makeWorld = Effect.fn('StorefrontClientToken.world')(function* makeWorld(a
         bindingOf(storefrontB, 'storefront-b', [companyB]),
         bindingOf(noWorkload, 'storefront-no-workload', [companyA1]),
         bindingOf(integration, 'storefront-integration', [companyA1]),
+        bindingOf(foreignCompany, 'storefront-foreign-company', [companyB]),
       ]),
     ),
   );
@@ -588,6 +591,7 @@ const makeWorld = Effect.fn('StorefrontClientToken.world')(function* makeWorld(a
     edgeModule,
     exchange,
     externalGateway,
+    foreignCompany,
     integration,
     keys,
     noWorkload,
@@ -729,6 +733,21 @@ const refusals = Effect.fn('StorefrontClientToken.refusals')(function* refusalsS
   for (const actor of [world.unbound, world.noWorkload, world.integration, world.edgeModule]) {
     expectRefusal(yield* world.requestToken(clientOf(actor)), 400, 'unauthorized_client', actor.principalId);
   }
+  // Registry does not read Core: a binding that names a company of another Tenant is refused here, at token time.
+  expectRefusal(
+    yield* world.requestToken(clientOf(world.foreignCompany)),
+    400,
+    'unauthorized_client',
+    'a binding to another Tenant’s company',
+  );
+  expectRefusal(
+    yield* world.requestToken(clientOf(world.foreignCompany), {
+      form: { grant_type: 'client_credentials', legal_entity_id: world.companyB },
+    }),
+    400,
+    'unauthorized_client',
+    'the foreign company chosen explicitly',
+  );
 
   const principal = `where principal_id = '${world.storefrontA1.principalId}'`;
   const storefrontWorkload = `${principal} and workload_key = '${workloadKey}'`;

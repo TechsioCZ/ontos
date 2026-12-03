@@ -1,4 +1,5 @@
 import {
+  IdentityLifecycleConflictError,
   IdentityTargetInvalidError,
   PrincipalBindingMissingError,
   TrustedPrincipalContextSchema,
@@ -349,6 +350,34 @@ it.effect('issues nothing when the binding to rotate out cannot be found', () =>
 
     expect(yield* Effect.flip(service.rotate(rotateInput))).toBe(missing);
     expect(issueCalls).toBe(0);
+  }),
+);
+
+it.effect('issues nothing and answers a conflict when the binding to rotate out is no longer active', () =>
+  Effect.gen(function* testProgramRevoked() {
+    for (const status of ['revoked', 'disabled'] as const) {
+      let issueCalls = 0;
+      const actionRuntime = makeActionRuntimeDouble([actionDefect('must not run')]);
+      const service = makeIdentityLifecycleService(
+        actionRuntime.runtime,
+        makeApiKeyServiceDouble({
+          issue: () => {
+            issueCalls += 1;
+            return Effect.succeed(issued);
+          },
+          pendingCleanup: () => Effect.succeed({ hasMore: false, providerKeyIds: [] }),
+        }),
+        makePrincipalResolverDouble({
+          loadApiKeyBindingForAdministration: () =>
+            Effect.succeed({ providerSubjectId: 'old-provider-key-id', status }),
+        }),
+      );
+
+      const failure = yield* Effect.flip(service.rotate(rotateInput));
+      expect(Schema.is(IdentityLifecycleConflictError)(failure)).toBe(true);
+      expect(issueCalls).toBe(0);
+      expect(actionRuntime.invocationCount()).toBe(0);
+    }
   }),
 );
 

@@ -18,8 +18,11 @@ The binding of a client Principal to its Tenant, Storefront application and Sell
 needs no deployment. One Principal has one binding, an application has at most one active client, and a revoked
 binding is final, so a client that is ended is replaced by a **new** Principal, never bound again. Shell reads the
 record on every token request and every exchange. If Registry cannot answer, the token endpoint and every exchange
-answer 503; a Principal Registry does not bind, or one that lacks the lookup workload (see
-[the command](#register-and-revoke-a-client)), is refused as `unauthorized_client`.
+answer 503; a Principal Registry does not bind is refused as `unauthorized_client`. So is one that lacks an
+active storefront-client workload. A Principal that **does** hold that workload while Registry refuses its binding
+Read (the lookup workload, a Registry grant or the Registry release is missing or misconfigured) is a deployment
+fault, not an unbound client: it answers 503, with the log record `StorefrontClientRegistryMisconfigured` (no
+secret in it). Repeating [the command](#register-and-revoke-a-client) restores a missing lookup workload.
 
 ## Every secret and configuration value of the Storefront API
 
@@ -444,6 +447,11 @@ and writes nothing, when:
 - the operator's API key belongs to another Tenant than `--tenant-id`;
 - Registry refuses: the application is not registered, already has an active client, or the Principal is bound
   elsewhere or was revoked.
+
+Registry does not read Core's Principals or Legal Entities, so it cannot check that the `--legal-entity-ids` belong
+to the Tenant: it records the ids as the operator names them. The Principal is checked by Core before anything is
+recorded, as above; a Legal Entity that is not an active company of the Tenant is refused at the token endpoint and
+on every exchange (`unauthorized_client`), never accepted. Check the ids before registering.
 
 Repeating `register` with the same application and companies changes nothing in Registry. A client registered
 before the lookup workload existed gets that workload by repeating `register` once; until then the token endpoint

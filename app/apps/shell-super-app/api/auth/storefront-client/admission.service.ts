@@ -20,7 +20,8 @@ import {
   storefrontClientRefused,
   storefrontClientUnavailable,
 } from './admission.ts';
-import { StorefrontClientRegistryBinding } from './registry-binding.ts';
+import type { StorefrontClientPorts } from './admission.ts';
+import { StorefrontClientRegistryBinding, registryBindingOf } from './registry-binding.ts';
 
 const credentialResolutionFailure = (error: PrincipalResolutionError) =>
   Match.value(error).pipe(
@@ -50,8 +51,36 @@ export const StorefrontClientAdmissionLive = Layer.effect(
     const catalog = yield* ShellInstalledModuleCatalog;
     const registry = yield* StorefrontClientRegistryBinding;
 
+    const workload: StorefrontClientPorts['workload'] = Effect.fn('StorefrontClientAdmission.workload')(
+      function* workload({ principalId, tenantId }) {
+        const rows = yield* core.executor
+          .transaction(
+            Effect.fn('StorefrontClientAdmission.readWorkload')(function* readWorkload(transaction) {
+              yield* transaction.execute(
+                sql`select set_config('ontos.tenant_id', ${tenantId}, true), set_config('ontos.legal_entity_id', '', true)`,
+                'objects',
+              );
+              return yield* transaction.execute(
+                sql`
+              select status from core.access_workload_bindings
+              where tenant_id = ${tenantId}::uuid and principal_id = ${principalId}::uuid
+                and workload_key = ${STOREFRONT_CLIENT_WORKLOAD_KEY}
+            `,
+                'objects',
+              );
+            }),
+          )
+          .pipe(
+            recoverSqlTransactionError,
+            Effect.flatMap((result) => Schema.decodeUnknownEffect(workloadRowsSchema)(result)),
+            Effect.mapError(storefrontClientUnavailable),
+          );
+        return { active: rows.some(({ status }) => status === 'active'), held: rows.length > 0 };
+      },
+    );
+
     return storefrontClientAdmissionOf({
-      binding: registry.read,
+      binding: registryBindingOf({ read: registry.read, workload }),
       companyActive: (tenantId, legalEntityId) =>
         companies.validateSelection(tenantId, legalEntityId).pipe(
           Effect.as(true),
@@ -94,31 +123,7 @@ export const StorefrontClientAdmissionLive = Layer.effect(
         const readable = new Set(tenantStatesAllowingAccess('read'));
         return states.some((state) => state.moduleKey === moduleKey && readable.has(state.state));
       }),
-      workload: Effect.fn('StorefrontClientAdmission.workload')(function* workload({ principalId, tenantId }) {
-        const rows = yield* core.executor
-          .transaction(
-            Effect.fn('StorefrontClientAdmission.readWorkload')(function* readWorkload(transaction) {
-              yield* transaction.execute(
-                sql`select set_config('ontos.tenant_id', ${tenantId}, true), set_config('ontos.legal_entity_id', '', true)`,
-                'objects',
-              );
-              return yield* transaction.execute(
-                sql`
-                  select status from core.access_workload_bindings
-                  where tenant_id = ${tenantId}::uuid and principal_id = ${principalId}::uuid
-                    and workload_key = ${STOREFRONT_CLIENT_WORKLOAD_KEY}
-                `,
-                'objects',
-              );
-            }),
-          )
-          .pipe(
-            recoverSqlTransactionError,
-            Effect.flatMap((result) => Schema.decodeUnknownEffect(workloadRowsSchema)(result)),
-            Effect.mapError(storefrontClientUnavailable),
-          );
-        return { active: rows.some(({ status }) => status === 'active'), held: rows.length > 0 };
-      }),
+      workload,
     });
   }),
 );
