@@ -516,13 +516,32 @@ it.live('serves only the visible Product to a Current OAuth storefront and reche
         },
         state: 'products_only',
       });
-      const readAllowedEvents = admin<{ readonly count: number; readonly evidence: string }>`
-        select result_count as count, to_jsonb(e)::text as evidence
+      const readAllowedEvents = admin<{
+        readonly code: string;
+        readonly count: number;
+        readonly evidence: string;
+        readonly policy_key: string;
+        readonly stage: string;
+      }>`
+        select outcome_code as code, result_count as count, to_jsonb(e)::text as evidence,
+          evidence_policy_key as policy_key, outcome_stage as stage
         from core.data_access_events e where tenant_id = ${tenantId} and principal_id = ${principalId}
           and serving_module_key = 'commerce.search' and outcome = 'allowed'
         order by data_access_event_id`;
       const recorded = yield* readAllowedEvents;
-      expect(recorded.map(({ count }) => count)).toEqual([1]);
+      // Core records the read answer and each dependency call separately, in the same fenced write.
+      const answers = recorded.filter(({ code, stage }) => code === 'read_allowed' && stage === 'evidence');
+      expect(answers.map(({ count }) => count)).toEqual([1]);
+      expect(answers.map(({ policy_key }) => policy_key)).toEqual([
+        'commerce.search.api.storefront-product-search.evidence.v1',
+      ]);
+      expect(
+        recorded.every(
+          ({ code, stage }) =>
+            (code === 'read_allowed' && stage === 'evidence') || (code === 'call_ok' && stage === 'execution'),
+        ),
+        'Search wrote an unexpected kind of allowed evidence',
+      ).toBe(true);
       const allowedEventSnapshot = JSON.stringify(recorded);
       expect(allowedEventSnapshot.includes(rawQuery), 'Allowed event disclosed the raw query').toBe(false);
       expect(
