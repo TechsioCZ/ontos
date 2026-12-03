@@ -389,20 +389,29 @@ export const makeIdentityLifecycleService = (
           tenantId: input.principal.tenantId,
         })
         .pipe(
-          Effect.flatMap(({ providerSubjectId: oldKeyId }) =>
-            issue({ ...input, replaces: { authBindingId: input.oldAuthBindingId, reason: input.reason } }).pipe(
-              Effect.flatMap((replacement) =>
-                keys.setEnabled(oldKeyId, false).pipe(
-                  Effect.matchEffect({
-                    onFailure: (providerError) =>
-                      Effect.annotateLogs(Effect.logWarning('Old API key disable requires reconciliation'), {
-                        failureTag: providerError._tag,
-                      }).pipe(Effect.as({ ...replacement, cleanupPending: true })),
-                    onSuccess: () => Effect.succeed(replacement),
+          Effect.flatMap(({ providerSubjectId: oldKeyId, status }) =>
+            // The replacement is bound against an active binding only: a revoked or disabled one would fail the bind
+            // after a provider key was already issued, so it is refused before any key exists.
+            status === 'active'
+              ? issue({ ...input, replaces: { authBindingId: input.oldAuthBindingId, reason: input.reason } }).pipe(
+                  Effect.flatMap((replacement) =>
+                    keys.setEnabled(oldKeyId, false).pipe(
+                      Effect.matchEffect({
+                        onFailure: (providerError) =>
+                          Effect.annotateLogs(Effect.logWarning('Old API key disable requires reconciliation'), {
+                            failureTag: providerError._tag,
+                          }).pipe(Effect.as({ ...replacement, cleanupPending: true })),
+                        onSuccess: () => Effect.succeed(replacement),
+                      }),
+                    ),
+                  ),
+                )
+              : Effect.fail(
+                  new IdentityLifecycleConflictError({
+                    code: 'identity_lifecycle_conflict',
+                    reason: 'The API key binding is no longer active and cannot be rotated',
                   }),
                 ),
-              ),
-            ),
           ),
         ),
     setStatus,
