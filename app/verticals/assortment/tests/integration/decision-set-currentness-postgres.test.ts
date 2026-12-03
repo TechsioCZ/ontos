@@ -38,6 +38,7 @@ import {
 import { AssortmentCustomerGroupMembershipSetSchema } from '../../shared/domain/ports/owner-evidence.ts';
 import {
   AssortmentGovernedDecisionSchema,
+  AssortmentOwnerResourceRefSchema,
   AssortmentVisibilityRequestSchema,
 } from '../../shared/domain/decision-contracts.ts';
 import { AssortmentPolicyPersistenceUnavailable } from '../../shared/domain/policy-errors.ts';
@@ -259,22 +260,50 @@ it.live('invalidates empty Assortment Candidate and Boundary sets when matching 
           guestEvidence: {
             evidenceRef: {
               moduleId: 'commerce.customer-context',
-              resourceId: randomUUID(),
-              resourceType: 'commerce.customer-context.guest-discovery-evidence',
+              resourceId: `v1:${'a'.repeat(64)}`,
+              resourceType: 'commerce.customer-context.guest-storefront-discovery-admission',
               tenantId,
             },
             ownerModuleId: 'commerce.customer-context',
           },
           kind: 'GUEST_PURCHASE_CONTEXT',
         },
-        trustedContext: { channelRef, operationTime, sellingLegalEntityRef, tenantId },
+        trustedContext: {
+          channelRef,
+          operationTime,
+          sellingLegalEntityRef: {
+            ...sellingLegalEntityRef,
+            moduleId: 'core.identity',
+            resourceType: 'core.identity.legal-entity',
+          },
+          tenantId,
+        },
       });
       const target = Schema.decodeUnknownSync(AssortmentVisibilityRequestSchema)({
-        ...guestContext,
+        ...Schema.encodeSync(AssortmentDiscoveryDisclosureContextSchema)(guestContext),
         productRef,
-        subject: Schema.encodeSync(AssortmentDiscoveryDisclosureContextSchema)(guestContext).subject,
-        trustedContext: { channelRef, operationTime, sellingLegalEntityRef, tenantId },
       }).productRef;
+      const { trustedContext } = guestContext;
+      const coreSeller = trustedContext.sellingLegalEntityRef;
+      for (const invalidSeller of [
+        { ...coreSeller, moduleId: sellingLegalEntityRef.moduleId },
+        { ...coreSeller, resourceType: sellingLegalEntityRef.resourceType },
+        { ...coreSeller, resourceId: otherLegalEntityId },
+        { ...coreSeller, tenantId: foreignTenantId },
+      ]) {
+        const invalidSellerRef = Schema.decodeUnknownSync(AssortmentOwnerResourceRefSchema)(invalidSeller);
+        const rejected = yield* runScoped((transaction) =>
+          Effect.result(
+            resolveDiscoveryVisibility(
+              transaction,
+              scope,
+              { ...guestContext, trustedContext: { ...trustedContext, sellingLegalEntityRef: invalidSellerRef } },
+              target,
+            ),
+          ),
+        );
+        expect(Result.isFailure(rejected)).toBe(true);
+      }
       const allowed = yield* runScoped((transaction) =>
         resolveDiscoveryVisibility(transaction, scope, guestContext, target),
       );

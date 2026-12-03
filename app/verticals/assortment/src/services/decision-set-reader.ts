@@ -62,7 +62,14 @@ const resourceTypes = {
   ruleRevision: 'commerce.assortment.rule-revision',
   stableRule: 'commerce.assortment.stable-rule',
 } as const;
-const legalEntityOwner = { moduleId: 'party.registry', resourceType: 'party.registry.legal-entity' } as const;
+const isCoreLegalEntity = ({ moduleId, resourceType }: AssortmentTrustedCommerceContext['sellingLegalEntityRef']) =>
+  moduleId === 'core.identity' && resourceType === 'core.identity.legal-entity';
+
+const isPartyRegistryLegalEntity = ({
+  moduleId,
+  resourceType,
+}: AssortmentTrustedCommerceContext['sellingLegalEntityRef']) =>
+  moduleId === 'party.registry' && resourceType === 'party.registry.legal-entity';
 
 const unavailable = (cause?: unknown): Failure => {
   const failure = new AssortmentPolicyPersistenceUnavailable({
@@ -192,8 +199,7 @@ const assertQueryScope = Effect.fn('AssortmentDecisionSetReader.assertQueryScope
     transaction.scope.legalEntityId !== query.legalEntityId ||
     context.tenantId !== tenant ||
     String(context.sellingLegalEntityRef.resourceId) !== String(query.legalEntityId) ||
-    context.sellingLegalEntityRef.moduleId !== legalEntityOwner.moduleId ||
-    context.sellingLegalEntityRef.resourceType !== legalEntityOwner.resourceType
+    !(isCoreLegalEntity(context.sellingLegalEntityRef) || isPartyRegistryLegalEntity(context.sellingLegalEntityRef))
   ) {
     return yield* unavailable();
   }
@@ -610,8 +616,7 @@ const queryOrdinaryCandidateRows = (
     context.channelRef.resourceType === 'commerce.channel.channel' &&
     commerceMarketRef?.moduleId === 'commerce.market-catalog' &&
     commerceMarketRef.resourceType === 'commerce.market-catalog.market' &&
-    sellingLegalEntityRef.moduleId === 'core.identity' &&
-    sellingLegalEntityRef.resourceType === 'core.identity.legal-entity' &&
+    isCoreLegalEntity(sellingLegalEntityRef) &&
     storefrontRef?.moduleId === 'commerce.storefront-registry' &&
     storefrontRef.resourceType === 'commerce.storefront-registry.storefront-application';
   // Only the atomic fixture creates a binding and its own rule revision in one invocation.
