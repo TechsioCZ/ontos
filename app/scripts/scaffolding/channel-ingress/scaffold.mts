@@ -458,7 +458,7 @@ const planChannelIngressScaffold = Effect.fn('ChannelIngressScaffold.plan')(func
   const serverPath = yield* pathIn(workspaceRoot, 'verticals', vertical.slug, 'server', 'modern.server.ts');
   const server = yield* createOrAcceptGeneratedMutationEffect(
     serverPath,
-    renderChannelIngressServer(vertical.appId, apiRoot),
+    renderChannelIngressServer(vertical.appId),
     (current) => current.startsWith(channelIngressServerHeader(vertical.appId)),
   );
   const handlers = yield* createMutationEffect(

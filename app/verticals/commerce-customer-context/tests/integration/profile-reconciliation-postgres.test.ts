@@ -84,6 +84,8 @@ const appDirectory = fileURLToPath(new URL('../../../../', import.meta.url));
 const AT = '2026-11-27T10:00:00.000Z';
 const HISTORY: RetailPortalPermissionCode = 'retail.history.read';
 const REPEAT: RetailPortalPermissionCode = 'retail.repeat_order';
+/** One binding activation holds this module's Retail customer role and Pricing's own display price role. */
+const ROLES_PER_ACTIVATION = 2;
 const EXTERNAL_OWNERS: readonly ReconciliationOwner[] = ['APPROVAL', 'CONNECTOR_CORRELATION'];
 
 const externalOwnersStandIn: ProfileReconciliationOwnerVerifierService = {
@@ -744,8 +746,8 @@ it.live(
         );
         expect(yield* bindings).toStrictEqual(bindingsBefore);
         expect(yield* retire(exact)).toMatchObject({ outcome: 'RECONCILIATION_RETAIL_BINDINGS_RETIRED' });
-        expect(yield* portalAssignments(customer.principalId)).toBe(customerAssignments - 1);
-        expect(yield* portalAssignments(operator.principalId)).toBe(operatorAssignments - 1);
+        expect(yield* portalAssignments(customer.principalId)).toBe(customerAssignments - ROLES_PER_ACTIVATION);
+        expect(yield* portalAssignments(operator.principalId)).toBe(operatorAssignments - ROLES_PER_ACTIVATION);
         const retiredIds = EffectArray.sort([loserBinding.resourceId, loserOnlyBinding.resourceId], Order.String);
         const evidence = yield* admin.execute<{
           readonly events: string;
@@ -935,8 +937,8 @@ it.live(
         expect(yield* grantLedger).toStrictEqual(grantsBefore);
         expect(yield* allowedCodes(survivor)).toStrictEqual(baselineWithoutHistory);
         expect(yield* allowedCodes(loser)).toStrictEqual([]);
-        expect(yield* portalAssignments(customer.principalId)).toBe(customerAssignments - 1);
-        expect(yield* portalAssignments(operator.principalId)).toBe(operatorAssignments - 1);
+        expect(yield* portalAssignments(customer.principalId)).toBe(customerAssignments - ROLES_PER_ACTIVATION);
+        expect(yield* portalAssignments(operator.principalId)).toBe(operatorAssignments - ROLES_PER_ACTIVATION);
 
         // A person who comes back to the surviving profile does not get back what was withdrawn on the retired one.
         yield* bind(survivor, operator);

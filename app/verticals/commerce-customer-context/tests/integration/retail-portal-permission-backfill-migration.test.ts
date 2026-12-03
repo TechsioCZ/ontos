@@ -23,6 +23,8 @@ import { commerceCustomerContextRelations } from '../../src/database/schema.ts';
 
 const SCHEMA = 'commerce_customer_context';
 const FIRST_PERMISSION_MIGRATION = '20261127164520_retail-portal-permission-grants';
+/** The last migration this proof upgrades by an owner under RLS; the next one reads RLS tables with row_security off and so needs a migrator that bypasses it. */
+const LAST_RLS_OWNER_MIGRATION = '20261127210000_profile-subject-proof';
 const ownerDirectory = fileURLToPath(new URL('../../drizzle/', import.meta.url));
 const appDirectory = fileURLToPath(new URL('../../../../', import.meta.url));
 
@@ -174,7 +176,7 @@ it.live(
         yield* revoked.revoke;
 
         const statements = yield* Effect.forEach(
-          folders.filter((folder) => folder >= FIRST_PERMISSION_MIGRATION),
+          folders.filter((folder) => folder >= FIRST_PERMISSION_MIGRATION && folder <= LAST_RLS_OWNER_MIGRATION),
           (folder) => fs.readFileString(`${ownerDirectory}${folder}/migration.sql`),
         ).pipe(Effect.map((files) => files.flatMap((file) => file.split('--> statement-breakpoint'))));
         yield* admin.transaction((transaction) =>
