@@ -1,6 +1,8 @@
 # ADR-0004: Postgres is canonical; Neo4j is an optional projection
 
-Status: Accepted
+Status: Partially superseded by [ADR-0032](0032-one-coresdk-for-platform-and-tenant-modules.md).
+
+PostgreSQL stays the canonical operational source of truth, and the Neo4j projection rule remains accepted. ADR-0032 decision 5 lets a Module own another datastore only as a declared and justified exception. Decision 6 keeps Resources that other Modules reference, and Published Events, in the governed PostgreSQL store. This ADR is amended before the first Module uses that exception.
 
 ## Context
 
