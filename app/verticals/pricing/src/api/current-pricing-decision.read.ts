@@ -167,9 +167,9 @@ export const resolveCurrentPricingDecision = Effect.fn('CurrentPricingDecisionRe
     }).pipe(
       Effect.mapError(scopeDenied),
       Effect.map((evaluation) =>
-        projectCurrentPricingDecisionResponse(
-          evaluation.kind === 'PRICE_RESOLVED' ? evaluation.projection : evaluation.outcome,
-        ),
+        evaluation.kind === 'PRICE_RESOLVED'
+          ? projectCurrentPricingDecisionResponse(evaluation.projection, evaluation.materialEvidence.validatedAt)
+          : projectCurrentPricingDecisionResponse(evaluation.outcome),
       ),
     );
   },
