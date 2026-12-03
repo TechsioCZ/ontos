@@ -45,7 +45,14 @@ import {
 } from 'effect';
 import type { Types } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import { FetchHttpClient, HttpEffect, HttpMiddleware, HttpServerRequest, HttpServerResponse } from 'effect/http';
+import {
+  FetchHttpClient,
+  HttpEffect,
+  HttpMiddleware,
+  HttpServerRequest,
+  HttpServerResponse,
+  HttpTraceContext,
+} from 'effect/http';
 import { HttpApiError } from 'effect/http-api';
 
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
@@ -58,7 +65,13 @@ import type { ChannelRequestRecord, OwnerTrail } from './channel-telemetry.ts';
 import { customerGatewayRefusal, verifyCustomerSession } from './customer-session.ts';
 import type { VerifiedCustomerSession } from './customer-session.ts';
 import { sanitizeChannelDefect } from './http-error-seam.ts';
-import { mapOwnerChangeFailure, mapOwnerDeadline, mapOwnerReadFailure } from './owner-outcome-mapping.ts';
+import {
+  mapOwnerChangeFailure,
+  mapOwnerDeadline,
+  mapOwnerReadFailure,
+  retryAfterSecondsOf,
+} from './owner-outcome-mapping.ts';
+import type { OwnerCause } from './owner-outcome-mapping.ts';
 import {
   ChannelRequestIdentity,
   annotateWithRequestIdentity,
@@ -88,7 +101,12 @@ type Outcome = Pick<ChannelRequestRecord, 'invocationId' | 'noticeCodes' | 'outc
  */
 export class ChannelRequestState extends Context.Service<
   ChannelRequestState,
-  { readonly answered: Ref.Ref<Outcome>; readonly owners: Ref.Ref<OwnerTrail> }
+  {
+    readonly answered: Ref.Ref<Outcome>;
+    readonly owners: Ref.Ref<OwnerTrail>;
+    /** The delay an owner's typed problem stated, for the refusal to state in its turn. */
+    readonly retryAfter?: Ref.Ref<number | null>;
+  }
 >()('@app/commerce-storefront-api/api/ingress/channel-gateway/ChannelRequestState') {}
 
 const noteOwnerCalled = (owners: Ref.Ref<OwnerTrail>, owner: string) =>
@@ -103,16 +121,18 @@ const noteOwnerFailed = (owners: Ref.Ref<OwnerTrail>, { code }: StorefrontProble
     return owner === undefined ? trail : { ...trail, failed: { code, owner } };
   });
 
+/** The delay an owner stated for the limit or outage it answered, kept for the response header. */
+const noteOwnerDelay = (retryAfter: Ref.Ref<number | null> | undefined, { retryAfterSeconds }: OwnerCause) =>
+  retryAfter === undefined || retryAfterSeconds === undefined ? Effect.void : Ref.set(retryAfter, retryAfterSeconds);
+
 /** A refusal that an owner's answer caused: the owner is named before the refusal is made. */
-export const refuseOwnerFailure = (
-  channel: Pick<StorefrontChannelRequestContext, 'refuse'>,
-  cause: StorefrontProblemCause,
-) =>
+export const refuseOwnerFailure = (channel: Pick<StorefrontChannelRequestContext, 'refuse'>, cause: OwnerCause) =>
   Effect.serviceOption(ChannelRequestState).pipe(
     Effect.flatMap(
       Option.match({
         onNone: () => Effect.void,
-        onSome: ({ owners }) => noteOwnerFailed(owners, cause),
+        onSome: ({ owners, retryAfter }) =>
+          noteOwnerFailed(owners, cause).pipe(Effect.andThen(noteOwnerDelay(retryAfter, cause))),
       }),
     ),
     Effect.andThen(channel.refuse(cause)),
@@ -308,13 +328,8 @@ const refuseUnreachableOwner = ({ owners, refuse }: DelegationInput, cause: Stor
 const refuseExchange = (input: DelegationInput, failure: { readonly _tag: string }) => {
   const { retryAfter } = input;
   const cause = exchangeCause(failure);
-  const delay =
-    cause.code === 'REQUEST_LIMIT_EXCEEDED' &&
-    Predicate.hasProperty(failure, 'retryAfterSeconds') &&
-    Predicate.isNumber(failure.retryAfterSeconds)
-      ? Math.max(1, Math.ceil(failure.retryAfterSeconds))
-      : null;
-  return (delay === null ? Effect.void : Ref.set(retryAfter, delay)).pipe(
+  const delay = cause.code === 'REQUEST_LIMIT_EXCEEDED' ? retryAfterSecondsOf(failure) : undefined;
+  return (delay === undefined ? Effect.void : Ref.set(retryAfter, delay)).pipe(
     Effect.andThen(refuseUnreachableOwner(input, cause)),
   );
 };
@@ -514,8 +529,9 @@ const answeredProblem = <Failure, Requirements>(
     return Effect.void;
   }
   const challenge = failure.status === 401 ? addResponseHeader('www-authenticate', challengeOf(failure)) : Effect.void;
-  const delay =
-    failure.status === 429 && retryAfter !== null ? addResponseHeader('retry-after', String(retryAfter)) : Effect.void;
+  // A limit states its delay; an outage only where the answer marks it retryable.
+  const waitable = failure.status === 429 || (Predicate.hasProperty(failure, 'retryable') && failure.retryable);
+  const delay = waitable && retryAfter !== null ? addResponseHeader('retry-after', String(retryAfter)) : Effect.void;
   return record(outcomeOf(failure)).pipe(Effect.andThen(challenge), Effect.andThen(delay));
 };
 
@@ -715,7 +731,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
   });
 
   return yield* admitted.pipe(
-    Effect.provideContext(Context.make(ChannelRequestState, { answered, owners })),
+    Effect.provideContext(Context.make(ChannelRequestState, { answered, owners, retryAfter })),
     sanitizeChannelDefect(routeKey ?? 'unmatched'),
     Effect.tap(() => Ref.get(answered).pipe(Effect.flatMap(recorded))),
     Effect.tapError((failure) =>
@@ -726,6 +742,31 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
     ),
   );
 });
+
+/**
+ * The server span of one route. The platform's own span carries the URL path, which holds profile and Counterparty
+ * identifiers, and is off for the published routes; this span names the route template and key instead, and continues
+ * a valid inbound trace.
+ */
+const withRouteServerSpan = <Value, Failure, Requirements>(
+  effect: Effect.Effect<Value, Failure, Requirements>,
+  route: { readonly operationName: string; readonly template: string },
+) =>
+  HttpServerRequest.HttpServerRequest.pipe(
+    Effect.flatMap((request) =>
+      effect.pipe(
+        Effect.withSpan('StorefrontChannelBoundary.request', {
+          attributes: {
+            'http.request.method': request.method,
+            'http.route': route.template,
+            routeKey: Option.getOrElse(decodeRouteKey(route.operationName), () => 'unmatched'),
+          },
+          kind: 'server',
+          parent: Option.getOrUndefined(HttpTraceContext.fromHeaders(request.headers)),
+        }),
+      ),
+    ),
+  );
 
 /** The boundary holds what its host composed, so a route's handler needs nothing but the admitted request. */
 export const storefrontChannelBoundaryLive = (entrypoint: ChannelEntrypoint) =>
@@ -744,9 +785,10 @@ export const storefrontChannelBoundaryLive = (entrypoint: ChannelEntrypoint) =>
         Context.add(SecureRandom.SecureRandom, crypto),
       );
       return StorefrontChannelBoundary.of((operation, { endpoint, group }) =>
-        applyBoundary(entrypoint, operation, `${group.identifier}.${endpoint.identifier}`).pipe(
-          Effect.provideContext(host),
-        ),
+        withRouteServerSpan(applyBoundary(entrypoint, operation, `${group.identifier}.${endpoint.identifier}`), {
+          operationName: `${group.identifier}.${endpoint.identifier}`,
+          template: endpoint.path,
+        }).pipe(Effect.provideContext(host)),
       );
     }),
   );

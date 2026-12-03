@@ -8,15 +8,30 @@ import {
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime/modules/active-application-composition';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
+import { leaksOfTelemetry } from '@app/core-runtime/testing/telemetry-surface-scan';
 import { makeGatewayPrincipalVerifierLayer } from '@app/gateway-principal-verifier/server';
 import { CurrentStorefrontApplicationRequestSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import { EXTERNAL_GATEWAY_ASSERTION_VERSION, STOREFRONT_ACCESS_TOKEN_USE } from '@app/shared-contracts';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { createEffectBffTestHandler, defineEffectBff } from '@modern-js/bff-effect/effect-edge';
-import { Clock, ConfigProvider, Context, Deferred, Effect, Fiber, Layer, Logger, Queue, Schema, Struct } from 'effect';
+import {
+  Clock,
+  ConfigProvider,
+  Context,
+  Deferred,
+  Effect,
+  Fiber,
+  Layer,
+  Logger,
+  Metric,
+  Queue,
+  Schema,
+  Struct,
+  Tracer,
+} from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
-import { FetchHttpClient, HttpRouter, HttpServer, HttpServerRequest } from 'effect/http';
+import { FetchHttpClient, HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { HttpApi, HttpApiBuilder, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 
@@ -29,6 +44,7 @@ import {
   channelRoutes,
 } from '../../api/ingress/channel-routes.ts';
 import type { ChannelRouteKey } from '../../api/ingress/channel-routes.ts';
+import { mapAssortmentReadFailure, mapOwnerChangeFailure } from '../../api/ingress/owner-outcome-mapping.ts';
 import { finishByOf } from '../../api/ingress/visible-product.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 
@@ -1149,6 +1165,225 @@ describe('Commerce Storefront request log', () => {
       const edge = yield* makeEdge({ serverSpan: true });
       expect((yield* edge.get(shopA, { token: 'not-a-token' })).status).toBe(401);
       expect(JSON.stringify(edge.logs)).not.toContain('http.url');
+    }),
+  );
+});
+
+/** The runtime of the edge as deployed, with every span it opens and the metric registry it writes in view. */
+const makeObservedRuntime = Effect.fnUntraced(function* makeObservedRuntime() {
+  const { hostLive, owners, token } = yield* makeWorld();
+  const spans: Tracer.NativeSpan[] = [];
+  const tracer = Layer.succeed(
+    Tracer.Tracer,
+    Tracer.make({
+      span: (options) => {
+        const span = new Tracer.NativeSpan(options);
+        spans.push(span);
+        return span;
+      },
+    }),
+  );
+  const runtime = makeCommerceStorefrontApiApiRuntime(Layer.mergeAll(hostLive, tracer));
+  const web = yield* Effect.acquireRelease(
+    Effect.promise(
+      async () =>
+        await createEffectBffTestHandler({
+          module: {
+            default: defineEffectBff({
+              ...runtime,
+              layer: runtime.layer.pipe(
+                Layer.provideMerge(ConfigProvider.layer(environmentOf({}))),
+                Layer.provideMerge(owners.transport),
+                Layer.provideMerge(tracer),
+              ),
+            }),
+          },
+          prefix: '/commerce-storefront-api-api',
+        }),
+    ),
+    (resource) => Effect.promise(async () => await resource.dispose()),
+  );
+  const bearer = yield* token(shopA);
+  const send = (path: string, headers: Readonly<Record<string, string>> = {}) =>
+    Effect.promise(
+      async () =>
+        await web.handler(
+          new Request(`https://edge.example.test/commerce-storefront-api-api/storefront/v1${path}`, {
+            headers: { authorization: `Bearer ${bearer}`, 'ontos-channel': 'B2C', ...headers },
+          }),
+        ),
+    );
+  /** Everything a trace or metric exporter would read of the process so far. */
+  const surface = Effect.gen(function* telemetrySurface() {
+    const metrics = (yield* Metric.snapshot).map(({ attributes, id, state }) => ({ attributes, id, state }));
+    return JSON.stringify({
+      metrics,
+      spans: spans.map(({ attributes, kind, name }) => ({ attributes: Object.fromEntries(attributes), kind, name })),
+    });
+  });
+  return { bearer, send, spans, surface };
+});
+
+describe('Commerce Storefront telemetry surface', () => {
+  const profileId = '11111111-1111-4111-8111-111111111111';
+  const counterpartyId = '22222222-2222-4222-8222-222222222222';
+  const customerSession = 'commerce-portal.session_token=session-secret-value';
+  const apiKey = 'ontos-api-key-secret-value';
+
+  it.live(
+    'names the route template on its server span and keeps every secret and path identifier out of spans and metrics',
+    () =>
+      Effect.gen(function* serverSpan() {
+        const observed = yield* makeObservedRuntime();
+        const secrets = new Map([
+          [observed.bearer, 'access token'],
+          [observed.bearer.split('.')[2] ?? '', 'access token signature'],
+          [customerSession, 'customer session'],
+          [apiKey, 'api key'],
+        ]);
+        const identifiers = new Map([
+          [profileId, 'profile id'],
+          [counterpartyId, 'Counterparty id'],
+        ]);
+        const headers = { 'ontos-customer-session': customerSession, 'x-api-key': apiKey };
+        for (const path of [`/retail-profiles/${profileId}`, `/counterparties/${counterpartyId}/access`]) {
+          // The answer is whatever the unreachable owners allow; the telemetry of every outcome is what is scanned.
+          expect((yield* observed.send(path, headers)).status, path).toBeGreaterThanOrEqual(400);
+        }
+        const surface = yield* observed.surface;
+        expect(surface).toContain('ontos_storefront_requests_total');
+        expect(surface).toContain('retail-profile.read');
+        expect(leaksOfTelemetry(secrets, identifiers, surface)).toEqual([]);
+        const serverSpans = observed.spans.filter(({ kind }) => kind === 'server');
+        expect(serverSpans.length).toBeGreaterThanOrEqual(2);
+        for (const { attributes } of serverSpans) {
+          expect([...attributes.keys()].filter((key) => key.startsWith('url.'))).toEqual([]);
+        }
+        expect(serverSpans.map(({ attributes }) => attributes.get('http.route'))).toContain(
+          '/storefront/v1/retail-profiles/:profileId',
+        );
+      }),
+  );
+
+  it.live('proves the scan: a platform span without the redaction carries the path identifier', () =>
+    Effect.gen(function* negativeControl() {
+      const spans: Tracer.NativeSpan[] = [];
+      const probe = HttpRouter.add('GET', '/retail-profiles/:profileId', Effect.succeed(HttpServerResponse.empty()));
+      const app = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          HttpRouter.toWebHandler(
+            Layer.mergeAll(
+              probe,
+              Layer.succeed(
+                Tracer.Tracer,
+                Tracer.make({
+                  span: (options) => {
+                    const span = new Tracer.NativeSpan(options);
+                    spans.push(span);
+                    return span;
+                  },
+                }),
+              ),
+            ),
+            { disableLogger: true },
+          ),
+        ),
+        (resource) => Effect.promise(async () => await resource.dispose()),
+      );
+      yield* Effect.promise(
+        async () =>
+          await app.handler(new Request(`https://edge.invalid/retail-profiles/${profileId}`), Context.empty()),
+      );
+      const surface = JSON.stringify(spans.map(({ attributes }) => Object.fromEntries(attributes)));
+      expect(leaksOfTelemetry(new Map(), new Map([[profileId, 'profile id']]), surface)).toEqual([
+        'profile id in the telemetry',
+      ]);
+    }),
+  );
+});
+
+/** What an owner's declared problem states; the delay is the owner's own, and not every answer states a usable one. */
+interface OwnerProblem {
+  readonly retryAfterSeconds?: number | string;
+  readonly status: number;
+}
+
+/** A public read whose owner answers with the typed problem the owner declared. */
+const ownerAnswers = (problem: OwnerProblem) =>
+  makeEdge({
+    published: (channel) => callStorefrontOwner(channel, Effect.fail(problem), mapAssortmentReadFailure),
+  });
+
+describe('Commerce Storefront owner Retry-After', () => {
+  it.effect('states the delay of an owner rate limit on the refusal', () =>
+    Effect.gen(function* statesDelay() {
+      const edge = yield* ownerAnswers({ retryAfterSeconds: 17, status: 429 });
+      const response = yield* edge.get(shopA);
+      expect([response.status, response.retryAfter]).toEqual([429, '17']);
+      expect(response.text).toContain('REQUEST_LIMIT_EXCEEDED');
+    }),
+  );
+
+  it.effect('states a delay of at least one second, rounded up', () =>
+    Effect.gen(function* roundsUp() {
+      const edge = yield* ownerAnswers({ retryAfterSeconds: 0.2, status: 429 });
+      expect((yield* edge.get(shopA)).retryAfter).toBe('1');
+    }),
+  );
+
+  it.effect('states the delay of an owner outage that the answer marks retryable', () =>
+    Effect.gen(function* outageDelay() {
+      const edge = yield* ownerAnswers({ retryAfterSeconds: 30, status: 503 });
+      const response = yield* edge.get(shopA);
+      expect([response.status, response.retryAfter]).toEqual([503, '30']);
+      expect(response.text).toContain('ASSORTMENT_VERIFICATION_UNAVAILABLE');
+    }),
+  );
+
+  it.effect.each([
+    ['states none', { status: 429 }],
+    ['is not a number', { retryAfterSeconds: '17', status: 429 }],
+    ['is negative', { retryAfterSeconds: -5, status: 429 }],
+    ['is not finite', { retryAfterSeconds: Number.POSITIVE_INFINITY, status: 429 }],
+  ] as const)('states no delay when the owner %s', ([, problem]) =>
+    Effect.gen(function* noDelay() {
+      const edge = yield* ownerAnswers(problem);
+      const response = yield* edge.get(shopA);
+      expect([response.status, response.retryAfter]).toEqual([429, null]);
+    }),
+  );
+
+  it.effect('states none for an owner answer that is neither a limit nor a retryable outage', () =>
+    Effect.gen(function* notALimit() {
+      const edge = yield* ownerAnswers({ retryAfterSeconds: 30, status: 403 });
+      expect((yield* edge.get(shopA)).retryAfter).toBeNull();
+    }),
+  );
+
+  it.effect('does not carry the delay of one request to the next', () =>
+    Effect.gen(function* perRequest() {
+      const edge = yield* ownerAnswers({ retryAfterSeconds: 9, status: 429 });
+      expect((yield* edge.get(shopA)).retryAfter).toBe('9');
+      expect((yield* edge.get(shopB)).retryAfter).toBe('9');
+    }),
+  );
+});
+
+describe('Commerce Storefront owner Action rate limit', () => {
+  it.effect('answers ACTION_RATE_LIMITED with the owner retry marker, whichever Action it limits', () =>
+    Effect.sync(() => {
+      for (const tag of [
+        'AddSavedAddressActionRateLimitedProblem',
+        'GrantCounterpartyCommerceAccessActionRateLimitedProblem',
+      ]) {
+        expect(
+          mapOwnerChangeFailure({ _tag: tag, code: 'rate', retryable: true, retryAfterSeconds: 5, status: 429 }),
+        ).toEqual({
+          code: 'ACTION_RATE_LIMITED',
+          retryable: true,
+          retryAfterSeconds: 5,
+        });
+      }
     }),
   );
 });

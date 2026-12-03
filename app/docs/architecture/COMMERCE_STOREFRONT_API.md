@@ -1109,6 +1109,17 @@ edge, per instance, rather than in deployment ingress.
   serving several visitors at once, while one application cannot queue unbounded work on the owners
   and their database connections. Set it from a load measurement before release.
 
+## Owner limits and `Retry-After`
+
+An owner that limits or cannot serve a request states the delay as `retryAfterSeconds` in its declared problem, as the
+Shell's throttle does; the generated owner clients drop response headers, so a header alone reaches nobody. The edge
+answers that delay, in whole seconds and at least 1, as `Retry-After` on a 429 (`REQUEST_LIMIT_EXCEEDED`,
+`ACTION_RATE_LIMITED`) and on a 503 whose answer says `retryable: true`. A delay that is missing, negative or not a
+finite number is not stated, a final refusal states none, and no delay is part of the public body. Customer Context's
+consumer views declare the member on their 503 and on the access Action 429 (optional, so every existing answer stays
+valid); no owner states a delay yet, and an owner that declares a 429 on a Read or on another Action adds the same
+optional member to that problem.
+
 ## Correlation and redaction
 
 Accept a bounded safe `x-correlation-id`, otherwise generate one; forward it with the trace context

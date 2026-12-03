@@ -1,5 +1,5 @@
 import { StorefrontCorrelationIdSchema } from '@app/commerce-storefront-api-contracts';
-import { Context, Effect, Exit, Fiber, Layer, Logger, Schema, Tracer } from 'effect';
+import { Context, Effect, Exit, Fiber, Layer, Logger, Metric, Schema, Tracer } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { describe, expect, it } from 'effect-rstest';
 import { Headers, HttpClient, HttpClientResponse, HttpMiddleware, HttpRouter, HttpServerResponse } from 'effect/http';
@@ -314,6 +314,86 @@ describe('Commerce Storefront safe telemetry', () => {
       yield* Fiber.interrupt(fiber);
       expect(Exit.hasInterrupts(yield* Fiber.await(fiber))).toBe(true);
     }),
+  );
+});
+
+/** What a metric exporter would read, by metric: attributes and count only. */
+const metricSurface = Effect.gen(function* surface() {
+  return (yield* Metric.snapshot).map(({ attributes, id, state }) => ({
+    attributes: attributes ?? {},
+    count: Number('count' in state ? state.count : 0),
+    id,
+  }));
+});
+
+const observe = (outcomes: readonly ChannelRequestRecord['outcomeCode'][], routeKey = record.routeKey) =>
+  Effect.gen(function* observed() {
+    const logs = captureLogs();
+    for (const outcomeCode of outcomes) {
+      yield* recordChannelRequest({ ...record, outcomeCode, routeKey }).pipe(Effect.provide(logs.layer));
+    }
+    return yield* metricSurface;
+  }).pipe(Effect.provideService(Metric.MetricRegistry, new Map()));
+
+const byName = (left: readonly [string, string], right: readonly [string, string]) => left[0].localeCompare(right[0]);
+
+const countOf = (
+  metrics: readonly { readonly attributes: Record<string, string>; readonly count: number; readonly id: string }[],
+  id: string,
+  attributes: Record<string, string>,
+) =>
+  metrics.find(
+    (metric) =>
+      metric.id === id &&
+      JSON.stringify(Object.entries(metric.attributes).toSorted(byName)) ===
+        JSON.stringify(Object.entries(attributes).toSorted(byName)),
+  )?.count;
+
+describe('Commerce Storefront edge metrics', () => {
+  it.effect('counts requests per route, errors by outcome class, and limit reaches', () =>
+    Effect.gen(function* counted() {
+      const metrics = yield* observe([
+        'SUCCESS',
+        'PROFILE_ACCESS_DENIED',
+        'PROFILE_ACCESS_DENIED',
+        'REQUEST_LIMIT_EXCEEDED',
+        'ASSORTMENT_VERIFICATION_UNAVAILABLE',
+        'PARTIAL',
+      ]);
+      const route = { routeKey: 'retail-address-book.add' };
+      expect(countOf(metrics, 'ontos_storefront_requests_total', route)).toBe(6);
+      expect(countOf(metrics, 'ontos_storefront_errors_total', { ...route, outcomeClass: 'rejected' })).toBe(2);
+      expect(countOf(metrics, 'ontos_storefront_errors_total', { ...route, outcomeClass: 'owner_unavailable' })).toBe(
+        1,
+      );
+      expect(countOf(metrics, 'ontos_storefront_limit_reached_total', route)).toBe(1);
+      // A success and a partial answer are no error, and a limit is counted as its own rate.
+      expect(countOf(metrics, 'ontos_storefront_errors_total', { ...route, outcomeClass: 'success' })).toBeUndefined();
+      expect(countOf(metrics, 'ontos_storefront_errors_total', { ...route, outcomeClass: 'partial' })).toBeUndefined();
+      expect(countOf(metrics, 'ontos_storefront_errors_total', { ...route, outcomeClass: 'limit' })).toBeUndefined();
+    }),
+  );
+
+  it.effect('tags a metric by route key and outcome class only, never by an identifier of the request', () =>
+    Effect.gen(function* tagged() {
+      const metrics = yield* observe(['SUCCESS', 'INTERNAL_ERROR', 'REQUEST_LIMIT_EXCEEDED']);
+      const names = new Set(metrics.flatMap(({ attributes }) => Object.keys(attributes)));
+      expect([...names].toSorted((left, right) => left.localeCompare(right))).toEqual(['outcomeClass', 'routeKey']);
+      const exported = JSON.stringify(metrics);
+      for (const identifier of ['principal-1', 'revision-1', 'storefront-1', 'tenant-1', 'support-42']) {
+        expect(exported).not.toContain(identifier);
+      }
+    }),
+  );
+
+  it.effect('counts nothing for a record it rejects', () =>
+    Effect.gen(function* rejected() {
+      const logs = captureLogs();
+      yield* recordChannelRequest({ ...record, correlationId: 'person-secret\nforged line' }).pipe(
+        Effect.provide(logs.layer),
+      );
+      expect(yield* metricSurface).toEqual([]);
+    }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
   );
 });
 

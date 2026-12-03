@@ -1,5 +1,5 @@
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
-import { Deferred, Effect, Layer, Schema } from 'effect';
+import { Deferred, Effect, Layer, Metric, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { StorefrontRetailAddressBookAddResponseSchema } from '../../../../packages/commerce-storefront-api-contracts/src/retail-address-book.ts';
@@ -38,7 +38,9 @@ import {
   entriesOf,
   expectOwnersCalled,
   expectServedReads,
+  expectsPathIdentifierToBeCaught,
   keepsSecretsOutOfLogs,
+  keepsSecretsOutOfTelemetry,
   logOf,
   logsOf,
   makeLedger,
@@ -835,6 +837,9 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
                 logs,
                 logs.map(([source]) => source),
               );
+              // SEC-02: the span and metric surface of this process, and the control that the scan catches a path.
+              keepsSecretsOutOfTelemetry(ledger, JSON.stringify(yield* Metric.snapshot));
+              expectsPathIdentifierToBeCaught(ledger);
             }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
           ),
         ),

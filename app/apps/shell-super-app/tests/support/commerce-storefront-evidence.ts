@@ -1,5 +1,6 @@
 import { inspect } from 'node:util';
 
+import { leaksOfTelemetry } from '@app/core-runtime/testing/telemetry-surface-scan';
 import { Effect } from 'effect';
 import { expect } from 'effect-rstest';
 
@@ -180,6 +181,31 @@ export const keepsSecretsOutOfLogs = (
     expect(logOf(logs, source), source).toContain(
       source === 'commerce-storefront-api' ? edgeRequestRecord : 'Sent HTTP response',
     );
+  }
+};
+
+/**
+ * SEC-02: the span and metric surface a process exports, as an exporter would read it, repeats no value of the ledger
+ * (credentials, sessions, module keys, personal values, and the profile and Counterparty identifiers a URL path carries)
+ * and no signed token. The processes of the world export no span (the native tracer keeps none) and register no metric of
+ * their own; the Shell's metric registry runs in the suite's own process, so what it holds is scanned here, and the
+ * edge's own spans and metrics are scanned at its real HTTP boundary (`channel-boundary-limits.test.ts`).
+ */
+export const keepsSecretsOutOfTelemetry = (ledger: Ledger, surface: string) => {
+  expect(ledger.secrets.size).toBeGreaterThan(0);
+  expect(leaksOfTelemetry(ledger.secrets, new Map(), surface)).toStrictEqual([]);
+};
+
+/**
+ * The negative control of that scan: a server span that kept the URL path, as the platform's does without the edge's
+ * redaction, is caught by it for every identifier of the ledger named as a path identifier.
+ */
+export const expectsPathIdentifierToBeCaught = (ledger: Ledger) => {
+  const identifiers = [...ledger.secrets].filter(([, name]) => /\bid$/u.test(name));
+  expect(identifiers.length, 'a path identifier in the ledger').toBeGreaterThan(0);
+  for (const [value, name] of identifiers) {
+    const span = JSON.stringify({ attributes: { 'url.path': `/storefront/v1/retail-profiles/${value}/addresses` } });
+    expect(leaksOfTelemetry(ledger.secrets, new Map(), span)).toContain(`${name} in the telemetry`);
   }
 };
 
