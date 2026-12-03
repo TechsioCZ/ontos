@@ -467,7 +467,13 @@ it.live('serves only the visible Product to a Current OAuth storefront and reche
       });
       const ownerFacts = yield* prepareGovernedDiscovery(ingress, scope);
       yield* checkAssortmentDatabaseIsolation(ingress, legalEntityId);
-      yield* runSearchProjectionCycle(ingress.projectionWorker);
+      yield* runSearchProjectionCycle({
+        ...ingress.projectionWorker,
+        admin,
+        languageTag: ownerFacts.languageTag,
+        requestId: ownerFacts.requestId,
+        tenantId,
+      });
       const rawQuery = '  HoRNÍ   hrNeK  ';
       const search = (headers: Record<string, string>, requestedScope = scope) =>
         encodeJson({ payload: { languageTag: ownerFacts.languageTag, query: rawQuery }, scope: requestedScope }).pipe(
@@ -510,30 +516,113 @@ it.live('serves only the visible Product to a Current OAuth storefront and reche
         },
         state: 'products_only',
       });
-      const recorded = yield* admin<{ readonly count: number; readonly evidence: string }>`
+      const readAllowedEvents = admin<{ readonly count: number; readonly evidence: string }>`
         select result_count as count, to_jsonb(e)::text as evidence
         from core.data_access_events e where tenant_id = ${tenantId} and principal_id = ${principalId}
-          and serving_module_key = 'commerce.search' and outcome = 'allowed'`;
+          and serving_module_key = 'commerce.search' and outcome = 'allowed'
+        order by data_access_event_id`;
+      const recorded = yield* readAllowedEvents;
       expect(recorded.map(({ count }) => count)).toEqual([1]);
-      expect(recorded[0]?.evidence).not.toContain(rawQuery);
-      expect(recorded[0]?.evidence).not.toContain(ownerFacts.hidden.resourceId);
+      const allowedEventSnapshot = JSON.stringify(recorded);
+      expect(allowedEventSnapshot.includes(rawQuery), 'Allowed event disclosed the raw query').toBe(false);
+      expect(
+        allowedEventSnapshot.includes(ownerFacts.hidden.resourceId),
+        'Allowed event disclosed the hidden Product ID',
+      ).toBe(false);
       for (const diagnostic of ingress.ownerDiagnostics.values()) {
-        expect(yield* diagnostic).not.toContain(rawQuery);
+        expect((yield* diagnostic).includes(rawQuery), 'Owner diagnostics disclosed the raw query').toBe(false);
       }
-      expect((yield* search(bearer, { ...scope, storefrontAppId: 'other-acceptance-shop' })).status).toBe(403);
-      expect((yield* search(bearer, { ...scope, tenantId: randomUUID() })).status).toBe(403);
-      expect((yield* search(bearer, { ...scope, channel: 'B2B' })).status).toBe(403);
-      expect((yield* search({ cookie: Redacted.value(ownerFacts.session.cookie) })).status).toBe(401);
-      expect((yield* search({ authorization: `Bearer ${Redacted.value(ingress.legacyKey)}` })).status).toBe(401);
+
+      const assertDenied = Effect.fn('CommerceSearchStorefrontOAuth.assertDenied')(function* assertDenied(input: {
+        readonly response: Response;
+        readonly scenario: string;
+        readonly status: 401 | 403;
+      }) {
+        const { response, scenario, status } = input;
+        expect(response.status, scenario).toBe(status);
+        const body = yield* Effect.tryPromise(() => response.text()).pipe(Effect.option);
+        expect(Option.isSome(body), `${scenario}: denial body could not be read`).toBe(true);
+        if (Option.isSome(body)) {
+          const parsed = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json))(body.value);
+          const decoded = Option.match(parsed, { onNone: () => '', onSome: (json) => JSON.stringify(json) });
+          expect(
+            body.value.includes(rawQuery) || decoded.includes(rawQuery),
+            `${scenario}: denial disclosed the raw query`,
+          ).toBe(false);
+          expect(
+            body.value.includes(ownerFacts.hidden.resourceId) || decoded.includes(ownerFacts.hidden.resourceId),
+            `${scenario}: denial disclosed the hidden Product ID`,
+          ).toBe(false);
+        }
+        expect(
+          JSON.stringify(yield* readAllowedEvents) === allowedEventSnapshot,
+          `${scenario}: allowed events changed`,
+        ).toBe(true);
+      });
+      yield* assertDenied({
+        response: yield* search(bearer, { ...scope, storefrontAppId: 'other-acceptance-shop' }),
+        scenario: 'other storefront application',
+        status: 403,
+      });
+      yield* assertDenied({
+        response: yield* search(bearer, { ...scope, tenantId: randomUUID() }),
+        scenario: 'other tenant',
+        status: 403,
+      });
+      yield* assertDenied({
+        response: yield* search(bearer, { ...scope, channel: 'B2B' }),
+        scenario: 'other channel',
+        status: 403,
+      });
+      yield* assertDenied({
+        response: yield* search({ cookie: Redacted.value(ownerFacts.session.cookie) }),
+        scenario: 'cookie without bearer',
+        status: 401,
+      });
+      yield* assertDenied({
+        response: yield* search({ authorization: `Bearer ${Redacted.value(ingress.legacyKey)}` }),
+        scenario: 'legacy API key',
+        status: 401,
+      });
 
       yield* registry.configure('REVOKED', 1);
-      expect((yield* search(bearer)).status).toBe(403);
+      yield* assertDenied({ response: yield* search(bearer), scenario: 'revoked Registry binding', status: 403 });
+      const headers = new Headers(bearer);
+      const registryRevokedIntrospection = yield* Effect.tryPromise(() =>
+        realm.issuer.introspectStorefrontBearer({ headers }),
+      ).pipe(Effect.option);
       expect(
-        yield* Effect.tryPromise(() => realm.issuer.introspectStorefrontBearer({ headers: new Headers(bearer) })),
-      ).toEqual({ clientId: client.clientId });
+        Option.exists(registryRevokedIntrospection, (identity) => identity.clientId === client.clientId),
+        'Registry revocation must not disable the OAuth provider client',
+      ).toBe(true);
+
       expect((yield* manage({ clientId: client.clientId, command: 'disable' })).status).toBe(204);
-      expect(token.expires_at).toBeGreaterThan(Math.floor((yield* Clock.currentTimeMillis) / 1000));
-      expect((yield* search(bearer)).status).toBe(401);
+      const introspection = yield* Effect.tryPromise(() =>
+        realm.issuer.introspectStorefrontBearer({ asResponse: true, headers }),
+      ).pipe(Effect.option);
+      expect(
+        introspection.pipe(
+          Option.map((response) => response.status),
+          Option.getOrUndefined,
+        ),
+        'Native introspection of a disabled client bearer',
+      ).toBe(401);
+      const reissue = yield* realm.requestBearer(client.clientId, Redacted.make(client.clientSecret));
+      expect(reissue.status, 'Native token issuance for a disabled client').toBe(401);
+      const coreResolution = yield* resolveStorefrontOAuthClient(client.clientId).pipe(
+        Effect.provideService(CoreDatabase, realm.runtimeCore),
+        Effect.flip,
+        Effect.option,
+      );
+      expect(
+        Option.exists(coreResolution, Schema.is(PrincipalBindingInactiveError)),
+        'Core binding must independently reject the disabled client',
+      ).toBe(true);
+      yield* assertDenied({ response: yield* search(bearer), scenario: 'disabled OAuth client', status: 401 });
+      expect(
+        token.expires_at > Math.floor((yield* Clock.currentTimeMillis) / 1000),
+        'Disabled bearer must still be unexpired',
+      ).toBe(true);
     }),
   ).pipe(Effect.provide(policyFixtureServices)),
 );

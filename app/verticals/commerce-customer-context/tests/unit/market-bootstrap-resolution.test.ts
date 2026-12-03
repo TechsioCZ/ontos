@@ -40,7 +40,7 @@ import {
   EligibleMarketTuplesResponseSchema,
   ResolveCommerceMarketResponseSchema,
 } from '@app/commerce-market-catalog/api/client';
-import { CallUnavailableSchema, RequestExecutionSchema } from '@app/core-runtime/sdk';
+import { CallForbiddenSchema, CallUnavailableSchema, RequestExecutionSchema } from '@app/core-runtime/sdk';
 import type { CallOutcome } from '@app/core-runtime/sdk';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
 import { DateTime, Effect, Option, Schema } from 'effect';
@@ -744,12 +744,14 @@ const storefrontScopeForGuest = (revision = 'a'.repeat(64)) =>
 const guestHarness = (
   options: {
     readonly market?: 'FOREIGN_SELLER' | 'OUTAGE' | 'UNSUPPORTED_LANGUAGE';
-    readonly registry?: 'DISABLED' | 'STALE' | 'REVISED' | 'OUTAGE';
+    readonly registry?: 'DISABLED' | 'STALE' | 'OUTAGE';
+    readonly registryAfterMarket?: 'BINDING_REVOKED' | 'BINDING_UNAVAILABLE' | 'APPLICATION_REVISED';
     readonly registryRevision?: string;
     readonly sealed?: boolean;
   } = {},
 ) => {
   let registryObservations = 0;
+  let marketResolved = false;
   const marketTuple = {
     ...(options.market === 'FOREIGN_SELLER' ? secondTuple : firstTuple),
     channel: 'B2C' as const,
@@ -763,10 +765,18 @@ const guestHarness = (
         if (options.registry === 'OUTAGE') {
           return Effect.succeed(CallUnavailableSchema.make({ reason: 'Registry down', retryable: true }));
         }
+        const change = marketResolved ? options.registryAfterMarket : undefined;
+        if (change === 'BINDING_REVOKED') {
+          return Effect.succeed(CallForbiddenSchema.make({ reason: 'Storefront client binding revoked' }));
+        }
+        if (change === 'BINDING_UNAVAILABLE') {
+          return Effect.succeed({
+            _tag: 'Ok',
+            value: { ...input, outcome: 'UNAVAILABLE', reason: 'Binding authority unavailable', retryable: true },
+          });
+        }
         const ownerRevision =
-          options.registry === 'REVISED' && registryObservations === 2
-            ? 'registry:2'
-            : (options.registryRevision ?? 'registry:1');
+          change === 'APPLICATION_REVISED' ? 'registry:2' : (options.registryRevision ?? 'registry:1');
         let fact: CurrentStorefrontApplicationResponse;
         if (options.registry === 'DISABLED') {
           fact = {
@@ -798,6 +808,7 @@ const guestHarness = (
         }),
       resolveMarket: (input) => {
         marketInputs.push(input);
+        marketResolved = true;
         return options.market === 'OUTAGE'
           ? Effect.succeed(CallUnavailableSchema.make({ reason: 'Market down', retryable: true }))
           : Effect.succeed({ _tag: 'Ok', value: resolved(marketTuple, 'EXPLICIT', marketBoundary) });
@@ -910,7 +921,6 @@ describe('Public Guest storefront discovery', () => {
       for (const options of [
         { registry: 'DISABLED' },
         { registry: 'STALE' },
-        { registry: 'REVISED' },
         { market: 'FOREIGN_SELLER' },
         { market: 'UNSUPPORTED_LANGUAGE' },
       ] as const) {
@@ -922,6 +932,27 @@ describe('Public Guest storefront discovery', () => {
         const { context } = guestHarness(options);
         const answer = yield* runGuestStorefrontDiscoveryContext(guestRequest, context);
         expect(answer.result).toEqual({ outcome: 'UNAVAILABLE', retryable: true });
+      }
+    }),
+  );
+
+  it.effect('does not admit from stale Registry evidence after Market resolution', () =>
+    Effect.gen(function* rechecksRegistry() {
+      yield* TestClock.setTime(Date.parse(evaluatedAt));
+      const baseline = guestHarness();
+      const admitted = yield* runGuestStorefrontDiscoveryContext(guestRequest, baseline.context);
+      expect(admitted.result.outcome).toBe('ADMITTED');
+
+      for (const [registryAfterMarket, expected] of [
+        ['BINDING_REVOKED', { outcome: 'DENIED' }],
+        ['BINDING_UNAVAILABLE', { outcome: 'UNAVAILABLE', retryable: true }],
+        ['APPLICATION_REVISED', { outcome: 'DENIED' }],
+      ] as const) {
+        const fixture = guestHarness({ registryAfterMarket });
+        const answer = yield* runGuestStorefrontDiscoveryContext(guestRequest, fixture.context);
+        expect(fixture.marketInputs).toHaveLength(2);
+        expect(fixture.registryObservations()).toBe(2);
+        expect(answer.result).toEqual(expected);
       }
     }),
   );
