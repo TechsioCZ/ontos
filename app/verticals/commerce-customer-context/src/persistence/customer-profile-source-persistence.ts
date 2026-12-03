@@ -517,6 +517,10 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
     projectCurrentItem(item).pipe(
       Effect.mapError((failure) => (Schema.is(CustomerProfileSourceRefused)(failure) ? unavailable(failure) : failure)),
     );
+  const projectPageItems = (items: readonly CustomerProfileSourceItem[]) =>
+    items.length === 0
+      ? requireModuleOperation(requirements.privacy).pipe(Effect.mapError(unavailable), Effect.as([]))
+      : Effect.forEach(items, projectPageItem, { concurrency: 4 });
   const organizationRecoveryIdentity = Effect.fn('CustomerProfileSourceRead.organizationRecoveryIdentity')(
     function* organizationRecoveryIdentity() {
       const admitted = yield* readScopedAdmittedWorkload(
@@ -618,11 +622,7 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
       const page = yield* Schema.decodeUnknownEffect(CustomerProfileSourcePageResponseSchema, {
         onExcessProperty: 'error',
       })(row.result).pipe(Effect.mapError(unavailable));
-      const items =
-        page.items.length === 0
-          ? yield* requireModuleOperation(requirements.privacy).pipe(Effect.mapError(unavailable), Effect.as([]))
-          : yield* Effect.forEach(page.items, projectPageItem, { concurrency: 1 });
-      return { ...page, items };
+      return { ...page, items: yield* projectPageItems(page.items) };
     }),
     readParties: Effect.fn('CustomerProfileSourceRead.readParties')(function* readParties(
       input: CustomerProfileSourcePartiesRequest,
@@ -682,11 +682,7 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
           ABSENT: (value) =>
             requireModuleOperation(requirements.privacy).pipe(Effect.mapError(unavailable), Effect.as(value)),
           CURRENT: (value) => customerProfileSourceCurrentResult(projectCurrentItem(value.item)),
-          PAGE: (value) =>
-            (value.items.length === 0
-              ? requireModuleOperation(requirements.privacy).pipe(Effect.mapError(unavailable), Effect.as([]))
-              : Effect.forEach(value.items, projectPageItem, { concurrency: 1 })
-            ).pipe(Effect.map((items) => ({ ...value, items }))),
+          PAGE: (value) => projectPageItems(value.items).pipe(Effect.map((items) => ({ ...value, items }))),
           RECEIPT: Effect.fn('CustomerProfileSourceRead.recover')(function* checkReceipt({
             current,
             receipt,
