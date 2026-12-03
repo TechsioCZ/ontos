@@ -238,6 +238,8 @@ import { GatewayPrincipalVerifierLive } from '@app/gateway-principal-verifier/se
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { FetchHttpClient } from 'effect/http';
 
+import { ChannelServerSpanLive } from './ingress/request-identity-seam.ts';
+
 `;
 
 export const channelGatewayHostComposition = `const compositionSourceLive = ActiveApplicationCompositionSourceLive.pipe(

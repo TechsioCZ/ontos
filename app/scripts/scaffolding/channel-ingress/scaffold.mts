@@ -192,6 +192,8 @@ const withoutBatching = (source: string): string => {
         '      Layer.provide(',
         `        ${handlers.replaceAll('\n', '\n    ')},`,
         '      ),',
+        "      // The platform's server span carries the URL path, which holds identifiers: it stays off for the published routes.",
+        '      Layer.merge(ChannelServerSpanLive),',
         '    ),',
         '  });\n',
       ].join('\n'),

@@ -70,7 +70,7 @@ const pristineRuntime = (source: string) =>
     .replace(channelGatewayHostImports, '')
     .replace(channelGatewayHostComposition, '')
     .replace(
-      /defineEffectBff\(\{\n {4}api: (?<api>\w+),[\s\S]*?Layer\.provide\(\n {8}(?<handlers>[\s\S]*?),\n {6}\),\n {4}\),\n {2}\}\);/u,
+      /defineEffectBff\(\{\n {4}api: (?<api>\w+),[\s\S]*?Layer\.provide\(\n {8}(?<handlers>[\s\S]*?),\n {6}\),\n {6}\/\/[^\n]*\n {6}Layer\.merge\(ChannelServerSpanLive\),\n {4}\),\n {2}\}\);/u,
       (_match, api: string, handlers: string) =>
         `assembleEffectBffRuntime({\n    api: ${api},\n    handlers: ${handlers.replaceAll('\n    ', '\n')},\n  });`,
     )
