@@ -47,7 +47,7 @@ describe('Anonymous Product projection', () => {
       name: 'Židle',
       productId: shown,
       translationStatus: 'PRESENT',
-      variants: [{ unitId, variantId }, { variantId: untranslated }],
+      variants: [{ name: 'Dub', unitId, unitLabel: 'ks', variantId }, { variantId: untranslated }],
     });
     expect(projectProductDetail(view)).toStrictEqual({
       channel: 'B2C',
@@ -56,7 +56,34 @@ describe('Anonymous Product projection', () => {
       name: 'Židle',
       notices: [],
       productId: shown,
-      variants: [{ unitId, variantId }, { variantId: untranslated }],
+      provenance: {
+        product: 'commerce.catalog.api.customer-product-detail',
+        visibility: 'commerce.assortment.api.storefront-product-visibility',
+      },
+      variants: [{ name: 'Dub', unitId, unitLabel: 'ks', variantId }, { variantId: untranslated }],
+      visibilityContext: 'PUBLIC',
+    });
+  });
+
+  it('answers a Product with no recorded Variant as an empty list, not as an outage', () => {
+    const view = Schema.decodeUnknownSync(CustomerProductDetailResponseSchema)({
+      locale: 'cs-CZ',
+      name: 'Židle',
+      productId: shown,
+      translationStatus: 'PRESENT',
+      variants: [],
+    });
+    expect(projectProductDetail(view)).toStrictEqual({
+      channel: 'B2C',
+      locale: 'cs-CZ',
+      name: 'Židle',
+      notices: [],
+      productId: shown,
+      provenance: {
+        product: 'commerce.catalog.api.customer-product-detail',
+        visibility: 'commerce.assortment.api.storefront-product-visibility',
+      },
+      variants: [],
       visibilityContext: 'PUBLIC',
     });
   });

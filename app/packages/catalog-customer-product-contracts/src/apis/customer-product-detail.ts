@@ -23,12 +23,21 @@ export type CustomerProductDetailRequest = typeof CustomerProductDetailRequestSc
 export const CUSTOMER_PRODUCT_VARIANT_MAXIMUM = 200;
 
 /**
- * Every ACTIVE Variant whose recorded combination Catalog verifies Current. A listed Variant is not a purchase-ready
- * Catalog Selection. `unitId` is the ACTIVE Unit the Variant's own quantity is stated in; absent, none is Current.
+ * Every ACTIVE Variant whose recorded combination Catalog verifies Current; none when Catalog verifies that no
+ * combination is recorded. A listed Variant is not a purchase-ready Catalog Selection. `unitId` is the ACTIVE Unit the
+ * Variant's own quantity is stated in, and `unitLabel` that Unit's own label; absent, none is Current. `name` is the
+ * Variant's Catalog name in exactly the requested locale, absent when it has none there, and never another language's.
  */
 const customerProductVariantsSchema = Schema.Array(
-  Schema.Struct({ unitId: Schema.optionalKey(CustomerUnitIdSchema), variantId: CustomerVariantIdSchema }),
-).check(Schema.isMinLength(1), Schema.isMaxLength(CUSTOMER_PRODUCT_VARIANT_MAXIMUM));
+  Schema.Struct({
+    name: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240), Schema.isTrimmed())),
+    unitId: Schema.optionalKey(CustomerUnitIdSchema),
+    unitLabel: Schema.optionalKey(
+      Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240), Schema.isTrimmed()),
+    ),
+    variantId: CustomerVariantIdSchema,
+  }),
+).check(Schema.isMaxLength(CUSTOMER_PRODUCT_VARIANT_MAXIMUM));
 
 /**
  * One Catalog-ready ACTIVE Product. An absent, inactive or not Catalog-ready Product answers the same not-found

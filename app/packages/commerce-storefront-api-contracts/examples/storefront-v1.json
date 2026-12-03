@@ -171,12 +171,47 @@
                 }
               ],
               "productId": "11111111-1111-4111-8111-111111111111",
+              "provenance": {
+                "product": "commerce.catalog.api.customer-product-detail",
+                "visibility": "commerce.assortment.api.storefront-product-visibility"
+              },
               "variants": [
                 {
                   "variantId": "22222222-2222-4222-8222-222222222222",
-                  "unitId": "33333333-3333-4333-8333-333333333333"
+                  "name": "Velká",
+                  "unitId": "33333333-3333-4333-8333-333333333333",
+                  "unitLabel": "ks"
                 }
               ],
+              "visibilityContext": "PUBLIC"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/products/11111111-1111-4111-8111-111111111111",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "locale": "cs-CZ"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "channel": "B2C",
+              "locale": "cs-CZ",
+              "name": "Ukázkový produkt",
+              "notices": [],
+              "productId": "11111111-1111-4111-8111-111111111111",
+              "provenance": {
+                "product": "commerce.catalog.api.customer-product-detail",
+                "visibility": "commerce.assortment.api.storefront-product-visibility"
+              },
+              "variants": [],
               "visibilityContext": "PUBLIC"
             }
           }
@@ -227,10 +262,16 @@
                 }
               ],
               "productId": "11111111-1111-4111-8111-111111111111",
+              "provenance": {
+                "product": "commerce.catalog.api.customer-product-detail",
+                "visibility": "commerce.assortment.api.storefront-product-visibility"
+              },
               "variants": [
                 {
                   "variantId": "22222222-2222-4222-8222-222222222222",
-                  "unitId": "33333333-3333-4333-8333-333333333333"
+                  "name": "Velká",
+                  "unitId": "33333333-3333-4333-8333-333333333333",
+                  "unitLabel": "ks"
                 }
               ],
               "visibilityContext": "PUBLIC",
@@ -283,10 +324,17 @@
                 }
               ],
               "productId": "11111111-1111-4111-8111-111111111111",
+              "provenance": {
+                "price": "commerce.pricing.api.current-pricing-decision",
+                "product": "commerce.catalog.api.customer-product-detail",
+                "visibility": "commerce.assortment.api.storefront-product-visibility"
+              },
               "variants": [
                 {
                   "variantId": "22222222-2222-4222-8222-222222222222",
-                  "unitId": "33333333-3333-4333-8333-333333333333"
+                  "name": "Velká",
+                  "unitId": "33333333-3333-4333-8333-333333333333",
+                  "unitLabel": "ks"
                 }
               ],
               "visibilityContext": "PUBLIC",
@@ -2068,6 +2116,10 @@
                 "taxBasis": "PRE_TAX"
               },
               "productId": "11111111-1111-4111-8111-111111111111",
+              "provenance": {
+                "price": "commerce.pricing.api.current-pricing-decision",
+                "visibility": "commerce.assortment.api.storefront-product-visibility"
+              },
               "profileId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
               "visibilityContext": "PUBLIC"
             }
@@ -2109,6 +2161,9 @@
                 "outcome": "INDETERMINATE"
               },
               "productId": "11111111-1111-4111-8111-111111111111",
+              "provenance": {
+                "visibility": "commerce.assortment.api.storefront-product-visibility"
+              },
               "profileId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
               "visibilityContext": "PUBLIC"
             }
@@ -2150,6 +2205,10 @@
                 "outcome": "STALE"
               },
               "productId": "11111111-1111-4111-8111-111111111111",
+              "provenance": {
+                "price": "commerce.pricing.api.current-pricing-decision",
+                "visibility": "commerce.assortment.api.storefront-product-visibility"
+              },
               "profileId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
               "visibilityContext": "PUBLIC"
             }

@@ -277,6 +277,32 @@ describe('Pricing Current Decision public contract', () => {
     expect(JSON.stringify(projected)).not.toContain(canonical.candidateRef);
   });
 
+  it('states the instant Pricing decided on a resolved answer only, and only when Pricing supplies it', () => {
+    const canonical = Schema.decodeSync(PricingCommercialTotalSafeProjectionSchema)({
+      candidateRef: 'private-candidate:41',
+      currencyCode: 'CZK',
+      lines: [{ occurrenceId: 'purchase-occurrence-1', publishedLineValue: { amount: '19.99', currencyCode: 'CZK' } }],
+      monetaryBoundary: 'PRE_TAX',
+      pricingNetCommercialTotal: { amount: '19.99', currencyCode: 'CZK' },
+    });
+    const decidedAt = '2026-12-01T08:00:01.250Z';
+    const stated = projectCurrentPricingDecisionResponse(canonical, decidedAt);
+    expect(stated).toEqual({ ...resolvedResponse, evaluatedAt: decidedAt });
+    expect(Schema.is(CurrentPricingDecisionResponseSchema)(stated)).toBe(true);
+    expect(projectCurrentPricingDecisionResponse(canonical)).not.toHaveProperty('evaluatedAt');
+    expect(Schema.is(CurrentPricingDecisionResponseSchema)({ ...resolvedResponse, evaluatedAt: 'yesterday' })).toBe(
+      false,
+    );
+    expect(
+      Schema.decodeUnknownSync(CurrentPricingDecisionResponseSchema)({
+        ...responseBase,
+        evaluatedAt: decidedAt,
+        outcome: 'NO_APPLICABLE_PRICE',
+        retryable: false,
+      }),
+    ).not.toHaveProperty('evaluatedAt');
+  });
+
   it('projects an internal failure without leaking its candidate ref, evidence, or diagnostics', () => {
     const internal = {
       candidate: { candidateRef: 'candidate:41', occurrenceIds: ['purchase-occurrence-1'] },

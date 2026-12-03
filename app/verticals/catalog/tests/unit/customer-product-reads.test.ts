@@ -78,7 +78,9 @@ const catalog = (options: {
           ? { locale, name: `Produkt ${productId}`, productId, translationStatus: 'PRESENT' }
           : { locale, productId, translationStatus: 'MISSING_TRANSLATION' },
       ),
-    variantUnitIds: () => Effect.succeed(new Map([[smallVariant, unit]])),
+    variantFacts: (_productId, _variantIds, locale) =>
+      Effect.succeed(locale === 'cs' ? new Map([[smallVariant, { name: 'Malá' }]]) : new Map()),
+    variantUnits: () => Effect.succeed(new Map([[smallVariant, { label: 'ks', unitId: unit }]])),
   };
   return { examined, services };
 };
@@ -148,7 +150,24 @@ describe('customer Product detail', () => {
         name: `Produkt ${first}`,
         productId: first,
         translationStatus: 'PRESENT',
-        variants: [{ unitId: unit, variantId: smallVariant }, { variantId: largeVariant }],
+        variants: [
+          { name: 'Malá', unitId: unit, unitLabel: 'ks', variantId: smallVariant },
+          { variantId: largeVariant },
+        ],
+      });
+      // No translation of a Variant name in the locale asked: the fact is absent, never another language's.
+      expect(yield* readCustomerProductDetail({ locale: 'en', productId: first }, services)).toMatchObject({
+        variants: [{ unitLabel: 'ks', variantId: smallVariant }, { variantId: largeVariant }],
+      });
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
+  it.effect('answers a ready Product with no recorded combination with an empty list of Variants', () =>
+    Effect.gen(function* noRecordedVariants() {
+      const { services } = catalog({ products: [first], variants: Effect.succeed([]) });
+      expect(yield* readCustomerProductDetail({ locale: 'cs', productId: first }, services)).toMatchObject({
+        productId: first,
+        variants: [],
       });
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
@@ -169,7 +188,6 @@ describe('customer Product detail', () => {
       for (const options of [
         { products: [first], unverifiable: [first] },
         { products: [first], variants: Effect.fail(outage) },
-        { products: [first], variants: Effect.succeed([]) },
       ]) {
         const failure = yield* readCustomerProductDetail(
           { locale: 'cs', productId: first },

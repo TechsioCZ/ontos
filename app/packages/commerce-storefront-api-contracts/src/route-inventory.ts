@@ -410,6 +410,7 @@ const publishedInventory = {
         'notices',
         'price',
         'productId',
+        'provenance',
         'variants',
         'visibilityContext',
       ],
@@ -736,7 +737,7 @@ const publishedInventory = {
         'The signed-in Retail customer’s own display price of one exact purchase, only for a Product the public visibility context shows. A customer with an assigned price group has no amount, never a general price. No B2B price is published.',
       requestFields: ['locale', 'marketId', 'productId', 'profileId', 'quantity', 'unitId', 'variantId'],
       requestHeaders: customerRequestHeaders,
-      responseFields: ['channel', 'notices', 'price', 'productId', 'profileId', 'visibilityContext'],
+      responseFields: ['channel', 'notices', 'price', 'productId', 'profileId', 'provenance', 'visibilityContext'],
       routeKey: 'retail-product-price.read',
     },
     paymentTermsRead({

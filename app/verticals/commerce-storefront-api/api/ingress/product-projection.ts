@@ -7,6 +7,7 @@ import type { CustomerProductSummary } from '@app/catalog-customer-product-contr
 import type { AvailabilityConsumerResponse } from '@app/availability-contracts/current-availability-values';
 import { Option } from 'effect';
 import { storefrontNotice } from '@app/commerce-storefront-api-contracts';
+import { STOREFRONT_OWNER_CAPABILITIES } from '@app/commerce-storefront-api-contracts/provenance';
 import { mapAvailabilityDecision } from './owner-outcome-mapping.ts';
 import type { PricedPurchase } from './product-price.ts';
 import type {
@@ -97,23 +98,39 @@ const availabilityNotices = {
 export const withProductAvailability = (
   product: StorefrontProductsDetailResponse,
   availability: StorefrontProductAvailability,
-): StorefrontProductsDetailResponse => ({
-  ...product,
-  availability,
-  notices: [...product.notices, ...availabilityNotices[availability.outcome]],
-});
+): StorefrontProductsDetailResponse => {
+  const answered = {
+    ...product,
+    availability,
+    notices: [...product.notices, ...availabilityNotices[availability.outcome]],
+  };
+  // Only a conclusion Availability's own decision states is its answer; an unverified one supplies no value.
+  return availability.evaluatedAt === undefined || availability.outcome === 'INDETERMINATE'
+    ? answered
+    : { ...answered, provenance: { ...product.provenance, availability: STOREFRONT_OWNER_CAPABILITIES.availability } };
+};
 
 /** The display price of the asked purchase beside the Product; without an amount its notice says why. */
 export const withProductPrice = (
   product: StorefrontProductsDetailResponse,
-  { notices, price }: Pick<PricedPurchase, 'notices' | 'price'>,
-): StorefrontProductsDetailResponse => ({ ...product, notices: [...product.notices, ...notices], price });
+  { notices, price, suppliedBy }: PricedPurchase,
+): StorefrontProductsDetailResponse => {
+  const priced = { ...product, notices: [...product.notices, ...notices], price };
+  return suppliedBy === undefined ? priced : { ...priced, provenance: { ...product.provenance, price: suppliedBy } };
+};
 
 export const projectProductDetail = (view: CustomerProductDetailResponse): StorefrontProductsDetailResponse => ({
   ...projectProduct(view),
   channel: 'B2C',
-  variants: view.variants.map(({ unitId, variantId }) =>
-    unitId === undefined ? { variantId } : { unitId, variantId },
-  ),
+  provenance: {
+    product: STOREFRONT_OWNER_CAPABILITIES.product,
+    visibility: STOREFRONT_OWNER_CAPABILITIES.visibility,
+  },
+  variants: view.variants.map(({ name, unitId, unitLabel, variantId }) => {
+    const listed = { variantId };
+    const named = name === undefined ? listed : { ...listed, name };
+    const unit = unitId === undefined ? named : { ...named, unitId };
+    return unitLabel === undefined ? unit : { ...unit, unitLabel };
+  }),
   visibilityContext: 'PUBLIC',
 });

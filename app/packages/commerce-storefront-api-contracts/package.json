@@ -24,6 +24,7 @@
     "./me": "./src/me.ts",
     "./products": "./src/products.ts",
     "./price": "./src/price.ts",
+    "./provenance": "./src/provenance.ts",
     "./counterparty-profile": "./src/counterparty-profile.ts",
     "./counterparty-address-book": "./src/counterparty-address-book.ts",
     "./counterparty-access": "./src/counterparty-access.ts",

@@ -3,12 +3,18 @@ import type { StorefrontOwnerDelegation } from '@app/commerce-storefront-api-con
 import type { StorefrontProblem, StorefrontProblemCause } from '@app/commerce-storefront-api-contracts/problems';
 import { IssuedPurchasingContextViewSchema } from '@app/commerce-customer-context-contracts/purchasing-context';
 import { StorefrontPriceSchema } from '@app/commerce-storefront-api-contracts/price';
+import { STOREFRONT_OWNER_CAPABILITIES } from '@app/commerce-storefront-api-contracts/provenance';
 import { CurrentPricingDecisionResponseSchema } from '@app/pricing-contracts/current-pricing-decision';
 import { Clock, Context, Effect, Option, Redacted, Ref, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { ChannelRequestState } from '../../api/ingress/channel-gateway.ts';
-import { projectPricingDecision, readOptionalPrice, readStandalonePrice } from '../../api/ingress/product-price.ts';
+import {
+  classifyQuantityPreparation,
+  projectPricingDecision,
+  readOptionalPrice,
+  readStandalonePrice,
+} from '../../api/ingress/product-price.ts';
 import type { ChannelRequestRecord, OwnerTrail } from '../../api/ingress/channel-telemetry.ts';
 import type { ExactPurchase, IssuedPriceContext } from '../../api/ingress/product-price.ts';
 
@@ -25,19 +31,25 @@ const decided = (outcome: string, retryable = false) =>
     projectionVersion: 'CURRENT_PRICING_DECISION_CUSTOMER_V1',
     retryable,
   });
+const resolvedWire = (occurrenceId: string) => ({
+  candidate: { occurrenceIds: [occurrenceId] },
+  outcome: 'PRICE_RESOLVED',
+  projectionVersion: 'CURRENT_PRICING_DECISION_CUSTOMER_V1',
+  result: {
+    currencyCode: 'CZK',
+    lines: [{ occurrenceId, publishedPreTaxAmount: { amount: '200', currencyCode: 'CZK' } }],
+    monetaryBoundary: 'PRE_TAX',
+    total: { amount: '200', currencyCode: 'CZK' },
+    totalMethod: 'EXACT_SUM_OF_ROUNDED_LINES',
+  },
+  retryable: false,
+});
 const resolved = (occurrenceId = 'storefront-display') =>
+  Schema.decodeUnknownSync(CurrentPricingDecisionResponseSchema)(resolvedWire(occurrenceId));
+const resolvedAt = (decidedAt: string) =>
   Schema.decodeUnknownSync(CurrentPricingDecisionResponseSchema)({
-    candidate: { occurrenceIds: [occurrenceId] },
-    outcome: 'PRICE_RESOLVED',
-    projectionVersion: 'CURRENT_PRICING_DECISION_CUSTOMER_V1',
-    result: {
-      currencyCode: 'CZK',
-      lines: [{ occurrenceId, publishedPreTaxAmount: { amount: '200', currencyCode: 'CZK' } }],
-      monetaryBoundary: 'PRE_TAX',
-      total: { amount: '200', currencyCode: 'CZK' },
-      totalMethod: 'EXACT_SUM_OF_ROUNDED_LINES',
-    },
-    retryable: false,
+    ...resolvedWire('storefront-display'),
+    evaluatedAt: decidedAt,
   });
 
 describe('Pricing outcome on the public price', () => {
@@ -55,6 +67,8 @@ describe('Pricing outcome on the public price', () => {
       expect(answer.price).toStrictEqual({ authority: 'DISPLAY_ONLY', outcome, quantity: '2', unitId, variantId });
       expect(answer.notices).toStrictEqual([storefrontNotice(notice)]);
       expect(Schema.is(StorefrontPriceSchema)(answer.price)).toBe(true);
+      // Pricing's own "cannot be verified now" supplies no value; every other outcome it states is its answer.
+      expect(answer.suppliedBy).toBe(outcome === 'INDETERMINATE' ? undefined : STOREFRONT_OWNER_CAPABILITIES.price);
     });
   }
 
@@ -66,11 +80,41 @@ describe('Pricing outcome on the public price', () => {
       outcome: 'PRICED',
       taxBasis: 'PRE_TAX',
     });
+    // Pricing's own instant wins; without one the operation time Pricing was asked to decide at stays.
+    const decidedAt = '2026-12-01T08:00:01.250Z';
+    expect(projectPricingDecision(purchase, evaluatedAt, resolvedAt(decidedAt)).price).toMatchObject({
+      evaluatedAt: decidedAt,
+      outcome: 'PRICED',
+    });
+    expect(projectPricingDecision(purchase, evaluatedAt, resolved()).suppliedBy).toBe(
+      STOREFRONT_OWNER_CAPABILITIES.price,
+    );
     expect(projectPricingDecision(purchase, evaluatedAt, resolved('another-line'))).toStrictEqual({
       notices: [storefrontNotice('PRICE_TEMPORARILY_UNAVAILABLE')],
       price: { authority: 'DISPLAY_ONLY', outcome: 'INDETERMINATE', quantity: '2', unitId, variantId },
     });
   });
+});
+
+describe('Catalog quantity preparation for the price', () => {
+  it.effect('is no price, not a retry hint, for a quantity Catalog finds invalid', () =>
+    Effect.gen(function* invalid() {
+      const classified = yield* classifyQuantityPreparation(
+        { reason: 'Quantity is not a step', status: 'INVALID' },
+        purchase,
+      );
+      expect(classified).toStrictEqual({ status: 'UNPRICEABLE' });
+    }),
+  );
+
+  for (const status of ['UNVERIFIABLE', 'STALE'] as const) {
+    it.effect(`stays unverified, which a later read may settle, when Catalog says ${status}`, () =>
+      Effect.gen(function* unverifiedQuantity() {
+        const classified = yield* classifyQuantityPreparation({ reason: 'Catalog cannot say now', status }, purchase);
+        expect(classified).toStrictEqual({ status: 'UNVERIFIED' });
+      }),
+    );
+  }
 });
 
 const guestContext = Schema.decodeUnknownSync(IssuedPurchasingContextViewSchema)({

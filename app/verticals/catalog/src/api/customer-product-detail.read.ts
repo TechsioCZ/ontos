@@ -48,15 +48,23 @@ export const readCustomerProductDetail = Effect.fn('CustomerProductDetailRead.re
     }
     const summary = yield* services.summary(input.productId, input.locale).pipe(Effect.mapError(unavailable));
     const variantIds = yield* services.recordedVariantIds(input.productId).pipe(Effect.mapError(unavailable));
+    // A verified Current absence of recorded combinations is an answer; an unverifiable read has already failed above.
     if (variantIds.length === 0) {
-      return yield* unavailable('A Catalog-ready Product has no recorded Variant');
+      return { ...summary, variants: [] };
     }
-    const unitIds = yield* services.variantUnitIds(variantIds).pipe(Effect.mapError(unavailable));
+    // One transaction connection: the reads stay sequential.
+    const [units, facts] = yield* Effect.all(
+      [services.variantUnits(variantIds), services.variantFacts(input.productId, variantIds, input.locale)],
+      { concurrency: 1 },
+    ).pipe(Effect.mapError(unavailable));
     return {
       ...summary,
       variants: variantIds.toSorted().map((variantId) => {
-        const unitId = unitIds.get(variantId);
-        return unitId === undefined ? { variantId } : { unitId, variantId };
+        const unit = units.get(variantId);
+        const name = facts.get(variantId)?.name;
+        const listed = { variantId };
+        const named = name === undefined ? listed : { ...listed, name };
+        return unit === undefined ? named : { ...named, unitId: unit.unitId, unitLabel: unit.label };
       }),
     };
   },

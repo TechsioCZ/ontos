@@ -569,8 +569,10 @@ is refused); customer-specific Assortment is not published in v1.
 _Implemented_ (`api/ingress/products-ingress.ts`, `B2C` only, route keys `products.list` and
 `products.detail`). Both answer with the storefront token alone: no Account, login, Guest session or
 cookie, and none is created. Responses carry allowlisted identity, `name`, `description`, locale,
-notices and, on detail, the identifiers of the recorded active Variants, each with the `unitId` its
-quantity is stated in (absent where Catalog holds no Current one). They carry no content, the list
+notices and, on detail, the recorded active Variants (an empty list for a Product with none), each
+with its identifier, the `unitId` its quantity is stated in and that Unit's `unitLabel`, and its `name`
+in exactly the requested locale. Each of the last three is absent where Catalog holds none (no other
+language is substituted). They carry no content, the list
 carries no price, and only a detail that asks about an exact purchase carries
 [availability](#availability-on-product-detail) and a [display price](#price). A missing translation is
 the `PRODUCT_TRANSLATION_MISSING` notice; no other language is substituted.
@@ -596,6 +598,15 @@ the `PRODUCT_TRANSLATION_MISSING` notice; no other language is substituted.
   no candidate, so a refused Market or missing visibility configuration never depends on the page's
   content. All candidate pages of one request must be decided for one Market. A candidate id never
   leaves the edge unless it is listed.
+- **Provenance (#1421: which owner supplied a value).** Product detail and the Retail price answer carry
+  a `provenance` member: per component, the owner operation whose answer the value is, as in the route
+  inventory's `ownerOperations`. `product` is Catalog's `customer-product-detail` (the Product and Variant
+  facts), `visibility` Assortment's `storefront-product-visibility`, `availability` Availability's
+  `current-availability` and `price` Pricing's `current-pricing-decision`, or Catalog's
+  `quantity-preparation` when Catalog found the asked quantity unpriceable. `availability` and `price` are
+  named only when an owner stated a value: an unverified (`INDETERMINATE`) component has no entry, so an
+  entry is never a claim about a default of the edge. Shape and meaning are the edge's own smallest
+  reading of #1421; the issues define no shape.
 - **Detail**: Assortment first (`storefront-product-visibility`), Catalog only for a disclosable
   Product. A hidden, absent, draft or retired Product answers the same 404
   `PRODUCT_NOT_FOUND_OR_VISIBLE`.
@@ -897,22 +908,24 @@ customer is therefore never priced for a Product the storefront shows nobody
 }
 ```
 
-The decision is asked for the instant Catalog assessed the quantity, within the context's validity, and
-`evaluatedAt` is that instant. Pricing compares it with the instants its owners observe their facts, so
+The decision is asked for the instant Catalog assessed the quantity, within the context's validity.
+`evaluatedAt` is the instant Pricing states it decided (its final evidence validation, an additive optional
+field of its customer answer); an answer of a Pricing build that states none keeps the instant the decision
+was asked for. Pricing compares that asked instant with the instants its owners observe their facts, so
 it answers `INDETERMINATE` while the clocks of the services and their databases disagree by more than
 the time between those observations: keep them synchronised.
 
 `amount` is the total of the asked quantity before Tax. Without `PRICED` there is no amount, currency
 or time, never zero, an estimate or another subject's price.
 
-| Pricing answer                                                    | `outcome`       | Notice                          |
-| ----------------------------------------------------------------- | --------------- | ------------------------------- |
-| `PRICE_RESOLVED`                                                  | `PRICED`        | none                            |
-| `NO_APPLICABLE_PRICE`                                             | `NO_PRICE`      | `PRICE_NOT_APPLICABLE`          |
-| `PRICING_CONFIGURATION_ERROR`                                     | `INDETERMINATE` | `PRICE_CONFIGURATION_ERROR`     |
-| `PRICING_CONFLICT`, or Catalog cannot state the asked quantity    | `INDETERMINATE` | `PRICE_CONTEXT_CONFLICT`        |
-| `PRICING_STALE`                                                   | `INDETERMINATE` | `PRICE_STALE`                   |
-| `PRICING_INDETERMINATE`, no context, no answer, refusal or outage | `INDETERMINATE` | `PRICE_TEMPORARILY_UNAVAILABLE` |
+| Pricing answer                                                                                                                         | `outcome`             | Notice                          |
+| -------------------------------------------------------------------------------------------------------------------------------------- | --------------------- | ------------------------------- |
+| `PRICE_RESOLVED`                                                                                                                       | `PRICED`              | none                            |
+| `NO_APPLICABLE_PRICE`, or Catalog cannot price the asked quantity                                                                      | `NO_PRICE`            | `PRICE_NOT_APPLICABLE`          |
+| `PRICING_CONFIGURATION_ERROR`                                                                                                          | `CONFIGURATION_ERROR` | `PRICE_CONFIGURATION_ERROR`     |
+| `PRICING_CONFLICT`                                                                                                                     | `CONFLICT`            | `PRICE_CONTEXT_CONFLICT`        |
+| `PRICING_STALE`                                                                                                                        | `STALE`               | `PRICE_STALE`                   |
+| `PRICING_INDETERMINATE`, no context, no answer, refusal or outage, or Catalog cannot verify the quantity now (`UNVERIFIABLE`, `STALE`) | `INDETERMINATE`       | `PRICE_TEMPORARILY_UNAVAILABLE` |
 
 The price gets three quarters of the route deadline and its failure never fails the answer. The
 signed-in route refuses, instead of answering without an amount: a profile that is not the customer's

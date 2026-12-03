@@ -119,7 +119,16 @@ describe('customer Product contracts', () => {
 
       expect(yield* acceptsDetail({ ...translated, variants: [{ variantId }] })).toBe(true);
       expect(yield* acceptsDetail({ ...untranslated, variants: [{ variantId }] })).toBe(true);
-      expect(yield* acceptsDetail({ ...translated, variants: [] })).toBe(false);
+      // A Product whose recorded combinations Catalog verifies as none is a defined answer, not an outage.
+      expect(yield* acceptsDetail({ ...translated, variants: [] })).toBe(true);
+      expect(
+        yield* acceptsDetail({
+          ...translated,
+          variants: [{ name: 'Velká', unitId: variantId, unitLabel: 'ks', variantId }],
+        }),
+      ).toBe(true);
+      expect(yield* acceptsDetail({ ...translated, variants: [{ name: '', variantId }] })).toBe(false);
+      expect(yield* acceptsDetail({ ...translated, variants: [{ sku: 'SKU-1', variantId }] })).toBe(false);
       const listed = (count: number) => Array.from({ length: count }, () => ({ variantId }));
       expect(yield* acceptsDetail({ ...translated, variants: listed(CUSTOMER_PRODUCT_VARIANT_MAXIMUM) })).toBe(true);
       expect(yield* acceptsDetail({ ...translated, variants: listed(CUSTOMER_PRODUCT_VARIANT_MAXIMUM + 1) })).toBe(
