@@ -113,7 +113,7 @@ export const rebuildProductTitleProjectionAction = defineAction(
     entrypoint: defineTenantModuleEntrypoint({
       access: 'write',
       authorization: { kind: 'protected' },
-      entrypointKey: rebuildProductTitleProjectionActionKey,
+      entrypointKey: 'commerce.search.rebuild-product-title-projection',
       moduleKey: 'commerce.search',
       role: 'action',
     }),
