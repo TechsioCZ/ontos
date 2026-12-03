@@ -1,6 +1,6 @@
 import type { StoreCurrency } from "@/lib/format";
 import type { ProductStockStatus, StockBelowPackage } from "@/lib/product-stock";
-import type { OrderQuantityMode } from "@app/merchandise/domain/merchandise-model";
+import type { OrderQuantityMode, ProfileCutting } from "@app/merchandise/domain/merchandise-model";
 
 export interface CatalogCategory {
   id: string;
@@ -31,6 +31,7 @@ export interface CatalogCustomerPrice {
 }
 
 export interface CatalogProductVariant {
+  cutting?: ProfileCutting;
   vatRate?: number;
   id: string;
   /** The main Catalog variant this variant is linked to through Symmy (its prices come from Pricing). */

@@ -74,7 +74,7 @@ export async function POST(request: Request) {
     });
     const options = await readCheckoutOptions({ operation: lifetime }, marketReads);
     const { cart, draft, clientRequestId } = await jsonBody(request, t, lifetime);
-    assertCart(cart, t);
+    assertCart(cart, t, true);
     if (
       typeof clientRequestId !== "string" ||
       !/^sf-[a-f0-9-]{36}$/.test(clientRequestId) ||
@@ -127,6 +127,18 @@ export async function POST(request: Request) {
           ...(l.variantId ? { variantId: l.variantId } : {}),
           quantity: l.quantity,
           expectedUnitPriceMinor: l.priceMinor,
+          ...(l.cut === undefined
+            ? {}
+            : {
+                cut: l.cut,
+                expectedCutGrossMinor: l.cutQuote?.cuttingGrossMinor,
+                ...(l.cutQuote?.profile === undefined
+                  ? {}
+                  : { expectedCutProfile: l.cutQuote.profile }),
+                ...(l.cutQuote?.materialNetMinor === undefined
+                  ? {}
+                  : { expectedCutMaterialNetMinor: l.cutQuote.materialNetMinor }),
+              }),
           ...(customerGroupPrice ? { customerGroupPrice } : {}),
         };
       }),

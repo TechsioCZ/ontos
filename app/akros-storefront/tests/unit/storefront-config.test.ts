@@ -23,6 +23,25 @@ describe("storefront identity configuration", () => {
   });
 
   it.each([
+    { environment: "development", legalEntityId: undefined, expected: true },
+    { environment: "stage", legalEntityId: undefined, expected: false },
+    { environment: undefined, legalEntityId: undefined, expected: false },
+    {
+      environment: "development",
+      legalEntityId: "71000000-0000-4000-8000-000000000099",
+      expected: false,
+    },
+  ])(
+    "restricts the cut pilot to AKROS in development with $environment and $legalEntityId",
+    ({ environment, legalEntityId, expected }) => {
+      vi.stubEnv("ONTOS_AKROS_CUT_PILOT", "true");
+      vi.stubEnv("ULTRAMODERN_DEPLOYMENT_ENVIRONMENT", environment);
+      vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
+      expect(getConfig().cutPilotEnabled).toBe(expected);
+    },
+  );
+
+  it.each([
     ["ONTOS_STOREFRONT_APP_ID", "Šroub Shop"],
     ["ONTOS_STOREFRONT_LEGAL_ENTITY_ID", "akros"],
   ])("fails loudly on an invalid %s", (name, value) => {

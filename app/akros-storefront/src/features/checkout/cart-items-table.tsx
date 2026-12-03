@@ -10,6 +10,8 @@ import { Table } from "@techsio/ui-kit/organisms/table";
 import { useCart } from "@/features/cart/cart-provider";
 import {
   type CartLine,
+  cartLineKey,
+  formatCartCut,
   getLineTotal,
   getMaximumOrderQuantity,
   normalizeOrderQuantity,
@@ -46,6 +48,8 @@ function LineAvailability({ line, quote }: { line: CartLine; quote: CartQuoteSta
   const cs = useDictionary();
   const base =
     "text-(length:--sf-cart-secondary-size) font-(weight:--sf-cart-primary-weight) uppercase";
+  if (line.cut && !line.cutQuote)
+    return <StatusText status="warning">{cs.cart.lineState.unchecked}</StatusText>;
   if (!quote?.enabled)
     return (
       <span className={`${base} text-(--color-fg-status-success)`}>
@@ -90,8 +94,7 @@ function CartQuantity({ line }: { line: CartLine }) {
   const commit = (quantity: number) =>
     dispatch({
       type: "set-quantity",
-      productId: line.productId,
-      variantId: line.variantId,
+      lineKey: cartLineKey(line),
       quantity,
     });
   return (
@@ -248,7 +251,7 @@ export function CartItemsTable({ showHeader = false }: { showHeader?: boolean })
         <Table.Body>
           {cart.lines.map((line) => (
             <Table.Row
-              key={`${line.productId}:${line.variantId ?? "base"}`}
+              key={cartLineKey(line)}
               className="@max-sf-cart-wide/sf-cart:grid @max-sf-cart-wide/sf-cart:grid-cols-[minmax(0,1fr)_auto] @max-sf-cart-wide/sf-cart:items-center @max-sf-cart-wide/sf-cart:gap-(--sf-cart-row-gap) @max-sf-cart-wide/sf-cart:py-(--dimension-16)"
             >
               <Table.Cell>
@@ -267,7 +270,7 @@ export function CartItemsTable({ showHeader = false }: { showHeader?: boolean })
                         {line.variantLabel}
                       </span>
                     )}
-                    {line.yourPrice && line.priceExcludingVatMinor !== undefined && (
+                    {!line.cut && line.yourPrice && line.priceExcludingVatMinor !== undefined && (
                       <span
                         className="basis-full text-(length:--sf-cart-secondary-size) text-(--color-fg-secondary)"
                         data-sf-your-price=""
@@ -295,26 +298,35 @@ export function CartItemsTable({ showHeader = false }: { showHeader?: boolean })
                 </div>
               </Table.Cell>
               <Table.Cell align="center" style={{ width: "var(--sf-cart-quantity-width)" }}>
-                <CartQuantity line={line} />
+                {line.cut ? (
+                  <span>{formatCartCut(line.cut, money.locale)}</span>
+                ) : (
+                  <CartQuantity line={line} />
+                )}
               </Table.Cell>
               <Table.Cell align="end" style={{ width: "var(--sf-cart-price-width)" }}>
                 <div className="sf-cart-row-content min-w-0 justify-end @max-sf-cart-wide/sf-cart:justify-start @max-sf-cart-wide/sf-cart:text-left">
                   <strong className="whitespace-normal font-(weight:--sf-cart-price-weight)">
-                    {formatCheckoutPrice(getLineTotal(line), money)}
+                    {line.cut && !line.cutQuote
+                      ? cs.cart.priceCheckNote
+                      : formatCheckoutPrice(getLineTotal(line), money)}
                   </strong>
                 </div>
               </Table.Cell>
               <Table.Cell align="end" style={{ width: "var(--sf-cart-remove-width)" }}>
                 <div className="sf-cart-row-content justify-end">
                   <ActionIcon
-                    aria-label={cs.cart.removeItem(line.name)}
+                    aria-label={cs.cart.removeItem(
+                      line.cut
+                        ? `${line.name}, ${formatCartCut(line.cut, money.locale)}`
+                        : line.name,
+                    )}
                     icon="token-icon-sf-checkout-remove"
                     size="md"
                     onClick={() =>
                       dispatch({
                         type: "remove",
-                        productId: line.productId,
-                        variantId: line.variantId,
+                        lineKey: cartLineKey(line),
                       })
                     }
                   />

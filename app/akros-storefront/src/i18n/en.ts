@@ -99,6 +99,30 @@ export const en: Dictionary = {
     details: "Product description",
     quantityPricing: "Quantity discounts",
     selectQuantity: "Choose quantity",
+    cutting: {
+      variantCode: (sku: string) => `Variant code: ${sku}`,
+      requestedPieces: "Requested pieces",
+      rate: "Price per cut",
+      totalExcludingVat: "Total excl. VAT",
+      excludingVat: (text: string) => `${text} excl. VAT`,
+      includingVat: (text: string) => `${text} incl. VAT`,
+      summary: "Cut-to-length price",
+      help: "Need advice?",
+      pilot: "Pilot",
+      insufficientBars:
+        "Not enough full bars are in stock for the requested pieces. Adjust the length or piece count.",
+      title: "Cut to length",
+      productionLength: "Production length",
+      increment: "Cutting increment",
+      pieceCount: "Number of pieces",
+      material: "Material",
+      billableCuts: (count: number) => `Paid cuts (${count}×)`,
+      cuts: (count: number) => `Cutting (${count}×)`,
+      invalidLength: "Enter a length within the allowed range and increment.",
+      invalidPieceCount: "Enter a positive whole number of pieces.",
+      offerUnavailable: "The cutting price and availability cannot be verified right now.",
+      add: "Add to cart",
+    },
     productActions: "Product actions",
     perUnit: "per unit",
     stockStatus: {
@@ -329,6 +353,8 @@ export const en: Dictionary = {
   cart: {
     title: "Shopping cart",
     miniCart: {
+      cutPieces: (pieces: number) => `${count(pieces)} ${pieces === 1 ? "piece" : "pieces"}`,
+      cutLength: (lengthMm: string) => `${lengthMm} mm / piece`,
       title: "Cart preview",
       openCart: "Go to cart",
       itemSingular: "item",
@@ -892,6 +918,8 @@ export const en: Dictionary = {
       failed: "The order could not be placed again.",
       retry: "Please try again.",
       notOffered: (sku: string) => `${sku}: this variant is no longer offered.`,
+      configureCut: (sku: string) =>
+        `${sku}: enter the cut length and number of pieces again on the product page.`,
       priceUnavailable: (sku: string) => `${sku}: price not available.`,
       availabilityUnknown: (sku: string) => `${sku}: availability cannot be verified right now.`,
       unorderable: (sku: string) => `${sku}: this item cannot be ordered.`,

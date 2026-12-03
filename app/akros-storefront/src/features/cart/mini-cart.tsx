@@ -13,7 +13,7 @@ import { useCart } from "./cart-provider";
 
 import type { Dictionary } from "@/i18n";
 import { useDictionary, useMoney } from "@/ontos/market-context";
-import { formatQuantity, getLineTotal } from "@/features/cart/cart-state";
+import { cartLineKey, formatQuantity, getLineTotal } from "@/features/cart/cart-state";
 import { formatCheckoutPrice } from "@/features/checkout/checkout-format";
 
 const getItemCountLabel = (cs: Dictionary, count: number) => {
@@ -182,10 +182,21 @@ export function MiniCart() {
                 {cart.lines.map((line) => (
                   <div
                     className="grid min-h-14 grid-cols-[minmax(72px,auto)_minmax(0,1fr)_auto] items-center gap-3 px-4 py-1 text-sm leading-tight uppercase max-md:grid-cols-[minmax(56px,auto)_minmax(0,1fr)] max-md:gap-x-3 max-md:gap-y-2"
-                    key={`${line.productId}:${line.variantId ?? "base"}`}
+                    key={cartLineKey(line)}
                   >
                     <strong className="whitespace-nowrap">
-                      {formatQuantity(line.quantity)} {line.unit}
+                      {line.cut ? (
+                        <span className="grid gap-0.5 normal-case">
+                          <span>{cs.cart.miniCart.cutPieces(line.cut.pieceCount)}</span>
+                          <span className="text-xs font-normal">
+                            {cs.cart.miniCart.cutLength(
+                              line.cut.cutLengthMm.toLocaleString(money.locale),
+                            )}
+                          </span>
+                        </span>
+                      ) : (
+                        `${formatQuantity(line.quantity)} ${line.unit}`
+                      )}
                     </strong>
                     <span className="grid min-w-0 gap-0.5">
                       <span className="truncate">{line.name}</span>
@@ -193,7 +204,7 @@ export function MiniCart() {
                         <span className="truncate text-xs font-normal">{line.variantLabel}</span>
                       )}
                     </span>
-                    {line.priceMinor > 0 ? (
+                    {(!line.cut || line.cutQuote) && line.priceMinor > 0 ? (
                       <PriceBlock
                         className="whitespace-nowrap normal-case max-md:col-start-2"
                         state="known"

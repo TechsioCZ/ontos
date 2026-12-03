@@ -4,6 +4,7 @@ import { Button } from "@techsio/ui-kit/atoms/button";
 import { useCart } from "@/features/cart/cart-provider";
 import { useCheckoutDeliveryId } from "@/features/checkout/checkout-provider";
 import {
+  cartLineKey,
   getCartSubtotal,
   getLineTotal,
   formatQuantity,
@@ -64,10 +65,13 @@ export function CartQuoteProvider({ children }: { children: ReactNode }) {
   const [attempt, setAttempt] = useState(0);
   const [now, setNow] = useState(Date.now);
   const enabled = ready && cart.lines.length > 0;
+  const pendingCut = cart.lines.some(
+    (line) => line.cut !== undefined && line.cutQuote === undefined,
+  );
   const deliveryId = useCheckoutDeliveryId();
   const fingerprint = JSON.stringify({ cart, deliveryId });
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || pendingCut) return;
     const controller = new AbortController();
     let busy = false;
     const load = async () => {
@@ -100,10 +104,9 @@ export function CartQuoteProvider({ children }: { children: ReactNode }) {
           : {
               ...cart,
               lines: cart.lines.map((line) => {
+                const key = cartLineKey(line);
                 const current = quotedCart.lines.find(
-                  (candidate) =>
-                    candidate.productId === line.productId &&
-                    candidate.variantId === line.variantId,
+                  (candidate) => cartLineKey(candidate) === key,
                 );
                 return current
                   ? {
@@ -147,29 +150,32 @@ export function CartQuoteProvider({ children }: { children: ReactNode }) {
       window.removeEventListener("focus", visible);
       document.removeEventListener("visibilitychange", visible);
     };
-  }, [cart, enabled, deliveryId, fingerprint, attempt, dispatch]);
+  }, [cart, enabled, pendingCut, deliveryId, fingerprint, attempt, dispatch]);
   const quote =
-    verified?.fingerprint === fingerprint && now - verified.startedAt < 9_750
+    !pendingCut && verified?.fingerprint === fingerprint && now - verified.startedAt < 9_750
       ? verified.quote
       : null;
-  const status: CartQuoteState["status"] = quote ? "ready" : error ? "error" : "checking";
+  const currentError = pendingCut ? cs.product.cutting.offerUnavailable : error;
+  const status: CartQuoteState["status"] = quote ? "ready" : currentError ? "error" : "checking";
   const canContinue = !enabled || (status === "ready" && quote!.canCheckout);
   const value: CartQuoteState = {
     enabled,
     status,
     quote,
-    error,
+    error: currentError,
     retry: () => setAttempt((n) => n + 1),
     canContinue,
     blockedReason: canContinue
       ? ""
-      : status === "checking"
-        ? cs.cart.quote.blocked.checking
-        : status === "error"
-          ? cs.cart.quote.blocked.error
-          : quote?.priceChanged
-            ? cs.cart.quote.blocked.priceChanged
-            : cs.cart.quote.blocked.issues,
+      : pendingCut
+        ? currentError
+        : status === "checking"
+          ? cs.cart.quote.blocked.checking
+          : status === "error"
+            ? cs.cart.quote.blocked.error
+            : quote?.priceChanged
+              ? cs.cart.quote.blocked.priceChanged
+              : cs.cart.quote.blocked.issues,
     lineIssues: (productId, variantId) =>
       (quote?.lineIssues ?? []).filter(
         (issue) =>
@@ -231,16 +237,11 @@ export function CartRevalidation() {
               <p>{cs.cart.quote.priceChangedHint}</p>
               <ul className="my-4 grid gap-4">
                 {quote!.cart.lines.map((next) => {
-                  const previous = cart.lines.find(
-                    (line) =>
-                      line.productId === next.productId && line.variantId === next.variantId,
-                  );
-                  if (!previous || previous.priceMinor === next.priceMinor) return null;
+                  const key = cartLineKey(next);
+                  const previous = cart.lines.find((line) => cartLineKey(line) === key);
+                  if (!previous || getLineTotal(previous) === getLineTotal(next)) return null;
                   return (
-                    <li
-                      key={`${next.productId}:${next.variantId ?? ""}`}
-                      className="min-w-0 wrap-anywhere"
-                    >
+                    <li key={key} className="min-w-0 wrap-anywhere">
                       <p className="font-bold">
                         {next.name}
                         {next.variantLabel ? ` – ${next.variantLabel}` : ""}

@@ -1,4 +1,18 @@
-import { type CartState, createEmptyCart, normalizeOrderQuantity } from "./cart-state";
+import { Option, Schema } from "effect";
+import { OrderCutSnapshotSchema } from "@app/merchandise/domain/merchandise-model";
+import {
+  CartCutRequestSchema,
+  type CartState,
+  createEmptyCart,
+  normalizeOrderQuantity,
+} from "./cart-state";
+
+const decodeCutRequest = Schema.decodeUnknownOption(CartCutRequestSchema, {
+  onExcessProperty: "error",
+});
+const decodeCutQuote = Schema.decodeUnknownOption(OrderCutSnapshotSchema, {
+  onExcessProperty: "error",
+});
 
 export const parseStoredCart = (value: string | null): CartState => {
   if (!value) return createEmptyCart();
@@ -32,6 +46,7 @@ export const parseStoredCart = (value: string | null): CartState => {
         ) {
           return [];
         }
+        if ("cutLengthMm" in line || "pieceCount" in line || "catalogSelection" in line) return [];
 
         const item = {
           ...(typeof line.unitWeightKg === "number" &&
@@ -69,6 +84,27 @@ export const parseStoredCart = (value: string | null): CartState => {
           ...(line.yourPrice === true ? { yourPrice: true as const } : {}),
           ...(typeof line.variantLabel === "string" ? { variantLabel: line.variantLabel } : {}),
         };
+        if ("cut" in line) {
+          const cut = Option.getOrUndefined(decodeCutRequest(line.cut));
+          if (!cut || item.unit !== "m" || !item.variantId) return [];
+          const orderedLengthMm = cut.cutLengthMm * cut.pieceCount;
+          if (!Number.isSafeInteger(orderedLengthMm) || orderedLengthMm / 1000 !== line.quantity)
+            return [];
+          const offer = Option.getOrUndefined(decodeCutQuote(line.cutQuote));
+          const cutQuote =
+            offer?.cutLengthMm === cut.cutLengthMm && offer.pieceCount === cut.pieceCount
+              ? offer
+              : undefined;
+          return [
+            {
+              ...item,
+              cut,
+              ...(cutQuote === undefined ? {} : { cutQuote }),
+              quantity: line.quantity,
+            },
+          ];
+        }
+
         const quantity = normalizeOrderQuantity(item, line.quantity);
 
         return quantity > 0 ? [{ ...item, quantity }] : [];

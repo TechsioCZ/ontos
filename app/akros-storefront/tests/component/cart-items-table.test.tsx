@@ -34,6 +34,31 @@ const storedQuantity = () =>
   JSON.parse(window.localStorage.getItem("akros-demo-cart-v3") ?? "null").lines[0]?.quantity;
 
 describe("checkout cart quantity", () => {
+  it("shows each cut as its exact piece request and removes only that row", async () => {
+    const stored = JSON.parse(window.localStorage.getItem("akros-demo-cart-v3")!);
+    const profile = { ...stored.lines[0], unit: "m", variantId: "profile", quantity: 2 };
+    const twoPieces = { ...profile, cut: { cutLengthMm: 1000, pieceCount: 2 } };
+    const onePiece = { ...profile, cut: { cutLengthMm: 2000, pieceCount: 1 } };
+    window.localStorage.setItem(
+      "akros-demo-cart-v3",
+      JSON.stringify({ version: 3, lines: [twoPieces, onePiece] }),
+    );
+    const user = userEvent.setup();
+    render(
+      <CartProvider>
+        <CartItemsTable />
+      </CartProvider>,
+    );
+    expect(await screen.findByText(/2 × 1\s000 mm/)).not.toBeNull();
+    expect(screen.getByText(/1 × 2\s000 mm/)).not.toBeNull();
+    expect(screen.queryByRole("spinbutton")).toBeNull();
+    await user.click(screen.getByRole("button", { name: /2 × 1\s000 mm/ }));
+    await waitFor(() => expect(screen.queryByText(/2 × 1\s000 mm/)).toBeNull());
+    expect(JSON.parse(window.localStorage.getItem("akros-demo-cart-v3")!).lines).toEqual([
+      onePiece,
+    ]);
+  });
+
   it("renders capitalised catalogue names in sentence case without modifying stored data", async () => {
     const stored = JSON.parse(window.localStorage.getItem("akros-demo-cart-v3")!);
     stored.lines[0].name = "MATICE ŠESTIHRANNÉ DIN934/A2";

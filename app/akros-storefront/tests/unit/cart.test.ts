@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   type CartItemSnapshot,
+  cartLineKey,
   cartReducer,
   createEmptyCart,
   getCartItemCount,
@@ -9,6 +10,7 @@ import {
   getCartSubtotal,
   normalizeOrderQuantity,
 } from "@/features/cart/cart-state";
+import { parseStoredCart } from "@/features/cart/cart-storage";
 
 const screw: CartItemSnapshot = {
   productId: "product-screw",
@@ -59,13 +61,47 @@ describe("local demo cart", () => {
     expect(getCartItemCount(secondVariant)).toBe(2);
   });
 
+  it("restores equal metre quantities as distinct cut requests and removes only the chosen one", () => {
+    const profile = { ...variant("profile"), unit: "m", quantity: 2, quantityStep: 2 };
+    const twoPieces = { ...profile, cut: { cutLengthMm: 1000, pieceCount: 2 } };
+    const onePiece = { ...profile, cut: { cutLengthMm: 2000, pieceCount: 1 } };
+    const cart = parseStoredCart(
+      JSON.stringify({ version: 3, lines: [profile, twoPieces, onePiece] }),
+    );
+    expect(cart.lines).toEqual([profile, twoPieces, onePiece]);
+    expect(new Set(cart.lines.map(cartLineKey)).size).toBe(3);
+
+    const added = cartReducer(cart, { type: "add", item: profile, quantity: 2 });
+    expect(added.lines).toEqual([{ ...profile, quantity: 4 }, twoPieces, onePiece]);
+    expect(cartReducer(added, { type: "add", item: twoPieces, quantity: 2 })).toBe(added);
+    expect(cartReducer(added, { type: "remove", lineKey: cartLineKey(twoPieces) }).lines).toEqual([
+      { ...profile, quantity: 4 },
+      onePiece,
+    ]);
+  });
+
+  it("does not restore inconsistent or obsolete cutting details as plain metres", () => {
+    const profile = { ...variant("profile"), unit: "m", quantity: 2 };
+    const cart = parseStoredCart(
+      JSON.stringify({
+        version: 3,
+        lines: [
+          { ...profile, cut: { cutLengthMm: 1000, pieceCount: 1 } },
+          { ...profile, cut: { cutLengthMm: 1000, pieceCount: 2.5 } },
+          { ...profile, cutLengthMm: 1000, pieceCount: 2 },
+        ],
+      }),
+    );
+    expect(cart.lines).toEqual([]);
+  });
+
   it("removes a line when its quantity is set to zero", () => {
     const cart = { version: 3 as const, lines: [{ ...screw, quantity: 2 }] };
 
     expect(
       cartReducer(cart, {
         type: "set-quantity",
-        productId: screw.productId,
+        lineKey: cartLineKey(screw),
         quantity: 0,
       }).lines,
     ).toEqual([]);

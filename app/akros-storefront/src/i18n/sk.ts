@@ -99,6 +99,30 @@ export const sk: Dictionary = {
     details: "Popis produktu",
     quantityPricing: "Množstevné zľavy",
     selectQuantity: "Zvoľte množstvo",
+    cutting: {
+      variantCode: (sku: string) => `Kód variantu: ${sku}`,
+      requestedPieces: "Požadované diely",
+      rate: "Cena rezu",
+      totalExcludingVat: "Celkom bez DPH",
+      excludingVat: (text: string) => `${text} bez DPH`,
+      includingVat: (text: string) => `${text} s DPH`,
+      summary: "Cena narezaných dielov",
+      help: "Potrebujete poradiť?",
+      pilot: "Skúšobný režim",
+      insufficientBars:
+        "Pre zadané diely nie je na sklade dosť celých tyčí. Upravte dĺžku alebo počet dielov.",
+      title: "Delenie profilov",
+      productionLength: "Výrobná dĺžka",
+      increment: "Krok delenia",
+      pieceCount: "Počet dielov (ks)",
+      material: "Materiál",
+      billableCuts: (count: number) => `Platené rezy (${count}×)`,
+      cuts: (count: number) => `Rezanie (${count}×)`,
+      invalidLength: "Zadajte dĺžku v povolenom rozsahu a kroku.",
+      invalidPieceCount: "Zadajte celý kladný počet dielov.",
+      offerUnavailable: "Cenu a dostupnosť rezania teraz nemožno overiť.",
+      add: "Vložiť do košíka",
+    },
     productActions: "Akcie produktu",
     perUnit: "za jednotku",
     stockStatus: {
@@ -327,6 +351,9 @@ export const sk: Dictionary = {
   cart: {
     title: "Nákupný košík",
     miniCart: {
+      cutPieces: (pieces: number) =>
+        `${count(pieces)} ${pieces === 1 ? "diel" : pieces < 5 ? "diely" : "dielov"}`,
+      cutLength: (lengthMm: string) => `${lengthMm} mm / diel`,
       title: "Náhľad nákupného košíka",
       openCart: "Prejsť do košíka",
       itemSingular: "položka",
@@ -884,6 +911,8 @@ export const sk: Dictionary = {
       failed: "Objednávku sa nepodarilo zopakovať.",
       retry: "Skúste to znova.",
       notOffered: (sku: string) => `${sku}: variant už nie je v ponuke.`,
+      configureCut: (sku: string) =>
+        `${sku}: dĺžku a počet dielov zadajte znova na stránke produktu.`,
       priceUnavailable: (sku: string) => `${sku}: cena nie je dostupná.`,
       availabilityUnknown: (sku: string) => `${sku}: dostupnosť teraz nemožno overiť.`,
       unorderable: (sku: string) => `${sku}: položku nemožno objednať.`,

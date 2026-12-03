@@ -11,6 +11,7 @@ import { BrandProvider } from "@/brand/brand-context";
 import { akros } from "@/brand/akros";
 import { toClientBrand } from "@/brand";
 import { CatalogProvider } from "@/ontos/catalog-provider";
+import { CartQuoteProvider } from "@/ontos/cart-revalidation";
 import { CartContent } from "@/features/cart/cart-content";
 import { CartProvider } from "@/features/cart/cart-provider";
 import { CheckoutLayout } from "@/features/checkout/checkout-layout";
@@ -65,7 +66,12 @@ afterEach(async () => {
   await network.close();
 });
 
-async function renderCart() {
+async function renderCart(verifyCart = false) {
+  const layout = (
+    <CheckoutLayout recommendations={[]}>
+      <CartContent />
+    </CheckoutLayout>
+  );
   await act(async () => {
     render(
       <BrandProvider brand={toClientBrand(akros, "cs")}>
@@ -73,9 +79,7 @@ async function renderCart() {
           <NextRouter>
             <CartProvider>
               <CheckoutProvider>
-                <CheckoutLayout recommendations={[]}>
-                  <CartContent />
-                </CheckoutLayout>
+                {verifyCart ? <CartQuoteProvider>{layout}</CartQuoteProvider> : layout}
               </CheckoutProvider>
             </CartProvider>
           </NextRouter>
@@ -114,6 +118,32 @@ function seedCart() {
 }
 
 describe("checkout cart composition", () => {
+  it("keeps an unquoted cut removable without offering a total or forwarding it", async () => {
+    seedCart();
+    const stored = JSON.parse(window.localStorage.getItem("akros-demo-cart-v3")!);
+    stored.lines[0] = {
+      ...stored.lines[0],
+      variantId: "profile",
+      unit: "m",
+      quantity: 2,
+      cut: { cutLengthMm: 1000, pieceCount: 2 },
+    };
+    window.localStorage.setItem("akros-demo-cart-v3", JSON.stringify(stored));
+    accountEmail = "customer@example.test";
+    await renderCart(true);
+
+    expect(await screen.findByText(/2 × 1\s000 mm/)).not.toBeNull();
+    expect(screen.queryByRole("complementary", { name: "Shrnutí" })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Vybrat dopravu a platbu" }).hasAttribute("disabled"),
+    ).toBe(true);
+    await userEvent.click(screen.getByRole("button", { name: /2 × 1\s000 mm/ }));
+    expect(await screen.findByText("Košík je zatím prázdný.")).not.toBeNull();
+    expect(network.requests.map((request) => new URL(request.url).pathname)).not.toContain(
+      "/api/ontos/cart",
+    );
+  });
+
   it("renders one summary and lets a signed-out customer choose guest ordering, sign-in or registration", async () => {
     seedCart();
     await renderCart();

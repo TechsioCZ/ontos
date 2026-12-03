@@ -30,11 +30,13 @@ const serverMounted = () => false;
  * OntOS has no variant description, so the product's is shown.
  */
 export function ProductVariantDetail({
+  allowConfiguredCutting,
   product,
   variants,
   detailVariant,
   descriptionParagraphs,
 }: {
+  allowConfiguredCutting?: boolean;
   product: CatalogPurchaseProduct;
   variants: readonly CatalogPurchaseVariant[];
   detailVariant?: CatalogPurchaseVariant;
@@ -208,7 +210,12 @@ export function ProductVariantDetail({
                 ))}
               </dl>
             )}
-            <ProductPurchaseForm key={variant.id} product={product} variant={variant} />
+            <ProductPurchaseForm
+              key={variant.id}
+              product={product}
+              variant={variant}
+              allowConfiguredCutting={allowConfiguredCutting}
+            />
             <div
               className="sf-product-actions flex flex-wrap gap-x-(--sf-product-actions-column-gap) gap-y-(--dimension-8)"
               aria-label={cs.variants.actions}
