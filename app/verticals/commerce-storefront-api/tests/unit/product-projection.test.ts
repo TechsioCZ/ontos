@@ -56,6 +56,10 @@ describe('Anonymous Product projection', () => {
       name: 'Židle',
       notices: [],
       productId: shown,
+      provenance: {
+        product: 'commerce.catalog.api.customer-product-detail',
+        visibility: 'commerce.assortment.api.storefront-product-visibility',
+      },
       variants: [{ name: 'Dub', unitId, unitLabel: 'ks', variantId }, { variantId: untranslated }],
       visibilityContext: 'PUBLIC',
     });
@@ -75,6 +79,10 @@ describe('Anonymous Product projection', () => {
       name: 'Židle',
       notices: [],
       productId: shown,
+      provenance: {
+        product: 'commerce.catalog.api.customer-product-detail',
+        visibility: 'commerce.assortment.api.storefront-product-visibility',
+      },
       variants: [],
       visibilityContext: 'PUBLIC',
     });

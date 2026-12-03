@@ -591,6 +591,15 @@ the `PRODUCT_TRANSLATION_MISSING` notice; no other language is substituted.
   no candidate, so a refused Market or missing visibility configuration never depends on the page's
   content. All candidate pages of one request must be decided for one Market. A candidate id never
   leaves the edge unless it is listed.
+- **Provenance (#1421: which owner supplied a value).** Product detail and the Retail price answer carry
+  a `provenance` member: per component, the owner operation whose answer the value is, as in the route
+  inventory's `ownerOperations`. `product` is Catalog's `customer-product-detail` (the Product and Variant
+  facts), `visibility` Assortment's `storefront-product-visibility`, `availability` Availability's
+  `current-availability` and `price` Pricing's `current-pricing-decision`, or Catalog's
+  `quantity-preparation` when Catalog found the asked quantity unpriceable. `availability` and `price` are
+  named only when an owner stated a value: an unverified (`INDETERMINATE`) component has no entry, so an
+  entry is never a claim about a default of the edge. Shape and meaning are the edge's own smallest
+  reading of #1421; the issues define no shape.
 - **Detail**: Assortment first (`storefront-product-visibility`), Catalog only for a disclosable
   Product. A hidden, absent, draft or retired Product answers the same 404
   `PRODUCT_NOT_FOUND_OR_VISIBLE`.

@@ -6,6 +6,7 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { StorefrontChannelBoundary } from './channel-boundary.ts';
 import { StorefrontNoticesSchema } from './notices.ts';
 import { StorefrontExactQuantitySchema as quantity, StorefrontPriceSchema } from './price.ts';
+import { StorefrontProductProvenanceSchema } from './provenance.ts';
 import { storefrontProblemSchemas } from './problems.ts';
 
 /** The most Products one page lists, and how many it lists when the storefront states no `limit`. */
@@ -120,6 +121,8 @@ export const StorefrontProductsDetailResponseSchema = Schema.Struct({
   /** Present exactly when the exact purchase was asked about (ADR-0035). */
   price: Schema.optionalKey(StorefrontPriceSchema),
   ...productFields,
+  /** The owner capability each component of this answer comes from; none is named for a component no owner answered. */
+  provenance: StorefrontProductProvenanceSchema,
   /**
    * The recorded active Variants, none when Catalog verifies that none is recorded. `unitId` is what `availability` and
    * `price` are asked with; without one, neither can be asked of the Variant. `unitLabel` is that Unit's own label and

@@ -197,6 +197,12 @@ const anonymousAmount = Effect.fn(function* anonymousAmount({ requests, world }:
   const body = Schema.decodeUnknownSync(DetailSchema)(text);
   expect(body.price).toMatchObject(withAmount(purchase));
   expect(body.notices.map(({ code }) => code)).not.toContain('PRICE_TEMPORARILY_UNAVAILABLE');
+  // The amount is Pricing's answer, the Product facts Catalog's and the visibility Assortment's.
+  expect(body.provenance).toMatchObject({
+    price: 'commerce.pricing.api.current-pricing-decision',
+    product: 'commerce.catalog.api.customer-product-detail',
+    visibility: 'commerce.assortment.api.storefront-product-visibility',
+  });
 });
 
 const retailCalls = Effect.fn(function* retailCalls({ world }: PriceWorld) {
@@ -227,6 +233,10 @@ const retailCalls = Effect.fn(function* retailCalls({ world }: PriceWorld) {
       price: withAmount(purchase),
       productId: purchase.productId,
       profileId: world.customer.profileId,
+      provenance: {
+        price: 'commerce.pricing.api.current-pricing-decision',
+        visibility: 'commerce.assortment.api.storefront-product-visibility',
+      },
       visibilityContext: 'PUBLIC',
     });
   });
@@ -369,6 +379,9 @@ const survivesPricingOutage = withAccessAdminCase((accessCase) =>
       expect(body.name).toBe('Observed sample');
       expect(body.price).toStrictEqual(withoutAmount(priced, unverified));
       expect(body.notices.map(({ code }) => code)).toContain(unverified.notice);
+      // No owner answered the price, so none is named as its supplier; the Product facts keep theirs.
+      expect(body.provenance).not.toHaveProperty('price');
+      expect(body.provenance.product).toBe('commerce.catalog.api.customer-product-detail');
       yield* expectProblem(world, yield* retail.ask(priced), 503, 'AUTHORIZATION_UNAVAILABLE');
       // Customer Context needs Pricing for the customer's context, so the edge meets the outage at Customer Context: the
       // record names that owner, the one whose answer ended the request, and never Pricing (not called) or the last
@@ -397,6 +410,8 @@ const doesNotPriceAnUnpreparedQuantity = withAccessAdminCase((accessCase) =>
       expect(body.notices.map(({ code }) => code)).toContain('PRICE_NOT_APPLICABLE');
       expect(body.notices.map(({ code }) => code)).not.toContain('PRICE_TEMPORARILY_UNAVAILABLE');
       expect(body.notices.map(({ code }) => code)).not.toContain('PRICE_CONTEXT_CONFLICT');
+      // Catalog, not Pricing, found the quantity unpriceable, so Catalog's operation is the one named.
+      expect(body.provenance.price).toBe('commerce.catalog.api.quantity-preparation');
       return yield* Effect.void;
     }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
   ),

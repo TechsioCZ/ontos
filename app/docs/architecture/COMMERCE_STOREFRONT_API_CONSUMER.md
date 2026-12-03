@@ -201,6 +201,10 @@ only; the ones published routes answer are `PRODUCT_TRANSLATION_MISSING`, for a 
 never as sold out, and a missing price as no price, never as zero. Content and invitation codes are in
 the catalogue for operations that are not published.
 
+Product detail and the Retail price answer carry `provenance`: which owner operation supplied the Product
+facts, the visibility, a stated availability and a stated price. A component that was not verified has no
+entry; do not read an absent entry as a failure of the answer.
+
 To ask availability or a price, take `variantId` and its `unitId` from the Variants of the Product
 detail and send them with an exact `quantity`.
 

@@ -57,9 +57,14 @@ const detail = Schema.decodeUnknownSync(StorefrontProductsDetailResponseSchema)(
   name: 'Židle',
   notices: [],
   productId,
+  provenance: {
+    product: 'commerce.catalog.api.customer-product-detail',
+    visibility: 'commerce.assortment.api.storefront-product-visibility',
+  },
   variants: [{ variantId }],
   visibilityContext: 'PUBLIC',
 });
+const availabilityOwner = 'commerce.availability.api.current-availability';
 const served = (availability: ReturnType<typeof projected>) =>
   Schema.decodeUnknownSync(StorefrontProductsDetailResponseSchema)(withProductAvailability(detail, availability));
 
@@ -68,6 +73,7 @@ describe('Product availability projection', () => {
     expect(served(projected('AVAILABLE'))).toMatchObject({
       availability: { authority: 'INFORMATIONAL_ONLY', outcome: 'AVAILABLE', reservationProof: 'NOT_PROVIDED' },
       notices: [],
+      provenance: { availability: availabilityOwner },
     });
   });
 
@@ -81,6 +87,7 @@ describe('Product availability projection', () => {
         availability: { outcome: 'INDETERMINATE', quantity: '2' },
         notices: [storefrontNotice('AVAILABILITY_INDETERMINATE')],
       });
+      expect(served(availability).provenance).not.toHaveProperty('availability');
     }
   });
 
@@ -92,6 +99,7 @@ describe('Product availability projection', () => {
     expect(served(availability)).toMatchObject({
       availability: { outcome: 'UNAVAILABLE' },
       notices: [storefrontNotice('PRODUCT_NOT_AVAILABLE')],
+      provenance: { availability: availabilityOwner },
     });
   });
 
@@ -110,6 +118,8 @@ describe('Product availability projection', () => {
         name: 'Židle',
         notices: [storefrontNotice('AVAILABILITY_INDETERMINATE')],
       });
+      // No owner supplied a value, so none is named.
+      expect(served(availability).provenance).not.toHaveProperty('availability');
     }
   });
 });

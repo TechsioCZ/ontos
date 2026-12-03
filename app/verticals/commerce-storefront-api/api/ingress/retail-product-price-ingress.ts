@@ -14,6 +14,8 @@ import {
   customerRead,
   storefrontChannelBoundaryLive,
 } from './channel-gateway.ts';
+import { STOREFRONT_OWNER_CAPABILITIES } from '@app/commerce-storefront-api-contracts/provenance';
+import type { StorefrontPriceProvenance } from '@app/commerce-storefront-api-contracts/provenance';
 import { readStandalonePrice } from './product-price.ts';
 import type { ExactPurchase } from './product-price.ts';
 import { askStorefrontPurchasingContext, issuedPriceContext } from './purchasing-context.ts';
@@ -86,19 +88,24 @@ const answerRead = Effect.fn('RetailProductPriceIngress.read')(function* readRet
   );
   const purchase: ExactPurchase = { productId, quantity, unitId, variantId };
   const context = yield* customerPriceContext(channel, visible.marketId, profileId);
-  const { notices, price } = yield* readStandalonePrice(
+  const { notices, price, suppliedBy } = yield* readStandalonePrice(
     channel,
     purchase,
     context,
     channel.customer.delegate('pricing'),
     finishBy,
   );
+  const provenance: StorefrontPriceProvenance =
+    suppliedBy === undefined
+      ? { visibility: STOREFRONT_OWNER_CAPABILITIES.visibility }
+      : { price: suppliedBy, visibility: STOREFRONT_OWNER_CAPABILITIES.visibility };
   return {
     channel: 'B2C' as const,
     notices,
     price,
     productId,
     profileId,
+    provenance,
     visibilityContext: 'PUBLIC' as const,
   };
 });

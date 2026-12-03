@@ -12,6 +12,8 @@ import type {
   StorefrontOwnerDelegation,
 } from '@app/commerce-storefront-api-contracts/channel-request';
 import { STOREFRONT_DISPLAY_PRICE_REQUEST } from '@app/commerce-storefront-api-contracts/price';
+import { STOREFRONT_OWNER_CAPABILITIES } from '@app/commerce-storefront-api-contracts/provenance';
+import type { StorefrontPriceProvenance } from '@app/commerce-storefront-api-contracts/provenance';
 import type { StorefrontPrice } from '@app/commerce-storefront-api-contracts/price';
 import type { StorefrontNotice } from '@app/commerce-storefront-api-contracts/notices';
 import { StorefrontProblemSchema } from '@app/commerce-storefront-api-contracts/problems';
@@ -49,6 +51,8 @@ type PriceChannel = Pick<
 export interface PricedPurchase {
   readonly notices: readonly StorefrontNotice[];
   readonly price: StorefrontPrice;
+  /** The owner capability whose answer the price is; absent when no owner answered, so the price is unverified. */
+  readonly suppliedBy?: StorefrontPriceProvenance['price'];
 }
 
 const asked = ({ quantity, unitId, variantId }: ExactPurchase) => ({
@@ -74,6 +78,14 @@ const withoutAmount = (
   notices: [priceNotices[noticeCode]],
   price: { ...asked(purchase), outcome },
 });
+
+/** A price an owner stated without an amount: the owner's capability is named, unlike an unverified price. */
+const statedWithoutAmount = (
+  purchase: ExactPurchase,
+  outcome: Exclude<StorefrontPrice['outcome'], 'PRICED'>,
+  noticeCode: keyof typeof priceNotices,
+  suppliedBy: NonNullable<PricedPurchase['suppliedBy']>,
+): PricedPurchase => ({ ...withoutAmount(purchase, outcome, noticeCode), suppliedBy });
 
 /** No Current decision: the price is not verified now, which says nothing about whether one exists. */
 const unansweredPrice = (purchase: ExactPurchase): PricedPurchase =>
@@ -170,7 +182,15 @@ export const projectPricingDecision = (
 ): PricedPurchase => {
   const component = mapPricingOutcome(decision.outcome);
   if (component.status === 'UNRESOLVED') {
-    return withoutAmount(purchase, component.priceOutcome, component.noticeCode);
+    // Pricing's own "cannot be verified now" supplies no value, so it names no owner.
+    return component.priceOutcome === 'INDETERMINATE'
+      ? withoutAmount(purchase, component.priceOutcome, component.noticeCode)
+      : statedWithoutAmount(
+          purchase,
+          component.priceOutcome,
+          component.noticeCode,
+          STOREFRONT_OWNER_CAPABILITIES.price,
+        );
   }
   const line = decision.outcome === 'PRICE_RESOLVED' ? decision.result.lines[0] : undefined;
   if (
@@ -192,6 +212,7 @@ export const projectPricingDecision = (
       outcome: 'PRICED',
       taxBasis: STOREFRONT_DISPLAY_PRICE_REQUEST.monetaryBoundary,
     },
+    suppliedBy: STOREFRONT_OWNER_CAPABILITIES.price,
   };
 };
 
@@ -203,7 +224,12 @@ const askPrice = Effect.fn('StorefrontPrice.ask')(function* ask<PricingError>(
 ) {
   const preparation = yield* prepareQuantity(channel, purchase);
   if (preparation.status === 'UNPRICEABLE') {
-    return withoutAmount(purchase, 'NO_PRICE', 'PRICE_NOT_APPLICABLE');
+    return statedWithoutAmount(
+      purchase,
+      'NO_PRICE',
+      'PRICE_NOT_APPLICABLE',
+      STOREFRONT_OWNER_CAPABILITIES.priceQuantity,
+    );
   }
   if (preparation.status === 'UNVERIFIED') {
     return unansweredPrice(purchase);

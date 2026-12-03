@@ -2169,6 +2169,40 @@
           "required": true,
           "type": "string"
         },
+        "200.provenance": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.provenance.availability": {
+          "enum": [
+            "commerce.availability.api.current-availability"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.provenance.price": {
+          "enum": [
+            "commerce.catalog.api.quantity-preparation",
+            "commerce.pricing.api.current-pricing-decision"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.provenance.product": {
+          "enum": [
+            "commerce.catalog.api.customer-product-detail"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.provenance.visibility": {
+          "enum": [
+            "commerce.assortment.api.storefront-product-visibility"
+          ],
+          "required": true,
+          "type": "string"
+        },
         "200.variants": {
           "enum": [],
           "required": true,
@@ -3505,6 +3539,26 @@
         },
         "200.profileId": {
           "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.provenance": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.provenance.price": {
+          "enum": [
+            "commerce.catalog.api.quantity-preparation",
+            "commerce.pricing.api.current-pricing-decision"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.provenance.visibility": {
+          "enum": [
+            "commerce.assortment.api.storefront-product-visibility"
+          ],
           "required": true,
           "type": "string"
         },

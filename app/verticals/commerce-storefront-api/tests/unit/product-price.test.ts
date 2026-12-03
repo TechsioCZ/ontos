@@ -3,6 +3,7 @@ import type { StorefrontOwnerDelegation } from '@app/commerce-storefront-api-con
 import type { StorefrontProblem, StorefrontProblemCause } from '@app/commerce-storefront-api-contracts/problems';
 import { IssuedPurchasingContextViewSchema } from '@app/commerce-customer-context-contracts/purchasing-context';
 import { StorefrontPriceSchema } from '@app/commerce-storefront-api-contracts/price';
+import { STOREFRONT_OWNER_CAPABILITIES } from '@app/commerce-storefront-api-contracts/provenance';
 import { CurrentPricingDecisionResponseSchema } from '@app/pricing-contracts/current-pricing-decision';
 import { Clock, Context, Effect, Option, Redacted, Ref, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
@@ -66,6 +67,8 @@ describe('Pricing outcome on the public price', () => {
       expect(answer.price).toStrictEqual({ authority: 'DISPLAY_ONLY', outcome, quantity: '2', unitId, variantId });
       expect(answer.notices).toStrictEqual([storefrontNotice(notice)]);
       expect(Schema.is(StorefrontPriceSchema)(answer.price)).toBe(true);
+      // Pricing's own "cannot be verified now" supplies no value; every other outcome it states is its answer.
+      expect(answer.suppliedBy).toBe(outcome === 'INDETERMINATE' ? undefined : STOREFRONT_OWNER_CAPABILITIES.price);
     });
   }
 
@@ -83,6 +86,9 @@ describe('Pricing outcome on the public price', () => {
       evaluatedAt: decidedAt,
       outcome: 'PRICED',
     });
+    expect(projectPricingDecision(purchase, evaluatedAt, resolved()).suppliedBy).toBe(
+      STOREFRONT_OWNER_CAPABILITIES.price,
+    );
     expect(projectPricingDecision(purchase, evaluatedAt, resolved('another-line'))).toStrictEqual({
       notices: [storefrontNotice('PRICE_TEMPORARILY_UNAVAILABLE')],
       price: { authority: 'DISPLAY_ONLY', outcome: 'INDETERMINATE', quantity: '2', unitId, variantId },

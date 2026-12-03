@@ -6,6 +6,7 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { StorefrontChannelBoundary } from './channel-boundary.ts';
 import { StorefrontNoticesSchema } from './notices.ts';
 import { StorefrontPriceSchema } from './price.ts';
+import { StorefrontPriceProvenanceSchema } from './provenance.ts';
 import { storefrontProblemSchemas } from './problems.ts';
 import { storefrontPurchaseSelectors } from './products.ts';
 import { StorefrontSelectorSchema } from './retail-address.ts';
@@ -36,6 +37,8 @@ export const StorefrontRetailProductPriceReadResponseSchema = Schema.Struct({
   price: StorefrontPriceSchema,
   productId,
   profileId: StorefrontSelectorSchema,
+  /** The owner capability each component of this answer comes from; none is named for a price no owner stated. */
+  provenance: StorefrontPriceProvenanceSchema,
   visibilityContext: Schema.Literal('PUBLIC'),
 });
 export type StorefrontRetailProductPriceReadResponse = typeof StorefrontRetailProductPriceReadResponseSchema.Type;
