@@ -20,6 +20,8 @@ import {
   productTitleTupleDigest,
 } from './product-title-manifest.ts';
 
+import { atProductTitleRebuildStage } from './product-title-rebuild-diagnostics.ts';
+
 export const PRODUCT_TITLE_REBUILD_WORKER_KEY = 'commerce.search.rebuild-product-title-projection-worker';
 export const productTitleProjectionSource = { moduleId: 'commerce.catalog', resourceType: 'commerce.catalog.product' };
 
@@ -80,10 +82,14 @@ export const productTitleProjectionRegistration: CoreSearchProjectionRegistratio
           'Product title activation requires the exact committed rebuild delivery',
         );
       }
-      const basis = yield* validateProductTitleManifest(input);
+      const basis = yield* validateProductTitleManifest(input).pipe(
+        atProductTitleRebuildStage(context, 'verify-manifest'),
+      );
       // The title tuples were individually observed. The final owner check attests only the
       // population/lifecycle epoch, not a simultaneous Catalog title-revision cut.
-      return yield* confirmProductInventoryEpoch(productTitleCatalogSourceForWorker(context), basis);
+      return yield* confirmProductInventoryEpoch(productTitleCatalogSourceForWorker(context), basis).pipe(
+        atProductTitleRebuildStage(context, 'verify-catalog-epoch'),
+      );
     },
   ),
   workers: [

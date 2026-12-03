@@ -30,6 +30,7 @@ export const RebuildProductTitleProjectionActionForbiddenProblemSchema = makePro
       'module_state_denied',
       'operation_context_denied',
       'operation_context_invalid',
+      'product_title_projection_workload_required',
     ]),
     reasons: Schema.optionalKey(Schema.Array(Schema.String)),
   },

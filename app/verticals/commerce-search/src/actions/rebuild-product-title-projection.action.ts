@@ -2,8 +2,9 @@
 // @ontos-action-owner commerce.search
 // @ontos-action-slug rebuild-product-title-projection
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
-import type { ActionHandlerContext } from '@app/core-runtime';
-import { Effect, Schema } from 'effect';
+import type { ActionHandlerContext, ActionServiceFactory } from '@app/core-runtime';
+import { readScopedAdmittedWorkload, readScopedGatewayPrincipalKind } from '@app/core-runtime/access/enforcement';
+import { Effect, Option, Schema } from 'effect';
 
 import {
   ProductTitleRebuildRequestIdSchema,
@@ -17,6 +18,7 @@ import {
   outboxTopic,
 } from '../../shared/outbox/commerce-search-product-title-projection-rebuild-requested-v1.ts';
 
+import { productTitleProjectionWorkload } from '../workers/product-title-catalog-workload-calls.ts';
 import { createRebuildProductTitleProjectionCommerceSearchProductTitleProjectionRebuildRequestedV1OutboxMessage } from './rebuild-product-title-projection-commerce-search-product-title-projection-rebuild-requested-v1.outbox-message.ts';
 
 class RebuildProductTitleProjectionLocaleInvalid extends Schema.TaggedError<RebuildProductTitleProjectionLocaleInvalid>()(
@@ -24,16 +26,58 @@ class RebuildProductTitleProjectionLocaleInvalid extends Schema.TaggedError<Rebu
   { code: Schema.Literal('product_title_projection_locale_invalid') },
 ) {}
 
-const actionKey = 'commerce.search.rebuild-product-title-projection';
+const workloadRequiredTag = 'RebuildProductTitleProjectionWorkloadRequired';
+const workloadRequiredFields = { code: Schema.Literal('product_title_projection_workload_required') };
+const workloadRequiredContract = Schema.TaggedStruct(workloadRequiredTag, workloadRequiredFields);
+const RebuildProductTitleProjectionWorkloadRequired = Schema.TaggedError<typeof workloadRequiredContract.Type>()(
+  workloadRequiredTag,
+  workloadRequiredFields,
+);
+
+const workloadRequired = (cause?: Effect.Error<ReturnType<typeof readScopedAdmittedWorkload>>) => {
+  const error = new RebuildProductTitleProjectionWorkloadRequired({
+    code: 'product_title_projection_workload_required',
+  });
+  return cause === undefined ? error : Object.defineProperty(error, 'cause', { value: cause });
+};
+
+interface RebuildServices {
+  readonly requireIntegrationAdmission: () => Effect.Effect<
+    void,
+    typeof RebuildProductTitleProjectionWorkloadRequired.Type
+  >;
+}
+
+const rebuildServices: ActionServiceFactory<RebuildServices> = (transaction, scope) =>
+  Effect.succeed({
+    requireIntegrationAdmission: () =>
+      Effect.gen(function* requireIntegrationAdmission() {
+        if (scope.authMethod !== 'api_key') {
+          return yield* workloadRequired();
+        }
+        const admitted = yield* readScopedAdmittedWorkload(transaction, scope, productTitleProjectionWorkload).pipe(
+          Effect.mapError(workloadRequired),
+        );
+        if (!admitted) {
+          return yield* workloadRequired();
+        }
+        // A selected workload can also belong to a service/system principal; Shell only delegates for integrations.
+        const kind = yield* readScopedGatewayPrincipalKind(transaction, scope).pipe(Effect.mapError(workloadRequired));
+        return yield* Option.contains(kind, 'integration') ? Effect.void : workloadRequired();
+      }),
+  });
+
+export const rebuildProductTitleProjectionActionKey = 'commerce.search.rebuild-product-title-projection';
 const domainEvents = { [outboxTopic]: OutboxPayloadSchema };
 
 const requestRebuild = Effect.fn('CommerceSearch.requestProductTitleProjectionRebuild')(function* requestRebuild(
   payload: RebuildProductTitleProjectionPayload,
-  context: ActionHandlerContext<typeof domainEvents>,
+  context: ActionHandlerContext<typeof domainEvents, RebuildServices>,
 ) {
   if (!Schema.is(OutboxPayloadSchema)(payload)) {
     return yield* new RebuildProductTitleProjectionLocaleInvalid({ code: 'product_title_projection_locale_invalid' });
   }
+  yield* context.services.requireIntegrationAdmission();
   const event = yield* context.addDomainEvent({
     eventType: outboxTopic,
     payloadJson: payload,
@@ -51,23 +95,25 @@ const requestRebuild = Effect.fn('CommerceSearch.requestProductTitleProjectionRe
 
 export const rebuildProductTitleProjectionAction = defineAction(
   {
-    accessDeclaration: {
-      key: 'commerce.search.product-title-projection.rebuild',
-      kind: 'admin',
-      modes: ['run'],
-      placement: { group: 'maintenance', level: 'manage' },
-      risk: 'sensitive',
-      selectors: [],
+    accessEvidencePolicy: {
+      captureMode: 'metadata_only',
+      policyKey: `${rebuildProductTitleProjectionActionKey}.access.v1`,
     },
-    accessEvidencePolicy: { captureMode: 'metadata_only', policyKey: `${actionKey}.access.v1` },
-    actionKey,
+    accessWorkload: {
+      reason: 'An enrolled maintenance integration requests the tenant-local Catalog title projection rebuild',
+      workloads: [productTitleProjectionWorkload],
+    },
+    actionKey: rebuildProductTitleProjectionActionKey,
     auditProfile: 'standard',
-    domainErrorSchema: RebuildProductTitleProjectionLocaleInvalid,
+    domainErrorSchema: Schema.Union([
+      RebuildProductTitleProjectionLocaleInvalid,
+      RebuildProductTitleProjectionWorkloadRequired,
+    ]),
     domainEvents,
     entrypoint: defineTenantModuleEntrypoint({
       access: 'write',
       authorization: { kind: 'protected' },
-      entrypointKey: 'commerce.search.rebuild-product-title-projection',
+      entrypointKey: rebuildProductTitleProjectionActionKey,
       moduleKey: 'commerce.search',
       role: 'action',
     }),
@@ -80,6 +126,7 @@ export const rebuildProductTitleProjectionAction = defineAction(
     schemaVersion: '1',
   },
   requestRebuild,
+  rebuildServices,
 );
 // <generated-outbox-message-exports>
 export { createRebuildProductTitleProjectionCommerceSearchProductTitleProjectionRebuildRequestedV1OutboxMessage } from './rebuild-product-title-projection-commerce-search-product-title-projection-rebuild-requested-v1.outbox-message.ts';

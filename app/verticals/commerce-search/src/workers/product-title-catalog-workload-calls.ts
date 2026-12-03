@@ -8,12 +8,14 @@ import {
   productTitleCatalogInventoryDeclaration,
 } from '../services/product-title-catalog-source.ts';
 
+export const productTitleProjectionWorkload = 'commerce.search.product-title-projection';
+
 const source = {
   audience: 'catalog',
   jobKey: PRODUCT_TITLE_REBUILD_WORKER_KEY,
   legalEntityScope: 'forbidden',
   workerKey: PRODUCT_TITLE_REBUILD_WORKER_KEY,
-  workloadKey: 'commerce.search.product-title-projection',
+  workloadKey: productTitleProjectionWorkload,
 } satisfies Pick<
   OntosRegisteredWorkloadCallInput,
   'audience' | 'jobKey' | 'legalEntityScope' | 'workerKey' | 'workloadKey'

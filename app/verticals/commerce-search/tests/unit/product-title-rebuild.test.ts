@@ -1,11 +1,14 @@
 import type { ProductDetailResponse } from '@app/catalog-selection-contracts/product-detail';
 import { ProductDetailResponseSchema } from '@app/catalog-selection-contracts/product-detail';
 import { CatalogProductInventoryResponseSchema } from '@app/catalog-selection-contracts/catalog-product-inventory';
-import { CoreSearchGenerationCommandSchema } from '@app/core-runtime';
+import { CoreSearchGenerationCommandSchema, bindAccessGate } from '@app/core-runtime';
+import { makeAccessDecisionService } from '@app/core-runtime/access/enforcement';
+import { inertAccessEnforcementPorts } from '@app/core-runtime/testing/access-gate';
 import { makeActionTestHarness } from '@app/core-runtime/testing/actions';
-import { Effect, Predicate, Schema } from 'effect';
+import { Effect, Logger, Option, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
+import { commerceSearchManifest } from '../../vertical.manifest.ts';
 import { commerceSearchRegistration } from '../../vertical.registration.ts';
 import { rebuildProductTitleProjectionAction } from '../../src/actions/rebuild-product-title-projection.action.ts';
 import { productTitleProjection } from '../../src/projection/product-title-identity.ts';
@@ -15,9 +18,13 @@ import {
   productTitleProjectionSource,
   validateProductTitleManifest,
 } from '../../src/projection/product-title-registration.ts';
+import {
+  atProductTitleRebuildStage,
+  readProductTitleRebuildStage,
+} from '../../src/projection/product-title-rebuild-diagnostics.ts';
 import type { ProductTitleCatalogSource } from '../../src/services/product-title-catalog-source.ts';
 import { confirmProductInventoryEpoch, observeProductTitles } from '../../src/services/product-title-observations.ts';
-import { rebuildProductTitleProjectionWorkerWorker } from '../../src/workers/rebuild-product-title-projection-worker.worker.ts';
+import { productTitleProjectionWorkload } from '../../src/workers/product-title-catalog-workload-calls.ts';
 
 const tenantId = 'c0143aa8-44b3-4f4b-aedd-58258382f2ac';
 const productId = '00000000-0000-4000-8000-000000000001';
@@ -39,36 +46,89 @@ const request = {
   transport: { correlationId: 'product-title-rebuild', idempotencyKey: 'rebuild-1' },
 };
 
-it.effect('only the authorized tenant operator commits a linked event; replay queues no duplicate', () =>
-  Effect.gen(function* governedRebuild() {
-    const denied = yield* makeActionTestHarness({ access: 'denied', ownerRegistration: commerceSearchRegistration });
-    const forbidden = yield* denied.runtime.runAction(request).pipe(Effect.flip);
-    expect(Predicate.isTagged(forbidden, 'ActionPermissionDenied')).toBe(true);
-    expect(denied.snapshot().committed).toEqual([]);
+const apiKeyRequest = {
+  ...request,
+  principal: { ...principal, authContextRef: 'better-auth-api-key:rebuild-test', authMethod: 'api_key' as const },
+};
 
-    const allowed = yield* makeActionTestHarness({ access: 'allowed', ownerRegistration: commerceSearchRegistration });
-    const receipt = yield* allowed.runtime.runAction(request);
-    expect(receipt.status).toBe('QUEUED');
-    const replay = yield* allowed.runtime.runAction(request).pipe(Effect.flip);
-    expect(Predicate.isTagged(replay, 'ActionAlreadyCommitted')).toBe(true);
-    const { committed } = allowed.snapshot();
-    expect(committed).toHaveLength(1);
-    const { producerModuleKey, topic } = rebuildProductTitleProjectionWorkerWorker.descriptor;
-    expect(committed[0]?.evidence.domainEvents).toEqual([
-      {
-        eventType: topic,
-        payloadJson: { languageTag },
-        producerModuleKey,
-        subjectModuleKey: 'core.identity',
-        subjectResourceId: tenantId,
-        subjectResourceType: 'tenant',
-      },
-    ]);
-    expect(committed[0]?.evidence.outboxMessages).toEqual([
-      { domainEventIndex: 0, message: { payloadJson: { languageTag }, producerModuleKey, topic } },
-    ]);
+it.effect('generic allow is not the selected workload branch and cannot publish a rebuild request', () =>
+  Effect.gen(function* rejectUnsealedAllow() {
+    for (const input of [request, apiKeyRequest]) {
+      const harness = yield* makeActionTestHarness({
+        access: 'allowed',
+        ownerRegistration: commerceSearchRegistration,
+      });
+      const rejected = yield* harness.runtime.runAction(input).pipe(Effect.flip);
+      expect(Predicate.isTagged(rejected, 'RebuildProductTitleProjectionWorkloadRequired')).toBe(true);
+      expect(harness.snapshot().committed).toEqual([]);
+    }
   }),
 );
+
+it.effect('the real gate rejects a human, an unbound integration and an integration of another workload', () =>
+  Effect.gen(function* rejectWrongWorkload() {
+    for (const row of [
+      { kind: 'human', workloads: [productTitleProjectionWorkload] },
+      { kind: 'integration', workloads: [] },
+      { kind: 'integration', workloads: ['commerce.storefront.guest-discovery'] },
+    ] as const) {
+      const ports = {
+        ...inertAccessEnforcementPorts(),
+        principalKinds: { readKind: () => Effect.succeed(Option.some(row.kind)) },
+        workloadBindings: { readActiveWorkloadKeys: () => Effect.succeed(new Set<string>(row.workloads)) },
+      };
+      const gate = makeAccessDecisionService({
+        authorityFor: ports.intent.authorityFor,
+        check: ports.check,
+        decisionLog: ports.decisionLog,
+        legalEntities: ports.candidates,
+        principalKinds: ports.principalKinds,
+        workloadBindings: ports.workloadBindings,
+      });
+      const harness = yield* makeActionTestHarness({
+        accessDecision: bindAccessGate(gate, ports),
+        ownerRegistration: commerceSearchRegistration,
+      });
+      const rejected = yield* harness.runtime.runAction(apiKeyRequest).pipe(Effect.flip);
+      expect(Predicate.isTagged(rejected, 'ActionPermissionDenied')).toBe(true);
+      expect(harness.snapshot().committed).toEqual([]);
+    }
+  }),
+);
+
+it('publishes the maintenance Action as the sole originator of exactly the two tenant Catalog reads', () => {
+  const {
+    accessWorkload,
+    actionKey,
+    legalEntityScope: actionLegalEntityScope,
+  } = rebuildProductTitleProjectionAction.descriptor;
+  expect(commerceSearchManifest.originatorActions).toEqual([actionKey]);
+  expect(accessWorkload?.workloads).toEqual([productTitleProjectionWorkload]);
+  expect(actionLegalEntityScope).toBe('forbidden');
+  expect(
+    commerceSearchManifest.registeredWorkloadCalls?.map(
+      ({ audience, declarationKey, legalEntityScope, workloadKey }) => ({
+        audience,
+        declarationKey,
+        legalEntityScope,
+        workloadKey,
+      }),
+    ),
+  ).toEqual([
+    {
+      audience: 'catalog',
+      declarationKey: 'commerce.catalog.catalog-product-inventory.read',
+      legalEntityScope: 'forbidden',
+      workloadKey: productTitleProjectionWorkload,
+    },
+    {
+      audience: 'catalog',
+      declarationKey: 'commerce.catalog.product-detail.read',
+      legalEntityScope: 'forbidden',
+      workloadKey: productTitleProjectionWorkload,
+    },
+  ]);
+});
 
 it.effect('rejects locale aliases and noncanonical spellings without publishing a request', () =>
   Effect.gen(function* rejectLocaleAlias() {
@@ -78,6 +138,33 @@ it.effect('rejects locale aliases and noncanonical spellings without publishing 
       .pipe(Effect.flip);
     expect(Predicate.isTagged(rejected, 'RebuildProductTitleProjectionLocaleInvalid')).toBe(true);
     expect(harness.snapshot().committed).toEqual([]);
+  }),
+);
+
+it.effect('reports only an allowlisted failure stage for the originating rebuild request', () =>
+  Effect.gen(function* reportOnlyFiniteStages() {
+    const requestId = generationKey;
+    const failure = new Error('private owner reply');
+    const messages: string[] = [];
+    const instrumentation = atProductTitleRebuildStage({ originatorInvocationId: requestId }, 'inventory-delegation');
+    const received = yield* Effect.gen(function* preserveOriginalFailure() {
+      yield* Effect.void.pipe(instrumentation);
+      yield* Effect.fail(failure).pipe(atProductTitleRebuildStage({}, 'inventory-delegation'), Effect.ignore);
+      return yield* Effect.fail(failure).pipe(instrumentation, Effect.flip);
+    }).pipe(
+      Effect.provide(
+        Logger.layer([
+          Logger.make(({ message }) => {
+            messages.push(...(Array.isArray(message) ? message : [message]).filter(Schema.is(Schema.String)));
+          }),
+        ]),
+      ),
+    );
+    expect(received).toBe(failure);
+    expect(messages).toEqual([`product-title-rebuild-failure ${requestId} inventory-delegation`]);
+    expect(readProductTitleRebuildStage(messages[0] ?? '', requestId)).toBe('inventory-delegation');
+    expect(readProductTitleRebuildStage(messages[0] ?? '', productId)).toBeUndefined();
+    expect(readProductTitleRebuildStage(`${messages[0] ?? ''} ${failure.message}`, requestId)).toBeUndefined();
   }),
 );
 

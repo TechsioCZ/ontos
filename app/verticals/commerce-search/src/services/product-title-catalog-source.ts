@@ -12,6 +12,8 @@ import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-co
 import { Effect } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
+import { atProductTitleRebuildStage } from '../projection/product-title-rebuild-diagnostics.ts';
+
 export const productTitleCatalogInventoryDeclaration = 'commerce.catalog.catalog-product-inventory.read';
 export const productTitleCatalogDetailDeclaration = 'commerce.catalog.product-detail.read';
 
@@ -56,7 +58,9 @@ export const productTitleCatalogSourceForWorker = (context: OutboxWorkerHandlerC
     inventory: (request) =>
       catalogOutcome(
         Effect.gen(function* readInventory() {
-          const authority = yield* catalogAuthority(context, productTitleCatalogInventoryDeclaration);
+          const authority = yield* catalogAuthority(context, productTitleCatalogInventoryDeclaration).pipe(
+            atProductTitleRebuildStage(context, 'inventory-delegation'),
+          );
           return yield* executeCatalogProductInventoryWithAuthorization(
             request,
             authority.authorization,
@@ -65,17 +69,19 @@ export const productTitleCatalogSourceForWorker = (context: OutboxWorkerHandlerC
               baseUrl: authority.apiBaseUrl,
               compositionRevision: authority.compositionRevision,
             },
-          );
+          ).pipe(atProductTitleRebuildStage(context, 'inventory-response'));
         }),
       ),
     product: (request) =>
       catalogOutcome(
         Effect.gen(function* readProduct() {
-          const authority = yield* catalogAuthority(context, productTitleCatalogDetailDeclaration);
+          const authority = yield* catalogAuthority(context, productTitleCatalogDetailDeclaration).pipe(
+            atProductTitleRebuildStage(context, 'detail-delegation'),
+          );
           return yield* executeProductDetailWithAuthorization(request, authority.authorization, requestCorrelation, {
             baseUrl: authority.apiBaseUrl,
             compositionRevision: authority.compositionRevision,
-          });
+          }).pipe(atProductTitleRebuildStage(context, 'detail-response'));
         }),
       ),
   };

@@ -1,10 +1,13 @@
 import type { PgClient } from '@effect/sql-pg';
-import { Effect, FileSystem, Schema } from 'effect';
+import { Effect, FileSystem, Schema, Stream } from 'effect';
 import { ChildProcess } from 'effect/process';
 
+import { ProductTitleRebuildFailureStage } from '../../../verticals/commerce-search/src/projection/product-title-rebuild-diagnostics.ts';
 import { c14AppRoot } from './symmy-c14-product-runtime.mts';
 
 const sourceLiteral = Schema.encodeEffect(Schema.fromJsonString(Schema.String));
+
+const isDeliveryStatus = Schema.is(Schema.Literals(['pending', 'processing', 'done', 'dead']));
 
 interface ProjectionRequest {
   readonly admin: PgClient.PgClient;
@@ -18,9 +21,20 @@ const readDelivery = ({ admin, languageTag, requestId, tenantId }: ProjectionReq
     readonly attempts_count: number;
     readonly delivery_id: string;
     readonly projection_active: boolean;
+    readonly settlement_cause: string | null;
     readonly status: string;
   }>`
     select d.outbox_delivery_id as delivery_id, d.status, d.attempts_count,
+      (select case a.error_message
+        when 'The Outbox Message payload does not match its published schema' then 'payload-decode-failure'
+        when 'The Outbox Worker handler failed unexpectedly' then 'handler-defect'
+        when 'The Outbox Worker handler returned a declared failure' then 'handler-declared-failure'
+        when 'Outbox Worker deferred until its durable due time' then 'deferred'
+        when 'Outbox Worker lease expired before completion' then 'lease-expired'
+        else 'unrecognized-cause'
+      end from core.outbox_attempts a
+      where a.outbox_delivery_id = d.outbox_delivery_id and a.finished_at is not null and a.error_message is not null
+      order by a.started_at desc, a.outbox_attempt_id desc limit 1) as settlement_cause,
       exists (
         select 1 from core.search_projection_rebuilds r
         where r.tenant_id = e.tenant_id
@@ -79,6 +93,9 @@ export const runSearchProjectionCycle = Effect.fn('CommerceSearchStorefrontOAuth
       readonly environment: Readonly<Record<string, string>>;
     },
   ) {
+    const requestId = yield* Schema.decodeUnknownEffect(Schema.String.check(Schema.isUUID()))(input.requestId).pipe(
+      Effect.mapError(() => new Error('Search rebuild request identity is invalid')),
+    );
     const fs = yield* FileSystem.FileSystem;
     const cwd = `${c14AppRoot}/verticals/commerce-search`;
     const cache = `${cwd}/dist/.cache`;
@@ -91,7 +108,17 @@ export const runSearchProjectionCycle = Effect.fn('CommerceSearchStorefrontOAuth
       `
       import { outboxWorkerEntry } from ${yield* sourceLiteral(`${cwd}/src/worker-host/entry.ts`)};
       import { NodeRuntime, NodeServices } from '@effect/platform-node';
-      import { Deferred, Effect } from 'effect';
+      import { Deferred, Effect, Logger, Schema } from 'effect';
+      import { readProductTitleRebuildStage } from ${yield* sourceLiteral(`${cwd}/src/projection/product-title-rebuild-diagnostics.ts`)};
+      const requestId = ${yield* sourceLiteral(requestId)};
+      const stages = new Set();
+      const isMessage = Schema.is(Schema.String);
+      const diagnostics = Logger.make(({ message }) => {
+        for (const candidate of Array.isArray(message) ? message : [message]) {
+          const stage = isMessage(candidate) ? readProductTitleRebuildStage(candidate, requestId) : undefined;
+          if (stage !== undefined) stages.add(stage);
+        }
+      });
       const test = Effect.gen(function* () {
         const complete = yield* Deferred.make();
         const run = outboxWorkerEntry.runLoop({
@@ -102,9 +129,10 @@ export const runSearchProjectionCycle = Effect.fn('CommerceSearchStorefrontOAuth
           },
         });
         const succeeded = yield* Effect.raceFirst(run.pipe(Effect.as(false)), Deferred.await(complete));
+        for (const stage of stages) process.stdout.write(stage + '\\n');
         if (!succeeded) return yield* Effect.fail(new Error('Actual projection worker cycle rejected'));
       });
-      NodeRuntime.runMain(test.pipe(Effect.provide(NodeServices.layer)));
+      NodeRuntime.runMain(test.pipe(Effect.provide(Logger.layer([diagnostics])), Effect.provide(NodeServices.layer)));
     `,
     );
     const buildExit = yield* Effect.scoped(
@@ -135,15 +163,31 @@ export const runSearchProjectionCycle = Effect.fn('CommerceSearchStorefrontOAuth
     }
 
     const deliveryId = yield* waitForMatchedDelivery(input);
-    const workerExit = yield* Effect.scoped(
+    const [workerExit, stages] = yield* Effect.scoped(
       ChildProcess.make(process.execPath, [artifact], {
         cwd,
         env: input.environment,
         extendEnv: true,
         stderr: 'ignore',
-        stdout: 'ignore',
+        stdout: 'pipe',
       }).pipe(
-        Effect.flatMap((worker) => worker.exitCode),
+        Effect.flatMap((worker) =>
+          Effect.all(
+            [
+              worker.exitCode,
+              worker.stdout.pipe(
+                Stream.decodeText(),
+                Stream.splitLines,
+                Stream.filter(Schema.is(ProductTitleRebuildFailureStage)),
+                Stream.runFold(
+                  () => new Set<typeof ProductTitleRebuildFailureStage.Type>(),
+                  (seen, stage) => seen.add(stage),
+                ),
+              ),
+            ],
+            { concurrency: 2 },
+          ),
+        ),
         Effect.mapError(() => new Error('Search projection worker process failed')),
       ),
     ).pipe(bound('45 seconds', 'Search projection worker cycle timed out'));
@@ -157,11 +201,16 @@ export const runSearchProjectionCycle = Effect.fn('CommerceSearchStorefrontOAuth
       return yield* Effect.fail(new Error('Search rebuild delivery changed during its worker cycle'));
     }
     if (delivery.status !== 'done') {
+      const message =
+        delivery.attempts_count === 0
+          ? 'Search projection worker did not claim the requested delivery'
+          : 'Search projection worker did not successfully settle the requested delivery';
+      const status = isDeliveryStatus(delivery.status) ? delivery.status : 'unrecognized-status';
+      const cause = delivery.settlement_cause ?? 'none';
+      const stageList = [...stages].join(',') || 'none';
       return yield* Effect.fail(
         new Error(
-          delivery.attempts_count === 0
-            ? 'Search projection worker did not claim the requested delivery'
-            : 'Search projection worker did not successfully settle the requested delivery',
+          `${message} (request=${requestId}, status=${status}, attempts=${delivery.attempts_count}, cause=${cause}, stages=${stageList})`,
         ),
       );
     }

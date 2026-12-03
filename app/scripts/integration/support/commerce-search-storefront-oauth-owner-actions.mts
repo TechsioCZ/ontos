@@ -1,10 +1,18 @@
 import { randomUUID } from 'node:crypto';
 
 import { DECISION_REASON_CODES } from '@app/core-runtime/access/decision/contract';
+import {
+  AccessWorkloadBindingIdSchema,
+  makeAccessWorkloadBindingDrizzleStore,
+} from '@app/core-runtime/access/enforcement';
+import { PrincipalIdSchema, TenantIdSchema } from '@app/core-runtime/access/ids';
+import { makeCoreDatabase } from '@app/core-runtime/db/client';
+import { stageScopeOf } from '@app/core-runtime/install/stage-context-bootstrap';
+import { issueApiKeyGatewayContext } from '@app/shared-contracts/server/gateway-context-api-key';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { grantTestTenantRoleAccess, liveFixtureSpiceDb } from '@app/core-runtime/testing/tenant-access';
 import { RequestSchemaProblemSchema } from '@app/shared-contracts/problem-details';
-import { Config, Effect, Option, Redacted, Schema, SchemaAST } from 'effect';
+import { Config, DateTime, Effect, Option, Redacted, Schema, SchemaAST } from 'effect';
 import { expect } from 'effect-rstest';
 
 import {
@@ -32,7 +40,12 @@ import { SetProductLocalizedFactsActionApi } from '../../../verticals/catalog/sh
 import { UpdateProductActionApi } from '../../../verticals/catalog/shared/apis/update-product-action.ts';
 import { AssociateStorefrontActionApi } from '../../../verticals/commerce-market-catalog/shared/apis/associate-storefront-action.ts';
 import { CreateMarketActionApi } from '../../../verticals/commerce-market-catalog/shared/apis/create-market-action.ts';
-import { RebuildProductTitleProjectionActionApi } from '../../../verticals/commerce-search/shared/apis/rebuild-product-title-projection-action.ts';
+import {
+  RebuildProductTitleProjectionActionApi,
+  RebuildProductTitleProjectionActionForbiddenProblemSchema,
+} from '../../../verticals/commerce-search/shared/apis/rebuild-product-title-projection-action.ts';
+import { rebuildProductTitleProjectionAction } from '../../../verticals/commerce-search/src/actions/rebuild-product-title-projection.action.ts';
+import { productTitleProjectionWorkload } from '../../../verticals/commerce-search/src/workers/product-title-catalog-workload-calls.ts';
 import type { makeNativeSearchIngress } from './commerce-search-storefront-oauth-native-hosts.mts';
 
 type Ingress = Effect.Success<ReturnType<typeof makeNativeSearchIngress>>;
@@ -92,7 +105,6 @@ const capabilityKeys = [
   'commerce.market-catalog.market.create',
   'commerce.market-catalog.market-catalog.read',
   'commerce.market-catalog.storefront-association.create',
-  'commerce.search.product-title-projection.rebuild',
   'commerce.storefront-registry.current-storefront-application.read',
   'commerce.storefront-registry.storefront-application.read-current',
 ];
@@ -389,19 +401,107 @@ export const prepareGovernedDiscovery = Effect.fn('CommerceSearchStorefrontOAuth
     yield* bindVisibility('ALLOW', permitted);
     yield* bindVisibility('DENY', hidden);
     const systemPrincipalId = randomUUID();
-    const workload = 'commerce.search.product-title-projection';
+    const workload = productTitleProjectionWorkload;
     yield* ingress.realm
       .admin`insert into core.principals (tenant_id, principal_id, kind, status, display_name, system_workload_key)
       values (${tenantId}, ${systemPrincipalId}, 'system', 'active', 'Search projection builder', ${workload})`;
     yield* ingress.realm.admin`insert into core.access_workload_bindings
       (binding_id, incarnation, tenant_id, principal_id, workload_key, status)
       values (${randomUUID()}, ${randomUUID()}, ${tenantId}, ${systemPrincipalId}, ${workload}, 'active')`;
-    const rebuild = yield* invoke({
-      gateway: { audience: 'commerce-search' },
-      path: `/commerce-search-api${RebuildProductTitleProjectionActionApi.groups.rebuildProductTitleProjectionAction.endpoints.execute.path}`,
-      payload: { languageTag },
-      result: RebuildProductTitleProjectionResultSchema,
+    const rebuildPath =
+      RebuildProductTitleProjectionActionApi.groups.rebuildProductTitleProjectionAction.endpoints.execute.path;
+    const audience = 'commerce-search';
+    const searchOrigin = ownerOrigins.get(audience);
+    const [workloadKey] = rebuildProductTitleProjectionAction.descriptor.accessWorkload?.workloads ?? [];
+    if (searchOrigin === undefined || workloadKey !== workload) {
+      return yield* Effect.fail(new Error('Missing native Search workload contract'));
+    }
+    const payload = yield* encodeJson({ languageTag });
+    const requestRebuild = (token: string) =>
+      Effect.tryPromise(
+        async () =>
+          await fetch(`${searchOrigin}/commerce-search-api${rebuildPath}`, {
+            body: payload,
+            headers: {
+              authorization: `Bearer ${token}`,
+              'content-type': 'application/json',
+              'idempotency-key': randomUUID(),
+              'x-correlation-id': randomUUID(),
+              'x-ontos-composition-revision': compositionRevision,
+            },
+            method: 'POST',
+          }),
+      ).pipe(Effect.mapError(() => new Error('Search rebuild owner transport failed')));
+    const assertDenied = (response: Response) =>
+      Effect.gen(function* assertRebuildDenied() {
+        expect(response.status).toBe(403);
+        const problem = yield* decodeResponse(response, RebuildProductTitleProjectionActionForbiddenProblemSchema);
+        expect(['action_permission_denied', 'product_title_projection_workload_required']).toContain(problem.code);
+      });
+    const human = yield* shell.issueFixtureSetupGateway({ audience });
+    yield* assertDenied(yield* requestRebuild(human.token));
+
+    const issuerOptions = { audience, compositionRevision };
+    const integrationRebuild = () =>
+      issueApiKeyGatewayContext(issuerOptions, {
+        apiKey: ingress.legacyKey,
+        baseUrl: `${shell.baseUrl}/shell-super-app-api`,
+        requestCorrelation: randomUUID(),
+      }).pipe(
+        Effect.mapError(() => new Error('Shell did not issue the Search integration assertion')),
+        Effect.flatMap(({ token }) => requestRebuild(token)),
+      );
+    yield* assertDenied(yield* integrationRebuild());
+
+    const database = yield* makeCoreDatabase({
+      ...ingress.database.admin,
+      maxConnections: 1,
     });
+    const store = makeAccessWorkloadBindingDrizzleStore(database);
+    const ownerScope = yield* stageScopeOf(staff);
+    const registerBinding = Effect.fn('CommerceSearchStorefrontOAuth.enrollRebuildIntegration')(
+      function* enrollRebuildIntegration() {
+        const bindingId = AccessWorkloadBindingIdSchema.make(randomUUID());
+        yield* store
+          .registerBindings(ownerScope, {
+            bindings: [
+              {
+                bindingId,
+                createdAt: yield* DateTime.nowAsDate,
+                incarnation: AccessWorkloadBindingIdSchema.make(randomUUID()),
+                principalId: PrincipalIdSchema.make(ingress.integration.principalId),
+                tenantId: TenantIdSchema.make(ownerScope.tenantId),
+                workloadKey,
+              },
+            ],
+          })
+          .pipe(Effect.mapError(() => new Error('Search integration enrollment failed')));
+        return bindingId;
+      },
+    );
+    const revoked = yield* registerBinding();
+    yield* store
+      .revokeBinding(ownerScope, { bindingId: revoked, revokedAt: yield* DateTime.nowAsDate })
+      .pipe(Effect.mapError(() => new Error('Search integration enrollment revocation failed')));
+    const [revokedBinding] = yield* ingress.realm.admin<{ readonly status: string }>`
+      select status from core.access_workload_bindings
+      where tenant_id = ${tenantId} and principal_id = ${ingress.integration.principalId}
+        and workload_key = ${workloadKey} and binding_id = ${revoked}`;
+    expect(revokedBinding?.status).toBe('revoked');
+    yield* assertDenied(yield* integrationRebuild());
+    const [before] = yield* ingress.realm.admin<{ readonly count: number }>`
+      select count(*)::int as count from core.domain_events
+      where tenant_id = ${tenantId} and event_type = 'commerce.search.product-title-projection-rebuild-requested.v1'`;
+    expect(before?.count).toBe(0);
+    yield* registerBinding();
+    const response = yield* integrationRebuild();
+    const problem = response.ok ? '' : yield* describeOwnerFailure(rebuildPath, response);
+    expect(response.ok, `Search integration rebuild returned ${response.status}${problem}`).toBe(true);
+    const rebuild = yield* decodeResponse(response, RebuildProductTitleProjectionResultSchema);
+    const [invocation] = yield* ingress.realm.admin<{ readonly principal_id: string }>`
+      select principal_id from core.action_invocations where tenant_id = ${tenantId}
+        and action_invocation_id = ${rebuild.requestId} and status = 'succeeded'`;
+    expect(invocation?.principal_id).toBe(ingress.integration.principalId);
     expect(rebuild.status).toBe('QUEUED');
     return { hidden, hiddenTitle, languageTag, permitted, permittedTitle, requestId: rebuild.requestId, session };
   },

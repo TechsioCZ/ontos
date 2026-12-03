@@ -194,6 +194,7 @@ export const makeNativeSearchIngress = Effect.fn('CommerceSearchStorefrontOAuth.
     return {
       compositionRevision: snapshot.composition.revision,
       database: isolated.connections,
+      integration,
       legacyKey: legacy.secret,
       ownerDiagnostics: new Map(owners.map(([appId, owner]) => [appId, owner.diagnostic])),
       ownerOrigins: new Map(owners.map(([appId, owner]) => [appId, owner.origin])),

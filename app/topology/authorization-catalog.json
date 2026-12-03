@@ -13962,32 +13962,6 @@
       "descriptors": [
         {
           "accessDeclaration": {
-            "key": "commerce.search.product-title-projection.rebuild",
-            "kind": "admin",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "maintenance",
-              "level": "manage"
-            },
-            "risk": "sensitive",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.search.rebuild-product-title-projection",
-            "moduleKey": "commerce.search",
-            "role": "action",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
             "key": "commerce.search.storefront-product-search.read",
             "kind": "read",
             "modes": [

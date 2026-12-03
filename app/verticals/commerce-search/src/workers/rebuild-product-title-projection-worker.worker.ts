@@ -25,6 +25,7 @@ import {
   isProductTitleRebuildDelivery,
   productTitleProjectionSource,
 } from '../projection/product-title-registration.ts';
+import { atProductTitleRebuildStage } from '../projection/product-title-rebuild-diagnostics.ts';
 import { productTitleCatalogSourceForWorker } from '../services/product-title-catalog-source.ts';
 import { observeProductTitles } from '../services/product-title-observations.ts';
 
@@ -33,7 +34,9 @@ const rebuildProductTitles = Effect.fn('CommerceSearch.rebuildProductTitleProjec
   context: OutboxWorkerHandlerContext,
 ) {
   if (!isProductTitleRebuildDelivery(context) || context.tenantSequenceNo < 1n) {
-    return yield* productTitleProjectionInvalid('Product title rebuild requires its verified owner delivery');
+    return yield* productTitleProjectionInvalid('Product title rebuild requires its verified owner delivery').pipe(
+      atProductTitleRebuildStage(context, 'delivery-context'),
+    );
   }
   const store = yield* CoreSearchProjectionStore;
   const unit = {
@@ -41,7 +44,9 @@ const rebuildProductTitles = Effect.fn('CommerceSearch.rebuildProductTitleProjec
     projection: productTitleProjection(languageTag),
     tenantId: context.tenantId,
   };
-  const state = yield* store.readGenerationForWorker(unit, context);
+  const state = yield* store
+    .readGenerationForWorker(unit, context)
+    .pipe(atProductTitleRebuildStage(context, 'read-generation'));
   // Replayed or superseded requests must not overwrite a newer active generation.
   if (BigInt(state.latestProjectionVersion) >= context.tenantSequenceNo) {
     return yield* Effect.void;
@@ -49,13 +54,17 @@ const rebuildProductTitles = Effect.fn('CommerceSearch.rebuildProductTitleProjec
 
   const rebuildVersion = context.tenantSequenceNo.toString();
   const source = productTitleCatalogSourceForWorker(context);
-  const observation = yield* observeProductTitles(source, context.tenantId, languageTag);
+  const observation = yield* observeProductTitles(source, context.tenantId, languageTag).pipe(
+    atProductTitleRebuildStage(context, 'observe-catalog'),
+  );
   const manifest = yield* stageProductTitleManifest({
     observations: observation.tuples,
     rebuildVersion,
     tenantId: context.tenantId,
-  });
-  const tupleDigest = yield* productTitleTupleDigest(manifest.tuples);
+  }).pipe(atProductTitleRebuildStage(context, 'build-manifest'));
+  const tupleDigest = yield* productTitleTupleDigest(manifest.tuples).pipe(
+    atProductTitleRebuildStage(context, 'build-manifest'),
+  );
   const coverage = {
     epoch: observation.epoch,
     kind: 'catalog_identity_lifecycle_epoch_with_observed_titles',
@@ -66,23 +75,27 @@ const rebuildProductTitles = Effect.fn('CommerceSearch.rebuildProductTitleProjec
   };
   // A retry starts a new invisible stage from fresh observations rather than reusing staged pages
   // that may predate a Catalog title change. Core compares both fences before activation.
-  const random = yield* SecureRandom.SecureRandom;
-  const scope = { ...unit, generationKey: yield* random.uuidV4() };
+  const generationKey = yield* SecureRandom.SecureRandom.pipe(
+    Effect.flatMap((random) => random.uuidV4()),
+    atProductTitleRebuildStage(context, 'generation-key'),
+  );
+  const scope = { ...unit, generationKey };
   const fences = {
     expectedActiveRevision: state.activeRevision,
     expectedDocumentCount: coverage.tupleCount,
     expectedInvalidationRevision: state.invalidationRevision,
   };
-  yield* store.rebuildGeneration({ ...scope, ...fences, kind: 'begin', rebuildVersion }, context);
+  yield* store
+    .rebuildGeneration({ ...scope, ...fences, kind: 'begin', rebuildVersion }, context)
+    .pipe(atProductTitleRebuildStage(context, 'begin-generation'));
   yield* Effect.forEach(
     manifest.pages,
     (documents, page) => store.rebuildGeneration({ ...scope, documents, kind: 'stage', page }, context),
     { concurrency: 1, discard: true },
-  );
-  yield* store.rebuildGeneration(
-    { ...scope, ...fences, coverage, expectedDigest: manifest.digest, kind: 'activate' },
-    context,
-  );
+  ).pipe(atProductTitleRebuildStage(context, 'stage-generation'));
+  yield* store
+    .rebuildGeneration({ ...scope, ...fences, coverage, expectedDigest: manifest.digest, kind: 'activate' }, context)
+    .pipe(atProductTitleRebuildStage(context, 'activate-generation'));
   return yield* Effect.void;
 });
 

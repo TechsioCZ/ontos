@@ -130,6 +130,8 @@ const mapDomainProblem = (error: DomainError): RebuildProductTitleProjectionActi
     Match.tags({
       RebuildProductTitleProjectionLocaleInvalid: () =>
         rebuildProductTitleProjectionActionProblem.ineligible('product_title_projection_locale_invalid'),
+      RebuildProductTitleProjectionWorkloadRequired: () =>
+        rebuildProductTitleProjectionActionProblem.forbidden('product_title_projection_workload_required'),
     }),
     Match.exhaustive,
   );

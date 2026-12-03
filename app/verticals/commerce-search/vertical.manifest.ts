@@ -5,7 +5,10 @@ import { ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY, defineOntosModuleManifest 
 import type { OntosModuleManifestInput } from '@app/core-runtime';
 import { productTitleCatalogWorkloadCalls } from './src/workers/product-title-catalog-workload-calls.ts';
 // <generated-module-manifest-imports>
-import { rebuildProductTitleProjectionAction } from './src/actions/rebuild-product-title-projection.action.ts';
+import {
+  rebuildProductTitleProjectionAction,
+  rebuildProductTitleProjectionActionKey,
+} from './src/actions/rebuild-product-title-projection.action.ts';
 import { StorefrontProductSearchApi } from './shared/apis/storefront-product-search.ts';
 import { storefrontProductSearchRead } from './src/api/storefront-product-search.read.ts';
 import { StorefrontSearchApi } from './shared/apis/storefront-search.ts';
@@ -46,6 +49,7 @@ export const commerceSearchManifest: CommerceSearchManifest = defineOntosModuleM
     implementedAs: 'ultramodern_microvertical',
     kind: 'business_module',
   },
+  originatorActions: [rebuildProductTitleProjectionActionKey],
   publicSurface: {
     actions: [
       // <generated-module-manifest-actions>
