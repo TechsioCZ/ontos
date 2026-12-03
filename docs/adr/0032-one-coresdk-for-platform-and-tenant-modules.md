@@ -356,7 +356,12 @@ except the parts listed under Open points.
     mode, a dark mode, or both. A Module follows its Tenant's theme. A Module may optionally alter
     that theme or bring its own for its interface; this is supported but not configured by default.
 19. **The staff Shell is the first interface host.** Channel Applications later become Modules; they
-    are out of scope for the first CoreSDK version.
+    are out of scope for the first CoreSDK version. MCP Apps are a later interface host as well.
+    Outside agents that support them, such as ChatGPT, would show a Module's public components. The
+    Product Owner decided that the first CoreSDK version must allow this and neither builds nor
+    tests it. To keep it possible, a public component receives everything through its declared
+    props and the CoreSDK and never reaches into the Shell, so a later host can show it without the
+    Shell.
 20. **One Business Module remains one MicroVertical**
     ([ADR-0016](0016-independently-deployable-microverticals.md)), and every Module publishes its
     Resources under the one ResourceRef
@@ -530,6 +535,8 @@ The following remain deferred beyond the first CoreSDK version:
 
 - How A/B tests and gradual rollout are modelled (decision 15).
 - When the Commerce Portal realm moves onto a Module Audience.
+- MCP Apps as an interface host that shows a Module's public components inside outside agents
+  (decision 19).
 - Audience-specific retention and physical deletion on destructive Module uninstall or Tenant
   deletion. The first CoreSDK version does not invent a retention rule or erase accounts, Party
   links, or audit as a side effect of installation changes. Current Core access revocation, privacy,
