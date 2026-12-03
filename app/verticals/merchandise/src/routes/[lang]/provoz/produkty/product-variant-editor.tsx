@@ -41,7 +41,7 @@ const flagFields = [
 ] as const;
 
 export interface VariantDetailEditorProps {
-  readonly cuttingInvalid: boolean;
+  readonly cuttingInvalid?: boolean;
   readonly disabled: boolean;
   /** The variant's draft as its row in the form has it. */
   readonly draft: VariantDetailDraft;
@@ -53,7 +53,7 @@ export interface VariantDetailEditorProps {
   /** The parts of the draft no input types: the picked image, added or removed parameters and tier rows. */
   readonly onChange: (next: Partial<VariantDetailDraft>) => void;
   readonly productId: ProductId;
-  readonly showCutting: boolean;
+  readonly showCutting?: boolean;
   readonly vatRate: number | undefined;
 }
 
@@ -453,7 +453,7 @@ const VariantCuttingFields = ({ cuttingInvalid, disabled, draft, idPrefix, onCha
           <p className="text-fg-secondary text-sm sm:col-span-2">
             Po uložení potvrďte počet celých tyčí v záložce Skladové pohyby.
           </p>
-          {cuttingInvalid ? (
+          {cuttingInvalid === true ? (
             <StatusText className="sm:col-span-2" status="error">
               Vyplňte cenu a rozměry. Krok a minimum nesmí překročit výrobní délku, prořez je 0 až 25 mm.
             </StatusText>
@@ -543,7 +543,7 @@ export const VariantDetailEditor = (props: VariantDetailEditorProps) => {
         name={`${idPrefix}-description`}
       />
       <VariantTierRows {...props} />
-      {props.showCutting ? <VariantCuttingFields {...props} /> : null}
+      {props.showCutting === true ? <VariantCuttingFields {...props} /> : null}
     </div>
   );
 };
