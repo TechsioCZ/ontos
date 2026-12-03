@@ -500,3 +500,24 @@ it('names only the trusted Storefront on the source-gated Assignment receipt rea
   expect(receiptFacts(scope)).toStrictEqual({ counterpartyId: probeCounterpartyId, storefrontId: trustedStorefront });
   expect(receiptFacts(scopeWithoutStorefront)).toStrictEqual({ counterpartyId: probeCounterpartyId });
 });
+
+it.effect('decides a replay on the same facts without taking the grant lock', () =>
+  Effect.gen(function* replayWithoutLock() {
+    let grantState: 'ACTIVE' | 'REVOKED' = 'ACTIVE';
+    const calls: string[] = [];
+    const transaction = transactionWith((routineKey) => {
+      calls.push(routineKey);
+      return routineKey.includes('lock') ? [] : [ownerRow(grantState)];
+    });
+    const overlay = makeCommerceCustomerContextOwnerAuthorizationOverlay();
+    const input = factInput(grantCounterpartyCommerceAccess, { counterpartyId });
+
+    const { authorizeReplay } = overlay;
+    expect(authorizeReplay).toBeDefined();
+    const decide = authorizeReplay ?? (() => Effect.succeed('unavailable' as const));
+    expect(yield* decide(transaction, input)).toBe('allowed');
+    grantState = 'REVOKED';
+    expect(yield* decide(transaction, input)).toBe('denied');
+    expect(calls.some((key) => key.includes('lock'))).toBe(false);
+  }),
+);

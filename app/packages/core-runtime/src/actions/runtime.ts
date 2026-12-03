@@ -2271,6 +2271,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
        * recorded and no preflight, Policy or owner transaction runs. An unreadable answer is the
        * retryable 503, never a silent allow.
        */
+      let replayGateDecision: AccessDecision | undefined;
       const replayAccessAllowed = Effect.fn('ActionRuntime.replayAccessAllowed')(function* replayAccessAllowedEffect() {
         if (!usesAccessGate) {
           return !(yield* hasPermissionDenial(false));
@@ -2280,6 +2281,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
         }
         const now = yield* DateTime.nowAsDate;
         const decision = yield* decideAccessThroughGate(now);
+        replayGateDecision = decision;
         if (decision.outcome === 'UNAVAILABLE') {
           return yield* permissionUnavailable();
         }
@@ -2310,6 +2312,68 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
         }
         return fieldWrites.failure === undefined;
       });
+
+      /**
+       * The owner's current permission decision for a replay, for an overlay that opted in
+       * (`authorizeReplay`): asked on a scoped transaction that only reads, with the facts the first
+       * request was decided on. An overlay without it is never asked, and an unreadable answer is the
+       * retryable failure, never an allow.
+       */
+      const replayOwnerPermissionAllowed = Effect.fn('ActionRuntime.replayOwnerPermissionAllowed')(
+        function* replayOwnerPermissionAllowedEffect() {
+          const { authorizeReplay } = ownerAuthorizationOverlay;
+          if (authorizeReplay === undefined) {
+            return true;
+          }
+          const operationAt = yield* DateTime.now;
+          const decision = yield* database.executor
+            .transaction((transaction) =>
+              installScope(transaction, scope).pipe(
+                Effect.flatMap((installed) => {
+                  // The owner rule sees the workload branch this replay's own access decision selected, as a
+                  // first call's does; the admission is closed again when the decision has been read.
+                  const admission = bindScopedWorkloadAdmission(
+                    installed,
+                    { carrier: declaredCarrier, scope },
+                    replayGateDecision,
+                  );
+                  return authorizeReplay(
+                    admission.transaction,
+                    Object.freeze(
+                      withOptionalProperty(
+                        withOptionalProperty(
+                          {
+                            capabilityKey:
+                              declaredCarrier.accessDeclaration?.key ?? input.registration.descriptor.actionKey,
+                            operation: 'action' as const,
+                            operationAt,
+                            operationKey: input.registration.descriptor.actionKey,
+                            owningModuleKey: input.registration.descriptor.owningModuleKey,
+                            scope,
+                            targets: frozenOwnerAuthorizationTargets,
+                          },
+                          Option.isSome(accessTarget),
+                          'target',
+                          Option.getOrUndefined(accessTarget),
+                          {},
+                        ),
+                        Option.isSome(accessOwnerFacts),
+                        'ownerFacts',
+                        Option.getOrUndefined(accessOwnerFacts),
+                        {},
+                      ),
+                    ),
+                  ).pipe(Effect.ensuring(Effect.sync(admission.close)));
+                }),
+              ),
+            )
+            .pipe(Effect.mapError((cause) => attachFailureCause(permissionUnavailable(), cause)));
+          if (decision === 'unavailable') {
+            return yield* permissionUnavailable();
+          }
+          return decision === 'allowed';
+        },
+      );
 
       /**
        * This deployment's admission of the Action and the composition revision it runs under, refused
@@ -2379,14 +2443,24 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
             );
             yield* moduleEntrypointGateway.check(moduleStateSnapshot, entrypoint);
             attempt.revision = yield* admitComposition();
-            return yield* replayAccessAllowed();
+            if (!(yield* replayAccessAllowed())) {
+              return 'refused' as const;
+            }
+            return (yield* replayOwnerPermissionAllowed()) ? ('allowed' as const) : ('owner_denied' as const);
           }).pipe(
             // A module state that definitely denies the entrypoint refuses the replay; one that cannot be
             // read stays the retryable failure.
-            Effect.catchIf(Schema.is(ModuleStateDeniedError), () => Effect.succeed(false)),
+            Effect.catchIf(Schema.is(ModuleStateDeniedError), () => Effect.succeed('refused' as const)),
           ),
         );
-        attempt.replayAllowed = Exit.isSuccess(allowed) && allowed.value;
+        attempt.replayAllowed = Exit.isSuccess(allowed) && allowed.value === 'allowed';
+        if (Exit.isSuccess(allowed) && allowed.value === 'owner_denied') {
+          // The owner's permission was withdrawn after the commit: the answer is the denial a new call gets.
+          return yield* new ActionPermissionDenied({
+            code: 'action_permission_denied',
+            reason: 'The owner-local authorization state denies this Action',
+          });
+        }
         return yield* Exit.isSuccess(allowed) ? Effect.fail(committed) : Effect.failCause(allowed.cause);
       });
 

@@ -1039,3 +1039,92 @@ it.effect('decides a permission denial that loses to a concurrent commit as a re
     }
   }),
 );
+
+/**
+ * A replay is judged by the owner's current permission only when the owner overlay opted in
+ * (`authorizeReplay`): the denial is the one a new call gets, nothing runs again and nothing is recorded.
+ */
+it.effect('refuses a replay with the permission denial when the opted-in owner permission is gone', () =>
+  Effect.gen(function* ownerPermissionGoneBeforeReplay() {
+    const probe: CounterProbe = { handlerRuns: 0, policyRuns: 0 };
+    const action = counterAction(probe, { protectedAccess: true });
+    let replayDecision: 'allowed' | 'denied' | 'unavailable' = 'allowed';
+    const replayInputs: { readonly operation: string; readonly operationKey: string }[] = [];
+    const harness = yield* makeActionTestHarness({
+      accessDecision: makeScriptedBoundAccessGate('allowed').bound,
+      actionPermission: 'allowed',
+      onOwnerAuthorization: () => 'allowed',
+      onOwnerReplayAuthorization: (input) => {
+        replayInputs.push({ operation: input.operation, operationKey: input.operationKey });
+        return replayDecision;
+      },
+      ownerRegistration: fixtureOwner(action),
+    });
+
+    const original = yield* harness.runtime.runAction(request(action));
+    // Still permitted: the saved reply, decided by the same owner rule.
+    expect(yield* harness.runtime.runAction(request(action))).toEqual(original);
+    expect(replayInputs).toEqual([{ operation: 'action', operationKey: action.descriptor.actionKey }]);
+
+    replayDecision = 'denied';
+    const refused = yield* harness.runtime.runAction(request(action)).pipe(Effect.flip);
+    expect(Predicate.isTagged(refused, 'ActionPermissionDenied')).toBe(true);
+
+    replayDecision = 'unavailable';
+    const unavailable = yield* harness.runtime.runAction(request(action)).pipe(Effect.flip);
+    expect(Predicate.isTagged(unavailable, 'ActionPermissionCheckError')).toBe(true);
+
+    // The denial neither re-executes nor records anything, and the permission coming back answers again.
+    replayDecision = 'allowed';
+    expect(yield* harness.runtime.runAction(request(action))).toEqual(original);
+    const snapshot = harness.snapshot();
+    expect(probe).toEqual({ handlerRuns: 1, policyRuns: 1 });
+    expect(snapshot.committed).toHaveLength(1);
+    expect(snapshot.permissionDenials).toEqual([]);
+    expect(snapshot.invocations[0]?.status).toBe('succeeded');
+  }),
+);
+
+it.effect('leaves a replay to the saved reply when the owner overlay did not opt in', () =>
+  Effect.gen(function* overlayWithoutReplayRecheck() {
+    const probe: CounterProbe = { handlerRuns: 0, policyRuns: 0 };
+    const action = counterAction(probe, { protectedAccess: true });
+    let ownerDecision: 'allowed' | 'denied' = 'allowed';
+    const harness = yield* makeActionTestHarness({
+      accessDecision: makeScriptedBoundAccessGate('allowed').bound,
+      actionPermission: 'allowed',
+      onOwnerAuthorization: () => ownerDecision,
+      ownerRegistration: fixtureOwner(action),
+    });
+
+    const original = yield* harness.runtime.runAction(request(action));
+    // A rule over mutable state may fail now that the write happened: it never judges a replay.
+    ownerDecision = 'denied';
+    expect(yield* harness.runtime.runAction(request(action))).toEqual(original);
+    expect(probe.handlerRuns).toBe(1);
+  }),
+);
+
+it.effect('keeps the bodyless ActionAlreadyCommitted for a gate denial even when the owner would deny too', () =>
+  Effect.gen(function* gateDenialStaysBodyless() {
+    const probe: CounterProbe = { handlerRuns: 0, policyRuns: 0 };
+    const action = counterAction(probe, { protectedAccess: true });
+    const allowed = makeScriptedBoundAccessGate('allowed').bound;
+    let gate: BoundAccessGate = allowed;
+    const harness = yield* makeActionTestHarness({
+      accessDecision: { ...allowed, decide: (gateInput, transaction) => gate.decide(gateInput, transaction) },
+      actionPermission: 'allowed',
+      onOwnerAuthorization: () => 'allowed',
+      onOwnerReplayAuthorization: () => 'denied',
+      ownerRegistration: fixtureOwner(action),
+    });
+
+    // The first call has no replay recheck; only the replay asks the owner.
+    yield* harness.runtime.runAction(request(action, { idempotencyKey: 'gate-first' }));
+    gate = makeScriptedBoundAccessGate('denied').bound;
+    const refused = yield* harness.runtime
+      .runAction(request(action, { idempotencyKey: 'gate-first' }))
+      .pipe(Effect.flip);
+    expect(Predicate.isTagged(refused, 'ActionAlreadyCommitted')).toBe(true);
+  }),
+);

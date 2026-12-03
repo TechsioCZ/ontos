@@ -676,8 +676,8 @@ const survivesElapsedDeadlines = Effect.fn(function* survivesElapsedDeadlines(wo
  * invocation: refresh governed reads, do not repeat. Core withholds a saved reply after its seven-day recovery window,
  * which the fixture reaches by ageing that invocation's commit.
  *
- * A revoked atomic Permission alone does not withhold a reply inside the window: Core does not re-run the owner's own
- * rule for a replay of the caller's committed request (`decideReplay`). It adds nothing, and a new intent is refused.
+ * A revoked atomic Permission withholds the reply inside the window too: Core asks the owner's permission rule again for
+ * a replay (`decideReplay`, an overlay that opted in) and answers the same denial as a new intent, without a re-run.
  */
 const answersCommittedIntentsLater = Effect.fn(function* answersCommittedLater(world: World) {
   const shopper = yield* seedShopper(world);
@@ -703,6 +703,12 @@ const answersCommittedIntentsLater = Effect.fn(function* answersCommittedLater(w
   const body = addition('Hotová 4');
   const first = yield* shopper.change('addresses', body, key);
   yield* expectStatus(world, first, 200);
+  // Still permitted: the same request inside the window answers the saved reply.
+  const stillPermitted = yield* shopper.change('addresses', body, key);
+  expect({ status: stillPermitted.status, text: stillPermitted.text }).toStrictEqual({
+    status: 200,
+    text: first.text,
+  });
   yield* revokeRetailPermission(world.accessCase, {
     actorPrincipalId: shopper.principalId,
     bindingId: shopper.profile.bindingId,
@@ -710,10 +716,12 @@ const answersCommittedIntentsLater = Effect.fn(function* answersCommittedLater(w
     permissionCode: 'retail.address_book.manage',
     tenantId: world.tenantA,
   });
-  // Core's replay window answers the original reply of a committed change even after its Permission was revoked: the
-  // edge sees the same request and cannot tell a replay from a new change, so only a new change is stopped (T3-6).
-  const replayed = yield* shopper.change('addresses', body, key);
-  expect({ status: replayed.status, text: replayed.text }).toStrictEqual({ status: 200, text: first.text });
+  // Core re-asks the owner's Permission before it answers a saved reply: a replay of the committed change gets the
+  // denial a new change gets, and nothing runs again (T3-6, #1423 "Odebrané oprávnění ji zastaví").
+  yield* expectCatalogued(world, yield* shopper.change('addresses', body, key), {
+    code: 'ACTION_PERMISSION_DENIED',
+    status: 403,
+  });
   yield* expectCatalogued(world, yield* shopper.change('addresses', addition('Nová 4'), 'act05-after-revoke'), {
     code: 'ACTION_PERMISSION_DENIED',
     status: 403,
