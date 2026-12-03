@@ -36,6 +36,8 @@ const createReads = <T extends ReadResult>(unavailable: T) => {
       ? entry.result
       : null;
   };
+  const retainsReady = (key: string, result: T) =>
+    result.state === "unavailable" && entries.get(key)?.result.state === "ready";
   const interrupt = (key: string) => {
     const fiber = inFlight.get(key);
     if (fiber !== undefined) {
@@ -63,7 +65,7 @@ const createReads = <T extends ReadResult>(unavailable: T) => {
       if (inFlight.get(key) === fiber) {
         inFlight.delete(key);
         const result = Exit.isSuccess(exit) ? exit.value : unavailable;
-        if (result.state !== "unavailable" || entries.get(key)?.result.state !== "ready") {
+        if (!retainsReady(key, result)) {
           store(key, result);
         }
       }
@@ -80,7 +82,7 @@ const createReads = <T extends ReadResult>(unavailable: T) => {
     fresh,
     get: (key: string) => entries.get(key)?.result ?? null,
     seed: (key: string, result: T) => {
-      if (entries.get(key)?.seed === result) {
+      if (entries.get(key)?.seed === result || retainsReady(key, result)) {
         return false;
       }
       interrupt(key);

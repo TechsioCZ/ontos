@@ -610,15 +610,20 @@ it("discards unsaved profile edits when a fresh authoritative profile revision a
   );
 });
 
-it("restores an unsaved profile draft after a temporarily unavailable read of the same revision", async () => {
+it("keeps an unsaved profile draft visible through an unavailable read and the same revision", async () => {
   await mount(<AccountView dictionary={dictionary} initial={initial} locale="cs" />);
   await eventually(() => expectPanel("profile"));
   await editProfileDraft({ displayName: "DRAFT_BEFORE_READ_FAILURE" });
   await mount(
     <AccountView dictionary={dictionary} initial={{ state: "unavailable" }} locale="cs" />,
   );
-  expect(container.querySelector('input[name="displayName"]')).toBeNull();
-  expect(container.textContent).not.toContain("DRAFT_BEFORE_READ_FAILURE");
+  await act(async () => {
+    await nextTurn(0);
+  });
+  expect(container.querySelector<HTMLInputElement>('input[name="displayName"]')?.value).toBe(
+    "DRAFT_BEFORE_READ_FAILURE",
+  );
+  expect(container.textContent).not.toContain(dictionary.accountPage.unavailable);
   await mount(<AccountView dictionary={dictionary} initial={initial} locale="cs" />);
   await eventually(() =>
     expect(container.querySelector<HTMLInputElement>('input[name="displayName"]')?.value).toBe(
