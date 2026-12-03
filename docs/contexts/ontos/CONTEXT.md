@@ -95,9 +95,9 @@ and it is not a Core company registry or a corporate ownership ledger.
 system variant, for consistent discovery and governance. It is not tenant-optional business logic.
 
 **Platform Module** — A Foundational or Business Module whose implementation OntOS publishes and
-maintains for every Tenant. A Tenant never changes a Platform Module's implementation. Under the
-accepted target in ADR-0032, it configures the module, builds a Tenant Module on its public contract,
-or, in a later version, uses a Module Replacement.
+maintains for every Tenant. A Tenant never changes a Platform Module's implementation. Under
+ADR-0032, a Tenant configures a Platform Module or builds a Tenant Module on its public contract.
+Module Replacement is direction, settled when Tenant Modules are designed.
 _Avoid_: native module, core module, forking or patching a module for one Tenant.
 
 **Tenant Module** — A proposed post-V0 Business Module authored for and owned by one Tenant and available only inside

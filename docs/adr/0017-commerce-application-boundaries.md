@@ -5,7 +5,7 @@ Status: Partially superseded by [ADR-0032](0032-one-coresdk-for-platform-and-ten
 Two points change. Everything else remains accepted.
 
 - **Commerce Portal Account realm.** ADR-0032 decision 8 makes a Module Audience a Core-run realm that any Module can declare, and the Commerce-owned realm moves onto one later. Until it moves, the realm stays as described below.
-- **Customer-pinned versions.** ADR-0033 lets an OntOS operator attach a Release Channel to a Tenant or a group of people, and lets a Tenant select the versions of its own Tenant Modules. A Tenant still never selects the version of a Platform Module, and customers still cannot pin a whole-product release line.
+- **Customer-pinned versions.** Under ADR-0033 decisions 1 and 3, an OntOS operator can attach a Release Channel to a Tenant or a group of people. Customers still cannot pin a whole-product release line, choose a Release Channel, or select the version of a Platform Module. Administrators choosing versions of their own Tenant Modules is direction for the later Tenant Module design, not an accepted entitlement.
 
 ## Context
 

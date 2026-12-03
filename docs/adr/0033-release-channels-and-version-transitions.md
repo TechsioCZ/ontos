@@ -121,8 +121,9 @@ Tenant Modules are designed.
    after a breaking change, a document left on the version it loaded could lead to serious problems
    (decision 9).
 2. **Let an operator override a failed compatibility check.** Rejected: whatever Core cannot compare
-   fails closed (decision 6). A version that cannot serve side by side has its own path, the
-   Coordinated Cutover (decision 8).
+   fails closed, and no operator can override it (decision 6). A version that needs further
+   migrations or has an incompatible contract requires a separately approved Coordinated Cutover
+   (decision 8).
 3. **Rely on Zephyr Cloud to store and serve versions.** Rejected: OntOS stores the files of every
    version itself and never needs Zephyr Cloud to run. The Zephyr build plugin stays optional
    (decision 4).
@@ -134,14 +135,16 @@ Tenant Modules are designed.
 
 - This ADR partially supersedes ADR-0020 and ADR-0017, only in the points named here.
   - ADR-0020 keeps one build per Module in each immutable composition revision. Decision 4 retains
-    that rule and allows several complete revisions in one Environment on the same CoreSDK version.
-    Absence from a composition means "not installed" for the selected revision only, not for all
-    revisions or stored artifacts.
+    that rule for each selection and allows several complete revisions in one Environment. Decision
+    11 requires all admitted builds in an Environment to use one CoreSDK version. Absence from a
+    composition means "not installed" for the selected revision only, not for all revisions or
+    stored artifacts.
   - ADR-0020 rejects Tenant-pinned application versions, ADR-0017 rejects customer-pinned product
-    versions, and the Build Revision term is not a customer-selectable product version. Decisions 1
-    and 3 attach a Release Channel to a Tenant or a group of people and let a Tenant select the
-    versions of its own Tenant Modules. One part of their intent stays: a Tenant never selects the
-    version of a Platform Module.
+    versions, and the Build Revision term is not a customer-selectable product version. Under
+    decisions 1 and 3, an OntOS operator may attach a Release Channel to a Tenant or a group of
+    people. A Tenant cannot pin a product release, choose the channel, or select the version of a
+    Platform Module. Administrator selection of versions of that Tenant's own Tenant Modules remains
+    direction, not settled policy.
   - ADR-0020 pins one browser document to one composition revision until a full reload and rejects
     runtime hot-swap. Decision 9 replaces the running version inside the open document. One part of
     its intent stays: a document never runs a mix of two selections.
