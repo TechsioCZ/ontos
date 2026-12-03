@@ -1,4 +1,4 @@
-import { DateTime, Effect, Schema } from 'effect';
+import { DateTime, Effect, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { MerchandiseStateSchema } from '../../shared/apis/records.ts';
 import { SourceGroupIdSchema } from '../../shared/domain/merchandise-model.ts';
@@ -140,12 +140,12 @@ it.effect('requires a current count of allocated bars and keeps the normal order
       wholeBarCount: 1,
     };
     const overcount = yield* evolve(initial, { ...count, wholeBarCount: 3 }, 'overcount').pipe(Effect.result);
-    expect(overcount._tag).toBe('Failure');
+    expect(Result.isFailure(overcount)).toBe(true);
     const wrongCompany = yield* evolveMerchandiseState(initial, decode(count), {
       ...context,
       canConfirmWholeBars: false,
     }).pipe(Effect.result);
-    expect(wrongCompany._tag).toBe('Failure');
+    expect(Result.isFailure(wrongCompany)).toBe(true);
 
     const confirmed = yield* evolve(initial, count, 'confirm-bar');
     const regular = yield* evolve(confirmed.state, { ...order, dryRun: true, lines: [quantity] });
