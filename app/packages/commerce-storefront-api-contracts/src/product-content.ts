@@ -40,4 +40,3 @@ export const StorefrontProductContentSchema = Schema.Struct({
   revisionId: StorefrontSelectorSchema,
   title: Schema.String.check(Schema.isMaxLength(500)),
 });
-export type StorefrontProductContent = typeof StorefrontProductContentSchema.Type;

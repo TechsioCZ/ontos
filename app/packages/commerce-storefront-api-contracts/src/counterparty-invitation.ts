@@ -55,7 +55,6 @@ export const StorefrontCounterpartyInvitationSchema = Schema.Struct({
   scope: StorefrontCounterpartyAccessScopeSchema,
   state: StorefrontInvitationStateSchema,
 });
-export type StorefrontCounterpartyInvitation = typeof StorefrontCounterpartyInvitationSchema.Type;
 
 const counterpartyParams = Schema.Struct({ counterpartyId: StorefrontSelectorSchema });
 const invitationParams = Schema.Struct({

@@ -20,8 +20,6 @@ import { GatewayPrincipalVerifierLive } from '@app/gateway-principal-verifier/se
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { FetchHttpClient } from 'effect/http';
 
-import { ChannelServerSpanLive } from './ingress/request-identity-seam.ts';
-
 // <generated-governed-http-handler-support-imports>
 import { ChannelClientSlotsLive } from './ingress/channel-concurrency.ts';
 import { channelOutboundTransport } from './ingress/channel-gateway.ts';
@@ -177,8 +175,6 @@ export const makeCommerceStorefrontApiApiRuntime = (
           Layer.orDie,
         ),
       ),
-      // The platform's server span carries the URL path, which holds identifiers: it stays off for the published routes.
-      Layer.merge(ChannelServerSpanLive),
     ),
   });
 const apiRuntime = makeCommerceStorefrontApiApiRuntime();

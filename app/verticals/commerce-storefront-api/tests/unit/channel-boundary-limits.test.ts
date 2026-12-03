@@ -1169,6 +1169,12 @@ describe('Commerce Storefront request log', () => {
   );
 });
 
+/** The platform's own server span: opened before any edge code runs, and the only span the edge does not name. */
+const isPlatformSpan = ({ kind, name }: Tracer.NativeSpan) =>
+  kind === 'server' && name !== 'StorefrontChannelBoundary.request';
+const describeSpans = (selected: readonly Tracer.NativeSpan[]) =>
+  selected.map(({ attributes, kind, name }) => ({ attributes: Object.fromEntries(attributes), kind, name }));
+
 /** The runtime of the edge as deployed, with every span it opens and the metric registry it writes in view. */
 const makeObservedRuntime = Effect.fnUntraced(function* makeObservedRuntime() {
   const { hostLive, owners, token } = yield* makeWorld();
@@ -1213,15 +1219,17 @@ const makeObservedRuntime = Effect.fnUntraced(function* makeObservedRuntime() {
           }),
         ),
     );
-  /** Everything a trace or metric exporter would read of the process so far. */
+  /**
+   * What a trace or metric exporter would read of the process so far, without the platform's server span, whose URL
+   * attributes a host tracer receives (see `platformSpanUrlHolders`).
+   */
   const surface = Effect.gen(function* telemetrySurface() {
     const metrics = (yield* Metric.snapshot).map(({ attributes, id, state }) => ({ attributes, id, state }));
-    return JSON.stringify({
-      metrics,
-      spans: spans.map(({ attributes, kind, name }) => ({ attributes: Object.fromEntries(attributes), kind, name })),
-    });
+    return JSON.stringify({ metrics, spans: describeSpans(spans.filter((span) => !isPlatformSpan(span))) });
   });
-  return { bearer, send, spans, surface };
+  /** The platform's server spans, each with its attributes in one string, to be scanned on its own. */
+  const platformSpans = () => describeSpans(spans.filter(isPlatformSpan));
+  return { bearer, platformSpans, send, spans, surface };
 });
 
 describe('Commerce Storefront telemetry surface', () => {
@@ -1231,7 +1239,7 @@ describe('Commerce Storefront telemetry surface', () => {
   const apiKey = 'ontos-api-key-secret-value';
 
   it.live(
-    'names the route template on its server span and keeps every secret and path identifier out of spans and metrics',
+    'names the route template on its server span and keeps every secret and path identifier out of its spans and metrics',
     () =>
       Effect.gen(function* serverSpan() {
         const observed = yield* makeObservedRuntime();
@@ -1254,10 +1262,25 @@ describe('Commerce Storefront telemetry surface', () => {
         expect(surface).toContain('ontos_storefront_requests_total');
         expect(surface).toContain('retail-profile.read');
         expect(leaksOfTelemetry(secrets, identifiers, surface)).toEqual([]);
-        const serverSpans = observed.spans.filter(({ kind }) => kind === 'server');
+        // The boundary's own server span names the route template and carries no URL attribute.
+        const serverSpans = observed.spans.filter(
+          ({ kind, name }) => kind === 'server' && name === 'StorefrontChannelBoundary.request',
+        );
         expect(serverSpans.length).toBeGreaterThanOrEqual(2);
         for (const { attributes } of serverSpans) {
           expect([...attributes.keys()].filter((key) => key.startsWith('url.'))).toEqual([]);
+        }
+        // The platform's server span is opened before any edge code runs and, for a host tracer, receives the URL
+        // path. Credentials never reach it, and a path identifier appears nowhere on it but in its `url.*` attributes.
+        expect(observed.platformSpans().length).toBeGreaterThanOrEqual(2);
+        for (const { attributes } of observed.platformSpans()) {
+          for (const [key, value] of Object.entries(attributes)) {
+            const text = JSON.stringify(value);
+            expect(leaksOfTelemetry(secrets, new Map(), text), key).toEqual([]);
+            if (!key.startsWith('url.')) {
+              expect(leaksOfTelemetry(new Map(), identifiers, text), key).toEqual([]);
+            }
+          }
         }
         expect(serverSpans.map(({ attributes }) => attributes.get('http.route'))).toContain(
           '/storefront/v1/retail-profiles/:profileId',
