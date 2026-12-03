@@ -890,22 +890,24 @@ customer is therefore never priced for a Product the storefront shows nobody
 }
 ```
 
-The decision is asked for the instant Catalog assessed the quantity, within the context's validity, and
-`evaluatedAt` is that instant. Pricing compares it with the instants its owners observe their facts, so
+The decision is asked for the instant Catalog assessed the quantity, within the context's validity.
+`evaluatedAt` is the instant Pricing states it decided (its final evidence validation, an additive optional
+field of its customer answer); an answer of a Pricing build that states none keeps the instant the decision
+was asked for. Pricing compares that asked instant with the instants its owners observe their facts, so
 it answers `INDETERMINATE` while the clocks of the services and their databases disagree by more than
 the time between those observations: keep them synchronised.
 
 `amount` is the total of the asked quantity before Tax. Without `PRICED` there is no amount, currency
 or time, never zero, an estimate or another subject's price.
 
-| Pricing answer                                                    | `outcome`       | Notice                          |
-| ----------------------------------------------------------------- | --------------- | ------------------------------- |
-| `PRICE_RESOLVED`                                                  | `PRICED`        | none                            |
-| `NO_APPLICABLE_PRICE`                                             | `NO_PRICE`      | `PRICE_NOT_APPLICABLE`          |
-| `PRICING_CONFIGURATION_ERROR`                                     | `INDETERMINATE` | `PRICE_CONFIGURATION_ERROR`     |
-| `PRICING_CONFLICT`, or Catalog cannot state the asked quantity    | `INDETERMINATE` | `PRICE_CONTEXT_CONFLICT`        |
-| `PRICING_STALE`                                                   | `INDETERMINATE` | `PRICE_STALE`                   |
-| `PRICING_INDETERMINATE`, no context, no answer, refusal or outage | `INDETERMINATE` | `PRICE_TEMPORARILY_UNAVAILABLE` |
+| Pricing answer                                                                                                                         | `outcome`             | Notice                          |
+| -------------------------------------------------------------------------------------------------------------------------------------- | --------------------- | ------------------------------- |
+| `PRICE_RESOLVED`                                                                                                                       | `PRICED`              | none                            |
+| `NO_APPLICABLE_PRICE`, or Catalog cannot price the asked quantity                                                                      | `NO_PRICE`            | `PRICE_NOT_APPLICABLE`          |
+| `PRICING_CONFIGURATION_ERROR`                                                                                                          | `CONFIGURATION_ERROR` | `PRICE_CONFIGURATION_ERROR`     |
+| `PRICING_CONFLICT`                                                                                                                     | `CONFLICT`            | `PRICE_CONTEXT_CONFLICT`        |
+| `PRICING_STALE`                                                                                                                        | `STALE`               | `PRICE_STALE`                   |
+| `PRICING_INDETERMINATE`, no context, no answer, refusal or outage, or Catalog cannot verify the quantity now (`UNVERIFIABLE`, `STALE`) | `INDETERMINATE`       | `PRICE_TEMPORARILY_UNAVAILABLE` |
 
 The price gets three quarters of the route deadline and its failure never fails the answer. The
 signed-in route refuses, instead of answering without an amount: a profile that is not the customer's

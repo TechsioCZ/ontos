@@ -393,8 +393,9 @@ const doesNotPriceAnUnpreparedQuantity = withAccessAdminCase((accessCase) =>
       const { priced, requests, world } = yield* priceWorld(accessCase, true);
       const text = yield* answered(world, yield* requests.detail(priced.productId, query(priced, '1.5')));
       const body = Schema.decodeUnknownSync(DetailSchema)(text);
-      expect(body.price).toMatchObject({ outcome: 'INDETERMINATE', quantity: '1.5' });
-      expect(body.notices.map(({ code }) => code)).toContain('PRICE_TEMPORARILY_UNAVAILABLE');
+      expect(body.price).toMatchObject({ outcome: 'NO_PRICE', quantity: '1.5' });
+      expect(body.notices.map(({ code }) => code)).toContain('PRICE_NOT_APPLICABLE');
+      expect(body.notices.map(({ code }) => code)).not.toContain('PRICE_TEMPORARILY_UNAVAILABLE');
       expect(body.notices.map(({ code }) => code)).not.toContain('PRICE_CONTEXT_CONFLICT');
       return yield* Effect.void;
     }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),

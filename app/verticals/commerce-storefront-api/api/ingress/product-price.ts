@@ -3,6 +3,7 @@
  * decides the price for the purchasing context Customer Context issued. The edge composes the request from owner
  * answers only; it holds no amount, currency or context of its own.
  */
+import type { QuantityPreparationViewResponseSchema } from '@app/catalog-customer-product-contracts/quantity-preparation';
 import { executeQuantityPreparationViewWithAuthorization } from '@app/catalog-customer-product-contracts/quantity-preparation/client';
 import type { IssuedPurchasingContextView } from '@app/commerce-customer-context-contracts/purchasing-context';
 import { storefrontNotice } from '@app/commerce-storefront-api-contracts';
@@ -96,10 +97,40 @@ const sameAmount = (left: string, right: string): boolean => {
   return Option.isSome(leftValue) && Option.isSome(rightValue) && BigDecimal.equals(leftValue.value, rightValue.value);
 };
 
+/** Catalog's answer about the asked quantity: priceable as asked, never priceable as asked, or not verifiable now. */
+type PricingCatalogQuantityHandoff = typeof PricingCatalogQuantityHandoffSchema.Type;
+type QuantityPreparation =
+  | { readonly handoff: PricingCatalogQuantityHandoff; readonly status: 'PRICEABLE' }
+  | { readonly status: 'UNPRICEABLE' }
+  | { readonly status: 'UNVERIFIED' };
+
+type PreparedQuantityView = typeof QuantityPreparationViewResponseSchema.Type;
+
 /**
- * Catalog's handoff for the asked selection, as the storefront workload: Catalog facts hold nothing about a customer.
- * `none`: Catalog cannot state the exact asked quantity in the asked Unit, so there is nothing to price.
+ * What Catalog's handoff means for the asked purchase. `INVALID`, and a quantity Catalog would round, convert or count
+ * differently, can never price this purchase (no price, not a retry hint); `UNVERIFIABLE` and `STALE` may on a later read.
  */
+export const classifyQuantityPreparation = (
+  prepared: PreparedQuantityView,
+  purchase: ExactPurchase,
+): Effect.Effect<QuantityPreparation, Schema.SchemaError> => {
+  if (prepared.status === 'INVALID') {
+    return Effect.succeed({ status: 'UNPRICEABLE' });
+  }
+  if (prepared.status !== 'READY') {
+    return Effect.succeed({ status: 'UNVERIFIED' });
+  }
+  return Schema.decodeUnknownEffect(PricingCatalogQuantityHandoffSchema)(prepared).pipe(
+    Effect.map((handoff): QuantityPreparation =>
+      // A rounded, converted or differently counted quantity would price another purchase than the asked one.
+      handoff.unitRef.resourceId === purchase.unitId && sameAmount(handoff.quantity.resulting, purchase.quantity)
+        ? { handoff, status: 'PRICEABLE' }
+        : { status: 'UNPRICEABLE' },
+    ),
+  );
+};
+
+/** Catalog's handoff for the asked selection, as the storefront workload: Catalog facts hold nothing about a customer. */
 const prepareQuantity = Effect.fn('StorefrontPrice.prepareQuantity')(function* prepare(
   channel: PriceChannel,
   purchase: ExactPurchase,
@@ -125,20 +156,16 @@ const prepareQuantity = Effect.fn('StorefrontPrice.prepareQuantity')(function* p
     channel.correlationId,
     ownerOptions(delegation),
   ).pipe(Effect.provideContext(channelOutboundTransport));
-  if (prepared.status !== 'READY') {
-    return Option.none();
-  }
-  const handoff = yield* Schema.decodeUnknownEffect(PricingCatalogQuantityHandoffSchema)(prepared);
-  // A rounded, converted or differently counted quantity would price another purchase than the asked one.
-  return handoff.unitRef.resourceId === purchase.unitId && sameAmount(handoff.quantity.resulting, purchase.quantity)
-    ? Option.some(handoff)
-    : Option.none();
+  return yield* classifyQuantityPreparation(prepared, purchase);
 });
 
-/** The Pricing owner outcome of the one line asked, kept as the owner stated it. */
+/**
+ * The Pricing owner outcome of the one line asked, kept as the owner stated it. `evaluatedAt` is the instant Pricing
+ * states it decided; an owner that states none leaves the operation time Pricing was asked to decide at.
+ */
 export const projectPricingDecision = (
   purchase: ExactPurchase,
-  evaluatedAt: string,
+  operationTime: string,
   decision: CurrentPricingDecisionResponse,
 ): PricedPurchase => {
   const component = mapPricingOutcome(decision.outcome);
@@ -161,7 +188,7 @@ export const projectPricingDecision = (
       ...asked(purchase),
       amount,
       currencyCode,
-      evaluatedAt,
+      evaluatedAt: decision.evaluatedAt ?? operationTime,
       outcome: 'PRICED',
       taxBasis: STOREFRONT_DISPLAY_PRICE_REQUEST.monetaryBoundary,
     },
@@ -174,12 +201,16 @@ const askPrice = Effect.fn('StorefrontPrice.ask')(function* ask<PricingError>(
   context: IssuedPriceContext,
   pricing: Effect.Effect<StorefrontOwnerDelegation, PricingError>,
 ) {
-  const handoff = yield* prepareQuantity(channel, purchase);
-  if (Option.isNone(handoff)) {
+  const preparation = yield* prepareQuantity(channel, purchase);
+  if (preparation.status === 'UNPRICEABLE') {
+    return withoutAmount(purchase, 'NO_PRICE', 'PRICE_NOT_APPLICABLE');
+  }
+  if (preparation.status === 'UNVERIFIED') {
     return unansweredPrice(purchase);
   }
+  const { handoff } = preparation;
   // Pricing prices only at the instant Catalog assessed the quantity; the context, issued before, covers it.
-  const operationTime = handoff.value.evidence.assessedAt;
+  const operationTime = handoff.evidence.assessedAt;
   const request = yield* Schema.decodeUnknownEffect(CurrentPricingDecisionRequestSchema)({
     decision: {
       commercialScope: {
@@ -190,11 +221,11 @@ const askPrice = Effect.fn('StorefrontPrice.ask')(function* ask<PricingError>(
       currencyCode: context.currencyCode,
       lines: [
         {
-          catalog: handoff.value,
+          catalog: handoff,
           occurrenceId: STOREFRONT_DISPLAY_PRICE_REQUEST.occurrenceId,
           pricingBasis: {
             quantity: STOREFRONT_DISPLAY_PRICE_REQUEST.pricingBasisQuantity,
-            unitRef: handoff.value.unitRef,
+            unitRef: handoff.unitRef,
           },
         },
       ],

@@ -46,7 +46,7 @@ export const StorefrontPriceSchema = Schema.Union([
     /** The total of the asked quantity, before Tax. */
     amount,
     currencyCode: StorefrontCurrencyCodeSchema,
-    /** The operation time Pricing was asked to decide at: its customer answer states no instant of its own. */
+    /** The instant Pricing states it decided; for an owner that states none, the operation time Pricing was asked to decide at. */
     evaluatedAt: instant,
     outcome: Schema.Literal('PRICED'),
     taxBasis: Schema.Literal(STOREFRONT_DISPLAY_PRICE_REQUEST.monetaryBoundary),
