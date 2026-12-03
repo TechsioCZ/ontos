@@ -40,6 +40,8 @@ import {
   portalVerificationOutcome,
 } from "@/ontos/portal-model";
 import { subscribePortalSessionRefresh } from "./portal-session-events";
+import { createAccountReads } from "./account-reads";
+import { sameCheckoutCustomer } from "./checkout-session-observation";
 import { makeAuthBlurValidation } from "./auth-blur-validation";
 import type { AuthBlurResult } from "./auth-blur-validation";
 
@@ -429,6 +431,7 @@ const outcomeText = (outcome: PortalOutcome, d: Dictionary) => {
 const PortalSessionContext = createContext<ReturnType<typeof usePortalSession> | null>(null);
 const usePortalSession = (enabled = true) => {
   const [outcome, setOutcome] = useState<PortalOutcome>({ state: "anonymous" });
+  const [accountReads, setAccountReads] = useState(createAccountReads);
   const [pendingOperation, setPendingOperation] = useState<"read" | "action" | null>(null);
   const pending = pendingOperation !== null;
   const [loaded, setLoaded] = useState(false);
@@ -436,7 +439,20 @@ const usePortalSession = (enabled = true) => {
   const activeIsRefresh = useRef(false);
   const activeIsMfa = useRef(false);
   const currentOutcome = useRef(outcome);
+  const resetAccountReads = () => {
+    accountReads.clear();
+    setAccountReads(createAccountReads());
+  };
   const publishOutcome = (value: PortalOutcome) => {
+    const previous = currentOutcome.current;
+    if (
+      previous.state === "admitted" &&
+      (value.state !== "admitted" ||
+        previous.email !== value.email ||
+        !sameCheckoutCustomer(previous, value))
+    ) {
+      resetAccountReads();
+    }
     currentOutcome.current = value;
     setOutcome(value);
   };
@@ -452,6 +468,9 @@ const usePortalSession = (enabled = true) => {
       (expected !== undefined && currentOutcome.current !== expected)
     ) {
       return;
+    }
+    if (!isRefresh && currentOutcome.current.state === "admitted") {
+      resetAccountReads();
     }
     setPendingOperation(isRefresh ? "read" : "action");
     activeIsRefresh.current = isRefresh;
@@ -534,6 +553,7 @@ const usePortalSession = (enabled = true) => {
     }
   };
   return {
+    accountReads,
     edit,
     loaded,
     outcome,
@@ -560,7 +580,7 @@ export const usePortalAuth = ({
   const shared = useContext(PortalSessionContext);
   const local = usePortalSession(shared === null);
   const session = shared ?? local;
-  const { edit, loaded, pending, refresh, run, submitting } = session;
+  const { accountReads, edit, loaded, pending, refresh, run, submitting } = session;
   const outcome =
     session.outcome.state === "anonymous"
       ? portalVerificationOutcome(verification)
@@ -590,7 +610,7 @@ export const usePortalAuth = ({
       ),
     );
   };
-  return { edit, loaded, outcome, pending, refresh, run, submit, submitting };
+  return { accountReads, edit, loaded, outcome, pending, refresh, run, submit, submitting };
 };
 
 const mfaCodeError = (outcome: PortalOutcome, d: Dictionary) =>
@@ -622,7 +642,7 @@ export const AuthContent = ({
   mode,
   onNavigate,
 }: {
-  controller: ReturnType<typeof usePortalAuth>;
+  controller: Omit<ReturnType<typeof usePortalAuth>, "accountReads">;
   dictionary: Dictionary;
   locale: string;
   mode: AuthMode;

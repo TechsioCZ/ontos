@@ -2,7 +2,7 @@
 import "@app/shared-contracts/testing/http-double";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, rs } from "@rstest/core";
 import { Schema, Struct } from "effect";
-import { renderToStaticMarkup } from "react-dom/server";
+import { renderToReadableStream } from "react-dom/server";
 import ProductPage from "../src/app/[locale]/produkt/[slug]/page";
 import type { CatalogResponseSchema } from "../src/ontos/catalog-model";
 import { getDictionary } from "../src/i18n";
@@ -44,6 +44,7 @@ const CatalogQuery = Schema.Struct({
   categorySlug: Schema.optionalKey(Schema.String),
   featured: Schema.optionalKey(Schema.Boolean),
   mode: Schema.optionalKey(Schema.String),
+  page: Schema.optionalKey(Schema.Int),
   slug: Schema.optionalKey(Schema.String),
 });
 const GatewayRead = Schema.Struct({
@@ -55,6 +56,7 @@ const GatewayRead = Schema.Struct({
 let products: typeof CatalogResponseSchema.Encoded.products = [product];
 let related: typeof CatalogResponseSchema.Encoded.products = [product];
 let relatedStatus = 200;
+let relatedGate: Promise<null> | null = null;
 const reads: (typeof CatalogQuery.Type)[] = [];
 let previousInterceptor: typeof window.happyDOM.settings.fetch.interceptor;
 const gatewayHeaders = {
@@ -86,6 +88,9 @@ beforeAll(() => {
       if (query.mode !== "categories") {
         reads.push(query);
       }
+      if (query.categorySlug !== undefined) {
+        await relatedGate;
+      }
       return window.Response.json(
         {
           categories: [category],
@@ -112,17 +117,23 @@ beforeEach(() => {
   products = [product];
   related = [product];
   relatedStatus = 200;
+  relatedGate = null;
 });
 afterEach(() => {
   rs.unstubAllEnvs();
 });
+const renderPage = (locale = "cs", variantId?: string | string[]) =>
+  ProductPage({
+    params: Promise.resolve({ locale, slug: product.slug }),
+    searchParams: Promise.resolve(variantId === undefined ? {} : { variantId }),
+  });
+const htmlFor = async (view: Awaited<ReturnType<typeof renderPage>>) => {
+  const stream = await renderToReadableStream(view);
+  await stream.allReady;
+  return await new Response(stream).text();
+};
 const page = async (locale = "cs", variantId?: string | string[]) =>
-  renderToStaticMarkup(
-    await ProductPage({
-      params: Promise.resolve({ locale, slug: product.slug }),
-      searchParams: Promise.resolve(variantId === undefined ? {} : { variantId }),
-    }),
-  );
+  await htmlFor(await renderPage(locale, variantId));
 
 describe("PDP owner-backed route boundary", () => {
   it.each(["cs", "en"])(
@@ -142,7 +153,7 @@ describe("PDP owner-backed route boundary", () => {
       expect(reads).toEqual([
         { slug: product.slug },
         { featured: true },
-        { categorySlug: category.slug },
+        { categorySlug: category.slug, page: 1 },
       ]);
       expect(html).toContain(`href="/${locale}/produkt/related-shirt-0"`);
       expect(html).toContain(`href="/${locale}/produkt/related-shirt-3"`);
@@ -151,6 +162,19 @@ describe("PDP owner-backed route boundary", () => {
       expect(html).not.toContain(getDictionary(locale).empty);
     },
   );
+  it("returns the product page while its related catalog is still pending", async () => {
+    const gate = Promise.withResolvers<null>();
+    relatedGate = gate.promise;
+    try {
+      const view = await renderPage();
+      gate.resolve(null);
+      const html = await htmlFor(view);
+      expect(html).toContain(product.name);
+      expect(html).toContain('aria-labelledby="product-related-heading"');
+    } finally {
+      gate.resolve(null);
+    }
+  });
   it.each(["cs", "en"])(
     "does not claim an empty category when its owner read fails in %s",
     async (locale) => {

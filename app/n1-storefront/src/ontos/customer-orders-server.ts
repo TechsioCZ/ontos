@@ -226,7 +226,8 @@ const configuration = readConfiguration(process.env).pipe(
 
 export const readCustomerOrders = (input: CustomerOrdersInput, request: PortalRequestContext) =>
   configuration.pipe(
-    Effect.flatMap((config) => readCustomerOrdersWithConfiguration(config, input, request)),
+    Effect.flatMap((config) => readCustomerOrdersSnapshot(config, input, request)),
+    Effect.map(({ data, viewerEmail }) => ({ ...data, viewerEmail })),
   );
 
 /** Uncached SSR edge: every request performs fresh owner admission, including its cookie context. */

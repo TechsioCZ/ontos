@@ -140,6 +140,9 @@ let container: HTMLDivElement;
 let root: Root;
 let previousInterceptor: typeof window.happyDOM.settings.fetch.interceptor;
 
+const readOrderFixture = () =>
+  Response.json({ ...orderInitial.data, viewerEmail: orderInitial.viewerEmail });
+
 const fetchOwner = async (request: Request): Promise<Response> => {
   const path = new URL(request.url).pathname;
   if (request.method === "POST" && path === "/api/customer-profile" && profileWriter !== null) {
@@ -164,7 +167,10 @@ const fetchOwner = async (request: Request): Promise<Response> => {
       return Response.json(admission);
     }
     case "/api/customer-orders": {
-      return await (orderReadGate ?? Promise.resolve(Response.json(orderInitial.data)));
+      return await (orderReadGate ?? Promise.resolve(readOrderFixture()));
+    }
+    case "/api/customer-profile": {
+      return Response.json(initial);
     }
     case "/api/customer-addresses": {
       return await (addressReadGate ??
@@ -392,6 +398,52 @@ const selectAccountTab = async (label: string) => {
   });
 };
 
+it("reuses the profile, address book, order list and a previously opened order across routes", async () => {
+  const account = (initialTab: "profile" | "orders" | "addresses") => (
+    <AccountView dictionary={dictionary} initial={null} initialTab={initialTab} locale="cs" />
+  );
+  const order = (
+    <CustomerOrderDetailView
+      dictionary={dictionary}
+      initial={null}
+      locale="cs"
+      orderId="private-order-id"
+    />
+  );
+  await mount(account("profile"));
+  await eventually(() => expectPanel("profile"));
+  await selectAccountTab(dictionary.accountPage.addresses);
+  await eventually(() => expectPanel("addresses"));
+  await selectAccountTab(dictionary.accountPage.orders);
+  await eventually(() => expectPanel("orders"));
+  await mount(order);
+  await eventually(expectOrderDetail);
+  const firstReads = [...ownerReads];
+
+  const revisit = async () => {
+    await mount(<main>Katalog</main>);
+    await mount(account("orders"));
+    expectPanel("orders");
+    await selectAccountTab(dictionary.accountPage.addresses);
+    expectPanel("addresses");
+    await selectAccountTab(dictionary.accountPage.profile);
+    expectPanel("profile");
+    await mount(order);
+    expectOrderDetail();
+  };
+  await revisit();
+  await revisit();
+  await revisit();
+  expect(firstReads).toEqual([
+    "/api/account",
+    "/api/customer-profile",
+    "/api/customer-addresses",
+    "/api/customer-orders",
+    "/api/customer-orders",
+  ]);
+  expect(ownerReads).toEqual(firstReads);
+});
+
 it.each([
   { refreshDuringRetry: false, state: "admitted" as const },
   { refreshDuringRetry: false, state: "anonymous" as const },
@@ -576,7 +628,6 @@ it("restores an unsaved profile draft after a temporarily unavailable read of th
 });
 
 it("unlocks profile editing after a successful reload of the same revision following a failed save", async () => {
-  const refresh = rs.spyOn(router, "refresh").mockImplementation(() => {});
   profileWriter = () =>
     Response.json(
       {
@@ -589,36 +640,27 @@ it("unlocks profile editing after a successful reload of the same revision follo
       },
       { headers: { "content-type": "application/problem+json" }, status: 503 },
     );
-  try {
-    await mount(<AccountView dictionary={dictionary} initial={initial} locale="cs" />);
-    await eventually(() => expectPanel("profile"));
-    await editProfileDraft({ displayName: "DRAFT_AFTER_FAILED_SAVE" });
-    await act(async () => container.querySelector("form")?.requestSubmit());
-    await eventually(() => {
-      expect(container.textContent).toContain(dictionary.accountPage.unavailable);
-      expect(container.querySelector<HTMLInputElement>('input[name="displayName"]')?.disabled).toBe(
-        true,
-      );
-    });
-    click(dictionary.accountPage.reload);
-    await eventually(() => expect(refresh).toHaveBeenCalledTimes(1));
-    if (initial.state !== "ready") {
-      throw new Error("Expected ready profile fixture");
-    }
-    const refreshed = { ...initial, profile: { ...initial.profile } };
-    await mount(<AccountView dictionary={dictionary} initial={refreshed} locale="cs" />);
-    await eventually(() => {
-      const name = container.querySelector<HTMLInputElement>('input[name="displayName"]');
-      expect(name?.disabled).toBe(false);
-      expect(name?.value).toBe("DRAFT_AFTER_FAILED_SAVE");
-      expect(container.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(
-        false,
-      );
-      expect(container.textContent).not.toContain(dictionary.accountPage.unavailable);
-    });
-  } finally {
-    refresh.mockRestore();
-  }
+  await mount(<AccountView dictionary={dictionary} initial={initial} locale="cs" />);
+  await eventually(() => expectPanel("profile"));
+  await editProfileDraft({ displayName: "DRAFT_AFTER_FAILED_SAVE" });
+  await act(async () => container.querySelector("form")?.requestSubmit());
+  await eventually(() => {
+    expect(container.textContent).toContain(dictionary.accountPage.unavailable);
+    expect(container.querySelector<HTMLInputElement>('input[name="displayName"]')?.disabled).toBe(
+      true,
+    );
+  });
+  click(dictionary.accountPage.reload);
+  await eventually(() => {
+    expect(ownerReads.filter((path) => path === "/api/customer-profile")).toHaveLength(1);
+    const name = container.querySelector<HTMLInputElement>('input[name="displayName"]');
+    expect(name?.disabled).toBe(false);
+    expect(name?.value).toBe("DRAFT_AFTER_FAILED_SAVE");
+    expect(container.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(
+      false,
+    );
+    expect(container.textContent).not.toContain(dictionary.accountPage.unavailable);
+  });
 });
 
 it("reuses already loaded address and order reads while navigating tabs in the same session", async () => {
@@ -638,6 +680,49 @@ it("reuses already loaded address and order reads while navigating tabs in the s
 
   expect(ownerReads).toEqual(["/api/account", "/api/customer-addresses", "/api/customer-orders"]);
 });
+
+it.each([
+  { keep: true, problem: "CustomerOrdersUnavailableProblem", state: "unavailable", status: 503 },
+  { keep: false, problem: "CustomerOrdersForbiddenProblem", state: "forbidden", status: 403 },
+])(
+  "handles a failed background read with HTTP $status",
+  async ({ keep, problem, state, status }) => {
+    const account = (
+      <AccountView dictionary={dictionary} initial={null} initialTab="orders" locale="cs" />
+    );
+    await mount(account);
+    await eventually(() => expectPanel("orders"));
+    await mount(<main>Katalog</main>);
+    const clock = rs.spyOn(Date, "now").mockReturnValue(Date.now() + 61_000);
+    orderReadGate = Promise.resolve(
+      Response.json(
+        {
+          _tag: problem,
+          detail: "Read failed",
+          state,
+          status,
+          title: "Orders",
+          type: "urn:n1:orders",
+        },
+        { headers: { "content-type": "application/problem+json" }, status },
+      ),
+    );
+    try {
+      await mount(account);
+      await eventually(() => {
+        expect(ownerReads.filter((path) => path === "/api/customer-orders")).toHaveLength(2);
+        if (keep) {
+          expectPanel("orders");
+        } else {
+          expect(container.textContent).toContain(dictionary.accountPage.forbidden);
+          expect(container.textContent).not.toContain("PRIVATE_ORDER_RECORD");
+        }
+      });
+    } finally {
+      clock.mockRestore();
+    }
+  },
+);
 
 it("starts checking the session while the server profile is still loading", async () => {
   const profile = Promise.withResolvers<CustomerProfilePageState>();
@@ -748,10 +833,10 @@ it("finishes an order read into the cache after leaving and returning to its tab
       await nextTurn(0);
     });
     expect(ownerReads.filter((path) => path === "/api/customer-orders")).toHaveLength(1);
-    await act(async () => response.resolve(Response.json(orderInitial.data)));
+    await act(async () => response.resolve(readOrderFixture()));
     await eventually(() => expectPanel("orders"));
   } finally {
-    response.resolve(Response.json(orderInitial.data));
+    response.resolve(readOrderFixture());
   }
 });
 

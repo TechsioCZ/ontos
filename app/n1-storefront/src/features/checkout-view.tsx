@@ -2,7 +2,7 @@
 
 import NextLink from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { Badge } from "@techsio/ui-kit/atoms/badge";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
@@ -14,9 +14,9 @@ import { CheckoutFields } from "./checkout-fields";
 import { useCheckoutShippingDraft } from "./checkout-draft";
 import { CheckoutItems, CheckoutShipping, CheckoutTotals } from "./checkout-panels";
 import { EmptyCartView } from "./empty-cart-view";
-import { useCartQuoteRequest } from "./use-cart-quote";
+import { CheckoutQuoteCacheContext, useCartQuoteRequest } from "./use-cart-quote";
 import { requestForCart } from "./cart-quote-request";
-import { displayedCartQuote } from "./cart-quote-state";
+import { displayedCartQuote, verifiedCartQuote } from "./cart-quote-state";
 import { CartQuoteFeedback } from "./cart-quote-feedback";
 import { useCheckout } from "./use-checkout";
 import { useCheckoutFormValidity } from "./use-checkout-form-validity";
@@ -340,6 +340,37 @@ const CheckoutActions = ({
   );
 };
 
+const useCheckoutPricing = (
+  checkout: Checkout,
+  method: ReadyOptions["shippingMethods"][number] | undefined,
+  locale: string,
+) => {
+  const cartRequest = requestForCart(checkout.cart, locale, false);
+  const request =
+    cartRequest === null || method === undefined
+      ? null
+      : {
+          ...cartRequest,
+          shipping: { expectedPriceMinor: method.priceMinor, method: method.id },
+        };
+  const retained = useContext(CheckoutQuoteCacheContext);
+  const { quote: preview } = useCartQuoteRequest(request, retained);
+  const rejected = checkout.quote?.outcome === "REJECTED";
+  const handleEdit = () => {
+    if (rejected) {
+      preview.verify();
+    }
+    checkout.handleEdit();
+  };
+  return {
+    checkingPrice: request !== null && (preview.state === "idle" || preview.state === "pending"),
+    handleEdit,
+    preview,
+    totals: checkout.quote ?? displayedCartQuote(preview, false),
+    verified: !rejected && verifiedCartQuote(preview, false) !== null,
+  };
+};
+
 const ReadyCheckout = ({
   dictionary: d,
   locale,
@@ -359,17 +390,9 @@ const ReadyCheckout = ({
     checkout.receipt !== null,
   );
   const method = options.shippingMethods.find((item) => item.id === shippingId);
-  const cartRequest = requestForCart(checkout.cart, locale, false);
-  const { quote: preview } = useCartQuoteRequest(
-    cartRequest === null || method === undefined
-      ? null
-      : {
-          ...cartRequest,
-          shipping: { expectedPriceMinor: method.priceMinor, method: method.id },
-        },
-  );
-  const totals = checkout.quote ?? displayedCartQuote(preview, false);
-  const handlePreviewRetry = () => preview.verify();
+  const pricing = useCheckoutPricing(checkout, method, locale);
+  const { verify: handlePreviewRetry } = pricing.preview;
+  const canSubmit = formValid && options.countryCodes.length > 0 && pricing.verified;
   const pending = checkout.progress !== "idle";
   const notice = noticeText(checkout, d);
   if (checkout.receipt !== null) {
@@ -428,7 +451,9 @@ const ReadyCheckout = ({
         }}
         onSubmit={(event) => {
           event.preventDefault();
-          checkout.submit(new FormData(event.currentTarget), method);
+          if (canSubmit) {
+            checkout.submit(new FormData(event.currentTarget), method);
+          }
         }}
         ref={setForm}
       >
@@ -442,7 +467,7 @@ const ReadyCheckout = ({
               dictionary={d}
               disabled={pending}
               locale={locale}
-              onEdit={checkout.handleEdit}
+              onEdit={pricing.handleEdit}
             />
             <CheckoutShipping
               dictionary={d}
@@ -450,7 +475,7 @@ const ReadyCheckout = ({
               locale={locale}
               onChange={(value) => {
                 setShippingId(value);
-                checkout.handleEdit();
+                pricing.handleEdit();
               }}
               options={options}
               value={shippingId}
@@ -472,11 +497,14 @@ const ReadyCheckout = ({
               result={checkout.quote}
             />
             <hr className="border-0 border-t border-border-secondary" />
+            {pricing.checkingPrice && (
+              <output aria-live="polite">{d.checkout.checkingPrice}</output>
+            )}
             <CartQuoteFeedback
               dictionary={d}
               invalid={checkout.quote !== null}
               onRetry={handlePreviewRetry}
-              quote={preview}
+              quote={pricing.preview}
               retryDisabled={pending}
             />
             <CheckoutTotals
@@ -484,14 +512,14 @@ const ReadyCheckout = ({
                 <CheckoutActions
                   checkout={checkout}
                   dictionary={d}
-                  disabled={!formValid || options.countryCodes.length === 0 || method === undefined}
+                  disabled={!canSubmit}
                   locale={locale}
                 />
               }
               currency={options.scope.currency}
               dictionary={d}
               locale={locale}
-              result={totals}
+              result={pricing.totals}
             />
             {notice !== "" && (
               <StatusText align="start" showIcon status={noticeStatus(checkout)}>

@@ -9,7 +9,10 @@ import { Tabs } from "@techsio/ui-kit/molecules/tabs";
 import type { Dictionary } from "@/i18n";
 import type { CustomerProfilePageState } from "@/ontos/customer-profile";
 import { logoutPortal } from "@/ontos/portal-client";
+import { readCustomerProfile } from "@/ontos/customer-profile-client";
 import { usePortalAuth } from "./auth-view";
+import { useAccountRead } from "./account-reads";
+import type { createAccountReads } from "./account-reads";
 import { CustomerProfileForm } from "./customer-profile-form";
 import { useAccountProfileDraft } from "./account-profile-draft";
 import type { CustomerAddressIdentity } from "@/ontos/customer-addresses-client";
@@ -44,12 +47,12 @@ const useAccountReadIdentity = (observed: CustomerAddressIdentity | null) => {
 
 const accountSessionLoading = (
   auth: ReturnType<typeof usePortalAuth>,
-  initial: CustomerProfilePageState,
+  initial: CustomerProfilePageState | null,
 ) =>
   !auth.loaded ||
   (auth.pending && auth.outcome.state !== "admitted") ||
   (auth.outcome.state === "admitted" &&
-    initial.state === "ready" &&
+    initial?.state === "ready" &&
     initial.viewerEmail !== auth.outcome.email);
 
 const useAccountTab = (initialTab: "profile" | "addresses" | "orders") => {
@@ -66,6 +69,7 @@ const useAccountTab = (initialTab: "profile" | "addresses" | "orders") => {
 };
 
 const useAccountTabReads = (
+  cache: ReturnType<typeof createAccountReads>,
   identity: CustomerAddressIdentity | null,
   tab: string,
   locale: string,
@@ -82,10 +86,12 @@ const useAccountTabReads = (
   };
   // Keep the selected and warmed reads in the same cache, scoped to this admission.
   const addresses = useCustomerAddresses(
+    cache.addresses,
     identity,
     enabled && (tab === "addresses" || intentTab === "addresses"),
   );
   const orders = useCustomerOrders(
+    cache.orders,
     identity,
     locale,
     enabled && (tab === "orders" || intentTab === "orders"),
@@ -94,6 +100,80 @@ const useAccountTabReads = (
 };
 
 /** A fresh native profile is bound to its verified Portal viewer, never to its editable contact email. */
+const useAccountProfile = (
+  auth: ReturnType<typeof usePortalAuth>,
+  identity: CustomerAddressIdentity | null,
+  initial: CustomerProfilePageState | null,
+  active: boolean,
+) => {
+  const router = useRouter();
+  const viewerEmail = initial?.state === "ready" ? initial.viewerEmail : null;
+  const email = auth.outcome.state === "admitted" ? auth.outcome.email : null;
+  const profileSeed =
+    initial?.state === "ready" && viewerEmail !== email ? undefined : (initial ?? undefined);
+  const { refresh: handleProfileRefresh, state } = useAccountRead(
+    auth.accountReads.profile,
+    "profile",
+    email !== null && active,
+    () => readCustomerProfile(email ?? ""),
+    profileSeed,
+  );
+  const draft = useAccountProfileDraft(identity, state);
+  const handleReload = () =>
+    auth.refresh((next) => {
+      if (next.state === "admitted" && next.email === email) {
+        handleProfileRefresh();
+      } else {
+        router.refresh();
+      }
+    });
+  useEffect(() => {
+    if (
+      auth.loaded &&
+      !auth.pending &&
+      (auth.outcome.state === "admitted" || auth.outcome.state === "anonymous") &&
+      ((viewerEmail !== null && viewerEmail !== email) ||
+        (initial?.state === "anonymous" && email !== null))
+    ) {
+      router.refresh();
+    }
+  }, [auth.loaded, auth.outcome.state, auth.pending, email, initial?.state, router, viewerEmail]);
+  return { draft, handleProfileRefresh, handleReload, state };
+};
+
+const renderAccountProfile = (
+  d: Dictionary,
+  pending: boolean,
+  { draft, handleProfileRefresh, handleReload, state }: ReturnType<typeof useAccountProfile>,
+) => {
+  if (pending || state.state === "loading") {
+    return <output>{d.accountPage.loading}</output>;
+  }
+  if (state.state === "ready") {
+    return (
+      <CustomerProfileForm
+        dictionary={d}
+        disabled={pending}
+        initialDraft={draft.fields}
+        key={state.profile.version}
+        onDraftChange={draft.handleChange}
+        onReload={handleProfileRefresh}
+        profile={state.profile}
+      />
+    );
+  }
+  return (
+    <div className="flex flex-col items-start gap-4">
+      <output>
+        {state.state === "forbidden" ? d.accountPage.forbidden : d.accountPage.unavailable}
+      </output>
+      <Button appearance="outline" onClick={handleReload} severity="secondary" size="md">
+        {d.accountPage.reload}
+      </Button>
+    </div>
+  );
+};
+
 export const AccountView = ({
   dictionary: d,
   initial: profileRead,
@@ -101,67 +181,28 @@ export const AccountView = ({
   locale,
 }: {
   dictionary: Dictionary;
-  initial: CustomerProfilePageState | Promise<CustomerProfilePageState>;
+  initial: CustomerProfilePageState | Promise<CustomerProfilePageState> | null;
   initialTab?: "profile" | "addresses" | "orders";
   locale: string;
 }) => {
-  const initial = "then" in profileRead ? use(profileRead) : profileRead;
-  const router = useRouter();
+  const initial = profileRead !== null && "then" in profileRead ? use(profileRead) : profileRead;
   const auth = usePortalAuth({ mode: "login" });
-  const reload = () => auth.refresh(() => router.refresh());
   const desktop = useSyncExternalStore(subscribeDesktop, desktopSnapshot, serverSnapshot);
   const { setTab, tab } = useAccountTab(initialTab);
-  const viewerEmail = initial.state === "ready" ? initial.viewerEmail : null;
-  const email = auth.outcome.state === "admitted" ? auth.outcome.email : null;
   const observed = auth.loaded && auth.outcome.state === "admitted" ? auth.outcome : null;
+  const admitted = observed !== null;
   const identity = useAccountReadIdentity(observed);
-  const profileDraft = useAccountProfileDraft(identity, initial);
   const loadingSession = accountSessionLoading(auth, initial);
+  const readsActive = !auth.pending && !loadingSession;
+  const profile = useAccountProfile(auth, identity, initial, readsActive && tab === "profile");
   // Keep cache lifetimes above presentation guards; a pending admission never renders private data.
   const { addresses, orders, warmTab } = useAccountTabReads(
+    auth.accountReads,
     identity,
     tab,
     locale,
-    !auth.pending && !loadingSession,
+    readsActive,
   );
-  useEffect(() => {
-    if (
-      auth.loaded &&
-      !auth.pending &&
-      (auth.outcome.state === "admitted" || auth.outcome.state === "anonymous") &&
-      ((viewerEmail !== null && viewerEmail !== email) ||
-        (initial.state === "anonymous" && email !== null))
-    ) {
-      router.refresh();
-    }
-  }, [auth.loaded, auth.outcome.state, auth.pending, email, initial.state, router, viewerEmail]);
-  const admitted = auth.loaded && auth.outcome.state === "admitted";
-  let profileContent;
-  if (auth.pending) {
-    profileContent = <output>{d.accountPage.loading}</output>;
-  } else if (initial.state === "ready") {
-    profileContent = (
-      <CustomerProfileForm
-        dictionary={d}
-        disabled={auth.pending}
-        initialDraft={profileDraft.fields}
-        key={initial.profile.version}
-        onDraftChange={profileDraft.handleChange}
-        profile={initial.profile}
-      />
-    );
-  } else {
-    profileContent = (
-      <div className="flex flex-col items-start gap-4">
-        <output>
-          {initial.state === "forbidden" ? d.accountPage.forbidden : d.accountPage.unavailable}
-        </output>
-        <Button appearance="outline" onClick={reload} severity="secondary" size="md">
-          {d.accountPage.reload}
-        </Button>
-      </div>
-    );
-  }
   let content;
   if (loadingSession) {
     content = <output>{d.accountPage.loading}</output>;
@@ -211,7 +252,7 @@ export const AccountView = ({
             <Tabs.Content value="profile">
               <div className="flex min-w-0 flex-col gap-2">
                 <h2 className="text-lg leading-normal font-semibold">{d.accountPage.profile}</h2>
-                {profileContent}
+                {tab === "profile" && renderAccountProfile(d, auth.pending, profile)}
               </div>
             </Tabs.Content>
             <Tabs.Content value="addresses">
@@ -254,7 +295,7 @@ export const AccountView = ({
         <Button
           appearance="outline"
           disabled={auth.pending}
-          onClick={reload}
+          onClick={profile.handleReload}
           severity="secondary"
           size="md"
         >

@@ -48,7 +48,7 @@ export const MiniLogin = ({
         as={NextLink}
         className="n1-header-touch-target inline-flex shrink-0 items-center"
         href={`/${locale}/ucet`}
-        prefetch={false}
+        prefetch
         ref={accountLink}
       >
         {accountIcon}

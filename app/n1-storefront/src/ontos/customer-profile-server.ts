@@ -10,11 +10,7 @@ import {
 } from "./portal-server";
 import type { PortalRequestContext } from "./portal-server";
 import { CustomerProfileSchema, CustomerProfileUpdateSchema } from "./customer-profile";
-import type {
-  CustomerProfilePageState,
-  CustomerProfileRead,
-  CustomerProfileUpdate,
-} from "./customer-profile";
+import type { CustomerProfilePageState, CustomerProfileUpdate } from "./customer-profile";
 import { storefrontRuntime } from "./runtime";
 
 export class CustomerProfileFailure extends Schema.TaggedError<CustomerProfileFailure>()(
@@ -95,11 +91,6 @@ export const readCustomerProfileWithConfiguration = (
 export const readCustomerProfile = (request: PortalRequestContext) =>
   configuration().pipe(
     Effect.flatMap((config) => readCustomerProfileWithConfiguration(config, request)),
-    Effect.map((result): CustomerProfileRead =>
-      result.state === "ready"
-        ? { profile: result.profile, state: "ready" }
-        : { state: "anonymous" },
-    ),
   );
 
 export const updateCustomerProfileWithConfiguration = (

@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
-import { Effect, Match, Result, Schema } from "effect";
+import { useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { Cache, Effect, Match, Result, Schema } from "effect";
 import { HttpApiClient } from "effect/http-api";
 import { CheckoutApi, CheckoutRequestSchema } from "@/ontos/checkout";
 import type { CheckoutResult } from "@/ontos/checkout";
@@ -12,6 +12,7 @@ import { useCart } from "./cart-provider";
 import {
   cartLineSnapshot,
   checkoutGuardKey,
+  markCheckoutCompleted,
   readCheckoutGuard,
   removeCheckoutGuard,
   sameCheckoutLines,
@@ -24,6 +25,7 @@ import { advanceQuoteSelection } from "./cart-quote-state";
 import type { QuoteSelection } from "./cart-quote-state";
 import { usePortalAuth } from "./auth-view";
 import { observeCheckoutSession } from "./checkout-session-observation";
+import { CheckoutQuoteCacheContext } from "./use-cart-quote";
 
 type ReadyOptions = Extract<CheckoutOptions, { state: "ready" }>;
 type Notice =
@@ -348,6 +350,7 @@ const useCheckoutSession = () => {
   }
   return {
     currentSession,
+    invalidateOrders: auth.accountReads.orders.clear,
     quoteCustomerKey,
     ready: auth.loaded && !auth.pending,
     sessionGeneration,
@@ -390,8 +393,10 @@ const receiptForContext = (
 /** Unresolved intents survive reloads; confirmed recovery can release a newly filled cart. */
 export const useCheckout = (options: ReadyOptions, locale: string, locks?: CheckoutLockManager) => {
   const cart = useCart();
+  const retainedQuotes = useContext(CheckoutQuoteCacheContext);
   const {
     currentSession,
+    invalidateOrders,
     quoteCustomerKey,
     ready: sessionReady,
     sessionGeneration,
@@ -457,10 +462,14 @@ export const useCheckout = (options: ReadyOptions, locale: string, locks?: Check
       key !== checkoutGuardKey(submitted.scope)
     ) {
       restore();
-      return;
+      return false;
     }
     if (cart !== null && cart.entries.length > 0) {
       setReceiptEntries(cart.entries);
+    }
+    invalidateOrders();
+    if (retainedQuotes !== null) {
+      clientRuntime.runSync(Cache.invalidateAll(retainedQuotes));
     }
     setReceipt(result);
     setReceiptPresentation({ context: contextKey, restored });
@@ -472,6 +481,7 @@ export const useCheckout = (options: ReadyOptions, locale: string, locks?: Check
     }
     // Keep the nonce until receipt dismissal so refresh can recover canonical details.
     restore();
+    return cleared;
   };
   const finish = () => {
     busy.current = false;
@@ -535,34 +545,44 @@ export const useCheckout = (options: ReadyOptions, locale: string, locks?: Check
               return Effect.void;
             }
             if (result.outcome === "PLACED" || result.outcome === "REPLAYED") {
-              complete(result, guard, requestSession, false);
+              const cleared = complete(result, guard, requestSession, false);
+              // If the marker cannot be written, the retained guard still requires visible recovery.
+              const recordCompletion = cleared
+                ? withCheckoutLock(guard.scope, markCheckoutCompleted(guard), locks).pipe(
+                    Effect.ignore,
+                  )
+                : Effect.void;
               if (result.receipt === null || result.receipt === undefined) {
                 setProgress("recovery");
-                return recoverConfirmedCheckoutProgram({
-                  expected: result,
-                  guard,
-                  isCurrent: () =>
-                    currentSession.current === requestSession &&
-                    currentScope.current === contextKey &&
-                    receiptGuard.current !== null &&
-                    receiptGuard.current.clientRequestId === guard.clientRequestId &&
-                    checkoutGuardKey(receiptGuard.current.scope) === key,
-                  locale,
-                  locks,
-                  // The placement has already cleared its submitted lines. Only enrich the receipt.
-                  onConfirmed: setReceipt,
-                  onUnavailable: () => {
-                    // Keep the committed success. Returning to idle exposes the explicit read retry.
-                  },
-                });
+                return recordCompletion.pipe(
+                  Effect.andThen(
+                    recoverConfirmedCheckoutProgram({
+                      expected: result,
+                      guard,
+                      isCurrent: () =>
+                        currentSession.current === requestSession &&
+                        currentScope.current === contextKey &&
+                        receiptGuard.current !== null &&
+                        receiptGuard.current.clientRequestId === guard.clientRequestId &&
+                        checkoutGuardKey(receiptGuard.current.scope) === key,
+                      locale,
+                      locks,
+                      // The placement has already cleared its submitted lines. Only enrich the receipt.
+                      onConfirmed: setReceipt,
+                      onUnavailable: () => {
+                        // Keep the committed success. Returning to idle exposes the explicit read retry.
+                      },
+                    }),
+                  ),
+                );
               }
-            } else {
-              setQuoteSnapshot({ generation: requestGeneration, key: requestKey, result });
-              if (result.outcome === "REJECTED") {
-                setNotice("invalid");
-              }
-              restore();
+              return recordCompletion;
             }
+            setQuoteSnapshot({ generation: requestGeneration, key: requestKey, result });
+            if (result.outcome === "REJECTED") {
+              setNotice("invalid");
+            }
+            restore();
             return Effect.void;
           },
         }),
@@ -619,7 +639,7 @@ export const useCheckout = (options: ReadyOptions, locale: string, locks?: Check
         locale,
         locks,
         onConfirmed: (result) =>
-          observedGuard !== undefined && cart?.loaded === true && cart.entries.length > 0
+          observedGuard?.completed === true && cart?.loaded === true && cart.entries.length > 0
             ? dismissReceiptProgram(guard, locks).pipe(
                 Effect.match({
                   onFailure: () => {
@@ -629,7 +649,9 @@ export const useCheckout = (options: ReadyOptions, locale: string, locks?: Check
                   onSuccess: restore,
                 }),
               )
-            : Effect.sync(() => complete(result, guard, requestSession, true)),
+            : Effect.sync(() => {
+                complete(result, guard, requestSession, true);
+              }),
         onUnavailable: () => {
           setNotice("uncertain");
           restore();

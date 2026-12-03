@@ -5,6 +5,8 @@ const config: NextConfig = {
   env: { ONTOS_SOURCE_REVISION: process.env.GITHUB_SHA ?? "unknown" },
   agentRules: false,
   experimental: {
+    dynamicOnHover: true,
+    staleTimes: { dynamic: 30, static: 30 },
     // Compile only the core-runtime modules N1's platform contracts use. Without this, the root and enforcement
     // barrels pull the SpiceDB/gRPC client and about 600 other server-only modules into the server build.
     optimizePackageImports: ["@app/core-runtime", "@app/core-runtime/access/enforcement"],

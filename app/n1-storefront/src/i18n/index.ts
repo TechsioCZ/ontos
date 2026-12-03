@@ -182,6 +182,7 @@ const cs = {
     back: "Zpět",
     cartPreserved: "Košík zůstal zachovaný. Před dalším nákupem prosím zkontrolujte jeho obsah.",
     checking: "Ověřuji objednávku…",
+    checkingPrice: "Ověřujeme cenu objednávky…",
     checkingShort: "Ověřuji",
     checkResult: "Ověřit výsledek objednávky",
     city: "Město",
@@ -249,6 +250,7 @@ const cs = {
     unavailable: "Pokladna je dočasně nedostupná. Zkuste to prosím později.",
     uncertain:
       "Výsledek objednávky zatím není potvrzený. Neodesílejte ji znovu; ověřte výsledek nebo nás kontaktujte.",
+    unitPrice: "{price} / ks",
     verify: "Ověřit objednávku",
     verifyShort: "Ověřit",
   },
@@ -690,6 +692,7 @@ const en: typeof cs = {
     cartPreserved:
       "Your cart was preserved. Please check its contents before placing another order.",
     checking: "Checking your order…",
+    checkingPrice: "Checking your order total…",
     checkingShort: "Checking",
     checkResult: "Check order result",
     city: "City",
@@ -758,6 +761,7 @@ const en: typeof cs = {
     unavailable: "Checkout is temporarily unavailable. Please try again later.",
     uncertain:
       "Your order result is not confirmed yet. Do not submit it again; check the result or contact us.",
+    unitPrice: "{price} / item",
     verify: "Check order",
     verifyShort: "Check",
   },
