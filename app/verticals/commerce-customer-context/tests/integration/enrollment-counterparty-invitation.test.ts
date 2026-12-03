@@ -1088,6 +1088,8 @@ it.live(
         expect(yield* recipientAccessIntent(scenario)).toStrictEqual({
           assignments: [
             { role: 'Pozvaný zástupce odběratele', status: 'revoked' },
+            { role: 'Zobrazení vlastních cen', status: 'revoked' },
+            { role: 'Zobrazení vlastních cen', status: 'revoked' },
             { role: 'Zástupce odběratele', status: 'revoked' },
             { role: 'Zástupce odběratele', status: 'revoked' },
           ],
