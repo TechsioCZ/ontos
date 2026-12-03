@@ -47,6 +47,7 @@ import {
   ProductUnitSchema,
   ShippingMethodSchema,
   VariantIdSchema,
+  WholeBarCountSchema,
 } from '../domain/merchandise-model.ts';
 import {
   ExchangeRateSchema,
@@ -139,6 +140,7 @@ export const StorefrontOrderLineRequestSchema = Schema.Struct({
   customerGroupPrice: Schema.optionalKey(CustomerGroupPriceSchema),
   cut: Schema.optionalKey(OrderCutRequestSchema),
   expectedCutGrossMinor: Schema.optionalKey(MinorAmountSchema),
+  expectedCutMaterialNetMinor: Schema.optionalKey(MinorAmountSchema),
   expectedUnitPriceMinor: MinorAmountSchema,
   productId: ProductIdSchema,
   quantity: QuantitySchema,
@@ -355,6 +357,7 @@ const ApplyRecordStockMovementCommandSchema = Schema.TaggedStruct('RecordStockMo
   productId: ProductIdSchema,
   reason: Schema.Literals(['RECEIPT', 'ISSUE', 'ADJUSTMENT']),
   variantId: Schema.optionalKey(VariantIdSchema),
+  wholeBarCount: Schema.optionalKey(WholeBarCountSchema),
 });
 
 const ApplyCreateOrderCommandSchema = Schema.TaggedStruct('CreateOrder', {

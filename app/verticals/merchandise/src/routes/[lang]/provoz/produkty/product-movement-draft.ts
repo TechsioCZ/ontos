@@ -4,13 +4,16 @@ import { Schema } from 'effect';
 export const ManualReasonSchema = Schema.Literals(['RECEIPT', 'ISSUE', 'ADJUSTMENT']);
 export type ManualReason = typeof ManualReasonSchema.Type;
 
+export const MovementFormReasonSchema = Schema.Literals([...ManualReasonSchema.literals, 'WHOLE_BAR_COUNT']);
+export type MovementFormReason = typeof MovementFormReasonSchema.Type;
+
 /** Typed movement fields. The product panel owns them, so Esc and outside clicks can see an unsent movement. */
 export interface MovementDraft {
   readonly note: string;
   readonly quantity: number;
   /** The quantity input's text, kept as typed so "2,5" reaches validation instead of becoming 25. */
   readonly quantityText: string;
-  readonly reason: ManualReason;
+  readonly reason: MovementFormReason;
   /** Required on a product with variants: the storefront sells variant stock, not the product total. */
   readonly variantId?: string | undefined;
 }

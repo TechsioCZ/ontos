@@ -73,6 +73,9 @@ export const assertCommandAllowed = (
 export const AKROS_LEGAL_ENTITY_ID = '71000000-0000-4000-8000-000000000024';
 export const AKROS_PLAYGROUND_LEGAL_ENTITY_ID = 'c0c78a3e-6e2a-57e0-9d0d-86253499fee7';
 export const ESHOP_LEGAL_ENTITY_ID = '71000000-0000-4000-8000-000000000023';
+export const isAkrosCutProfileCompany = (id: string | undefined, environment: string | undefined) =>
+  id === AKROS_PLAYGROUND_LEGAL_ENTITY_ID || (id === AKROS_LEGAL_ENTITY_ID && environment === 'development');
+
 export const isAkrosCompany = (id: string | undefined) =>
   id === AKROS_LEGAL_ENTITY_ID || id === AKROS_PLAYGROUND_LEGAL_ENTITY_ID;
 

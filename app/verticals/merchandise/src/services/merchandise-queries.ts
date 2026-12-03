@@ -1660,6 +1660,7 @@ export const productMovements = Effect.fn('MerchandiseQueries.productMovements')
       reference: stockMovements.reference,
       tenantId: stockMovements.tenantId,
       variantId: stockMovements.variantId,
+      wholeBarCount: stockMovements.wholeBarCount,
     })
     .from(stockMovements)
     .where(and(whereScope(stockMovements, scope), eq(stockMovements.productId, productId)))

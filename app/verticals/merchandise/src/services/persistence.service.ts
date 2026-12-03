@@ -55,6 +55,7 @@ import type {
 } from '../../shared/apis/records.ts';
 import {
   AKROS_CUT_PILOT,
+  AKROS_CUT_PROFILE,
   EntityIdSchema,
   OrderIdSchema,
   OrderLineSchema,
@@ -85,6 +86,7 @@ import type {
 import { fullOrderTotals, lineGrossMinor, nextOrderNumber, orderTotals } from '../../shared/domain/order-totals.ts';
 import {
   AKROS_LEGAL_ENTITY_ID,
+  isAkrosCutProfileCompany,
   ESHOP_LEGAL_ENTITY_ID,
   isAkrosCompany,
   isStorefrontAdmission,
@@ -165,7 +167,7 @@ import type {
   TaxRateBook,
   TaxRatesDecision,
 } from './tax-rates.ts';
-import { baseGrossOf, grossForQuantity } from '../../shared/domain/unit-price.ts';
+import { baseGrossOf, grossForQuantity, priceTierForQuantity } from '../../shared/domain/unit-price.ts';
 import type { BasePriced } from '../../shared/domain/unit-price.ts';
 import { CZ_VAT_STANDARD } from '@app/shared-contracts/cz-vat-classifications';
 import type { CzVatClassificationCode } from '@app/shared-contracts/cz-vat-classifications';
@@ -325,7 +327,9 @@ export interface PreparedTax {
 
 export interface MerchandiseCommandInput {
   readonly actor: PrincipalRef;
+  readonly canConfirmWholeBars?: boolean;
   readonly cutPilotEnabled?: boolean;
+  readonly cutToLengthEnabled?: boolean;
   /** PlaceStorefrontOrder with `marketId`: the market's price list and offer, resolved by persistence. */
   readonly market?: OrderMarketContext;
   readonly now: DateTime.Utc;
@@ -1281,6 +1285,13 @@ const sourceProductPresentation = (
   return variants === undefined ? sourced : { ...sourced, variants };
 };
 
+const confirmedWholeBarsOf = (
+  movements: readonly StockMovement[],
+  ids: Pick<StorefrontIssue, 'productId' | 'variantId'>,
+) =>
+  movements.findLast((movement) => movement.productId === ids.productId && movement.variantId === ids.variantId)
+    ?.wholeBarCount;
+
 const sourceStockMovements = Effect.fn('Merchandise.sourceStockMovements')(function* sourceStockMovements(
   state: MerchandiseState,
   value: CommandOf<'UpsertSourceProduct'>,
@@ -1304,7 +1315,10 @@ const sourceStockMovements = Effect.fn('Merchandise.sourceStockMovements')(funct
       if (Option.isNone(delta)) {
         return yield* stockChangeUnrepresentable();
       }
-      if (delta.value === 0) {
+      const replacesBarStock =
+        variant.sku === AKROS_CUT_PROFILE.sku &&
+        confirmedWholeBarsOf(state.movements, { productId: id, ...stockVariantFields(variantId) }) !== undefined;
+      if (delta.value === 0 && !replacesBarStock) {
         return [];
       }
       const movement: StockMovement = {
@@ -1628,13 +1642,41 @@ const bulkUpdateProducts = Effect.fn('Merchandise.bulkUpdateProducts')(function*
   return { entityIds: entities, state: next };
 });
 
+const validateWholeBarCount = Effect.fn('Merchandise.validateWholeBarCount')(function* validateWholeBarCount(
+  state: MerchandiseState,
+  product: Product,
+  value: CommandOf<'RecordStockMovement'>,
+  input: MerchandiseCommandInput,
+) {
+  const variant = product.variants?.find((item) => item.id === value.variantId && item.id !== undefined);
+  const barMetres = AKROS_CUT_PROFILE.productionLengthMm / 1000;
+  if (
+    input.canConfirmWholeBars !== true ||
+    variant?.sku !== AKROS_CUT_PROFILE.sku ||
+    (variant.unit ?? variant.sourceUnit ?? product.unit) !== 'm' ||
+    variant.packageQuantity !== barMetres ||
+    value.reason !== 'ADJUSTMENT' ||
+    value.delta !== 0 ||
+    value.note === undefined ||
+    value.note === ''
+  ) {
+    yield* conflict('Potvrzení celých tyčí vyžaduje skladovou kontrolu varianty AKROS a její popis.');
+  }
+  const available = stockLevelsOf(state.movements, product.id).variants.get(value.variantId ?? '') ?? 0;
+  if ((value.wholeBarCount ?? 0) * barMetres > available) {
+    yield* conflict('Potvrzené celé tyče přesahují evidovanou skladovou délku.');
+  }
+});
+
 const recordStockMovement = Effect.fn('Merchandise.recordStockMovement')(function* recordStockMovement(
   state: MerchandiseState,
   value: CommandOf<'RecordStockMovement'>,
   input: MerchandiseCommandInput,
 ) {
   const product = yield* findProduct(state.products, value.productId);
-  if (value.delta === 0) {
+  if (value.wholeBarCount !== undefined) {
+    yield* validateWholeBarCount(state, product, value, input);
+  } else if (value.delta === 0) {
     return yield* conflict('A stock movement must change the quantity');
   }
   if (value.reason === 'RECEIPT' && value.delta < 0) {
@@ -1657,7 +1699,8 @@ const recordStockMovement = Effect.fn('Merchandise.recordStockMovement')(functio
     reason: value.reason,
     ...stockVariantFields(value.variantId),
   };
-  const movement = value.note === undefined ? base : { ...base, note: value.note };
+  const noted = value.note === undefined ? base : { ...base, note: value.note };
+  const movement = value.wholeBarCount === undefined ? noted : { ...noted, wholeBarCount: value.wholeBarCount };
   const entity = yield* entityIdOf(movement.id);
   return { entityIds: [entity], state: { ...state, movements: [...state.movements, movement] } };
 });
@@ -2173,6 +2216,14 @@ const orderStockMovements = Effect.fn('Merchandise.orderStockMovements')(functio
 /** Return only the outstanding ORDER debit per product/variant; cancel + remove never double-credits. */
 const returnOrderStock = (state: MerchandiseState, order: Order, input: MerchandiseCommandInput, note: string) => {
   const debits = orderStockDebits(state, order);
+  // A confirmed order may already have reached the saw. Staff account for any recovered material separately.
+  if (order.status !== 'NEW') {
+    for (const line of order.lines) {
+      if (line.cut !== undefined && line.sku === AKROS_CUT_PROFILE.sku) {
+        debits.delete(stockBalanceKeyOf(line));
+      }
+    }
+  }
   return orderStockMovements(
     state,
     order,
@@ -2196,7 +2247,10 @@ const changeOrderStatus = Effect.fn('Merchandise.changeOrderStatus')(function* c
   if (existing.demoCleanup !== undefined) {
     return yield* conflict('Odstraněnou DEMO objednávku nelze dále zpracovávat');
   }
-  if (existing.lines.some((line) => line.cut !== undefined) && value.status !== 'CANCELLED') {
+  if (
+    existing.lines.some((line) => line.cut !== undefined && line.sku === AKROS_CUT_PILOT.sku) &&
+    value.status !== 'CANCELLED'
+  ) {
     return yield* conflict('Objednávka testovacího řezání je určena pouze k ověření zápisu.');
   }
   const allowed: readonly OrderStatus[] = orderTransitions[existing.status];
@@ -2273,6 +2327,7 @@ interface PricedUnit {
   readonly grossPriceMinor: number;
   readonly minimumQuantity?: number;
   readonly name: string;
+  readonly netPriceMinor?: number;
   readonly orderQuantityMode?: Product['orderQuantityMode'];
   readonly packageQuantity?: number | undefined;
   readonly sku: string;
@@ -2330,6 +2385,10 @@ const sellableVariantOf = (
   }
   const stored = product.variants?.find((entry) => entry.id === variant.id);
   const group = groupPriceOf(line.customerGroupPrice, stored?.catalogVariantId, tax.vatRate);
+  const netPriceMinor =
+    group?.customerGroupPrice.netMinor ??
+    priceTierForQuantity((stored ?? variant).priceTiers, line.quantity)?.priceExcludingVatMinor ??
+    variant.priceMinor;
   return {
     product,
     tax,
@@ -2344,6 +2403,7 @@ const sellableVariantOf = (
         0,
       minimumQuantity: variant.minimumQuantity ?? 1,
       name: product.name,
+      netPriceMinor,
       orderQuantityMode: variant.orderQuantityMode,
       packageQuantity: variant.packageQuantity,
       sku: variant.sku,
@@ -2403,13 +2463,13 @@ const sellableUnitOf = (
 
 type StorefrontLineRequest = CommandOf<'PlaceStorefrontOrder'>['lines'][number];
 
-const pilotCutOf = (
+const cutOf = (
   line: StorefrontLineRequest,
   unit: PricedUnit,
   tax: LineTax,
+  rule: typeof AKROS_CUT_PILOT | typeof AKROS_CUT_PROFILE,
 ): NonNullable<OrderLine['cut']> | undefined => {
   const { cut } = line;
-  const rule = AKROS_CUT_PILOT;
   if (
     cut === undefined ||
     unit.sku !== rule.sku ||
@@ -2417,6 +2477,8 @@ const pilotCutOf = (
     unit.variantId === undefined ||
     unit.packageQuantity !== rule.productionLengthMm / 1000 ||
     cut.cutLengthMm < rule.minimumLengthMm ||
+    cut.cutLengthMm > rule.productionLengthMm ||
+    cut.pieceCount > rule.maximumPieces ||
     (cut.cutLengthMm - rule.minimumLengthMm) % rule.stepMm !== 0 ||
     cut.cutLengthMm * cut.pieceCount !== line.quantity * 1000
   ) {
@@ -2424,13 +2486,20 @@ const pilotCutOf = (
   }
   const capacity = Math.floor(rule.productionLengthMm / cut.cutLengthMm);
   const bars = Math.ceil(cut.pieceCount / capacity);
-  // The pilot allocates nominal lengths. On an exactly filled bar the last piece uses the existing end.
+  const realProfile = rule.sku === AKROS_CUT_PROFILE.sku;
+  if (
+    realProfile &&
+    (bars !== 1 || unit.netPriceMinor === undefined || tax.taxClassificationCode !== 'cz.vat.standard')
+  ) {
+    return undefined;
+  }
+  // With nominal lengths, the last piece of an exactly filled bar uses its existing end.
   const fullBars = rule.productionLengthMm % cut.cutLengthMm === 0 ? Math.floor(cut.pieceCount / capacity) : 0;
   const cutCount = cut.pieceCount - fullBars;
   const billableCutCount = Math.max(0, cutCount - bars * rule.freeCutsPerBar);
   const net = billableCutCount * rule.cuttingNetMinorPerCut;
   const cuttingGrossMinor = grossUnitPriceMinor(net, tax.vatRate);
-  return {
+  const priced = {
     ...cut,
     bars,
     billableCutCount,
@@ -2440,10 +2509,26 @@ const pilotCutOf = (
     kerfMm: 0,
     productionLengthMm: rule.productionLengthMm,
   };
+  if (!realProfile || unit.netPriceMinor === undefined) {
+    return priced;
+  }
+  const materialNetMinor = unit.netPriceMinor * line.quantity;
+  return { ...priced, materialGrossMinor: grossUnitPriceMinor(materialNetMinor, tax.vatRate), materialNetMinor };
 };
 
 const orderDebitQuantity = (quantity: number, cut: OrderLine['cut']) =>
   cut === undefined ? quantity : (cut.bars * cut.productionLengthMm) / 1000;
+
+const changedCutPrice = (line: StorefrontLineRequest, cut: NonNullable<OrderLine['cut']>, dryRun: boolean) => {
+  if ((!dryRun || line.expectedCutGrossMinor !== undefined) && line.expectedCutGrossMinor !== cut.cuttingGrossMinor) {
+    return 'potvrďte znovu cenu řezání.';
+  }
+  const changedMaterial =
+    cut.materialNetMinor !== undefined &&
+    (!dryRun || line.expectedCutMaterialNetMinor !== undefined) &&
+    line.expectedCutMaterialNetMinor !== cut.materialNetMinor;
+  return changedMaterial ? 'potvrďte znovu cenu materiálu.' : undefined;
+};
 
 const checkStorefrontCut = (
   line: StorefrontLineRequest,
@@ -2454,22 +2539,35 @@ const checkStorefrontCut = (
     readonly dryRun: boolean;
     readonly ids: Pick<StorefrontIssue, 'productId' | 'variantId'>;
     readonly label: string;
+    readonly movements: readonly StockMovement[];
     readonly pilotEnabled: boolean;
+    readonly profileEnabled: boolean;
   },
 ): { readonly cut?: OrderLine['cut'] } | { readonly issue: StorefrontIssue } => {
-  const { currency, dryRun, ids, label, pilotEnabled } = settings;
-  if (line.cut === undefined && line.expectedCutGrossMinor === undefined && unit.sku !== AKROS_CUT_PILOT.sku) {
+  const { currency, dryRun, ids, label, movements, pilotEnabled, profileEnabled } = settings;
+  if (
+    line.cut === undefined &&
+    line.expectedCutGrossMinor === undefined &&
+    line.expectedCutMaterialNetMinor === undefined &&
+    unit.sku !== AKROS_CUT_PILOT.sku
+  ) {
     return {};
   }
-  const cut = pilotCutOf(line, unit, tax);
-  if (!pilotEnabled || cut === undefined || currency !== 'CZK') {
+  const realProfile = unit.sku === AKROS_CUT_PROFILE.sku;
+  const cut = cutOf(line, unit, tax, realProfile ? AKROS_CUT_PROFILE : AKROS_CUT_PILOT);
+  if (!(realProfile ? profileEnabled : pilotEnabled) || cut === undefined || currency !== 'CZK') {
     return { issue: { ...ids, code: 'NOT_AVAILABLE', message: `${label}: dělení profilů není dostupné.` } };
   }
-  if (unit.stock % (cut.productionLengthMm / 1000) !== 0) {
+  const wholeBars = realProfile ? confirmedWholeBarsOf(movements, ids) : unit.stock / (cut.productionLengthMm / 1000);
+  if (wholeBars === undefined || !Number.isInteger(wholeBars)) {
     return { issue: { ...ids, code: 'AVAILABILITY_UNKNOWN', message: `${label}: sklad celých tyčí nelze ověřit.` } };
   }
-  if ((!dryRun || line.expectedCutGrossMinor !== undefined) && line.expectedCutGrossMinor !== cut.cuttingGrossMinor) {
-    return { issue: { ...ids, code: 'PRICE_CHANGED', message: `${label}: potvrďte znovu cenu řezání.` } };
+  if (realProfile && wholeBars < cut.bars) {
+    return { issue: { ...ids, code: 'INSUFFICIENT_STOCK', message: `${label}: požadovaná celá tyč není skladem.` } };
+  }
+  const changedPrice = changedCutPrice(line, cut, dryRun);
+  if (changedPrice !== undefined) {
+    return { issue: { ...ids, code: 'PRICE_CHANGED', message: `${label}: ${changedPrice}` } };
   }
   return { cut };
 };
@@ -2504,7 +2602,9 @@ const checkedStorefrontUnit = (
     dryRun,
     ids,
     label,
+    movements: state.movements,
     pilotEnabled: input.cutPilotEnabled === true,
+    profileEnabled: input.cutToLengthEnabled === true,
   });
   if ('issue' in cutCheck) {
     return cutCheck;
@@ -2704,7 +2804,8 @@ const replayStorefrontOrder = Effect.fn('Merchandise.replayStorefrontOrder')(fun
           request.expectedUnitPriceMinor === line.unitPriceMinor &&
           request.cut?.cutLengthMm === line.cut?.cutLengthMm &&
           request.cut?.pieceCount === line.cut?.pieceCount &&
-          request.expectedCutGrossMinor === line.cut?.cuttingGrossMinor
+          request.expectedCutGrossMinor === line.cut?.cuttingGrossMinor &&
+          request.expectedCutMaterialNetMinor === line.cut?.materialNetMinor
         );
       });
     if (!repeatsOrder) {
@@ -2764,6 +2865,15 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
     { concurrency: 1, discard: true },
   );
   const shipping = checkedStorefrontShipping(value, state, market, input, issues);
+  const configuredLine = lines.find((line) => line.sku === AKROS_CUT_PROFILE.sku && line.cut !== undefined);
+  if (configuredLine !== undefined && lines.filter((line) => line.sku === AKROS_CUT_PROFILE.sku).length > 1) {
+    issues.push({
+      code: 'NOT_AVAILABLE',
+      productId: configuredLine.productId,
+      ...stockVariantFields(configuredLine.variantId),
+      message: 'Dělení této trubky lze objednat jako jedno zadání z jedné tyče v objednávce.',
+    });
+  }
   const draftTotals = fullOrderTotals({ lines, pricesIncludeVat: true, shipping });
   const draftLines = storefrontLines({ lines, pricesIncludeVat: true });
   // Quotes check the same ordered product and variant prefixes the submission would post, without minting movements.
@@ -2838,14 +2948,22 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
     plannedDebits,
     (debit, index) =>
       movementIdOf(input.resourceId, index).pipe(
-        Effect.map((movementId): StockMovement => ({
-          ...debit,
-          at: input.now,
-          id: movementId,
-          note: `Objednávka ${number} z e-shopu`,
-          reason: 'ORDER',
-          reference: number,
-        })),
+        Effect.map((movementId): StockMovement => {
+          const movement = {
+            ...debit,
+            at: input.now,
+            id: movementId,
+            note: `Objednávka ${number} z e-shopu`,
+            reason: 'ORDER' as const,
+            reference: number,
+          };
+          const line = lines[index];
+          const wholeBars =
+            line?.sku === AKROS_CUT_PROFILE.sku && line.cut !== undefined
+              ? confirmedWholeBarsOf(state.movements, debit)
+              : undefined;
+          return wholeBars === undefined ? movement : { ...movement, wholeBarCount: wholeBars - 1 };
+        }),
       ),
     { concurrency: 1 },
   );
@@ -3168,7 +3286,7 @@ const editOrder = Effect.fn('Merchandise.editOrder')(function* editOrder(
   let { movements } = state;
   if (value.lines !== undefined) {
     if (existing.lines.some((line) => line.cut !== undefined)) {
-      return yield* conflict('Položky testovacího řezání mají pevné zadání.');
+      return yield* conflict('Položky řezání mají pevné zadání.');
     }
     const nextLines = yield* editedOrderLines(state, existing, value.lines, input);
     // A line priced again as new (removed and added back) can keep its words and still take another VAT snapshot.
@@ -4132,17 +4250,27 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       scope.authMethod === 'api_key' &&
       Predicate.isTagged(command, 'ChangeProductImages') &&
       Predicate.isTagged(command.change, 'Upload');
-    const isCutPilotEnabled = Effect.fn('Merchandise.isCutPilotEnabled')(function* isCutPilotEnabled(
+    const cutConfiguration = Effect.fn('Merchandise.cutConfiguration')(function* cutConfiguration(
       command: Exclude<MerchandiseCommand, AiCommand>,
     ) {
-      return (
-        legalEntityId === AKROS_LEGAL_ENTITY_ID &&
-        Predicate.isTagged(command, 'PlaceStorefrontOrder') &&
-        command.lines.some((line) => line.cut !== undefined) &&
-        (yield* Config.String('ULTRAMODERN_DEPLOYMENT_ENVIRONMENT').pipe(Effect.orElseSucceed(() => ''))) ===
-          'development' &&
-        (yield* Config.String('ONTOS_AKROS_CUT_PILOT').pipe(Effect.orElseSucceed(() => ''))) === 'true'
+      const environment = yield* Config.String('ULTRAMODERN_DEPLOYMENT_ENVIRONMENT').pipe(
+        Effect.orElseSucceed(() => ''),
       );
+      const canConfirmWholeBars = isAkrosCutProfileCompany(legalEntityId, environment);
+      if (
+        !Predicate.isTagged(command, 'PlaceStorefrontOrder') ||
+        !command.lines.some((line) => line.cut !== undefined)
+      ) {
+        return { canConfirmWholeBars };
+      }
+      const cutPilotEnabled =
+        legalEntityId === AKROS_LEGAL_ENTITY_ID &&
+        environment === 'development' &&
+        (yield* Config.String('ONTOS_AKROS_CUT_PILOT').pipe(Effect.orElseSucceed(() => ''))) === 'true';
+      const cutToLengthEnabled =
+        canConfirmWholeBars &&
+        (yield* Config.String('ONTOS_AKROS_CUT_TO_LENGTH').pipe(Effect.orElseSucceed(() => ''))) === 'true';
+      return { canConfirmWholeBars, cutPilotEnabled, cutToLengthEnabled };
     });
     const applyOnce = Effect.fn('Merchandise.applyOnce')(function* applyOnce(
       command: Exclude<MerchandiseCommand, AiCommand>,
@@ -4230,8 +4358,8 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
             ).pipe(Effect.mapError(unavailable))
           : undefined;
       const storefrontBrand = storefrontBrandOf(legalEntityId);
-      const cutPilotEnabled = yield* isCutPilotEnabled(command);
-      const baseInput = { actor, cutPilotEnabled, now, resourceId, tax } satisfies MerchandiseCommandInput;
+      const cutting = yield* cutConfiguration(command);
+      const baseInput = { actor, ...cutting, now, resourceId, tax } satisfies MerchandiseCommandInput;
       const marketInput = market === undefined ? baseInput : { ...baseInput, market };
       const commandInput: MerchandiseCommandInput =
         storefrontBrand === undefined ? marketInput : { ...marketInput, storefrontBrand };

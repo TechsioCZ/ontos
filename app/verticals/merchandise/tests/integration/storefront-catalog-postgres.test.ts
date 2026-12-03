@@ -139,31 +139,31 @@ const configureListing = (fixture: MerchandiseFixture, storefrontAppId: string, 
     }),
   );
 
-const placePilotOrder = ({ db, scope }: MerchandiseFixture, now: DateTime.Utc, requestId: string) =>
+const placeProfileOrder = ({ db, scope }: MerchandiseFixture, now: DateTime.Utc, requestId: string, pilot: boolean) =>
   db.transaction((transaction) =>
     Effect.gen(function* placePilotOrderTransaction() {
+      const line = {
+        cut: { cutLengthMm: 2000, pieceCount: 3 },
+        expectedCutGrossMinor: 3630,
+        expectedUnitPriceMinor: pilot ? 12_100 : 4704,
+        productId: 'p1',
+        quantity: 6,
+        variantId: 'v1',
+      };
       const command = Schema.decodeUnknownSync(PlaceStorefrontOrderPayloadSchema.fields.command)({
         _tag: 'PlaceStorefrontOrder',
         clientRequestId: requestId,
         contact: { email: 'preview@example.invalid', name: 'Preview Buyer' },
         deliveryAddress: { city: 'Brno', postalCode: '60200', street: 'Test 1' },
-        lines: [
-          {
-            cut: { cutLengthMm: 2000, pieceCount: 3 },
-            expectedCutGrossMinor: 3630,
-            expectedUnitPriceMinor: 12_100,
-            productId: 'p1',
-            quantity: 6,
-            variantId: 'v1',
-          },
-        ],
+        lines: [pilot ? line : { ...line, expectedCutMaterialNetMinor: 23_328 }],
         shippingMethod: 'OSOBNI_ODBER',
       });
       const head = yield* Effect.fromNullishOr(yield* loadHead(transaction, scope, { lock: true }));
       const working = yield* loadWorkingSet(transaction, scope, head, workingSetRequestOf(command, requestId));
       const change = yield* evolveMerchandiseState(working.state, command, {
         actor: { principalId: '20000000-0000-4000-8000-000000000002', tenantId: scope.tenantId },
-        cutPilotEnabled: true,
+        cutPilotEnabled: pilot,
+        cutToLengthEnabled: !pilot,
         now,
         resourceId: requestId,
         tax: TEST_TAX,
@@ -175,18 +175,40 @@ const placePilotOrder = ({ db, scope }: MerchandiseFixture, now: DateTime.Utc, r
     }),
   );
 
-it.live('writes only one exact pilot cut and one whole-bar debit when two orders compete for one bar', () => {
+it.live.each([true, false])('writes one cut order and one whole-bar debit under contention (pilot: %s)', (pilot) => {
   const [base] = catalogInput.products;
   const at = base.updatedAt;
   const initial = decodeState({
     ...catalogInput,
     homepageFeaturedProductIds: [],
-    movements: [{ at, delta: 6, id: 'one-bar', productId: 'p1', reason: 'RECEIPT', variantId: 'v1' }],
+    movements: [
+      {
+        at,
+        delta: pilot ? 6 : 12,
+        id: 'receipt',
+        productId: 'p1',
+        reason: 'RECEIPT',
+        variantId: 'v1',
+      },
+      ...(pilot
+        ? []
+        : [
+            {
+              at,
+              delta: 0,
+              id: 'counted-one-bar',
+              productId: 'p1',
+              reason: 'ADJUSTMENT',
+              variantId: 'v1',
+              wholeBarCount: 1,
+            },
+          ]),
+    ],
     orders: [],
     products: [
       {
         ...base,
-        currentPriceMinor: 10_000,
+        currentPriceMinor: pilot ? 10_000 : 3888,
         unit: 'm',
         variants: [
           {
@@ -197,8 +219,8 @@ it.live('writes only one exact pilot cut and one whole-bar debit when two orders
             name: 'Test 6 m',
             orderQuantityMode: 'MINIMUM_MULTIPLE',
             packageQuantity: 6,
-            priceMinor: 10_000,
-            sku: 'AKROS-CUT-PILOT-6M',
+            priceMinor: pilot ? 10_000 : 3888,
+            sku: pilot ? 'AKROS-CUT-PILOT-6M' : '3trks021000006010',
             sourceUnit: 'm',
           },
         ],
@@ -208,12 +230,12 @@ it.live('writes only one exact pilot cut and one whole-bar debit when two orders
   return withMerchandise(initial, (fixture) =>
     Effect.gen(function* verifyPilotOrder() {
       const { db, scope } = fixture;
-      const place = (requestId: string) => placePilotOrder(fixture, DateTime.makeUnsafe(at), requestId);
+      const place = (requestId: string) => placeProfileOrder(fixture, DateTime.makeUnsafe(at), requestId, pilot);
       const results = yield* Effect.all([place('cut-test-first'), place('cut-test-second')], { concurrency: 2 });
       expect(results.map((order) => order?.outcome)).toEqual(expect.arrayContaining(['PLACED', 'REJECTED']));
       const order = yield* Effect.fromNullishOr(results.find((result) => result?.outcome === 'PLACED'));
       const orderId = yield* Effect.fromNullishOr(order.orderId);
-      expect(order.totalMinor).toBe(76_230);
+      expect(order.totalMinor).toBe(pilot ? 76_230 : 31_857);
       expect(yield* loadOrderLines(db, scope, orderId)).toMatchObject([
         {
           cut: { bars: 1, billableCutCount: 1, cutCount: 2, cutLengthMm: 2000, cuttingGrossMinor: 3630, pieceCount: 3 },
@@ -223,11 +245,12 @@ it.live('writes only one exact pilot cut and one whole-bar debit when two orders
       const replay = yield* place(orderId);
       expect(replay).toMatchObject({ orderId, outcome: 'REPLAYED' });
       const ledger = yield* productMovements(db, scope, 'p1');
-      expect(ledger.movements).toHaveLength(2);
+      expect(ledger.movements).toHaveLength(pilot ? 2 : 3);
+      const debit = { balanceAfter: pilot ? 0 : 6, delta: -6 };
       expect(ledger.movements).toEqual(
         expect.arrayContaining([
-          expect.objectContaining({ balanceAfter: 0, delta: -6 }),
-          expect.objectContaining({ balanceAfter: 6, delta: 6 }),
+          expect.objectContaining(pilot ? debit : { ...debit, wholeBarCount: 0 }),
+          expect.objectContaining({ balanceAfter: pilot ? 6 : 12, delta: pilot ? 6 : 12 }),
         ]),
       );
     }),

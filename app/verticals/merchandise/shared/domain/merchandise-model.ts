@@ -453,6 +453,8 @@ export const ProductRecordSchema = Schema.Struct({
 export type ProductRecord = typeof ProductRecordSchema.Type;
 
 /** Signed quantity: positive for receipts, negative for issues. */
+export const WholeBarCountSchema = Schema.Int.check(Schema.isBetween({ maximum: 100_000_000, minimum: 0 }));
+
 export const StockMovementSchema = Schema.Struct({
   at: Schema.DateTimeUtcFromString,
   delta: Schema.Finite,
@@ -462,6 +464,7 @@ export const StockMovementSchema = Schema.Struct({
   reason: StockMovementReasonSchema,
   reference: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(200))),
   variantId: Schema.optionalKey(VariantIdSchema),
+  wholeBarCount: Schema.optionalKey(WholeBarCountSchema),
 });
 export type StockMovement = typeof StockMovementSchema.Type;
 
@@ -489,6 +492,13 @@ export const AKROS_CUT_PILOT = {
   stepMm: 1000,
 } as const;
 
+/** First sellable AKROS variant. The published tariff establishes the first free cut for a single bar. */
+export const AKROS_CUT_PROFILE = {
+  ...AKROS_CUT_PILOT,
+  maximumPieces: 6,
+  sku: '3trks021000006010',
+} as const;
+
 export const OrderCutRequestSchema = Schema.Struct({
   cutLengthMm: Schema.Int.check(Schema.isBetween({ maximum: AKROS_CUT_PILOT.productionLengthMm, minimum: 1 })),
   pieceCount: Schema.Int.check(Schema.isBetween({ maximum: AKROS_CUT_PILOT.maximumPieces, minimum: 1 })),
@@ -502,6 +512,8 @@ export const OrderCutSnapshotSchema = Schema.Struct({
   cuttingGrossMinor: MinorAmountSchema,
   cuttingVatMinor: MinorAmountSchema,
   kerfMm: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  materialGrossMinor: Schema.optionalKey(MinorAmountSchema),
+  materialNetMinor: Schema.optionalKey(MinorAmountSchema),
   productionLengthMm: Schema.Int.check(Schema.isGreaterThan(0)),
 });
 

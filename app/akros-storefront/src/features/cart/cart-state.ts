@@ -243,7 +243,8 @@ export const getCartSubtotal = (cart: CartState): number =>
   cart.lines.reduce((total, line) => total + getLineTotal(line), 0);
 
 export const getLineTotal = (line: CartLine): number =>
-  Math.round(line.priceMinor * line.quantity) + (line.cutQuote?.cuttingGrossMinor ?? 0);
+  (line.cutQuote?.materialGrossMinor ?? Math.round(line.priceMinor * line.quantity)) +
+  (line.cutQuote?.cuttingGrossMinor ?? 0);
 
 export const formatQuantity = (quantity: number): string =>
   quantity.toLocaleString("cs-CZ", { maximumFractionDigits: 6 });

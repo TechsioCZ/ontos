@@ -43,6 +43,7 @@ export function assertCart(
   )
     throw new RequestError(400, t.server.cart.invalid);
   const seen = new Set<string>();
+  const { cutPilotEnabled, cutToLengthEnabled } = getConfig();
   for (const l of cart.lines) {
     if (
       typeof l !== "object" ||
@@ -56,7 +57,7 @@ export function assertCart(
       const cut = Option.getOrUndefined(decodeCutRequest(l.cut));
       const offer = Option.getOrUndefined(decodeCutQuote(l.cutQuote));
       if (
-        !getConfig().cutPilotEnabled ||
+        (!cutPilotEnabled && !cutToLengthEnabled) ||
         !l.variantId ||
         l.unit !== "m" ||
         cut === undefined ||
@@ -397,7 +398,9 @@ export async function quoteCart(
           }
           if (
             line.cutQuote !== undefined &&
-            line.cutQuote.cuttingGrossMinor !== offer.cuttingGrossMinor
+            (line.cutQuote.cuttingGrossMinor !== offer.cuttingGrossMinor ||
+              line.cutQuote.materialNetMinor !== offer.materialNetMinor ||
+              line.cutQuote.materialGrossMinor !== offer.materialGrossMinor)
           )
             priceChanged = true;
           lines[index] = { ...line, cutQuote: offer };

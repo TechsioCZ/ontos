@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Schema } from "effect";
-import { OrderCutSnapshotSchema } from "@app/merchandise/domain/merchandise-model";
+import { AKROS_CUT_PILOT, OrderCutSnapshotSchema } from "@app/merchandise/domain/merchandise-model";
 import { Badge } from "@techsio/ui-kit/atoms/badge";
 import { Link } from "@techsio/ui-kit/atoms/link";
 import { useOptionalBrand } from "@/brand/brand-context";
@@ -46,17 +46,20 @@ import {
   type VariantTablePage,
 } from "@/lib/product-variant-table";
 
+interface CuttingSettings {
+  productionLengthMm: number;
+  minimumLengthMm: number;
+  stepMm: number;
+  maximumPieces?: number;
+  cuttingNetMinorPerCut?: number;
+}
+
 interface ProductPurchaseFormProps {
   product: CatalogPurchaseProduct;
   variant?: CatalogPurchaseVariant;
   /** Settings for the selected metre-based variant, supplied only when it is offered for cutting. */
-  cuttingSettings?: {
-    productionLengthMm: number;
-    minimumLengthMm: number;
-    stepMm: number;
-    maximumPieces?: number;
-    cuttingNetMinorPerCut?: number;
-  };
+  cuttingSettings?: CuttingSettings;
+  variantCuttingSettings?: CuttingSettings & { sku: string };
   /** Every variant of the table, or only its first page when `variantPage` is set. */
   variants?: CatalogPurchaseVariant[];
   /** A long table: the server sent its first page; filters, pages and search read every variant on demand. */
@@ -350,14 +353,15 @@ function VariantPager({
   );
 }
 
-export function ProductPurchaseForm({
+function ProductCutting({
   product,
   variant,
-  cuttingSettings,
-  variants,
-  variantPage,
-  initialVariantSearch,
-}: ProductPurchaseFormProps) {
+  cutting,
+}: {
+  product: CatalogPurchaseProduct;
+  variant: CatalogPurchaseVariant;
+  cutting: CuttingSettings;
+}) {
   const { addItem, adding, purchaseError } = useCart();
   const cs = useDictionary();
   const money = useMoney();
@@ -380,18 +384,17 @@ export function ProductPurchaseForm({
   const validCutPieces =
     Number.isSafeInteger(cutPieces) &&
     cutPieces > 0 &&
-    cutPieces <= (cuttingSettings?.maximumPieces ?? Infinity);
+    cutPieces <= (cutting.maximumPieces ?? Infinity);
   const validCutLength = cutLength > 0 && cutLength === lastValidCutLength;
   const cutKey = `${product.id}:${variant?.id}:${cutLength}:${cutPieces}:${cutAttempt}`;
-  const pilot = cuttingSettings?.maximumPieces !== undefined;
-  const canQuoteCut =
-    pilot && cuttingOpen && variant?.unit === "m" && validCutLength && validCutPieces;
+  const hasCheckout = cutting.maximumPieces !== undefined;
+  const canQuoteCut = hasCheckout && cuttingOpen && validCutLength && validCutPieces;
   const currentCutOffer = canQuoteCut && cutOffer?.key === cutKey ? cutOffer : undefined;
   const quotedCut = currentCutOffer?.line?.cutQuote;
   const billableCutCount = quotedCut?.billableCutCount;
   const cuttingNetMinor = quotedCut && quotedCut.cuttingGrossMinor - quotedCut.cuttingVatMinor;
   useEffect(() => {
-    if (!canQuoteCut || !variant) return;
+    if (!canQuoteCut) return;
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       const quantity = (cutLength * cutPieces) / 1000;
@@ -471,6 +474,276 @@ export function ProductPurchaseForm({
     product,
     variant,
   ]);
+  return (
+    <div className="col-span-full justify-self-end">
+      <Button
+        ref={cuttingTrigger}
+        size="sm"
+        type="button"
+        appearance="outline"
+        severity="danger"
+        icon="icon-[mdi--ruler]"
+        aria-haspopup="dialog"
+        onClick={() => {
+          setCutOffer(undefined);
+          setCutLength(cutting.minimumLengthMm);
+          setLastValidCutLength(cutting.minimumLengthMm);
+          setCutPieces(1);
+          setCuttingOpen(true);
+        }}
+      >
+        {cs.product.cutting.title}
+      </Button>
+      <Dialog
+        customTrigger
+        open={cuttingOpen}
+        onOpenChange={({ open }) => setCuttingOpen(open)}
+        finalFocusEl={() => cuttingTrigger.current}
+        size="full"
+        className="max-w-6xl! [--color-dialog-content-bg:var(--color-base)] [--height-dialog-center-h-max:calc(100dvh_-_var(--dimension-32))] max-lg:[--padding-dialog-content:var(--dimension-16)] max-lg:[--spacing-dialog-content:var(--dimension-8)]"
+        closeLabel={cs.variants.close}
+        title={
+          <span className="flex flex-wrap items-center justify-between gap-(--dimension-16)">
+            <span className="text-xl font-bold md:text-2xl">{cs.product.cutting.title}</span>
+            {variant.sku === AKROS_CUT_PILOT.sku && (
+              <Badge severity="primary" size="lg">
+                {cs.product.cutting.pilot}
+              </Badge>
+            )}
+          </span>
+        }
+        description={
+          <>
+            <span className="block font-medium">{formatVariantLabel(variant)}</span>
+            <span className="mt-(--dimension-4) block text-xs">
+              {cs.product.cutting.variantCode(variant.sku)}
+            </span>
+          </>
+        }
+      >
+        <div className="grid min-w-0 gap-(--dimension-12) lg:gap-(--dimension-16)">
+          <section
+            className="min-w-0 rounded-sm border-(length:--border-sm) border-border-primary bg-fill-surface p-(--dimension-16)"
+            aria-label={cs.product.cutting.requestedPieces}
+          >
+            <div className="px-(--dimension-24)">
+              {(["sm", "lg"] as const).map((size) => (
+                <Slider
+                  key={size}
+                  id={`${cuttingId}-${size}-ruler`}
+                  className={size === "sm" ? "md:hidden" : "hidden md:flex"}
+                  aria-label={[cs.product.length]}
+                  min={cutting.minimumLengthMm}
+                  max={cutting.productionLengthMm}
+                  step={cutting.stepMm}
+                  size={size}
+                  showMarkers
+                  markerCount={size === "sm" ? 2 : 6}
+                  formatValue={(value) => `${value.toLocaleString(money.locale)} mm`}
+                  value={[lastValidCutLength]}
+                  onChange={([value]) => {
+                    if (value === undefined) return;
+                    setCutLength(value);
+                    setLastValidCutLength(value);
+                  }}
+                />
+              ))}
+            </div>
+            <div className="mt-(--dimension-12) grid min-w-0 gap-(--dimension-16) md:grid-cols-2 lg:mt-(--dimension-24) lg:gap-(--dimension-24)">
+              <FormNumericInput
+                id={`${cuttingId}-length`}
+                label={cs.product.length}
+                locale={money.locale}
+                min={cutting.minimumLengthMm}
+                max={cutting.productionLengthMm}
+                step={cutting.stepMm}
+                value={cutLength}
+                allowOverflow
+                clampValueOnBlur={false}
+                validateStatus={validCutLength ? "default" : "error"}
+                helpText={validCutLength ? undefined : cs.product.cutting.invalidLength}
+                onChange={(value) => {
+                  setCutLength(value);
+                  if (
+                    Number.isSafeInteger(value) &&
+                    value >= cutting.minimumLengthMm &&
+                    value <= cutting.productionLengthMm &&
+                    (value - cutting.minimumLengthMm) % cutting.stepMm === 0
+                  ) {
+                    setLastValidCutLength(value);
+                  }
+                }}
+              >
+                <NumericInput.Control>
+                  <NumericInput.Input />
+                  <NumericInput.TriggerContainer>
+                    <NumericInput.IncrementTrigger aria-label={cs.product.incrementQuantity} />
+                    <NumericInput.DecrementTrigger aria-label={cs.product.decrementQuantity} />
+                  </NumericInput.TriggerContainer>
+                </NumericInput.Control>
+              </FormNumericInput>
+              <FormNumericInput
+                id={`${cuttingId}-pieces`}
+                label={cs.product.cutting.pieceCount}
+                locale={money.locale}
+                min={1}
+                max={cutting.maximumPieces}
+                step={1}
+                value={cutPieces}
+                allowOverflow
+                clampValueOnBlur={false}
+                validateStatus={validCutPieces ? "default" : "error"}
+                helpText={validCutPieces ? undefined : cs.product.cutting.invalidPieceCount}
+                onChange={setCutPieces}
+              >
+                <NumericInput.Control>
+                  <NumericInput.Input />
+                  <NumericInput.TriggerContainer>
+                    <NumericInput.IncrementTrigger aria-label={cs.product.incrementQuantity} />
+                    <NumericInput.DecrementTrigger aria-label={cs.product.decrementQuantity} />
+                  </NumericInput.TriggerContainer>
+                </NumericInput.Control>
+              </FormNumericInput>
+            </div>
+          </section>
+          <dl className="m-0 grid gap-(--dimension-12) rounded-sm border-(length:--border-sm) border-border-primary bg-fill-surface p-(--dimension-16) md:grid-cols-3">
+            <div className="flex flex-wrap items-baseline gap-(--dimension-8) text-sm">
+              <dt className="font-semibold">{cs.product.cutting.productionLength}</dt>
+              <dd className="m-0">{cutting.productionLengthMm.toLocaleString(money.locale)} mm</dd>
+            </div>
+            <div className="flex flex-wrap items-baseline gap-(--dimension-8) text-sm md:justify-center">
+              <dt className="font-semibold">{cs.product.cutting.increment}</dt>
+              <dd className="m-0">{cutting.stepMm.toLocaleString(money.locale)} mm</dd>
+            </div>
+            {cutting.cuttingNetMinorPerCut !== undefined && (
+              <div className="flex flex-wrap items-baseline gap-(--dimension-8) text-sm md:justify-end">
+                <dt className="font-semibold">{cs.product.cutting.rate}</dt>
+                <dd className="m-0">
+                  {cs.product.cutting.excludingVat(formatPrice(cutting.cuttingNetMinorPerCut))}
+                </dd>
+              </div>
+            )}
+          </dl>
+          <div className="grid min-w-0 gap-(--dimension-24) md:grid-cols-2 md:items-end">
+            <aside
+              className="grid min-w-0 gap-(--dimension-8) md:order-last"
+              aria-label={cs.product.cutting.summary}
+              aria-live="polite"
+              aria-busy={canQuoteCut && !currentCutOffer}
+            >
+              {currentCutOffer?.netMinor !== undefined && cuttingNetMinor !== undefined && (
+                <dl className="m-0 grid gap-(--dimension-8) text-sm">
+                  <div className="flex flex-wrap items-baseline justify-between gap-(--dimension-12) bg-fill-surface p-(--dimension-8) lg:p-(--dimension-12)">
+                    <dt>{cs.product.cutting.excludingVat(cs.product.cutting.material)}</dt>
+                    <dd className="m-0 font-semibold tabular-nums">
+                      {formatPrice(currentCutOffer.netMinor - cuttingNetMinor)}
+                    </dd>
+                  </div>
+                  <div className="flex flex-wrap items-baseline justify-between gap-(--dimension-12) bg-fill-surface p-(--dimension-8) lg:p-(--dimension-12)">
+                    <dt>
+                      {billableCutCount === undefined
+                        ? cs.product.cutting.cuts(quotedCut?.cutCount ?? 0)
+                        : cs.product.cutting.billableCuts(billableCutCount)}
+                    </dt>
+                    <dd className="m-0 font-semibold tabular-nums">
+                      {cs.product.cutting.excludingVat(formatPrice(cuttingNetMinor))}
+                    </dd>
+                  </div>
+                </dl>
+              )}
+              <div className="grid min-w-0 gap-(--dimension-8) rounded-sm bg-primary-light p-(--dimension-12) lg:gap-(--dimension-12) lg:p-(--dimension-16)">
+                {currentCutOffer?.line ? (
+                  <>
+                    {currentCutOffer.netMinor !== undefined && (
+                      <div className="flex flex-wrap items-baseline justify-between gap-(--dimension-12)">
+                        <span className="font-semibold">
+                          {cs.product.cutting.totalExcludingVat}
+                        </span>
+                        <strong className="text-2xl tabular-nums">
+                          {formatPrice(currentCutOffer.netMinor)}
+                        </strong>
+                      </div>
+                    )}
+                    <p className="m-0 text-right font-semibold tabular-nums">
+                      {cs.product.cutting.includingVat(
+                        formatPrice(getLineTotal(currentCutOffer.line)),
+                      )}
+                    </p>
+                  </>
+                ) : !hasCheckout || currentCutOffer?.message ? (
+                  <StatusText status="warning" size="sm">
+                    {currentCutOffer?.message ?? cs.product.cutting.offerUnavailable}
+                  </StatusText>
+                ) : canQuoteCut ? (
+                  <StatusText size="sm">{cs.cart.quote.checking}</StatusText>
+                ) : null}
+                {currentCutOffer?.retryable && (
+                  <div>
+                    <Button
+                      appearance="outline"
+                      severity="secondary"
+                      size="sm"
+                      onClick={() => setCutAttempt((attempt) => attempt + 1)}
+                    >
+                      {cs.cart.quote.retry}
+                    </Button>
+                  </div>
+                )}
+                {hasCheckout && purchaseError && (
+                  <StatusText status="error" role="alert">
+                    {purchaseError}
+                  </StatusText>
+                )}
+                <Button
+                  className="w-full"
+                  size="lg"
+                  disabled={!currentCutOffer?.line || adding}
+                  severity="primary"
+                  onClick={async () => {
+                    const line = currentCutOffer?.line;
+                    if (line && (await addItem(line, line.quantity, variant.priceTiers)))
+                      setCuttingOpen(false);
+                  }}
+                >
+                  {cs.product.cutting.add}
+                </Button>
+              </div>
+            </aside>
+            <section className="grid min-w-0 justify-items-start gap-(--dimension-12) md:order-first">
+              <h3 className="m-0 text-xl font-semibold">{cs.product.cutting.help}</h3>
+              {contact?.phone && (
+                <Link href={contact.phone.href} size="lg">
+                  {contact.phone.display}
+                </Link>
+              )}
+              {contact?.email ? (
+                <Link href={`mailto:${contact.email}`} size="lg" className="break-all">
+                  {contact.email}
+                </Link>
+              ) : (
+                <StoreLink href="/kontakty">{cs.header.contacts}</StoreLink>
+              )}
+            </section>
+          </div>
+        </div>
+      </Dialog>
+    </div>
+  );
+}
+
+export function ProductPurchaseForm({
+  product,
+  variant,
+  cuttingSettings,
+  variants,
+  variantPage,
+  variantCuttingSettings,
+  initialVariantSearch,
+}: ProductPurchaseFormProps) {
+  const { addItem, adding } = useCart();
+  const cs = useDictionary();
+  const money = useMoney();
+  const formatPrice = useFormatPrice();
   const { list, load } = useProductVariants();
   // A long table holds every variant only once the shopper filtered or paged (one read for the product page).
   const allVariants = variantPage
@@ -536,7 +809,7 @@ export function ProductPurchaseForm({
 
   if (!variants?.length) {
     const purchaseItem = variant ?? product;
-    const cutting = cuttingSettings;
+    const cutOnly = variant?.sku === AKROS_CUT_PILOT.sku && cuttingSettings !== undefined;
     // kg per sales unit (source feed index); absent stays unknown.
     const unitWeightKg = variant ? variant.sourceNetWeight : product.netWeight;
     const productCartItem = {
@@ -579,7 +852,7 @@ export function ProductPurchaseForm({
 
     return (
       <div className="sf-purchase-form">
-        {!pilot && (
+        {!cutOnly && (
           <NumericInput
             className="col-span-full grid! grid-cols-subgrid gap-(--dimension-8)!"
             id={`quantity-${product.id}`}
@@ -666,270 +939,8 @@ export function ProductPurchaseForm({
             )}
           </NumericInput>
         )}
-        {cutting && variant?.unit === "m" && (
-          <div className="col-span-full justify-self-end">
-            <Button
-              ref={cuttingTrigger}
-              size="sm"
-              type="button"
-              appearance="outline"
-              severity="danger"
-              icon="icon-[mdi--ruler]"
-              aria-haspopup="dialog"
-              onClick={() => {
-                setCutOffer(undefined);
-                setCutLength(cutting.minimumLengthMm);
-                setLastValidCutLength(cutting.minimumLengthMm);
-                setCutPieces(1);
-                setCuttingOpen(true);
-              }}
-            >
-              {cs.product.cutting.title}
-            </Button>
-            <Dialog
-              customTrigger
-              open={cuttingOpen}
-              onOpenChange={({ open }) => setCuttingOpen(open)}
-              finalFocusEl={() => cuttingTrigger.current}
-              size="full"
-              className="max-w-6xl! [--color-dialog-content-bg:var(--color-base)] [--height-dialog-center-h-max:calc(100dvh_-_var(--dimension-32))] max-lg:[--padding-dialog-content:var(--dimension-16)] max-lg:[--spacing-dialog-content:var(--dimension-8)]"
-              closeLabel={cs.variants.close}
-              title={
-                <span className="flex flex-wrap items-center justify-between gap-(--dimension-16)">
-                  <span className="text-xl font-bold md:text-2xl">{cs.product.cutting.title}</span>
-                  <Badge severity="primary" size="lg">
-                    {cs.product.cutting.pilot}
-                  </Badge>
-                </span>
-              }
-              description={
-                <>
-                  <span className="block font-medium">{formatVariantLabel(variant)}</span>
-                  <span className="mt-(--dimension-4) block text-xs">
-                    {cs.product.cutting.variantCode(variant.sku)}
-                  </span>
-                </>
-              }
-            >
-              <div className="grid min-w-0 gap-(--dimension-12) lg:gap-(--dimension-16)">
-                <section
-                  className="min-w-0 rounded-sm border-(length:--border-sm) border-border-primary bg-fill-surface p-(--dimension-16)"
-                  aria-label={cs.product.cutting.requestedPieces}
-                >
-                  <div className="px-(--dimension-24)">
-                    {(["sm", "lg"] as const).map((size) => (
-                      <Slider
-                        key={size}
-                        id={`${cuttingId}-${size}-ruler`}
-                        className={size === "sm" ? "md:hidden" : "hidden md:flex"}
-                        aria-label={[cs.product.length]}
-                        min={cutting.minimumLengthMm}
-                        max={cutting.productionLengthMm}
-                        step={cutting.stepMm}
-                        size={size}
-                        showMarkers
-                        markerCount={size === "sm" ? 2 : 6}
-                        formatValue={(value) => `${value.toLocaleString(money.locale)} mm`}
-                        value={[lastValidCutLength]}
-                        onChange={([value]) => {
-                          if (value === undefined) return;
-                          setCutLength(value);
-                          setLastValidCutLength(value);
-                        }}
-                      />
-                    ))}
-                  </div>
-                  <div className="mt-(--dimension-12) grid min-w-0 gap-(--dimension-16) md:grid-cols-2 lg:mt-(--dimension-24) lg:gap-(--dimension-24)">
-                    <FormNumericInput
-                      id={`${cuttingId}-length`}
-                      label={cs.product.length}
-                      locale={money.locale}
-                      min={cutting.minimumLengthMm}
-                      max={cutting.productionLengthMm}
-                      step={cutting.stepMm}
-                      value={cutLength}
-                      allowOverflow
-                      clampValueOnBlur={false}
-                      validateStatus={validCutLength ? "default" : "error"}
-                      helpText={validCutLength ? undefined : cs.product.cutting.invalidLength}
-                      onChange={(value) => {
-                        setCutLength(value);
-                        if (
-                          Number.isSafeInteger(value) &&
-                          value >= cutting.minimumLengthMm &&
-                          value <= cutting.productionLengthMm &&
-                          (value - cutting.minimumLengthMm) % cutting.stepMm === 0
-                        ) {
-                          setLastValidCutLength(value);
-                        }
-                      }}
-                    >
-                      <NumericInput.Control>
-                        <NumericInput.Input />
-                        <NumericInput.TriggerContainer>
-                          <NumericInput.IncrementTrigger
-                            aria-label={cs.product.incrementQuantity}
-                          />
-                          <NumericInput.DecrementTrigger
-                            aria-label={cs.product.decrementQuantity}
-                          />
-                        </NumericInput.TriggerContainer>
-                      </NumericInput.Control>
-                    </FormNumericInput>
-                    <FormNumericInput
-                      id={`${cuttingId}-pieces`}
-                      label={cs.product.cutting.pieceCount}
-                      locale={money.locale}
-                      min={1}
-                      max={cutting.maximumPieces}
-                      step={1}
-                      value={cutPieces}
-                      allowOverflow
-                      clampValueOnBlur={false}
-                      validateStatus={validCutPieces ? "default" : "error"}
-                      helpText={validCutPieces ? undefined : cs.product.cutting.invalidPieceCount}
-                      onChange={setCutPieces}
-                    >
-                      <NumericInput.Control>
-                        <NumericInput.Input />
-                        <NumericInput.TriggerContainer>
-                          <NumericInput.IncrementTrigger
-                            aria-label={cs.product.incrementQuantity}
-                          />
-                          <NumericInput.DecrementTrigger
-                            aria-label={cs.product.decrementQuantity}
-                          />
-                        </NumericInput.TriggerContainer>
-                      </NumericInput.Control>
-                    </FormNumericInput>
-                  </div>
-                </section>
-                <dl className="m-0 grid gap-(--dimension-12) rounded-sm border-(length:--border-sm) border-border-primary bg-fill-surface p-(--dimension-16) md:grid-cols-3">
-                  <div className="flex flex-wrap items-baseline gap-(--dimension-8) text-sm">
-                    <dt className="font-semibold">{cs.product.cutting.productionLength}</dt>
-                    <dd className="m-0">
-                      {cutting.productionLengthMm.toLocaleString(money.locale)} mm
-                    </dd>
-                  </div>
-                  <div className="flex flex-wrap items-baseline gap-(--dimension-8) text-sm md:justify-center">
-                    <dt className="font-semibold">{cs.product.cutting.increment}</dt>
-                    <dd className="m-0">{cutting.stepMm.toLocaleString(money.locale)} mm</dd>
-                  </div>
-                  {cutting.cuttingNetMinorPerCut !== undefined && (
-                    <div className="flex flex-wrap items-baseline gap-(--dimension-8) text-sm md:justify-end">
-                      <dt className="font-semibold">{cs.product.cutting.rate}</dt>
-                      <dd className="m-0">
-                        {cs.product.cutting.excludingVat(
-                          formatPrice(cutting.cuttingNetMinorPerCut),
-                        )}
-                      </dd>
-                    </div>
-                  )}
-                </dl>
-                <div className="grid min-w-0 gap-(--dimension-24) md:grid-cols-2 md:items-end">
-                  <aside
-                    className="grid min-w-0 gap-(--dimension-8) md:order-last"
-                    aria-label={cs.product.cutting.summary}
-                    aria-live="polite"
-                    aria-busy={canQuoteCut && !currentCutOffer}
-                  >
-                    {currentCutOffer?.netMinor !== undefined && cuttingNetMinor !== undefined && (
-                      <dl className="m-0 grid gap-(--dimension-8) text-sm">
-                        <div className="flex flex-wrap items-baseline justify-between gap-(--dimension-12) bg-fill-surface p-(--dimension-8) lg:p-(--dimension-12)">
-                          <dt>{cs.product.cutting.excludingVat(cs.product.cutting.material)}</dt>
-                          <dd className="m-0 font-semibold tabular-nums">
-                            {formatPrice(currentCutOffer.netMinor - cuttingNetMinor)}
-                          </dd>
-                        </div>
-                        <div className="flex flex-wrap items-baseline justify-between gap-(--dimension-12) bg-fill-surface p-(--dimension-8) lg:p-(--dimension-12)">
-                          <dt>
-                            {billableCutCount === undefined
-                              ? cs.product.cutting.cuts(quotedCut?.cutCount ?? 0)
-                              : cs.product.cutting.billableCuts(billableCutCount)}
-                          </dt>
-                          <dd className="m-0 font-semibold tabular-nums">
-                            {cs.product.cutting.excludingVat(formatPrice(cuttingNetMinor))}
-                          </dd>
-                        </div>
-                      </dl>
-                    )}
-                    <div className="grid min-w-0 gap-(--dimension-8) rounded-sm bg-primary-light p-(--dimension-12) lg:gap-(--dimension-12) lg:p-(--dimension-16)">
-                      {currentCutOffer?.line ? (
-                        <>
-                          {currentCutOffer.netMinor !== undefined && (
-                            <div className="flex flex-wrap items-baseline justify-between gap-(--dimension-12)">
-                              <span className="font-semibold">
-                                {cs.product.cutting.totalExcludingVat}
-                              </span>
-                              <strong className="text-2xl tabular-nums">
-                                {formatPrice(currentCutOffer.netMinor)}
-                              </strong>
-                            </div>
-                          )}
-                          <p className="m-0 text-right font-semibold tabular-nums">
-                            {cs.product.cutting.includingVat(
-                              formatPrice(getLineTotal(currentCutOffer.line)),
-                            )}
-                          </p>
-                        </>
-                      ) : !pilot || currentCutOffer?.message ? (
-                        <StatusText status="warning" size="sm">
-                          {currentCutOffer?.message ?? cs.product.cutting.offerUnavailable}
-                        </StatusText>
-                      ) : canQuoteCut ? (
-                        <StatusText size="sm">{cs.cart.quote.checking}</StatusText>
-                      ) : null}
-                      {currentCutOffer?.retryable && (
-                        <div>
-                          <Button
-                            appearance="outline"
-                            severity="secondary"
-                            size="sm"
-                            onClick={() => setCutAttempt((attempt) => attempt + 1)}
-                          >
-                            {cs.cart.quote.retry}
-                          </Button>
-                        </div>
-                      )}
-                      {pilot && purchaseError && (
-                        <StatusText status="error" role="alert">
-                          {purchaseError}
-                        </StatusText>
-                      )}
-                      <Button
-                        className="w-full"
-                        size="lg"
-                        disabled={!currentCutOffer?.line || adding}
-                        severity="primary"
-                        onClick={async () => {
-                          const line = currentCutOffer?.line;
-                          if (line && (await addItem(line, line.quantity, variant.priceTiers)))
-                            setCuttingOpen(false);
-                        }}
-                      >
-                        {cs.product.cutting.add}
-                      </Button>
-                    </div>
-                  </aside>
-                  <section className="grid min-w-0 justify-items-start gap-(--dimension-12) md:order-first">
-                    <h3 className="m-0 text-xl font-semibold">{cs.product.cutting.help}</h3>
-                    {contact?.phone && (
-                      <Link href={contact.phone.href} size="lg">
-                        {contact.phone.display}
-                      </Link>
-                    )}
-                    {contact?.email ? (
-                      <Link href={`mailto:${contact.email}`} size="lg" className="break-all">
-                        {contact.email}
-                      </Link>
-                    ) : (
-                      <StoreLink href="/kontakty">{cs.header.contacts}</StoreLink>
-                    )}
-                  </section>
-                </div>
-              </div>
-            </Dialog>
-          </div>
+        {cuttingSettings && variant?.unit === "m" && (
+          <ProductCutting product={product} variant={variant} cutting={cuttingSettings} />
         )}
       </div>
     );
@@ -1232,6 +1243,13 @@ export function ProductPurchaseForm({
                             </>
                           )}
                         </div>
+                        {item.sku === variantCuttingSettings?.sku && item.unit === "m" && (
+                          <ProductCutting
+                            product={product}
+                            variant={item}
+                            cutting={variantCuttingSettings}
+                          />
+                        )}
                       </td>
                     </tr>
                   );

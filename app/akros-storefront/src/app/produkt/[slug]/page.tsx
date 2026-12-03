@@ -4,7 +4,7 @@ import { headers } from "next/headers";
 import { notFound } from "next/navigation";
 import { cache } from "react";
 import { Badge } from "@techsio/ui-kit/atoms/badge";
-import { AKROS_CUT_PILOT } from "@app/merchandise/domain/merchandise-model";
+import { AKROS_CUT_PILOT, AKROS_CUT_PROFILE } from "@app/merchandise/domain/merchandise-model";
 
 import { getBrand } from "@/brand";
 import { ContentLink } from "@/components/content-link";
@@ -115,10 +115,15 @@ export default async function ProductPage({ params, searchParams }: ProductPageP
   );
   const sharedVariants = purchaseVariants.filter((variant) => sharedVariantIds.has(variant.id));
   const singleVariant = detail.variants.length === 1 ? detail.variants[0] : undefined;
+  const { cutPilotEnabled, cutToLengthEnabled } = getConfig();
+  const variantCuttingSettings =
+    cutToLengthEnabled && money.currency === "CZK" ? AKROS_CUT_PROFILE : undefined;
   const cuttingSettings =
-    getConfig().cutPilotEnabled && singleVariant?.sku === AKROS_CUT_PILOT.sku
+    cutPilotEnabled && singleVariant?.sku === AKROS_CUT_PILOT.sku
       ? AKROS_CUT_PILOT
-      : undefined;
+      : singleVariant?.sku === variantCuttingSettings?.sku
+        ? variantCuttingSettings
+        : undefined;
   const hasMultipleVariants = detail.variants.length > 1;
   const invalidSingleSelection =
     sharedIds.length > 0 && !hasMultipleVariants && !sharedVariants.length;
@@ -582,6 +587,7 @@ export default async function ProductPage({ params, searchParams }: ProductPageP
                 product={purchaseProduct}
                 variants={tableVariants}
                 variantPage={variantPage}
+                variantCuttingSettings={variantCuttingSettings}
               />
             )}
           </section>

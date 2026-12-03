@@ -73,6 +73,133 @@ const place = (quantity: number, expectedUnitPriceMinor: number, inputState = st
     { actor, now: DateTime.makeUnsafe(at), resourceId: 'order-1', tax: TEST_TAX },
   );
 
+it.effect('requires a current count of allocated bars and keeps the normal order path', () =>
+  Effect.gen(function* exactBarStock() {
+    const product = requireFixture(state.products[0]);
+    const variant = requireFixture(product.variants?.[0]);
+    const initial = {
+      ...state,
+      movements: [{ ...requireFixture(state.movements[0]), delta: 12 }],
+      products: [
+        {
+          ...product,
+          unit: 'm',
+          variants: [
+            {
+              ...variant,
+              minimumQuantity: 1,
+              orderQuantityMode: 'MINIMUM_MULTIPLE',
+              packageQuantity: 6,
+              priceMinor: 3888,
+              priceTiers: [],
+              sku: '3trks021000006010',
+              sourceUnit: 'm',
+            },
+          ],
+        },
+      ],
+    } satisfies typeof state;
+    const decode = Schema.decodeUnknownSync(MerchandiseCommandSchema, { onExcessProperty: 'error' });
+    const quantity = { expectedUnitPriceMinor: 4704, productId: product.id, quantity: 6, variantId: variant.id };
+    const exact = {
+      ...quantity,
+      cut: { cutLengthMm: 2000, pieceCount: 3 },
+      expectedCutGrossMinor: 3630,
+      expectedCutMaterialNetMinor: 23_328,
+    };
+    const context = {
+      actor,
+      canConfirmWholeBars: true,
+      cutToLengthEnabled: true,
+      now: DateTime.makeUnsafe(at),
+      resourceId: 'bar-stock-order',
+      tax: TEST_TAX,
+    };
+    const evolve = (
+      input: typeof state,
+      command: typeof MerchandiseCommandSchema.Encoded,
+      resourceId = context.resourceId,
+    ) => evolveMerchandiseState(input, decode(command), { ...context, resourceId });
+    const order = {
+      _tag: 'PlaceStorefrontOrder' as const,
+      clientRequestId: 'bar-stock-order',
+      contact: { email: 'preview@example.invalid', name: 'Preview Buyer' },
+      deliveryAddress: { city: 'Brno', postalCode: '60200', street: 'Ukázková 1' },
+      shippingMethod: 'OSOBNI_ODBER' as const,
+    };
+    const unavailable = yield* evolve(initial, { ...order, dryRun: true, lines: [exact] });
+    expect(unavailable.storefrontOrder?.issues[0]?.code).toBe('AVAILABILITY_UNKNOWN');
+
+    const count = {
+      _tag: 'RecordStockMovement' as const,
+      delta: 0,
+      note: 'One whole bar physically allocated for cutting',
+      productId: product.id,
+      reason: 'ADJUSTMENT' as const,
+      variantId: variant.id,
+      wholeBarCount: 1,
+    };
+    const overcount = yield* evolve(initial, { ...count, wholeBarCount: 3 }, 'overcount').pipe(Effect.result);
+    expect(overcount._tag).toBe('Failure');
+    const wrongCompany = yield* evolveMerchandiseState(initial, decode(count), {
+      ...context,
+      canConfirmWholeBars: false,
+    }).pipe(Effect.result);
+    expect(wrongCompany._tag).toBe('Failure');
+
+    const confirmed = yield* evolve(initial, count, 'confirm-bar');
+    const regular = yield* evolve(confirmed.state, { ...order, dryRun: true, lines: [quantity] });
+    expect(regular.storefrontOrder?.outcome).toBe('VALID');
+    const mixed = yield* evolve(confirmed.state, { ...order, dryRun: true, lines: [quantity, exact] });
+    expect(mixed.storefrontOrder?.outcome).toBe('REJECTED');
+    const stale = yield* evolve(confirmed.state, {
+      ...order,
+      lines: [{ ...exact, expectedCutMaterialNetMinor: 23_329 }],
+    });
+    expect(stale.storefrontOrder?.issues[0]?.code).toBe('PRICE_CHANGED');
+
+    const placed = yield* evolve(confirmed.state, { ...order, lines: [exact] });
+    expect(placed.storefrontOrder?.totalMinor).toBe(31_857);
+    expect(placed.state.movements.at(-1)).toMatchObject({ delta: -6, wholeBarCount: 0 });
+
+    const placedOrder = requireFixture(placed.state.orders[0]);
+    const confirmedOrder = yield* evolve(
+      placed.state,
+      {
+        _tag: 'ChangeOrderStatus',
+        id: placedOrder.id,
+        status: 'CONFIRMED',
+      },
+      'confirm-order',
+    );
+    const cancelled = yield* evolve(
+      confirmedOrder.state,
+      {
+        _tag: 'ChangeOrderStatus',
+        id: placedOrder.id,
+        status: 'CANCELLED',
+      },
+      'cancel-order',
+    );
+    expect(cancelled.state.orders[0]?.status).toBe('CANCELLED');
+    expect(cancelled.state.movements).toEqual(placed.state.movements);
+
+    const issue = yield* evolve(
+      confirmed.state,
+      {
+        _tag: 'RecordStockMovement' as const,
+        delta: -1,
+        productId: product.id,
+        reason: 'ISSUE',
+        variantId: variant.id,
+      },
+      'regular-stock-issue',
+    );
+    const needsRecount = yield* evolve(issue.state, { ...order, dryRun: true, lines: [exact] });
+    expect(needsRecount.storefrontOrder?.issues[0]?.code).toBe('AVAILABILITY_UNKNOWN');
+  }),
+);
+
 it.effect('prices and stores an exact pilot cut while debiting the whole bar once', () =>
   Effect.gen(function* cutPilot() {
     const product = requireFixture(state.products[0]);

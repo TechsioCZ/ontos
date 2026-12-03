@@ -129,7 +129,13 @@ export async function POST(request: Request) {
           expectedUnitPriceMinor: l.priceMinor,
           ...(l.cut === undefined
             ? {}
-            : { cut: l.cut, expectedCutGrossMinor: l.cutQuote?.cuttingGrossMinor }),
+            : {
+                cut: l.cut,
+                expectedCutGrossMinor: l.cutQuote?.cuttingGrossMinor,
+                ...(l.cutQuote?.materialNetMinor === undefined
+                  ? {}
+                  : { expectedCutMaterialNetMinor: l.cutQuote.materialNetMinor }),
+              }),
           ...(customerGroupPrice ? { customerGroupPrice } : {}),
         };
       }),
