@@ -463,7 +463,10 @@ it.live(
         expect(bound.status).toBe(200);
         expect(bound.body).toMatchObject({ outcome: 'BINDING_ACTIVATED', state: 'ACTIVE' });
         expect(yield* customerAccessIntent(scenario)).toStrictEqual({
-          assignments: [{ role: 'Zákazník e-shopu', status: 'active' }],
+          assignments: [
+            { role: 'Zákazník e-shopu', status: 'active' },
+            { role: 'Zobrazení vlastních cen', status: 'active' },
+          ],
           memberships: [
             { recordedBy: scenario.customerId, status: 'active' },
             { recordedBy: scenario.customerId, status: 'active' },
