@@ -269,7 +269,7 @@ const requestSurfaceViolations = (unit: ChannelUnit): readonly string[] => {
   const guarded =
     apiRoot !== undefined &&
     serverFiles.join(',') === 'server/modern.server.ts' &&
-    unit.source('server/modern.server.ts') === renderChannelIngressServer(unit.appId, apiRoot);
+    unit.source('server/modern.server.ts') === renderChannelIngressServer(unit.appId);
   return [
     ...(batching ? ['api/index.ts must serve no batch endpoint: dataPlatform.batch.enabled stays false'] : []),
     ...(interceptsOtherwise(runtime)

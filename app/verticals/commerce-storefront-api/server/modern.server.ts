@@ -3,7 +3,9 @@
 import type effectServerPlugin from '@modern-js/plugin-bff-extensions/effect-server';
 import { Schema } from 'effect';
 
-import { commerceStorefrontApiApi } from '../shared/api.ts';
+// The bundled runtime carries the composition: the Node output keeps contract packages as TypeScript sources,
+// which a plain require of the shared composition root could not load.
+import apiRuntime from '../api/index.ts';
 
 /**
  * The framework buffers and parses a JSON body of any size before routing or authentication. Only a change of a
@@ -18,7 +20,7 @@ const TRANSFER_ENCODING = 'transfer-encoding';
 const isDeclaredLength = Schema.is(Schema.String.check(Schema.isPattern(/^\d{1,15}$/u)));
 
 /** Every change the mounted composition publishes, at its full path; a `:name` selector takes one segment. */
-const publishedChanges = Object.values(commerceStorefrontApiApi.groups).flatMap((group) =>
+const publishedChanges = Object.values(apiRuntime.api.groups).flatMap((group) =>
   Object.values<{ readonly method: string; readonly path: string }>(group.endpoints).flatMap(({ method, path }) => {
     const selected = path.replaceAll(/:[A-Za-z][A-Za-z0-9]*/gu, '[^/]+');
     return method === 'POST' || method === 'PUT'
