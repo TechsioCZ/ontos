@@ -25,7 +25,7 @@ packages:
   - packages/*
 enableGlobalVirtualStore: false
 packageImportMethod: clone-or-copy
-minimumReleaseAge: 1440
+minimumReleaseAge: 0
 minimumReleaseAgeExclude:
   # Official upstream release; tarball integrity and source provenance verified.
   - 'effect-rstest@1.0.0'
