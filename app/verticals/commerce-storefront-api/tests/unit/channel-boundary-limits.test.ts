@@ -846,6 +846,10 @@ describe('Commerce Storefront edge configuration', () => {
 
   it.effect.each([
     ['route limits', { ONTOS_STOREFRONT_ROUTE_LIMITS: 'not json' }],
+    [
+      'route limits entry that holds a nested object',
+      { ONTOS_STOREFRONT_ROUTE_LIMITS: '{"me.read":{"deadlineMillis":{"nested":1}}}' },
+    ],
     ['module key', { ONTOS_GATEWAY_MODULE_API_KEY: '' }],
     ['Shell URL', { ONTOS_SHELL_GATEWAY_BASE_URL: 'not a url' }],
   ] as const)(
