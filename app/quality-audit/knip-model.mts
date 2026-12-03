@@ -1325,28 +1325,37 @@ const playwrightWebServerEvidence = (
 };
 
 // Children come only from the successfully parsed tree and the parser's own child-key table.
-const SubprocessNodeMetadata = Schema.Struct({
-  end: Schema.Number,
-  start: Schema.Number,
-  type: Schema.String.check(
-    Schema.makeFilter((type) => (Object.hasOwn(visitorKeys, type) ? undefined : 'Unknown parser node')),
-  ),
-});
-const ParsedSubprocessNode = Schema.declare<Node>((value): value is Node => Schema.is(SubprocessNodeMetadata)(value));
-const isParsedSubprocessNode = Schema.is(ParsedSubprocessNode);
-const isSubprocessNodeRecord = Schema.is(Schema.Record(Schema.String, Schema.Unknown));
+// Plain guards, not Schema.is: this runs once per AST child of every audited file.
+const isSubprocessPlainRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+const isParsedSubprocessChild = (value: unknown): value is Node =>
+  isSubprocessPlainRecord(value) &&
+  typeof value['end'] === 'number' &&
+  typeof value['start'] === 'number' &&
+  typeof value['type'] === 'string' &&
+  Object.hasOwn(visitorKeys, value['type']);
 const nativeSubprocessChildren = (node: Node): Node[] => {
   const record: unknown = node;
-  if (!isSubprocessNodeRecord(record)) {
+  if (!isSubprocessPlainRecord(record)) {
     return [];
   }
-  return (visitorKeys[node.type] ?? []).flatMap((key) => {
+  const children: Node[] = [];
+  for (const key of visitorKeys[node.type] ?? []) {
     const value = record[key];
-    const children: readonly unknown[] = Array.isArray(value) ? value : [value];
-    return children.filter(isParsedSubprocessNode);
-  });
+    if (Array.isArray(value)) {
+      for (const child of value) {
+        if (isParsedSubprocessChild(child)) children.push(child);
+      }
+    } else if (isParsedSubprocessChild(value)) {
+      children.push(value);
+    }
+  }
+  return children;
 };
-const nativeSubprocessParents = (program: Program): Map<Node, Node> => {
+const subprocessParentsCache = new WeakMap<Program, ReadonlyMap<Node, Node>>();
+const nativeSubprocessParents = (program: Program): ReadonlyMap<Node, Node> => {
+  const cached = subprocessParentsCache.get(program);
+  if (cached !== undefined) return cached;
   const parents = new Map<Node, Node>();
   const visit = (node: Node) => {
     for (const child of nativeSubprocessChildren(node)) {
@@ -1358,6 +1367,7 @@ const nativeSubprocessParents = (program: Program): Map<Node, Node> => {
     }
   };
   visit(program);
+  subprocessParentsCache.set(program, parents);
   return parents;
 };
 
@@ -1757,7 +1767,7 @@ const subprocessLexicalIndex = (program: Program): SubprocessLexicalIndex => {
   subprocessLexicalCache.set(program, result);
   return result;
 };
-const subprocessScope = (facts: SourceFacts, offset: number): ReadonlyMap<string, Node> => {
+const subprocessScopeAt = (facts: SourceFacts, offset: number): ReadonlyMap<string, Node> => {
   const { regions } = subprocessLexicalIndex(facts.program);
   let innermost = regions[0];
   for (const candidate of regions) {
@@ -1774,6 +1784,19 @@ const subprocessScope = (facts: SourceFacts, offset: number): ReadonlyMap<string
     current = current.parent;
   }
   return variables;
+};
+const subprocessScopeCache = new WeakMap<Program, Map<number, ReadonlyMap<string, Node>>>();
+const subprocessScope = (facts: SourceFacts, offset: number): ReadonlyMap<string, Node> => {
+  let byOffset = subprocessScopeCache.get(facts.program);
+  if (byOffset === undefined) {
+    byOffset = new Map();
+    subprocessScopeCache.set(facts.program, byOffset);
+  }
+  const cached = byOffset.get(offset);
+  if (cached !== undefined) return cached;
+  const resolved = subprocessScopeAt(facts, offset);
+  byOffset.set(offset, resolved);
+  return resolved;
 };
 
 const subprocessProcessRead = (member: string | undefined, consumer: Node | undefined): boolean =>
@@ -2167,6 +2190,10 @@ const nativeSubprocessEvidence = (
   appRoot: string,
   path: Path.Path,
 ): KnipModelEvidence[] => {
+  // Factory capabilities originate only from a child_process or effect/process import specifier in this file.
+  if (!facts.source.includes('child_process') && !facts.source.includes('effect/process')) {
+    return [];
+  }
   const mutable = new Set<string>();
   const calls: Extract<Node, { type: 'CallExpression' }>[] = [];
   const invalidate = (node: Node) => {
