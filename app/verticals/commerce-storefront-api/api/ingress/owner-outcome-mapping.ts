@@ -3,7 +3,7 @@ import type { StorefrontProductVisibilityResponse } from '@app/assortment-storef
 import type { StorefrontNoticeCode, StorefrontProblemCause } from '@app/commerce-storefront-api-contracts';
 import type { StorefrontPrice } from '@app/commerce-storefront-api-contracts/price';
 import type { CurrentPricingDecisionResponse } from '@app/pricing-contracts/current-pricing-decision';
-import { Option, Schema, Struct } from 'effect';
+import { Option, Predicate, Schema, Struct } from 'effect';
 
 /**
  * Pure mappings from owner outcomes to public codes. Inputs are matched by name against closed
@@ -83,6 +83,41 @@ export const productVisibilityRefusals = {
   MARKET_UNAVAILABLE: { code: 'MARKET_UNAVAILABLE_FOR_SELECTION' },
   NOT_DISCLOSABLE: { code: 'PRODUCT_NOT_FOUND_OR_VISIBLE' },
 } as const satisfies Record<VisibilityRefusal, StorefrontProblemCause>;
+
+/**
+ * A public cause with the delay the owner's own typed problem stated, when it did. The boundary answers the delay as
+ * `Retry-After`; it is a hint of the owner and never part of the public body.
+ */
+export type OwnerCause = StorefrontProblemCause & { readonly retryAfterSeconds?: number };
+
+/** The causes of a limit or an outage a client may repeat after waiting; no other answer states a delay. */
+const delayedCodes: ReadonlySet<string> = new Set([
+  'ACTION_RATE_LIMITED',
+  'ACTION_SERVICE_UNAVAILABLE',
+  'ASSORTMENT_VERIFICATION_UNAVAILABLE',
+  'CUSTOMER_DATA_UNAVAILABLE',
+  'PRODUCT_DATA_UNAVAILABLE',
+  'REQUEST_LIMIT_EXCEEDED',
+]);
+
+/**
+ * The whole seconds an owner's typed problem states for a client to wait, at least one: the owner's declared problem
+ * carries `retryAfterSeconds`, as the Shell's does, because the generated clients drop response headers. Anything that
+ * is not a finite number of seconds states none.
+ */
+export const retryAfterSecondsOf = <Failure>(failure: Failure): number | undefined =>
+  Predicate.hasProperty(failure, 'retryAfterSeconds') &&
+  Predicate.isNumber(failure.retryAfterSeconds) &&
+  Number.isFinite(failure.retryAfterSeconds) &&
+  failure.retryAfterSeconds >= 0
+    ? Math.max(1, Math.ceil(failure.retryAfterSeconds))
+    : undefined;
+
+/** `cause`, with the delay the owner stated for the limit or outage it maps. */
+const withOwnerDelay = <Failure>(cause: StorefrontProblemCause, failure: Failure): OwnerCause => {
+  const delay = delayedCodes.has(cause.code) ? retryAfterSecondsOf(failure) : undefined;
+  return delay === undefined ? cause : { ...cause, retryAfterSeconds: delay };
+};
 
 const unconfirmed: StorefrontProblemCause = { code: 'ACTION_COMMIT_UNCONFIRMED' };
 const permissionDenied: StorefrontProblemCause = { code: 'ACTION_PERMISSION_DENIED' };
@@ -226,10 +261,13 @@ const readStatusCauses = new Map<number, StorefrontProblemCause>([
 const isStatusProblem = Schema.is(Schema.Struct({ status: Schema.Number }));
 
 /** A customer read refused or unanswered by its owner. Hidden and refused stay what the owner declared. */
-export const mapOwnerReadFailure = <Failure>(failure: Failure): StorefrontProblemCause =>
-  (isStatusProblem(failure) ? readStatusCauses.get(failure.status) : undefined) ?? {
-    code: 'CUSTOMER_DATA_UNAVAILABLE',
-  };
+export const mapOwnerReadFailure = <Failure>(failure: Failure): OwnerCause =>
+  withOwnerDelay(
+    (isStatusProblem(failure) ? readStatusCauses.get(failure.status) : undefined) ?? {
+      code: 'CUSTOMER_DATA_UNAVAILABLE',
+    },
+    failure,
+  );
 
 /** The declared problem suffixes of a generated owner Action endpoint, by the category they state. */
 const changeProblemCategories = {
@@ -259,7 +297,7 @@ const OwnerChangeProblemSchema = Schema.Struct({
  * The public meaning of a change the edge already sent. Only the owner's own typed problem proves what happened; a
  * transport failure, an undecodable answer or an unknown tag leaves the commit unconfirmed.
  */
-export const mapOwnerChangeFailure = <Failure>(failure: Failure): StorefrontProblemCause => {
+export const mapOwnerChangeFailure = <Failure>(failure: Failure): OwnerCause => {
   const problem = Option.getOrUndefined(Schema.decodeUnknownOption(OwnerChangeProblemSchema)(failure));
   if (problem === undefined) {
     return unconfirmed;
@@ -272,7 +310,7 @@ export const mapOwnerChangeFailure = <Failure>(failure: Failure): StorefrontProb
   if (category === 'commit_indeterminate') {
     return commitUnconfirmed(invocationId);
   }
-  return mapOwnerActionProblem({ category, code, retryable }, 'other');
+  return withOwnerDelay(mapOwnerActionProblem({ category, code, retryable }, 'other'), failure);
 };
 
 /** The refusals of a Product owner read that mean the same at every owner; anything else leaves the fact unknown. */
@@ -282,18 +320,21 @@ const productStatusCauses = new Map<number, StorefrontProblemCause>([
   [429, { code: 'REQUEST_LIMIT_EXCEEDED' }],
 ]);
 
-const productReadCause = <Failure>(failure: Failure, otherwise: StorefrontProblemCause): StorefrontProblemCause =>
-  (isStatusProblem(failure) ? productStatusCauses.get(failure.status) : undefined) ?? otherwise;
+const productReadCause = <Failure>(failure: Failure, otherwise: StorefrontProblemCause): OwnerCause =>
+  withOwnerDelay(
+    (isStatusProblem(failure) ? productStatusCauses.get(failure.status) : undefined) ?? otherwise,
+    failure,
+  );
 
 /** Visibility that Assortment did not verify is unavailable, never hidden and never visible. */
-export const mapAssortmentReadFailure = <Failure>(failure: Failure): StorefrontProblemCause =>
+export const mapAssortmentReadFailure = <Failure>(failure: Failure): OwnerCause =>
   productReadCause(failure, { code: 'ASSORTMENT_VERIFICATION_UNAVAILABLE' });
 
-export const mapCatalogProductPageFailure = <Failure>(failure: Failure): StorefrontProblemCause =>
+export const mapCatalogProductPageFailure = <Failure>(failure: Failure): OwnerCause =>
   productReadCause(failure, { code: 'PRODUCT_DATA_UNAVAILABLE' });
 
 /** Catalog's not-found, asked only for a disclosable Product, is the same public answer as a hidden one. */
-export const mapCatalogProductDetailFailure = <Failure>(failure: Failure): StorefrontProblemCause =>
+export const mapCatalogProductDetailFailure = <Failure>(failure: Failure): OwnerCause =>
   isStatusProblem(failure) && failure.status === 404
     ? productVisibilityRefusals.NOT_DISCLOSABLE
     : mapCatalogProductPageFailure(failure);

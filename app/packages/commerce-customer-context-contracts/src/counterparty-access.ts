@@ -13,7 +13,7 @@ import {
   resourceId,
   tenantId,
 } from './counterparty-refs.ts';
-import { ownerActionProblems, ownerReadProblems } from './owner-problems.ts';
+import { ownerActionProblems, ownerReadProblems, ownerRetryAfter } from './owner-problems.ts';
 
 const principalId = Schema.toEncoded(Schema.String.check(Schema.isUUID()).pipe(Schema.brand('PrincipalId')));
 const reason = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500));
@@ -75,11 +75,14 @@ export const RevokeCounterpartyAccessViewSchema = Schema.Struct({
   outcome: Schema.Literals(['REVOKED', 'ALREADY_REVOKED', 'LAST_ADMIN_PROTECTED', 'SCOPE_MISMATCH']),
 });
 
-/** The access Actions declare a rate-limit problem beyond the problems of every generated Action endpoint. */
+/**
+ * The access Actions declare a rate-limit problem beyond the problems of every generated Action endpoint; like an
+ * outage, it may state the delay after which the Action can be sent again.
+ */
 const accessActionProblems = <const Prefix extends string>(prefix: Prefix) =>
   [
     ...ownerActionProblems(prefix),
-    makeProblemDetailsSchema(`${prefix}ActionRateLimitedProblem`, 429, { code: Schema.String }),
+    makeProblemDetailsSchema(`${prefix}ActionRateLimitedProblem`, 429, { code: Schema.String, ...ownerRetryAfter }),
   ] as const;
 
 export const CounterpartyAccessReadApi = HttpApi.make('CounterpartyAccessReadApi').add(

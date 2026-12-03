@@ -1,7 +1,13 @@
+import {
+  counterpartyAccessActionClient,
+  retailProfileClient,
+  savedAddressActionClient,
+} from '@app/commerce-customer-context-contracts/retail-customer/client';
 import { makeStorefrontProblem } from '@app/commerce-storefront-api-contracts';
 import { CurrentPricingDecisionResponseSchema } from '@app/pricing-contracts/current-pricing-decision';
-import { Effect } from 'effect';
+import { Effect, Layer, Redacted } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
+import { FetchHttpClient } from 'effect/http';
 
 import {
   mapAssortmentReadFailure,
@@ -263,7 +269,7 @@ interface DeclaredProblemFacts {
   readonly status?: number;
 }
 const failure = (suffix: string, facts: DeclaredProblemFacts = {}) => ({
-  _tag: `AddSavedAddressAction${suffix}`,
+  _tag: `ClearDefaultBillingAddressAction${suffix}`,
   ...facts,
 });
 
@@ -323,4 +329,133 @@ describe('Customer owner transport failures', () => {
       expect(mapOwnerChangeFailure(problem), JSON.stringify(problem)).toEqual(cause);
     }
   });
+});
+
+type ProblemExtras = Readonly<Record<string, boolean | number | string>>;
+
+const problem = (tag: string, status: number, extra: ProblemExtras = {}) =>
+  Response.json(
+    { _tag: tag, detail: 'detail', status, title: 'title', type: 'https://ontos.dev/problems/probe', ...extra },
+    { headers: { 'content-type': 'application/problem+json', 'retry-after': '99' }, status },
+  );
+
+const failureOf = <Value, Failure>(call: Effect.Effect<Value, Failure>, answer: Response) =>
+  call.pipe(Effect.flip, Effect.provide(Layer.succeed(FetchHttpClient.Fetch, async () => answer.clone())));
+
+describe('Owner Retry-After through the generated owner clients', () => {
+  const owner = {
+    baseUrl: new URL('https://owner.invalid/'),
+    compositionRevision: 'revision-1',
+    credential: Redacted.make('Bearer credential-secret'),
+    requestCorrelation: 'support-42',
+  };
+
+  const tenantId = '11111111-1111-4111-8111-111111111111';
+  const profileRef = {
+    moduleId: 'commerce.customer-context' as const,
+    resourceId: '33333333-3333-4333-8333-333333333333',
+    resourceType: 'commerce.customer-context.retail-customer-profile' as const,
+    tenantId,
+  };
+  const readsProfile = retailProfileClient(owner).pipe(
+    Effect.flatMap((client) =>
+      client.customerProfileRead.execute({
+        payload: {
+          authorizationSubject: {
+            kind: 'RETAIL',
+            sellingLegalEntityRef: {
+              moduleId: 'core.identity',
+              resourceId: '44444444-4444-4444-8444-444444444444',
+              resourceType: 'core.identity.legal-entity',
+              tenantId,
+            },
+          },
+          profileRef: { kind: 'RETAIL', ...profileRef },
+        },
+      }),
+    ),
+  );
+  const clearsDefault = savedAddressActionClient(owner, 'key-1').pipe(
+    Effect.flatMap((client) =>
+      client.clearDefaultBillingAddressAction.execute({
+        payload: {
+          expectedDefaultsRevision: 0,
+          profile: { kind: 'RETAIL', profileRef },
+          reason: 'storefront-customer-request',
+        },
+      }),
+    ),
+  );
+
+  it.effect('reads the delay of a declared owner Read outage', () =>
+    Effect.gen(function* readOutage() {
+      const unavailable = yield* failureOf(
+        readsProfile,
+        problem('CustomerProfileReadUnavailableProblem', 503, { retryable: true, retryAfterSeconds: 30 }),
+      );
+      expect(mapOwnerReadFailure(unavailable)).toEqual({ code: 'CUSTOMER_DATA_UNAVAILABLE', retryAfterSeconds: 30 });
+    }),
+  );
+
+  const grantsAccess = counterpartyAccessActionClient(owner, 'key-2').pipe(
+    Effect.flatMap((client) =>
+      client.grantCounterpartyCommerceAccessAction.execute({
+        payload: {
+          counterpartyRef: {
+            moduleId: 'party.registry',
+            resourceId: '22222222-2222-4222-8222-222222222222',
+            resourceType: 'party.registry.counterparty',
+            tenantId,
+          },
+          permission: 'counterparty.profile.read',
+          reason: 'storefront-customer-request',
+          recipient: { principalId: '66666666-6666-4666-8666-666666666666', tenantId },
+          scope: { kind: 'counterparty' },
+        },
+      }),
+    ),
+  );
+
+  it.effect('reads the delay of a declared owner Action limit and states it, never the header it came with', () =>
+    Effect.gen(function* actionLimit() {
+      const limited = yield* failureOf(
+        grantsAccess,
+        problem('GrantCounterpartyCommerceAccessActionRateLimitedProblem', 429, { code: 'rate', retryAfterSeconds: 7 }),
+      );
+      expect(mapOwnerChangeFailure(limited)).toEqual({
+        code: 'ACTION_RATE_LIMITED',
+        retryable: false,
+        retryAfterSeconds: 7,
+      });
+    }),
+  );
+
+  it.effect('states no delay for an owner limit that carries it only as a header', () =>
+    Effect.gen(function* headerOnly() {
+      const limited = yield* failureOf(
+        grantsAccess,
+        problem('GrantCounterpartyCommerceAccessActionRateLimitedProblem', 429, { code: 'rate' }),
+      );
+      expect(mapOwnerChangeFailure(limited)).toEqual({ code: 'ACTION_RATE_LIMITED', retryable: false });
+    }),
+  );
+
+  it.effect('reads the delay of a declared owner Action outage', () =>
+    Effect.gen(function* actionOutage() {
+      const unavailable = yield* failureOf(
+        clearsDefault,
+        problem('ClearDefaultBillingAddressActionUnavailableProblem', 503, {
+          code: 'address_book_unavailable',
+          retryable: true,
+          retryAfterSeconds: 20,
+        }),
+      );
+      expect(mapOwnerChangeFailure(unavailable)).toEqual({
+        code: 'ACTION_SERVICE_UNAVAILABLE',
+        retryable: true,
+        retryAfterSeconds: 20,
+        status: 503,
+      });
+    }),
+  );
 });

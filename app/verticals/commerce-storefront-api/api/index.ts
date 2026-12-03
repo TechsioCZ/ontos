@@ -20,6 +20,8 @@ import { GatewayPrincipalVerifierLive } from '@app/gateway-principal-verifier/se
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { FetchHttpClient } from 'effect/http';
 
+import { ChannelServerSpanLive } from './ingress/request-identity-seam.ts';
+
 // <generated-governed-http-handler-support-imports>
 import { ChannelClientSlotsLive } from './ingress/channel-concurrency.ts';
 import { channelOutboundTransport } from './ingress/channel-gateway.ts';
@@ -54,10 +56,16 @@ const operationAttributes = (operationContext: OperationContext) => {
     : { ...attributes, 'modernjs.trace.id': operationContext.traceId };
 };
 
+/** No exporter is composed here: the native tracer keeps spans in the process; a host dependency that supplies a tracer replaces it. */
+const nativeTracerLive = Layer.succeed(
+  Tracer.Tracer,
+  Tracer.make({ span: (options) => new Tracer.NativeSpan(options) }),
+);
+
 /** The native assembly installs handlers; the owner composes actual logging and span services here. */
 const runtimeObservabilityLive = Layer.mergeAll(
   Logger.layer(redactingRuntimeLoggers),
-  Layer.succeed(Tracer.Tracer, Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
+  nativeTracerLive,
   Layer.succeed(References.MinimumLogLevel, 'Info'),
 );
 
@@ -169,6 +177,8 @@ export const makeCommerceStorefrontApiApiRuntime = (
           Layer.orDie,
         ),
       ),
+      // The platform's server span carries the URL path, which holds identifiers: it stays off for the published routes.
+      Layer.merge(ChannelServerSpanLive),
     ),
   });
 const apiRuntime = makeCommerceStorefrontApiApiRuntime();

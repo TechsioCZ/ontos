@@ -5,7 +5,7 @@ import {
   storefrontProblemCatalogue,
 } from '@app/commerce-storefront-api-contracts';
 import type { StorefrontProblemCode } from '@app/commerce-storefront-api-contracts';
-import { Effect, Option, Schema, Struct } from 'effect';
+import { Effect, Metric, Option, Schema, Struct } from 'effect';
 
 import { channelRouteKeys, channelRoutes } from './channel-routes.ts';
 
@@ -187,12 +187,53 @@ export const answeredOutcome = <Answer>(
   return { outcomeCode: gaps?.completeness === 'PARTIAL' ? 'PARTIAL' : 'SUCCESS', status: 200 };
 };
 
+/*
+ * The edge's rates, by route. A metric is tagged with the route key and, for an error, the outcome class: both are
+ * closed sets, so no profile, Counterparty, Tenant, client or request value can become a tag.
+ */
+const requestsTotal = Metric.counter('ontos_storefront_requests_total', {
+  description: 'Requests the Commerce Storefront edge answered, by route.',
+  incremental: true,
+});
+const errorsTotal = Metric.counter('ontos_storefront_errors_total', {
+  description:
+    'Requests the edge answered with a refusal, outage, defect or unconfirmed commit, by route and outcome class.',
+  incremental: true,
+});
+const limitsReachedTotal = Metric.counter('ontos_storefront_limit_reached_total', {
+  description: 'Requests the edge refused or ended at one of its limits, by route.',
+  incremental: true,
+});
+
+/** The outcome classes that count as an error; a limit is its own rate, and a partial answer is an answer. */
+const errorClasses: ReadonlySet<OutcomeClass> = new Set([
+  'commit_unconfirmed',
+  'defect',
+  'owner_unavailable',
+  'rejected',
+]);
+
+const countRequest = (routeKey: ChannelRequestRecord['routeKey'], outcomeClass: OutcomeClass) =>
+  Metric.update(Metric.withAttributes(requestsTotal, { routeKey }), 1).pipe(
+    Effect.andThen(
+      errorClasses.has(outcomeClass)
+        ? Metric.update(Metric.withAttributes(errorsTotal, { outcomeClass, routeKey }), 1)
+        : Effect.void,
+    ),
+    Effect.andThen(
+      outcomeClass === 'limit'
+        ? Metric.update(Metric.withAttributes(limitsReachedTotal, { routeKey }), 1)
+        : Effect.void,
+    ),
+  );
+
 /** Writes through the existing Effect logger. An unusable record never changes the request result. */
 export const recordChannelRequest = (record: ChannelRequestRecord): Effect.Effect<void> =>
   Schema.decodeEffect(ChannelRequestRecordSchema)(record).pipe(
     Effect.flatMap((safe) =>
       Effect.logInfo('Commerce storefront request').pipe(
         Effect.annotateLogs({ ...safe, outcomeClass: outcomeClasses[safe.outcomeCode] }),
+        Effect.andThen(countRequest(safe.routeKey, outcomeClasses[safe.outcomeCode])),
       ),
     ),
     Effect.catchTag('SchemaError', () => Effect.logWarning('Commerce storefront request record rejected')),
