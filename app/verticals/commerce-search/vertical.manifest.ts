@@ -3,7 +3,10 @@
 // @ontos-module-id commerce.search
 import { ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY, defineOntosModuleManifest } from '@app/core-runtime';
 import type { OntosModuleManifestInput } from '@app/core-runtime';
-import { productTitleCatalogWorkloadCalls } from './src/workers/product-title-catalog-workload-calls.ts';
+import {
+  productTitleCatalogWorkloadCalls,
+  productTitleCatalogWorkloadRequirements,
+} from './src/workers/product-title-catalog-workload-calls.ts';
 // <generated-module-manifest-imports>
 import {
   rebuildProductTitleProjectionAction,
@@ -120,6 +123,7 @@ export const commerceSearchManifest: CommerceSearchManifest = defineOntosModuleM
     coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],
     intrinsic: [],
     operations: [
+      ...productTitleCatalogWorkloadRequirements,
       {
         callers: [{ kind: 'person', legalEntityScope: 'subject' }],
         condition: 'commerce.search.condition.guest-discovery-context-required',

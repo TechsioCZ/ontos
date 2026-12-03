@@ -14,8 +14,16 @@ import { SecureRandom } from 'effect/crypto';
 
 import { atProductTitleRebuildStage } from '../projection/product-title-rebuild-diagnostics.ts';
 
-export const productTitleCatalogInventoryDeclaration = 'commerce.catalog.catalog-product-inventory.read';
-export const productTitleCatalogDetailDeclaration = 'commerce.catalog.product-detail.read';
+export const productTitleCatalogInventoryCall = {
+  declarationKey: 'commerce.catalog.catalog-product-inventory.read',
+  operationRequirementKey: 'commerce.search.requirement.product-title-rebuild-inventory',
+} as const;
+export const productTitleCatalogDetailCall = {
+  declarationKey: 'commerce.catalog.product-detail.read',
+  operationRequirementKey: 'commerce.search.requirement.product-title-rebuild-detail',
+} as const;
+
+type ProductTitleCatalogCall = typeof productTitleCatalogInventoryCall | typeof productTitleCatalogDetailCall;
 
 export interface ProductTitleCatalogSource {
   readonly inventory: (
@@ -29,13 +37,13 @@ export const productTitleProjectionUnavailable = (reason: string) =>
 
 const crypto = SecureRandom.make((size) => globalThis.crypto.getRandomValues(new Uint8Array(size)));
 
-const catalogAuthority = (context: OutboxWorkerHandlerContext, declarationKey: string) =>
+const catalogAuthority = (context: OutboxWorkerHandlerContext, call: ProductTitleCatalogCall) =>
   acquireDelegatedGatewayContext(
     {
       audience: 'catalog',
       legalEntityScope: 'tenant',
       requestCorrelation: context.correlationId ?? context.messageId,
-      subject: { _tag: 'RegisteredWorkload', context, declarationKey },
+      subject: { _tag: 'RegisteredWorkload', context, ...call },
     },
     crypto,
   );
@@ -58,7 +66,7 @@ export const productTitleCatalogSourceForWorker = (context: OutboxWorkerHandlerC
     inventory: (request) =>
       catalogOutcome(
         Effect.gen(function* readInventory() {
-          const authority = yield* catalogAuthority(context, productTitleCatalogInventoryDeclaration).pipe(
+          const authority = yield* catalogAuthority(context, productTitleCatalogInventoryCall).pipe(
             atProductTitleRebuildStage(context, 'inventory-delegation'),
           );
           return yield* executeCatalogProductInventoryWithAuthorization(
@@ -75,7 +83,7 @@ export const productTitleCatalogSourceForWorker = (context: OutboxWorkerHandlerC
     product: (request) =>
       catalogOutcome(
         Effect.gen(function* readProduct() {
-          const authority = yield* catalogAuthority(context, productTitleCatalogDetailDeclaration).pipe(
+          const authority = yield* catalogAuthority(context, productTitleCatalogDetailCall).pipe(
             atProductTitleRebuildStage(context, 'detail-delegation'),
           );
           return yield* executeProductDetailWithAuthorization(request, authority.authorization, requestCorrelation, {
