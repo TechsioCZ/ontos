@@ -270,9 +270,9 @@ administrator's part of decision 15.
 21. **Proving the design.** The design is proven on three Modules chosen to differ as much as
     possible. Projects is small and has an interface. Payment has the hardest server side, with
     provider notifications, schedules, and recovery. A new Tagging Module extends other Modules
-    without changing them. Every current Module then migrates. [Roadmap
-    #1754](https://github.com/TechsioCZ/ontos/issues/1754) names the evidence for each decision and
-    owns the order. This ADR establishes none of it.
+    without changing them. Together they test whether one authoring model serves all three. [Roadmap
+    #1754](https://github.com/TechsioCZ/ontos/issues/1754) owns the delivery order and the evidence
+    for each decision.
 
 ### Package and migration
 
