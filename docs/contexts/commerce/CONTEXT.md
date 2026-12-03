@@ -108,6 +108,12 @@ Application. Its own rotatable credentials authenticate the application. A prote
 operation separately establishes the acting Principal, the target and the required Current
 Permissions.
 
+**Storefront Client Binding** — Authorized association of a **Storefront Client** with one
+**Storefront Application** in the same **Tenant** and an explicitly permitted set of **Selling Legal
+Entities**. It is distinct from a **Storefront Host Binding** and grants no visitor **Permission**.
+_Avoid_: host binding for a client association, customer binding, client credentials as customer
+authority.
+
 **Commerce Storefront API** — Native server-to-server Channel edge for the backend of a Storefront
 Application. It verifies the Storefront Client, establishes the acting Principal or Guest context
 required by the operation, resolves trusted Commerce Purchasing Context, and exposes explicitly
@@ -1346,6 +1352,19 @@ absence. Product alone, Storefront, Cart, Order, Purchase Demand Occurrence, Qua
 or write time are not Price identity dimensions. An exact Price is looked up by its complete key;
 there is no Product-to-Variant, Channel-only, Storefront, or multi-axis specificity inheritance.
 _Avoid_: Product Price, Storefront Price, broad runtime Price rule, cheapest/latest Price winner.
+
+**Display Price** — Informational **Pricing** result for browsing before a **Cart**, for one exact
+**Catalog Selection** with requested **Quantity** and **Unit**, within an explicit **Pricing
+Commercial Scope** and currency. Its amount is the total before **Tax** for that quantity, not a
+reusable **Price** fact, a **Pricing Quotation**, a **Reservation** or a purchase commitment.
+_Avoid_: Storefront Price, quoted price, guaranteed price, unit price for a quantity total.
+
+**Display Price Context** — Bounded commercial context issued by the owner of customer commercial
+context solely for a **Display Price** before a **Cart**, bound to the trusted **Tenant**,
+**Selling Legal Entity**, **Channel** and **Storefront Application**, with an owner-resolved
+**Commerce Market** and purchase currency. It is not a **Guest session** or proof of a
+**Guest Purchase Context**, and grants no authority for a **Cart**, **Pricing Quotation** or **Order**.
+_Avoid_: Guest session, Guest purchase evidence, Cart context, purchasing authority.
 
 **Price Revision** — Immutable version of one Price when amount, effectivity, or provenance changes
 without changing the Price identity. Changing the exact Variant/selection meaning, Selling Legal
