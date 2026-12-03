@@ -85,10 +85,19 @@ export interface CustomerProductReads {
     productId: CustomerProductId,
     locale: string,
   ) => Effect.Effect<CustomerProductSummary, CatalogPersistenceUnavailable>;
-  /** The ACTIVE Unit each of these Variants states its own quantity in; a Variant without one is absent. */
-  readonly variantUnitIds: (
+  /** The Variant name in exactly the locale asked, for each of these Variants that has one there. */
+  readonly variantFacts: (
+    productId: CustomerProductId,
     variantIds: readonly CustomerVariantId[],
-  ) => Effect.Effect<ReadonlyMap<CustomerVariantId, CustomerUnitId>, CatalogPersistenceUnavailable>;
+    locale: string,
+  ) => Effect.Effect<ReadonlyMap<CustomerVariantId, { readonly name?: string }>, CatalogPersistenceUnavailable>;
+  /** The ACTIVE Unit, with its own label, each of these Variants states its own quantity in; none is absent. */
+  readonly variantUnits: (
+    variantIds: readonly CustomerVariantId[],
+  ) => Effect.Effect<
+    ReadonlyMap<CustomerVariantId, { readonly label: string; readonly unitId: CustomerUnitId }>,
+    CatalogPersistenceUnavailable
+  >;
 }
 
 const unavailable = <Cause>(cause: Cause): CatalogPersistenceUnavailable => {
@@ -408,10 +417,14 @@ export const customerProductReadsForScope = (
     },
   );
 
-  const variantUnitIds: CustomerProductReads['variantUnitIds'] = Effect.fn('CustomerProductReads.variantUnitIds')(
-    function* variantUnitIds(variantIds) {
+  const variantUnits: CustomerProductReads['variantUnits'] = Effect.fn('CustomerProductReads.variantUnits')(
+    function* variantUnits(variantIds) {
       const rows = yield* transaction
-        .select({ unitId: variantUnitDivisibility.unitId, variantId: variantUnitDivisibility.variantId })
+        .select({
+          label: productUnits.label,
+          unitId: variantUnitDivisibility.unitId,
+          variantId: variantUnitDivisibility.variantId,
+        })
         .from(variantUnitDivisibility)
         .innerJoin(
           productUnits,
@@ -429,13 +442,37 @@ export const customerProductReadsForScope = (
         )
         .pipe(Effect.mapError(unavailable));
       return new Map(
-        rows.map(({ unitId, variantId }) => [
+        rows.map(({ label, unitId, variantId }) => [
           CustomerVariantIdSchema.make(variantId),
-          CustomerUnitIdSchema.make(unitId),
+          { label, unitId: CustomerUnitIdSchema.make(unitId) },
         ]),
       );
     },
   );
 
-  return { activeProductIds, isCatalogReady, prepare, recordedVariantIds, summary, variantUnitIds };
+  const variantFacts: CustomerProductReads['variantFacts'] = Effect.fn('CustomerProductReads.variantFacts')(
+    function* variantFacts(productId, variantIds, locale) {
+      const productRef = productRefOf(productId);
+      const reads = localizedFactsReadsForScope(transaction, scope);
+      const named = yield* Effect.forEach(
+        variantIds,
+        Effect.fn('CustomerProductReads.variantFact')(function* variantFact(variantId) {
+          const fact = yield* reads
+            .currentVariant(
+              productRef,
+              { ...productRef, resourceId: variantId, resourceType: 'commerce.catalog.variant' },
+              locale,
+            )
+            .pipe(Effect.mapError(unavailable));
+          return fact.kind === 'PRESENT' && fact.name !== undefined
+            ? ([[variantId, { name: fact.name }]] as const)
+            : [];
+        }),
+        { concurrency: 1 },
+      );
+      return new Map(named.flat());
+    },
+  );
+
+  return { activeProductIds, isCatalogReady, prepare, recordedVariantIds, summary, variantFacts, variantUnits };
 };

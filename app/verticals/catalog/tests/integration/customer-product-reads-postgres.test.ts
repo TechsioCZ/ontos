@@ -294,7 +294,11 @@ it.live(
         name: 'Observed sample',
         productId,
         translationStatus: 'PRESENT',
-        variants: variantIds.map((variantId) => ({ unitId: expect.any(String), variantId })),
+        variants: variantIds.map((variantId) => ({
+          unitId: expect.any(String),
+          unitLabel: expect.any(String),
+          variantId,
+        })),
       });
       const hidden = (id: CustomerProductId) => detail({ locale: 'en', productId: id }).pipe(Effect.flip);
       const absent = yield* hidden(CustomerProductIdSchema.make(yield* nextId));

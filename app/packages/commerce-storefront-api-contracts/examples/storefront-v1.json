@@ -174,9 +174,36 @@
               "variants": [
                 {
                   "variantId": "22222222-2222-4222-8222-222222222222",
-                  "unitId": "33333333-3333-4333-8333-333333333333"
+                  "name": "Velká",
+                  "unitId": "33333333-3333-4333-8333-333333333333",
+                  "unitLabel": "ks"
                 }
               ],
+              "visibilityContext": "PUBLIC"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/products/11111111-1111-4111-8111-111111111111",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "locale": "cs-CZ"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "channel": "B2C",
+              "locale": "cs-CZ",
+              "name": "Ukázkový produkt",
+              "notices": [],
+              "productId": "11111111-1111-4111-8111-111111111111",
+              "variants": [],
               "visibilityContext": "PUBLIC"
             }
           }
@@ -230,7 +257,9 @@
               "variants": [
                 {
                   "variantId": "22222222-2222-4222-8222-222222222222",
-                  "unitId": "33333333-3333-4333-8333-333333333333"
+                  "name": "Velká",
+                  "unitId": "33333333-3333-4333-8333-333333333333",
+                  "unitLabel": "ks"
                 }
               ],
               "visibilityContext": "PUBLIC",
@@ -286,7 +315,9 @@
               "variants": [
                 {
                   "variantId": "22222222-2222-4222-8222-222222222222",
-                  "unitId": "33333333-3333-4333-8333-333333333333"
+                  "name": "Velká",
+                  "unitId": "33333333-3333-4333-8333-333333333333",
+                  "unitLabel": "ks"
                 }
               ],
               "visibilityContext": "PUBLIC",

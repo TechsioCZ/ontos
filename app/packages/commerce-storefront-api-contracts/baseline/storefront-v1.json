@@ -2179,7 +2179,17 @@
           "required": true,
           "type": "object"
         },
+        "200.variants[].name": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "200.variants[].unitId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.variants[].unitLabel": {
           "enum": [],
           "required": false,
           "type": "string"

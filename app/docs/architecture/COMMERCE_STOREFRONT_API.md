@@ -562,8 +562,10 @@ is refused); customer-specific Assortment is not published in v1.
 _Implemented_ (`api/ingress/products-ingress.ts`, `B2C` only, route keys `products.list` and
 `products.detail`). Both answer with the storefront token alone: no Account, login, Guest session or
 cookie, and none is created. Responses carry allowlisted identity, `name`, `description`, locale,
-notices and, on detail, the identifiers of the recorded active Variants, each with the `unitId` its
-quantity is stated in (absent where Catalog holds no Current one). They carry no content, the list
+notices and, on detail, the recorded active Variants (an empty list for a Product with none), each
+with its identifier, the `unitId` its quantity is stated in and that Unit's `unitLabel`, and its `name`
+in exactly the requested locale. Each of the last three is absent where Catalog holds none (no other
+language is substituted). They carry no content, the list
 carries no price, and only a detail that asks about an exact purchase carries
 [availability](#availability-on-product-detail) and a [display price](#price). A missing translation is
 the `PRODUCT_TRANSLATION_MISSING` notice; no other language is substituted.

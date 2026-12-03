@@ -120,11 +120,20 @@ export const StorefrontProductsDetailResponseSchema = Schema.Struct({
   /** Present exactly when the exact purchase was asked about (ADR-0035). */
   price: Schema.optionalKey(StorefrontPriceSchema),
   ...productFields,
-  /** `unitId` is what `availability` and `price` are asked with; without one, neither can be asked of the Variant. */
-  variants: Schema.Array(Schema.Struct({ unitId: Schema.optionalKey(unitSelector), variantId: variantSelector })).check(
-    Schema.isMinLength(1),
-    Schema.isMaxLength(VARIANT_MAXIMUM),
-  ),
+  /**
+   * The recorded active Variants, none when Catalog verifies that none is recorded. `unitId` is what `availability` and
+   * `price` are asked with; without one, neither can be asked of the Variant. `unitLabel` is that Unit's own label and
+   * `name` the Variant's name in exactly the requested locale: both are absent where Catalog holds none, and a name is
+   * never another language's.
+   */
+  variants: Schema.Array(
+    Schema.Struct({
+      name: Schema.optionalKey(text(240)),
+      unitId: Schema.optionalKey(unitSelector),
+      unitLabel: Schema.optionalKey(text(240)),
+      variantId: variantSelector,
+    }),
+  ).check(Schema.isMaxLength(VARIANT_MAXIMUM)),
   visibilityContext: Schema.Literal('PUBLIC'),
 });
 export type StorefrontProductsDetailResponse = typeof StorefrontProductsDetailResponseSchema.Type;

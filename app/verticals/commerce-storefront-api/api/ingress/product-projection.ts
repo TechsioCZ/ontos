@@ -112,8 +112,11 @@ export const withProductPrice = (
 export const projectProductDetail = (view: CustomerProductDetailResponse): StorefrontProductsDetailResponse => ({
   ...projectProduct(view),
   channel: 'B2C',
-  variants: view.variants.map(({ unitId, variantId }) =>
-    unitId === undefined ? { variantId } : { unitId, variantId },
-  ),
+  variants: view.variants.map(({ name, unitId, unitLabel, variantId }) => {
+    const listed = { variantId };
+    const named = name === undefined ? listed : { ...listed, name };
+    const unit = unitId === undefined ? named : { ...named, unitId };
+    return unitLabel === undefined ? unit : { ...unit, unitLabel };
+  }),
   visibilityContext: 'PUBLIC',
 });
