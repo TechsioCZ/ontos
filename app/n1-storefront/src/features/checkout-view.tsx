@@ -9,6 +9,7 @@ import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import { StatusText } from "@techsio/ui-kit/atoms/status-text";
 import type { Dictionary } from "@/i18n";
 import type { CheckoutOptions } from "@/ontos/checkout-server";
+import { customerOrdersHref } from "@/ontos/customer-orders-client";
 import type { CheckoutLockManager } from "./checkout-guard";
 import { CheckoutFields } from "./checkout-fields";
 import { useCheckoutShippingDraft } from "./checkout-draft";
@@ -20,7 +21,6 @@ import { displayedCartQuote, verifiedCartQuote } from "./cart-quote-state";
 import { CartQuoteFeedback } from "./cart-quote-feedback";
 import { useCheckout } from "./use-checkout";
 import { useCheckoutFormValidity } from "./use-checkout-form-validity";
-import { usePortalAuth } from "./auth-view";
 
 const dateFormatters = {
   cs: new Intl.DateTimeFormat("cs", { dateStyle: "long", timeStyle: "short" }),
@@ -105,7 +105,7 @@ const ReceiptHeader = ({
         <div>
           <Button
             appearance="outline"
-            disabled={checkout.progress !== "idle"}
+            disabled={checkout.progress !== "idle" || !checkout.sessionReady}
             onClick={() => checkout.recover()}
             severity="secondary"
             size="sm"
@@ -125,16 +125,15 @@ const checkoutNeedsBackLink = (checkout: Checkout) =>
 
 /** Navigation must not wait for receipt enrichment; a later filled cart resolves its confirmed guard. */
 const ConfirmedCheckoutActions = ({
+  admitted,
   dictionary: d,
   locale,
 }: {
+  admitted: boolean;
   dictionary: Dictionary;
   locale: string;
 }) => {
-  const auth = usePortalAuth({ mode: "login" });
-  const admitted = auth.loaded && !auth.pending && auth.outcome.state === "admitted";
   const home = `/${locale}`;
-  const orders = `/${locale}/ucet?tab=orders`;
   return (
     <div className={admitted ? "grid gap-3 n1-compact:grid-cols-2" : "grid gap-3"}>
       <LinkButton appearance="solid" as={NextLink} block href={home} severity="secondary" size="md">
@@ -145,7 +144,8 @@ const ConfirmedCheckoutActions = ({
           appearance="solid"
           as={NextLink}
           block
-          href={orders}
+          href={customerOrdersHref(locale)}
+          prefetch
           severity="primary"
           size="md"
         >
@@ -194,7 +194,7 @@ const ConfirmedCheckout = ({
           <div className="mt-2">
             <Button
               appearance="solid"
-              disabled={checkout.progress !== "idle"}
+              disabled={checkout.progress !== "idle" || !checkout.sessionReady}
               onClick={() => checkout.dismiss()}
               severity="primary"
               size="md"
@@ -240,7 +240,13 @@ const ConfirmedCheckout = ({
         <section className="n1-confirmation-totals flex flex-col gap-4 rounded-xs border border-border-secondary p-4">
           <h2 className="text-lg leading-n1-copy font-semibold">{d.checkout.priceSummary}</h2>
           <CheckoutTotals
-            actions={<ConfirmedCheckoutActions dictionary={d} locale={locale} />}
+            actions={
+              <ConfirmedCheckoutActions
+                admitted={checkout.ordersAvailable}
+                dictionary={d}
+                locale={locale}
+              />
+            }
             currency={result.scope.currency}
             dictionary={d}
             locale={locale}
@@ -437,7 +443,10 @@ const ReadyCheckout = ({
       </StatusText>
     );
   } else if (checkout.cart.entries.length === 0) {
-    return <EmptyCartView dictionary={d} locale={locale} />;
+    if (checkout.guardLoaded) {
+      return <EmptyCartView dictionary={d} locale={locale} />;
+    }
+    body = <output>{d.shopping.loading}</output>;
   } else {
     body = (
       <form

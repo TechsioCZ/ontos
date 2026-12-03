@@ -271,7 +271,8 @@ const button = (label: string) => {
 const amount = (label: string) =>
   [...container.querySelectorAll("dt")].find((term) => term.textContent === label)
     ?.nextElementSibling?.textContent;
-const ordersLink = () => container.querySelector('a[href="/cs/ucet?tab=orders"]');
+const ordersLink = () =>
+  container.querySelector<HTMLAnchorElement>('a[href="/cs/ucet?tab=orders"]');
 const observeNavigationBlock = () => {
   let prevented: boolean | undefined;
   container.addEventListener(
@@ -1233,6 +1234,57 @@ describe("checkout through public session, cart and owner boundaries", () => {
     });
     expect(amount(d.checkout.total)).toBe("130\u00A0Kč");
     expect(window.localStorage.getItem(cartStorageKey(options.scope))).toBe(retainedCart);
+  });
+
+  it("keeps the accepted order and its orders link through same-customer focus refresh", async () => {
+    await prepareSavedAddressCheckout();
+    const result = {
+      ...confirmed,
+      outcome: "PLACED" as const,
+      receipt: {
+        contact: { email: "buyer@example.test", name: "Saved buyer" },
+        createdAt: "2026-11-09T12:00:00.000Z",
+        deliveryAddress: null,
+        shippingMethod: "PPL" as const,
+      },
+    };
+    const receiptResponse = Promise.withResolvers<Response>();
+    recoveryGate = receiptResponse.promise;
+    quoteGate = Promise.resolve(Response.json({ ...result, receipt: null }));
+    await act(async () => button(d.checkout.confirm).click());
+    await eventually(() =>
+      expect(container.querySelector("h1")?.textContent).toBe(d.checkout.confirmed),
+    );
+    await eventually(() =>
+      expect(
+        requests.filter((request) => new URL(request.url).pathname === "/api/checkout/status"),
+      ).toHaveLength(1),
+    );
+    const link = ordersLink();
+    expect(link).not.toBeNull();
+    expect(window.localStorage.getItem(cartStorageKey(options.scope))).toBeNull();
+    const response = Promise.withResolvers<Response>();
+    accountGate = response.promise;
+    try {
+      await act(async () => window.dispatchEvent(new Event("focus")));
+      expect(container.querySelector("h1")?.textContent).toBe(d.checkout.confirmed);
+      expect(ordersLink()).toBe(link);
+      const navigationPrevented = observeNavigationBlock();
+      await act(async () => link?.click());
+      expect(navigationPrevented()).toBe(false);
+    } finally {
+      await act(async () => response.resolve(Response.json({ ...ownerAdmission })));
+      await act(async () => receiptResponse.resolve(Response.json({ result, state: "confirmed" })));
+    }
+    expect(container.querySelector("h1")?.textContent).toBe(d.checkout.confirmed);
+    expect(container.textContent).toContain(result.orderNumber);
+    await eventually(() => expect(container.textContent).toContain(result.receipt.contact.email));
+    expect(
+      requests.filter((request) => new URL(request.url).pathname === "/api/checkout/status"),
+    ).toHaveLength(1);
+    expect(
+      requests.filter((request) => new URL(request.url).pathname === "/api/checkout"),
+    ).toHaveLength(1);
   });
 
   it("hides account navigation during real session revalidation and after admission is lost", async () => {

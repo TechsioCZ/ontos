@@ -328,7 +328,7 @@ const useCheckoutSession = () => {
   // Server admission remains the authority for every request.
   const [previousSession, setPreviousSession] = useState(() => observeCheckoutSession(null, auth));
   const observed = observeCheckoutSession(previousSession, auth);
-  const { generation: sessionGeneration } = observed;
+  const { generation: sessionGeneration, identity, receiptGeneration } = observed;
   if (observed !== previousSession) {
     setPreviousSession(observed);
   }
@@ -348,31 +348,50 @@ const useCheckoutSession = () => {
   } else if (auth.outcome.state === "admitted" && auth.outcome.customerKey !== undefined) {
     quoteCustomerKey = `customer:${auth.outcome.customerKey}`;
   }
+  const passiveReceiptRefresh =
+    !auth.submitting && (auth.outcome.state === "anonymous" || identity?.customerKey !== undefined);
+  const receiptVisible = auth.loaded && (!auth.pending || passiveReceiptRefresh);
   return {
     currentSession,
     invalidateOrders: auth.accountReads.orders.clear,
+    ordersAvailable: receiptVisible && identity !== null,
     quoteCustomerKey,
     ready: auth.loaded && !auth.pending,
+    receiptGeneration,
+    receiptVisible,
     sessionGeneration,
   };
 };
 
 /** A repeated market is a new lifecycle; StrictMode replay keeps the same context. */
-const useCheckoutContext = (key: string, sessionGeneration: number, locale: string) => {
+const useCheckoutContext = (
+  key: string,
+  sessionGeneration: number,
+  receiptGeneration: number,
+  locale: string,
+) => {
   const [previousScope, setPreviousScope] = useState<QuoteSelection>({ generation: 0, key });
   const scopeSelection = advanceQuoteSelection(previousScope, key);
   if (scopeSelection !== previousScope) {
     setPreviousScope(scopeSelection);
   }
   const contextKey = JSON.stringify([key, scopeSelection.generation, sessionGeneration, locale]);
+  const receiptKey = JSON.stringify([key, scopeSelection.generation, receiptGeneration, locale]);
   const currentScope = useRef<string | null>(contextKey);
+  const currentReceiptScope = useRef<string | null>(receiptKey);
   useLayoutEffect(() => {
     currentScope.current = contextKey;
     return () => {
       currentScope.current = null;
     };
   }, [contextKey, currentScope]);
-  return { contextKey, currentScope };
+  useLayoutEffect(() => {
+    currentReceiptScope.current = receiptKey;
+    return () => {
+      currentReceiptScope.current = null;
+    };
+  }, [receiptKey]);
+  return { contextKey, currentReceiptScope, currentScope, receiptKey };
 };
 
 interface ReceiptPresentation {
@@ -397,12 +416,20 @@ export const useCheckout = (options: ReadyOptions, locale: string, locks?: Check
   const {
     currentSession,
     invalidateOrders,
+    ordersAvailable,
     quoteCustomerKey,
     ready: sessionReady,
+    receiptGeneration,
+    receiptVisible,
     sessionGeneration,
   } = useCheckoutSession();
   const key = checkoutGuardKey(options.scope);
-  const { contextKey, currentScope } = useCheckoutContext(key, sessionGeneration, locale);
+  const { contextKey, currentReceiptScope, currentScope, receiptKey } = useCheckoutContext(
+    key,
+    sessionGeneration,
+    receiptGeneration,
+    locale,
+  );
   const [editVersion, setEditVersion] = useState(0);
   const [progress, setProgress] = useState<"idle" | "quote" | "place" | "recovery">("idle");
   const busy = useRef(false);
@@ -427,9 +454,9 @@ export const useCheckout = (options: ReadyOptions, locale: string, locks?: Check
     quoteCustomerKey,
   ]);
   const { currentReceipt, restoredReceipt } = receiptForContext(
-    receipt,
+    receiptVisible ? receipt : null,
     receiptPresentation,
-    contextKey,
+    receiptKey,
     key,
   );
   const [previousSelection, setPreviousSelection] = useState<QuoteSelection>({
@@ -445,6 +472,10 @@ export const useCheckout = (options: ReadyOptions, locale: string, locks?: Check
       ? quoteSnapshot.result
       : null;
   const activeGuard = guardState?.key === contextKey ? guardState : null;
+  const isCurrentReceipt = (guard: CheckoutGuard) =>
+    currentReceiptScope.current === receiptKey &&
+    receiptGuard.current?.clientRequestId === guard.clientRequestId &&
+    checkoutGuardKey(guard.scope) === key;
   const restore = () => {
     if (currentSession.current === sessionGeneration && currentScope.current === contextKey) {
       clientRuntime.runSync(observeGuard(options.scope, contextKey, setGuardState));
@@ -472,7 +503,7 @@ export const useCheckout = (options: ReadyOptions, locale: string, locks?: Check
       clientRuntime.runSync(Cache.invalidateAll(retainedQuotes));
     }
     setReceipt(result);
-    setReceiptPresentation({ context: contextKey, restored });
+    setReceiptPresentation({ context: receiptKey, restored });
     receiptGuard.current = submitted;
     // A restored receipt cannot tell the submitted cart apart from a new cart with identical lines.
     const cleared = !restored && (cart?.clearSubmitted(submitted.lines) ?? false);
@@ -559,12 +590,7 @@ export const useCheckout = (options: ReadyOptions, locale: string, locks?: Check
                     recoverConfirmedCheckoutProgram({
                       expected: result,
                       guard,
-                      isCurrent: () =>
-                        currentSession.current === requestSession &&
-                        currentScope.current === contextKey &&
-                        receiptGuard.current !== null &&
-                        receiptGuard.current.clientRequestId === guard.clientRequestId &&
-                        checkoutGuardKey(receiptGuard.current.scope) === key,
+                      isCurrent: () => isCurrentReceipt(guard),
                       locale,
                       locks,
                       // The placement has already cleared its submitted lines. Only enrich the receipt.
@@ -607,12 +633,7 @@ export const useCheckout = (options: ReadyOptions, locale: string, locks?: Check
     setProgress("recovery");
     setNotice(null);
     if (currentReceipt !== null) {
-      const isCurrent = () =>
-        currentSession.current === requestSession &&
-        currentScope.current === contextKey &&
-        receiptGuard.current !== null &&
-        receiptGuard.current.clientRequestId === guard.clientRequestId &&
-        checkoutGuardKey(receiptGuard.current.scope) === key;
+      const isCurrent = () => isCurrentReceipt(guard);
       clientRuntime.runFork(
         recoverConfirmedCheckoutProgram({
           expected: currentReceipt,
@@ -738,6 +759,7 @@ export const useCheckout = (options: ReadyOptions, locale: string, locks?: Check
       setNotice(null);
     },
     notice: activeGuard?.error === true ? "storage" : notice,
+    ordersAvailable,
     progress,
     quote,
     receipt: currentReceipt,
