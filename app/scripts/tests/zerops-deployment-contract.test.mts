@@ -695,13 +695,13 @@ it('requires full CI before stage secrets and marks the attempt before any remot
   const firstPush = steps.findIndex(({ run }) => run?.includes('stage-push.sh start') === true);
   expect(sync).toBe(0);
   expect(firstPush).toBeGreaterThan(sync);
-  const origins = steps.find(({ name }) => name === 'Check that the stage origins answer');
+  const origins = steps.find(({ name }) => name === 'Verify every stage service');
   expect(origins).toBeDefined();
   expect(origins?.if).toBeUndefined();
   expect(origins?.['continue-on-error']).toBeUndefined();
-  for (const url of ['STAGE_SHELL_URL', 'STAGE_STOREFRONT_URL', 'STAGE_SHOP_URL', 'STAGE_N1_URL']) {
-    expect(origins?.run, url).toContain(`"$${url}"`);
-  }
+  expect(origins?.run).toContain('for service in app storefront shop n1');
+  expect(origins?.run).toContain('verify-service.mjs "$service"');
+  expect(origins?.run).toContain('test "$failed" -eq 0');
   for (const step of steps) {
     expect(step.with?.['fail-on-cache-miss'], step.name ?? step.uses).not.toBe(true);
   }

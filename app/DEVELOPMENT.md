@@ -4,7 +4,7 @@
 
 `main` is the canonical development branch and the default base and pull-request target. Do not start new work from `develop`; it exists only for the one-time transition back to `main` and may be removed after that transition.
 
-Promote releases from `main` to the protected `stage` branch. Feature sandboxes start from the current committed `main` workflow below.
+Integrate pinned batches from `main` into protected `demo/sales-crm` through the [candidate procedure](docs/architecture/MERGING.md). Stage delivery consumes that branch; there is no `stage` promotion branch. Candidate proof does not authorize lifting an update freeze or enabling a disabled delivery workflow. Stable releases are separate and are not part of this developer flow. Feature sandboxes start from the current committed `main` workflow below.
 
 ## Repository-managed tooling
 

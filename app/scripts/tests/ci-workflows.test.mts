@@ -240,10 +240,20 @@ const START_INTEGRATION_SERVICES_STEP = 'Start fresh PostgreSQL and SpiceDB serv
 /** A backend row unpacks every unit of the topology: its derived Composition reads every unit. */
 const INTEGRATION_UNPACK_COMMAND = `${UNPACK_NATIVE_ARTIFACTS_SCRIPT} "$RUNNER_TEMP/native-composition-units" .output`;
 const BACKEND_ARTIFACT_DOWNLOAD_COMMAND = [
-  `gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern '${NODE_BUILD_ARTIFACT_PATTERN}' --dir "$RUNNER_TEMP/native-composition-units"`,
+  `bash scripts/ci/download-run-artifacts.sh '${NODE_BUILD_ARTIFACT_PATTERN}' "$RUNNER_TEMP/native-composition-units"`,
   INTEGRATION_UNPACK_COMMAND,
   '',
 ].join('\n');
+it('retries isolated artifact transfers and fails closed before stage mutation', () => {
+  execFileSync('/bin/bash', [fileURLToPath(new URL('../ci/test-developer-pipeline.sh', import.meta.url))]);
+});
+it('requires affirmative service verification before advancing delivery history', () => {
+  execFileSync('/bin/bash', [fileURLToPath(new URL('../zerops/test-delivery-history.sh', import.meta.url))]);
+});
+it('requires candidate proof and respects the demo freeze before a real fast-forward', () => {
+  execFileSync('/bin/bash', [fileURLToPath(new URL('../merge/test-candidate.sh', import.meta.url))]);
+});
+
 const GITHUB_TOKEN_EXPRESSION = expression('github.token');
 const BACKEND_ARTIFACT_ENV = { GH_TOKEN: GITHUB_TOKEN_EXPRESSION };
 const GATE_REPOSITORY = 'TechsioCZ/ontos';
@@ -845,7 +855,7 @@ it('only builds on the shards and proves every unit together on the bootstrap ro
   expect(proof.needs).toEqual([CI_PLAN_JOB, NODE_ARTIFACT_BUILD_JOB]);
   // The row downloads every shard's archive in the background and unpacks every unit its row names (none: all).
   const download = proof.steps.findIndex(
-    ({ run }) => run?.includes(`--pattern '${NODE_BUILD_ARTIFACT_PATTERN}'`) === true,
+    ({ run }) => run?.includes(`download-run-artifacts.sh '${NODE_BUILD_ARTIFACT_PATTERN}'`) === true,
   );
   const joined = proof.steps.findIndex(({ wait }) => wait === 'native-artifacts');
   const nodeProof = proof.steps.findIndex(({ run }) => run === NODE_PROOF_COMMAND);
@@ -1419,7 +1429,12 @@ it('overlaps independent integration preparations and joins their failures befor
   try {
     for (const command of ['gh', 'docker', 'bash']) {
       const executable = path.join(directory, command);
-      writeFileSync(executable, `#!/bin/sh\necho "${command} preparation output" >&2\nexit "$PREP_${command}"\n`);
+      writeFileSync(
+        executable,
+        command === 'bash'
+          ? '#!/bin/sh\ncase "$1" in *download-run-artifacts.sh) echo "gh preparation output" >&2; exit "$PREP_gh" ;; esac\necho "bash preparation output" >&2\nexit "$PREP_bash"\n'
+          : `#!/bin/sh\necho "${command} preparation output" >&2\nexit "$PREP_${command}"\n`,
+      );
       chmodSync(executable, 0o755);
     }
     // Run the real background shell bodies with failing external commands: neither a failed download,
@@ -1498,7 +1513,7 @@ it('publishes the verified database from its own producer and restores it only i
   // The download names this run's id, so it reads only this workflow run's archive.
   expect(consumer.steps[restore]?.run).toBe(
     [
-      `gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name ${INTEGRATION_DATABASE_ARTIFACT} --dir "$INTEGRATION_DATABASE_ARCHIVE"`,
+      `bash scripts/ci/download-run-artifacts.sh ${INTEGRATION_DATABASE_ARTIFACT} "$INTEGRATION_DATABASE_ARCHIVE" --name`,
       RESTORE_INTEGRATION_WORKERS,
       '',
     ].join('\n'),
@@ -2236,8 +2251,11 @@ const artifactMayMatch = (uploaded: string, selector: string) => {
   );
 };
 /** The artifacts a script downloads with `gh run download` from the run it runs in; `*` for every one. */
-const scriptDownloads = (run: string) =>
-  [...run.matchAll(GH_RUN_DOWNLOAD)]
+const scriptDownloads = (run: string) => [
+  ...[...run.matchAll(/bash scripts\/ci\/download-run-artifacts\.sh ['"]?(?<selector>[^'"\s]+)/gu)].map(
+    (match) => match.groups?.selector ?? '*',
+  ),
+  ...[...run.matchAll(GH_RUN_DOWNLOAD)]
     .filter(({ groups }) =>
       (groups?.options ?? '')
         .trim()
@@ -2249,7 +2267,8 @@ const scriptDownloads = (run: string) =>
         (match) => match.groups?.selector ?? '*',
       );
       return selectors.length === 0 ? ['*'] : selectors;
-    });
+    }),
+];
 /** The artifacts a step downloads from the run it runs in: names or patterns, `*` for every artifact. */
 const sameRunDownloads = (step: RuleStep): readonly string[] => {
   if (step.uses?.startsWith(DOWNLOAD_ARTIFACT_ACTION) !== true) {

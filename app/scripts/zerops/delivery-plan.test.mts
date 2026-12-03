@@ -41,7 +41,24 @@ const previousRun: PriorRun = {
   run_attempt: 1,
   run_number: 3,
   status: 'completed',
+  verified: true,
 };
+it('never promotes a warning-only or skipped green workflow to a verified base', () => {
+  expect(previousVerifiedBase([{ ...previousRun, verified: false }], 10)).toBeNull();
+  const legacy: PriorRun = {
+    conclusion: previousRun.conclusion,
+    head_branch: previousRun.head_branch,
+    head_sha: previousRun.head_sha,
+    id: previousRun.id,
+    path: previousRun.path,
+    run_attempt: previousRun.run_attempt,
+    run_number: previousRun.run_number,
+    status: previousRun.status,
+  };
+  expect(previousVerifiedBase([legacy], 10)).toBeNull();
+  expect(previousVerifiedBase([previousRun], 10)).toEqual(previousRun);
+});
+
 /** A run after the verified base that ended without success. */
 const laterRun = (id: number, conclusion: string): PriorRun => ({
   ...previousRun,

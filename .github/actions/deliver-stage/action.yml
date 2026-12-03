@@ -2,7 +2,8 @@ name: Deliver and verify stage
 description: >-
   Every stage mutation of a run and every proof after it, on one runner (.github/workflows/zerops-stage.yml): the
   secrets of every selected service before the first push, the app push first, the storefront builds and pushes while
-  Zerops builds the app, then every service's verification once the app is live, and the warm-up and MCP OAuth proofs.
+  Zerops builds the app, then blocking verification of all four services, including kept services. Browser warm-up,
+  MCP OAuth and checkout journeys are separate proofs, not established by this action.
   Run from the repository root after the caller's own "Mark the actual deployment attempt" step. Every step up to the
   app upload runs only bash, curl, jq, tar, zstd and git, so a caller that installed nothing pushes right after its
   checkout; the toolchain and the whole workspace install after the upload, while Zerops builds the app.
@@ -364,15 +365,17 @@ runs:
       shell: bash
       run: bash app/scripts/zerops/stage-push.sh superseded
 
-    # Hotfix delivery: no proofs, only that every public origin answers.
-    - name: Check that the stage origins answer
+    # Kept services must also work against the newly delivered owners. This is
+    # service acceptance, not a claim that OAuth or checkout journeys were proved.
+    - name: Verify every stage service
       shell: bash
+      working-directory: app
       run: |
-        for url in "$STAGE_SHELL_URL" "$STAGE_STOREFRONT_URL" "$STAGE_SHOP_URL" "$STAGE_N1_URL"; do
-          code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 --retry 5 --retry-delay 5 --retry-all-errors "$url" || true)"
-          echo "$url $code"
-          case "$code" in 2*|3*) ;; *) echo "::warning::$url answered $code" ;; esac
+        failed=0
+        for service in app storefront shop n1; do
+          mise exec -- node scripts/zerops/verify-service.mjs "$service" || failed=1
         done
+        test "$failed" -eq 0
 
     - name: Report the new app container's boot stages
       if: always() && steps.boot-stages.outcome == 'success'

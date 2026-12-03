@@ -11,10 +11,10 @@
 #
 #   runs         this workflow's latest push and dispatch runs on the stage branch in this repository (null when the
 #                list cannot be read)
-#   mutations    for every earlier run after the newest successful one: whether any attempt reached the step that
+#   mutations    for every earlier run after the newest verified one: whether any attempt reached the step that
 #                precedes every stage mutation (`mutated`, null when the outcome is unknown), and the services its
 #                own plan artifact selected (`services`, null when unknown or not needed)
-#   comparison   the commits from that successful run's head to this one, from the compare API: whether the base is
+#   comparison   the commits from that verified run's head to this one, from the compare API: whether the base is
 #                an ancestor, every changed path (renames as both names), and whether the list may be cut short
 #                (null when the comparison cannot be read)
 #
@@ -34,10 +34,10 @@ trap 'rm -rf "$work"' EXIT
 
 empty() { jq -n '{runs: null, mutations: [], comparison: null}'; }
 
-# GitHub lists newest runs first. Read only through the first page containing our newest earlier
-# success. A moving page boundary, missing page, or missing origin must never hide a later mutation.
+# Read newest-first through the first affirmatively verified base, keeping all
+# newer runs. A changing page boundary or missing required page fails closed.
 read_runs() {
-  local page=1 suffix='' total='' expected count offset=0
+  local page=1 suffix='' total='' expected count offset=0 inspected=0
   local route="$repository/actions/workflows/zerops-stage.yml/runs?branch=demo%2Fsales-crm&per_page=50"
   : >"$work/runs.jsonl" || exit 1
   while :; do
@@ -60,9 +60,24 @@ read_runs() {
       .head_repository.id == .repository.id) | {conclusion, head_branch, head_sha, id, path, run_attempt, run_number, status}' \
       "$work/page.json" >>"$work/runs.jsonl" || exit 1
     offset=$((offset + count))
-    if ((offset == total)) || jq -se --arg branch "$branch" --arg workflow "$workflow" --argjson n "$GITHUB_RUN_NUMBER" \
-      'any(.[]; .head_branch == $branch and .path == $workflow and .run_number < $n and
-        .status == "completed" and .conclusion == "success")' "$work/runs.jsonl" >/dev/null; then break; fi
+    # Inspect successes on this page before requesting irrelevant older pages.
+    while IFS=$'\t' read -r candidate attempt; do
+      # Legacy successes have no affirmative marker. Bound bootstrap cost so
+      # the first real verified release can actually run instead of exhausting
+      # GITHUB_TOKEN. No base means full delivery, never partial proof.
+      if ((inspected >= 10)); then break; fi
+      inspected=$((inspected + 1))
+      if gh api --paginate "$repository/actions/runs/$candidate/attempts/$attempt/jobs?per_page=100" >"$work/candidate-jobs.json" &&
+        jq -se '[.[].jobs[].steps[] | select(.name == "Record verified stage services")] |
+          length == 1 and all(.[]; .status == "completed" and .conclusion == "success")' "$work/candidate-jobs.json" >/dev/null; then
+        printf '%s\n' "$candidate" >"$work/base-id"
+        break
+      fi
+    done < <(jq -r --argjson n "$GITHUB_RUN_NUMBER" '.workflow_runs | sort_by(-.run_number) | .[] |
+      select(.run_number < $n and .head_branch == "demo/sales-crm" and .path == ".github/workflows/zerops-stage.yml"
+        and .head_repository.id == .repository.id and (.event == "push" or .event == "workflow_dispatch")
+        and .status == "completed" and .conclusion == "success") | [.id, .run_attempt] | @tsv' "$work/page.json")
+    if [[ -s "$work/base-id" ]] || ((offset == total || inspected >= 10 || page >= 20)); then break; fi
     page=$((page + 1))
     suffix="&page=$page"
   done
@@ -79,7 +94,9 @@ case "$mode" in
       empty
       exit $?
     fi
-    jq -sc '.' "$work/runs.jsonl" >"$work/runs.json" || exit 1
+    verified_id=null
+    if [[ -s "$work/base-id" ]]; then read -r verified_id <"$work/base-id"; fi
+    jq -sc --argjson verified "$verified_id" 'map(. + {verified: (.id == $verified)})' "$work/runs.jsonl" >"$work/runs.json" || exit 1
     ;;
   complete)
     snapshot="${2:?the shared comparison snapshot is required}"
@@ -97,7 +114,7 @@ esac
 jq -c --arg branch "$branch" --arg workflow "$workflow" --argjson number "$GITHUB_RUN_NUMBER" \
   '[.[] | select(.head_branch == $branch and .path == $workflow and .run_number < $number)] | sort_by(-.run_number)' \
   "$work/runs.json" >"$work/earlier.json" || exit 1
-base="$(jq -c 'first(.[] | select(.status == "completed" and .conclusion == "success")) // null' "$work/earlier.json")" || exit 1
+base="$(jq -c 'first(.[] | select(.status == "completed" and .conclusion == "success" and .verified == true)) // null' "$work/earlier.json")" || exit 1
 if [ "$base" = null ]; then
   jq -n --slurpfile runs "$work/runs.json" '{runs: $runs[0], mutations: [], comparison: null}'
   exit $?

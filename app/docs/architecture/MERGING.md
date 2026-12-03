@@ -26,24 +26,68 @@ One merge takes one pinned main commit into one pinned demo commit. It runs in a
    and why, and every main hunk ported by hand. The pre-commit hook lints the merged files and the
    pre-push hook runs the typecheck and the contract check. Both stay on (`lefthook.yml`); a hook
    that fails names a defect of the merge result.
-6. **Candidate.** `git push origin HEAD:refs/heads/candidate/main-merge-<yyyymmdd>`. The push starts
-   Merge Adaptation Check. Start the gates for the same branch:
-   `gh workflow run ultramodern-workspace-gates.yml --ref candidate/main-merge-<yyyymmdd> -f base-ref=demo/sales-crm -f keep=true`.
-   Fix what they report on the candidate and push again until both are green. V5 to V7 say how to
-   fix the preflight findings. An `authorization-catalog-stale` finding is fixed by
-   `pnpm authorization:catalog:artifact` (from `app/`) and committing the result.
-7. **Promote.** `git fetch origin demo/sales-crm`. If demo is still `$D`, push the proven commit:
-   `git push origin HEAD:demo/sales-crm`. If demo moved, merge its new tip into the candidate with
-   `git merge origin/demo/sales-crm` (a merge, so the proven merge commit stays in the history). When
-   that merge is clean and brings no file the main side changed, push to demo; the trunk's own gates
-   cover it. Otherwise push the candidate and wait for Merge Adaptation Check again.
-8. **Done.** The Zerops Stage Deploy run of that push is green and
-   `git merge-base --is-ancestor $M origin/demo/sales-crm` succeeds. Then delete the candidate:
-   `git push origin --delete candidate/main-merge-<yyyymmdd>`.
+6. **Candidate.** From the clean committed checkout at the repository root, run
+   `bash app/scripts/merge/candidate.sh prove candidate/main-merge-<yyyymmdd>`.
+   This pushes the batch and requests adaptation against pinned demo plus **full** exact-head gates
+   (`force-ci-full=true`). It never deploys. Fix findings, commit, and run `prove` again. V5 to V7
+   govern preflight repairs. Fix `authorization-catalog-stale` with
+   `pnpm authorization:catalog:artifact` (from `app/`) and commit the result.
+7. **Ready.** Run `bash app/scripts/merge/candidate.sh ready candidate/main-merge-<yyyymmdd>`.
+   It verifies the newest adaptation result and report against current candidate/demo pins and
+   requires full exact-head CI proof. A failed, pending, narrowed-only or stale proof is not ready.
+   If demo moved, merge its new pinned tip, resolve it and obtain **both proofs again**, even for a
+   clean merge. There is no trunk-CI shortcut for a new SHA.
+8. **Promote explicitly, only when authorized.** Run
+   `bash app/scripts/merge/candidate.sh promote candidate/main-merge-<yyyymmdd>`.
+   It repeats readiness checks and conditionally updates demo only if its pinned base is unchanged.
+   The candidate must descend from that base. An exact expected-old-SHA lease atomically refuses
+   any concurrent base update; the ancestry precondition forbids rewriting history. The lease is
+   not a bypass of branch protection.
+   Branch protection and the update freeze remain authoritative. Do not bypass them or enable a
+   disabled stage workflow. While frozen, the terminal state is **proven, promotion blocked**, not deployed.
+9. **Delivery is separate.** After separately authorized activation, inspect the delivery result and
+   its runtime verification; workflow success alone is not business acceptance. Keep the candidate
+   until delivery is verified and `git merge-base --is-ancestor $M origin/demo/sales-crm` succeeds.
+   Only then delete it with `git push origin --delete candidate/main-merge-<yyyymmdd>`.
+
+One pinned main tip batches every merged PR it contains. Select the batch before promotion; do not
+cancel a running deployment to replace it. The serial stage lane finishes its uploads before another
+run may mutate stage. Artifact-transfer retries stay within the same run and never consume partial
+outputs. Account egress exhaustion can persist beyond retries and requires operator attention; it is
+not a product-test failure. The reliability change on demo must also be ported through a normal main
+PR to repair main's workflow; a demo-only change cannot change main execution.
 
 A main pull request that changes a file demo also carries says in its description what the next merge
 does with it. When that rule is the same for every later merge, it becomes a row below in the same
 push that lands the merge.
+
+## Developer recovery
+
+The same `prove`, `ready`, and explicit `promote` commands apply to an ordinary demo-owned repair
+that already descends from demo: a main merge is not required for every candidate. Use a unique
+`candidate/<slug>-<sha12>` name. A batch contains all selected commits, not one deployment per PR.
+
+| Result                             | Next action                                                                                                                                           |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Checks running                     | Keep the candidate unchanged; `prove` avoids duplicating an active gates dispatch.                                                                    |
+| Full proof absent or narrowed only | Run `prove`; it requests `force-ci-full=true`. Never substitute a green scoped run.                                                                   |
+| Newer CI failed/cancelled          | Repair the defect and obtain a new full success; older green proof cannot authorize delivery.                                                         |
+| Adaptation failed                  | Read the adaptation artifact, apply V5–V7, commit, and prove the new SHA.                                                                             |
+| Demo moved                         | Merge its new pinned tip, resolve and prove again. Never push a newly merged SHA on old proof.                                                        |
+| GitHub artifact 503/egress limit   | Bounded retries preserve run identity and discard partial output. If exhausted, address storage/egress and rerun CI; no product verdict was produced. |
+| Proven, promotion blocked          | Leave the candidate. An owner must separately resolve the freeze; never edit rulesets as recovery.                                                    |
+| Stage workflow disabled            | Leave it disabled. Proof and promotion are not authorization to activate delivery.                                                                    |
+| Delivery failed after uploads      | Do not blindly roll back or cancel uploads. The next plan carries unverified mutations forward; inspect the failed service and verification output.   |
+
+`ready` reports the exact candidate/demo pins, proving run links, effective update restriction and stage
+workflow state. It does not claim delivery. Blocking service verification establishes service acceptance;
+OAuth, warm-up, checkout and release identity remain separate evidence, not implied by workflow colour.
+
+Before the first activation, an authorized operator must capture redacted live service-version responses
+for all four services and confirm the admission parser's `userData.appVersionName` contract. An absent
+or non-commit version blocks delivery; do not restore fail-open behavior to get past it. Legacy green
+runs without affirmative service verification are not bases. History inspects at most ten successful
+candidates and twenty run-list pages, then safely selects a full release if no verified base was found.
 
 ## Standing verdicts
 

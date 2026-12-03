@@ -49,8 +49,11 @@ const jobs = (markerConclusion: string | null) => ({
 const fakeGh = `#!/usr/bin/env bash
 set -euo pipefail
 [ "$1" = api ] || exit 9
-route="$2"
-shift 2
+shift
+if [ "\${1:-}" = --paginate ]; then shift; fi
+route="$1"
+echo "API_CALL:$route" >&2
+shift
 filter='.'
 if [ "\${1:-}" = --jq ]; then filter="$2"; fi
 name="$(printf '%s' "$route" | tr -c 'A-Za-z0-9' '_')"
@@ -219,6 +222,14 @@ const runHistory = (
     yield* fs.chmod(path.join(bin, 'gh'), 0o700);
     yield* fs.writeFileString(path.join(bin, 'jq'), fakeJq);
     yield* fs.chmod(path.join(bin, 'jq'), 0o700);
+    // Existing green-delivery fixtures model actual service acceptance, not
+    // warning-only workflow success. Individual tests may override this route.
+    yield* fs.writeFileString(
+      path.join(data, `${fixtureName('repos/owner/repo/actions/runs/10/attempts/1/jobs?per_page=100')}.json`),
+      JSON.stringify({
+        jobs: [{ steps: [{ conclusion: 'success', name: 'Record verified stage services', status: 'completed' }] }],
+      }),
+    );
     for (const [route, body] of Object.entries(fixtures)) {
       yield* fs.writeFileString(path.join(data, `${fixtureName(route)}.json`), body);
     }
@@ -307,6 +318,39 @@ it.effect('reads the newest green run as the base, every later run that changed 
         { mutated: false, runId: 12, services: null },
       ],
     });
+  }),
+);
+
+it.effect('does not use a successful run without affirmative latest-attempt verification as a base', () =>
+  Effect.gen(function* noAffirmativeVerification() {
+    const history = yield* readHistory({
+      'repos/owner/repo/actions/runs/10/attempts/1/jobs?per_page=100': JSON.stringify({ jobs: [{ steps: [] }] }),
+      [RUNS]: greenPage,
+    });
+    expect(history).toMatchObject({ comparison: null, mutations: [], runs: [{ id: 10, verified: false }] });
+  }),
+);
+
+it.effect('stops at a verified base on page one even when irrelevant old pages are unavailable', () =>
+  Effect.gen(function* verifiedFirstPage() {
+    const older = Array.from({ length: 49 }, (_, index) => run(100 + index, 9, 'failure'));
+    const history = yield* readHistory({
+      [COMPARE]: JSON.stringify({ files: [], status: 'ahead' }),
+      [RUNS]: runPage([run(10, 10, 'success'), ...older], 1000),
+    });
+    expect(history).toMatchObject({ comparison: { base: BASE }, mutations: [] });
+  }),
+);
+
+it.effect('bounds legacy green-run verification lookups and falls back to full release without a base', () =>
+  Effect.gen(function* boundedBootstrap() {
+    const legacy = Array.from({ length: 50 }, (_, index) => run(100 + index, 10, 'success'));
+    const result = yield* runHistory({ [RUNS]: runPage(legacy, 982) }, {}, `bash ${HISTORY} comparison`);
+    expect(result.status).toBe(0);
+    const history = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))(result.stdout);
+    expect(history).toMatchObject({ comparison: null, mutations: [] });
+    expect(result.stderr.match(/API_CALL:.*\/attempts\//gu)).toHaveLength(10);
+    expect(result.stderr.match(/API_CALL:.*\/workflows\//gu)).toHaveLength(1);
   }),
 );
 
@@ -482,7 +526,7 @@ const planWith = (history: Schema.Json) =>
     );
     return { outputs: yield* fs.readFileString(path.join(directory, 'outputs')), plan };
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
-const greenBase = { mutations: [], runs: [run(10, 10, 'success')] };
+const greenBase = { mutations: [], runs: [{ ...run(10, 10, 'success'), verified: true }] };
 const changing = (changedPaths: readonly string[]) => ({
   ...greenBase,
   comparison: { ancestor: true, base: BASE, changedPaths, truncated: false },

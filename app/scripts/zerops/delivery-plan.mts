@@ -61,6 +61,7 @@ export interface PriorRun {
   readonly run_attempt: number;
   readonly run_number: number;
   readonly status: string;
+  readonly verified?: boolean;
 }
 /**
  * What an earlier run that ended without success did to stage, read from GitHub (scripts/zerops/read-delivery-history.sh):
@@ -205,13 +206,15 @@ const earlierRuns = (runs: readonly PriorRun[], runNumber: number) =>
     runs.filter((run) => run.head_branch === STAGE_BRANCH && run.path === STAGE_WORKFLOW && run.run_number < runNumber),
   );
 /**
- * The verified base: the newest earlier run that ended in success. A green run deployed and verified every service its
- * plan selected, and its plan held every service an earlier unverified run had changed, so stage was verified at its
- * commit. Null when no such run is in the history read.
+ * The verified base requires affirmative four-service verification in a successful run's latest attempt.
+ * Workflow success alone (including no-op, superseded and legacy warning-only runs) is not verification.
+ * This establishes service acceptance, not browser/OAuth/checkout journey acceptance. Null without evidence.
  */
 export const previousVerifiedBase = (runs: readonly PriorRun[], runNumber: number): PriorRun | null =>
-  earlierRuns(runs, runNumber).find((run) => run.status === 'completed' && run.conclusion === 'success') ?? null;
-/** The runs after the base, newest first: each ended without success, or has not ended. */
+  earlierRuns(runs, runNumber).find(
+    (run) => run.status === 'completed' && run.conclusion === 'success' && run.verified === true,
+  ) ?? null;
+/** The runs after the base, newest first, including green runs without affirmative verification. */
 export const runsSinceBase = (runs: readonly PriorRun[], runNumber: number, base: PriorRun) =>
   earlierRuns(runs, runNumber).filter((run) => run.run_number > base.run_number);
 

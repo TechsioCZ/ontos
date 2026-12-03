@@ -10,15 +10,15 @@ import { MUTATION_MARKER } from '../zerops/delivery-plan.mts';
 import { collectToolingProcess } from './tooling-process-fixture.mts';
 
 // Hotfix delivery (6c6620eafb, 5b13f3af9b, 0fcf2ae30d): the stage delivery installs no browsers and runs no warm-up,
-// MCP OAuth or N1 checkout proof; it checks that every public origin answers. Every built run delivers, superseded or
-// not, and skips only when stage already runs a newer commit. The tests of the removed browser setup, proof steps and
+// MCP OAuth or N1 checkout proof; it now verifies all four services with blocking probes. Every built run enters the
+// serial lane, and all selected deployed versions are checked before mutation. The removed browser setup and
 // stale-head refusal went with them; stage-proofs.sh itself stays, and its own contract below still holds.
 const PROOFS_SCRIPT = path.resolve(import.meta.dirname, '../zerops/stage-proofs.sh');
 const OAUTH_SIGNAL = 'oauth-started';
 const CHECKOUT_SIGNAL = 'checkout-started';
 const SERVICE_SIGNAL = 'service-started';
 const PACKAGED_BUILD_FLAG = '--expect-build-id=-packaged-build';
-const ORIGINS_CHECK = 'Check that the stage origins answer';
+const ORIGINS_CHECK = 'Verify every stage service';
 const DELIVER_STAGE = './.github/actions/deliver-stage';
 const SKIP_NEWER = 'Skip when stage already runs a newer commit';
 const SUPERSEDED = 'End here when a newer push superseded this run';
@@ -66,6 +66,12 @@ it.effect('checks every origin after every wait, unconditionally, in the one del
     expect(jobs.deliver.steps.some((step) => step.uses === DELIVER_STAGE)).toBe(false);
     expect(jobs.deliver.steps.some((step) => step.name === MUTATION_MARKER)).toBe(false);
     expect(jobs.deliver_app.steps.some((step) => step.uses === DELIVER_STAGE)).toBe(true);
+    const marker = jobs.deliver_app.steps.find((step) => step.name === 'Record verified stage services');
+    expect(marker?.if).toBe("steps.head.outputs.current == 'true' && steps.delivery.outcome == 'success'");
+    expect(jobs.deliver_app.steps.find((step) => step.uses === DELIVER_STAGE)?.id).toBe('delivery');
+    expect(jobs.deliver_app.steps.findIndex((step) => step.name === 'Record verified stage services')).toBeGreaterThan(
+      jobs.deliver_app.steps.findIndex((step) => step.uses === DELIVER_STAGE),
+    );
     const steps = yield* readDelivery;
     const index = (name: string) => steps.findIndex((step) => step.name === name);
     const waitApp = index('Wait for the app deployment');
@@ -82,56 +88,41 @@ it.effect('checks every origin after every wait, unconditionally, in the one del
 );
 
 const fakeCurl = `#!/usr/bin/env bash
-url="\${!#}"
-printf '%s\\n' "$url" >>"$CALLS"
-case "$url" in
-  *ontos-stage-shop*) printf '%s' "\${SHOP_CODE:-200}" ;;
-  *) printf '200' ;;
-esac
+service="\${!#}"
+printf '%s\\n' "$service" >>"$CALLS"
+if [[ "$service" == shop && "$SHOP_CODE" != 200 ]]; then exit 1; fi
 `;
 
-it.effect(
-  'requests every public origin under strict Bash and warns, without failing, on one that does not answer',
-  () =>
-    Effect.gen(function* originsAnswer() {
-      const fs = yield* FileSystem.FileSystem;
-      const command = (yield* readDelivery).find((step) => step.name === ORIGINS_CHECK)?.run;
-      if (command === undefined) {
-        return yield* Effect.die('The delivery must check the stage origins');
-      }
-      for (const shop of ['200', '503']) {
-        const directory = yield* fs.makeTempDirectoryScoped();
-        yield* fs.writeFileString(path.join(directory, 'curl'), fakeCurl);
-        yield* fs.chmod(path.join(directory, 'curl'), 0o700);
-        const calls = path.join(directory, 'calls');
-        const result = yield* collectToolingProcess(
-          ChildProcess.make('bash', ['-e', '-u', '-o', 'pipefail', '-c', command], {
-            env: {
-              CALLS: calls,
-              PATH: `${directory}:${yield* Config.String('PATH')}`,
-              SHOP_CODE: shop,
-              STAGE_N1_URL: 'https://ontos-stage-n1.example.test',
-              STAGE_SHELL_URL: 'https://ontos-stage.example.test',
-              STAGE_SHOP_URL: 'https://ontos-stage-shop.example.test',
-              STAGE_STOREFRONT_URL: 'https://ontos-stage-akros.example.test',
-            },
-          }),
-        );
-        expect(result.status, result.stderr).toBe(0);
-        expect((yield* fs.readFileString(calls)).trim().split('\n')).toEqual([
-          'https://ontos-stage.example.test',
-          'https://ontos-stage-akros.example.test',
-          'https://ontos-stage-shop.example.test',
-          'https://ontos-stage-n1.example.test',
-        ]);
-        if (shop === '503') {
-          expect(result.stdout).toContain('::warning::https://ontos-stage-shop.example.test answered 503');
-        } else {
-          expect(result.stdout).not.toContain('::warning::');
-        }
-      }
-      return yield* Effect.void;
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+it.effect('verifies every service including kept services and fails when one verification fails', () =>
+  Effect.gen(function* originsAnswer() {
+    const fs = yield* FileSystem.FileSystem;
+    const command = (yield* readDelivery).find((step) => step.name === ORIGINS_CHECK)?.run;
+    if (command === undefined) {
+      return yield* Effect.die('The delivery must check the stage origins');
+    }
+    for (const shop of ['200', '503']) {
+      const directory = yield* fs.makeTempDirectoryScoped();
+      yield* fs.writeFileString(path.join(directory, 'mise'), fakeCurl);
+      yield* fs.chmod(path.join(directory, 'mise'), 0o700);
+      const calls = path.join(directory, 'calls');
+      const result = yield* collectToolingProcess(
+        ChildProcess.make('bash', ['-e', '-u', '-o', 'pipefail', '-c', command], {
+          env: {
+            CALLS: calls,
+            PATH: `${directory}:${yield* Config.String('PATH')}`,
+            SHOP_CODE: shop,
+            STAGE_N1_URL: 'https://ontos-stage-n1.example.test',
+            STAGE_SHELL_URL: 'https://ontos-stage.example.test',
+            STAGE_SHOP_URL: 'https://ontos-stage-shop.example.test',
+            STAGE_STOREFRONT_URL: 'https://ontos-stage-akros.example.test',
+          },
+        }),
+      );
+      expect(result.status, result.stderr).toBe(shop === '200' ? 0 : 1);
+      expect((yield* fs.readFileString(calls)).trim().split('\n')).toEqual(['app', 'storefront', 'shop', 'n1']);
+    }
+    return yield* Effect.void;
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 const HEAD = 'a'.repeat(40);
@@ -155,7 +146,7 @@ esac
 for (const scenario of [
   { current: true, deployed: HEAD, name: 'stage runs this commit', planned: 'app' },
   { current: true, deployed: OLDER, name: 'stage runs an older commit', planned: 'app' },
-  { current: true, deployed: 'unreadable', name: 'the service cannot be read', planned: 'app' },
+  { current: false, deployed: 'unreadable', name: 'the service cannot be read', planned: 'app' },
   { current: false, deployed: NEWER, name: 'stage runs a newer commit', planned: 'app' },
   { current: false, deployed: NEWER, name: 'the first planned storefront runs a newer commit', planned: 'storefront' },
 ]) {
@@ -185,6 +176,7 @@ for (const scenario of [
       yield* fs.writeFileString(output, '');
       const result = yield* collectToolingProcess(
         ChildProcess.make('/bin/bash', ['-e', '-o', 'pipefail', '-c', skip.run], {
+          cwd: repository,
           env: {
             CALLS: path.join(directory, 'calls'),
             DEPLOYED: scenario.deployed,
@@ -195,15 +187,19 @@ for (const scenario of [
             OLDER,
             PATH: `${directory}:${yield* Config.String('PATH')}`,
             PLANNED: `app:app-id:${String(scenario.planned === 'app')} storefront:storefront-id:true shop:shop-id:true n1:n1-id:false`,
+            ZEROPS_TOKEN: 'fixture',
           },
         }),
       );
-      expect(result.status, result.stderr).toBe(0);
+      expect(result.status, result.stderr).toBe(scenario.deployed === 'unreadable' ? 1 : 0);
       expect((yield* fs.readFileString(output)).includes('current=true')).toBe(scenario.current);
-      // Only the first planned service decides.
-      expect((yield* fs.readFileString(path.join(directory, 'calls'))).trim().split('\n')).toEqual([
-        `https://api.app-prg1.zerops.io/api/rest/public/service-stack/${scenario.planned}-id`,
-      ]);
+      let checked = scenario.planned === 'app' ? ['app', 'storefront', 'shop'] : ['storefront', 'shop'];
+      if (scenario.deployed === 'unreadable') {
+        checked = [scenario.planned];
+      }
+      expect((yield* fs.readFileString(path.join(directory, 'calls'))).trim().split('\n')).toEqual(
+        checked.map((service) => `https://api.app-prg1.zerops.io/api/rest/public/service-stack/${service}-id`),
+      );
       return yield* Effect.void;
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );

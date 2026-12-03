@@ -28,6 +28,7 @@ const PriorRunSchema = Schema.Struct({
   run_attempt: Schema.Number,
   run_number: Schema.Number,
   status: Schema.String,
+  verified: Schema.optionalKey(Schema.Boolean),
 });
 const Service = Schema.Literals(SERVICES);
 /**

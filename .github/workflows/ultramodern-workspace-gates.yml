@@ -971,7 +971,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'node-units-*' --dir "$RUNNER_TEMP/native-composition-units"
+          bash scripts/ci/download-run-artifacts.sh 'node-units-*' "$RUNNER_TEMP/native-composition-units"
           bash scripts/unpack-unit-build-outputs.sh "$RUNNER_TEMP/native-composition-units" .output
 
       - name: Pull integration service images
@@ -1065,7 +1065,7 @@ jobs:
           ONTOS_CI_ISOLATED_WORKERS: '2'
           INTEGRATION_DATABASE_ARCHIVE: ${{ runner.temp }}/integration-database
         run: |
-          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name integration-database --dir "$INTEGRATION_DATABASE_ARCHIVE"
+          bash scripts/ci/download-run-artifacts.sh integration-database "$INTEGRATION_DATABASE_ARCHIVE" --name
           bash scripts/ci/restore-integration-workers.sh
 
       - name: Start fresh PostgreSQL and SpiceDB services
