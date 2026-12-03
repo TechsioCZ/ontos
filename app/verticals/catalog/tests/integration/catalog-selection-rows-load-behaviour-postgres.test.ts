@@ -11,6 +11,7 @@ import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/tes
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { PgClient } from '@effect/sql-pg';
 import { Context, DateTime, Deferred, Effect, Fiber, Layer, Redacted } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 import type { CatalogSelection } from '@app/catalog-selection-contracts/catalog-selection';
@@ -71,8 +72,16 @@ const withReadyProducts = Effect.fn('CatalogLoadBehaviour.withReadyProducts')(fu
     PgClient.PgClient,
   );
   const owner = <Value, Failure>(
-    operation: (transaction: ScopedTransactionExecutor, scope: OperationalScope) => Effect.Effect<Value, Failure>,
-  ) => fixture.prepareOwner(operation).pipe(Effect.provideContext(accessContext));
+    operation: (
+      transaction: ScopedTransactionExecutor,
+      scope: OperationalScope,
+    ) => Effect.Effect<Value, Failure, SecureRandom.SecureRandom>,
+  ) =>
+    fixture
+      .prepareOwner((transaction, scope) =>
+        operation(transaction, scope).pipe(Effect.provide(retiredSiblingTestServices)),
+      )
+      .pipe(Effect.provideContext(accessContext));
   return { admin, owner, produced };
 });
 
@@ -111,12 +120,20 @@ const lockedRows = Effect.fn('CatalogLoadBehaviour.lockedRows')(function* locked
   return locked;
 });
 
+const lockedRowsOfAll = (admin: PgClient.PgClient, selections: readonly CatalogSelection[]) =>
+  Effect.all(
+    selections.map(({ productRef }) =>
+      lockedRows(admin, { productId: productRef.resourceId, tenantId: productRef.tenantId }),
+    ),
+  );
+
 it.live(
   'locks for several selections of one call what each of them locks when assessed alone',
   () =>
     Effect.gen(function* locksOfSeveralSelections() {
       const { admin, owner, produced } = yield* withReadyProducts(3);
       const selections = produced.map(({ selected }) => selected);
+      const allValid = selections.map(() => 'VALID');
       const locksOf = (loadedInSets: boolean) =>
         owner((transaction, scope) =>
           Effect.gen(function* assessAll() {
@@ -124,10 +141,8 @@ it.live(
               ? catalogSelectionEvidenceForScope(transaction, scope)
               : catalogSelectionEvidenceFromCurrentReader(catalogSelectionCurrentBasisForScope(transaction, scope));
             const answers = yield* evidence.assessMany(requestsOf(selections));
-            expect(answers.map(statusOf)).toStrictEqual(selections.map(() => 'VALID'));
-            return yield* Effect.forEach(selections, ({ productRef }) =>
-              lockedRows(admin, { productId: productRef.resourceId, tenantId: productRef.tenantId }),
-            );
+            expect(answers.map(statusOf)).toStrictEqual(allValid);
+            return yield* lockedRowsOfAll(admin, selections);
           }),
         );
       // Several selections load their rows and take their locks together, in identity order; the rows locked for
@@ -181,15 +196,15 @@ it.live(
     Effect.gen(function* waitsForHeldVariant() {
       const { admin, owner, produced } = yield* withReadyProducts(1);
       const selected = produced[0]?.selected ?? (yield* Effect.die('The fixture needs one Product'));
-      const held = yield* Deferred.make<void>();
-      const release = yield* Deferred.make<void>();
+      const held = yield* Deferred.make<boolean>();
+      const release = yield* Deferred.make<boolean>();
       const staffWrite = yield* Effect.forkScoped(
         admin.withTransaction(
           Effect.gen(function* holdVariant() {
             yield* admin.unsafe(
               `select 1 from catalog.product_variants where variant_id = '${selected.variantRef.resourceId}' for update`,
             );
-            yield* Deferred.succeed(held, undefined);
+            yield* Deferred.succeed(held, true);
             yield* Deferred.await(release);
           }),
         ),
@@ -203,7 +218,7 @@ it.live(
       yield* Effect.sleep('2 seconds');
       // Neither answered nor failed: it waits, as every Catalog caller other than the customer reads does.
       expect(assessment.pollUnsafe()).toBeUndefined();
-      yield* Deferred.succeed(release, undefined);
+      yield* Deferred.succeed(release, true);
       yield* Fiber.join(staffWrite);
       expect((yield* Fiber.join(assessment)).map(statusOf)).toStrictEqual(['VALID']);
     }).pipe(Effect.scoped, Effect.provide(retiredSiblingTestServices)),

@@ -129,6 +129,46 @@ limits are **per instance**: N instances together admit N times a limit that say
   (`…/commerce-customer-context-api`) where the edge asks which customer session a presented cookie
   proves. Never taken from a request. Zerops generates it; without it every customer route answers 503.
 
+## Sizing the limits
+
+Every limit above ships as a local placeholder. On 2 December 2026 the relative cost of the routes was measured on a
+developer laptop (method, commands and all numbers in
+[RD-10](../../app/docs/evidence/1412/deployment-and-core-contracts.md#measured-on-a-laptop-2-december-2026-relative-cost-only)).
+**These are measurements of relative cost, not production capacity and not an SLA.** The first deployment's operator
+still owns the thresholds (RD-10 stays blocked on that deployment) and reruns the harness against its own stack. What
+the laptop gives them:
+
+- **Cost per route.** Uncontended, one request took about 840 ms (anonymous Product list, typical shop), 710 ms
+  (detail), 360 ms (`context.read`), 290 ms (address add with `Idempotency-Key`) and 39 ms (token endpoint). A list of
+  a shop that hides 110 of 120 Products took 3.3 s. Assortment (about 430 ms a call) and Customer Context (100 to 200
+  ms) are the dearest owner calls; every other call took 40 to 60 ms.
+- **The knee.** Every route reached its ceiling at about three requests in flight; more in flight only raised the
+  latency in proportion (the list answered in 9.6 s at 32 in flight). Set `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT` to
+  two to three times the knee you measure, not to a number that merely looks generous; the laptop's suggestion is 8, the
+  shipped default is 32.
+- **Rate.** `ONTOS_STOREFRONT_REQUEST_RATE_PER_CLIENT` should be about 1.5 times the highest per-second ceiling of any
+  route (laptop: 10.5 per second, so 80 per 5 s; the shipped 300 per 5 s never bound). The in-flight limit is the one
+  that protects the owners.
+- **Deadlines.** `deadlineMillis` of a route should be at least twice its p99 at the in-flight limit you chose (laptop
+  at 8 in flight: list 2.8 s, detail 2.2 s, context and address change 1.1 s). The shipped 10 s is generous, not unsafe.
+  A scan-heavy list (110 hidden of 120) took 12.8 s at 8 in flight, so such a shop gets shorter pages, not errors.
+- **Bodies.** The largest change body the contracts allow (an address with six 300-character fields written as `\u`
+  escapes) is about 11 KB: keep `maxBodyBytes` at 16384. A token request is under 100 bytes; 512 suffices for
+  `ONTOS_STOREFRONT_TOKEN_LIMITS.maxBodyBytes`.
+- **Token limits.** The token endpoint served 52 requests per second at saturation (3100 per 60 s) and a token lives
+  300 s. `requestsTotal` should stay under half of the ceiling you measure for the window; 600 per 60 s does on the
+  laptop.
+- **PostgreSQL connections: size them first.** The owners' pools grew to 105 connections at 32 Product lists in flight
+  (about 20 idle plus 2.6 per request in flight) and did not shrink: with the default `max_connections` of 100 the
+  shipped in-flight limit made lists answer 503 `ASSORTMENT_VERIFICATION_UNAVAILABLE`, `PRODUCT_DATA_UNAVAILABLE` or
+  `AUTHORIZATION_UNAVAILABLE`, and later cheap reads too. Provision `max_connections` for about 20 + 2.6 × (in-flight
+  limit × clients × edge instances), plus the other applications on the server.
+- **Staff writes on Variants.** The anonymous reads take shared locks on a Product's Variants with `NOWAIT`. While a
+  staff write holds a Variant row of a visible Product the lists that meet it answer 503 `PRODUCT_DATA_UNAVAILABLE`
+  (23 % of lists at 8 in flight for a write that commits at once, 85 % for one that holds the row 150 ms), and the write
+  waits for the lists' shared locks (p99 from 10 ms to 0.1 to 1.8 s at 8 to 32 lists in flight). Schedule bulk Variant
+  writes away from storefront peaks, or lower the in-flight limit while they run.
+
 ## Anonymous Product routes
 
 `GET /storefront/v1/products` and `/products/{productId}` need, besides the edge values above:

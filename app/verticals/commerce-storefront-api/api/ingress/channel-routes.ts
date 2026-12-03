@@ -230,8 +230,17 @@ export const ChannelRouteLimitsSchema = Schema.Record(Schema.Literals(channelRou
   ),
 );
 
+/**
+ * One entry of the deployment document as written: an object of scalars, not yet the limit of its route. A member that
+ * is not a scalar fails the whole document; a missing or unusable entry fails only its own route (`decodeRouteLimit`).
+ */
+const RouteLimitEntrySchema = Schema.Record(
+  Schema.String,
+  Schema.Union([Schema.String, Schema.Number, Schema.Boolean, Schema.Null]),
+);
+
 const routeLimitsDocument = Config.schema(
-  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
+  Schema.fromJsonString(Schema.Record(Schema.String, RouteLimitEntrySchema)),
   'ONTOS_STOREFRONT_ROUTE_LIMITS',
 );
 
