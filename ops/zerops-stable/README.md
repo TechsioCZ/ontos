@@ -1,20 +1,20 @@
-# Deploy the stable sales environment
+# Zerops sales deployment tooling (legacy `stable` names)
 
-Run builds and deployments through [Zerops Stable Release](https://github.com/TechsioCZ/ontos/actions/workflows/zerops-stable.yml).
-No separate release machine or fixed-IP runner is needed.
-Stable uses immutable tags from `demo/sales-crm`. It has its own Zerops project, database, identities, and secrets.
+The live role reversal is complete and API-verified: **OntOS - STABLE** is project `t1ljmn3DRDafgi8AuPvhdQ` at `https://ontos-stage.web-revolution.cz`; preserve its current runtime. **OntOS - DEV** is project `TMULOfPyTFWAKabzFcvANQ` at `https://ontos.web-revolution.cz`.
+See [Environment roles](ENVIRONMENT-ROLES.md) for the delivery decision and activation checks. This directory, `sales-stable` secrets and release tags retain legacy names; they do not identify the preserved stable project.
 
-## Deploy a release
+## Delivery transition — activation not yet verified
 
-1. Open **Zerops Stable Release** and select **Run workflow** on `demo/sales-crm`.
-2. Set `ref` to `demo/sales-crm`, a published demo commit, or an existing `sales-stable/YYYY-MM-DD[-N]` tag.
-3. Set `mode` to `deploy`.
-4. Read the pin, build, install, and verification results in the run.
+- DEV must deploy automatically on every `demo/sales-crm` push. The pending, untracked `zerops-dev.yml` reuses the existing DEV config and secrets in GitHub environment `sales-stable`.
+- The user explicitly authorizes removing the demo branch update freeze now. Agents handle merges; no new candidate/promotion orchestration is required. Authorization is not proof the freeze has been removed.
+- `zerops-stage.yml` must become dispatch-only delivery for preserved STABLE, without its historical demo push trigger.
+- Retire or clearly relabel the old `zerops-stable.yml` manual dispatch: it targets DEV despite its name. Do not use it as the preserved stable release path.
 
-The workflow creates an annotated release tag when the selected commit has none.
-It never moves an existing tag. Later demo pushes do not update stable.
-Use `mode=build` to build packages without installing them.
-Use `mode=verify` with an existing release tag to check the running versions and public addresses without installing anything.
+Do not claim activation until the effective workflow settings and a push deployment into DEV are verified, including pushed SHA, public responses and unchanged STABLE revision/services. No separate release machine or fixed-IP runner is needed.
+
+## Existing DEV release machinery
+
+The pending dev workflow uses immutable `sales-stable/YYYY-MM-DD[-N]` tags from `demo/sales-crm`; existing tags never move. Its push path selects deployment automatically. Its manual interface accepts `ref` and `mode=build|deploy|verify`; `verify` requires an existing release tag and checks versions/public addresses without installing. These describe the local implementation, not evidence of activation.
 
 The first deployment initializes database roles and SpiceDB over the project VPN on the hosted runner.
 It installs the app, routes its public address, creates the configured accounts and storefront identities, and then installs the three fronts.
@@ -29,15 +29,15 @@ A successful HTTP/version check proves availability and release identity, not ch
 
 ## Configured project and accounts
 
-The approved project is **OntOS stable**, ID `TMULOfPyTFWAKabzFcvANQ`, in BDA Platform.
-These are the configured addresses and accounts. DNS is configured; check the deployment run for installation status.
+The existing config targets **OntOS - DEV**, ID `TMULOfPyTFWAKabzFcvANQ`, in BDA Platform, not preserved STABLE.
+These are its configured addresses and accounts; check a verified deployment run for installation status.
 
-| Purpose | Address | Account |
-| --- | --- | --- |
-| Staff Shell | https://ontos.web-revolution.cz | `admin@ontos.web-revolution.cz`, `sales@ontos.web-revolution.cz` |
-| Akros storefront | https://ontos-akros.web-revolution.cz | `akros@ontos.web-revolution.cz` in the staff Shell |
-| ŠroubShop storefront | https://ontos-shop.web-revolution.cz | ŠroubShop staff accounts above |
-| N1 storefront | https://ontos-n1.web-revolution.cz | `n1@ontos.web-revolution.cz` in the staff Shell |
+| Purpose              | Address                               | Account                                                          |
+| -------------------- | ------------------------------------- | ---------------------------------------------------------------- |
+| Staff Shell          | https://ontos.web-revolution.cz       | `admin@ontos.web-revolution.cz`, `sales@ontos.web-revolution.cz` |
+| Akros storefront     | https://ontos-akros.web-revolution.cz | `akros@ontos.web-revolution.cz` in the staff Shell               |
+| ŠroubShop storefront | https://ontos-shop.web-revolution.cz  | ŠroubShop staff accounts above                                   |
+| N1 storefront        | https://ontos-n1.web-revolution.cz    | `n1@ontos.web-revolution.cz` in the staff Shell                  |
 
 The customer-owner accounts above are administrative accounts, not seeded storefront shoppers.
 Company registration numbers are setup placeholders: `STABLE-SROUBSHOP`, `STABLE-AKROS`, and `STABLE-N1`.
@@ -49,11 +49,11 @@ The operator's generated account files are under gitignored `app/.zerops-stable/
 
 The `sales-stable` GitHub environment holds these secrets:
 
-- `STABLE_CONFIG_JSON`: validated schema-version-1 config, including stable project and service IDs, public origins, and non-secret variables.
+- `STABLE_CONFIG_JSON`: validated schema-version-1 config for the existing DEV project and service IDs, public origins, and non-secret variables.
 - `STABLE_BOOTSTRAP_JSON`: the private bootstrap bundle, including database admin URL, service secrets, accounts, module selections, and opted-in synthetic data.
 - `ZEROPS_TOKEN`: deployment access to the project.
-- `CLOUDFLARE_API_TOKEN`: access to the stable zone's DNS.
-- `STAGE_SMTP_PASSWORD`: the existing SMTP transport password. The name is shared with stage; stable has its own sender configuration.
+- `CLOUDFLARE_API_TOKEN`: access to the configured zone's DNS.
+- `STAGE_SMTP_PASSWORD`: legacy-named mail credential input; see the source-backed transport notes below. Its name is not proof of SMTP transport or live delivery.
 
 Set these environment variables:
 
@@ -71,16 +71,21 @@ Secret synchronization refuses changed existing values unless rotation is explic
 Owner-secret JSON merges by owner and key, preserving the authentication secret.
 Issue tenant credentials through the native identity flow; random strings are not credentials.
 Configure customer Symmy access only with the customer's authorized key and target company.
-The demo fixture profile is disabled in stable, so demo customer bootstraps do not run there.
+The existing release configuration disables the demo fixture profile; changing the project's display name does not change that configuration.
+
+## Legacy services and mail: evidence boundaries
+
+Stopped legacy services named `migrator`, `outboxworkerhost` and `cloudflared` are not, by themselves, evidence of a broken current runtime. The [app host source](../../app/scripts/zerops/app-host.mts) runs one-shot migrations at startup and hosts the Outbox Worker as a child process inside `app`. The [historical stage workflow](../../.github/workflows/zerops-stage.yml) describes direct Zerops delivery with Cloudflare providing DNS/WAF/Access rather than a required tunnel. These sources explain why separate legacy services can remain stopped; they do not prove current process health. Do not start or delete them based on names alone.
+
+The [deployment manifest](../../app/zerops.yaml) selects `EMAIL_PROVIDER=cloudflare-api` and maps the legacy `SMTP_PASSWORD` input to `CLOUDFLARE_EMAIL_API_TOKEN`. The [mail transport source](../../app/packages/email-delivery/src/cloudflare-api.ts) uses the Cloudflare Email Service REST API. This is source-backed configuration evidence only: neither stopped `cloudflared`, secret names, nor HTTP/version checks prove live email delivery. That requires an authorized control-inbox journey and receipt evidence; none is asserted here.
 
 ## Backups and recovery
 
-Use the native Zerops PostgreSQL backups for `db18`.
-The project's live database environment reports `BACKUP_PERIOD="51 0 * * *"`.
-Check actual backup completion and restore options in Zerops before a risky database change.
-A schedule alone is not proof that a usable backup exists.
+Use the target project's native Zerops PostgreSQL backups for `db18`.
+A previously reported `BACKUP_PERIOD="51 0 * * *"` is not a fresh live check or proof of a usable backup.
+Confirm the project ID, actual backup completion and restore options in Zerops before a risky database change.
 
-Restore only the stable database, never the demo project.
+Restore only the explicitly authorized target database; never infer the target from legacy `stable` names or touch preserved STABLE during DEV recovery.
 A database restore cannot undo email already sent or writes already made to an external ERP.
 `data.mjs`, `maintenance.mjs`, and the extended journey verifier remain optional diagnostic tools.
 They are not prerequisites for the Actions release and can require additional operator inputs.
@@ -91,16 +96,16 @@ Run local commands from the repository root with the app dependencies installed.
 Do not create another package lockfile for ops.
 Keep private JSON files outside tracked paths or under gitignored `app/.zerops-stable/`.
 
-| Tool | Purpose |
-| --- | --- |
-| `provision.mjs` | Render, create, and resolve an independent project. Paid creation requires explicit approval. |
-| `bootstrap.mjs` | Prepare native account inputs and issue managed storefront keys. |
-| `secrets.mjs` | Generate and synchronize service secrets without accidental rotation. |
-| `initialize.mjs` | Initialize a fresh project's database roles and SpiceDB. |
-| `gha-bootstrap.mjs` | Run the before-app and after-app first-install phases on the Actions runner. |
-| `release.mjs` | Pin and inspect immutable annotated release tags. |
-| `deploy.mjs build --config CONFIG --tag TAG --output DIR` | Build tagged release packages. |
-| `deploy.mjs install --config CONFIG --tag TAG --artifacts DIR [--execute]` | Plan or install tagged packages. |
-| `deploy.mjs verify --config CONFIG --tag TAG` | Check running revisions and public HTTP responses. |
-| `verify.mjs` | Run extended customer, email, ERP, and MCP journeys with a private verification manifest. |
-| `data.mjs`, `maintenance.mjs` | Optional manual export, rehearsal, recovery, and access-control operations. |
+| Tool                                                                       | Purpose                                                                                       |
+| -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `provision.mjs`                                                            | Render, create, and resolve an independent project. Paid creation requires explicit approval. |
+| `bootstrap.mjs`                                                            | Prepare native account inputs and issue managed storefront keys.                              |
+| `secrets.mjs`                                                              | Generate and synchronize service secrets without accidental rotation.                         |
+| `initialize.mjs`                                                           | Initialize a fresh project's database roles and SpiceDB.                                      |
+| `gha-bootstrap.mjs`                                                        | Run the before-app and after-app first-install phases on the Actions runner.                  |
+| `release.mjs`                                                              | Pin and inspect immutable annotated release tags.                                             |
+| `deploy.mjs build --config CONFIG --tag TAG --output DIR`                  | Build tagged release packages.                                                                |
+| `deploy.mjs install --config CONFIG --tag TAG --artifacts DIR [--execute]` | Plan or install tagged packages.                                                              |
+| `deploy.mjs verify --config CONFIG --tag TAG`                              | Check running revisions and public HTTP responses.                                            |
+| `verify.mjs`                                                               | Run extended customer, email, ERP, and MCP journeys with a private verification manifest.     |
+| `data.mjs`, `maintenance.mjs`                                              | Optional manual export, rehearsal, recovery, and access-control operations.                   |

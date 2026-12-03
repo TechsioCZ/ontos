@@ -53,7 +53,7 @@ export async function readActiveVersions(config, { token, fetchImpl = fetch, api
  * What an install of <commit> is, from the live active app versions:
  *   bootstrap-app     no app version was ever active: no migration ran and no customer data exists. Only the app
  *                     deploys, so the live app can issue the storefront keys and seed the accounts.
- *   bootstrap-fronts  the app runs <commit> and no front ever deployed: the fronts deploy, the app is not touched.
+ *   bootstrap-fronts  an app exists but no front ever deployed: issue missing keys, then deploy all workloads app first.
  *   update            anything else: every workload deploys, the app first.
  */
 export function installKind(versions, commit) {
