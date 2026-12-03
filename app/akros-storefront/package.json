@@ -22,7 +22,7 @@
     "test:search-routing": "node tests/browser/search-routing.mjs",
     "test:favorites-routing": "node tests/browser/favorites-routing.mjs",
     "test:account": "node tests/browser/account-profile.mjs",
-    "lint": "pnpm --dir .. exec effect-tsgo --tsrs-lint oxlint --config akros-storefront/.oxlintrc.json --disable-nested-config --react-plugin --jsx-a11y-plugin --nextjs-plugin --vitest-plugin akros-storefront/src akros-storefront/tests",
+    "lint": "pnpm --dir .. exec effect-tsgo oxlint --config oxlint.config.ts --disable-nested-config akros-storefront",
     "format": "oxfmt --write .",
     "format:check": "oxfmt --check .",
     "check": "pnpm run format:check && pnpm run lint && pnpm run typecheck && pnpm run test && pnpm run build",

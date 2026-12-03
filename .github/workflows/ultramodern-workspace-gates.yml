@@ -841,9 +841,9 @@ jobs:
   # Every diagnostic class still runs: formatting, every lint rule including the type-aware ones, and the Shell UI
   # candidate check. Every tracked file is covered only on the whole-tree rows.
   # Whole-tree shard 1 also typechecks and tests the Effect lint rules and runs the
-  # repository policy, as main's lint job does. The policy lints the whole app tree, the storefronts and every script
-  # included, which the hook's lint globs leave out or check with milder rules, and the rule tests lint real storefront
-  # files, so they belong to this row that every plan runs: a scoped plan skips the Typecheck row.
+  # repository policy, as main's lint job does. The hook applies the shared lint config to both storefronts.
+  # The repository policy also checks files outside the hook's lint globs, so it belongs to this row
+  # that every plan runs: a scoped plan skips the Typecheck row.
   format-and-lint:
     name: Format and Lint through the pre-commit hook (${{ matrix.shard }}/3)
     # Lint needs source only; it never holds a runner waiting for build jobs.

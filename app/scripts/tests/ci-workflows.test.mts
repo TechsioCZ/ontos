@@ -1031,8 +1031,6 @@ it('runs every workspace gate check in some workspace-gate entry', () => {
     'pnpm handler-services:check',
     'pnpm module-entrypoints:check',
     'pnpm test:generation',
-    'pnpm --filter ./n1-storefront run lint',
-    'pnpm --filter ./akros-storefront run lint',
   ]) {
     expect(commands).toContain(check);
   }
@@ -2520,6 +2518,9 @@ it('formats and lints every tracked file in exactly one pre-commit hook shard', 
     ];
     const fixturePaths = [
       ...Array.from({ length: shards * 2 + 1 }, (_, index) => `app/source/file-${index}.ts`),
+      ...['akros-storefront', 'n1-storefront'].flatMap((storefront) =>
+        ['src/pages/index.tsx', 'tools/build.mts', 'tests/catalog.test.ts'].map((file) => `app/${storefront}/${file}`),
+      ),
       ...specialPaths,
     ];
     for (const file of fixturePaths) {
