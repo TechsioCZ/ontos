@@ -20,7 +20,7 @@ export const queryCurrentProductTitles = Effect.fn('CommerceSearch.queryCurrentP
   }) {
     const search = yield* Effect.serviceOption(CoreSearchQueryRuntime);
     if (Option.isNone(search)) {
-      return yield* productSearchUnavailable();
+      return yield* productSearchUnavailable(input.scope, 'QueryRuntimeAbsent');
     }
     const tokens = tokenizeLexicalText(input.query);
     const [head, ...tail] = tokens;
@@ -55,7 +55,15 @@ export const queryCurrentProductTitles = Effect.fn('CommerceSearch.queryCurrentP
           })),
         },
       )
-      .pipe(Effect.mapError(productSearchUnavailable));
+      .pipe(
+        Effect.catch((error) =>
+          productSearchUnavailable(
+            input.scope,
+            error.code === 'core_search_projection_invalid' ? 'QueryInvalid' : 'QueryProjectionUnavailable',
+            error,
+          ),
+        ),
+      );
 
     const authorized = new Map(input.titles.map((title) => [representationResourceKey(title.productRef), title]));
     const hits: CommerceSearchProductHit[] = [];
@@ -68,7 +76,7 @@ export const queryCurrentProductTitles = Effect.fn('CommerceSearch.queryCurrentP
         hit.sourceRevision !== String(current.revision) ||
         hit.title !== current.title
       ) {
-        return yield* productSearchUnavailable();
+        return yield* productSearchUnavailable(input.scope, 'QueryHitMismatch');
       }
       authorized.delete(key);
       hits.push({ identity: { kind: 'product', productRef: current.productRef }, title: current.title });

@@ -70,6 +70,7 @@ const governedReadDomainProblemFields = new Set([
 ]);
 const domainProblemSchemaAccepts = Schema.is(GovernedReadDomainProblemSchema);
 
+const UuidReadCorrelationSchema = Schema.String.check(Schema.isUUID());
 const ReadCorrelationIdSchema = transportIdentifier.pipe(Schema.brand('ReadCorrelationId'));
 const isGovernedReadDomainProblem = (value: unknown): boolean =>
   domainProblemSchemaAccepts(value) && Object.keys(value).every((key) => governedReadDomainProblemFields.has(key));
@@ -543,7 +544,18 @@ export function makeGovernedReadHttpHandler<
               HttpServerRequest.HttpServerRequest
             > => {
               if (isReadCoreError(error)) {
-                const failure = failProblem(classifyReadCoreError(error, options.problems));
+                const problem = classifyReadCoreError(error, options.problems);
+                const failure = failProblem(problem);
+                if (
+                  problem.status === 503 &&
+                  principal.authMethod === 'oauth_client' &&
+                  correlationId !== undefined &&
+                  Schema.is(UuidReadCorrelationSchema)(correlationId)
+                ) {
+                  return Effect.logWarning(`storefront-read-failure ${correlationId} ${error._tag}`).pipe(
+                    Effect.andThen(failure),
+                  );
+                }
                 const diagnostic = readCoreErrorDiagnostic(error);
                 return Option.isNone(diagnostic)
                   ? failure

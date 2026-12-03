@@ -12,7 +12,7 @@ import {
 import { STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
-import { DateTime, Effect, Match, Option, Schema } from 'effect';
+import { DateTime, Effect, Match, Option, Predicate, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
 import {
   guestDiscoveryEvidenceType,
@@ -60,6 +60,33 @@ const versionedDigest = (values: readonly (string | number | null)[]) =>
 const denied = () => answer({ outcome: 'DENIED' });
 const unavailable = () => answer({ outcome: 'UNAVAILABLE', retryable: true });
 
+const GuestCorrelationSchema = Schema.String.check(Schema.isUUID());
+const logGuestFailure = (
+  scope: GuestStorefrontDiscoveryContextRunContext['scope'],
+  stage:
+    | 'CccScopeUnavailable'
+    | 'CccRegistryInitialUnavailable'
+    | 'CccMarketEligibleUnavailable'
+    | 'CccMarketPolicyUnavailable'
+    | 'CccMarketResolutionUnavailable'
+    | 'CccRegistryRecheckUnavailable'
+    | 'CccRegistryCallUnavailable'
+    | 'CccRegistryFactUnavailable'
+    | 'CccRegistryFactUnverifiable',
+) =>
+  scope.authMethod === 'oauth_client' && Schema.is(GuestCorrelationSchema)(scope.correlationId)
+    ? Effect.logWarning(`storefront-read-failure ${scope.correlationId} ${stage}`)
+    : Effect.void;
+
+const marketUnavailableStage = (result: MarketBootstrapResolutionResponse) => {
+  if (result.eligibleMarketResponse.outcome === 'MARKET_ELIGIBILITY_UNAVAILABLE') {
+    return 'CccMarketEligibleUnavailable';
+  }
+  return result.policyEvidence.status === 'UNVERIFIABLE'
+    ? 'CccMarketPolicyUnavailable'
+    : 'CccMarketResolutionUnavailable';
+};
+
 const deniedRegistry = { kind: 'DENIED' } as const;
 const unavailableRegistry = { kind: 'UNAVAILABLE' } as const;
 const readCurrentStorefront = Effect.fn('GuestStorefrontDiscoveryContextRead.readCurrentStorefront')(
@@ -79,6 +106,17 @@ const readCurrentStorefront = Effect.fn('GuestStorefrontDiscoveryContextRead.rea
       return deniedRegistry;
     }
     const ownerCall = yield* context.call('currentStorefront', request.value);
+    if (Predicate.isTagged(ownerCall, 'Unavailable')) {
+      yield* logGuestFailure(context.scope, 'CccRegistryCallUnavailable');
+    }
+    if ('value' in ownerCall) {
+      if (ownerCall.value.outcome === 'UNAVAILABLE') {
+        yield* logGuestFailure(context.scope, 'CccRegistryFactUnavailable');
+      }
+      if (ownerCall.value.outcome === 'UNVERIFIABLE') {
+        yield* logGuestFailure(context.scope, 'CccRegistryFactUnverifiable');
+      }
+    }
     return Match.value(ownerCall).pipe(
       Match.tagsExhaustive({
         Forbidden: () => deniedRegistry,
@@ -227,6 +265,7 @@ export const runGuestStorefrontDiscoveryContext = Effect.fn('GuestStorefrontDisc
   const { scope } = context;
   const admission = admitScope(input, scope);
   if (admission.kind === 'UNAVAILABLE') {
+    yield* logGuestFailure(scope, 'CccScopeUnavailable');
     return unavailable();
   }
   if (admission.kind === 'DENIED' || input.channel !== 'B2C') {
@@ -237,7 +276,11 @@ export const runGuestStorefrontDiscoveryContext = Effect.fn('GuestStorefrontDisc
   const evaluatedAt = yield* DateTime.now;
   const storefront = yield* readCurrentStorefront(input, context, evaluatedAt);
   if (storefront.kind !== 'CURRENT') {
-    return storefront.kind === 'DENIED' ? denied() : unavailable();
+    if (storefront.kind === 'DENIED') {
+      return denied();
+    }
+    yield* logGuestFailure(scope, 'CccRegistryInitialUnavailable');
+    return unavailable();
   }
 
   const bootstrap = yield* bootstrapRequest(input, sellerId);
@@ -248,6 +291,7 @@ export const runGuestStorefrontDiscoveryContext = Effect.fn('GuestStorefrontDisc
   // Market receives the public Guest class, never a shopper, service-principal ID or session.
   const { result } = yield* runMarketBootstrapResolution(bootstrap.value, context, evaluatedAt);
   if (result.marketResolution.outcome === 'MARKET_ELIGIBILITY_UNAVAILABLE') {
+    yield* logGuestFailure(scope, marketUnavailableStage(result));
     return unavailable();
   }
   const selected = selectedGuestMarket(input, sellerId, result, evaluatedAt);
@@ -259,7 +303,11 @@ export const runGuestStorefrontDiscoveryContext = Effect.fn('GuestStorefrontDisc
   const checkedAt = yield* DateTime.now;
   const current = yield* readCurrentStorefront(input, context, checkedAt);
   if (current.kind !== 'CURRENT') {
-    return current.kind === 'DENIED' ? denied() : unavailable();
+    if (current.kind === 'DENIED') {
+      return denied();
+    }
+    yield* logGuestFailure(scope, 'CccRegistryRecheckUnavailable');
+    return unavailable();
   }
   if (current.fact.ownerRevision !== storefront.fact.ownerRevision) {
     return denied();

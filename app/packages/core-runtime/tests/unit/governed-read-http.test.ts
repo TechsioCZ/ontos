@@ -557,6 +557,44 @@ it.effect('logs only fixed classifications for internal Core read failures', () 
   }),
 );
 
+it.effect('logs only a correlated static classification for an OAuth 503', () =>
+  Effect.gen(function* oauthUnavailableDiagnostic() {
+    const uuid = '00000000-0000-4000-8000-000000000010';
+    const failingRuntime: ReadRuntimeService = {
+      ...readRuntime,
+      runRead: () => Effect.fail(new ReadHandlerUnavailable({ code: 'read_handler_unavailable', reason: 'PRIVATE' })),
+    };
+    const handler = makeGovernedReadHttpHandler({
+      authenticatePrincipal: () => Effect.succeed({ ...principal, authMethod: 'oauth_client' as const }),
+      problems,
+      registration,
+    });
+    for (const correlation of [uuid, 'untrusted-correlation']) {
+      const entries: string[] = [];
+      const exit = yield* handler({
+        payload: { query: 'PRIVATE' },
+        request: { headers: Headers.fromInput({ 'x-correlation-id': correlation }) },
+      }).pipe(
+        Effect.exit,
+        Effect.provideService(ReadRuntime, failingRuntime),
+        Effect.provideService(HttpServerRequest.HttpServerRequest, requestService),
+        Effect.provide(capturedLoggerLayer(entries)),
+      );
+      expect(Exit.isFailure(exit)).toBe(true);
+      if (Exit.isFailure(exit)) {
+        expect(Cause.squash(exit.cause)).toEqual(problems.unavailable());
+      }
+      if (correlation === uuid) {
+        expect(entries).toHaveLength(1);
+        expect(entries.join('')).toContain(`storefront-read-failure ${uuid} ReadHandlerUnavailable`);
+        expect(entries.join('')).not.toContain('PRIVATE');
+      } else {
+        expect(entries).toEqual([]);
+      }
+    }
+  }),
+);
+
 it.effect('does not add logs for denied or unavailable Core read failures', () =>
   Effect.gen(function* preserveExpectedReadFailures() {
     for (const [failure, expected] of coreFailures) {

@@ -1,7 +1,8 @@
 import type { guestStorefrontDiscoveryContextOperation } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
+import type { OperationalScope } from '@app/core-runtime';
 import { ReadHandlerUnavailable, ReadPermissionDenied, isVerifiedGatewayPrincipalContext } from '@app/core-runtime';
 import { CallForbiddenSchema, callAnswer } from '@app/core-runtime/sdk';
-import type { DeclaredCall } from '@app/core-runtime/sdk';
+import type { CallFailure, DeclaredCall } from '@app/core-runtime/sdk';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { DateTime, Effect, Option, Redacted, Schema } from 'effect';
 
@@ -16,12 +17,71 @@ const denied = () =>
     reason: 'Storefront discovery is outside the trusted scope',
   });
 
-export const productSearchUnavailable = (cause?: unknown) => {
+const SearchFailureStageSchema = Schema.Literals([
+  'GuestUnavailable',
+  'GuestScopeMismatch',
+  'GuestNotCurrent',
+  'GuestBoundaryExpired',
+  'InventoryChangedEpoch',
+  'InventoryInvalidChain',
+  'InventoryOwnerUnavailable',
+  'InventoryPageBudget',
+  'DisclosureInputInvalid',
+  'DisclosureContextMismatch',
+  'DisclosureInclusionInvalid',
+  'TitleIdentityMismatch',
+  'TitleLocalizationMismatch',
+  'InventoryFenceMismatch',
+  'QueryRuntimeAbsent',
+  'QueryInvalid',
+  'QueryProjectionUnavailable',
+  'QueryHitMismatch',
+]);
+type SearchFailureStage = typeof SearchFailureStageSchema.Type;
+const SearchCallNameSchema = Schema.Literals(['Guest', 'Inventory', 'Disclosure', 'Title', 'InventoryFence']);
+type SearchCallName = typeof SearchCallNameSchema.Type;
+const knownCallReasons = new Map<
+  string,
+  | 'DelegationUnavailable'
+  | 'ProviderUnreachable'
+  | 'InvalidRequest'
+  | 'InvalidAnswer'
+  | 'MissingRequirement'
+  | 'CompositionMismatch'
+  | 'CallerNotAdmitted'
+  | 'CallBudget'
+>([
+  ['The gateway did not delegate a credential for this call', 'DelegationUnavailable'],
+  ['The provider could not be reached', 'ProviderUnreachable'],
+  ['The call input does not match the operation request', 'InvalidRequest'],
+  ['The provider answer does not match the operation response', 'InvalidAnswer'],
+  ['The call requirement is unresolved: not_declared', 'MissingRequirement'],
+  ['The call requirement is unresolved: provider_mismatch', 'MissingRequirement'],
+  ['The call requirement is unresolved: lease_mismatch', 'CompositionMismatch'],
+  ['The gateway delegated under another composition revision', 'CompositionMismatch'],
+  ['The requirement does not permit this execution as caller', 'CallerNotAdmitted'],
+  ['The execution has spent its call budget', 'CallBudget'],
+]);
+const SearchCorrelationSchema = Schema.String.check(Schema.isUUID());
+export const describeProductSearchCallFailure = (call: SearchCallName, outcome: CallFailure) =>
+  `${call}${knownCallReasons.get(outcome.reason) ?? outcome._tag}` as const;
+
+type FailureStage = SearchFailureStage | ReturnType<typeof describeProductSearchCallFailure>;
+
+export const logProductSearchFailure = (scope: OperationalScope, stage: FailureStage) =>
+  Schema.is(SearchCorrelationSchema)(scope.correlationId)
+    ? Effect.logWarning(`storefront-read-failure ${scope.correlationId} ${stage}`)
+    : Effect.void;
+
+export const productSearchUnavailable = (scope: OperationalScope, stage: FailureStage, cause?: unknown) => {
   const error = new ReadHandlerUnavailable({
     code: 'read_handler_unavailable',
     reason: 'Current storefront discovery could not be established',
   });
-  return cause === undefined ? error : Object.defineProperty(error, 'cause', { value: Redacted.make(cause) });
+  const failure = Effect.fail(
+    cause === undefined ? error : Object.defineProperty(error, 'cause', { value: Redacted.make(cause) }),
+  );
+  return logProductSearchFailure(scope, stage).pipe(Effect.andThen(failure));
 };
 
 export const admitStorefrontGuest = Effect.fn('CommerceSearch.admitStorefrontGuest')(function* admitStorefrontGuest(
@@ -49,8 +109,11 @@ export const admitStorefrontGuest = Effect.fn('CommerceSearch.admitStorefrontGue
   if (Schema.is(CallForbiddenSchema)(answer) || guest?.outcome === 'DENIED') {
     return yield* denied();
   }
+  if (!('value' in answer)) {
+    return yield* productSearchUnavailable(scope, describeProductSearchCallFailure('Guest', answer));
+  }
   if (guest?.outcome !== 'ADMITTED') {
-    return yield* productSearchUnavailable();
+    return yield* productSearchUnavailable(scope, 'GuestUnavailable');
   }
   const admitted = guest.context;
   const now = yield* DateTime.now;
@@ -59,11 +122,15 @@ export const admitStorefrontGuest = Effect.fn('CommerceSearch.admitStorefrontGue
     admitted.sellingLegalEntityId !== scope.legalEntityId ||
     admitted.storefrontAppId !== scope.trustedStorefrontId ||
     admitted.channel !== scope.trustedStorefrontChannel ||
-    admitted.languageTag !== Intl.getCanonicalLocales(languageTag)[0] ||
+    admitted.languageTag !== Intl.getCanonicalLocales(languageTag)[0]
+  ) {
+    return yield* productSearchUnavailable(scope, 'GuestScopeMismatch');
+  }
+  if (
     DateTime.Order(now, admitted.evaluatedAt) < 0 ||
     (admitted.nextApplicabilityBoundary !== undefined && DateTime.Order(now, admitted.nextApplicabilityBoundary) >= 0)
   ) {
-    return yield* productSearchUnavailable();
+    return yield* productSearchUnavailable(scope, 'GuestNotCurrent');
   }
   return admitted;
 });

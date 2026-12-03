@@ -8,13 +8,16 @@ import type { ProductDetailResponse } from '@app/catalog-selection-contracts/pro
 import type { CatalogProductInventoryItem } from '@app/catalog-selection-contracts/catalog-product-inventory';
 import type { ProductRef } from '@app/catalog-selection-contracts/resources/product';
 import type { GuestStorefrontDiscoveryContext } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
-import { callAnswer } from '@app/core-runtime/sdk';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { representationResourceKey } from '@app/core-runtime/search/representations/contracts';
 import { Array as Arr, DateTime, Effect, Option, Schema } from 'effect';
 
 import type { productSearchCalls } from '../api/storefront-product-search.read.ts';
-import { productSearchUnavailable } from './guest-admission.ts';
+import {
+  describeProductSearchCallFailure,
+  logProductSearchFailure,
+  productSearchUnavailable,
+} from './guest-admission.ts';
 import { traverseProductInventory } from './product-inventory.ts';
 
 export type ProductSearchRunContext = ReadRunContext<unknown, typeof productSearchCalls, NoAccessQuestions>;
@@ -55,17 +58,21 @@ const readDisclosedProducts = Effect.fn('CommerceSearch.readDisclosedProducts')(
     languageTag: guest.languageTag,
     marketId: guest.marketId,
     productRefs: batch.map(({ productRef }) => productRef),
-  }).pipe(Effect.mapError(productSearchUnavailable));
-  const disclosure = Option.getOrUndefined(callAnswer(yield* context.call('disclosure', request)));
-  if (disclosure === undefined || !disclosureContextMatches(disclosure.context, guest)) {
-    return yield* productSearchUnavailable();
+  }).pipe(Effect.catch((error) => productSearchUnavailable(context.scope, 'DisclosureInputInvalid', error)));
+  const answer = yield* context.call('disclosure', request);
+  if (!('value' in answer)) {
+    return yield* productSearchUnavailable(context.scope, describeProductSearchCallFailure('Disclosure', answer));
+  }
+  const disclosure = answer.value;
+  if (!disclosureContextMatches(disclosure.context, guest)) {
+    return yield* productSearchUnavailable(context.scope, 'DisclosureContextMismatch');
   }
   const included: CatalogProductInventoryItem[] = [];
   for (const permit of disclosure.inclusions) {
     const key = representationResourceKey(permit.productRef);
     const product = remaining.get(key);
     if (product === undefined || !sameDisclosureContext(permit.context, disclosure.context)) {
-      return yield* productSearchUnavailable();
+      return yield* productSearchUnavailable(context.scope, 'DisclosureInclusionInvalid');
     }
     remaining.delete(key);
     included.push(product);
@@ -78,21 +85,24 @@ const readCurrentTitle = Effect.fn('CommerceSearch.readCurrentTitle')(function* 
   locale: string,
   { currentRevision, productRef }: CatalogProductInventoryItem,
 ) {
-  const detail = Option.getOrUndefined(callAnswer(yield* context.call('product', { locale, productRef })));
+  const answer = yield* context.call('product', { locale, productRef });
+  if (!('value' in answer)) {
+    return yield* productSearchUnavailable(context.scope, describeProductSearchCallFailure('Title', answer));
+  }
+  const detail = answer.value;
   if (
-    detail === undefined ||
     representationResourceKey(detail.product.productRef) !== representationResourceKey(productRef) ||
     detail.product.revision < currentRevision ||
     detail.product.lifecycle !== 'ACTIVE'
   ) {
-    return yield* productSearchUnavailable();
+    return yield* productSearchUnavailable(context.scope, 'TitleIdentityMismatch');
   }
   const { localized, product } = detail;
   if (localized.kind === 'MISSING_TRANSLATION' && localized.requestedLocale === locale) {
     return Option.none<AuthorizedProductTitle>();
   }
   if (localized.kind !== 'PRESENT' || localized.locale !== locale) {
-    return yield* productSearchUnavailable();
+    return yield* productSearchUnavailable(context.scope, 'TitleLocalizationMismatch');
   }
   return Option.some<AuthorizedProductTitle>({ productRef, revision: product.revision, title: localized.name.trim() });
 });
@@ -100,9 +110,30 @@ const readCurrentTitle = Effect.fn('CommerceSearch.readCurrentTitle')(function* 
 /** Current disclosure precedes even reading a title for Search. A partial tree never answers as zero. */
 export const selectAuthorizedProductTitles = Effect.fn('CommerceSearch.selectAuthorizedProductTitles')(
   function* selectAuthorizedProductTitles(guest: GuestStorefrontDiscoveryContext, context: ProductSearchRunContext) {
-    const inventory = yield* traverseProductInventory(guest.tenantId, (request) => context.call('inventory', request));
+    const inventory = yield* traverseProductInventory(guest.tenantId, (request) =>
+      context
+        .call('inventory', request)
+        .pipe(
+          Effect.tap((answer) =>
+            'value' in answer
+              ? Effect.void
+              : logProductSearchFailure(context.scope, describeProductSearchCallFailure('Inventory', answer)),
+          ),
+        ),
+    );
     if (inventory.kind === 'partial') {
-      return yield* productSearchUnavailable(inventory.reason);
+      return yield* productSearchUnavailable(
+        context.scope,
+        (
+          {
+            changed_epoch: 'InventoryChangedEpoch',
+            invalid_chain: 'InventoryInvalidChain',
+            owner_unavailable: 'InventoryOwnerUnavailable',
+            page_budget: 'InventoryPageBudget',
+          } as const
+        )[inventory.reason],
+        inventory.reason,
+      );
     }
     if (inventory.active.length === 0) {
       return [];
@@ -119,18 +150,25 @@ export const selectAuthorizedProductTitles = Effect.fn('CommerceSearch.selectAut
       },
     );
     // This attests the population/lifecycle fence, not simultaneous revisions for the titles.
-    const finalFence = Option.getOrUndefined(callAnswer(yield* context.call('inventory', { kind: 'root', limit: 1 })));
+    const fenceAnswer = yield* context.call('inventory', { kind: 'root', limit: 1 });
+    if (!('value' in fenceAnswer)) {
+      return yield* productSearchUnavailable(
+        context.scope,
+        describeProductSearchCallFailure('InventoryFence', fenceAnswer),
+      );
+    }
+    const finalFence = fenceAnswer.value;
     if (
       finalFence?.kind !== 'page' ||
       finalFence.interval.kind !== 'root' ||
       finalFence.basis.tenantId !== guest.tenantId ||
       finalFence.basis.epoch !== inventory.basis.epoch
     ) {
-      return yield* productSearchUnavailable();
+      return yield* productSearchUnavailable(context.scope, 'InventoryFenceMismatch');
     }
     const now = yield* DateTime.now;
     if (guest.nextApplicabilityBoundary !== undefined && DateTime.Order(now, guest.nextApplicabilityBoundary) >= 0) {
-      return yield* productSearchUnavailable();
+      return yield* productSearchUnavailable(context.scope, 'GuestBoundaryExpired');
     }
     return Arr.getSomes(titles);
   },

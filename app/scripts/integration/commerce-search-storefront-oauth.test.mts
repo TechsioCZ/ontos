@@ -46,7 +46,9 @@ import { resolveStorefrontOAuthClient } from '../../packages/core-runtime/src/au
 import {
   StorefrontProductSearchForbiddenProblemSchema,
   StorefrontProductSearchResponseSchema,
+  StorefrontProductSearchUnavailableProblemSchema,
 } from '../../verticals/commerce-search/shared/apis/storefront-product-search.ts';
+import { extractStorefrontReadFailureStages } from './support/commerce-search-storefront-oauth-diagnostics.mts';
 import { makeNativeSearchIngress } from './support/commerce-search-storefront-oauth-native-hosts.mts';
 import { prepareGovernedDiscovery } from './support/commerce-search-storefront-oauth-owner-actions.mts';
 import { prepareStorefrontRegistry } from './support/commerce-search-storefront-oauth-registry-facts.mts';
@@ -473,8 +475,29 @@ it.live('serves only the visible Product to a Current OAuth storefront and reche
             ingress.search({ body, headers: { ...headers, 'content-type': 'application/json' }, method: 'POST' }),
           ),
         );
-      const admitted = yield* search(bearer);
-      expect(admitted.status, yield* describeStorefrontSearchRefusal(admitted)).toBe(200);
+      const correlationId = randomUUID();
+      const admitted = yield* search({ ...bearer, 'x-correlation-id': correlationId });
+      let refusal = yield* describeStorefrontSearchRefusal(admitted);
+      if (admitted.status === 503) {
+        const body = yield* Effect.tryPromise(() => admitted.text()).pipe(Effect.option);
+        const decodeProblem = Schema.decodeUnknownOption(
+          Schema.fromJsonString(StorefrontProductSearchUnavailableProblemSchema),
+          { onExcessProperty: 'error' },
+        );
+        const problem = Option.isSome(body) ? decodeProblem(body.value) : Option.none();
+        const stages = new Set<string>();
+        for (const [owner, tail] of ingress.ownerDiagnostics) {
+          for (const stage of extractStorefrontReadFailureStages(yield* tail, correlationId)) {
+            stages.add(`${owner}:${stage}`);
+          }
+        }
+        const kind =
+          Option.isSome(problem) && problem.value.type === 'https://ontos.dev/problems/read-unavailable'
+            ? 'governed read-unavailable'
+            : 'without the declared Search Problem';
+        refusal = `Storefront search returned 503 (${kind}); request stages: ${[...stages].join(', ') || 'none'}`;
+      }
+      expect(admitted.status, refusal).toBe(200);
       const result = yield* Effect.tryPromise(() => admitted.json()).pipe(
         Effect.flatMap(
           Schema.decodeUnknownEffect(StorefrontProductSearchResponseSchema, { onExcessProperty: 'error' }),

@@ -75,7 +75,7 @@ export const storefrontProductSearchRead = defineRead(
       const hits = yield* queryCurrentProductTitles({ locale: guest.languageTag, query, scope: context.scope, titles });
       const now = yield* DateTime.now;
       if (guest.nextApplicabilityBoundary !== undefined && DateTime.Order(now, guest.nextApplicabilityBoundary) >= 0) {
-        return yield* productSearchUnavailable();
+        return yield* productSearchUnavailable(context.scope, 'GuestBoundaryExpired');
       }
       return readAnswer(
         { products: { hits, state: 'ready' as const }, state: 'products_only' as const },
