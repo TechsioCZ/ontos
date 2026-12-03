@@ -6,14 +6,17 @@ The Application Composition stays the one authority for what is live, with one b
 each immutable revision, strict shared singletons, and audited promotion. ADR-0033 changes four
 points:
 
-- Several complete revisions can be admitted in one Environment on the same CoreSDK version. Absence
-  from a composition means "not installed" for the selected revision only.
-- An operator can authorize a Release Channel to follow qualifying builds. Each automatic move stays
-  a validated, audited promotion.
-- A Release Channel can be attached to a Tenant or a group of people. A Tenant still never selects
-  the version of a Platform Module.
-- An open document takes a new version in place, not only on a full reload. A document still never
-  runs a mix of two selections.
+- Decisions 4 and 11 allow several complete revisions in one Environment, all on the same CoreSDK
+  version. Absence from a composition means "not installed" only for the selected revision.
+- Under decisions 7 and 8, an operator may authorize a Release Channel to follow compatible builds.
+  Each move is a validated, audited promotion, and a Coordinated Cutover still needs its own
+  approval.
+- Under decisions 1 and 3, an operator may attach a Release Channel to a Tenant or a group of
+  people. A Tenant never chooses a channel or the version of a Platform Module. Administrator
+  selection of a Tenant's own Tenant Module versions is direction for the later Tenant Module
+  design. It does not change the activation and revocation gate.
+- Under decisions 9 and 11, a Module version can be replaced inside an open document without mixing
+  selections. A CoreSDK upgrade still requires a reload.
 
 ## Context
 
