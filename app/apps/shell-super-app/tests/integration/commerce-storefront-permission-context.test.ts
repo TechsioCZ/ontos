@@ -600,7 +600,16 @@ const presentsNoUnrecordedCombination = Effect.fn(function* presentsNoUnrecorded
     name: 'Observed sample',
     notices: [],
     productId,
-    variants: recorded.map(({ unit_id: unitId, variant_id: variantId }) => ({ unitId, variantId })),
+    provenance: {
+      product: 'commerce.catalog.api.customer-product-detail',
+      visibility: 'commerce.assortment.api.storefront-product-visibility',
+    },
+    // Each Variant states the Unit it counts in and that Unit's own label; the fixture records no localized Variant name.
+    variants: recorded.map(({ unit_id: unitId, variant_id: variantId }) => ({
+      unitId,
+      unitLabel: 'Sample piece',
+      variantId,
+    })),
     visibilityContext: 'PUBLIC',
   };
   const answered = Effect.fn(function* answeredProduct() {
