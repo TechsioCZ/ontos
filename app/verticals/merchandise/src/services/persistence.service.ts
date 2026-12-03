@@ -55,7 +55,7 @@ import type {
 } from '../../shared/apis/records.ts';
 import {
   AKROS_CUT_PILOT,
-  AKROS_CUT_PROFILE,
+  ProfileCuttingSchema,
   EntityIdSchema,
   OrderIdSchema,
   OrderLineSchema,
@@ -82,6 +82,7 @@ import type {
   Product,
   ProductVariant,
   StockMovement,
+  ProfileCutting,
 } from '../../shared/domain/merchandise-model.ts';
 import { fullOrderTotals, lineGrossMinor, nextOrderNumber, orderTotals } from '../../shared/domain/order-totals.ts';
 import {
@@ -737,6 +738,31 @@ const withStoredVariantSource = (variant: ProductVariant, previous: ProductVaria
     : { ...withoutSource, catalogVariantId: previous.catalogVariantId };
 };
 
+const equivalentCutting = Schema.toEquivalence(ProfileCuttingSchema);
+const sameCutting = (left: ProfileCutting | undefined, right: ProfileCutting | undefined) =>
+  left === undefined || right === undefined ? left === right : equivalentCutting(left, right);
+
+const configureVariantCutting = Effect.fn('Merchandise.configureVariantCutting')(function* configureVariantCutting(
+  product: Product,
+  variant: ProductVariant,
+  previous: ProductVariant | undefined,
+  input: MerchandiseCommandInput,
+) {
+  const cutting = variant.cutting ?? previous?.cutting;
+  if (!sameCutting(cutting, previous?.cutting) && input.canConfirmWholeBars !== true) {
+    return yield* conflict('Nastavení dělení může změnit jen obsluha katalogu AKROS.');
+  }
+  if (
+    cutting?.enabled === true &&
+    ((variant.unit ?? product.unit) !== 'm' ||
+      (variant.sourceUnit ?? variant.unit ?? product.sourceUnit ?? product.unit) !== 'm' ||
+      variant.priceMinor === undefined)
+  ) {
+    return yield* conflict('Dělení vyžaduje prodejnou variantu v metrech.');
+  }
+  return cutting === undefined ? variant : { ...variant, cutting };
+});
+
 const normalizeVariants = Effect.fn('Merchandise.normalizeVariants')(function* normalizeVariants(
   product: Product,
   incoming: readonly ProductVariant[],
@@ -792,7 +818,8 @@ const normalizeVariants = Effect.fn('Merchandise.normalizeVariants')(function* n
             }
           : withGross;
       const withSource = withStoredVariantSource(withTiers, previous);
-      const withId = id === undefined ? withSource : { ...withSource, id };
+      const configured = yield* configureVariantCutting(product, withSource, previous, input);
+      const withId = id === undefined ? configured : { ...configured, id };
       const normalized: ProductVariant = Option.isSome(history) ? { ...withId, priceHistory: history.value } : withId;
       return normalized;
     }),
@@ -995,6 +1022,20 @@ const linkRefusedByStaff = (entry: Product, value: CommandOf<'UpsertSourceProduc
  * Variant and writes only the ERP price and stock onto it. Name, texts, category, pictures, published state and the
  * other variants stay as the shop has them; no row is created. Undefined when no variant pairs with the product.
  */
+const lastVariantMovement = (
+  movements: readonly StockMovement[],
+  ids: Pick<StorefrontIssue, 'productId' | 'variantId'>,
+) => movements.findLast((movement) => movement.productId === ids.productId && movement.variantId === ids.variantId);
+
+const confirmedWholeBarsOf = (
+  movements: readonly StockMovement[],
+  ids: Pick<StorefrontIssue, 'productId' | 'variantId'>,
+  productionLengthMm: number,
+) => {
+  const last = lastVariantMovement(movements, ids);
+  return last?.wholeBarLengthMm === productionLengthMm ? last.wholeBarCount : undefined;
+};
+
 const linkSourceProduct = Effect.fn('Merchandise.linkSourceProduct')(function* linkSourceProduct(
   state: MerchandiseState,
   target: Product,
@@ -1064,7 +1105,10 @@ const linkSourceProduct = Effect.fn('Merchandise.linkSourceProduct')(function* l
       if (Option.isNone(delta)) {
         return yield* stockChangeUnrepresentable();
       }
-      if (delta.value === 0) {
+      const replacesBarStock =
+        lastVariantMovement(state.movements, { productId: target.id, ...stockVariantFields(variantId ?? undefined) })
+          ?.wholeBarCount !== undefined;
+      if (delta.value === 0 && !replacesBarStock) {
         return [];
       }
       const movement: StockMovement = {
@@ -1285,13 +1329,6 @@ const sourceProductPresentation = (
   return variants === undefined ? sourced : { ...sourced, variants };
 };
 
-const confirmedWholeBarsOf = (
-  movements: readonly StockMovement[],
-  ids: Pick<StorefrontIssue, 'productId' | 'variantId'>,
-) =>
-  movements.findLast((movement) => movement.productId === ids.productId && movement.variantId === ids.variantId)
-    ?.wholeBarCount;
-
 const sourceStockMovements = Effect.fn('Merchandise.sourceStockMovements')(function* sourceStockMovements(
   state: MerchandiseState,
   value: CommandOf<'UpsertSourceProduct'>,
@@ -1316,8 +1353,8 @@ const sourceStockMovements = Effect.fn('Merchandise.sourceStockMovements')(funct
         return yield* stockChangeUnrepresentable();
       }
       const replacesBarStock =
-        variant.sku === AKROS_CUT_PROFILE.sku &&
-        confirmedWholeBarsOf(state.movements, { productId: id, ...stockVariantFields(variantId) }) !== undefined;
+        lastVariantMovement(state.movements, { productId: id, ...stockVariantFields(variantId) })?.wholeBarCount !==
+        undefined;
       if (delta.value === 0 && !replacesBarStock) {
         return [];
       }
@@ -1649,23 +1686,23 @@ const validateWholeBarCount = Effect.fn('Merchandise.validateWholeBarCount')(fun
   input: MerchandiseCommandInput,
 ) {
   const variant = product.variants?.find((item) => item.id === value.variantId && item.id !== undefined);
-  const barMetres = AKROS_CUT_PROFILE.productionLengthMm / 1000;
+  const productionLengthMm = variant?.cutting?.productionLengthMm;
   if (
     input.canConfirmWholeBars !== true ||
-    variant?.sku !== AKROS_CUT_PROFILE.sku ||
-    (variant.unit ?? variant.sourceUnit ?? product.unit) !== 'm' ||
-    variant.packageQuantity !== barMetres ||
+    variant?.cutting?.enabled !== true ||
+    productionLengthMm === undefined ||
     value.reason !== 'ADJUSTMENT' ||
     value.delta !== 0 ||
     value.note === undefined ||
     value.note === ''
   ) {
-    yield* conflict('Potvrzení celých tyčí vyžaduje skladovou kontrolu varianty AKROS a její popis.');
+    return yield* conflict('Potvrzení celých tyčí vyžaduje nastavené dělení varianty AKROS a popis skladové kontroly.');
   }
   const available = stockLevelsOf(state.movements, product.id).variants.get(value.variantId ?? '') ?? 0;
-  if ((value.wholeBarCount ?? 0) * barMetres > available) {
-    yield* conflict('Potvrzené celé tyče přesahují evidovanou skladovou délku.');
+  if (((value.wholeBarCount ?? 0) * productionLengthMm) / 1000 > available) {
+    return yield* conflict('Potvrzené celé tyče přesahují evidovanou skladovou délku.');
   }
+  return productionLengthMm;
 });
 
 const recordStockMovement = Effect.fn('Merchandise.recordStockMovement')(function* recordStockMovement(
@@ -1674,9 +1711,9 @@ const recordStockMovement = Effect.fn('Merchandise.recordStockMovement')(functio
   input: MerchandiseCommandInput,
 ) {
   const product = yield* findProduct(state.products, value.productId);
-  if (value.wholeBarCount !== undefined) {
-    yield* validateWholeBarCount(state, product, value, input);
-  } else if (value.delta === 0) {
+  const wholeBarLengthMm =
+    value.wholeBarCount === undefined ? undefined : yield* validateWholeBarCount(state, product, value, input);
+  if (wholeBarLengthMm === undefined && value.delta === 0) {
     return yield* conflict('A stock movement must change the quantity');
   }
   if (value.reason === 'RECEIPT' && value.delta < 0) {
@@ -1700,7 +1737,10 @@ const recordStockMovement = Effect.fn('Merchandise.recordStockMovement')(functio
     ...stockVariantFields(value.variantId),
   };
   const noted = value.note === undefined ? base : { ...base, note: value.note };
-  const movement = value.wholeBarCount === undefined ? noted : { ...noted, wholeBarCount: value.wholeBarCount };
+  const movement =
+    wholeBarLengthMm === undefined || value.wholeBarCount === undefined
+      ? noted
+      : { ...noted, wholeBarCount: value.wholeBarCount, wholeBarLengthMm };
   const entity = yield* entityIdOf(movement.id);
   return { entityIds: [entity], state: { ...state, movements: [...state.movements, movement] } };
 });
@@ -2214,13 +2254,23 @@ const orderStockMovements = Effect.fn('Merchandise.orderStockMovements')(functio
 });
 
 /** Return only the outstanding ORDER debit per product/variant; cancel + remove never double-credits. */
+const orderDebitQuantity = (quantity: number, cut: OrderLine['cut']) =>
+  cut === undefined ? quantity : (cut.bars * cut.productionLengthMm) / 1000;
+
 const returnOrderStock = (state: MerchandiseState, order: Order, input: MerchandiseCommandInput, note: string) => {
   const debits = orderStockDebits(state, order);
   // A confirmed order may already have reached the saw. Staff account for any recovered material separately.
   if (order.status !== 'NEW') {
     for (const line of order.lines) {
-      if (line.cut !== undefined && line.sku === AKROS_CUT_PROFILE.sku) {
-        debits.delete(stockBalanceKeyOf(line));
+      if (line.cut?.materialNetMinor !== undefined) {
+        const key = stockBalanceKeyOf(line);
+        const debit = debits.get(key);
+        if (debit !== undefined) {
+          debits.set(key, {
+            ...debit,
+            delta: BigDecimal.subtract(debit.delta, quantityDecimal(orderDebitQuantity(line.quantity, line.cut))),
+          });
+        }
       }
     }
   }
@@ -2324,6 +2374,7 @@ interface PricedUnit {
   readonly availability: Availability;
   /** Set when the unit is priced at the customer's own Price Group price the storefront sent (`groupPriceOf`). */
   readonly customerGroupPrice?: CustomerGroupPrice;
+  readonly cutting?: ProfileCutting | undefined;
   readonly grossPriceMinor: number;
   readonly minimumQuantity?: number;
   readonly name: string;
@@ -2394,6 +2445,7 @@ const sellableVariantOf = (
     tax,
     unit: {
       availability: variant.availability,
+      cutting: variant.cutting,
       ...customerGroupPriceFields(group?.customerGroupPrice),
 
       // The price its record shows below the first break (`baseGrossOf`); a missing one is refused below.
@@ -2463,63 +2515,80 @@ const sellableUnitOf = (
 
 type StorefrontLineRequest = CommandOf<'PlaceStorefrontOrder'>['lines'][number];
 
+const pilotCutting: ProfileCutting = { ...AKROS_CUT_PILOT, enabled: true, kerfMm: 0 };
+
+const physicalCuts = (cut: NonNullable<StorefrontLineRequest['cut']>, rule: ProfileCutting) => {
+  const pitch = cut.cutLengthMm + rule.kerfMm;
+  const singleBarCapacity = Math.floor(rule.productionLengthMm / pitch);
+  // If the last piece ends exactly at the existing end, it requires no final cut.
+  const fillsBar = (rule.productionLengthMm + rule.kerfMm) % pitch === 0;
+  const capacity = fillsBar ? (rule.productionLengthMm + rule.kerfMm) / pitch : singleBarCapacity;
+  return capacity <= 0
+    ? undefined
+    : {
+        bars: Math.ceil(cut.pieceCount / capacity),
+        cutCount: cut.pieceCount - (fillsBar ? Math.floor(cut.pieceCount / capacity) : 0),
+      };
+};
+
 const cutOf = (
   line: StorefrontLineRequest,
   unit: PricedUnit,
   tax: LineTax,
-  rule: typeof AKROS_CUT_PILOT | typeof AKROS_CUT_PROFILE,
+  rule: ProfileCutting,
+  pilot: boolean,
 ): NonNullable<OrderLine['cut']> | undefined => {
   const { cut } = line;
   if (
     cut === undefined ||
-    unit.sku !== rule.sku ||
     unit.unitLabel !== 'm' ||
     unit.variantId === undefined ||
-    unit.packageQuantity !== rule.productionLengthMm / 1000 ||
     cut.cutLengthMm < rule.minimumLengthMm ||
     cut.cutLengthMm > rule.productionLengthMm ||
-    cut.pieceCount > rule.maximumPieces ||
     (cut.cutLengthMm - rule.minimumLengthMm) % rule.stepMm !== 0 ||
-    cut.cutLengthMm * cut.pieceCount !== line.quantity * 1000
+    (cut.cutLengthMm * cut.pieceCount) / 1000 !== line.quantity
   ) {
     return undefined;
   }
-  const capacity = Math.floor(rule.productionLengthMm / cut.cutLengthMm);
-  const bars = Math.ceil(cut.pieceCount / capacity);
-  const realProfile = rule.sku === AKROS_CUT_PROFILE.sku;
-  if (
-    realProfile &&
-    (bars !== 1 || unit.netPriceMinor === undefined || tax.taxClassificationCode !== 'cz.vat.standard')
-  ) {
+  const plan = physicalCuts(cut, rule);
+  if (plan === undefined) {
     return undefined;
   }
-  // With nominal lengths, the last piece of an exactly filled bar uses its existing end.
-  const fullBars = rule.productionLengthMm % cut.cutLengthMm === 0 ? Math.floor(cut.pieceCount / capacity) : 0;
-  const cutCount = cut.pieceCount - fullBars;
-  const billableCutCount = Math.max(0, cutCount - bars * rule.freeCutsPerBar);
+  const billableCutCount = Math.max(0, plan.cutCount - plan.bars * rule.freeCutsPerBar);
   const net = billableCutCount * rule.cuttingNetMinorPerCut;
   const cuttingGrossMinor = grossUnitPriceMinor(net, tax.vatRate);
   const priced = {
     ...cut,
-    bars,
+    ...plan,
     billableCutCount,
-    cutCount,
     cuttingGrossMinor,
     cuttingVatMinor: cuttingGrossMinor - net,
-    kerfMm: 0,
+    kerfMm: rule.kerfMm,
     productionLengthMm: rule.productionLengthMm,
   };
-  if (!realProfile || unit.netPriceMinor === undefined) {
+  if (pilot) {
     return priced;
   }
-  const materialNetMinor = unit.netPriceMinor * line.quantity;
-  return { ...priced, materialGrossMinor: grossUnitPriceMinor(materialNetMinor, tax.vatRate), materialNetMinor };
+  if (unit.netPriceMinor === undefined || tax.taxClassificationCode !== 'cz.vat.standard') {
+    return undefined;
+  }
+  const materialScaled = unit.netPriceMinor * cut.cutLengthMm * cut.pieceCount + 500;
+  if (!Number.isSafeInteger(materialScaled)) {
+    return undefined;
+  }
+  const materialNetMinor = Math.floor(materialScaled / 1000);
+  return {
+    ...priced,
+    materialGrossMinor: grossUnitPriceMinor(materialNetMinor, tax.vatRate),
+    materialNetMinor,
+    profile: rule,
+  };
 };
 
-const orderDebitQuantity = (quantity: number, cut: OrderLine['cut']) =>
-  cut === undefined ? quantity : (cut.bars * cut.productionLengthMm) / 1000;
-
 const changedCutPrice = (line: StorefrontLineRequest, cut: NonNullable<OrderLine['cut']>, dryRun: boolean) => {
+  if ((!dryRun || line.expectedCutProfile !== undefined) && !sameCutting(line.expectedCutProfile, cut.profile)) {
+    return 'potvrďte znovu podmínky řezání.';
+  }
   if ((!dryRun || line.expectedCutGrossMinor !== undefined) && line.expectedCutGrossMinor !== cut.cuttingGrossMinor) {
     return 'potvrďte znovu cenu řezání.';
   }
@@ -2530,56 +2599,93 @@ const changedCutPrice = (line: StorefrontLineRequest, cut: NonNullable<OrderLine
   return changedMaterial ? 'potvrďte znovu cenu materiálu.' : undefined;
 };
 
+type WholeBarLedger = Pick<StockMovement, 'wholeBarCount' | 'wholeBarLengthMm'>;
+interface AcceptedCut {
+  readonly cut?: OrderLine['cut'];
+  readonly wholeBarLedger?: WholeBarLedger;
+}
+
+const allocateCut = (
+  cut: NonNullable<OrderLine['cut']>,
+  unit: PricedUnit,
+  settings: {
+    readonly bookedBars: Map<string, number>;
+    readonly ids: OrderStockTarget;
+    readonly label: string;
+    readonly movements: readonly StockMovement[];
+  },
+): AcceptedCut | { readonly issue: StorefrontIssue } => {
+  const { bookedBars, ids, label, movements } = settings;
+  const key = stockBalanceKeyOf(ids);
+  const pilot = cut.profile === undefined;
+  const available = pilot
+    ? unit.stock / (cut.productionLengthMm / 1000)
+    : confirmedWholeBarsOf(movements, ids, cut.productionLengthMm);
+  if (available === undefined || !Number.isInteger(available)) {
+    return { issue: { ...ids, code: 'AVAILABILITY_UNKNOWN', message: `${label}: sklad celých tyčí nelze ověřit.` } };
+  }
+  const used = (bookedBars.get(key) ?? 0) + cut.bars;
+  if (used > available) {
+    return { issue: { ...ids, code: 'INSUFFICIENT_STOCK', message: `${label}: požadované celé tyče nejsou skladem.` } };
+  }
+  bookedBars.set(key, used);
+  return pilot
+    ? { cut }
+    : {
+        cut,
+        wholeBarLedger: { wholeBarCount: available - used, wholeBarLengthMm: cut.productionLengthMm },
+      };
+};
+
 const checkStorefrontCut = (
   line: StorefrontLineRequest,
   unit: PricedUnit,
   tax: LineTax,
+  input: MerchandiseCommandInput,
   settings: {
+    readonly bookedBars: Map<string, number>;
     readonly currency: ReturnType<typeof currencyOf>;
     readonly dryRun: boolean;
-    readonly ids: Pick<StorefrontIssue, 'productId' | 'variantId'>;
+    readonly ids: OrderStockTarget;
     readonly label: string;
     readonly movements: readonly StockMovement[];
-    readonly pilotEnabled: boolean;
-    readonly profileEnabled: boolean;
   },
-): { readonly cut?: OrderLine['cut'] } | { readonly issue: StorefrontIssue } => {
-  const { currency, dryRun, ids, label, movements, pilotEnabled, profileEnabled } = settings;
+): AcceptedCut | { readonly issue: StorefrontIssue } => {
+  const { currency, dryRun, ids, label } = settings;
+  const pilot = unit.sku === AKROS_CUT_PILOT.sku;
   if (
     line.cut === undefined &&
+    !pilot &&
     line.expectedCutGrossMinor === undefined &&
     line.expectedCutMaterialNetMinor === undefined &&
-    unit.sku !== AKROS_CUT_PILOT.sku
+    line.expectedCutProfile === undefined
   ) {
     return {};
   }
-  const realProfile = unit.sku === AKROS_CUT_PROFILE.sku;
-  const cut = cutOf(line, unit, tax, realProfile ? AKROS_CUT_PROFILE : AKROS_CUT_PILOT);
-  if (!(realProfile ? profileEnabled : pilotEnabled) || cut === undefined || currency !== 'CZK') {
+  const rule = pilot ? pilotCutting : unit.cutting;
+  const enabled = pilot ? input.cutPilotEnabled : input.cutToLengthEnabled;
+  if (enabled !== true || rule?.enabled !== true || currency !== 'CZK') {
     return { issue: { ...ids, code: 'NOT_AVAILABLE', message: `${label}: dělení profilů není dostupné.` } };
   }
-  const wholeBars = realProfile ? confirmedWholeBarsOf(movements, ids) : unit.stock / (cut.productionLengthMm / 1000);
-  if (wholeBars === undefined || !Number.isInteger(wholeBars)) {
-    return { issue: { ...ids, code: 'AVAILABILITY_UNKNOWN', message: `${label}: sklad celých tyčí nelze ověřit.` } };
-  }
-  if (realProfile && wholeBars < cut.bars) {
-    return { issue: { ...ids, code: 'INSUFFICIENT_STOCK', message: `${label}: požadovaná celá tyč není skladem.` } };
+  const cut = cutOf(line, unit, tax, rule, pilot);
+  if (cut === undefined) {
+    return { issue: { ...ids, code: 'NOT_AVAILABLE', message: `${label}: zadané díly nelze podle podmínek vyrobit.` } };
   }
   const changedPrice = changedCutPrice(line, cut, dryRun);
   if (changedPrice !== undefined) {
     return { issue: { ...ids, code: 'PRICE_CHANGED', message: `${label}: ${changedPrice}` } };
   }
-  return { cut };
+  return allocateCut(cut, unit, settings);
 };
 
 const checkedStorefrontUnit = (
   state: MerchandiseState,
   line: StorefrontLineRequest,
-  requested: Map<string, number>,
+  requested: { readonly bars: Map<string, number>; readonly metres: Map<string, number> },
   market: OrderMarket | undefined,
   input: MerchandiseCommandInput,
   dryRun: boolean,
-): SellableUnit & { readonly cut?: OrderLine['cut'] } => {
+): SellableUnit & AcceptedCut => {
   const sellable = sellableUnitOf(state.products, state.movements, line, input);
   if ('issue' in sellable) {
     return sellable;
@@ -2595,23 +2701,22 @@ const checkedStorefrontUnit = (
   const currency = currencyOf(market);
   const { product, tax, unit } = resolved;
   const ids = { productId: product.id, ...stockVariantFields(unit.variantId) };
-  const key = `${product.id}|${unit.variantId ?? ''}`;
+  const key = stockBalanceKeyOf(ids);
   const label = unit.variantName === undefined ? unit.name : `${unit.name} (${unit.variantName})`;
-  const cutCheck = checkStorefrontCut(line, unit, tax, {
+  const cutCheck = checkStorefrontCut(line, unit, tax, input, {
+    bookedBars: requested.bars,
     currency,
     dryRun,
     ids,
     label,
     movements: state.movements,
-    pilotEnabled: input.cutPilotEnabled === true,
-    profileEnabled: input.cutToLengthEnabled === true,
   });
   if ('issue' in cutCheck) {
     return cutCheck;
   }
   const { cut } = cutCheck;
-  const quantity = applyStockDelta(requested.get(key) ?? 0, orderDebitQuantity(line.quantity, cut));
-  requested.set(key, quantity);
+  const quantity = applyStockDelta(requested.metres.get(key) ?? 0, orderDebitQuantity(line.quantity, cut));
+  requested.metres.set(key, quantity);
   // A zero or missing owner price is never sellable, whatever price the storefront claims it saw.
   if (!Number.isSafeInteger(unit.grossPriceMinor) || unit.grossPriceMinor <= 0) {
     return {
@@ -2684,7 +2789,7 @@ const checkedStorefrontUnit = (
       },
     };
   }
-  return cut === undefined ? resolved : { ...resolved, cut };
+  return { ...resolved, ...cutCheck };
 };
 
 /** Checkout shipping methods, priced in the catalog market's currency when the read names a market. */
@@ -2805,7 +2910,8 @@ const replayStorefrontOrder = Effect.fn('Merchandise.replayStorefrontOrder')(fun
           request.cut?.cutLengthMm === line.cut?.cutLengthMm &&
           request.cut?.pieceCount === line.cut?.pieceCount &&
           request.expectedCutGrossMinor === line.cut?.cuttingGrossMinor &&
-          request.expectedCutMaterialNetMinor === line.cut?.materialNetMinor
+          request.expectedCutMaterialNetMinor === line.cut?.materialNetMinor &&
+          sameCutting(request.expectedCutProfile, line.cut?.profile)
         );
       });
     if (!repeatsOrder) {
@@ -2832,7 +2938,8 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
   const market = pricedMarketOf(orderMarket);
   const issues: StorefrontIssue[] = [];
   const lines: OrderLine[] = [];
-  const requested = new Map<string, number>();
+  const requested = { bars: new Map<string, number>(), metres: new Map<string, number>() };
+  const debits: (OrderStockStep & WholeBarLedger)[] = [];
   yield* Effect.forEach(
     value.lines,
     Effect.fn('Merchandise.storefrontLine')(function* storefrontLine(line: StorefrontLineRequest) {
@@ -2845,7 +2952,7 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
         issues.push(resolved.issue);
         return;
       }
-      const { cut, product, tax, unit } = resolved;
+      const { cut, product, tax, unit, wholeBarLedger } = resolved;
       const pricing = {
         productId: product.id,
         productName: product.name,
@@ -2856,32 +2963,27 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
         ...customerGroupPriceFields(unit.customerGroupPrice),
       } satisfies OrderLine;
       const priced = cut === undefined ? pricing : { ...pricing, cut };
-      const withVariant =
+      const withVariant: OrderLine =
         unit.variantId === undefined
           ? priced
           : { ...priced, variantId: yield* mintId(VariantIdSchema, unit.variantId) };
       lines.push(unit.variantName === undefined ? withVariant : { ...withVariant, variantName: unit.variantName });
+      debits.push({
+        ...wholeBarLedger,
+        delta: -orderDebitQuantity(withVariant.quantity, withVariant.cut),
+        productId: withVariant.productId,
+        ...stockVariantFields(withVariant.variantId),
+      });
     }),
     { concurrency: 1, discard: true },
   );
   const shipping = checkedStorefrontShipping(value, state, market, input, issues);
-  const configuredLine = lines.find((line) => line.sku === AKROS_CUT_PROFILE.sku && line.cut !== undefined);
-  if (configuredLine !== undefined && lines.filter((line) => line.sku === AKROS_CUT_PROFILE.sku).length > 1) {
-    issues.push({
-      code: 'NOT_AVAILABLE',
-      productId: configuredLine.productId,
-      ...stockVariantFields(configuredLine.variantId),
-      message: 'Dělení této trubky lze objednat jako jedno zadání z jedné tyče v objednávce.',
-    });
-  }
   const draftTotals = fullOrderTotals({ lines, pricesIncludeVat: true, shipping });
   const draftLines = storefrontLines({ lines, pricesIncludeVat: true });
-  // Quotes check the same ordered product and variant prefixes the submission would post, without minting movements.
-  const plannedDebits = lines.map((line) => ({
-    delta: -orderDebitQuantity(line.quantity, line.cut),
-    productId: line.productId,
-    ...stockVariantFields(line.variantId),
-  }));
+  // Fulfillment reserves cuts first. An ordinary movement then invalidates any remaining count for that variant.
+  const plannedDebits = debits.toSorted(
+    (left, right) => Number(right.wholeBarCount !== undefined) - Number(left.wholeBarCount !== undefined),
+  );
   if (issues.length === 0 && Result.isFailure(foldAppendedStock(state, plannedDebits))) {
     issues.push({
       code: 'AVAILABILITY_UNKNOWN',
@@ -2948,22 +3050,14 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
     plannedDebits,
     (debit, index) =>
       movementIdOf(input.resourceId, index).pipe(
-        Effect.map((movementId): StockMovement => {
-          const movement = {
-            ...debit,
-            at: input.now,
-            id: movementId,
-            note: `Objednávka ${number} z e-shopu`,
-            reason: 'ORDER' as const,
-            reference: number,
-          };
-          const line = lines[index];
-          const wholeBars =
-            line?.sku === AKROS_CUT_PROFILE.sku && line.cut !== undefined
-              ? confirmedWholeBarsOf(state.movements, debit)
-              : undefined;
-          return wholeBars === undefined ? movement : { ...movement, wholeBarCount: wholeBars - 1 };
-        }),
+        Effect.map((movementId): StockMovement => ({
+          ...debit,
+          at: input.now,
+          id: movementId,
+          note: `Objednávka ${number} z e-shopu`,
+          reason: 'ORDER',
+          reference: number,
+        })),
       ),
     { concurrency: 1 },
   );
@@ -4826,11 +4920,15 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
             symmyProductCount: 0,
           };
       const storefrontOrigin = yield* storefrontOriginOf(legalEntityId);
+      const environment = yield* Config.String('ULTRAMODERN_DEPLOYMENT_ENVIRONMENT').pipe(
+        Effect.orElseSucceed(() => ''),
+      );
       const staffResponse = {
         ...catalogMetadata,
         ...marketMetadata,
         actorPrincipalRef: { principalId: scope.principalId, tenantId: scope.tenantId },
         ...recordCapabilities(legalEntityId, storefront, grants, canWrite),
+        canConfigureCutting: staff && isAkrosCutProfileCompany(legalEntityId, environment),
         canWrite,
         indicators: totals.indicators,
         ...ledger,

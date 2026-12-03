@@ -7,6 +7,7 @@ import { Button } from '@techsio/ui-kit/atoms/button';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
 import { FileUpload } from '@techsio/ui-kit/molecules/file-upload';
 import { surfaceTileClassName } from '@app/admin-ui';
+import { FormInput, Switch } from '@app/admin-ui/form-controls';
 import { Option } from 'effect';
 import type { ReactNode } from 'react';
 import type { ProductId } from '../../../../../shared/domain/merchandise-model.ts';
@@ -25,6 +26,7 @@ import {
 import type { TierDraft } from './product-sales-terms-draft.ts';
 import { variantsFields } from './product-variants-form.ts';
 import type {
+  CuttingDraft,
   VariantDetailDraft,
   VariantParameterDraft,
   VariantParameters,
@@ -39,6 +41,7 @@ const flagFields = [
 ] as const;
 
 export interface VariantDetailEditorProps {
+  readonly cuttingInvalid: boolean;
   readonly disabled: boolean;
   /** The variant's draft as its row in the form has it. */
   readonly draft: VariantDetailDraft;
@@ -50,6 +53,7 @@ export interface VariantDetailEditorProps {
   /** The parts of the draft no input types: the picked image, added or removed parameters and tier rows. */
   readonly onChange: (next: Partial<VariantDetailDraft>) => void;
   readonly productId: ProductId;
+  readonly showCutting: boolean;
   readonly vatRate: number | undefined;
 }
 
@@ -391,6 +395,75 @@ const VariantTierRows = ({
   );
 };
 
+const initialCutting: CuttingDraft = {
+  enabled: false,
+  firstCutFree: false,
+  kerfMm: '0',
+  minimumLengthMm: '',
+  priceCzk: '',
+  productionLengthMm: '',
+  stepMm: '',
+};
+
+const cuttingFields = [
+  ['productionLengthMm', 'Výrobní délka (mm)'],
+  ['minimumLengthMm', 'Minimální délka dílu (mm)'],
+  ['stepMm', 'Krok dělení (mm)'],
+  ['kerfMm', 'Šířka prořezu (mm)'],
+  ['priceCzk', 'Cena řezu bez DPH (Kč)'],
+] as const;
+
+const VariantCuttingFields = ({ cuttingInvalid, disabled, draft, idPrefix, onChange }: VariantDetailEditorProps) => {
+  const cutting = draft.cutting ?? initialCutting;
+  const patchCutting = (patch: Partial<CuttingDraft>) => onChange({ cutting: { ...cutting, ...patch } });
+  return (
+    <div className="flex flex-col gap-150">
+      <Switch
+        checked={cutting.enabled}
+        disabled={disabled}
+        name={`${idPrefix}-cutting`}
+        onCheckedChange={(checked) => patchCutting({ enabled: checked })}
+      >
+        Nabízet dělení profilů
+      </Switch>
+      {cutting.enabled ? (
+        <div className="grid gap-150 sm:grid-cols-2">
+          {cuttingFields.map(([name, label]) => (
+            <FormInput
+              disabled={disabled}
+              id={`${idPrefix}-cutting-${name}`}
+              inputMode={name === 'priceCzk' ? 'decimal' : 'numeric'}
+              key={name}
+              label={label}
+              name={`${idPrefix}-cutting-${name}`}
+              onChange={(event) => patchCutting({ [name]: event.currentTarget.value })}
+              required
+              size="sm"
+              value={cutting[name]}
+            />
+          ))}
+          <Switch
+            checked={cutting.firstCutFree}
+            disabled={disabled}
+            name={`${idPrefix}-free-cut`}
+            onCheckedChange={(checked) => patchCutting({ firstCutFree: checked })}
+          >
+            První řez z každé tyče zdarma
+          </Switch>
+          <p className="text-fg-secondary text-sm sm:col-span-2">
+            Po uložení potvrďte počet celých tyčí v záložce Skladové pohyby.
+          </p>
+          {cuttingInvalid ? (
+            <StatusText className="sm:col-span-2" status="error">
+              Vyplňte cenu a rozměry. Krok a minimum nesmí překročit výrobní délku, prořez je 0 až 25 mm.
+            </StatusText>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+};
+
 /** The detail editor of one variant; it renders inside the `Item` of the variant's row in the tab's form. */
 export const VariantDetailEditor = (props: VariantDetailEditorProps) => {
   const { t } = useModernI18n();
@@ -470,6 +543,7 @@ export const VariantDetailEditor = (props: VariantDetailEditorProps) => {
         name={`${idPrefix}-description`}
       />
       <VariantTierRows {...props} />
+      {props.showCutting ? <VariantCuttingFields {...props} /> : null}
     </div>
   );
 };

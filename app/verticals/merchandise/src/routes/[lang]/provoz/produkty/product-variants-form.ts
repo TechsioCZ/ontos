@@ -42,7 +42,19 @@ export interface VariantFlagsDraft {
 }
 
 /** The detail fields of one variant draft, as typed. Empty text means "not set". */
+const CuttingDraftSchema = Schema.Struct({
+  enabled: Schema.Boolean,
+  firstCutFree: Schema.Boolean,
+  kerfMm: Schema.String,
+  minimumLengthMm: Schema.String,
+  priceCzk: Schema.String,
+  productionLengthMm: Schema.String,
+  stepMm: Schema.String,
+});
+export type CuttingDraft = typeof CuttingDraftSchema.Encoded;
+
 export interface VariantDetailDraft {
+  readonly cutting?: CuttingDraft | undefined;
   readonly description: string;
   readonly flags: VariantFlagsDraft;
   readonly imageSrc: string;
@@ -87,6 +99,7 @@ export type VariantTiers = typeof VariantTiersSchema.Encoded;
 const VariantRowSchema = Schema.Struct({
   active: Schema.Boolean,
   attributes: Schema.String,
+  cutting: Schema.OptionFromUndefinedOr(CuttingDraftSchema),
   description: Schema.String,
   id: Schema.OptionFromUndefinedOr(VariantIdSchema),
   imageSrc: Schema.String,
@@ -117,6 +130,7 @@ const variantsForm = FormReact.make(
       rows: {
         active: SwitchField,
         attributes: TextField,
+        cutting: unrenderedField<CuttingDraft | undefined>(),
         description: TextAreaField,
         // `id` names a stored variant, `key` the row; the image is picked by its thumbnail, which writes the row.
         id: unrenderedField<string | undefined>(),
@@ -149,6 +163,7 @@ const variantsForm = FormReact.make(
 export const variantRowOf = (draft: VariantDraft): VariantRow => ({
   active: draft.active,
   attributes: draft.attributes,
+  cutting: draft.cutting,
   description: draft.description,
   id: draft.id,
   imageSrc: draft.imageSrc,
@@ -175,6 +190,7 @@ export const variantDraftOf = (row: VariantRow): VariantDraft => {
   const draft: VariantDraft = {
     active: row.active,
     attributes: row.attributes,
+    cutting: row.cutting,
     description: row.description,
     flags: { isAction: row.isAction, isNew: row.isNew, isRecommended: row.isRecommended, isSale: row.isSale },
     imageSrc: row.imageSrc,

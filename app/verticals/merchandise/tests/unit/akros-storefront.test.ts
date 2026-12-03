@@ -1,7 +1,7 @@
 import { DateTime, Effect, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { MerchandiseStateSchema } from '../../shared/apis/records.ts';
-import { SourceGroupIdSchema } from '../../shared/domain/merchandise-model.ts';
+import { SourceGroupIdSchema, VariantIdSchema } from '../../shared/domain/merchandise-model.ts';
 import { MerchandiseCommandSchema } from '../../shared/actions/apply-command.ts';
 import { evolveMerchandiseState } from '../../src/services/persistence.service.ts';
 import { stockLevelsOf, toProductRecord } from '../../src/services/stock-levels.ts';
@@ -73,13 +73,29 @@ const place = (quantity: number, expectedUnitPriceMinor: number, inputState = st
     { actor, now: DateTime.makeUnsafe(at), resourceId: 'order-1', tax: TEST_TAX },
   );
 
+const profile = {
+  cuttingNetMinorPerCut: 3000,
+  enabled: true,
+  freeCutsPerBar: 1,
+  kerfMm: 0,
+  minimumLengthMm: 1000,
+  productionLengthMm: 6000,
+  stepMm: 1000,
+} as const;
+
 it.effect('requires a current count of allocated bars and keeps the normal order path', () =>
   Effect.gen(function* exactBarStock() {
     const product = requireFixture(state.products[0]);
     const variant = requireFixture(product.variants?.[0]);
+    const second = VariantIdSchema.make('item-2');
+    const secondProfile = { ...profile, cuttingNetMinorPerCut: 4000, kerfMm: 3, productionLengthMm: 4000 };
+    const firstReceipt = requireFixture(state.movements[0]);
     const initial = {
       ...state,
-      movements: [{ ...requireFixture(state.movements[0]), delta: 12 }],
+      movements: [
+        { ...firstReceipt, delta: 12 },
+        { ...firstReceipt, delta: 4, variantId: second },
+      ],
       products: [
         {
           ...product,
@@ -87,12 +103,25 @@ it.effect('requires a current count of allocated bars and keeps the normal order
           variants: [
             {
               ...variant,
+              cutting: profile,
               minimumQuantity: 1,
               orderQuantityMode: 'MINIMUM_MULTIPLE',
               packageQuantity: 6,
               priceMinor: 3888,
               priceTiers: [],
               sku: '3trks021000006010',
+              sourceUnit: 'm',
+            },
+            {
+              ...variant,
+              cutting: secondProfile,
+              id: second,
+              minimumQuantity: 1,
+              orderQuantityMode: 'MINIMUM_MULTIPLE',
+              packageQuantity: 4,
+              priceMinor: 3888,
+              priceTiers: [],
+              sku: '3trks021000008010',
               sourceUnit: 'm',
             },
           ],
@@ -106,6 +135,7 @@ it.effect('requires a current count of allocated bars and keeps the normal order
       cut: { cutLengthMm: 2000, pieceCount: 3 },
       expectedCutGrossMinor: 3630,
       expectedCutMaterialNetMinor: 23_328,
+      expectedCutProfile: profile,
     };
     const context = {
       actor,
@@ -151,7 +181,53 @@ it.effect('requires a current count of allocated bars and keeps the normal order
     const regular = yield* evolve(confirmed.state, { ...order, dryRun: true, lines: [quantity] });
     expect(regular.storefrontOrder?.outcome).toBe('VALID');
     const mixed = yield* evolve(confirmed.state, { ...order, dryRun: true, lines: [quantity, exact] });
-    expect(mixed.storefrontOrder?.outcome).toBe('REJECTED');
+    expect(mixed.storefrontOrder?.outcome).toBe('VALID');
+    const exhausted = yield* evolve(confirmed.state, {
+      ...order,
+      dryRun: true,
+      lines: [
+        exact,
+        {
+          ...exact,
+          cut: { cutLengthMm: 1000, pieceCount: 2 },
+          expectedCutMaterialNetMinor: 7776,
+          quantity: 2,
+        },
+      ],
+    });
+    expect(exhausted.storefrontOrder?.issues[0]?.code).toBe('INSUFFICIENT_STOCK');
+
+    const confirmedBoth = yield* evolve(confirmed.state, { ...count, variantId: second }, 'confirm-second-diameter');
+    const secondLine = {
+      ...quantity,
+      cut: { cutLengthMm: 1000, pieceCount: 2 },
+      expectedCutGrossMinor: 4840,
+      expectedCutMaterialNetMinor: 7776,
+      expectedCutProfile: secondProfile,
+      quantity: 2,
+      variantId: second,
+    };
+    const multiVariant = yield* evolve(confirmedBoth.state, { ...order, lines: [exact, secondLine] });
+    expect(multiVariant.storefrontOrder?.outcome).toBe('PLACED');
+    expect(multiVariant.state.orders[0]?.lines).toMatchObject([
+      { cut: { bars: 1, cutCount: 2, kerfMm: 0, productionLengthMm: 6000 }, variantId: variant.id },
+      { cut: { bars: 1, cutCount: 2, kerfMm: 3, productionLengthMm: 4000 }, variantId: second },
+    ]);
+    expect(multiVariant.state.movements.slice(-2)).toMatchObject([
+      { delta: -6, variantId: variant.id, wholeBarCount: 0, wholeBarLengthMm: 6000 },
+      { delta: -4, variantId: second, wholeBarCount: 0, wholeBarLengthMm: 4000 },
+    ]);
+    const changedProfile = yield* evolve(confirmedBoth.state, {
+      ...order,
+      lines: [
+        exact,
+        {
+          ...secondLine,
+          expectedCutProfile: { ...secondProfile, kerfMm: 2 },
+        },
+      ],
+    });
+    expect(changedProfile.storefrontOrder?.issues[0]?.code).toBe('PRICE_CHANGED');
     const stale = yield* evolve(confirmed.state, {
       ...order,
       lines: [{ ...exact, expectedCutMaterialNetMinor: 23_329 }],

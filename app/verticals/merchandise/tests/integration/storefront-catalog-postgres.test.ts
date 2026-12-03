@@ -139,6 +139,16 @@ const configureListing = (fixture: MerchandiseFixture, storefrontAppId: string, 
     }),
   );
 
+const profile = {
+  cuttingNetMinorPerCut: 3000,
+  enabled: true,
+  freeCutsPerBar: 1,
+  kerfMm: 0,
+  minimumLengthMm: 1000,
+  productionLengthMm: 6000,
+  stepMm: 1000,
+} as const;
+
 const placeProfileOrder = ({ db, scope }: MerchandiseFixture, now: DateTime.Utc, requestId: string, pilot: boolean) =>
   db.transaction((transaction) =>
     Effect.gen(function* placePilotOrderTransaction() {
@@ -155,7 +165,7 @@ const placeProfileOrder = ({ db, scope }: MerchandiseFixture, now: DateTime.Utc,
         clientRequestId: requestId,
         contact: { email: 'preview@example.invalid', name: 'Preview Buyer' },
         deliveryAddress: { city: 'Brno', postalCode: '60200', street: 'Test 1' },
-        lines: [pilot ? line : { ...line, expectedCutMaterialNetMinor: 23_328 }],
+        lines: [pilot ? line : { ...line, expectedCutMaterialNetMinor: 23_328, expectedCutProfile: profile }],
         shippingMethod: 'OSOBNI_ODBER',
       });
       const head = yield* Effect.fromNullishOr(yield* loadHead(transaction, scope, { lock: true }));
@@ -201,6 +211,7 @@ it.live.each([true, false])('writes one cut order and one whole-bar debit under 
               reason: 'ADJUSTMENT',
               variantId: 'v1',
               wholeBarCount: 1,
+              wholeBarLengthMm: 6000,
             },
           ]),
     ],
@@ -214,6 +225,7 @@ it.live.each([true, false])('writes one cut order and one whole-bar debit under 
           {
             active: true,
             attributes: '',
+            cutting: pilot ? undefined : profile,
             id: 'v1',
             minimumQuantity: 1,
             name: 'Test 6 m',

@@ -142,6 +142,7 @@ const ProductDetailPageContent = ({ context, legalEntityId, routeParams, search 
         <ProductDetailView
           canMoveStock={state.response.canWrite}
           canWrite={state.response.canManageCatalog ?? state.response.canWrite}
+          cuttingCapability={state.response.canConfigureCutting === true ? 'configure' : undefined}
           {...(state.response.storefrontOrigin === undefined
             ? {}
             : { storefrontOrigin: state.response.storefrontOrigin })}

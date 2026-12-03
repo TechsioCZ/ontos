@@ -25,6 +25,7 @@ import { getConfig } from "./config";
 const decodeCutRequest = Schema.decodeUnknownOption(OrderCutRequestSchema, {
   onExcessProperty: "error",
 });
+const sameCutQuote = Schema.toEquivalence(OrderCutSnapshotSchema);
 const decodeCutQuote = Schema.decodeUnknownOption(OrderCutSnapshotSchema, {
   onExcessProperty: "error",
 });
@@ -396,12 +397,7 @@ export async function quoteCart(
             });
             continue;
           }
-          if (
-            line.cutQuote !== undefined &&
-            (line.cutQuote.cuttingGrossMinor !== offer.cuttingGrossMinor ||
-              line.cutQuote.materialNetMinor !== offer.materialNetMinor ||
-              line.cutQuote.materialGrossMinor !== offer.materialGrossMinor)
-          )
+          if (line.cutQuote !== undefined && !sameCutQuote(line.cutQuote, offer))
             priceChanged = true;
           lines[index] = { ...line, cutQuote: offer };
         }

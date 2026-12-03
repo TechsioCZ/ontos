@@ -9,6 +9,8 @@ import { imagePlaceholder, isImagePlaceholder, productMediaPath } from "./media-
 import { purchaseConstraints } from "./purchase-constraints";
 import { sourceUnitWeightKg } from "./variant-weights";
 import { assertCategoryForest } from "@app/merchandise/domain/category-forest";
+import { Schema } from "effect";
+import { ProfileCuttingSchema } from "@app/merchandise/domain/merchandise-model";
 import { firstOrderableQuantity } from "@app/merchandise/domain/order-quantity";
 import type { StockBelowPackage } from "@/lib/product-stock";
 import type {
@@ -427,6 +429,7 @@ export function projectProducts(body: Raw): ProductPage {
         id: text(v.id),
         ...(catalogVariantId === undefined ? {} : { catalogVariantId }),
         sourceId: text(v.sourceId, text(v.id)),
+        ...(Schema.is(ProfileCuttingSchema)(v.cutting) ? { cutting: v.cutting } : {}),
         sku: text(v.sku),
         label: text(v.name, text(v.label, text(v.sku))),
         ...(variantDescription ? { description: variantDescription } : {}),

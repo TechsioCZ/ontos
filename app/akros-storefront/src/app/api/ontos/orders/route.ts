@@ -132,6 +132,9 @@ export async function POST(request: Request) {
             : {
                 cut: l.cut,
                 expectedCutGrossMinor: l.cutQuote?.cuttingGrossMinor,
+                ...(l.cutQuote?.profile === undefined
+                  ? {}
+                  : { expectedCutProfile: l.cutQuote.profile }),
                 ...(l.cutQuote?.materialNetMinor === undefined
                   ? {}
                   : { expectedCutMaterialNetMinor: l.cutQuote.materialNetMinor }),

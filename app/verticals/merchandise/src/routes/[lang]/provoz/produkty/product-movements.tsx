@@ -57,11 +57,7 @@ import {
   MovementFormReasonSchema,
 } from './product-movement-draft.ts';
 import type { ManualReason, MovementDraft, MovementFormReason } from './product-movement-draft.ts';
-import {
-  AKROS_CUT_PROFILE,
-  VariantIdSchema,
-  WholeBarCountSchema,
-} from '../../../../../shared/domain/merchandise-model.ts';
+import { VariantIdSchema, WholeBarCountSchema } from '../../../../../shared/domain/merchandise-model.ts';
 
 type VariantRow = NonNullable<ProductRecord['variantRecords']>[number];
 const NO_VARIANTS: readonly VariantRow[] = [];
@@ -316,7 +312,7 @@ interface MovementFormProps {
 
 interface MovementInputsProps {
   readonly available: number;
-  readonly canCountBars: boolean;
+  readonly barMetres: number | undefined;
   readonly errorMessage: string | undefined;
   readonly noteError: string | undefined;
   readonly reason: MovementFormReason;
@@ -326,7 +322,8 @@ interface MovementInputsProps {
   readonly variants: readonly VariantRow[];
 }
 
-const barMetres = AKROS_CUT_PROFILE.productionLengthMm / 1000;
+const cutStockLengthMetresOf = (variant: VariantRow | undefined) =>
+  variant?.cutting?.enabled === true && variant.unit === 'm' ? variant.cutting.productionLengthMm / 1000 : undefined;
 const fieldsMinimum = (reason: MovementFormReason, available: number) => {
   if (reason === 'WHOLE_BAR_COUNT') {
     return 0;
@@ -336,7 +333,7 @@ const fieldsMinimum = (reason: MovementFormReason, available: number) => {
 
 const MovementInputs = ({
   available,
-  canCountBars,
+  barMetres,
   errorMessage,
   noteError,
   reason,
@@ -352,7 +349,7 @@ const MovementInputs = ({
   const confirmsBars = reason === 'WHOLE_BAR_COUNT';
   const isAdjustment = reason === 'ADJUSTMENT';
   const needsVariant = variants.length > 0;
-  const maximumBars = Math.floor(available / barMetres);
+  const maximumBars = barMetres === undefined ? 0 : Math.floor(available / barMetres);
   return (
     <>
       {needsVariant && (
@@ -368,7 +365,7 @@ const MovementInputs = ({
               const [next] = details.value;
               const chosen = variants.find((entry) => entry.id === next);
               setVariantField(chosen?.id);
-              if (confirmsBars && chosen?.sku !== AKROS_CUT_PROFILE.sku) {
+              if (confirmsBars && cutStockLengthMetresOf(chosen) === undefined) {
                 setReasonField('ADJUSTMENT');
               }
             }}
@@ -390,7 +387,7 @@ const MovementInputs = ({
         <SelectTemplate
           items={[
             ...MANUAL_REASONS.map((value) => selectItem(value, k(`movementType.${value}`))),
-            ...(canCountBars ? [selectItem('WHOLE_BAR_COUNT', 'Potvrzení celých tyčí pro dělení')] : []),
+            ...(barMetres === undefined ? [] : [selectItem('WHOLE_BAR_COUNT', 'Potvrzení celých tyčí pro dělení')]),
           ]}
           label={k('movements.typeField')}
           name="movementType"
@@ -431,13 +428,10 @@ const MovementInputs = ({
   );
 };
 
-const isCutStockVariant = (variant: VariantRow | undefined) =>
-  variant?.sku === AKROS_CUT_PROFILE.sku && variant.unit === 'm' && variant.packageQuantity === barMetres;
-
 const movementQuantityError = (
   t: ReturnType<typeof useProductLabel>,
   draft: MovementDraft,
-  canCountBars: boolean,
+  barMetres: number | undefined,
   available: number | undefined,
 ) => {
   if (draft.reason !== 'WHOLE_BAR_COUNT') {
@@ -445,7 +439,7 @@ const movementQuantityError = (
     return key === undefined ? undefined : t(key);
   }
   const invalidCount =
-    !canCountBars ||
+    barMetres === undefined ||
     !Schema.is(WholeBarCountSchema)(draft.quantity) ||
     (available !== undefined && draft.quantity * barMetres > available);
   return invalidCount ? 'Zadejte počet ověřených celých tyčí v dostupné zásobě.' : undefined;
@@ -505,11 +499,11 @@ const MovementFields = ({
   const savedRevision = useRef(revision);
 
   const confirmsBars = reason === 'WHOLE_BAR_COUNT';
-  const canCountBars = isCutStockVariant(variant);
+  const barMetres = cutStockLengthMetresOf(variant);
   const movement = movementCommand(productId, draft, variant);
   // The refreshed balance may already include this issue. Checking it again would debit it twice in validation.
   const replay = pending !== undefined && sameMovement(pending, movement);
-  const errorMessage = movementQuantityError(k, draft, canCountBars, replay ? undefined : available);
+  const errorMessage = movementQuantityError(k, draft, barMetres, replay ? undefined : available);
   const noteError =
     confirmsBars && note.trim() === ''
       ? 'Popište, kde jste ověřili celé tyče vyhrazené pro řezání.'
@@ -658,7 +652,7 @@ const MovementFields = ({
       )}
       <MovementInputs
         available={available}
-        canCountBars={canCountBars}
+        barMetres={barMetres}
         errorMessage={errorMessage}
         noteError={noteError}
         reason={reason}

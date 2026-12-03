@@ -2,7 +2,11 @@
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Schema } from "effect";
-import { AKROS_CUT_PILOT, OrderCutSnapshotSchema } from "@app/merchandise/domain/merchandise-model";
+import {
+  AKROS_CUT_PILOT,
+  MAX_CUT_PIECES,
+  OrderCutSnapshotSchema,
+} from "@app/merchandise/domain/merchandise-model";
 import { Badge } from "@techsio/ui-kit/atoms/badge";
 import { Link } from "@techsio/ui-kit/atoms/link";
 import { useOptionalBrand } from "@/brand/brand-context";
@@ -54,12 +58,17 @@ interface CuttingSettings {
   cuttingNetMinorPerCut?: number;
 }
 
+const configuredCutting = (variant: CatalogPurchaseVariant | undefined, enabled: boolean) =>
+  enabled && variant?.cutting?.enabled
+    ? { ...variant.cutting, maximumPieces: MAX_CUT_PIECES }
+    : undefined;
+
 interface ProductPurchaseFormProps {
   product: CatalogPurchaseProduct;
   variant?: CatalogPurchaseVariant;
   /** Settings for the selected metre-based variant, supplied only when it is offered for cutting. */
   cuttingSettings?: CuttingSettings;
-  variantCuttingSettings?: CuttingSettings & { sku: string };
+  allowConfiguredCutting?: boolean;
   /** Every variant of the table, or only its first page when `variantPage` is set. */
   variants?: CatalogPurchaseVariant[];
   /** A long table: the server sent its first page; filters, pages and search read every variant on demand. */
@@ -385,6 +394,10 @@ function ProductCutting({
     Number.isSafeInteger(cutPieces) &&
     cutPieces > 0 &&
     cutPieces <= (cutting.maximumPieces ?? Infinity);
+  const maxCutLength =
+    cutting.minimumLengthMm +
+    Math.floor((cutting.productionLengthMm - cutting.minimumLengthMm) / cutting.stepMm) *
+      cutting.stepMm;
   const validCutLength = cutLength > 0 && cutLength === lastValidCutLength;
   const cutKey = `${product.id}:${variant?.id}:${cutLength}:${cutPieces}:${cutAttempt}`;
   const hasCheckout = cutting.maximumPieces !== undefined;
@@ -527,27 +540,28 @@ function ProductCutting({
             aria-label={cs.product.cutting.requestedPieces}
           >
             <div className="px-(--dimension-24)">
-              {(["sm", "lg"] as const).map((size) => (
-                <Slider
-                  key={size}
-                  id={`${cuttingId}-${size}-ruler`}
-                  className={size === "sm" ? "md:hidden" : "hidden md:flex"}
-                  aria-label={[cs.product.length]}
-                  min={cutting.minimumLengthMm}
-                  max={cutting.productionLengthMm}
-                  step={cutting.stepMm}
-                  size={size}
-                  showMarkers
-                  markerCount={size === "sm" ? 2 : 6}
-                  formatValue={(value) => `${value.toLocaleString(money.locale)} mm`}
-                  value={[lastValidCutLength]}
-                  onChange={([value]) => {
-                    if (value === undefined) return;
-                    setCutLength(value);
-                    setLastValidCutLength(value);
-                  }}
-                />
-              ))}
+              {maxCutLength > cutting.minimumLengthMm &&
+                (["sm", "lg"] as const).map((size) => (
+                  <Slider
+                    key={size}
+                    id={`${cuttingId}-${size}-ruler`}
+                    className={size === "sm" ? "md:hidden" : "hidden md:flex"}
+                    aria-label={[cs.product.length]}
+                    min={cutting.minimumLengthMm}
+                    max={maxCutLength}
+                    step={cutting.stepMm}
+                    size={size}
+                    showMarkers
+                    markerCount={size === "sm" ? 2 : 6}
+                    formatValue={(value) => `${value.toLocaleString(money.locale)} mm`}
+                    value={[lastValidCutLength]}
+                    onChange={([value]) => {
+                      if (value === undefined) return;
+                      setCutLength(value);
+                      setLastValidCutLength(value);
+                    }}
+                  />
+                ))}
             </div>
             <div className="mt-(--dimension-12) grid min-w-0 gap-(--dimension-16) md:grid-cols-2 lg:mt-(--dimension-24) lg:gap-(--dimension-24)">
               <FormNumericInput
@@ -555,7 +569,7 @@ function ProductCutting({
                 label={cs.product.length}
                 locale={money.locale}
                 min={cutting.minimumLengthMm}
-                max={cutting.productionLengthMm}
+                max={maxCutLength}
                 step={cutting.stepMm}
                 value={cutLength}
                 allowOverflow
@@ -567,7 +581,7 @@ function ProductCutting({
                   if (
                     Number.isSafeInteger(value) &&
                     value >= cutting.minimumLengthMm &&
-                    value <= cutting.productionLengthMm &&
+                    value <= maxCutLength &&
                     (value - cutting.minimumLengthMm) % cutting.stepMm === 0
                   ) {
                     setLastValidCutLength(value);
@@ -737,7 +751,7 @@ export function ProductPurchaseForm({
   cuttingSettings,
   variants,
   variantPage,
-  variantCuttingSettings,
+  allowConfiguredCutting = false,
   initialVariantSearch,
 }: ProductPurchaseFormProps) {
   const { addItem, adding } = useCart();
@@ -809,6 +823,7 @@ export function ProductPurchaseForm({
 
   if (!variants?.length) {
     const purchaseItem = variant ?? product;
+    const cutting = cuttingSettings ?? configuredCutting(variant, allowConfiguredCutting);
     const cutOnly = variant?.sku === AKROS_CUT_PILOT.sku && cuttingSettings !== undefined;
     // kg per sales unit (source feed index); absent stays unknown.
     const unitWeightKg = variant ? variant.sourceNetWeight : product.netWeight;
@@ -939,8 +954,8 @@ export function ProductPurchaseForm({
             )}
           </NumericInput>
         )}
-        {cuttingSettings && variant?.unit === "m" && (
-          <ProductCutting product={product} variant={variant} cutting={cuttingSettings} />
+        {cutting && variant?.unit === "m" && (
+          <ProductCutting product={product} variant={variant} cutting={cutting} />
         )}
       </div>
     );
@@ -1101,6 +1116,7 @@ export function ProductPurchaseForm({
               </Table.Header>
               <Table.Body>
                 {shownVariants.map((item, index) => {
+                  const rowCutting = configuredCutting(item, allowConfiguredCutting);
                   const label = formatVariantLabel(item);
                   const isAvailable = getProductStockStatus(item) === "in-stock";
                   const basePriceTier = item.priceTiers[0];
@@ -1243,12 +1259,8 @@ export function ProductPurchaseForm({
                             </>
                           )}
                         </div>
-                        {item.sku === variantCuttingSettings?.sku && item.unit === "m" && (
-                          <ProductCutting
-                            product={product}
-                            variant={item}
-                            cutting={variantCuttingSettings}
-                          />
+                        {rowCutting !== undefined && item.unit === "m" && (
+                          <ProductCutting product={product} variant={item} cutting={rowCutting} />
                         )}
                       </td>
                     </tr>
