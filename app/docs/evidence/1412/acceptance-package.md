@@ -30,11 +30,11 @@ rows has read it.
 1. Approvals and reviews, as they stand (none is posted on GitHub):
    - [ADR-0033](../../../../docs/adr/0033-commerce-storefront-api-edge.md): approved by the user as Product Owner on
      2 December 2026 (chat instruction in the implementing session).
-   - [ADR-0034](../../../../docs/adr/0034-delegation-for-signed-in-shop-customers.md): proposed, reduced to the Pricing
-     relay. A Product Owner security review of that relay is **required before release** and has not happened; an
-     agent reviewed the text against its code and the whole diff, and no person has reviewed it.
-   - [ADR-0035](../../../../docs/adr/0035-display-price-before-a-cart.md): proposed. The display price is the
-     requester's decision of 2 December 2026; no Product Owner approval is on record, and no person has reviewed it.
+   - [ADR-0034](../../../../docs/adr/0034-delegation-for-signed-in-shop-customers.md): accepted, reduced to the Pricing
+     relay. Approved by the user as Product Owner on 3 December 2026 (status `accepted`); no separate person has
+     security-reviewed the relay, and the residual risks in the ADR stay open.
+   - [ADR-0035](../../../../docs/adr/0035-display-price-before-a-cart.md): approved by the user as Product Owner on
+     3 December 2026 (status `accepted`); the display price is display-only, not an owner-verified Guest.
    - Catalog's 5 to 10 minute validity lease (ADR-0035) needs a review by the Catalog owner.
 2. Product-owner answers: each of the handoff questions names who answered it. Apart from the issuer approval
    (ADR-0033), every answer is the requester's, and no record shows that "the requester" is the Product Owner (AD-4).

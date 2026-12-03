@@ -1,10 +1,10 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # ADR-0035: A price may be shown before a Cart exists
 
-> **Status note, 3 December 2026.** Still `proposed`: the Product Owner has not approved this ADR. The decisions of that day (out-of-scope rows do not block D24 acceptance; RD-10, SEC-03 and SEC-04 accepted without a deployment) do not change it. Later fixes: the saved-reply replay now re-asks the owner's permission (T3-6), and Pricing states when it decided (`evaluatedAt`).
+> **Status, 3 December 2026.** `accepted`: approved by the user as Product Owner on 3 December 2026 (chat instruction in the implementing session: "ADR-0035 approve"). The display price is display-only and is not an owner-verified Guest; the owner-backed Guest reader (#895, #1419) remains outside D24.
 
 Proposed for [D24 / #1412](https://github.com/TechsioCZ/ontos/issues/1412) and
 [#895](https://github.com/TechsioCZ/ontos/issues/895). The display price is the requester's decision of
@@ -15,8 +15,8 @@ Product Owner's own blocks on #895 and #1422 allow an anonymous technical Guest 
 owner-unverified one passed off as owner proof, and nothing here may claim an owner verified something the owner did
 not. The mechanism below is display-only and is **not an owner-verified Guest**; no owner-backed Guest reader exists.
 An agent reviewed this ADR against its code on 2 December 2026; no person has reviewed it. It widens
-[ADR-0034](0034-delegation-for-signed-in-shop-customers.md) (still proposed, with its Product Owner security review
-of the Pricing relay open) and refines [ADR-0033](0033-commerce-storefront-api-edge.md). Mechanics:
+[ADR-0034](0034-delegation-for-signed-in-shop-customers.md) (accepted on 3 December 2026; the residual risks of
+the Pricing relay stay open) and refines [ADR-0033](0033-commerce-storefront-api-edge.md). Mechanics:
 [Commerce Storefront API](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#price).
 
 ## Context

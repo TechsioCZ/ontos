@@ -170,8 +170,8 @@ Landed after `06670481f4` on this branch; they replace the open items they touch
 - **Review findings 6, 8 and 10 (Registry hardening).** A Registry binding is not rotated once it is no longer active; a
   refused Registry Read of a workload holder is reported as unavailable; the Registry's limits are documented
   (`2404a94436`, `7f6d2a87da`, `609ba02375`).
-- **ADR-0034 and ADR-0035 remain `proposed`**, pending Product Owner approval; none of the above approves them. The
-  Product Owner security review of the Pricing relay is still required before release.
+- **ADR-0034 and ADR-0035 are `accepted`**: approved by the user as Product Owner on 3 December 2026. No separate
+  security review of the Pricing relay is on record; its residual risks stay open.
 
 ## Residual security risks
 
