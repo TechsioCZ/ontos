@@ -1,0 +1,229 @@
+import { Result } from 'effect';
+import { describe, expect, it } from 'effect-rstest';
+
+import {
+  decideStorefrontClientRegistration,
+  decideStorefrontClientRevocation,
+} from '../../src/access/workloads/storefront-client-enrollment.ts';
+import type { StorefrontClientFacts } from '../../src/access/workloads/storefront-client-enrollment.ts';
+
+/*
+ * What an operator may do to one Storefront Client's workload bindings, decided from the Current facts alone: a
+ * service Principal of the named Tenant, no other workload, an explicit act to bind a revoked client again, and a
+ * run repeated with the same arguments changes nothing.
+ */
+
+const CLIENT = 'commerce.storefront-client';
+const LOOKUP = 'commerce.storefront-registry.storefront-client';
+const IDENTITY = 'core.identity-provider';
+
+const facts = (overrides: Partial<StorefrontClientFacts> = {}): StorefrontClientFacts => ({
+  bindings: [],
+  hasApiKey: false,
+  principal: { kind: 'service', status: 'active' },
+  tenantStatus: 'active',
+  ...overrides,
+});
+
+const held = (workloadKey: string, status: 'active' | 'revoked', bindingId = `${workloadKey}:${status}`) => ({
+  bindingId,
+  status,
+  workloadKey,
+});
+
+const client = { identityProvider: false, rebindRevoked: false };
+const customerClient = { identityProvider: true, rebindRevoked: false };
+
+const codesOf = (decision: Result.Result<unknown, readonly { readonly code: string }[]>) =>
+  Result.isFailure(decision) ? decision.failure.map(({ code }) => code) : [];
+
+describe('Storefront Client workload registration', () => {
+  it('binds the storefront and its binding lookup workload unless customer sessions are asked for', () => {
+    expect(decideStorefrontClientRegistration(client, facts())).toEqual(Result.succeed([CLIENT, LOOKUP]));
+    expect(decideStorefrontClientRegistration(customerClient, facts())).toEqual(
+      Result.succeed([CLIENT, LOOKUP, IDENTITY]),
+    );
+  });
+
+  it('writes nothing when every requested workload is already bound', () => {
+    const bound = facts({ bindings: [held(CLIENT, 'active'), held(LOOKUP, 'active'), held(IDENTITY, 'active')] });
+    expect(decideStorefrontClientRegistration(customerClient, bound)).toEqual(Result.succeed([]));
+    // A binding the run does not ask for stays; registration never revokes.
+    expect(decideStorefrontClientRegistration(client, bound)).toEqual(Result.succeed([]));
+  });
+
+  it('adds only the workload that is missing', () => {
+    expect(decideStorefrontClientRegistration(customerClient, facts({ bindings: [held(CLIENT, 'active')] }))).toEqual(
+      Result.succeed([LOOKUP, IDENTITY]),
+    );
+  });
+
+  it('gives a client registered before the lookup workload existed that workload, whatever keys it holds', () => {
+    expect(
+      decideStorefrontClientRegistration(client, facts({ bindings: [held(CLIENT, 'active')], hasApiKey: true })),
+    ).toEqual(Result.succeed([LOOKUP]));
+  });
+
+  it('refuses a Principal the Tenant does not have', () => {
+    expect(codesOf(decideStorefrontClientRegistration(client, facts({ principal: null })))).toEqual([
+      'principal_unknown',
+    ]);
+  });
+
+  it.each(['human', 'integration', 'agent', 'system'] as const)('refuses a %s Principal', (kind) => {
+    expect(
+      codesOf(decideStorefrontClientRegistration(client, facts({ principal: { kind, status: 'active' } }))),
+    ).toEqual(['principal_not_service']);
+  });
+
+  it('refuses an inactive Principal and an inactive Tenant, naming both', () => {
+    expect(
+      codesOf(
+        decideStorefrontClientRegistration(
+          client,
+          facts({ principal: { kind: 'service', status: 'disabled' }, tenantStatus: 'disabled' }),
+        ),
+      ),
+    ).toEqual(['tenant_not_active', 'principal_not_active']);
+    expect(codesOf(decideStorefrontClientRegistration(client, facts({ tenantStatus: null })))).toEqual([
+      'tenant_not_active',
+    ]);
+  });
+
+  it('refuses a Principal that runs another workload, but not one whose other workload was revoked', () => {
+    const other = decideStorefrontClientRegistration(
+      client,
+      facts({ bindings: [held('party.registry-import', 'active')] }),
+    );
+    expect(codesOf(other)).toEqual(['conflicting_workload']);
+    expect(Result.isFailure(other) && other.failure[0]?.detail).toContain('party.registry-import');
+    expect(
+      decideStorefrontClientRegistration(client, facts({ bindings: [held('party.registry-import', 'revoked')] })),
+    ).toEqual(Result.succeed([CLIENT, LOOKUP]));
+  });
+
+  it('refuses to make a client of a Principal that already has an API key, but keeps a client that has one', () => {
+    expect(codesOf(decideStorefrontClientRegistration(client, facts({ hasApiKey: true })))).toEqual([
+      'principal_has_api_key',
+    ]);
+    expect(
+      decideStorefrontClientRegistration(
+        customerClient,
+        facts({ bindings: [held(CLIENT, 'active'), held(LOOKUP, 'active')], hasApiKey: true }),
+      ),
+    ).toEqual(Result.succeed([IDENTITY]));
+  });
+
+  it('binds a revoked client again only once its keys are revoked, so no old secret works again', () => {
+    const confirmed = { ...client, rebindRevoked: true };
+    expect(
+      codesOf(
+        decideStorefrontClientRegistration(confirmed, facts({ bindings: [held(CLIENT, 'revoked')], hasApiKey: true })),
+      ),
+    ).toEqual(['principal_has_api_key']);
+    // A client that stays bound keeps its key while only the identity provider workload comes back.
+    expect(
+      decideStorefrontClientRegistration(
+        { ...customerClient, rebindRevoked: true },
+        facts({
+          bindings: [held(CLIENT, 'active'), held(LOOKUP, 'active'), held(IDENTITY, 'revoked')],
+          hasApiKey: true,
+        }),
+      ),
+    ).toEqual(Result.succeed([IDENTITY]));
+  });
+
+  it('refuses to make a client of a Principal that is an identity provider of something else', () => {
+    const provider = decideStorefrontClientRegistration(
+      customerClient,
+      facts({ bindings: [held(IDENTITY, 'active')] }),
+    );
+    expect(codesOf(provider)).toEqual(['conflicting_workload']);
+    expect(Result.isFailure(provider) && provider.failure[0]?.detail).toContain(IDENTITY);
+  });
+
+  it('binds a revoked workload again only when the operator says so', () => {
+    const revoked = facts({ bindings: [held(CLIENT, 'revoked')] });
+    expect(codesOf(decideStorefrontClientRegistration(client, revoked))).toEqual(['revoked_binding_not_confirmed']);
+    expect(decideStorefrontClientRegistration({ ...client, rebindRevoked: true }, revoked)).toEqual(
+      Result.succeed([CLIENT, LOOKUP]),
+    );
+  });
+
+  it('keeps a run after a confirmed rebind unchanged without the confirmation', () => {
+    expect(
+      decideStorefrontClientRegistration(
+        client,
+        facts({ bindings: [held(CLIENT, 'revoked'), held(CLIENT, 'active', 'second'), held(LOOKUP, 'active')] }),
+      ),
+    ).toEqual(Result.succeed([]));
+  });
+
+  it('asks the same confirmation for a revoked identity provider workload', () => {
+    const revoked = facts({
+      bindings: [held(CLIENT, 'active'), held(LOOKUP, 'active'), held(IDENTITY, 'revoked')],
+    });
+    expect(codesOf(decideStorefrontClientRegistration(customerClient, revoked))).toEqual([
+      'revoked_binding_not_confirmed',
+    ]);
+    expect(decideStorefrontClientRegistration(client, revoked)).toEqual(Result.succeed([]));
+  });
+});
+
+describe('Storefront Client workload revocation', () => {
+  it('ends every storefront workload and leaves any other binding', () => {
+    expect(
+      decideStorefrontClientRevocation(
+        facts({
+          bindings: [
+            held(CLIENT, 'active', 'client'),
+            held(LOOKUP, 'active', 'lookup'),
+            held(IDENTITY, 'active', 'identity'),
+            held('party.registry-import', 'active', 'other'),
+          ],
+        }),
+      ),
+    ).toEqual(
+      Result.succeed([
+        { bindingId: 'client', workloadKey: CLIENT },
+        { bindingId: 'lookup', workloadKey: LOOKUP },
+        { bindingId: 'identity', workloadKey: IDENTITY },
+      ]),
+    );
+  });
+
+  it('writes nothing for a client that is already revoked', () => {
+    expect(decideStorefrontClientRevocation(facts({ bindings: [held(CLIENT, 'revoked')] }))).toEqual(
+      Result.succeed([]),
+    );
+  });
+
+  it('revokes a disabled client of a disabled Tenant', () => {
+    expect(
+      decideStorefrontClientRevocation(
+        facts({
+          bindings: [held(CLIENT, 'active', 'client')],
+          principal: { kind: 'service', status: 'disabled' },
+          tenantStatus: 'disabled',
+        }),
+      ),
+    ).toEqual(Result.succeed([{ bindingId: 'client', workloadKey: CLIENT }]));
+  });
+
+  it('refuses a Principal that never was a Storefront Client, so no other identity provider is ended', () => {
+    expect(codesOf(decideStorefrontClientRevocation(facts({ bindings: [held(IDENTITY, 'active')] })))).toEqual([
+      'not_a_storefront_client',
+    ]);
+  });
+
+  it('refuses an unknown Principal and one of another kind', () => {
+    expect(codesOf(decideStorefrontClientRevocation(facts({ principal: null })))).toEqual(['principal_unknown']);
+    expect(
+      codesOf(
+        decideStorefrontClientRevocation(
+          facts({ bindings: [held(CLIENT, 'active')], principal: { kind: 'system', status: 'active' } }),
+        ),
+      ),
+    ).toEqual(['principal_not_service']);
+  });
+});

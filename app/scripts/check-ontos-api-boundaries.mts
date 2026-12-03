@@ -10,6 +10,7 @@ import {
   isNamedByPackageRead,
   packageReadProblems,
 } from './generated-governed-http-boundary.mts';
+import { channelIngressViolations, hasChannelIngress } from './channel-ingress-boundary.mts';
 import { privateOwnerImportViolation } from './ultramodern-api-boundary-rules.mts';
 
 class ApiBoundaryCheckFailed extends Schema.TaggedError<ApiBoundaryCheckFailed>()('ApiBoundaryCheckFailed', {
@@ -234,7 +235,19 @@ const checkApiBoundaries = Effect.gen(function* checkApiBoundariesEffect() {
       const sharedApi = `${verticalPath}/shared/api.ts`;
       const sharedApiContent = (yield* exists(sharedApi)) ? yield* readText(sharedApi) : '';
       assertVerticalBaseline(verticalPath, sharedApi);
+      // A channel edge publishes through its own governed seam, never through module APIs.
+      const channelEdge = hasChannelIngress(sourceByFile, verticalPath);
+      if (channelEdge) {
+        for (const violation of channelIngressViolations(
+          sourceByFile,
+          verticalPath,
+          topologyVertical(verticalPath)?.id ?? path.basename(verticalPath),
+        )) {
+          fail(`${verticalPath}: ${violation}`);
+        }
+      }
       if (
+        !channelEdge &&
         ((/\bHttpApiEndpoint\./u.test(sharedApiContent) &&
           !isGeneratedInfrastructureReadinessApi(verticalPath, sharedApiContent)) ||
           isNamedByPackageRead(sourceByFile, verticalPath, topologyVertical(verticalPath)?.id)) &&

@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { Effect } from 'effect';
+import { Cause, Effect, Exit } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
   hasCompleteGeneratedModuleApiSeam,
@@ -16,6 +16,9 @@ import {
   PROTECTED_READ_AUTHORIZATION,
   NON_PROTECTED_READ_AUTHORIZATION,
   carrierBlock,
+  checkModuleEntrypointBoundaries,
+  makeFixture,
+  write,
 } from './module-entrypoint-boundary-fixtures.mts';
 
 it.live('counts the actual published Pricing read shim in exact owner inventory and rejects nearby escapes', () =>
@@ -255,6 +258,39 @@ it.live('counts the actual published Pricing read shim in exact owner inventory 
       expect(invalid).not.toBe(sources.get(file));
       const changed = new Map([...sources, [file, invalid]]);
       expect(hasCompleteGeneratedModuleApiSeam(changed, shared, 'pricing')).toBe(false);
+    }
+  }),
+);
+
+const readinessOnlyApi = (contractName: string, extraEndpoint = '') =>
+  [
+    "import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';",
+    '',
+    "export const channelEdgeApi = HttpApi.make('ChannelEdgeApi').add(",
+    `  HttpApiGroup.make('foundation').add(HttpApiEndpoint.get('readiness', '/channel-edge/readiness', {}))${extraEndpoint},`,
+    ');',
+    `export const ${contractName} = {`,
+    "  readinessPath: '/channel-edge-api/channel-edge/readiness',",
+    '} as const;',
+    '',
+  ].join('\n');
+
+it.live('admits a readiness-only API of a hyphenated slug only under its camel-cased contract name', () =>
+  Effect.gen(function* hyphenatedReadinessOnlyApi() {
+    const root = yield* makeFixture();
+    const file = 'verticals/channel-edge/shared/api.ts';
+    yield* write(root, 'verticals/channel-edge/package.json', JSON.stringify({ name: '@app/channel-edge' }));
+    const failureOf = Effect.fn(function* failureOf(source: string) {
+      yield* write(root, file, source);
+      const result = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
+      return Exit.isFailure(result) ? Cause.pretty(result.cause) : undefined;
+    });
+    expect(yield* failureOf(readinessOnlyApi('channelEdgeApiContract'))).toBeUndefined();
+    for (const invalid of [
+      readinessOnlyApi('channeledgeApiContract'),
+      readinessOnlyApi('channelEdgeApiContract', ".add(HttpApiEndpoint.get('list', '/channel-edge', {}))"),
+    ]) {
+      expect(yield* failureOf(invalid)).toContain(`${file}: module APIs require an approved Codesmith generator`);
     }
   }),
 );

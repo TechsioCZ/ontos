@@ -150,9 +150,11 @@ export const runResolveCommerceMarket = Effect.fn('ResolveCommerceMarketRead.run
 export const resolveCommerceMarketRead = defineRead(
   {
     accessActor: {
-      callers: ['commerce-customer-context'],
-      reason: "Commerce Customer Context resolves the Market for the buyer it relays, under that buyer's own rights.",
+      callers: ['assortment', 'commerce-customer-context'],
+      reason:
+        "Commerce Customer Context and Assortment resolve the Market for the requester they relay, under that requester's own rights.",
       subject: 'rights',
+      subjectWorkloads: ['commerce.storefront-client'],
     },
     accessDeclaration: {
       key: 'commerce.market-catalog.market.resolve',

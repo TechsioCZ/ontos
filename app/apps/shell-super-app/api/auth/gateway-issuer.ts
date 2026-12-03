@@ -28,6 +28,8 @@ import {
   GatewayTrustedPrincipalContextSchema,
   organizationGovernanceReadOperationContract,
   privacyDispatchOperationContract,
+  STOREFRONT_ACCESS_TOKEN_USE,
+  STOREFRONT_API_AUDIENCE,
 } from '@app/shared-contracts';
 import type { GatewayActorClaim, GatewayContextResponse, GatewayTrustedPrincipalContext } from '@app/shared-contracts';
 import {
@@ -77,6 +79,7 @@ const routeScopedIssuance = Symbol('Verified route scoped issuance');
 const privacyDispatchIssuance = Symbol('Verified finite Privacy dispatch issuance');
 const organizationGovernanceReadIssuance = Symbol('Verified organization governance Read issuance');
 const organizationProcessingReadIssuance = Symbol('Verified organization processing Read issuance');
+const storefrontAccessTokenIssuance = Symbol('Authenticated storefront client token issuance');
 
 const GatewayIssuerFailureCauseSchema = Schema.Defect();
 type GatewayIssuerFailureCause = Schema.Schema.Type<typeof GatewayIssuerFailureCauseSchema>;
@@ -110,6 +113,7 @@ export interface IssueGatewayAssertionInput<Principal = GatewayTrustedPrincipalC
   readonly [routeScopedIssuance]?: true;
   /** Delegated paths keep the requester's exact signing interval; fresh issuance uses the default window. */
   readonly sourceValidity?: { readonly expiresAt: number; readonly issuedAt: number } | undefined;
+  readonly [storefrontAccessTokenIssuance]?: true;
   readonly [symmyIngressIssuance]?: true;
   readonly workload?: RegisteredGatewayWorkload;
 }
@@ -178,6 +182,39 @@ const deniesSymmyAudience = <Principal>(
     input.actor !== undefined ||
     input.sourceValidity !== undefined ||
     principal.authMethod !== 'api_key');
+
+const storefrontAudienceForbidden = () =>
+  new GatewayIssuerErrorConstructor({
+    code: 'gateway_audience_invalid',
+    reason: 'The storefront edge audience is issued only by the Storefront Client token endpoint',
+    stage: 'audience',
+  });
+
+/**
+ * The edge accepts an assertion of its audience as an application identity, so only the token endpoint's private
+ * wrapper may sign one, whatever else the request carries; and that wrapper signs no other shape.
+ */
+const deniesStorefrontAudience = <Principal>(
+  input: IssueGatewayAssertionInput<Principal>,
+  principal: GatewayTrustedPrincipalContext,
+): boolean => {
+  if (input[storefrontAccessTokenIssuance] !== true) {
+    return input.audience === STOREFRONT_API_AUDIENCE;
+  }
+  return (
+    input.audience !== STOREFRONT_API_AUDIENCE ||
+    input.actor !== undefined ||
+    input.sourceValidity !== undefined ||
+    input.workload !== undefined ||
+    input.routeScope !== undefined ||
+    input.privacyDispatch !== undefined ||
+    input.organizationGovernanceRead !== undefined ||
+    principal.authMethod !== 'api_key' ||
+    principal.authenticationNamespaceId === undefined ||
+    principal.legalEntityId === undefined ||
+    principal.trustedStorefrontId === undefined
+  );
+};
 
 const fromPromise = <Success, Failure>(
   operation: () => PromiseLike<Success>,
@@ -376,6 +413,9 @@ const decodeIssuanceIdentity = Effect.fn('GatewayIssuer.decodeIdentity')(functio
   if (deniesSymmyAudience(input, principal)) {
     return yield* symmyAudienceForbidden();
   }
+  if (deniesStorefrontAudience(input, principal)) {
+    return yield* storefrontAudienceForbidden();
+  }
   const routeScope = Option.getOrUndefined(yield* decodeRouteScopedIssuance(input, principal));
   const workload =
     input.workload === undefined
@@ -506,13 +546,16 @@ const makeGatewayIssuer = Effect.fn('GatewayIssuer.make')(function* gatewayIssue
       key: yield* loadSigningKey(configuration.privateJwk),
       kid: configuration.privateJwk.kid,
     };
+    const claimsBase = { compositionRevision: admission.revision, principal, targetBuildMarker };
     const signer = new SignJWT(
       withOptionalProperty(
         withOptionalProperty(
           withOptionalProperty(
             withOptionalProperty(
               withOptionalProperty(
-                { compositionRevision: admission.revision, principal, targetBuildMarker },
+                input[storefrontAccessTokenIssuance] === true
+                  ? { ...claimsBase, tokenUse: STOREFRONT_ACCESS_TOKEN_USE }
+                  : claimsBase,
                 organizationGovernanceRead !== undefined,
                 'organizationGovernanceRead',
                 organizationGovernanceRead,
@@ -724,6 +767,24 @@ export const issueSymmyGatewayContextAssertion = Effect.fn('GatewayIssuer.issueS
       compositionRevision,
       principal,
       [symmyIngressIssuance]: true,
+    });
+  },
+);
+
+/**
+ * Shell-private: only the token endpoint calls this, after it authenticated the client secret and established the
+ * client's Current binding. The principal names the one Selling Legal Entity and the trusted Storefront.
+ */
+export const issueStorefrontAccessTokenAssertion = Effect.fn('GatewayIssuer.issueStorefrontAccessToken')(
+  function* issueStorefrontAccessToken<Principal>({
+    compositionRevision,
+    principal,
+  }: Pick<IssueGatewayAssertionInput<Principal>, 'compositionRevision' | 'principal'>) {
+    return yield* (yield* GatewayIssuer).issue({
+      audience: STOREFRONT_API_AUDIENCE,
+      compositionRevision,
+      principal,
+      [storefrontAccessTokenIssuance]: true,
     });
   },
 );

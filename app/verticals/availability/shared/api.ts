@@ -1,4 +1,5 @@
 // <generated-governed-http-api-imports>
+import { CurrentAvailabilityApi } from '@app/availability-contracts/current-availability';
 // </generated-governed-http-api-imports>
 
 import { identity } from 'effect';
@@ -28,6 +29,7 @@ export const availabilityFoundationApi = HttpApi.make('AvailabilityApiFoundation
 export const availabilityApi = HttpApi.make('AvailabilityApi')
   .addHttpApi(availabilityFoundationApi)
   // <generated-governed-http-api-additions>
+  .addHttpApi(CurrentAvailabilityApi)
   // </generated-governed-http-api-additions>
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })
   .pipe(identity);

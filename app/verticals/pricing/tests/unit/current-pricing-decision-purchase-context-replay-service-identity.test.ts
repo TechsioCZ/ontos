@@ -17,6 +17,8 @@ import { verifiedTestScope } from '../support/owner-gateway-connection.fixture.t
 import { makeIssue787Snapshot } from './support/issue-787-material-change.fixture.ts';
 
 const candidateRef = 'candidate:purchase-replay';
+/** Owners are told a digest of the candidate: a candidate reference is longer than a correlation may be. */
+const ownerCorrelation = /^pricing-fence:[0-9a-f]{48}$/u;
 const compositionRevision = 'revision:purchase-replay';
 const ownerConnectionSecret = 'owner-connection-credential-secret';
 const baseUrl = new URL('https://customer-context.internal.example/');
@@ -213,14 +215,14 @@ describe('Pricing final fence Purchase Context replay for the verified subject',
           audience: 'commerce-customer-context',
           compositionRevision,
           legalEntityScope: 'subject',
-          requestCorrelation: candidateRef,
+          requestCorrelation: expect.stringMatching(ownerCorrelation),
           scope: subjectScope,
         },
       ]);
       expect(executorCalls).toHaveLength(1);
       const [call] = executorCalls;
       expect(call?.credential).toBe(ownerConnectionSecret);
-      expect(call?.correlation).toBe(candidateRef);
+      expect(call?.correlation).toMatch(ownerCorrelation);
       // The retained buyer actor travels as data; the buyer's own gateway assertion is never retained or forwarded.
       expect(call?.payload).toEqual({ ...purchaseRequest, operationTime: yield* nowIso });
     }),

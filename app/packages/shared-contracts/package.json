@@ -13,6 +13,7 @@
     "./server/gateway-context-api-key": "./src/gateway-context-api-key.ts",
     "./server/http-error-seam": "./src/http-error-seam.ts",
     "./external-identity": "./src/external-identity.ts",
+    "./storefront-client-token": "./src/storefront-client-token.ts",
     "./server/external-identity-client": "./src/external-identity-client.ts",
     "./gateway-context-server": "./src/gateway-context-server.ts",
     "./server/sdk-module-call-route": "./src/sdk-module-call-route.ts",

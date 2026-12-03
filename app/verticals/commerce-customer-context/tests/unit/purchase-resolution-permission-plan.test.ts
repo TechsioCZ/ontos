@@ -64,7 +64,7 @@ const counterpartyProfile = {
   profileRef: { ...profile.profileRef, resourceType: 'commerce.customer-context.counterparty-purchasing-profile' },
 } as const;
 const retailFacts = { retailPermission: 'retail.address_book.use', retailProfileId: profileId } as const;
-const counterpartyFacts = { counterpartyId } as const;
+const counterpartyFacts = { counterpartyId, storefrontId: scope.trustedStorefrontId } as const;
 /** Each positive case names the exact owner-fact bag its subject must publish (O67-Q1, O70). */
 const inputs = {
   counterparty: {

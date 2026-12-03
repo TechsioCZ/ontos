@@ -1,4 +1,5 @@
 import type { OperationalScope } from '@app/core-runtime';
+import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { PersistenceFailure, ReadPermissionDenied, ScopedRoutineInvocationError } from '@app/core-runtime';
 import {
   CurrentStorefrontApplicationRequestSchema,
@@ -6,7 +7,10 @@ import {
 } from '@app/storefront-registry-contracts';
 import { describe, expect, it } from 'effect-rstest';
 import { Effect, Option, Schema } from 'effect';
-import { handleCurrentStorefrontApplication } from '../../src/api/current-storefront-application.read.ts';
+import {
+  currentStorefrontApplicationRead,
+  handleCurrentStorefrontApplication,
+} from '../../src/api/current-storefront-application.read.ts';
 import { currentStorefrontApplicationPersistence } from '../../src/persistence/current-storefront-application-persistence.ts';
 import type {
   CurrentStorefrontApplicationPersistence,
@@ -123,6 +127,95 @@ describe('Current Storefront Application governed owner read', () => {
       ).pipe(Effect.flip);
       expect(Schema.is(ReadPermissionDenied)(failure)).toBe(true);
       expect(calls).toHaveLength(0);
+    }),
+  );
+
+  it.effect('answers a trusted Storefront only about its own application, before owner persistence access', () =>
+    Effect.gen(function* requireTrustedStorefront() {
+      const services = persistence(Option.some(active));
+      const storefrontScope: OperationalScope = {
+        authBindingId: '44444444-4444-4444-8444-444444444444',
+        authContextRef: 'better-auth-api-key:storefront',
+        authMethod: 'api_key',
+        correlationId: scope.correlationId,
+        legalEntityId: '55555555-5555-4555-8555-555555555555',
+        principalId: scope.principalId,
+        tenantId,
+      };
+      const own = yield* handleCurrentStorefrontApplication(
+        request,
+        context(services, { ...storefrontScope, trustedStorefrontId: 'shop-cz' }),
+      );
+      expect(own.result.outcome).toBe('CURRENT');
+
+      // The Storefront API edge always relays the storefront it verified; without one nothing is answered.
+      const throughEdge = (relayedScope: OperationalScope) =>
+        trustVerifiedGatewayPrincipalContext(relayedScope, 'a'.repeat(64), undefined, {
+          appId: 'commerce-storefront-api',
+          buildMarker: 'edge-build',
+          principalId: scope.principalId,
+        });
+      const relayed = yield* handleCurrentStorefrontApplication(
+        request,
+        context(services, throughEdge({ ...storefrontScope, trustedStorefrontId: 'shop-cz' })),
+      );
+      expect(relayed.result.outcome).toBe('CURRENT');
+      for (const [label, refused] of [
+        ['another storefront', { ...storefrontScope, trustedStorefrontId: 'shop-sk' }],
+        ['edge, another storefront', throughEdge({ ...storefrontScope, trustedStorefrontId: 'shop-sk' })],
+        ['edge, no storefront', throughEdge(storefrontScope)],
+      ] as const) {
+        const outcome = yield* handleCurrentStorefrontApplication(request, context(services, refused)).pipe(
+          Effect.map(() => 'answered'),
+          Effect.catch((error) => Effect.succeed(Schema.is(ReadPermissionDenied)(error) ? 'denied' : 'failed')),
+        );
+        expect(`${label}: ${outcome}`).toBe(`${label}: denied`);
+      }
+    }),
+  );
+
+  it.effect('states the owner identity of a Current application', () =>
+    Effect.gen(function* stateOwnerIdentity() {
+      const storefrontApplicationId = '66666666-6666-4666-8666-666666666666';
+      const services = persistence(Option.some({ ...active, storefrontApplicationId }));
+      const output = yield* handleCurrentStorefrontApplication(request, context(services));
+      expect(output.result).toMatchObject({ outcome: 'CURRENT', storefrontApplicationId });
+      expect(Schema.is(CurrentStorefrontApplicationResponseSchema)(output.result)).toBe(true);
+    }),
+  );
+
+  it.effect('admits Assortment as a caller and refuses it without the Storefront it serves', () =>
+    Effect.gen(function* admitAssortmentCaller() {
+      expect(currentStorefrontApplicationRead.descriptor.accessActor).toMatchObject({
+        callers: expect.arrayContaining(['assortment']),
+        subjectWorkloads: ['commerce.storefront-client'],
+      });
+      const services = persistence(Option.some(active));
+      const storefrontScope: OperationalScope = {
+        authBindingId: '44444444-4444-4444-8444-444444444444',
+        authContextRef: 'better-auth-api-key:storefront',
+        authMethod: 'api_key',
+        correlationId: scope.correlationId,
+        legalEntityId: '55555555-5555-4555-8555-555555555555',
+        principalId: scope.principalId,
+        tenantId,
+      };
+      const throughAssortment = (relayedScope: OperationalScope) =>
+        trustVerifiedGatewayPrincipalContext(relayedScope, 'a'.repeat(64), undefined, {
+          appId: 'assortment',
+          buildMarker: 'assortment-build',
+          principalId: scope.principalId,
+        });
+      const relayed = yield* handleCurrentStorefrontApplication(
+        request,
+        context(services, throughAssortment({ ...storefrontScope, trustedStorefrontId: 'shop-cz' })),
+      );
+      expect(relayed.result.outcome).toBe('CURRENT');
+      const refused = yield* handleCurrentStorefrontApplication(
+        request,
+        context(services, throughAssortment(storefrontScope)),
+      ).pipe(Effect.flip);
+      expect(Schema.is(ReadPermissionDenied)(refused)).toBe(true);
     }),
   );
 

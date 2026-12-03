@@ -246,6 +246,13 @@ const marketBootstrapResolutionServicesForTransaction = Effect.fn('MarketBootstr
 
 export const marketBootstrapResolutionRead = defineRead(
   {
+    accessActor: {
+      callers: ['commerce-storefront-api'],
+      reason:
+        "The Commerce Storefront API edge resolves the Market context for the storefront application it admits, under that storefront's own Channel and Selling Legal Entity.",
+      subject: 'rights',
+      subjectWorkloads: ['commerce.storefront-client'],
+    },
     accessDeclaration: {
       key: 'commerce.customer-context.market-bootstrap.resolve',
       kind: 'read',

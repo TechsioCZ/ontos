@@ -305,17 +305,31 @@ Stage bootstrap does not issue these keys. `stage-accounts-file.ts` declares onl
 
 Local development sets `ONTOS_GATEWAY_MODULE_BINDINGS=[]` (`pnpm env:local:ensure`), so local module-to-module calls stay unprovisioned and fail closed.
 
-| Module (deployment)         | Module credential (sensitive, `migrator` secret)         | Other values                                                                                                                                              |
-| --------------------------- | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `catalog`                   | `ONTOS_GATEWAY_MODULE_API_KEY_CATALOG`                   |                                                                                                                                                           |
-| `commerce-cart`             | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_CART`             |                                                                                                                                                           |
-| `commerce-customer-context` | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_CUSTOMER_CONTEXT` |                                                                                                                                                           |
-| `commerce-market-catalog`   | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_MARKET_CATALOG`   |                                                                                                                                                           |
-| `commerce-order`            | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_ORDER`            |                                                                                                                                                           |
-| `party-registry`            | `ONTOS_GATEWAY_MODULE_API_KEY_PARTY_REGISTRY`            |                                                                                                                                                           |
-| `payment`                   | `ONTOS_GATEWAY_MODULE_API_KEY_PAYMENT`                   | `ONTOS_PAYMENT_PROVIDER_CREDENTIALS`, `ONTOS_PAYMENT_RECONCILIATION_CREDENTIALS` (secrets, see below); `ONTOS_PAYMENT_NOTIFICATION_BASE_URL`              |
-| `pricing`                   | `ONTOS_GATEWAY_MODULE_API_KEY_PRICING`                   | `ONTOS_PRICING_CONFIRMATION_SIGNING_SECRET` (secret); `ONTOS_PRICING_CONFIRMATION_KEY_{REF,VERSION,LINEAGE_REF}`                                          |
-| `shell-super-app`           |                                                          | `ONTOS_GATEWAY_MODULE_BINDINGS` (JSON array, one binding per module credential above); `ONTOS_PAYMENT_NOTIFICATION_RELAY_CREDENTIALS` (secret, see below) |
+| Module (deployment)         | Module credential (sensitive, `migrator` secret)         | Other values                                                                                                                                                          |
+| --------------------------- | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `assortment`                | `ONTOS_GATEWAY_MODULE_API_KEY_ASSORTMENT`                |                                                                                                                                                                       |
+| `availability`              | `ONTOS_GATEWAY_MODULE_API_KEY_AVAILABILITY`              | `ONTOS_AVAILABILITY_CUSTOMER_CONFIGURATIONS` (JSON, one `{tenantId, customerConfigurationId}` per tenant; see the Storefront Client runbook)                          |
+| `catalog`                   | `ONTOS_GATEWAY_MODULE_API_KEY_CATALOG`                   |                                                                                                                                                                       |
+| `commerce-cart`             | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_CART`             |                                                                                                                                                                       |
+| `commerce-customer-context` | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_CUSTOMER_CONTEXT` | `COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS` (JSON, see the Storefront Client runbook); `ONTOS_PURCHASING_CONTEXT_KEY` (secret, 32 random bytes in base64)          |
+| `commerce-market-catalog`   | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_MARKET_CATALOG`   |                                                                                                                                                                       |
+| `commerce-order`            | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_ORDER`            |                                                                                                                                                                       |
+| `commerce-storefront-api`   | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_STOREFRONT_API`   | `ONTOS_STOREFRONT_ROUTE_LIMITS` (JSON, every declared route) and `ONTOS_STOREFRONT_CURSOR_KEY` (secret, 32 random bytes in base64); see the Storefront Client runbook |
+| `party-registry`            | `ONTOS_GATEWAY_MODULE_API_KEY_PARTY_REGISTRY`            |                                                                                                                                                                       |
+| `payment`                   | `ONTOS_GATEWAY_MODULE_API_KEY_PAYMENT`                   | `ONTOS_PAYMENT_PROVIDER_CREDENTIALS`, `ONTOS_PAYMENT_RECONCILIATION_CREDENTIALS` (secrets, see below); `ONTOS_PAYMENT_NOTIFICATION_BASE_URL`                          |
+| `pricing`                   | `ONTOS_GATEWAY_MODULE_API_KEY_PRICING`                   | `ONTOS_PRICING_CONFIRMATION_SIGNING_SECRET` (secret); `ONTOS_PRICING_CONFIRMATION_KEY_{REF,VERSION,LINEAGE_REF}`                                                      |
+| `shell-super-app`           |                                                          | `ONTOS_GATEWAY_MODULE_BINDINGS` (JSON array, one binding per module credential above); `ONTOS_PAYMENT_NOTIFICATION_RELAY_CREDENTIALS` (secret, see below)             |
+
+The Storefront API edge also reads two optional limits that `zerops.yaml` does not declare, so a
+deployment runs on their defaults until they are set on the edge service:
+`ONTOS_STOREFRONT_REQUEST_RATE_PER_CLIENT` and `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT`, both per
+client and per instance; see the Storefront Client runbook.
+
+A release that adds edge routes needs their keys in `ONTOS_STOREFRONT_ROUTE_LIMITS` before or with
+it, because a route without its key answers 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE` (the other routes keep serving). The uncertain change resolution routes add
+`retail-change-resolution.resolve`, `counterparty-change-resolution.profile` and
+`counterparty-change-resolution.access`
+([runbook](../../../docs/runbooks/commerce-storefront-client-credentials.md#uncertain-change-resolution)).
 
 `party-registry` is the one worker-only unit: only its Outbox Worker makes delegated module calls, so its request service receives no module credential and none of the internal API bases its worker calls (`ONTOS_PARTY_REGISTRY_API_BASE_URL`, `ONTOS_PRIVACY_API_BASE_URL`, `ONTOS_SHELL_GATEWAY_BASE_URL`). `party-registry-worker` alone holds `ONTOS_GATEWAY_MODULE_API_KEY_PARTY_REGISTRY`.
 
@@ -449,7 +463,7 @@ Use expand/deploy/contract. During a rolling overlap, both previous and candidat
 
 ### Commerce applications
 
-Follow [Commerce Application Boundaries](./COMMERCE_APPLICATIONS.md). Storefront Applications and their local BFF/proxies deploy independently from OntOS. Promotion must verify each tenant-bound Storefront Client, the separate Portal Account realm, native Commerce Storefront API contracts, and any declared Medusa compatibility subset. Commerce Operations deploys as a purpose-built staff consumer of public module contracts, not as Shell/Core business behavior.
+Follow [Commerce Application Boundaries](./COMMERCE_APPLICATIONS.md). Storefront Applications and their local BFF/proxies deploy independently from OntOS. Promotion must verify each tenant-bound Storefront Client, the separate Portal Account realm, and the native Commerce Storefront API contracts. Commerce Operations deploys as a purpose-built staff consumer of public module contracts, not as Shell/Core business behavior.
 
 ### Module Federation and CSS
 
@@ -842,7 +856,7 @@ Provider readiness alone is insufficient. The post-deploy release gate exercises
 - isolation of staff and Commerce Portal BetterAuth cookies/sessions;
 - one Storefront Client plus anonymous, B2C, and B2B customer-context checks when Commerce is affected;
 - contract/build-skew rejection and, once supported, explicit implementation-selection rejection;
-- native Commerce Storefront API and declared Medusa compatibility-route checks when present;
+- native Commerce Storefront API checks when present;
 - basic responsive layout/CSS geometry;
 - absence of unexpected browser errors and HTTP 5xx responses.
 
@@ -862,7 +876,7 @@ Every deploy and smoke record includes:
 
 Automatically collect failed-service logs. Alert if the administrative migrator remains running after the migration phase.
 
-Never log credentials, signing material, cookies, raw assertions, complete tenant/composition payloads, or unbounded schema diagnostics. Unexpected defects keep full internal Effect causes at the owning server boundary with correlation context; public errors remain typed and sanitized.
+Never log credentials, signing material, cookies, raw assertions, complete tenant/composition payloads, or unbounded schema diagnostics. Unexpected defects keep full internal Effect causes at the owning server boundary with correlation context, except in a process on a storefront request path, which logs the reduced cause [Errors](./ERRORS.md) states; public errors remain typed and sanitized.
 
 ## Rollback
 

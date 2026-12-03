@@ -505,7 +505,8 @@ it.effect('revalidates freshly assembled finite handoffs with stable real equiva
     });
     expect(unbounded.status).toBe('READY');
     const noInterval = yield* resolvePricingPurposeEquivalence(request, { prepare: () => Effect.succeed(unbounded) });
-    expect(noInterval.outcome).toBe('CATALOG_EQUIVALENCE_UNVERIFIABLE');
+    // No scheduled end: Catalog states its own short lease, so that Pricing never holds the meaning longer.
+    expect(noInterval.outcome).toBe('CATALOG_EQUIVALENCE_CONFIRMED');
     const expired = configuredMaterialInput('2026-10-02T00:00:00.000Z', 'boundary-observation');
     expect(assembleCatalogQuantityHandoff(expired).status).toBe('UNVERIFIABLE');
     expect(

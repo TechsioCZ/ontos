@@ -33,10 +33,12 @@ import {
   readSymmyRouteScope,
   requireSymmyRouteWorkload,
 } from '../../api/auth/gateway-symmy-route-scope.ts';
+import { StorefrontClientAdmission } from '../../api/auth/storefront-client/admission.ts';
 import { admitSymmyIngress } from '../../api/index.ts';
 import { makeShellTestAccessGate } from '../support/access-decision-double.ts';
 import { scopeGrantRegistrarLayer } from '../support/gateway-issuer-layer.ts';
 import { makeApiKeyServiceDouble, makePrincipalResolverDouble } from '../support/identity-service-doubles.ts';
+import { makeStorefrontClientAdmissionDouble } from '../support/storefront-client-admission-double.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
 import type { ShellInstalledCatalog } from '../../api/modules/installed-module-catalog.ts';
 import {
@@ -355,6 +357,7 @@ it.effect('forwards the safe correlation id of an admitted request to the owner,
     // The caller names no company, so the access gate is never asked; this one denies everything.
     const identity = Layer.mergeAll(
       Layer.succeed(AccessDecisionGate, makeShellTestAccessGate()),
+      Layer.succeed(StorefrontClientAdmission, makeStorefrontClientAdmissionDouble()),
       Layer.succeed(
         ApiKeyService,
         makeApiKeyServiceDouble({ verify: () => Effect.succeed({ providerKeyId: 'native-route-key' }) }),

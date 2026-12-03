@@ -1,4 +1,4 @@
-import { Schema } from 'effect';
+import type { AvailabilityDeliveryBoundarySchema } from '@app/availability-contracts/current-availability-values';
 
 /**
  * Every Availability outcome concerns the general prospective purchase promise.
@@ -10,13 +10,7 @@ import { Schema } from 'effect';
  * These owners may consume Availability; their final decisions are never its inputs.
  * Digital/service purchases therefore need no invented physical-delivery prerequisite.
  */
-export const AvailabilityDeliveryBoundarySchema = Schema.Struct({
-  carrierAndMethod: Schema.Literal('NOT_ASSESSED'),
-  exactDestination: Schema.Literal('NOT_ASSESSED'),
-  fulfillmentExecution: Schema.Literal('NOT_ASSESSED'),
-  physicalDeliveryPrerequisite: Schema.Literal('NOT_REQUIRED'),
-  promiseScope: Schema.Literal('GENERAL_PROSPECTIVE_PURCHASE'),
-});
+export { AvailabilityDeliveryBoundarySchema } from '@app/availability-contracts/current-availability-values';
 export type AvailabilityDeliveryBoundary = typeof AvailabilityDeliveryBoundarySchema.Type;
 
 /**

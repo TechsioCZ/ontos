@@ -40,6 +40,7 @@ import { purchaseCurrencyPolicyPortForRepository } from '../integrations/purchas
 import { purchaseCurrencyPricingPortFromEnvironment } from '../integrations/purchase-currency-pricing.ts';
 import { customerCommercePolicyRepositoryForScope } from '../persistence/customer-commerce-policy-persistence.ts';
 import { counterpartyOwnerFacts, retailOwnerFacts } from '../actions/owner-access-facts.ts';
+import type { TrustedStorefrontScope } from './read-owner-facts.ts';
 
 export interface PurchaseCurrencyResolutionServices {
   /** Resolves Current Commerce policy, pricing support, and trusted purchasing context. */
@@ -257,14 +258,17 @@ const purchaseCurrencyResolutionEntrypoint = defineTenantModuleEntrypoint({
  * The owner-local facts of a purchase-currency read (O67-Q1, O70): a guest needs no owner record, a
  * profile subject is checked against the counterparty's own grant or the Retail Portal capability.
  */
-const purchaseCurrencyOwnerFacts = (input: PurchaseCurrencyResolutionRequest): OwnerAccessFacts => {
+const purchaseCurrencyOwnerFacts = (
+  input: PurchaseCurrencyResolutionRequest,
+  scope: TrustedStorefrontScope,
+): OwnerAccessFacts => {
   const { subject } = input;
   if (subject.kind === 'GUEST') {
     return {};
   }
   return subject.authorizationSubject.kind === 'RETAIL'
     ? retailOwnerFacts(subject.profileRef.resourceId, 'retail.profile.read')
-    : counterpartyOwnerFacts(subject.authorizationSubject.counterpartyRef.resourceId);
+    : counterpartyOwnerFacts(subject.authorizationSubject.counterpartyRef.resourceId, scope.trustedStorefrontId);
 };
 
 export const purchaseCurrencyResolutionRead = defineRead(

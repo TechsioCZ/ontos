@@ -1,0 +1,182 @@
+import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
+import { Effect, HttpApiBuilder, defineEffectBff } from '@modern-js/bff-effect/effect-edge';
+
+import { commerceStorefrontApiApi, commerceStorefrontApiOperationContexts } from '../shared/api.ts';
+import type { OperationContext } from '../shared/api.ts';
+import { ultramodernApiMarker } from '../shared/ultramodern-build.ts';
+
+import { Layer, References, Tracer, Logger } from 'effect';
+
+import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
+import {
+  CorePersistenceLive,
+  DatabaseConfigLive,
+  ModuleStateGateLive,
+  TenantModuleStateServiceLive,
+} from '@app/core-runtime';
+import { ActiveApplicationCompositionConfigLive } from '@app/core-runtime/modules/active-application-composition';
+import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
+import { GatewayPrincipalVerifierLive } from '@app/gateway-principal-verifier/server';
+import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
+import { FetchHttpClient } from 'effect/http';
+
+// <generated-governed-http-handler-support-imports>
+import { ChannelClientSlotsLive } from './ingress/channel-concurrency.ts';
+import { channelOutboundTransport } from './ingress/channel-gateway.ts';
+// </generated-governed-http-handler-support-imports>
+// <generated-governed-http-handler-imports>
+import { contextChannelIngressLive } from './ingress/context-ingress.ts';
+import { counterpartyAccessChangeChannelIngressLive } from './ingress/counterparty-access-change-ingress.ts';
+import { counterpartyAccessChannelIngressLive } from './ingress/counterparty-access-ingress.ts';
+import { counterpartyAddressBookChannelIngressLive } from './ingress/counterparty-address-book-ingress.ts';
+import { counterpartyChangeResolutionChannelIngressLive } from './ingress/counterparty-change-resolution-ingress.ts';
+import { counterpartyPaymentTermsChannelIngressLive } from './ingress/counterparty-payment-terms-ingress.ts';
+import { counterpartyProfileChannelIngressLive } from './ingress/counterparty-profile-ingress.ts';
+import { meChannelIngressLive } from './ingress/me-ingress.ts';
+import { productsChannelIngressLive } from './ingress/products-ingress.ts';
+import { retailAddressBookChannelIngressLive } from './ingress/retail-address-book-ingress.ts';
+import { retailChangeResolutionChannelIngressLive } from './ingress/retail-change-resolution-ingress.ts';
+import { retailPaymentTermsChannelIngressLive } from './ingress/retail-payment-terms-ingress.ts';
+import { retailProductPriceChannelIngressLive } from './ingress/retail-product-price-ingress.ts';
+import { retailProfileChannelIngressLive } from './ingress/retail-profile-ingress.ts';
+// </generated-governed-http-handler-imports>
+
+// Readiness only: a public route is published when its owner capability is real (ADR-0034).
+const operationAttributes = (operationContext: OperationContext) => {
+  const attributes = {
+    'modernjs.operation.id': operationContext.operationId,
+    'modernjs.operation.method': operationContext.method,
+    'modernjs.operation.route': operationContext.routePath,
+    'modernjs.operation.source': operationContext.source,
+  };
+  return operationContext.traceId === undefined
+    ? attributes
+    : { ...attributes, 'modernjs.trace.id': operationContext.traceId };
+};
+
+/** No exporter is composed here: the native tracer keeps spans in the process; a host dependency that supplies a tracer replaces it. */
+const nativeTracerLive = Layer.succeed(
+  Tracer.Tracer,
+  Tracer.make({ span: (options) => new Tracer.NativeSpan(options) }),
+);
+
+/** The native assembly installs handlers; the owner composes actual logging and span services here. */
+const runtimeObservabilityLive = Layer.mergeAll(
+  Logger.layer(redactingRuntimeLoggers),
+  nativeTracerLive,
+  Layer.succeed(References.MinimumLogLevel, 'Info'),
+);
+
+const commerceStorefrontApiReadinessLayer = HttpApiBuilder.group(commerceStorefrontApiApi, 'foundation', (handlers) =>
+  handlers.handle('readiness', () =>
+    Effect.succeed({
+      checks: {
+        api: 'ready' as const,
+        moduleFederation: 'ready' as const,
+        ssr: 'ready' as const,
+        translations: 'ready' as const,
+      },
+      marker: {
+        appId: ultramodernApiMarker.appId,
+        build: ultramodernApiMarker.build,
+        buildMarker: ultramodernApiMarker.buildMarker,
+        deployProfile: ultramodernApiMarker.deployProfile,
+        packageName: ultramodernApiMarker.packageName,
+        sourceRevision: ultramodernApiMarker.sourceRevision,
+        surface: ultramodernApiMarker.surface,
+        unitId: ultramodernApiMarker.unitId,
+        version: ultramodernApiMarker.version,
+      },
+      status: 'ready' as const,
+      versionSkew: 'none' as const,
+    }).pipe(
+      Effect.withSpan('ultramodern.api.commerceStorefrontApi.readiness', {
+        attributes: operationAttributes(commerceStorefrontApiOperationContexts.readiness),
+        kind: 'server',
+      }),
+    ),
+  ),
+);
+
+const apiHandlersLive = Layer.mergeAll(
+  commerceStorefrontApiReadinessLayer,
+  // <generated-governed-http-handler-layers>
+  contextChannelIngressLive,
+  counterpartyAccessChangeChannelIngressLive,
+  counterpartyAccessChannelIngressLive,
+  counterpartyAddressBookChannelIngressLive,
+  counterpartyChangeResolutionChannelIngressLive,
+  counterpartyPaymentTermsChannelIngressLive,
+  counterpartyProfileChannelIngressLive,
+  meChannelIngressLive,
+  productsChannelIngressLive,
+  retailAddressBookChannelIngressLive,
+  retailChangeResolutionChannelIngressLive,
+  retailPaymentTermsChannelIngressLive,
+  retailProductPriceChannelIngressLive,
+  retailProfileChannelIngressLive,
+  // </generated-governed-http-handler-layers>
+);
+const compositionSourceLive = ActiveApplicationCompositionSourceLive.pipe(
+  Layer.provide(FetchHttpClient.layer.pipe(Layer.provide(Layer.succeedContext(channelOutboundTransport)))),
+);
+
+/** What the channel boundary needs from its host: the module-state gate, the admitted release and verification keys. */
+const channelGatewayDependenciesLive = Layer.mergeAll(
+  ModuleStateGateLive.pipe(
+    Layer.provide(TenantModuleStateServiceLive),
+    Layer.provide(CorePersistenceLive),
+    Layer.provide(DatabaseConfigLive),
+  ),
+  ActiveApplicationCompositionConfigLive.pipe(Layer.provide(compositionSourceLive)),
+  GatewayPrincipalVerifierLive,
+  nodeCryptoLayer,
+);
+
+/**
+ * The platform answers an unparsable `application/json` body or data envelope header itself, before any edge code and
+ * without the error contract or a correlation id. It reads a body whose content type merely contains that media type;
+ * without the content type it passes the body on unread, and HttpApi, whose default media type is JSON, parses it after
+ * the edge's admission and answers a failure as the declared `REQUEST_INVALID`. The edge uses no data envelope.
+ */
+const leaveJsonBodyToHttpApi = <Answer>({
+  next,
+  request,
+}: {
+  readonly next: () => Answer;
+  readonly request: Request;
+}) => {
+  if (request.headers.get('content-type')?.toLowerCase().includes('application/json') === true) {
+    request.headers.delete('content-type');
+  }
+  request.headers.delete('x-modernjs-data-envelope');
+  return next();
+};
+
+export const makeCommerceStorefrontApiApiRuntime = (
+  channelGatewayDependencies: typeof channelGatewayDependenciesLive = channelGatewayDependenciesLive,
+) =>
+  defineEffectBff({
+    api: commerceStorefrontApiApi,
+    // The framework's batch alias would run up to 16 route calls under one outer Authorization.
+    dataPlatform: { batch: { enabled: false } },
+    interceptRequest: leaveJsonBodyToHttpApi,
+    layer: HttpApiBuilder.layer(commerceStorefrontApiApi).pipe(
+      Layer.provide(
+        apiHandlersLive.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              runtimeObservabilityLive,
+              RequestSchemaProblemLive,
+              channelGatewayDependencies,
+              ChannelClientSlotsLive,
+            ),
+          ),
+          Layer.orDie,
+        ),
+      ),
+    ),
+  });
+const apiRuntime = makeCommerceStorefrontApiApiRuntime();
+
+export default apiRuntime;

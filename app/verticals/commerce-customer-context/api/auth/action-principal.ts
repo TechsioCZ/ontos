@@ -4,7 +4,11 @@
 import { GatewayAssertionRedemptionService } from '@app/core-runtime/auth/gateway-assertion-redemption';
 import { makeMicroverticalHttpPrincipalAuthentication } from '@app/core-runtime/http/principal-authentication';
 import { ActiveApplicationCompositionConfigLive } from '@app/core-runtime/modules/active-application-composition';
-import { GatewayPrincipalVerifierLive, bindGatewayPrincipalVerifier } from '@app/gateway-principal-verifier/server';
+import {
+  ActionPrincipalInvalidErrorSchema,
+  GatewayPrincipalVerifierLive,
+  bindGatewayPrincipalVerifier,
+} from '@app/gateway-principal-verifier/server';
 import { Effect, Layer } from 'effect';
 import type { Redacted } from 'effect';
 
@@ -30,6 +34,25 @@ const verifyOperationPrincipal = (authorization: Redacted.Redacted<string | unde
 /** Shared HTTP acquisition bound to this deployment's audience-specific verifier. */
 export const authenticateOperationPrincipal = makeMicroverticalHttpPrincipalAuthentication(verifyOperationPrincipal);
 
+/*
+ * A route that reads an assertion itself is not behind Core's gate, so it applies that gate's rule for an entrypoint
+ * declaring no `accessActor` here: no calling module may ask it, least of all one relaying a customer (ADR-0035).
+ */
+const verifyDirectPrincipal = (authorization: Redacted.Redacted<string | undefined>) =>
+  principalVerifier.verifyAssertionClaims(authorization).pipe(
+    Effect.filterOrFail(
+      ({ actor, tokenUse }) => actor === undefined && tokenUse === undefined,
+      () => ActionPrincipalInvalidErrorSchema.make({ reason: 'This assertion does not authenticate this route' }),
+    ),
+    Effect.map(({ principal }) => principal),
+  );
+
+/** Redeems a subject's own assertion; a delegated one is refused before it is spent. */
+export const authenticateDirectOperationPrincipal = makeMicroverticalHttpPrincipalAuthentication(
+  (authorization: Redacted.Redacted<string | undefined>) =>
+    verifyDirectPrincipal(authorization).pipe(Effect.andThen(verifyOperationPrincipal(authorization))),
+);
+
 /**
  * The same audience-bound verification the governed Action transport performs, deliberately without
  * the one-time redemption. A route that must decide something before it dispatches its Action — that
@@ -37,6 +60,5 @@ export const authenticateOperationPrincipal = makeMicroverticalHttpPrincipalAuth
  * redeeming here would mark the assertion used and the Action that follows would refuse its own
  * caller as a replay. The governed Action still redeems exactly as it always did.
  */
-export const verifyOperationPrincipalWithoutRedemption = makeMicroverticalHttpPrincipalAuthentication(
-  (authorization: Redacted.Redacted<string | undefined>) => principalVerifier.verify(authorization),
-);
+export const verifyOperationPrincipalWithoutRedemption =
+  makeMicroverticalHttpPrincipalAuthentication(verifyDirectPrincipal);

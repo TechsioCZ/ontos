@@ -1,0 +1,382 @@
+import { NodeCrypto, NodeServices } from '@effect/platform-node';
+import { Effect, Layer, Schema } from 'effect';
+import type { Types } from 'effect';
+import { expect, it } from 'effect-rstest';
+
+import { storefrontRouteInventory } from '../../../../packages/commerce-storefront-api-contracts/src/route-inventory.ts';
+import { makeCommerceExternalIdentityDeployment } from '../../api/auth/commerce-external-identity-deployment.ts';
+import { makeAuthDatabase } from '../../api/auth/db/client.ts';
+import { makeGatewayIssuerLayer } from '../../api/auth/gateway-issuer.ts';
+import { makeShellAuthenticationApiRuntime } from '../../api/index.ts';
+import { makeInstalledModuleCatalogLoader } from '../../api/modules/installed-module-catalog.ts';
+import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
+import { templateDatabaseLayer, withAccessAdminCase } from '../support/access-admin-real-gate-fixture.ts';
+import {
+  grantCounterpartyPermission,
+  seedCounterpartyProfile,
+  seedCounterpartyRepresentative,
+} from '../support/commerce-storefront-customer.ts';
+import {
+  captureShellLog,
+  expectRouteRecorded,
+  followedCorrelationId,
+  logsOf,
+} from '../support/commerce-storefront-evidence.ts';
+import { expectProblem, makeWorld, signIn, uuid } from '../support/commerce-storefront-world.ts';
+import type { World } from '../support/commerce-storefront-world.ts';
+import { makeAuthenticationServiceDouble } from '../support/impersonation-service-doubles.ts';
+
+/*
+ * The refusals of every published route on the composed Commerce Storefront API (#1414; #1423 AC-1, AC-2; #1427
+ * E2E-01). The route inventory is the list under test, so a published route without its refusals fails here. Each
+ * route refuses a caller without a storefront token, a Channel it does not serve, the wrong kind of customer session
+ * and, for a change, a missing idempotency key. Each route of a signed-in customer that names a subject also refuses
+ * a Current customer who holds nothing on that subject: another customer's existing Retail profile, and another
+ * representative's existing Counterparty, purchasing profile, saved address and access grant. No refusal changes a row
+ * of Customer Context or Privacy, publishes an event or completes an Action.
+ */
+
+type Route = (typeof storefrontRouteInventory.routes)[number];
+
+const postalAddress = { addressLine1: 'Dlouhá 1', city: 'Praha', countryCode: 'CZ', postalCode: '11000' };
+
+/** A well-formed body of each change, so that nothing but the stated reason can refuse it. */
+const bodyOf = (routeKey: string, { addressId, id, principalId }: Targets) => {
+  const addressBook = new Map<string, Schema.JsonObject>([
+    ['add', { postalAddress, purposes: ['DELIVERY'] }],
+    ['clear-default-billing', { expectedDefaultsRevision: 0 }],
+    ['clear-default-delivery', { expectedDefaultsRevision: 0 }],
+    ['remove', { expectedRevision: 1 }],
+    ['set-default-billing', { addressId, expectedDefaultsRevision: 0 }],
+    ['set-default-delivery', { addressId, expectedDefaultsRevision: 0 }],
+    ['update', { expectedRevision: 1, label: 'Doma' }],
+  ]);
+  const [group = '', change = ''] = routeKey.split('.');
+  if (group === 'retail-address-book' || group === 'counterparty-address-book') {
+    return addressBook.get(change);
+  }
+  const access = { permission: 'counterparty.profile.read', principalId, scope: 'COUNTERPARTY' };
+  // A lookup of an uncertain change states the change again, with the key it was sent under.
+  const lookup = (operation: string, request: Schema.JsonObject) => ({
+    change: { operation, request },
+    idempotencyKey: id,
+  });
+  return new Map<string, Schema.JsonObject>([
+    ['counterparty-access-change.grant', access],
+    ['counterparty-access-change.revoke', access],
+    ['counterparty-change-resolution.access', lookup('grant', access)],
+    ['counterparty-change-resolution.profile', lookup('clear-default-billing', { expectedDefaultsRevision: 0 })],
+    ['retail-change-resolution.resolve', lookup('clear-default-billing', { expectedDefaultsRevision: 0 })],
+  ]).get(routeKey);
+};
+
+const isSigned = (route: Route) => route.requestHeaders.some((header) => header === 'ontos-customer-session');
+const isLookup = (route: Route) => route.path.endsWith('/change-resolutions');
+const isChange = (route: Route) => route.method !== 'GET' && !isLookup(route);
+const isCounterpartyOnly = (route: Route) => route.channels.every((channel) => channel === 'B2B');
+
+/** Existing records the signed-in customer holds nothing on. */
+interface Targets {
+  /** A saved address of another representative's Counterparty. */
+  readonly addressId: string;
+  readonly counterpartyId: string;
+  readonly counterpartyProfileId: string;
+  readonly grantId: string;
+  /** An identifier nothing has, for the selectors of no customer subject. */
+  readonly id: string;
+  /** The other representative. */
+  readonly principalId: string;
+  /** A Retail profile of another customer. */
+  readonly retailProfileId: string;
+}
+
+/** The route's path below the edge's version prefix, naming a subject the signed-in customer holds nothing on. */
+const pathOf = (route: Route, targets: Targets) => {
+  const path = route.path
+    .replace('/storefront/v1/', '')
+    .replace(
+      ':profileId',
+      route.path.includes('/counterparties/') ? targets.counterpartyProfileId : targets.retailProfileId,
+    )
+    .replace(':addressId', targets.addressId)
+    .replace(':counterpartyId', targets.counterpartyId)
+    .replace(':grantId', targets.grantId)
+    .replace(':productId', targets.id);
+  if (route.path.endsWith('/price')) {
+    // The exact purchase, stated together, of a price no customer holds anything on.
+    return `${path}?locale=en&quantity=2&unitId=${targets.id}&variantId=${targets.id}`;
+  }
+  return route.path.startsWith('/storefront/v1/products') ? `${path}?locale=en` : path;
+};
+
+/** What an attempt changes of a request that is otherwise correct; `null` sends none. */
+interface Attempt {
+  readonly bearer?: string;
+  readonly channel?: 'B2B' | 'B2C';
+  readonly cookie?: string | null;
+  /** A correlation id of the request's own, for a proof that follows it into the logs. */
+  readonly correlationId?: string;
+  readonly idempotencyKey?: null;
+}
+
+interface Caller {
+  readonly bearer: string;
+  readonly cookie: string;
+  readonly targets: Targets;
+  readonly world: World;
+}
+
+type StorefrontCall = Types.Mutable<Parameters<World['storefrontCall']>[0]>;
+
+/** One request of the route, correct in everything the attempt does not override, and its declared refusal. */
+const refused = Effect.fn(function* refused(
+  caller: Caller,
+  route: Route,
+  expected: { readonly code: string; readonly status: number },
+  attempt: Attempt,
+) {
+  const { bearer, cookie, targets, world } = caller;
+  const call: StorefrontCall = {
+    bearer: attempt.bearer ?? bearer,
+    method: route.method,
+    path: pathOf(route, targets),
+  };
+  if ((attempt.channel ?? (isCounterpartyOnly(route) ? 'B2B' : 'B2C')) === 'B2B') {
+    call.channel = 'B2B';
+  }
+  const usual = isSigned(route) ? cookie : null;
+  const session = attempt.cookie === undefined ? usual : attempt.cookie;
+  if (session !== null) {
+    call.cookie = session;
+  }
+  if (attempt.correlationId !== undefined) {
+    call.correlationId = attempt.correlationId;
+  }
+  if (isChange(route) && attempt.idempotencyKey !== null) {
+    call.idempotencyKey = yield* uuid;
+  }
+  const body = bodyOf(route.routeKey, targets);
+  expect(body === undefined, `${route.routeKey} has a body exactly when it changes or looks one up`).toBe(
+    !isChange(route) && !isLookup(route),
+  );
+  if (body !== undefined) {
+    call.body = body;
+  }
+  expect(route.errorCodes, `${route.routeKey} declares ${expected.code}`).toContain(expected.code);
+  yield* expectProblem(world, yield* world.storefrontCall(call), expected.status, expected.code, attempt.correlationId);
+});
+
+/** A public route takes no customer session: what it answers to a presented one is what it answers to none. */
+const ignoresThePresentedSession = Effect.fn(function* ignoresThePresentedSession(caller: Caller, route: Route) {
+  const { bearer, cookie, targets, world } = caller;
+  const call = { bearer, path: pathOf(route, targets) };
+  const alone = yield* world.storefrontCall(call);
+  const presented = yield* world.storefrontCall({ ...call, cookie });
+  expect({ status: presented.status, text: presented.text }, route.routeKey).toStrictEqual({
+    status: alone.status,
+    text: alone.text,
+  });
+  expect(presented.text).not.toContain('CUSTOMER_SESSION');
+});
+
+/** What the edge refuses of any route before an owner is asked about the customer or the data. */
+const refusesAtTheBoundary = Effect.fn(function* refusesAtTheBoundary(caller: Caller, route: Route) {
+  yield* refused(caller, route, { code: 'STOREFRONT_AUTHENTICATION_FAILED', status: 401 }, { bearer: 'not-a-token' });
+  const [served, other] = route.channels;
+  if (other === undefined) {
+    const channel = served === 'B2C' ? 'B2B' : 'B2C';
+    yield* refused(caller, route, { code: 'STOREFRONT_CHANNEL_FORBIDDEN', status: 403 }, { channel });
+  }
+  if (isSigned(route)) {
+    const missing = isChange(route) ? 'ACTION_AUTHENTICATION_REQUIRED' : 'CUSTOMER_SESSION_REQUIRED';
+    yield* refused(caller, route, { code: missing, status: 401 }, { cookie: null });
+    yield* refused(caller, route, { code: 'CUSTOMER_SESSION_INVALID', status: 401 }, { cookie: 'session=forged' });
+  } else {
+    yield* ignoresThePresentedSession(caller, route);
+  }
+  if (isChange(route)) {
+    const expected = { code: 'ACTION_IDEMPOTENCY_KEY_REQUIRED', status: 428 };
+    yield* refused(caller, route, expected, { idempotencyKey: null });
+  }
+});
+
+/** The owner's refusal of a Current customer who holds nothing on the named subject. */
+const refusesTheForeignSubject = (caller: Caller, route: Route, correlationId: string) => {
+  // A lookup of an uncertain change answers like not found for anything that is not the caller's own.
+  if (isLookup(route)) {
+    return refused(caller, route, { code: 'CUSTOMER_DATA_NOT_FOUND', status: 404 }, { correlationId });
+  }
+  return refused(
+    caller,
+    route,
+    { code: isChange(route) ? 'ACTION_PERMISSION_DENIED' : 'PROFILE_ACCESS_DENIED', status: 403 },
+    { correlationId },
+  );
+};
+
+const TableSchema = Schema.Struct({ name: Schema.String });
+
+/** The content of every table of the two owners a route changes, and Core's effects of a completed change. */
+const businessFacts = Effect.fn(function* businessFacts(world: World) {
+  const { admin } = world.accessCase;
+  // Each authenticated owner request records the assertion it redeemed; that is no business fact.
+  const tables = yield* admin
+    .unsafe(
+      `select format('%I.%I', table_schema, table_name) as name from information_schema.tables
+       where table_schema = 'commerce_customer_context' and table_type = 'BASE TABLE'
+         and table_name <> 'gateway_assertion_redemptions' order by 1`,
+    )
+    .pipe(Effect.orDie);
+  const names = tables.map((table) => Schema.decodeUnknownSync(TableSchema)(table).name);
+  expect(names).toContain('commerce_customer_context.saved_addresses');
+  const digests = names.map(
+    (name) =>
+      `select '${name}' as name, md5(coalesce(string_agg(t::text, ';' order by t::text), '')) as digest from ${name} t`,
+  );
+  const effects = [
+    `select 'core.domain_events', count(*)::text from core.domain_events`,
+    `select 'core.action_invocations', count(*)::text from core.action_invocations where status = 'succeeded'`,
+  ];
+  return yield* admin.unsafe([...digests, ...effects].join(' union all ')).pipe(Effect.orDie);
+});
+
+const AddressIdSchema = Schema.String.pipe(Schema.brand('AddressId'));
+const GrantIdSchema = Schema.String.pipe(Schema.brand('GrantId'));
+const AddedSchema = Schema.fromJsonString(Schema.Struct({ address: Schema.Struct({ addressId: AddressIdSchema }) }));
+const GrantSchema = Schema.Struct({ grantId: GrantIdSchema });
+
+/** Another representative's Counterparty with a purchasing profile, a saved address and an access grant. */
+const seedForeignCounterparty = Effect.fn(function* seedForeignCounterparty(world: World, bearer: string) {
+  const { accessCase, companyA, tenantA } = world;
+  const scope = { legalEntityId: companyA, tenantId: tenantA };
+  const representative = yield* seedCounterpartyRepresentative(accessCase, scope);
+  const { principalId } = representative;
+  const profile = yield* seedCounterpartyProfile(accessCase, scope, principalId);
+  for (const permissionCode of ['counterparty.address_book.use', 'counterparty.address_book.manage']) {
+    yield* grantCounterpartyPermission(accessCase, {
+      actorPrincipalId: principalId,
+      counterpartyId: profile.counterpartyId,
+      permissionCode,
+      principalId,
+      ...scope,
+    });
+  }
+  const added = yield* world.storefrontCall({
+    bearer,
+    body: { postalAddress, purposes: ['DELIVERY'] },
+    channel: 'B2B',
+    cookie: yield* signIn(world, representative.email),
+    idempotencyKey: yield* uuid,
+    method: 'POST',
+    path: `counterparties/${profile.counterpartyId}/profiles/${profile.profileId}/addresses`,
+  });
+  expect(added.status, added.text).toBe(200);
+  const { address } = yield* Schema.decodeUnknownEffect(AddedSchema)(added.text);
+  const [grant] = yield* accessCase.admin
+    .unsafe(
+      `select counterparty_commerce_access_grant_id as "grantId"
+       from commerce_customer_context.counterparty_commerce_access_grants
+       where principal_id = '${principalId}' limit 1`,
+    )
+    .pipe(Effect.orDie);
+  return {
+    addressId: address.addressId,
+    counterpartyId: profile.counterpartyId,
+    counterpartyProfileId: profile.profileId,
+    grantId: Schema.decodeUnknownSync(GrantSchema)(grant).grantId,
+    principalId,
+  };
+});
+
+/** The next revision of the world's application, which sells on both Channels: revision history is append-only. */
+const allowBusinessChannel = Effect.fn(function* allowBusinessChannel(world: World) {
+  yield* world.sql(
+    `insert into storefront_registry.storefront_application_revisions
+       (tenant_id, storefront_application_id, revision_number, allowed_channels, lifecycle, effective_from, reason,
+        action_invocation_id, acting_principal_id)
+     values ('${world.tenantA}', '${world.applicationId}', 2, '["B2C","B2B"]'::jsonb, 'ACTIVE',
+             now() - interval '1 hour', 'D24 fixture', '${yield* uuid}', '${yield* uuid}')`,
+  );
+  yield* world.sql(
+    `update storefront_registry.storefront_applications set current_revision = 2
+     where storefront_application_id = '${world.applicationId}'`,
+  );
+});
+
+const refusesEveryPublishedRoute = Effect.fn(function* refusesEveryPublishedRoute(world: World) {
+  yield* allowBusinessChannel(world);
+  const bearer = yield* world.accessToken(world.storefront);
+  const foreign = yield* seedForeignCounterparty(world, bearer);
+  const caller: Caller = {
+    bearer,
+    cookie: yield* signIn(world),
+    targets: { ...foreign, id: yield* uuid, retailProfileId: world.otherProfile.profileId },
+    world,
+  };
+  const before = yield* businessFacts(world);
+  for (const route of storefrontRouteInventory.routes) {
+    yield* refusesAtTheBoundary(caller, route);
+  }
+  // `me` names no subject, and Product browsing has none of a customer's.
+  // The display price names its Profile too; its foreign-Profile refusal needs Catalog, Assortment and Pricing, so the
+  // price composed test states it.
+  const subjectRoutes = storefrontRouteInventory.routes.filter(
+    (route) => isSigned(route) && route.path.includes(':') && !route.path.endsWith('/price'),
+  );
+  expect(subjectRoutes).toHaveLength(storefrontRouteInventory.routes.length - 5);
+  // SEC-03: each of these requests is found again from its correlation id in the edge's and the owners' records.
+  const followed: { readonly correlationId: string; readonly routeKey: string }[] = [];
+  for (const route of subjectRoutes) {
+    const correlationId = yield* followedCorrelationId(route.routeKey);
+    followed.push({ correlationId, routeKey: route.routeKey });
+    yield* refusesTheForeignSubject(caller, route, correlationId);
+  }
+  const me = { correlationId: yield* followedCorrelationId('me.read'), routeKey: 'me.read' };
+  const listed = yield* world.storefrontCall({
+    bearer,
+    cookie: caller.cookie,
+    correlationId: me.correlationId,
+    path: 'me',
+  });
+  expect(listed.status, listed.text).toBe(200);
+  followed.push(me);
+  expect(yield* businessFacts(world)).toStrictEqual(before);
+  return followed;
+});
+
+it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 seconds' })(
+  'refusals of the published Commerce Storefront API',
+  (suite) => {
+    suite.effect(
+      'refuses every published route to a caller without its token, Channel, session, key or subject',
+      () =>
+        withAccessAdminCase((accessCase) =>
+          Effect.scoped(
+            Effect.gen(function* storefrontRefusals() {
+              const shellLog: string[] = [];
+              yield* captureShellLog(shellLog);
+              const world = yield* makeWorld(
+                accessCase,
+                {
+                  makeAuthDatabase,
+                  makeAuthenticationServiceDouble,
+                  makeCommerceExternalIdentityDeployment,
+                  makeCompositionSnapshot,
+                  makeGatewayIssuerLayer,
+                  makeInstalledModuleCatalogLoader,
+                  makeShellAuthenticationApiRuntime,
+                },
+                { paymentTerms: true, routeDeadlineMillis: 60_000 },
+              );
+              const followed = yield* refusesEveryPublishedRoute(world);
+              const logs = yield* logsOf(world, shellLog);
+              for (const request of followed) {
+                expectRouteRecorded(logs, request);
+              }
+            }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
+          ),
+        ),
+      1_200_000,
+    );
+  },
+);

@@ -1000,7 +1000,8 @@ it.live('settles real Core Fee evidence and rolls back a SQL-aborted pseudo-succ
           Option.getOrUndefined,
         ),
       ).toBe('25P02');
-      expect(logLevels).toEqual([]);
+      // Core records the failed owner routine once, at Warn; nothing else is logged for the aborted Read.
+      expect(logLevels).toEqual(['Warn']);
       expect(yield* fixture.evidenceCount()).toBe(before + 1);
       const [provisional] = provisionalReads;
       if (provisional === undefined) {

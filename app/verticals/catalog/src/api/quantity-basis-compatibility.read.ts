@@ -55,6 +55,7 @@ export const quantityBasisCompatibilityRead = defineRead(
       callers: ['pricing'],
       reason: 'The Pricing service checks quantity-basis compatibility for the buyer whose price decision it evaluates',
       subject: 'identity',
+      subjectWorkloads: ['commerce.storefront-client'],
     },
     accessDeclaration: {
       key: 'commerce.catalog.quantity-basis-compatibility.read',

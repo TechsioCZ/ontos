@@ -17,6 +17,7 @@ import { suspendCustomerProfileAction } from '../../src/actions/suspend-customer
 import { customerProfileReadRead } from '../../src/api/customer-profile-read.read.ts';
 import { customerProfileTradingGateRead } from '../../src/api/customer-profile-trading-gate.read.ts';
 import { guestAttributionStatusRead } from '../../src/api/guest-attribution-status.read.ts';
+import { portalAccessSubjectsRead } from '../../src/api/portal-access-subjects.read.ts';
 import { profileReconciliationReadRead } from '../../src/api/profile-reconciliation-read.read.ts';
 import { retailAccessDecisionRead } from '../../src/api/retail-access-decision.read.ts';
 import { retailPortalProfileBindingReadRead } from '../../src/api/retail-portal-profile-binding-read.read.ts';
@@ -55,6 +56,7 @@ it('attaches every stable Profile registration to scoped production persistence'
   expect(getReadServiceFactory(customerProfileReadRead).toString()).toContain('profileServicesForVerifiedScope');
   expect(getReadServiceFactory(customerProfileTradingGateRead).toString()).toContain('profileServicesForVerifiedScope');
   expect(getReadServiceFactory(guestAttributionStatusRead).toString()).toContain('profileServicesForVerifiedScope');
+  expect(getReadServiceFactory(portalAccessSubjectsRead).toString()).toContain('profileServicesForVerifiedScope');
   expect(getReadServiceFactory(profileReconciliationReadRead).toString()).toContain('profileServicesForVerifiedScope');
   expect(getReadServiceFactory(retailAccessDecisionRead).toString()).toContain('profileServicesForVerifiedScope');
   expect(getReadServiceFactory(retailPortalProfileBindingReadRead).toString()).toContain(

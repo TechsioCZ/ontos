@@ -133,6 +133,7 @@ describe('Pricing Current Market evidence owner boundary', () => {
       callers: ['pricing'],
       reason: expect.any(String),
       subject: 'identity',
+      subjectWorkloads: ['commerce.storefront-client'],
     });
   });
 

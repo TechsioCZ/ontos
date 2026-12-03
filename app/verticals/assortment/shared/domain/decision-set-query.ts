@@ -14,6 +14,15 @@ import {
   AssortmentCandidateSchema,
 } from './decision-contracts.ts';
 
+/**
+ * The one vocabulary of the ordinary Candidate set proof: the owner reader states it and the resolver
+ * accepts only it, so a proof of another predicate never counts as completeness.
+ */
+export const ASSORTMENT_ORDINARY_CANDIDATE_SET = {
+  predicate: 'all current Candidate-producing bindings and immutable revisions for this exact decision',
+  scope: 'commerce.assortment.ordinary-candidates',
+} as const;
+
 const LegalEntityIdSchema = Schema.String.check(Schema.isUUID()).pipe(Schema.brand('LegalEntityId'));
 const BoundaryTargetSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('PRODUCT'), productRef: AssortmentOwnerResourceRefSchema }),
@@ -125,7 +134,7 @@ const CompleteBoundarySetV1Schema = Schema.Struct({
   query: AssortmentApplicableBoundaryQueryV1Schema,
   version: Schema.Literal(1),
 });
-const CompleteOrdinaryCandidateSetV1Schema = Schema.Struct({
+export const AssortmentCompleteOrdinaryCandidateSetV1Schema = Schema.Struct({
   candidates: Schema.Array(AssortmentCandidateSchema),
   completeness: Schema.Struct({
     evidence: AssortmentSetCompletenessEvidenceSchema,
@@ -148,8 +157,9 @@ const CompleteOrdinaryCandidateSetV1Schema = Schema.Struct({
 
 export const AssortmentCompleteDecisionSetV1Schema = Schema.Union([
   CompleteBoundarySetV1Schema,
-  CompleteOrdinaryCandidateSetV1Schema,
+  AssortmentCompleteOrdinaryCandidateSetV1Schema,
 ]);
+export type AssortmentCompleteOrdinaryCandidateSetV1 = typeof AssortmentCompleteOrdinaryCandidateSetV1Schema.Type;
 
 export const AssortmentVerifyDecisionSetV1RequestSchema = Schema.Struct({
   expectedProofRef: AssortmentOwnerResourceRefSchema,

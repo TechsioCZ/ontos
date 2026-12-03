@@ -4,6 +4,7 @@ import type {
   PriceGroupAuthorizationSubject,
 } from '../../shared/domain/price-group-contracts.ts';
 import { counterpartyOwnerFacts, retailOwnerFacts } from '../actions/owner-access-facts.ts';
+import type { TrustedStorefrontScope } from './read-owner-facts.ts';
 
 export interface CustomerPriceGroupReadPermissionInput {
   readonly authorizationSubject: PriceGroupAuthorizationSubject;
@@ -15,7 +16,10 @@ export interface CustomerPriceGroupReadPermissionInput {
  * checked against that counterparty's own profile grant, a Retail subject against the Retail Portal
  * profile capability. The v2 declaration gates the read itself, and a missing fact denies.
  */
-export const customerPriceGroupOwnerFacts = (input: CustomerPriceGroupReadPermissionInput): OwnerAccessFacts =>
+export const customerPriceGroupOwnerFacts = (
+  input: CustomerPriceGroupReadPermissionInput,
+  scope: TrustedStorefrontScope,
+): OwnerAccessFacts =>
   input.authorizationSubject.kind === 'RETAIL'
     ? retailOwnerFacts(input.profile.resourceId, 'retail.profile.read')
-    : counterpartyOwnerFacts(input.authorizationSubject.counterpartyRef.resourceId);
+    : counterpartyOwnerFacts(input.authorizationSubject.counterpartyRef.resourceId, scope.trustedStorefrontId);

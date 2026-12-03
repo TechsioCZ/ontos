@@ -85,6 +85,9 @@ it.live('verifies a Retail purchasing subject against committed owner binding ro
           Effect.gen(function* cleanupFixture() {
             yield* transaction.execute(sql`set local session_replication_role = 'replica'`);
             yield* transaction.execute(
+              sql`delete from ${sql.identifier(schemaName)}.retail_portal_permission_grant_transitions where tenant_id = ${tenantId}::uuid`,
+            );
+            yield* transaction.execute(
               sql`delete from ${sql.identifier(schemaName)}.retail_portal_profile_binding_history where tenant_id = ${tenantId}::uuid`,
             );
             yield* transaction.execute(

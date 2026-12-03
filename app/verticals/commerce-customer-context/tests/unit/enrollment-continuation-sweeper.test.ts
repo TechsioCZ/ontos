@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
-import { DateTime, Effect, Option, Ref, Schema } from 'effect';
+import { redactingLogger } from '@app/core-runtime/observability/runtime-loggers';
+import { DateTime, Effect, Logger, Option, Ref, References, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import type {
@@ -515,5 +516,35 @@ it.effect('keeps tracked Attempts and spends no budget when opening a compositio
     expect(yield* Ref.get(opened)).toBe(2);
     expect(yield* Ref.get(charged)).toBe(1);
     expect(yield* Ref.get(advanced)).toBe(1);
+  }),
+);
+
+it.effect('logs a failed advance as a cause, so the redacting loggers keep its message out', () =>
+  Effect.gen(function* redactedSweeperFailure() {
+    const journal = yield* journalOf(
+      due({ portalEnrollmentAttemptId: attemptId(randomUUID()), tenantId: tenantId(randomUUID()) }),
+    );
+    const scripted = yield* scriptedContinuation(journal, 'HALTED');
+    const failing: CommerceEnrollmentContinuationService = {
+      ...scripted.service,
+      openSweepPass: scripted.service.openSweepPass.pipe(
+        Effect.map((pass) => ({ ...pass, advance: () => Effect.die(new Error('jana@example.test')) })),
+      ),
+    };
+    const lines: string[] = [];
+    const capture = Logger.make((options) => {
+      lines.push(JSON.stringify(Logger.formatStructured.log(options)));
+    });
+
+    const sweeper = yield* commerceEnrollmentContinuationSweeperFor({ continuation: failing });
+    yield* sweeper.sweep.pipe(
+      Effect.provideService(Logger.CurrentLoggers, new Set([redactingLogger(capture)])),
+      Effect.provideService(References.MinimumLogLevel, 'Info'),
+    );
+
+    const transcript = lines.join('\n');
+    expect(transcript).toContain('could not advance this Attempt');
+    expect(transcript).toContain('Error: ');
+    expect(transcript).not.toContain('jana');
   }),
 );

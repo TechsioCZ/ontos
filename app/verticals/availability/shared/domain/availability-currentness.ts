@@ -1,29 +1,15 @@
+import { AvailabilityMaterialEvidenceSchema } from '@app/availability-contracts/current-availability-values';
 import { Schema } from 'effect';
 import { AvailabilityEvaluatedDecisionSchema, AvailabilityEvaluationInputSchema } from './availability-decision.ts';
 import { AvailabilitySubjectSchema, AvailabilityUseBoundarySchema } from './availability-subject.ts';
 
 const reference = Schema.String.check(Schema.isMinLength(1), Schema.isTrimmed());
 const instant = AvailabilityUseBoundarySchema.fields.requiredAt;
-export const availabilityMaterialOwners = [
-  'CATALOG',
-  'COMMERCE_PURCHASING_CONTEXT',
-  'ASSORTMENT',
-  'INVENTORY',
-  'AVAILABILITY_POLICY',
-] as const;
-
-/** Revisions are provenance; the issuing owner decides whether the represented facts remain usable. */
-export const AvailabilityMaterialEvidenceSchema = Schema.Struct({
-  businessAt: instant,
-  contractRef: reference,
-  evidenceRef: reference,
-  invalidationConditions: Schema.Array(reference).check(Schema.isMinLength(1)),
-  observedAt: instant,
-  owner: Schema.Literals(availabilityMaterialOwners),
-  sourceRevisionRefs: Schema.Array(reference).check(Schema.isMinLength(1)),
-  validFrom: instant,
-  validUntil: Schema.optionalKey(instant),
-});
+export {
+  availabilityMaterialOwners,
+  AvailabilityMaterialEvidenceSchema,
+} from '@app/availability-contracts/current-availability-values';
+export type AvailabilityMaterialEvidence = typeof AvailabilityMaterialEvidenceSchema.Type;
 
 /** This response comes only from trusted owner composition, never public payload assertions.
  * COHERENT includes verification of required Inventory set completeness and all material constraints. */
