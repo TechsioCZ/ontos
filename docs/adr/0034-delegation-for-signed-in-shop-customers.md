@@ -4,6 +4,8 @@ status: proposed
 
 # ADR-0034: Shell may delegate a signed-in shop customer once, over reviewed owner pairs
 
+> **Status note, 3 December 2026.** Still `proposed`: the Product Owner has not approved this ADR. The decisions of that day (out-of-scope rows do not block D24 acceptance; RD-10, SEC-03 and SEC-04 accepted without a deployment) do not change it. Later fixes: the saved-reply replay now re-asks the owner's permission (T3-6), and Pricing states when it decided (`evaluatedAt`).
+
 Proposed for [D24 / #1412](https://github.com/TechsioCZ/ontos/issues/1412), and reduced on 2 December
 2026, at the user's instruction ("move out", an answer to the extras question; no Product Owner approval is
 on record), to the one use a published route has: the signed-in customer's own display price

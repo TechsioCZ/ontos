@@ -3,7 +3,7 @@
 Two of these rows cannot be proven by D24 code: a measured number needs a deployed Composition, and a deployed
 Composition needs a deployment. Attributing a refused owner authentication needed Core, and Core has delivered it
 (SEC-01 below). D24 states what the owner of each remaining row must deliver and how it is judged; those rows are
-accepted on these contracts, not as passes. Related: [acceptance](acceptance.md),
+accepted without a deployment by the Product Owner decision of 3 December 2026 (RD-10, SEC-03: PASS with a caveat in the row). Related: [acceptance](acceptance.md),
 [acceptance package](acceptance-package.md), [handoff](handoff.md).
 
 ## RD-10: measured limits and load (owner: the operator of the first deployment)
@@ -27,7 +27,7 @@ thresholds (D24 sets none). The edge's served refusals (413, 429, 504) are alrea
 **These are measurements of the relative cost of the routes on one developer laptop (macOS, Docker for
 PostgreSQL 18.6 and SpiceDB, other agent sessions running at a load average of 5 to 7). They are not production
 capacity, not a load test of a deployment and not an SLA. D24 sets no business limit, TTL or SLA from them.** RD-10
-stays **BLOCKED on the operator of the first deployment**: no deployment of this branch exists. What the numbers give
+is **PASS, accepted without a deployment** (Product Owner decision of 3 December 2026): no deployment of this branch exists, and these numbers are laptop relative cost, not capacity and not an SLA. What the numbers give
 the operator is a method that reruns on their own stack, the shape of the cost per route, and the findings below.
 
 **Method.** Commit `c00876f552` plus the harness. The composed world of the Storefront suites runs the real edge, the
@@ -162,7 +162,7 @@ composed proof that edge and owners built from this branch agree. The deployment
 ### Locally derivable evidence, 2 December 2026 (not a deployment)
 
 What a developer can derive from this branch without any environment. None of it is item 1, 2 or 3 of a
-deployment, and the row stays BLOCKED on the operator.
+deployment, and the row is accepted without a deployment (Product Owner decision of 3 December 2026).
 
 - `pnpm deployment-impact:plan --base main --head HEAD --outbox-worker-mode host` ran locally (exit 0, plan schema
   version 1, no `GITHUB_OUTPUT`) on `4078c2f5a4`, the first commit of lane d24r-08b on `e89efd688a`, against `main`
