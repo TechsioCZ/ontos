@@ -38,7 +38,7 @@ limits are **per instance**: N instances together admit N times a limit that say
 | `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT` | Edge | optional number, default 32 | Read at start; `0` or an unusable value answers 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE`. | Requests in flight per Storefront Client **on one instance**. |
 | `ONTOS_STOREFRONT_REQUEST_RATE_PER_CLIENT` | Edge | optional JSON, default 300 per 5 s | Read at start; an unusable value answers 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE`. | Request rate per Storefront Client **to one instance**. |
 | `ONTOS_STOREFRONT_CURSOR_KEY` | Edge | **secret**, 32 random bytes in base64 | Replacing it invalidates only the Product list cursors already issued (at most 30 minutes old). Every instance needs the same value. Without a usable value the Product list answers 503. | none |
-| `ONTOS_PURCHASING_CONTEXT_KEY` | Commerce Customer Context (and its worker, and the outbox worker host) | **secret**, 32 random bytes in base64 | See [ADR-0035](../adr/0035-display-price-before-a-cart.md); there is no default and no unsealed context. | none |
+| `ONTOS_PURCHASING_CONTEXT_KEY` | Commerce Customer Context (and its worker, and the outbox worker host) | **secret**, 32 random bytes in base64 | See [ADR-0036](../adr/0036-display-price-before-a-cart.md); there is no default and no unsealed context. | none |
 | `COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS` | Commerce Customer Context | JSON grants, not secret | Absent or unreadable grants nobody, so customer routes fail closed. Removing a grant stops that workload from verifying sessions after a restart. | none |
 | `ONTOS_AVAILABILITY_CUSTOMER_CONFIGURATIONS` | Availability | JSON, not secret | One entry per Tenant; a Tenant without one gets no stock conclusion. | none |
 | `delegation-revalidate` grants (entries of `ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT.grants` on Shell and of `COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS` on Customer Context) and the revalidation Principal's managed key | Shell, Customer Context | grant entries plus one managed API key | Removing an entry turns the delegation off, and disabling the key stops the Tenant's delegations; nobody needs to keep the key's value. See [Delegating a signed-in customer](#delegating-a-signed-in-customer-between-owners). | none |
@@ -532,7 +532,7 @@ For a leaked secret, revoke the key first, then rotate.
 
 ## Delegating a signed-in customer between owners
 
-Off by default ([ADR-0034](../adr/0034-delegation-for-signed-in-shop-customers.md)). Its one published
+Off by default ([ADR-0035](../adr/0035-delegation-for-signed-in-shop-customers.md)). Its one published
 use is the signed-in customer's display price, and it needs the security review named in the ADR before it
 is switched on. Each Tenant then needs all of the following; each missing part fails closed.
 
@@ -565,7 +565,7 @@ Removing a `delegation-revalidate` grant (a deployment change) turns the delegat
 ### Display price: Pricing to Customer Context, Catalog and Market Catalog
 
 Off until an operator switches it on by name
-([ADR-0035](../adr/0035-display-price-before-a-cart.md)), **after** a security review of the relay. A
+([ADR-0036](../adr/0036-display-price-before-a-cart.md)), **after** a security review of the relay. A
 `delegation-revalidate` entry without `sourceAudience`, including one already granted for
 `commerce-customer-context`, never admits Pricing. Beside the list above:
 
