@@ -59,7 +59,7 @@ interface CuttingSettings {
 }
 
 const configuredCutting = (variant: CatalogPurchaseVariant | undefined, enabled: boolean) =>
-  enabled && variant?.cutting?.enabled
+  enabled && variant?.unit === "m" && variant.cutting?.enabled
     ? { ...variant.cutting, maximumPieces: MAX_CUT_PIECES }
     : undefined;
 
@@ -366,10 +366,12 @@ function ProductCutting({
   product,
   variant,
   cutting,
+  inVariantRow = false,
 }: {
   product: CatalogPurchaseProduct;
   variant: CatalogPurchaseVariant;
   cutting: CuttingSettings;
+  inVariantRow?: boolean;
 }) {
   const { addItem, adding, purchaseError } = useCart();
   const cs = useDictionary();
@@ -488,15 +490,28 @@ function ProductCutting({
     variant,
   ]);
   return (
-    <div className="col-span-full justify-self-end">
+    <div
+      className={
+        inVariantRow
+          ? "min-w-0 @max-sf-variant-table/sf-variants:w-full"
+          : "col-span-full justify-self-end"
+      }
+    >
       <Button
         ref={cuttingTrigger}
         size="sm"
         type="button"
         appearance="outline"
-        severity="danger"
+        severity="secondary"
+        className={
+          inVariantRow
+            ? "h-form-control-sm w-(--height-form-control-sm) shrink-0 px-(--dimension-0) @max-sf-variant-table/sf-variants:w-full"
+            : undefined
+        }
         icon="icon-[mdi--ruler]"
         aria-haspopup="dialog"
+        aria-label={cs.product.cutting.title}
+        title={inVariantRow ? cs.product.cutting.title : undefined}
         onClick={() => {
           setCutOffer(undefined);
           setCutLength(cutting.minimumLengthMm);
@@ -505,7 +520,11 @@ function ProductCutting({
           setCuttingOpen(true);
         }}
       >
-        {cs.product.cutting.title}
+        <span
+          className={inVariantRow ? "hidden @max-sf-variant-table/sf-variants:inline" : undefined}
+        >
+          {cs.product.cutting.title}
+        </span>
       </Button>
       <Dialog
         customTrigger
@@ -812,6 +831,9 @@ export function ProductPurchaseForm({
   const shownVariants = visibleVariants
     ? visibleVariants.slice(pageOffset, pageOffset + VARIANT_PAGE_SIZE)
     : (variants ?? noVariants);
+  const hasCuttingActions = shownVariants.some(
+    (item) => configuredCutting(item, allowConfiguredCutting) !== undefined,
+  );
   const waitingForAll =
     variantPage !== undefined &&
     allVariants === undefined &&
@@ -1102,7 +1124,9 @@ export function ProductPurchaseForm({
                     align="center"
                     className="group/header relative"
                     style={{
-                      width: "var(--sf-variant-table-purchase-column-width)",
+                      width: hasCuttingActions
+                        ? "calc(var(--sf-variant-table-purchase-column-width) + var(--dimension-48))"
+                        : "var(--sf-variant-table-purchase-column-width)",
                       backgroundColor: "var(--color-data-table-bg)",
                       backgroundImage:
                         "linear-gradient(var(--color-data-table-header-bg), var(--color-data-table-header-bg))",
@@ -1223,45 +1247,58 @@ export function ProductPurchaseForm({
                         </div>
                       </td>
                       <td data-align="center">
-                        <div className="sf-variant-table__purchase-cell sf-variant-table__purchase-cell--row">
-                          {sellsInPackages ? (
-                            <>
-                              <span aria-hidden="true" className="sf-variant-table__no-package">
-                                —
-                              </span>
-                              <VariantOrderControl
-                                mode="package"
-                                onAdd={addVariant}
-                                product={product}
-                                variant={item}
-                              />
-                            </>
-                          ) : (
-                            <>
-                              <VariantOrderControl
-                                mode="minimum"
-                                onAdd={addVariant}
-                                product={product}
-                                variant={item}
-                              />
-                              {hasSeparatePackage ? (
+                        <div
+                          className={
+                            rowCutting === undefined
+                              ? undefined
+                              : "flex items-center justify-end gap-(--dimension-8) @max-sf-variant-table/sf-variants:grid @max-sf-variant-table/sf-variants:items-start @max-sf-variant-table/sf-variants:justify-stretch"
+                          }
+                        >
+                          <div className="sf-variant-table__purchase-cell sf-variant-table__purchase-cell--row">
+                            {sellsInPackages ? (
+                              <>
+                                <span aria-hidden="true" className="sf-variant-table__no-package">
+                                  —
+                                </span>
                                 <VariantOrderControl
                                   mode="package"
                                   onAdd={addVariant}
                                   product={product}
                                   variant={item}
                                 />
-                              ) : (
-                                <span aria-hidden="true" className="sf-variant-table__no-package">
-                                  —
-                                </span>
-                              )}
-                            </>
+                              </>
+                            ) : (
+                              <>
+                                <VariantOrderControl
+                                  mode="minimum"
+                                  onAdd={addVariant}
+                                  product={product}
+                                  variant={item}
+                                />
+                                {hasSeparatePackage ? (
+                                  <VariantOrderControl
+                                    mode="package"
+                                    onAdd={addVariant}
+                                    product={product}
+                                    variant={item}
+                                  />
+                                ) : (
+                                  <span aria-hidden="true" className="sf-variant-table__no-package">
+                                    —
+                                  </span>
+                                )}
+                              </>
+                            )}
+                          </div>
+                          {rowCutting !== undefined && (
+                            <ProductCutting
+                              product={product}
+                              variant={item}
+                              cutting={rowCutting}
+                              inVariantRow
+                            />
                           )}
                         </div>
-                        {rowCutting !== undefined && item.unit === "m" && (
-                          <ProductCutting product={product} variant={item} cutting={rowCutting} />
-                        )}
                       </td>
                     </tr>
                   );

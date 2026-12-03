@@ -349,6 +349,9 @@ export const cs = {
   cart: {
     title: "Nákupní košík",
     miniCart: {
+      cutPieces: (pieces: number) =>
+        `${count(pieces)} ${pieces === 1 ? "díl" : pieces < 5 ? "díly" : "dílů"}`,
+      cutLength: (lengthMm: string) => `${lengthMm} mm / díl`,
       title: "Náhled nákupního košíku",
       openCart: "Přejít do košíku",
       itemSingular: "položka",

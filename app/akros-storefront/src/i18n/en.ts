@@ -353,6 +353,8 @@ export const en: Dictionary = {
   cart: {
     title: "Shopping cart",
     miniCart: {
+      cutPieces: (pieces: number) => `${count(pieces)} ${pieces === 1 ? "piece" : "pieces"}`,
+      cutLength: (lengthMm: string) => `${lengthMm} mm / piece`,
       title: "Cart preview",
       openCart: "Go to cart",
       itemSingular: "item",

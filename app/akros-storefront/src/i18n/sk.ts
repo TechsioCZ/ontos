@@ -351,6 +351,9 @@ export const sk: Dictionary = {
   cart: {
     title: "Nákupný košík",
     miniCart: {
+      cutPieces: (pieces: number) =>
+        `${count(pieces)} ${pieces === 1 ? "diel" : pieces < 5 ? "diely" : "dielov"}`,
+      cutLength: (lengthMm: string) => `${lengthMm} mm / diel`,
       title: "Náhľad nákupného košíka",
       openCart: "Prejsť do košíka",
       itemSingular: "položka",

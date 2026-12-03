@@ -13,12 +13,7 @@ import { useCart } from "./cart-provider";
 
 import type { Dictionary } from "@/i18n";
 import { useDictionary, useMoney } from "@/ontos/market-context";
-import {
-  cartLineKey,
-  formatCartCut,
-  formatQuantity,
-  getLineTotal,
-} from "@/features/cart/cart-state";
+import { cartLineKey, formatQuantity, getLineTotal } from "@/features/cart/cart-state";
 import { formatCheckoutPrice } from "@/features/checkout/checkout-format";
 
 const getItemCountLabel = (cs: Dictionary, count: number) => {
@@ -190,9 +185,18 @@ export function MiniCart() {
                     key={cartLineKey(line)}
                   >
                     <strong className="whitespace-nowrap">
-                      {line.cut
-                        ? formatCartCut(line.cut, money.locale)
-                        : `${formatQuantity(line.quantity)} ${line.unit}`}
+                      {line.cut ? (
+                        <span className="grid gap-0.5 normal-case">
+                          <span>{cs.cart.miniCart.cutPieces(line.cut.pieceCount)}</span>
+                          <span className="text-xs font-normal">
+                            {cs.cart.miniCart.cutLength(
+                              line.cut.cutLengthMm.toLocaleString(money.locale),
+                            )}
+                          </span>
+                        </span>
+                      ) : (
+                        `${formatQuantity(line.quantity)} ${line.unit}`
+                      )}
                     </strong>
                     <span className="grid min-w-0 gap-0.5">
                       <span className="truncate">{line.name}</span>
