@@ -66,15 +66,18 @@ export function HeaderSearch({ initialQuery = "" }: { initialQuery?: string }) {
   const formRef = useRef<HTMLFormElement>(null);
   useEffect(() => {
     const form = formRef.current;
-    if (!form) return;
+    if (!form) {
+      return;
+    }
     const early_ = window as unknown as { __sfEarlyQuery?: string };
     const early = (form.getAttribute("data-sf-early-query") ?? early_.__sfEarlyQuery ?? "").trim();
     // Consumed once: later client-rendered headers must not get this text back.
     early_.__sfEarlyQuery = undefined;
     form.setAttribute("data-sf-hydrated", "");
     // Text typed before hydration wins over the server's query, but never over text typed since.
-    if (early)
+    if (early) {
       setQuery((current) => (current.trim() && current !== initialQuery ? current : early));
+    }
   }, [initialQuery]);
   const trimmedQuery = query.trim();
   const ready = trimmedQuery.length >= 2;
@@ -101,7 +104,9 @@ export function HeaderSearch({ initialQuery = "" }: { initialQuery?: string }) {
   // most. The server holds each ask at most 0.6 s, so the missing part shows about when its shared read ends.
   const askedAgain = useRef(new Map<string, number>());
   useEffect(() => {
-    if (!ready || idle) return;
+    if (!ready || idle) {
+      return;
+    }
     const held = seen.current.get(trimmedQuery);
     if (held !== undefined) {
       setRemote(held);
@@ -123,12 +128,13 @@ export function HeaderSearch({ initialQuery = "" }: { initialQuery?: string }) {
             .catch(() => ({}))) as Partial<RemoteSearchResponse> & {
             message?: unknown;
           };
-          if (!response.ok || !Array.isArray(body.items))
+          if (!response.ok || !Array.isArray(body.items)) {
             throw new Error(
               typeof body.message === "string" && body.message
                 ? body.message
                 : cs.search.unavailable,
             );
+          }
           return body;
         })
         .then((body) => {
@@ -141,15 +147,18 @@ export function HeaderSearch({ initialQuery = "" }: { initialQuery?: string }) {
             ...(body.partial === true && asked < 8 ? { partial: true as const } : {}),
           };
           // A partial answer is shown, never kept: the missing part fills in when it is asked again.
-          if (body.partial !== true) seen.current.set(trimmedQuery, next);
-          else if (asked < 8) {
+          if (body.partial !== true) {
+            seen.current.set(trimmedQuery, next);
+          } else if (asked < 8) {
             askedAgain.current.set(trimmedQuery, asked + 1);
             again = window.setTimeout(() => setSearchAttempt((attempt) => attempt + 1), 0);
           }
           setRemote(next);
         })
         .catch((error: unknown) => {
-          if (controller.signal.aborted) return;
+          if (controller.signal.aborted) {
+            return;
+          }
           setRemote({
             query: trimmedQuery,
             items: [],

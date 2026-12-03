@@ -22,7 +22,9 @@ export const readProductImage = async (
   size: ProductImageSize,
   options: OperationOptions = {},
 ): Promise<ProductImage | undefined> => {
-  if (!PRODUCT_ID.test(productId) || !ASSET_ID.test(assetId)) return undefined;
+  if (!PRODUCT_ID.test(productId) || !ASSET_ID.test(assetId)) {
+    return undefined;
+  }
   try {
     const body = (await readRecords(
       "merchandise",
@@ -38,14 +40,17 @@ export const readProductImage = async (
       typeof body.contentBase64 !== "string" ||
       typeof body.mimeType !== "string" ||
       !MIME_TYPES.has(body.mimeType)
-    )
+    ) {
       throw new OntosError("Media response is malformed", 502, "media_malformed");
+    }
     return {
       bytes: new Uint8Array(Buffer.from(body.contentBase64, "base64")),
       mimeType: body.mimeType,
     };
   } catch (error) {
-    if (OntosError.is(error) && (error.status === 404 || error.status === 403)) return undefined;
+    if (OntosError.is(error) && (error.status === 404 || error.status === 403)) {
+      return undefined;
+    }
     throw error;
   }
 };

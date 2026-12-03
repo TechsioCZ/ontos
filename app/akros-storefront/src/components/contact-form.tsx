@@ -33,7 +33,9 @@ export function ContactForm({
   const submission = useRef<{ identity: string; requestId: string } | null>(null);
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (pending) return;
+    if (pending) {
+      return;
+    }
     const data = new FormData(event.currentTarget);
     const fields = {
       kind,
@@ -50,8 +52,9 @@ export function ContactForm({
       ...(productId ? { productId } : {}),
     };
     const identity = JSON.stringify(fields);
-    if (submission.current?.identity !== identity)
+    if (submission.current?.identity !== identity) {
       submission.current = { identity, requestId: crypto.randomUUID() };
+    }
     setPending(true);
     setError(null);
     try {
@@ -61,7 +64,7 @@ export function ContactForm({
         body: JSON.stringify({ ...fields, requestId: submission.current.requestId }),
       });
       const body: unknown = await response.json();
-      if (!response.ok)
+      if (!response.ok) {
         throw new Error(
           typeof body === "object" &&
             body !== null &&
@@ -70,13 +73,15 @@ export function ContactForm({
             ? body.message
             : copy.responseUnconfirmed,
         );
+      }
       if (
         typeof body !== "object" ||
         body === null ||
         !("taskId" in body) ||
         typeof body.taskId !== "string"
-      )
+      ) {
         throw new Error(copy.notConfirmed);
+      }
       setTaskId(body.taskId);
     } catch (cause) {
       setError(isError(cause) ? cause.message : copy.connectionFailed);
@@ -84,8 +89,9 @@ export function ContactForm({
       setPending(false);
     }
   };
-  if (taskId !== null)
+  if (taskId !== null) {
     return <output className="sf-form-success">{copy.success(brand.name, taskId)}</output>;
+  }
   return (
     <form
       className="sf-contact-form"

@@ -5,8 +5,9 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const demoEnv = fileURLToPath(new URL("../../.env.demo.local", import.meta.url));
-if (!process.env.ONTOS_AKROS_STOREFRONT_API_KEY && existsSync(demoEnv))
+if (!process.env.ONTOS_AKROS_STOREFRONT_API_KEY && existsSync(demoEnv)) {
   process.loadEnvFile(demoEnv);
+}
 const key = process.env.ONTOS_AKROS_STOREFRONT_API_KEY;
 const root = fileURLToPath(new URL("../.next/static", import.meta.url));
 if (!existsSync(root)) {
@@ -22,8 +23,9 @@ let files = 0;
 const scan = (dir) => {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const path = `${dir}/${entry.name}`;
-    if (entry.isDirectory()) scan(path);
-    else {
+    if (entry.isDirectory()) {
+      scan(path);
+    } else {
       files += 1;
       if (readFileSync(path).includes(needle)) {
         console.error(`[akros] API key found in browser output: ${path.slice(root.length + 1)}`);

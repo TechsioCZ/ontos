@@ -55,7 +55,9 @@ export function MarketGatePage({
 
 /** „CZ · Kč“, „SK · €“, „EN · €“. */
 export function marketLabel(market: Pick<LiveMarket, "label" | "currency" | "locale">): string {
-  if (market.currency === undefined) return market.label;
+  if (market.currency === undefined) {
+    return market.label;
+  }
   const symbol = currencySymbol({ currency: market.currency, locale: market.locale });
   return `${market.label} · ${symbol}`;
 }

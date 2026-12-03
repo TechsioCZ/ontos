@@ -54,7 +54,9 @@ const scopes = new Map<string, PriceScope | undefined>();
 /** This company's entry of the JSON object keyed by Legal Entity id; a malformed entry fails loudly. */
 const priceScope = (): PriceScope | undefined => {
   const raw = process.env[VARIABLE]?.trim() ?? "";
-  if (scopes.has(raw)) return scopes.get(raw);
+  if (scopes.has(raw)) {
+    return scopes.get(raw);
+  }
   const entry =
     raw === ""
       ? undefined
@@ -75,10 +77,11 @@ const priceScope = (): PriceScope | undefined => {
       !UUID.test(unitId) ||
       typeof unitQuantity !== "string" ||
       !/^(?:0|[1-9]\d*)(?:\.\d+)?$/u.test(unitQuantity)
-    )
+    ) {
       throw new Error(
         `${VARIABLE} of this company needs channelId, marketId, currencyCode, unitId and unitQuantity`,
       );
+    }
     scope = { channelId, marketId, currencyCode, unitId, unitQuantity };
   }
   scopes.set(raw, scope);
@@ -88,7 +91,9 @@ const priceScope = (): PriceScope | undefined => {
 /** Decimal text of a PRE_TAX amount in the currency's major unit (`4.69`) to minor units (469), as the Symmy copy reads it. */
 const minorOf = (amount: string): number | undefined => {
   const match = /^(\d+)(?:\.(\d+))?$/u.exec(amount.trim());
-  if (match === null) return undefined;
+  if (match === null) {
+    return undefined;
+  }
   const minor = Math.round(Number(`${match[1] ?? "0"}.${match[2] ?? "0"}`) * 100);
   return Number.isSafeInteger(minor) && minor > 0 ? minor : undefined;
 };
@@ -144,21 +149,26 @@ const refsOf = (products: readonly CatalogProduct[]): CatalogRefs[] => {
   const refs = new Map<string, CatalogRefs>();
   for (const product of products) {
     const catalogProductId = product.catalogProductId;
-    if (catalogProductId === undefined) continue;
+    if (catalogProductId === undefined) {
+      continue;
+    }
     if (product.variantSummary.count === 0 && product.detail.variants.length === 0) {
-      if (product.catalogVariantId !== undefined)
+      if (product.catalogVariantId !== undefined) {
         refs.set(product.catalogVariantId, {
           catalogProductId,
           catalogVariantId: product.catalogVariantId,
         });
+      }
       continue;
     }
-    for (const variant of product.detail.variants)
-      if (variant.catalogVariantId !== undefined)
+    for (const variant of product.detail.variants) {
+      if (variant.catalogVariantId !== undefined) {
         refs.set(variant.catalogVariantId, {
           catalogProductId,
           catalogVariantId: variant.catalogVariantId,
         });
+      }
+    }
   }
   return [...refs.values()];
 };
@@ -179,16 +189,22 @@ const readGroupPrices = async (
   const found = new Map<string, CustomerGroupPriceClaim>();
   // The visitor's own request (its headers make the render dynamic: a personal price is never prerendered).
   const portal = await account.requestPortal();
-  if (portalCookie(portal.cookie) === "") return found;
+  if (portalCookie(portal.cookie) === "") {
+    return found;
+  }
   const fail = (reason: string) => {
-    if (charged) throw new Error(`Customer group prices unavailable: ${reason}`);
+    if (charged) {
+      throw new Error(`Customer group prices unavailable: ${reason}`);
+    }
     console.error(`[ontos] customer group prices: ${reason}; shown at the shared price`);
   };
   try {
     const tenantId =
       storefrontTenant ??
       (await account.readAccount(portal.origin, portal.cookie, { operation }))?.tenantId;
-    if (tenantId === undefined) return found;
+    if (tenantId === undefined) {
+      return found;
+    }
     storefrontTenant = tenantId;
     for (let index = 0; index < refs.length; index += PAGE) {
       operation.check();
@@ -231,7 +247,9 @@ const readGroupPrices = async (
         { operation },
       );
       // The portal no longer admits the session: the visitor is a guest.
-      if (response.status === 401 || response.status === 403) return new Map();
+      if (response.status === 401 || response.status === 403) {
+        return new Map();
+      }
       if (!response.ok) {
         fail(
           `HTTP ${response.status} ${/"code":"([\w.-]+)"/u.exec(await response.text())?.[1] ?? ""}`,
@@ -263,19 +281,25 @@ const readGroupPrices = async (
             continue;
           }
         }
-        if (!isFoundGroupPrice(price)) continue;
+        if (!isFoundGroupPrice(price)) {
+          continue;
+        }
         const catalogVariantId = price.catalogSelection.variantRef.resourceId;
         const priceGroupId = price.priceGroupSelector.priceGroupRef.resourceId;
         const { amount, currencyCode } = price.priceRevision.monetaryAmount;
         const netMinor = minorOf(amount);
-        if (netMinor === undefined || currencyCode !== scope.currencyCode) continue;
+        if (netMinor === undefined || currencyCode !== scope.currencyCode) {
+          continue;
+        }
         found.set(catalogVariantId, { catalogVariantId, netMinor, priceGroupId });
       }
     }
     return found;
   } catch (error) {
     operation.check();
-    if (isOperationError(error) || charged) throw error;
+    if (isOperationError(error) || charged) {
+      throw error;
+    }
     console.error(
       `[ontos] customer group prices failed (${String(error)}); shown at the shared price`,
     );
@@ -303,7 +327,9 @@ const personalized = (
   product: CatalogProduct,
   prices: ReadonlyMap<string, CustomerGroupPriceClaim>,
 ): CatalogProduct => {
-  if (product.catalogProductId === undefined) return product;
+  if (product.catalogProductId === undefined) {
+    return product;
+  }
   if (product.variantSummary.count === 0 && product.detail.variants.length === 0) {
     const claim =
       product.catalogVariantId === undefined ? undefined : prices.get(product.catalogVariantId);
@@ -312,8 +338,9 @@ const personalized = (
       product.vatRate === undefined ||
       product.priceUnavailableReason ||
       product.priceMinor <= 0
-    )
+    ) {
       return product;
+    }
     const gross = grossOf(claim.netMinor, product.vatRate);
     const { originalPriceMinor: _original, ...rest } = product;
     void _original;
@@ -343,8 +370,9 @@ const personalized = (
       vatRate === undefined ||
       variant.priceUnavailableReason ||
       variant.priceMinor <= 0
-    )
+    ) {
       return variant;
+    }
     changed = true;
     const gross = grossOf(claim.netMinor, vatRate);
     const { originalPriceMinor: _original, ...rest } = variant;
@@ -362,7 +390,9 @@ const personalized = (
       ],
     };
   });
-  if (!changed) return product;
+  if (!changed) {
+    return product;
+  }
   // The group's own price, its card and the variant its search hit stands for are the customer's prices too: the
   // cheapest priced variant after repricing, and the matched offer repriced by its exact variant.
   const cheapest = variants
@@ -374,7 +404,9 @@ const personalized = (
     );
   const repriced = (offer: CatalogSearchVariantOffer): CatalogSearchVariantOffer => {
     const variant = variants.find((entry) => entry.id === offer.id);
-    if (variant?.customerPrice === undefined) return offer;
+    if (variant?.customerPrice === undefined) {
+      return offer;
+    }
     const { originalPriceMinor: _original, ...rest } = offer;
     void _original;
     return {
@@ -440,8 +472,12 @@ const withVariantRecords = async (
       product.variantSummary.count > 0 &&
       product.detail.variants.length === 0,
   );
-  if (groups.length === 0) return products;
-  if (portalCookie((await account.requestPortal()).cookie) === "") return products;
+  if (groups.length === 0) {
+    return products;
+  }
+  if (portalCookie((await account.requestPortal()).cookie) === "") {
+    return products;
+  }
   try {
     // catalog-server lays these prices over its reads: imported here, when a page needs it.
     const { readProducts } = await import("./catalog-server");
@@ -463,7 +499,9 @@ const withVariantRecords = async (
     });
   } catch (error) {
     operation.check();
-    if (isOperationError(error)) throw error;
+    if (isOperationError(error)) {
+      throw error;
+    }
     console.error(
       `[ontos] customer group prices: variants unread (${String(error)}); shown at the shared price`,
     );
@@ -478,14 +516,22 @@ const withVariantRecords = async (
 export const createCustomerPriceReader =
   (account: CustomerPriceAccountPort) =>
   async (page: ProductPage, operation: Operation, charged = false): Promise<ProductPage> => {
-    if (!page.products.some((product) => product.catalogProductId !== undefined)) return page;
+    if (!page.products.some((product) => product.catalogProductId !== undefined)) {
+      return page;
+    }
     const scope = priceScope();
-    if (scope === undefined || (page.market?.currency ?? "CZK") !== scope.currencyCode) return page;
+    if (scope === undefined || (page.market?.currency ?? "CZK") !== scope.currencyCode) {
+      return page;
+    }
     const products = await withVariantRecords(page.products, operation, account);
     const refs = refsOf(products);
-    if (refs.length === 0) return page;
+    if (refs.length === 0) {
+      return page;
+    }
     const prices = await readGroupPrices(refs, scope, operation, charged, account);
-    if (prices.size === 0) return page;
+    if (prices.size === 0) {
+      return page;
+    }
     // A card without a price of its own stays the shared card, without the variants read for it.
     return {
       ...page,

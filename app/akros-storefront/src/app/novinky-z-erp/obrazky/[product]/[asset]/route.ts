@@ -19,8 +19,9 @@ export async function GET(
       size,
       { signal: request.signal },
     );
-    if (!image)
+    if (!image) {
       return new Response(null, { status: 404, headers: { "cache-control": "no-store" } });
+    }
     return new Response(image.bytes, {
       headers: {
         "cache-control": immutable,

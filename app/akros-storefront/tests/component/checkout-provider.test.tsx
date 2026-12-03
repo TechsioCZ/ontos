@@ -38,10 +38,12 @@ beforeEach(async () => {
   sessionStorage.clear();
   network = await serveHttp((request) => {
     const { pathname } = new URL(request.url);
-    if (request.method === "GET" && pathname === "/api/ontos/checkout")
+    if (request.method === "GET" && pathname === "/api/ontos/checkout") {
       return Response.json({ shippingMethods: [{ id: "PPL", title: "PPL", priceMinor: 12900 }] });
-    if (request.method === "GET" && pathname === "/api/ontos/account")
+    }
+    if (request.method === "GET" && pathname === "/api/ontos/account") {
       return Response.json({ account: { email: "verified@example.test", name: "Customer" } });
+    }
     return Response.json({}, { status: 503 });
   });
   browserAt(network.origin);

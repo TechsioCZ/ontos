@@ -22,8 +22,12 @@ const ITEM_PATH = /^\/(?:produkt|kategorie)\/[^/]+\/?$/u;
 
 /** A document request for a product or category the market does not sell (soft navigations skip). */
 const missingItem = async (rest: string, headers: Headers, signal: AbortSignal) => {
-  if (!ITEM_PATH.test(rest) || rest.startsWith("/kategorie/akroscz-vyroba")) return false;
-  if (headers.has("rsc") || headers.has("next-router-prefetch")) return false;
+  if (!ITEM_PATH.test(rest) || rest.startsWith("/kategorie/akroscz-vyroba")) {
+    return false;
+  }
+  if (headers.has("rsc") || headers.has("next-router-prefetch")) {
+    return false;
+  }
   const probe = new URL("/api/ontos/exists", `http://127.0.0.1:${process.env.PORT ?? "3000"}`);
   probe.searchParams.set("path", rest);
   const forwarded = new Headers({
@@ -31,7 +35,9 @@ const missingItem = async (rest: string, headers: Headers, signal: AbortSignal) 
   });
   for (const name of ["x-forwarded-host", "x-forwarded-proto"]) {
     const value = headers.get(name);
-    if (value) forwarded.set(name, value);
+    if (value) {
+      forwarded.set(name, value);
+    }
   }
   try {
     const response = await fetch(probe, {
@@ -63,8 +69,10 @@ export async function proxy(request: NextRequest) {
     response.headers.set("referrer-policy", "no-referrer");
     return response;
   }
-  if (passThrough(pathname, locale)) return NextResponse.next();
-  if (locale === undefined)
+  if (passThrough(pathname, locale)) {
+    return NextResponse.next();
+  }
+  if (locale === undefined) {
     return NextResponse.redirect(
       new URL(
         `/${DEFAULT_MARKET_LOCALE}${pathname === "/" ? "" : pathname}${search}`,
@@ -72,6 +80,7 @@ export async function proxy(request: NextRequest) {
       ),
       308,
     );
+  }
   // An owner outage is reported by the render (catalog error page), never as an unknown market.
   const kind = await storefrontMarketKind(locale, { signal: request.signal }).catch(
     () => "live" as const,
@@ -89,7 +98,8 @@ export async function proxy(request: NextRequest) {
   headers.set(MARKET_LOCALE_HEADER, locale);
   headers.set(STORE_PATH_HEADER, rest);
   // The loading shell streams a 200 before the page can call notFound(): decide existence first for documents.
-  if (kind === "live" && (await missingItem(rest, headers, request.signal)))
+  if (kind === "live" && (await missingItem(rest, headers, request.signal))) {
     target.pathname = UNKNOWN_MARKET_PATH;
+  }
   return NextResponse.rewrite(target, { request: { headers } });
 }

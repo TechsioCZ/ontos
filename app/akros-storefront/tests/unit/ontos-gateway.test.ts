@@ -93,7 +93,9 @@ async function render(
     },
   });
   const output = bundle.outputFiles[0];
-  if (!output) throw new Error("Missing RSC entry bundle");
+  if (!output) {
+    throw new Error("Missing RSC entry bundle");
+  }
   const child = spawn(
     process.execPath,
     ["--conditions=react-server", "--input-type=commonjs", "-e", output.text],
@@ -105,7 +107,9 @@ async function render(
     },
   );
   const { stderr: errors } = child;
-  if (!errors) throw new Error("RSC process stderr pipe was not created");
+  if (!errors) {
+    throw new Error("RSC process stderr pipe was not created");
+  }
   let stderr = "";
   errors.on("data", (chunk) => {
     stderr += String(chunk);
@@ -117,7 +121,9 @@ async function render(
         reject(new Error(`RSC exited (${code}): ${stderr}`));
       });
       child.on("message", async (message) => {
-        if (typeof message !== "object" || message === null || !("kind" in message)) return;
+        if (typeof message !== "object" || message === null || !("kind" in message)) {
+          return;
+        }
         if (message.kind === "checkpoint" && "value" in message) {
           try {
             await checkpoint(message.value);
@@ -166,9 +172,13 @@ beforeEach(async () => {
   pendingRenders = undefined;
   revision = "a".repeat(64);
   network = await serveHttp(async (request) => {
-    if (always) return always();
+    if (always) {
+      return always();
+    }
     const queued = responses.shift();
-    if (queued) return queued;
+    if (queued) {
+      return queued;
+    }
     const path = new URL(request.url).pathname;
     if (
       path.endsWith("/auth/api-key/gateway-context") ||
@@ -184,9 +194,13 @@ beforeEach(async () => {
       };
       if (path.endsWith("gateway-read")) {
         redeemed.add(`Bearer ${assertion.token}`);
-        if (minted === 2) pendingRenders?.resolve();
+        if (minted === 2) {
+          pendingRenders?.resolve();
+        }
         await pendingRenders?.promise;
-        if (body.query?.tree) await blockedTree?.promise;
+        if (body.query?.tree) {
+          await blockedTree?.promise;
+        }
         return json(
           200,
           { ok: `Bearer ${assertion.token}`, query: body.query },
@@ -195,10 +209,13 @@ beforeEach(async () => {
       }
       return json(200, assertion);
     }
-    if (actionFailure) return actionFailure;
+    if (actionFailure) {
+      return actionFailure;
+    }
     const authorization = request.headers.get("authorization");
-    if (authorization === null || redeemed.has(authorization))
+    if (authorization === null || redeemed.has(authorization)) {
       return json(401, { code: "gateway_assertion_replay" });
+    }
     redeemed.add(authorization);
     return json(200, { ok: authorization, query: await request.json() });
   });
@@ -220,7 +237,9 @@ const action = (...args: Parameters<typeof gateway.callAction>) =>
   context.run(() => gateway.callAction(...args));
 const requestAt = (index: number) => {
   const request = network.requests[index];
-  if (!request) throw new Error(`Missing HTTP request ${index}`);
+  if (!request) {
+    throw new Error(`Missing HTTP request ${index}`);
+  }
   return request;
 };
 
@@ -380,13 +399,14 @@ describe("OntOS gateway assertions", () => {
     }
   });
   it("recovers within the allowed read-admission attempts during a deploy handoff", async () => {
-    for (let index = 0; index < 2; index += 1)
+    for (let index = 0; index < 2; index += 1) {
       responses.push(
         json(503, {
           type: "https://ontos.dev/problems/gateway-unavailable",
           retryable: true,
         }),
       );
+    }
     expect(await read({ slug: "during-deploy" })).toMatchObject({
       query: { slug: "during-deploy" },
     });

@@ -29,7 +29,9 @@ export function LiveOrderStatus({
     let busy = false;
     let final = false;
     const load = async () => {
-      if (busy || final) return;
+      if (busy || final) {
+        return;
+      }
       busy = true;
       window.clearTimeout(timer);
       try {
@@ -39,24 +41,30 @@ export function LiveOrderStatus({
           body: JSON.stringify({ orderId, clientRequestId }),
           cache: "no-store",
         });
-        if (stopped) return;
-        if (response.status === 404) setState({ kind: "missing" });
-        else if (!response.ok) setState({ kind: "error" });
-        else {
+        if (stopped) {
+          return;
+        }
+        if (response.status === 404) {
+          setState({ kind: "missing" });
+        } else if (!response.ok) {
+          setState({ kind: "error" });
+        } else {
           const body = (await response.json()) as {
             status?: unknown;
             statusLabel?: unknown;
             updatedAt?: unknown;
             final?: unknown;
           };
-          if (stopped) return;
+          if (stopped) {
+            return;
+          }
           if (
             typeof body.statusLabel !== "string" ||
             typeof body.updatedAt !== "string" ||
             !Number.isFinite(Date.parse(body.updatedAt))
-          )
+          ) {
             setState({ kind: "error" });
-          else {
+          } else {
             setState({
               kind: "ready",
               ...(typeof body.status === "string" ? { status: body.status } : {}),
@@ -67,10 +75,14 @@ export function LiveOrderStatus({
           }
         }
       } catch {
-        if (!stopped) setState({ kind: "error" });
+        if (!stopped) {
+          setState({ kind: "error" });
+        }
       }
       busy = false;
-      if (!stopped && !final) timer = window.setTimeout(load, LIVE_ORDER_STATUS_POLL_MS);
+      if (!stopped && !final) {
+        timer = window.setTimeout(load, LIVE_ORDER_STATUS_POLL_MS);
+      }
     };
     const onFocus = () => {
       void load();

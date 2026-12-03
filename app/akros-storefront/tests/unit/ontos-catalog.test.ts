@@ -755,13 +755,14 @@ describe("compact owner search evidence", () => {
     for (const market of [
       { marketId: "m", currency: "USD" },
       { marketId: "m", currency: "CZK", configured: false },
-    ])
+    ]) {
       expect(() =>
         projectProducts({
           market,
           products: [{ ...card(), searchMatch: { kind: "single", variant: offer() } }],
         }),
       ).toThrow(CatalogSearchMatchError);
+    }
   });
   it("requires the only-variant offer for a one-variant product-level hit instead of dropping its presentation", () => {
     expect(() =>

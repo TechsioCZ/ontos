@@ -62,7 +62,9 @@ export function LoginForm() {
   const [pending, setPending] = useState(false);
   async function login(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (pending) return;
+    if (pending) {
+      return;
+    }
     const form = event.currentTarget;
     setPending(true);
     setError("");
@@ -74,7 +76,9 @@ export function LoginForm() {
         setError(result.message ?? copy.accountUnavailable);
         return;
       }
-      if (result.outcome !== "SESSION_CREATED") throw new Error(copy.loginNotConfirmed);
+      if (result.outcome !== "SESSION_CREATED") {
+        throw new Error(copy.loginNotConfirmed);
+      }
       form.reset();
       router.push(storeHref("/dokonceni-registrace"));
       router.refresh();
@@ -127,7 +131,9 @@ export function RegistrationForm() {
   const requestId = useRef<string | undefined>(undefined);
   async function register(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (pending || submitted) return;
+    if (pending || submitted) {
+      return;
+    }
     const form = event.currentTarget;
     const fields = new FormData(form);
     if (fields.get("password") !== fields.get("passwordConfirmation")) {
@@ -139,8 +145,12 @@ export function RegistrationForm() {
     setError("");
     try {
       const result = await submitAccount(form, "register", requestId.current);
-      if (!result.ok) throw new Error(result.message ?? copy.accountUnavailable);
-      if (result.outcome !== "ENROLLMENT_STARTED") throw new Error(copy.registrationNotAccepted);
+      if (!result.ok) {
+        throw new Error(result.message ?? copy.accountUnavailable);
+      }
+      if (result.outcome !== "ENROLLMENT_STARTED") {
+        throw new Error(copy.registrationNotAccepted);
+      }
       form.reset();
       setSubmitted(true);
     } catch (cause) {

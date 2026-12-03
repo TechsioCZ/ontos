@@ -98,7 +98,9 @@ beforeAll(async () => {
         await context.close();
       }
     }
-    if (request.method !== "POST") throw new Error(`Unexpected method: ${request.method}`);
+    if (request.method !== "POST") {
+      throw new Error(`Unexpected method: ${request.method}`);
+    }
     if (path === "/shell-super-app-api/auth/api-key/gateway-context") {
       expect(await request.json()).toMatchObject({ audience: "merchandise" });
       return Response.json(contextBody);
@@ -335,7 +337,9 @@ describe("server cart quote", () => {
     });
     const [actionRequest] = actionRequests();
     expect(actionRequest).toBeDefined();
-    if (!actionRequest) throw new Error("No owner action arrived");
+    if (!actionRequest) {
+      throw new Error("No owner action arrived");
+    }
     // The narrow storefront-order HTTP path, never apply-command.
     expect(new URL(actionRequest.url).pathname).toBe(actionPath);
     const payload = await actionRequest.json();
@@ -383,7 +387,9 @@ describe("server cart quote", () => {
     const quote = await quoteInRequest(cart(10, 121));
     const [actionRequest] = actionRequests();
     expect(actionRequest).toBeDefined();
-    if (!actionRequest) throw new Error("No owner action arrived");
+    if (!actionRequest) {
+      throw new Error("No owner action arrived");
+    }
     expect(await actionRequest.json()).toMatchObject({
       command: { dryRun: true, marketId: testMarket.marketId },
     });

@@ -24,7 +24,8 @@ export function getCartWeight(cart: CartState) {
     }
   }
   // Keep numeric overflow from being shown as a complete weight.
-  if (!Number.isFinite(knownKg))
+  if (!Number.isFinite(knownKg)) {
     return { knownKg: 0, missingLines: cart.lines.length, complete: false };
+  }
   return { knownKg, missingLines, complete: missingLines === 0 };
 }

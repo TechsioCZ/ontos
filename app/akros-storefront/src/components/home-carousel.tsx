@@ -41,7 +41,9 @@ export function HomeCarousel({
           className="block w-full"
           href={slide.href}
           onClick={(event) => {
-            if (event.detail > 0 && wasDragged.current) event.preventDefault();
+            if (event.detail > 0 && wasDragged.current) {
+              event.preventDefault();
+            }
             wasDragged.current = false;
           }}
           tabIndex={index === activePage ? 0 : -1}
@@ -68,8 +70,12 @@ export function HomeCarousel({
         objectFit="none"
         onPageChange={({ page }) => setActivePage(page)}
         onDragStatusChange={({ type }) => {
-          if (type === "dragging.start") wasDragged.current = false;
-          if (type === "dragging") wasDragged.current = true;
+          if (type === "dragging.start") {
+            wasDragged.current = false;
+          }
+          if (type === "dragging") {
+            wasDragged.current = true;
+          }
         }}
         size="full"
         slideCount={slides.length}

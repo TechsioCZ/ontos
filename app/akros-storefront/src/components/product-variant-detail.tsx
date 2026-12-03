@@ -53,7 +53,9 @@ export function ProductVariantDetail({
   const fromList = useRef(!id);
   const heading = useRef<HTMLSpanElement>(null);
   useEffect(() => {
-    if (!id) fromList.current = true;
+    if (!id) {
+      fromList.current = true;
+    }
   }, [id]);
   const { list, load } = useProductVariants();
   const variant =
@@ -62,16 +64,22 @@ export function ProductVariantDetail({
     (list.status === "ready" ? list.variants.find((item) => item.id === id) : undefined);
   const missing = mounted && !!id && variant === undefined;
   useEffect(() => {
-    if (missing && list.status === "idle") load();
+    if (missing && list.status === "idle") {
+      load();
+    }
   }, [missing, list.status, load]);
-  if (!mounted || !id) return null;
+  if (!mounted || !id) {
+    return null;
+  }
   const pending = variant === undefined && (list.status === "idle" || list.status === "loading");
   function close() {
-    if (fromList.current) router.back();
-    else
+    if (fromList.current) {
+      router.back();
+    } else {
       router.replace(storeHref(buildVariantDetailHref(product.slug, null, search.toString())), {
         scroll: false,
       });
+    }
   }
   const common = { productId: product.id, productName: product.name, productSlug: product.slug };
   const variantDescription = getProductDescriptionParagraphs(
@@ -91,7 +99,9 @@ export function ProductVariantDetail({
       className="sf-variant-detail"
       closeOnInteractOutside={false}
       onOpenChange={({ open }) => {
-        if (!open) close();
+        if (!open) {
+          close();
+        }
       }}
       initialFocusEl={() => heading.current}
       finalFocusEl={() =>

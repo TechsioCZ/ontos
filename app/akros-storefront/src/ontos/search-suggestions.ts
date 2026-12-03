@@ -77,7 +77,9 @@ export function matchCategories(
   limit = 4,
 ): RemoteCategorySuggestion[] {
   const normalizedQuery = normalizeCatalogSearchTerm(query);
-  if (!normalizedQuery) return [];
+  if (!normalizedQuery) {
+    return [];
+  }
   const rank = (normalizedName: string) =>
     normalizedName === normalizedQuery ? 0 : normalizedName.startsWith(normalizedQuery) ? 1 : 2;
   return categories
@@ -112,14 +114,18 @@ export function matchSearchVariants(product: CatalogProduct, query: string): Sea
   const normalizedQuery = normalizeCatalogSearchTerm(query);
   const variants = product.detail.variants;
   const only = variants.length === 1 ? variants[0] : undefined;
-  if (!normalizedQuery) return { matching: [], only };
+  if (!normalizedQuery) {
+    return { matching: [], only };
+  }
   const matchingVariants = variants.filter((variant) =>
     matchesProductVariantSearch(variant, normalizedQuery),
   );
   const exactSkuMatches = matchingVariants.filter(
     (variant) => normalizeCatalogSearchTerm(variant.sku) === normalizedQuery,
   );
-  if (exactSkuMatches.length > 0) return { matching: exactSkuMatches, only };
+  if (exactSkuMatches.length > 0) {
+    return { matching: exactSkuMatches, only };
+  }
   const productMatches = normalizeCatalogSearchTerm(
     `${product.name} ${product.sku} ${product.description} ${parameterText(product.detail.parameters)}`,
   ).includes(normalizedQuery);
@@ -163,9 +169,13 @@ export function searchHitPath(
   match?: SearchHitMatch,
 ): string {
   const filtered = `/produkt/${slug}?${new URLSearchParams({ variant: query.trim() })}#product-variants`;
-  if (!match) return hasVariants ? filtered : `/produkt/${slug}`;
+  if (!match) {
+    return hasVariants ? filtered : `/produkt/${slug}`;
+  }
   const variant = singleVariant(match);
-  if (variant) return buildVariantSelectionHref(slug, [variant.id]);
+  if (variant) {
+    return buildVariantSelectionHref(slug, [variant.id]);
+  }
   return matchCount(match) > 1 ? filtered : `/produkt/${slug}`;
 }
 
@@ -214,15 +224,20 @@ export function toSearchGridItem(
   dictionary: Dictionary,
   match?: SearchHitMatch,
 ): ProductGridItem {
-  if (!summary.hasVariants) return summary;
+  if (!summary.hasVariants) {
+    return summary;
+  }
   const detailHref = searchHitPath(summary.slug, query, true, match);
-  if (!match || matchCount(match) === 0) return { ...summary, detailHref };
-  if (matchCount(match) > 1)
+  if (!match || matchCount(match) === 0) {
+    return { ...summary, detailHref };
+  }
+  if (matchCount(match) > 1) {
     return {
       ...summary,
       detailHref,
       searchMatchLabel: dictionary.search.matchingVariants(matchCount(match)),
     };
+  }
   const variant = singleVariant(match)!;
   const { priceUnavailableReason: _productReason, ...rest } = summary;
   void _productReason;

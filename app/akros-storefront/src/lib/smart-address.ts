@@ -28,8 +28,9 @@ export interface AddressSuggestion {
 const record = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
 const optionalText = (v: unknown) => v === undefined || typeof v === "string";
 export function parseAddressSuggestions(payload: unknown, country = "CZ"): AddressSuggestion[] {
-  if (!record(payload) || !Array.isArray(payload.suggestions))
+  if (!record(payload) || !Array.isArray(payload.suggestions)) {
     throw new Error("Invalid address response");
+  }
   const seen = new Set<string>();
   return payload.suggestions.filter((s): s is AddressSuggestion => {
     const address = record(s) && record(s.address) ? s.address : undefined;
@@ -51,15 +52,17 @@ export function parseAddressSuggestions(payload: unknown, country = "CZ"): Addre
       ].every((key) => optionalText(address[key])) ||
       (address.countryCode !== undefined && address.countryCode !== country) ||
       seen.has(s.id)
-    )
+    ) {
       return false;
+    }
     if (
       s.attribution !== undefined &&
       (!record(s.attribution) ||
         typeof s.attribution.label !== "string" ||
         !optionalText(s.attribution.url))
-    )
+    ) {
       return false;
+    }
     seen.add(s.id);
     return true;
   });
@@ -86,7 +89,9 @@ export async function suggestAddresses(
     signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
     credentials: "same-origin",
   });
-  if (!response.ok) throw new Error(`Address service: ${response.status}`);
+  if (!response.ok) {
+    throw new Error(`Address service: ${response.status}`);
+  }
   return parseAddressSuggestions(await response.json(), country);
 }
 

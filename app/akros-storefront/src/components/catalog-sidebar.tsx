@@ -39,7 +39,9 @@ function SpecialCategoriesNavigation({
   const cs = useDictionary();
   // The brand's own manufacturing site; a brand without one has no special categories.
   const { production } = useBrand();
-  if (!production) return null;
+  if (!production) {
+    return null;
+  }
   return (
     <VerticalNavigation.Branch defaultOpen={expandRoots} id={`${navigationId}-special-categories`}>
       <VerticalNavigation.Row data-sf-depth={0}>

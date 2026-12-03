@@ -24,7 +24,9 @@ export interface InquiryActionPayload {
 const uuid = /^[\da-f]{8}-[\da-f]{4}-[1-8][\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/iu;
 /** Only customer-authored fields cross this boundary. Tenant, task owner and product labels are server-owned. */
 export function parseInquirySubmission(value: unknown): InquirySubmission | null {
-  if (value === null || typeof value !== "object") return null;
+  if (value === null || typeof value !== "object") {
+    return null;
+  }
   const item = value as Record<string, unknown>;
   const text = (key: string, max: number) =>
     typeof item[key] === "string" && item[key].trim().length > 0 && item[key].trim().length <= max
@@ -49,8 +51,9 @@ export function parseInquirySubmission(value: unknown): InquirySubmission | null
         item.productId.length > 300)) ||
     (item.kind === "PRODUCT_QUESTION" && item.productId === undefined) ||
     (item.kind !== "PRODUCT_QUESTION" && item.productId !== undefined)
-  )
+  ) {
     return null;
+  }
   return {
     requestId: item.requestId,
     kind: item.kind as InquiryKind,
@@ -83,7 +86,9 @@ export function inquiryActionPayload(
   inquiry: InquirySubmission,
   owned?: InquiryProduct,
 ): InquiryActionPayload | null {
-  if ((inquiry.productId === undefined) !== (owned === undefined)) return null;
+  if ((inquiry.productId === undefined) !== (owned === undefined)) {
+    return null;
+  }
   const product =
     owned === undefined
       ? undefined
@@ -108,8 +113,9 @@ export function inquiryActionPayload(
         within(product.productName, 1, 300) &&
         within(product.productSlug, 1, 300)
       ))
-  )
+  ) {
     return null;
+  }
   return {
     title,
     description,

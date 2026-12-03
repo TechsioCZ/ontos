@@ -35,7 +35,9 @@ export function RouteLoading() {
       </div>
     </div>
   );
-  if (browser) return <StorefrontShell>{skeleton}</StorefrontShell>;
+  if (browser) {
+    return <StorefrontShell>{skeleton}</StorefrontShell>;
+  }
   return (
     <div className="sf-shell">
       <div aria-hidden="true" className="sf-route-loading__header" />

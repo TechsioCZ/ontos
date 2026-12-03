@@ -11,7 +11,9 @@ it("counts a real Shell dial and a refusal without touching the response or reje
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const address = server.address();
-  if (!address || typeof address === "string") throw Error("fixture is not listening");
+  if (!address || typeof address === "string") {
+    throw Error("fixture is not listening");
+  }
   const url = `http://localhost:${address.port}`;
   const emit = vi.fn<(event: object) => void>();
   const stop = observeShellConnections(url, emit);
@@ -65,7 +67,9 @@ it("keeps origin counts independent of socket samples, bounds output, and releas
     socket.emit("close", true);
     before.publish({ connectParams: { ...params, port: "3001" } });
     failed.publish({ connectParams: { ...params, hostname: "other" }, error: child(secret) });
-    for (let i = 0; i < 50; i++) before.publish({ connectParams: { ...params } });
+    for (let i = 0; i < 50; i++) {
+      before.publish({ connectParams: { ...params } });
+    }
     failed.publish({
       connectParams: { ...params },
       error: Object.assign(child("UND_ERR_CONNECT_TIMEOUT"), {
@@ -87,8 +91,9 @@ it("keeps origin counts independent of socket samples, bounds output, and releas
       "connectionAttemptFailed",
       "connect",
       "close",
-    ])
+    ]) {
       expect(s.listenerCount(event)).toBe(0);
+    }
     s.destroy();
   }
   expect(emit).toHaveBeenCalledTimes(2);
@@ -140,7 +145,9 @@ it("keeps sampling real connections after synchronously rejected dials fill the 
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const address = server.address();
-  if (!address || typeof address === "string") throw Error("fixture is not listening");
+  if (!address || typeof address === "string") {
+    throw Error("fixture is not listening");
+  }
   const emit = vi.fn<(event: object) => void>();
   const stop = observeShellConnections(`http://localhost:${address.port}`, emit);
   const rejected = Array.from({ length: 256 }, () => new Socket());
@@ -155,7 +162,9 @@ it("keeps sampling real connections after synchronously rejected dials fill the 
     ).toBe("ok");
   } finally {
     stop();
-    for (const socket of rejected) socket.destroy();
+    for (const socket of rejected) {
+      socket.destroy();
+    }
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
@@ -178,10 +187,11 @@ it("flushes one active window, not idle windows, and removes pending lookup list
   try {
     channel("net.client.socket").publish({ socket: pending });
     expect(pending.listenerCount("lookup")).toBe(1);
-    for (let i = 0; i < 100; i++)
+    for (let i = 0; i < 100; i++) {
       channel("undici:client:beforeConnect").publish({
         connectParams: { hostname: "fixture.invalid", protocol: "http:", port: "" },
       });
+    }
     vi.advanceTimersByTime(30_000);
     expect(emit).toHaveBeenCalledTimes(2);
     expect(emit.mock.calls[0]?.[0]).toMatchObject({ event: "storefront.connection.defaults" });

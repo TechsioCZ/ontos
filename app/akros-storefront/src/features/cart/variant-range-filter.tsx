@@ -48,22 +48,32 @@ export function VariantRangeFilter({
   // Keep the real measurement scale (including ARIA values). The kit supports a fixed
   // step, so arrows and Page keys must move to the next existing dimension across uneven gaps.
   const stepSlider = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (!isHTMLElement(event.target) || event.target.getAttribute("role") !== "slider") return;
+    if (!isHTMLElement(event.target) || event.target.getAttribute("role") !== "slider") {
+      return;
+    }
     const forward = ["ArrowRight", "ArrowUp", "PageUp"].includes(event.key);
     const backward = ["ArrowLeft", "ArrowDown", "PageDown"].includes(event.key);
-    if (!forward && !backward) return;
+    if (!forward && !backward) {
+      return;
+    }
     const index = event.target.getAttribute("data-index") === "0" ? 0 : 1;
     const next = forward
       ? stops.find((stop) => stop > value[index])
       : stops.findLast((stop) => stop < value[index]);
     event.preventDefault();
     event.stopPropagation();
-    if (next === undefined || (index === 0 ? next > value[1] : next < value[0])) return;
+    if (next === undefined || (index === 0 ? next > value[1] : next < value[0])) {
+      return;
+    }
     updateSlider(index === 0 ? [next, value[1]] : [value[0], next]);
   };
   const updateEndpoint = (index: 0 | 1, next: number) => {
-    if (!Number.isFinite(next) || next < filter.bounds[0] || next > filter.bounds[1]) return;
-    if (index === 0 ? next > value[1] : next < value[0]) return;
+    if (!Number.isFinite(next) || next < filter.bounds[0] || next > filter.bounds[1]) {
+      return;
+    }
+    if (index === 0 ? next > value[1] : next < value[0]) {
+      return;
+    }
     onChange(index === 0 ? [next, value[1]] : [value[0], next]);
   };
   const updateInput = (index: 0 | 1, text: string) => {
@@ -72,17 +82,23 @@ export function VariantRangeFilter({
       current.map((input, position) => (position === index ? normalized : input)),
     );
     const number = normalized.replace(/\s/g, "").replace(",", ".");
-    if (/^\d+(?:\.\d+)?$/.test(number)) updateEndpoint(index, Number(number));
+    if (/^\d+(?:\.\d+)?$/.test(number)) {
+      updateEndpoint(index, Number(number));
+    }
   };
   // The kit's Czech parser rejects a dot before onValueChange can normalize it.
   const validateDecimalInput = (event: FormEvent<HTMLInputElement>) => {
     const data = "data" in event.nativeEvent ? event.nativeEvent.data : null;
-    if (typeof data !== "string") return;
+    if (typeof data !== "string") {
+      return;
+    }
     const input = event.currentTarget;
     const start = input.selectionStart ?? input.value.length;
     const end = input.selectionEnd ?? start;
     const next = (input.value.slice(0, start) + data + input.value.slice(end)).replace(/\s/g, "");
-    if (!/^\d*(?:[.,]\d*)?$/.test(next)) event.preventDefault();
+    if (!/^\d*(?:[.,]\d*)?$/.test(next)) {
+      event.preventDefault();
+    }
   };
 
   return (

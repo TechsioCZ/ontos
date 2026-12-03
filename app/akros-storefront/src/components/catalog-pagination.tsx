@@ -20,7 +20,9 @@ export function CatalogPagination({
 }) {
   const cs = useDictionary();
   const totalPages = Math.ceil(itemCount / pageSize);
-  if (totalPages <= 1) return null;
+  if (totalPages <= 1) {
+    return null;
+  }
 
   const getPageUrl = createPaginationGetPageUrl({
     pathname,

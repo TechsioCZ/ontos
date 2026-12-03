@@ -6,6 +6,8 @@ import { getMarketResolution } from "@/ontos/active-market";
  * data; the root layout renders „Tento trh je dočasně nedostupný“ with links to the live markets instead.
  */
 export default async function MarketUnavailableRoute() {
-  if ((await getMarketResolution()).kind !== "not-active") notFound();
+  if ((await getMarketResolution()).kind !== "not-active") {
+    notFound();
+  }
   return null;
 }

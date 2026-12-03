@@ -152,7 +152,9 @@ describe("CatalogSidebar", () => {
       'a[href="/cs/kategorie/nerezovy-spojovaci-material"]',
     );
     const rootRow = rootLink?.closest<HTMLElement>('[data-part="row"]');
-    if (!rootRow) throw new Error("Catalog root row is missing");
+    if (!rootRow) {
+      throw new Error("Catalog root row is missing");
+    }
     const trigger = within(rootRow).getByRole("button");
 
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
@@ -175,7 +177,9 @@ describe("CatalogSidebar", () => {
     const categoryRow = categoryLink?.closest<HTMLElement>('[data-part="row"]');
 
     expect(categoryRow).not.toBeNull();
-    if (!categoryRow) throw new Error("Category row is missing");
+    if (!categoryRow) {
+      throw new Error("Category row is missing");
+    }
     expect(categoryRow.querySelector("[data-sf-branch-indicator]")).not.toBeNull();
   });
 });

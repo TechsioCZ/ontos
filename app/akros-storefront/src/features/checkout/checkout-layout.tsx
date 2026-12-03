@@ -38,15 +38,18 @@ function UnconfirmedOrder() {
         type="button"
         disabled={sending}
         onClick={async () => {
-          if (sendingRef.current) return;
+          if (sendingRef.current) {
+            return;
+          }
           sendingRef.current = true;
           setSending(true);
           try {
             const order = await completeOrder();
-            if (order)
+            if (order) {
               router.push(
                 storeHref(`/potvrzeni-objednavky?order=${encodeURIComponent(order.orderId)}`),
               );
+            }
           } finally {
             sendingRef.current = false;
             setSending(false);
@@ -119,8 +122,9 @@ export function CheckoutLayout({
       !submitted &&
       !hasUnconfirmedOrder &&
       reachable !== step
-    )
+    ) {
       router.replace(storeHref(checkoutSteps[reachable].href));
+    }
   }, [ready, accountReady, reachable, router, step, submitted, hasUnconfirmedOrder, storeHref]);
   return (
     <div

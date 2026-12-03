@@ -41,7 +41,9 @@ const hasOwnerRead = async (query: object) => {
 
 const routeRequest = async (path: string, init?: RequestInit) => {
   const headers = new Headers(init?.headers);
-  if (authenticated) headers.set("cookie", "commerce-portal.session_token=admitted");
+  if (authenticated) {
+    headers.set("cookie", "commerce-portal.session_token=admitted");
+  }
   const response = await fetch(`${network.origin}${path}`, { ...init, headers });
   // A completed real route response and a drained server precede every absence/count assertion.
   await network.idle();
@@ -118,8 +120,9 @@ beforeEach(async () => {
         );
       }
       if (input.audience === "merchandise" && input.readName === "records") {
-        if (input.query.view.storefrontCustomerOrders)
+        if (input.query.view.storefrontCustomerOrders) {
           return Response.json(customerOrders, { headers });
+        }
         const marketId = input.query.view.storefrontCatalog?.marketId;
         return Response.json(
           {

@@ -33,7 +33,9 @@ function render(ui: ReactNode) {
 }
 
 async function expectNavigation(href: string | null, exactlyOnce = true) {
-  if (href === null) throw new Error("Navigation target is missing");
+  if (href === null) {
+    throw new Error("Navigation target is missing");
+  }
   const expected = new URL(href, network.origin);
   // Native Next may canonicalize a query space as + rather than %20. Keep the exact
   // path, decoded ordered query pairs and fragment, not the incidental URL spelling.
@@ -47,7 +49,9 @@ async function expectNavigation(href: string | null, exactlyOnce = true) {
   });
   await settleBrowser();
   const navigations = network.requests.filter((request) => request.method === "GET");
-  if (exactlyOnce) expect(navigations).toHaveLength(1);
+  if (exactlyOnce) {
+    expect(navigations).toHaveLength(1);
+  }
   expect(
     navigations.map((request) => {
       const url = new URL(request.url);
@@ -103,7 +107,9 @@ describe("SiteHeader search", () => {
           }),
     );
     browserAt(`${network.origin}/cs`);
-    if (hydrated) act(() => restore(new URL(`${network.origin}/cs`), undefined));
+    if (hydrated) {
+      act(() => restore(new URL(`${network.origin}/cs`), undefined));
+    }
   });
 
   it("shows BFF suggestions after two characters and closes them with Escape", async () => {
@@ -314,8 +320,9 @@ describe("SiteHeader search", () => {
     ).toBe("/cs");
 
     for (const name of ["Pomocná navigace", "Mobilní navigace"]) {
-      if (name === "Mobilní navigace")
+      if (name === "Mobilní navigace") {
         await user.click(screen.getByRole("button", { name: "Otevřít navigaci" }));
+      }
       const navigation = within(screen.getByRole("navigation", { name }));
       expect(navigation.queryByRole("link", { name: "Domů" })).toBeNull();
       expect(
@@ -339,8 +346,9 @@ describe("SiteHeader search", () => {
     );
 
     for (const name of ["Pomocná navigace", "Mobilní navigace"]) {
-      if (name === "Mobilní navigace")
+      if (name === "Mobilní navigace") {
         await user.click(screen.getByRole("button", { name: "Otevřít navigaci" }));
+      }
       const navigation = within(screen.getByRole("navigation", { name }));
       expect(navigation.getByRole("link", { name: "Blog" }).getAttribute("aria-current")).toBe(
         "page",

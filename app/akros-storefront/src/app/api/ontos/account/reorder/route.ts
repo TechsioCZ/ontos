@@ -28,26 +28,31 @@ export async function POST(request: Request) {
   try {
     guard(request, t);
     const origin = requestOrigin(request);
-    if (request.headers.get("origin") !== origin)
+    if (request.headers.get("origin") !== origin) {
       throw new RequestError(403, t.server.request.foreignOrigin);
+    }
     const input: unknown = await jsonBody(request, t, lifetime);
     const orderId =
       input && typeof input === "object" && "orderId" in input ? input.orderId : undefined;
-    if (typeof orderId !== "string" || !orderId || orderId.length > 200)
+    if (typeof orderId !== "string" || !orderId || orderId.length > 200) {
       throw new RequestError(400, t.server.reorder.missingOrder);
+    }
     const account = await readAccount(origin, request.headers.get("cookie"), {
       operation: lifetime,
       responseHeaders,
     });
-    if (!account)
+    if (!account) {
       return Response.json(
         { message: t.server.reorder.signIn },
         { status: 401, headers: responseHeaders },
       );
+    }
     const order = (
       await readCustomerOrders(account, orderId, undefined, { operation: lifetime })
     ).orders.find((entry) => entry.id === orderId);
-    if (!order) throw new RequestError(404, t.server.reorder.notFound);
+    if (!order) {
+      throw new RequestError(404, t.server.reorder.notFound);
+    }
     const lines = order.lines.filter(
       (line) => typeof line.productId === "string" && line.productId,
     );

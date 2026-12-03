@@ -32,7 +32,9 @@ export function CatalogBranchProvider({
 }) {
   const parent = useContext(Context);
   const value = useMemo(() => {
-    if (!parent || categories.length === 0) return parent;
+    if (!parent || categories.length === 0) {
+      return parent;
+    }
     const known = new Set(parent.categories.categories.map((category) => category.id));
     return {
       ...parent,
@@ -49,6 +51,8 @@ export function CatalogBranchProvider({
 }
 export function useCatalog() {
   const s = useContext(Context);
-  if (!s) throw new Error("CatalogProvider missing");
+  if (!s) {
+    throw new Error("CatalogProvider missing");
+  }
   return useMemo(() => createCatalog(s.catalog, s.categories), [s]);
 }

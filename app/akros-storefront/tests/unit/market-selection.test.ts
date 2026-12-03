@@ -137,7 +137,9 @@ beforeEach(async () => {
     const body = Schema.decodeUnknownSync(GatewayRead)(await request.json());
     expect(body.legalEntityId).toBe(process.env.ONTOS_STOREFRONT_LEGAL_ENTITY_ID);
     reads.push(body);
-    if (failure !== undefined) return Response.json(failure, { status: failure.status });
+    if (failure !== undefined) {
+      return Response.json(failure, { status: failure.status });
+    }
     let response: unknown;
     if (body.audience === "commerce-market-catalog" && body.readName === "current-market-catalog") {
       Schema.decodeUnknownSync(CatalogQuery)(body.query);
@@ -149,7 +151,9 @@ beforeEach(async () => {
         },
       } = Schema.decodeUnknownSync(OfferQuery)(body.query);
       const override = await beforeOffer?.(marketId);
-      if (override) return override;
+      if (override) {
+        return override;
+      }
       response = {
         products: [],
         market: {
@@ -418,13 +422,17 @@ describe("market resolution", () => {
       directory: async () => ({ entries, unmarketed: false }),
       offer: (id) => {
         const held = offers.get(id);
-        if (held) return held;
+        if (held) {
+          return held;
+        }
         calls.push(id);
         const result = (async (): Promise<MarketModule.MarketOffer> => {
           if (id !== "m-sk") {
             active++;
             peak = Math.max(peak, active);
-            if (active === 2) started.resolve();
+            if (active === 2) {
+              started.resolve();
+            }
             await release.promise;
             active--;
           }

@@ -27,7 +27,9 @@ export const isLocaleSegment = (segment: string | undefined | null): segment is 
 /** `/sk/kategorie/x` → `{ locale: "sk", rest: "/kategorie/x" }`; `/kategorie/x` → `{ rest: "/kategorie/x" }`. */
 export function splitLocale(pathname: string): { locale?: string; rest: string } {
   const match = /^\/([^/]+)(\/.*)?$/u.exec(pathname);
-  if (match && isLocaleSegment(match[1])) return { locale: match[1], rest: match[2] || "/" };
+  if (match && isLocaleSegment(match[1])) {
+    return { locale: match[1], rest: match[2] || "/" };
+  }
   return { rest: pathname || "/" };
 }
 
@@ -39,8 +41,12 @@ export const stripLocale = (pathname: string): string => splitLocale(pathname).r
  * External, protocol-relative, hash-only and already prefixed hrefs are returned unchanged.
  */
 export function localizeHref(href: string, locale: string | undefined): string {
-  if (!locale || !href.startsWith("/") || href.startsWith("//")) return href;
-  if (/^\/([^/?#]*)/u.exec(href)?.[1] === locale) return href;
+  if (!locale || !href.startsWith("/") || href.startsWith("//")) {
+    return href;
+  }
+  if (/^\/([^/?#]*)/u.exec(href)?.[1] === locale) {
+    return href;
+  }
   // `/`, `/?q=…` and `/#…` address the market's homepage.
   return /^\/(?:[?#]|$)/u.test(href) ? `/${locale}${href.slice(1)}` : `/${locale}${href}`;
 }
@@ -51,7 +57,9 @@ export const isCatalogPath = (path: string): boolean =>
 
 /** Browser only: the market header for `/api/ontos/*` calls, derived from the current location's path. */
 export function marketRequestHeaders(): Record<string, string> {
-  if (typeof window === "undefined") return {};
+  if (typeof window === "undefined") {
+    return {};
+  }
   const { locale } = splitLocale(window.location.pathname);
   return locale ? { [MARKET_LOCALE_HEADER]: locale } : {};
 }

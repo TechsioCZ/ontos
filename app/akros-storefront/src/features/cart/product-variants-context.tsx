@@ -33,13 +33,17 @@ export function ProductVariantsProvider({ slug, children }: { slug: string; chil
   );
   const loading = list.status === "loading";
   useEffect(() => {
-    if (!loading) return;
+    if (!loading) {
+      return;
+    }
     const controller = new AbortController();
     // The same public product read as favorites: the request market's current variants.
     loadFavoriteProduct(slug, controller.signal).then(
       ({ variants }) => setList({ status: "ready", variants }),
       () => {
-        if (!controller.signal.aborted) setList({ status: "failed" });
+        if (!controller.signal.aborted) {
+          setList({ status: "failed" });
+        }
       },
     );
     return () => controller.abort();

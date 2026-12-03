@@ -25,7 +25,9 @@ export function FavoritesList() {
     const slugs: string[] = JSON.parse(slugsKey);
     void Promise.allSettled(slugs.map((slug) => loadFavoriteProduct(slug, controller.signal))).then(
       (results) => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted) {
+          return;
+        }
         setCatalog(
           results.flatMap((result) => (result.status === "fulfilled" ? [result.value] : [])),
         );
@@ -84,10 +86,13 @@ export function FavoritesList() {
       isNew: variant.isNew,
     });
   }
-  if (!ready || (favorites.length > 0 && loadedKey !== slugsKey))
+  if (!ready || (favorites.length > 0 && loadedKey !== slugsKey)) {
     return <output>{cs.favorites.loading}</output>;
-  if (!available) return <p role="alert">{cs.favorites.unavailable}</p>;
-  if (!favorites.length)
+  }
+  if (!available) {
+    return <p role="alert">{cs.favorites.unavailable}</p>;
+  }
+  if (!favorites.length) {
     return (
       <div data-favorites-empty>
         <p>{cs.favorites.empty}</p>
@@ -96,6 +101,7 @@ export function FavoritesList() {
         </LinkButton>
       </div>
     );
+  }
   return (
     <div data-account-products>
       <output>{cs.favorites.savedCount(favorites.length)}</output>

@@ -31,8 +31,9 @@ export default async function SearchPage({
   if (term) {
     let listing = await getCatalogPage({ q: term, page: requested, pageSize: productsPerPage });
     const lastPage = Math.max(1, Math.ceil(listing.total / productsPerPage));
-    if (requested > lastPage && listing.total > 0)
+    if (requested > lastPage && listing.total > 0) {
       listing = await getCatalogPage({ q: term, page: lastPage, pageSize: productsPerPage });
+    }
     // Kai's placeholder group "AKCE" matches almost every query: keep it, but after real goods.
     const { toProductSummary } = listing.model;
     const products = placeholdersLast(listing.products);

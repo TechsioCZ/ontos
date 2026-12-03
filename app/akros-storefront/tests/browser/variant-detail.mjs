@@ -25,7 +25,9 @@ try {
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (message) => {
-    if (message.type() === "error" && /hydrat/i.test(message.text())) errors.push(message.text());
+    if (message.type() === "error" && /hydrat/i.test(message.text())) {
+      errors.push(message.text());
+    }
   });
   await page.goto(path, { waitUntil: "domcontentloaded" });
   await page.locator(".sf-product-actions__watch:not(:disabled)").waitFor();

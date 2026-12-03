@@ -67,11 +67,15 @@ export function CartQuoteProvider({ children }: { children: ReactNode }) {
   const deliveryId = useCheckoutDeliveryId();
   const fingerprint = JSON.stringify({ cart, deliveryId });
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled) {
+      return;
+    }
     const controller = new AbortController();
     let busy = false;
     const load = async () => {
-      if (busy || document.visibilityState === "hidden") return;
+      if (busy || document.visibilityState === "hidden") {
+        return;
+      }
       busy = true;
       const startedAt = Date.now();
       try {
@@ -89,9 +93,12 @@ export function CartQuoteProvider({ children }: { children: ReactNode }) {
           !body.cart ||
           !Array.isArray(body.cart.lines) ||
           !Array.isArray(body.issues)
-        )
+        ) {
           throw new Error(quoteFailure);
-        if (controller.signal.aborted) return;
+        }
+        if (controller.signal.aborted) {
+          return;
+        }
         // A rejected quote still carries current sales limits. Refresh those so
         // the shopper can repair the cart without changing quantities or accepting prices.
         const quotedCart: CartState = body.cart;
@@ -121,10 +128,13 @@ export function CartQuoteProvider({ children }: { children: ReactNode }) {
           fingerprint: JSON.stringify({ cart: nextCart, deliveryId }),
         });
         setError("");
-        if (JSON.stringify(nextCart) !== JSON.stringify(cart))
+        if (JSON.stringify(nextCart) !== JSON.stringify(cart)) {
           dispatch({ type: "revalidate", cart: nextCart });
+        }
       } catch {
-        if (!controller.signal.aborted) setError(quoteFailure);
+        if (!controller.signal.aborted) {
+          setError(quoteFailure);
+        }
       } finally {
         busy = false;
       }
@@ -190,7 +200,9 @@ export function CartRevalidation() {
   const { cart, dispatch } = useCart();
   const formatPrice = useFormatPrice();
   const state = useCartQuote();
-  if (!cart.lines.length || !state) return null;
+  if (!cart.lines.length || !state) {
+    return null;
+  }
   const { quote, error, status, retry } = state;
   return (
     <section
@@ -235,7 +247,9 @@ export function CartRevalidation() {
                     (line) =>
                       line.productId === next.productId && line.variantId === next.variantId,
                   );
-                  if (!previous || previous.priceMinor === next.priceMinor) return null;
+                  if (!previous || previous.priceMinor === next.priceMinor) {
+                    return null;
+                  }
                   return (
                     <li
                       key={`${next.productId}:${next.variantId ?? ""}`}

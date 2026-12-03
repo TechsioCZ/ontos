@@ -15,7 +15,9 @@ export async function generateMetadata(): Promise<Metadata> {
 
 export default async function ManufacturingPage() {
   const { production } = getBrand();
-  if (!production) notFound();
+  if (!production) {
+    notFound();
+  }
   const [locale, { header }] = await Promise.all([contentLocale(), getDictionary()]);
   const { title, page } = production.pages[locale];
   return (

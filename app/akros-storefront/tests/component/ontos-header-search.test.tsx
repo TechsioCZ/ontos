@@ -69,7 +69,9 @@ describe("SiteHeader search through the OntOS BFF", () => {
     await network.idle();
     const request = network.requests.at(-1);
     expect(request).toBeDefined();
-    if (!request) throw new Error("No search request reached the HTTP server");
+    if (!request) {
+      throw new Error("No search request reached the HTTP server");
+    }
     expect(new URL(request.url).pathname).toBe("/api/ontos/search");
     expect(request.method).toBe("POST");
     expect(await request.json()).toEqual({ q: "šroub" });

@@ -13,7 +13,9 @@ export function CategoryGrid({
   /** The page's market dictionary (server component: no client context). */
   dictionary?: Dictionary;
 }) {
-  if (categories.length === 0) return null;
+  if (categories.length === 0) {
+    return null;
+  }
 
   return (
     <div className="sf-category-grid">

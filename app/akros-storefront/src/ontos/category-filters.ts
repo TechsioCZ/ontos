@@ -4,7 +4,9 @@ const first = (value: string | string[] | undefined) =>
   (Array.isArray(value) ? value[0] : value) ?? "";
 const price = (value: string) => {
   const normalized = value.trim().replace(",", ".");
-  if (!/^\d+(?:\.\d{1,2})?$/.test(normalized)) return undefined;
+  if (!/^\d+(?:\.\d{1,2})?$/.test(normalized)) {
+    return undefined;
+  }
   const minor = Math.round(Number(normalized) * 100);
   return Number.isSafeInteger(minor) && minor >= 0 ? minor : undefined;
 };

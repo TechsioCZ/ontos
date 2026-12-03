@@ -52,8 +52,9 @@ afterEach(async () => {
 it("discloses old/new unit, line and cart totals BEFORE acceptance and changes nothing until clicked", async () => {
   const quoted = { ...cart, lines: [{ ...cart.lines[0], priceMinor: 122 }] };
   network = await serveHttp((request) => {
-    if (request.method !== "POST" || new URL(request.url).pathname !== "/api/ontos/cart")
+    if (request.method !== "POST" || new URL(request.url).pathname !== "/api/ontos/cart") {
       return new Response("Unknown endpoint", { status: 404 });
+    }
     return Response.json({ cart: quoted, priceChanged: true, issues: [], canCheckout: false });
   });
   browserAt(network.origin);
@@ -81,11 +82,13 @@ it("discloses old/new unit, line and cart totals BEFORE acceptance and changes n
 it("shows an explicit error with 'Zkusit znovu' and keeps the continue action disabled until a quote succeeds", async () => {
   let attempts = 0;
   network = await serveHttp((request) => {
-    if (request.method !== "POST" || new URL(request.url).pathname !== "/api/ontos/cart")
+    if (request.method !== "POST" || new URL(request.url).pathname !== "/api/ontos/cart") {
       return new Response("Unknown endpoint", { status: 404 });
+    }
     attempts += 1;
-    if (attempts === 1)
+    if (attempts === 1) {
       return Response.json({ message: "Spojení s OntOS se nepodařilo." }, { status: 503 });
+    }
     return Response.json({
       cart,
       priceChanged: false,
@@ -119,8 +122,9 @@ it("shows an explicit error with 'Zkusit znovu' and keeps the continue action di
 it("marks a blocked line with its unavailable state and names the variant", async () => {
   const message = "Vruty (3,5 × 16): dostupnost nelze ověřit, objednávku proto nelze dokončit.";
   network = await serveHttp((request) => {
-    if (request.method !== "POST" || new URL(request.url).pathname !== "/api/ontos/cart")
+    if (request.method !== "POST" || new URL(request.url).pathname !== "/api/ontos/cart") {
       return new Response("Unknown endpoint", { status: 404 });
+    }
     return Response.json({
       cart,
       priceChanged: false,
@@ -157,8 +161,9 @@ it.each([false, true])(
   async (changePrice) => {
     const message = "Vruty (3,5 × 16): skladem je pouze 95 ks.";
     network = await serveHttp(async (request) => {
-      if (request.method !== "POST" || new URL(request.url).pathname !== "/api/ontos/cart")
+      if (request.method !== "POST" || new URL(request.url).pathname !== "/api/ontos/cart") {
         return new Response("Unknown endpoint", { status: 404 });
+      }
       const { cart: requested } = await request.json();
       const line = requested.lines[0];
       const insufficientStock = line.quantity > 95;

@@ -17,7 +17,9 @@ export async function withRetryClock<T>(action: () => Promise<T>): Promise<T> {
     );
     while (!settled) {
       await setImmediate();
-      if (!settled && vi.getTimerCount() > 0) await vi.advanceTimersToNextTimerAsync();
+      if (!settled && vi.getTimerCount() > 0) {
+        await vi.advanceTimersToNextTimerAsync();
+      }
     }
     return await pending;
   } finally {

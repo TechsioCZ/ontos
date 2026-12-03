@@ -59,9 +59,13 @@ export function nextRequest(url = "http://shop.test/", init?: RequestInit) {
       return workAsyncStorage.run(work, () => workUnitAsyncStorage.run(unit, action));
     },
     async close() {
-      for (const callback of closed) callback();
+      for (const callback of closed) {
+        callback();
+      }
       await Promise.all(pending);
-      if (errors.length) throw errors[0];
+      if (errors.length) {
+        throw errors[0];
+      }
     },
   };
 }

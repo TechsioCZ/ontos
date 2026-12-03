@@ -23,8 +23,9 @@ export function assertCart(value: unknown, t: Dictionary = cs): asserts value is
     !Array.isArray(cart.lines) ||
     cart.lines.length < 1 ||
     cart.lines.length > 50
-  )
+  ) {
     throw new RequestError(400, t.server.cart.invalid);
+  }
   const seen = new Set<string>();
   for (const l of cart.lines) {
     const key = `${l.productId}:${l.variantId ?? ""}`;
@@ -37,8 +38,9 @@ export function assertCart(value: unknown, t: Dictionary = cs): asserts value is
       l.quantity > 1_000_000_000 ||
       !Number.isSafeInteger(l.priceMinor) ||
       l.priceMinor < 0
-    )
+    ) {
       throw new RequestError(400, t.server.cart.invalidLine);
+    }
     seen.add(key);
   }
 }
@@ -154,8 +156,9 @@ async function ownerDryRun(
     options,
   )) as OwnerDryRun;
   const order = result.storefrontOrder;
-  if (!order || !["VALID", "REJECTED"].includes(order.outcome ?? ""))
+  if (!order || !["VALID", "REJECTED"].includes(order.outcome ?? "")) {
     throw new Error("OntOS dry run returned no verdict");
+  }
   return { order, shippingIncluded: method !== undefined };
 }
 
@@ -223,14 +226,16 @@ export async function quoteCart(
         .filter((t) => t.minimumQuantity <= line.quantity)
         .sort((a, b) => b.minimumQuantity - a.minimumQuantity)[0];
       const price = tier?.priceMinor ?? item.priceMinor;
-      if (line.priceMinor !== price) priceChanged = true;
-      if (item.availabilityUnknown)
+      if (line.priceMinor !== price) {
+        priceChanged = true;
+      }
+      if (item.availabilityUnknown) {
         lineIssues.push({
           ...ids,
           code: "AVAILABILITY_UNKNOWN",
           message: messages.availabilityUnknown(label),
         });
-      else if (item.stockCount <= 0)
+      } else if (item.stockCount <= 0) {
         lineIssues.push({
           ...ids,
           code: "OUT_OF_STOCK",
@@ -251,26 +256,29 @@ export async function quoteCart(
                 },
               }),
         });
-      else if (line.quantity > item.stockCount)
+      } else if (line.quantity > item.stockCount) {
         lineIssues.push({
           ...ids,
           code: "INSUFFICIENT_STOCK",
           message: messages.insufficientStock(label, item.stockCount, item.unit),
         });
-      if (line.quantity < item.minimumQuantity)
+      }
+      if (line.quantity < item.minimumQuantity) {
         lineIssues.push({
           ...ids,
           code: "MINIMUM_QUANTITY",
           message: messages.minimumQuantity(label, item.minimumQuantity, item.unit),
         });
+      }
       const step =
         item.orderQuantityMode === "MINIMUM_MULTIPLE" ? item.minimumQuantity : item.packageQuantity;
-      if (step && Math.abs(line.quantity / step - Math.round(line.quantity / step)) > 0.000001)
+      if (step && Math.abs(line.quantity / step - Math.round(line.quantity / step)) > 0.000001) {
         lineIssues.push({
           ...ids,
           code: "PACKAGE_QUANTITY",
           message: messages.packageQuantity(label, step, item.unit),
         });
+      }
       const { unitWeightKg: _clientWeight, yourPrice: _clientYours, ...verifiedLine } = line;
       // Fresh kg per sales unit from the projection (source feed index); unknown stays absent.
       const unitWeightKg = v ? v.sourceNetWeight : p.netWeight;
@@ -301,7 +309,9 @@ export async function quoteCart(
       );
       const money = { currency: market.currency, locale: market.formatLocale };
       for (const issue of order.issues ?? []) {
-        if (typeof issue !== "object" || issue === null || typeof issue.code !== "string") continue;
+        if (typeof issue !== "object" || issue === null || typeof issue.code !== "string") {
+          continue;
+        }
         // The owner's `message` is Czech: the issue is worded from its code in the request's language.
         const p = issue.productId ? model.getProductById(issue.productId) : undefined;
         const v = p?.detail.variants.find((v) => v.id === issue.variantId);
@@ -333,7 +343,9 @@ export async function quoteCart(
         const code = ownerCodes.has(issue.code as QuoteLineIssue["code"])
           ? (issue.code as QuoteLineIssue["code"])
           : "OWNER_REJECTED";
-        if (issue.code === "PRICE_CHANGED") priceChanged = true;
+        if (issue.code === "PRICE_CHANGED") {
+          priceChanged = true;
+        }
         lineIssues.push({
           productId: issue.productId ?? "",
           ...(issue.variantId ? { variantId: issue.variantId } : {}),
@@ -345,13 +357,14 @@ export async function quoteCart(
         order.outcome === "VALID" &&
         Number.isSafeInteger(order.totalMinor) &&
         Number.isSafeInteger(order.totalVatMinor)
-      )
+      ) {
         totals = {
           totalMinor: order.totalMinor!,
           totalVatMinor: order.totalVatMinor!,
           netMinor: order.totalMinor! - order.totalVatMinor!,
           shippingMinor: shippingIncluded ? (order.shippingPriceMinor ?? 0) : null,
         };
+      }
     }
     const issues = lineIssues.map((issue) => issue.message);
     return {
@@ -363,7 +376,11 @@ export async function quoteCart(
       totals,
     };
   } finally {
-    if (operation !== base) operation.dispose();
-    if (standalone) base.dispose();
+    if (operation !== base) {
+      operation.dispose();
+    }
+    if (standalone) {
+      base.dispose();
+    }
   }
 }

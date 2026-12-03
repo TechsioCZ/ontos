@@ -25,8 +25,12 @@ export const getProductStockStatus = ({
   /** Sellable stock: 0 whenever the owner does not sell the unit. */
   stockCount: number;
 }): ProductStockStatus => {
-  if (availabilityUnknown) return "unknown";
-  if (stockCount > 0) return "in-stock";
+  if (availabilityUnknown) {
+    return "unknown";
+  }
+  if (stockCount > 0) {
+    return "in-stock";
+  }
   return belowPackage ? "below-package" : "out-of-stock";
 };
 

@@ -9,7 +9,9 @@ const weightUnits = new Set(["ks", "m"]);
  * missing/zero source weight stays `undefined`; it is never estimated or inherited from the parent product.
  */
 export function sourceUnitWeightKg(sku: string, unit: string): number | undefined {
-  if (!weightUnits.has(unit.trim().toLowerCase())) return undefined;
+  if (!weightUnits.has(unit.trim().toLowerCase())) {
+    return undefined;
+  }
   const weight = weights[sku.trim().toLowerCase()];
   return typeof weight === "number" && Number.isFinite(weight) && weight > 0 ? weight : undefined;
 }

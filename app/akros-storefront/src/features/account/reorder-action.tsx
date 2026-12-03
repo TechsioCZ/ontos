@@ -80,7 +80,9 @@ export function ReorderAction({
   const busy = useRef(false);
   const [pending, setPending] = useState(false);
   async function repeat() {
-    if (!available || !ready || busy.current) return;
+    if (!available || !ready || busy.current) {
+      return;
+    }
     busy.current = true;
     setPending(true);
     toaster.remove(notificationId);
@@ -96,10 +98,14 @@ export function ReorderAction({
           signal: AbortSignal.timeout(10_000),
         });
         const resolution = parseReorderResolution(await response.json());
-        if (!response.ok || !resolution) throw new Error("Repeat order was not resolved");
+        if (!response.ok || !resolution) {
+          throw new Error("Repeat order was not resolved");
+        }
         // Word the outcome against the cart the reducer will extend (it may have changed while loading).
         const prepared = prepareReorder(latestCart.current, resolution, cs);
-        if (prepared.items.length) dispatch({ type: "reorder", items: prepared.items });
+        if (prepared.items.length) {
+          dispatch({ type: "reorder", items: prepared.items });
+        }
         showResult(cs, storeHref("/kosik"), orderNumber, prepared.result);
       }
     } catch {
@@ -127,7 +133,9 @@ export function ReorderAction({
         aria-label={cs.account.reorder.actionLabel(orderNumber)}
         aria-describedby={!available ? id : undefined}
         onClick={(event) => {
-          if (event.detail < 2) void repeat();
+          if (event.detail < 2) {
+            void repeat();
+          }
         }}
       >
         {cs.account.reorder.action}

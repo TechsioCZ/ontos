@@ -25,7 +25,9 @@ describe("LiveOrderStatus", () => {
       await network.idle();
       const request = network.requests[0];
       expect(request).toBeDefined();
-      if (!request) throw new Error("The rendered status did not send an HTTP request");
+      if (!request) {
+        throw new Error("The rendered status did not send an HTTP request");
+      }
       expect(new URL(request.url).pathname).toBe("/api/ontos/order-status");
       expect(request.method).toBe("POST");
       expect(await request.json()).toEqual({ orderId, clientRequestId });

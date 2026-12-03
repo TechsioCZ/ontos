@@ -6,7 +6,9 @@ export const VARIANT_PAGE_SIZE = 20;
 
 export const formatVariantLabel = (variant: Pick<CatalogPurchaseVariant, "label">) => {
   const dimension = variant.label.match(/\bM\s*(\d+(?:[.,]\d+)?)\s*[x×]\s*(\d+(?:[.,]\d+)?)/i);
-  if (!dimension) return variant.label;
+  if (!dimension) {
+    return variant.label;
+  }
 
   return `M ${dimension[1]} × ${dimension[2]}`;
 };

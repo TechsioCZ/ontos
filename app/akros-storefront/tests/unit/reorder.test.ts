@@ -190,18 +190,21 @@ describe("POST /api/ontos/account/reorder", () => {
           await requestContext.close();
         }
       }
-      if (path === "/shell-super-app-api/auth/api-key/gateway-context")
+      if (path === "/shell-super-app-api/auth/api-key/gateway-context") {
         return Response.json(context);
-      if (path === `${context.apiBaseUrl}/api/portal-auth/customer-account`)
+      }
+      if (path === `${context.apiBaseUrl}/api/portal-auth/customer-account`) {
         return incoming.headers.get("cookie") === "commerce-portal.session=admitted"
           ? Response.json({ state: "authenticated", account })
           : Response.json({ state: "anonymous" }, { status: 401 });
+      }
       if (path === "/shell-super-app-api/auth/api-key/gateway-read") {
         const payload: unknown = await incoming.json();
         const headers = { "x-ontos-gateway-context": JSON.stringify(context) };
         if (payload && typeof payload === "object" && "audience" in payload) {
-          if (payload.audience === "commerce-market-catalog")
+          if (payload.audience === "commerce-market-catalog") {
             return Response.json({ markets: [], associations: [] }, { headers });
+          }
           if (payload.audience === "merchandise" && "query" in payload) {
             const query = payload.query;
             if (query && typeof query === "object" && "view" in query) {
@@ -221,8 +224,9 @@ describe("POST /api/ontos/account/reorder", () => {
                     { headers },
                   );
                 }
-                if ("storefrontCatalog" in view)
+                if ("storefrontCatalog" in view) {
                   return Response.json(catalogRecords(variantRecord("a")), { headers });
+                }
               }
             }
           }

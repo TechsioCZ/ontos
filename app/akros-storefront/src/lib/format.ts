@@ -57,10 +57,15 @@ export function priceUnavailableCode(
     typeof currency === "string" &&
     currency.trim() &&
     currency.trim().toUpperCase() !== money.currency
-  )
+  ) {
     return `currency:${currency.trim().toUpperCase()}`;
-  if (gross === undefined || net === undefined) return "missing-price";
-  if (gross <= 0 || net <= 0) return "zero-price";
+  }
+  if (gross === undefined || net === undefined) {
+    return "missing-price";
+  }
+  if (gross <= 0 || net <= 0) {
+    return "zero-price";
+  }
   return undefined;
 }
 
@@ -72,11 +77,18 @@ export function priceUnavailableText(
 ): string {
   const words = t.product.priceReason;
   const value = reason.trim();
-  if (value === "missing-price") return words.missingPrice;
-  if (value === "zero-price") return words.zeroPrice;
-  if (value === "missing-currency") return words.missingCurrency;
-  if (value.startsWith("currency:"))
+  if (value === "missing-price") {
+    return words.missingPrice;
+  }
+  if (value === "zero-price") {
+    return words.zeroPrice;
+  }
+  if (value === "missing-currency") {
+    return words.missingCurrency;
+  }
+  if (value.startsWith("currency:")) {
     return words.unsupportedCurrency(value.slice("currency:".length), currencySymbol(money));
+  }
   return value;
 }
 
@@ -106,16 +118,22 @@ export function describeOfferPrice(
     label: t.product.priceUnavailable,
     reason: priceUnavailableText(reason, t, money),
   });
-  if (priceUnavailableReason?.trim()) return unavailable(priceUnavailableReason);
-  if (currency !== money.currency)
+  if (priceUnavailableReason?.trim()) {
+    return unavailable(priceUnavailableReason);
+  }
+  if (currency !== money.currency) {
     return unavailable(
       typeof currency === "string" && currency.trim()
         ? `currency:${currency.trim().toUpperCase()}`
         : "missing-currency",
     );
-  if (typeof priceMinor !== "number" || !Number.isSafeInteger(priceMinor))
+  }
+  if (typeof priceMinor !== "number" || !Number.isSafeInteger(priceMinor)) {
     return unavailable("missing-price");
-  if (priceMinor <= 0) return unavailable("zero-price");
+  }
+  if (priceMinor <= 0) {
+    return unavailable("zero-price");
+  }
   return {
     available: true,
     label: `${priceIsFrom ? `${t.product.from} ` : ""}${formatPrice(priceMinor, money)}`,

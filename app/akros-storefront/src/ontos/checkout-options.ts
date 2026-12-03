@@ -74,8 +74,9 @@ export async function readCheckoutOptions(
                   Number.isSafeInteger(method.priceMinor) &&
                   method.priceMinor >= 0,
               )
-            )
+            ) {
               throw new Error("OntOS checkout options response is malformed");
+            }
             return value;
           },
           catch: (cause) => cause,
@@ -83,7 +84,11 @@ export async function readCheckoutOptions(
       ),
     );
   } finally {
-    if (operation !== base) operation.dispose();
-    if (standalone) base.dispose();
+    if (operation !== base) {
+      operation.dispose();
+    }
+    if (standalone) {
+      base.dispose();
+    }
   }
 }

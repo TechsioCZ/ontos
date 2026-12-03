@@ -9,7 +9,9 @@ const APP_ID = /^[a-z][\da-z-]*$/;
 
 const configured = (name: string, fallback: string, valid: RegExp): string => {
   const value = process.env[name]?.trim() || fallback;
-  if (!valid.test(value)) throw new Error(`${name} is not valid: ${JSON.stringify(value)}`);
+  if (!valid.test(value)) {
+    throw new Error(`${name} is not valid: ${JSON.stringify(value)}`);
+  }
   return value;
 };
 

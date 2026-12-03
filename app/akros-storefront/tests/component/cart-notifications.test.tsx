@@ -62,8 +62,9 @@ let network: Awaited<ReturnType<typeof serveHttp>>;
 
 beforeEach(async () => {
   network = await serveHttp(async (request) => {
-    if (new URL(request.url).pathname !== "/api/ontos/cart" || request.method !== "POST")
+    if (new URL(request.url).pathname !== "/api/ontos/cart" || request.method !== "POST") {
       return new Response("Unknown endpoint", { status: 404 });
+    }
     const { cart }: { cart: CartState } = await request.json();
     const blocked = cart.lines.some((line) => line.quantity > line.stockCount);
     return Response.json({
@@ -100,7 +101,9 @@ describe("cart action notifications", () => {
     await settleBrowser();
     expect(await screen.findByText("Přidáno do košíku")).not.toBeNull();
     const notification = screen.getByText("Přidáno do košíku").closest('[role="status"]');
-    if (!isHTMLElement(notification)) throw new Error("Missing notification");
+    if (!isHTMLElement(notification)) {
+      throw new Error("Missing notification");
+    }
     expect(within(notification).getByText(/0,5 m/)).not.toBeNull();
     expect(within(notification).getByText(/Tyč 6 mm \/ A2/)).not.toBeNull();
     expect(

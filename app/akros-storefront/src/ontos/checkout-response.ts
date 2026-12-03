@@ -35,7 +35,9 @@ const rejectionCodes = new Set([
 
 /** Only bounded owner-authored stock messages are shown; other upstream text stays hidden. */
 const stockMessage = (value: unknown, errors: CheckoutErrors): string | undefined => {
-  if (!record(value) || !Array.isArray(value.issues)) return undefined;
+  if (!record(value) || !Array.isArray(value.issues)) {
+    return undefined;
+  }
   const messages = value.issues
     .filter(
       (issue): issue is { message: string } =>
@@ -63,22 +65,28 @@ async function json(response: Response, errors: CheckoutErrors): Promise<unknown
         value.issues.some((issue) =>
           ["PRICE_CHANGED", "SHIPPING_PRICE_CHANGED"].includes(String(issue.code)),
         )
-      )
+      ) {
         throw new CheckoutPriceError(errors.ownerPriceChanged);
-      if (value.issues.some((issue) => String(issue.code) === "MARKET_UNAVAILABLE"))
+      }
+      if (value.issues.some((issue) => String(issue.code) === "MARKET_UNAVAILABLE")) {
         throw new CheckoutRejectionError(errors.marketClosed);
-      if (value.issues.some((issue) => String(issue.code) === "NOT_OFFERED_IN_MARKET"))
+      }
+      if (value.issues.some((issue) => String(issue.code) === "NOT_OFFERED_IN_MARKET")) {
         throw new CheckoutRejectionError(errors.notOfferedInMarket);
+      }
       if (
         value.issues.some((issue) =>
           ["OUT_OF_STOCK", "INSUFFICIENT_STOCK"].includes(String(issue.code)),
         )
-      )
+      ) {
         throw new CheckoutStockError(stockMessage(value, errors) ?? errors.stockUnavailable);
+      }
       throw new CheckoutRejectionError(errors.ownerRejected);
     }
   }
-  if (!response.ok) throw new Error(errors.saveUnconfirmed);
+  if (!response.ok) {
+    throw new Error(errors.saveUnconfirmed);
+  }
   try {
     return await response.json();
   } catch {
@@ -101,8 +109,9 @@ export async function readOrderResponse(
     !minor(value.totalMinor) ||
     !minor(value.totalVatMinor) ||
     value.totalVatMinor > value.totalMinor
-  )
+  ) {
     throw new Error(errors.saveUnconfirmed);
+  }
   return {
     orderId: value.orderId,
     orderNumber: value.orderNumber,
@@ -123,7 +132,8 @@ export async function readCheckoutQuote(
     !Array.isArray(value.issues) ||
     !value.issues.every((issue) => typeof issue === "string") ||
     (value.canCheckout && (value.priceChanged || value.issues.length > 0))
-  )
+  ) {
     throw new Error(errors.saveUnconfirmed);
+  }
   return value as { canCheckout: boolean; priceChanged: boolean; issues: string[] };
 }

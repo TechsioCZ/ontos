@@ -81,7 +81,9 @@ export type MarketResolution =
   | { kind: "unknown"; locale: string; live: LiveMarket[] };
 
 const effectiveAt = (period: unknown, now: number): boolean => {
-  if (!isRaw(period)) return false;
+  if (!isRaw(period)) {
+    return false;
+  }
   const startsAt = Date.parse(text(period.startsAt));
   const endsAt =
     period.endsAt === undefined ? Number.POSITIVE_INFINITY : Date.parse(text(period.endsAt));
@@ -130,13 +132,16 @@ export function storefrontMarkets(
       (market.lifecycle !== "ACTIVE" && market.lifecycle !== "SUSPENDED") ||
       !isRaw(market.sellingLegalEntityRef) ||
       !isRaw(market.marketRef)
-    )
+    ) {
       continue;
+    }
     const formatLocale = text(
       Array.isArray(market.supportedLocales) ? market.supportedLocales[0] : undefined,
     );
     const locale = formatLocale.split("-")[0];
-    if (!isLocaleSegment(locale)) continue;
+    if (!isLocaleSegment(locale)) {
+      continue;
+    }
     const entry: StorefrontMarketEntry = {
       marketId: text(marketRef.resourceId),
       marketCode: text(market.marketCode),
@@ -155,8 +160,9 @@ export function storefrontMarkets(
       held === undefined ||
       rank(entry) < rank(held) ||
       (rank(entry) === rank(held) && entry.marketCode < held.marketCode)
-    )
+    ) {
       byLocale.set(locale, entry);
+    }
   }
   return [...byLocale.values()].sort((a, b) => a.marketCode.localeCompare(b.marketCode));
 }
@@ -231,12 +237,13 @@ export function marketOfferOf(body: unknown, marketId: string): MarketOffer {
     market === undefined ||
     text(market.marketId) !== marketId ||
     !isStoreCurrency(market.currency)
-  )
+  ) {
     throw new OntosError(
       "Merchandise returned no market for the storefront catalog",
       502,
       "market_offer_malformed",
     );
+  }
   return { currency: market.currency, configured: market.configured !== false };
 }
 
@@ -256,7 +263,9 @@ const loadMarketDirectory = async (options: OperationOptions): Promise<MarketDir
       options,
     );
   } catch (error) {
-    if (!isMarketOwnerNotProvisioned(error)) throw error;
+    if (!isMarketOwnerNotProvisioned(error)) {
+      throw error;
+    }
     console.warn(
       "[akros] commerce-market-catalog is not available to this storefront; serving /cs without a market",
     );
@@ -305,7 +314,9 @@ export const createMarketReadOperation = (options: OperationOptions = {}) => {
   const offers = new Map<string, Promise<MarketOffer>>();
   return {
     dispose: () => {
-      if (owned) operation.dispose();
+      if (owned) {
+        operation.dispose();
+      }
     },
     check: () => operation.check(),
     directory: (): Promise<MarketDirectory> => {
@@ -320,7 +331,9 @@ export const createMarketReadOperation = (options: OperationOptions = {}) => {
     offer: (marketId: string): Promise<MarketOffer> => {
       operation.check();
       const held = offers.get(marketId);
-      if (held !== undefined) return held;
+      if (held !== undefined) {
+        return held;
+      }
       const offer = sharedRead(
         `market:offer:${marketId}`,
         MARKET_TTL_MS,
@@ -359,8 +372,9 @@ async function liveMarkets(
         live[index].currency = offer.currency;
       } catch (error) {
         operation.check();
-        if (isOperationError(error) && (error.kind === "cancelled" || error.kind === "deadline"))
+        if (isOperationError(error) && (error.kind === "cancelled" || error.kind === "deadline")) {
           throw error;
+        }
         // Switcher currencies are optional, including when owner admission is saturated.
       }
     }
@@ -379,7 +393,9 @@ export async function storefrontMarketKind(
   const operation = createMarketReadOperation(options);
   try {
     const directory = await operation.directory();
-    if (directory.unmarketed) return locale === UNMARKETED_LOCALE ? "live" : "unknown";
+    if (directory.unmarketed) {
+      return locale === UNMARKETED_LOCALE ? "live" : "unknown";
+    }
     const entry = directory.entries.find((candidate) => candidate.locale === locale);
     return entry === undefined ? "unknown" : outcomeOf(entry);
   } finally {
@@ -401,16 +417,20 @@ export async function resolveActiveStorefrontMarket(
     }
   }
   const { entries, unmarketed } = await operation.directory();
-  if (unmarketed)
+  if (unmarketed) {
     return locale === UNMARKETED_LOCALE
       ? { kind: "live", market: UNMARKETED_MARKET }
       : { kind: "unknown", locale };
+  }
   const entry = isLocaleSegment(locale)
     ? entries.find((candidate) => candidate.locale === locale)
     : undefined;
-  if (entry === undefined) return { kind: "unknown", locale };
-  if (outcomeOf(entry) === "not-active")
+  if (entry === undefined) {
+    return { kind: "unknown", locale };
+  }
+  if (outcomeOf(entry) === "not-active") {
     return { kind: "not-active", locale, marketCode: entry.marketCode };
+  }
   const offer = await operation.offer(entry.marketId);
   return {
     kind: "live",

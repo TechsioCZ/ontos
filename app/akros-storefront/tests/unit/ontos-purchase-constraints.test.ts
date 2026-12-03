@@ -205,8 +205,9 @@ describe("AKROS order quantities follow the owner's order rule", () => {
         let quantity = first;
         quantity <= maximum;
         quantity = Number((quantity + pack).toFixed(6))
-      )
+      ) {
         expect(isOrderQuantityValid(quantity, owner)).toBe(true);
+      }
       expect(normalizeOrderQuantity(live, 1)).toBe(first);
       expect(normalizeOrderQuantity(live, first + pack / 2)).toBe(first);
       expect(normalizeOrderQuantity(live, maximum + pack)).toBe(maximum);

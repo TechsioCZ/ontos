@@ -31,8 +31,9 @@ export async function loadLayoutMetadata(): Promise<typeof generateMetadata> {
           builder.onResolve({ filter: /.*/ }, ({ path, importer }) => {
             // Only the named metadata export is executed. The layout's other
             // imports belong to the unused default export, not this entrypoint.
-            if (importer === layout && path !== "./storefront-metadata")
+            if (importer === layout && path !== "./storefront-metadata") {
               return { path, external: true, sideEffects: false };
+            }
           });
           builder.onLoad({ filter: /[/\\]src[/\\]app[/\\]layout\.tsx$/ }, async ({ path }) => {
             const compiled: { code: string } = await transform(await readFile(path, "utf8"), {
@@ -51,7 +52,9 @@ export async function loadLayoutMetadata(): Promise<typeof generateMetadata> {
             sideEffects: false,
           }));
           builder.onResolve({ filter: /^[^./]/ }, ({ path }) => {
-            if (path.startsWith("@/")) return;
+            if (path.startsWith("@/")) {
+              return;
+            }
             return {
               path: path.startsWith("node:")
                 ? path
@@ -68,7 +71,9 @@ export async function loadLayoutMetadata(): Promise<typeof generateMetadata> {
     ],
   });
   const output = result.outputFiles?.[0];
-  if (!output) throw new Error("Next layout compilation produced no module");
+  if (!output) {
+    throw new Error("Next layout compilation produced no module");
+  }
   const layoutExports: unknown = await import(
     `data:text/javascript;base64,${Buffer.from(output.text).toString("base64")}`
   );
@@ -77,7 +82,8 @@ export async function loadLayoutMetadata(): Promise<typeof generateMetadata> {
     layoutExports === null ||
     !("generateMetadata" in layoutExports) ||
     typeof layoutExports.generateMetadata !== "function"
-  )
+  ) {
     throw new Error("The root layout must export generateMetadata");
+  }
   return layoutExports.generateMetadata as typeof generateMetadata;
 }

@@ -12,9 +12,10 @@ export const hasRenderLifetime = () =>
 /** React owns this holder per render. Outside React, a top-level caller must pass it to its whole chain. */
 export const renderOperation = cache(() => {
   const operation = Effect.runSync(createOperation());
-  if (hasRenderLifetime())
+  if (hasRenderLifetime()) {
     after(async () => {
       await Effect.runPromise(Fiber.join(operation.dispose()));
     });
+  }
   return operation;
 });

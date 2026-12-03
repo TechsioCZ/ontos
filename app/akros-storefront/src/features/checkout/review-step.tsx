@@ -42,15 +42,18 @@ export function ReviewStep() {
       onSubmit={async (event) => {
         event.preventDefault();
         // A ref locks synchronously: a fast double/triple click never sends a second request.
-        if (sendingRef.current) return;
+        if (sendingRef.current) {
+          return;
+        }
         sendingRef.current = true;
         setSending(true);
         try {
           const order = await completeOrder();
-          if (order)
+          if (order) {
             router.push(
               storeHref(`/potvrzeni-objednavky?order=${encodeURIComponent(order.orderId)}`),
             );
+          }
         } finally {
           sendingRef.current = false;
           setSending(false);

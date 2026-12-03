@@ -6,7 +6,9 @@ import { browserAt, serveHttp } from "../support/http";
 function ClientOperation() {
   const [phase, setPhase] = useState("initial");
   useEffect(() => {
-    if (phase === "complete") return;
+    if (phase === "complete") {
+      return;
+    }
     void fetch(`/${phase}`)
       .then((response) => response.json())
       .then((body: { next: string }) => setPhase(body.next));

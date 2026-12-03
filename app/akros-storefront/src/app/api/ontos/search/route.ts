@@ -52,10 +52,11 @@ export async function POST(request: Request) {
     const term = searchQueryText(
       body !== null && typeof body === "object" && "q" in body ? body.q : undefined,
     );
-    if (term.length < SEARCH_QUERY_MIN_LENGTH)
+    if (term.length < SEARCH_QUERY_MIN_LENGTH) {
       return Response.json({ items: [], total: 0, categories: [] } satisfies RemoteSearchResponse, {
         headers: noStore,
       });
+    }
     // The shop catalogue and its tree are read side by side, never after each other, and neither holds the answer
     // longer than SEARCH_WAIT_MS.
     const [shared, tree] = await Promise.all([

@@ -52,7 +52,9 @@ beforeEach(async () => {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const address = server.address();
-  if (address === null || typeof address === "string") throw new Error("Missing HTTP address");
+  if (address === null || typeof address === "string") {
+    throw new Error("Missing HTTP address");
+  }
   vi.stubEnv("ONTOS_SHELL_URL", `http://127.0.0.1:${address.port}`);
   vi.stubEnv("ONTOS_AKROS_STOREFRONT_API_KEY", "test-key");
 });
@@ -71,7 +73,9 @@ it("saturation admits no extra credential work, then recovers permits after body
       "x-ontos-gateway-context": JSON.stringify(context),
     });
     response.write('{"ok":');
-    if (credentials === REQUEST_LIMIT) started.resolve();
+    if (credentials === REQUEST_LIMIT) {
+      started.resolve();
+    }
   };
   const controllers = Array.from({ length: REQUEST_LIMIT }, () => new AbortController());
   const pending = controllers.map((caller) =>
@@ -86,8 +90,9 @@ it("saturation admits no extra credential work, then recovers permits after body
   });
   expect(credentials - before).toBe(0);
   controllers.forEach((caller) => caller.abort());
-  for (const error of await Promise.all(pending))
+  for (const error of await Promise.all(pending)) {
     expect(error).toMatchObject({ kind: "cancelled" });
+  }
   respond = (_, response) => {
     response.setHeader("x-ontos-gateway-context", JSON.stringify(context));
     json(response, 200, { recovered: true });
@@ -200,7 +205,9 @@ it("charges one request for concurrent derived reads and queues excess fanout wi
       "x-ontos-gateway-context": JSON.stringify(context),
     });
     response.write('{"ok":');
-    if (active === OWNER_WORK_LIMIT) full.resolve();
+    if (active === OWNER_WORK_LIMIT) {
+      full.resolve();
+    }
     void releaseBodies.promise.then(() => {
       active--;
       response.end("true}");

@@ -119,12 +119,16 @@ beforeEach(async () => {
   cartUnavailable = false;
   network = await serveHttp(async (request) => {
     const path = new URL(request.url).pathname;
-    if (path === "/api/ontos/checkout" && request.method === "GET")
+    if (path === "/api/ontos/checkout" && request.method === "GET") {
       return Response.json({ shippingMethods: [] });
-    if (path === "/api/ontos/account" && request.method === "GET")
+    }
+    if (path === "/api/ontos/account" && request.method === "GET") {
       return Response.json({ account: null });
+    }
     if (path === "/api/ontos/cart" && request.method === "POST") {
-      if (cartUnavailable) return Response.json({ error: "down" }, { status: 503 });
+      if (cartUnavailable) {
+        return Response.json({ error: "down" }, { status: 503 });
+      }
       const { cart } = await request.json();
       return Response.json({ cart, priceChanged: false, issues: [], canCheckout: true });
     }

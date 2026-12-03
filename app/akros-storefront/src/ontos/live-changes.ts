@@ -44,7 +44,9 @@ const feed: Feed = (store[FEED] ??= blank());
 
 const notify = () => {
   // A listener removes itself; deleting the visited entry of a Set does not disturb its iteration.
-  for (const listener of feed.listeners) listener();
+  for (const listener of feed.listeners) {
+    listener();
+  }
 };
 
 /** The newest change of any of `owners` the stream reported (or its connect). */
@@ -76,7 +78,9 @@ export const nextLiveChange = (ms: number): Promise<void> =>
 
 export const setLiveConnected = (connected: boolean, at = Date.now()) => {
   feed.connected = connected;
-  if (connected) feed.everyChangedAt = at;
+  if (connected) {
+    feed.everyChangedAt = at;
+  }
   notify();
 };
 
@@ -93,8 +97,11 @@ export const applyLiveFrame = (frame: string, at = Date.now()) => {
     const colon = line.indexOf(":");
     const field = colon < 0 ? line : line.slice(0, colon);
     const value = colon < 0 ? "" : line.slice(colon + 1).replace(/^ /u, "");
-    if (field === "event") event = value;
-    else if (field === "data") data = data === "" ? value : `${data}\n${value}`;
+    if (field === "event") {
+      event = value;
+    } else if (field === "data") {
+      data = data === "" ? value : `${data}\n${value}`;
+    }
   }
   if (connected) {
     setLiveConnected(true, at);
@@ -103,8 +110,11 @@ export const applyLiveFrame = (frame: string, at = Date.now()) => {
   if (event === "reset") {
     feed.everyChangedAt = at;
   } else if (event === "change") {
-    for (const app of data.split(",").map((name) => name.trim()))
-      if (app !== "") feed.changedAt.set(app, at);
+    for (const app of data.split(",").map((name) => name.trim())) {
+      if (app !== "") {
+        feed.changedAt.set(app, at);
+      }
+    }
   } else {
     return;
   }
@@ -145,7 +155,9 @@ export const followLiveChanges = async (owners: readonly string[]) => {
     let buffer = "";
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) return;
+      if (done) {
+        return;
+      }
       clearTimeout(silence);
       silence = setTimeout(() => abort.abort(), SILENCE_MS);
       buffer += value.replaceAll("\r\n", "\n");
@@ -153,7 +165,9 @@ export const followLiveChanges = async (owners: readonly string[]) => {
         applyLiveFrame(buffer.slice(0, end));
         buffer = buffer.slice(end + 2);
       }
-      if (buffer.length > MAX_FRAME) throw new Error("frame too large");
+      if (buffer.length > MAX_FRAME) {
+        throw new Error("frame too large");
+      }
     }
   } finally {
     clearTimeout(silence);
@@ -169,8 +183,9 @@ export const startLiveChanges = () => {
     process.env.NEXT_RUNTIME !== "nodejs" ||
     process.env.NEXT_PHASE === "phase-production-build" ||
     getConfig().apiKey === undefined
-  )
+  ) {
     return;
+  }
   feed.running = true;
   void (async () => {
     for (let failures = 0; ;) {
@@ -183,10 +198,11 @@ export const startLiveChanges = () => {
         problem = error;
       }
       failures = Date.now() - openedAt >= HEALTHY_MS ? 0 : failures + 1;
-      if (failures > 0)
+      if (failures > 0) {
         console.warn(
           `[ontos] live changes stream ${problem === undefined ? "ended" : `failed (${String(problem)})`}; shared answers fall back to their time bound`,
         );
+      }
       await pause(failures === 0 ? 0 : Math.min(RETRY_MAX_MS, RETRY_MIN_MS * 2 ** (failures - 1)));
     }
   })();

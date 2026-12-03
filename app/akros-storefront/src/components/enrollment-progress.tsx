@@ -28,7 +28,9 @@ async function loadProgress(
       : {}),
   });
   const result = (await response.json()) as Progress;
-  if (!response.ok) throw new Error(result.message ?? copy.temporarilyUnavailable);
+  if (!response.ok) {
+    throw new Error(result.message ?? copy.temporarilyUnavailable);
+  }
   return result;
 }
 
@@ -63,7 +65,9 @@ export function EnrollmentProgress() {
 
   const checkProgress = useCallback(
     (operation: "read" | "resume" | "restart", afterLogin = false) => {
-      if (request.current) return;
+      if (request.current) {
+        return;
+      }
       const controller = new AbortController();
       request.current = controller;
       const { signal } = controller;
@@ -115,7 +119,9 @@ export function EnrollmentProgress() {
             signal.throwIfAborted();
             setProgress(result);
           }
-          if (result.state === "ADMITTED") router.replace(storeHref("/muj-ucet"));
+          if (result.state === "ADMITTED") {
+            router.replace(storeHref("/muj-ucet"));
+          }
         })
         .catch((cause: unknown) => {
           if (!signal.aborted) {
@@ -125,7 +131,9 @@ export function EnrollmentProgress() {
         .finally(() => {
           if (request.current === controller) {
             request.current = null;
-            if (!signal.aborted) setPending(false);
+            if (!signal.aborted) {
+              setPending(false);
+            }
           }
         });
     },
@@ -141,7 +149,9 @@ export function EnrollmentProgress() {
   }, [checkProgress]);
 
   function refresh(operation: "read" | "resume" | "restart") {
-    if (request.current) return;
+    if (request.current) {
+      return;
+    }
     setPending(true);
     setError("");
     void checkProgress(operation);

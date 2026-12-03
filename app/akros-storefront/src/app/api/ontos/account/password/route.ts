@@ -18,11 +18,21 @@ const noStore = { "cache-control": "no-store" };
 /** The owner's message for a refusal, in the request's language; the owner's raw body never reaches the browser. */
 function refusal(status: number, t: Dictionary, code: string | undefined) {
   const messages = t.server.password;
-  if (code === "current_password_invalid") return messages.currentInvalid;
-  if (status === 401) return messages.signIn;
-  if (status === 429) return messages.rateLimited;
-  if (status === 400) return messages.invalid;
-  if (status === 403) return messages.refused;
+  if (code === "current_password_invalid") {
+    return messages.currentInvalid;
+  }
+  if (status === 401) {
+    return messages.signIn;
+  }
+  if (status === 429) {
+    return messages.rateLimited;
+  }
+  if (status === 400) {
+    return messages.invalid;
+  }
+  if (status === 403) {
+    return messages.refused;
+  }
   return messages.unavailable;
 }
 

@@ -191,18 +191,23 @@ describe("cart quote and order speak the market language for owner rejections", 
         token: "owner-issues-test-assertion",
         expiresAt: Date.now() + 60_000,
       };
-      if (path === "/shell-super-app-api/auth/api-key/gateway-context")
+      if (path === "/shell-super-app-api/auth/api-key/gateway-context") {
         return Response.json(context);
-      if (path === "/shell-super-app-api/owner/api/portal-auth/customer-account")
+      }
+      if (path === "/shell-super-app-api/owner/api/portal-auth/customer-account") {
         return Response.json({ state: "anonymous" });
-      if (path === "/shell-super-app-api/owner/merchandise/actions/place-storefront-order")
+      }
+      if (path === "/shell-super-app-api/owner/merchandise/actions/place-storefront-order") {
         return Response.json(orderVerdict);
-      if (path !== "/shell-super-app-api/auth/api-key/gateway-read")
+      }
+      if (path !== "/shell-super-app-api/auth/api-key/gateway-read") {
         throw new Error(`Unexpected owner request: ${request.method} ${path}`);
+      }
 
       const body: unknown = await request.json();
-      if (typeof body !== "object" || body === null || !("readName" in body))
+      if (typeof body !== "object" || body === null || !("readName" in body)) {
         throw new Error("Missing governed read name");
+      }
       const headers = { "x-ontos-gateway-context": JSON.stringify(context) };
       if (body.readName === "current-market-catalog") {
         const { appId, legalEntityId } = getConfig();
@@ -237,15 +242,19 @@ describe("cart quote and order speak the market language for owner rejections", 
         typeof body.query.view !== "object" ||
         body.query.view === null ||
         !("storefrontCatalog" in body.query.view)
-      )
+      ) {
         throw new Error("Unexpected catalog read");
+      }
       const view = body.query.view;
       const catalog = view.storefrontCatalog;
-      if (typeof catalog !== "object" || catalog === null || !("marketId" in catalog))
+      if (typeof catalog !== "object" || catalog === null || !("marketId" in catalog)) {
         throw new Error("Missing owner market selector");
+      }
       const market = markets.find((entry) => entry.marketId === catalog.marketId);
-      if (!market) throw new Error("Unknown owner market");
-      if ("storefrontCheckout" in view && view.storefrontCheckout === true)
+      if (!market) {
+        throw new Error("Unknown owner market");
+      }
+      if ("storefrontCheckout" in view && view.storefrontCheckout === true) {
         return Response.json(
           {
             market,
@@ -257,6 +266,7 @@ describe("cart quote and order speak the market language for owner rejections", 
           },
           { headers },
         );
+      }
       const full = "fields" in catalog && catalog.fields === "full";
       return Response.json(
         {

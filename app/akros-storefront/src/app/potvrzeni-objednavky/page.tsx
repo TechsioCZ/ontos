@@ -17,16 +17,21 @@ export default async function OrderConfirmationPage({
 }) {
   const account = await readRequestAccount();
   const { order: id } = await searchParams;
-  if (!id) notFound();
-  if (!account)
+  if (!id) {
+    notFound();
+  }
+  if (!account) {
     return (
       <StorefrontWideShell>
         <GuestOrderConfirmation orderId={id} />
       </StorefrontWideShell>
     );
+  }
   const { orders } = await readCustomerOrders(account, id);
   const order = orders[0];
-  if (!order) notFound();
+  if (!order) {
+    notFound();
+  }
   return (
     <StorefrontWideShell>
       <OrderConfirmation order={order} />

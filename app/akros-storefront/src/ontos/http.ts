@@ -52,12 +52,15 @@ export const requestDictionary = (request: Request): Dictionary =>
   localeDictionary(request.headers.get(MARKET_LOCALE_HEADER));
 export function guard(request: Request, t: Dictionary = requestDictionary(request)) {
   const origin = request.headers.get("origin");
-  if (origin && origin !== requestOrigin(request))
+  if (origin && origin !== requestOrigin(request)) {
     throw new RequestError(403, t.server.request.foreignOrigin);
-  if (!request.headers.get("content-type")?.startsWith("application/json"))
+  }
+  if (!request.headers.get("content-type")?.startsWith("application/json")) {
     throw new RequestError(415, t.server.request.invalidFormat);
-  if (Number(request.headers.get("content-length") ?? 0) > 100_000)
+  }
+  if (Number(request.headers.get("content-length") ?? 0) > 100_000) {
     throw new RequestError(413, t.server.request.tooLarge);
+  }
 }
 /** The byte/JSON boundary accepts every JSON value; each endpoint owns its payload shape. */
 export async function jsonValue(
@@ -71,12 +74,16 @@ export async function jsonValue(
     return await Effect.runPromise(readJson(request, { operation, maxBytes: INGRESS_BYTES }));
   } catch (error) {
     if (isOperationError(error)) {
-      if (error.kind === "body_oversize") throw new RequestError(413, t.server.request.tooLarge);
+      if (error.kind === "body_oversize") {
+        throw new RequestError(413, t.server.request.tooLarge);
+      }
       throw error;
     }
     throw new RequestError(400, t.server.request.invalidFormat);
   } finally {
-    if (holder === undefined) operation.dispose();
+    if (holder === undefined) {
+      operation.dispose();
+    }
   }
 }
 /** Object-shaped endpoints reject scalar/array payloads without weakening the shared byte boundary. */
@@ -86,7 +93,9 @@ export async function jsonBody(
   holder?: Operation,
 ) {
   const value = await jsonValue(request, t, holder);
-  if (!isJsonObject(value)) throw new RequestError(400, t.server.request.invalidFormat);
+  if (!isJsonObject(value)) {
+    throw new RequestError(400, t.server.request.invalidFormat);
+  }
   return value;
 }
 /** `message`: the route's localized fallback text for a real OntOS failure (`t.server.outage.*`). */
@@ -95,9 +104,10 @@ export function problem(
   message: string,
   headers: HeadersInit = { "cache-control": "no-store" },
 ) {
-  if (RequestError.is(error))
+  if (RequestError.is(error)) {
     return Response.json({ message: error.message }, { status: error.status, headers });
-  if (isOperationError(error))
+  }
+  if (isOperationError(error)) {
     return Response.json(
       { message, code: error.kind },
       {
@@ -112,6 +122,7 @@ export function problem(
         headers,
       },
     );
+  }
   console.error("[AKROS]", isError(error) ? error.message : "Request failed");
   return Response.json({ message }, { status: 503, headers });
 }

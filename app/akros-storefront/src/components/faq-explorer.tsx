@@ -29,7 +29,9 @@ export function FaqExplorer({ faq }: { faq: FaqCopy }) {
   const normalizedQuery = normalize(query.trim());
   const activeGroup = faqGroups.find((group) => group.id === activeGroupId) ?? faqGroups[0];
   const visibleItems = useMemo(() => {
-    if (!normalizedQuery) return activeGroup.items;
+    if (!normalizedQuery) {
+      return activeGroup.items;
+    }
 
     return faqGroups.flatMap((group) =>
       group.items.filter((item) =>

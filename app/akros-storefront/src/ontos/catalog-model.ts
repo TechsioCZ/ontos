@@ -27,14 +27,19 @@ interface CategoryIndex {
 const categoryIndexes = new WeakMap<readonly CatalogCategory[], CategoryIndex>();
 const indexCategories = (categories: readonly CatalogCategory[]): CategoryIndex => {
   const held = categoryIndexes.get(categories);
-  if (held !== undefined) return held;
+  if (held !== undefined) {
+    return held;
+  }
   assertCategoryForest(categories, "projection");
   const sorted = [...categories].sort(byPositionAndName);
   const children = new Map<string | null, CatalogCategory[]>();
   for (const category of sorted) {
     const siblings = children.get(category.parentId);
-    if (siblings === undefined) children.set(category.parentId, [category]);
-    else siblings.push(category);
+    if (siblings === undefined) {
+      children.set(category.parentId, [category]);
+    } else {
+      siblings.push(category);
+    }
   }
   const index: CategoryIndex = {
     byId: new Map(categories.map((category) => [category.id, category] as const)),
@@ -77,7 +82,9 @@ export function createCatalog(catalogData: CatalogData, categoryData: CategoryDa
       };
     }
 
-    if (variantSummary.units.length !== 1) return { kind: "variants", status };
+    if (variantSummary.units.length !== 1) {
+      return { kind: "variants", status };
+    }
 
     return {
       kind: "quantity",
@@ -130,14 +137,18 @@ export function createCatalog(catalogData: CatalogData, categoryData: CategoryDa
     const categories: CatalogCategory[] = [];
     const includedIds = new Set<string>();
     const appendCategory = (category: CatalogCategory | undefined) => {
-      if (!category || includedIds.has(category.id)) return;
+      if (!category || includedIds.has(category.id)) {
+        return;
+      }
       includedIds.add(category.id);
       categories.push(category);
     };
 
     for (const root of childCategories.get(null) ?? []) {
       appendCategory(root);
-      for (const child of childCategories.get(root.id) ?? []) appendCategory(child);
+      for (const child of childCategories.get(root.id) ?? []) {
+        appendCategory(child);
+      }
     }
 
     const activeCategory = activeSlug ? getCategoryBySlug(activeSlug) : undefined;
@@ -146,7 +157,9 @@ export function createCatalog(catalogData: CatalogData, categoryData: CategoryDa
       if (activeTrail[0] && includedIds.has(activeTrail[0].id)) {
         for (const category of activeTrail.slice(1)) {
           appendCategory(category);
-          for (const child of childCategories.get(category.id) ?? []) appendCategory(child);
+          for (const child of childCategories.get(category.id) ?? []) {
+            appendCategory(child);
+          }
         }
       }
     }
@@ -165,7 +178,9 @@ export function createCatalog(catalogData: CatalogData, categoryData: CategoryDa
 
     while (parentId) {
       const parent = categoriesById.get(parentId);
-      if (!parent) break;
+      if (!parent) {
+        break;
+      }
       trail.unshift(parent);
       parentId = parent.parentId;
     }
@@ -187,7 +202,9 @@ export function createCatalog(catalogData: CatalogData, categoryData: CategoryDa
         continue;
       }
       selectedProducts.set(product.id, product);
-      if (selectedProducts.size === 16) break;
+      if (selectedProducts.size === 16) {
+        break;
+      }
     }
 
     return [...selectedProducts.values()];

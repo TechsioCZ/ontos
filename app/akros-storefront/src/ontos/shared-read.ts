@@ -29,7 +29,9 @@ export const MAX_STALE_MS = 10 * 60_000;
 const put = (key: string, entry: Entry) => {
   entries.delete(key);
   entries.set(key, entry);
-  if (entries.size > MAX_ENTRIES) entries.delete(entries.keys().next().value!);
+  if (entries.size > MAX_ENTRIES) {
+    entries.delete(entries.keys().next().value!);
+  }
 };
 
 /** Tests: forget every shared read. */
@@ -52,7 +54,9 @@ export const joined = <A>(value: Promise<A>, caller: Operation | undefined): Pro
             reject(error);
           }
         };
-        if (caller.signal.aborted) return stop();
+        if (caller.signal.aborted) {
+          return stop();
+        }
         caller.signal.addEventListener("abort", stop, { once: true });
         value.then(
           (result) => {
@@ -82,8 +86,9 @@ let renewNext: number | undefined;
  */
 export const renewSharedReads = (generation: number) => {
   if (renewing !== undefined) {
-    if (generation > renewing && (renewNext === undefined || generation > renewNext))
+    if (generation > renewing && (renewNext === undefined || generation > renewNext)) {
       renewNext = generation;
+    }
     return;
   }
   renewing = generation;
@@ -98,14 +103,17 @@ export const renewSharedReads = (generation: number) => {
     .sort((left, right) => right.hitAt - left.hitAt)
     .slice(0, RENEW_LIMIT);
   const work = async () => {
-    for (let entry = due.shift(); entry !== undefined; entry = due.shift())
+    for (let entry = due.shift(); entry !== undefined; entry = due.shift()) {
       await entry.renew(generation);
+    }
   };
   void Promise.all(Array.from({ length: RENEW_CONCURRENCY }, work)).finally(() => {
     renewing = undefined;
     const next = renewNext;
     renewNext = undefined;
-    if (next !== undefined && next > generation) renewSharedReads(next);
+    if (next !== undefined && next > generation) {
+      renewSharedReads(next);
+    }
   });
 };
 
@@ -137,8 +145,9 @@ const within = <A>(entry: Entry, waitMs: number | undefined): Promise<A> => {
     waitMs === undefined ||
     replaced === undefined ||
     Date.now() - replaced.at >= MAX_STALE_MS
-  )
+  ) {
     return entry.value as Promise<A>;
+  }
   let timer: ReturnType<typeof setTimeout> | undefined;
   return Promise.race([
     entry.value.catch(() => replaced.value),
@@ -159,20 +168,25 @@ function read<A>(
 ): Promise<A> {
   const found = entries.get(key);
   const held = found?.generation === generation ? found : undefined;
-  if (held !== undefined && !renewal) held.hitAt = Date.now();
+  if (held !== undefined && !renewal) {
+    held.hitAt = Date.now();
+  }
   if (held !== undefined) {
     entries.delete(key);
     entries.set(key, held);
   }
-  if (held !== undefined && (Date.now() - held.at < ttlMs || !held.done))
+  if (held !== undefined && (Date.now() - held.at < ttlMs || !held.done)) {
     return within(held, waitMs);
+  }
   if (held !== undefined && stale && Date.now() - held.at < MAX_STALE_MS) {
     if (!held.refreshing) {
       held.refreshing = true;
       detached(load).then(
         (value) => {
           // Replaced by another generation's read (or evicted) meanwhile: this refresh no longer belongs here.
-          if (entries.get(key) !== held) return;
+          if (entries.get(key) !== held) {
+            return;
+          }
           put(key, {
             at: Date.now(),
             generation,
@@ -210,7 +224,9 @@ function read<A>(
     renew: async (next) => {
       const current = entries.get(key)?.generation;
       // A visitor or an earlier renewal already reads this key at that generation or a newer one.
-      if (current !== undefined && current >= next) return;
+      if (current !== undefined && current >= next) {
+        return;
+      }
       await read(key, ttlMs, load, stale, next, undefined, true).then(
         () => undefined,
         () => undefined,
@@ -223,7 +239,9 @@ function read<A>(
       entry.done = true;
     },
     () => {
-      if (entries.get(key) === entry) entries.delete(key);
+      if (entries.get(key) === entry) {
+        entries.delete(key);
+      }
     },
   );
   return within(entry, waitMs);

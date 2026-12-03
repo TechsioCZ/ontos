@@ -80,9 +80,15 @@ function orderQuantityError(
 ) {
   const format = (value: number) =>
     new Intl.NumberFormat(locale, { maximumFractionDigits: 6 }).format(value);
-  if (!Number.isFinite(quantity)) return cs.product.quantityRequired;
-  if (quantity < minimum) return cs.product.quantityMinimum(format(minimum), unit);
-  if (quantity > maximum) return cs.product.quantityMaximum(format(maximum), unit);
+  if (!Number.isFinite(quantity)) {
+    return cs.product.quantityRequired;
+  }
+  if (quantity < minimum) {
+    return cs.product.quantityMinimum(format(minimum), unit);
+  }
+  if (quantity > maximum) {
+    return cs.product.quantityMaximum(format(maximum), unit);
+  }
   const lower = Number((Math.floor(quantity / step) * step).toFixed(6));
   const upper = Number((Math.ceil(quantity / step) * step).toFixed(6));
   return cs.product.quantityMultiple(format(step), unit, format(lower), format(upper));
@@ -190,7 +196,9 @@ function VariantOrderControl({ mode, onAdd, product, variant }: VariantOrderCont
           }
           aria-errormessage={error ? `${inputId}-error` : undefined}
           onKeyDown={(event) => {
-            if (event.key === "Enter") setShowError(true);
+            if (event.key === "Enter") {
+              setShowError(true);
+            }
           }}
         />
         <NumericInput.IncrementTrigger
@@ -398,7 +406,9 @@ export function ProductPurchaseForm({
     (Object.keys(ranges).length > 0 || page > 1);
   useEffect(() => {
     // A failed read is offered again by its retry button, never in a loop.
-    if (waitingForAll && list.status === "idle") load();
+    if (waitingForAll && list.status === "idle") {
+      load();
+    }
   }, [waitingForAll, list.status, load]);
 
   if (!variants?.length) {
@@ -546,7 +556,9 @@ export function ProductPurchaseForm({
                 value={ranges[filter.id] ?? filter.bounds}
                 onChange={(value) => {
                   const previous = ranges[filter.id] ?? filter.bounds;
-                  if (previous[0] === value[0] && previous[1] === value[1]) return;
+                  if (previous[0] === value[0] && previous[1] === value[1]) {
+                    return;
+                  }
                   setRanges((current) => ({ ...current, [filter.id]: value }));
                   setPage(1);
                 }}
@@ -851,8 +863,9 @@ export function ProductPurchaseForm({
             onPage={(next) => {
               setPage(next);
               const section = document.getElementById("product-variants");
-              if (section && section.getBoundingClientRect().top < 0)
+              if (section && section.getBoundingClientRect().top < 0) {
                 section.scrollIntoView({ block: "start" });
+              }
             }}
           />
         )}

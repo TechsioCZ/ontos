@@ -12,9 +12,13 @@ export async function readSearchVariantMatches(
   query: string,
 ): Promise<Map<string, CatalogSearchMatch>> {
   const matches = new Map<string, CatalogSearchMatch>();
-  if (!query.trim()) return matches;
+  if (!query.trim()) {
+    return matches;
+  }
   for (const product of products) {
-    if (product.searchMatch === undefined) throw new CatalogSearchMatchError();
+    if (product.searchMatch === undefined) {
+      throw new CatalogSearchMatchError();
+    }
     matches.set(product.id, product.searchMatch);
   }
   return matches;

@@ -34,12 +34,17 @@ export const fixtureCatalog = createCatalog(
 /** What an OntOS `categorySlug` read returns: products of the category and its descendants. */
 export const fixtureCategoryProducts = (slug: string): CatalogProduct[] => {
   const root = fixtureCatalog.getCategoryBySlug(slug);
-  if (!root) return [];
+  if (!root) {
+    return [];
+  }
   const ids = new Set([root.id]);
   for (let size = 0; size !== ids.size;) {
     size = ids.size;
-    for (const category of fixtureCategories)
-      if (category.parentId && ids.has(category.parentId)) ids.add(category.id);
+    for (const category of fixtureCategories) {
+      if (category.parentId && ids.has(category.parentId)) {
+        ids.add(category.id);
+      }
+    }
   }
   return fixtureProducts.filter((product) => ids.has(product.categoryId));
 };

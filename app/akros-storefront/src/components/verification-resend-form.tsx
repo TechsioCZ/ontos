@@ -17,7 +17,9 @@ export function VerificationResendForm() {
 
   async function resend(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (pending) return;
+    if (pending) {
+      return;
+    }
     const email = new FormData(event.currentTarget).get("email");
     setPending(true);
     setSent(false);
@@ -29,8 +31,12 @@ export function VerificationResendForm() {
         body: JSON.stringify({ operation: "resend-verification", email }),
       });
       const result = (await response.json()) as { message?: string; outcome?: string };
-      if (!response.ok) throw new Error(result.message ?? copy.failed);
-      if (result.outcome !== "EMAIL_VERIFICATION_STARTED") throw new Error(copy.notConfirmed);
+      if (!response.ok) {
+        throw new Error(result.message ?? copy.failed);
+      }
+      if (result.outcome !== "EMAIL_VERIFICATION_STARTED") {
+        throw new Error(copy.notConfirmed);
+      }
       setSent(true);
     } catch (cause) {
       setError(isError(cause) ? cause.message : copy.unavailable);

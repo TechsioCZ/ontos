@@ -36,10 +36,11 @@ try {
   assert.equal(await page.evaluate((key) => localStorage.getItem(key), key), null);
   await page.getByRole("button", { name: "Hlídat produkt", exact: true }).click();
   dialog = page.getByRole("dialog", { name: "Hlídat varianty" });
-  for (const item of [a, b])
+  for (const item of [a, b]) {
     await dialog
       .getByRole("checkbox", { name: `Vybrat variantu ${item.sku}`, exact: true })
       .check();
+  }
   await dialog.getByRole("button", { name: "Uložit hlídání" }).click();
   await dialog.waitFor({ state: "hidden" });
   const saved = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)), key);
@@ -61,19 +62,21 @@ try {
   await page.setViewportSize({ width: 1920, height: 1000 });
   await page.getByRole("button", { name: "Upravit hlídání (2)", exact: true }).click();
   dialog = page.getByRole("dialog", { name: "Hlídat varianty" });
-  for (const item of [a, b])
+  for (const item of [a, b]) {
     await dialog
       .getByRole("checkbox", { name: `Vybrat variantu ${item.sku}`, exact: true })
       .uncheck();
+  }
   await dialog.getByRole("button", { name: "Uložit hlídání" }).click();
   await dialog.waitFor({ state: "hidden" });
   assert.deepEqual(await page.evaluate((key) => JSON.parse(localStorage.getItem(key)), key), []);
   await page.getByRole("button", { name: "Dotaz na produkt", exact: true }).click();
   dialog = page.getByRole("dialog", { name: "Dotaz na varianty" });
-  for (const item of [a, b])
+  for (const item of [a, b]) {
     await dialog
       .getByRole("checkbox", { name: `Vybrat variantu ${item.sku}`, exact: true })
       .check();
+  }
   await dialog.getByRole("button", { name: "Pokračovat k dotazu" }).click();
   await page.waitForURL("**/kontakty?**");
   await page.locator("#contact-subject").waitFor();

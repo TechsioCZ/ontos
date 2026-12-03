@@ -65,11 +65,15 @@ export function VariantSelectionDialog({
     loadFavoriteProduct(slug, controller.signal)
       .then((value) => {
         // The slug now names another product: never offer its variants for this one.
-        if (value.product.id !== productId) throw new Error("Product changed.");
+        if (value.product.id !== productId) {
+          throw new Error("Product changed.");
+        }
         setCatalog(value);
       })
       .catch(() => {
-        if (!controller.signal.aborted) setError(cs.variants.loadFailed);
+        if (!controller.signal.aborted) {
+          setError(cs.variants.loadFailed);
+        }
       });
     return () => controller.abort();
   }, [slug, productId, attempt, cs]);
@@ -84,13 +88,18 @@ export function VariantSelectionDialog({
   function toggle(id: string) {
     setSelected((current) => {
       const next = new Set(current);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
       return next;
     });
   }
   async function save() {
-    if (!catalog) return;
+    if (!catalog) {
+      return;
+    }
     try {
       setSubmitting(true);
       await onConfirm(
@@ -163,7 +172,9 @@ export function VariantSelectionDialog({
       initialFocusEl={() => heading.current}
       finalFocusEl={finalFocusEl}
       onOpenChange={({ open }) => {
-        if (!open) onClose();
+        if (!open) {
+          onClose();
+        }
       }}
       title={
         <span ref={heading} tabIndex={-1}>
@@ -247,8 +258,11 @@ export function VariantSelectionDialog({
                 setSelected((current) => {
                   const next = new Set(current);
                   for (const item of filtered) {
-                    if (checked) next.add(item.id);
-                    else next.delete(item.id);
+                    if (checked) {
+                      next.add(item.id);
+                    } else {
+                      next.delete(item.id);
+                    }
                   }
                   return next;
                 })

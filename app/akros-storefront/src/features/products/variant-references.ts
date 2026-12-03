@@ -9,7 +9,9 @@ export function parseVariantReferences(
 ): ProductVariantReference[] {
   try {
     const value: unknown = JSON.parse(snapshot ?? "null");
-    if (!Array.isArray(value)) return [];
+    if (!Array.isArray(value)) {
+      return [];
+    }
     const seen = new Set<string>();
     return value
       .filter((item): item is ProductVariantReference => {
@@ -24,10 +26,13 @@ export function parseVariantReferences(
             item.variantId === null ||
             (typeof item.variantId === "string" && item.variantId.trim())
           )
-        )
+        ) {
           return false;
+        }
         const key = JSON.stringify([item.productId, item.variantId]);
-        if (seen.has(key)) return false;
+        if (seen.has(key)) {
+          return false;
+        }
         seen.add(key);
         return true;
       })

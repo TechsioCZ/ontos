@@ -33,7 +33,9 @@ export async function POST(request: Request) {
   try {
     guard(request, t);
     const inquiry = parseInquirySubmission(await jsonBody(request, t, lifetime));
-    if (inquiry === null) throw new RequestError(400, t.server.inquiry.invalid);
+    if (inquiry === null) {
+      throw new RequestError(400, t.server.inquiry.invalid);
+    }
     // Resolve product identity now: a stale browser label or a caller-supplied URL is never persisted.
     let product: InquiryProduct | undefined;
     if (inquiry.productId !== undefined) {
@@ -44,19 +46,24 @@ export async function POST(request: Request) {
         { operation: lifetime },
       );
       const record = page.products.find((item) => item.id === inquiry.productId);
-      if (record === undefined) throw new RequestError(404, t.server.inquiry.productGone);
+      if (record === undefined) {
+        throw new RequestError(404, t.server.inquiry.productGone);
+      }
       product = { productId: record.id, productSlug: record.slug, productName: record.name };
     }
     // The owner refuses a text beyond its limits; ask the customer to shorten it instead of clipping it.
     const payload = inquiryActionPayload(inquiry, product);
-    if (payload === null) throw new RequestError(400, t.server.inquiry.invalid);
+    if (payload === null) {
+      throw new RequestError(400, t.server.inquiry.invalid);
+    }
     const result = (await fileInquiry(payload, { operation: lifetime })) as {
       requestId?: unknown;
       taskRef?: { resourceId?: unknown };
     } | null;
     const taskId = result?.taskRef?.resourceId;
-    if (result?.requestId !== inquiry.requestId || typeof taskId !== "string" || taskId === "")
+    if (result?.requestId !== inquiry.requestId || typeof taskId !== "string" || taskId === "") {
       throw new Error("Task persistence was not confirmed");
+    }
     return Response.json({ taskId }, { headers: { "cache-control": "no-store" } });
   } catch (error) {
     if (OntosError.is(error) && error.status === 403) {

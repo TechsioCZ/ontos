@@ -27,7 +27,9 @@ export function NavigationProgress() {
     };
     const onSubmit = (event: SubmitEvent) => {
       const form = event.target;
-      if (event.defaultPrevented || !isForm(form) || form.method.toLowerCase() !== "get") return;
+      if (event.defaultPrevented || !isForm(form) || form.method.toLowerCase() !== "get") {
+        return;
+      }
       setState({ href: form.action, slow: false });
     };
     const onPageShow = () => setState(null);
@@ -45,7 +47,9 @@ export function NavigationProgress() {
 
   const pending = state !== null && !state.slow;
   useEffect(() => {
-    if (!pending) return;
+    if (!pending) {
+      return;
+    }
     const timer = window.setTimeout(
       () => setState((current) => (current ? { ...current, slow: true } : current)),
       SLOW_MS,
@@ -53,7 +57,9 @@ export function NavigationProgress() {
     return () => window.clearTimeout(timer);
   }, [pending, state]);
 
-  if (!state) return null;
+  if (!state) {
+    return null;
+  }
   return (
     <>
       <div

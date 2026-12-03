@@ -30,15 +30,17 @@ export async function GET(request: Request) {
       operation: lifetime,
       responseHeaders,
     });
-    if (!account)
+    if (!account) {
       return Response.json(
         { message: t.server.orders.signIn },
         { status: 401, headers: responseHeaders },
       );
+    }
     const url = new URL(request.url);
     const offset = Number(url.searchParams.get("offset") ?? 0);
-    if (!Number.isSafeInteger(offset) || offset < 0)
+    if (!Number.isSafeInteger(offset) || offset < 0) {
       throw new RequestError(400, t.server.orders.invalidPage);
+    }
     const result = await readCustomerOrders(
       account,
       url.searchParams.get("order") ?? undefined,
@@ -81,8 +83,9 @@ export async function POST(request: Request) {
       !isCheckoutDraft(draft) ||
       Object.keys(validateAddresses(draft)).length ||
       Object.keys(validateMethods(draft, options.shippingMethods)).length
-    )
+    ) {
       throw new RequestError(400, t.server.orders.invalidDelivery);
+    }
     const address = getDeliveryAddress(draft);
     const delivery = options.shippingMethods.find((method) => method.id === draft.deliveryId)!;
     // One fresh owner read: for a signed-in customer the cart's products with the customer's own group prices, read by
@@ -203,8 +206,9 @@ export async function POST(request: Request) {
         { status: 409, headers: responseHeaders },
       );
     }
-    if (!order?.orderNumber || !["PLACED", "REPLAYED"].includes(order.outcome))
+    if (!order?.orderNumber || !["PLACED", "REPLAYED"].includes(order.outcome)) {
       throw new Error("Uložení objednávky nebylo potvrzeno.");
+    }
     return Response.json(order, { headers: responseHeaders });
   } catch (e) {
     return problem(e, t.server.outage.cart, responseHeaders);

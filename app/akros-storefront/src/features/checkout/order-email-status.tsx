@@ -36,11 +36,17 @@ export function OrderEmailStatus({ email, orderNumber }: { email: string; orderN
           `/api/ontos/order-emails?${new URLSearchParams({ email, orderNumber }).toString()}`,
           { cache: "no-store" },
         );
-        if (!response.ok) throw new Error(String(response.status));
+        if (!response.ok) {
+          throw new Error(String(response.status));
+        }
         const body = (await response.json()) as { deliveries: Receipt[] };
-        if (!cancelled) setState({ kind: "ready", deliveries: body.deliveries });
+        if (!cancelled) {
+          setState({ kind: "ready", deliveries: body.deliveries });
+        }
       } catch {
-        if (!cancelled) setState({ kind: "unavailable" });
+        if (!cancelled) {
+          setState({ kind: "unavailable" });
+        }
       }
     };
     void load();

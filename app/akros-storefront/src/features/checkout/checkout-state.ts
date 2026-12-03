@@ -95,21 +95,32 @@ export function validateAddresses(
   messages: CheckoutValidationMessages = cs.checkout.validation,
 ): CheckoutErrors {
   const errors: CheckoutErrors = {};
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(draft.email.trim())) errors.email = messages.email;
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(draft.email.trim())) {
+    errors.email = messages.email;
+  }
   const validateAddress = (address: CheckoutAddress, prefix: string) => {
     for (const key of ["firstName", "lastName", "street", "city"] as const) {
-      if (!address[key].trim()) errors[`${prefix}.${key}`] = messages.required;
+      if (!address[key].trim()) {
+        errors[`${prefix}.${key}`] = messages.required;
+      }
     }
-    if (!/^\d{3}\s?\d{2}$/.test(address.postalCode.trim()))
+    if (!/^\d{3}\s?\d{2}$/.test(address.postalCode.trim())) {
       errors[`${prefix}.postalCode`] = messages.postalCode;
-    if (address.country !== "CZ") errors[`${prefix}.country`] = messages.country;
-    if (!/^(?:\+420)?\d{9}$/.test(address.phone.replace(/[\s()-]/g, "")))
+    }
+    if (address.country !== "CZ") {
+      errors[`${prefix}.country`] = messages.country;
+    }
+    if (!/^(?:\+420)?\d{9}$/.test(address.phone.replace(/[\s()-]/g, ""))) {
       errors[`${prefix}.phone`] = messages.phone;
+    }
   };
   validateAddress(draft.billing, "billing");
-  if (draft.differentDeliveryAddress) validateAddress(draft.delivery, "delivery");
-  if (draft.companyId && !/^\d{8}$/.test(draft.companyId.trim()))
+  if (draft.differentDeliveryAddress) {
+    validateAddress(draft.delivery, "delivery");
+  }
+  if (draft.companyId && !/^\d{8}$/.test(draft.companyId.trim())) {
     errors.companyId = messages.companyId;
+  }
   return errors;
 }
 
@@ -119,9 +130,15 @@ export function getReachableStep(
   draft: CheckoutDraft,
   methods: readonly DeliveryMethod[],
 ): number {
-  if (cart.lines.length === 0) return 0;
-  if (target > 1 && Object.keys(validateMethods(draft, methods)).length) return 1;
-  if (target > 2 && Object.keys(validateAddresses(draft)).length) return 2;
+  if (cart.lines.length === 0) {
+    return 0;
+  }
+  if (target > 1 && Object.keys(validateMethods(draft, methods)).length) {
+    return 1;
+  }
+  if (target > 2 && Object.keys(validateAddresses(draft)).length) {
+    return 2;
+  }
   return Math.max(0, Math.min(target, 3));
 }
 
@@ -167,7 +184,9 @@ const addressKeys = [
 const draftKeys = ["deliveryId", "email", "company", "companyId", "vatId"] as const;
 
 export function isCheckoutDraft(value: unknown): value is CheckoutDraft {
-  if (!isRecord(value)) return false;
+  if (!isRecord(value)) {
+    return false;
+  }
   const addresses = [value.billing, value.delivery];
   return (
     draftKeys.every((key) => typeof value[key] === "string") &&
@@ -182,8 +201,9 @@ export function isCheckoutDraft(value: unknown): value is CheckoutDraft {
 export function parseCheckoutDraft(value: string | null): CheckoutDraft {
   try {
     const parsed: unknown = JSON.parse(value ?? "null");
-    if (isRecord(parsed) && parsed.version === 1 && isCheckoutDraft(parsed.draft))
+    if (isRecord(parsed) && parsed.version === 1 && isCheckoutDraft(parsed.draft)) {
       return parsed.draft;
+    }
   } catch {
     /* An incomplete/corrupt local draft is safe to replace with defaults. */
   }

@@ -69,12 +69,14 @@ beforeEach(async () => {
   // Checkout reads are incidental here; storage and cart selection remain the tested boundary.
   network = await serveHttp((request) => {
     const path = new URL(request.url).pathname;
-    if (request.method === "GET" && path === "/api/ontos/checkout")
+    if (request.method === "GET" && path === "/api/ontos/checkout") {
       return Response.json({
         shippingMethods: [{ id: "collection", title: "Osobní odběr", priceMinor: 0 }],
       });
-    if (request.method === "GET" && path === "/api/ontos/account")
+    }
+    if (request.method === "GET" && path === "/api/ontos/account") {
       return Response.json({ account: null });
+    }
     return new Response("Unknown endpoint", { status: 404 });
   });
   browserAt(network.origin);

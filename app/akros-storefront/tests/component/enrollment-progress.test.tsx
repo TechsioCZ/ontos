@@ -38,12 +38,18 @@ async function serveEnrollment() {
     active++;
     moves++;
     const chunks: Buffer[] = [];
-    for await (const chunk of incoming) chunks.push(Buffer.from(chunk));
+    for await (const chunk of incoming) {
+      chunks.push(Buffer.from(chunk));
+    }
     const headers = new Headers();
     for (const [key, value] of Object.entries(incoming.headers)) {
       if (Array.isArray(value)) {
-        for (const item of value) headers.append(key, item);
-      } else if (value !== undefined) headers.set(key, value);
+        for (const item of value) {
+          headers.append(key, item);
+        }
+      } else if (value !== undefined) {
+        headers.set(key, value);
+      }
     }
     const request = new Request(`${origin}${incoming.url}`, {
       method: incoming.method,
@@ -73,15 +79,18 @@ async function serveEnrollment() {
       return;
     }
     let response: Response;
-    if (!("response" in selected)) response = selected;
-    else {
+    if (!("response" in selected)) {
+      response = selected;
+    } else {
       active--;
       moves++;
       held.add(selected.response);
       holdArrival.resolve();
       response = await selected.response;
       held.delete(selected.response);
-      if (held.size === 0) holdArrival = Promise.withResolvers<void>();
+      if (held.size === 0) {
+        holdArrival = Promise.withResolvers<void>();
+      }
       active++;
     }
     outgoing.writeHead(response.status, {
@@ -94,7 +103,9 @@ async function serveEnrollment() {
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
-  if (address === null || typeof address === "string") throw new Error("Missing HTTP address");
+  if (address === null || typeof address === "string") {
+    throw new Error("Missing HTTP address");
+  }
   const origin = `http://127.0.0.1:${address.port}`;
   return {
     origin,
@@ -108,7 +119,9 @@ async function serveEnrollment() {
         const before = moves;
         await setImmediate();
         await setImmediate();
-        if (active === 0 && before === moves) return;
+        if (active === 0 && before === moves) {
+          return;
+        }
       }
     },
     async close() {

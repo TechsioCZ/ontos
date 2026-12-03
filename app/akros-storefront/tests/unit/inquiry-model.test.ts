@@ -51,8 +51,9 @@ describe("governed inquiry input", () => {
       { message: "x".repeat(1501) },
       { name: " " },
       { kind: "NEWSLETTER" },
-    ])
+    ]) {
       expect(parseInquirySubmission({ ...inquiry, ...patch })).toBeNull();
+    }
   });
   it("trims customer text and keeps values at the owner's limits", () => {
     const edge = {

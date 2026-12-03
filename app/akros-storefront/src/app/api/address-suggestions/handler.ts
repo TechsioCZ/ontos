@@ -16,8 +16,9 @@ export function createAddressSuggestionsHandler(upstreamUrl = provider) {
     const query = params.get("q")?.trim() ?? "";
     const country = params.get("countryCode")?.trim().toUpperCase() || "CZ";
     const headers = { "Cache-Control": "no-store" };
-    if (query.length < 3 || query.length > 300 || !isSmartAddressCountry(country))
+    if (query.length < 3 || query.length > 300 || !isSmartAddressCountry(country)) {
       return Response.json({ error: "Invalid address query" }, { status: 400, headers });
+    }
 
     const upstream = new URL(upstreamUrl);
     upstream.search = smartAddressParams(query, country).toString();
@@ -29,7 +30,9 @@ export function createAddressSuggestionsHandler(upstreamUrl = provider) {
         redirect: "error",
         signal: AbortSignal.any([request.signal, AbortSignal.timeout(8000)]),
       });
-      if (!response.ok) throw new Error("Address provider unavailable");
+      if (!response.ok) {
+        throw new Error("Address provider unavailable");
+      }
       const suggestions = parseAddressSuggestions(await response.json(), country);
       return Response.json({ suggestions }, { headers });
     } catch {

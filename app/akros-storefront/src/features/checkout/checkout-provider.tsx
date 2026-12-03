@@ -136,7 +136,9 @@ function CheckoutCartProvider({
     const controller = new AbortController();
     let busy = false;
     const load = async () => {
-      if (busy || document.visibilityState === "hidden") return;
+      if (busy || document.visibilityState === "hidden") {
+        return;
+      }
       busy = true;
       const started = Date.now();
       try {
@@ -146,14 +148,17 @@ function CheckoutCartProvider({
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]),
         });
         const body = await response.json();
-        if (!response.ok || !Array.isArray(body.shippingMethods))
+        if (!response.ok || !Array.isArray(body.shippingMethods)) {
           throw new Error(errors.methodsUnavailable);
+        }
         if (!controller.signal.aborted) {
           setOptions({ methods: body.shippingMethods, loadedAt: started });
           setMethodsError("");
         }
       } catch {
-        if (!controller.signal.aborted) setMethodsError(errors.methodsUnavailable);
+        if (!controller.signal.aborted) {
+          setMethodsError(errors.methodsUnavailable);
+        }
       } finally {
         busy = false;
       }
@@ -182,9 +187,13 @@ function CheckoutCartProvider({
       signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]),
     })
       .then(async (response) => {
-        if (!response.ok) return;
+        if (!response.ok) {
+          return;
+        }
         const { account } = await response.json();
-        if (controller.signal.aborted || !account?.email) return;
+        if (controller.signal.aborted || !account?.email) {
+          return;
+        }
         setAccountEmail(account.email);
         checkoutDispatch({
           type: "update",
@@ -193,7 +202,9 @@ function CheckoutCartProvider({
       })
       .catch(() => {})
       .finally(() => {
-        if (!controller.signal.aborted) setAccountReady(true);
+        if (!controller.signal.aborted) {
+          setAccountReady(true);
+        }
       });
     return () => controller.abort();
   }, []);
@@ -225,7 +236,9 @@ function CheckoutCartProvider({
   }, [storage, draftStorageKey, pendingKey, errors.storageUnavailable]);
 
   useEffect(() => {
-    if (!hydrated || !storageRef.current) return;
+    if (!hydrated || !storageRef.current) {
+      return;
+    }
     try {
       storageRef.current.setItem(draftStorageKey, JSON.stringify({ version: 1, draft }));
       checkoutDispatch({ type: "storage-result", error: "" });
@@ -238,15 +251,23 @@ function CheckoutCartProvider({
   }, [draft, hydrated, draftStorageKey, errors.storageUnavailable]);
 
   async function completeOrder(): Promise<PlacedOrder | null> {
-    if (completed.current && cart.lines.length === 0) return completed.current;
-    if (submitting.current) return null;
+    if (completed.current && cart.lines.length === 0) {
+      return completed.current;
+    }
+    if (submitting.current) {
+      return null;
+    }
     checkoutDispatch({ type: "submit-error", error: "" });
-    if (!hydrated || !cartReady) return null;
+    if (!hydrated || !cartReady) {
+      return null;
+    }
 
     let order: PlacedOrder;
     submitting.current = true;
     try {
-      if (!storageRef.current) throw new Error(errors.enableStorage);
+      if (!storageRef.current) {
+        throw new Error(errors.enableStorage);
+      }
       const key = pendingKey;
       // Match the order route's inputs, not refreshed catalog/display metadata or unused draft fields.
       const signature = JSON.stringify({
@@ -293,7 +314,9 @@ function CheckoutCartProvider({
           checkoutDispatch({ type: "submit-error", error: errors.methodsUnavailable });
           return null;
         }
-        if (getReachableStep(3, cart, draft, methods) !== 3) return null;
+        if (getReachableStep(3, cart, draft, methods) !== 3) {
+          return null;
+        }
         storageRef.current.setItem(key, JSON.stringify(pending));
         const checkResponse = await fetch("/api/ontos/cart", {
           method: "POST",
@@ -301,12 +324,13 @@ function CheckoutCartProvider({
           body: JSON.stringify({ cart, deliveryId: draft.deliveryId }),
         });
         const check = await readCheckoutQuote(checkResponse, errors);
-        if (!check.canCheckout)
+        if (!check.canCheckout) {
           throw new CartCheckError(
             check.priceChanged
               ? errors.priceChanged
               : errors.cartUnverifiable(check.issues.join(" ")).replace(/\s+/g, " "),
           );
+        }
       }
       // Persist before sending; an uncertain retry must replay these exact bytes, even after refresh.
       pending.sent = true;
@@ -328,7 +352,7 @@ function CheckoutCartProvider({
       });
       order = { id: result.orderNumber, orderId: result.orderId };
       storageRef.current.setItem(key, "null");
-      if (!accountEmail)
+      if (!accountEmail) {
         storageRef.current.setItem(
           guestOrderKey,
           JSON.stringify({
@@ -338,6 +362,7 @@ function CheckoutCartProvider({
             email: draft.email.trim(),
           }),
         );
+      }
       setHasUnconfirmedOrder(false);
     } catch (error) {
       checkoutDispatch({
@@ -400,6 +425,8 @@ export function useCheckoutDeliveryId(): string {
 
 export function useCheckout() {
   const value = useContext(CheckoutContext);
-  if (!value) throw new Error("useCheckout must be used inside CheckoutProvider");
+  if (!value) {
+    throw new Error("useCheckout must be used inside CheckoutProvider");
+  }
   return value;
 }

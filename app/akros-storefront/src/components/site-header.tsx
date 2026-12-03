@@ -40,10 +40,14 @@ function MobileNavigation({ pathname }: { pathname: string }) {
   );
 
   useEffect(() => {
-    if (!window.matchMedia) return;
+    if (!window.matchMedia) {
+      return;
+    }
     const desktop = window.matchMedia("(min-width: 1024px)");
     const closeOnDesktop = () => {
-      if (desktop.matches) setOpen(false);
+      if (desktop.matches) {
+        setOpen(false);
+      }
     };
     desktop.addEventListener("change", closeOnDesktop);
     return () => desktop.removeEventListener("change", closeOnDesktop);
@@ -86,7 +90,9 @@ function MobileNavigation({ pathname }: { pathname: string }) {
               <Drawer.Body
                 data-sf-mobile-menu-body=""
                 onClick={(event) => {
-                  if (isElement(event.target) && event.target.closest("a[href]")) setOpen(false);
+                  if (isElement(event.target) && event.target.closest("a[href]")) {
+                    setOpen(false);
+                  }
                 }}
               >
                 <section>

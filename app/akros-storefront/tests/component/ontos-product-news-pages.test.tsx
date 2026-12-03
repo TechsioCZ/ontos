@@ -70,8 +70,9 @@ async function setup() {
       new URL(request.url).pathname !== "/shell-super-app-api/auth/api-key/gateway-read" ||
       request.method !== "POST" ||
       request.headers.get("x-api-key") !== "product-news-test-key"
-    )
+    ) {
       return new Response("Unexpected gateway request", { status: 404 });
+    }
     const body = Schema.decodeUnknownSync(GatewayRead)(await request.json());
     const headers = {
       "x-ontos-gateway-context": JSON.stringify({

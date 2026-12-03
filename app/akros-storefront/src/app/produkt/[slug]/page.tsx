@@ -60,7 +60,9 @@ export async function generateMetadata({ params }: ProductPageProps): Promise<Me
     getDictionary(),
   ]);
 
-  if (!product) return { title: cs.product.title };
+  if (!product) {
+    return { title: cs.product.title };
+  }
   const requestHeaders = await headers();
   const host = requestHeaders.get("x-forwarded-host") ?? requestHeaders.get("host");
   const origin = host
@@ -99,7 +101,9 @@ export default async function ProductPage({ params, searchParams }: ProductPageP
     variantDetail: requestedVariantDetail,
   } = await searchParams;
   const product = getProductBySlug(slug);
-  if (!product) notFound();
+  if (!product) {
+    notFound();
+  }
 
   const category = getCategoryById(product.categoryId);
   const categoryTrail = category ? getCategoryTrail(category) : [];

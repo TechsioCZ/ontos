@@ -14,15 +14,20 @@ export async function settleBrowser() {
   const nativeWindow: unknown = Reflect.get(document, PropertySymbol.window);
   const isBrowserWindow = (value: unknown): value is BrowserWindow =>
     value !== null && typeof value === "object" && BrowserWindow.prototype.isPrototypeOf(value);
-  if (!isBrowserWindow(nativeWindow))
+  if (!isBrowserWindow(nativeWindow)) {
     throw new Error("Client request settlement requires a happy-dom window");
+  }
   const context = new WindowBrowserContext(nativeWindow);
   const tasks = context.getAsyncTaskManager();
-  if (!tasks) throw new Error("Missing native browser task manager");
+  if (!tasks) {
+    throw new Error("Missing native browser task manager");
+  }
   do {
     await act(async () => {
       // This is a client-side terminal condition, not a guessed number of IO turns.
-      while (tasks.getTaskCount() > 0) await setImmediate();
+      while (tasks.getTaskCount() > 0) {
+        await setImmediate();
+      }
     });
     // Committing React effects can start another native request.
   } while (tasks.getTaskCount() > 0);

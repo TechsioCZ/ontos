@@ -13,7 +13,9 @@ export function BrandProvider({ brand, children }: { brand: ClientBrand; childre
 /** The brand chrome; only inside the root layout's BrandProvider. */
 export function useBrand(): ClientBrand {
   const brand = useContext(BrandContext);
-  if (brand === undefined) throw new Error("useBrand() is used outside BrandProvider");
+  if (brand === undefined) {
+    throw new Error("useBrand() is used outside BrandProvider");
+  }
   return brand;
 }
 

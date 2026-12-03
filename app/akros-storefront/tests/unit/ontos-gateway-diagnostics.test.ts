@@ -46,7 +46,9 @@ beforeEach(async () => {
     paths.push(path);
     if (path.endsWith(failAt)) {
       started.resolve();
-      if (!hold) request.socket.destroy();
+      if (!hold) {
+        request.socket.destroy();
+      }
       return;
     }
     response.writeHead(responseStatus, {
@@ -58,7 +60,9 @@ beforeEach(async () => {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const address = server.address();
-  if (address === null || typeof address === "string") throw new Error("Missing HTTP address");
+  if (address === null || typeof address === "string") {
+    throw new Error("Missing HTTP address");
+  }
   vi.stubEnv("ONTOS_SHELL_URL", `http://127.0.0.1:${address.port}`);
   vi.stubEnv("ONTOS_AKROS_STOREFRONT_API_KEY", secret);
 });

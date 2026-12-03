@@ -75,17 +75,20 @@ beforeEach(async () => {
           : body.audience === "merchandise" && body.readName === "records"
             ? { revision: 1, products: [group, solo] }
             : undefined;
-      if (response !== undefined)
+      if (response !== undefined) {
         return Response.json(response, {
           headers: { "x-ontos-gateway-context": JSON.stringify(gatewayContext) },
         });
+      }
     }
-    if (request.method === "POST" && path === "/shell-super-app-api/auth/api-key/gateway-context")
+    if (request.method === "POST" && path === "/shell-super-app-api/auth/api-key/gateway-context") {
       return Response.json(gatewayContext);
-    if (request.method === "POST" && path === actionPath)
+    }
+    if (request.method === "POST" && path === actionPath) {
       return Response.json({
         storefrontOrder: { outcome: "VALID", issues: [], totalMinor: 726, totalVatMinor: 126 },
       });
+    }
     return Response.json({ code: "unexpected_request" }, { status: 404 });
   });
   browserAt(network.origin);

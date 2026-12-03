@@ -34,11 +34,18 @@ beforeEach(async () => {
     moves += 1;
     try {
       const chunks: Buffer[] = [];
-      for await (const chunk of incoming) chunks.push(Buffer.from(chunk));
+      for await (const chunk of incoming) {
+        chunks.push(Buffer.from(chunk));
+      }
       const headers = new Headers();
       for (const [name, value] of Object.entries(incoming.headers)) {
-        if (Array.isArray(value)) for (const item of value) headers.append(name, item);
-        else if (value !== undefined) headers.set(name, value);
+        if (Array.isArray(value)) {
+          for (const item of value) {
+            headers.append(name, item);
+          }
+        } else if (value !== undefined) {
+          headers.set(name, value);
+        }
       }
       const request = new Request(`${shellOrigin}${incoming.url}`, {
         method: incoming.method,
@@ -78,21 +85,31 @@ beforeEach(async () => {
           request.headers.get("x-ontos-composition-revision") !== "a".repeat(64)
         ) {
           response = Response.json({ code: "invalid_gateway_context" }, { status: 401 });
-        } else response = await ownerAnswer(request);
-      } else response = Response.json({ code: "unexpected_path" }, { status: 404 });
+        } else {
+          response = await ownerAnswer(request);
+        }
+      } else {
+        response = Response.json({ code: "unexpected_path" }, { status: 404 });
+      }
       if (response === disconnect) {
         incoming.socket.destroy();
         return;
       }
       outgoing.statusCode = response.status;
       for (const [name, value] of response.headers) {
-        if (name !== "set-cookie") outgoing.setHeader(name, value);
+        if (name !== "set-cookie") {
+          outgoing.setHeader(name, value);
+        }
       }
       const cookies = response.headers.getSetCookie();
-      if (cookies.length) outgoing.setHeader("set-cookie", cookies);
+      if (cookies.length) {
+        outgoing.setHeader("set-cookie", cookies);
+      }
       outgoing.flushHeaders();
       if (response.body !== null) {
-        for await (const chunk of response.body) outgoing.write(chunk);
+        for await (const chunk of response.body) {
+          outgoing.write(chunk);
+        }
       }
       outgoing.end();
     } catch (error) {
@@ -105,7 +122,9 @@ beforeEach(async () => {
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
-  if (address === null || typeof address === "string") throw new Error("Missing HTTP address");
+  if (address === null || typeof address === "string") {
+    throw new Error("Missing HTTP address");
+  }
   const shellOrigin = `http://127.0.0.1:${address.port}`;
   network = {
     async idle() {
@@ -113,7 +132,9 @@ beforeEach(async () => {
         const before = moves;
         await setImmediate();
         await setImmediate();
-        if (active === 0 && moves === before) return;
+        if (active === 0 && moves === before) {
+          return;
+        }
       }
     },
     async close() {
@@ -455,13 +476,15 @@ describe("owner-backed customer account transport", () => {
     ownerAnswer = (request) => {
       const path = new URL(request.url).pathname;
       paths.push(`${request.method} ${path.slice(path.indexOf("/api/portal-auth"))}`);
-      if (path.endsWith("/sign-in/email"))
+      if (path.endsWith("/sign-in/email")) {
         return Response.json(
           { outcome: "SESSION_CREATED" },
           { headers: { "set-cookie": "commerce-portal.session_token=fresh; HttpOnly" } },
         );
-      if (path.endsWith("/enrollment/current"))
+      }
+      if (path.endsWith("/enrollment/current")) {
         return Response.json({ state: "VERIFICATION_REQUIRED", revision: 3 });
+      }
       return Response.json({ state: "IN_PROGRESS", revision: 4 });
     };
     const response = await submit({
@@ -632,8 +655,9 @@ describe("owner-backed customer account transport", () => {
         message.request !== null &&
         "path" in message.request &&
         message.request.path === `${ownerBase}/api/portal-auth/sign-out`
-      )
+      ) {
         received.resolve();
+      }
     };
     events.subscribe(observe);
     ownerAnswer = () =>

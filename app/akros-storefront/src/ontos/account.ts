@@ -57,7 +57,9 @@ export const portalSetCookies = (cookies: readonly string[]): string[] =>
   });
 
 export const appendPortalCookies = (headers: Headers, cookies: readonly string[]): void => {
-  for (const cookie of portalSetCookies(cookies)) headers.append("set-cookie", cookie);
+  for (const cookie of portalSetCookies(cookies)) {
+    headers.append("set-cookie", cookie);
+  }
 };
 
 const publicPortalPath = (path: string) =>
@@ -92,7 +94,9 @@ export const portalRequest = async (
     onResponse: (response) =>
       Effect.sync(() => {
         const headers = options.responseHeaders;
-        if (headers === undefined || publicPortalPath(path)) return;
+        if (headers === undefined || publicPortalPath(path)) {
+          return;
+        }
         const updates = portalSetCookies(response.headers.getSetCookie());
         // A sign-in/enrollment body must confirm admission before creating a session.
         // Revocations, and rotations by existing-session operations, survive body failures.
@@ -118,7 +122,9 @@ export const passwordResetToken = (cookie: string | null): string | null => {
     .filter((part) => part.startsWith(`${passwordResetCookieName}=`));
   // Two copies may come from different hosts or paths. Never choose between them.
   const [pair] = pairs;
-  if (pairs.length !== 1 || pair === undefined) return null;
+  if (pairs.length !== 1 || pair === undefined) {
+    return null;
+  }
   const token = pair.slice(passwordResetCookieName.length + 1);
   return token.length <= 2048 && /^[\w.~-]+$/u.test(token) ? token : null;
 };
@@ -126,12 +132,24 @@ export const passwordResetToken = (cookie: string | null): string | null => {
 /** The account message for an owner status, in the request's language (`t`: `requestDictionary`). */
 export const accountMessage = (t: Dictionary, status: number, code?: string): string => {
   const messages = t.server.account;
-  if (code === "verification_required") return messages.verificationRequired;
-  if (code === "session_limit_reached") return messages.sessionLimit;
-  if (status === 401) return messages.wrongCredentials;
-  if (status === 429) return messages.tooManyAttempts;
-  if (status === 400) return messages.invalidInput;
-  if (status === 403) return messages.refused;
+  if (code === "verification_required") {
+    return messages.verificationRequired;
+  }
+  if (code === "session_limit_reached") {
+    return messages.sessionLimit;
+  }
+  if (status === 401) {
+    return messages.wrongCredentials;
+  }
+  if (status === 429) {
+    return messages.tooManyAttempts;
+  }
+  if (status === 400) {
+    return messages.invalidInput;
+  }
+  if (status === 403) {
+    return messages.refused;
+  }
   return messages.unavailable;
 };
 
@@ -152,8 +170,9 @@ export const registrationInput = (input: Record<string, unknown>, t: Dictionary 
     input.password.length < 12 ||
     input.password !== input.passwordConfirmation ||
     input.termsAccepted !== true
-  )
+  ) {
     throw new RequestError(400, t.server.account.invalidRegistration);
+  }
   return {
     displayName: `${input.firstName.trim()} ${input.lastName.trim()}`.trim(),
     email: input.email.trim().toLowerCase(),
@@ -187,11 +206,19 @@ export const readAccountState = async (
     undefined,
     options,
   );
-  if (response.status === 401) return { state: "anonymous", account: null };
-  if (response.status === 403) return { state: "enrollment", account: null };
-  if (!response.ok) throw new Error("Customer account unavailable");
+  if (response.status === 401) {
+    return { state: "anonymous", account: null };
+  }
+  if (response.status === 403) {
+    return { state: "enrollment", account: null };
+  }
+  if (!response.ok) {
+    throw new Error("Customer account unavailable");
+  }
   const value = (await response.json()) as { state?: string; account?: CustomerAccount };
-  if (value.state === "anonymous") return { state: "anonymous", account: null };
+  if (value.state === "anonymous") {
+    return { state: "anonymous", account: null };
+  }
   if (
     value.state !== "authenticated" ||
     !value.account?.email ||
@@ -199,8 +226,9 @@ export const readAccountState = async (
     !value.account.id ||
     !value.account.partyId ||
     !value.account.tenantId
-  )
+  ) {
     throw new Error("Customer account response is malformed");
+  }
   return {
     state: "authenticated",
     account: {
@@ -224,7 +252,9 @@ export const readAccount = async (
 export const requestPortal = async (): Promise<{ origin: string; cookie: string | null }> => {
   const requestHeaders = await headers();
   const host = requestHeaders.get("host");
-  if (!host) throw new Error("Storefront request host is missing");
+  if (!host) {
+    throw new Error("Storefront request host is missing");
+  }
   const protocol =
     host.startsWith("localhost:") || host.startsWith("127.0.0.1:") ? "http" : "https";
   return { origin: `${protocol}://${host}`, cookie: requestHeaders.get("cookie") };
@@ -245,7 +275,11 @@ export const requireCustomerAccount = async (
   const { origin, cookie } = await requestPortal();
   const current = await readAccountState(origin, cookie, options);
   // Signed in with an unfinished registration: the shop offers to finish it rather than a second sign-in.
-  if (current.state === "enrollment") redirect(await marketHref("/dokonceni-registrace"));
-  if (current.state === "anonymous") redirect(await marketHref("/prihlaseni"));
+  if (current.state === "enrollment") {
+    redirect(await marketHref("/dokonceni-registrace"));
+  }
+  if (current.state === "anonymous") {
+    redirect(await marketHref("/prihlaseni"));
+  }
   return current.account;
 };

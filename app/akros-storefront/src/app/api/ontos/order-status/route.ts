@@ -11,17 +11,19 @@ export async function POST(request: Request) {
   try {
     guard(request, t);
     const parsed = parseOrderStatusRequest(await jsonBody(request, t, lifetime));
-    if (!parsed)
+    if (!parsed) {
       return Response.json(
         { message: t.server.orderStatus.invalid },
         { status: 400, headers: noStore },
       );
+    }
     const status = await readOrderStatus(parsed, { operation: lifetime });
-    if (!status)
+    if (!status) {
       return Response.json(
         { message: t.server.orderStatus.notYet },
         { status: 404, headers: noStore },
       );
+    }
     return Response.json(status, { headers: noStore });
   } catch (e) {
     return problem(e, t.server.outage.orderStatus);

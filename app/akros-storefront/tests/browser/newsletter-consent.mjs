@@ -72,8 +72,9 @@ try {
   context = await browser.newContext({ viewport: { width: 1440, height: 1200 } });
   const page = await context.newPage();
   page.on("response", (response) => {
-    if (new URL(response.url()).pathname.startsWith("/api/ontos/"))
+    if (new URL(response.url()).pathname.startsWith("/api/ontos/")) {
       seen(response.request().method(), response);
+    }
   });
   page.setDefaultTimeout(120000);
   page.setDefaultNavigationTimeout(120000);
@@ -159,7 +160,9 @@ try {
   };
   // A previous CI run may already have granted consent. Explicitly withdraw before granting again.
   phase = "explicit UI grant";
-  if (before.decision === "GRANTED") await choose("WITHDRAWN");
+  if (before.decision === "GRANTED") {
+    await choose("WITHDRAWN");
+  }
   const { input: grant, committed: granted } = await choose("GRANTED");
   phase = "current replay and authority stripping";
   const replay = await api.post(url, { headers, data: grant });

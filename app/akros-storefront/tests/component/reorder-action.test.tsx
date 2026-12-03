@@ -58,8 +58,9 @@ describe("repeat order", () => {
       if (
         request.method !== "POST" ||
         new URL(request.url).pathname !== "/api/ontos/account/reorder"
-      )
+      ) {
         return new Response("Unknown endpoint", { status: 404 });
+      }
       return response.clone();
     });
     browserAt(network.origin);

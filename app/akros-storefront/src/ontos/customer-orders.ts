@@ -26,8 +26,9 @@ export async function readCustomerOrders(
     },
     options,
   )) as { orders?: CustomerOrder[]; totalOrders?: number };
-  if (!Array.isArray(body.orders) || !Number.isSafeInteger(body.totalOrders))
+  if (!Array.isArray(body.orders) || !Number.isSafeInteger(body.totalOrders)) {
     throw new Error("OntOS customer order response is malformed");
+  }
   for (const order of body.orders) {
     if (
       order.customerAccountId !== account.id ||
@@ -37,8 +38,9 @@ export async function readCustomerOrders(
       !Array.isArray(order.lines) ||
       !Number.isSafeInteger(order.totalMinor) ||
       !Number.isFinite(Date.parse(order.createdAt))
-    )
+    ) {
       throw new Error("OntOS customer order response is malformed");
+    }
   }
   return { orders: body.orders, total: body.totalOrders! };
 }

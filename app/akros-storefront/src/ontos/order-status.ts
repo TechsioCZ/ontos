@@ -21,11 +21,16 @@ const isStatus = (value: unknown): value is OntosOrderStatus =>
   typeof value === "string" && Object.hasOwn(orderStatusLabels, value);
 
 export function parseOrderStatusRequest(value: unknown): OrderStatusRequest | null {
-  if (!value || typeof value !== "object") return null;
-  const { orderId, clientRequestId } = value as Record<string, unknown>;
-  if (typeof orderId !== "string" || !/^[A-Za-z0-9-]{8,120}$/.test(orderId)) return null;
-  if (typeof clientRequestId !== "string" || !/^sf-[a-f0-9-]{36}$/.test(clientRequestId))
+  if (!value || typeof value !== "object") {
     return null;
+  }
+  const { orderId, clientRequestId } = value as Record<string, unknown>;
+  if (typeof orderId !== "string" || !/^[A-Za-z0-9-]{8,120}$/.test(orderId)) {
+    return null;
+  }
+  if (typeof clientRequestId !== "string" || !/^sf-[a-f0-9-]{36}$/.test(clientRequestId)) {
+    return null;
+  }
   return { orderId, clientRequestId };
 }
 
@@ -43,15 +48,18 @@ export async function readOrderStatus(
     options,
   )) as { orderStatus?: unknown };
   const value = body.orderStatus;
-  if (!value || typeof value !== "object") return null;
+  if (!value || typeof value !== "object") {
+    return null;
+  }
   const { id, number, status, updatedAt } = value as Record<string, unknown>;
   if (
     id !== request.orderId ||
     typeof number !== "string" ||
     !isStatus(status) ||
     typeof updatedAt !== "string"
-  )
+  ) {
     return null;
+  }
   return {
     id: request.orderId,
     number,

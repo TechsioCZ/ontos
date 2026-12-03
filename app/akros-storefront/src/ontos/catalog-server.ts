@@ -82,15 +82,20 @@ const catalogWork = async <A>(
         }),
       )
     : base;
-  if (pageRenders.has(base) || (options.operation === undefined && !standalone))
+  if (pageRenders.has(base) || (options.operation === undefined && !standalone)) {
     pageRenders.add(operation);
+  }
   try {
     return await Effect.runPromise(
       operation.run(Effect.tryPromise({ try: () => work(operation), catch: (cause) => cause })),
     );
   } finally {
-    if (operation !== base) operation.dispose();
-    if (standalone) base.dispose();
+    if (operation !== base) {
+      operation.dispose();
+    }
+    if (standalone) {
+      base.dispose();
+    }
   }
 };
 
@@ -165,7 +170,9 @@ const loadRevision = async (operation: Operation): Promise<number> => {
 const revisions = new WeakMap<Operation, Promise<number>>();
 const catalogRevision = (operation: Operation): Promise<number> => {
   const held = revisions.get(operation);
-  if (held !== undefined) return held;
+  if (held !== undefined) {
+    return held;
+  }
   const revision = freshRead(
     "catalog:revision",
     { ...REVISION_TIMING, waitMs: waitMsOf(operation) },
@@ -274,9 +281,13 @@ const loadCategoryPage =
 
 /** The root tree with one category's own content and its children's content. */
 const withCategoryContent = (tree: CatalogCategory[], content: CatalogCategory[]) => {
-  if (content.length === 0) return tree;
+  if (content.length === 0) {
+    return tree;
+  }
   const byId = new Map(tree.map((node) => [node.id, node]));
-  for (const node of content) byId.set(node.id, node);
+  for (const node of content) {
+    byId.set(node.id, node);
+  }
   return [...byId.values()];
 };
 const cachedCategoryPage = cache(
@@ -390,7 +401,9 @@ const shellSnapshots = new WeakMap<CatalogCategory[], CatalogSnapshot>();
 export async function getShellSnapshot(options: OperationOptions = {}): Promise<CatalogSnapshot> {
   const categories = await getCategoryTree("", options);
   const held = shellSnapshots.get(categories);
-  if (held !== undefined) return held;
+  if (held !== undefined) {
+    return held;
+  }
   const model = createCatalog({ products: [], homepageFeaturedProductIds: [] }, { categories });
   const snapshot: CatalogSnapshot = {
     catalog: { products: [], homepageFeaturedProductIds: [] },
@@ -429,7 +442,9 @@ const ownerQueries = ({ flag, ...query }: CatalogQuery): CatalogQuery[] =>
 
 const mergePages = (pages: ProductPage[]): ProductPage => {
   const [first, ...rest] = pages;
-  if (rest.length === 0) return first;
+  if (rest.length === 0) {
+    return first;
+  }
   const seen = new Set<string>();
   const products = pages
     .flatMap((page) => page.products)

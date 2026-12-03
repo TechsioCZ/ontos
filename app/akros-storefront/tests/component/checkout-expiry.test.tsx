@@ -95,12 +95,16 @@ beforeEach(async () => {
   );
   network = await serveHttp(async (request) => {
     const { pathname } = new URL(request.url);
-    if (pathname === "/api/ontos/account")
+    if (pathname === "/api/ontos/account") {
       return Response.json({ account: { email: "verified@example.test" } });
-    if (pathname === "/api/ontos/checkout") return shipping.serve();
-    if (pathname === "/api/ontos/cart")
+    }
+    if (pathname === "/api/ontos/checkout") {
+      return shipping.serve();
+    }
+    if (pathname === "/api/ontos/cart") {
       return Response.json({ canCheckout: true, priceChanged: false, issues: [] });
-    if (pathname === "/api/ontos/orders")
+    }
+    if (pathname === "/api/ontos/orders") {
       return Response.json({
         outcome: "PLACED",
         orderId: "order-1",
@@ -108,6 +112,7 @@ beforeEach(async () => {
         totalMinor: 13021,
         totalVatMinor: 21,
       });
+    }
     return (await navigated).clone();
   });
 });

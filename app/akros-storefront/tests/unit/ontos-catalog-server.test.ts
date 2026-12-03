@@ -168,7 +168,9 @@ async function renderConcurrentCatalog() {
     },
   });
   const output = bundle.outputFiles[0];
-  if (!output) throw new Error("Missing catalog RSC entry bundle");
+  if (!output) {
+    throw new Error("Missing catalog RSC entry bundle");
+  }
   const probe = await new Promise<unknown>((resolve, reject) => {
     const child = spawn(
       process.execPath,
@@ -186,7 +188,9 @@ async function renderConcurrentCatalog() {
       },
     );
     const { stdin, stdout, stderr: errors } = child;
-    if (!stdin || !stdout || !errors) throw new Error("RSC process pipes were not created");
+    if (!stdin || !stdout || !errors) {
+      throw new Error("RSC process pipes were not created");
+    }
     let stderr = "";
     let completed = false;
     let result: unknown;
@@ -202,9 +206,11 @@ async function renderConcurrentCatalog() {
       }
     });
     child.on("close", (code) => {
-      if (code !== 0 || !completed)
+      if (code !== 0 || !completed) {
         reject(new Error(`Catalog RSC render exited ${code}: ${stderr}`));
-      else resolve(result);
+      } else {
+        resolve(result);
+      }
     });
     stdin.end(output.text);
   });
@@ -258,8 +264,9 @@ beforeEach(async () => {
         expiresAt: Date.now() + 60_000,
       }),
     };
-    if (body.audience === "commerce-market-catalog")
+    if (body.audience === "commerce-market-catalog") {
       return Response.json(marketCatalog(), { headers });
+    }
     const catalog = body.query.view.storefrontCatalog;
     // The catalogue revision check (the company head only) is not a product/navigation read either.
     if (
@@ -280,7 +287,7 @@ beforeEach(async () => {
       Object.keys(catalog).sort().join(",") === "includeCategories,marketId,mode" &&
       catalog.mode === "categories" &&
       catalog.includeCategories === false
-    )
+    ) {
       return Response.json(
         {
           products: [],
@@ -292,9 +299,11 @@ beforeEach(async () => {
         },
         { headers },
       );
+    }
     calls.push([body.audience, body.readName, body.query]);
-    if (ownerUnavailable)
+    if (ownerUnavailable) {
       return Response.json({ code: "owner_unavailable" }, { status: 500, headers });
+    }
     return Response.json(answer(catalog), { headers });
   });
   browserAt(network.origin);
@@ -308,8 +317,9 @@ beforeEach(async () => {
 afterEach(async () => {
   try {
     await network.idle();
-    for (const call of calls)
+    for (const call of calls) {
       expect(call[2].view.storefrontCatalog.storefrontAppId).toBe(storefrontAppId);
+    }
   } finally {
     vi.useRealTimers();
     vi.unstubAllEnvs();
@@ -422,8 +432,9 @@ describe("OntOS catalog server reads", () => {
     requestMarket.id = undefined;
     await inRequest(() => server.readProducts({ slug: "cache-test", pageSize: 1 }, "full"));
     await inRequest(() => server.getCategoryTree());
-    for (const call of calls)
+    for (const call of calls) {
       expect((call[2] as Query).view.storefrontCatalog).not.toHaveProperty("marketId");
+    }
     await network.idle();
     expect(calls).toHaveLength(2);
   });

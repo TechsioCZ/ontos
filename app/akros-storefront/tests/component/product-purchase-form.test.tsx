@@ -960,8 +960,9 @@ beforeEach(async () => {
       variantReads += 1;
       return variantsAnswer(request);
     }
-    if (new URL(request.url).pathname !== "/api/ontos/cart" || request.method !== "POST")
+    if (new URL(request.url).pathname !== "/api/ontos/cart" || request.method !== "POST") {
       return new Response("Unknown endpoint", { status: 404 });
+    }
     return answer(request);
   });
   browserAt(network.origin);

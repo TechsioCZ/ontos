@@ -74,7 +74,9 @@ export default async function CategoryPage({ params, searchParams }: CategoryPag
     getCategoryListing({ ...listingQuery, page: requested }),
   ]);
   const category = getCategoryBySlug(slug);
-  if (!category) notFound();
+  if (!category) {
+    notFound();
+  }
   const description = categoryDescription(category.description);
   // The staff-edited page heading and long text; the name stays the navigation label.
   const heading = category.heading?.trim() || category.name;
@@ -91,8 +93,9 @@ export default async function CategoryPage({ params, searchParams }: CategoryPag
     );
   let listing = firstListing;
   const lastPage = Math.max(1, Math.ceil(listing.total / productsPerPage));
-  if (requested > lastPage && listing.total > 0)
+  if (requested > lastPage && listing.total > 0) {
     listing = await getCategoryListing({ ...listingQuery, page: lastPage });
+  }
   const { products, total: itemCount } = listing;
   const currentPage = Math.min(requested, lastPage);
   const excludedIds = new Set(products.map((product) => product.id));

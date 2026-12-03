@@ -17,10 +17,14 @@ export default async function OrderDetailPage({
 }) {
   const account = await requireCustomerAccount();
   const { order: id } = await searchParams;
-  if (!id) notFound();
+  if (!id) {
+    notFound();
+  }
   const { orders } = await readCustomerOrders(account, id);
   const order = orders[0];
-  if (!order) notFound();
+  if (!order) {
+    notFound();
+  }
   return (
     <AccountShell
       active="orders"

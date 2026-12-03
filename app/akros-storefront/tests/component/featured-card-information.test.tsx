@@ -90,7 +90,9 @@ describe("Featured card information", () => {
   it("communicates multiple variants on every featured group", () => {
     const cards = renderFeatured();
 
-    for (const card of cards) expect(within(card).getByText("Více variant")).toBeDefined();
+    for (const card of cards) {
+      expect(within(card).getByText("Více variant")).toBeDefined();
+    }
     expect(screen.getAllByText("Více variant")).toHaveLength(products.length);
   });
 });

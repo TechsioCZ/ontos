@@ -90,12 +90,16 @@ beforeEach(async () => {
     } else {
       expect(body.audience).toBe("merchandise");
       const query = body.query.view?.storefrontCatalog;
-      if (!query) throw new Error("Missing storefront catalog query");
-      if (query.mode === "categories") result = { categories: fixtureCategories };
-      else if (query.includeCategoryContent)
+      if (!query) {
+        throw new Error("Missing storefront catalog query");
+      }
+      if (query.mode === "categories") {
+        result = { categories: fixtureCategories };
+      } else if (query.includeCategoryContent) {
         result = { ...listingPage(100), categories: fixtureCategories };
-      else if (query.featured) result = { ...listingPage(0), products: [] };
-      else {
+      } else if (query.featured) {
+        result = { ...listingPage(0), products: [] };
+      } else {
         listingQueries.push(query);
         result = answerListing(query);
       }
@@ -144,7 +148,9 @@ async function renderPage(page: () => Promise<ReactNode>) {
     );
     await stream.allReady;
     const html = await new Response(stream).text();
-    if (errors.length) throw new AggregateError(errors, "Catalog server render failed");
+    if (errors.length) {
+      throw new AggregateError(errors, "Catalog server render failed");
+    }
     await network.idle();
     const browser = new Window();
     browsers.push(browser);

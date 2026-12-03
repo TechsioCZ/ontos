@@ -11,7 +11,9 @@ export async function CategoryBranch({
   activeSlug?: string;
   children: ReactNode;
 }) {
-  if (!activeSlug) return children;
+  if (!activeSlug) {
+    return children;
+  }
   return (
     <CatalogBranchProvider categories={await getCategoryBranch(activeSlug)}>
       {children}

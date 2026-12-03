@@ -28,15 +28,21 @@ export function CustomerNewsletterConsentForm() {
         return result.consent;
       })
       .then((current) => {
-        if (!signal?.aborted) setConsent(current);
+        if (!signal?.aborted) {
+          setConsent(current);
+        }
       })
       .catch((cause) => {
-        if (signal?.aborted) return;
+        if (signal?.aborted) {
+          return;
+        }
         setConsent(null);
         setError(isError(cause) ? cause.message : copy.unavailable);
       })
       .finally(() => {
-        if (!signal?.aborted) setPending(false);
+        if (!signal?.aborted) {
+          setPending(false);
+        }
       });
   }
   useEffect(() => {
@@ -45,7 +51,9 @@ export function CustomerNewsletterConsentForm() {
     return () => controller.abort();
   }, []);
   async function choose(subscribed: boolean) {
-    if (!consent || pending) return;
+    if (!consent || pending) {
+      return;
+    }
     const fields = {
       decision: subscribed ? "GRANTED" : "WITHDRAWN",
       noticeAcknowledged: subscribed,
@@ -53,8 +61,9 @@ export function CustomerNewsletterConsentForm() {
       expectedRevision: consent.revision,
     };
     const identity = JSON.stringify(fields);
-    if (request.current?.identity !== identity)
+    if (request.current?.identity !== identity) {
       request.current = { identity, requestId: crypto.randomUUID() };
+    }
     setPending(true);
     setSaved(false);
     setError("");

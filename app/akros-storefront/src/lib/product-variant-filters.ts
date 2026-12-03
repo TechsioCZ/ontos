@@ -50,11 +50,15 @@ function makeFilter(
   variants: readonly FilterVariant[],
   values: (number | null)[],
 ): VariantRangeFilter | null {
-  if (values.some((value) => value === null || !Number.isFinite(value) || value <= 0)) return null;
+  if (values.some((value) => value === null || !Number.isFinite(value) || value <= 0)) {
+    return null;
+  }
   const numbers = values.filter((value): value is number => value !== null);
   const minimum = Math.min(...numbers);
   const maximum = Math.max(...numbers);
-  if (minimum >= maximum) return null;
+  if (minimum >= maximum) {
+    return null;
+  }
   const precision = Math.max(...numbers.map((value) => (String(value).split(".")[1] ?? "").length));
   return {
     id,
@@ -70,7 +74,9 @@ export function getVariantRangeFilters(
   product: Pick<CatalogProduct, "name">,
   variants: readonly FilterVariant[],
 ): VariantRangeFilter[] {
-  if (variants.length < 2) return [];
+  if (variants.length < 2) {
+    return [];
+  }
   const name = normalize(product.name);
   let dimensions: { id: string; dimension: VariantDimension; label: string; aliases: string[] }[] =
     [];
@@ -135,7 +141,9 @@ export function getVariantRangeFilters(
         );
         // The parameter staff edit in OntOS wins over the label; another unit must not silently become a filter.
         if (explicit) {
-          if (explicit.unit && normalize(explicit.unit) !== "mm") return null;
+          if (explicit.unit && normalize(explicit.unit) !== "mm") {
+            return null;
+          }
           return numberFromText(explicit.value);
         }
         return parsedValue;
@@ -147,7 +155,9 @@ export function getVariantRangeFilters(
   // Outside known families, use only explicit, fully populated, human-readable dimensions.
   return variants[0].parameters.flatMap((parameter) => {
     const key = normalize(parameter.label);
-    if (!parameterLabels.has(key)) return [];
+    if (!parameterLabels.has(key)) {
+      return [];
+    }
     const values = variants.map((variant) => {
       const source = variant.parameters.find(
         (item) => normalize(item.label) === key && item.unit === parameter.unit,

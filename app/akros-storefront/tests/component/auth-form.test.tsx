@@ -36,13 +36,18 @@ beforeEach(async () => {
   refreshArrived = Promise.withResolvers<void>();
   network = await serveHttp((request) => {
     if (request.method === "GET" && new URL(request.url).pathname === "/dokonceni-registrace") {
-      if (isRefresh(request)) refreshArrived.resolve();
+      if (isRefresh(request)) {
+        refreshArrived.resolve();
+      }
       return admissionReply.clone();
     }
-    if (request.method !== "POST" || new URL(request.url).pathname !== "/api/ontos/account")
+    if (request.method !== "POST" || new URL(request.url).pathname !== "/api/ontos/account") {
       return new Response("Unknown endpoint", { status: 404 });
+    }
     const response = responses.shift();
-    if (!response) throw new Error("Unexpected account request");
+    if (!response) {
+      throw new Error("Unexpected account request");
+    }
     arrived.resolve();
     return response;
   });
@@ -59,7 +64,9 @@ afterEach(async () => {
 });
 function requestAt(index: number) {
   const request = network.requests[index];
-  if (!request) throw new Error(`Missing account request ${index}`);
+  if (!request) {
+    throw new Error(`Missing account request ${index}`);
+  }
   return request;
 }
 function fill(id: string, value: string) {
@@ -67,12 +74,16 @@ function fill(id: string, value: string) {
 }
 function input(id: string) {
   const element = document.querySelector<HTMLInputElement>(`input[id="${id}"]`);
-  if (!element) throw new Error(`Missing input ${id}`);
+  if (!element) {
+    throw new Error(`Missing input ${id}`);
+  }
   return element;
 }
 function submit(id: string) {
   const form = input(id).form;
-  if (!form) throw new Error(`Missing form for ${id}`);
+  if (!form) {
+    throw new Error(`Missing form for ${id}`);
+  }
   fireEvent.submit(form);
 }
 function login() {
@@ -89,8 +100,9 @@ async function register(confirmation = "real-long-password") {
     "register-phone": "+420777123456",
     "register-password": "real-long-password",
     "register-password-confirm": confirmation,
-  }))
+  })) {
     fill(id, value);
+  }
   await userEvent.click(screen.getByRole("checkbox", { name: /Souhlasím/ }));
   submit("register-password");
 }
@@ -142,7 +154,9 @@ describe("real customer forms", () => {
     expect(destinationRequests).toHaveLength(2);
     expect(destinationRequests.filter(isRefresh)).toHaveLength(1);
     expect(destinationRequests.filter((request) => !isRefresh(request))).toHaveLength(1);
-    for (const request of destinationRequests) expect(request.headers.get("rsc")).toBe("1");
+    for (const request of destinationRequests) {
+      expect(request.headers.get("rsc")).toBe("1");
+    }
     expect(localStorage.length).toBe(0);
   });
   it("rejects mismatched passwords without submitting credentials", async () => {

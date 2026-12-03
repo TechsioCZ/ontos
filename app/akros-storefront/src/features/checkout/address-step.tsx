@@ -56,11 +56,15 @@ export function AddressStep() {
       noValidate
       onSubmit={(event) => {
         event.preventDefault();
-        if (blocked) return;
+        if (blocked) {
+          return;
+        }
         setAttempted(true);
         const invalid = validateAddresses(draft, checkout.validation);
         if (Object.keys(invalid).length) {
-          if (Object.keys(invalid).some((key) => !key.startsWith("delivery."))) setEditing(true);
+          if (Object.keys(invalid).some((key) => !key.startsWith("delivery."))) {
+            setEditing(true);
+          }
           focusError();
           return;
         }

@@ -38,7 +38,9 @@ beforeEach(async () => {
         : Response.json(gatewayContext);
     }
     const answer = answers.shift();
-    if (!answer) throw new Error(`Unexpected owner request: ${request.method} ${path}`);
+    if (!answer) {
+      throw new Error(`Unexpected owner request: ${request.method} ${path}`);
+    }
     return answer();
   });
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
@@ -117,7 +119,9 @@ async function serveBrokenShell(failures: number) {
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
-  if (address === null || typeof address === "string") throw new Error("Missing HTTP address");
+  if (address === null || typeof address === "string") {
+    throw new Error("Missing HTTP address");
+  }
   return {
     origin: `http://127.0.0.1:${address.port}`,
     paths,

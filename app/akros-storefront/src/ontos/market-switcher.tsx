@@ -10,7 +10,9 @@ import { marketLabel } from "./market-pages";
 export function MarketSwitcher() {
   const market = useMarket();
   const dictionary = useDictionary();
-  if (!market || market.live.length < 2) return null;
+  if (!market || market.live.length < 2) {
+    return null;
+  }
   return (
     <nav
       aria-label={dictionary.market.switcherLabel}

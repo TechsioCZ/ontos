@@ -89,14 +89,18 @@ const ownerWork = <A, E>(
         const standalone = options.operation === undefined && !hasRenderLifetime();
         const base =
           options.operation ?? (standalone ? yield* createOperation() : renderOperation());
-        if (standalone) yield* Effect.addFinalizer(() => Effect.sync(base.dispose));
+        if (standalone) {
+          yield* Effect.addFinalizer(() => Effect.sync(base.dispose));
+        }
         const operation = options.signal
           ? yield* createOperation({
               signal: AbortSignal.any([base.signal, options.signal]),
               parent: base,
             })
           : base;
-        if (operation !== base) yield* Effect.addFinalizer(() => Effect.sync(operation.dispose));
+        if (operation !== base) {
+          yield* Effect.addFinalizer(() => Effect.sync(operation.dispose));
+        }
         yield* admission.acquire(operation);
         yield* workPool.acquire(operation);
         return yield* operation.run(work(operation));
@@ -143,7 +147,7 @@ const credentialRequest = Effect.fn("akros.credentialRequest")(function* credent
   operation: Operation,
 ) {
   const config = getConfig();
-  if (config.apiKey === undefined)
+  if (config.apiKey === undefined) {
     return yield* Effect.fail(
       new OntosError(
         "ONTOS_AKROS_STOREFRONT_API_KEY is not configured",
@@ -151,6 +155,7 @@ const credentialRequest = Effect.fn("akros.credentialRequest")(function* credent
         "storefront_not_configured",
       ),
     );
+  }
   return yield* reach(
     `${config.shellUrl}${path}`,
     {
@@ -184,8 +189,9 @@ const parseContext = (body: unknown): GatewayContext => {
     !("expiresAt" in body) ||
     typeof body.expiresAt !== "number" ||
     !Number.isSafeInteger(body.expiresAt)
-  )
+  ) {
     throw new OntosError("Gateway context response is malformed", 502, "gateway_context_malformed");
+  }
   return {
     apiBaseUrl: body.apiBaseUrl,
     compositionRevision: body.compositionRevision,
@@ -218,7 +224,9 @@ const parseResponse = Effect.fn("akros.parseResponse")(function* parseResponse(
     try: (): unknown => JSON.parse(new TextDecoder().decode(bytes)),
     catch: (cause) => cause,
   }).pipe(Effect.catch((error) => (response.ok ? Effect.fail(error) : Effect.succeed(undefined))));
-  if (!response.ok) return yield* Effect.fail(failure(response, body, path));
+  if (!response.ok) {
+    return yield* Effect.fail(failure(response, body, path));
+  }
   return body;
 });
 const mintContext = Effect.fn("akros.mintContext")(function* mintContext(
@@ -234,8 +242,9 @@ const mintContext = Effect.fn("akros.mintContext")(function* mintContext(
   return yield* Effect.try({ try: () => parseContext(body), catch: (cause) => cause });
 });
 const segment = (value: string): string => {
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(value))
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(value)) {
     throw new Error(`Invalid path segment ${value}`);
+  }
   return encodeURIComponent(value);
 };
 const retryRead = <A, E>(
@@ -280,7 +289,7 @@ export const readRecords = (
         // Drain/validate the bounded body even if the assertion header is absent or malformed.
         const body = yield* parseResponse(response, path, operation);
         const encoded = response.headers.get("x-ontos-gateway-context");
-        if (encoded === null)
+        if (encoded === null) {
           return yield* Effect.fail(
             new OntosError(
               "Gateway read response has no assertion",
@@ -288,6 +297,7 @@ export const readRecords = (
               "gateway_context_malformed",
             ),
           );
+        }
         yield* Effect.try({
           try: () => parseContext(JSON.parse(encoded)),
           catch: () =>
@@ -323,7 +333,9 @@ export const ownerRequest = (
   init: RequestInit,
   options: OwnerRequestOptions = {},
 ): Promise<Response> => {
-  if (!path.startsWith("/api/") || path.includes("..")) throw new Error("Invalid owner path");
+  if (!path.startsWith("/api/") || path.includes("..")) {
+    throw new Error("Invalid owner path");
+  }
   const signal =
     init.signal && options.signal
       ? AbortSignal.any([init.signal, options.signal])
@@ -365,8 +377,9 @@ export const ownerRequest = (
         safeAccountRead(path, init) &&
         Schema.is(Schema.Json)(body) &&
         recoverableReadAdmission(response.status, body)
-      )
+      ) {
         return yield* Effect.fail(failure(response, body, path));
+      }
       return new Response([204, 205, 304].includes(response.status) ? null : bytes, {
         status: response.status,
         statusText: response.statusText,

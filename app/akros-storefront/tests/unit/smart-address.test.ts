@@ -69,8 +69,9 @@ describe("Smart Suggest public v1 integration", () => {
     });
     await new Promise<void>((resolve) => redirected.listen(0, "127.0.0.1", resolve));
     const redirectedAddress = redirected.address();
-    if (!redirectedAddress || typeof redirectedAddress === "string")
+    if (!redirectedAddress || typeof redirectedAddress === "string") {
       throw new Error("Missing redirect HTTP address");
+    }
     const redirectedOrigin = `http://127.0.0.1:${redirectedAddress.port}`;
     const network = createServer((request, response) => {
       const url = new URL(request.url ?? "", "http://localhost");
@@ -96,7 +97,9 @@ describe("Smart Suggest public v1 integration", () => {
     });
     await new Promise<void>((resolve) => network.listen(0, "127.0.0.1", resolve));
     const address = network.address();
-    if (!address || typeof address === "string") throw new Error("Missing HTTP address");
+    if (!address || typeof address === "string") {
+      throw new Error("Missing HTTP address");
+    }
     const origin = `http://127.0.0.1:${address.port}`;
     const previousUrl = window.location.href;
     browserAt(origin);

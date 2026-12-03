@@ -23,16 +23,18 @@ describe("password change frontend", () => {
       if (
         new URL(request.url).pathname !== "/api/ontos/account/password" ||
         request.method !== "POST"
-      )
+      ) {
         return new Response("Unknown endpoint", { status: 404 });
+      }
       const payload: unknown = await request.json();
       if (
         typeof payload === "object" &&
         payload !== null &&
         "currentPassword" in payload &&
         payload.currentPassword === "wrong"
-      )
+      ) {
         return Response.json({ message: "Současné heslo nesouhlasí." }, { status: 400 });
+      }
       return Response.json({ outcome: "PASSWORD_CHANGED" });
     });
     browserAt(network.origin);

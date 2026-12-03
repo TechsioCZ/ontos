@@ -85,7 +85,9 @@ afterEach(async () => {
 
 function input(id: string) {
   const element = document.querySelector<HTMLInputElement>(`input[id="${id}"]`);
-  if (!element) throw new Error(`Missing input: ${id}`);
+  if (!element) {
+    throw new Error(`Missing input: ${id}`);
+  }
   return element;
 }
 
@@ -95,7 +97,9 @@ function fill(id: string, value: string) {
 
 function submit(id: string) {
   const form = input(id).form;
-  if (!form) throw new Error(`Missing form for: ${id}`);
+  if (!form) {
+    throw new Error(`Missing form for: ${id}`);
+  }
   fireEvent.submit(form);
 }
 
@@ -113,7 +117,9 @@ function ownerRequests() {
 
 function requestAt(requests: Request[], index: number) {
   const request = requests[index];
-  if (!request) throw new Error(`Missing request ${index}`);
+  if (!request) {
+    throw new Error(`Missing request ${index}`);
+  }
   return request;
 }
 

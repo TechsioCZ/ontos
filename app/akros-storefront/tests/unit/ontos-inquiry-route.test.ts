@@ -221,18 +221,22 @@ describe("persisted storefront inquiries", () => {
     // Model the two owner boundaries separately: Action keys cannot replay a commit, but the
     // Work Tasks owner returns the existing task for the same request id and customer fields.
     answerAction = (payload, key) => {
-      if (committedKeys.has(key))
+      if (committedKeys.has(key)) {
         return Response.json({ code: "action_already_committed" }, { status: 409 });
+      }
       const submission = parseInquirySubmission(
         payload !== null && typeof payload === "object" && "storefrontInquiry" in payload
           ? payload.storefrontInquiry
           : null,
       );
-      if (submission === null) throw new Error("Invalid inquiry reached the owner");
+      if (submission === null) {
+        throw new Error("Invalid inquiry reached the owner");
+      }
       const existing = tasks.get(submission.requestId);
       if (existing !== undefined) {
-        if (JSON.stringify(existing.submission) !== JSON.stringify(submission))
+        if (JSON.stringify(existing.submission) !== JSON.stringify(submission)) {
           return Response.json({ code: "work_lifecycle_conflict" }, { status: 409 });
+        }
         committedKeys.add(key);
         return Response.json(existing.receipt);
       }

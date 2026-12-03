@@ -76,7 +76,9 @@ export function MiniCart() {
 
   useEffect(
     () => () => {
-      if (closeTimer.current !== null) clearTimeout(closeTimer.current);
+      if (closeTimer.current !== null) {
+        clearTimeout(closeTimer.current);
+      }
     },
     [],
   );
@@ -90,7 +92,9 @@ export function MiniCart() {
       gutter={17}
       ids={{ trigger: `${id}-trigger`, content: `${id}-content` }}
       onEscapeKeyDown={() => {
-        if (contentRef.current?.contains(document.activeElement)) triggerRef.current?.focus();
+        if (contentRef.current?.contains(document.activeElement)) {
+          triggerRef.current?.focus();
+        }
       }}
       onOpenChange={({ open: nextOpen }) => {
         cancelClose();
@@ -113,14 +117,20 @@ export function MiniCart() {
           href="/kosik"
           id={`${id}-trigger`}
           onBlur={(event) => {
-            if (!contentRef.current?.contains(event.relatedTarget)) closePreview();
+            if (!contentRef.current?.contains(event.relatedTarget)) {
+              closePreview();
+            }
           }}
           onClick={closePreview}
           onFocus={(event) => {
-            if (event.currentTarget.matches(":focus-visible")) openPreview();
+            if (event.currentTarget.matches(":focus-visible")) {
+              openPreview();
+            }
           }}
           onPointerEnter={(event) => {
-            if (event.pointerType !== "touch") openPreview();
+            if (event.pointerType !== "touch") {
+              openPreview();
+            }
           }}
           onPointerLeave={scheduleClose}
           ref={triggerRef}
@@ -152,8 +162,9 @@ export function MiniCart() {
             if (
               !event.currentTarget.contains(event.relatedTarget) &&
               !triggerRef.current?.contains(event.relatedTarget)
-            )
+            ) {
               closePreview();
+            }
           }}
           onFocus={cancelClose}
           onPointerEnter={cancelClose}

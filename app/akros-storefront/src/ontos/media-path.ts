@@ -12,7 +12,8 @@ export const isImagePlaceholder = (src: string | undefined): boolean =>
 /** Storefront address of an uploaded product photo; undefined for any other image reference. */
 export const productMediaPath = (productId: string, reference: string): string | undefined => {
   const assetId = MEDIA_REFERENCE.exec(reference)?.[1];
-  if (assetId === undefined || !ASSET_ID.test(assetId) || !PRODUCT_ID.test(productId))
+  if (assetId === undefined || !ASSET_ID.test(assetId) || !PRODUCT_ID.test(productId)) {
     return undefined;
+  }
   return `/obrazky/${encodeURIComponent(productId)}/${assetId}`;
 };

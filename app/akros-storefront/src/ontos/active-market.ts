@@ -26,7 +26,9 @@ import { localizeHref, MARKET_LOCALE_HEADER, STORE_PATH_HEADER } from "./market-
 const marketReads = new WeakMap<Operation, MarketReadOperation>();
 export const marketReadsFor = (operation: Operation): MarketReadOperation => {
   const held = marketReads.get(operation);
-  if (held) return held;
+  if (held) {
+    return held;
+  }
   const reads = createMarketReadOperation({ operation });
   marketReads.set(operation, reads);
   return reads;
@@ -47,9 +49,13 @@ export async function getActiveMarket(
     (await headers()).get(MARKET_LOCALE_HEADER) ?? "",
     operation,
   );
-  if (resolution.kind === "live") return resolution.market;
+  if (resolution.kind === "live") {
+    return resolution.market;
+  }
   const t = localeDictionary((await headers()).get(MARKET_LOCALE_HEADER));
-  if (resolution.kind === "unknown") throw new RequestError(404, t.server.market.unknown);
+  if (resolution.kind === "unknown") {
+    throw new RequestError(404, t.server.market.unknown);
+  }
   throw new RequestError(409, t.server.market.unavailable);
 }
 

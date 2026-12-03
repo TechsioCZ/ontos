@@ -8,7 +8,9 @@ export function ProductDocuments({
   documents: CatalogDocument[];
   title: string;
 }) {
-  if (!documents.length) return null;
+  if (!documents.length) {
+    return null;
+  }
   return (
     <section className="sf-product-detail__documents" aria-labelledby="product-documents-title">
       <h3 id="product-documents-title">{title}</h3>

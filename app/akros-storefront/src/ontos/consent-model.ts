@@ -17,7 +17,9 @@ const version = (input: unknown): input is string =>
 const revision = (input: unknown): input is number =>
   typeof input === "number" && Number.isSafeInteger(input) && input >= 0;
 export const isCustomerNewsletterConsent = (input: unknown): input is CustomerNewsletterConsent => {
-  if (!record(input) || !record(input.notice)) return false;
+  if (!record(input) || !record(input.notice)) {
+    return false;
+  }
   return (
     ["ABSENT", "GRANTED", "WITHDRAWN"].includes(String(input.decision)) &&
     revision(input.revision) &&
@@ -37,8 +39,9 @@ export const customerConsentInput = (input: unknown) => {
     !uuid(input.requestId) ||
     !version(input.noticeVersionId) ||
     !revision(input.expectedRevision)
-  )
+  ) {
     return null;
+  }
   // Identity and scope always come from the admitted customer, never the browser.
   return {
     decision: input.decision,

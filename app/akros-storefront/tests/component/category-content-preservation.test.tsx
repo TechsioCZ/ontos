@@ -95,8 +95,9 @@ async function renderCategory(compact: boolean) {
   };
   const network = await serveHttp(async (incoming) => {
     const body = await incoming.json();
-    if (body.audience === "commerce-market-catalog")
+    if (body.audience === "commerce-market-catalog") {
       return Response.json({ markets: [], associations: [] }, { headers });
+    }
     const query = body.query.view.storefrontCatalog;
     return Response.json(
       {
@@ -181,7 +182,9 @@ async function renderCategory(compact: boolean) {
       );
       await stream.allReady;
       const html = await new Response(stream).text();
-      if (errors.length) throw new AggregateError(errors, "Category server render failed");
+      if (errors.length) {
+        throw new AggregateError(errors, "Category server render failed");
+      }
       const document = new browser.DOMParser().parseFromString(html, "text/html");
       await network.idle();
       const queries = await Promise.all(

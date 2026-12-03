@@ -136,8 +136,9 @@ describe("CartProvider", () => {
 let network: Awaited<ReturnType<typeof serveHttp>>;
 beforeEach(async () => {
   network = await serveHttp(async (request) => {
-    if (new URL(request.url).pathname !== "/api/ontos/cart" || request.method !== "POST")
+    if (new URL(request.url).pathname !== "/api/ontos/cart" || request.method !== "POST") {
       return new Response("Unknown endpoint", { status: 404 });
+    }
     const { cart } = await request.json();
     const blocked = cart.lines.some(
       (line: { quantity: number; stockCount: number }) => line.quantity > line.stockCount,

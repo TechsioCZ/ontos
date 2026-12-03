@@ -112,7 +112,9 @@ beforeEach(async () => {
     if (audience === "commerce-market-catalog") {
       return Response.json({ markets: [], associations: [] }, { headers });
     }
-    if (audience !== "merchandise") return new Response("Unexpected audience", { status: 400 });
+    if (audience !== "merchandise") {
+      return new Response("Unexpected audience", { status: 400 });
+    }
     const catalog = Schema.decodeUnknownSync(catalogRead)(query).view.storefrontCatalog;
     const selected =
       catalog.mode === "categories" || catalog.featured
@@ -192,11 +194,15 @@ const renderPage = async (
       await stream.allReady;
       return await new Response(stream).text();
     });
-    if (errors.length) throw new AggregateError(errors, "Product server render failed");
+    if (errors.length) {
+      throw new AggregateError(errors, "Product server render failed");
+    }
     browser = new Window({ url: `${network.origin}/cs${pathname}` });
     const document = new browser.DOMParser().parseFromString(html, "text/html");
     const container: unknown = document.body;
-    if (!isRenderedElement(container)) throw new Error("Server HTML has no body element");
+    if (!isRenderedElement(container)) {
+      throw new Error("Server HTML has no body element");
+    }
     screen = within(container);
     return { container };
   } finally {

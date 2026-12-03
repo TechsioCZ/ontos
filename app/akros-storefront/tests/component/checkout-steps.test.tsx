@@ -24,16 +24,19 @@ beforeEach(async () => {
   sessionStorage.clear();
   network = await serveHttp((request) => {
     const { pathname } = new URL(request.url);
-    if (request.method === "GET" && pathname === "/api/ontos/checkout")
+    if (request.method === "GET" && pathname === "/api/ontos/checkout") {
       return Response.json({
         shippingMethods: [{ id: "PPL", title: "Owner shipping", priceMinor: 12900 }],
       });
-    if (request.method === "GET" && pathname === "/api/ontos/account")
+    }
+    if (request.method === "GET" && pathname === "/api/ontos/account") {
       return Response.json({ account: null });
-    if (request.method === "GET" && pathname === "/kosik/dodaci-udaje")
+    }
+    if (request.method === "GET" && pathname === "/kosik/dodaci-udaje") {
       return new Response("<!doctype html><title>Dodací údaje</title>", {
         headers: { "content-type": "text/html" },
       });
+    }
     return new Response("Unknown endpoint", { status: 404 });
   });
   browserAt(`${network.origin}/kosik/doprava-platba`);

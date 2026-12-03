@@ -10,10 +10,12 @@ import type { CheckoutTotals } from "@/features/checkout/checkout-state";
 export function useServerTotals(local: CheckoutTotals): { totals: CheckoutTotals; note: string } {
   const cs = useDictionary();
   const quote = useCartQuote();
-  if (!quote?.enabled) return { totals: local, note: "" };
+  if (!quote?.enabled) {
+    return { totals: local, note: "" };
+  }
   const server = quote.status === "ready" && quote.quote?.canCheckout ? quote.quote.totals : null;
   const pending = { ...local, net: null, vat: null };
-  if (!server)
+  if (!server) {
     return {
       totals: pending,
       note:
@@ -21,12 +23,14 @@ export function useServerTotals(local: CheckoutTotals): { totals: CheckoutTotals
           ? cs.checkout.totalsNote.checking
           : cs.checkout.totalsNote.pending,
     };
+  }
   // Goods-only totals while no supported shipping method is chosen yet.
-  if (local.shipping !== null && server.shippingMinor === null)
+  if (local.shipping !== null && server.shippingMinor === null) {
     return {
       totals: pending,
       note: cs.checkout.totalsNote.deliveryUnconfirmed,
     };
+  }
   return {
     totals: {
       ...local,

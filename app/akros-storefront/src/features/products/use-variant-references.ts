@@ -28,15 +28,18 @@ export function useVariantReferences(storageKey: string) {
   const subscribe = useCallback(
     (callback: () => void) => {
       const onStorage = (event: StorageEvent) => {
-        if (event.key === storageKey || event.key === null) callback();
+        if (event.key === storageKey || event.key === null) {
+          callback();
+        }
       };
       const onChange = (event: Event) => {
         if (
           CustomEvent.prototype.isPrototypeOf(event) &&
           "detail" in event &&
           event.detail === storageKey
-        )
+        ) {
           callback();
+        }
       };
       window.addEventListener("storage", onStorage);
       window.addEventListener(changedEvent, onChange);

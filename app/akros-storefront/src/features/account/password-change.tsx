@@ -35,7 +35,9 @@ export async function requestPasswordChange(request: PasswordChangeRequest): Pro
     headers: { "content-type": "application/json" },
     method: "POST",
   });
-  if (response.ok) return;
+  if (response.ok) {
+    return;
+  }
   const result = (await response.json().catch(() => ({}))) as { message?: unknown };
   throw new PasswordChangeRefused(typeof result.message === "string" ? result.message : "");
 }
@@ -61,15 +63,18 @@ export function PasswordChange({ changePassword }: { changePassword: ChangePassw
         : ""
     : "";
   async function submit() {
-    if (busy.current) return;
+    if (busy.current) {
+      return;
+    }
     setAttempted(true);
     setMessage("");
     if (!currentPassword || !password.trim() || !confirmation || password !== confirmation) {
       const origin = document.activeElement;
       requestAnimationFrame(() => {
         // A later pointer/keyboard action takes precedence over automatic error focus.
-        if (document.activeElement === origin)
+        if (document.activeElement === origin) {
           root.current?.querySelector<HTMLInputElement>('[aria-invalid="true"]')?.focus();
+        }
       });
       return;
     }

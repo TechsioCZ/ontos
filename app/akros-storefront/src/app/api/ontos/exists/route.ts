@@ -4,14 +4,17 @@ import { getCatalog, getCatalogPage } from "@/ontos/catalog-server";
 /** The same reads the pages make (shared, 15 s): does this product or category exist and sell? */
 const exists = async (path: string): Promise<boolean> => {
   const [, kind, raw] = /^\/(produkt|kategorie)\/([^/]+)\/?$/u.exec(path) ?? [];
-  if (kind === undefined || raw === undefined) return true;
+  if (kind === undefined || raw === undefined) {
+    return true;
+  }
   const id = decodeURIComponent(raw);
-  if (kind === "produkt")
+  if (kind === "produkt") {
     return (
       (await getCatalogPage({ slug: id, pageSize: 1 }, { fields: "full" })).model.getProductBySlug(
         id,
       ) !== undefined
     );
+  }
   return (await getCatalog(id)).getCategoryBySlug(id) !== undefined;
 };
 

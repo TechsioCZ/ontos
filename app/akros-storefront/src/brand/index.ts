@@ -13,10 +13,11 @@ const isBrandId = (value: string): value is BrandId =>
 /** The brand of this instance; unset means AKROS, an unknown value fails loudly instead of falling back. */
 export function getBrand(): Brand {
   const configured = process.env.STOREFRONT_BRAND?.trim() || "akros";
-  if (!isBrandId(configured))
+  if (!isBrandId(configured)) {
     throw new Error(
       `STOREFRONT_BRAND=${JSON.stringify(configured)} is not a storefront brand (${BRAND_IDS.join(", ")})`,
     );
+  }
   return brands[configured];
 }
 

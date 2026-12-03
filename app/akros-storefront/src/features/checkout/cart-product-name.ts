@@ -1,6 +1,8 @@
 /** Catalogue headings arrive in capitals; checkout uses sentence case from the design. */
 export function formatCartProductName(name: string): string {
-  if (name !== name.toLocaleUpperCase("cs-CZ")) return name;
+  if (name !== name.toLocaleUpperCase("cs-CZ")) {
+    return name;
+  }
 
   const readable = name
     .toLocaleLowerCase("cs-CZ")

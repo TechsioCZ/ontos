@@ -12,8 +12,10 @@ import { CartWeight } from "./cart-weight";
 export function CartContent() {
   const cs = useDictionary();
   const { cart, ready } = useCart();
-  if (!ready) return <output>{cs.cart.loading}</output>;
-  if (!cart.lines.length)
+  if (!ready) {
+    return <output>{cs.cart.loading}</output>;
+  }
+  if (!cart.lines.length) {
     return (
       <section className="grid justify-items-center gap-6 rounded-sm bg-(--color-base) px-6 py-12 text-center">
         <h1 className="text-lg font-medium">{cs.cart.title}</h1>
@@ -28,6 +30,7 @@ export function CartContent() {
         </LinkButton>
       </section>
     );
+  }
   return (
     <section className="sf-checkout-panel" aria-labelledby="cart-title">
       <h1 id="cart-title" className="sf-checkout-section-heading">

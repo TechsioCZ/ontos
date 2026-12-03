@@ -60,7 +60,9 @@ const counters = () => ({
 });
 const origin = (value: string | undefined) => {
   const url = value && URL.parse(value);
-  if (!url || (url.protocol !== "http:" && url.protocol !== "https:")) return;
+  if (!url || (url.protocol !== "http:" && url.protocol !== "https:")) {
+    return;
+  }
   return {
     protocol: url.protocol,
     hostname: url.hostname.replace(/^\[|\]$/gu, ""),
@@ -91,7 +93,9 @@ export function observeShellConnections(
     attemptTimeoutMs: getDefaultAutoSelectFamilyAttemptTimeout(),
     targetConfigured: !!target,
   });
-  if (!target) return () => {};
+  if (!target) {
+    return () => {};
+  }
 
   let current: ReturnType<typeof counters> | undefined;
   let lastFailedDial: FailedDial | undefined;
@@ -136,8 +140,12 @@ export function observeShellConnections(
         return;
       }
       lookupMs ??= age();
-      if (family === 4) lookup4++;
-      if (family === 6) lookup6++;
+      if (family === 4) {
+        lookup4++;
+      }
+      if (family === 6) {
+        lookup6++;
+      }
     };
     const attempt = (_address: unknown, port: unknown, family: unknown) => {
       if (port !== target.port || lookupMs === undefined) {
@@ -151,17 +159,25 @@ export function observeShellConnections(
         window.maxLookupMs = Math.max(window.maxLookupMs, lookupMs);
       }
       lastFamily = family === 4 || family === 6 ? family : 0;
-      if (family === 4) window.attempts4++;
-      if (family === 6) window.attempts6++;
+      if (family === 4) {
+        window.attempts4++;
+      }
+      if (family === 6) {
+        window.attempts6++;
+      }
     };
     const timeout = () => {
-      if (!attempts) return;
+      if (!attempts) {
+        return;
+      }
       const window = activity();
       window.attemptTimeouts++;
       window.maxAttemptTimeoutMs = Math.max(window.maxAttemptTimeoutMs, age());
     };
     const failed = () => {
-      if (!attempts) return;
+      if (!attempts) {
+        return;
+      }
       const window = activity();
       window.attemptFailures++;
       window.maxAttemptFailureMs = Math.max(window.maxAttemptFailureMs, age());
@@ -218,9 +234,13 @@ export function observeShellConnections(
     const source = channel(name);
     const receive = (message: unknown) => {
       try {
-        if (!record(message)) return;
+        if (!record(message)) {
+          return;
+        }
         if (name === "net.client.socket") {
-          if (isSocket(message.socket)) watchSocket(message.socket);
+          if (isSocket(message.socket)) {
+            watchSocket(message.socket);
+          }
           return;
         }
         const params = message.connectParams;
@@ -229,8 +249,9 @@ export function observeShellConnections(
           params.protocol !== target.protocol ||
           params.hostname !== target.hostname ||
           params.port !== target.urlPort
-        )
+        ) {
           return;
+        }
         const window = activity();
         if (name === "undici:client:beforeConnect") {
           window.beforeConnect++;
@@ -245,12 +266,17 @@ export function observeShellConnections(
         const key = code(error);
         window.errorCodes[key] = (window.errorCodes[key] ?? 0) + 1;
         const aggregate = record(error) && isAggregateError(error.cause) ? error.cause : error;
-        if (!isAggregateError(aggregate)) return;
+        if (!isAggregateError(aggregate)) {
+          return;
+        }
         window.aggregateErrors++;
-        if (key === "UND_ERR_CONNECT_TIMEOUT" && aggregate !== error)
+        if (key === "UND_ERR_CONNECT_TIMEOUT" && aggregate !== error) {
           window.timeoutsWithNestedAggregate++;
+        }
         const children: unknown = aggregate.errors;
-        if (!Array.isArray(children)) return;
+        if (!Array.isArray(children)) {
+          return;
+        }
         window.childCodesOmitted += Math.max(0, children.length - 16);
         for (let i = 0; i < Math.min(children.length, 16); i++) {
           const key = code(children[i]);
@@ -266,8 +292,12 @@ export function observeShellConnections(
   const interval = setInterval(flush, 10_000).unref();
   return () => {
     clearInterval(interval);
-    for (const unsubscribe of subscriptions) unsubscribe();
-    for (const remove of pending) remove();
+    for (const unsubscribe of subscriptions) {
+      unsubscribe();
+    }
+    for (const remove of pending) {
+      remove();
+    }
     flush();
   };
 }

@@ -10,7 +10,9 @@ let observing = false;
 const WARM_EVERY_MS = 4 * 60_000;
 let warming = false;
 const warmLanding = () => {
-  if (warming) return;
+  if (warming) {
+    return;
+  }
   warming = true;
   const origin = `http://127.0.0.1:${process.env.PORT ?? "3000"}`;
   const agent = "ontos-akros-storefront-warmup";
@@ -24,7 +26,9 @@ const warmLanding = () => {
       await landing.arrayBuffer();
       // Any answer: the process has rendered its landing once (an owner outage must not hold a deploy).
       markLandingAnswered();
-      if (!landing.ok) return false;
+      if (!landing.ok) {
+        return false;
+      }
       const search = await fetch(`${origin}/api/ontos/search`, {
         method: "POST",
         cache: "no-store",
@@ -44,7 +48,9 @@ const warmLanding = () => {
   };
   // The server starts listening after register(): retry until the first visit is answered.
   const first = async (attempt: number) => {
-    if ((await visit()) || attempt >= 24) return;
+    if ((await visit()) || attempt >= 24) {
+      return;
+    }
     setTimeout(() => void first(attempt + 1), 5_000).unref();
   };
   setTimeout(() => void first(0), 2_000).unref();
@@ -61,7 +67,9 @@ export const register = async () => {
         import("@ontos/storefront-runtime/observability"),
         import("./ontos/connection-diagnostics.ts"),
       ]);
-    if (observing) return;
+    if (observing) {
+      return;
+    }
     observing = true;
     Effect.runFork(
       Effect.acquireUseRelease(

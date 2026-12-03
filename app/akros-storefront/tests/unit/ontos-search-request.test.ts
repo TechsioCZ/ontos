@@ -58,8 +58,9 @@ beforeEach(async () => {
     }
     if (path === gatewayPath) {
       const read = Schema.decodeUnknownSync(gatewayRead)(await request.json());
-      if (read.audience !== "commerce-market-catalog" && read.audience !== "merchandise")
+      if (read.audience !== "commerce-market-catalog" && read.audience !== "merchandise") {
         return new Response("Unknown owner", { status: 404 });
+      }
       return Response.json(
         read.audience === "commerce-market-catalog"
           ? { markets: [], associations: [] }

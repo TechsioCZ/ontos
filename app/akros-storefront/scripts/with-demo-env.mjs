@@ -3,7 +3,9 @@ import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 const file = fileURLToPath(new URL("../../.env.demo.local", import.meta.url));
-if (existsSync(file)) process.loadEnvFile(file);
+if (existsSync(file)) {
+  process.loadEnvFile(file);
+}
 const command = process.argv[2] ?? "start";
 const app = fileURLToPath(new URL("../", import.meta.url));
 const child = spawn(
@@ -16,5 +18,7 @@ const child = spawn(
   ],
   { cwd: app, env: process.env, stdio: "inherit" },
 );
-for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => child.kill(signal));
+for (const signal of ["SIGTERM", "SIGINT"]) {
+  process.on(signal, () => child.kill(signal));
+}
 child.on("exit", (code) => process.exit(code ?? 1));

@@ -59,8 +59,9 @@ beforeEach(async () => {
       incoming.method !== "POST" ||
       new URL(incoming.url).pathname !== "/shell-super-app-api/auth/api-key/gateway-read" ||
       incoming.headers.get("x-api-key") !== "test"
-    )
+    ) {
       return Response.json({ error: "unexpected gateway request" }, { status: 404 });
+    }
     const read = decodeRead(await incoming.json());
     const headers = {
       "x-ontos-gateway-context": JSON.stringify({
@@ -70,10 +71,12 @@ beforeEach(async () => {
         expiresAt: NOW + 300_000,
       }),
     };
-    if (read.audience === "commerce-market-catalog" && read.readName === "current-market-catalog")
+    if (read.audience === "commerce-market-catalog" && read.readName === "current-market-catalog") {
       return Response.json(ownerResponse.body, { status: ownerResponse.status, headers });
-    if (read.audience === "merchandise" && read.readName === "records")
+    }
+    if (read.audience === "merchandise" && read.readName === "records") {
       return Response.json(offer, { headers });
+    }
     return Response.json({ error: "unexpected owner read" }, { status: 404 });
   });
   browserAt(network.origin);

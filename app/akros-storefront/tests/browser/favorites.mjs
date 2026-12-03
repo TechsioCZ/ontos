@@ -113,8 +113,9 @@ try {
       "setItem",
     );
     Storage.prototype.setItem = function (storageKey, value) {
-      if (storageKey === "akros-demo-favorites-v1")
+      if (storageKey === "akros-demo-favorites-v1") {
         throw new DOMException("Blocked", "QuotaExceededError");
+      }
       return window.originalStorageDescriptor.value.call(this, storageKey, value);
     };
   });
@@ -188,10 +189,11 @@ try {
   async function shareSelection() {
     await page.getByRole("button", { name: "Sdílet", exact: true }).click();
     const selectionDialog = page.getByRole("dialog", { name: "Sdílet varianty" });
-    for (const item of [a, b])
+    for (const item of [a, b]) {
       await selectionDialog
         .getByRole("checkbox", { name: `Vybrat variantu ${item.sku}`, exact: true })
         .check();
+    }
     await selectionDialog.getByRole("button", { name: "Sdílet výběr" }).click();
     await selectionDialog.waitFor({ state: "hidden" });
   }
@@ -255,8 +257,9 @@ try {
   assert.equal(await page.locator(".sf-print-sheet").isVisible(), false);
   await page.emulateMedia({ media: "print" });
   assert.equal(await page.locator(".sf-print-sheet").isVisible(), true);
-  for (const selector of [".sf-header", ".sf-sidebar", ".sf-footer", ".sf-product-detail"])
+  for (const selector of [".sf-header", ".sf-sidebar", ".sf-footer", ".sf-product-detail"]) {
     assert.equal(await page.locator(selector).isVisible(), false);
+  }
   assert.equal(await page.locator(".sf-print-sheet tbody").count(), 0);
   await page.waitForFunction(() => {
     const image = document.querySelector(".sf-print-sheet img");

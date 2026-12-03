@@ -48,8 +48,12 @@ const toMinorUnits = (value) => Math.round(Number.parseFloat(value || "0") * 100
 
 const absoluteAssetUrl = (value) => {
   const path = value?.trim();
-  if (!path) return undefined;
-  if (/^https?:\/\//i.test(path)) return path;
+  if (!path) {
+    return undefined;
+  }
+  if (/^https?:\/\//i.test(path)) {
+    return path;
+  }
   return new URL(path.replace(/^\//, ""), `${akrosOrigin}/`).toString();
 };
 
@@ -62,7 +66,9 @@ const parseXmlRows = (xml, rowName, onRow) => {
   parser.on("opentag", (node) => {
     stack.push(node.name);
     text = "";
-    if (node.name === rowName) row = {};
+    if (node.name === rowName) {
+      row = {};
+    }
   });
 
   parser.on("text", (value) => {
@@ -103,7 +109,9 @@ for (const match of categoryXml.matchAll(categoryRowPattern)) {
       .replaceAll("&#039;", "'")
       .replaceAll("&amp;", "&");
   }
-  if (columns.visible !== "1") continue;
+  if (columns.visible !== "1") {
+    continue;
+  }
   categories.push({
     id: columns.id,
     parentId: columns.id_parent || null,
@@ -120,7 +128,9 @@ for (const match of categoryXml.matchAll(categoryRowPattern)) {
 
 const categoryIds = new Set(categories.map((category) => category.id));
 for (const category of categories) {
-  if (!category.parentId || !categoryIds.has(category.parentId)) category.parentId = null;
+  if (!category.parentId || !categoryIds.has(category.parentId)) {
+    category.parentId = null;
+  }
 }
 const categoryIdsWithChildren = new Set(
   categories.map((category) => category.parentId).filter(Boolean),
@@ -133,7 +143,9 @@ const archive = unzipSync(new Uint8Array(readFileSync(productSource)), {
   filter: (entry) => entry.name === "product.xml",
 });
 const productXmlBytes = archive["product.xml"];
-if (!productXmlBytes) throw new Error("product.xml is missing from the Akros archive");
+if (!productXmlBytes) {
+  throw new Error("product.xml is missing from the Akros archive");
+}
 
 const sourceItems = [];
 let currentPrice;
@@ -198,7 +210,9 @@ parseXmlRows(new TextDecoder().decode(productXmlBytes), "item", {
       row.images.push(value);
     } else {
       const field = directItemFields.get(path);
-      if (field) row[field] = value;
+      if (field) {
+        row[field] = value;
+      }
     }
   },
   complete(row) {
@@ -334,14 +348,20 @@ const homepageFeaturedProductIds = preferredFeaturedSlugs
   .filter(Boolean);
 if (homepageFeaturedProductIds.length < 4) {
   for (const product of products) {
-    if (homepageFeaturedProductIds.includes(product.id) || product.priceMinor <= 0) continue;
+    if (homepageFeaturedProductIds.includes(product.id) || product.priceMinor <= 0) {
+      continue;
+    }
     homepageFeaturedProductIds.push(product.id);
-    if (homepageFeaturedProductIds.length === 4) break;
+    if (homepageFeaturedProductIds.length === 4) {
+      break;
+    }
   }
 }
 homepageFeaturedProductIds.forEach((id, position) => {
   const product = products.find((candidate) => candidate.id === id);
-  if (product) product.featuredPosition = position + 1;
+  if (product) {
+    product.featuredPosition = position + 1;
+  }
 });
 
 if (!products.some((product) => product.isNew)) {
@@ -359,7 +379,9 @@ if (!products.some((product) => product.isNew)) {
     )
     .slice(0, 30);
 
-  for (const product of fallbackNewProducts) product.isNew = true;
+  for (const product of fallbackNewProducts) {
+    product.isNew = true;
+  }
 }
 
 const metadata = {

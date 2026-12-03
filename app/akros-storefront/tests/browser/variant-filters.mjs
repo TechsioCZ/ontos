@@ -45,7 +45,9 @@ try {
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (message) => {
-    if (message.type() === "error" && /hydrat/i.test(message.text())) errors.push(message.text());
+    if (message.type() === "error" && /hydrat/i.test(message.text())) {
+      errors.push(message.text());
+    }
   });
   for (const [product, expectedLabel] of fixtures) {
     assert.ok(product);
@@ -62,8 +64,9 @@ try {
       .evaluateAll((inputs) => inputs.map((input) => input.getAttribute("aria-label")));
     assert.equal(await form.getByRole("checkbox").count(), 0);
     assert.equal(await form.getByRole("spinbutton", { name: /Cena/ }).count(), 0);
-    if (product !== largest)
+    if (product !== largest) {
       assert.ok(labels.every((label) => !label.includes("Minimum – Průměr")));
+    }
   }
   await page.goto(`${base}/produkt/${largest.slug}`, { waitUntil: "domcontentloaded" });
   await page.locator(".sf-product-actions__watch:not(:disabled)").waitFor();

@@ -63,8 +63,9 @@ export function ProductShare({
           Error.prototype.isPrototypeOf(error) &&
           "name" in error &&
           error.name === "AbortError"
-        )
+        ) {
           return false;
+        }
       }
     }
     return true;
@@ -84,7 +85,9 @@ export function ProductShare({
       open={open}
       onOpenChange={({ open: next }) => {
         setOpen(next);
-        if (!next) trigger.current?.focus();
+        if (!next) {
+          trigger.current?.focus();
+        }
       }}
       ids={{ trigger: `${id}-trigger`, content: `${id}-content` }}
       placement="bottom-start"
@@ -106,8 +109,11 @@ export function ProductShare({
           severity="secondary"
           onClick={async () => {
             setOpen(false);
-            if (variantId) setOpen(await share([variantId]));
-            else setSelecting(true);
+            if (variantId) {
+              setOpen(await share([variantId]));
+            } else {
+              setSelecting(true);
+            }
           }}
         >
           {cs.productActions.share}

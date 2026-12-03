@@ -12,19 +12,23 @@ const record = (input: unknown): input is Record<string, unknown> =>
 
 /** Only the two declared fields survive; any other key is dropped rather than forwarded. */
 export const passwordChangeInput = (input: unknown): PasswordChangeInput | null => {
-  if (!record(input)) return null;
+  if (!record(input)) {
+    return null;
+  }
   const { currentPassword, newPassword } = input;
   if (
     typeof currentPassword !== "string" ||
     currentPassword.length === 0 ||
     currentPassword.length > PASSWORD_MAX_LENGTH
-  )
+  ) {
     return null;
+  }
   if (
     typeof newPassword !== "string" ||
     newPassword.length < PASSWORD_MIN_LENGTH ||
     newPassword.length > PASSWORD_MAX_LENGTH
-  )
+  ) {
     return null;
+  }
   return { currentPassword, newPassword };
 };

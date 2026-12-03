@@ -80,7 +80,9 @@ describe("GET /api/ontos/product-variants/[slug]", () => {
             await Effect.runPromise(operation.wait(50));
             return page([plain]);
           } finally {
-            if (!options?.operation) operation.dispose();
+            if (!options?.operation) {
+              operation.dispose();
+            }
           }
         },
       },

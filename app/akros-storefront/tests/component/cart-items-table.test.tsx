@@ -168,7 +168,9 @@ describe("checkout cart quantity", () => {
       expect(input.getAttribute("aria-valuemax")).toBe(String(maximum));
       expect(screen.getByText("Po 200 ks")).toBeTruthy();
       expect(plus.disabled).toBe(!canIncrease);
-      if (canIncrease) await user.click(plus);
+      if (canIncrease) {
+        await user.click(plus);
+      }
       await waitFor(() => expect(storedQuantity()).toBe(maximum));
       expect(screen.getByText(`Ze skladu max. ${maximum} ks`)).toBeTruthy();
       expect(plus.disabled).toBe(true);

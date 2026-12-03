@@ -28,14 +28,20 @@ export function PasswordRequestForm() {
   const [pending, setPending] = useState(false);
   async function request(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (pending || sent) return;
+    if (pending || sent) {
+      return;
+    }
     const email = String(new FormData(event.currentTarget).get("email") ?? "");
     setPending(true);
     setError("");
     try {
       const result = await postAccount({ operation: "request-password-reset", email });
-      if (!result.ok) throw new Error(result.message ?? copy.accountUnavailable);
-      if (result.outcome !== "ACCOUNT_RECOVERY_STARTED") throw new Error(copy.passwordResetFailed);
+      if (!result.ok) {
+        throw new Error(result.message ?? copy.accountUnavailable);
+      }
+      if (result.outcome !== "ACCOUNT_RECOVERY_STARTED") {
+        throw new Error(copy.passwordResetFailed);
+      }
       setSent(true);
     } catch (cause) {
       setError(isError(cause) ? cause.message : copy.passwordResetFailed);
@@ -71,7 +77,9 @@ export function PasswordResetForm() {
   const [pending, setPending] = useState(false);
   async function reset(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (pending || done) return;
+    if (pending || done) {
+      return;
+    }
     const form = event.currentTarget;
     const fields = new FormData(form);
     const newPassword = String(fields.get("newPassword") ?? "");
@@ -88,8 +96,12 @@ export function PasswordResetForm() {
         newPassword,
         passwordConfirmation,
       });
-      if (!result.ok) throw new Error(result.message ?? copy.passwordResetFailed);
-      if (result.outcome !== "PASSWORD_RESET_COMPLETED") throw new Error(copy.passwordResetFailed);
+      if (!result.ok) {
+        throw new Error(result.message ?? copy.passwordResetFailed);
+      }
+      if (result.outcome !== "PASSWORD_RESET_COMPLETED") {
+        throw new Error(copy.passwordResetFailed);
+      }
       form.reset();
       setDone(true);
     } catch (cause) {

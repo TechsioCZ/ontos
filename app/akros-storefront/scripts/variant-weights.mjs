@@ -20,18 +20,29 @@ export function buildVariantWeights(products) {
           .trim()
           .toLowerCase(),
       )
-    )
+    ) {
       return;
-    if (typeof kg !== "number" || !Number.isFinite(kg) || kg <= 0) return;
-    if (weights.has(key) && weights.get(key) !== kg) conflicting.add(key);
+    }
+    if (typeof kg !== "number" || !Number.isFinite(kg) || kg <= 0) {
+      return;
+    }
+    if (weights.has(key) && weights.get(key) !== kg) {
+      conflicting.add(key);
+    }
     weights.set(key, kg);
   };
   for (const product of products) {
     const variants = product.detail?.variants ?? [];
-    if (variants.length === 0) add(product.sku, product.unit, product.netWeight);
-    for (const variant of variants) add(variant.sku, variant.unit, variant.sourceNetWeight);
+    if (variants.length === 0) {
+      add(product.sku, product.unit, product.netWeight);
+    }
+    for (const variant of variants) {
+      add(variant.sku, variant.unit, variant.sourceNetWeight);
+    }
   }
   // A SKU with two different source weights is ambiguous: unknown, never a guess.
-  for (const key of conflicting) weights.delete(key);
+  for (const key of conflicting) {
+    weights.delete(key);
+  }
   return Object.fromEntries([...weights].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 }

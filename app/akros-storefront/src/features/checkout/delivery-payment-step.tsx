@@ -33,7 +33,9 @@ export function DeliveryPaymentStep() {
       noValidate
       onSubmit={(event) => {
         event.preventDefault();
-        if (blocked) return;
+        if (blocked) {
+          return;
+        }
         setAttempted(true);
         const invalid = validateMethods(draft, methods, checkout.validation);
         if (Object.keys(invalid).length) {
@@ -59,7 +61,9 @@ export function DeliveryPaymentStep() {
             required
             validateStatus={errors.deliveryId ? "error" : "default"}
             onValueChange={(id) => {
-              if (id) updateDraft((current) => selectDelivery(current, id));
+              if (id) {
+                updateDraft((current) => selectDelivery(current, id));
+              }
             }}
           >
             <RadioGroupLabel className="sr-only">{copy.methodLabel}</RadioGroupLabel>

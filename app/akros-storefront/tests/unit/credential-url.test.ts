@@ -14,8 +14,9 @@ beforeAll(async () => {
     if (
       request.method !== "POST" ||
       new URL(request.url).pathname !== "/shell-super-app-api/auth/api-key/gateway-read"
-    )
+    ) {
       return Response.json({ error: "Unexpected request" }, { status: 404 });
+    }
     return Response.json(
       {
         markets: [

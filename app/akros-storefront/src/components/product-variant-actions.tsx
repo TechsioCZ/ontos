@@ -18,7 +18,9 @@ import { useDictionary, useStoreHref } from "@/ontos/market-context";
  */
 function buildProductQuestionHref(productId: string, variantIds: readonly string[]) {
   const params = new URLSearchParams({ productId });
-  if (variantIds.length) params.set("variantIds", [...new Set(variantIds)].join(","));
+  if (variantIds.length) {
+    params.set("variantIds", [...new Set(variantIds)].join(","));
+  }
   return `/kontakty?${params}#primy-kontakt`;
 }
 

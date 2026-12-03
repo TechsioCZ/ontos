@@ -28,8 +28,9 @@ async function startNetwork(answer: Parameters<typeof serveHttp>[0]) {
   disconnect = createServer((request) => request.socket.destroy());
   await new Promise<void>((resolve) => disconnect.listen(0, "127.0.0.1", resolve));
   const address = disconnect.address();
-  if (address === null || typeof address === "string")
+  if (address === null || typeof address === "string") {
     throw new Error("Missing disconnect address");
+  }
   disconnectUrl = `http://127.0.0.1:${address.port}/lost-response`;
 }
 
@@ -60,12 +61,15 @@ function Probe({
       <output aria-label="Methods">{methods.length}</output>
       <button
         onClick={() => {
-          if (lineChange)
+          if (lineChange) {
             dispatch({
               type: "revalidate",
               cart: { ...cart, lines: cart.lines.map((line) => ({ ...line, ...lineChange })) },
             });
-          if (draftChange) updateDraft((current) => ({ ...current, ...draftChange }));
+          }
+          if (draftChange) {
+            updateDraft((current) => ({ ...current, ...draftChange }));
+          }
         }}
       >
         Edit order
@@ -156,21 +160,27 @@ describe("OntOS submission recovery", () => {
       let rejectedRefreshes = 0;
       await startNetwork(async (request) => {
         const url = new URL(request.url).pathname;
-        if (request.method === "GET" && url === "/cs/potvrzeni-objednavky")
+        if (request.method === "GET" && url === "/cs/potvrzeni-objednavky") {
           return new Response("<!doctype html><title>Objednávka potvrzena</title>", {
             headers: { "content-type": "text/html" },
           });
-        if (url.endsWith("/account"))
+        }
+        if (url.endsWith("/account")) {
           return Response.json({ account: { email: "verified@example.test" } });
-        if (url.endsWith("/checkout"))
+        }
+        if (url.endsWith("/checkout")) {
           return Response.json({
             shippingMethods:
               requests.length && remount ? [] : [{ id: "PPL", title: "PPL", priceMinor: 12900 }],
           });
+        }
         if (url.endsWith("/cart")) {
-          if (requests.length) rejectedRefreshes++;
-          if (requests.length && failure === "unavailable")
+          if (requests.length) {
+            rejectedRefreshes++;
+          }
+          if (requests.length && failure === "unavailable") {
             return new Response(null, { status: 503 });
+          }
           return Response.json({
             cart: (await request.json()).cart,
             canCheckout: requests.length === 0,
@@ -178,9 +188,13 @@ describe("OntOS submission recovery", () => {
             issues: requests.length ? ["Stock or price changed after placement"] : [],
           });
         }
-        if (url !== "/api/ontos/orders") return new Response("Unknown endpoint", { status: 404 });
+        if (url !== "/api/ontos/orders") {
+          return new Response("Unknown endpoint", { status: 404 });
+        }
         requests.push(await request.text());
-        if (requests.length === 1) return Response.redirect(disconnectUrl, 307);
+        if (requests.length === 1) {
+          return Response.redirect(disconnectUrl, 307);
+        }
         return Response.json({
           outcome: "REPLAYED",
           orderId,
@@ -288,22 +302,28 @@ describe("OntOS submission recovery", () => {
       let quoteChecks = 0;
       await startNetwork(async (request) => {
         const url = new URL(request.url).pathname;
-        if (url.endsWith("/checkout"))
+        if (url.endsWith("/checkout")) {
           return Response.json({
             shippingMethods: [
               { id: "PPL", title: "PPL", priceMinor: 12900 },
               { id: "DPD", title: "DPD", priceMinor: 12900 },
             ],
           });
-        if (url.endsWith("/account"))
+        }
+        if (url.endsWith("/account")) {
           return Response.json({ account: { email: "verified@example.test" } });
+        }
         if (url.endsWith("/cart")) {
           quoteChecks++;
           return Response.json({ canCheckout: true, priceChanged: false, issues: [] });
         }
-        if (url !== "/api/ontos/orders") return new Response("Unknown endpoint", { status: 404 });
+        if (url !== "/api/ontos/orders") {
+          return new Response("Unknown endpoint", { status: 404 });
+        }
         requests.push(await request.text());
-        if (requests.length === 1) return Response.redirect(disconnectUrl, 307);
+        if (requests.length === 1) {
+          return Response.redirect(disconnectUrl, 307);
+        }
         return Response.json({
           outcome: "REPLAYED",
           orderId: "order-1",
@@ -374,12 +394,14 @@ describe("OntOS submission recovery", () => {
     let quoteChecks = 0;
     await startNetwork(async (request) => {
       const url = new URL(request.url).pathname;
-      if (url.endsWith("/checkout"))
+      if (url.endsWith("/checkout")) {
         return Response.json({
           shippingMethods: [{ id: "PPL", title: "PPL", priceMinor: 12900 }],
         });
-      if (url.endsWith("/account"))
+      }
+      if (url.endsWith("/account")) {
         return Response.json({ account: { email: "verified@example.test" } });
+      }
       if (url.endsWith("/cart")) {
         quoteChecks++;
         const blocked = rejection === "quote" && quoteChecks === 1;
@@ -389,9 +411,11 @@ describe("OntOS submission recovery", () => {
           issues: blocked ? ["Unavailable"] : [],
         });
       }
-      if (url !== "/api/ontos/orders") return new Response("Unknown endpoint", { status: 404 });
+      if (url !== "/api/ontos/orders") {
+        return new Response("Unknown endpoint", { status: 404 });
+      }
       requests.push(await request.text());
-      if (rejection !== "quote" && requests.length === 1)
+      if (rejection !== "quote" && requests.length === 1) {
         return Response.json(
           {
             issues: [
@@ -403,6 +427,7 @@ describe("OntOS submission recovery", () => {
           },
           { status: 409 },
         );
+      }
       return Response.json({
         outcome: "PLACED",
         orderId: "order-2",
@@ -438,14 +463,20 @@ describe("OntOS submission recovery", () => {
     const user = userEvent.setup();
     await startNetwork(async (request) => {
       const url = new URL(request.url).pathname;
-      if (url.endsWith("/checkout"))
+      if (url.endsWith("/checkout")) {
         return Response.json({
           shippingMethods: [{ id: "PPL", title: "PPL", priceMinor: 12900 }],
         });
-      if (url.endsWith("/account")) return Response.json({ account: null });
-      if (url.endsWith("/cart"))
+      }
+      if (url.endsWith("/account")) {
+        return Response.json({ account: null });
+      }
+      if (url.endsWith("/cart")) {
         return Response.json({ canCheckout: true, priceChanged: false, issues: [] });
-      if (url !== "/api/ontos/orders") return new Response("Unknown endpoint", { status: 404 });
+      }
+      if (url !== "/api/ontos/orders") {
+        return new Response("Unknown endpoint", { status: 404 });
+      }
       return Response.json({
         outcome: "PLACED",
         orderId: "guest-order-1",
@@ -492,15 +523,20 @@ describe("OntOS submission recovery", () => {
     const orderArrived = Promise.withResolvers<void>();
     await startNetwork(async (request) => {
       const url = new URL(request.url).pathname;
-      if (url.endsWith("/checkout"))
+      if (url.endsWith("/checkout")) {
         return Response.json({
           shippingMethods: [{ id: "PPL", title: "PPL", priceMinor: 12900 }],
         });
-      if (url.endsWith("/account"))
+      }
+      if (url.endsWith("/account")) {
         return Response.json({ account: { email: "verified@example.test", name: "Customer" } });
-      if (url.endsWith("/cart"))
+      }
+      if (url.endsWith("/cart")) {
         return Response.json({ canCheckout: true, priceChanged: false, issues: [] });
-      if (url !== "/api/ontos/orders") return new Response("Unknown endpoint", { status: 404 });
+      }
+      if (url !== "/api/ontos/orders") {
+        return new Response("Unknown endpoint", { status: 404 });
+      }
       orderArrived.resolve();
       return pendingOrder.promise;
     });
@@ -559,12 +595,14 @@ describe("OntOS submission recovery", () => {
       let attempted = false;
       await startNetwork(async (request) => {
         const url = new URL(request.url).pathname;
-        if (url.endsWith("/checkout"))
+        if (url.endsWith("/checkout")) {
           return Response.json({
             shippingMethods: [{ id: "PPL", title: "PPL", priceMinor: 12900 }],
           });
-        if (url.endsWith("/account"))
+        }
+        if (url.endsWith("/account")) {
           return Response.json({ account: { email: "verified@example.test", name: "Customer" } });
+        }
         if (url.endsWith("/cart")) {
           quoteChecks++;
           return Response.json({
@@ -573,18 +611,27 @@ describe("OntOS submission recovery", () => {
             issues: attempted ? ["Stock already debited"] : [],
           });
         }
-        if (url !== "/api/ontos/orders") return new Response("Unknown endpoint", { status: 404 });
+        if (url !== "/api/ontos/orders") {
+          return new Response("Unknown endpoint", { status: 404 });
+        }
         requests.push(await request.text());
         if (!attempted) {
           attempted = true;
-          if (failure === "unknown-rejection")
+          if (failure === "unknown-rejection") {
             return Response.json(
               { issues: [{ code: "OUT_OF_STOCK" }, { code: "UNKNOWN_REJECTION" }] },
               { status: 409 },
             );
-          if (failure.startsWith("network")) return Response.redirect(disconnectUrl, 307);
-          if (failure === "http") return Response.json({ error: "unavailable" }, { status: 503 });
-          if (failure === "json-shape") return Response.json({});
+          }
+          if (failure.startsWith("network")) {
+            return Response.redirect(disconnectUrl, 307);
+          }
+          if (failure === "http") {
+            return Response.json({ error: "unavailable" }, { status: 503 });
+          }
+          if (failure === "json-shape") {
+            return Response.json({});
+          }
           return new Response("broken JSON");
         }
         return Response.json({

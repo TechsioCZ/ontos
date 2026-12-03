@@ -46,20 +46,22 @@ function LineAvailability({ line, quote }: { line: CartLine; quote: CartQuoteSta
   const cs = useDictionary();
   const base =
     "text-(length:--sf-cart-secondary-size) font-(weight:--sf-cart-primary-weight) uppercase";
-  if (!quote?.enabled)
+  if (!quote?.enabled) {
     return (
       <span className={`${base} text-(--color-fg-status-success)`}>
         {stockStatusLabel(cs, "in-stock")}
       </span>
     );
-  if (quote.status !== "ready")
+  }
+  if (quote.status !== "ready") {
     return (
       <span className={`${base} text-(--color-fg-secondary)`} data-sf-line-state="unverified">
         {quote.status === "error" ? cs.cart.lineState.unchecked : cs.cart.lineState.checking}
       </span>
     );
+  }
   const [issue] = quote.lineIssues(line.productId, line.variantId);
-  if (issue)
+  if (issue) {
     return (
       <span
         className={`${base} text-(--color-danger)`}
@@ -69,6 +71,7 @@ function LineAvailability({ line, quote }: { line: CartLine; quote: CartQuoteSta
         {blockedLabel(cs, issue)}
       </span>
     );
+  }
   return (
     <span className={`${base} text-(--color-fg-status-success)`} data-sf-line-state="verified">
       {stockStatusLabel(cs, "in-stock")}
@@ -111,16 +114,22 @@ function CartQuantity({ line }: { line: CartLine }) {
           // blur then restores the cart quantity.
           setDraftQuantity(quantity);
           setAdjustedQuantity(null);
-          if (!Number.isFinite(quantity)) return;
+          if (!Number.isFinite(quantity)) {
+            return;
+          }
           // Preserve unfinished typing (e.g. "2" on the way to "20" with a minimum of 10).
-          if (quantity > 0 && normalizeOrderQuantity(line, quantity) === quantity) commit(quantity);
+          if (quantity > 0 && normalizeOrderQuantity(line, quantity) === quantity) {
+            commit(quantity);
+          }
         }}
         onBlur={() => {
           if (draftQuantity !== null && Number.isFinite(draftQuantity) && draftQuantity > 0) {
             const rounded = Math.ceil(draftQuantity / step - 0.000001) * step;
             const quantity = normalizeOrderQuantity(line, rounded);
             commit(quantity);
-            if (quantity !== draftQuantity) setAdjustedQuantity(quantity);
+            if (quantity !== draftQuantity) {
+              setAdjustedQuantity(quantity);
+            }
           }
           setDraftQuantity(null);
         }}

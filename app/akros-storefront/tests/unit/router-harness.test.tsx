@@ -39,8 +39,11 @@ it("sends a real Next navigation and exactly one refresh over HTTP", async () =>
   const reply = await flightResponse("arrived");
   const refreshArrived = Promise.withResolvers<void>();
   const network = await serveHttp((request) => {
-    if (decodeURIComponent(request.headers.get("next-router-state-tree") ?? "").includes("refetch"))
+    if (
+      decodeURIComponent(request.headers.get("next-router-state-tree") ?? "").includes("refetch")
+    ) {
       refreshArrived.resolve();
+    }
     return reply.clone();
   });
   try {

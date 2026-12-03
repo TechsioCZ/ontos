@@ -33,7 +33,9 @@ function expectInput(id: string, attributes: Record<string, string>) {
   for (const [name, value] of Object.entries(attributes)) {
     expect(input?.getAttribute(name), `${id}: ${name}`).toBe(value);
   }
-  if (!input) throw new Error(`Missing input: ${id}`);
+  if (!input) {
+    throw new Error(`Missing input: ${id}`);
+  }
   return input;
 }
 

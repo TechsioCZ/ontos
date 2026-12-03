@@ -84,8 +84,9 @@ let network: Awaited<ReturnType<typeof serveHttp>>;
 
 beforeAll(async () => {
   network = await serveHttp(async (incoming) => {
-    if (new URL(incoming.url).pathname !== "/shell-super-app-api/auth/api-key/gateway-read")
+    if (new URL(incoming.url).pathname !== "/shell-super-app-api/auth/api-key/gateway-read") {
       return Response.json({ error: "Unexpected endpoint" }, { status: 404 });
+    }
     const body = await incoming.json();
     if (body.audience === "commerce-market-catalog") {
       return Response.json(
@@ -109,8 +110,9 @@ beforeAll(async () => {
         { headers: { "x-ontos-gateway-context": gatewayContext } },
       );
     }
-    if (body.audience !== "merchandise")
+    if (body.audience !== "merchandise") {
       return Response.json({ error: "Unexpected audience" }, { status: 400 });
+    }
     const locale =
       locales.find((value) => marketId(value) === body.query.view.storefrontCatalog?.marketId) ??
       "cs";

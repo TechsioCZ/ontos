@@ -48,7 +48,8 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
   const resolution = await getMarketResolution();
   const brand = getBrand();
   if (resolution.kind !== "live")
-    // Unknown locale (root 404 status) or an inactive market: no catalog, cart or market data.
+  // Unknown locale (root 404 status) or an inactive market: no catalog, cart or market data.
+  {
     return (
       <html
         lang={dictionaryLanguage(resolution.locale)}
@@ -65,6 +66,7 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
         </body>
       </html>
     );
+  }
   const snapshot = await getShellSnapshot();
   const market = toClientMarket(resolution);
   return (

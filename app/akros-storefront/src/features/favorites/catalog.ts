@@ -15,6 +15,8 @@ export async function loadFavoriteProduct(
     headers: marketRequestHeaders(),
     signal,
   });
-  if (!response.ok) throw new Error(`Product variants could not be loaded (${response.status}).`);
+  if (!response.ok) {
+    throw new Error(`Product variants could not be loaded (${response.status}).`);
+  }
   return (await response.json()) as FavoriteCatalogProduct;
 }

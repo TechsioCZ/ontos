@@ -24,7 +24,9 @@ export default async function TrackingPage({
   const { order: id } = await searchParams;
   const { orders } = await readCustomerOrders(account, id);
   const order = orders[0];
-  if (id && !order) notFound();
+  if (id && !order) {
+    notFound();
+  }
   return (
     <AccountShell active="tracking">
       <AccountHeading

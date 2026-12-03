@@ -49,8 +49,9 @@ it("refreshes before ten seconds without blinking, expires on failure, then reva
   let fail = false;
   const failedRefresh = Promise.withResolvers<void>();
   network = await serveHttp(async (request) => {
-    if (new URL(request.url).pathname !== "/api/ontos/cart" || request.method !== "POST")
+    if (new URL(request.url).pathname !== "/api/ontos/cart" || request.method !== "POST") {
       return new Response("Unknown endpoint", { status: 404 });
+    }
     const { cart: posted }: { cart: CartState } = await request.json();
     if (fail) {
       failedRefresh.resolve();
@@ -101,8 +102,9 @@ it("keeps a freshly verified amount visible when the owner refresh updates stock
   const refreshArrived = Promise.withResolvers<void>();
   const releaseRefresh = Promise.withResolvers<void>();
   network = await serveHttp(async (request) => {
-    if (new URL(request.url).pathname !== "/api/ontos/cart" || request.method !== "POST")
+    if (new URL(request.url).pathname !== "/api/ontos/cart" || request.method !== "POST") {
       return new Response("Unknown endpoint", { status: 404 });
+    }
     const { cart: posted }: { cart: CartState } = await request.json();
     if (posted.lines[0]?.stockCount === 9) {
       refreshArrived.resolve();

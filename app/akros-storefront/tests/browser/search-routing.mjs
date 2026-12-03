@@ -53,7 +53,9 @@ try {
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (message) => {
-    if (message.type() === "error" && /hydrat/i.test(message.text())) errors.push(message.text());
+    if (message.type() === "error" && /hydrat/i.test(message.text())) {
+      errors.push(message.text());
+    }
   });
   const search = page.getByRole("combobox", { name: "Vyhledat v katalogu" });
   const assertRows = async (ids) => {
@@ -106,7 +108,9 @@ try {
         }
         assert.equal(await search.getAttribute("aria-activedescendant"), optionId);
         await search.press("Enter");
-      } else await option.click();
+      } else {
+        await option.click();
+      }
       await page.waitForURL((url) => `${url.pathname}${url.search}${url.hash}` === href);
       await assertRows(fixture.ids);
       await page.reload({ waitUntil: "networkidle" });

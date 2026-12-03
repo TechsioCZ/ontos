@@ -22,7 +22,9 @@ export function CartNotifications() {
     let active = true;
     // The UI kit synchronously flushes its store; update it outside React's commit phase.
     queueMicrotask(() => {
-      if (!active) return;
+      if (!active) {
+        return;
+      }
       if (!feedback) {
         toaster.remove(feedbackId);
         return;
@@ -73,7 +75,9 @@ export function CartNotifications() {
   useEffect(() => {
     let active = true;
     queueMicrotask(() => {
-      if (!active) return;
+      if (!active) {
+        return;
+      }
       if (!removedItem) {
         toaster.remove(removalId);
         return;
@@ -86,7 +90,9 @@ export function CartNotifications() {
         // Undo remains available until explicitly dismissed or replaced by another removal.
         duration: Infinity,
         onStatusChange: ({ status, src }) => {
-          if (status === "dismissing" && (src === "user" || src === "keyboard")) dismissRemove(id);
+          if (status === "dismissing" && (src === "user" || src === "keyboard")) {
+            dismissRemove(id);
+          }
         },
         description: (
           <div data-sf-cart-notification className="grid gap-3">

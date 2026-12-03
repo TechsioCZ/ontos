@@ -25,8 +25,9 @@ describe("same-origin address transport", () => {
     let redirect = false;
     let displayLabel = "Brno";
     const upstream = await serveHttp((request) => {
-      if (redirect && new URL(request.url).pathname === "/api/v1/suggest")
+      if (redirect && new URL(request.url).pathname === "/api/v1/suggest") {
         return Response.redirect(new URL("/redirect-target", request.url), 302);
+      }
       return Response.json(
         { suggestions: [{ id: "1", displayLabel, address: { city: "Brno" } }] },
         {
@@ -149,7 +150,9 @@ describe("same-origin address transport", () => {
           ]);
         }
       } finally {
-        if (!closed) await upstream.close();
+        if (!closed) {
+          await upstream.close();
+        }
       }
     },
   );

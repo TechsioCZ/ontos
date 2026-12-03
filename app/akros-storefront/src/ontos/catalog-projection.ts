@@ -38,9 +38,13 @@ export interface CatalogMarket {
   configured: boolean;
 }
 const marketOf = (value: unknown): CatalogMarket | undefined => {
-  if (!value || typeof value !== "object") return undefined;
+  if (!value || typeof value !== "object") {
+    return undefined;
+  }
   const raw = value as Raw;
-  if (typeof raw.marketId !== "string" || !isStoreCurrency(raw.currency)) return undefined;
+  if (typeof raw.marketId !== "string" || !isStoreCurrency(raw.currency)) {
+    return undefined;
+  }
   return {
     marketId: raw.marketId,
     marketCode: typeof raw.marketCode === "string" ? raw.marketCode : "",
@@ -98,7 +102,9 @@ const filled = (v: unknown): string | undefined => {
 const documentsOf = (v: unknown): { label: string; url: string }[] =>
   rows(v).flatMap((d) => {
     const url = text(d.url).trim();
-    if (!url.startsWith("https://") && !(url.startsWith("/") && !url.startsWith("//"))) return [];
+    if (!url.startsWith("https://") && !(url.startsWith("/") && !url.startsWith("//"))) {
+      return [];
+    }
     return [{ label: filled(d.label) ?? filled(d.name) ?? filled(d.title) ?? url, url }];
   });
 const parameters = (v: unknown): CatalogParameter[] =>
@@ -117,14 +123,24 @@ const imageHosts = (): Set<string> =>
 /** Only images next/image can serve: same-origin "/…" paths or https on a configured host. */
 const safeImage = (v: unknown): string | undefined => {
   const src = text(v).trim();
-  if (!src) return undefined;
+  if (!src) {
+    return undefined;
+  }
   // Product data may still store the placeholder's original path; serve the brand-neutral one.
-  if (isImagePlaceholder(src)) return imagePlaceholder;
-  if (src.startsWith("/") && !src.startsWith("//")) return src;
+  if (isImagePlaceholder(src)) {
+    return imagePlaceholder;
+  }
+  if (src.startsWith("/") && !src.startsWith("//")) {
+    return src;
+  }
   try {
     const url = new URL(src);
-    if (url.protocol !== "https:" || !imageHosts().has(url.hostname)) return undefined;
-    if (url.hostname === "www.akros.cz" && !url.pathname.startsWith("/data/")) return undefined;
+    if (url.protocol !== "https:" || !imageHosts().has(url.hostname)) {
+      return undefined;
+    }
+    if (url.hostname === "www.akros.cz" && !url.pathname.startsWith("/data/")) {
+      return undefined;
+    }
     return src;
   } catch {
     return undefined;
@@ -144,11 +160,12 @@ const flags = (record: Raw) => {
 /** `description` is the owner's authoritative text; paragraphs are only a fallback when it is empty. */
 const paragraphsOf = (record: Raw): string[] => {
   const description = text(record.description).trim();
-  if (description)
+  if (description) {
     return description
       .split(/\n\s*\n/)
       .map((paragraph) => paragraph.trim())
       .filter(Boolean);
+  }
   const detail = record.detail && typeof record.detail === "object" ? (record.detail as Raw) : {};
   return strings(record.descriptionParagraphs ?? detail.descriptionParagraphs)
     .map((paragraph) => paragraph.trim())
@@ -179,8 +196,12 @@ const belowPackageOf = (
   firstOrderable: number | undefined,
 ): { belowPackage?: StockBelowPackage } => {
   const stock = number(stockOnHand) ?? 0;
-  if (text(availability) !== "OUT_OF_STOCK" || stock <= 0) return {};
-  if (firstOrderable === undefined) return { belowPackage: { stockOnHand: stock } };
+  if (text(availability) !== "OUT_OF_STOCK" || stock <= 0) {
+    return {};
+  }
+  if (firstOrderable === undefined) {
+    return { belowPackage: { stockOnHand: stock } };
+  }
   return stock < firstOrderable
     ? { belowPackage: { stockOnHand: stock, firstOrderableQuantity: firstOrderable } }
     : {};
@@ -202,9 +223,13 @@ const invalidSearchMatch = (): never => {
   throw new CatalogSearchMatchError();
 };
 const searchRecord = (value: unknown, keys: readonly string[]): Raw => {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return invalidSearchMatch();
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return invalidSearchMatch();
+  }
   const raw = value as Raw;
-  if (Object.keys(raw).some((key) => !keys.includes(key))) return invalidSearchMatch();
+  if (Object.keys(raw).some((key) => !keys.includes(key))) {
+    return invalidSearchMatch();
+  }
   return raw;
 };
 const searchText = (value: unknown): string =>
@@ -240,8 +265,9 @@ const searchOfferOf = (
     "originalPriceMinor",
   ]);
   const id = searchText(raw.id);
-  if (!id.trim() || !isStoreCurrency(raw.currency) || raw.currency !== money.currency)
+  if (!id.trim() || !isStoreCurrency(raw.currency) || raw.currency !== money.currency) {
     return invalidSearchMatch();
+  }
   const label = searchText(raw.name);
   const sku = searchText(raw.sku);
   const gross = searchMinor(raw.grossPriceMinor);
@@ -251,16 +277,18 @@ const searchOfferOf = (
       ? undefined
       : searchMinor(raw.displayPriceExcludingVatMinor);
   const availability = searchText(raw.availability);
-  if (!["IN_STOCK", "LOW_STOCK", "OUT_OF_STOCK", "UNKNOWN"].includes(availability))
+  if (!["IN_STOCK", "LOW_STOCK", "OUT_OF_STOCK", "UNKNOWN"].includes(availability)) {
     return invalidSearchMatch();
+  }
   const stock = searchNumber(raw.stockOnHand);
   const minimum = raw.minimumQuantity === undefined ? 1 : searchNumber(raw.minimumQuantity);
   if (
     raw.orderQuantityMode !== undefined &&
     raw.orderQuantityMode !== "MINIMUM_MULTIPLE" &&
     raw.orderQuantityMode !== "LEGACY_PACKAGES"
-  )
+  ) {
     return invalidSearchMatch();
+  }
   const rawPackage =
     raw.packageQuantity === undefined ? undefined : searchNumber(raw.packageQuantity);
   // The owner stores 0 for a cleared package: only a positive package is one.
@@ -312,11 +340,14 @@ const searchMatchOf = (
   count: number,
 ): CatalogSearchMatch => {
   const raw = searchRecord(value, ["kind", "variant", "count", "onlyVariant"]);
-  if (!Number.isSafeInteger(count) || count < 0) return invalidSearchMatch();
+  if (!Number.isSafeInteger(count) || count < 0) {
+    return invalidSearchMatch();
+  }
   switch (raw.kind) {
     case "single":
-      if (count < 1 || raw.count !== undefined || raw.onlyVariant !== undefined)
+      if (count < 1 || raw.count !== undefined || raw.onlyVariant !== undefined) {
         return invalidSearchMatch();
+      }
       return { kind: "single", variant: searchOfferOf(raw.variant, product, money) };
     case "multiple": {
       const matching = searchNumber(raw.count);
@@ -326,8 +357,9 @@ const searchMatchOf = (
         matching > count ||
         raw.variant !== undefined ||
         raw.onlyVariant !== undefined
-      )
+      ) {
         return invalidSearchMatch();
+      }
       return { kind: "multiple", count: matching };
     }
     case "product":
@@ -337,8 +369,9 @@ const searchMatchOf = (
         raw.count !== undefined ||
         (raw.onlyVariant !== undefined && count !== 1) ||
         (count === 1 && raw.onlyVariant === undefined)
-      )
+      ) {
         return invalidSearchMatch();
+      }
       return {
         kind: raw.kind,
         ...(raw.onlyVariant === undefined
@@ -390,7 +423,9 @@ export function projectProducts(body: Raw): ProductPage {
   const money: MoneyFormat = { currency: market?.currency ?? "CZK", locale: CZK_MONEY.locale };
   const products: CatalogProduct[] = [];
   for (const p of rows(body.products)) {
-    if (p.active === false || p.published === false || !text(p.id) || !text(p.slug)) continue;
+    if (p.active === false || p.published === false || !text(p.id) || !text(p.slug)) {
+      continue;
+    }
     // A product sold as its one variant shows the weight staff enter on the product when the variant has none.
     const singleVariantProductWeight =
       rows(p.variantRecords).length === 1 ? number(p.weightGrams) : undefined;
@@ -399,7 +434,9 @@ export function projectProducts(body: Raw): ProductPage {
       const net = number(v.priceMinor);
       // Same default as the owner order rules (merchandise order-quantity: minimumQuantity ?? 1).
       const minimum = number(v.minimumQuantity) ?? 1;
-      if (!text(v.id)) return null;
+      if (!text(v.id)) {
+        return null;
+      }
       const priceIssue = priceUnavailableReason(gross, net, p.currency, money);
       const availabilityUnknown = isAvailabilityUnknown(v.availability, p.stockTracked);
       const tiers = priceIssue
@@ -476,7 +513,9 @@ export function projectProducts(body: Raw): ProductPage {
         const converted = convert(v);
         return converted ? [converted] : [];
       });
-    if (variantRecords.length && !variants.length) continue;
+    if (variantRecords.length && !variants.length) {
+      continue;
+    }
     const gross = number(p.grossPriceMinor);
     const net = number(p.currentPriceMinor);
     // Products created in OntOS (not imported) carry no minimumQuantity; the owner then sells from 1 unit.
@@ -485,8 +524,9 @@ export function projectProducts(body: Raw): ProductPage {
     if (
       p.searchMatch !== undefined &&
       ((body.market !== undefined && !market) || market?.configured === false)
-    )
+    ) {
       invalidSearchMatch();
+    }
     const searchMatch =
       p.searchMatch === undefined
         ? undefined
@@ -668,7 +708,9 @@ export function projectCategories(body: Raw): CatalogCategory[] {
       imageAlt: text(c.imageAlt, text(c.name)),
     }));
   const parentIds = new Set(categories.map((category) => category.parentId));
-  for (const category of categories) category.hasChildren = parentIds.has(category.id);
+  for (const category of categories) {
+    category.hasChildren = parentIds.has(category.id);
+  }
   assertCategoryForest(categories, "projection");
   return categories;
 }

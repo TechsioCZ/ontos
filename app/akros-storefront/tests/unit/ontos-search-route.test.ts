@@ -147,8 +147,9 @@ beforeEach(async () => {
   returnedVariantCount = 2;
   productDelayMs = 0;
   network = await serveHttp(async (request) => {
-    if (new URL(request.url).pathname !== "/shell-super-app-api/auth/api-key/gateway-read")
+    if (new URL(request.url).pathname !== "/shell-super-app-api/auth/api-key/gateway-read") {
       return new Response("Unknown gateway path", { status: 404 });
+    }
     const payload: OwnerRequest = await request.json();
     const headers = {
       "x-ontos-gateway-context": JSON.stringify({
@@ -187,13 +188,15 @@ beforeEach(async () => {
         { headers },
       );
     }
-    if (payload.audience !== "merchandise" || payload.readName !== "records")
+    if (payload.audience !== "merchandise" || payload.readName !== "records") {
       return new Response("Unknown owner read", { status: 404 });
+    }
     requests.push(payload);
     const query = payload.query.view.storefrontCatalog;
     const categoriesOnly = query.mode === "categories";
-    if (!categoriesOnly && productDelayMs > 0)
+    if (!categoriesOnly && productDelayMs > 0) {
       await new Promise((resolve) => setTimeout(resolve, productDelayMs));
+    }
     const navigation = categoriesOnly && query.includeCategories !== false;
     const market = {
       marketId: "search-test-market",

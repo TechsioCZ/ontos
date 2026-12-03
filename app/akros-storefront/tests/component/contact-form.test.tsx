@@ -11,14 +11,17 @@ const fill = (message = "Prosím o ověření dostupnosti.") => {
     ["Jméno", "Zákazník"],
     ["E-mail", "customer@example.test"],
     ["Zpráva", message],
-  ])
+  ]) {
     fireEvent.change(screen.getByRole("textbox", { name: new RegExp(`^${label}`, "u") }), {
       target: { value },
     });
+  }
 };
 const form = () => {
   const element = screen.getByRole("textbox", { name: "Předmět" }).closest("form");
-  if (!element) throw new Error("Missing contact form");
+  if (!element) {
+    throw new Error("Missing contact form");
+  }
   return element;
 };
 const sentRequestIds = (requests: readonly Request[]) =>
@@ -30,8 +33,9 @@ const sentRequestIds = (requests: readonly Request[]) =>
         body === null ||
         !("requestId" in body) ||
         typeof body.requestId !== "string"
-      )
+      ) {
         throw new Error("Inquiry request must contain a requestId");
+      }
       return body.requestId;
     }),
   );
@@ -42,8 +46,9 @@ it("sends one request for a double submit of the same form", async () => {
   const arrived = Promise.withResolvers<void>();
   const answer = Promise.withResolvers<Response>();
   const network = await serveHttp((request) => {
-    if (new URL(request.url).pathname !== "/api/ontos/inquiries" || request.method !== "POST")
+    if (new URL(request.url).pathname !== "/api/ontos/inquiries" || request.method !== "POST") {
       return new Response("Unknown endpoint", { status: 404 });
+    }
     arrived.resolve();
     return answer.promise.then((response) => response.clone());
   });
@@ -69,8 +74,9 @@ it("sends one request for a double submit of the same form", async () => {
 
 it("keeps the request id of an unchanged submission and renews it for changed content", async () => {
   const network = await serveHttp((request) => {
-    if (new URL(request.url).pathname !== "/api/ontos/inquiries" || request.method !== "POST")
+    if (new URL(request.url).pathname !== "/api/ontos/inquiries" || request.method !== "POST") {
       return new Response("Unknown endpoint", { status: 404 });
+    }
     return unconfirmed();
   });
   browserAt(network.origin);

@@ -39,7 +39,9 @@ beforeEach(async () => {
 afterEach(async () => {
   try {
     await storefront.close();
-    if (!dispatcherClosed) await dispatcher.close();
+    if (!dispatcherClosed) {
+      await dispatcher.close();
+    }
   } finally {
     vi.unstubAllEnvs();
   }
@@ -51,7 +53,9 @@ function get(
   locale?: string,
 ) {
   const query = new URLSearchParams({ orderNumber });
-  if (email !== null) query.set("email", email);
+  if (email !== null) {
+    query.set("email", email);
+  }
   return fetch(`${storefront.origin}/api/ontos/order-emails?${query.toString()}`, {
     headers: locale === undefined ? {} : { "x-akros-market-locale": locale },
   });

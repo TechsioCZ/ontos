@@ -18,11 +18,18 @@ export async function serveHttp(answer: (request: Request) => Response | Promise
     pending.add(finished.promise);
     try {
       const chunks: Buffer[] = [];
-      for await (const chunk of incoming) chunks.push(Buffer.from(chunk));
+      for await (const chunk of incoming) {
+        chunks.push(Buffer.from(chunk));
+      }
       const headers = new Headers();
       for (const [name, value] of Object.entries(incoming.headers)) {
-        if (Array.isArray(value)) for (const item of value) headers.append(name, item);
-        else if (value !== undefined) headers.set(name, value);
+        if (Array.isArray(value)) {
+          for (const item of value) {
+            headers.append(name, item);
+          }
+        } else if (value !== undefined) {
+          headers.set(name, value);
+        }
       }
       const request = new Request(`${origin}${incoming.url}`, {
         method: incoming.method,
@@ -33,7 +40,9 @@ export async function serveHttp(answer: (request: Request) => Response | Promise
       aborts.push(
         new Promise<void>((resolve) => {
           outgoing.once("close", () => {
-            if (!outgoing.writableFinished) resolve();
+            if (!outgoing.writableFinished) {
+              resolve();
+            }
           });
         }),
       );
@@ -51,7 +60,9 @@ export async function serveHttp(answer: (request: Request) => Response | Promise
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
-  if (address === null || typeof address === "string") throw new Error("Missing HTTP address");
+  if (address === null || typeof address === "string") {
+    throw new Error("Missing HTTP address");
+  }
   const origin = `http://127.0.0.1:${address.port}`;
   return {
     origin,
@@ -59,8 +70,12 @@ export async function serveHttp(answer: (request: Request) => Response | Promise
     aborts,
     /** Consume/abort native client requests and commit React before draining server handlers. */
     async idle() {
-      if (typeof window !== "undefined") await settleBrowser();
-      while (pending.size > 0) await Promise.all(pending);
+      if (typeof window !== "undefined") {
+        await settleBrowser();
+      }
+      while (pending.size > 0) {
+        await Promise.all(pending);
+      }
     },
     async close() {
       // server.close() drains active responses; destroying sockets first races

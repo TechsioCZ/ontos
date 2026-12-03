@@ -33,7 +33,9 @@ try {
     page.setDefaultNavigationTimeout(120000);
     page.on("pageerror", (error) => errors.push(error.message));
     page.on("console", (message) => {
-      if (message.type() === "error" && /hydrat/i.test(message.text())) errors.push(message.text());
+      if (message.type() === "error" && /hydrat/i.test(message.text())) {
+        errors.push(message.text());
+      }
     });
     const url = `${base}/produkt/${product.slug}`;
     await page.goto(url, { waitUntil: "domcontentloaded" });

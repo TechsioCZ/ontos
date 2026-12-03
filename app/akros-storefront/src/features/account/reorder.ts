@@ -19,9 +19,13 @@ const isReason = (value: unknown): value is ReorderSkipReason =>
 
 /** The `/api/ontos/account/reorder` body, or null when it is not a resolution. */
 export function parseReorderResolution(value: unknown): ReorderResolution | null {
-  if (!value || typeof value !== "object") return null;
+  if (!value || typeof value !== "object") {
+    return null;
+  }
   const { items, skipped } = value as Partial<ReorderResolution>;
-  if (!Array.isArray(items) || !Array.isArray(skipped)) return null;
+  if (!Array.isArray(items) || !Array.isArray(skipped)) {
+    return null;
+  }
   const validItem = (item: CartLine) =>
     !!item &&
     typeof item.productId === "string" &&
@@ -29,9 +33,12 @@ export function parseReorderResolution(value: unknown): ReorderResolution | null
     typeof item.unit === "string" &&
     Number.isFinite(item.quantity) &&
     Number.isSafeInteger(item.priceMinor);
-  if (!items.every(validItem)) return null;
-  if (!skipped.every((entry) => entry && typeof entry.sku === "string" && isReason(entry.reason)))
+  if (!items.every(validItem)) {
     return null;
+  }
+  if (!skipped.every((entry) => entry && typeof entry.sku === "string" && isReason(entry.reason))) {
+    return null;
+  }
   return { items, skipped };
 }
 

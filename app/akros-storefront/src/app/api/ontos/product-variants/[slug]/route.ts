@@ -27,7 +27,9 @@ export async function GET(
   const lifetime = Effect.runSync(createOperation({ signal: request.signal }));
   try {
     const { slug } = await params;
-    if (!slug || slug.length > 200) throw new RequestError(400, t.server.productVariants.invalid);
+    if (!slug || slug.length > 200) {
+      throw new RequestError(400, t.server.productVariants.invalid);
+    }
     const catalog = createCatalog(
       await read({ slug, pageSize: 1 }, "full", false, { operation: lifetime }),
       {
@@ -35,7 +37,9 @@ export async function GET(
       },
     );
     const product = catalog.getProductBySlug(slug);
-    if (!product) throw new RequestError(404, t.server.productVariants.notFound);
+    if (!product) {
+      throw new RequestError(404, t.server.productVariants.notFound);
+    }
     // A product without variants is itself the one concrete item (same OntOS values, nothing invented).
     const standalone: CatalogProductVariant = {
       vatRate: product.vatRate,

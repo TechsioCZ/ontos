@@ -44,7 +44,9 @@ export function AddressAutocomplete({
   }>({ query: "", items: [], loading: false, failed: false });
   const query = value.trim();
   useEffect(() => {
-    if (!open || query.length < 3 || !supported || resolvedQuery.current === query) return;
+    if (!open || query.length < 3 || !supported || resolvedQuery.current === query) {
+      return;
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => {
       resolvedQuery.current = undefined;
@@ -57,8 +59,9 @@ export function AddressAutocomplete({
           }
         })
         .catch(() => {
-          if (!controller.signal.aborted)
+          if (!controller.signal.aborted) {
             setState({ query, items: [], loading: false, failed: true });
+          }
         });
     }, 300);
     return () => {
@@ -74,7 +77,7 @@ export function AddressAutocomplete({
       items.flatMap((s) => (s.attribution ? [[s.attribution.label, s.attribution] as const] : [])),
     ).values(),
   ];
-  if (!supported)
+  if (!supported) {
     return (
       <FormInput
         id={id}
@@ -88,6 +91,7 @@ export function AddressAutocomplete({
         helpText={error}
       />
     );
+  }
   return (
     <div className="sf-address-autocomplete" data-address-autocomplete data-address-field={id}>
       <Combobox

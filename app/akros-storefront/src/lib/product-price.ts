@@ -22,7 +22,9 @@ export function describeCatalogPrice(
   dictionary: Dictionary = cs,
   money: MoneyFormat = CZK_MONEY,
 ): CatalogPrice {
-  if (product.priceIsFrom) return { kind: "variant", label: dictionary.product.variantPrice };
+  if (product.priceIsFrom) {
+    return { kind: "variant", label: dictionary.product.variantPrice };
+  }
   const price = describeOfferPrice({ ...product, priceIsFrom: false }, money, dictionary);
   return price.available
     ? { kind: "exact", label: price.label }

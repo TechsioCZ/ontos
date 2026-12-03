@@ -15,7 +15,9 @@ export async function generateMetadata(): Promise<Metadata> {
  */
 export default async function EnrollmentProgressPage() {
   const account = await readRequestAccount().catch(() => null);
-  if (account !== null) redirect(await marketHref("/muj-ucet"));
+  if (account !== null) {
+    redirect(await marketHref("/muj-ucet"));
+  }
   const copy = (await getDictionary()).auth.enrollment;
   return (
     <StorefrontWideShell>

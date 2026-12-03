@@ -39,8 +39,11 @@ export function NextRouter({ children }: { children: ReactNode }) {
         },
       },
     });
-    if (!queue) queue = createMutableActionQueue(state);
-    else if (queue.pending === null) queue.state = state;
+    if (!queue) {
+      queue = createMutableActionQueue(state);
+    } else if (queue.pending === null) {
+      queue.state = state;
+    }
     return queue;
   });
   return (

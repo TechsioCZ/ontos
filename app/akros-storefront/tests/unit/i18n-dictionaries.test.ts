@@ -10,8 +10,9 @@ type Leaves = ReadonlyMap<string, unknown>;
 /** Every value of a dictionary by its dotted key (`product.stockStatus.in-stock`, `cart.issue.OUT_OF_STOCK`). */
 function leaves(value: unknown, path = "", into = new Map<string, unknown>()): Leaves {
   if (value !== null && typeof value === "object" && !Array.isArray(value)) {
-    for (const [key, child] of Object.entries(value))
+    for (const [key, child] of Object.entries(value)) {
       leaves(child, path ? `${path}.${key}` : key, into);
+    }
     return into;
   }
   into.set(path, value);
@@ -23,8 +24,12 @@ function leaves(value: unknown, path = "", into = new Map<string, unknown>()): L
  * suggests (quantity numbers first, labels second); the first call that returns text wins.
  */
 function renderTemplate(value: unknown): string | null {
-  if (typeof value === "string") return value;
-  if (typeof value !== "function") return null;
+  if (typeof value === "string") {
+    return value;
+  }
+  if (typeof value !== "function") {
+    return null;
+  }
   const attempts: unknown[][] = [
     [1234, "ks", 10],
     [1234, "ks"],
@@ -35,7 +40,9 @@ function renderTemplate(value: unknown): string | null {
   for (const args of attempts) {
     try {
       const rendered = (value as (...rest: unknown[]) => unknown)(...args.slice(0, value.length));
-      if (typeof rendered === "string") return rendered;
+      if (typeof rendered === "string") {
+        return rendered;
+      }
     } catch {
       // Wrong argument shape for this template; try the next one.
     }

@@ -38,7 +38,9 @@ beforeEach(async () => {
         expiresAt: Date.now() + 60_000,
       });
     }
-    if (path === `${ownerBase}${consentPath}`) return ownerResponse();
+    if (path === `${ownerBase}${consentPath}`) {
+      return ownerResponse();
+    }
     return new Response("Not found", { status: 404 });
   });
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
@@ -141,7 +143,9 @@ describe("customer newsletter consent boundary", () => {
   it("rejects cross-origin or malformed input before requesting the owner", async () => {
     for (const origin of [undefined, "https://other.example", network.origin]) {
       const headers: Record<string, string> = { "content-type": "application/json" };
-      if (origin) headers.origin = origin;
+      if (origin) {
+        headers.origin = origin;
+      }
       const response = await fetch(`${network.origin}${routePath}`, {
         method: "POST",
         headers,

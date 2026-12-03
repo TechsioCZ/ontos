@@ -70,12 +70,16 @@ const start = <A>(state: State<A>): Pending<A> => {
       .load(operation)
       .then((value) => {
         const answer = { startedAt, value };
-        if (state.latest === undefined || state.latest.startedAt < startedAt) state.latest = answer;
+        if (state.latest === undefined || state.latest.startedAt < startedAt) {
+          state.latest = answer;
+        }
         return answer;
       })
       .finally(() => {
         operation.dispose();
-        if (state.pending === pending) state.pending = undefined;
+        if (state.pending === pending) {
+          state.pending = undefined;
+        }
       }),
   };
   state.pending = pending;
@@ -85,7 +89,9 @@ const start = <A>(state: State<A>): Pending<A> => {
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms).unref?.());
 
 const poll = async <A>(state: State<A>, timing: FreshReadTiming, owner: number) => {
-  if (state.polling) return;
+  if (state.polling) {
+    return;
+  }
   state.polling = true;
   try {
     while (owner === epoch && Date.now() - state.demandAt < timing.keepAliveMs) {
@@ -124,14 +130,18 @@ export const latestFreshRead = <A>(key: string): A | undefined =>
 
 /** `answer`, or after `waitMs` the newest kept answer while the read goes on for the visits after it. */
 const within = <A>(answer: Promise<A>, waitMs: number | undefined, state: State<A>): Promise<A> => {
-  if (waitMs === undefined || kept(state) === undefined) return answer;
+  if (waitMs === undefined || kept(state) === undefined) {
+    return answer;
+  }
   let timer: ReturnType<typeof setTimeout> | undefined;
   return Promise.race([
     answer,
     new Promise<A>((resolve) => {
       timer = setTimeout(() => {
         const newest = kept(state);
-        if (newest !== undefined) resolve(newest.value);
+        if (newest !== undefined) {
+          resolve(newest.value);
+        }
       }, waitMs);
     }),
   ]).finally(() => clearTimeout(timer));
@@ -152,11 +162,14 @@ export function freshRead<A>(
   state.load = load;
   const now = Date.now();
   state.demandAt = now;
-  if (timing.owners !== undefined) startLiveChanges();
+  if (timing.owners !== undefined) {
+    startLiveChanges();
+  }
   void poll(state, timing, epoch);
   const young = (startedAt: number) => holds(timing, startedAt, now);
-  if (state.latest !== undefined && young(state.latest.startedAt))
+  if (state.latest !== undefined && young(state.latest.startedAt)) {
     return Promise.resolve(state.latest.value);
+  }
   const pending =
     state.pending !== undefined && young(state.pending.startedAt) ? state.pending : start(state);
   const current = state;
@@ -166,7 +179,9 @@ export function freshRead<A>(
         ({ value }) => value,
         (error: unknown) => {
           const newest = kept(current);
-          if (newest !== undefined) return newest.value;
+          if (newest !== undefined) {
+            return newest.value;
+          }
           throw error;
         },
       ),

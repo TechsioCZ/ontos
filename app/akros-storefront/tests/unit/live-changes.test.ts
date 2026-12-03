@@ -49,7 +49,9 @@ it("follows the Shell's stream with the storefront key, company and owners, and 
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
-  if (address === null || typeof address === "string") throw new Error("Missing HTTP address");
+  if (address === null || typeof address === "string") {
+    throw new Error("Missing HTTP address");
+  }
   vi.stubEnv("ONTOS_SHELL_URL", `http://127.0.0.1:${address.port}`);
   vi.stubEnv("ONTOS_AKROS_STOREFRONT_API_KEY", "live-test-key");
   vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", "71000000-0000-4000-8000-000000000024");
@@ -93,7 +95,9 @@ it("refuses a stream the Shell does not open", async () => {
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
-  if (address === null || typeof address === "string") throw new Error("Missing HTTP address");
+  if (address === null || typeof address === "string") {
+    throw new Error("Missing HTTP address");
+  }
   vi.stubEnv("ONTOS_SHELL_URL", `http://127.0.0.1:${address.port}`);
   vi.stubEnv("ONTOS_AKROS_STOREFRONT_API_KEY", "live-test-key");
   try {

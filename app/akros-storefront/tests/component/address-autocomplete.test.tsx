@@ -16,8 +16,9 @@ beforeEach(async () => {
   answer = async () => Response.json({ suggestions: [] });
   network = await serveHttp(async (request) => {
     const url = new URL(request.url);
-    if (url.pathname !== "/api/address-suggestions")
+    if (url.pathname !== "/api/address-suggestions") {
       return new Response("Unknown endpoint", { status: 404 });
+    }
     return answer(url.searchParams.get("q") ?? "");
   });
   browserAt(network.origin);
@@ -169,7 +170,9 @@ describe("address completion behavior", () => {
       signalOldArrival = resolve;
     });
     answer = async (query) => {
-      if (query !== "Old street") return Response.json({ suggestions: [] });
+      if (query !== "Old street") {
+        return Response.json({ suggestions: [] });
+      }
       signalOldArrival();
       return old;
     };
