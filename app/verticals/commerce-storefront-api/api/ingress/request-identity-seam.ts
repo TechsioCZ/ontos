@@ -1,7 +1,7 @@
 import { StorefrontCorrelationIdSchema, StorefrontTraceparentSchema } from '@app/commerce-storefront-api-contracts';
 import { Context, Effect, Layer, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import { FetchHttpClient, Headers, HttpMiddleware, HttpTraceContext, UrlParams } from 'effect/http';
+import { FetchHttpClient, Headers, HttpTraceContext, UrlParams } from 'effect/http';
 
 /** Header values that are credentials. They are redacted in every span and log of the platform. */
 const credentialHeaderNames = ['authorization', 'cookie', 'ontos-customer-session', 'set-cookie', 'x-api-key'];
@@ -11,19 +11,6 @@ export const channelHeaderRedaction = Context.make(Headers.CurrentRedactedNames,
   Context.add(UrlParams.CurrentRedactedNames, [/^/u]),
 );
 export const ChannelHeaderRedactionLive = Layer.succeedContext(channelHeaderRedaction);
-
-const readinessSuffix = '/commerce-storefront-api/readiness';
-
-/**
- * The platform opens its server span before any edge code runs and records the URL path on it, which holds profile
- * and Counterparty identifiers. A path cannot be redacted from inside the request, so the platform's span is off for
- * every request but the identifier-free readiness probe; the boundary opens the server span of a route itself and
- * names the route template on it.
- */
-export const ChannelServerSpanLive = Layer.succeed(
-  HttpMiddleware.TracerDisabledWhen,
-  (request: { readonly url: string }) => !(request.url.split('?')[0] ?? '').endsWith(readinessSuffix),
-);
 
 /** Shorter shared fragments, such as `Bearer`, are not evidence that a value repeats a secret. */
 const secretFragmentLength = 8;

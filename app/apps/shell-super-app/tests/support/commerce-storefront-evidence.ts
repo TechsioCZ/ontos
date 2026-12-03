@@ -197,8 +197,8 @@ export const keepsSecretsOutOfTelemetry = (ledger: Ledger, surface: string) => {
 };
 
 /**
- * The negative control of that scan: a server span that kept the URL path, as the platform's does without the edge's
- * redaction, is caught by it for every identifier of the ledger named as a path identifier.
+ * The negative control of that scan: a server span that kept the URL path, as the platform's server span does for a host tracer,
+ * is caught by it for every identifier of the ledger named as a path identifier.
  */
 export const expectsPathIdentifierToBeCaught = (ledger: Ledger) => {
   const identifiers = [...ledger.secrets].filter(([, name]) => /\bid$/u.test(name));
