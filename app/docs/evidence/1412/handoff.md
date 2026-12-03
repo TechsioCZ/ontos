@@ -69,6 +69,13 @@ are absent from the inventory are not mounted.
 
 ## Blocked scope
 
+On 3 December 2026 the Product Owner (the user, in chat) decided that scope owned by other issues does not block D24
+acceptance: ID-06, the Guest half of RD-04, RD-05 (#874), RD-07 and the Content part of RD-03 (#1460/#1462), ACT-02
+(#332), ACT-06 (#326/#1405) and the owner-backed Guest reader (#895/#1419). Each stays BLOCKED in the
+[acceptance evidence](acceptance.md#acceptance-of-d24) and re-enters acceptance only when its owner delivers. The same
+day RD-10, SEC-03 and SEC-04 were accepted without a deployment; the handoff link from #1427 is a GitHub write left to
+the user.
+
 | Scope                                  | Blocked on                                                                                                                      | Who decides or delivers |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ----------------------- |
 | Staff administration of visibility     | Moved out of D24 (AD-7): no staff Action, routine or screen is delivered here; the anonymous routes read policy the owner seeds | Assortment, PO          |
@@ -147,6 +154,24 @@ and [Deployment](../../architecture/DEPLOYMENT.md). An operator must, before fir
 
 Behaviour change to announce: every Commerce-namespace gateway context now requires the session
 credential. No production caller was found in this repository.
+
+## Fixed since the review of 2 December 2026
+
+Landed after `06670481f4` on this branch; they replace the open items they touch below.
+
+- **Replay window (T3-6).** A repeated change key inside Core's seven days no longer answers the saved reply after the
+  caller's owner-held Permission was revoked: Core asks the owner's authorization again and answers
+  `ACTION_PERMISSION_DENIED` like a new call (`ee3297e385`). Question 23 below describes the earlier behaviour.
+- **Contract gaps (review finding 3).** Pricing states when it decided (`evaluatedAt`), Product detail publishes Variant
+  display facts and answers a Product with no recorded Variant, and each component of a Product detail and Retail price
+  answer names the owner capability that supplied it (provenance); a quantity Catalog finds unpriceable is `NO_PRICE`.
+- **Retry-After for owner limits** is implemented per the Product Owner's note of 3 December 2026; this handoff's token
+  guidance ("Honour `Retry-After`") stands.
+- **Review findings 6, 8 and 10 (Registry hardening).** A Registry binding is not rotated once it is no longer active; a
+  refused Registry Read of a workload holder is reported as unavailable; the Registry's limits are documented
+  (`2404a94436`, `7f6d2a87da`, `609ba02375`).
+- **ADR-0034 and ADR-0035 remain `proposed`**, pending Product Owner approval; none of the above approves them. The
+  Product Owner security review of the Pricing relay is still required before release.
 
 ## Residual security risks
 
@@ -268,8 +293,8 @@ moved with it to `d24/assortment-policy-routines` and are not answered for D24.
 
 Observed on 1 December 2026:
 
-23. A repeated change key still answers the original reply after the Retail manage Permission was
-    revoked, within Core's seven days; it adds nothing and a new key is refused. Accept? **Answered by the requester, 2 December 2026: accepted.**
+23. **Fixed on 3 December 2026 (T3-6): a repeated key now re-asks the owner and is refused once the Permission is revoked; the question no longer applies.** Earlier: a repeated change key still answered the original reply after the Retail manage Permission was
+    revoked, within Core's seven days; it added nothing and a new key was refused. Accept? **Answered by the requester, 2 December 2026: accepted.**
 24. **Answered by the requester, 2 December 2026: keep `CUSTOMER_SESSION_INVALID` for Launch.** An idle-expired session is reported as invalid, not expired. Is `CUSTOMER_SESSION_EXPIRED`
     required for it? The portal realm would have to keep evidence of removed sessions, with retention
     under #509.

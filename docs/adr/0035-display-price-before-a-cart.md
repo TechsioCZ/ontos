@@ -4,6 +4,8 @@ status: proposed
 
 # ADR-0035: A price may be shown before a Cart exists
 
+> **Status note, 3 December 2026.** Still `proposed`: the Product Owner has not approved this ADR. The decisions of that day (out-of-scope rows do not block D24 acceptance; RD-10, SEC-03 and SEC-04 accepted without a deployment) do not change it. Later fixes: the saved-reply replay now re-asks the owner's permission (T3-6), and Pricing states when it decided (`evaluatedAt`).
+
 Proposed for [D24 / #1412](https://github.com/TechsioCZ/ontos/issues/1412) and
 [#895](https://github.com/TechsioCZ/ontos/issues/895). The display price is the requester's decision of
 2 December 2026 (the user, in chat, not on GitHub): an anonymous visitor keeps seeing the price together with the
