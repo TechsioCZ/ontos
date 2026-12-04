@@ -3,28 +3,41 @@
 Owner: `app/verticals/commerce-customer-context`. For a deployment that has not opted into the
 realm, use the fresh-deploy runbook.
 
-- `COMMERCE_PORTAL_AUTH_SECRET` — required, ≥32 chars, must stay valid and unchanged even while
-  `COMMERCE_PORTAL_AUTH_SECRETS` drives rotation: it still decrypts MFA secrets stored before
-  `COMMERCE_PORTAL_AUTH_SECRETS` was set.
+- `COMMERCE_PORTAL_AUTH_SECRET` — required, ≥32 chars. Never blank or change it: it signs cookies
+  while `COMMERCE_PORTAL_AUTH_SECRETS` is empty, and it alone decrypts MFA secrets and backup codes
+  written before that list was set.
 - `COMMERCE_PORTAL_AUTH_SECRETS` — comma-separated `version:value`, **current key first**
-  (e.g. `2:<new>,1:<old>`). Versions unique non-negative integers, values ≥32 chars.
+  (e.g. `2:<new>,1:<old>`). Versions unique non-negative integers, values ≥32 chars. The first
+  entry signs and checks every session cookie and encrypts new MFA values; each listed version still
+  decrypts what was written under it.
+
+## What a key change does
+
+- Cookies: changing the first key invalidates every existing session cookie. Putting a previous
+  first key back makes its unexpired cookies valid again, unless their sessions were revoked.
+- Session rows: no key change deletes one. Each unexpired row still counts toward the five-session
+  cap, so an account that held five live sessions gets `session_limit_reached` on sign-in until its rows
+  expire or are revoked. No old cookie can refresh a row, so each expires at most 8 hours
+  (`inactivityLifetimeSeconds`) after the restart.
+- Revoking: `CommercePortalAuthSessionLifecycle.revokeAll({ providerSubjectId })` ends one account's
+  sessions; `revoke` ends one session. Both are in-process calls. **Known limitation:** no route,
+  command or bulk revocation (per tenant or all accounts) exists, so an operator cannot clear
+  locked-out accounts. They wait for expiry, or the customer completes a password reset, which
+  deletes all of that account's sessions.
+- MFA secrets and backup codes are never re-encrypted. Each stays readable only while the key that
+  wrote it is configured.
 
 ## Rotate
 
 1. `openssl rand -hex 32`
 2. Prepend it with a new, unused version: `1:<v1>` → `2:<v2>,1:<v1>` (first rotation: set `1:<v1>`).
 3. Do not blank or change `COMMERCE_PORTAL_AUTH_SECRET`.
-4. Redeploy/restart Commerce Customer Context (config is read once at boot). This ends every
-   existing session: Better Auth signs session cookies with the current (first) key only.
+4. Redeploy/restart Commerce Customer Context (config is read once at boot). Every customer must
+   sign in again; accounts at the session cap cannot until their old sessions expire or are revoked.
 5. Verify.
-6. Drop an older entry only when no MFA secret or backup code is encrypted under its version:
-   rotation does not re-encrypt them, and they stop decrypting once their version is dropped.
-   Dropping it ends no session.
+6. Drop an older entry only when nothing is encrypted under its version. Dropping it ends no session.
 
-Reset and verification tokens are DB-backed and unaffected. To revoke sessions outright, use
-`CommercePortalAuthSessionLifecycle.revoke` / `revokeAll`. CI runs steps 2–4 and 6 against the
-migrated realm in
-`app/verticals/commerce-customer-context/tests/integration/portal-auth-session-provider.test.ts`.
+Reset and verification tokens are DB-backed and unaffected.
 
 ## Verify
 
@@ -48,6 +61,16 @@ to boot or the keys were not read; anything else is a dependency outage, not a r
 
 A malformed rotation does not degrade to the `503` path; it fails the boot of the whole vertical.
 
-1. Restore the previous known-good `COMMERCE_PORTAL_AUTH_SECRETS` (and `_SECRET` if touched).
-2. Redeploy/restart.
+1. Put the previous signing key first and keep every version used since the cutover, so MFA values
+   enrolled or regenerated after it still decrypt: `2:<v2>,1:<v1>` → `1:<v1>,2:<v2>`. After a first
+   rotation, never unset the list (version-1 values would stop decrypting): put the singular secret's
+   value first under an unused version, `1:<v1>` → `0:<value of COMMERCE_PORTAL_AUTH_SECRET>,1:<v1>`.
+2. Redeploy/restart. Unexpired, unrevoked sessions from before the rotation work again; cookies
+   issued after the cutover stop working, and their rows count toward the cap until they expire.
 3. Re-run Verify before retrying.
+
+CI proves the cookie and session-row behaviour, the cap refusal until `revokeAll`, both rollback
+forms, and that dropping an old version ends no session, in
+`app/verticals/commerce-customer-context/tests/integration/portal-auth-session-provider.test.ts`. Not
+proven by CI: release by expiry 8 hours after a rotation, password reset as the customer's way out,
+and MFA values decrypting across rotation and rollback.

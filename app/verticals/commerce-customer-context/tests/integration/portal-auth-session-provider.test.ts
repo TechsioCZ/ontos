@@ -682,32 +682,90 @@ const hasProviderSession = (auth: ProviderAuth, headers: Headers): Effect.Effect
     try: () => auth.api.getSession({ headers, query: { disableCookieCache: true, disableRefresh: true } }),
   }).pipe(Effect.map((result) => result !== null));
 
-// docs/runbooks/commerce-portal-auth-key-rotation.md, Rotate steps 2-4 and 6.
-it.live('rotates the signing secret: the new current key ends existing sessions, retiring the old one does not', () =>
+/** The session lifecycle of a restarted realm, on the fixture's database. */
+const restartedSessions = Effect.fn('CommercePortalAuthProviderIntegration.restartedSessions')(
+  function* restartedSessions(fixture: ProviderFixture, auth: ProviderAuth) {
+    return makeCommercePortalAuthSessionLifecycle(
+      makeCommercePortalAuthSessionStore(fixture.database.executor, yield* SecureRandom.SecureRandom),
+      makeCommercePortalAuthSessionProvider(auth),
+      unauditedCommercePortalAuthRecorder,
+    );
+  },
+);
+
+// docs/runbooks/commerce-portal-auth-key-rotation.md: "What a key change does", Rotate steps 2-4 and 6, Rollback.
+it.live('rotates the signing secret: cookies end, session rows stay and hold the cap until revoked', () =>
   Effect.scoped(
     Effect.gen(function* signingSecretRotation() {
       const previous = `1:${'1'.repeat(64)}`;
       const current = `2:${'2'.repeat(64)}`;
       const fixture = yield* makeProviderFixture('rotation', '198.51.140.', previous);
       yield* withFixtureCleanup(fixture);
-      const signIn = yield* publicSignIn(fixture, `${fixture.ipPrefix}2`);
-      yield* assertPublicStatus(fixture, signIn, 200, 'Public sign-in before rotation');
-      const previousBrowser = browserHeadersFrom(signIn.headers, requestHeaders(`${fixture.ipPrefix}2`));
-      expect(yield* hasProviderSession(fixture.auth, previousBrowser)).toBe(true);
+      const browsers: Headers[] = [];
+      for (const ipSuffix of [2, 3, 4, 5, 6]) {
+        const signIn = yield* publicSignIn(fixture, `${fixture.ipPrefix}${ipSuffix}`);
+        yield* assertPublicStatus(fixture, signIn, 200, 'Public sign-in before rotation');
+        browsers.push(browserHeadersFrom(signIn.headers, requestHeaders(`${fixture.ipPrefix}${ipSuffix}`)));
+      }
+      const previousBrowser = browsers[0] ?? new Headers();
+      const signedIn = yield* readProviderSession(fixture.auth, previousBrowser);
+      if (Option.isNone(signedIn)) {
+        throw new Error('Public sign-in before rotation did not establish a provider session');
+      }
+      const { userId } = signedIn.value;
+      expect((yield* readActiveRows(fixture.database, userId)).length).toBe(5);
 
-      // Better Auth signs session cookies with the current (first) key only.
+      // Better Auth signs and checks session cookies with the current (first) key only.
       const rotated = yield* restartedRealm(fixture, `${current},${previous}`);
+      const rotatedSessions = yield* restartedSessions(fixture, rotated);
       expect(yield* hasProviderSession(rotated, previousBrowser)).toBe(false);
-      const renewed = yield* Effect.tryPromise({
-        catch: (cause) => cause,
-        try: () =>
-          rotated.api.signInEmail({ body: { email: fixture.email, password: fixture.password }, returnHeaders: true }),
+      // The rotation deleted no row: the five unexpired sessions still hold the account at its cap.
+      const refused = yield* rotatedSessions.signIn({
+        email: fixture.email,
+        password: Redacted.make(fixture.password),
       });
-      const currentBrowser = browserHeadersFrom(renewed.headers, requestHeaders(`${fixture.ipPrefix}3`));
+      expect(refused.outcome.outcome).toBe('SESSION_LIMIT_REACHED');
+      expect((yield* readActiveRows(fixture.database, userId)).length).toBe(5);
+
+      // Rollback: the previous key first, the new one kept for decryption. Old unexpired cookies verify again.
+      const rolledBack = yield* restartedRealm(fixture, `${previous},${current}`);
+      expect(yield* hasProviderSession(rolledBack, previousBrowser)).toBe(true);
+
+      // Revoking the account's sessions is what ends them, under any key, and frees the cap.
+      expect(yield* rotatedSessions.revokeAll({ providerSubjectId: userId })).toBe(5);
+      expect(yield* hasProviderSession(rolledBack, previousBrowser)).toBe(false);
+      const admitted = yield* rotatedSessions.signIn({
+        email: fixture.email,
+        password: Redacted.make(fixture.password),
+      });
+      expect(admitted.outcome.outcome).toBe('SESSION_CREATED');
+      const currentBrowser = requestHeaders(`${fixture.ipPrefix}7`);
+      applySetCookies(currentBrowser, [...admitted.setCookieHeaders]);
       expect(yield* hasProviderSession(rotated, currentBrowser)).toBe(true);
 
+      // Dropping the old version ends no session.
       const retired = yield* restartedRealm(fixture, current);
       expect(yield* hasProviderSession(retired, currentBrowser)).toBe(true);
+    }),
+  ).pipe(Effect.provide(commercePortalAuthPlatformCryptoLive)),
+);
+
+// docs/runbooks/commerce-portal-auth-key-rotation.md, Rotate step 2 and Rollback step 1, first rotation.
+it.live('first rotation from the singular secret: rollback puts its value first under an unused version', () =>
+  Effect.scoped(
+    Effect.gen(function* firstSigningSecretRotation() {
+      const first = `1:${'1'.repeat(64)}`;
+      const fixture = yield* makeProviderFixture('first-rotation', '198.51.150.');
+      yield* withFixtureCleanup(fixture);
+      const signIn = yield* publicSignIn(fixture, `${fixture.ipPrefix}2`);
+      yield* assertPublicStatus(fixture, signIn, 200, 'Public sign-in under the singular secret');
+      const singularBrowser = browserHeadersFrom(signIn.headers, requestHeaders(`${fixture.ipPrefix}2`));
+      expect(yield* hasProviderSession(fixture.auth, singularBrowser)).toBe(true);
+
+      const rotated = yield* restartedRealm(fixture, first);
+      expect(yield* hasProviderSession(rotated, singularBrowser)).toBe(false);
+      const rolledBack = yield* restartedRealm(fixture, `0:${SECRET},${first}`);
+      expect(yield* hasProviderSession(rolledBack, singularBrowser)).toBe(true);
     }),
   ).pipe(Effect.provide(commercePortalAuthPlatformCryptoLive)),
 );

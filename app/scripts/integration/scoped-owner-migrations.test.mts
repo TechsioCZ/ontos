@@ -271,8 +271,20 @@ const fixture = Effect.fn('ScopedOwnerMigrations.ownedDatabase')(function* owned
   );
   expect(physicalIdentity).toBe(expectedIdentity);
   const database = `ontos_1293_scoped_${randomUUID().replaceAll('-', '')}`;
-  const baseline = quoteIdentifier(`${admin.database}_baseline`);
-  const template = copyOfMigrated ? ` template ${baseline}` : '';
+  const baseline = `${admin.database}_baseline`;
+  if (copyOfMigrated) {
+    const templates = yield* administrator.unsafe<{ readonly datname: string }>(
+      'select datname from pg_catalog.pg_database where datname = $1 and datistemplate',
+      [baseline],
+    );
+    if (templates.length === 0) {
+      return yield* new ScopedOwnerNativeFailure({
+        diagnostic: `This test copies the migrated template database ${baseline}; only scripts/ci/restore-integration-workers.sh creates it. On any other cluster, first create ${baseline} as a migrated database marked IS_TEMPLATE.`,
+        stage: 'missing_migrated_baseline_template',
+      });
+    }
+  }
+  const template = copyOfMigrated ? ` template ${quoteIdentifier(baseline)}` : '';
   yield* Effect.acquireRelease(administrator.unsafe(`create database ${quoteIdentifier(database)}${template}`), () =>
     administrator.unsafe(`drop database ${quoteIdentifier(database)} with (force)`).pipe(Effect.orDie),
   );
@@ -449,9 +461,12 @@ it.live(
 
 // docs/architecture/DEPLOYMENT.md, "Bumping the Drizzle cohort", step 3, on this lane's own cluster.
 it.live(
-  'the cohort rehearsal migrates a copy of the migrated database twice without a row change, then verifies it',
+  'the cohort rehearsal migrates a copy of the migrated database twice without replaying an owner migration, then verifies it',
   () =>
     Effect.gen(function* cohortRehearsal() {
+      const fs = yield* FileSystem.FileSystem;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'ontos-cohort-rehearsal-' });
+      const allFile = yield* requirementsFile(directory, 'all', { mode: 'all', owners: [] });
       const native = yield* fixture(true);
       const env = {
         ...native.allEnvironment,
@@ -459,12 +474,19 @@ it.live(
         COMMERCE_PORTAL_AUTH_DATABASE_ADMIN_URL: native.allEnvironment.DATABASE_ADMIN_URL,
         COMMERCE_PORTAL_AUTH_DATABASE_URL: native.selectedEnvironment.DATABASE_URL,
       };
-      const before = yield* tableRowCounts(native.client);
-      expect(before.length).toBeGreaterThan(0);
-      yield* workspaceScript('db:migrate', env);
-      expect(yield* tableRowCounts(native.client)).toEqual(before);
-      yield* workspaceScript('db:migrate', env);
-      expect(yield* tableRowCounts(native.client)).toEqual(before);
+      // The read-only plan carries every owner's journal names and hashes, the realm's included, and the
+      // global schema/ACL fingerprint. Equal row counts alone would pass a rewritten journal or updated rows.
+      const before = { plan: yield* prepareNative(env, allFile), rows: yield* tableRowCounts(native.client) };
+      expect(before.rows.length).toBeGreaterThan(0);
+      expect(before.plan.plan.owners.map(({ ownerId }) => ownerId)).toContain('commerce-customer-context-portal-auth');
+      expect(before.plan.plan.owners.every(({ pendingMigrations }) => pendingMigrations.length === 0)).toBe(true);
+      for (const run of ['first', 'second']) {
+        yield* workspaceScript('db:migrate', env);
+        expect({ plan: yield* prepareNative(env, allFile), rows: yield* tableRowCounts(native.client), run }).toEqual({
+          ...before,
+          run,
+        });
+      }
       yield* workspaceScript('db:verify', env);
     }).pipe(Effect.scoped, Effect.provide(nativeLayer)),
   1_800_000,
