@@ -2,49 +2,70 @@
 // Browser side of the active market: the root layout passes the server-resolved market once per document.
 // Market switches are full page loads, so one document never changes its market.
 import { usePathname } from "next/navigation";
-import { createContext, useCallback, useContext, useMemo, type ReactNode } from "react";
-import { dictionaryFor, type Dictionary } from "@/i18n";
+import type { ReactNode } from "react";
+import { createContext, useContext, useState } from "react";
+import type { Dictionary } from "@/i18n";
+import { dictionaryFor } from "@/i18n";
 import { cs } from "@/i18n/cs";
-import { CZK_MONEY, formatPrice, type MoneyFormat, type StoreCurrency } from "@/lib/format";
+import type { MoneyFormat, StoreCurrency } from "@/lib/format";
+import { CZK_MONEY, formatPrice } from "@/lib/format";
 import { localizeHref, stripLocale } from "./market-locale";
 
 /** Serializable market summary for the browser (no owner refs, no credentials). */
 export interface ClientMarket {
-  locale: string;
-  marketCode: string;
+  configured: boolean;
   currency: StoreCurrency;
   formatLocale: string;
-  configured: boolean;
   /** Markets a customer can open now (header switcher). */
-  live: readonly { locale: string; marketCode: string; label: string; currency?: StoreCurrency }[];
+  live: readonly { currency?: StoreCurrency; label: string; locale: string; marketCode: string }[];
+  locale: string;
+  marketCode: string;
 }
 
 interface MarketContextValue {
+  dictionary: Dictionary;
+  formatPrice: (priceMinor: number) => string;
   /** Undefined outside a market (isolated component tests): links stay unprefixed, money is CZK. */
   market?: ClientMarket;
-  dictionary: Dictionary;
   money: MoneyFormat;
+  storeHref: (href: string) => string;
 }
 
-const MarketContext = createContext<MarketContextValue>({ dictionary: cs, money: CZK_MONEY });
+const MarketContext = createContext<MarketContextValue>({
+  dictionary: cs,
+  formatPrice: (priceMinor) => formatPrice(priceMinor, CZK_MONEY),
+  money: CZK_MONEY,
+  storeHref: (href) => href,
+});
 
-export function MarketProvider({
-  market,
+const marketValue = (market: ClientMarket, previous?: MarketContextValue): MarketContextValue => {
+  const { locale } = market;
+  const money = { currency: market.currency, locale: market.formatLocale };
+  return {
+    dictionary: dictionaryFor(locale),
+    formatPrice: (priceMinor) => formatPrice(priceMinor, money),
+    market,
+    money,
+    storeHref:
+      previous?.market?.locale === locale
+        ? previous.storeHref
+        : (href) => localizeHref(href, locale),
+  };
+};
+
+export const MarketProvider = ({
   children,
+  market,
 }: {
-  market: ClientMarket;
   children: ReactNode;
-}) {
-  const value = useMemo(
-    () => ({
-      market,
-      dictionary: dictionaryFor(market.locale),
-      money: { currency: market.currency, locale: market.formatLocale },
-    }),
-    [market],
-  );
+  market: ClientMarket;
+}) => {
+  const [value, setValue] = useState(() => marketValue(market));
+  if (value.market !== market) {
+    setValue(marketValue(market, value));
+  }
   return <MarketContext.Provider value={value}>{children}</MarketContext.Provider>;
-}
+};
 
 export const useMarket = () => useContext(MarketContext).market;
 /** UI chrome strings of the market locale. */
@@ -52,14 +73,8 @@ export const useDictionary = () => useContext(MarketContext).dictionary;
 /** Currency and locale of the market's prices. */
 export const useMoney = () => useContext(MarketContext).money;
 /** Formats a minor-unit amount in the market currency. */
-export function useFormatPrice() {
-  const money = useMoney();
-  return useCallback((priceMinor: number) => formatPrice(priceMinor, money), [money]);
-}
+export const useFormatPrice = () => useContext(MarketContext).formatPrice;
 /** Prefixes internal hrefs (`/kosik`) with the market locale (`/sk/kosik`). */
-export function useStoreHref() {
-  const locale = useMarket()?.locale;
-  return useCallback((href: string) => localizeHref(href, locale), [locale]);
-}
+export const useStoreHref = () => useContext(MarketContext).storeHref;
 /** The current storefront route without the locale prefix (`/kosik/shrnuti`). */
 export const useStorePathname = () => stripLocale(usePathname() ?? "/");
