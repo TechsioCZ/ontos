@@ -14,17 +14,9 @@ const isHref = Schema.is(Schema.String);
 
 type Pending = { href?: string; slow: boolean } | null;
 
-export const NavigationProgress = () => {
+const NavigationIndicator = () => {
   const cs = useDictionary();
-  const pathname = usePathname();
-  const search = useSearchParams().toString();
   const [state, setState] = useState<Pending>(null);
-  const [route, setRoute] = useState({ pathname, search });
-
-  if (route.pathname !== pathname || route.search !== search) {
-    setRoute({ pathname, search });
-    setState(null);
-  }
 
   useEffect(() => {
     const isForm = Schema.is(Schema.instanceOf(HTMLFormElement));
@@ -92,4 +84,10 @@ export const NavigationProgress = () => {
       )}
     </>
   );
+};
+
+export const NavigationProgress = () => {
+  const pathname = usePathname();
+  const search = useSearchParams().toString();
+  return <NavigationIndicator key={JSON.stringify([pathname, search])} />;
 };
