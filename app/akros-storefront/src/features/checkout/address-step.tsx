@@ -13,8 +13,8 @@ import { AddressFields } from "./address-fields";
 import { validateAddresses } from "@/features/checkout/checkout-state";
 import { useCartQuote } from "@/ontos/cart-revalidation";
 
-export function AddressStep() {
-  const { draft, updateDraft, accountEmail } = useCheckout();
+export const AddressStep = () => {
+  const { accountEmail, draft, updateDraft } = useCheckout();
   const router = useRouter();
   const storeHref = useStoreHref();
   const { checkout } = useDictionary();
@@ -22,7 +22,7 @@ export function AddressStep() {
   const formRef = useRef<HTMLFormElement>(null);
   const [editing, setEditing] = useState(
     () =>
-      !accountEmail ||
+      (accountEmail ?? "") === "" ||
       Object.keys(
         validateAddresses({ ...draft, differentDeliveryAddress: false }, checkout.validation),
       ).length > 0,
@@ -37,22 +37,21 @@ export function AddressStep() {
         ?.querySelector<HTMLElement>('input[aria-invalid="true"], button[aria-invalid="true"]')
         ?.focus(),
     );
-  function saveBilling() {
-    const errors = validateAddresses(
+  const saveBilling = () => {
+    const billingErrors = validateAddresses(
       { ...draft, differentDeliveryAddress: false },
       checkout.validation,
     );
-    if (Object.keys(errors).length) {
+    if (Object.keys(billingErrors).length) {
       setAttempted(true);
       focusError();
       return;
     }
     setEditing(false);
-  }
+  };
   return (
     <form
       data-sf-checkout-address
-      ref={formRef}
       noValidate
       onSubmit={(event) => {
         event.preventDefault();
@@ -70,63 +69,64 @@ export function AddressStep() {
         }
         router.push(storeHref("/kosik/shrnuti"));
       }}
+      ref={formRef}
     >
       <section
-        className="sf-checkout-panel sf-checkout-section-stack"
         aria-labelledby="address-title"
+        className="sf-checkout-panel sf-checkout-section-stack"
       >
         <div>
-          <h1 id="address-title" className="sf-checkout-section-heading">
+          <h1 className="sf-checkout-section-heading" id="address-title">
             {checkout.steps.address}
           </h1>
           <StatusText className="sf-checkout-address-intro" size="sm">
-            {accountEmail ? copy.accountIntro : copy.guestIntro}
+            {(accountEmail ?? "") === "" ? copy.guestIntro : copy.accountIntro}
           </StatusText>
           {editing ? (
             <div className="sf-checkout-address-fields">
               <FormInput
+                autoComplete="email"
+                helpText={errors.email}
                 id="checkout-email"
                 label={checkout.email}
-                type="email"
-                autoComplete="email"
-                size="sm"
-                required
-                value={draft.email}
                 onChange={(event) =>
                   updateDraft((current) => ({ ...current, email: event.target.value }))
                 }
+                required
+                size="sm"
+                type="email"
                 validateStatus={errors.email ? "error" : "default"}
-                helpText={errors.email}
+                value={draft.email}
               />
               <FormInput
+                autoComplete="organization"
                 id="checkout-company"
                 label={copy.company}
-                autoComplete="organization"
-                size="sm"
-                value={draft.company}
                 onChange={(event) =>
                   updateDraft((current) => ({ ...current, company: event.target.value }))
                 }
+                size="sm"
+                value={draft.company}
               />
               <FormInput
+                helpText={errors.companyId}
                 id="checkout-company-id"
                 label={copy.companyId}
-                size="sm"
-                value={draft.companyId}
                 onChange={(event) =>
                   updateDraft((current) => ({ ...current, companyId: event.target.value }))
                 }
+                size="sm"
                 validateStatus={errors.companyId ? "error" : "default"}
-                helpText={errors.companyId}
+                value={draft.companyId}
               />
               <FormInput
                 id="checkout-vat-id"
                 label={copy.vatId}
-                size="sm"
-                value={draft.vatId}
                 onChange={(event) =>
                   updateDraft((current) => ({ ...current, vatId: event.target.value }))
                 }
+                size="sm"
+                value={draft.vatId}
               />
             </div>
           ) : (
@@ -149,9 +149,9 @@ export function AddressStep() {
           {editing ? (
             <AddressFields
               address={draft.billing}
-              prefix="billing"
               errors={errors}
               onChange={(billing) => updateDraft((current) => ({ ...current, billing }))}
+              prefix="billing"
             />
           ) : (
             <div className="sf-checkout-address-copy">
@@ -161,15 +161,15 @@ export function AddressStep() {
             </div>
           )}
           <Button
-            type="button"
-            size="sm"
             appearance="outline"
-            severity="secondary"
-            uppercase
-            data-sf-checkout-action
-            className="sf-checkout-address-action"
             aria-label={editing ? copy.save : copy.editBilling}
+            className="sf-checkout-address-action"
+            data-sf-checkout-action
             onClick={() => (editing ? saveBilling() : setEditing(true))}
+            severity="secondary"
+            size="sm"
+            type="button"
+            uppercase
           >
             {editing ? copy.save : copy.edit}
           </Button>
@@ -179,20 +179,20 @@ export function AddressStep() {
             {copy.deliveryAddress}
           </h2>
           <FormCheckbox
-            id="different-delivery-address"
-            size="sm"
-            label={copy.differentDelivery}
             checked={draft.differentDeliveryAddress}
+            id="different-delivery-address"
+            label={copy.differentDelivery}
             onCheckedChange={(differentDeliveryAddress) =>
               updateDraft((current) => ({ ...current, differentDeliveryAddress }))
             }
+            size="sm"
           />
           {draft.differentDeliveryAddress && (
             <AddressFields
               address={draft.delivery}
-              prefix="delivery"
               errors={errors}
               onChange={(delivery) => updateDraft((current) => ({ ...current, delivery }))}
+              prefix="delivery"
             />
           )}
         </div>
@@ -200,9 +200,9 @@ export function AddressStep() {
       <div className="sf-checkout-actions">
         <LinkButton
           as={StoreLink}
-          href="/kosik/doprava-platba"
-          data-sf-checkout-action
           className="sf-checkout-back"
+          data-sf-checkout-action
+          href="/kosik/doprava-platba"
           severity="secondary"
           size="sm"
           uppercase
@@ -211,13 +211,13 @@ export function AddressStep() {
         </LinkButton>
         <div className="sf-checkout-next">
           <Button
-            type="submit"
+            aria-describedby={blocked ? "address-blocked" : undefined}
+            data-sf-checkout-action
+            disabled={blocked}
             severity="primary"
             size="sm"
-            data-sf-checkout-action
+            type="submit"
             uppercase
-            disabled={blocked}
-            aria-describedby={blocked ? "address-blocked" : undefined}
           >
             {copy.next}
           </Button>
@@ -230,4 +230,4 @@ export function AddressStep() {
       </div>
     </form>
   );
-}
+};
