@@ -1,24 +1,34 @@
-import { Effect } from "effect";
+import { Schema } from "effect";
+import { once } from "node:events";
 import { describe, expect, it } from "vitest";
 import { GET } from "@/app/api/ontos/product-variants/[slug]/route";
 import type { readProducts } from "@/ontos/catalog-server";
 import type { CatalogProduct } from "@/ontos/catalog-types";
-import { createOperation } from "@ontos/storefront-runtime";
 import { fixtureProducts } from "../support/catalog-fixture";
 
-const withVariants = fixtureProducts.find((product) => product.detail.variants.length > 1)!;
-const plain: CatalogProduct = {
-  ...fixtureProducts.find((product) => product.detail.variants.length === 0)!,
-  netWeight: 0.25,
-};
+const withVariants = fixtureProducts.find((product) => product.detail.variants.length > 1);
+const noVariants = fixtureProducts.find((product) => product.detail.variants.length === 0);
+if (withVariants === undefined || noVariants === undefined) {
+  throw new Error("Variant route requires both standalone and variant-group fixtures");
+}
+const plain: CatalogProduct = { ...noVariants, netWeight: 0.25 };
 const page = (products: CatalogProduct[]) => ({
-  revision: 1,
-  total: products.length,
+  homepageFeaturedProductIds: [],
   page: 1,
   pageSize: 1,
   products,
-  homepageFeaturedProductIds: [],
+  revision: 1,
+  total: products.length,
 });
+const decodeVariantIds = Schema.decodeUnknownSync(
+  Schema.Struct({
+    product: Schema.Struct({ hasVariants: Schema.Boolean, id: Schema.String }),
+    variants: Schema.Array(Schema.Struct({ id: Schema.String })),
+  }),
+);
+const decodeVariants = Schema.decodeUnknownSync(
+  Schema.Struct({ variants: Schema.Array(Schema.Unknown) }),
+);
 const call = (slug: string, read: typeof readProducts) =>
   GET(new Request(`https://shop.test/api/ontos/product-variants/${slug}`), {
     params: Promise.resolve({ slug }),
@@ -32,41 +42,40 @@ describe("GET /api/ontos/product-variants/[slug]", () => {
       requests.push([query, fields, fresh, options?.operation !== undefined]);
       return page([withVariants]);
     });
-    expect(requests).toEqual([[{ slug: withVariants.slug, pageSize: 1 }, "full", false, true]]);
+    expect(requests).toEqual([[{ pageSize: 1, slug: withVariants.slug }, "full", false, true]]);
     expect(response.headers.get("cache-control")).toBe("no-store");
-    const body = await response.json();
-    expect(body.product).toMatchObject({ id: withVariants.id, hasVariants: true });
-    expect(body.variants.map((variant: { id: string }) => variant.id)).toEqual(
+    const body = decodeVariantIds(await response.json());
+    expect(body.product).toMatchObject({ hasVariants: true, id: withVariants.id });
+    expect(body.variants.map((variant) => variant.id)).toEqual(
       withVariants.detail.variants.map((variant) => variant.id),
     );
   });
 
   it("presents a product without variants as its own single concrete item", async () => {
-    const body = await (await call(plain.slug, async () => page([plain]))).json();
+    const response = await call(plain.slug, async () => page([plain]));
+    const body = decodeVariants(await response.json());
     expect(body.variants).toEqual([
       expect.objectContaining({
         id: plain.id,
-        sku: plain.sku,
         priceMinor: plain.priceMinor,
+        sku: plain.sku,
         sourceNetWeight: 0.25,
       }),
     ]);
   });
 
   it("answers 404 for an unknown product and 503 when OntOS fails", async () => {
-    expect((await call("missing", async () => page([]))).status).toBe(404);
-    expect(
-      (
-        await call("missing", async () => {
-          throw new Error("down");
-        })
-      ).status,
-    ).toBe(503);
+    const missing = await call("missing", async () => page([]));
+    const failed = await call("missing", async () => {
+      throw new Error("down");
+    });
+    expect(missing.status).toBe(404);
+    expect(failed.status).toBe(503);
   });
 
   it("cancels the product read when the caller disconnects", async () => {
     const caller = new AbortController();
-    const started = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<boolean>();
     const response = GET(
       new Request(`https://shop.test/api/ontos/product-variants/${plain.slug}`, {
         signal: caller.signal,
@@ -74,22 +83,21 @@ describe("GET /api/ontos/product-variants/[slug]", () => {
       {
         params: Promise.resolve({ slug: plain.slug }),
         read: async (_query, _fields, _fresh, options) => {
-          const operation = options?.operation ?? Effect.runSync(createOperation());
-          started.resolve();
-          try {
-            await Effect.runPromise(operation.wait(50));
-            return page([plain]);
-          } finally {
-            if (!options?.operation) {
-              operation.dispose();
-            }
+          const operation = options?.operation;
+          started.resolve(operation !== undefined);
+          if (operation === undefined) {
+            throw new Error("Route did not own a product-read operation");
           }
+          await once(operation.signal, "abort");
+          operation.check();
+          return page([plain]);
         },
       },
     );
-    await started.promise;
+    expect(await started.promise).toBe(true);
     caller.abort();
-    expect((await response).status).toBe(499);
-    expect(await (await response).json()).toMatchObject({ code: "cancelled" });
+    const cancelled = await response;
+    expect(cancelled.status).toBe(499);
+    expect(await cancelled.json()).toMatchObject({ code: "cancelled" });
   });
 });
