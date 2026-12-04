@@ -1,6 +1,6 @@
 import { hasRenderLifetime, renderOperation } from "./render-operation";
 import "server-only";
-import { Effect, Option, Schedule, Schema } from "effect";
+import { Effect, Option, Schedule, Schema, SchemaGetter } from "effect";
 import { randomUUID } from "node:crypto";
 import {
   createAdmission,
@@ -10,12 +10,13 @@ import {
   RESPONSE_BYTES,
   readBytes,
   recoverableReadAdmission,
-  OperationError,
   OperationFailureSchema,
 } from "@ontos/storefront-runtime";
-import type { Operation, OperationOptions } from "@ontos/storefront-runtime";
+import type { Operation, OperationOptions, OperationError } from "@ontos/storefront-runtime";
 import { getConfig } from "./config";
 import { shellFetch } from "./shell-fetch";
+import { storefrontRuntime } from "./runtime";
+import { catch as catchEffect } from "effect/Effect";
 
 export { createOperation, OperationError } from "@ontos/storefront-runtime";
 export type { Operation, OperationOptions } from "@ontos/storefront-runtime";
@@ -43,9 +44,9 @@ const OperationAbort = Schema.Struct({
   _tag: Schema.Literal("OperationError"),
   kind: OperationFailureSchema,
 });
-const nativeFetchCode = (error: unknown) => {
+const nativeFetchCode = (cause: unknown) => {
   try {
-    return Option.match(Schema.decodeUnknownOption(FetchFailure)(error), {
+    return Option.match(Schema.decodeUnknownOption(FetchFailure)(cause), {
       onNone: () => "unavailable",
       onSome: (failure) => ("cause" in failure ? failure.cause.code : failure.code),
     });
@@ -56,14 +57,14 @@ const nativeFetchCode = (error: unknown) => {
 };
 
 export class OntosError extends Error {
-  static is(value: unknown): value is OntosError {
-    return value !== null && value !== undefined && OntosError.prototype.isPrototypeOf(value);
+  static is(cause: unknown): cause is OntosError {
+    return Schema.is(Schema.instanceOf(OntosError))(cause);
   }
   readonly status: number;
   readonly code: string | undefined;
   readonly detail: string | undefined;
-  readonly body: unknown;
-  constructor(message: string, status: number, code?: string, detail?: string, body?: unknown) {
+  readonly body: Schema.Json | undefined;
+  constructor(message: string, status: number, code?: string, detail?: string, body?: Schema.Json) {
     super(message);
     this.name = "OntosError";
     this.status = status;
@@ -72,18 +73,57 @@ export class OntosError extends Error {
     this.body = body;
   }
 }
-interface GatewayContext {
-  readonly apiBaseUrl: string;
-  readonly compositionRevision: string;
-  readonly token: string;
+const GatewayContextSchema = Schema.Struct({
+  apiBaseUrl: Schema.String.check(Schema.isStartingWith("/shell-super-app-api/")),
+  compositionRevision: Schema.String.check(Schema.isPattern(/^[\da-f]{64}$/u)),
+  expiresAt: Schema.Int,
+  token: Schema.String.check(Schema.isMinLength(1)),
+});
+type GatewayContext = Pick<
+  typeof GatewayContextSchema.Type,
+  "apiBaseUrl" | "compositionRevision" | "token"
+>;
+type GatewayRequest<Value> = Value extends (...args: never[]) => void
+  ? never
+  : Value extends readonly (infer Item)[]
+    ? readonly GatewayRequest<Item>[]
+    : Value extends object
+      ? { readonly [Key in keyof Value]: GatewayRequest<Value[Key]> }
+      : Value extends Schema.Json | undefined
+        ? Value
+        : never;
+interface GatewayReadRequest<Query> {
+  readonly audience: string;
+  readonly legalEntityId?: string;
+  readonly query: Query;
+  readonly readName: string;
 }
+type CredentialRequest<Query> =
+  | Pick<GatewayReadRequest<Query>, "audience" | "legalEntityId">
+  | GatewayReadRequest<Query>;
+const failureCode = Schema.decodeUnknownOption(Schema.Struct({ code: Schema.String }));
+const failureDetail = Schema.decodeUnknownOption(Schema.Struct({ detail: Schema.String }));
+const ReadRefusal = Schema.Struct({ body: Schema.Json, status: Schema.Number });
+const recoverableRefusal = (refusal: Pick<OntosError, "body" | "status">): boolean =>
+  Schema.is(ReadRefusal)(refusal) && recoverableReadAdmission(refusal.status, refusal.body);
+
+/** JSON syntax is the transport contract; owners validate each opaque payload separately. */
+const parseJson = (bytes: Uint8Array) =>
+  SchemaGetter.run(
+    SchemaGetter.parseJson<string>(),
+    Option.some(new TextDecoder().decode(bytes)),
+    {},
+  ).pipe(
+    Effect.map(Option.getOrThrow),
+    Effect.mapError(() => new SyntaxError("Invalid JSON response")),
+  );
 
 /** The native owner transport runs one scoped admission/permit chain, including body consumption. */
-const ownerWork = <A, E>(
+const ownerWork = async <A, E>(
   options: OperationOptions,
   work: (operation: Operation) => Effect.Effect<A, E>,
 ): Promise<A> =>
-  Effect.runPromise(
+  await storefrontRuntime.runPromise(
     Effect.scoped(
       Effect.gen(function* ownerLifetime() {
         const standalone = options.operation === undefined && !hasRenderLifetime();
@@ -94,8 +134,8 @@ const ownerWork = <A, E>(
         }
         const operation = options.signal
           ? yield* createOperation({
-              signal: AbortSignal.any([base.signal, options.signal]),
               parent: base,
+              signal: AbortSignal.any([base.signal, options.signal]),
             })
           : base;
         if (operation !== base) {
@@ -118,19 +158,19 @@ const reach = (
 ) =>
   operation.run(
     Effect.tryPromise({
-      try: () => shellFetch(url, { ...init, signal: operation.signal }),
       catch: (error) => error,
+      try: async () => await shellFetch(url, { ...init, signal: operation.signal }),
     }).pipe(
-      Effect.catch((error) =>
+      catchEffect((cause) =>
         Effect.logWarning("AKROS gateway fetch failed").pipe(
           Effect.annotateLogs({
-            gatewayPhase: phase,
-            signalAborted: operation.signal.aborted,
             abortKind: Option.match(
               Schema.decodeUnknownOption(OperationAbort)(operation.signal.reason),
               { onNone: () => "unavailable", onSome: (reason) => reason.kind },
             ),
-            nativeCauseCode: nativeFetchCode(error),
+            gatewayPhase: phase,
+            nativeCauseCode: nativeFetchCode(cause),
+            signalAborted: operation.signal.aborted,
           }),
           Effect.andThen(
             Effect.fail(new OntosError("OntOS is unreachable", 503, "backend_unreachable")),
@@ -141,9 +181,9 @@ const reach = (
     ),
   );
 
-const credentialRequest = Effect.fn("akros.credentialRequest")(function* credentialRequest(
+const credentialRequest = Effect.fn("akros.credentialRequest")(function* credentialRequest<Query>(
   path: typeof GATEWAY_CONTEXT_PATH | typeof GATEWAY_READ_PATH,
-  body: unknown,
+  body: CredentialRequest<Query>,
   operation: Operation,
 ) {
   const config = getConfig();
@@ -160,54 +200,38 @@ const credentialRequest = Effect.fn("akros.credentialRequest")(function* credent
     `${config.shellUrl}${path}`,
     {
       body: JSON.stringify(body),
+      cache: "no-store",
       headers: {
         "content-type": "application/json",
         "x-api-key": config.apiKey,
         "x-correlation-id": randomUUID(),
       },
       method: "POST",
-      cache: "no-store",
       redirect: "manual",
     },
     operation,
     path === GATEWAY_CONTEXT_PATH ? "gateway-context" : "gateway-read",
   );
 });
-const parseContext = (body: unknown): GatewayContext => {
-  if (
-    body === null ||
-    typeof body !== "object" ||
-    !("apiBaseUrl" in body) ||
-    typeof body.apiBaseUrl !== "string" ||
-    !body.apiBaseUrl.startsWith("/shell-super-app-api/") ||
-    !("token" in body) ||
-    typeof body.token !== "string" ||
-    body.token.length === 0 ||
-    !("compositionRevision" in body) ||
-    typeof body.compositionRevision !== "string" ||
-    !/^[\da-f]{64}$/u.test(body.compositionRevision) ||
-    !("expiresAt" in body) ||
-    typeof body.expiresAt !== "number" ||
-    !Number.isSafeInteger(body.expiresAt)
-  ) {
+const parseContext = (body: Schema.Json): GatewayContext => {
+  const context = Schema.decodeUnknownOption(GatewayContextSchema)(body);
+  if (Option.isNone(context)) {
     throw new OntosError("Gateway context response is malformed", 502, "gateway_context_malformed");
   }
   return {
-    apiBaseUrl: body.apiBaseUrl,
-    compositionRevision: body.compositionRevision,
-    token: body.token,
+    apiBaseUrl: context.value.apiBaseUrl,
+    compositionRevision: context.value.compositionRevision,
+    token: context.value.token,
   };
 };
-const failure = (response: Response, body: unknown, path: string): OntosError => {
-  const problem = body !== null && typeof body === "object" ? body : {};
-  const code = "code" in problem && typeof problem.code === "string" ? problem.code : undefined;
-  const detail =
-    "detail" in problem && typeof problem.detail === "string" ? problem.detail : undefined;
+const failure = (response: Response, body: Schema.Json | undefined, path: string): OntosError => {
+  const code = Option.map(failureCode(body), (problem) => problem.code);
+  const detail = Option.map(failureDetail(body), (problem) => problem.detail);
   return new OntosError(
     `OntOS ${path} failed: HTTP ${response.status}`,
     response.status,
-    code,
-    detail,
+    Option.getOrUndefined(code),
+    Option.getOrUndefined(detail),
     body,
   );
 };
@@ -217,17 +241,14 @@ const parseResponse = Effect.fn("akros.parseResponse")(function* parseResponse(
   operation: Operation,
 ) {
   const bytes = yield* readBytes(response, {
-    operation,
     maxBytes: response.ok ? RESPONSE_BYTES : ERROR_BYTES,
+    operation,
   });
-  const body = yield* Effect.try({
-    try: (): unknown => JSON.parse(new TextDecoder().decode(bytes)),
-    catch: (cause) => cause,
-  }).pipe(Effect.catch((error) => (response.ok ? Effect.fail(error) : Effect.succeed(undefined))));
   if (!response.ok) {
-    return yield* Effect.fail(failure(response, body, path));
+    const body = yield* parseJson(bytes).pipe(Effect.option);
+    return yield* Effect.fail(failure(response, Option.getOrUndefined(body), path));
   }
-  return body;
+  return yield* parseJson(bytes);
 });
 const mintContext = Effect.fn("akros.mintContext")(function* mintContext(
   audience: string,
@@ -239,7 +260,7 @@ const mintContext = Effect.fn("akros.mintContext")(function* mintContext(
     operation,
   );
   const body = yield* parseResponse(response, GATEWAY_CONTEXT_PATH, operation);
-  return yield* Effect.try({ try: () => parseContext(body), catch: (cause) => cause });
+  return yield* Effect.try({ catch: (cause) => cause, try: () => parseContext(body) });
 });
 const segment = (value: string): string => {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(value)) {
@@ -253,39 +274,31 @@ const retryRead = <A, E>(
 ): Effect.Effect<A, E | OperationError> =>
   attempt.pipe(
     Effect.retry({
-      times: 2,
-      while: (error) =>
-        OntosError.is(error) &&
-        Schema.is(Schema.Json)(error.body) &&
-        recoverableReadAdmission(error.status, error.body),
       schedule: Schedule.exponential("400 millis"),
+      times: 2,
+      while: (error) => OntosError.is(error) && recoverableRefusal(error),
     }),
     operation.run,
   );
 
 /** Every attempt issues/redeems a new assertion; arbitrary denials/contracts never authorize replay. */
-export const readRecords = (
+export const readRecords = async <Query>(
   vertical: string,
   readName: string,
-  query: unknown,
+  query: Query & GatewayRequest<Query>,
   { company = true, ...options }: OperationOptions & { company?: boolean } = {},
-): Promise<unknown> =>
-  ownerWork(options, (operation) =>
+): Promise<Schema.Json> =>
+  await ownerWork(options, (operation) =>
     retryRead(
       operation,
       Effect.gen(function* readAttempt() {
-        const name = yield* Effect.try({ try: () => segment(readName), catch: (cause) => cause });
+        const name = yield* Effect.try({ catch: (cause) => cause, try: () => segment(readName) });
         const path = `/reads/${name}`;
-        const response = yield* credentialRequest(
-          GATEWAY_READ_PATH,
-          {
-            audience: vertical,
-            ...(company ? { legalEntityId: getConfig().legalEntityId } : {}),
-            readName: name,
-            query,
-          },
-          operation,
-        );
+        const request = { audience: vertical, query, readName: name };
+        const requestBody = company
+          ? { ...request, legalEntityId: getConfig().legalEntityId }
+          : request;
+        const response = yield* credentialRequest(GATEWAY_READ_PATH, requestBody, operation);
         // Drain/validate the bounded body even if the assertion header is absent or malformed.
         const body = yield* parseResponse(response, path, operation);
         const encoded = response.headers.get("x-ontos-gateway-context");
@@ -298,15 +311,18 @@ export const readRecords = (
             ),
           );
         }
-        yield* Effect.try({
-          try: () => parseContext(JSON.parse(encoded)),
-          catch: () =>
-            new OntosError(
-              "Gateway context response is malformed",
-              502,
-              "gateway_context_malformed",
-            ),
-        });
+        yield* Schema.decodeUnknownEffect(Schema.fromJsonString(GatewayContextSchema))(
+          encoded,
+        ).pipe(
+          Effect.mapError(
+            () =>
+              new OntosError(
+                "Gateway context response is malformed",
+                502,
+                "gateway_context_malformed",
+              ),
+          ),
+        );
         return body;
       }),
     ),
@@ -327,7 +343,7 @@ export interface OwnerRequestOptions extends OperationOptions {
 }
 
 /** Buffer before returning: the deadline/permit cover the body, not just response headers. */
-export const ownerRequest = (
+export const ownerRequest = async (
   vertical: string,
   path: string,
   init: RequestInit,
@@ -340,7 +356,11 @@ export const ownerRequest = (
     init.signal && options.signal
       ? AbortSignal.any([init.signal, options.signal])
       : (init.signal ?? options.signal);
-  return ownerWork({ ...options, ...(signal ? { signal } : {}) }, (operation) => {
+  const ownerOptions = { ...options };
+  if (signal !== undefined && signal !== null) {
+    ownerOptions.signal = signal;
+  }
+  return await ownerWork(ownerOptions, (operation) => {
     const attempt = Effect.gen(function* ownerAttempt() {
       const context = yield* mintContext(vertical, operation);
       const response = yield* reach(
@@ -348,42 +368,36 @@ export const ownerRequest = (
         {
           ...init,
           cache: "no-store",
-          redirect: "manual",
           headers: {
             ...Object.fromEntries(new Headers(init.headers)),
             authorization: `Bearer ${context.token}`,
             "x-correlation-id": randomUUID(),
             "x-ontos-composition-revision": context.compositionRevision,
           },
+          redirect: "manual",
         },
         operation,
         "owner-request",
         options.onResponse,
       );
       const bytes = yield* readBytes(response, {
-        operation,
         maxBytes: response.ok ? RESPONSE_BYTES : ERROR_BYTES,
+        operation,
       });
-      let body: unknown;
-      if (bytes.byteLength && response.headers.get("content-type")?.includes("json")) {
-        body = yield* Effect.try({
-          try: (): unknown => JSON.parse(new TextDecoder().decode(bytes)),
-          catch: (cause) => cause,
-        }).pipe(
-          Effect.catch((error) => (response.ok ? Effect.fail(error) : Effect.succeed(undefined))),
-        );
+      let body: Schema.Json | undefined;
+      if (bytes.byteLength > 0 && response.headers.get("content-type")?.includes("json") === true) {
+        const parsed = yield* response.ok
+          ? parseJson(bytes).pipe(Effect.map(Option.some))
+          : parseJson(bytes).pipe(Effect.option);
+        body = Option.getOrUndefined(parsed);
       }
-      if (
-        safeAccountRead(path, init) &&
-        Schema.is(Schema.Json)(body) &&
-        recoverableReadAdmission(response.status, body)
-      ) {
+      if (safeAccountRead(path, init) && recoverableRefusal({ body, status: response.status })) {
         return yield* Effect.fail(failure(response, body, path));
       }
       return new Response([204, 205, 304].includes(response.status) ? null : bytes, {
+        headers: response.headers,
         status: response.status,
         statusText: response.statusText,
-        headers: response.headers,
       });
     });
     return safeAccountRead(path, init) ? retryRead(operation, attempt) : attempt;
@@ -391,34 +405,34 @@ export const ownerRequest = (
 };
 
 /** Mutations, including consuming GETs, are sent once. The caller owns its idempotency key. */
-export const callAction = (
+export const callAction = async <Payload>(
   vertical: string,
   actionSlug: string,
-  payload: unknown,
+  payload: Payload & GatewayRequest<Payload>,
   idempotencyKey: string,
   options: OperationOptions = {},
-): Promise<unknown> =>
-  ownerWork(options, (operation) =>
+): Promise<Schema.Json> =>
+  await ownerWork(options, (operation) =>
     Effect.gen(function* actionAttempt() {
       const context = yield* mintContext(vertical, operation);
       const path = yield* Effect.try({
-        try: () => `/${segment(vertical)}/actions/${segment(actionSlug)}`,
         catch: (cause) => cause,
+        try: () => `/${segment(vertical)}/actions/${segment(actionSlug)}`,
       });
       const response = yield* reach(
         `${getConfig().shellUrl}${context.apiBaseUrl}${path}`,
         {
           body: JSON.stringify(payload),
-          method: "POST",
           cache: "no-store",
-          redirect: "manual",
           headers: {
             authorization: `Bearer ${context.token}`,
             "content-type": "application/json",
+            "idempotency-key": idempotencyKey,
             "x-correlation-id": randomUUID(),
             "x-ontos-composition-revision": context.compositionRevision,
-            "idempotency-key": idempotencyKey,
           },
+          method: "POST",
+          redirect: "manual",
         },
         operation,
         "owner-request",
