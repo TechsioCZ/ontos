@@ -3,6 +3,7 @@ import { settleBrowser } from "../support/browser";
 import "next/dist/client/app-bootstrap";
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type { ReactNode } from "react";
@@ -26,13 +27,13 @@ let network: Awaited<ReturnType<typeof serveHttp>>;
 let response: RemoteSearchResponse;
 let hydrated = false;
 
-function render(ui: ReactNode) {
+const render = (ui: ReactNode) => {
   const result = renderStorefront(<NextRouter>{ui}</NextRouter>);
   hydrated = true;
   return result;
-}
+};
 
-async function expectNavigation(href: string | null, exactlyOnce = true) {
+const expectNavigation = async (href: string | null) => {
   if (href === null) {
     throw new Error("Navigation target is missing");
   }
@@ -49,9 +50,6 @@ async function expectNavigation(href: string | null, exactlyOnce = true) {
   });
   await settleBrowser();
   const navigations = network.requests.filter((request) => request.method === "GET");
-  if (exactlyOnce) {
-    expect(navigations).toHaveLength(1);
-  }
   expect(
     navigations.map((request) => {
       const url = new URL(request.url);
@@ -60,35 +58,63 @@ async function expectNavigation(href: string | null, exactlyOnce = true) {
       return [url.pathname, [...url.searchParams]];
     }),
   ).toContainEqual([expected.pathname, [...expected.searchParams]]);
+};
+
+const expectSingleNavigation = async (href: string | null) => {
+  await expectNavigation(href);
+  expect(network.requests.filter((request) => request.method === "GET")).toHaveLength(1);
+};
+
+const expectInactiveNavigation = (name: string) => {
+  const navigation = within(screen.getByRole("navigation", { name }));
+  expect(navigation.queryByRole("link", { name: "Domů" })).toBeNull();
+  expect(navigation.getAllByRole("link").some((link) => link.hasAttribute("aria-current"))).toBe(
+    false,
+  );
+  expect(navigation.getByRole("link", { name: "Blog" }).hasAttribute("aria-current")).toBe(false);
+};
+
+const expectActiveBlogNavigation = (name: string) => {
+  const navigation = within(screen.getByRole("navigation", { name }));
+  expect(navigation.getByRole("link", { name: "Blog" }).getAttribute("aria-current")).toBe("page");
+  expect(
+    navigation.getByRole("link", { name: "Obchodní podmínky" }).hasAttribute("aria-current"),
+  ).toBe(false);
+};
+
+interface HistoryEntry {
+  state?: Parameters<typeof restore>[1];
 }
+const initialHistoryEntry: HistoryEntry = {};
+const parseSearchRequest = Schema.decodeUnknownSync(Schema.Struct({ q: Schema.String }));
 
 const product: RemoteSearchSuggestion = {
+  currency: "CZK",
+  hasVariants: false,
+  imageSrc: "/akros/products/product-02.jpg",
+  name: "Řetěz DIN 766",
+  priceIsFrom: true,
+  priceMinor: 12_100,
   productId: "p1",
   slug: "retez-din-766",
-  name: "Řetěz DIN 766",
-  imageSrc: "/akros/products/product-02.jpg",
-  currency: "CZK",
-  priceMinor: 12100,
-  priceIsFrom: true,
-  hasVariants: false,
   stockLabel: "Skladem",
   stockTone: "in-stock",
 };
 const retezy: RemoteCategorySuggestion = {
   id: "c-retezy",
-  slug: "retezy",
   name: "Řetězy",
+  slug: "retezy",
   trail: "Nerezový spojovací materiál",
 };
 const vruty: RemoteCategorySuggestion = {
   id: "c-vruty",
-  slug: "vruty",
   name: "Vruty",
+  slug: "vruty",
   trail: "Nerezový spojovací materiál",
 };
-function respondWith(body: RemoteSearchResponse) {
+const respondWith = (body: RemoteSearchResponse) => {
   response = body;
-}
+};
 
 describe("SiteHeader search", () => {
   afterEach(async () => {
@@ -97,7 +123,7 @@ describe("SiteHeader search", () => {
   });
 
   beforeEach(async () => {
-    respondWith({ total: 0, items: [], categories: [] });
+    respondWith({ categories: [], items: [], total: 0 });
     // An HTML destination exercises Next's native document-navigation path.
     network = await serveHttp((request) =>
       new URL(request.url).pathname === "/api/ontos/search"
@@ -108,15 +134,15 @@ describe("SiteHeader search", () => {
     );
     browserAt(`${network.origin}/cs`);
     if (hydrated) {
-      act(() => restore(new URL(`${network.origin}/cs`), undefined));
+      act(() => restore(new URL(`${network.origin}/cs`), initialHistoryEntry.state));
     }
   });
 
   it("shows BFF suggestions after two characters and closes them with Escape", async () => {
     respondWith({
-      total: 9,
-      items: [product],
       categories: [retezy],
+      items: [product],
+      total: 9,
     });
     const user = userEvent.setup();
     render(
@@ -132,20 +158,24 @@ describe("SiteHeader search", () => {
     await waitFor(() =>
       expect(
         within(screen.getByRole("group", { name: "Kategorie" }))
-          .getByRole("option", { name: /Řetězy/ })
+          .getByRole("option", { name: /Řetězy/u })
           .getAttribute("href"),
       ).toBe("/cs/kategorie/retezy"),
     );
     expect(
       within(screen.getByRole("group", { name: "Produkty" })).getAllByRole("option"),
     ).toHaveLength(1);
-    const allResults = screen.getByRole("link", { name: /Zobrazit všechny produkty/ });
+    const allResults = screen.getByRole("link", { name: /Zobrazit všechny produkty/u });
     expect(allResults.getAttribute("href")).toBe("/cs/vyhledavani?q=retez");
     await settleBrowser();
     const queries = await Promise.all(
       network.requests
         .filter((request) => new URL(request.url).pathname === "/api/ontos/search")
-        .map(async (request) => (await request.json()).q),
+        .map(async (request) => {
+          const body = await request.json();
+          const { q } = parseSearchRequest(body);
+          return q;
+        }),
     );
     expect(queries.length).toBeGreaterThan(0);
     expect(queries.every((query) => query.length >= 2)).toBe(true);
@@ -156,7 +186,7 @@ describe("SiteHeader search", () => {
   });
 
   it("opens a highlighted product with Enter without also submitting the search", async () => {
-    respondWith({ total: 1, items: [product], categories: [] });
+    respondWith({ categories: [], items: [product], total: 1 });
     const user = userEvent.setup();
     render(
       <CartProvider storage={null}>
@@ -164,14 +194,15 @@ describe("SiteHeader search", () => {
       </CartProvider>,
     );
     await user.type(screen.getByRole("combobox", { name: "Vyhledat v katalogu" }), "DIN 766");
-    await screen.findByRole("option", { name: /Řetěz DIN 766/ });
+    const option = await screen.findByRole("option", { name: /Řetěz DIN 766/u });
+    expect(option.getAttribute("href")).toBe("/cs/produkt/retez-din-766");
 
     await user.keyboard("{ArrowDown}{Enter}");
-    await expectNavigation("/cs/produkt/retez-din-766");
+    await expectSingleNavigation("/cs/produkt/retez-din-766");
   });
 
   it("lists BFF categories before products and navigates to a category with Enter", async () => {
-    respondWith({ total: 1, items: [product], categories: [vruty, retezy] });
+    respondWith({ categories: [vruty, retezy], items: [product], total: 1 });
     const user = userEvent.setup();
     render(
       <CartProvider storage={null}>
@@ -186,7 +217,7 @@ describe("SiteHeader search", () => {
     expect(categories[0].getAttribute("href")).toBe("/cs/kategorie/vruty");
     expect(categories[0].textContent).toContain("Nerezový spojovací materiál");
     await user.keyboard("{ArrowDown}{Enter}");
-    await expectNavigation("/cs/kategorie/vruty");
+    await expectSingleNavigation("/cs/kategorie/vruty");
   });
 
   it("submits an unmatched query with Enter and displays the empty state", async () => {
@@ -203,11 +234,11 @@ describe("SiteHeader search", () => {
     );
 
     await user.keyboard("{Enter}");
-    await expectNavigation("/cs/vyhledavani?q=nenalezenyproduktxyz");
+    await expectSingleNavigation("/cs/vyhledavani?q=nenalezenyproduktxyz");
   });
 
   it("opens a variant group with its variant table filtered by the query", async () => {
-    respondWith({ total: 1, items: [{ ...product, hasVariants: true }], categories: [] });
+    respondWith({ categories: [], items: [{ ...product, hasVariants: true }], total: 1 });
     const user = userEvent.setup();
     render(
       <CartProvider storage={null}>
@@ -216,31 +247,31 @@ describe("SiteHeader search", () => {
     );
     await user.click(screen.getByRole("combobox", { name: "Vyhledat v katalogu" }));
     await user.paste("766-A4-8");
-    const option = await screen.findByRole("option", { name: /Řetěz DIN 766/ });
+    const option = await screen.findByRole("option", { name: /Řetěz DIN 766/u });
     expect(option.getAttribute("href")).toBe(
       `/cs/produkt/retez-din-766?${new URLSearchParams({ variant: "766-A4-8" })}#product-variants`,
     );
     await user.click(option);
-    await expectNavigation(option.getAttribute("href"));
+    await expectSingleNavigation(option.getAttribute("href"));
   });
 
   it("routes an exact SKU hit to the exact variant with its own price", async () => {
     respondWith({
-      total: 1,
+      categories: [],
       items: [
         {
           ...product,
           hasVariants: true,
-          priceIsFrom: false,
-          priceMinor: 2_54,
-          variantLabel: "8 x 1000 mm",
-          variantSku: "766A48",
           path: "/produkt/retez-din-766?variantIds=item-9025#product-variants",
+          priceIsFrom: false,
+          priceMinor: 254,
           stockLabel: "Skladem 6 ks, prodej po 10 ks",
           stockTone: "out-of-stock",
+          variantLabel: "8 x 1000 mm",
+          variantSku: "766A48",
         },
       ],
-      categories: [],
+      total: 1,
     });
     const user = userEvent.setup();
     render(
@@ -250,25 +281,25 @@ describe("SiteHeader search", () => {
     );
     await user.click(screen.getByRole("combobox", { name: "Vyhledat v katalogu" }));
     await user.paste("766A48");
-    const option = await screen.findByRole("option", { name: /Řetěz DIN 766 – 8 x 1000 mm/ });
+    const option = await screen.findByRole("option", { name: /Řetěz DIN 766 – 8 x 1000 mm/u });
     expect(option.getAttribute("href")).toBe(
       "/cs/produkt/retez-din-766?variantIds=item-9025#product-variants",
     );
-    expect(within(option).getByText(formatPrice(2_54).replace(/\s/g, " "))).toBeTruthy();
+    expect(within(option).getByText(formatPrice(254).replaceAll(/\s/gu, " "))).toBeTruthy();
     expect(within(option).queryByText("Cena dle varianty")).toBeNull();
     // The exact variant's stock by the shop's one rule: held below one package, not sold.
-    expect(
-      within(option).getByText("Skladem 6 ks, prodej po 10 ks").getAttribute("data-stock"),
-    ).toBe("out-of-stock");
+    expect(within(option).getByText("Skladem 6 ks, prodej po 10 ks").dataset.stock).toBe(
+      "out-of-stock",
+    );
     await user.click(option);
-    await expectNavigation(option.getAttribute("href"), false);
+    await expectNavigation(option.getAttribute("href"));
   });
 
   it("shows a variant-price prompt instead of a lower-bound price in group suggestions", async () => {
     respondWith({
-      total: 1,
-      items: [{ ...product, hasVariants: true, priceIsFrom: true }],
       categories: [],
+      items: [{ ...product, hasVariants: true, priceIsFrom: true }],
+      total: 1,
     });
     const user = userEvent.setup();
     render(
@@ -278,9 +309,9 @@ describe("SiteHeader search", () => {
     );
     await user.click(screen.getByRole("combobox", { name: "Vyhledat v katalogu" }));
     await user.paste("DIN 766");
-    const option = await screen.findByRole("option", { name: /Řetěz DIN 766/ });
+    const option = await screen.findByRole("option", { name: /Řetěz DIN 766/u });
     expect(within(option).getByText("Cena dle varianty")).toBeTruthy();
-    expect(option.textContent).not.toMatch(/od \d|Kč/);
+    expect(option.textContent).not.toMatch(/od \d|Kč/u);
   });
 
   it("submits a trimmed query through an accessible icon button", async () => {
@@ -304,7 +335,7 @@ describe("SiteHeader search", () => {
     );
     await user.click(submit);
 
-    await expectNavigation("/cs/vyhledavani?q=M8%20A4");
+    await expectSingleNavigation("/cs/vyhledavani?q=M8%20A4");
   });
 
   it("marks only the active information page and keeps home on the logo", async () => {
@@ -319,24 +350,14 @@ describe("SiteHeader search", () => {
       screen.getByRole("link", { name: cs.footer.homeLinkLabel(akros.name) }).getAttribute("href"),
     ).toBe("/cs");
 
-    for (const name of ["Pomocná navigace", "Mobilní navigace"]) {
-      if (name === "Mobilní navigace") {
-        await user.click(screen.getByRole("button", { name: "Otevřít navigaci" }));
-      }
-      const navigation = within(screen.getByRole("navigation", { name }));
-      expect(navigation.queryByRole("link", { name: "Domů" })).toBeNull();
-      expect(
-        navigation.getAllByRole("link").some((link) => link.hasAttribute("aria-current")),
-      ).toBe(false);
-      expect(navigation.getByRole("link", { name: "Blog" }).hasAttribute("aria-current")).toBe(
-        false,
-      );
-    }
+    expectInactiveNavigation("Pomocná navigace");
+    await user.click(screen.getByRole("button", { name: "Otevřít navigaci" }));
+    expectInactiveNavigation("Mobilní navigace");
 
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
-    act(() => restore(new URL("/cs/blog", network.origin), undefined));
+    act(() => restore(new URL("/cs/blog", network.origin), initialHistoryEntry.state));
     rendered.rerender(
       <NextRouter>
         <CartProvider storage={null}>
@@ -345,18 +366,9 @@ describe("SiteHeader search", () => {
       </NextRouter>,
     );
 
-    for (const name of ["Pomocná navigace", "Mobilní navigace"]) {
-      if (name === "Mobilní navigace") {
-        await user.click(screen.getByRole("button", { name: "Otevřít navigaci" }));
-      }
-      const navigation = within(screen.getByRole("navigation", { name }));
-      expect(navigation.getByRole("link", { name: "Blog" }).getAttribute("aria-current")).toBe(
-        "page",
-      );
-      expect(
-        navigation.getByRole("link", { name: "Obchodní podmínky" }).hasAttribute("aria-current"),
-      ).toBe(false);
-    }
+    expectActiveBlogNavigation("Pomocná navigace");
+    await user.click(screen.getByRole("button", { name: "Otevřít navigaci" }));
+    expectActiveBlogNavigation("Mobilní navigace");
   });
 
   it("links to sign-in with a decorative lock icon", () => {
@@ -368,8 +380,8 @@ describe("SiteHeader search", () => {
 
     const login = screen.getByRole("link", { name: "Přihlášení" });
     expect(login.getAttribute("href")).toBe("/cs/prihlaseni");
-    expect(login.hasAttribute("data-sf-header-login")).toBe(true);
-    const lock = login.querySelector(".icon-\\[mdi--lock\\]");
+    expect(Object.hasOwn(login.dataset, "sfHeaderLogin")).toBe(true);
+    const lock = login.querySelector(String.raw`.icon-\[mdi--lock\]`);
     expect(lock?.getAttribute("aria-hidden")).toBe("true");
   });
 
