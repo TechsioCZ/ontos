@@ -11,7 +11,7 @@ import { getActiveMarket, marketReadsFor } from "./active-market";
 import { createCatalog } from "./catalog-model";
 import { getConfig } from "./config";
 import { readRecords } from "./gateway";
-import { freshRead } from "./fresh-read";
+import { createFreshReader } from "./fresh-read";
 import { MERCHANDISE_OWNERS } from "./live-changes";
 import { renewSharedReads, sharedRead } from "./shared-read";
 import { withCustomerPrices } from "./customer-prices";
@@ -182,13 +182,13 @@ const loadRevision = async (operation: Operation): Promise<number> => {
 };
 // One revision per operation, so every shared answer of one render belongs to the same revision.
 const revisions = new WeakMap<Operation, Promise<number>>();
+const revisionRead = createFreshReader<number>();
 const catalogRevision = async (operation: Operation): Promise<number> => {
   const held = revisions.get(operation);
   if (held !== undefined) {
     return await held;
   }
-  const revision = freshRead(
-    "catalog:revision",
+  const revision = revisionRead.read(
     { ...REVISION_TIMING, waitMs: waitMsOf(operation) },
     loadRevision,
     operation,
