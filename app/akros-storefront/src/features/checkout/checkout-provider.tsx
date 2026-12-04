@@ -111,6 +111,8 @@ interface CheckoutContextValue {
 const CheckoutContext = createContext<CheckoutContextValue | null>(null);
 
 interface CheckoutState {
+  accountEmail: string | null;
+  accountReady: boolean;
   draft: CheckoutDraft;
   hydrated: boolean;
   storageError: string;
@@ -118,6 +120,7 @@ interface CheckoutState {
   submitted: boolean;
 }
 type CheckoutAction =
+  | { email: string | null; type: "account" }
   | { draft: CheckoutDraft; error: string; type: "hydrate" }
   | { type: "update"; update: DraftUpdate }
   | { error: string; type: typeof storageResultAction }
@@ -126,8 +129,14 @@ type CheckoutAction =
 
 const checkoutReducer = (state: CheckoutState, action: CheckoutAction): CheckoutState => {
   switch (action.type) {
+    case "account": {
+      const draft = action.email === null ? state.draft : { ...state.draft, email: action.email };
+      return { ...state, accountEmail: action.email, accountReady: true, draft };
+    }
     case "hydrate": {
-      return { ...state, draft: action.draft, hydrated: true, storageError: action.error };
+      const draft =
+        state.accountEmail === null ? action.draft : { ...action.draft, email: state.accountEmail };
+      return { ...state, draft, hydrated: true, storageError: action.error };
     }
     case "update": {
       return { ...state, draft: action.update(state.draft) };
@@ -233,23 +242,19 @@ const loadAccountEmail = async (signal: AbortSignal, receive: (email: string | n
 };
 
 interface CheckoutReads {
-  accountEmail: string | null;
-  accountReady: boolean;
   methodsUnavailable: boolean;
   now: number;
   options: ShippingOptions | null;
 }
 
 const initialReads: CheckoutReads = {
-  accountEmail: null,
-  accountReady: false,
   methodsUnavailable: false,
   now: 0,
   options: null,
 };
 
-// The subscription owns every browser request and timer. Rendering, including SSR, starts no I/O.
-const createCheckoutReads = () => {
+// The subscription owns browser requests and timers. Rendering, including SSR, starts no I/O.
+const createCheckoutReads = (dispatch: Dispatch<CheckoutAction>) => {
   let snapshot = initialReads;
   const listeners = new Set<() => void>();
   let stop: (() => void) | null = null;
@@ -276,7 +281,7 @@ const createCheckoutReads = () => {
         },
       );
       void loadAccountEmail(controller.signal, (email) => {
-        publish({ accountEmail: email === "" ? null : email, accountReady: true });
+        dispatch({ email: email === "" ? null : email, type: "account" });
       });
       stop = () => {
         controller.abort();
@@ -294,19 +299,15 @@ const createCheckoutReads = () => {
   return { getServerSnapshot: () => initialReads, getSnapshot: () => snapshot, subscribe };
 };
 
+const retainCheckoutReads = (reads: ReturnType<typeof createCheckoutReads>) => reads;
+
 const useCheckoutReads = (dispatch: Dispatch<CheckoutAction>) => {
-  const [reads] = useReducer(createCheckoutReads, undefined, createCheckoutReads);
+  const [reads] = useReducer(retainCheckoutReads, dispatch, createCheckoutReads);
   const snapshot = useSyncExternalStore(
     reads.subscribe,
     reads.getSnapshot,
     reads.getServerSnapshot,
   );
-  const { accountEmail } = snapshot;
-  useEffect(() => {
-    if (accountEmail !== null) {
-      dispatch({ type: "update", update: (current) => ({ ...current, email: accountEmail }) });
-    }
-  }, [accountEmail, dispatch]);
   return { ...snapshot, readShippingOptions: () => reads.getSnapshot().options };
 };
 
@@ -489,19 +490,20 @@ const useCheckoutContextValue = ({
   const cartStorageId = storageScope ? `${storageScope}:${activeCartId}` : activeCartId;
   const draftStorageKey = cartStorageId === "default" ? draftKey : `${draftKey}:${cartStorageId}`;
   const pendingKey = `akros-ontos-pending:${cartStorageId}`;
-  const [{ draft, hydrated, storageError, submitError, submitted }, checkoutDispatch] = useReducer(
-    checkoutReducer,
-    undefined,
-    () => ({
-      draft: createCheckoutDraft(),
-      hydrated: false,
-      storageError: "",
-      submitError: "",
-      submitted: false,
-    }),
-  );
+  const [
+    { accountEmail, accountReady, draft, hydrated, storageError, submitError, submitted },
+    checkoutDispatch,
+  ] = useReducer(checkoutReducer, undefined, () => ({
+    accountEmail: null,
+    accountReady: false,
+    draft: createCheckoutDraft(),
+    hydrated: false,
+    storageError: "",
+    submitError: "",
+    submitted: false,
+  }));
   const { errors } = useDictionary().checkout;
-  const { accountEmail, accountReady, methodsUnavailable, now, options, readShippingOptions } =
+  const { methodsUnavailable, now, options, readShippingOptions } =
     useCheckoutReads(checkoutDispatch);
   const methods = freshMethods(options, now);
   const methodsError = methodsUnavailable ? errors.methodsUnavailable : "";
