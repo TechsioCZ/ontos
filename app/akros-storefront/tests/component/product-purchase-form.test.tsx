@@ -9,6 +9,7 @@ import { ProductPurchaseForm } from "@/features/cart/product-purchase-form";
 import { ProductVariantsProvider } from "@/features/cart/product-variants-context";
 import { getVariantRangeFilters } from "@/lib/product-variant-filters";
 import { compareVariants, toFilterBounds, VARIANT_PAGE_SIZE } from "@/lib/product-variant-table";
+import { createCatalog } from "@/ontos/catalog-model";
 import type { CatalogProduct, CatalogProductVariant } from "@/ontos/catalog-types";
 
 import { browserAt, serveHttp } from "../support/http";
@@ -657,7 +658,12 @@ describe("ProductPurchaseForm", () => {
         <CartLines />
       </CartProvider>,
     );
-    variantsAnswer = () => Response.json({ product: {}, variants: many });
+    const catalog = createCatalog(
+      { homepageFeaturedProductIds: [], products: [product] },
+      { categories: [] },
+    );
+    variantsAnswer = () =>
+      Response.json({ product: catalog.toProductSummary(product), variants: many });
     const table = screen.getByRole("table", { name: "Varianty produktu" });
     expect(within(table).getAllByRole("row")).toHaveLength(VARIANT_PAGE_SIZE + 1);
     expect(screen.getByText("Zobrazeno 45 z 45 variant")).toBeTruthy();

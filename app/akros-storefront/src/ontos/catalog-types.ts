@@ -1,3 +1,5 @@
+import { Schema, Struct } from "effect";
+import { isStoreCurrency } from "@/lib/format";
 import type { StoreCurrency } from "@/lib/format";
 import type { ProductStockStatus, StockBelowPackage } from "@/lib/product-stock";
 import type { OrderQuantityMode } from "@app/merchandise/domain/merchandise-model";
@@ -21,96 +23,128 @@ export interface CatalogCategory {
  * request (`customer-prices.ts`). The unit's `priceMinor` and `priceTiers` already are this price; the base is the
  * price every other shopper sees.
  */
-export interface CatalogCustomerPrice {
-  basePriceExcludingVatMinor?: number;
-  basePriceMinor: number;
-  catalogVariantId: string;
+const catalogCustomerPrice = Schema.Struct({
+  basePriceExcludingVatMinor: Schema.optional(Schema.Number),
+  basePriceMinor: Schema.Number,
+  catalogVariantId: Schema.String,
   /** The group price without VAT (PRE_TAX, as Pricing stores it). */
-  netMinor: number;
-  priceGroupId: string;
-}
+  netMinor: Schema.Number,
+  priceGroupId: Schema.String,
+}).mapFields(Struct.map(Schema.mutableKey));
+export type CatalogCustomerPrice = typeof catalogCustomerPrice.Type;
 
-export interface CatalogProductVariant {
+const stockBelowPackage = Schema.Struct({
+  firstOrderableQuantity: Schema.optional(Schema.Number),
+  stockOnHand: Schema.Number,
+}).mapFields(Struct.map(Schema.mutableKey)) satisfies Schema.Codec<StockBelowPackage>;
+const catalogParameter = Schema.Struct({
+  label: Schema.String,
+  unit: Schema.String,
+  value: Schema.String,
+}).mapFields(Struct.map(Schema.mutableKey));
+const catalogPriceTier = Schema.Struct({
+  minimumQuantity: Schema.Number,
+  priceExcludingVatMinor: Schema.Number,
+  priceMinor: Schema.Number,
+}).mapFields(Struct.map(Schema.mutableKey));
+const catalogFlags = {
+  isAction: Schema.Boolean,
+  isNew: Schema.Boolean,
+  isRecommended: Schema.Boolean,
+  isSale: Schema.Boolean,
+};
+const catalogPrices = {
   /** OntOS reports availability UNKNOWN (or untracked stock): shown as „nelze ověřit“, never sold. */
-  availabilityUnknown?: boolean;
-  /** OntOS holds stock it does not sell (less than one first order); `stockCount` is then 0. */
-  belowPackage?: StockBelowPackage;
-  /** The main Catalog variant this variant is linked to through Symmy (its prices come from Pricing). */
-  catalogVariantId?: string;
-  customerPrice?: CatalogCustomerPrice;
-  description?: string;
-  id: string;
-  imageSrc?: string;
-  isAction: boolean;
-  isNew: boolean;
-  isRecommended: boolean;
-  isSale: boolean;
-  label: string;
-  minimumQuantity: number;
-  orderQuantityMode?: OrderQuantityMode;
-  originalPriceMinor?: number;
-  packageQuantity?: number;
-  parameters: CatalogParameter[];
-  priceMinor: number;
-  priceTiers: CatalogPriceTier[];
+  availabilityUnknown: Schema.optional(Schema.Boolean),
+  customerPrice: Schema.optional(catalogCustomerPrice),
+  originalPriceMinor: Schema.optional(Schema.Number),
+  priceMinor: Schema.Number,
   /** Set when the OntOS price is missing, zero or in an unsupported currency: „cena není dostupná“ + reason. */
-  priceUnavailableReason?: string;
-  quantityStep?: number;
-  sku: string;
-  sourceId: string;
+  priceUnavailableReason: Schema.optional(Schema.String),
+};
+// Keep this browser DTO contract free of the merchandise model's server-side imports.
+const orderQuantityMode = Schema.Literals([
+  "MINIMUM_MULTIPLE",
+  "LEGACY_PACKAGES",
+]) satisfies Schema.Codec<OrderQuantityMode>;
+
+export const CatalogProductVariantSchema = Schema.Struct({
+  ...catalogFlags,
+  ...catalogPrices,
+  /** OntOS holds stock it does not sell (less than one first order); `stockCount` is then 0. */
+  belowPackage: Schema.optional(stockBelowPackage),
+  /** The main Catalog variant this variant is linked to through Symmy (its prices come from Pricing). */
+  catalogVariantId: Schema.optional(Schema.String),
+  description: Schema.optional(Schema.String),
+  id: Schema.String,
+  imageSrc: Schema.optional(Schema.String),
+  label: Schema.String,
+  minimumQuantity: Schema.Number,
+  orderQuantityMode: Schema.optional(orderQuantityMode),
+  packageQuantity: Schema.optional(Schema.Number),
+  parameters: Schema.mutable(Schema.Array(catalogParameter)),
+  priceTiers: Schema.mutable(Schema.Array(catalogPriceTier)),
+  quantityStep: Schema.optional(Schema.Number),
+  sku: Schema.String,
+  sourceId: Schema.String,
   /** kg per sales unit (kg/ks or kg/m) from the AKROS source feed index (`src/ontos/variant-weights.ts`); absent = unknown. */
-  sourceNetWeight?: number;
-  stockCount: number;
-  unit: string;
-  vatRate?: number;
-}
+  sourceNetWeight: Schema.optional(Schema.Number),
+  stockCount: Schema.Number,
+  unit: Schema.String,
+  vatRate: Schema.optional(Schema.Number),
+}).mapFields(Struct.map(Schema.mutableKey));
+export type CatalogProductVariant = typeof CatalogProductVariantSchema.Type;
 
 /** One owner-verified search leaf, already priced in the response market; presentation only, not a quote. */
-export type CatalogSearchVariantOffer = Pick<
-  CatalogProductVariant,
-  | "id"
-  | "sku"
-  | "label"
-  | "imageSrc"
-  | "priceMinor"
-  | "priceUnavailableReason"
-  | "stockCount"
-  | "availabilityUnknown"
-  | "belowPackage"
-  | "minimumQuantity"
-  | "orderQuantityMode"
-  | "packageQuantity"
-  | "quantityStep"
-  | "unit"
-  | "originalPriceMinor"
-> & {
-  currency: StoreCurrency;
+const catalogSearchVariantOffer = Schema.Struct({
+  ...Struct.pick(CatalogProductVariantSchema.fields, [
+    "availabilityUnknown",
+    "belowPackage",
+    "id",
+    "imageSrc",
+    "label",
+    "minimumQuantity",
+    "orderQuantityMode",
+    "originalPriceMinor",
+    "packageQuantity",
+    "priceMinor",
+    "priceUnavailableReason",
+    "quantityStep",
+    "sku",
+    "stockCount",
+    "unit",
+  ]),
+  currency: Schema.declare(isStoreCurrency),
   /** Owner-selected net display amount after market conversion and tier deduplication. */
-  priceExcludingVatMinor?: number;
-};
+  priceExcludingVatMinor: Schema.optional(Schema.Number),
+}).mapFields(Struct.map(Schema.mutableKey));
+export type CatalogSearchVariantOffer = typeof catalogSearchVariantOffer.Type;
 
 /** Complete owner attribution for one search hit; never a sampled array of variant records. */
-export type CatalogSearchMatch =
-  | { kind: "single"; variant: CatalogSearchVariantOffer }
-  | { count: number; kind: "multiple" }
-  | { kind: "product" | "unattributed"; onlyVariant?: CatalogSearchVariantOffer };
+const catalogSearchMatch = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("single"),
+    variant: catalogSearchVariantOffer,
+  }).mapFields(Struct.map(Schema.mutableKey)),
+  Schema.Struct({ count: Schema.Number, kind: Schema.Literal("multiple") }).mapFields(
+    Struct.map(Schema.mutableKey),
+  ),
+  Schema.Struct({
+    kind: Schema.Literals(["product", "unattributed"]),
+    onlyVariant: Schema.optional(catalogSearchVariantOffer),
+  }).mapFields(Struct.map(Schema.mutableKey)),
+]);
+export type CatalogSearchMatch = typeof catalogSearchMatch.Type;
 
-export interface CatalogPriceTier {
-  minimumQuantity: number;
-  priceExcludingVatMinor: number;
-  priceMinor: number;
-}
+export type CatalogPriceTier = typeof catalogPriceTier.Type;
 
-export interface CatalogDocument {
-  label: string;
-  url: string;
-}
+const catalogDocument = Schema.Struct({
+  label: Schema.String,
+  url: Schema.String,
+}).mapFields(Struct.map(Schema.mutableKey));
+export type CatalogDocument = typeof catalogDocument.Type;
 
-export interface CatalogParameter {
-  label: string;
-  unit: string;
-  value: string;
-}
+export type CatalogParameter = typeof catalogParameter.Type;
 
 interface CatalogProductDetail {
   descriptionParagraphs: string[];
@@ -219,39 +253,60 @@ export interface CatalogPromotionItem {
   product: CatalogProduct;
 }
 
-type CatalogProductSummaryStock =
-  | {
-      belowPackage?: StockBelowPackage;
-      kind: "quantity";
-      minimumQuantity: number;
-      packageQuantity?: number;
-      quantityStep?: number;
-      status: ProductStockStatus;
-      stockCount: number;
-      unit: string;
-    }
-  | {
-      kind: "variants";
-      status: ProductStockStatus;
-    };
+const productStockStatus = Schema.Literals([
+  "in-stock",
+  "below-package",
+  "out-of-stock",
+  "unknown",
+]) satisfies Schema.Codec<ProductStockStatus>;
+const catalogProductSummaryStock = Schema.Union([
+  Schema.Struct({
+    belowPackage: Schema.optional(stockBelowPackage),
+    kind: Schema.Literal("quantity"),
+    minimumQuantity: Schema.Number,
+    packageQuantity: Schema.optional(Schema.Number),
+    quantityStep: Schema.optional(Schema.Number),
+    status: productStockStatus,
+    stockCount: Schema.Number,
+    unit: Schema.String,
+  }).mapFields(Struct.map(Schema.mutableKey)),
+  Schema.Struct({ kind: Schema.Literal("variants"), status: productStockStatus }).mapFields(
+    Struct.map(Schema.mutableKey),
+  ),
+]);
 
-export type CatalogProductSummary = Omit<
-  CatalogProduct,
-  | "additionalImageSrcs"
-  | "belowPackage"
-  | "detail"
-  | "minimumQuantity"
-  | "packageQuantity"
-  | "secondaryImageSrc"
-  | "stockCount"
-  | "unit"
-  | "variantSummary"
-> & {
-  hasVariants: boolean;
-  priceExcludingVatMinor?: number;
-  priceIsFrom: boolean;
-  stock: CatalogProductSummaryStock;
-};
+export const CatalogProductSummarySchema = Schema.Struct({
+  ...catalogFlags,
+  ...catalogPrices,
+  brand: Schema.optional(Schema.String),
+  catalogProductId: Schema.optional(Schema.String),
+  catalogVariantId: Schema.optional(Schema.String),
+  categoryId: Schema.String,
+  currency: Schema.declare(isStoreCurrency),
+  description: Schema.String,
+  dimensionsText: Schema.optional(Schema.String),
+  documents: Schema.optional(Schema.mutable(Schema.Array(catalogDocument))),
+  featuredPosition: Schema.NullOr(Schema.Number),
+  hasVariants: Schema.Boolean,
+  id: Schema.String,
+  imageAlt: Schema.String,
+  imageSrc: Schema.String,
+  name: Schema.String,
+  netWeight: Schema.optional(Schema.Number),
+  orderQuantityMode: Schema.optional(orderQuantityMode),
+  priceExcludingVatMinor: Schema.optional(Schema.Number),
+  priceIsFrom: Schema.Boolean,
+  quantityStep: Schema.optional(Schema.Number),
+  relatedProductIds: Schema.optional(Schema.mutable(Schema.Array(Schema.String))),
+  searchMatch: Schema.optional(catalogSearchMatch),
+  seoDescription: Schema.optional(Schema.String),
+  seoTitle: Schema.optional(Schema.String),
+  sku: Schema.String,
+  slug: Schema.String,
+  stock: catalogProductSummaryStock,
+  vatRate: Schema.optional(Schema.Number),
+}).mapFields(Struct.map(Schema.mutableKey));
+export type CatalogProductSummary = typeof CatalogProductSummarySchema.Type;
 
 export interface CatalogData {
   homepageFeaturedProductIds: string[];
