@@ -1,3 +1,8 @@
+import assert from "node:assert/strict";
+import type { VariantRecordSchema } from "@app/merchandise/domain/merchandise-model";
+import type { StorefrontOrderResultSchema } from "@app/merchandise/contracts/apply-command";
+import type { CartState } from "@/features/cart/cart-state";
+import type { OwnerIssue } from "@/ontos/owner-issues";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CatalogProduct } from "@/ontos/catalog-types";
 import { quoteCart } from "@/ontos/quote";
@@ -8,56 +13,57 @@ import { browserAt, serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
 
 const product = (
-  variant: Record<string, unknown>,
-  constraints: Pick<CatalogProduct, "minimumQuantity" | "packageQuantity"> = { minimumQuantity: 1 },
+  variant: Partial<typeof VariantRecordSchema.Encoded>,
+  constraints?: Pick<CatalogProduct, "minimumQuantity" | "packageQuantity">,
 ) => ({
-  id: "p",
-  slug: "vruty",
-  name: "Vruty",
   active: true,
+  id: "p",
+  minimumQuantity: 1,
+  name: "Vruty",
+  slug: "vruty",
   vatRate: 21,
   ...constraints,
   availability: variant.availability ?? "IN_STOCK",
-  variantSummary: { count: 1, minGrossPriceMinor: 121, stockOnHand: 1000, units: ["ks"] },
   variantRecords: [
     {
-      id: "v",
-      sku: "V-1",
-      name: "3,5 × 16",
       active: true,
-      priceMinor: 100,
-      grossPriceMinor: 121,
-      stockOnHand: 1000,
       availability: "IN_STOCK",
+      grossPriceMinor: 121,
+      id: "v",
       minimumQuantity: 1,
+      name: "3,5 × 16",
+      priceMinor: 100,
       priceTiers: [
-        { minimumQuantity: 1, priceMinor: 121, priceExcludingVatMinor: 100 },
-        { minimumQuantity: 100, priceMinor: 115, priceExcludingVatMinor: 95 },
-        { minimumQuantity: 500, priceMinor: 109, priceExcludingVatMinor: 90 },
+        { minimumQuantity: 1, priceExcludingVatMinor: 100, priceMinor: 121 },
+        { minimumQuantity: 100, priceExcludingVatMinor: 95, priceMinor: 115 },
+        { minimumQuantity: 500, priceExcludingVatMinor: 90, priceMinor: 109 },
       ],
+      sku: "V-1",
+      stockOnHand: 1000,
       ...variant,
     },
   ],
+  variantSummary: { count: 1, minGrossPriceMinor: 121, stockOnHand: 1000, units: ["ks"] },
 });
 const cart = (quantity: number, priceMinor: number) => ({
-  version: 3 as const,
   lines: [
     {
-      productId: "p",
-      variantId: "v",
-      slug: "vruty",
-      name: "Vruty",
-      variantLabel: "3,5 × 16",
-      sku: "V-1",
-      imageSrc: "",
       imageAlt: "",
-      unit: "ks",
+      imageSrc: "",
       minimumQuantity: 1,
-      stockCount: 1000,
+      name: "Vruty",
       priceMinor,
+      productId: "p",
       quantity,
+      sku: "V-1",
+      slug: "vruty",
+      stockCount: 1000,
+      unit: "ks",
+      variantId: "v",
+      variantLabel: "3,5 × 16",
     },
   ],
+  version: 3 as const,
 });
 
 const initialBrowserUrl = window.location.href;
@@ -65,17 +71,29 @@ const locales = ["cs", "sk", "en", "de"];
 const seller = { resourceId: "71000000-0000-4000-8000-000000000024" };
 const period = { startsAt: "2020-01-01T00:00:00.000Z" };
 const markets = locales.map((locale, index) => ({
+  effectivePeriod: period,
+  lifecycle: "ACTIVE",
+  marketCode: `AKROS-${locale.toUpperCase()}`,
   marketRef: {
     resourceId: index === 0 ? testMarket.marketId : `0b3d6c1e-2f4a-4c5b-8d6e-7f8091a2b3c${index}`,
   },
-  marketCode: `AKROS-${locale.toUpperCase()}`,
-  supportedLocales: [locale],
-  lifecycle: "ACTIVE",
-  effectivePeriod: period,
   sellingLegalEntityRef: seller,
+  supportedLocales: [locale],
 }));
-let catalog: { revision: number; products: ReturnType<typeof product>[] };
-let ownerAnswer: Record<string, unknown>;
+interface QuoteCatalogFixture {
+  products: ReturnType<typeof product>[];
+  revision: number;
+}
+interface QuoteOwnerFixture {
+  storefrontOrder: Pick<
+    typeof StorefrontOrderResultSchema.Encoded,
+    "outcome" | "totalMinor" | "totalVatMinor"
+  > & {
+    issues: OwnerIssue[];
+  };
+}
+let catalog: QuoteCatalogFixture;
+let ownerAnswer: QuoteOwnerFixture;
 let network: Awaited<ReturnType<typeof serveHttp>>;
 const actionPath = "/shell-super-app-api/quote/merchandise/actions/place-storefront-order";
 const actionRequests = () =>
@@ -83,8 +101,8 @@ const actionRequests = () =>
 const contextBody = {
   apiBaseUrl: "/shell-super-app-api/quote",
   compositionRevision: "a".repeat(64),
+  expiresAt: 4_102_444_800_000,
   token: "quote-owner-assertion",
-  expiresAt: 4102444800000,
 };
 
 beforeAll(async () => {
@@ -102,44 +120,48 @@ beforeAll(async () => {
       throw new Error(`Unexpected method: ${request.method}`);
     }
     if (path === "/shell-super-app-api/auth/api-key/gateway-context") {
-      expect(await request.json()).toMatchObject({ audience: "merchandise" });
+      const body = await request.json();
+      assert.equal(body.audience, "merchandise");
       return Response.json(contextBody);
     }
     if (path === actionPath) {
-      expect(request.headers.get("authorization")).toBe(`Bearer ${contextBody.token}`);
-      expect(request.headers.get("idempotency-key")).toMatch(/^sf-quote-/);
+      assert.equal(request.headers.get("authorization"), `Bearer ${contextBody.token}`);
+      assert.match(request.headers.get("idempotency-key") ?? "", /^sf-quote-/u);
       return Response.json(ownerAnswer);
     }
     if (path !== "/shell-super-app-api/auth/api-key/gateway-read") {
       throw new Error(`Unexpected path: ${path}`);
     }
-    expect(request.headers.get("x-api-key")).toBe("quote-http-test-key");
+    assert.equal(request.headers.get("x-api-key"), "quote-http-test-key");
     const body = await request.json();
     const headers = { "x-ontos-gateway-context": JSON.stringify(contextBody) };
     if (body.audience === "commerce-market-catalog" && body.readName === "current-market-catalog") {
       return Response.json(
         {
-          markets,
           associations: markets.map((market) => ({
-            marketRef: market.marketRef,
-            storefrontRef: { appId: "akros-storefront", tenantId: "quote-tenant" },
-            sellingLegalEntityRef: seller,
             channel: "B2C",
             effectivePeriod: period,
+            marketRef: market.marketRef,
+            sellingLegalEntityRef: seller,
+            storefrontRef: { appId: "akros-storefront", tenantId: "quote-tenant" },
           })),
+          markets,
         },
         { headers },
       );
     }
-    expect(body).toMatchObject({ audience: "merchandise", readName: "records" });
+    assert.equal(body.audience, "merchandise");
+    assert.equal(body.readName, "records");
     const query = body.query.view.storefrontCatalog;
     if (query.fields === "full") {
-      expect(query).toMatchObject({ productIds: ["p"], variantIds: ["v"], pageSize: 1 });
+      assert.equal(query.pageSize, 1);
+      assert.deepEqual(query.productIds, ["p"]);
+      assert.deepEqual(query.variantIds, ["v"]);
     }
     return Response.json(
       {
         ...(query.mode === "categories" ? { products: [] } : catalog),
-        market: { marketId: query.marketId, currency: "CZK", configured: true },
+        market: { configured: true, currency: "CZK", marketId: query.marketId },
       },
       { headers },
     );
@@ -161,13 +183,13 @@ beforeEach(async () => {
   await network.idle();
   clearSharedReads();
   network.requests.length = 0;
-  catalog = { revision: 3, products: [product({})] };
+  catalog = { products: [product({})], revision: 3 };
   ownerAnswer = {
-    storefrontOrder: { outcome: "VALID", issues: [], totalMinor: 54500, totalVatMinor: 9459 },
+    storefrontOrder: { issues: [], outcome: "VALID", totalMinor: 54_500, totalVatMinor: 9459 },
   };
 });
 
-async function quoteInRequest(...args: Parameters<typeof quoteCart>) {
+const quoteInRequest = async (...args: Parameters<typeof quoteCart>) => {
   const context = nextRequest(`${network.origin}/api/ontos/cart`, {
     headers: { "x-akros-market-locale": "cs" },
   });
@@ -177,12 +199,11 @@ async function quoteInRequest(...args: Parameters<typeof quoteCart>) {
     await context.close();
     await network.idle();
   }
-}
+};
 
 describe("server cart quote", () => {
   it("keeps an owner packaging rejection visible after valid piece-step validation", async () => {
     catalog = {
-      revision: 3,
       products: [
         product({
           minimumQuantity: 10,
@@ -191,11 +212,12 @@ describe("server cart quote", () => {
           priceTiers: [],
         }),
       ],
+      revision: 3,
     };
     ownerAnswer = {
       storefrontOrder: {
-        outcome: "REJECTED",
         issues: [{ code: "PACKAGE_QUANTITY", productId: "p", variantId: "v" }],
+        outcome: "REJECTED",
       },
     };
     const quote = await quoteInRequest(cart(20, 121));
@@ -205,25 +227,25 @@ describe("server cart quote", () => {
   });
   it.each([10, 20, 40, 50, 60, 80, 200, 280])(
     "sends %s valid piece units to the owner independently of a supplier box of 200",
-    async (quantity) => {
+    async (quantity: number) => {
       catalog = {
-        revision: 3,
         products: [
           product({
             minimumQuantity: 10,
             orderQuantityMode: "MINIMUM_MULTIPLE",
             packageQuantity: 200,
-            stockOnHand: 280,
             priceTiers: [],
+            stockOnHand: 280,
           }),
         ],
+        revision: 3,
       };
       const quote = await quoteInRequest(cart(quantity, 121));
       expect(quote.canCheckout).toBe(true);
       expect(quote.lineIssues).toEqual([]);
       expect(quote.cart.lines[0]).toMatchObject({
-        quantity,
         minimumQuantity: 10,
+        quantity,
         quantityStep: 10,
       });
       expect(actionRequests()).toHaveLength(1);
@@ -234,24 +256,27 @@ describe("server cart quote", () => {
   it.each([
     [15, "PACKAGE_QUANTITY"],
     [290, "INSUFFICIENT_STOCK"],
-  ])("rejects %s units for a configured selling multiple", async (quantity, code) => {
-    catalog = {
-      revision: 3,
-      products: [
-        product({
-          minimumQuantity: 10,
-          orderQuantityMode: "MINIMUM_MULTIPLE",
-          packageQuantity: 200,
-          stockOnHand: 280,
-          priceTiers: [],
-        }),
-      ],
-    };
-    const quote = await quoteInRequest(cart(Number(quantity), 121));
-    expect(quote.canCheckout).toBe(false);
-    expect(quote.lineIssues).toContainEqual(expect.objectContaining({ code }));
-    expect(actionRequests()).toHaveLength(0);
-  });
+  ])(
+    "rejects %s units for a configured selling multiple",
+    async (quantity: number | string, code: number | string) => {
+      catalog = {
+        products: [
+          product({
+            minimumQuantity: 10,
+            orderQuantityMode: "MINIMUM_MULTIPLE",
+            packageQuantity: 200,
+            priceTiers: [],
+            stockOnHand: 280,
+          }),
+        ],
+        revision: 3,
+      };
+      const quote = await quoteInRequest(cart(Number(quantity), 121));
+      expect(quote.canCheckout).toBe(false);
+      expect(quote.lineIssues).toContainEqual(expect.objectContaining({ code }));
+      expect(actionRequests()).toHaveLength(0);
+    },
+  );
   it("resolves one directory and selected offer for the entire quote", async () => {
     const quote = await quoteInRequest(cart(5, 121));
     expect(quote.canCheckout).toBe(true);
@@ -265,34 +290,34 @@ describe("server cart quote", () => {
       reads
         .filter((read) => read.query?.view?.storefrontCatalog?.mode === "categories")
         .map((read) => read.query.view.storefrontCatalog),
-    ).toEqual([{ marketId: testMarket.marketId, mode: "categories", includeCategories: false }]);
+    ).toEqual([{ includeCategories: false, marketId: testMarket.marketId, mode: "categories" }]);
   });
   it("quotes an unpackaged variant without inheriting its parent's package constraint", async () => {
     catalog = {
-      revision: 3,
       products: [
         product(
           { minimumQuantity: 1, stockOnHand: 5 },
           { minimumQuantity: 10, packageQuantity: 10 },
         ),
       ],
+      revision: 3,
     };
     const quote = await quoteInRequest(cart(5, 121));
     expect(quote.canCheckout).toBe(true);
     expect(quote.lineIssues).toEqual([]);
     expect(quote.cart.lines[0]).toMatchObject({
       minimumQuantity: 1,
-      quantityStep: 1,
       quantity: 5,
+      quantityStep: 1,
     });
     expect(actionRequests()).toHaveLength(1);
   });
   it("rejects off-step quantities even when no package is configured", async () => {
     catalog = {
-      revision: 3,
       products: [
         product({ minimumQuantity: 10, orderQuantityMode: "MINIMUM_MULTIPLE", stockOnHand: 15 }),
       ],
+      revision: 3,
     };
     const quote = await quoteInRequest(cart(15, 121));
     expect(quote.canCheckout).toBe(false);
@@ -300,68 +325,65 @@ describe("server cart quote", () => {
     expect(actionRequests()).toHaveLength(0);
     expect(quote.cart.lines[0]).toMatchObject({
       minimumQuantity: 10,
-      quantityStep: 10,
       quantity: 15,
+      quantityStep: 10,
     });
   });
   it("blocks an item whose owner availability is UNKNOWN, naming the variant, without asking OntOS to order", async () => {
-    catalog = { revision: 3, products: [product({ availability: "UNKNOWN" })] };
+    catalog = { products: [product({ availability: "UNKNOWN" })], revision: 3 };
     const quote = await quoteInRequest(cart(10, 121));
     expect(quote.canCheckout).toBe(false);
     expect(quote.lineIssues).toEqual([
       expect.objectContaining({ code: "AVAILABILITY_UNKNOWN", productId: "p", variantId: "v" }),
     ]);
-    expect(quote.issues[0]).toMatch(/^Vruty \(3,5 × 16\): dostupnost nelze ověřit/);
+    expect(quote.issues[0]).toMatch(/^Vruty \(3,5 × 16\): dostupnost nelze ověřit/u);
     expect(actionRequests()).toEqual([]);
   });
 
   it("blocks an unpriced item", async () => {
-    catalog = { revision: 3, products: [product({ grossPriceMinor: 0, priceMinor: 0 })] };
+    catalog = { products: [product({ grossPriceMinor: 0, priceMinor: 0 })], revision: 3 };
     const quote = await quoteInRequest(cart(10, 0));
     expect(quote.canCheckout).toBe(false);
     expect(quote.lineIssues[0]?.code).toBe("PRICE_UNAVAILABLE");
-    expect(quote.issues[0]).toMatch(/cena není dostupná/);
+    expect(quote.issues[0]).toMatch(/cena není dostupná/u);
   });
 
   it("applies the owner quantity tier and returns OntOS dry-run totals (no browser VAT)", async () => {
-    catalog = { revision: 3, products: [product({})] };
+    catalog = { products: [product({})], revision: 3 };
     const quote = await quoteInRequest(cart(500, 109), "PPL");
     expect(quote.priceChanged).toBe(false);
-    expect(quote.cart.lines[0]).toMatchObject({ priceMinor: 109, priceExcludingVatMinor: 90 });
+    expect(quote.cart.lines[0]).toMatchObject({ priceExcludingVatMinor: 90, priceMinor: 109 });
     expect(quote.canCheckout).toBe(true);
     expect(quote.totals).toEqual({
-      totalMinor: 54500,
-      totalVatMinor: 9459,
-      netMinor: 45041,
+      netMinor: 45_041,
       shippingMinor: 0,
+      totalMinor: 54_500,
+      totalVatMinor: 9459,
     });
     const [actionRequest] = actionRequests();
     expect(actionRequest).toBeDefined();
-    if (!actionRequest) {
-      throw new Error("No owner action arrived");
-    }
     // The narrow storefront-order HTTP path, never apply-command.
     expect(new URL(actionRequest.url).pathname).toBe(actionPath);
     const payload = await actionRequest.json();
     expect(payload).toMatchObject({
-      expectedRevision: 3,
       command: { _tag: "PlaceStorefrontOrder", dryRun: true, shippingMethod: "PPL" },
+      expectedRevision: 3,
     });
   });
 
   it("keeps the cart blocked when OntOS itself rejects a line", async () => {
-    catalog = { revision: 3, products: [product({})] };
+    catalog = { products: [product({})], revision: 3 };
     ownerAnswer = {
       storefrontOrder: {
-        outcome: "REJECTED",
         issues: [
           {
             code: "AVAILABILITY_UNKNOWN",
+            message: "Vruty (3,5 × 16): dostupnost nelze ověřit, objednávku proto nelze dokončit.",
             productId: "p",
             variantId: "v",
-            message: "Vruty (3,5 × 16): dostupnost nelze ověřit, objednávku proto nelze dokončit.",
           },
         ],
+        outcome: "REJECTED",
       },
     };
     const quote = await quoteInRequest(cart(10, 121));
@@ -370,26 +392,23 @@ describe("server cart quote", () => {
     expect(quote.lineIssues[0]?.code).toBe("AVAILABILITY_UNKNOWN");
   });
   it("asks the owner for the request's market and keeps a not-offered line blocked", async () => {
-    catalog = { revision: 3, products: [product({})] };
+    catalog = { products: [product({})], revision: 3 };
     ownerAnswer = {
       storefrontOrder: {
-        outcome: "REJECTED",
         issues: [
           {
             code: "NOT_OFFERED_IN_MARKET",
+            message: "Vruty (3,5 × 16) není v nabídce tohoto trhu.",
             productId: "p",
             variantId: "v",
-            message: "Vruty (3,5 × 16) není v nabídce tohoto trhu.",
           },
         ],
+        outcome: "REJECTED",
       },
     };
     const quote = await quoteInRequest(cart(10, 121));
     const [actionRequest] = actionRequests();
     expect(actionRequest).toBeDefined();
-    if (!actionRequest) {
-      throw new Error("No owner action arrived");
-    }
     expect(await actionRequest.json()).toMatchObject({
       command: { dryRun: true, marketId: testMarket.marketId },
     });
@@ -398,39 +417,48 @@ describe("server cart quote", () => {
   });
 });
 
+interface QuoteRequestFixture {
+  cart: CartState;
+}
+const ask = (body: QuoteRequestFixture, locale?: string) => {
+  const headers = new Headers({ "content-type": "application/json" });
+  if (locale !== undefined) {
+    headers.set("x-akros-market-locale", locale);
+  }
+  return fetch(`${network.origin}/api/ontos/cart`, {
+    body: JSON.stringify(body),
+    headers,
+    method: "POST",
+  });
+};
+
 describe("cart quote messages follow the market language", () => {
-  const ask = (body: unknown, locale?: string) =>
-    fetch(`${network.origin}/api/ontos/cart`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        ...(locale === undefined ? {} : { "x-akros-market-locale": locale }),
-      },
-      body: JSON.stringify(body),
-    });
   it.each([
     ["cs", "Vruty (3,5 × 16): dostupnost nelze ověřit, objednávku proto nelze dokončit."],
     ["sk", "Vruty (3,5 × 16): dostupnosť nemožno overiť, objednávku preto nemožno dokončiť."],
     ["en", "Vruty (3,5 × 16): availability cannot be verified, so the order cannot be completed."],
     ["de", "Vruty (3,5 × 16): availability cannot be verified"],
-  ])("words a blocked line for locale %s", async (locale, expected) => {
-    catalog = { revision: 3, products: [product({ availability: "UNKNOWN" })] };
+  ])("words a blocked line for locale %s", async (locale: string, expected: string) => {
+    catalog = { products: [product({ availability: "UNKNOWN" })], revision: 3 };
     const response = await ask({ cart: cart(10, 121) }, locale);
     expect(response.status).toBe(200);
-    expect((await response.json()).issues[0]).toContain(expected);
+    const quote = await response.json();
+    expect(quote.issues[0]).toContain(expected);
   });
   it.each([
     [undefined, "Neplatný košík."],
     ["sk", "Neplatný košík."],
     ["en", "Invalid cart."],
-  ])("refuses an invalid cart for locale %s with the same validation", async (locale, message) => {
-    const response = await ask({ cart: { version: 3, lines: [] } }, locale);
-    expect(response.status).toBe(400);
-    expect(await response.json()).toEqual({ message });
-  });
+  ])(
+    "refuses an invalid cart for locale %s with the same validation",
+    async (locale: string | undefined, message: string) => {
+      const response = await ask({ cart: { lines: [], version: 3 } }, locale);
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ message });
+    },
+  );
   it("words a package-quantity issue in Slovak and English", async () => {
     catalog = {
-      revision: 3,
       products: [
         product({
           minimumQuantity: 50,
@@ -438,12 +466,16 @@ describe("cart quote messages follow the market language", () => {
           packageQuantity: 200,
         }),
       ],
+      revision: 3,
     };
-    const sk = await (await ask({ cart: cart(10, 121) }, "sk")).json();
+    const skResponse = await ask({ cart: cart(10, 121) }, "sk");
+    const sk = await skResponse.json();
     expect(sk.issues).toContain("Vruty (3,5 × 16): objednajte násobky 50 ks.");
-    const en = await (await ask({ cart: cart(10, 121) }, "en")).json();
+    const enResponse = await ask({ cart: cart(10, 121) }, "en");
+    const en = await enResponse.json();
     expect(en.issues).toContain("Vruty (3,5 × 16): order multiples of 50 ks.");
-    const cs = await (await ask({ cart: cart(10, 121) }, "cs")).json();
+    const csResponse = await ask({ cart: cart(10, 121) }, "cs");
+    const cs = await csResponse.json();
     expect(cs.issues).toContain("Vruty (3,5 × 16): objednejte násobky 50 ks.");
   });
 });
