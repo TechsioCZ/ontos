@@ -2,14 +2,14 @@ import { firstOrderableQuantity, orderQuantityStep } from "@app/merchandise/doma
 import type { OrderQuantityMode } from "@app/merchandise/domain/merchandise-model";
 
 /** Preserve the owner's legacy rule unless the unit explicitly uses minimum multiples. */
-export function purchaseConstraints(
+export const purchaseConstraints = (
   minimumQuantity: number,
   packageQuantity?: number,
   orderQuantityMode?: OrderQuantityMode,
-) {
-  const unit = { minimumQuantity, packageQuantity, orderQuantityMode };
+) => {
+  const unit = { minimumQuantity, orderQuantityMode, packageQuantity };
   return {
     minimumQuantity: firstOrderableQuantity(unit),
     quantityStep: orderQuantityStep(unit) ?? minimumQuantity,
   };
-}
+};
