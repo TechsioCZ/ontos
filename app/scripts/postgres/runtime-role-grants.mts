@@ -10,6 +10,8 @@ const catalogSearchSourceFenceReason = 'Only the Catalog change fence may write 
 const commerceSearchImmutableConfigurationReason =
   'Commerce Search configuration evidence is appended once and never changed or deleted';
 
+const commerceSearchProjectionReason = 'Runtime reads projection state; direct runtime writes are not allowed';
+
 // Only the Catalog change fence may reserve impact sequence values.
 export const SHARED_RUNTIME_REVOKED_SEQUENCES = ['catalog.search_source_impacts_impact_seq_seq'] as const;
 
@@ -238,6 +240,31 @@ export const SHARED_RUNTIME_TABLE_GRANT_EXCEPTIONS = [
     privileges: ['select', 'insert'],
     reason: commerceSearchImmutableConfigurationReason,
     table: 'commerce_search.lexicon_rule_retirements',
+  },
+  {
+    privileges: ['select'],
+    reason: commerceSearchProjectionReason,
+    table: 'commerce_search.discovery_slices',
+  },
+  {
+    privileges: ['select'],
+    reason: commerceSearchProjectionReason,
+    table: 'commerce_search.projection_runners',
+  },
+  {
+    privileges: ['select'],
+    reason: commerceSearchProjectionReason,
+    table: 'commerce_search.slice_lanes',
+  },
+  {
+    privileges: ['select'],
+    reason: commerceSearchProjectionReason,
+    table: 'commerce_search.slice_run_pages',
+  },
+  {
+    privileges: ['select'],
+    reason: commerceSearchProjectionReason,
+    table: 'commerce_search.slice_runs',
   },
 ] as const satisfies readonly DatabaseTableGrant[];
 

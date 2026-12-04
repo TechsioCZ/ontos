@@ -1,7 +1,12 @@
 import type { OperationalScope } from '@app/core-runtime';
 import { PersistenceFailure, ReadPermissionDenied, ScopedRoutineInvocationError } from '@app/core-runtime';
 import { STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
+import type { RegisteredGatewayWorkload } from '@app/core-runtime/auth/system-principal-context-provenance';
+import {
+  RegisteredGatewayRecoverySchema,
+  RegisteredGatewayWorkloadSchema,
+  trustVerifiedGatewayPrincipalContext,
+} from '@app/core-runtime/auth/system-principal-context-provenance';
 import { CurrentStorefrontClientBindingResponseSchema } from '@app/storefront-registry-contracts/current-storefront-client-binding';
 import {
   CurrentStorefrontApplicationRequestSchema,
@@ -9,7 +14,10 @@ import {
 } from '@app/storefront-registry-contracts';
 import { describe, expect, it } from 'effect-rstest';
 import { Effect, Option, Schema } from 'effect';
-import { handleCurrentStorefrontApplication } from '../../src/api/current-storefront-application.read.ts';
+import {
+  currentStorefrontApplicationRead,
+  handleCurrentStorefrontApplication,
+} from '../../src/api/current-storefront-application.read.ts';
 import { currentStorefrontApplicationPersistence } from '../../src/persistence/current-storefront-application-persistence.ts';
 import type {
   CurrentStorefrontApplicationPersistence,
@@ -44,23 +52,188 @@ const persistence = (
   load: () => Effect.succeed({ generation: 7, observedAt: active.observedAt, snapshot }),
 });
 const staffAdmission = {
+  buildAdmitted: false,
   currentBinding: () => Effect.die('Unexpected binding lookup'),
   guestAdmitted: false,
 };
 const context = (
   services: CurrentStorefrontApplicationPersistence,
   scopeOverride: OperationalScope = scope,
-  admission: Pick<
-    Parameters<typeof handleCurrentStorefrontApplication>[1]['services'],
-    'guestAdmitted' | 'currentBinding'
-  > = staffAdmission,
+  admission: Partial<Omit<Parameters<typeof handleCurrentStorefrontApplication>[1]['services'], 'load'>> = {},
 ) => ({
   readKey: 'commerce.storefront-registry.api.current-storefront-application',
   scope: scopeOverride,
-  services: { ...services, ...admission },
+  services: { ...services, ...staffAdmission, ...admission },
+});
+
+const buildWorkload = Schema.decodeUnknownSync(RegisteredGatewayWorkloadSchema)({
+  admissionInvocationId: '33333333-3333-4333-8333-333333333333',
+  bindingIncarnation: '44444444-4444-4444-8444-444444444444',
+  declarationKey: 'commerce.storefront-registry.storefront-application.read-current',
+  entrypointKey: 'commerce.storefront-registry.api.current-storefront-application',
+  jobKey: 'commerce.search.run-search-projection-work',
+  legalEntityId: '44444444-4444-4444-8444-444444444444',
+  legalEntityScope: 'optional',
+  originalOwnerBindingIncarnation: '66666666-6666-4666-8666-666666666666',
+  originalPrincipalId: scope.principalId,
+  originalWorkloadBindingIncarnation: '77777777-7777-4777-8777-777777777777',
+  originalWorkloadKey: 'commerce.search.discovery-projection',
+  runReference: '55555555-5555-4555-8555-555555555555',
+  schemaVersion: '1',
+  sourceAppId: 'commerce-customer-context',
+  sourceBuildMarker: 'test-build',
+  sourceMode: 'worker',
+  workloadKey: 'commerce.customer-context.discovery-build-facts',
+});
+const buildScope: OperationalScope = { ...scope, legalEntityId: '44444444-4444-4444-8444-444444444444' };
+const workloadScope = (
+  overrides: Partial<RegisteredGatewayWorkload> = {},
+  scopeOverrides: OperationalScope = buildScope,
+): OperationalScope => {
+  const workload = { ...buildWorkload, ...overrides };
+  return trustVerifiedGatewayPrincipalContext(
+    {
+      ...scopeOverrides,
+      authContextRef: `job:${workload.jobKey}:run:${workload.runReference}`,
+    },
+    'c'.repeat(64),
+    undefined,
+    undefined,
+    workload,
+  );
+};
+const buildAdmission = { buildAdmitted: true };
+const recovery = Schema.decodeUnknownSync(RegisteredGatewayRecoverySchema)({
+  originalActionInvocationId: buildWorkload.admissionInvocationId,
+  originalActionKey: 'commerce.search.run-projection',
+  originalAuthContextRef: 'job:commerce.search.run-search-projection-work:run:original',
+  originalIdempotencyKey: 'original-projection-command',
+  originalPrincipalId: scope.principalId,
+  originalRequestHash: 'a'.repeat(64),
+  requestHash: 'b'.repeat(64),
 });
 
 describe('Current Storefront Application governed owner read', () => {
+  it.effect('adds build access without changing OAuth callers, subjects or the fixture workload', () =>
+    Effect.sync(() => {
+      const { accessActor, accessWorkload } = currentStorefrontApplicationRead.descriptor;
+      expect(accessWorkload?.workloads).toEqual([
+        'commerce.assortment.symmy-fixture-currentness',
+        buildWorkload.workloadKey,
+      ]);
+      expect(accessActor?.callers).toEqual(['commerce-market-catalog', 'commerce-customer-context', 'assortment']);
+      expect(accessActor?.subjectWorkloads).toEqual(['commerce.storefront.guest-discovery']);
+    }),
+  );
+
+  it.effect('reads application applicability for a build without a client binding or pinned identity', () =>
+    Effect.gen(function* buildApplicationApplicability() {
+      const loads: unknown[] = [];
+      const application: CurrentStorefrontApplicationPersistence = {
+        load: (input) => {
+          loads.push(input);
+          return persistence(Option.some(active)).load(input);
+        },
+      };
+      let bindingReads = 0;
+      const admission = {
+        ...buildAdmission,
+        currentBinding: () => {
+          bindingReads += 1;
+          return staffAdmission.currentBinding();
+        },
+      };
+      const missing = yield* handleCurrentStorefrontApplication(
+        request,
+        context(application, buildScope, admission),
+      ).pipe(Effect.flip);
+      expect(missing).toBeInstanceOf(ReadPermissionDenied);
+      expect(loads).toEqual([]);
+      expect(bindingReads).toBe(0);
+      const result = yield* handleCurrentStorefrontApplication(
+        request,
+        context(application, workloadScope(), admission),
+      );
+      expect(bindingReads).toBe(0);
+      expect(result.result.outcome).toBe('CURRENT');
+      expect(loads).toEqual([request]);
+      expect(request.expectedStorefrontApplicationId).toBeUndefined();
+      const disallowed = yield* handleCurrentStorefrontApplication(
+        request,
+        context(persistence(Option.some({ ...active, allowedChannels: ['B2B'] })), workloadScope(), buildAdmission),
+      );
+      expect(disallowed.result.outcome).toBe('CHANNEL_NOT_ALLOWED');
+    }),
+  );
+
+  it.effect('denies foreign tenant, non-B2C, pinned identity and invalid build provenance before loading', () =>
+    Effect.gen(function* rejectInvalidBuild() {
+      const application: CurrentStorefrontApplicationPersistence = {
+        load: () => Effect.die('Invalid build must not load application facts'),
+      };
+      const pinned = {
+        ...request,
+        expectedStorefrontApplicationId: '66666666-6666-4666-8666-666666666666',
+      };
+      const inputs = [
+        { input: { ...request, tenantId: '33333333-3333-4333-8333-333333333333' }, scope: workloadScope() },
+        { input: { ...request, requestedChannel: 'B2B' as const }, scope: workloadScope() },
+        { input: pinned, scope: workloadScope() },
+        { input: request, scope: workloadScope({ sourceAppId: 'assortment' }) },
+        { input: request, scope: workloadScope({ sourceMode: 'admission' }) },
+        { input: request, scope: workloadScope({ recovery }) },
+        { input: request, scope: workloadScope({ jobKey: 'commerce.search.other-job' }) },
+        { input: request, scope: workloadScope({}, scope) },
+      ];
+      yield* Effect.forEach(
+        inputs,
+        ({ input, scope: invalidScope }) =>
+          handleCurrentStorefrontApplication(input, context(application, invalidScope, buildAdmission)).pipe(
+            Effect.flip,
+            Effect.tap((failure) => Effect.sync(() => expect(failure).toBeInstanceOf(ReadPermissionDenied))),
+          ),
+        { concurrency: 1 },
+      );
+    }),
+  );
+
+  it.effect('retains the exact pinned worker-only Assortment fixture branch without binding lookup', () =>
+    Effect.gen(function* fixtureApplicationApplicability() {
+      const fixtureWorkload = {
+        jobKey: 'integration.symmy.execute-symmy-job',
+        sourceAppId: 'assortment',
+        workloadKey: 'commerce.assortment.symmy-fixture-currentness',
+      };
+      const fixtureScope = workloadScope(fixtureWorkload);
+      const fixtureRequest = {
+        ...request,
+        expectedStorefrontApplicationId: '66666666-6666-4666-8666-666666666666',
+      };
+      const application = persistence(Option.some(active));
+      const current = yield* handleCurrentStorefrontApplication(fixtureRequest, context(application, fixtureScope));
+      expect(current.result.outcome).toBe('CURRENT');
+      const deniedApplication = {
+        load: () => Effect.die('Invalid fixture must not load application facts'),
+      };
+      yield* Effect.forEach(
+        [
+          { input: request, scope: fixtureScope },
+          {
+            input: fixtureRequest,
+            scope: workloadScope({ ...fixtureWorkload, sourceAppId: buildWorkload.sourceAppId }),
+          },
+          { input: fixtureRequest, scope: workloadScope({ ...fixtureWorkload, sourceMode: 'admission' }) },
+          { input: fixtureRequest, scope: workloadScope({ ...fixtureWorkload, recovery }) },
+        ],
+        ({ input, scope: invalidScope }) =>
+          handleCurrentStorefrontApplication(input, context(deniedApplication, invalidScope)).pipe(
+            Effect.flip,
+            Effect.tap((failure) => Effect.sync(() => expect(failure).toBeInstanceOf(ReadPermissionDenied))),
+          ),
+        { concurrency: 1 },
+      );
+    }),
+  );
   it.effect('returns owner revision, currentness boundary, and channel applicability evidence', () =>
     Effect.gen(function* returnCurrentApplicationEvidence() {
       const output = yield* Option.some(active).pipe(persistence, context, (readContext) =>

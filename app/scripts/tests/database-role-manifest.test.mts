@@ -123,6 +123,11 @@ it('keeps every shared runtime exception within its exact owner privileges', () 
     { privileges: ['select', 'insert'], table: 'commerce_search.configuration_sections' },
     { privileges: ['select', 'insert'], table: 'commerce_search.configuration_validations' },
     { privileges: ['select', 'insert'], table: 'commerce_search.lexicon_rule_retirements' },
+    { privileges: ['select'], table: 'commerce_search.discovery_slices' },
+    { privileges: ['select'], table: 'commerce_search.projection_runners' },
+    { privileges: ['select'], table: 'commerce_search.slice_lanes' },
+    { privileges: ['select'], table: 'commerce_search.slice_run_pages' },
+    { privileges: ['select'], table: 'commerce_search.slice_runs' },
   ]);
   for (const exception of entry.tableGrantExceptions ?? []) {
     expect(exception.reason.trim()).not.toBe('');

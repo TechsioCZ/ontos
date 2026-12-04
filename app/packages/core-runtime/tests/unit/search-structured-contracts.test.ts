@@ -884,8 +884,8 @@ it('page requests require canonical numeric cursor spellings', () => {
     version: 1,
   };
   const metric = { direction: 'asc', kind: 'metric', members: 'matching', metric: 'price' } as const;
-  const metricKey = (k3: string) =>
-    decodeRequest({ ...browse, after: { ...cursor, key: { ...cursor.key, k3 } }, order: metric });
+  const metricKey = (k3: string, k4 = '') =>
+    decodeRequest({ ...browse, after: { ...cursor, key: { ...cursor.key, k3, k4 } }, order: metric });
   const relevanceKey = (k3: string) =>
     decodeRequest({
       ...browse,
@@ -896,12 +896,13 @@ it('page requests require canonical numeric cursor spellings', () => {
 
   expect(Result.isFailure(metricKey('1.00'))).toBe(true);
   expect(Result.isSuccess(metricKey('1'))).toBe(true);
+  expect(Result.isFailure(metricKey('1', cursor.key.k4))).toBe(true);
   expect(Result.isFailure(relevanceKey('-0'))).toBe(true);
   expect(Result.isSuccess(relevanceKey('0'))).toBe(true);
 });
 
 it('a cursor key must have the shape its order produces', () => {
-  const key = { k1: 1, k2: STRUCTURED_UNPINNED_ORDER, k3: '-300410' };
+  const key = { k1: 1, k2: STRUCTURED_UNPINNED_ORDER, k3: '-300410', k4: 'Triko Basic' };
   const fits = coreSearchStructuredCursorKeyFits;
   expect(fits(relevance, key)).toBe(true);
   // A protected row is never pinned; an ordinary row is unpinned or holds a pin position 0 to 19.
@@ -921,21 +922,23 @@ it('a cursor key must have the shape its order produces', () => {
     ].map((bad) => fits(relevance, bad)),
   ).toStrictEqual([false, false, false, false, false, false, false, false]);
   const metric = { kind: 'metric' } as const;
-  expect(fits(metric, { k1: 0, k2: 0, k3: '299.5' })).toBe(true);
-  expect(fits(metric, { k1: 1, k2: 0, k3: '' })).toBe(true);
+  expect(fits(metric, { k1: 0, k2: 0, k3: '299.5', k4: '' })).toBe(true);
+  expect(fits(metric, { k1: 1, k2: 0, k3: '', k4: '' })).toBe(true);
   expect(
     [
-      { k1: 0, k2: 0, k3: '' },
-      { k1: 0, k2: 0, k3: 'abc' },
-      { k1: 1, k2: 0, k3: '299.5' },
-      { k1: 0, k2: 7, k3: '299.5' },
+      { k1: 0, k2: 0, k3: '', k4: '' },
+      { k1: 0, k2: 0, k3: 'abc', k4: '' },
+      { k1: 1, k2: 0, k3: '299.5', k4: '' },
+      { k1: 0, k2: 7, k3: '299.5', k4: '' },
     ].map((bad) => fits(metric, bad)),
   ).toStrictEqual([false, false, false, false]);
+  expect(fits(metric, { k1: 0, k2: 0, k3: '299.5', k4: key.k4 })).toBe(false);
+  expect(fits(metric, { k1: 1, k2: 0, k3: '', k4: 'x' })).toBe(false);
   const name = { kind: 'name' } as const;
-  expect(fits(name, { k1: 0, k2: 0, k3: 'triko basic' })).toBe(true);
-  expect(fits(name, { k1: 0, k2: 0, k3: '' })).toBe(true);
-  expect(fits(name, { k1: 1, k2: 0, k3: 'triko basic' })).toBe(false);
-  expect(fits(name, { k1: 0, k2: STRUCTURED_UNPINNED_ORDER, k3: 'triko basic' })).toBe(false);
+  expect(fits(name, { k1: 0, k2: 0, k3: 'triko basic', k4: key.k4 })).toBe(true);
+  expect(fits(name, { k1: 0, k2: 0, k3: '', k4: key.k4 })).toBe(true);
+  expect(fits(name, { k1: 1, k2: 0, k3: 'triko basic', k4: key.k4 })).toBe(false);
+  expect(fits(name, { k1: 0, k2: STRUCTURED_UNPINNED_ORDER, k3: 'triko basic', k4: key.k4 })).toBe(false);
 });
 
 it('a consumer continues after any returned hit', () => {

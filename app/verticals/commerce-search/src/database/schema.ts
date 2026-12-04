@@ -1,18 +1,22 @@
 import { tenantRlsPolicies } from '@app/core-runtime';
 import { sql } from 'drizzle-orm';
 import {
+  bigint,
   check,
   foreignKey,
   index,
   integer,
   jsonb,
+  pgPolicy,
   pgSchema,
   primaryKey,
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
+import type { SQL } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 
 export const COMMERCE_SEARCH_SCHEMA_NAME = 'commerce_search';
@@ -355,6 +359,276 @@ export const lexiconRuleRetirements = commerceSearchSchema.table.withRLS(
   ],
 );
 
+const ACTIVE = 'ACTIVE';
+const RETIRED = 'RETIRED';
+const RUNNING = 'RUNNING';
+const SERVING = 'SERVING';
+const VERIFIED = 'VERIFIED';
+const nonRetiredLane = (column: AnyPgColumn) => sql`${column} <> '${sql.raw(RETIRED)}'`;
+const runningRun = (column: AnyPgColumn) => sql`${column} = '${sql.raw(RUNNING)}'`;
+const instant = (name: string) => timestamp(name, { withTimezone: true });
+const counter = (name: string) =>
+  bigint(name, { mode: 'bigint' })
+    .default(sql`0`)
+    .notNull();
+const laneId = () => uuid('lane_id').notNull();
+const runId = () => uuid('run_id').notNull();
+const sellerId = () => uuid('selling_legal_entity_id').notNull();
+const sliceId = () => uuid('slice_id').notNull();
+const updatedAt = () => instant('updated_at').defaultNow().notNull();
+const leaseExpiresAt = () => instant('lease_expires_at').notNull();
+const leaseOwner = () => text('lease_owner').notNull();
+
+const tenantScope = (column: AnyPgColumn) =>
+  sql`${column} = nullif(current_setting('ontos.tenant_id', true), '')::uuid`;
+const sellerScope = (tenant: AnyPgColumn, seller: AnyPgColumn) =>
+  sql`${tenantScope(tenant)} and ${seller} = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid`;
+const projectionRead = (name: string, using: SQL) =>
+  pgPolicy(`commerce_search_${name}_seller_select`, { as: 'permissive', for: 'select', to: 'ontos_runtime', using });
+// The ancestor's own SELECT policy checks the rest of the seller-scoped path.
+const projectionChildScope = (
+  tenant: AnyPgColumn,
+  parent: SQL,
+  parentTenant: AnyPgColumn,
+  parentId: AnyPgColumn,
+  id: AnyPgColumn,
+) =>
+  sql`${tenantScope(tenant)} and exists (select 1 from ${parent} where ${parentTenant} = ${tenant} and ${parentId} = ${id})`;
+// ECMAScript trim whitespace, including line terminators, without altering the stored ID.
+const MARKET_EDGE_WHITESPACE = sql.raw(
+  String.raw`U&'\0009\000a\000b\000c\000d\0020\00a0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200a\2028\2029\202f\205f\3000\feff'`,
+);
+
+// PostgreSQL counts code points; the wire limit counts UTF-16 code units.
+const SUPPLEMENTARY_CODE_POINT = sql.raw(String.raw`U&'[\+010000-\+10ffff]'`);
+
+// Drizzle resolves the two foreign keys lazily, after both table definitions exist.
+class DiscoverySliceTables {
+  servingLaneKey(): [AnyPgColumn, AnyPgColumn, AnyPgColumn] {
+    return [this.sliceLanes.tenantId, this.sliceLanes.sliceId, this.sliceLanes.laneId];
+  }
+
+  readonly discoverySlices = commerceSearchSchema.table.withRLS(
+    'discovery_slices',
+    {
+      channel: text('channel').notNull(),
+      languageTag: text('language_tag').notNull(),
+      marketId: text('market_id').notNull(),
+      plannedFrom: jsonb('planned_from').notNull(),
+      retiredAt: instant('retired_at'),
+      sellingLegalEntityId: sellerId(),
+      servingLaneId: uuid('serving_lane_id'),
+      sliceId: sliceId(),
+      state: text('state').notNull(),
+      storefrontAppId: text('storefront_app_id').notNull(),
+      subjectClass: text('subject_class').notNull(),
+      tenantId: tenantId(),
+      updatedAt: updatedAt(),
+      versionCounter: counter('version_counter'),
+    },
+    (table) => [
+      primaryKey({ columns: [table.tenantId, table.sliceId], name: 'commerce_search_discovery_slices_pk' }),
+      unique('commerce_search_discovery_slices_natural_uk').on(
+        table.tenantId,
+        table.storefrontAppId,
+        table.marketId,
+        table.channel,
+        table.sellingLegalEntityId,
+        table.languageTag,
+        table.subjectClass,
+      ),
+      foreignKey({
+        columns: [table.tenantId, table.sliceId, table.servingLaneId],
+        foreignColumns: this.servingLaneKey(),
+        name: 'commerce_search_discovery_slices_serving_fk',
+      }).onDelete('restrict'),
+      check('commerce_search_discovery_slices_channel_ck', isOneOf(table.channel, ['B2C'])),
+      check('commerce_search_discovery_slices_subject_ck', isOneOf(table.subjectClass, ['GUEST'])),
+      check(
+        'commerce_search_discovery_slices_state_ck',
+        isOneOf(table.state, ['PLANNED', 'BUILDING', ACTIVE, RETIRED]),
+      ),
+      check('commerce_search_discovery_slices_version_ck', sql`${table.versionCounter} >= 0`),
+      check(
+        'commerce_search_discovery_slices_active_lane_ck',
+        sql`not (${isOneOf(table.state, [ACTIVE])}) or ${table.servingLaneId} is not null`,
+      ),
+      check(
+        'commerce_search_discovery_slices_retired_lane_ck',
+        sql`${nonRetiredLane(table.state)} or ${table.servingLaneId} is null`,
+      ),
+      check(
+        'commerce_search_discovery_slices_retired_at_ck',
+        sql`(${isOneOf(table.state, [RETIRED])}) = (${table.retiredAt} is not null)`,
+      ),
+      check(
+        'commerce_search_discovery_slices_storefront_ck',
+        sql`${table.storefrontAppId} ~ '${sql.raw(STOREFRONT_APP_ID_SQL_PATTERN)}' and length(${table.storefrontAppId}) <= ${sql.raw(String(STOREFRONT_APP_ID_MAX_LENGTH))}`,
+      ),
+      check(
+        'commerce_search_discovery_slices_language_ck',
+        sql`length(${table.languageTag}) between 2 and 35 and ${table.languageTag} = btrim(${table.languageTag}, ${MARKET_EDGE_WHITESPACE})`,
+      ),
+      check(
+        'commerce_search_discovery_slices_market_ck',
+        sql`length(${table.marketId}) + regexp_count(${table.marketId}, ${SUPPLEMENTARY_CODE_POINT}) between 1 and 300 and ${table.marketId} = btrim(${table.marketId}, ${MARKET_EDGE_WHITESPACE})`,
+      ),
+      projectionRead('discovery_slices', sellerScope(table.tenantId, table.sellingLegalEntityId)),
+    ],
+  );
+
+  readonly sliceLanes = commerceSearchSchema.table.withRLS(
+    'slice_lanes',
+    {
+      analyzerIdentity: text('analyzer_identity'),
+      attributeRoleBindings: jsonb('attribute_role_bindings').$type<Readonly<Record<string, string>>>().notNull(),
+      catalogBasis: jsonb('catalog_basis'),
+      classificationBasis: text('classification_basis'),
+      coverageDigest: text('coverage_digest'),
+      coverageSetId: uuid('coverage_set_id'),
+      laneId: laneId(),
+      policyEpoch: text('policy_epoch'),
+      profileFingerprint: text('profile_fingerprint').notNull(),
+      sealRevision: counter('seal_revision'),
+      sliceBasisKey: text('slice_basis_key'),
+      sliceId: sliceId(),
+      state: text('state').notNull(),
+      tenantId: tenantId(),
+      validFrom: instant('valid_from'),
+      validUntil: instant('valid_until'),
+    },
+    (table) => [
+      primaryKey({ columns: [table.tenantId, table.laneId], name: 'commerce_search_slice_lanes_pk' }),
+      unique('commerce_search_slice_lanes_slice_lane_uk').on(table.tenantId, table.sliceId, table.laneId),
+      uniqueIndex('commerce_search_slice_lanes_non_retired_uk')
+        .on(table.tenantId, table.sliceId, table.profileFingerprint, table.attributeRoleBindings)
+        .where(nonRetiredLane(table.state)),
+      foreignKey({
+        columns: [table.tenantId, table.sliceId],
+        foreignColumns: [this.discoverySlices.tenantId, this.discoverySlices.sliceId],
+        name: 'commerce_search_slice_lanes_slice_fk',
+      }).onDelete('restrict'),
+      check('commerce_search_slice_lanes_state_ck', isOneOf(table.state, ['REQUESTED', VERIFIED, SERVING, RETIRED])),
+      check('commerce_search_slice_lanes_revision_ck', sql`${table.sealRevision} >= 0`),
+      check(
+        'commerce_search_slice_lanes_serving_stamps_ck',
+        sql`not (${isOneOf(table.state, [VERIFIED, SERVING])}) or (
+        ${table.analyzerIdentity} is not null and ${table.catalogBasis} is not null
+        and ${table.classificationBasis} is not null and ${table.coverageDigest} is not null
+        and ${table.coverageSetId} is not null and ${table.policyEpoch} is not null
+        and ${table.sliceBasisKey} is not null and ${table.validFrom} is not null
+        and ${table.validUntil} is not null and ${table.validFrom} < ${table.validUntil}
+      )`,
+      ),
+      check(
+        'commerce_search_slice_lanes_attribute_role_bindings_ck',
+        sql`case when jsonb_typeof(${table.attributeRoleBindings}) = 'object' then
+        jsonb_array_length(jsonb_path_query_array(${table.attributeRoleBindings}, '$.keyvalue()')) <= 32
+        and not jsonb_path_exists(${table.attributeRoleBindings}, '$.keyvalue() ? (!(@.key like_regex "^a[.][0-9a-f]{12}$") || @.value.type() != "string" || !(@.value like_regex "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"))')
+        else false end`,
+      ),
+      projectionRead(
+        'slice_lanes',
+        projectionChildScope(
+          table.tenantId,
+          sql`${this.discoverySlices}`,
+          this.discoverySlices.tenantId,
+          this.discoverySlices.sliceId,
+          table.sliceId,
+        ),
+      ),
+    ],
+  );
+}
+
+export const { discoverySlices, sliceLanes } = new DiscoverySliceTables();
+
+export const sliceRuns = commerceSearchSchema.table.withRLS(
+  'slice_runs',
+  {
+    documentsStaged: integer('documents_staged').default(0).notNull(),
+    generationKey: uuid('generation_key').notNull(),
+    laneId: laneId(),
+    leaseExpiresAt: leaseExpiresAt(),
+    leaseOwner: leaseOwner(),
+    ownerCursor: jsonb('owner_cursor'),
+    pagesStaged: integer('pages_staged').default(0).notNull(),
+    rebuildVersion: bigint('rebuild_version', { mode: 'bigint' }).notNull(),
+    runId: runId(),
+    startedAt: instant('started_at').defaultNow().notNull(),
+    status: text('status').notNull(),
+    tenantId: tenantId(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.tenantId, table.runId], name: 'commerce_search_slice_runs_pk' }),
+    uniqueIndex('commerce_search_slice_runs_running_uk')
+      .on(table.tenantId, table.laneId)
+      .where(runningRun(table.status)),
+    foreignKey({
+      columns: [table.tenantId, table.laneId],
+      foreignColumns: [sliceLanes.tenantId, sliceLanes.laneId],
+      name: 'commerce_search_slice_runs_lane_fk',
+    }).onDelete('restrict'),
+    check('commerce_search_slice_runs_status_ck', isOneOf(table.status, [RUNNING, 'ACTIVATED', 'ABANDONED'])),
+    check(
+      'commerce_search_slice_runs_progress_ck',
+      sql`${table.rebuildVersion} >= 0 and ${table.pagesStaged} >= 0 and ${table.documentsStaged} >= 0`,
+    ),
+    projectionRead(
+      'slice_runs',
+      projectionChildScope(table.tenantId, sql`${sliceLanes}`, sliceLanes.tenantId, sliceLanes.laneId, table.laneId),
+    ),
+  ],
+);
+
+export const sliceRunPages = commerceSearchSchema.table.withRLS(
+  'slice_run_pages',
+  {
+    cursorAfter: jsonb('cursor_after'),
+    documentCount: integer('document_count').notNull(),
+    fingerprint: text('fingerprint').notNull(),
+    pageIndex: integer('page_index').notNull(),
+    runId: runId(),
+    tenantId: tenantId(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.tenantId, table.runId, table.pageIndex], name: 'commerce_search_slice_run_pages_pk' }),
+    foreignKey({
+      columns: [table.tenantId, table.runId],
+      foreignColumns: [sliceRuns.tenantId, sliceRuns.runId],
+      name: 'commerce_search_slice_run_pages_run_fk',
+    }).onDelete('restrict'),
+    check('commerce_search_slice_run_pages_counts_ck', sql`${table.pageIndex} >= 0 and ${table.documentCount} >= 0`),
+    projectionRead(
+      'slice_run_pages',
+      projectionChildScope(table.tenantId, sql`${sliceRuns}`, sliceRuns.tenantId, sliceRuns.runId, table.runId),
+    ),
+  ],
+);
+
+export const projectionRunners = commerceSearchSchema.table.withRLS(
+  'projection_runners',
+  {
+    heartbeatAt: instant('heartbeat_at').notNull(),
+    leaseExpiresAt: leaseExpiresAt(),
+    leaseOwner: leaseOwner(),
+    nextReconcileAt: instant('next_reconcile_at'),
+    requested: jsonb('requested')
+      .default(sql`'[]'::jsonb`)
+      .notNull(),
+    sellingLegalEntityId: sellerId(),
+    tenantId: tenantId(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.tenantId, table.sellingLegalEntityId],
+      name: 'commerce_search_projection_runners_pk',
+    }),
+    projectionRead('projection_runners', sellerScope(table.tenantId, table.sellingLegalEntityId)),
+  ],
+);
+
 /** Tenant business tables. Each one is under forced RLS on `tenant_id`. */
 export const COMMERCE_SEARCH_TENANT_TABLES = [
   configurationActivations,
@@ -362,7 +636,12 @@ export const COMMERCE_SEARCH_TENANT_TABLES = [
   configurationRevisions,
   configurationSections,
   configurationValidations,
+  discoverySlices,
   lexiconRuleRetirements,
+  projectionRunners,
+  sliceLanes,
+  sliceRunPages,
+  sliceRuns,
 ] as const;
 
 /**
@@ -376,6 +655,11 @@ export const COMMERCE_SEARCH_RUNTIME_TABLE_PRIVILEGES = [
   { privileges: ['SELECT', 'INSERT'], table: 'configuration_revisions' },
   { privileges: ['SELECT', 'INSERT'], table: 'configuration_sections' },
   { privileges: ['SELECT', 'INSERT'], table: 'configuration_validations' },
+  { privileges: ['SELECT'], table: 'discovery_slices' },
   { privileges: ['SELECT', 'INSERT', 'DELETE'], table: 'gateway_assertion_redemptions' },
   { privileges: ['SELECT', 'INSERT'], table: 'lexicon_rule_retirements' },
+  { privileges: ['SELECT'], table: 'projection_runners' },
+  { privileges: ['SELECT'], table: 'slice_lanes' },
+  { privileges: ['SELECT'], table: 'slice_run_pages' },
+  { privileges: ['SELECT'], table: 'slice_runs' },
 ] as const;

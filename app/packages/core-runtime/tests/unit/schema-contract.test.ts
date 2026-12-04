@@ -43,6 +43,10 @@ it('exports exactly the Core table inventory in PostgreSQL schema core', () => {
 
   expect(qualifiedNames).toEqual(expectedQualifiedNames);
   expect(new Set(qualifiedNames).size).toBe(CORE_TABLE_INVENTORY.length);
+  expect(Object.values(schemaExports.coreDatabaseSchema).map(getTableName).toSorted()).toEqual(
+    CORE_TABLE_INVENTORY.toSorted(),
+  );
+  expect(schemaExports.CORE_TABLES.map(getTableName).toSorted()).toEqual(CORE_TABLE_INVENTORY.toSorted());
   expect(qualifiedNames.some((name) => name.startsWith('public.'))).toBe(false);
   expect(qualifiedNames.some((name) => /^(?:auth|ticketing|properties|property|accounting)\./u.test(name))).toBe(false);
 });

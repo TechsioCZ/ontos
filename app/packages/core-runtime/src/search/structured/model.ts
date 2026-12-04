@@ -338,6 +338,7 @@ export type ResolvedOrder =
     }
   | {
       readonly direction: CoreSearchStructuredOrderDirection;
+      /** Unknown last in either direction; ties by resource id ascending. */
       readonly kind: 'metric';
       readonly members: CoreSearchStructuredMetricMembers;
       readonly metric: string;

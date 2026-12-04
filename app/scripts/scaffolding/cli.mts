@@ -27,7 +27,7 @@ import resourceGenerator from './resource/scaffold.mts';
 import retireContributionGenerator from './retire-contribution/scaffold.mts';
 import searchProviderAccessGenerator from './search-provider-access/generator.mts';
 import searchProviderGenerator from './search-provider/scaffold.mts';
-import { ACCESS_DECLARATION_RISKS, ACCESS_DECLARATION_SELECTORS } from './shared.mts';
+import { ACCESS_DECLARATION_RISKS, ACCESS_DECLARATION_SELECTORS, RETIRE_CONTRIBUTION_KINDS } from './shared.mts';
 import type {
   AccessDeclarationRisk,
   AccessDeclarationSelector,
@@ -1034,16 +1034,21 @@ Options:
       }),
   }),
   'retire-contribution': defineCommand({
-    flags: ['kind', 'name', 'vertical'],
+    flags: ['kind', 'name', 'topic', 'vertical'],
     generator: retireContributionGenerator,
-    help: `Usage: pnpm scaffold:retire-contribution -- --vertical <vertical> --kind <action|api|page> --name <name>
+    help: `Usage: pnpm scaffold:retire-contribution -- --vertical <vertical> --kind <action|api|page|worker|outbox-message|action-http> --name <name>
 
-Retire one exact generated Action, module API, or page contribution atomically.
+Retire one exact generated contribution atomically.
+
+Before writing, every surviving workspace source and package.json is scanned as text for the base names of the
+deleted files, the names they export, and the keys the retirement removes. The scan is textual and conservative:
+any whole-token mention refuses the retirement and changes nothing. The compiler and CI prove import correctness.
 
 Required flags:
   --vertical <vertical>  Existing generated vertical folder (lower-kebab-case)
-  --kind <action|api|page> Generated contribution category
+  --kind <action|api|page|worker|outbox-message|action-http> Generated contribution category
   --name <name>          Stable contribution name (lower-kebab-case)
+  --topic <topic>        Published topic (required only for outbox-message)
 
 Options:
   --help                 Show this help without writing
@@ -1051,11 +1056,22 @@ Options:
     requiredFlags: ['kind', 'name', 'vertical'],
     toConfig: (flags) =>
       Effect.gen(function* retireContributionConfigEffect() {
-        const { kind } = flags;
-        if (kind !== 'action' && kind !== 'api' && kind !== 'page') {
-          return yield* failScaffolding('--kind must be action, api, or page');
+        const { kind, topic } = flags;
+        if (!Schema.is(Schema.Literals(RETIRE_CONTRIBUTION_KINDS))(kind)) {
+          return yield* failScaffolding(`--kind must be one of: ${RETIRE_CONTRIBUTION_KINDS.join(', ')}`);
         }
-        return { kind, name: flags.name ?? '', vertical: flags.vertical ?? '' };
+        const name = flags.name ?? '';
+        const vertical = flags.vertical ?? '';
+        if (kind === 'outbox-message') {
+          if (topic === undefined) {
+            return yield* failScaffolding('--topic is required for outbox-message retirement');
+          }
+          return { kind, name, topic, vertical };
+        }
+        if (topic !== undefined) {
+          return yield* failScaffolding('--topic is only allowed for outbox-message retirement');
+        }
+        return { kind, name, vertical };
       }),
   }),
   'search-provider': defineCommand({

@@ -483,6 +483,7 @@ const pinsAreDistinct = (adjustments: readonly CoreSearchRankAdjustment[]): bool
  * `relevance`: `priorities` lists all six ordinary tiers once, best first; `classWeights` are the
  * query-time weights of the index-time weight classes. `metric`: unknown values last in either
  * direction; `members` selects the metric over the matching members or over all members.
+ * Metric ties (including two unknown values) break by resource id, never by title.
  * `name`: folded title key, then title, in `compareCoreSearchText` order, both ascending or both
  * descending; `{ kind: 'name' }` without a direction decodes to ascending, so the implicit and the
  * explicit ascending request are one value and one cursor fingerprint.
@@ -526,8 +527,8 @@ const scoreKeyPattern = /^(?:0|-?[1-9]\d{0,7})$/u;
  *   (0 to 19) of a pinned hit outside the protected tier; `k3` the negated rank score as integer
  *   text; `k4` title (empty when titles are hidden). All parts ascend.
  * - metric: `k1` 0 for a known metric, 1 for unknown; `k2` 0; `k3` the canonical metric decimal,
- *   empty when unknown; `k4` title. `k1` and `k4` ascend; `k3` ascends or descends with the
- *   order direction.
+ *   empty when unknown; `k4` empty; `k1` and `k5` ascend; `k3` ascends or descends with the
+ *   order direction; equal and unknown metrics are ordered by resource id alone.
  * - name: `k1` 0; `k2` 0; `k3` the folded title key, built for every document whatever the
  *   profile's `exactTitle`; `k4` title. `k3` and `k4` both ascend or both descend with the order
  *   direction.
@@ -555,7 +556,7 @@ const isDecimalText = Schema.is(CoreSearchDecimalSchema);
  */
 export const coreSearchStructuredCursorKeyFits = (
   order: Pick<CoreSearchStructuredOrder, 'kind'>,
-  key: Pick<CoreSearchStructuredCursorKeyInput, 'k1' | 'k2' | 'k3'>,
+  key: Pick<CoreSearchStructuredCursorKeyInput, 'k1' | 'k2' | 'k3' | 'k4'>,
 ): boolean => {
   if (order.kind === RELEVANCE) {
     return (
@@ -567,7 +568,10 @@ export const coreSearchStructuredCursorKeyFits = (
     return false;
   }
   if (order.kind === METRIC) {
-    return key.k1 === 0 ? isDecimalText(key.k3) && canonicalCoreSearchDecimal(key.k3) === key.k3 : key.k3 === '';
+    return (
+      key.k4 === '' &&
+      (key.k1 === 0 ? isDecimalText(key.k3) && canonicalCoreSearchDecimal(key.k3) === key.k3 : key.k3 === '')
+    );
   }
   return key.k1 === 0;
 };

@@ -6,6 +6,7 @@ import {
   AssortmentCatalogSelectorSchema,
   AssortmentClosedBoundarySchema,
   AssortmentFactCurrentnessEvidenceSchema,
+  AssortmentGuestPurchaseContextSchema,
   AssortmentOwnerResourceRefSchema,
   AssortmentSetCompletenessEvidenceSchema,
   AssortmentTenantIdSchema,
@@ -16,10 +17,12 @@ import {
 import type {
   AssortmentCatalogSelectorKind,
   AssortmentTrustedCommerceContext,
+  CatalogProductRef,
 } from '../../shared/domain/decision-contracts.ts';
 import {
   AssortmentCompleteDecisionSetV1Schema,
   AssortmentDecisionSetQueryV1Schema,
+  AssortmentOrdinaryCandidateQueryV1Schema,
   AssortmentVerifyDecisionSetV1RequestSchema,
   AssortmentVerifyDecisionSetV1ResultSchema,
 } from '../../shared/domain/decision-set-query.ts';
@@ -45,6 +48,8 @@ import {
 } from '../database/schema.ts';
 import { assortmentMeaningFingerprint } from './policy-administration.service.ts';
 import { decisionSetProofResourceId, readDecisionSetFenceToken } from './decision-set-proof.ts';
+
+export type DecisionSetReadTransaction = Pick<ScopedTransactionExecutor, 'invoke' | 'scope' | 'select'>;
 
 type Failure = InstanceType<typeof AssortmentPolicyPersistenceUnavailable>;
 const assortmentOwnerModule = 'commerce.assortment' as const;
@@ -125,7 +130,9 @@ const commercialScopeForStored = Effect.fn('AssortmentDecisionSetReader.commerci
   },
 );
 
-const audienceMatchesFor = (query: AssortmentOrdinaryCandidateQueryV1) => {
+type OrdinaryCandidateScope = Omit<AssortmentOrdinaryCandidateQueryV1, 'target'>;
+
+const audienceMatchesFor = (query: OrdinaryCandidateScope) => {
   const matchingSubject = query.subject.kind === 'IDENTIFIED' ? query.subject.subject : undefined;
   if (matchingSubject?.kind === 'RETAIL_CUSTOMER_PROFILE') {
     return or(
@@ -152,7 +159,7 @@ const audienceMatchesFor = (query: AssortmentOrdinaryCandidateQueryV1) => {
 };
 
 const audienceFromBinding = (
-  query: AssortmentOrdinaryCandidateQueryV1,
+  query: OrdinaryCandidateScope,
   bindingKind: string,
   customerGroupResourceId: string | null,
   subjectKind: string | null,
@@ -184,7 +191,7 @@ const audienceFromBinding = (
 };
 
 const assertQueryScope = Effect.fn('AssortmentDecisionSetReader.assertQueryScope')(function* assertQueryScope(
-  transaction: ScopedTransactionExecutor,
+  transaction: DecisionSetReadTransaction,
   query: AssortmentDecisionSetQueryV1,
 ) {
   const [context, tenant] = yield* Effect.all(
@@ -284,7 +291,7 @@ const selectorFromStored = (
   return decode(AssortmentCatalogSelectorSchema, selectorForKind(kind, target));
 };
 
-const queryBoundaryRows = (transaction: ScopedTransactionExecutor, query: AssortmentApplicableBoundaryQueryV1) => {
+const queryBoundaryRows = (transaction: DecisionSetReadTransaction, query: AssortmentApplicableBoundaryQueryV1) => {
   const operationAt = DateTime.toDateUtc(query.operationTime);
   const context = query.trustedContext;
   const marketMatches =
@@ -384,7 +391,7 @@ const queryBoundaryRows = (transaction: ScopedTransactionExecutor, query: Assort
 };
 
 const readBoundaries = Effect.fn('AssortmentDecisionSetReader.readBoundaries')(function* readBoundaries(
-  transaction: ScopedTransactionExecutor,
+  transaction: DecisionSetReadTransaction,
   query: AssortmentApplicableBoundaryQueryV1,
 ) {
   const { fenceToken, rows } = yield* readDecisionSetFenceToken(transaction).pipe(
@@ -591,8 +598,9 @@ const readBoundaries = Effect.fn('AssortmentDecisionSetReader.readBoundaries')(f
 });
 
 const queryOrdinaryCandidateRows = (
-  transaction: ScopedTransactionExecutor,
-  query: AssortmentOrdinaryCandidateQueryV1,
+  transaction: DecisionSetReadTransaction,
+  query: OrdinaryCandidateScope,
+  includeScheduled = false,
 ) => {
   const operationAt = DateTime.toDateUtc(query.operationTime);
   const context = query.trustedContext;
@@ -691,7 +699,7 @@ const queryOrdinaryCandidateRows = (
         marketMatches,
         storefrontMatches,
         audienceMatches,
-        lte(applicabilityBindings.effectiveFrom, operationAt),
+        includeScheduled ? undefined : lte(applicabilityBindings.effectiveFrom, operationAt),
         or(isNull(applicabilityBindingEndFacts.effectiveAt), gt(applicabilityBindingEndFacts.effectiveAt, operationAt)),
       ),
     )
@@ -702,10 +710,24 @@ const queryOrdinaryCandidateRows = (
     );
 };
 
+const readLockedOrdinaryCandidateRows = (
+  transaction: DecisionSetReadTransaction,
+  scope: OrdinaryCandidateScope,
+  includeScheduled: boolean,
+) =>
+  readDecisionSetFenceToken(transaction).pipe(
+    Effect.flatMap((fenceToken) =>
+      queryOrdinaryCandidateRows(transaction, scope, includeScheduled).pipe(
+        Effect.map((rows) => ({ fenceToken, rows })),
+      ),
+    ),
+    Effect.mapError(unavailable),
+  );
+
 type OrdinaryCandidateRow = Effect.Success<ReturnType<typeof queryOrdinaryCandidateRows>>[number];
 
 const materializeOrdinaryCandidate = Effect.fn('AssortmentDecisionSetReader.materializeOrdinaryCandidate')(
-  function* materializeOrdinaryCandidate(query: AssortmentOrdinaryCandidateQueryV1, row: OrdinaryCandidateRow) {
+  function* materializeOrdinaryCandidate(query: OrdinaryCandidateScope, row: OrdinaryCandidateRow) {
     const selectorKind = yield* decode(AssortmentCatalogSelectorKindSchema, row.selectorKind);
     const selectorTarget =
       row.selectorOwnerModuleId === null || row.selectorResourceId === null || row.selectorResourceType === null
@@ -770,20 +792,14 @@ const materializeOrdinaryCandidate = Effect.fn('AssortmentDecisionSetReader.mate
   },
 );
 
-const readOrdinaryCandidates = Effect.fn('AssortmentDecisionSetReader.readOrdinaryCandidates')(
-  function* readOrdinaryCandidates(transaction: ScopedTransactionExecutor, query: AssortmentOrdinaryCandidateQueryV1) {
-    const { fenceToken, rows } = yield* readDecisionSetFenceToken(transaction).pipe(
-      Effect.flatMap((lockedGeneration) =>
-        queryOrdinaryCandidateRows(transaction, query).pipe(
-          Effect.map((selectedRows) => ({ fenceToken: lockedGeneration, rows: selectedRows })),
-          Effect.mapError(unavailable),
-        ),
-      ),
-      Effect.mapError(unavailable),
-    );
-    const materialized = yield* Effect.forEach(rows, (row) => materializeOrdinaryCandidate(query, row), {
-      concurrency: 1,
-    });
+type MaterializedCandidate = Effect.Success<ReturnType<typeof materializeOrdinaryCandidate>>;
+
+const proveOrdinaryCandidates = Effect.fn('AssortmentDecisionSetReader.proveOrdinaryCandidates')(
+  function* proveOrdinaryCandidates(
+    fenceToken: string,
+    query: AssortmentOrdinaryCandidateQueryV1,
+    materialized: readonly MaterializedCandidate[],
+  ) {
     const candidates = materialized.map(({ candidate }) => candidate);
     const factCurrentnessRefs = materialized.flatMap(({ factRefs: candidateFactRefs }) => candidateFactRefs);
     const materialRows = materialized.map(({ materialRow }) => materialRow);
@@ -804,7 +820,7 @@ const readOrdinaryCandidates = Effect.fn('AssortmentDecisionSetReader.readOrdina
         }),
       { concurrency: 1 },
     );
-    return yield* decode(Schema.toType(AssortmentCompleteDecisionSetV1Schema), {
+    const set = yield* decode(Schema.toType(AssortmentCompleteDecisionSetV1Schema), {
       candidates,
       completeness: {
         evidence: completeness,
@@ -823,11 +839,94 @@ const readOrdinaryCandidates = Effect.fn('AssortmentDecisionSetReader.readOrdina
       query,
       version: 1,
     });
+    if (set.kind !== 'COMPLETE_ORDINARY_CANDIDATE_SET') {
+      return yield* unavailable();
+    }
+    return set;
+  },
+);
+const readOrdinaryCandidates = Effect.fn('AssortmentDecisionSetReader.readOrdinaryCandidates')(
+  function* readOrdinaryCandidates(transaction: DecisionSetReadTransaction, query: AssortmentOrdinaryCandidateQueryV1) {
+    const { fenceToken, rows } = yield* readLockedOrdinaryCandidateRows(transaction, query, false);
+    const materialized = yield* Effect.forEach(rows, (row) => materializeOrdinaryCandidate(query, row), {
+      concurrency: 1,
+    });
+    return yield* proveOrdinaryCandidates(fenceToken, query, materialized);
+  },
+);
+
+const earliestPolicyBoundary = (rows: readonly OrdinaryCandidateRow[], operationAt: number) => {
+  let earliest = Number.POSITIVE_INFINITY;
+  for (const { bindingEnd, effectiveFrom, stableRuleRetiredAt } of rows) {
+    for (const edge of [effectiveFrom, bindingEnd, stableRuleRetiredAt]) {
+      if (edge !== null && edge.getTime() > operationAt) {
+        earliest = Math.min(earliest, edge.getTime());
+      }
+    }
+  }
+  return earliest;
+};
+
+const GuestPolicyContextSchema = Schema.Struct({
+  subject: AssortmentGuestPurchaseContextSchema,
+  trustedContext: AssortmentTrustedCommerceContextSchema,
+});
+export type GuestPolicyContext = typeof GuestPolicyContextSchema.Type & {
+  readonly trustedContext: AssortmentTrustedCommerceContext &
+    Required<Pick<AssortmentTrustedCommerceContext, 'commerceMarketRef' | 'storefrontRef'>>;
+};
+
+/** The candidate rows are shared across the slice; only the proof is bound to an exact Product. */
+export const readGuestDecisionSetSnapshot = Effect.fn('AssortmentDecisionSetReader.readGuestSnapshot')(
+  function* readGuestSnapshot(transaction: DecisionSetReadTransaction, input: GuestPolicyContext) {
+    const { subject, trustedContext } = yield* Schema.decodeUnknownEffect(Schema.toType(GuestPolicyContextSchema), {
+      onExcessProperty: 'error',
+    })(input).pipe(Effect.mapError(unavailable));
+    const { operationTime, sellingLegalEntityRef, tenantId } = trustedContext;
+    const { legalEntityId } = transaction.scope;
+    if (
+      trustedContext.commerceMarketRef === undefined ||
+      trustedContext.storefrontRef === undefined ||
+      legalEntityId === undefined ||
+      transaction.scope.tenantId !== tenantId ||
+      String(sellingLegalEntityRef.resourceId) !== legalEntityId ||
+      !(isCoreLegalEntity(sellingLegalEntityRef) || isPartyRegistryLegalEntity(sellingLegalEntityRef)) ||
+      subject.guestEvidence.evidenceRef.tenantId !== tenantId
+    ) {
+      return yield* unavailable();
+    }
+    const scope = {
+      decisionPurpose: 'VISIBILITY',
+      kind: 'ORDINARY_CANDIDATES',
+      legalEntityId: yield* decode(AssortmentOrdinaryCandidateQueryV1Schema.fields.legalEntityId, legalEntityId),
+      operationTime,
+      subject,
+      tenantId,
+      trustedContext,
+      version: 1,
+    } as const satisfies OrdinaryCandidateScope;
+    const { fenceToken: policyEpoch, rows } = yield* readLockedOrdinaryCandidateRows(transaction, scope, true);
+    const operationAt = DateTime.toEpochMillis(operationTime);
+    const materialized = yield* Effect.forEach(
+      rows.filter(({ effectiveFrom }) => effectiveFrom.getTime() <= operationAt),
+      (row) => materializeOrdinaryCandidate(scope, row),
+      { concurrency: 1 },
+    );
+    const firstBoundary = earliestPolicyBoundary(rows, operationAt);
+    const validUntil = Number.isFinite(firstBoundary) ? DateTime.makeUnsafe(firstBoundary) : undefined;
+    const proveProduct = (productRef: CatalogProductRef) =>
+      Schema.decodeUnknownEffect(Schema.toType(AssortmentOrdinaryCandidateQueryV1Schema), {
+        onExcessProperty: 'error',
+      })({ ...scope, target: { kind: 'PRODUCT', productRef } }).pipe(
+        Effect.mapError(unavailable),
+        Effect.flatMap((query) => proveOrdinaryCandidates(policyEpoch, query, materialized)),
+      );
+    return { policyEpoch, proveProduct, validUntil };
   },
 );
 
 export const readAssortmentDecisionSetV1 = Effect.fn('AssortmentDecisionSetReader.readV1')(function* readV1(
-  transaction: ScopedTransactionExecutor,
+  transaction: DecisionSetReadTransaction,
   input: AssortmentDecisionSetQueryV1,
 ) {
   const query = yield* decode(Schema.toType(AssortmentDecisionSetQueryV1Schema), input);
@@ -838,7 +937,7 @@ export const readAssortmentDecisionSetV1 = Effect.fn('AssortmentDecisionSetReade
 });
 
 export const verifyAssortmentDecisionSetV1 = Effect.fn('AssortmentDecisionSetReader.verifyV1')(function* verifyV1(
-  transaction: ScopedTransactionExecutor,
+  transaction: DecisionSetReadTransaction,
   input: typeof AssortmentVerifyDecisionSetV1RequestSchema.Type,
 ) {
   const request = yield* decode(Schema.toType(AssortmentVerifyDecisionSetV1RequestSchema), input);

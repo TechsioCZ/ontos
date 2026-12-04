@@ -967,6 +967,30 @@ const prices = snapshotOf(
 const metricOfGama = (page: CoreSearchStructuredPage) =>
   page.hits.find(({ document }) => document.ref.resourceId === 'u3')?.metric;
 
+describe('metric ties', () => {
+  const snapshot = snapshotOf(
+    { id: 't1', price: '100', title: 'Zeta' },
+    { id: 't2', price: '100', title: 'Alfa' },
+    { id: 't3', title: 'Yota' },
+    { id: 't4', title: 'Beta' },
+    { id: 't5', price: '50', title: 'Omega' },
+  );
+
+  it.each([
+    { direction: 'asc', pairs: [['t5', 't1'], ['t2', 't3'], ['t4']] },
+    { direction: 'desc', pairs: [['t1', 't2'], ['t5', 't3'], ['t4']] },
+  ] as const)('uses resource ids for $direction ties across pages', ({ direction, pairs }) => {
+    const compiled = compiledOf({ order: priceOrder(direction, 'all') });
+    const page = run(snapshot, compiled);
+    expect(ids(page)).toEqual(pairs.flat());
+    expect(readAll(snapshot, compiled, 1)).toEqual(pairs.flat().map((id) => [id]));
+    expect(readAll(snapshot, compiled, 2)).toEqual(pairs);
+    const keyOf = (id: string) => page.hits.find(({ document }) => document.ref.resourceId === id)?.key;
+    expect(keyOf('t1')).toEqual({ k1: 0, k2: 0, k3: '100', k4: '', k5: 't1' });
+    expect(keyOf('t3')).toEqual({ k1: 1, k2: 0, k3: '', k4: '', k5: 't3' });
+  });
+});
+
 describe('unknown metric', () => {
   it('sorts last in ascending and in descending order', () => {
     const ascending = run(prices, compiledOf({ order: priceOrder('asc') }));

@@ -11,11 +11,18 @@ const storefrontAppId = storefrontAppIdText.pipe(
   Schema.brand('DiscoverySliceStorefrontAppId'),
   Schema.decodeTo(storefrontAppIdText),
 );
-const marketIdText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300), Schema.isTrimmed());
+const marketIdText = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(300),
+  Schema.isTrimmed(),
+  Schema.makeFilter((value) =>
+    value.isWellFormed() && !value.includes('\u0000') ? undefined : 'Expected well-formed Market text without NUL',
+  ),
+);
 const marketId = marketIdText.pipe(Schema.brand('DiscoverySliceMarketId'), Schema.decodeTo(marketIdText));
 const languageTag = Schema.String.check(
   Schema.isMinLength(2),
-  Schema.isMaxLength(100),
+  Schema.isMaxLength(35),
   Schema.makeFilter((value) => {
     const message = 'Expected a canonical language tag';
     try {

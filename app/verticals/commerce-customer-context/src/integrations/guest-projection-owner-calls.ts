@@ -1,0 +1,358 @@
+import {
+  GUEST_PROJECTION_BASIS_PARSE_OPTIONS,
+  GuestProjectionTupleSchema,
+} from '@app/commerce-customer-context-contracts/guest-projection-basis';
+import { matchesGuestMarketPredicate } from '@app/commerce-market-catalog/api/eligible-market-tuples';
+import type { GuestProjectionMarketTupleOutcome } from '@app/commerce-market-catalog/api/guest-projection-market-tuple';
+import { GuestProjectionMarketTupleRequestSchema } from '@app/commerce-market-catalog/api/guest-projection-market-tuple';
+import { executeGuestProjectionMarketTupleWithAuthorization } from '@app/commerce-market-catalog/api/guest-projection-market-tuple-client';
+import type { OperationalScope } from '@app/core-runtime';
+import {
+  readVerifiedGatewayCompositionRevision,
+  readVerifiedGatewayWorkload,
+} from '@app/core-runtime/auth/system-principal-context-provenance';
+import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
+import type { CurrentStorefrontApplicationResponse } from '@app/storefront-registry-contracts/current-storefront-application';
+import { CurrentStorefrontApplicationRequestSchema } from '@app/storefront-registry-contracts/current-storefront-application';
+import { executeCurrentStorefrontApplicationWithAuthorization } from '@app/storefront-registry-contracts/current-storefront-application/client';
+import { DateTime, Effect, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
+import type {
+  GuestProjectionBasisFacts,
+  GuestProjectionMarketFact,
+  GuestProjectionRegistryFact,
+  GuestProjectionRequestedTuple,
+} from '../services/guest-projection-basis.ts';
+import {
+  guestProjectionBasisEntrypoint,
+  guestProjectionJobKey,
+  guestProjectionMarketCall,
+  guestProjectionRegistryCall,
+  guestProjectionSourceWorkloads,
+} from './guest-projection-requirements.ts';
+
+export class GuestProjectionOwnerFactsUnavailable extends Schema.TaggedError<GuestProjectionOwnerFactsUnavailable>()(
+  'GuestProjectionOwnerFactsUnavailable',
+  { cause: Schema.optionalKey(Schema.Unknown), reason: Schema.String },
+) {}
+
+export const GuestProjectionSourceRefused = Schema.TaggedError<{ readonly _tag: 'GuestProjectionSourceRefused' }>()(
+  'GuestProjectionSourceRefused',
+  { reason: Schema.String, retryable: Schema.Literal(false) },
+);
+
+export const GuestProjectionInvalidTuple = Schema.TaggedError<{ readonly _tag: 'GuestProjectionInvalidTuple' }>()(
+  'GuestProjectionInvalidTuple',
+  { cause: Schema.Unknown, reason: Schema.String, retryable: Schema.Literal(false) },
+);
+
+const unavailable = (reason: string) => new GuestProjectionOwnerFactsUnavailable({ reason });
+const strict = GUEST_PROJECTION_BASIS_PARSE_OPTIONS;
+const marketModule = 'commerce.market-catalog';
+const current = 'CURRENT';
+const notApplicable = { kind: 'NOT_APPLICABLE' } as const;
+
+const crypto = SecureRandom.make((size) => globalThis.crypto.getRandomValues(new Uint8Array(size)));
+
+const ownerPorts = {
+  acquire: acquireDelegatedGatewayContext,
+  market: executeGuestProjectionMarketTupleWithAuthorization,
+  registry: executeCurrentStorefrontApplicationWithAuthorization,
+};
+
+const verifySource = (scope: OperationalScope, request: GuestProjectionRequestedTuple) => {
+  const workload = readVerifiedGatewayWorkload(scope);
+  const compositionRevision = readVerifiedGatewayCompositionRevision(scope);
+  const { legalEntityId, tenantId } = scope;
+  if (
+    scope.authMethod !== 'system' ||
+    workload === undefined ||
+    compositionRevision === undefined ||
+    workload.entrypointKey !== guestProjectionBasisEntrypoint ||
+    workload.jobKey !== guestProjectionJobKey ||
+    workload.sourceMode !== 'worker' ||
+    workload.recovery !== undefined ||
+    workload.schemaVersion !== '1' ||
+    workload.legalEntityScope !== 'required' ||
+    legalEntityId === undefined ||
+    workload.legalEntityId !== legalEntityId ||
+    request.sellingLegalEntityId !== legalEntityId ||
+    request.tenantId !== tenantId ||
+    !Object.entries(guestProjectionSourceWorkloads).some(
+      ([appId, workloadKey]) => appId === workload.sourceAppId && workloadKey === workload.workloadKey,
+    )
+  ) {
+    return Effect.fail(
+      new GuestProjectionSourceRefused({
+        reason: 'Guest projection requires the verified seller-scoped discovery build workload',
+        retryable: false,
+      }),
+    );
+  }
+  return Effect.succeed({ compositionRevision, legalEntityId, tenantId });
+};
+
+const mapEligibleMarket = Effect.fn('GuestProjectionOwnerFacts.marketFact')(function* mapEligible(
+  tuple: GuestProjectionRequestedTuple,
+  market: Extract<GuestProjectionMarketTupleOutcome, { outcome: 'GUEST_PROJECTION_MARKET_TUPLE_CURRENT' }>,
+) {
+  const { effectiveAt } = market;
+  const selected = market.tuple;
+  if (
+    selected.channel !== tuple.channel ||
+    selected.languageTag !== tuple.languageTag ||
+    selected.marketRef.resourceId !== tuple.marketId ||
+    selected.sellingLegalEntityRef.resourceId !== tuple.sellingLegalEntityId ||
+    selected.storefrontRef.appId !== tuple.storefrontAppId ||
+    selected.storefrontRef.tenantId !== tuple.tenantId
+  ) {
+    return yield* unavailable('Market did not answer the exact projection tuple');
+  }
+  const fact: Extract<GuestProjectionMarketFact, { kind: 'ELIGIBLE' }> & { unchangedUntil?: DateTime.Utc } = {
+    associationId: selected.associationRef.resourceId,
+    associationRevision: selected.associationRevision,
+    channel: selected.channel,
+    effectiveAt,
+    kind: 'ELIGIBLE',
+    marketDefinitionRevisionId: selected.marketDefinitionRevisionRef.resourceId,
+    marketId: selected.marketRef.resourceId,
+    sellingLegalEntityId: selected.sellingLegalEntityRef.resourceId,
+    storefrontAppId: selected.storefrontRef.appId,
+    supportedLocales: [selected.languageTag],
+    tenantId: selected.storefrontRef.tenantId,
+  };
+  if (market.nextApplicabilityBoundary !== undefined) {
+    fact.unchangedUntil = market.nextApplicabilityBoundary;
+  }
+  return fact;
+});
+
+const sameEnd = (left: DateTime.Utc | undefined, right: DateTime.Utc | undefined): boolean =>
+  left === undefined || right === undefined ? left === right : DateTime.Equivalence(left, right);
+
+const registryHorizon = (response: Extract<CurrentStorefrontApplicationResponse, { outcome: typeof current }>) => {
+  const {
+    effectiveInterval: { effectiveTo },
+    nextApplicabilityBoundary,
+  } = response;
+  const intervalEnd = effectiveTo === undefined ? undefined : DateTime.makeUnsafe(effectiveTo);
+  const boundary = nextApplicabilityBoundary === undefined ? undefined : DateTime.makeUnsafe(nextApplicabilityBoundary);
+  if (intervalEnd === undefined) {
+    return boundary;
+  }
+  if (boundary === undefined) {
+    return intervalEnd;
+  }
+  return DateTime.isLessThan(intervalEnd, boundary) ? intervalEnd : boundary;
+};
+
+const hasExpired = (end: DateTime.Utc | undefined, at: DateTime.Utc): boolean =>
+  end !== undefined && !DateTime.isLessThan(at, end);
+
+const mapOwnerFacts = Effect.fn('GuestProjectionOwnerFacts.map')(function* mapFacts(
+  tuple: GuestProjectionRequestedTuple,
+  answeredAt: DateTime.Utc,
+  before: CurrentStorefrontApplicationResponse,
+  market: Exclude<GuestProjectionMarketTupleOutcome, { outcome: 'GUEST_PROJECTION_MARKET_TUPLE_UNAVAILABLE' }>,
+  after: CurrentStorefrontApplicationResponse,
+) {
+  const { effectiveAt } = market;
+  if (
+    !DateTime.Equivalence(effectiveAt, market.evaluatedAt) ||
+    !DateTime.Equivalence(effectiveAt, market.completenessEvidence.observedAt)
+  ) {
+    return yield* unavailable('Market projection facts do not share one owner instant');
+  }
+  if (
+    before.outcome !== after.outcome ||
+    ('ownerRevision' in before ? before.ownerRevision : undefined) !==
+      ('ownerRevision' in after ? after.ownerRevision : undefined)
+  ) {
+    return yield* unavailable('Registry applicability changed around the Market read');
+  }
+  const marketFact =
+    market.outcome === 'GUEST_PROJECTION_MARKET_TUPLE_NOT_ELIGIBLE'
+      ? notApplicable
+      : yield* mapEligibleMarket(tuple, market);
+  if (after.outcome !== current || before.outcome !== current) {
+    if (after.outcome === 'NOT_FOUND' || after.outcome === 'NOT_CURRENT' || after.outcome === 'CHANNEL_NOT_ALLOWED') {
+      return {
+        evaluatedAt: effectiveAt,
+        market: marketFact,
+        registry: notApplicable,
+        tuple,
+      } satisfies GuestProjectionBasisFacts;
+    }
+    return yield* unavailable('Registry could not confirm the requested Storefront');
+  }
+  const registryBoundary = after.nextApplicabilityBoundary;
+  const horizon = registryHorizon(after);
+  if (
+    before.nextApplicabilityBoundary !== registryBoundary ||
+    !sameEnd(registryHorizon(before), horizon) ||
+    (registryBoundary !== undefined && registryBoundary <= after.effectiveAt)
+  ) {
+    return yield* unavailable('Registry applicability boundary changed around the Market read');
+  }
+  if (hasExpired(horizon, answeredAt)) {
+    return yield* unavailable('Registry projection facts expired before the answer');
+  }
+  const registry: Extract<GuestProjectionRegistryFact, { kind: typeof current }> & { unchangedUntil?: DateTime.Utc } = {
+    channel: after.requestedChannel,
+    effectiveAt: DateTime.makeUnsafe(after.effectiveAt),
+    kind: current,
+    ownerRevision: after.ownerRevision,
+    storefrontAppId: after.storefrontAppId,
+    tenantId: after.tenantId,
+  };
+  if (horizon !== undefined) {
+    registry.unchangedUntil = horizon;
+  }
+  return { evaluatedAt: effectiveAt, market: marketFact, registry, tuple } satisfies GuestProjectionBasisFacts;
+});
+
+export const readGuestProjectionOwnerFacts = Effect.fn('GuestProjectionOwnerFacts.read')(function* readFacts(
+  scope: OperationalScope,
+  request: GuestProjectionRequestedTuple,
+  ports: typeof ownerPorts = ownerPorts,
+) {
+  const { compositionRevision, legalEntityId, tenantId } = yield* verifySource(scope, request);
+  const tuple = yield* Schema.decodeUnknownEffect(GuestProjectionTupleSchema)(request, strict).pipe(
+    Effect.mapError(
+      (cause) => new GuestProjectionInvalidTuple({ cause, reason: 'Invalid Guest projection tuple', retryable: false }),
+    ),
+  );
+  const marketRequest = yield* Schema.decodeUnknownEffect(GuestProjectionMarketTupleRequestSchema)(
+    {
+      languageTag: tuple.languageTag,
+      marketRef: {
+        moduleId: marketModule,
+        resourceId: tuple.marketId,
+        resourceType: `${marketModule}.market`,
+        tenantId,
+      },
+      sellingLegalEntityRef: {
+        moduleId: 'core.identity',
+        resourceId: legalEntityId,
+        resourceType: 'core.identity.legal-entity',
+        tenantId,
+      },
+      storefrontRef: { appId: tuple.storefrontAppId, tenantId },
+    },
+    strict,
+  ).pipe(
+    Effect.mapError(
+      (cause) =>
+        new GuestProjectionInvalidTuple({ cause, reason: 'Invalid Market projection request', retryable: false }),
+    ),
+  );
+  const issue = Effect.fn('GuestProjectionOwnerFacts.issue')(function* issueCredential(
+    call: typeof guestProjectionRegistryCall | typeof guestProjectionMarketCall,
+  ) {
+    const authority = yield* ports
+      .acquire(
+        {
+          audience: call.audience,
+          legalEntityScope: 'subject',
+          requestCorrelation: scope.correlationId,
+          subject: {
+            _tag: 'RegisteredAssertion',
+            declarationKey: call.declarationKey,
+            operationRequirementKey: call.operationRequirementKey,
+            scope,
+          },
+        },
+        crypto,
+      )
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new GuestProjectionOwnerFactsUnavailable({
+              cause,
+              reason: 'Could not acquire the registered owner assertion',
+            }),
+        ),
+      );
+    const now = yield* DateTime.now;
+    if (
+      authority.compositionRevision !== compositionRevision ||
+      authority.expiresAt * 1000 <= DateTime.toEpochMillis(now)
+    ) {
+      return yield* unavailable('The owner assertion is not current');
+    }
+    return [
+      authority.authorization,
+      scope.correlationId,
+      {
+        baseUrl: authority.apiBaseUrl,
+        compositionRevision: authority.compositionRevision,
+      },
+    ] as const;
+  });
+  const readRegistry = Effect.fn('GuestProjectionOwnerFacts.registry')(function* readRegistryAt(at: DateTime.Utc) {
+    const payload = yield* Schema.decodeUnknownEffect(CurrentStorefrontApplicationRequestSchema)(
+      {
+        effectiveAt: DateTime.formatIso(at),
+        requestedChannel: tuple.channel,
+        storefrontAppId: tuple.storefrontAppId,
+        tenantId,
+      },
+      strict,
+    ).pipe(
+      Effect.mapError(
+        (cause) => new GuestProjectionOwnerFactsUnavailable({ cause, reason: 'Invalid Registry projection request' }),
+      ),
+    );
+    const authorization = yield* issue(guestProjectionRegistryCall);
+    const registry = yield* ports
+      .registry(payload, ...authorization)
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new GuestProjectionOwnerFactsUnavailable({ cause, reason: 'Could not read Registry projection facts' }),
+        ),
+      );
+    if (
+      registry.effectiveAt !== payload.effectiveAt ||
+      registry.requestedChannel !== payload.requestedChannel ||
+      registry.storefrontAppId !== payload.storefrontAppId ||
+      registry.tenantId !== payload.tenantId
+    ) {
+      return yield* unavailable('Registry did not answer the exact projection request');
+    }
+    return registry;
+  });
+
+  const startedAt = yield* DateTime.now;
+  const before = yield* readRegistry(startedAt);
+  if (before.outcome === 'STALE' || before.outcome === 'UNAVAILABLE' || before.outcome === 'UNVERIFIABLE') {
+    return yield* unavailable('Registry could not attest the requested Storefront');
+  }
+  const marketAuthorization = yield* issue(guestProjectionMarketCall);
+  const market = yield* ports
+    .market(marketRequest, ...marketAuthorization)
+    .pipe(
+      Effect.mapError(
+        (cause) =>
+          new GuestProjectionOwnerFactsUnavailable({ cause, reason: 'Could not read Market projection facts' }),
+      ),
+    );
+  if (market.outcome === 'GUEST_PROJECTION_MARKET_TUPLE_UNAVAILABLE') {
+    return yield* unavailable('Market could not attest the requested projection tuple');
+  }
+  const { effectiveAt } = market;
+  // Re-read the Registry at the Market-owned instant. The first read fences its revision
+  // and horizon; the second is the Registry fact used by the basis evaluator.
+  const after = yield* readRegistry(effectiveAt);
+  const answeredAt = yield* DateTime.now;
+  if (
+    !matchesGuestMarketPredicate(market.completenessEvidence, { ...marketRequest, effectiveAt }) ||
+    !sameEnd(market.completenessEvidence.nextApplicabilityBoundary, market.nextApplicabilityBoundary)
+  ) {
+    return yield* unavailable('Market completeness evidence contradicts the projection response');
+  }
+  if (hasExpired(market.nextApplicabilityBoundary, answeredAt)) {
+    return yield* unavailable('Market projection facts expired before the answer');
+  }
+  return yield* mapOwnerFacts(tuple, answeredAt, before, market, after);
+});

@@ -1,62 +1,31 @@
 import type { OperationalScope } from '@app/core-runtime';
-import { Effect, Schema, SchemaTransformation, Struct } from 'effect';
+import { PlanningEvidenceSchema, PlanningPredicateIdSchema } from '@app/core-runtime/search/planning/contract';
+import { RetrievalCandidateSchema } from '@app/core-runtime/search/retrieval/contracts';
+import { PartyRefSchema } from '@app/party-registry/resources/party';
+import { Schema, Struct } from 'effect';
 
 import { ShellSearchResponseSchema } from '../../shared/browser-api.ts';
 import type { ShellSearchResult } from '../../shared/browser-api.ts';
-import { ShellProviderUnavailableError } from './provider-contracts.ts';
 import type { SearchProvider } from './providers.ts';
 
 const [resourceResult, partyResult, counterpartyResult] = ShellSearchResponseSchema.fields.results.value.members;
-const ResourceProviderResultSchema = Schema.Struct(Struct.omit(resourceResult.fields, ['kind']));
-const PartyProviderResultSchema = Schema.Struct({
-  ...Struct.omit(partyResult.fields, ['kind']),
-  ref: partyResult.fields.ref.check(
-    Schema.makeFilter((ref) =>
-      ref.tenantId === undefined ? 'Party search result requires Tenant identity' : undefined,
-    ),
+const strict = { onExcessProperty: 'error' } as const;
+const CandidateDisplaySchema = Schema.Union([resourceResult, partyResult, counterpartyResult]);
+const OwnerCandidatesSchema = Schema.Struct({
+  appliedPredicateIds: Schema.Array(PlanningPredicateIdSchema),
+  candidates: Schema.Array(
+    Schema.Struct({
+      candidate: RetrievalCandidateSchema,
+      display: CandidateDisplaySchema,
+      source: Schema.Struct(Struct.omit(PlanningEvidenceSchema.fields, ['fields'])),
+    }),
   ),
+  mode: Schema.Literal('candidates'),
 });
-const CounterpartyProviderResultSchema = Schema.Struct({
-  ...Struct.omit(counterpartyResult.fields, ['kind', 'title']),
-  ref: counterpartyResult.fields.ref.check(
-    Schema.makeFilter((ref) =>
-      ref.tenantId === undefined ? 'Counterparty search result requires Tenant identity' : undefined,
-    ),
-  ),
-});
-const RawProviderResultSchema = Schema.Union([
-  CounterpartyProviderResultSchema.pipe(
-    Schema.decodeTo(
-      Schema.toType(counterpartyResult),
-      SchemaTransformation.transform<typeof counterpartyResult.Type, typeof CounterpartyProviderResultSchema.Type>({
-        decode: (value) => {
-          const { title } = value.party;
-          const counterparty = { ...value, kind: 'counterparty' } satisfies typeof counterpartyResult.Type;
-          return title === undefined ? counterparty : { ...counterparty, title };
-        },
-        encode: (value) => Struct.omit(value, ['kind', 'title']),
-      }),
-    ),
-  ),
-  PartyProviderResultSchema.pipe(
-    Schema.decodeTo(
-      Schema.toType(partyResult),
-      SchemaTransformation.transform<typeof partyResult.Type, typeof PartyProviderResultSchema.Type>({
-        decode: (value) => ({ ...value, kind: 'party' }),
-        encode: (value) => Struct.omit(value, ['kind']),
-      }),
-    ),
-  ),
-  ResourceProviderResultSchema.pipe(
-    Schema.decodeTo(
-      Schema.toType(resourceResult),
-      SchemaTransformation.transform<typeof resourceResult.Type, typeof ResourceProviderResultSchema.Type>({
-        decode: (value) => ({ ...value, kind: 'resource' }),
-        encode: (value) => Struct.omit(value, ['kind']),
-      }),
-    ),
-  ),
-]);
+
+export const decodeOwnerCandidates = Schema.decodeUnknownEffect(OwnerCandidatesSchema, strict);
+
+export type OwnerCandidate = (typeof OwnerCandidatesSchema.Type.candidates)[number];
 
 const collisionBelongsToProvider = (
   context: OperationalScope,
@@ -77,6 +46,7 @@ const counterpartyBelongsToContext = (
   context.legalEntityId !== undefined &&
   result.ref.tenantId === context.tenantId &&
   result.party.ref.tenantId === context.tenantId &&
+  Schema.is(PartyRefSchema)(result.party.ref) &&
   result.legalEntity.tenantId === context.tenantId &&
   result.legalEntity.legalEntityId === context.legalEntityId;
 
@@ -111,13 +81,10 @@ const compareSearchTitles = (left: string | undefined, right: string | undefined
 
 export const compareSearchResults = (left: ShellSearchResult, right: ShellSearchResult): number => {
   const titleOrder = compareSearchTitles(left.title, right.title);
-  return titleOrder === 0 ? left.ref.resourceId.localeCompare(right.ref.resourceId) : titleOrder;
+  return (
+    titleOrder ||
+    left.ref.resourceId.localeCompare(right.ref.resourceId) ||
+    left.ref.moduleId.localeCompare(right.ref.moduleId) ||
+    left.ref.resourceType.localeCompare(right.ref.resourceType)
+  );
 };
-
-export const decodeProviderResults = Effect.fn('OntosSearch.decodeProviderResults')(function* decodeProviderResults(
-  values: readonly unknown[],
-): Effect.fn.Return<readonly ShellSearchResult[], ShellProviderUnavailableError> {
-  return yield* Schema.decodeUnknownEffect(Schema.Array(RawProviderResultSchema), {
-    onExcessProperty: 'error',
-  })(values).pipe(Effect.mapError((cause) => new ShellProviderUnavailableError({ cause })));
-});

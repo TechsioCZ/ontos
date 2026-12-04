@@ -15,9 +15,14 @@ import type {
   RepresentationScope,
   RepresentationSourceBasis,
 } from './contracts.ts';
+import { MalformedCsvCell, malformedCsvCellLocus, representationFragmentLocus } from './fragment-locus.ts';
+import type { MalformedCsvCellLocus } from './fragment-locus.ts';
 import { representationUseBarrier, snapshotRepresentationIdentity } from './source.ts';
 import type { RepresentationSourceState, RepresentationUseObservation } from './source.ts';
 
+export { representationFragmentLocus } from './fragment-locus.ts';
+
+const utf8Signature = '\uFEFF';
 const bound = Schema.Int.check(Schema.isBetween({ maximum: Number.MAX_SAFE_INTEGER, minimum: 1 }));
 
 /** Required operation budgets, supplied by the host; these are not new Media product size limits. */
@@ -57,9 +62,12 @@ export interface GovernedRepresentationByteReader<Requirements = never> {
   >;
 }
 
+type NonCsvFailureReason = Exclude<ExtractionFailureReason, 'malformed_csv'>;
+
 export type DeterministicExtractionOutcome =
   | { readonly content: ExtractedText; readonly identityKey: string; readonly kind: 'extracted' }
-  | { readonly kind: 'failed'; readonly reason: ExtractionFailureReason }
+  | { readonly kind: 'failed'; readonly reason: NonCsvFailureReason }
+  | { readonly kind: 'failed'; readonly locus: MalformedCsvCellLocus; readonly reason: 'malformed_csv' }
   | {
       readonly kind: 'unready';
       readonly reason:
@@ -71,7 +79,10 @@ export type DeterministicExtractionOutcome =
         | 'incompatible_extractor';
     };
 
-const fail = (reason: ExtractionFailureReason) => new RepresentationExtractionFailure({ reason });
+const fail = (reason: NonCsvFailureReason, cause?: unknown) =>
+  Object.assign(new RepresentationExtractionFailure({ cause, reason }), { reason });
+
+type DeterministicExtractionFailure = ReturnType<typeof fail>;
 
 const sameMedia = (left: MediaAssetRef, right: MediaAssetRef): boolean =>
   left.tenantId === right.tenantId &&
@@ -122,8 +133,9 @@ const readBoundedBytes = Effect.fn('Representations.readBoundedBytes')(function*
 });
 
 const textFragment = (text: string, start: number, end: number): ExtractedTextFragment => ({
+  interpretation: 'unverified',
   kind: 'extracted_text',
-  locator: { end, kind: 'text_span', offsetUnit: 'utf16_code_unit', start },
+  locator: representationFragmentLocus({ end, kind: 'text_span', start }),
   provenance: 'machine_extraction',
   text,
 });
@@ -133,8 +145,8 @@ const extractTxt = Effect.fn('Representations.extractTxt')(function* extractTxt(
   limits: RepresentationExtractionLimits,
 ) {
   const fragments: ExtractedTextFragment[] = [];
-  let start = 0;
-  for (let cursor = 0; cursor < text.length; cursor += 1) {
+  let start = text.startsWith(utf8Signature) ? 1 : 0;
+  for (let cursor = start; cursor < text.length; cursor += 1) {
     const character = text[cursor];
     if (character !== '\r' && character !== '\n') {
       continue;
@@ -157,13 +169,13 @@ const extractTxt = Effect.fn('Representations.extractTxt')(function* extractTxt(
   return fragments;
 });
 
-const readCsvCell = Effect.fn('Representations.readCsvCell')(function* readCsvCell(text: string, start: number) {
+const readCsvCell = (text: string, start: number): { cursor: number; value: string } | null => {
   let cursor = start;
   let value = '';
   if (text[cursor] !== '"') {
     while (cursor < text.length && text[cursor] !== ',' && text[cursor] !== '\r' && text[cursor] !== '\n') {
       if (text[cursor] === '"') {
-        return yield* fail('malformed_csv');
+        return null;
       }
       value += text.charAt(cursor);
       cursor += 1;
@@ -183,13 +195,12 @@ const readCsvCell = Effect.fn('Representations.readCsvCell')(function* readCsvCe
       return { cursor: cursor + 1, value };
     }
   }
-  return yield* fail('malformed_csv');
-});
+  return null;
+};
 
 interface CsvExtractionState {
   readonly column: number;
   readonly cursor: number;
-  readonly fragments: readonly ExtractedTextFragment[];
   readonly pendingCell: boolean;
   readonly record: number;
 }
@@ -198,50 +209,47 @@ interface CsvExtractionState {
 const extractCsv = Effect.fn('Representations.extractCsv')(function* extractCsv(
   text: string,
   limits: RepresentationExtractionLimits,
-): Effect.fn.Return<readonly ExtractedTextFragment[], RepresentationExtractionFailure> {
-  const cursor = text.startsWith('\uFEFF') ? 1 : 0;
+): Effect.fn.Return<readonly ExtractedTextFragment[], MalformedCsvCell | DeterministicExtractionFailure> {
+  const cursor = text.startsWith(utf8Signature) ? 1 : 0;
   const initial: CsvExtractionState = {
     column: 0,
     cursor,
-    fragments: [],
     pendingCell: cursor < text.length,
     record: 0,
   };
+  const fragments: ExtractedTextFragment[] = [];
   let current = initial;
   const tick = Effect.fn('Representations.extractCsvCell')(function* extractCsvCell(
     state: CsvExtractionState,
-  ): Effect.fn.Return<CsvExtractionState, RepresentationExtractionFailure> {
-    const { cursor: start } = state;
-    const { cursor: end, value } = yield* readCsvCell(text, start);
-    const separator = text[end];
-    if (end < text.length && separator !== ',' && separator !== '\r' && separator !== '\n') {
-      return yield* fail('malformed_csv');
-    }
-    if (state.fragments.length >= limits.maxFragments) {
+  ): Effect.fn.Return<CsvExtractionState, MalformedCsvCell | DeterministicExtractionFailure> {
+    const { column, cursor: start, record } = state;
+    if (fragments.length >= limits.maxFragments) {
       return yield* fail('fragment_limit');
     }
-    const fragment: ExtractedTextFragment = {
+    const cell = readCsvCell(text, start);
+    if (cell === null) {
+      return yield* new MalformedCsvCell({ locus: malformedCsvCellLocus({ column, record, start }) });
+    }
+    const { cursor: end, value } = cell;
+    const separator = text[end];
+    if (end < text.length && separator !== ',' && separator !== '\r' && separator !== '\n') {
+      return yield* new MalformedCsvCell({ locus: malformedCsvCellLocus({ column, record, start }) });
+    }
+    fragments.push({
+      interpretation: 'unverified',
       kind: 'extracted_text',
-      locator: {
-        column: state.column,
-        end,
-        kind: 'csv_cell',
-        offsetUnit: 'utf16_code_unit',
-        record: state.record,
-        start,
-      },
+      locator: representationFragmentLocus({ column, end, kind: 'csv_cell', record, start }),
       provenance: 'machine_extraction',
       text: value,
-    };
-    const fragments = [...state.fragments, fragment];
+    });
     if (separator === ',') {
-      return { ...state, column: state.column + 1, cursor: end + 1, fragments, pendingCell: true };
+      return { ...state, column: state.column + 1, cursor: end + 1, pendingCell: true };
     }
     if (separator === '\r' || separator === '\n') {
       const next = end + (separator === '\r' && text[end + 1] === '\n' ? 2 : 1);
-      return { column: 0, cursor: next, fragments, pendingCell: next < text.length, record: state.record + 1 };
+      return { column: 0, cursor: next, pendingCell: next < text.length, record: state.record + 1 };
     }
-    return { ...state, cursor: end, fragments, pendingCell: false };
+    return { ...state, cursor: end, pendingCell: false };
   });
   yield* Effect.whileLoop({
     body: () => tick(current),
@@ -250,7 +258,7 @@ const extractCsv = Effect.fn('Representations.extractCsv')(function* extractCsv(
     },
     while: () => current.pendingCell,
   });
-  return current.fragments;
+  return fragments;
 });
 
 const extractWithAdapter = (adapter: RepresentationTextAdapter, text: string, limits: RepresentationExtractionLimits) =>
@@ -307,7 +315,7 @@ export const extractDeterministicText = Effect.fn('Representations.extractDeterm
       }
       const bytes = yield* readBoundedBytes(offered.offer, identity, limits);
       const text = yield* Effect.try({
-        catch: (cause) => new RepresentationExtractionFailure({ cause, reason: 'invalid_utf8' }),
+        catch: (cause) => fail('invalid_utf8', cause),
         try: () => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes),
       });
       if (text.length > limits.maxCharacters) {
@@ -322,6 +330,9 @@ export const extractDeterministicText = Effect.fn('Representations.extractDeterm
     });
     return yield* extraction.pipe(
       Effect.timeoutOrElse({ duration: limits.maxElapsedMs, orElse: () => Effect.fail(fail('read_deadline')) }),
+      Effect.catchTag('MalformedCsvCell', ({ locus }) =>
+        Effect.succeed({ kind: 'failed', locus, reason: 'malformed_csv' } as const),
+      ),
       Effect.catchTag('RepresentationExtractionFailure', ({ reason }) =>
         Effect.succeed({ kind: 'failed', reason } as const),
       ),

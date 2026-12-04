@@ -6,7 +6,7 @@ import type { CallFailure, DeclaredCall } from '@app/core-runtime/sdk';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { DateTime, Effect, Option, Redacted, Schema } from 'effect';
 
-type GuestAdmissionContext = Pick<
+export type GuestAdmissionContext = Pick<
   ReadRunContext<unknown, { guest: DeclaredCall<typeof guestStorefrontDiscoveryContextOperation> }, NoAccessQuestions>,
   'call' | 'scope'
 >;
@@ -36,6 +36,13 @@ const SearchFailureStageSchema = Schema.Literals([
   'QueryInvalid',
   'QueryProjectionUnavailable',
   'QueryHitMismatch',
+  'SliceMissing',
+  'LaneNotServing',
+  'LaneExpired',
+  'CoverageStale',
+  'CatalogStale',
+  'CoreUnavailable',
+  'CursorRestart',
 ]);
 type SearchFailureStage = typeof SearchFailureStageSchema.Type;
 const SearchCallNameSchema = Schema.Literals(['Guest', 'Inventory', 'Disclosure', 'Title', 'InventoryFence']);

@@ -1,25 +1,18 @@
 import type { AccessDeclaration, OperationalScope } from '@app/core-runtime';
 import { decideModuleStateAccess } from '@app/core-runtime';
 import type { GateInput } from '@app/core-runtime/access/enforcement';
-import { Context, DateTime, Effect, Layer, Result } from 'effect';
+import { Context, DateTime, Effect, Layer } from 'effect';
 
-import type { ResourceRef, ShellSearchResponse } from '../../shared/browser-api.ts';
+import type { ShellSearchResponse } from '../../shared/browser-api.ts';
 import type { ShellAccessDecision } from '../modules/shell-access-decisions.ts';
+import type { GovernedSearchGateway } from './governed-search/retrieval.ts';
+import { GovernedSearchRegistry, runOntosGovernedSearch } from './governed-search/retrieval.ts';
 import { ShellProviderUnavailableError } from './provider-contracts.ts';
-import type {
-  OntosSearchRequest,
-  ShellProviderDependencies,
-  ShellSearchProviderHandler,
-  ShellSearchProviderRequest,
-} from './provider-contracts.ts';
-import { compareSearchResults, decodeProviderResults, resultBelongsToProvider } from './provider-results.ts';
+import type { OntosSearchRequest, ShellProviderDependencies } from './provider-contracts.ts';
 import { providerLegalEntityScope, searchProviders } from './providers.ts';
 import type { SearchProvider } from './providers.ts';
 
-const unavailable = (cause?: unknown) => new ShellProviderUnavailableError(cause === undefined ? {} : { cause });
-
-const resourceKey = ({ moduleId, resourceId, resourceType }: ResourceRef): string =>
-  `${moduleId}:${resourceType}:${resourceId}`;
+const unavailable = () => new ShellProviderUnavailableError();
 
 /**
  * One contribution's own declaration as the one gate question (one entrypoint, one capability).
@@ -38,7 +31,7 @@ const contributionGate = (input: {
   scope: input.scope,
 });
 
-type OntosSearchArguments = readonly [dependencies: ShellProviderDependencies, gateway: ShellSearchProviderHandler];
+type OntosSearchArguments = readonly [dependencies: ShellProviderDependencies, gateway: GovernedSearchGateway];
 
 export const makeOntosSearch = (...[dependencies, gateway]: OntosSearchArguments) => ({
   search: Effect.fn('OntosSearch.search')(function* ontosSearch(
@@ -46,10 +39,12 @@ export const makeOntosSearch = (...[dependencies, gateway]: OntosSearchArguments
     request: OntosSearchRequest,
   ): Effect.fn.Return<ShellSearchResponse, ShellProviderUnavailableError> {
     const normalizedQuery = request.query.trim();
-    if (normalizedQuery.length === 0) {
+    if (normalizedQuery.length === 0 && request.includeArchived === undefined && request.role === undefined) {
       return { partial: false, results: [] };
     }
-    const catalog = yield* dependencies.catalog.pipe(Effect.mapError(unavailable));
+    const catalog = yield* dependencies.catalog.pipe(
+      Effect.mapError((error) => new ShellProviderUnavailableError({ cause: { kind: error._tag } })),
+    );
     const providers = searchProviders(catalog);
     const moduleIds = [...new Set(providers.map(({ moduleId }) => moduleId))].toSorted();
     if (moduleIds.length === 0) {
@@ -57,7 +52,7 @@ export const makeOntosSearch = (...[dependencies, gateway]: OntosSearchArguments
     }
     const states = yield* dependencies.moduleStates
       .getTenantModuleStates(context.tenantId, moduleIds)
-      .pipe(Effect.mapError(unavailable));
+      .pipe(Effect.mapError((error) => new ShellProviderUnavailableError({ cause: { kind: error._tag } })));
     const stateKeys = states.map(({ moduleKey }) => moduleKey);
     const moduleIdSet = new Set(moduleIds);
     if (new Set(stateKeys).size !== stateKeys.length || stateKeys.some((moduleId) => !moduleIdSet.has(moduleId))) {
@@ -129,77 +124,14 @@ export const makeOntosSearch = (...[dependencies, gateway]: OntosSearchArguments
     if (eligible.length === 0) {
       return { partial: false, results: [] };
     }
-    const releaseByModule = new Map(catalog.composition.modules.map((module) => [module.moduleId, module]));
-    const attempts = yield* Effect.forEach(
-      eligible,
-      (provider) =>
-        dependencies
-          .issueAssertion({ appId: provider.appId, compositionRevision: catalog.composition.revision, context })
-          .pipe(
-            Effect.flatMap((authorization) => {
-              const release = releaseByModule.get(provider.moduleId);
-              if (release === undefined || release.deployment.appId !== provider.appId) {
-                return Effect.fail(unavailable());
-              }
-              const requestFilters = new Set(provider.descriptor.requestFilters);
-              const providerRequest: ShellSearchProviderRequest = {
-                appId: provider.appId,
-                authorization,
-                catalog,
-                compositionRevision: catalog.composition.revision,
-                contributionKey: provider.contribution.contributionKey,
-                correlationId: context.correlationId,
-                moduleId: provider.moduleId,
-                query: normalizedQuery,
-                release,
-                resourceType: provider.descriptor.resourceType,
-                searchKey: provider.contribution.searchKey,
-              };
-              const archiveFiltered =
-                requestFilters.has('includeArchived') && request.includeArchived !== undefined
-                  ? {
-                      ...providerRequest,
-                      includeArchived: request.includeArchived,
-                    }
-                  : providerRequest;
-              const roleFiltered =
-                requestFilters.has('role') && request.role !== undefined
-                  ? { ...archiveFiltered, role: request.role }
-                  : archiveFiltered;
-              return gateway.search(roleFiltered);
-            }),
-            Effect.flatMap(decodeProviderResults),
-            Effect.result,
-            Effect.map((result) => ({ provider, result })),
-          ),
-      { concurrency: 1 },
-    );
-    const succeeded = attempts.filter(({ result }) => Result.isSuccess(result));
-    if (succeeded.length === 0) {
-      return yield* unavailable();
-    }
-    const candidates = succeeded.flatMap(({ provider, result }) =>
-      Result.isSuccess(result)
-        ? result.success.flatMap((value) =>
-            resultBelongsToProvider(context, provider, value) ? [{ provider, value }] : [],
-          )
-        : [],
-    );
-    const uniqueCandidates = [
-      ...new Map(
-        candidates.map(({ provider, value }) => [
-          `${value.ref.tenantId ?? context.tenantId}:${resourceKey(value.ref)}`,
-          { provider, value },
-        ]),
-      ).values(),
-    ];
-    // Every provider filters its own rows through the list predicate of its search read (O25), so a
-    // result that reached the Shell is already the caller's to read: the Shell never re-checks rows.
-    const results = uniqueCandidates.map(({ value }) => value).toSorted(compareSearchResults);
-    return {
-      partial: succeeded.length !== attempts.length,
-      results,
-    };
+    const { response } = yield* runOntosGovernedSearch({
+      catalog,
+      context,
+      issueAssertion: dependencies.issueAssertion,
+      providers: eligible,
+      request,
+    }).pipe(Effect.provideContext(Context.make(GovernedSearchRegistry, gateway)));
+    return response;
   }),
 });
 

@@ -80,7 +80,7 @@ it('maps every discovery source family to its Catalog tables', () => {
   expect(tablesOf(family.brandAssignment)).toEqual(['product_brand_assignment_revisions', 'product_brand_assignments']);
   expect(tablesOf(family.categoryHierarchy)).toEqual(['product_categories', 'product_category_hierarchy_revisions']);
   expect(tablesOf(family.categoryAssignment)).toEqual(['product_category_assignments']);
-  expect(tablesOf(family.variantLifecycle)).toEqual(['product_variants']);
+  expect(tablesOf(family.variantLifecycle)).toEqual(['product_variant_revisions', 'product_variants']);
   // The event tables select the current set: an empty replacement writes no axis or value row.
   expect(tablesOf(family.variantAxes)).toEqual(['product_variant_axes', 'product_variant_axis_events']);
   expect(tablesOf(family.variantAxisAllowances)).toEqual([
@@ -90,7 +90,7 @@ it('maps every discovery source family to its Catalog tables', () => {
   expect(tablesOf(family.sku)).toEqual(['commercial_sku_assignment_revisions', 'commercial_sku_reservations']);
   expect(tablesOf(family.gtin)).toEqual(['commercial_gtin_assignment_revisions', 'commercial_gtin_assignments']);
   expect(tablesOf(family.packageDefinition)).toEqual(['package_content_revisions', 'package_definitions']);
-  expect(tablesOf(family.packageOptionRole)).toEqual(['package_option_role_revisions']);
+  expect(tablesOf(family.packageOptionRole)).toEqual(['package_option_role_revisions', 'product_units']);
   expect(tablesOf(family.attributeDefinition)).toEqual(['attribute_definition_revisions', 'attribute_definitions']);
   expect(tablesOf(family.attributeApplicability)).toEqual([
     'product_attribute_applicability',
@@ -119,6 +119,22 @@ it('maps every discovery source family to its Catalog tables', () => {
 
   const mapped = new Set<string>(CATALOG_DISCOVERY_FENCE_DEPENDENCIES.map((dependency) => dependency.family));
   expect(Object.values(family).filter((name) => !mapped.has(name))).toEqual([]);
+});
+
+const productFrom = (transition: string) =>
+  `SELECT src."tenant_id" AS "tenant_id", src."product_id" AS "product_id"\n    FROM ${transition} AS src`;
+
+it('records variant revision changes from the tenant and Product of each transition row', () => {
+  const { deleted, inserted, updated } = branchesOf('product_variant_revisions');
+  expect(inserted).toContain(productFrom('new_rows'));
+  expect(deleted).toContain(productFrom('old_rows'));
+  expect(updated).toContain(productFrom('old_rows'));
+  expect(updated).toContain(productFrom('new_rows'));
+  for (const branch of [inserted, deleted, updated]) {
+    expect(branch).toContain(`SELECT DISTINCT changed."tenant_id", 'VARIANT_LIFECYCLE',`);
+    expect(branch).toContain('changed."product_id", v_statement_id');
+    expect(branch).not.toContain('"catalog"."product_variants"');
+  }
 });
 
 it('names only known Catalog tables and columns, each table once and in lock order', () => {
@@ -218,19 +234,33 @@ it('rejects truncate on every source and dependent discovery decision history', 
   expect(created('reject_search_source_truncate')).toContain('RAISE EXCEPTION');
 });
 
+const FRAME_TABLE = 'pg_temp."search_source_statement_frames"';
+const EVENT_MATCH = 'frame."relation_id" = TG_RELID AND frame."operation" = TG_OP';
+const CONSUME_FRAME = `DELETE FROM ${FRAME_TABLE} AS frame
+  WHERE ${EVENT_MATCH}
+    AND frame."statement_id" = (
+      SELECT max(frame."statement_id") FROM ${FRAME_TABLE} AS frame
+      WHERE ${EVENT_MATCH}
+    )
+  RETURNING frame."statement_id" INTO STRICT v_statement_id;`;
+
 it('shares one command reservation across relations and upsert or MERGE actions', () => {
   const entry = created('enter_search_source_statement');
-  expect(entry).toContain(
-    `SELECT max(frame."statement_id") INTO v_statement_id FROM pg_temp."search_source_statement_frames" AS frame
-    WHERE frame."trigger_depth" = pg_trigger_depth() AND frame."caller_context" = v_caller;`,
-  );
-  expect(entry).not.toMatch(/(?:TG_OP|frame\."operation") = '(?:INSERT|UPDATE|DELETE)'/u);
+  const capture = `GET DIAGNOSTICS v_caller = PG_CONTEXT;
+  v_caller := coalesce(substr(v_caller, nullif(strpos(v_caller, chr(10)), 0) + 1), '');`;
+  const lookup = `SELECT max(frame."statement_id") INTO v_statement_id FROM ${FRAME_TABLE} AS frame
+    WHERE frame."trigger_depth" = pg_trigger_depth() AND frame."caller_context" = v_caller;`;
+  const store = 'VALUES (TG_RELID, pg_trigger_depth(), v_caller, TG_OP, v_statement_id)';
+  expect(entry).toContain(capture);
+  expect(entry).toContain(lookup);
+  expect(entry).toContain(store);
+  expect(entry.indexOf(capture)).toBeLessThan(entry.indexOf(lookup));
+  expect(entry.indexOf(lookup)).toBeLessThan(entry.indexOf(store));
   expect(entry).toContain('PRIMARY KEY ("statement_id", "relation_id", "operation")');
   expect(entry).toContain('IF v_statement_id IS NULL THEN');
   expect(entry).toContain(`nextval('"catalog"."search_source_impacts_impact_seq_seq"'::regclass)`);
   expect(entry).toContain('c.relowner = current_user::regrole');
   expect(entry).toContain('ELSIF NOT v_owned THEN');
-  expect(entry).toContain('VALUES (TG_RELID, pg_trigger_depth(), v_caller, TG_OP, v_statement_id);');
   expect(statements).toContain(
     'REVOKE ALL ON SEQUENCE "catalog"."search_source_impacts_impact_seq_seq" FROM PUBLIC, ontos_runtime;',
   );
@@ -238,10 +268,57 @@ it('shares one command reservation across relations and upsert or MERGE actions'
     expect(statements, table).toContain(
       `CREATE TRIGGER "catalog_search_source_enter"\nBEFORE INSERT OR UPDATE OR DELETE ON "catalog"."${table}"\nFOR EACH STATEMENT EXECUTE FUNCTION "catalog"."enter_search_source_statement"();`,
     );
-    expect(functionOf(table), table).toContain('frame."trigger_depth" = pg_trigger_depth()');
-    expect(functionOf(table), table).toContain('frame."caller_context" = v_caller');
+    const delivery = functionOf(table);
+    expect(delivery, table).not.toMatch(/pg_trigger_depth|caller_context|PG_CONTEXT/u);
+    const body = delivery.split('\nBEGIN\n')[1] ?? '';
+    const executable = body.replace(/^(?: {2}--[^\n]*\n)*/u, '');
+    expect(executable.startsWith(`  ${CONSUME_FRAME}\n  IF TG_OP = 'INSERT' THEN`), table).toBe(true);
   }
   expect(statements.join('\n')).not.toMatch(/(?:statement|clock)_timestamp\(\)/u);
+});
+
+it('records a Unit retirement as one shared option-role impact per tenant and settles by command', () => {
+  const table = 'product_units';
+  const { deleted, inserted, updated } = branchesOf(table);
+  expect(updated).toContain(imageOf(['tenant_id', 'unit_id', 'lifecycle_state'], 'src'));
+  expect(updated).toContain(imageOf(['tenant_id', 'unit_id', 'lifecycle_state'], 'same'));
+  for (const branch of [inserted, deleted, updated]) {
+    expect(branch).toContain('NULL::uuid AS "product_id"');
+    expect(branch).toContain(`SELECT DISTINCT changed."tenant_id", 'PACKAGE_OPTION_ROLE',`);
+    expect(branch).toContain(`WHEN changed."product_id" IS NULL THEN 'SHARED_FAMILY'`);
+    expect(branch).toContain('changed."product_id", v_statement_id');
+    expect(branch).not.toContain('package_option_role_revisions');
+  }
+  expect(statements.some((sql) => sql.includes('BEFORE TRUNCATE ON "catalog"."product_units"'))).toBe(true);
+  const settle = created('advance_search_source_epoch');
+  expect(settle).toContain('SELECT DISTINCT pending."statement_id"');
+  expect(settle).toContain('WHERE pending."tenant_id" = NEW."tenant_id" AND pending."epoch" IS NULL');
+});
+
+it('attaches native item cascades to the deleting set reservation, without matching AFTER call stacks', () => {
+  const entry = created('enter_search_source_statement');
+  const cascade = entry.indexOf(`TG_RELID = '"catalog"."attribute_value_items"'::regclass AND TG_OP = 'DELETE'`);
+  expect(cascade).toBeGreaterThan(-1);
+  expect(cascade).toBeLessThan(entry.indexOf('v_statement_id := nextval'));
+  const cascadeNeedle = /strpos\(split_part\(v_caller, chr\(10\), 1\), '(?<needle>[^']+)'\) > 0/u.exec(entry)?.groups?.[
+    'needle'
+  ];
+  const cascadeQuery = 'DELETE FROM ONLY "catalog"."attribute_value_items" WHERE $1 = "value_set_id"';
+  expect(cascadeNeedle).toBe('DELETE FROM ONLY "catalog"."attribute_value_items" WHERE ');
+  expect(`SQL statement "${cascadeQuery}"`).toContain(cascadeNeedle);
+  expect(`instruction SQL « ${cascadeQuery} »`).toContain(cascadeNeedle);
+  expect(entry).toContain(
+    `frame."relation_id" = '"catalog"."attribute_value_sets"'::regclass AND frame."operation" = 'DELETE'`,
+  );
+  expect(entry).toContain('frame."trigger_depth" = pg_trigger_depth() - 1');
+  expect(entry).toContain(
+    `frame."caller_context" = coalesce(substr(v_caller, nullif(strpos(v_caller, chr(10)), 0) + 1), '')`,
+  );
+  expect(entry).toContain('ON CONFLICT ("statement_id", "relation_id", "operation") DO NOTHING');
+  expect(entry).toContain('ON COMMIT DELETE ROWS');
+  for (const table of ['attribute_value_items', 'attribute_value_sets']) {
+    expect(branchesOf(table).deleted).toContain('changed."product_id", v_statement_id');
+  }
 });
 
 it('gives every created function a fixed search_path and no PUBLIC execute', () => {
@@ -270,15 +347,13 @@ it('gives every created function a fixed search_path and no PUBLIC execute', () 
 
 it('renders both sides of a writable CTE that deletes a category assignment and updates a Product', () => {
   const entry = created('enter_search_source_statement');
-  const reservation = entry.split('  SELECT max(')[1]?.split('  INSERT INTO')[0] ?? '';
-  expect(reservation).toContain('IF v_statement_id IS NULL THEN');
+  const reservation = entry.split('  SELECT max(')[1]?.split('  IF v_statement_id IS NULL')[0] ?? '';
   expect(reservation).not.toMatch(/relation_id|operation|TG_RELID|TG_OP/u);
 
-  const eventMatch = 'frame."relation_id" = TG_RELID AND frame."operation" = TG_OP';
   const assignment = functionOf('product_category_assignments');
   const product = functionOf('products');
-  expect(assignment).toContain(eventMatch);
-  expect(product).toContain(eventMatch);
+  expect(assignment).toContain(EVENT_MATCH);
+  expect(product).toContain(EVENT_MATCH);
   expect(branchesOf('product_category_assignments').deleted).toContain('changed."product_id", v_statement_id');
   expect(branchesOf('products').updated).toContain('changed."product_id", v_statement_id');
 });

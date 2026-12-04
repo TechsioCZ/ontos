@@ -1,0 +1,390 @@
+import type { MorphologyIdentity } from '@app/core-runtime/search/lexical/contracts';
+import { compareCoreSearchText, coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
+import { Effect, Schema } from 'effect';
+
+import type { ConfigurationScope, ConfigurationTarget } from '../../../shared/configuration/policy.ts';
+import {
+  CATALOG_USE_NOT_GRANTED,
+  INVALID_LEXICON,
+  INVALID_MERCHANDISING,
+  INVALID_OPTIONS,
+  NO_ACTIVE_SLICE,
+} from '../../../shared/configuration/validation-codes.ts';
+import { capabilitiesRevisionOf } from '../../capabilities/registry.ts';
+import type { CommerceSearchCapabilityStates } from '../../capabilities/registry.ts';
+import { validateCapabilityRequirements } from '../../capabilities/validation.ts';
+import type { DiscoveryMetricBindings } from '../../query/order.ts';
+import { LEXICON_PARSE_OPTIONS, LexiconSectionSchema, resolveEffectiveLexicon } from '../lexicon/rules.ts';
+import type { LexiconLayer } from '../lexicon/rules.ts';
+import { validateLexiconRules } from '../lexicon/validate.ts';
+import type { LexiconBoundsSchema } from '../lexicon/validate.ts';
+import { validateMerchandising } from '../merchandising/rules.ts';
+import {
+  EffectivePolicyInvalid,
+  effectiveCapabilityRequirements,
+  resolveEffectivePolicy,
+} from '../policy/effective.ts';
+import type { CatalogUseRequirement, ResolveEffectivePolicyInput } from '../policy/effective.ts';
+import { discoveryFieldRole, discoveryProfileFingerprint } from '../policy/profile.ts';
+import type { DiscoveryProfileInput } from '../policy/profile.ts';
+import {
+  ACTIVE,
+  BLOCKED,
+  DRAFT,
+  HISTORY,
+  PROFILE_GENERATION_REQUIRED,
+  READY,
+  ReadinessSliceStateSchema,
+  VALIDATED,
+} from './contracts.ts';
+import type {
+  ReadinessAnalyzerSchema,
+  ReadinessBasis,
+  ReadinessLaneIdSchema,
+  ReadinessSliceIdSchema,
+  ReadinessProblemCode,
+  ReadinessWarningCode,
+  BUILDING,
+  PLANNED,
+} from './contracts.ts';
+
+const RETIRED = 'RETIRED';
+const PRODUCTS = 'PRODUCTS';
+const RETIRE = 'RETIRE';
+const VERIFIED = 'VERIFIED';
+const SERVING = 'SERVING';
+
+type SliceId = typeof ReadinessSliceIdSchema.Type;
+type LaneId = typeof ReadinessLaneIdSchema.Type;
+type AttributeRoleBindings = Readonly<Record<string, string>>;
+interface Lane {
+  readonly attributeRoleBindings: AttributeRoleBindings | null;
+  readonly laneId: LaneId;
+  readonly profileFingerprint: string;
+  readonly state: typeof VERIFIED | typeof SERVING;
+}
+interface Slice {
+  /** Only lanes whose seals the caller has verified against current owner evidence. */
+  readonly currentLanes: readonly Lane[];
+  readonly metricBindings: DiscoveryMetricBindings;
+  readonly metrics: DiscoveryProfileInput['metrics'];
+  readonly servingLaneId: LaneId | null;
+  readonly sliceId: SliceId;
+  readonly state: typeof ACTIVE | typeof BUILDING | typeof PLANNED | typeof RETIRED;
+}
+interface ScopeEvidence {
+  readonly analyzer: typeof ReadinessAnalyzerSchema.Type;
+  readonly catalog?: {
+    readonly grants: readonly Pick<CatalogUseRequirement, 'key' | 'use'>[];
+    readonly protectedIdentityTerms: readonly string[];
+    readonly revision: string;
+  };
+  readonly merchandisingRules: unknown;
+  readonly morphologyIdentity?: MorphologyIdentity;
+  readonly profileAnalyzer: DiscoveryProfileInput['analyzer'];
+  readonly scope: Omit<ConfigurationScope, 'tenantId'>;
+  readonly slices: readonly Slice[];
+}
+export interface ProfileLaneRequest {
+  readonly attributeRoleBindings: AttributeRoleBindings;
+  readonly profileFingerprint: string;
+  readonly sliceId: SliceId;
+}
+const bySliceId = (left: Slice, right: Slice): number => compareCoreSearchText(left.sliceId, right.sliceId);
+const liveSlices = (slices: readonly Slice[]) =>
+  slices
+    .flatMap(({ state, ...slice }) => (Schema.is(ReadinessSliceStateSchema)(state) ? [{ ...slice, state }] : []))
+    .toSorted(bySliceId);
+
+/** A short role's Core fingerprint never substitutes for the full, tenant-local definition UUID. */
+export const requiredProfileLanes = Effect.fn('CommerceSearch.requiredProfileLanes')(function* requiredProfileLanes({
+  options,
+  scope,
+}: {
+  readonly options: DiscoveryProfileInput['options'];
+  readonly scope: ScopeEvidence;
+}) {
+  const [language] = scope.scope.languageTag.split('-');
+  const { morphologyIdentity, profileAnalyzer } = scope;
+  if (
+    (language !== 'cs' && language !== 'en') ||
+    (language === 'cs' &&
+      options.morphologyEnabled &&
+      (morphologyIdentity === undefined ||
+        profileAnalyzer.kind !== 'morphology' ||
+        coreSearchStableJson(profileAnalyzer.identity) !== coreSearchStableJson(morphologyIdentity)))
+  ) {
+    return yield* new EffectivePolicyInvalid({ reason: 'INVALID_EFFECTIVE_OPTIONS' });
+  }
+  const slices = liveSlices(scope.slices);
+  const needsPrice = options.allowedSorts.some((sort) => sort === 'PRICE_ASC' || sort === 'PRICE_DESC');
+  if (
+    needsPrice &&
+    slices.some(({ metricBindings: { price }, metrics }) => price === undefined || !metrics.includes(price))
+  ) {
+    return yield* new EffectivePolicyInvalid({ reason: 'INVALID_EFFECTIVE_OPTIONS' });
+  }
+  const attributeRoleBindings = Object.fromEntries(
+    options.fields.flatMap(({ enabled, key }) =>
+      enabled && key.kind === 'ATTRIBUTE' ? [[discoveryFieldRole(key), key.definitionRef.resourceId]] : [],
+    ),
+  );
+  const bindings = coreSearchStableJson(attributeRoleBindings);
+  return yield* Effect.forEach(
+    slices,
+    (slice) =>
+      discoveryProfileFingerprint({
+        analyzer: scope.profileAnalyzer,
+        group: PRODUCTS,
+        language,
+        metrics: slice.metrics,
+        options,
+      }).pipe(
+        Effect.map((profileFingerprint) => {
+          const [lane] = slice.currentLanes
+            .filter(
+              (candidate) =>
+                (candidate.state === VERIFIED || candidate.laneId === slice.servingLaneId) &&
+                candidate.profileFingerprint === profileFingerprint &&
+                candidate.attributeRoleBindings !== null &&
+                coreSearchStableJson(candidate.attributeRoleBindings) === bindings,
+            )
+            .toSorted(
+              (left, right) =>
+                Number(right.laneId === slice.servingLaneId) - Number(left.laneId === slice.servingLaneId) ||
+                compareCoreSearchText(left.laneId, right.laneId),
+            );
+          return {
+            ...(lane === undefined
+              ? { request: { attributeRoleBindings, profileFingerprint, sliceId: slice.sliceId } }
+              : { lane: { laneId: lane.laneId } }),
+            profileFingerprint,
+            sliceId: slice.sliceId,
+            state: slice.state,
+          } as const;
+        }),
+      ),
+    { concurrency: 1 },
+  );
+});
+
+export interface AssessConfigurationReadinessInput {
+  readonly capabilities: CommerceSearchCapabilityStates;
+  readonly lexiconBounds: typeof LexiconBoundsSchema.Encoded;
+  readonly lexiconSection: unknown;
+  readonly policy: Omit<ResolveEffectivePolicyInput, 'scope'>;
+  readonly retiredRuleIds: readonly string[];
+  readonly retirementRevision: string;
+  /** Complete fenced scope inventory for this tenant, not a caller-declared subset. */
+  readonly scopes: readonly ScopeEvidence[];
+  readonly target: ConfigurationTarget;
+  readonly tenantId: ConfigurationScope['tenantId'];
+}
+const belongsToTarget = (layer: LexiconLayer, target: ConfigurationTarget): boolean =>
+  target.kind === 'TENANT'
+    ? !('storefrontAppId' in layer)
+    : 'storefrontAppId' in layer && layer.storefrontAppId === target.storefrontAppId;
+
+const assessScope = Effect.fn('CommerceSearch.assessScope')(function* assessScope(
+  input: AssessConfigurationReadinessInput,
+  evidence: ScopeEvidence,
+  lexicon: typeof LexiconSectionSchema.Type | null,
+  problems: Set<ReadinessProblemCode>,
+  laneRequests: ProfileLaneRequest[],
+) {
+  const scope = { ...evidence.scope, tenantId: input.tenantId };
+  if (!evidence.slices.some(({ state }) => state === ACTIVE)) {
+    problems.add(NO_ACTIVE_SLICE);
+  }
+  if (lexicon !== null) {
+    yield* resolveEffectiveLexicon({
+      layers: lexicon.layers,
+      retiredRuleIds: input.retiredRuleIds,
+      scope,
+    }).pipe(
+      Effect.flatMap((rules) => {
+        if (rules.length === 0) {
+          return Effect.void;
+        }
+        return Effect.gen(function* checkLexiconRules() {
+          if (evidence.catalog === undefined) {
+            problems.add(CATALOG_USE_NOT_GRANTED);
+          }
+          // Without catalog evidence this checks only rule structure; success cannot clear the owner-evidence block.
+          yield* validateLexiconRules({
+            bounds: input.lexiconBounds,
+            protectedIdentityTerms: evidence.catalog?.protectedIdentityTerms ?? [],
+            rules,
+          });
+        });
+      }),
+      Effect.catchTag('LexiconInvalid', () =>
+        Effect.sync(() => {
+          problems.add(INVALID_LEXICON);
+        }),
+      ),
+    );
+  }
+  yield* validateMerchandising({ rules: evidence.merchandisingRules, tenantId: input.tenantId }).pipe(
+    Effect.catchTag('MerchandisingRejected', () =>
+      Effect.sync(() => {
+        problems.add(INVALID_MERCHANDISING);
+      }),
+    ),
+  );
+  const policy = yield* resolveEffectivePolicy({ ...input.policy, scope }).pipe(
+    Effect.catchTag('EffectivePolicyInvalid', () => Effect.succeed(null)),
+  );
+  const slices = liveSlices(evidence.slices).map(({ sliceId, state }) => ({ sliceId, state }));
+  const scopeBasis = {
+    analyzer: evidence.analyzer,
+    languageTag: scope.languageTag,
+    storefrontAppId: scope.storefrontAppId,
+  };
+  const basis =
+    evidence.catalog === undefined ? scopeBasis : { ...scopeBasis, catalogRevision: evidence.catalog.revision };
+  if (policy === null) {
+    problems.add(INVALID_OPTIONS);
+    return { ...basis, slices };
+  }
+  const requirements = yield* effectiveCapabilityRequirements(policy);
+  const capabilities = validateCapabilityRequirements(input.capabilities, requirements.requirements);
+  yield* Effect.forEach(
+    [...requirements.problems, ...(capabilities.outcome === BLOCKED ? capabilities.problems : [])],
+    ({ code }) => Effect.sync(() => problems.add(code)),
+    { concurrency: 1, discard: true },
+  );
+  if (
+    requirements.catalogUses.some(
+      ({ key, use }) =>
+        evidence.catalog?.grants.some(
+          (grant) => grant.use === use && coreSearchStableJson(grant.key) === coreSearchStableJson(key),
+        ) !== true,
+    )
+  ) {
+    problems.add(CATALOG_USE_NOT_GRANTED);
+  }
+  const lanes = yield* requiredProfileLanes({ options: policy.options, scope: evidence }).pipe(
+    Effect.catchTag('EffectivePolicyInvalid', () => Effect.succeed(null)),
+  );
+  if (lanes === null) {
+    problems.add(INVALID_OPTIONS);
+    return { ...basis, slices };
+  }
+  return {
+    ...basis,
+    slices: lanes.map((lane) => {
+      if ('request' in lane) {
+        const { request, ...slice } = lane;
+        problems.add(PROFILE_GENERATION_REQUIRED);
+        laneRequests.push(request);
+        return slice;
+      }
+      return lane;
+    }),
+  };
+});
+
+export const assessConfigurationReadiness = Effect.fn('CommerceSearch.assessConfigurationReadiness')(
+  function* assessConfigurationReadiness(input: AssessConfigurationReadinessInput) {
+    const problems = new Set<ReadinessProblemCode>();
+    const warnings: readonly ReadinessWarningCode[] = [];
+    const affected = input.scopes
+      .filter(
+        ({ scope, slices }) =>
+          (input.target.kind === 'TENANT' || input.target.storefrontAppId === scope.storefrontAppId) &&
+          slices.some(({ state }) => state !== RETIRED),
+      )
+      .toSorted(
+        (left, right) =>
+          compareCoreSearchText(left.scope.storefrontAppId, right.scope.storefrontAppId) ||
+          compareCoreSearchText(left.scope.languageTag, right.scope.languageTag),
+      );
+    if (affected.length === 0) {
+      problems.add(NO_ACTIVE_SLICE);
+    }
+    const lexicon = yield* Schema.decodeUnknownEffect(
+      LexiconSectionSchema,
+      LEXICON_PARSE_OPTIONS,
+    )(input.lexiconSection).pipe(Effect.catchTag('SchemaError', () => Effect.succeed(null)));
+    const recorded = new Set(input.retiredRuleIds);
+    const newRetirements = (layer: LexiconLayer) =>
+      layer.changes.flatMap((change) =>
+        change.kind === RETIRE && !recorded.has(change.ruleId) ? [change.ruleId] : [],
+      );
+    if (
+      lexicon === null ||
+      lexicon.layers.some((layer) => !belongsToTarget(layer, input.target) && newRetirements(layer).length > 0)
+    ) {
+      problems.add(INVALID_LEXICON);
+    }
+    const laneRequests: ProfileLaneRequest[] = [];
+    const scopes = yield* Effect.forEach(
+      affected,
+      (evidence) => assessScope(input, evidence, lexicon, problems, laneRequests),
+      { concurrency: 1 },
+    );
+    const [first, ...rest] = [...problems].toSorted(compareCoreSearchText);
+    return {
+      basis: {
+        capabilitiesRevision: capabilitiesRevisionOf(input.capabilities),
+        retirementRevision: input.retirementRevision,
+        scopes,
+      } satisfies ReadinessBasis,
+      laneRequests,
+      ...(first === undefined
+        ? { outcome: READY, problems: [] as const }
+        : { outcome: BLOCKED, problems: [first, ...rest] as const }),
+      targetRetirementIds:
+        first === undefined && lexicon !== null
+          ? [
+              ...new Set(
+                lexicon.layers.flatMap((layer) => (belongsToTarget(layer, input.target) ? newRetirements(layer) : [])),
+              ),
+            ].toSorted(compareCoreSearchText)
+          : [],
+      warnings,
+    };
+  },
+);
+
+/** Rows must be scoped to one head; latest validation is selected by the repository. States can coexist. */
+export const deriveConfigurationLifecycle = ({
+  activations,
+  currentBasisFingerprint,
+  head,
+  latestValidation,
+  revision,
+}: {
+  readonly activations: readonly { readonly generation: number; readonly revisionId: string }[];
+  readonly currentBasisFingerprint?: string;
+  readonly head: { readonly activeGeneration: number; readonly draftVersion: number };
+  readonly latestValidation?: {
+    readonly basisFingerprint: string;
+    readonly observedGeneration: number;
+    readonly outcome: string;
+    readonly revisionFingerprint: string;
+    readonly revisionId: string;
+  };
+  readonly revision: { readonly fingerprint: string; readonly revisionId: string; readonly revisionNumber: number };
+}) => {
+  const validated =
+    latestValidation?.revisionId === revision.revisionId &&
+    latestValidation.revisionFingerprint === revision.fingerprint;
+  return [
+    ...(revision.revisionNumber === head.draftVersion ? [DRAFT] : []),
+    ...(validated ? [VALIDATED] : []),
+    ...(validated &&
+    latestValidation.outcome === READY &&
+    latestValidation.observedGeneration === head.activeGeneration &&
+    latestValidation.basisFingerprint === currentBasisFingerprint
+      ? [READY]
+      : []),
+    ...(activations.some((row) => row.revisionId === revision.revisionId && row.generation === head.activeGeneration)
+      ? [ACTIVE]
+      : []),
+    ...(activations.some((row) => row.revisionId === revision.revisionId && row.generation < head.activeGeneration)
+      ? [HISTORY]
+      : []),
+  ];
+};

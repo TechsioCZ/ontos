@@ -1,5 +1,18 @@
+import { ReadPermissionDenied } from '@app/core-runtime';
 import { describe, expect, it } from 'effect-rstest';
-import { Schema } from 'effect';
+import { DateTime, Effect, Schema } from 'effect';
+import {
+  RegisteredGatewayWorkloadSchema,
+  trustVerifiedGatewayPrincipalContext,
+} from '@app/core-runtime/auth/system-principal-context-provenance';
+import { matchesGuestMarketPredicate } from '@app/commerce-market-catalog/api/eligible-market-tuples';
+import {
+  guestProjectionMarketTupleOperation,
+  GuestProjectionMarketTupleOutcomeSchema,
+  GuestProjectionMarketTupleRequestSchema,
+  GuestProjectionMarketTupleResponseSchema,
+} from '@app/commerce-market-catalog/api/guest-projection-market-tuple';
+import { executeGuestProjectionMarketTupleWithAuthorization } from '@app/commerce-market-catalog/api/guest-projection-market-tuple-client';
 
 import { OwnerVerifiableSetCompletenessEvidenceSchema } from '@app/shared-contracts';
 import {
@@ -56,6 +69,12 @@ import {
 } from '../../src/actions/revise-market-definition.action.ts';
 import { reviseStorefrontAssociationAction } from '../../src/actions/revise-storefront-association.action.ts';
 import { suspendMarketAction } from '../../src/actions/suspend-market.action.ts';
+import {
+  guestProjectionMarketTupleRead,
+  runGuestProjectionMarketTuple,
+} from '../../src/api/guest-projection-market-tuple.read.ts';
+import type { GuestProjectionMarketSnapshot } from '../../src/services/guest-projection-market-tuple.ts';
+import { resolveGuestProjectionMarketTuple } from '../../src/services/guest-projection-market-tuple.ts';
 import { eligibleMarketTuplesRead } from '../../src/api/eligible-market-tuples.read.ts';
 import { resolveCommerceMarketRead } from '../../src/api/resolve-commerce-market.read.ts';
 import { commerceMarketCatalogApi, commerceMarketCatalogApiContract } from '../../shared/api.ts';
@@ -371,6 +390,7 @@ describe('Commerce Market public contracts', () => {
       'create-market-action',
       'current-market-catalog',
       'eligible-market-tuples',
+      'guest-projection-market-tuple',
       'market-history',
       'market-retirement-effect-recovery',
       'pricing-current-market-evidence',
@@ -678,4 +698,152 @@ describe('Commerce Market public contracts', () => {
       expect('repository' in action).toBe(false);
     }
   });
+});
+
+describe('Guest projection Market tuple publication', () => {
+  it('publishes the workload-scoped read and its native client', () => {
+    expect(GuestProjectionMarketTupleResponseSchema).toBe(GuestProjectionMarketTupleOutcomeSchema);
+    expect(guestProjectionMarketTupleOperation.route).toMatchObject({ path: '/reads/guest-projection-market-tuple' });
+    expect(executeGuestProjectionMarketTupleWithAuthorization).toBeInstanceOf(Function);
+    expect(commerceMarketCatalogApi.groups.guestProjectionMarketTuple.endpoints.execute.method).toBe('POST');
+    expect(guestProjectionMarketTupleRead.descriptor.accessWorkload?.workloads).toEqual([
+      'commerce.customer-context.discovery-build-facts',
+    ]);
+    expect(guestProjectionMarketTupleRead.descriptor.legalEntityScope).toBe('required');
+  });
+
+  it.effect('allows only the verified Customer Context build for the requested seller', () =>
+    Effect.gen(function* verifyBuildCaller() {
+      const request = { languageTag: 'cs-CZ', marketRef, sellingLegalEntityRef: sellerRef, storefrontRef };
+      const ownerInstant = DateTime.makeUnsafe(completenessEvidence.observedAt);
+      const snapshot: GuestProjectionMarketSnapshot = {
+        completenessEvidence: {
+          ...completenessEvidence,
+          observedAt: ownerInstant,
+          scope: {
+            kind: 'EXACT_PREDICATE',
+            predicateRef: `market-eligibility:v1:${tenantId}:${storefrontRef.appId}:B2C:${DateTime.formatIso(ownerInstant)}:${sellerId}:guest-or-unrestricted:none:none`,
+          },
+        },
+        effectiveAt: ownerInstant,
+        evaluatedAt: ownerInstant,
+        facts: [{ lifecycle: 'ACTIVE', tuple: eligibleTuple }],
+        timeBasis: 'DATABASE_STATEMENT',
+      };
+      const jobKey = 'commerce.search.run-search-projection-work';
+      const runReference = '77777777-7777-4777-8777-777777777777';
+      const workload = Schema.decodeUnknownSync(RegisteredGatewayWorkloadSchema)({
+        admissionInvocationId: associationId,
+        bindingIncarnation: marketId,
+        declarationKey: guestProjectionMarketTupleRead.descriptor.accessDeclaration?.key,
+        entrypointKey: guestProjectionMarketTupleRead.descriptor.entrypoint.entrypointKey,
+        jobKey,
+        legalEntityId: sellerId,
+        legalEntityScope: 'required',
+        originalOwnerBindingIncarnation: associationId,
+        originalPrincipalId: definitionRevisionId,
+        originalWorkloadBindingIncarnation: marketId,
+        originalWorkloadKey: 'commerce.search.discovery-projection',
+        runReference,
+        schemaVersion: '1',
+        sourceAppId: 'commerce-customer-context',
+        sourceBuildMarker: 'market-contract-test',
+        sourceMode: 'worker',
+        workloadKey: 'commerce.customer-context.discovery-build-facts',
+      });
+      const scope = {
+        authContextRef: `job:${jobKey}:run:${runReference}`,
+        authMethod: 'system' as const,
+        correlationId: 'market-contract-test',
+        legalEntityId: sellerId,
+        principalId: definitionRevisionId,
+        tenantId,
+      };
+      const verified = (assertion: typeof workload, legalEntityId = sellerId) =>
+        trustVerifiedGatewayPrincipalContext(
+          { ...scope, legalEntityId },
+          'c'.repeat(64),
+          undefined,
+          undefined,
+          assertion,
+        );
+      let loads = 0;
+      const transaction: Parameters<typeof runGuestProjectionMarketTuple>[1]['transaction'] = (run) =>
+        run(
+          {
+            load: () =>
+              Effect.sync(() => {
+                loads += 1;
+                return snapshot;
+              }),
+          },
+          { operationAt: ownerInstant, sequence: 1 },
+        );
+      const denied = yield* Effect.forEach(
+        [
+          scope,
+          verified({ ...workload, workloadKey: 'commerce.search.discovery-projection' }),
+          verified({ ...workload, sourceAppId: 'commerce-search' }),
+          verified({ ...workload, legalEntityId: foreignTenantId }, foreignTenantId),
+        ],
+        (caller) => runGuestProjectionMarketTuple(request, { scope: caller, transaction }).pipe(Effect.flip),
+      );
+      expect(denied.every((error) => Schema.is(ReadPermissionDenied)(error))).toBe(true);
+      expect(loads).toBe(0);
+      const answer = yield* runGuestProjectionMarketTuple(request, { scope: verified(workload), transaction });
+      expect(answer.result.outcome).toBe('GUEST_PROJECTION_MARKET_TUPLE_CURRENT');
+      expect(answer.result).toEqual(resolveGuestProjectionMarketTuple(request, snapshot));
+      expect(loads).toBe(1);
+      const predicate = { effectiveAt: ownerInstant, sellingLegalEntityRef: sellerRef, storefrontRef };
+      expect(matchesGuestMarketPredicate(snapshot.completenessEvidence, predicate)).toBe(true);
+      const wrongStorefront = { ...predicate, storefrontRef: { ...storefrontRef, appId: 'other-shop' } };
+      const repeatedWrongEvidence = [snapshot.completenessEvidence, { ...snapshot.completenessEvidence }];
+      expect(repeatedWrongEvidence[0]?.scope).toEqual(repeatedWrongEvidence[1]?.scope);
+      expect(repeatedWrongEvidence.map((evidence) => matchesGuestMarketPredicate(evidence, wrongStorefront))).toEqual([
+        false,
+        false,
+      ]);
+      expect(
+        matchesGuestMarketPredicate(snapshot.completenessEvidence, {
+          ...predicate,
+          sellingLegalEntityRef: { ...sellerRef, resourceId: foreignTenantId },
+        }),
+      ).toBe(false);
+      expect(
+        matchesGuestMarketPredicate(snapshot.completenessEvidence, {
+          ...predicate,
+          effectiveAt: DateTime.add(ownerInstant, { milliseconds: 1 }),
+        }),
+      ).toBe(false);
+
+      const unsupported = yield* Schema.decodeUnknownEffect(GuestProjectionMarketTupleRequestSchema)({
+        ...request,
+        languageTag: 'es-419',
+      });
+      expect(resolveGuestProjectionMarketTuple(unsupported, snapshot)).toMatchObject({
+        cause: 'LOCALE_NOT_SUPPORTED',
+        outcome: 'GUEST_PROJECTION_MARKET_TUPLE_NOT_ELIGIBLE',
+      });
+      expect(Schema.is(GuestProjectionMarketTupleRequestSchema)(request)).toBe(true);
+      expect(Schema.is(GuestProjectionMarketTupleRequestSchema)({ ...request, languageTag: 'CS-cz' })).toBe(false);
+      expect(Schema.is(GuestProjectionMarketTupleRequestSchema)({ ...request, languageTag: 'cs_??' })).toBe(false);
+
+      const gappedTransaction: typeof transaction = (run) =>
+        run(
+          {
+            load: () => Effect.succeed({ ...snapshot, evaluatedAt: DateTime.add(ownerInstant, { seconds: 1 }) }),
+          },
+          { operationAt: ownerInstant, sequence: 1 },
+        );
+      const gapped = yield* runGuestProjectionMarketTuple(request, {
+        scope: verified(workload),
+        transaction: gappedTransaction,
+      });
+      expect(gapped.result).toEqual({
+        outcome: 'GUEST_PROJECTION_MARKET_TUPLE_UNAVAILABLE',
+        reason: 'OWNER_INSTANT_NOT_COVERED',
+        retryable: true,
+      });
+    }),
+  );
 });

@@ -1,0 +1,413 @@
+import {
+  GuestStorefrontDiscoveryContextSchema,
+  guestDiscoveryEvidenceType,
+  guestDiscoveryOwner,
+  guestStorefrontDiscoveryContextOperation,
+} from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
+import { ReadPermissionDenied, trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
+import { STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import type { TransactionAborted } from '@app/core-runtime/sdk';
+import { declaredCall } from '@app/core-runtime/sdk';
+import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
+import { EffectCache } from 'drizzle-orm/cache/core/cache-effect';
+import { EffectLogger } from 'drizzle-orm/effect-core';
+import { EffectPgDatabase } from 'drizzle-orm/effect-postgres';
+import type { EffectPgQueryEffectHKT } from 'drizzle-orm/effect-postgres';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import type { PreparedQueryConfig } from 'drizzle-orm/pg-core';
+import { PgEffectPreparedQuery, PgEffectSession } from 'drizzle-orm/pg-core/effect';
+import { DateTime, Effect, Layer, Logger, Option, Schema } from 'effect';
+import { TestClock } from 'effect/testing';
+import { describe, expect, it } from 'effect-rstest';
+import { CommerceSearchCapabilities, CommerceSearchCapabilitiesLive } from '../../src/capabilities/registry.ts';
+import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
+import { OptionsSectionSchema } from '../../src/configuration/policy/schema.ts';
+import { EffectiveConfigurationCacheLive, readEffectiveConfiguration } from '../../src/query/configuration.ts';
+import type { QueryConfigurationReads } from '../../src/query/configuration.ts';
+import { establishDiscoveryContext, withDiscoveryContext } from '../../src/query/context.ts';
+import { QueryUnavailable } from '../../src/query/outcome.ts';
+import { makeSliceDirectory } from '../../src/query/slice-directory.ts';
+import type { SliceDirectory } from '../../src/query/slice-directory.ts';
+
+const tenantId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const sellerId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const principalId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+const storefrontAppId = 'kitchen-shop';
+const scope = trustVerifiedGatewayPrincipalContext(
+  {
+    authBindingId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+    authContextRef: 'unit:kitchen-shop',
+    authenticationNamespaceId: STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID,
+    authMethod: 'oauth_client',
+    correlationId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+    legalEntityId: sellerId,
+    principalId,
+    tenantId,
+    trustedStorefrontChannel: 'B2C',
+    trustedStorefrontId: storefrontAppId,
+  },
+  'a'.repeat(64),
+  undefined,
+  { appId: 'commerce-search', buildMarker: 'search-test', principalId },
+);
+const calls = {
+  guest: declaredCall(guestStorefrontDiscoveryContextOperation, 'commerce.search.requirement.guest-discovery-context'),
+};
+const digest = `v1:${'a'.repeat(64)}`;
+const guestAt = (now: DateTime.Utc) =>
+  Schema.decodeUnknownSync(GuestStorefrontDiscoveryContextSchema, { onExcessProperty: 'error' })({
+    channel: 'B2C',
+    evaluatedAt: DateTime.formatIso(now),
+    guestEvidence: {
+      evidenceRef: {
+        moduleId: guestDiscoveryOwner,
+        resourceId: digest,
+        resourceType: guestDiscoveryEvidenceType,
+        tenantId,
+      },
+      ownerModuleId: guestDiscoveryOwner,
+    },
+    languageTag: 'cs',
+    marketId: 'online-cz',
+    sellingLegalEntityId: sellerId,
+    storefrontAppId,
+    subject: { kind: 'GUEST', subjectRef: digest },
+    tenantId,
+  });
+const laneAt = (now: DateTime.Utc) => ({
+  analyzerIdentity: 'cs-text-v1',
+  attributeRoleBindings: {},
+  catalogBasis: {},
+  classificationBasis: 'classifications-v1',
+  coverageDigest: digest,
+  coverageSetId: '11111111-1111-4111-8111-111111111111',
+  laneId: '22222222-2222-4222-8222-222222222222',
+  policyEpoch: '1',
+  profileFingerprint: digest,
+  sealRevision: 1n,
+  sliceBasisKey: digest,
+  sliceId: '33333333-3333-4333-8333-333333333333',
+  state: 'SERVING',
+  tenantId,
+  validFrom: DateTime.toDateUtc(now),
+  validUntil: DateTime.toDateUtc(DateTime.add(now, { minutes: 1 })),
+});
+const unexpectedLookup = () => Effect.die('Blank query must not load a slice');
+const testNow = Effect.andThen(TestClock.setTime(1_800_000_000_000), DateTime.now);
+const activeSlice = 'ACTIVE';
+const readyEntry = (now: DateTime.Utc, configurationGeneration = 1) => ({
+  configurationGeneration,
+  lane: laneAt(now),
+  sliceState: activeSlice,
+});
+const fixture = (
+  now: DateTime.Utc,
+  lookup: SliceDirectory['lookup'],
+  admission: 'admitted' | 'denied' | 'unavailable' = 'admitted',
+) => {
+  const guest = guestAt(now);
+  const standIn = makeExecutionStandIn(calls, {
+    answers: {
+      guest: () =>
+        Effect.succeed(
+          admission === 'denied'
+            ? { _tag: 'Forbidden', reason: admission }
+            : {
+                _tag: 'Ok',
+                value:
+                  admission === 'unavailable'
+                    ? { outcome: 'UNAVAILABLE', retryable: true }
+                    : { context: guest, outcome: 'ADMITTED' },
+              },
+        ),
+    },
+    operationAt: now,
+    services: () => ({ directory: { lookup } }),
+  });
+  return { context: { call: standIn.call, scope, transaction: standIn.transaction }, steps: standIn.steps };
+};
+
+const runRequest = (query: string, cursor: string | undefined, context: ReturnType<typeof fixture>['context']) =>
+  withDiscoveryContext('cs', context, () =>
+    query.trim().length === 0 && cursor === undefined
+      ? { kind: 'empty', result: 'empty_query' }
+      : { kind: 'read', run: (discovery) => Effect.succeed(discovery.lane.laneId) },
+  );
+
+const captureDiagnostics = (messages: string[]) =>
+  Logger.layer([
+    Logger.make(({ message }) => {
+      messages.push(...(Array.isArray(message) ? message : [message]).filter(Schema.is(Schema.String)));
+    }),
+  ]);
+const diagnostic = (stage: string) => `storefront-read-failure ${scope.correlationId} ${stage}`;
+const expectRetryableUnavailable = (
+  failure: InstanceType<typeof QueryUnavailable> | ReadPermissionDenied | TransactionAborted,
+) => {
+  expect(Schema.is(QueryUnavailable)(failure)).toBe(true);
+  expect(failure).toMatchObject({ code: 'commerce_search_unavailable', retryable: true });
+};
+const empty = { layers: [], schemaVersion: 1 } as const;
+const configurationLayers = Layer.merge(CommerceSearchCapabilitiesLive, EffectiveConfigurationCacheLive);
+
+describe('guest discovery context', () => {
+  it.effect('admits before blank handling and never opens a directory transaction for an admitted blank', () =>
+    Effect.gen(function* checkBlank() {
+      const now = yield* testNow;
+      const denied = fixture(now, unexpectedLookup, 'denied');
+      const accepted = fixture(now, unexpectedLookup);
+      expect(Schema.is(ReadPermissionDenied)(yield* Effect.flip(runRequest(' ', undefined, denied.context)))).toBe(
+        true,
+      );
+      expect(yield* runRequest(' ', undefined, accepted.context)).toBe('empty_query');
+      expect(denied.steps.map(({ kind }) => kind)).toEqual(['call']);
+      expect(accepted.steps.map(({ kind }) => kind)).toEqual(['call']);
+    }),
+  );
+
+  it.effect('admits before a continuation and looks up its exact owner tuple, not cursor scope', () =>
+    Effect.gen(function* checkContinuation() {
+      const now = yield* testNow;
+      const lookup: SliceDirectory['lookup'] = (guest) =>
+        Effect.sync(() => {
+          expect(guest).toEqual(guestAt(now));
+          return Option.some(readyEntry(now));
+        });
+      const accepted = fixture(now, lookup);
+      expect(yield* runRequest('table', 'opaque-cursor', accepted.context)).toBe(laneAt(now).laneId);
+      expect(accepted.steps[0]?.kind).toBe('call');
+      expect(accepted.steps.some(({ kind }) => kind !== 'call')).toBe(true);
+      const denied = fixture(now, lookup, 'denied');
+      expect(
+        Schema.is(ReadPermissionDenied)(yield* Effect.flip(runRequest('table', 'opaque-cursor', denied.context))),
+      ).toBe(true);
+      expect(denied.steps.map(({ kind }) => kind)).toEqual(['call']);
+    }),
+  );
+
+  it.effect('translates unavailable admission once and does not open a directory transaction', () =>
+    Effect.gen(function* checkUnavailableAdmission() {
+      const now = yield* testNow;
+      const { context, steps } = fixture(now, unexpectedLookup, 'unavailable');
+      const messages: string[] = [];
+      const failure = yield* establishDiscoveryContext('cs', context).pipe(
+        Effect.flip,
+        Effect.provide(captureDiagnostics(messages)),
+      );
+      expectRetryableUnavailable(failure);
+      expect(messages).toEqual([diagnostic('GuestUnavailable')]);
+      expect(steps.map(({ kind }) => kind)).toEqual(['call']);
+    }),
+  );
+
+  it.effect('reads the admitted tuple, serving lane, and tenant generation in one statement', () =>
+    Effect.gen(function* checkDirectoryStatement() {
+      const guest = guestAt(yield* testNow);
+      const statements: ReturnType<PgDialect['sqlToQuery']>[] = [];
+      const dialect = new PgDialect();
+      const cache = yield* EffectCache.make;
+      const logger = yield* EffectLogger.make;
+      class RecordingSession extends PgEffectSession<EffectPgQueryEffectHKT> {
+        readonly statements = statements;
+        prepareQuery = <T extends PreparedQueryConfig>(query: ReturnType<PgDialect['sqlToQuery']>) =>
+          new PgEffectPreparedQuery<T, EffectPgQueryEffectHKT>(
+            () =>
+              Effect.sync(() => {
+                this.statements.push(query);
+                return [];
+              }),
+            query,
+            undefined,
+            'arrays',
+            logger,
+            cache,
+            undefined,
+            undefined,
+          );
+        transaction = () => Effect.die(`${this.constructor.name} must not open another transaction`);
+      }
+      const db = new EffectPgDatabase(dialect, new RecordingSession(dialect), {});
+      const directory = makeSliceDirectory({ scope, select: db.select.bind(db) });
+      expect(yield* directory.lookup(guest)).toEqual(Option.none());
+      expect(statements).toHaveLength(1);
+      const [statement] = statements;
+      const schema = '"commerce_search"';
+      const slice = `${schema}."discovery_slices"`;
+      const lane = `${schema}."slice_lanes"`;
+      const head = `${schema}."configuration_heads"`;
+      const predicates = [
+        'tenant_id',
+        'selling_legal_entity_id',
+        'storefront_app_id',
+        'market_id',
+        'channel',
+        'language_tag',
+        'subject_class',
+      ];
+      const where = predicates.map((column, index) => `(${slice}."${column}" = $${index + 1})`).join(' and ');
+      expect(statement?.sql).toContain(`where (${where})`);
+      expect(statement?.params).toEqual([
+        guest.tenantId,
+        guest.sellingLegalEntityId,
+        guest.storefrontAppId,
+        guest.marketId,
+        guest.channel,
+        guest.languageTag,
+        guest.subject.kind,
+        1,
+      ]);
+      expect(statement?.sql).toContain(
+        `left join ${lane} on ((${lane}."tenant_id" = ${slice}."tenant_id") and (${lane}."slice_id" = ${slice}."slice_id") and (${lane}."lane_id" = ${slice}."serving_lane_id"))`,
+      );
+      expect(statement?.sql).toContain(`left join ${head} on ${head}."tenant_id" = ${slice}."tenant_id"`);
+      expect(statement?.sql).toContain(`coalesce(${head}."active_generation", 0)`);
+    }),
+  );
+
+  it.effect('fails closed without a current serving lane and diagnoses the exact reason', () =>
+    Effect.gen(function* checkInvalidLanes() {
+      const now = yield* testNow;
+      const ready = readyEntry(now);
+      const { lane } = ready;
+      const notServing = 'LaneNotServing';
+      const expired = 'LaneExpired';
+      const entries = [
+        [Option.none(), 'SliceMissing'],
+        [Option.some({ ...ready, lane: null, sliceState: 'BUILDING' }), notServing],
+        [Option.some({ ...ready, lane: { ...lane, state: 'VERIFIED' } }), notServing],
+        [Option.some({ ...ready, sliceState: 'RETIRED' }), notServing],
+        [
+          Option.some({
+            ...ready,
+            lane: { ...lane, validFrom: DateTime.toDateUtc(DateTime.add(now, { seconds: 1 })) },
+          }),
+          expired,
+        ],
+        [Option.some({ ...ready, lane: { ...lane, validUntil: DateTime.toDateUtc(now) } }), expired],
+        [
+          Option.some({
+            ...ready,
+            lane: { ...lane, validUntil: DateTime.toDateUtc(DateTime.subtract(now, { seconds: 1 })) },
+          }),
+          expired,
+        ],
+      ] as const;
+      yield* Effect.forEach(
+        entries,
+        ([entry, stage]) =>
+          Effect.gen(function* checkEntry() {
+            const { context } = fixture(now, () => Effect.succeed(entry));
+            const messages: string[] = [];
+            const failure = yield* establishDiscoveryContext('cs', context).pipe(
+              Effect.flip,
+              Effect.provide(captureDiagnostics(messages)),
+            );
+            expectRetryableUnavailable(failure);
+            expect(messages).toEqual([diagnostic(stage)]);
+          }),
+        { concurrency: 1, discard: true },
+      );
+    }),
+  );
+
+  it.effect('caches successful resolution by tenant generation, storefront, locale and capabilities revision', () =>
+    Effect.gen(function* checkCache() {
+      const now = yield* testNow;
+      const { context } = fixture(now, () => Effect.succeed(Option.some(readyEntry(now))));
+      const discovery = yield* establishDiscoveryContext('cs', context);
+      const capabilities = yield* CommerceSearchCapabilities;
+      const options = Schema.decodeUnknownSync(OptionsSectionSchema, { onExcessProperty: 'error' })({
+        layers: [
+          { kind: 'STOREFRONT_LOCALE', languageTag: 'cs', options: { wordPrefixEnabled: false }, storefrontAppId },
+        ],
+        schemaVersion: 1,
+      });
+      let generation = 1;
+      let sectionLoads = 0;
+      const repository: QueryConfigurationReads = {
+        loadActive: () => Effect.sync(() => Option.some({ generation, revisionId: `revision-${generation}` })),
+        loadHead: () => Effect.sync(() => ({ activeGeneration: generation })),
+        loadRetirements: () => Effect.succeed([]),
+        loadRevision: () => Effect.succeed({ businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
+        loadSections: () =>
+          Effect.sync(() => {
+            sectionLoads += 1;
+            return { lexicon: empty, merchandising: empty, options };
+          }),
+      };
+      const read = (input = discovery) => readEffectiveConfiguration(input, repository, scope);
+      const original = yield* read();
+      expect(original.options.wordPrefixEnabled).toBe(false);
+      expect(yield* read()).toBe(original);
+      expect(sectionLoads).toBe(1);
+      const otherLocale = yield* read({ ...discovery, guest: { ...discovery.guest, languageTag: 'en' } });
+      expect(otherLocale.scope.languageTag).toBe('en');
+      const otherStorefront = yield* read({
+        ...discovery,
+        guest: { ...discovery.guest, storefrontAppId: 'another-shop' },
+      });
+      expect(otherStorefront.scope.storefrontAppId).toBe('another-shop');
+      const otherCapabilities = yield* read().pipe(
+        Effect.provideService(CommerceSearchCapabilities, { ...capabilities, revision: 'new-capability-revision' }),
+      );
+      expect(otherCapabilities.capabilitiesRevision).toBe('new-capability-revision');
+      generation += 1;
+      expectRetryableUnavailable(yield* Effect.flip(read()));
+      expect(sectionLoads).toBe(4);
+      const entry = readyEntry(now, generation);
+      const laneId = '44444444-4444-4444-8444-444444444444';
+      const fresh = fixture(now, () => Effect.succeed(Option.some({ ...entry, lane: { ...entry.lane, laneId } })));
+      const nextDiscovery = yield* establishDiscoveryContext('cs', fresh.context);
+      expect(nextDiscovery.lane.laneId).toBe(laneId);
+      const next = yield* read(nextDiscovery);
+      expect(next.generation).toBe(2);
+      expect(next.revisionId).toBe('revision-2');
+      expect(yield* read(nextDiscovery)).toBe(next);
+      expectRetryableUnavailable(yield* Effect.flip(read()));
+      expect(sectionLoads).toBe(5);
+    }).pipe(Effect.provide(configurationLayers)),
+  );
+
+  it.effect('selects historical defaults by the active revision pin, not the current version', () =>
+    Effect.gen(function* checkDefaults() {
+      const now = yield* testNow;
+      const currentVersion = 'test-defaults-newer';
+      const newer = {
+        ...discoveryDefaultsV1,
+        options: { ...discoveryDefaultsV1.options, wordPrefixEnabled: false },
+        version: currentVersion,
+      };
+      const defaults = {
+        currentVersion,
+        documents: new Map([
+          [BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1],
+          [currentVersion, newer],
+        ]),
+      };
+      const read = (generation: number, businessDefaultsVersion: string) =>
+        Effect.gen(function* readGeneration() {
+          const { context } = fixture(now, () => Effect.succeed(Option.some(readyEntry(now, generation))));
+          const discovery = yield* establishDiscoveryContext('cs', context);
+          const repository: QueryConfigurationReads = {
+            loadActive: () => Effect.succeed(Option.some({ generation, revisionId: `revision-${generation}` })),
+            loadHead: () => Effect.succeed({ activeGeneration: generation }),
+            loadRetirements: () => Effect.succeed([]),
+            loadRevision: () => Effect.succeed({ businessDefaultsVersion }),
+            loadSections: () => Effect.succeed({ lexicon: empty, merchandising: empty, options: empty }),
+          };
+          return yield* readEffectiveConfiguration(discovery, repository, scope, defaults);
+        });
+      const historical = yield* read(1, BUSINESS_DEFAULTS_VERSION);
+      expect(historical.options.wordPrefixEnabled).toBe(true);
+      expect(historical.businessDefaultsVersion).toBe(BUSINESS_DEFAULTS_VERSION);
+      expect(historical.provenance.get('wordPrefixEnabled')).toEqual({
+        kind: 'ONTOS_DEFAULTS',
+        version: BUSINESS_DEFAULTS_VERSION,
+      });
+      const baseline = yield* read(0, BUSINESS_DEFAULTS_VERSION);
+      expect(baseline.options.wordPrefixEnabled).toBe(false);
+      expect(baseline.businessDefaultsVersion).toBe(currentVersion);
+      expectRetryableUnavailable(yield* Effect.flip(read(2, 'unsupported-defaults')));
+    }).pipe(Effect.provide(configurationLayers)),
+  );
+});

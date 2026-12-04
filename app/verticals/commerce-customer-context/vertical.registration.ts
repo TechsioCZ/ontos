@@ -75,6 +75,7 @@ import { ensureRetailCustomerProfileAction } from './src/actions/ensure-retail-c
 import { executePrivacyMeasureAction } from './src/actions/execute-privacy-measure.action.ts';
 import { executePrivacyMeasureWorker } from './src/workers/execute-privacy-measure.worker.ts';
 import { grantCounterpartyCommerceAccessAction } from './src/actions/grant-counterparty-commerce-access.action.ts';
+import { guestDiscoverySliceBasisRead } from './src/api/guest-discovery-slice-basis.read.ts';
 import { guestPaymentTermsResolutionRead } from './src/api/guest-payment-terms-resolution.read.ts';
 import { guestStorefrontDiscoveryContextRead } from './src/api/guest-storefront-discovery-context.read.ts';
 import { invoiceRecipientResolutionRead } from './src/api/invoice-recipient-resolution.read.ts';
@@ -275,6 +276,8 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
         import('./src/api/effective-customer-group-membership-set-v1-client.ts'),
       'effective-customer-group-memberships': () => import('./src/api/effective-customer-group-memberships-client.ts'),
       'guest-attribution-status': () => import('./src/api/guest-attribution-status-client.ts'),
+      'guest-discovery-slice-basis': () =>
+        import('@app/commerce-customer-context-contracts/guest-discovery-slice-basis/client'),
       'guest-payment-terms-resolution': () => import('./src/api/guest-payment-terms-resolution-client.ts'),
       'guest-storefront-discovery-context': () =>
         import('@app/commerce-customer-context-contracts/guest-storefront-discovery-context/client'),
@@ -395,6 +398,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     customerSourceRouteRead,
     deliveryDestinationResolutionRead,
     effectiveCustomerGroupMembershipSetV1Read,
+    guestDiscoverySliceBasisRead,
     guestPaymentTermsResolutionRead,
     guestStorefrontDiscoveryContextRead,
     invoiceRecipientResolutionRead,

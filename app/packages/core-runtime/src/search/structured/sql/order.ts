@@ -46,7 +46,7 @@ import {
  *
  * `ranked` holds one row per hit with its keyset key: `k1`, `k2` integers; `k3` the negated rank
  * score (integer) under relevance, the product metric (numeric, null = unknown) under a metric
- * order, the folded title key under the name order; `k4` title; `k5` resource id. Text parts
+ * order, the folded title key under the name order; `k4` title (empty under a metric order); `k5` resource id. Text parts
  * compare in `"C"`, equal to `compareCoreSearchText`.
  *
  * `page` holds the rows of the page plus one. Only those rows are joined to their
@@ -265,7 +265,7 @@ const hitMetricSql = (compiled: CompiledStructuredQuery): SQL => {
   return use === undefined ? sql`null::numeric` : structuredMetricColumn(RESULT, use.metricIndex);
 };
 
-const SHARED_RANK_COLUMNS = sql`r.entry_id, r.text_tier, r.evidence_ordinal, r.matched_members, r.matched_ordinals, d.title_sort as k4, d.resource_id as k5`;
+const SHARED_RANK_COLUMNS = sql`r.entry_id, r.text_tier, r.evidence_ordinal, r.matched_members, r.matched_ordinals`;
 
 /**
  * Columns: `entry_id, text_tier, evidence_ordinal, matched_members, matched_ordinals, k1` to
@@ -274,7 +274,8 @@ const SHARED_RANK_COLUMNS = sql`r.entry_id, r.text_tier, r.evidence_ordinal, r.m
 export const structuredRankedSql = (plan: StructuredSqlPlan): SQL => {
   const { compiled, scope } = plan;
   const { order } = compiled;
-  const shared = sql`${SHARED_RANK_COLUMNS}, ${tierPositionSql(plan)} as tier_pos, ${hitMetricSql(compiled)} as metric`;
+  const k4 = order.kind === METRIC ? sql`''::text as k4` : sql`d.title_sort as k4`;
+  const shared = sql`${SHARED_RANK_COLUMNS}, ${k4}, d.resource_id as k5, ${tierPositionSql(plan)} as tier_pos, ${hitMetricSql(compiled)} as metric`;
   if (order.kind === RELEVANCE) {
     const unpinned = structuredSqlInteger(STRUCTURED_UNPINNED_ORDER);
     const base = sql`coalesce((${structuredSqlInteger(LAST_TIER_POSITION)} - x.tier_pos) * ${structuredSqlInteger(STRUCTURED_TIER_SCORE_STEP)}, 0)`;
@@ -301,8 +302,8 @@ export const structuredOrderBySql = (order: ResolvedOrder, alias: string): SQL =
   }
   const direction = order.direction === DESC ? SQL_DESCENDING : sql.empty();
   if (order.kind === METRIC) {
-    // Unknown metrics (k1 = 1) stay last in both directions and order by title and resource only.
-    return sql`${column(alias, K1)}, ${k3}${direction}, ${k4}, ${k5}`;
+    // Unknown metrics (k1 = 1) stay last in both directions and order by resource id only.
+    return sql`${column(alias, K1)}, ${k3}${direction}, ${k5}`;
   }
   return sql`${collated(k3)}${direction}, ${k4}${direction}, ${k5}`;
 };
@@ -320,12 +321,12 @@ export const structuredKeysetSql = (
   const k3 = column(alias, K3);
   const k4 = collatedColumn(alias, K4);
   const k5 = collatedColumn(alias, K5);
-  const tail = sql`(${k4}, ${k5}) > (${textParam(key.k4)}, ${textParam(key.k5)})`;
   if (order.kind === RELEVANCE) {
     return sql`(${k1}, ${column(alias, K2)}, ${k3}, ${k4}, ${k5}) > (${key.k1}::integer, ${key.k2}::integer, ${key.k3}::integer, ${textParam(key.k4)}, ${textParam(key.k5)})`;
   }
   const descending = order.direction === DESC;
   if (order.kind === METRIC) {
+    const tail = sql`${k5} > ${textParam(key.k5)}`;
     if (key.k1 !== 0) {
       return sql`${k1} = 1 and ${tail}`;
     }

@@ -1,0 +1,490 @@
+import { marketEligibilityPredicateRef } from '@app/commerce-market-catalog/api/eligible-market-tuples';
+import { GuestProjectionMarketTupleOutcomeSchema } from '@app/commerce-market-catalog/api/guest-projection-market-tuple';
+import type { OperationalScope } from '@app/core-runtime';
+import {
+  RegisteredGatewayWorkloadSchema,
+  trustVerifiedGatewayPrincipalContext,
+} from '@app/core-runtime/auth/system-principal-context-provenance';
+import { CurrentStorefrontApplicationResponseSchema } from '@app/storefront-registry-contracts/current-storefront-application';
+import { DateTime, Effect, Result, Schema } from 'effect';
+import { HttpClientError, HttpClientRequest } from 'effect/http';
+import { TestClock } from 'effect/testing';
+import { expect, it } from 'effect-rstest';
+import {
+  GuestProjectionInvalidTuple,
+  GuestProjectionOwnerFactsUnavailable,
+  GuestProjectionSourceRefused,
+  readGuestProjectionOwnerFacts,
+} from '../../src/integrations/guest-projection-owner-calls.ts';
+import {
+  guestProjectionBasisEntrypoint,
+  guestProjectionJobKey,
+  guestProjectionOperationRequirements,
+  guestProjectionMarketCall,
+  guestProjectionRegistryCall,
+  guestProjectionWorkloadCalls,
+} from '../../src/integrations/guest-projection-requirements.ts';
+
+import { assessGuestProjectionBasis } from '../../src/services/guest-projection-basis.ts';
+
+const searchWorkload = 'commerce.search.discovery-projection';
+const assortmentWorkload = 'commerce.assortment.discovery-build-facts';
+const targetWorkload = 'commerce.customer-context.discovery-build-facts';
+const sourceApp = { assortment: 'assortment', 'commerce-search': 'commerce-search' } as const;
+type SourceApp = keyof typeof sourceApp;
+const compositionRevision = 'c'.repeat(64);
+const sellingLegalEntityId = '44444444-4444-4444-8444-444444444444';
+const tenantId = '11111111-1111-4111-8111-111111111111';
+const principalId = '22222222-2222-4222-8222-222222222222';
+const runReference = '55555555-5555-4555-8555-555555555555';
+const tuple = {
+  channel: 'B2C',
+  languageTag: 'cs-CZ',
+  marketId: '30000000-0000-4000-8000-000000000001',
+  sellingLegalEntityId,
+  storefrontAppId: 'shop-cz',
+  tenantId,
+} as const;
+const scope: OperationalScope = {
+  authContextRef: `job:${guestProjectionJobKey}:run:${runReference}`,
+  authMethod: 'system',
+  correlationId: 'test-guest-projection',
+  legalEntityId: sellingLegalEntityId,
+  principalId,
+  tenantId,
+};
+
+const verified = (sourceAppId: SourceApp, workloadKey: string) =>
+  trustVerifiedGatewayPrincipalContext(
+    { ...scope },
+    compositionRevision,
+    undefined,
+    undefined,
+    Schema.decodeUnknownSync(RegisteredGatewayWorkloadSchema)({
+      admissionInvocationId: '33333333-3333-4333-8333-333333333333',
+      bindingIncarnation: sellingLegalEntityId,
+      declarationKey: 'commerce.customer-context.guest-discovery-slice-basis.read',
+      entrypointKey: guestProjectionBasisEntrypoint,
+      jobKey: guestProjectionJobKey,
+      legalEntityId: sellingLegalEntityId,
+      legalEntityScope: 'required',
+      originalOwnerBindingIncarnation: '66666666-6666-4666-8666-666666666666',
+      originalPrincipalId: principalId,
+      originalWorkloadBindingIncarnation: '77777777-7777-4777-8777-777777777777',
+      originalWorkloadKey: workloadKey,
+      runReference,
+      schemaVersion: '1',
+      sourceAppId,
+      sourceBuildMarker: 'test-build',
+      sourceMode: 'worker',
+      workloadKey,
+    }),
+  );
+
+type Ports = NonNullable<Parameters<typeof readGuestProjectionOwnerFacts>[2]>;
+const boundary = '2099-01-02T00:00:00.000Z';
+const laterBoundary = '2099-01-03T00:00:00.000Z';
+const initialClock = DateTime.makeUnsafe('2099-01-01T00:00:00.000Z');
+
+const harness = ({
+  answerAt,
+  changedRegistryEnd,
+  changesRevision = false,
+  evidenceEnd,
+  marketEnd = boundary,
+  marketOffset = 1,
+  mismatchedMarketId = false,
+  negative = false,
+  registryBoundary = boundary,
+  registryChannelDenied = false,
+  registryEnd = boundary,
+  wrongPredicate,
+}: {
+  answerAt?: DateTime.Utc;
+  changedRegistryEnd?: string;
+  changesRevision?: boolean;
+  evidenceEnd?: string | null;
+  marketEnd?: string | null;
+  marketOffset?: number;
+  mismatchedMarketId?: boolean;
+  negative?: boolean;
+  registryBoundary?: string | null;
+  registryChannelDenied?: boolean;
+  registryEnd?: string;
+  wrongPredicate?: 'seller' | 'storefront';
+} = {}) => {
+  const calls: string[] = [];
+  const requests: Parameters<Ports['acquire']>[0][] = [];
+  let registryReads = 0;
+  let firstRegistryInstant = '';
+  let marketInstant = '';
+  const ports: Ports = {
+    acquire: (request) =>
+      Effect.sync(() => {
+        calls.push(`issue:${request.audience}`);
+        requests.push(request);
+        return {
+          apiBaseUrl: `https://${request.audience}.example`,
+          authorization: `Bearer assertion-${requests.length}` as const,
+          compositionRevision,
+          expiresAt: 4_102_444_800,
+        };
+      }),
+    market: (request, credential, correlation, options) =>
+      Effect.sync(() => {
+        calls.push(`market:${credential}`);
+        expect(correlation).toBe(scope.correlationId);
+        expect(options).toEqual({ baseUrl: 'https://commerce-market-catalog.example', compositionRevision });
+        expect(Object.keys(request)).toEqual(['languageTag', 'marketRef', 'sellingLegalEntityRef', 'storefrontRef']);
+        const effectiveAt = DateTime.add(DateTime.makeUnsafe(firstRegistryInstant), { milliseconds: marketOffset });
+        marketInstant = DateTime.formatIso(effectiveAt);
+        const evidenceBoundary = evidenceEnd === undefined ? marketEnd : evidenceEnd;
+        const completenessEvidence = {
+          observedAt: marketInstant,
+          ownerRevision: 'market-snapshot-7',
+          scope: {
+            kind: 'EXACT_PREDICATE',
+            predicateRef: marketEligibilityPredicateRef({
+              channel: tuple.channel,
+              effectiveAt,
+              sellingLegalEntityRestriction:
+                wrongPredicate === 'seller'
+                  ? { ...request.sellingLegalEntityRef, resourceId: principalId }
+                  : request.sellingLegalEntityRef,
+              storefrontRef:
+                wrongPredicate === 'storefront'
+                  ? { ...request.storefrontRef, appId: 'other-shop' }
+                  : request.storefrontRef,
+            }),
+          },
+        };
+        const stamp = {
+          completenessEvidence: Object.assign(
+            completenessEvidence,
+            evidenceBoundary === null ? undefined : { nextApplicabilityBoundary: evidenceBoundary },
+          ),
+          effectiveAt: marketInstant,
+          evaluatedAt: marketInstant,
+        };
+        if (marketEnd !== null) {
+          Object.assign(stamp, { nextApplicabilityBoundary: marketEnd });
+        }
+        return Schema.decodeUnknownSync(GuestProjectionMarketTupleOutcomeSchema)(
+          negative
+            ? {
+                ...stamp,
+                cause: 'ASSOCIATION_MISSING',
+                outcome: 'GUEST_PROJECTION_MARKET_TUPLE_NOT_ELIGIBLE',
+              }
+            : {
+                ...stamp,
+                outcome: 'GUEST_PROJECTION_MARKET_TUPLE_CURRENT',
+                tuple: {
+                  ...request,
+                  associationRef: {
+                    moduleId: 'commerce.market-catalog',
+                    resourceId: '10000000-0000-4000-8000-000000000001',
+                    resourceType: 'commerce.market-catalog.storefront-association',
+                    tenantId,
+                  },
+                  associationRevision: 7,
+                  channel: tuple.channel,
+                  marketDefinitionRevisionRef: {
+                    moduleId: 'commerce.market-catalog',
+                    resourceId: '20000000-0000-4000-8000-000000000001',
+                    resourceType: 'commerce.market-catalog.market-definition-revision',
+                    tenantId,
+                  },
+                  marketRef: mismatchedMarketId ? { ...request.marketRef, resourceId: principalId } : request.marketRef,
+                },
+              },
+        );
+      }),
+    registry: (request, credential, correlation, options) =>
+      Effect.gen(function* readRegistry() {
+        calls.push(`registry:${credential}`);
+        expect(correlation).toBe(scope.correlationId);
+        expect(options).toEqual({ baseUrl: 'https://storefront-registry.example', compositionRevision });
+        registryReads += 1;
+        if (registryReads === 1) {
+          firstRegistryInstant = request.effectiveAt;
+        } else {
+          expect(request.effectiveAt).toBe(marketInstant);
+          if (answerAt !== undefined) {
+            yield* TestClock.setTime(DateTime.toEpochMillis(answerAt));
+          }
+        }
+        const ownerRevision = changesRevision && registryReads > 1 ? 'storefront-r2' : 'storefront-r1';
+        if (registryChannelDenied) {
+          return Schema.decodeUnknownSync(CurrentStorefrontApplicationResponseSchema)({
+            ...request,
+            allowedChannels: ['B2B'],
+            outcome: 'CHANNEL_NOT_ALLOWED',
+            ownerRevision,
+            reason: 'Storefront does not allow the requested channel',
+          });
+        }
+        const response = {
+          ...request,
+          allowedChannels: [tuple.channel],
+          effectiveInterval: {
+            effectiveFrom: '1970-01-01T00:00:00.000Z',
+            effectiveTo: registryReads > 1 ? (changedRegistryEnd ?? registryEnd) : registryEnd,
+          },
+          lifecycle: 'ACTIVE',
+          observedAt: request.effectiveAt,
+          outcome: 'CURRENT',
+          ownerRevision,
+        };
+        if (registryBoundary !== null) {
+          Object.assign(response, { nextApplicabilityBoundary: registryBoundary });
+        }
+        return Schema.decodeUnknownSync(CurrentStorefrontApplicationResponseSchema)(response);
+      }),
+  };
+  return { calls, ports, requests };
+};
+
+const testPermittedSource = (app: SourceApp, workload: string) =>
+  Effect.gen(function* testSource() {
+    const source = verified(app, workload);
+    const { calls, ports, requests } = harness();
+    const facts = yield* readGuestProjectionOwnerFacts(source, tuple, ports);
+    expect(calls).toEqual([
+      'issue:storefront-registry',
+      'registry:Bearer assertion-1',
+      'issue:commerce-market-catalog',
+      'market:Bearer assertion-2',
+      'issue:storefront-registry',
+      'registry:Bearer assertion-3',
+    ]);
+    expect(facts.market).toMatchObject({
+      effectiveAt: facts.evaluatedAt,
+      kind: 'ELIGIBLE',
+      unchangedUntil: DateTime.makeUnsafe(boundary),
+    });
+    expect(facts.registry).toMatchObject({ effectiveAt: facts.evaluatedAt, ownerRevision: 'storefront-r1' });
+    expect(facts.market).not.toHaveProperty('effectiveFrom');
+    expect(facts.registry).not.toHaveProperty('effectiveFrom');
+    for (const request of requests) {
+      const rule = guestProjectionWorkloadCalls.find(
+        (call) => call.audience === request.audience && call.sourceWorkloadKey === workload,
+      );
+      const requirement = guestProjectionOperationRequirements.find((item) =>
+        item.callers.some((caller) => caller.declarationKey === rule?.declarationKey),
+      );
+      expect(rule).toBeDefined();
+      expect(requirement).toBeDefined();
+      expect(request).toEqual({
+        audience: request.audience,
+        legalEntityScope: 'subject',
+        requestCorrelation: scope.correlationId,
+        subject: {
+          _tag: 'RegisteredAssertion',
+          declarationKey: rule?.declarationKey,
+          operationRequirementKey: requirement?.key,
+          scope: source,
+        },
+      });
+    }
+  });
+
+it.effect('binds a fresh assertion to each owner request from Search', () =>
+  testPermittedSource('commerce-search', searchWorkload),
+);
+it.effect('binds a fresh assertion to each owner request from Assortment', () =>
+  testPermittedSource('assortment', assortmentWorkload),
+);
+
+it.effect('fails the read if the Registry revision changes around Market', () =>
+  Effect.gen(function* testChange() {
+    const { calls, ports } = harness({ changesRevision: true });
+    const source = verified('commerce-search', searchWorkload);
+    const result = yield* Effect.result(readGuestProjectionOwnerFacts(source, tuple, ports));
+    expect(Result.isFailure(result)).toBe(true);
+    expect(result).toMatchObject({ failure: { reason: 'Registry applicability changed around the Market read' } });
+    expect(calls.at(-1)).toBe('registry:Bearer assertion-3');
+  }),
+);
+
+it.effect('refuses interactive people and a workload presented by the wrong source', () =>
+  Effect.gen(function* testRefusal() {
+    const { calls, ports } = harness();
+    const person = trustVerifiedGatewayPrincipalContext({ ...scope, authMethod: 'session' }, compositionRevision);
+    const wrongSource = verified('commerce-search', assortmentWorkload);
+    const results = yield* Effect.all([
+      Effect.result(readGuestProjectionOwnerFacts(person, tuple, ports)),
+      Effect.result(readGuestProjectionOwnerFacts(wrongSource, tuple, ports)),
+    ]);
+    expect(results.every(Result.isFailure)).toBe(true);
+    expect(calls).toEqual([]);
+  }),
+);
+
+it('pins only the two source workloads for each seller-bound owner read', () => {
+  expect(guestProjectionWorkloadCalls).toHaveLength(4);
+  expect(guestProjectionOperationRequirements.map(({ callers, key }) => ({ callers, key }))).toEqual(
+    [guestProjectionRegistryCall, guestProjectionMarketCall].map((call) => ({
+      callers: [
+        { declarationKey: call.declarationKey, kind: 'registered', legalEntityScope: 'subject', pinPrincipal: false },
+      ],
+      key: call.operationRequirementKey,
+    })),
+  );
+  expect(
+    guestProjectionWorkloadCalls.map(({ audience, legalEntityScope, sourceWorkloadKey, workloadKey }) => [
+      audience,
+      legalEntityScope,
+      sourceWorkloadKey,
+      workloadKey,
+    ]),
+  ).toEqual([
+    ['storefront-registry', 'optional', assortmentWorkload, targetWorkload],
+    ['storefront-registry', 'optional', searchWorkload, targetWorkload],
+    ['commerce-market-catalog', 'required', assortmentWorkload, targetWorkload],
+    ['commerce-market-catalog', 'required', searchWorkload, targetWorkload],
+  ]);
+  expect(guestProjectionWorkloadCalls.every((call) => !('workerKey' in call))).toBe(true);
+});
+
+const searchSource = () => verified('commerce-search', searchWorkload);
+const atBoundary = DateTime.makeUnsafe(boundary);
+
+it.effect('checks both exclusive ends at completion without moving the owner instant', () =>
+  Effect.forEach([true, false], (registryFirst) =>
+    Effect.gen(function* checkExpiry() {
+      const ends = registryFirst
+        ? { marketEnd: laterBoundary, registryEnd: boundary }
+        : { marketEnd: boundary, registryEnd: laterBoundary };
+      const expiry = registryFirst ? 'Registry' : 'Market';
+      const registryBoundary = ends.registryEnd;
+      const justBefore = DateTime.subtract(atBoundary, { milliseconds: 1 });
+      yield* TestClock.setTime(DateTime.toEpochMillis(initialClock));
+      const timely = harness({ ...ends, answerAt: justBefore, registryBoundary });
+      const facts = yield* readGuestProjectionOwnerFacts(searchSource(), tuple, timely.ports);
+      expect(facts.evaluatedAt).toEqual(DateTime.add(initialClock, { milliseconds: 1 }));
+      yield* TestClock.setTime(DateTime.toEpochMillis(initialClock));
+      const expired = harness({ ...ends, answerAt: atBoundary, registryBoundary });
+      const failure = yield* Effect.flip(readGuestProjectionOwnerFacts(searchSource(), tuple, expired.ports));
+      expect(failure).toMatchObject({
+        reason: `${expiry} projection facts expired before the answer`,
+      });
+    }),
+  ),
+);
+
+it.effect(
+  'keeps the Registry interval end in the fact and basis even without a boundary or with a later boundary',
+  () =>
+    Effect.forEach([null, laterBoundary], (registryBoundary) =>
+      Effect.gen(function* checkHorizon() {
+        const { ports } = harness({ marketEnd: null, registryBoundary });
+        const facts = yield* readGuestProjectionOwnerFacts(searchSource(), tuple, ports);
+        expect(facts.registry).toMatchObject({ kind: 'CURRENT', unchangedUntil: atBoundary });
+        expect(facts.market).not.toHaveProperty('unchangedUntil');
+        const basis = yield* assessGuestProjectionBasis(facts);
+        expect(basis).toMatchObject({
+          basis: { interval: { validUntil: atBoundary } },
+          outcome: 'ELIGIBLE_PROJECTION_BASIS',
+        });
+      }),
+    ),
+);
+
+it.effect('accepts an earlier atomic Market instant but still fences Registry revision and horizon', () =>
+  Effect.gen(function* checkEarlierInstant() {
+    yield* TestClock.setTime(DateTime.toEpochMillis(initialClock));
+    const settings = { marketEnd: null, marketOffset: -1, registryBoundary: laterBoundary } as const;
+    const earlier = harness(settings);
+    const facts = yield* readGuestProjectionOwnerFacts(searchSource(), tuple, earlier.ports);
+    const marketAt = DateTime.subtract(initialClock, { milliseconds: 1 });
+    expect(facts).toMatchObject({
+      evaluatedAt: marketAt,
+      market: { effectiveAt: marketAt },
+      registry: { effectiveAt: marketAt },
+    });
+    const revision = harness({ ...settings, changesRevision: true });
+    const horizon = harness({ ...settings, changedRegistryEnd: laterBoundary });
+    const outcomes = yield* Effect.all([
+      Effect.flip(readGuestProjectionOwnerFacts(searchSource(), tuple, revision.ports)),
+      Effect.flip(readGuestProjectionOwnerFacts(searchSource(), tuple, horizon.ports)),
+    ]);
+    expect(outcomes).toMatchObject([
+      { reason: 'Registry applicability changed around the Market read' },
+      { reason: 'Registry applicability boundary changed around the Market read' },
+    ]);
+  }),
+);
+
+it.effect('rejects wrong Market predicates and contradictory optional boundaries', () =>
+  Effect.gen(function* checkEvidence() {
+    const cases = [
+      { wrongPredicate: 'seller' },
+      { negative: true, wrongPredicate: 'storefront' },
+      { evidenceEnd: laterBoundary },
+      { evidenceEnd: boundary, marketEnd: null },
+      { evidenceEnd: null },
+    ] as const;
+    yield* Effect.forEach([...cases], (settings) =>
+      Effect.gen(function* rejectEvidence() {
+        const { ports } = harness(settings);
+        const failure = yield* Effect.flip(readGuestProjectionOwnerFacts(searchSource(), tuple, ports));
+        expect(Schema.is(GuestProjectionOwnerFactsUnavailable)(failure)).toBe(true);
+      }),
+    );
+    const matching = harness({ negative: true });
+    const facts = yield* readGuestProjectionOwnerFacts(searchSource(), tuple, matching.ports);
+    expect(facts.market).toEqual({ kind: 'NOT_APPLICABLE' });
+  }),
+);
+
+it.effect('classifies seller refusal and noncanonical input distinctly before acquiring credentials', () =>
+  Effect.gen(function* checkClassifications() {
+    const { calls, ports } = harness();
+    const refused = yield* Effect.flip(
+      readGuestProjectionOwnerFacts(searchSource(), { ...tuple, sellingLegalEntityId: principalId }, ports),
+    );
+    const invalid = yield* Effect.flip(
+      readGuestProjectionOwnerFacts(searchSource(), { ...tuple, languageTag: 'cs-cz' }, ports),
+    );
+    expect(Schema.is(GuestProjectionSourceRefused)(refused)).toBe(true);
+    expect(refused).toMatchObject({ retryable: false });
+    expect(Schema.is(GuestProjectionInvalidTuple)(invalid)).toBe(true);
+    expect(invalid).toMatchObject({ retryable: false });
+    expect(calls).toEqual([]);
+  }),
+);
+
+it.effect('preserves the Market fact when Registry denies the channel and rejects a different Market ID', () =>
+  Effect.gen(function* checkDeniedChannel() {
+    const matching = harness({ registryChannelDenied: true });
+    const facts = yield* readGuestProjectionOwnerFacts(searchSource(), tuple, matching.ports);
+    expect(facts.market).toMatchObject({ effectiveAt: facts.evaluatedAt, kind: 'ELIGIBLE', marketId: tuple.marketId });
+    expect(facts.registry).toEqual({ kind: 'NOT_APPLICABLE' });
+    const basis = yield* assessGuestProjectionBasis(facts);
+    expect(basis).toEqual({ outcome: 'NOT_APPLICABLE' });
+
+    const mismatched = harness({ mismatchedMarketId: true, registryChannelDenied: true });
+    const failure = yield* Effect.flip(readGuestProjectionOwnerFacts(searchSource(), tuple, mismatched.ports));
+    expect(Schema.is(GuestProjectionOwnerFactsUnavailable)(failure)).toBe(true);
+    expect(failure).toMatchObject({ reason: 'Market did not answer the exact projection tuple' });
+    expect(mismatched.calls.at(-1)).toBe('registry:Bearer assertion-3');
+  }),
+);
+
+it.effect('classifies Market transport failures as owner facts unavailable', () =>
+  Effect.gen(function* checkTransportFailure() {
+    const { ports } = harness();
+    const transportFailure = new HttpClientError.HttpClientError({
+      reason: new HttpClientError.TransportError({
+        description: 'Market connection failed',
+        request: HttpClientRequest.post('https://commerce-market-catalog.invalid'),
+      }),
+    });
+    const failure = yield* Effect.flip(
+      readGuestProjectionOwnerFacts(searchSource(), tuple, { ...ports, market: () => Effect.fail(transportFailure) }),
+    );
+    expect(Schema.is(GuestProjectionOwnerFactsUnavailable)(failure)).toBe(true);
+    expect(failure).toMatchObject({ cause: transportFailure });
+  }),
+);

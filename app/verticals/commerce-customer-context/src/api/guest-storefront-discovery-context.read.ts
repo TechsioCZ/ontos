@@ -26,6 +26,7 @@ import type {
 } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import type { MarketBootstrapResolutionResponse } from '../../shared/apis/market-bootstrap-resolution.ts';
 import { MarketBootstrapResolutionRequestSchema } from '../../shared/apis/market-bootstrap-resolution.ts';
+import { assessGuestProjectionBasis } from '../services/guest-projection-basis.ts';
 import { runMarketBootstrapResolution } from './market-bootstrap-resolution.read.ts';
 import { marketBootstrapResolutionServicesForTransaction } from './market-bootstrap-resolution-services.ts';
 import type { MarketBootstrapResolutionServices } from './market-bootstrap-resolution-services.ts';
@@ -66,9 +67,11 @@ const logGuestFailure = (
   stage:
     | 'CccScopeUnavailable'
     | 'CccRegistryInitialUnavailable'
+    | 'CccMaterialBasisUnavailable'
     | 'CccMarketEligibleUnavailable'
     | 'CccMarketPolicyUnavailable'
     | 'CccMarketResolutionUnavailable'
+    | 'CccMarketSnapshotMismatch'
     | 'CccRegistryRecheckUnavailable'
     | 'CccRegistryCallUnavailable'
     | 'CccRegistryFactUnavailable'
@@ -222,7 +225,7 @@ const selectedGuestMarket = (
   }
 
   return Option.some({
-    eligibleOwnerRevision: result.eligibleMarketResponse.completenessEvidence.ownerRevision,
+    eligible: result.eligibleMarketResponse,
     languageTag,
     market,
     tuple,
@@ -257,6 +260,156 @@ const admitScope = (
 
   return { kind: 'ADMITTED', sellerId } as const;
 };
+
+const assessLiveMaterialBasis = (
+  input: GuestStorefrontDiscoveryContextRequest,
+  sellerId: string,
+  { eligible, languageTag, tuple }: Option.Option.Value<ReturnType<typeof selectedGuestMarket>>,
+  storefront: Extract<Effect.Success<ReturnType<typeof readCurrentStorefront>>, { readonly kind: 'CURRENT' }>['fact'],
+  evaluatedAt: DateTime.Utc,
+  registryExpiry: DateTime.Utc | undefined,
+) => {
+  // The build read uses the seller-scoped eligibility snapshot, not the default-policy boundary.
+  const marketBoundary = eligible.nextApplicabilityBoundary;
+  const requestedTuple = {
+    channel: input.channel,
+    languageTag,
+    marketId: tuple.marketRef.resourceId,
+    sellingLegalEntityId: sellerId,
+    storefrontAppId: input.storefrontAppId,
+    tenantId: input.tenantId,
+  };
+  const marketFact = {
+    associationId: tuple.associationRef.resourceId,
+    associationRevision: tuple.associationRevision,
+    channel: tuple.channel,
+    effectiveAt: eligible.effectiveAt,
+    kind: 'ELIGIBLE',
+    marketDefinitionRevisionId: tuple.marketDefinitionRevisionRef.resourceId,
+    marketId: tuple.marketRef.resourceId,
+    sellingLegalEntityId: tuple.sellingLegalEntityRef.resourceId,
+    storefrontAppId: input.storefrontAppId,
+    supportedLocales: tuple.supportedLocales,
+    tenantId: tuple.marketRef.tenantId,
+  } as const;
+  const registryFact = {
+    channel: storefront.requestedChannel,
+    effectiveAt: DateTime.makeUnsafe(storefront.effectiveAt),
+    kind: 'CURRENT',
+    ownerRevision: storefront.ownerRevision,
+    storefrontAppId: storefront.storefrontAppId,
+    tenantId: storefront.tenantId,
+  } as const;
+  return assessGuestProjectionBasis({
+    evaluatedAt,
+    market: marketBoundary === undefined ? marketFact : { ...marketFact, unchangedUntil: marketBoundary },
+    registry: registryExpiry === undefined ? registryFact : { ...registryFact, unchangedUntil: registryExpiry },
+    tuple: requestedTuple,
+  });
+};
+
+const sameBoundary = (left: DateTime.Utc | undefined, right: DateTime.Utc | undefined) =>
+  left === undefined || right === undefined ? left === right : DateTime.Equivalence(left, right);
+
+const marketSnapshotsAgree = ({ eligible, market }: Option.Option.Value<ReturnType<typeof selectedGuestMarket>>) => {
+  const eligibilityStamp = eligible.completenessEvidence;
+  const resolutionStamp = market.completenessEvidence;
+  const eligibilityBoundary = eligible.nextApplicabilityBoundary;
+  const resolutionBoundary = market.nextApplicabilityBoundary;
+  const exactPredicate = 'EXACT_PREDICATE';
+  return (
+    eligibilityStamp.scope.kind === exactPredicate &&
+    resolutionStamp.scope.kind === exactPredicate &&
+    eligibilityStamp.scope.predicateRef === resolutionStamp.scope.predicateRef &&
+    eligibilityStamp.ownerRevision === resolutionStamp.ownerRevision &&
+    DateTime.Equivalence(eligibilityStamp.observedAt, eligible.evaluatedAt) &&
+    DateTime.Equivalence(resolutionStamp.observedAt, market.evaluatedAt) &&
+    sameBoundary(eligibilityStamp.nextApplicabilityBoundary, eligibilityBoundary) &&
+    sameBoundary(resolutionStamp.nextApplicabilityBoundary, resolutionBoundary) &&
+    sameBoundary(eligibilityBoundary, resolutionBoundary)
+  );
+};
+
+const admitWithMaterialBasis = Effect.fn('GuestStorefrontDiscoveryContextRead.admitWithMaterialBasis')(
+  function* admitWithMaterialBasis(
+    input: GuestStorefrontDiscoveryContextRequest,
+    { scope }: GuestStorefrontDiscoveryContextRunContext,
+    sellerId: string,
+    selected: Option.Option.Value<ReturnType<typeof selectedGuestMarket>>,
+    storefront: Extract<Effect.Success<ReturnType<typeof readCurrentStorefront>>, { readonly kind: 'CURRENT' }>['fact'],
+    evaluatedAt: DateTime.Utc,
+    marketExpiry: DateTime.Utc | undefined,
+  ) {
+    if (!marketSnapshotsAgree(selected)) {
+      yield* logGuestFailure(scope, 'CccMarketSnapshotMismatch');
+      return unavailable();
+    }
+    const { eligible, languageTag, market, tuple } = selected;
+    const registryBoundary = storefront.nextApplicabilityBoundary ?? storefront.effectiveInterval.effectiveTo;
+    const registryExpiry = registryBoundary === undefined ? undefined : DateTime.makeUnsafe(registryBoundary);
+    const nextApplicabilityBoundary =
+      registryExpiry === undefined ? marketExpiry : earlierExpiry(registryExpiry, marketExpiry);
+    const basis = yield* assessLiveMaterialBasis(input, sellerId, selected, storefront, evaluatedAt, registryExpiry);
+    if (basis.outcome === 'UNAVAILABLE') {
+      yield* logGuestFailure(scope, 'CccMaterialBasisUnavailable');
+      return unavailable();
+    }
+    if (basis.outcome !== 'ELIGIBLE_PROJECTION_BASIS') {
+      return denied();
+    }
+    const answeredAt = yield* DateTime.now;
+    if (nextApplicabilityBoundary !== undefined && DateTime.Order(answeredAt, nextApplicabilityBoundary) >= 0) {
+      return denied();
+    }
+
+    const guestSubjectRef = yield* versionedDigest([
+      'commerce.customer-context.public-discovery-subject',
+      scope.tenantId,
+      input.storefrontAppId,
+      input.channel,
+      tuple.marketRef.resourceId,
+    ]);
+    const guestEvidenceId = yield* versionedDigest([
+      guestDiscoveryEvidenceType,
+      guestSubjectRef,
+      sellerId,
+      languageTag,
+      DateTime.formatIso(evaluatedAt),
+      nextApplicabilityBoundary === undefined ? null : DateTime.formatIso(nextApplicabilityBoundary),
+      storefront.ownerRevision,
+      market.completenessEvidence.ownerRevision,
+      eligible.completenessEvidence.ownerRevision,
+      tuple.associationRef.resourceId,
+      tuple.associationRevision,
+      tuple.marketDefinitionRevisionRef.resourceId,
+      market.bootstrapPolicyRevision ?? null,
+    ]);
+
+    const admitted = {
+      channel: basis.basis.tuple.channel,
+      evaluatedAt,
+      guestEvidence: {
+        evidenceRef: {
+          moduleId: guestDiscoveryOwner,
+          resourceId: guestEvidenceId,
+          resourceType: guestDiscoveryEvidenceType,
+          tenantId: scope.tenantId,
+        },
+        ownerModuleId: guestDiscoveryOwner,
+      },
+      languageTag,
+      marketId: tuple.marketRef.resourceId,
+      materialBasis: basis.basis,
+      sellingLegalEntityId: sellerId,
+      storefrontAppId: input.storefrontAppId,
+      subject: { kind: 'GUEST', subjectRef: guestSubjectRef },
+      tenantId: scope.tenantId,
+    } as const;
+    const admittedContext =
+      nextApplicabilityBoundary === undefined ? admitted : { ...admitted, nextApplicabilityBoundary };
+    return answer({ context: admittedContext, outcome: 'ADMITTED' });
+  },
+);
 
 export const runGuestStorefrontDiscoveryContext = Effect.fn('GuestStorefrontDiscoveryContextRead.run')(function* run(
   input: GuestStorefrontDiscoveryContextRequest,
@@ -298,8 +451,6 @@ export const runGuestStorefrontDiscoveryContext = Effect.fn('GuestStorefrontDisc
   if (Option.isNone(selected)) {
     return denied();
   }
-  const { eligibleOwnerRevision, languageTag, market, tuple } = selected.value;
-
   const checkedAt = yield* DateTime.now;
   const current = yield* readCurrentStorefront(input, context, checkedAt);
   if (current.kind !== 'CURRENT') {
@@ -312,61 +463,15 @@ export const runGuestStorefrontDiscoveryContext = Effect.fn('GuestStorefrontDisc
   if (current.fact.ownerRevision !== storefront.fact.ownerRevision) {
     return denied();
   }
-  const registryBoundary = storefront.fact.nextApplicabilityBoundary ?? storefront.fact.effectiveInterval.effectiveTo;
-  const registryExpiry = registryBoundary === undefined ? undefined : DateTime.makeUnsafe(registryBoundary);
-  const marketExpiry = result.nextApplicabilityBoundary;
-  const nextApplicabilityBoundary =
-    registryExpiry === undefined ? marketExpiry : earlierExpiry(registryExpiry, marketExpiry);
-  const answeredAt = yield* DateTime.now;
-  if (nextApplicabilityBoundary !== undefined && DateTime.Order(answeredAt, nextApplicabilityBoundary) >= 0) {
-    return denied();
-  }
-
-  const guestSubjectRef = yield* versionedDigest([
-    'commerce.customer-context.public-discovery-subject',
-    scope.tenantId,
-    input.storefrontAppId,
-    input.channel,
-    tuple.marketRef.resourceId,
-  ]);
-  const guestEvidenceId = yield* versionedDigest([
-    guestDiscoveryEvidenceType,
-    guestSubjectRef,
+  return yield* admitWithMaterialBasis(
+    input,
+    context,
     sellerId,
-    languageTag,
-    DateTime.formatIso(evaluatedAt),
-    nextApplicabilityBoundary === undefined ? null : DateTime.formatIso(nextApplicabilityBoundary),
-    current.fact.ownerRevision,
-    market.completenessEvidence.ownerRevision,
-    eligibleOwnerRevision,
-    tuple.associationRef.resourceId,
-    tuple.associationRevision,
-    tuple.marketDefinitionRevisionRef.resourceId,
-    market.bootstrapPolicyRevision ?? null,
-  ]);
-
-  const admitted = {
-    channel: input.channel,
+    selected.value,
+    storefront.fact,
     evaluatedAt,
-    guestEvidence: {
-      evidenceRef: {
-        moduleId: guestDiscoveryOwner,
-        resourceId: guestEvidenceId,
-        resourceType: guestDiscoveryEvidenceType,
-        tenantId: scope.tenantId,
-      },
-      ownerModuleId: guestDiscoveryOwner,
-    },
-    languageTag,
-    marketId: tuple.marketRef.resourceId,
-    sellingLegalEntityId: sellerId,
-    storefrontAppId: input.storefrontAppId,
-    subject: { kind: 'GUEST', subjectRef: guestSubjectRef },
-    tenantId: scope.tenantId,
-  } as const;
-  const admittedContext =
-    nextApplicabilityBoundary === undefined ? admitted : { ...admitted, nextApplicabilityBoundary };
-  return answer({ context: admittedContext, outcome: 'ADMITTED' });
+    result.nextApplicabilityBoundary,
+  );
 });
 
 const guestStorefrontDiscoveryContextEntrypoint = defineTenantModuleEntrypoint({

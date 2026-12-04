@@ -1,0 +1,127 @@
+import { and, eq } from 'drizzle-orm';
+import { DateTime, Effect, Option } from 'effect';
+import { searchIndexEntries, searchProjectionInvalidations } from '../../db/schema.ts';
+import type { CoreTransaction } from '../../db/types.ts';
+import { coreSearchStructuredUnitColumns } from '../persistence.ts';
+import type { CoreSearchCatchUpPersistence } from '../persistence.ts';
+import { coreSearchGenerationDigest, validateCoreSearchStructuredDocument } from '../projection.ts';
+import type { CoreSearchResourceRef } from '../projection.ts';
+import { coreSearchStableDigest } from '../structured/contracts.ts';
+import { removeStructuredEntry, validateStructuredPageBudget } from '../structured/persistence.ts';
+import { CORE_SEARCH_MAX_COVERED_CHANGE_KEYS } from './contracts.ts';
+import type { CoreSearchStagingPatch } from './contracts.ts';
+import { catchUpPatchReceiptStatement, catchUpStagingProgressStatement } from './sql.ts';
+
+const OBJECTS = 'objects';
+
+export const patchStagedGenerationTransaction = (persistence: CoreSearchCatchUpPersistence) =>
+  Effect.fn('CoreSearchCatchUp.patchStagedGenerationTransaction')(function* patchStagedGeneration(
+    transaction: CoreTransaction,
+    patch: CoreSearchStagingPatch,
+  ) {
+    const { changeKey, deletes, documents, generationKey, moduleId, projection, resourceType, tenantId } = patch;
+    const { invalid, unavailable } = persistence;
+    const unmatched = () => invalid('Core Search patch requires the matching inactive generation');
+    yield* persistence.installTenantScope(transaction, tenantId);
+    yield* persistence.lockProjectionUnit(transaction, tenantId, moduleId, resourceType, projection);
+    const current = yield* persistence.currentRebuild(transaction, patch);
+    if (
+      Option.isNone(current) ||
+      current.value.activeGenerationKey === generationKey ||
+      current.value.stagingJson === null
+    ) {
+      return yield* unmatched();
+    }
+    const active = current.value;
+    const stage = yield* persistence.decodeStage(active.stagingJson);
+    if (stage.generationKey !== generationKey) {
+      return yield* unmatched();
+    }
+    const fingerprint = coreSearchStableDigest({ deletes, documents });
+    const receipts = stage.patchReceipts ?? [];
+    const prior = receipts.find((receipt) => receipt.changeKey === changeKey);
+    if (prior !== undefined) {
+      return prior.fingerprint === fingerprint
+        ? persistence.generationProgress(stage, BigInt(stage.expectedActiveRevision), 'staging')
+        : yield* invalid('Core Search patch change key was reused with a different payload');
+    }
+    if (receipts.length >= CORE_SEARCH_MAX_COVERED_CHANGE_KEYS) {
+      return yield* invalid('Core Search staging patch receipt limit reached');
+    }
+    const [ledger] = yield* transaction
+      .select({ revision: searchProjectionInvalidations.revision })
+      .from(searchProjectionInvalidations)
+      .where(and(persistence.invalidationPredicate(patch), eq(searchProjectionInvalidations.changeKey, changeKey)))
+      .pipe(Effect.mapError(unavailable));
+    if (ledger === undefined || ledger.revision <= BigInt(stage.expectedInvalidationRevision)) {
+      return yield* invalid('Core Search patch requires an intervening invalidation');
+    }
+    if (receipts.some((receipt) => BigInt(receipt.revision) >= ledger.revision)) {
+      return yield* invalid('Core Search staging patch is older than a stored patch');
+    }
+    if (
+      receipts.length === 0 &&
+      stage.expectedDocumentCount !== undefined &&
+      stage.documentCount !== stage.expectedDocumentCount
+    ) {
+      return yield* invalid('Core Search patch requires complete staged pages');
+    }
+    const binding = yield* Effect.fromResult(persistence.bindingOf(patch));
+    const scope = yield* persistence.readPinnedStructuredScope(
+      transaction,
+      coreSearchStructuredUnitColumns(patch),
+      generationKey,
+      binding,
+    );
+    yield* persistence.requireSlicePin(binding, stage.lexicalScope);
+    yield* Effect.forEach(
+      documents,
+      (document) => Effect.fromResult(validateCoreSearchStructuredDocument(document, binding)),
+      { concurrency: 1, discard: true },
+    );
+    if (Option.isSome(scope)) {
+      yield* Effect.fromResult(validateStructuredPageBudget(documents));
+    }
+    const location = persistence.projectionLocation(projection, generationKey);
+    const remove = Effect.fn('CoreSearchCatchUp.removeStagedDocument')(function* removeStagedDocument(
+      ref: CoreSearchResourceRef,
+    ) {
+      const row = yield* persistence.currentRow(transaction, ref, location);
+      if (Option.isSome(row)) {
+        const id = row.value.searchIndexEntryId;
+        if (Option.isSome(scope)) {
+          yield* removeStructuredEntry(transaction, scope.value, id);
+        }
+        yield* transaction
+          .delete(searchIndexEntries)
+          .where(eq(searchIndexEntries.searchIndexEntryId, id))
+          .pipe(Effect.mapError(unavailable));
+      }
+    });
+    yield* Effect.forEach([...deletes, ...documents.map(({ ref }) => ref)], remove, { concurrency: 1, discard: true });
+    const pinned =
+      binding === undefined || Option.isNone(scope) ? Option.none() : Option.some({ binding, scope: scope.value });
+    const updatedAt = DateTime.toDateUtc(yield* DateTime.now);
+    yield* Effect.forEach(
+      documents,
+      (document) =>
+        persistence.persistMutation(transaction, { document, kind: 'upsert', projection }, updatedAt, location, pinned),
+      { concurrency: 1, discard: true },
+    );
+    const documentCount = yield* persistence.generationDocumentCount(transaction, patch, generationKey);
+    const progress = { digest: coreSearchGenerationDigest(stage.digest, fingerprint), documentCount };
+    const receipt = { changeKey, fingerprint, revision: ledger.revision.toString() };
+    const received = yield* transaction
+      .execute(catchUpPatchReceiptStatement(patch, receipt), OBJECTS)
+      .pipe(Effect.mapError(unavailable));
+    if (received.length !== 1) {
+      return yield* unavailable();
+    }
+    const written = yield* transaction
+      .execute(catchUpStagingProgressStatement(patch, progress), OBJECTS)
+      .pipe(Effect.mapError(unavailable));
+    if (written.length !== 1) {
+      return yield* unavailable();
+    }
+    return persistence.generationProgress({ ...stage, ...progress }, BigInt(stage.expectedActiveRevision), 'staging');
+  });

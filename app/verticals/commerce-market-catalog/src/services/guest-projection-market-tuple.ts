@@ -1,125 +1,21 @@
-import { OwnerVerifiableSetCompletenessEvidenceSchema } from '@app/shared-contracts';
-import { DateTime, Schema } from 'effect';
+import { DateTime } from 'effect';
 
-import {
-  MarketLifecycleSchema,
-  SellingLegalEntityRefSchema,
-  StorefrontRefSchema,
-} from '../../shared/market-contracts.ts';
-import type { EligibleMarketTuple } from '../../shared/market-contracts.ts';
+import { guestMarketChannel, matchesGuestMarketPredicate } from '../../shared/apis/eligible-market-tuples.ts';
 import type { EligibleMarketTuplesRequest } from '../../shared/apis/eligible-market-tuples.ts';
-import { MarketRefSchema } from '../../shared/resources/market.ts';
-import { MarketDefinitionRevisionRefSchema } from '../../shared/resources/market-definition-revision.ts';
-import { StorefrontAssociationRefSchema } from '../../shared/resources/storefront-association.ts';
+import type {
+  GuestProjectionMarketTupleIneligibility,
+  GuestProjectionMarketTupleOutcome,
+  GuestProjectionMarketTupleRequest,
+  GuestProjectionMarketTupleUnavailability,
+} from '../../shared/apis/guest-projection-market-tuple.ts';
+import type { EligibleMarketTuple } from '../../shared/market-contracts.ts';
 import { resolveCommerceMarket } from '../domain/market-resolution.ts';
 import type { MarketEligibilitySnapshot } from '../domain/market-resolution.ts';
 
-const guestProjectionChannel = 'B2C';
 const currentOutcome = 'GUEST_PROJECTION_MARKET_TUPLE_CURRENT';
 const notEligibleOutcome = 'GUEST_PROJECTION_MARKET_TUPLE_NOT_ELIGIBLE';
 const unavailableOutcome = 'GUEST_PROJECTION_MARKET_TUPLE_UNAVAILABLE';
-const noSubjectMaterial = 'none';
 const liveResolvedOutcome = 'MARKET_RESOLVED';
-
-/** The shape of one owner-stored Market locale, so a tuple can never name a tag the owner could not hold. */
-const languageTag = Schema.String.check(
-  Schema.isMinLength(2),
-  Schema.isMaxLength(35),
-  Schema.isPattern(/^[a-z]{2,3}(?:-[A-Z][A-Za-z0-9]{1,7})*$/u),
-);
-const positiveRevision = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
-
-/**
- * One explicit B2C Guest projection tuple. Nothing in it is optional: the build never asks for a default.
- * It carries no instant: the instant belongs to the owner snapshot the tuple is resolved over.
- */
-export const GuestProjectionMarketTupleRequestSchema = Schema.Struct({
-  languageTag,
-  marketRef: MarketRefSchema,
-  sellingLegalEntityRef: SellingLegalEntityRefSchema,
-  storefrontRef: StorefrontRefSchema,
-}).check(
-  Schema.makeFilter(({ marketRef, sellingLegalEntityRef, storefrontRef }) =>
-    marketRef.tenantId === storefrontRef.tenantId && sellingLegalEntityRef.tenantId === storefrontRef.tenantId
-      ? undefined
-      : 'Guest projection tuple references must belong to the Storefront Tenant',
-  ),
-);
-export type GuestProjectionMarketTupleRequest = typeof GuestProjectionMarketTupleRequestSchema.Type;
-
-/** The material tuple with the exact owner revisions it was established from. */
-export const GuestProjectionMarketTupleSchema = Schema.Struct({
-  associationRef: StorefrontAssociationRefSchema,
-  associationRevision: positiveRevision,
-  channel: Schema.Literal(guestProjectionChannel),
-  languageTag,
-  marketDefinitionRevisionRef: MarketDefinitionRevisionRefSchema,
-  marketRef: MarketRefSchema,
-  sellingLegalEntityRef: SellingLegalEntityRefSchema,
-  storefrontRef: StorefrontRefSchema,
-}).check(
-  Schema.makeFilter(
-    ({ associationRef, marketDefinitionRevisionRef, marketRef, sellingLegalEntityRef, storefrontRef }) => {
-      const { tenantId } = storefrontRef;
-      return associationRef.tenantId === tenantId &&
-        marketDefinitionRevisionRef.tenantId === tenantId &&
-        marketRef.tenantId === tenantId &&
-        sellingLegalEntityRef.tenantId === tenantId
-        ? undefined
-        : 'Guest projection tuple association, revision, Market, and seller must belong to the Storefront Tenant';
-    },
-  ),
-);
-export type GuestProjectionMarketTuple = typeof GuestProjectionMarketTupleSchema.Type;
-
-/**
- * Why the owner says the tuple is not eligible. A Market that belongs to another seller, or is associated only
- * for another Channel, is deliberately indistinguishable from one that is not associated at all. Ambiguous
- * means the seller's Current B2C associations are not materially distinct, on the requested Market or on any
- * other one: the live Guest admission refuses that whole set, so the build certifies nothing from it.
- */
-export const GuestProjectionMarketTupleIneligibilitySchema = Schema.Literals([
-  'ASSOCIATION_AMBIGUOUS',
-  'ASSOCIATION_MISSING',
-  'LOCALE_NOT_SUPPORTED',
-  'MARKET_RETIRED',
-  'MARKET_SUSPENDED',
-]);
-export type GuestProjectionMarketTupleIneligibility = typeof GuestProjectionMarketTupleIneligibilitySchema.Type;
-
-/** Why the owner evidence at hand proves nothing about the requested tuple. Both are worth a fresh read. */
-export const GuestProjectionMarketTupleUnavailabilitySchema = Schema.Literals([
-  'OWNER_INSTANT_NOT_COVERED',
-  'SNAPSHOT_NOT_FOR_REQUEST',
-]);
-export type GuestProjectionMarketTupleUnavailability = typeof GuestProjectionMarketTupleUnavailabilitySchema.Type;
-
-const snapshotStamp = {
-  completenessEvidence: OwnerVerifiableSetCompletenessEvidenceSchema,
-  effectiveAt: Schema.DateTimeUtcFromString,
-  evaluatedAt: Schema.DateTimeUtcFromString,
-  nextApplicabilityBoundary: Schema.optionalKey(Schema.DateTimeUtcFromString),
-};
-
-export const GuestProjectionMarketTupleOutcomeSchema = Schema.Union([
-  Schema.Struct({
-    ...snapshotStamp,
-    outcome: Schema.Literal(currentOutcome),
-    tuple: GuestProjectionMarketTupleSchema,
-  }),
-  Schema.Struct({
-    ...snapshotStamp,
-    cause: GuestProjectionMarketTupleIneligibilitySchema,
-    marketLifecycle: Schema.optionalKey(MarketLifecycleSchema),
-    outcome: Schema.Literal(notEligibleOutcome),
-  }),
-  Schema.Struct({
-    outcome: Schema.Literal(unavailableOutcome),
-    reason: GuestProjectionMarketTupleUnavailabilitySchema,
-    retryable: Schema.Literal(true),
-  }),
-]);
-export type GuestProjectionMarketTupleOutcome = typeof GuestProjectionMarketTupleOutcomeSchema.Type;
 
 const databaseStatement = 'DATABASE_STATEMENT';
 
@@ -157,37 +53,14 @@ export const guestProjectionMarketSnapshotRequest = (
   { sellingLegalEntityRef, storefrontRef }: GuestProjectionMarketTupleRequest,
   ownerInstant: DateTime.Utc,
 ): EligibleMarketTuplesRequest => ({
-  channel: guestProjectionChannel,
+  channel: guestMarketChannel,
   effectiveAt: ownerInstant,
   sellingLegalEntityRestriction: sellingLegalEntityRef,
   storefrontRef,
 });
-/**
- * The predicate reference the owner stamps on a snapshot that answers exactly this request: Tenant, Storefront,
- * B2C, the instant, the seller restriction, and no purchasing subject of any kind.
- */
-const guestPredicateRef = (request: GuestProjectionMarketTupleRequest, ownerInstant: DateTime.Utc): string =>
-  [
-    'market-eligibility:v1',
-    request.storefrontRef.tenantId,
-    request.storefrontRef.appId,
-    guestProjectionChannel,
-    DateTime.formatIso(ownerInstant),
-    request.sellingLegalEntityRef.resourceId,
-    'guest-or-unrestricted',
-    noSubjectMaterial,
-    noSubjectMaterial,
-  ].join(':');
-
-/** Whether the owner attests that this snapshot answers the request's own Guest predicate, and nothing else. */
-const answersRequest = (request: GuestProjectionMarketTupleRequest, snapshot: MarketEligibilitySnapshot): boolean => {
-  const { scope } = snapshot.completenessEvidence;
-  return (
-    snapshot.subjectRestrictionStatus !== 'DENIED' &&
-    scope.kind === 'EXACT_PREDICATE' &&
-    scope.predicateRef === guestPredicateRef(request, snapshot.effectiveAt)
-  );
-};
+const answersRequest = (request: GuestProjectionMarketTupleRequest, snapshot: MarketEligibilitySnapshot): boolean =>
+  snapshot.subjectRestrictionStatus !== 'DENIED' &&
+  matchesGuestMarketPredicate(snapshot.completenessEvidence, { ...request, effectiveAt: snapshot.effectiveAt });
 
 /**
  * The atomic adapter selects and observes facts in one database statement at T. Equal decoded timestamps
@@ -245,7 +118,7 @@ const current = (
   tuple: {
     associationRef: tuple.associationRef,
     associationRevision: tuple.associationRevision,
-    channel: guestProjectionChannel,
+    channel: guestMarketChannel,
     languageTag: request.languageTag,
     marketDefinitionRevisionRef: tuple.marketDefinitionRevisionRef,
     marketRef: tuple.marketRef,
@@ -282,7 +155,7 @@ const refused = (
 ): GuestProjectionMarketTupleOutcome => {
   const requested = snapshot.facts.filter(
     ({ tuple }) =>
-      tuple.channel === guestProjectionChannel &&
+      tuple.channel === guestMarketChannel &&
       sameRef(tuple.marketRef, request.marketRef) &&
       sameRef(tuple.sellingLegalEntityRef, request.sellingLegalEntityRef),
   );

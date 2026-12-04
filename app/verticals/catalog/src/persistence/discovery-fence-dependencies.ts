@@ -174,12 +174,14 @@ export const CATALOG_DISCOVERY_FENCE_DEPENDENCIES: readonly CatalogDiscoveryFenc
   shared(FAMILY.productType, 'product_type_revision_attributes'),
   shared(FAMILY.productType, 'product_type_revisions', { boundaryColumns: [EFFECTIVE_AT] }),
   sharedHead(FAMILY.productType, 'product_types'),
+  shared(FAMILY.packageOptionRole, 'product_units', { guardColumns: ['unit_id', LIFECYCLE_STATE] }),
   byProduct(FAMILY.variantAxes, 'product_variant_axes'),
   // The event selects the current allowance set; an emptied set writes no value row at all.
   byProduct(FAMILY.variantAxisAllowances, 'product_variant_axis_allowance_events'),
   byProduct(FAMILY.variantAxisAllowances, 'product_variant_axis_allowed_values'),
   // The event carries the axis revision; an axis-free declaration writes no axis row at all.
   byProduct(FAMILY.variantAxes, 'product_variant_axis_events'),
+  byProduct(FAMILY.variantLifecycle, 'product_variant_revisions'),
   headByProduct(FAMILY.variantLifecycle, 'product_variants'),
   dependency(
     FAMILY.product,

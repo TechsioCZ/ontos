@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'effect-rstest';
 import { Result, Schema } from 'effect';
 
-import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
 import {
   BusinessDefaultsSchema,
   ConfigurationScopeSchema,
+  ConfigurationTargetSchema,
   FacetSelectionSchema,
   FacetSelectionsSchema,
   FieldKeySchema,
@@ -17,9 +17,10 @@ import {
   SearchOptionsSchema,
   facetSelectionKeyText,
   fieldKeyText,
-  lexicalTierOrder,
   optionsLayerKey,
-} from '../../src/configuration/policy/schema.ts';
+} from '../../shared/configuration/policy.ts';
+import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
+import { lexicalTierOrder } from '../../src/configuration/policy/schema.ts';
 
 const strict = { onExcessProperty: 'error' } as const;
 const tenantId = '11111111-1111-4111-8111-111111111111';
@@ -56,6 +57,7 @@ const attributeFacetOf = (definitionRef: DefinitionSpelling, enabled: boolean, o
 const ok = (result: Result.Result<unknown, unknown>): boolean => Result.isSuccess(result);
 const decodeBusinessDefaults = Schema.decodeUnknownResult(BusinessDefaultsSchema, strict);
 const decodeConfigurationScope = Schema.decodeUnknownResult(ConfigurationScopeSchema, strict);
+const decodeConfigurationTarget = Schema.decodeUnknownResult(ConfigurationTargetSchema, strict);
 const decodeFacetSelection = Schema.decodeUnknownResult(FacetSelectionSchema, strict);
 const decodeFacetSelections = Schema.decodeUnknownResult(FacetSelectionsSchema, strict);
 const decodeFieldKey = Schema.decodeUnknownResult(FieldKeySchema, strict);
@@ -77,6 +79,11 @@ const enabledFacets = (selections: typeof options.facetSelections): readonly str
   selections.flatMap(({ enabled, key }) => (enabled ? [key.kind] : [])).toSorted();
 
 describe('Commerce Search business defaults v1', () => {
+  it('rejects a defaults pin that PostgreSQL cannot store', () => {
+    expect(ok(decodeBusinessDefaults({ ...discoveryDefaultsV1, version: 'v1\u0000' }))).toBe(false);
+    expect(ok(decodeBusinessDefaults({ ...discoveryDefaultsV1, version: 'v1\uD800' }))).toBe(false);
+  });
+
   it('is a complete, valid option set pinned to its own version', () => {
     expect(ok(decodeBusinessDefaults(discoveryDefaultsV1))).toBe(true);
     expect(discoveryDefaultsV1.version).toBe(BUSINESS_DEFAULTS_VERSION);
@@ -487,6 +494,21 @@ describe('Commerce Search option layers', () => {
     expect(ok(decodeOptionsSection(localeLayer('CS')))).toBe(false);
     expect(ok(decodeOptionsSection(localeLayer('cs-cz')))).toBe(false);
     expect(ok(decodeOptionsSection(localeLayer('not a tag')))).toBe(false);
+  });
+
+  it('admits only strict Tenant and named Storefront configuration targets', () => {
+    const tenant = { kind: 'TENANT' };
+    const storefront = { kind: 'STOREFRONT', storefrontAppId };
+
+    expect(ok(decodeConfigurationTarget(tenant))).toBe(true);
+    expect(ok(decodeConfigurationTarget(storefront))).toBe(true);
+    expect(ok(decodeConfigurationTarget({ kind: 'STOREFRONT' }))).toBe(false);
+    expect(ok(decodeConfigurationTarget({ ...tenant, storefrontAppId }))).toBe(false);
+    expect(ok(decodeConfigurationTarget({ ...storefront, languageTag: 'cs' }))).toBe(false);
+    expect(ok(decodeConfigurationTarget({ kind: 'TENANT_LOCALE', languageTag: 'cs' }))).toBe(false);
+    expect(ok(decodeConfigurationTarget({ ...storefront, kind: 'STOREFRONT_LOCALE', languageTag: 'cs' }))).toBe(false);
+    expect(ok(decodeConfigurationTarget({ ...tenant, sellerId: tenantId }))).toBe(false);
+    expect(ok(decodeConfigurationTarget({ ...storefront, tenantId }))).toBe(false);
   });
 
   it('addresses a configuration by Tenant, Storefront and language only', () => {

@@ -14,6 +14,7 @@
     "./contracts/identity": "./shared/domain/identity.ts",
     "./contracts/infrastructure-health": "./shared/infrastructure-health.ts",
     "./contracts/owner-evidence": "./shared/domain/owner-evidence.ts",
+    "./contracts/storefront-search": "./shared/storefront-search-contracts.ts",
     "./module": "./src/module.ts",
     "./outbox/commerce-search-product-title-projection-rebuild-requested-v1": "./shared/outbox/commerce-search-product-title-projection-rebuild-requested-v1.ts",
     "./outbox-worker-host": "./src/worker-host/entry.ts"
@@ -30,6 +31,7 @@
     "db:verify": "node scripts/verify-db-schema.mts",
     "dev": "node ../../scripts/prepare-dev-module-contract.mts commerce-search && ultramodern dev",
     "serve": "ultramodern serve",
+    "test:integration": "rstest --project integration",
     "test:unit": "rstest --project unit",
     "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json",
     "worker:start": "node --experimental-strip-types ./src/worker-host/main.ts"

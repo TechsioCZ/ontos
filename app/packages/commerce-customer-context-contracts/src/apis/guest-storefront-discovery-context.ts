@@ -3,6 +3,7 @@ import { moduleOperation } from '@app/core-runtime/sdk';
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
+import { GuestMaterialBasisSchema } from '../domain/guest-projection-basis.ts';
 
 export const guestDiscoveryOwner = 'commerce.customer-context';
 export const guestDiscoveryEvidenceType = 'commerce.customer-context.guest-storefront-discovery-admission';
@@ -68,6 +69,7 @@ export const GuestStorefrontDiscoveryContextSchema = Schema.Struct({
   guestEvidence: GuestStorefrontDiscoveryEvidenceSchema,
   languageTag,
   marketId,
+  materialBasis: Schema.optionalKey(GuestMaterialBasisSchema),
   nextApplicabilityBoundary: Schema.optionalKey(Schema.DateTimeUtcFromString),
   sellingLegalEntityId,
   storefrontAppId,

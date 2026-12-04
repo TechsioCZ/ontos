@@ -1,0 +1,777 @@
+import { PgDialect } from 'drizzle-orm/pg-core';
+import { DateTime, Effect, Schema } from 'effect';
+import { expect, it, rs } from 'effect-rstest';
+
+import {
+  assembleCatalogSearchValues,
+  catalogSearchValueStatements,
+  CatalogSearchValueFactsUnavailable,
+} from '../../src/persistence/catalog-search-value-facts.ts';
+import type { CatalogSearchValueRows } from '../../src/persistence/catalog-search-value-facts.ts';
+import { readDiscoveryPublicProfile } from '../../src/persistence/discovery-field-authority.ts';
+
+const tenantId = 'c0a80101-0000-4000-8000-000000000001';
+const productId = 'c0a80101-0000-4000-8000-000000000002';
+const attributeDefinitionId = 'c0a80101-0000-4000-8000-000000000003';
+const typeId = 'c0a80101-0000-4000-8000-000000000004';
+const firstVariant = 'c0a80101-0000-4000-8000-000000000005';
+const secondVariant = 'c0a80101-0000-4000-8000-000000000006';
+const effectiveFrom = '2026-12-01T00:00:00.000Z';
+const asOf = DateTime.makeUnsafe('2026-12-02T00:00:00.000Z');
+const page = { asOf, locale: 'cs', productIds: [productId], tenantId };
+const rule = {
+  allowsNone: 0,
+  allowsNotApplicable: 0,
+  allowsUnknown: 1,
+  applicabilityRemoved: false,
+  applicabilityVerified: true,
+  attributeDefinitionId,
+  canonicalUnit: 'cm',
+  controlledKind: null,
+  decimalPlaces: 2,
+  definitionEligible: true,
+  definitionRevision: 1,
+  effectiveFrom,
+  levels: ['PRODUCT', 'VARIANT'],
+  maximumValue: '1000',
+  meaning: 'Width across the longest face',
+  measuredQuantity: 'length',
+  minimumValue: '0',
+  multiplicity: 'SINGLE',
+  name: 'Width',
+  productId,
+  productRule: 'OPTIONAL',
+  tenantId,
+  typeEligible: true,
+  typeId,
+  typeRevision: 1,
+  typeRevisionId: 'c0a80101-0000-4000-8000-000000000007',
+  valueKind: 'MEASUREMENT',
+  variantRule: 'OPTIONAL',
+  verifiedDefinitionRevision: 1,
+};
+const specialValue = { kind: 'SPECIAL', state: 'UNKNOWN' };
+const snapshot = {
+  attributeDefinitionRevision: 1,
+  classification: null,
+  productTypeId: typeId,
+  productTypeRevision: 1,
+  sourceProductValueRevision: null,
+  values: [specialValue],
+};
+const productSet: CatalogSearchValueRows['sets'][number] = {
+  amount: null,
+  attributeDefinitionId,
+  controlledEligible: null,
+  controlledId: null,
+  controlledKind: null,
+  controlledRevision: null,
+  kind: specialValue.kind,
+  ordinal: 0,
+  productId,
+  revision: 1,
+  revisionState: 'SET',
+  setId: 'c0a80101-0000-4000-8000-000000000008',
+  snapshot,
+  snapshotAmount: null,
+  special: specialValue.state,
+  state: 'SET',
+  tenantId,
+  text: null,
+  unit: null,
+  variantId: null,
+};
+const classification = {
+  evidenceRefs: ['catalog-review-1'],
+  kind: 'NON_MATERIAL',
+  reason: 'Correct the recorded Variant width',
+};
+const removal = {
+  ...productSet,
+  kind: null,
+  ordinal: null,
+  revision: 2,
+  revisionState: 'REMOVED',
+  setId: 'c0a80101-0000-4000-8000-000000000009',
+  snapshot: { ...snapshot, classification, sourceProductValueRevision: 1, values: [] },
+  special: null,
+  state: 'REMOVED',
+  variantId: firstVariant,
+};
+const rows: CatalogSearchValueRows = {
+  rules: [rule],
+  sets: [productSet, removal],
+  units: [],
+  variants: [firstVariant, secondVariant].map((variantId) => ({ productId, tenantId, variantId })),
+};
+const grant = {
+  effectiveFrom: DateTime.makeUnsafe(effectiveFrom),
+  grantId: 'c0a80101-0000-4000-8000-00000000000a',
+  revision: 1,
+  state: 'GRANTED',
+  target: {
+    attributeDefinitionId,
+    field: 'ATTRIBUTE_VALUE',
+    resourceId: productId,
+    resourceType: 'commerce.catalog.product',
+    scope: 'B2C_GUEST_DISCOVERY',
+    tenantId,
+  },
+  use: 'FACET',
+} as const;
+const variantGrant = (variantId: string, state: 'GRANTED' | 'REVOKED' = 'GRANTED') =>
+  ({
+    ...grant,
+    grantId: variantId,
+    state,
+    target: {
+      ...grant.target,
+      memberVariantId: variantId,
+      resourceId: variantId,
+      resourceType: 'commerce.catalog.variant',
+    },
+  }) as const;
+const pin = { publicProfile: '1', tenantId };
+const profile = readDiscoveryPublicProfile(
+  { grants: [grant, variantGrant(firstVariant), variantGrant(secondVariant)], labels: [], tenantId },
+  pin,
+  asOf,
+);
+
+it.effect('inherits a Product special state on each Variant, including after override removal', () =>
+  Effect.gen(function* inheritedValues() {
+    const authority = yield* profile;
+    const facts = yield* assembleCatalogSearchValues(page, rows, authority);
+    expect(facts.productValues.get(productId)).toMatchObject([
+      { sourceLevel: 'PRODUCT', sourceRevision: 1, uses: ['FACET'], value: specialValue },
+    ]);
+    expect(facts.variantValues.get(firstVariant)).toEqual(facts.productValues.get(productId));
+    expect(facts.variantValues.get(secondVariant)).toEqual(facts.productValues.get(productId));
+    const absent = yield* assembleCatalogSearchValues(page, { ...rows, sets: [removal] }, authority);
+    expect(absent.productValues.size).toBe(0);
+    expect(absent.variantValues.size).toBe(0);
+  }),
+);
+
+const unit = {
+  attributeDefinitionId,
+  dimension: 'length',
+  effectiveFrom,
+  effectiveTo: null,
+  eligible: true,
+  evidenceRefs: [],
+  meaning: 'Centimetre',
+  productId,
+  revision: 1,
+  tenantId,
+  unitId: 'c0a80101-0000-4000-8000-00000000000b',
+  unitRevision: 2,
+  unitSymbol: 'cm',
+  verifiedBindingRevision: 1,
+};
+
+it.effect('does not publish ungranted definitions or infer units from the stored symbol', () =>
+  Effect.gen(function* missingAuthority() {
+    const withoutGrant = yield* readDiscoveryPublicProfile({ grants: [], labels: [], tenantId }, pin, asOf);
+    const denied = yield* assembleCatalogSearchValues(page, rows, withoutGrant);
+    expect(denied.productValues.size).toBe(0);
+    expect(denied.variantValues.size).toBe(0);
+    const value = { amount: 12.5, kind: 'MEASUREMENT', unit: 'cm' };
+    const measured = {
+      ...productSet,
+      amount: '12.50',
+      kind: value.kind,
+      snapshot: { ...snapshot, values: [value] },
+      snapshotAmount: String(value.amount),
+      special: null,
+      unit: value.unit,
+    };
+    const authority = yield* profile;
+    const unbound = yield* assembleCatalogSearchValues(page, { ...rows, sets: [measured] }, authority);
+    expect(unbound.productValues.size).toBe(0);
+    expect(unbound.variantValues.size).toBe(0);
+    const measure = (minimumValue: string | null, maximumValue: string | null) =>
+      assembleCatalogSearchValues(
+        page,
+        {
+          ...rows,
+          rules: [{ ...rule, maximumValue, minimumValue }],
+          sets: [measured],
+          units: [unit],
+        },
+        authority,
+      );
+    const bounds = [
+      [null, '13'],
+      ['12', null],
+      [null, null],
+    ] as const;
+    yield* Effect.forEach(
+      bounds,
+      ([lower, upper]) =>
+        measure(lower, upper).pipe(
+          Effect.tap((bound) =>
+            Effect.sync(() => {
+              expect(bound.productValues.get(productId)).toMatchObject([
+                { value: { amount: '12.50', kind: 'MEASUREMENT', unit: { revision: 2 } } },
+              ]);
+            }),
+          ),
+        ),
+      { concurrency: 1 },
+    );
+    const invalid = yield* measure(null, '12');
+    expect(invalid.productValues.size).toBe(0);
+    expect(invalid.variantValues.size).toBe(0);
+  }),
+);
+
+it('uses the same bounded statements and parameter counts for empty, single and multi-Product pages', () => {
+  const dialect = new PgDialect();
+  const render = (productIds: readonly string[]) =>
+    Object.values(catalogSearchValueStatements({ ...page, productIds })).map((query) => dialect.sqlToQuery(query));
+  const single = render([productId]);
+  expect(single.every(({ sql }) => /unnest[\s\S]*cross join lateral[\s\S]*limit/iu.test(sql))).toBe(true);
+  const statements = catalogSearchValueStatements(page);
+  const rulesSql = dialect.sqlToQuery(statements.rules).sql;
+  expect(rulesSql).toContain('dr.revision as "verifiedDefinitionRevision"');
+  expect(rulesSql.replaceAll(/\s+/gu, ' ')).toContain(
+    `left join "catalog"."attribute_definition_revisions" dr on (dr.tenant_id, dr.attribute_definition_id, dr.revision) =
+      (d.tenant_id, d.attribute_definition_id, d.current_revision)
+      and (to_jsonb(dr) - array['attribute_definition_revision_id','revision','reason','effective_at','evidence_refs',
+        'action_invocation_id','acting_principal_id','recorded_at']) =
+      (to_jsonb(d) - array['current_revision','created_by_action_invocation_id','created_by_principal_id','created_at','updated_at'])
+      left join`.replaceAll(/\s+/gu, ' '),
+  );
+  expect(rulesSql).toMatch(/t\.effective_at <= \$\d+::timestamptz as "typeEligible"/u);
+  expect(rulesSql).toContain('pa.product_type_id as "typeId"');
+  const unitsSql = dialect.sqlToQuery(statements.units).sql;
+  expect(unitsSql).toMatch(/left join "catalog"\."discovery_unit_binding_revisions"/u);
+  expect(unitsSql).toContain("to_char((u.effective_to + interval '999 microseconds') at time zone 'UTC',");
+  expect(unitsSql).toMatch(/u\.effective_to is null or \$\d+::timestamptz < u\.effective_to/u);
+  expect(unitsSql).toContain('i.unit = b.unit_symbol');
+  expect(unitsSql).toContain('p.attribute_definition_id = b.attribute_definition_id');
+  const { params: setsParams, sql: setsSql } = dialect.sqlToQuery(statements.sets);
+  expect(setsSql).toMatch(/case when i\.ordinal = 0 or i\.ordinal is null then r\.value_snapshot end/u);
+  expect(setsSql).toContain("(r.value_snapshot -> 'values' -> i.ordinal -> 'amount')::text");
+  const normalizedSets = setsSql.replaceAll(/\s+/gu, ' ');
+  expect(normalizedSets).toContain(
+    'on (cr.tenant_id, cr.attribute_definition_id, cr.controlled_attribute_value_id, cr.revision, cr.specialization, cr.lifecycle_state) = ' +
+      '(c.tenant_id, c.attribute_definition_id, c.controlled_attribute_value_id, c.current_revision, c.specialization, c.lifecycle_state) ' +
+      'and cr.name = c.name and cr.meaning = c.meaning',
+  );
+  const controlled =
+    /cr\.effective_at <= \$(?<instant>\d+)::timestamptz and cr\.lifecycle_state in \(\$(?<active>\d+), \$(?<retired>\d+)\) as "controlledEligible"/u.exec(
+      normalizedSets,
+    );
+  expect(controlled?.slice(1).map((position) => setsParams[Number(position) - 1])).toEqual([
+    DateTime.formatIso(asOf),
+    'ACTIVE',
+    'RETIRED',
+  ]);
+  const admission =
+    /p\.variant_id is null or exists \(select 1 from "catalog"\."product_variants" v where \(v\.tenant_id, v\.product_id, v\.variant_id\) = \(p\.tenant_id, p\.product_id, p\.variant_id\) and v\.lifecycle_state = \$(?<state>\d+)\)\) limit \$(?<bound>\d+)/u.exec(
+      normalizedSets,
+    );
+  expect(admission?.slice(1).map((position) => setsParams[Number(position) - 1])).toEqual(['ACTIVE', 4097]);
+  expect(render([]).map(({ params, sql }) => [sql, params.length])).toEqual(
+    single.map(({ params, sql }) => [sql, params.length]),
+  );
+  expect(render([productId, typeId, firstVariant]).map(({ params, sql }) => [sql, params.length])).toEqual(
+    single.map(({ params, sql }) => [sql, params.length]),
+  );
+});
+
+const overrideValue = { kind: 'SPECIAL', state: 'NONE' };
+const overrideRule = { ...rule, allowsNone: 1 };
+const override = {
+  ...productSet,
+  revision: 3,
+  setId: removal.setId,
+  snapshot: { ...snapshot, classification, sourceProductValueRevision: 1, values: [overrideValue] },
+  special: overrideValue.state,
+  variantId: firstVariant,
+};
+const withGrants = (grants: Parameters<typeof readDiscoveryPublicProfile>[0]['grants'], at = asOf) =>
+  readDiscoveryPublicProfile({ grants, labels: [], tenantId }, pin, at);
+const expectIncomplete = (input: CatalogSearchValueRows, authority: Effect.Success<typeof profile>) =>
+  assembleCatalogSearchValues(page, input, authority).pipe(
+    Effect.flip,
+    Effect.tap((failure) =>
+      Effect.sync(() => {
+        expect(Schema.is(CatalogSearchValueFactsUnavailable)(failure)).toBe(true);
+        expect(failure).toMatchObject({ reason: 'INCOMPLETE' });
+      }),
+    ),
+  );
+
+it.effect('authorizes the disclosure target independently of the resolved source', () =>
+  Effect.gen(function* disclosure() {
+    const selective = yield* withGrants([grant, variantGrant(firstVariant), variantGrant(secondVariant, 'REVOKED')]);
+    const inherited = yield* assembleCatalogSearchValues(page, rows, selective);
+    expect(inherited.variantValues.get(firstVariant)).toMatchObject([
+      { sourceLevel: 'PRODUCT', sourceRevision: 1, uses: ['FACET'] },
+    ]);
+    expect(inherited.variantValues.has(secondVariant)).toBe(false);
+    const variantOnly = yield* withGrants([variantGrant(firstVariant)]);
+    const noProductGrant = yield* assembleCatalogSearchValues(page, rows, variantOnly);
+    expect(noProductGrant.productValues.size).toBe(0);
+    expect(noProductGrant.variantValues.get(firstVariant)).toEqual(inherited.variantValues.get(firstVariant));
+    const overridden = { ...rows, rules: [overrideRule], sets: [productSet, override] };
+    const result = yield* assembleCatalogSearchValues(page, overridden, selective);
+    expect(result.productValues.get(productId)).toMatchObject([{ sourceRevision: 1, value: specialValue }]);
+    expect(result.variantValues.get(firstVariant)?.[0]).not.toHaveProperty('classification');
+    expect(result.variantValues.get(firstVariant)).toMatchObject([
+      { sourceLevel: 'VARIANT', sourceRevision: 3, value: overrideValue },
+    ]);
+    const restored = yield* assembleCatalogSearchValues(
+      page,
+      { ...overridden, sets: [productSet, removal] },
+      selective,
+    );
+    expect(restored.variantValues.get(firstVariant)).toEqual(inherited.variantValues.get(firstVariant));
+    const siblingOnly = yield* withGrants([grant, variantGrant(secondVariant)]);
+    const withheld = yield* assembleCatalogSearchValues(page, overridden, siblingOnly);
+    expect(withheld.variantValues.has(firstVariant)).toBe(false);
+    expect(withheld.variantValues.get(secondVariant)).toEqual(inherited.variantValues.get(firstVariant));
+  }),
+);
+
+it.effect('returns typed incomplete for missing or inconsistent required evidence', () =>
+  Effect.gen(function* incomplete() {
+    const authority = yield* profile;
+    const badSets = [
+      { ...override, revisionState: null, snapshot: null },
+      { ...override, revisionState: 'REMOVED' },
+      { ...override, snapshot },
+    ];
+    yield* Effect.forEach(
+      badSets,
+      (bad) => expectIncomplete({ ...rows, rules: [overrideRule], sets: [productSet, bad] }, authority),
+      { concurrency: 1 },
+    );
+    const badRules = [
+      { ...rule, verifiedDefinitionRevision: null },
+      { ...rule, name: '' },
+      { ...rule, definitionRevision: 0, verifiedDefinitionRevision: 0 },
+    ];
+    yield* Effect.forEach(badRules, (bad) => expectIncomplete({ ...rows, rules: [bad] }, authority), {
+      concurrency: 1,
+    });
+    const future = yield* assembleCatalogSearchValues(
+      page,
+      { ...rows, rules: [{ ...rule, definitionEligible: false }] },
+      authority,
+    );
+    expect(future.productValues.size).toBe(0);
+  }),
+);
+
+it.effect('rejects disallowed Product SET evidence instead of publishing a Variant override', () =>
+  Effect.gen(function* disallowed() {
+    const authority = yield* profile;
+    const input = {
+      ...rows,
+      rules: [{ ...overrideRule, productRule: null }],
+      sets: [productSet, override],
+      variants: rows.variants.filter(({ variantId }) => variantId === firstVariant),
+    };
+    const effectiveValues = yield* Effect.promise(() => import('../../shared/domain/effective-attribute-values.ts'));
+    const resolver = rs.spyOn(effectiveValues, 'resolveEffectiveAttributeValues');
+    try {
+      yield* expectIncomplete(input, authority);
+      expect(resolver).toHaveBeenCalledTimes(1);
+      expect(resolver).toHaveBeenCalledWith(
+        expect.objectContaining({
+          productSet: { revision: productSet.revision, state: 'SET', values: [specialValue] },
+          variantSet: { revision: override.revision, state: 'SET', values: [overrideValue] },
+        }),
+      );
+      expect(resolver.mock.results).toMatchObject([{ type: 'return', value: { status: 'INVALID_AUTHORITY' } }]);
+    } finally {
+      resolver.mockRestore();
+    }
+    yield* expectIncomplete({ ...input, sets: [productSet], variants: [] }, authority);
+    const absent = yield* assembleCatalogSearchValues(page, { ...input, sets: [override] }, authority);
+    expect(absent.variantValues.get(firstVariant)).toMatchObject([
+      { sourceLevel: 'VARIANT', sourceRevision: 3, value: overrideValue },
+    ]);
+  }),
+);
+
+it.effect('rejects a foreign or stale profile pin, but withholds an expired grant at a matching pin', () =>
+  Effect.gen(function* pins() {
+    const expiry = DateTime.makeUnsafe('2026-12-03T00:00:00.000Z');
+    const expiring = { ...grant, effectiveTo: expiry };
+    const early = yield* withGrants([expiring]);
+    const foreign = yield* readDiscoveryPublicProfile(
+      { grants: [], labels: [], tenantId: typeId },
+      { ...pin, tenantId: typeId },
+      asOf,
+    );
+    const stale = yield* assembleCatalogSearchValues({ ...page, asOf: expiry }, rows, early).pipe(Effect.flip);
+    expect(Schema.is(CatalogSearchValueFactsUnavailable)(stale)).toBe(true);
+    expect(stale).toMatchObject({ reason: 'PIN_MISMATCH' });
+    const wrongTenant = yield* assembleCatalogSearchValues(page, rows, foreign).pipe(Effect.flip);
+    expect(Schema.is(CatalogSearchValueFactsUnavailable)(wrongTenant)).toBe(true);
+    expect(wrongTenant).toMatchObject({ reason: 'PIN_MISMATCH' });
+    const atExpiry = yield* withGrants([expiring], expiry);
+    const facts = yield* assembleCatalogSearchValues({ ...page, asOf: expiry }, rows, atExpiry);
+    expect(facts.productValues.size).toBe(0);
+  }),
+);
+
+const measurementRows = (length: number) => {
+  const values = Array.from({ length }, (_, ordinal) => ({ amount: ordinal + 1, kind: 'MEASUREMENT', unit: 'cm' }));
+  return values.map((value, ordinal) => ({
+    ...productSet,
+    amount: value.amount.toFixed(2),
+    kind: value.kind,
+    ordinal,
+    snapshot: ordinal === 0 ? { ...snapshot, values } : null,
+    snapshotAmount: String(value.amount),
+    special: null,
+    unit: value.unit,
+  }));
+};
+const multiple = { ...rule, maximumValue: '4096', multiplicity: 'MULTIPLE' };
+
+it.effect('checks all ordered items against one snapshot', () =>
+  Effect.gen(function* ordered() {
+    const authority = yield* profile;
+    const [first, second] = measurementRows(2);
+    if (first === undefined || second === undefined) {
+      yield* Effect.die('Missing measurement fixtures');
+      return;
+    }
+    const input = { ...rows, rules: [multiple], sets: [second, first], units: [unit] };
+    const facts = yield* assembleCatalogSearchValues(page, input, authority);
+    expect(facts.productValues.get(productId)).toMatchObject([
+      { value: { amount: '1.00' } },
+      { value: { amount: '2.00' } },
+    ]);
+    yield* expectIncomplete({ ...input, sets: [first] }, authority);
+    yield* expectIncomplete({ ...input, sets: [first, { ...second, amount: '3.00' }] }, authority);
+  }),
+);
+
+it.effect('isolates input and inheritance overflow to their Product families', () =>
+  Effect.gen(function* bounds() {
+    const otherId = typeId;
+    const otherGrant = { ...grant, grantId: otherId, target: { ...grant.target, resourceId: otherId } };
+    const authority = yield* withGrants([grant, otherGrant]);
+    const children = measurementRows(2100);
+    const both = { ...page, productIds: [productId, otherId] };
+    const input = {
+      rules: [multiple, { ...multiple, productId: otherId }],
+      sets: [...children, ...children.map((row) => ({ ...row, productId: otherId, setId: removal.setId }))],
+      units: [unit, { ...unit, productId: otherId }],
+      variants: [],
+    };
+    const together = yield* assembleCatalogSearchValues(both, input, authority);
+    yield* Effect.forEach(
+      both.productIds,
+      (id) =>
+        assembleCatalogSearchValues({ ...page, productIds: [id] }, input, authority).pipe(
+          Effect.tap((alone) =>
+            Effect.sync(() => {
+              expect(alone.productValues.get(id)).toHaveLength(2100);
+              expect(together.productValues.get(id)).toEqual(alone.productValues.get(id));
+            }),
+          ),
+        ),
+      { concurrency: 1 },
+    );
+    expect(together.oversizedProductIds.size).toBe(0);
+    const mixed = yield* assembleCatalogSearchValues(
+      both,
+      { ...input, sets: [...measurementRows(4097), ...input.sets.slice(2100)] },
+      authority,
+    );
+    expect([...mixed.oversizedProductIds]).toEqual([productId]);
+    expect(mixed.productValues.has(productId)).toBe(false);
+    expect(mixed.productValues.get(otherId)).toEqual(together.productValues.get(otherId));
+    const variantAuthority = yield* withGrants([grant, otherGrant, variantGrant(firstVariant)]);
+    const inherited = yield* assembleCatalogSearchValues(
+      both,
+      {
+        ...input,
+        variants: [{ productId, tenantId, variantId: firstVariant }],
+      },
+      variantAuthority,
+    );
+    expect([...inherited.oversizedProductIds]).toEqual([productId]);
+    expect(inherited.variantValues.has(firstVariant)).toBe(false);
+    expect(inherited.productValues.has(productId)).toBe(false);
+    expect(inherited.productValues.get(otherId)).toEqual(together.productValues.get(otherId));
+  }),
+);
+
+it.effect('counts Variant items only for admitted lineage before checking overflow', () =>
+  Effect.gen(function* admittedItems() {
+    const authority = yield* withGrants([grant, variantGrant(firstVariant), variantGrant(secondVariant)]);
+    const retiredItems = measurementRows(4096).map((item) => ({
+      ...item,
+      setId: removal.setId,
+      variantId: secondVariant,
+    }));
+    const input = {
+      ...rows,
+      sets: [productSet, ...retiredItems],
+      variants: rows.variants.filter(({ variantId }) => variantId === firstVariant),
+    };
+    const admitted = yield* assembleCatalogSearchValues(page, input, authority);
+    expect(admitted.oversizedProductIds.size).toBe(0);
+    expect(admitted.productValues.get(productId)).toMatchObject([{ value: specialValue }]);
+    expect(admitted.variantValues.get(firstVariant)).toEqual(admitted.productValues.get(productId));
+    expect(admitted.variantValues.has(secondVariant)).toBe(false);
+    const overflow = yield* assembleCatalogSearchValues(page, { ...input, variants: rows.variants }, authority);
+    expect([...overflow.oversizedProductIds]).toEqual([productId]);
+    expect(overflow.productValues.size).toBe(0);
+    expect(overflow.variantValues.size).toBe(0);
+  }),
+);
+
+it.effect('requires separate authority for a retained controlled reference and its approved label', () =>
+  Effect.gen(function* controlled() {
+    const value = {
+      kind: 'CONTROLLED',
+      valueRef: {
+        moduleId: 'commerce.catalog',
+        resourceId: typeId,
+        resourceType: 'commerce.catalog.controlled-attribute-value' as const,
+        tenantId,
+      },
+    };
+    const item = {
+      ...productSet,
+      controlledEligible: true,
+      controlledId: typeId,
+      controlledKind: 'GENERAL',
+      controlledRevision: 2,
+      kind: value.kind,
+      snapshot: { ...snapshot, values: [value] },
+      special: null,
+    };
+    const approved = {
+      label: 'Rozměr',
+      labelId: secondVariant,
+      locale: page.locale,
+      resourceId: value.valueRef.resourceId,
+      resourceType: value.valueRef.resourceType,
+      revision: 1,
+      state: 'APPROVED',
+      tenantId,
+    } as const;
+    const authority = yield* readDiscoveryPublicProfile({ grants: [grant], labels: [approved], tenantId }, pin, asOf);
+    const input = {
+      ...rows,
+      rules: [{ ...rule, controlledKind: item.controlledKind, valueKind: value.kind }],
+      sets: [item],
+    };
+    const facts = yield* assembleCatalogSearchValues(page, input, authority);
+    const published = facts.productValues.get(productId)?.[0]?.value;
+    expect(published).toEqual({ ...value, revision: 2 });
+    const labelGrant = {
+      ...grant,
+      grantId: firstVariant,
+      target: {
+        field: 'CONTROLLED_VALUE_LABEL',
+        language: approved.locale,
+        resourceId: approved.resourceId,
+        resourceType: approved.resourceType,
+        scope: grant.target.scope,
+        tenantId,
+      },
+    } as const;
+    const labelAuthority = yield* readDiscoveryPublicProfile(
+      { grants: [grant, labelGrant], labels: [approved], tenantId },
+      pin,
+      asOf,
+    );
+    const labeled = yield* assembleCatalogSearchValues(page, input, labelAuthority);
+    expect(labeled.productValues.get(productId)?.[0]?.value).toEqual({
+      ...value,
+      label: { locale: approved.locale, revision: approved.revision, text: approved.label, uses: [labelGrant.use] },
+      revision: 2,
+    });
+    const future = yield* assembleCatalogSearchValues(
+      page,
+      {
+        ...input,
+        sets: [{ ...item, controlledEligible: false }],
+      },
+      authority,
+    );
+    expect(future.productValues.size).toBe(0);
+    expect(future.variantValues.size).toBe(0);
+    yield* expectIncomplete(
+      { ...input, sets: [{ ...item, controlledEligible: null, controlledRevision: null }] },
+      authority,
+    );
+  }),
+);
+
+it.effect('withholds untagged text even with exact grants', () =>
+  Effect.gen(function* untagged() {
+    const authority = yield* profile;
+    const value = { kind: 'TEXT', text: 'Owner-authored text without language evidence' };
+    const result = yield* assembleCatalogSearchValues(
+      page,
+      {
+        ...rows,
+        rules: [{ ...rule, valueKind: value.kind }],
+        sets: [
+          {
+            ...productSet,
+            kind: value.kind,
+            snapshot: { ...snapshot, values: [value] },
+            special: null,
+            text: value.text,
+          },
+        ],
+      },
+      authority,
+    );
+    expect(result.productValues.size).toBe(0);
+    expect(result.variantValues.size).toBe(0);
+  }),
+);
+
+it.effect('rejects decimals that agree only after floating-point rounding', () =>
+  Effect.gen(function* exactAmounts() {
+    const authority = yield* profile;
+    const value = { amount: 80_000_000_000_000.06, kind: 'MEASUREMENT', unit: unit.unitSymbol };
+    const measured = {
+      ...productSet,
+      amount: '80000000000000.07',
+      kind: value.kind,
+      snapshot: { ...snapshot, values: [value] },
+      snapshotAmount: '80000000000000.06',
+      special: null,
+      unit: value.unit,
+    };
+    expect(Number(measured.amount)).toBe(value.amount);
+    yield* expectIncomplete(
+      { ...rows, rules: [{ ...rule, maximumValue: null }], sets: [measured], units: [unit] },
+      authority,
+    );
+  }),
+);
+
+it.effect('counts only needed unit bindings and distinguishes a broken revision from ineligibility', () =>
+  Effect.gen(function* unitDependencies() {
+    const authority = yield* profile;
+    const input = { ...rows, sets: measurementRows(1) };
+    const unused = Array.from({ length: 4097 }, (_, index) => ({ ...unit, unitSymbol: `unused-${index}` }));
+    const complete = yield* assembleCatalogSearchValues(page, { ...input, units: [...unused, unit] }, authority);
+    expect(complete.oversizedProductIds.size).toBe(0);
+    expect(complete.productValues.get(productId)).toHaveLength(1);
+    yield* expectIncomplete({ ...input, units: [{ ...unit, revision: 2, verifiedBindingRevision: null }] }, authority);
+    const ineligible = yield* assembleCatalogSearchValues(
+      page,
+      { ...input, units: [{ ...unit, eligible: false }] },
+      authority,
+    );
+    expect(ineligible.productValues.size).toBe(0);
+  }),
+);
+
+it.effect('keeps a bound measurement until the exclusive unit end', () =>
+  Effect.gen(function* unitEnd() {
+    const authority = yield* profile;
+    const boundary = '2026-12-02T00:00:00.001Z';
+    // SQL projects a stored .000500Z end to .001Z but evaluates eligibility against the original timestamp.
+    const input = { ...rows, sets: measurementRows(1), units: [{ ...unit, effectiveTo: boundary }] };
+    const before = yield* assembleCatalogSearchValues(page, input, authority);
+    expect(before.productValues.get(productId)).toHaveLength(1);
+    const end = DateTime.makeUnsafe(boundary);
+    const atEnd = yield* assembleCatalogSearchValues(
+      { ...page, asOf: end },
+      { ...input, units: [{ ...unit, effectiveTo: boundary, eligible: false }] },
+      yield* withGrants([grant], end),
+    );
+    expect(atEnd.productValues.size).toBe(0);
+  }),
+);
+
+it.effect('allows a cleared type with a removed declaration but rejects a missing assigned revision', () =>
+  Effect.gen(function* clearedAssignment() {
+    const authority = yield* profile;
+    const untyped = {
+      ...rule,
+      applicabilityRemoved: true,
+      effectiveFrom: null,
+      productId: typeId,
+      productRule: null,
+      typeEligible: null,
+      typeId: null,
+      typeRevision: null,
+      typeRevisionId: null,
+      variantRule: null,
+    };
+    const both = { ...page, productIds: [productId, typeId] };
+    const variantTombstone = { ...removal, productId: typeId };
+    const productTombstone = { ...variantTombstone, setId: productSet.setId, variantId: null };
+    const input = {
+      rules: [rule, untyped],
+      sets: [productSet, productTombstone, variantTombstone],
+      units: [],
+      variants: [{ productId: typeId, tenantId, variantId: firstVariant }],
+    };
+    const complete = yield* assembleCatalogSearchValues(both, input, authority);
+    expect(complete.productValues.get(productId)).toMatchObject([{ value: specialValue }]);
+    expect(complete.productValues.has(typeId)).toBe(false);
+    expect(complete.variantValues.has(firstVariant)).toBe(false);
+    const broken = (tombstone: typeof variantTombstone | typeof productTombstone) => [
+      { ...productSet, productId: tombstone.productId, setId: tombstone.setId, variantId: tombstone.variantId },
+      { ...tombstone, revisionState: null, snapshot: null },
+      { ...tombstone, revisionState: 'SET' },
+      { ...tombstone, snapshot },
+      { ...tombstone, snapshot: { ...tombstone.snapshot, productTypeId: 'not-a-uuid' } },
+      { ...tombstone, snapshot: { ...tombstone.snapshot, productTypeRevision: 'invalid' } },
+      { ...tombstone, kind: specialValue.kind, ordinal: 0, special: specialValue.state },
+    ];
+    yield* Effect.forEach(
+      [...broken(productTombstone), ...broken(variantTombstone)],
+      (bad) =>
+        assembleCatalogSearchValues(
+          both,
+          {
+            ...input,
+            sets: input.sets.map((item) =>
+              item.variantId === bad.variantId && item.productId === bad.productId ? bad : item,
+            ),
+          },
+          authority,
+        ).pipe(
+          Effect.flip,
+          Effect.tap((failure) =>
+            Effect.sync(() => {
+              expect(failure).toBeInstanceOf(CatalogSearchValueFactsUnavailable);
+              expect(failure.reason).toBe('INCOMPLETE');
+            }),
+          ),
+        ),
+      { concurrency: 1, discard: true },
+    );
+    const failure = yield* assembleCatalogSearchValues(
+      both,
+      { ...input, rules: [rule, { ...untyped, typeId }] },
+      authority,
+    ).pipe(Effect.flip);
+    expect(failure.reason).toBe('INCOMPLETE');
+  }),
+);
+
+it.effect('withholds a type revision that is future at SQL precision', () =>
+  Effect.gen(function* futureType() {
+    const authority = yield* profile;
+    const facts = yield* assembleCatalogSearchValues(
+      page,
+      { ...rows, rules: [{ ...rule, effectiveFrom: DateTime.formatIso(asOf), typeEligible: false }] },
+      authority,
+    );
+    expect(facts.productValues.size).toBe(0);
+  }),
+);

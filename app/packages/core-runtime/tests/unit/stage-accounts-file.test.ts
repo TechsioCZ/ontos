@@ -1,4 +1,4 @@
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { NodeFileSystem } from '@effect/platform-node';
 import { Effect, FileSystem, Redacted } from 'effect';
@@ -173,6 +173,8 @@ it.effect('refuses a Tenant with no owner or with two owners', () =>
   }),
 );
 
+const buildFactsWorkloadKey = 'commerce.customer-context.discovery-build-facts';
+
 it.effect('accepts only the workloads a carrier declares, and refuses module-to-module workload keys', () =>
   Effect.gen(function* acceptsDeclaredWorkloadsOnly() {
     const [first, second] = validFile.tenants;
@@ -182,6 +184,7 @@ it.effect('accepts only the workloads a carrier declares, and refuses module-to-
       tenants: [{ ...first, workloads: [{ principalId, workloadKey }] }, second],
     });
     for (const workloadKey of [
+      buildFactsWorkloadKey,
       'commerce.storefront-client',
       'commerce.storefront.guest-discovery',
       'commerce.search.product-title-projection',
@@ -193,8 +196,26 @@ it.effect('accepts only the workloads a carrier declares, and refuses module-to-
         { principalId, workloadKey },
       ]);
     }
-    const reason = yield* rejectionReason(withWorkload('commerce.order-approval-consumer'));
-    expect(reason).not.toContain('commerce.order-approval-consumer');
+    const undeclaredKey = 'commerce.customer-context.undeclared-build-facts';
+    const reason = yield* rejectionReason(withWorkload(undeclaredKey));
+    expect(reason).toMatch(/documented schema/u);
+    expect(reason).not.toContain(undeclaredKey);
+    expect(yield* rejectionReason(withWorkload('commerce.order-approval-consumer'))).toMatch(/documented schema/u);
+  }),
+);
+
+it.effect('registers build facts only for a principal of the tenant declaring the workload', () =>
+  Effect.gen(function* requiresTenantLocalPrincipal() {
+    const [first, second] = validFile.tenants;
+    const withWorkloads = (workloads: readonly { principalId: string | undefined; workloadKey: string }[]) => ({
+      ...validFile,
+      tenants: [{ ...first, workloads }, second],
+    });
+    const foreign = { principalId: second?.accounts[0]?.principalId, workloadKey: buildFactsWorkloadKey };
+    const local = { principalId: first?.accounts[0]?.principalId, workloadKey: buildFactsWorkloadKey };
+    expect(yield* rejectionReason(withWorkloads([foreign]))).toMatch(/principal of its own tenant/u);
+    expect((yield* parse(withWorkloads([local]))).tenants[0]?.workloads).toStrictEqual([local]);
+    expect(yield* rejectionReason(withWorkloads([local, local]))).toMatch(/only once/u);
   }),
 );
 
@@ -215,6 +236,79 @@ const APP_ROOT = fileURLToPath(new URL('../../../../', import.meta.url));
 /** Where carriers declare `accessWorkload`: the Core runtime, the verticals and the Shell API. */
 const CARRIER_ROOTS = ['packages/core-runtime/src', 'verticals', 'apps/shell-super-app/api'];
 const ACCESS_WORKLOAD_LIST = /accessWorkload:\s*\{[^}]*?workloads:\s*\[(?<keys>[^\]]*)\]/gu;
+
+const STRING_LITERAL = /^(?<quote>['"])(?<value>[^'"\\]+)\k<quote>$/u;
+const LITERAL_CONSTANT =
+  /^(?:export\s+)?const\s+(?<name>[$\w]+)\s*=\s*(?<literal>['"][^'"\\]+['"])(?:\s+as\s+const)?;/gmu;
+const NAMED_IMPORT = /^import\s*\{(?<names>[^}]+)\}\s*from\s*['"](?<path>\.[^'"]+)['"];?/gmu;
+
+const workloadConstants = (source: string) =>
+  new Map(
+    Array.from(source.matchAll(LITERAL_CONSTANT), ({ groups }) => [
+      groups?.['name'],
+      groups?.['literal']?.match(STRING_LITERAL)?.groups?.['value'],
+    ]),
+  );
+
+const declaredWorkloadKeys = (source: string, importedConstant: (name: string) => string | undefined) => {
+  const constants = workloadConstants(source);
+  return [...source.matchAll(ACCESS_WORKLOAD_LIST)].flatMap(({ groups }) =>
+    (groups?.['keys'] ?? '')
+      .split(',')
+      .map((entry) => entry.trim())
+      .filter(Boolean)
+      .flatMap((entry) => {
+        const key = STRING_LITERAL.exec(entry)?.groups?.['value'] ?? constants.get(entry) ?? importedConstant(entry);
+        expect(key, `Unresolved accessWorkload.workloads entry: ${entry}`).toBeDefined();
+        return key === undefined ? [] : [key];
+      }),
+  );
+};
+
+const resolveImportedConstant = (sources: ReadonlyMap<string, string>, file: string, source: string) => {
+  const imports = [...source.matchAll(NAMED_IMPORT)];
+  return (name: string) => {
+    const binding = imports.find(
+      ({ groups }) => groups?.['names']?.split(',').some((entry) => entry.trim() === name) === true,
+    );
+    const path = binding?.groups?.['path'];
+    const imported = path === undefined ? undefined : sources.get(fileURLToPath(new URL(path, pathToFileURL(file))));
+    return imported === undefined ? undefined : workloadConstants(imported).get(name);
+  };
+};
+
+const SYMMY_ROOT = `${APP_ROOT}verticals/symmy-integration`;
+const ENTRYPOINT_KEY = /entrypointKey: '(?<key>[^']+)'/u;
+const REGISTERED_CALL = /^ {2}\{\n[^{}]+^ {2}\},/gmu;
+
+// The fixture operations are enrolled for the Symmy worker, not bound through stage accounts.
+const symmyFixtureEnrollmentWorkloads = (sources: ReadonlyMap<string, string>) => {
+  const registrations = sources.get(`${SYMMY_ROOT}/src/registered-workload-calls.ts`) ?? '';
+  const calls = [...registrations.matchAll(REGISTERED_CALL)].map(([call]) => call);
+  return ['symmy-assortment-rule-mapping', 'symmy-seller-vat-declaration-mapping'].map((mapping) => {
+    const source = sources.get(`${SYMMY_ROOT}/shared/domain/${mapping}.ts`) ?? '';
+    const entrypoint = ENTRYPOINT_KEY.exec(source)?.groups?.['key'];
+    expect(entrypoint, `Missing fixture operation in ${mapping}`).toBeDefined();
+    const workers = calls.filter(
+      (call) =>
+        ENTRYPOINT_KEY.exec(call)?.groups?.['key'] === entrypoint &&
+        /jobKey: (?<job>\w+),[\s\S]*workerKey: \k<job>,/u.test(call),
+    );
+    expect(workers, `Expected one worker enrollment for ${entrypoint}`).toHaveLength(1);
+    const key = /workloadKey: '(?<key>[^']+)'/u.exec(workers[0] ?? '')?.groups?.['key'];
+    expect(key, `Missing enrolled workload for ${entrypoint}`).toBeDefined();
+    return key;
+  });
+};
+
+it('resolves mixed carrier lists without inventing workloads from unrelated constants', () => {
+  const source = `
+const referenced = 'example.mixed-reference';
+const unrelated = 'example.unrelated';
+const carrier = { accessWorkload: { workloads: ['example.mixed-literal', referenced] } };
+`;
+  expect(declaredWorkloadKeys(source, () => {})).toStrictEqual(['example.mixed-literal', 'example.mixed-reference']);
+});
 
 /** Every production source file under a directory, skipping installed packages and test folders. */
 const productionSourceFiles = (directory: string): Effect.Effect<string[], PlatformError, FileSystem.FileSystem> =>
@@ -241,17 +335,27 @@ it.layer(NodeFileSystem.layer)('the carrier workload keys', (suite) => {
     () =>
       Effect.gen(function* declaresTheCarrierWorkloadKeys() {
         const fileSystem = yield* FileSystem.FileSystem;
-        const declared = new Set<string>();
+        const sources = new Map<string, string>();
         for (const root of CARRIER_ROOTS) {
           for (const file of yield* productionSourceFiles(`${APP_ROOT}${root}`)) {
-            for (const match of (yield* fileSystem.readFileString(file)).matchAll(ACCESS_WORKLOAD_LIST)) {
-              for (const key of (match.groups?.['keys'] ?? '').matchAll(/'(?<key>[^']+)'/gu)) {
-                declared.add(key.groups?.['key'] ?? '');
-              }
-            }
+            sources.set(file, yield* fileSystem.readFileString(file));
           }
         }
-        const bindable = [...declared].filter((key) => !coreSystemWorkloadKeys.has(key));
+        const declared = new Set<string>();
+        for (const [file, source] of sources) {
+          for (const key of declaredWorkloadKeys(source, resolveImportedConstant(sources, file, source))) {
+            declared.add(key);
+          }
+        }
+        const delegatedFixtureWorkloads = new Set(symmyFixtureEnrollmentWorkloads(sources));
+        for (const key of delegatedFixtureWorkloads) {
+          expect(key === undefined ? false : declared.has(key), `No carrier declares enrolled workload ${key}`).toBe(
+            true,
+          );
+        }
+        const bindable = [...declared].filter(
+          (key) => !coreSystemWorkloadKeys.has(key) && !delegatedFixtureWorkloads.has(key),
+        );
         expect(bindable.toSorted()).toStrictEqual([...STAGE_DECLARED_WORKLOAD_KEYS].toSorted());
       }),
     // It reads every production source file of the carrier roots, which outlasts the default on CI.

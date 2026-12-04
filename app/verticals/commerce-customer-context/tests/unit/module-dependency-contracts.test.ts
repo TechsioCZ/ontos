@@ -5,6 +5,26 @@ import { commerceCustomerContextRegistration } from '../../vertical.registration
 import { commerceCustomerContextApi } from '../../shared/api.ts';
 
 describe('Customer Context owner-authored dependency contracts', () => {
+  it('registers both projection owner reads for both admitted build callers', () => {
+    const workloadKey = 'commerce.customer-context.discovery-build-facts';
+    const { registeredWorkloadCalls, requirements } = commerceCustomerContextManifest;
+    const calls = registeredWorkloadCalls?.filter((call) => call.workloadKey === workloadKey);
+    expect(calls).toHaveLength(4);
+    const owners = requirements?.operations.filter(
+      ({ entrypointKey }) => entrypointKey === 'commerce.customer-context.api.guest-discovery-slice-basis',
+    );
+    expect(owners?.map(({ provider }) => provider.moduleId)).toEqual([
+      'commerce.storefront-registry',
+      'commerce.market-catalog',
+    ]);
+    expect(calls?.map(({ audience, sourceWorkloadKey }) => [audience, sourceWorkloadKey])).toEqual([
+      ['storefront-registry', 'commerce.assortment.discovery-build-facts'],
+      ['storefront-registry', 'commerce.search.discovery-projection'],
+      ['commerce-market-catalog', 'commerce.assortment.discovery-build-facts'],
+      ['commerce-market-catalog', 'commerce.search.discovery-projection'],
+    ]);
+  });
+
   it('does not turn local saved-address reads, omitted updates or Commerce-only addresses into Party dependencies', () => {
     const { requirements } = commerceCustomerContextManifest;
     expect(requirements?.intrinsic).toEqual([]);

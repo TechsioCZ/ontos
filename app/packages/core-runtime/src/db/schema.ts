@@ -1674,6 +1674,8 @@ export const searchProjectionInvalidations = enableCoreGovernedRls(
       projectionKey: text('projection_key').notNull(),
       sliceKey: text('slice_key').notNull(),
       changeKey: text('change_key').notNull(),
+      coveredAdvanced: boolean('covered_advanced'),
+      coveredFingerprint: text('covered_fingerprint'),
       revision: bigint('revision', { mode: 'bigint' }).notNull(),
       createdAt: createdAt(),
     },
@@ -1690,6 +1692,19 @@ export const searchProjectionInvalidations = enableCoreGovernedRls(
           table.changeKey,
         ],
       }),
+      check(
+        'core_search_projection_invalidations_covered_ck',
+        sql`(${table.coveredFingerprint} is null) = (${table.coveredAdvanced} is null) and (${table.coveredFingerprint} is null or ${table.coveredFingerprint} ~ '^[0-9a-f]{64}$')`,
+      ),
+      index('core_search_projection_invalidations_revision_idx').on(
+        table.tenantId,
+        table.sourceModuleKey,
+        table.sourceResourceType,
+        table.writerModuleKey,
+        table.projectionKey,
+        table.sliceKey,
+        table.revision,
+      ),
       check('core_search_projection_invalidations_revision_ck', sql`${table.revision} > 0`),
       pgPolicy('core_search_projection_invalidations_tenant_select', {
         for: 'select',
@@ -1975,6 +1990,83 @@ export const accessDatabaseSchema = accessTables.tables;
 export const ACCESS_TABLE_INVENTORY = accessTables.inventory;
 export const ACCESS_TABLES = accessTables.all;
 
+const REPRESENTATION_SOURCES_TABLE = 'search_representation_sources';
+const REPRESENTATIONS_TABLE = 'search_representations';
+const representationSourceKeyColumn = () => text('source_key').notNull();
+// Keep JSON escapes intact for extracted text containing U+0000 and for exact snapshot CAS.
+const representationSnapshotColumn = () => text('snapshot').notNull();
+
+const representationPolicies = (table: string, predicate: SQL) => [
+  pgPolicy(`core_${table}_tenant_select`, { for: 'select', to: SHARED_RUNTIME_ROLE, using: predicate }),
+  pgPolicy(`core_${table}_tenant_insert`, { for: 'insert', to: SHARED_RUNTIME_ROLE, withCheck: predicate }),
+  pgPolicy(`core_${table}_tenant_update`, {
+    for: 'update',
+    to: SHARED_RUNTIME_ROLE,
+    using: predicate,
+    withCheck: predicate,
+  }),
+];
+
+/** The current owner source fence, independent of source revision or representation generation. */
+export const searchRepresentationSources = enableCoreGovernedRls(
+  coreSchema.table(
+    REPRESENTATION_SOURCES_TABLE,
+    {
+      admission: text('admission').notNull(),
+      fence: bigint('fence', { mode: 'bigint' }).notNull(),
+      legalEntityId: legalEntityId(),
+      snapshot: representationSnapshotColumn(),
+      sourceKey: representationSourceKeyColumn(),
+      tenantId: tenantId(),
+    },
+    (table) => [
+      primaryKey({ columns: [table.tenantId, table.sourceKey], name: 'core_search_representation_sources_pk' }),
+      check('core_search_representation_sources_key_ck', sql`${table.sourceKey} ~ '^[0-9a-f]{64}$'`),
+      check('core_search_representation_sources_fence_ck', sql`${table.fence} >= 0`),
+      check(
+        'core_search_representation_sources_admission_ck',
+        sql`${table.admission} in ('current', 'unavailable', 'invalidated', 'restricted')`,
+      ),
+      ...representationPolicies(
+        REPRESENTATION_SOURCES_TABLE,
+        sql`${table.tenantId} = ${SESSION_TENANT_ID} and ${table.legalEntityId} is not distinct from nullif(current_setting('ontos.legal_entity_id', true), '')::uuid`,
+      ),
+    ],
+  ),
+);
+
+/** Owner-source representations only. The identity digest binds the complete canonical representation identity. */
+export const searchRepresentations = enableCoreGovernedRls(
+  coreSchema.table(
+    REPRESENTATIONS_TABLE,
+    {
+      identityKey: text('identity_key').notNull(),
+      snapshot: representationSnapshotColumn(),
+      sourceKey: representationSourceKeyColumn(),
+      status: text('status').notNull(),
+      tenantId: uuid('tenant_id').notNull(),
+    },
+    (table) => [
+      primaryKey({ columns: [table.tenantId, table.identityKey], name: 'core_search_representations_pk' }),
+      foreignKey({
+        columns: [table.tenantId, table.sourceKey],
+        foreignColumns: [searchRepresentationSources.tenantId, searchRepresentationSources.sourceKey],
+        name: 'core_search_representations_source_fk',
+      }).onDelete('restrict'),
+      index('core_search_representations_source_idx').on(table.tenantId, table.sourceKey),
+      check('core_search_representations_identity_ck', sql`${table.identityKey} ~ '^[0-9a-f]{64}$'`),
+      check(
+        'core_search_representations_status_ck',
+        sql`${table.status} in ('pending', 'processing', 'ready', 'unsupported', 'failed', 'invalidated')`,
+      ),
+      ...representationPolicies(
+        REPRESENTATIONS_TABLE,
+        sql`exists (select 1 from ${searchRepresentationSources} as parent where parent.tenant_id = ${table.tenantId} and parent.source_key = ${table.sourceKey})`,
+      ),
+    ],
+  ),
+);
+
 export const CORE_TABLE_INVENTORY = [
   'application_composition_authority',
   'application_composition_durable_work',
@@ -2001,6 +2093,8 @@ export const CORE_TABLE_INVENTORY = [
   'search_projection_generations',
   'search_projection_rebuilds',
   'search_projection_invalidations',
+  'search_representation_sources',
+  'search_representations',
   'search_structured_scopes',
   'search_structured_entries',
   'search_structured_members',
@@ -2036,6 +2130,8 @@ export const coreDatabaseSchema = {
   searchProjectionGenerations,
   searchProjectionRebuilds,
   searchProjectionInvalidations,
+  searchRepresentationSources,
+  searchRepresentations,
   searchStructuredScopes,
   searchStructuredEntries,
   searchStructuredMembers,
@@ -2079,6 +2175,8 @@ export const CORE_TABLES = [
   searchProjectionGenerations,
   searchProjectionRebuilds,
   searchProjectionInvalidations,
+  searchRepresentationSources,
+  searchRepresentations,
   searchStructuredScopes,
   searchStructuredEntries,
   searchStructuredMembers,

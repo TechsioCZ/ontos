@@ -82,6 +82,7 @@ import { EnsureRetailCustomerProfileActionApi } from './apis/ensure-retail-custo
 import { ExecutePrivacyMeasureActionApi } from './apis/execute-privacy-measure-action.ts';
 import { GrantCounterpartyCommerceAccessActionApi } from './apis/grant-counterparty-commerce-access-action.ts';
 import { GuestAttributionStatusApi } from './apis/guest-attribution-status.ts';
+import { GuestDiscoverySliceBasisApi } from '@app/commerce-customer-context-contracts/guest-discovery-slice-basis';
 import { GuestPaymentTermsResolutionApi } from './apis/guest-payment-terms-resolution.ts';
 import { GuestStorefrontDiscoveryContextApi } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import { InvoiceRecipientResolutionApi } from './apis/invoice-recipient-resolution.ts';
@@ -269,6 +270,7 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof ExecutePrivacyMeasureActionApi
   | typeof GrantCounterpartyCommerceAccessActionApi
   | typeof GuestAttributionStatusApi
+  | typeof GuestDiscoverySliceBasisApi
   | typeof GuestPaymentTermsResolutionApi
   | typeof GuestStorefrontDiscoveryContextApi
   | typeof InvoiceRecipientResolutionApi
@@ -421,6 +423,7 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(ExecutePrivacyMeasureActionApi)
   .addHttpApi(GrantCounterpartyCommerceAccessActionApi)
   .addHttpApi(GuestAttributionStatusApi)
+  .addHttpApi(GuestDiscoverySliceBasisApi)
   .addHttpApi(GuestPaymentTermsResolutionApi)
   .addHttpApi(GuestStorefrontDiscoveryContextApi)
   .addHttpApi(InvoiceRecipientResolutionApi)

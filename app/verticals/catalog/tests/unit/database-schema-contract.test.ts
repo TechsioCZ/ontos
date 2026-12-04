@@ -1211,3 +1211,13 @@ it('keeps the source epoch and its impact ledger read-only for the runtime role'
     );
   }
 });
+
+it('installs exactly the rendered discovery fence in one forward migration', () => {
+  const migrationRoot = new URL('../../drizzle/', import.meta.url);
+  const fences = readdirSync(migrationRoot).filter((folder) => folder.endsWith('_discovery-change-fence'));
+  expect(fences).toHaveLength(1);
+  const [fence] = fences;
+  expect(readFileSync(new URL(`${fence}/migration.sql`, migrationRoot), 'utf-8')).toBe(
+    `-- Custom SQL migration file, put your code below! --\n${catalogDiscoveryFenceMigrationSql()}\n`,
+  );
+});

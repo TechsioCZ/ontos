@@ -373,6 +373,37 @@ const failureTag = <Value, Failure extends { readonly _tag: string }>(effect: Ef
 const UNAVAILABLE = 'CoreSearchProjectionUnavailable';
 const INVALID = 'CoreSearchProjectionInvalid';
 
+const checkMetricPages = (
+  search: InMemoryCoreSearchStructuredSearch,
+  direction: 'asc' | 'desc',
+  pairs: readonly (readonly string[])[],
+  pageSize: number,
+) =>
+  Effect.gen(function* metricPages() {
+    const order = { direction, kind: 'metric', members: 'all', metric: 'price' } as const;
+    const expected: readonly (readonly string[])[] = pageSize === 1 ? pairs.flat().map((id) => [id]) : pairs;
+    const initial: readonly CoreSearchStructuredPage[] = [];
+    const pages = yield* Effect.reduce(
+      expected,
+      () => initial,
+      (previous, pageIds) => {
+        const after = previous.at(-1)?.next;
+        if (previous.length > 0) {
+          expect(after).toBeDefined();
+        }
+        const request = { order, pageSize };
+        return read(search, after === undefined ? request : { after, ...request }).pipe(
+          Effect.map((page) => {
+            expect(ids(page)).toEqual(pageIds);
+            return [...previous, page];
+          }),
+        );
+      },
+    );
+    expect(pages.flatMap(ids)).toEqual(pairs.flat());
+    expect(pages.at(-1)?.next).toBeUndefined();
+  });
+
 describe('structured reads of the active generation', () => {
   it.effect('answers text through the builder, the compiler and the evaluator', () =>
     Effect.gen(function* lexicalRead() {
@@ -448,6 +479,28 @@ describe('structured reads of the active generation', () => {
           ],
         },
       ]);
+    }),
+  );
+
+  it.effect('pages through equal and unknown metrics by resource id in both directions', () =>
+    Effect.gen(function* metricTies() {
+      const search = yield* stores();
+      const priced = (id: string, title: string, value: string) =>
+        product(id, title, { metrics: [{ key: 'price', value: { kind: 'known', value } }] });
+      yield* rebuild(search, generationOne, [
+        priced('t1', 'Zeta', '100'),
+        priced('t2', 'Alfa', '100'),
+        product('t3', 'Yota'),
+        product('t4', 'Beta'),
+        priced('t5', 'Omega', '50'),
+      ]);
+
+      const ascending = [['t5', 't1'], ['t2', 't3'], ['t4']];
+      const descending = [['t1', 't2'], ['t5', 't3'], ['t4']];
+      yield* checkMetricPages(search, 'asc', ascending, 1);
+      yield* checkMetricPages(search, 'asc', ascending, 2);
+      yield* checkMetricPages(search, 'desc', descending, 1);
+      yield* checkMetricPages(search, 'desc', descending, 2);
     }),
   );
 

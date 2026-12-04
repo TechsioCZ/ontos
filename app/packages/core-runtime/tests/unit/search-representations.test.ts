@@ -6,6 +6,7 @@ import { expect, it } from 'effect-rstest';
 
 import { REPRESENTATION_FORMATS, representationCapability } from '../../src/search/representations/capabilities.ts';
 import {
+  ExtractedTextFragmentSchema,
   RepresentationIdentitySchema,
   RepresentationLocatorSchema,
   RepresentationScopeSchema,
@@ -35,11 +36,12 @@ import {
   RepresentationByteReadFailure,
   RepresentationExtractionLimitsSchema,
   extractDeterministicText,
-} from '../../src/search/representations/text-extraction.ts';
+  representationFragmentLocus,
+} from '@app/core-runtime/search/representations/text-extraction';
 import type {
   DeterministicExtractionOutcome,
   GovernedRepresentationByteReader,
-} from '../../src/search/representations/text-extraction.ts';
+} from '@app/core-runtime/search/representations/text-extraction';
 
 const tenantId = '00000000-0000-4000-8000-000000000001';
 const mediaAssetId = '00000000-0000-4000-8000-000000000002';
@@ -491,6 +493,35 @@ it('accepts source-native locators without inventing pages for spreadsheets, CSV
   expect(() => decode({ end: 2, kind: 'text_span', offsetUnit: 'utf16_code_unit', start: 5 })).toThrow();
 });
 
+it('validates fragment coordinates at the public constructor', () => {
+  expect(() => representationFragmentLocus({ end: 2, kind: 'text_span', start: 5 })).toThrow();
+  expect(() => representationFragmentLocus({ column: 1, end: 2, kind: 'csv_cell', record: -1, start: 2 })).toThrow();
+  expect(() => representationFragmentLocus({ column: 1.5, end: 2, kind: 'csv_cell', record: 0, start: 2 })).toThrow();
+  expect(representationFragmentLocus({ column: 1, end: 2, kind: 'csv_cell', record: 0, start: 2 })).toEqual({
+    column: 1,
+    end: 2,
+    kind: 'csv_cell',
+    offsetUnit: 'utf16_code_unit',
+    record: 0,
+    start: 2,
+  });
+});
+
+it.effect('skips the initial UTF-8 signature without rebasing TXT source offsets', () =>
+  Effect.gen(function* extractSignedText() {
+    const source = '\uFEFFword';
+    const bytes = encode(source);
+    const result = extracted(yield* extractBytes(identityFor(bytes), bytes));
+    const [fragment] = result.content.fragments;
+    expect(fragment?.locator.kind).toBe('text_span');
+    if (fragment?.locator.kind === 'text_span') {
+      const { end, start } = fragment.locator;
+      expect({ end, start, text: fragment.text }).toEqual({ end: 5, start: 1, text: 'word' });
+      expect(source.slice(start, end)).toBe(fragment.text);
+    }
+  }),
+);
+
 it.effect('extracts verified UTF-8 TXT with exact UTF-16 spans, preserving non-ASCII text and CRLF boundaries', () =>
   Effect.gen(function* extractTextFixture() {
     const bytes = encode('one\r\n🙂');
@@ -499,12 +530,14 @@ it.effect('extracts verified UTF-8 TXT with exact UTF-16 spans, preserving non-A
     expect(result.identityKey).toBe(representationIdentityKey(identity));
     expect(result.content.fragments).toEqual([
       {
+        interpretation: 'unverified',
         kind: 'extracted_text',
         locator: { end: 3, kind: 'text_span', offsetUnit: 'utf16_code_unit', start: 0 },
         provenance: 'machine_extraction',
         text: 'one',
       },
       {
+        interpretation: 'unverified',
         kind: 'extracted_text',
         locator: { end: 7, kind: 'text_span', offsetUnit: 'utf16_code_unit', start: 5 },
         provenance: 'machine_extraction',
@@ -545,6 +578,55 @@ it.effect('extracts CSV quoted commas, escaped quotes, multiline cells and a tra
       throw new Error('Expected multiline CSV source location');
     }
     expect(text.slice(multiline.locator.start, multiline.locator.end)).toBe('"line\nbreak"');
+  }),
+);
+
+const decodeFragment = Schema.decodeUnknownSync(ExtractedTextFragmentSchema, { onExcessProperty: 'error' });
+
+it.effect('keeps ambiguous numeric cells as source observations without inferring an amount or unit', () =>
+  Effect.gen(function* retainCellObservation() {
+    const source = '\uFEFFlabel,value\r\nInvoice,"001,20"\r\nTotal,001.20';
+    const bytes = encode(source);
+    const result = extracted(yield* extractBytes(identityFor(bytes, 'csv'), bytes));
+    expect(result.content.fragments[0]?.locator).toMatchObject({ column: 0, record: 0, start: 1 });
+    const invoice = source.indexOf('"001,20"');
+    const total = source.indexOf('001.20');
+    const [invoiceFragment, , totalFragment] = result.content.fragments.slice(3);
+    expect([invoiceFragment, totalFragment]).toEqual([
+      {
+        interpretation: 'unverified',
+        kind: 'extracted_text',
+        locator: {
+          column: 1,
+          end: invoice + 8,
+          kind: 'csv_cell',
+          offsetUnit: 'utf16_code_unit',
+          record: 1,
+          start: invoice,
+        },
+        provenance: 'machine_extraction',
+        text: '001,20',
+      },
+      {
+        interpretation: 'unverified',
+        kind: 'extracted_text',
+        locator: {
+          column: 1,
+          end: source.length,
+          kind: 'csv_cell',
+          offsetUnit: 'utf16_code_unit',
+          record: 2,
+          start: total,
+        },
+        provenance: 'machine_extraction',
+        text: '001.20',
+      },
+    ]);
+    expect(result.content.fragments.every((fragment) => fragment.interpretation === 'unverified')).toBe(true);
+    const { interpretation, ...invoiceWithoutInterpretation } = decodeFragment(invoiceFragment);
+    expect({ ...invoiceWithoutInterpretation, interpretation }).toEqual(invoiceFragment);
+    expect(decodeFragment(totalFragment)).toEqual(totalFragment);
+    expect(() => decodeFragment(invoiceWithoutInterpretation)).toThrow();
   }),
 );
 
@@ -645,15 +727,36 @@ it.effect('checks tenant, legal entity, purpose and field scope before any byte 
   }),
 );
 
+it('requires a locus on every malformed CSV outcome', () => {
+  interface ReasonOnlyMalformedCsv {
+    kind: 'failed';
+    reason: 'malformed_csv';
+  }
+  const acceptsReasonOnly = false satisfies ReasonOnlyMalformedCsv extends DeterministicExtractionOutcome
+    ? true
+    : false;
+  expect(acceptsReasonOnly).toBe(false);
+});
+
 it.effect('rejects malformed CSV and invalid UTF-8 rather than returning an empty successful extraction', () =>
   Effect.gen(function* rejectMalformedInputs() {
-    for (const text of ['"unterminated', 'un"quoted', '"closed"extra']) {
-      const bytes = encode(text);
-      expect(yield* extractBytes(identityFor(bytes, 'csv'), bytes)).toEqual({
-        kind: 'failed',
-        reason: 'malformed_csv',
+    const prefix = 'label,amount\r\n"multi\nline",';
+    const assertMalformedCell = (cell: string) =>
+      Effect.gen(function* assertMalformed() {
+        const bytes = encode(prefix + cell);
+        const outcome = yield* extractBytes(identityFor(bytes, 'csv'), bytes);
+        expect(outcome).toMatchObject({ kind: 'failed', reason: 'malformed_csv' });
+        if (outcome.kind === 'failed' && outcome.reason === 'malformed_csv') {
+          expect(outcome.locus).toEqual({
+            column: 1,
+            kind: 'csv_cell_start',
+            offsetUnit: 'utf16_code_unit',
+            record: 1,
+            start: prefix.length,
+          });
+        }
       });
-    }
+    yield* Effect.forEach(['"unterminated', 'un"quoted', '"closed"extra'], assertMalformedCell, { discard: true });
     const invalid = Uint8Array.of(0xff);
     expect(yield* extractBytes(identityFor(invalid), invalid)).toEqual({ kind: 'failed', reason: 'invalid_utf8' });
   }),

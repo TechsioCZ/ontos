@@ -565,26 +565,33 @@ describe('ordering and keyset', () => {
   });
 
   it('keeps unknown metrics last in both directions', () => {
-    expect(render(structuredOrderBySql(metricOrder('asc'), 'q')).sql).toBe(
-      'q.k1, q.k3, q.k4 collate "C", q.k5 collate "C"',
+    expect(render(structuredOrderBySql(metricOrder('asc'), 'q')).sql).toBe('q.k1, q.k3, q.k5 collate "C"');
+    expect(render(structuredOrderBySql(metricOrder('desc'), 'q')).sql).toBe('q.k1, q.k3 desc, q.k5 collate "C"');
+    const ascending = render(
+      structuredKeysetSql(metricOrder('asc'), 'q', { k1: 0, k2: 0, k3: '249.9', k4: '', k5: tail.k5 }),
     );
-    expect(render(structuredOrderBySql(metricOrder('desc'), 'q')).sql).toBe(
-      'q.k1, q.k3 desc, q.k4 collate "C", q.k5 collate "C"',
-    );
-    const ascending = render(structuredKeysetSql(metricOrder('asc'), 'q', { k1: 0, k2: 0, k3: '249.9', ...tail }));
     expect(ascending.sql).toBe(
-      '(q.k1 = 1 or q.k3 > $1::numeric or (q.k3 = $2::numeric and (q.k4 collate "C", q.k5 collate "C") > ($3::text collate "C", $4::text collate "C")))',
+      '(q.k1 = 1 or q.k3 > $1::numeric or (q.k3 = $2::numeric and q.k5 collate "C" > $3::text collate "C"))',
     );
-    expect(ascending.params).toEqual(['249.9', '249.9', "Triko 'červené'", 'product-7']);
-    const descending = render(structuredKeysetSql(metricOrder('desc'), 'q', { k1: 0, k2: 0, k3: '249.9', ...tail }));
+    expect(ascending.params).toEqual(['249.9', '249.9', 'product-7']);
+    const descending = render(
+      structuredKeysetSql(metricOrder('desc'), 'q', { k1: 0, k2: 0, k3: '249.9', k4: '', k5: tail.k5 }),
+    );
     expect(descending.sql).toBe(
-      '(q.k1 = 1 or q.k3 < $1::numeric or (q.k3 = $2::numeric and (q.k4 collate "C", q.k5 collate "C") > ($3::text collate "C", $4::text collate "C")))',
+      '(q.k1 = 1 or q.k3 < $1::numeric or (q.k3 = $2::numeric and q.k5 collate "C" > $3::text collate "C"))',
     );
-    const unknown = render(structuredKeysetSql(metricOrder('desc'), 'q', { k1: 1, k2: 0, k3: '', ...tail }));
-    expect(unknown.sql).toBe(
-      'q.k1 = 1 and (q.k4 collate "C", q.k5 collate "C") > ($1::text collate "C", $2::text collate "C")',
+    expect(descending.params).toEqual(['249.9', '249.9', 'product-7']);
+    const unknown = render(
+      structuredKeysetSql(metricOrder('desc'), 'q', { k1: 1, k2: 0, k3: '', k4: '', k5: tail.k5 }),
     );
-    expect(unknown.params).toEqual(["Triko 'červené'", 'product-7']);
+    expect(unknown.sql).toBe('q.k1 = 1 and q.k5 collate "C" > $1::text collate "C"');
+    expect(unknown.params).toEqual(['product-7']);
+    const ranked = render(structuredRankedSql(planOf({ ...browseQuery, order: metricOrder('asc') }))).sql;
+    expect(ranked).toContain("''::text as k4");
+    expect(ranked).not.toContain('d.title_sort as k4');
+    expect(render(structuredRankedSql(planOf({ ...browseQuery, order: relevance }))).sql).toContain(
+      'd.title_sort as k4',
+    );
   });
 
   it('orders names by folded key and title in the direction and the resource always ascending', () => {

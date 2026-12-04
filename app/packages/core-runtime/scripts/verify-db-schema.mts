@@ -38,6 +38,8 @@ import {
   searchProjectionGenerations,
   searchProjectionInvalidations,
   searchProjectionRebuilds,
+  searchRepresentationSources,
+  searchRepresentations,
   searchStructuredCodes,
   searchStructuredEntries,
   searchStructuredKeys,
@@ -132,6 +134,7 @@ const DEDICATED_IDENTITY_RLS_TABLES = [
 const STRUCTURED_SEARCH_OPERATIONS = ['select', 'insert', 'update', 'delete'] as const;
 
 /** Exact policy sets per Core table that the dedicated database identities depend on. */
+const INVALIDATION_LEDGER = 'search_projection_invalidations';
 const EXPECTED_CORE_POLICIES: ReadonlyMap<string, readonly ExpectedPolicy[]> = new Map(
   Object.entries({
     action_invocations: [
@@ -247,6 +250,19 @@ const EXPECTED_CORE_POLICIES: ReadonlyMap<string, readonly ExpectedPolicy[]> = n
       { command: 'SELECT', name: 'core_domain_events_party_registry_worker_select', roles: [WORKER_ROLE] },
       { command: 'UPDATE', name: 'core_domain_events_party_registry_worker_lock', roles: [WORKER_ROLE] },
     ],
+    [INVALIDATION_LEDGER]: [
+      ...sharedSearchPolicies(INVALIDATION_LEDGER, ['select', 'insert']),
+      {
+        command: 'SELECT',
+        name: 'core_search_invalidations_party_registry_worker_select',
+        roles: [WORKER_ROLE],
+      },
+      {
+        command: 'INSERT',
+        name: 'core_search_invalidations_party_registry_worker_insert',
+        roles: [WORKER_ROLE],
+      },
+    ],
     legal_entities: [
       sharedRuntimeAll('legal_entities'),
       {
@@ -325,23 +341,16 @@ const EXPECTED_CORE_POLICIES: ReadonlyMap<string, readonly ExpectedPolicy[]> = n
       ...sharedSearchPolicies('search_projection_generations', ['select', 'insert', 'update']),
       ...workerSearchPolicies('search_projection_generations'),
     ],
-    search_projection_invalidations: [
-      ...sharedSearchPolicies('search_projection_invalidations', ['select', 'insert']),
-      {
-        command: 'SELECT',
-        name: 'core_search_invalidations_party_registry_worker_select',
-        roles: [WORKER_ROLE],
-      },
-      {
-        command: 'INSERT',
-        name: 'core_search_invalidations_party_registry_worker_insert',
-        roles: [WORKER_ROLE],
-      },
-    ],
     search_projection_rebuilds: [
       ...sharedSearchPolicies('search_projection_rebuilds', ['select', 'insert', 'update']),
       ...workerSearchPolicies('search_projection_rebuilds'),
     ],
+    search_representation_sources: sharedSearchPolicies('search_representation_sources', [
+      'select',
+      'insert',
+      'update',
+    ]),
+    search_representations: sharedSearchPolicies('search_representations', ['select', 'insert', 'update']),
     search_structured_codes: sharedSearchPolicies('search_structured_codes', STRUCTURED_SEARCH_OPERATIONS),
     search_structured_entries: sharedSearchPolicies('search_structured_entries', STRUCTURED_SEARCH_OPERATIONS),
     search_structured_keys: sharedSearchPolicies('search_structured_keys', STRUCTURED_SEARCH_OPERATIONS),
@@ -439,8 +448,10 @@ const verifySearchIsolation = Effect.gen(function* verifySearchIsolationEffect()
   for (const tableName of [
     'search_index_entries',
     'search_projection_generations',
-    'search_projection_invalidations',
+    INVALIDATION_LEDGER,
     'search_projection_rebuilds',
+    'search_representation_sources',
+    'search_representations',
     'search_structured_codes',
     'search_structured_keys',
     'search_structured_members',
@@ -700,11 +711,20 @@ const hasEntityOrGlobalPredicate = (expression: string | null): boolean =>
     (expression.match(/IS NULL/gu)?.length ?? 0) >= 2 &&
     (expression.match(/ OR /gu)?.length ?? 0) >= 2);
 
-const verifyDedicatedIdentityPolicies = Effect.gen(function* verifyDedicatedIdentityPoliciesEffect() {
-  const database = yield* CoreDatabase;
-  const relations = yield* database.executor
-    .execute<{ relforcerowsecurity: boolean; relname: string; relrowsecurity: boolean }>(
-      sql`
+interface RepresentationPolicy {
+  readonly cmd: string;
+  readonly permissive: string;
+  readonly qual: string | null;
+  readonly tablename: string;
+  readonly with_check: string | null;
+}
+
+const verifyDedicatedIdentityPolicies = (verifyRepresentationPolicy: (policy: RepresentationPolicy) => boolean) =>
+  Effect.gen(function* verifyDedicatedIdentityPoliciesEffect() {
+    const database = yield* CoreDatabase;
+    const relations = yield* database.executor
+      .execute<{ relforcerowsecurity: boolean; relname: string; relrowsecurity: boolean }>(
+        sql`
         select relation.relname, relation.relrowsecurity, relation.relforcerowsecurity
         from pg_catalog.pg_class as relation
         inner join pg_catalog.pg_namespace as namespace on namespace.oid = relation.relnamespace
@@ -714,34 +734,33 @@ const verifyDedicatedIdentityPolicies = Effect.gen(function* verifyDedicatedIden
             sql`, `,
           )})
       `,
-      'objects',
-    )
-    .pipe(
-      Effect.mapError(
-        () => new DatabaseVerificationError({ reason: 'Unable to verify Core dedicated-identity row security' }),
-      ),
-    );
-  const unprotected = DEDICATED_IDENTITY_RLS_TABLES.filter((table) => {
-    const relation = relations.find(({ relname }) => relname === table);
-    return relation === undefined || !relation.relrowsecurity || relation.relforcerowsecurity;
-  });
-  if (unprotected.length > 0) {
-    return yield* new DatabaseVerificationError({
-      reason: `Core tables must enable, and not force, row security: ${unprotected.join(', ')}`,
+        'objects',
+      )
+      .pipe(
+        Effect.mapError(
+          () => new DatabaseVerificationError({ reason: 'Unable to verify Core dedicated-identity row security' }),
+        ),
+      );
+    const unprotected = DEDICATED_IDENTITY_RLS_TABLES.filter((table) => {
+      const relation = relations.find(({ relname }) => relname === table);
+      return relation === undefined || !relation.relrowsecurity || relation.relforcerowsecurity;
     });
-  }
-  const tables = [...EXPECTED_CORE_POLICIES.keys()];
-  const policies = yield* database.executor
-    .execute<{
-      cmd: string;
-      policyname: string;
-      qual: string | null;
-      roles: string[];
-      tablename: string;
-      with_check: string | null;
-    }>(
-      sql`
+    if (unprotected.length > 0) {
+      return yield* new DatabaseVerificationError({
+        reason: `Core tables must enable, and not force, row security: ${unprotected.join(', ')}`,
+      });
+    }
+    const tables = [...EXPECTED_CORE_POLICIES.keys()];
+    const policies = yield* database.executor
+      .execute<
+        Pick<RepresentationPolicy, keyof RepresentationPolicy> & {
+          policyname: string;
+          roles: string[];
+        }
+      >(
+        sql`
         select policy.tablename::text as tablename, policy.policyname::text as policyname, policy.cmd,
+          policy.permissive,
           array(select role_name::text from unnest(policy.roles) as role_name order by 1) as roles,
           policy.qual, policy.with_check
         from pg_catalog.pg_policies as policy
@@ -751,49 +770,57 @@ const verifyDedicatedIdentityPolicies = Effect.gen(function* verifyDedicatedIden
             sql`, `,
           )})
       `,
-      'objects',
-    )
-    .pipe(
-      Effect.mapError(
-        () => new DatabaseVerificationError({ reason: 'Unable to verify Core dedicated-identity policies' }),
-      ),
-    );
-  for (const table of tables) {
-    const expected = (EXPECTED_CORE_POLICIES.get(table) ?? []).map(policyIdentity).toSorted();
-    const actual = policies
-      .flatMap((policy) =>
-        policy.tablename === table
-          ? [policyIdentity({ command: policy.cmd, name: policy.policyname, roles: policy.roles })]
-          : [],
+        'objects',
       )
-      .toSorted();
-    if (actual.length !== expected.length || actual.some((policy, index) => policy !== expected[index])) {
-      return yield* new DatabaseVerificationError({
-        reason: `Core ${table} policies must be exactly [${expected.join(', ')}], found [${actual.join(', ')}]`,
-      });
+      .pipe(
+        Effect.mapError(
+          () => new DatabaseVerificationError({ reason: 'Unable to verify Core dedicated-identity policies' }),
+        ),
+      );
+    for (const table of tables) {
+      const expected = (EXPECTED_CORE_POLICIES.get(table) ?? []).map(policyIdentity).toSorted();
+      const actual = policies
+        .flatMap((policy) =>
+          policy.tablename === table
+            ? [policyIdentity({ command: policy.cmd, name: policy.policyname, roles: policy.roles })]
+            : [],
+        )
+        .toSorted();
+      if (actual.length !== expected.length || actual.some((policy, index) => policy !== expected[index])) {
+        return yield* new DatabaseVerificationError({
+          reason: `Core ${table} policies must be exactly [${expected.join(', ')}], found [${actual.join(', ')}]`,
+        });
+      }
     }
-  }
-  const expectedPolicies = [...EXPECTED_CORE_POLICIES.values()].flat();
-  for (const policy of policies) {
-    const expected = expectedPolicies.find(({ name }) => name === policy.policyname);
-    const predicate = `${policy.qual ?? ''} ${policy.with_check ?? ''}`;
-    if (expected?.trustedLegalEntity === true && ![policy.qual, policy.with_check].every(hasEntityOrGlobalPredicate)) {
-      return yield* new DatabaseVerificationError({
-        reason: `Core policy ${policy.policyname} must allow global rows and tenant-wide scope while checking sealed legal entity`,
-      });
+    const expectedPolicies = [...EXPECTED_CORE_POLICIES.values()].flat();
+    for (const policy of policies) {
+      const expected = expectedPolicies.find(({ name }) => name === policy.policyname);
+      const predicate = `${policy.qual ?? ''} ${policy.with_check ?? ''}`;
+      if (!verifyRepresentationPolicy(policy)) {
+        return yield* new DatabaseVerificationError({
+          reason: `Core policy ${policy.policyname} must enforce the exact representation source scope`,
+        });
+      }
+      if (
+        expected?.trustedLegalEntity === true &&
+        ![policy.qual, policy.with_check].every(hasEntityOrGlobalPredicate)
+      ) {
+        return yield* new DatabaseVerificationError({
+          reason: `Core policy ${policy.policyname} must allow global rows and tenant-wide scope while checking sealed legal entity`,
+        });
+      }
+      if (
+        (policy.roles.includes(REQUEST_ROLE) || policy.roles.includes(ASSORTMENT_ROLE)) &&
+        (predicate.includes('current_setting') ||
+          (expected?.trustedTenant === true && !predicate.includes('trust.current_tenant_id()')))
+      ) {
+        return yield* new DatabaseVerificationError({
+          reason: `Core policy ${policy.policyname} must read tenant scope only through trust.current_tenant_id()`,
+        });
+      }
     }
-    if (
-      (policy.roles.includes(REQUEST_ROLE) || policy.roles.includes(ASSORTMENT_ROLE)) &&
-      (predicate.includes('current_setting') ||
-        (expected?.trustedTenant === true && !predicate.includes('trust.current_tenant_id()')))
-    ) {
-      return yield* new DatabaseVerificationError({
-        reason: `Core policy ${policy.policyname} must read tenant scope only through trust.current_tenant_id()`,
-      });
-    }
-  }
-  return yield* Effect.void;
-});
+    return yield* Effect.void;
+  });
 
 const TRUST_TABLE_NAMES = ['scope_sealing_keys', 'gateway_audience_roles', 'gateway_scope_grants'] as const;
 const TRUST_ROUTINE_SEARCH_PATH = 'search_path=pg_catalog, pg_temp';
@@ -1005,6 +1032,7 @@ const EXPECTED_COMPOSITE_CONSTRAINTS = [
   'core_outbox_messages_tenant_domain_event_fk',
   'core_search_index_entries_structured_scope_fk',
   'core_search_index_entries_tenant_legal_entity_fk',
+  'core_search_representations_source_fk',
   'core_search_structured_codes_tenant_entry_fk',
   'core_search_structured_entries_tenant_entry_fk',
   'core_search_structured_entries_tenant_scope_fk',
@@ -1144,7 +1172,16 @@ const STRUCTURED_COLUMNS = [
   { column: 'delete_keys', notNull: true, table: STRUCTURED_TYPO_TERMS_TABLE, type: 'bigint[]' },
 ] as const;
 
+const COVERED_LEDGER_CHECK = 'core_search_projection_invalidations_covered_ck';
+
 const STRUCTURED_INDEXES = [
+  {
+    columns: [TENANT_COLUMN, ...UNIT_GENERATION_COLUMNS.slice(0, -1), 'revision'],
+    method: BTREE,
+    name: 'core_search_projection_invalidations_revision_idx',
+    table: INVALIDATION_LEDGER,
+    unique: false,
+  },
   {
     columns: [TENANT_COLUMN, ...UNIT_GENERATION_COLUMNS],
     method: BTREE,
@@ -1348,6 +1385,250 @@ const normalizeStructuredPredicate = (predicate: string | null): string | null =
 
 const hasStructuredPredicate = (expression: string | null, expected: string | null): boolean =>
   normalizeStructuredPredicate(expression) === normalizeStructuredPredicate(expected);
+
+const REPRESENTATION_SOURCE_TABLE = getTableName(searchRepresentationSources);
+const REPRESENTATION_TABLE = getTableName(searchRepresentations);
+const REPRESENTATION_TENANT_SOURCE_KEY = [TENANT_COLUMN, 'source_key'];
+const REPRESENTATION_PARENT_FK = 'core_search_representations_source_fk';
+const REPRESENTATION_LOOKUP_INDEX = 'core_search_representations_source_idx';
+const LEGAL_ENTITY_COLUMN = 'legal_entity_id';
+
+// pg_get_expr can render the null-safe comparison as NOT (a IS DISTINCT FROM b).
+const REPRESENTATION_SESSION_ENTITY = `nullif(current_setting('ontos.legal_entity_id', true), '')::uuid`;
+const REPRESENTATION_SCOPE_EXPRESSIONS = [
+  `${STRUCTURED_TENANT_PREDICATE} and ${LEGAL_ENTITY_COLUMN} is not distinct from ${REPRESENTATION_SESSION_ENTITY}`,
+  `${STRUCTURED_TENANT_PREDICATE} and not (${LEGAL_ENTITY_COLUMN} is distinct from ${REPRESENTATION_SESSION_ENTITY})`,
+];
+const REPRESENTATION_PARENT_EXPRESSIONS = ['', 'as '].map(
+  (alias) =>
+    `exists (select 1 from core.${REPRESENTATION_SOURCE_TABLE} ${alias}parent where parent.tenant_id = ${REPRESENTATION_TABLE}.tenant_id and parent.source_key = ${REPRESENTATION_TABLE}.source_key)`,
+);
+
+const representationPolicyExpressions: ReadonlyMap<string, readonly string[]> = new Map([
+  [REPRESENTATION_SOURCE_TABLE, REPRESENTATION_SCOPE_EXPRESSIONS],
+  [REPRESENTATION_TABLE, REPRESENTATION_PARENT_EXPRESSIONS],
+]);
+
+const hasRepresentationPolicyPredicate = (policy: RepresentationPolicy): boolean => {
+  const predicates = representationPolicyExpressions.get(policy.tablename);
+  if (predicates === undefined) {
+    return true;
+  }
+  return (
+    policy.permissive === 'PERMISSIVE' &&
+    predicates.some(
+      (predicate) =>
+        hasStructuredPredicate(policy.qual, policy.cmd === SEARCH_POLICY_COMMANDS.insert ? null : predicate) &&
+        hasStructuredPredicate(policy.with_check, policy.cmd === SEARCH_POLICY_COMMANDS.select ? null : predicate),
+    )
+  );
+};
+
+const REPRESENTATION_ADMISSION_COLUMN = 'admission';
+const REPRESENTATION_FENCE_COLUMN = 'fence';
+const REPRESENTATION_IDENTITY_COLUMN = 'identity_key';
+const REPRESENTATION_SNAPSHOT_COLUMN = 'snapshot';
+const REPRESENTATION_SOURCE_KEY_COLUMN = 'source_key';
+const REPRESENTATION_STATUS_COLUMN = 'status';
+const representationDigestCheck = (column: string) => `${column} ~ '^[0-9a-f]{64}$'`;
+const representationStatesCheck = (column: string, values: readonly string[]) => {
+  const literals = values.map((value) => `'${value}'`).join(', ');
+  return `${column} = any (array[${literals}])`;
+};
+const REPRESENTATION_STORAGE = [
+  {
+    checks: [
+      [
+        'core_search_representation_sources_admission_ck',
+        representationStatesCheck(REPRESENTATION_ADMISSION_COLUMN, [
+          'current',
+          'unavailable',
+          'invalidated',
+          'restricted',
+        ]),
+      ],
+      ['core_search_representation_sources_fence_ck', `${REPRESENTATION_FENCE_COLUMN} >= 0`],
+      ['core_search_representation_sources_key_ck', representationDigestCheck(REPRESENTATION_SOURCE_KEY_COLUMN)],
+    ],
+    columns: [
+      [REPRESENTATION_ADMISSION_COLUMN, 'text', true, true],
+      [REPRESENTATION_FENCE_COLUMN, 'bigint', true, true],
+      [LEGAL_ENTITY_COLUMN, 'uuid', false, false],
+      [REPRESENTATION_SNAPSHOT_COLUMN, 'text', true, true],
+      [REPRESENTATION_SOURCE_KEY_COLUMN, 'text', true, false],
+      [TENANT_COLUMN, 'uuid', true, false],
+    ],
+    primaryKey: REPRESENTATION_TENANT_SOURCE_KEY,
+    stateColumn: REPRESENTATION_ADMISSION_COLUMN,
+    table: REPRESENTATION_SOURCE_TABLE,
+  },
+  {
+    checks: [
+      ['core_search_representations_identity_ck', representationDigestCheck(REPRESENTATION_IDENTITY_COLUMN)],
+      [
+        'core_search_representations_status_ck',
+        representationStatesCheck(REPRESENTATION_STATUS_COLUMN, [
+          'pending',
+          'processing',
+          'ready',
+          'unsupported',
+          'failed',
+          'invalidated',
+        ]),
+      ],
+    ],
+    columns: [
+      [REPRESENTATION_IDENTITY_COLUMN, 'text', true, false],
+      [REPRESENTATION_SNAPSHOT_COLUMN, 'text', true, true],
+      [REPRESENTATION_SOURCE_KEY_COLUMN, 'text', true, false],
+      [REPRESENTATION_STATUS_COLUMN, 'text', true, true],
+      [TENANT_COLUMN, 'uuid', true, false],
+    ],
+    primaryKey: [TENANT_COLUMN, REPRESENTATION_IDENTITY_COLUMN],
+    stateColumn: REPRESENTATION_STATUS_COLUMN,
+    table: REPRESENTATION_TABLE,
+  },
+] as const;
+
+const verifyRepresentationStorage = Effect.gen(function* verifyRepresentationStorageEffect() {
+  const database = yield* CoreDatabase;
+  for (const { checks, columns, primaryKey, stateColumn, table } of REPRESENTATION_STORAGE) {
+    const [storage] = yield* database.executor
+      .execute<{
+        grants_match: boolean;
+        primary_key: string[];
+        source_link_matches: boolean;
+      }>(
+        sql`
+      select
+        pg_catalog.has_table_privilege(${SHARED_ROLE}, relation.oid, 'SELECT')
+          and pg_catalog.has_table_privilege(${SHARED_ROLE}, relation.oid, 'INSERT')
+          and not pg_catalog.has_table_privilege(${SHARED_ROLE}, relation.oid,
+            'UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN')
+          and not pg_catalog.has_any_column_privilege(${SHARED_ROLE}, relation.oid, 'REFERENCES')
+          as grants_match,
+        array(select attribute.attname::text
+          from pg_catalog.pg_constraint as key_constraint
+          cross join lateral unnest(key_constraint.conkey) with ordinality as key(attnum, position)
+          join pg_catalog.pg_attribute as attribute on attribute.attrelid = relation.oid and attribute.attnum = key.attnum
+          where key_constraint.conrelid = relation.oid and key_constraint.contype = 'p'
+            and not key_constraint.condeferrable
+          order by key.position) as primary_key,
+        (${table === REPRESENTATION_SOURCE_TABLE} or (
+          exists (select 1 from pg_catalog.pg_constraint as link
+            join pg_catalog.pg_class as parent on parent.oid = link.confrelid
+            where link.conrelid = relation.oid and link.conname = ${REPRESENTATION_PARENT_FK}
+              and link.contype = 'f' and link.convalidated and link.confdeltype = 'r'
+              and parent.relname = ${REPRESENTATION_SOURCE_TABLE} and parent.relnamespace = namespace.oid
+              and array(select a.attname::text from unnest(link.conkey) with ordinality as k(attnum, position)
+                join pg_catalog.pg_attribute as a on a.attrelid = relation.oid and a.attnum = k.attnum
+                order by k.position) = ${sqlTextArray(REPRESENTATION_TENANT_SOURCE_KEY)}
+              and array(select a.attname::text from unnest(link.confkey) with ordinality as k(attnum, position)
+                join pg_catalog.pg_attribute as a on a.attrelid = parent.oid and a.attnum = k.attnum
+                order by k.position) = ${sqlTextArray(REPRESENTATION_TENANT_SOURCE_KEY)})
+          and exists (select 1 from pg_catalog.pg_index as lookup
+            join pg_catalog.pg_class as idx on idx.oid = lookup.indexrelid
+            join pg_catalog.pg_am as method on method.oid = idx.relam
+            where lookup.indrelid = relation.oid and idx.relname = ${REPRESENTATION_LOOKUP_INDEX}
+              and method.amname = ${BTREE} and lookup.indisvalid and lookup.indisready and not lookup.indisunique
+              and lookup.indnkeyatts = 2 and lookup.indpred is null and lookup.indexprs is null
+              and array(select a.attname::text from unnest(lookup.indkey) with ordinality as k(attnum, position)
+                join pg_catalog.pg_attribute as a on a.attrelid = relation.oid and a.attnum = k.attnum
+                order by k.position) = ${sqlTextArray(REPRESENTATION_TENANT_SOURCE_KEY)}))) as source_link_matches
+      from pg_catalog.pg_class as relation
+      join pg_catalog.pg_namespace as namespace on namespace.oid = relation.relnamespace
+      where namespace.nspname = ${CORE_SCHEMA_NAME} and relation.relname = ${table}
+    `,
+        'objects',
+      )
+      .pipe(Effect.mapError(structuredStorageFailure(`Unable to verify Core ${table} relations and grants`)));
+    if (
+      storage === undefined ||
+      !storage.grants_match ||
+      !sameList(storage.primary_key, primaryKey) ||
+      !storage.source_link_matches
+    ) {
+      return yield* new DatabaseVerificationError({
+        reason: `Core ${table} has incompatible keys, lookup index or runtime grants`,
+      });
+    }
+
+    const attributes = yield* database.executor
+      .execute<{
+        column_name: string;
+        column_type: string;
+        not_null: boolean;
+        runtime_update: boolean;
+      }>(
+        sql`
+      select attribute.attname::text as column_name,
+        pg_catalog.format_type(attribute.atttypid, attribute.atttypmod) as column_type,
+        attribute.attnotnull as not_null,
+        pg_catalog.has_column_privilege(${SHARED_ROLE}, relation.oid, attribute.attnum, 'UPDATE') as runtime_update
+      from pg_catalog.pg_attribute as attribute
+      join pg_catalog.pg_class as relation on relation.oid = attribute.attrelid
+      join pg_catalog.pg_namespace as namespace on namespace.oid = relation.relnamespace
+      where namespace.nspname = ${CORE_SCHEMA_NAME} and relation.relname = ${table}
+        and attribute.attnum > 0 and not attribute.attisdropped
+    `,
+        'objects',
+      )
+      .pipe(Effect.mapError(structuredStorageFailure(`Unable to verify Core ${table} columns`)));
+    if (
+      attributes.length !== columns.length ||
+      !columns.every(([name, type, notNull, runtimeUpdate]) =>
+        attributes.some(
+          (attribute) =>
+            attribute.column_name === name &&
+            attribute.column_type === type &&
+            attribute.not_null === notNull &&
+            attribute.runtime_update === runtimeUpdate,
+        ),
+      )
+    ) {
+      return yield* new DatabaseVerificationError({
+        reason: `Core ${table} has incompatible columns or column UPDATE grants`,
+      });
+    }
+
+    const constraints = yield* database.executor
+      .execute<{ constraint_name: string; expression: string; involves_state: boolean; validated: boolean }>(
+        sql`
+      select check_constraint.conname::text as constraint_name,
+        pg_catalog.pg_get_expr(check_constraint.conbin, check_constraint.conrelid) as expression,
+        exists (select 1 from pg_catalog.pg_attribute as attribute
+          where attribute.attrelid = check_constraint.conrelid and attribute.attname = ${stateColumn}
+            and attribute.attnum = any(check_constraint.conkey)) as involves_state,
+        check_constraint.convalidated as validated
+      from pg_catalog.pg_constraint as check_constraint
+      join pg_catalog.pg_class as relation on relation.oid = check_constraint.conrelid
+      join pg_catalog.pg_namespace as namespace on namespace.oid = relation.relnamespace
+      where namespace.nspname = ${CORE_SCHEMA_NAME} and relation.relname = ${table}
+        and check_constraint.contype = 'c'
+    `,
+        'objects',
+      )
+      .pipe(Effect.mapError(structuredStorageFailure(`Unable to verify Core ${table} check expressions`)));
+    if (
+      !checks.every(([name, expression]) =>
+        constraints.some(
+          (constraint) =>
+            constraint.constraint_name === name &&
+            constraint.validated &&
+            hasStructuredPredicate(constraint.expression, expression),
+        ),
+      ) ||
+      constraints.some(
+        (constraint) => constraint.involves_state && !checks.some(([name]) => name === constraint.constraint_name),
+      )
+    ) {
+      return yield* new DatabaseVerificationError({
+        reason: `Core ${table} has incompatible digest, fence or state checks`,
+      });
+    }
+  }
+  return yield* Effect.void;
+});
 
 /**
  * Negative control: the scope predicate with upper-cased keywords and literals differs from the
@@ -1582,6 +1863,32 @@ const verifyCoreConstraints = Effect.gen(function* verifyCoreConstraintsEffect()
           }),
       ),
     );
+  const coveredLedgerChecks = yield* database.executor
+    .execute<{ present: boolean }>(
+      sql`
+    select exists (
+      select 1 from pg_catalog.pg_constraint as constraint_record
+      join pg_catalog.pg_class as relation on relation.oid = constraint_record.conrelid
+      join pg_catalog.pg_namespace as namespace on namespace.oid = relation.relnamespace
+      where namespace.nspname = ${CORE_SCHEMA_NAME}
+        and relation.relname = ${INVALIDATION_LEDGER}
+        and constraint_record.conname = ${COVERED_LEDGER_CHECK}
+        and constraint_record.contype = 'c'
+        and constraint_record.convalidated
+    ) as present
+  `,
+      'objects',
+    )
+    .pipe(
+      Effect.mapError(
+        () => new DatabaseVerificationError({ reason: 'Unable to verify covered invalidation ledger constraint' }),
+      ),
+    );
+  if (coveredLedgerChecks[0]?.present !== true) {
+    return yield* new DatabaseVerificationError({
+      reason: 'Covered invalidation ledger constraint is missing or not validated',
+    });
+  }
   const presentCompositeConstraints = constraintRows
     .flatMap(({ conname }) => (EXPECTED_COMPOSITE_CONSTRAINTS.includes(conname) ? [conname] : []))
     .toSorted();
@@ -1739,7 +2046,8 @@ const verifyDatabase = Effect.gen(function* verifyDatabaseEffect() {
   yield* verifySearchIsolation;
   yield* verifyStructuredSearchRoutines;
   yield* verifyStructuredSearchStorage;
-  yield* verifyDedicatedIdentityPolicies;
+  yield* verifyDedicatedIdentityPolicies(hasRepresentationPolicyPredicate);
+  yield* verifyRepresentationStorage;
   yield* verifyTrustCatalog;
   yield* verifyCoreConstraints;
   yield* verifyAuthBindingColumns;
@@ -1770,6 +2078,8 @@ const verifyDatabase = Effect.gen(function* verifyDatabaseEffect() {
     searchProjectionGenerations,
     searchProjectionInvalidations,
     searchProjectionRebuilds,
+    searchRepresentationSources,
+    searchRepresentations,
     searchStructuredCodes,
     searchStructuredEntries,
     searchStructuredKeys,

@@ -192,8 +192,12 @@ export const RepresentationLocatorSchema = Schema.Union([
 ]);
 export type RepresentationLocator = typeof RepresentationLocatorSchema.Type;
 
-/** An extraction observation, deliberately not a domain fact or a numeric owner predicate. */
+/**
+ * An extraction observation, deliberately not a domain fact or a numeric owner predicate. `interpretation` is
+ * always `unverified`: the extractor establishes no type, unit, role, header or amount from the source text.
+ */
 export const ExtractedTextFragmentSchema = Schema.Struct({
+  interpretation: Schema.Literal('unverified'),
   kind: Schema.Literal('extracted_text'),
   locator: RepresentationLocatorSchema,
   provenance: Schema.Literal('machine_extraction'),

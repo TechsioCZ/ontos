@@ -1,11 +1,23 @@
 import { Effect, Option, Result, Schema, Semaphore } from 'effect';
 
 import type { OutboxWorkerHandlerContext } from '../../outbox/definition.ts';
+import {
+  CoreSearchCoveredActivationSchema,
+  CoreSearchCoveredChangeSchema,
+  CoreSearchStagingPatchSchema,
+} from '../catch-up/contracts.ts';
+import type {
+  CoreSearchCatchUpStoreService,
+  CoreSearchCoveredActivation,
+  CoreSearchCoveredChange,
+  CoreSearchStagingPatch,
+} from '../catch-up/contracts.ts';
 import { MorphologyDictionary, MorphologyReadinessSchema } from '../lexical/contracts.ts';
 import { sameMorphologyIdentity } from '../lexical/prepare.ts';
 import {
   CoreSearchCheckpointSchema,
   CoreSearchGenerationCommandSchema,
+  CoreSearchInvalidationSchema,
   CoreSearchProjectionInvalid,
   CoreSearchProjectionStore,
   CoreSearchProjectionUnavailable,
@@ -26,6 +38,7 @@ import type {
   CoreSearchProjectionUnavailableError,
   CoreSearchProjectionUnit,
   CoreSearchStructuredBinding,
+  InMemoryCoreSearchCatchUpTransitions,
 } from '../projection.ts';
 import { buildStructuredIndexDocument, structuredDocumentValueKeys } from './build.ts';
 import { compileStructuredQuery, finalizeStructuredPrefilter } from './compile.ts';
@@ -55,6 +68,7 @@ import { countTypoTerms, typoIndexKeys } from './typo.ts';
  */
 
 export interface InMemoryCoreSearchStructuredSearch {
+  readonly coordinateCatchUp: (owner: InMemoryCoreSearchCatchUpTransitions) => CoreSearchCatchUpStoreService;
   readonly projectionStore: CoreSearchProjectionStoreService;
   readonly structuredStore: CoreSearchStructuredStoreService;
 }
@@ -165,6 +179,19 @@ const detach = (input: ProjectionWrite): Result.Result<ProjectionWrite, CoreSear
     try: (): ProjectionWrite => structuredClone(input),
   });
 
+const decodeCatchUp = <S extends Schema.Decoder<unknown>>(schema: S, input: ProjectionWrite) =>
+  Effect.suspend(() => Effect.fromResult(detach(input))).pipe(
+    Effect.flatMap((snapshot) => Schema.decodeUnknownEffect(schema, ERROR_ON_EXCESS)(snapshot)),
+    Effect.mapError(
+      (failure) =>
+        new CoreSearchProjectionInvalid({
+          cause: { kind: failure._tag },
+          code: INVALID_CODE,
+          reason: 'Core Search catch-up command is invalid',
+        }),
+    ),
+  );
+
 /** The canonical projection unit of a command, a checkpoint or a coverage validation. */
 const unitOf = ({
   moduleId,
@@ -188,6 +215,7 @@ const unitKeyOf = ({ moduleId, projection, resourceType, tenantId }: CoreSearchP
   ]);
 
 const decodeCommand = Schema.decodeUnknownResult(CoreSearchGenerationCommandSchema, ERROR_ON_EXCESS);
+const decodeInvalidation = Schema.decodeUnknownResult(CoreSearchInvalidationSchema, ERROR_ON_EXCESS);
 const decodeCheckpoint = Schema.decodeUnknownResult(CoreSearchCheckpointSchema, ERROR_ON_EXCESS);
 const decodeRequest = Schema.decodeUnknownEffect(CoreSearchStructuredPageRequestSchema, ERROR_ON_EXCESS);
 
@@ -311,6 +339,26 @@ const withoutDocument = (generation: Generation, resourceId: string, version: st
   const documents = new Map(scope.documents);
   documents.delete(resourceId);
   return { ...generation, entryVersions, liveDocumentIds, scope: { ...scope, documents } };
+};
+
+const omitPatchedDocuments = (generation: Generation, patch: CoreSearchStagingPatch): Generation => {
+  if (patch.deletes.length === 0) {
+    return generation;
+  }
+  const entryVersions = new Map(generation.entryVersions);
+  const liveDocumentIds = new Set(generation.liveDocumentIds);
+  const scope =
+    generation.scope === undefined
+      ? undefined
+      : { ...generation.scope, documents: new Map(generation.scope.documents) };
+  for (const { resourceId } of patch.deletes) {
+    entryVersions.delete(resourceId);
+    liveDocumentIds.delete(resourceId);
+    scope?.documents.delete(resourceId);
+  }
+  return scope === undefined
+    ? { ...generation, entryVersions, liveDocumentIds }
+    : { ...generation, entryVersions, liveDocumentIds, scope };
 };
 
 /** The physical rows of a generation, which are more than its searchable view after changes. */
@@ -473,7 +521,10 @@ export const makeInMemoryCoreSearchStructuredSearch = Effect.fn('CoreSearchStruc
      * The active generation the decorator committed at the revision the projection store reports;
      * a unit without any generation writes to the live generation. Undefined once the two differ.
      */
-    const trackedOf = (key: string, generation: CoreSearchGenerationState): ActiveGeneration | undefined => {
+    const trackedOf = (
+      key: string,
+      generation: Pick<CoreSearchGenerationState, 'activeGenerationKey' | 'activeRevision'>,
+    ): ActiveGeneration | undefined => {
       const active = stateOf(key).active ?? { generation: LIVE_GENERATION, revision: generation.activeRevision };
       return active.generation.generationKey === generation.activeGenerationKey &&
         active.revision === generation.activeRevision
@@ -742,6 +793,15 @@ export const makeInMemoryCoreSearchStructuredSearch = Effect.fn('CoreSearchStruc
       return yield* locked(unitKeyOf(unit), change(authenticated, unit, detached, context));
     });
 
+    const invalidate: CoreSearchProjectionStoreService['invalidate'] = (input, context) =>
+      Effect.suspend(() => Effect.fromResult(detach(input))).pipe(
+        Effect.flatMap((snapshot) => {
+          const parsed = decodeInvalidation(snapshot);
+          const write = inner.invalidate(snapshot, context);
+          return Result.isFailure(parsed) ? write : locked(unitKeyOf(parsed.success), write);
+        }),
+      );
+
     const verifiedCheckpoint = Effect.fn('CoreSearchStructuredStore.checkpointMemory')(
       function* checkpointMemoryProjection(
         unit: CoreSearchProjectionUnit,
@@ -867,8 +927,164 @@ export const makeInMemoryCoreSearchStructuredSearch = Effect.fn('CoreSearchStruc
       return yield* locked(unitKeyOf(unit), retire(unit, maxRows, context));
     });
 
+    const verifyBinding = (unit: CoreSearchProjectionUnit, generation: Generation) =>
+      bindingOf(unit).pipe(
+        Result.flatMap((binding): Result.Result<true, CoreSearchProjectionInvalid> => {
+          const mismatch = bindingMismatch(generation.scope?.binding, binding);
+          return mismatch === undefined ? Result.succeed(true) : Result.fail(invalid(mismatch));
+        }),
+      );
+
+    const prepareCoveredActivation = (
+      command: CoreSearchCoveredActivation,
+      revision: string,
+      tombstones: ReadonlyMap<string, string>,
+    ) => {
+      const key = unitKeyOf(command);
+      const { active, retired, staging } = stateOf(key);
+      if (
+        staging?.generation.generationKey !== command.generationKey ||
+        staging.generation.liveDocumentIds.size !== command.expectedDocumentCount ||
+        (staging.generation.scope !== undefined &&
+          staging.generation.scope.documents.size !== command.expectedDocumentCount)
+      ) {
+        return Result.fail(invalid(SCOPE_MISMATCH));
+      }
+      const binding = verifyBinding(unitOf(command), staging.generation);
+      if (Result.isFailure(binding)) {
+        return Result.fail(binding.failure);
+      }
+      const generation = {
+        ...staging.generation,
+        entryVersions: new Map([...staging.generation.entryVersions, ...tombstones]),
+      };
+      return Result.succeed(() => {
+        units.set(key, {
+          active: activate(generation, revision),
+          retired: withRetired(retired, active?.generation),
+        });
+      });
+    };
+
+    const prepareCoveredChange = (
+      command: CoreSearchCoveredChange,
+      revision: string | undefined,
+      before: CoreSearchGenerationState,
+    ) => {
+      const { mutation } = command;
+      const { projectionVersion, ref } = mutation.kind === 'upsert' ? mutation.document : mutation;
+      const unit = unitOf({ ...ref, projection: mutation.projection });
+      const key = unitKeyOf(unit);
+      const state = stateOf(key);
+      const tracked = trackedOf(key, before);
+      if (tracked === undefined) {
+        return Result.fail(invalid(SCOPE_MISMATCH));
+      }
+      const binding = verifyBinding(unit, tracked.generation);
+      if (Result.isFailure(binding)) {
+        return Result.fail(binding.failure);
+      }
+      if (revision === undefined) {
+        return Result.succeed(null);
+      }
+      const next =
+        mutation.kind === 'delete'
+          ? Result.succeed(withoutDocument(tracked.generation, ref.resourceId, projectionVersion))
+          : generationLexicon(tracked.generation).pipe(
+              Result.flatMap((lexicon) =>
+                indexIn(tracked.generation, [mutation.document], Option.getOrUndefined(lexicon)),
+              ),
+            );
+      return next.pipe(
+        Result.map((generation) => () => {
+          units.set(key, { ...state, active: activate(generation, revision) });
+        }),
+      );
+    };
+
+    const prepareStagingPatch = (patch: CoreSearchStagingPatch) => {
+      const key = unitKeyOf(patch);
+      const state = stateOf(key);
+      const { staging } = state;
+      if (staging?.generation.generationKey !== patch.generationKey) {
+        return Result.fail(invalid(SCOPE_MISMATCH));
+      }
+      const binding = verifyBinding(unitOf(patch), staging.generation);
+      if (Result.isFailure(binding)) {
+        return Result.fail(binding.failure);
+      }
+      const generation = omitPatchedDocuments(staging.generation, patch);
+      if (generation.scope !== undefined) {
+        const budget = validatePageBudget(patch.documents);
+        if (Result.isFailure(budget)) {
+          return Result.fail(budget.failure);
+        }
+      }
+      return generationLexicon(generation).pipe(
+        Result.flatMap((lexicon) => indexIn(generation, patch.documents, Option.getOrUndefined(lexicon))),
+        Result.map((next) => () => {
+          units.set(key, { ...state, staging: { ...staging, generation: next } });
+        }),
+      );
+    };
+
+    const coordinateCatchUp: InMemoryCoreSearchStructuredSearch['coordinateCatchUp'] = (owner) => ({
+      activateCovered: Effect.fn('CoreSearchStructuredStore.activateCoveredMemory')(
+        function* activateCovered(input, context) {
+          const command = yield* decodeCatchUp(CoreSearchCoveredActivationSchema, input);
+          return yield* locked(
+            unitKeyOf(command),
+            owner.activateCovered(
+              command,
+              context,
+              (revision, tombstones) => prepareCoveredActivation(command, revision, tombstones),
+              (state) => {
+                const tracked = trackedOf(unitKeyOf(command), state);
+                return tracked === undefined
+                  ? Result.fail(invalid(SCOPE_MISMATCH))
+                  : verifyBinding(unitOf(command), tracked.generation);
+              },
+            ),
+          );
+        },
+      ),
+      applyCoveredChange: Effect.fn('CoreSearchStructuredStore.applyCoveredChangeMemory')(
+        function* applyCoveredChange(input, context) {
+          const command = yield* decodeCatchUp(CoreSearchCoveredChangeSchema, input);
+          const { mutation } = command;
+          const ref = mutation.kind === 'upsert' ? mutation.document.ref : mutation.ref;
+          const unit = unitOf({ ...ref, projection: mutation.projection });
+          return yield* locked(
+            unitKeyOf(unit),
+            owner.applyCoveredChange(command, context, (revision, before) =>
+              prepareCoveredChange(command, revision, before),
+            ),
+          );
+        },
+      ),
+      patchStaging: Effect.fn('CoreSearchStructuredStore.patchStagingMemory')(function* patchStaging(input, context) {
+        const patch = yield* decodeCatchUp(CoreSearchStagingPatchSchema, input);
+        return yield* locked(
+          unitKeyOf(patch),
+          owner.patchStaging(patch, context, () => prepareStagingPatch(patch)),
+        );
+      }),
+    });
+
     return Object.freeze({
-      projectionStore: Object.freeze({ ...inner, applyChange, checkpoint, rebuildGeneration }),
+      coordinateCatchUp,
+      projectionStore: Object.freeze({
+        apply: inner.apply,
+        applyChange,
+        checkpoint,
+        invalidate,
+        queryCandidates: inner.queryCandidates,
+        queryPage: inner.queryPage,
+        readGeneration: inner.readGeneration,
+        readGenerationForWorker: inner.readGenerationForWorker,
+        rebuildGeneration,
+        replace: inner.replace,
+      }),
       structuredStore: Object.freeze({ queryPage, retireGenerations }),
     });
   },

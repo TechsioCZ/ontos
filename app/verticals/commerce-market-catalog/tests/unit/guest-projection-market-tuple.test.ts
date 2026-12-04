@@ -1,14 +1,16 @@
 import { DateTime, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
+import {
+  GuestProjectionMarketTupleOutcomeSchema,
+  GuestProjectionMarketTupleRequestSchema,
+  GuestProjectionMarketTupleSchema,
+} from '@app/commerce-market-catalog/api/guest-projection-market-tuple';
 import { OwnerVerifiableSetCompletenessEvidenceSchema } from '@app/shared-contracts';
 import type { EligibleMarketTuple, MarketLifecycle } from '../../shared/market-contracts.ts';
 import { resolveCommerceMarket } from '../../src/domain/market-resolution.ts';
 import type { MarketEligibilitySnapshot } from '../../src/domain/market-resolution.ts';
 import {
-  GuestProjectionMarketTupleOutcomeSchema,
-  GuestProjectionMarketTupleRequestSchema,
-  GuestProjectionMarketTupleSchema,
   guestProjectionMarketSnapshotRequest,
   resolveGuestProjectionMarketTuple,
 } from '../../src/services/guest-projection-market-tuple.ts';
@@ -434,9 +436,16 @@ describe('Guest projection Market tuple contract', () => {
     expect(decodesRequest({ ...requestInput, sellingLegalEntityRef: sellerRef(1, otherTenantId) })).toBe('None');
   });
 
-  it('rejects a request that names a language tag the owner cannot store', () => {
+  it('requires a canonical request locale and checks Market support separately', () => {
     expect(decodesRequest({ ...requestInput, languageTag: 'cs_cz' })).toBe('None');
     expect(decodesRequest({ ...requestInput, languageTag: 'CS-cz' })).toBe('None');
+    const unsupported = request({ languageTag: 'es-419' });
+    const facts = snapshot([active(1)]);
+    expect(resolveGuestProjectionMarketTuple(unsupported, facts)).toMatchObject({
+      cause: 'LOCALE_NOT_SUPPORTED',
+      outcome: 'GUEST_PROJECTION_MARKET_TUPLE_NOT_ELIGIBLE',
+    });
+    expect(verdict(resolveGuestProjectionMarketTuple(request(), facts))).toBe(currentVerdict);
   });
 
   it('rejects a tuple whose association or definition revision belongs to another Tenant', () => {

@@ -12,6 +12,8 @@ import {
   COMMERCE_SEARCH_TENANT_TABLES,
 } from '../src/database/schema.ts';
 
+import { runRoutines } from '../src/projection/run/routines.sql.ts';
+
 class CommerceSearchSchemaInvalid extends Schema.TaggedError<CommerceSearchSchemaInvalid>()(
   'CommerceSearchSchemaInvalid',
   { reason: Schema.String },
@@ -98,22 +100,45 @@ const expectedGeneratedColumns = commaList(
   GENERATED_CONSTANTS.map(({ column, table, value }) => `${table}.${column}:s:'${value}'::text`),
 );
 const expectedTables = commaList(COMMERCE_SEARCH_RUNTIME_TABLE_PRIVILEGES.map(({ table }) => table));
+const SELLER_PREDICATE = `${TENANT_PREDICATE} and selling_legal_entity_id = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid`;
+const childPredicate = (child: string, parent: string, parentKey: string) =>
+  `${TENANT_PREDICATE} and exists (select 1 from ${qualified(parent)} where ${parent}.tenant_id = ${child}.tenant_id and ${parent}.${parentKey} = ${child}.${parentKey})`;
+const projectionPredicates = new Map([
+  ['discovery_slices', SELLER_PREDICATE],
+  ['projection_runners', SELLER_PREDICATE],
+  ['slice_lanes', childPredicate('slice_lanes', 'discovery_slices', 'slice_id')],
+  ['slice_run_pages', childPredicate('slice_run_pages', 'slice_runs', 'run_id')],
+  ['slice_runs', childPredicate('slice_runs', 'slice_lanes', 'lane_id')],
+]);
 /** Every policy by name, command and role; USING and WITH CHECK are compared separately. */
-const expectedPolicies = lineList(
-  tenantTableConfigs.flatMap((config) =>
-    config.policies.map((policy) =>
-      policyLine({
-        command: policy.for ?? '',
-        name: policy.name,
-        permissive: 'PERMISSIVE',
-        reading: policy.using === undefined ? null : TENANT_PREDICATE,
-        relation: config.name,
-        roles: RUNTIME_ROLE,
-        writing: policy.withCheck === undefined ? null : TENANT_PREDICATE,
-      }),
-    ),
+const expectedPolicies = lineList([
+  ...tenantTableConfigs.flatMap((config) =>
+    projectionPredicates.has(config.name)
+      ? []
+      : config.policies.map((policy) =>
+          policyLine({
+            command: policy.for ?? '',
+            name: policy.name,
+            permissive: 'PERMISSIVE',
+            reading: policy.using === undefined ? null : TENANT_PREDICATE,
+            relation: config.name,
+            roles: RUNTIME_ROLE,
+            writing: policy.withCheck === undefined ? null : TENANT_PREDICATE,
+          }),
+        ),
   ),
-);
+  ...Array.from(projectionPredicates, ([relation, reading]) =>
+    policyLine({
+      command: 'SELECT',
+      name: `commerce_search_${relation}_seller_select`,
+      permissive: 'PERMISSIVE',
+      reading,
+      relation,
+      roles: RUNTIME_ROLE,
+      writing: null,
+    }),
+  ),
+]);
 /** Every declared key and reference by definition, and every declared check by name. */
 const expectedConstraints = lineList(
   tenantTableConfigs.flatMap((config) => [
@@ -273,17 +298,23 @@ const verifyTenantTable = Effect.fn('CommerceSearch.verifyTenantTable')(function
 
 /**
  * Exactly the declared policies exist in the schema. Each one is compared by table, name, command
- * and role, and its USING and WITH CHECK expressions are each the exact tenant predicate or absent.
+ * and role, with the expected tenant or seller predicate and no extra permissive paths.
  */
 const verifyTenantPolicies = Effect.gen(function* verifyCommerceSearchTenantPolicies() {
   const sql = yield* PgClient.PgClient;
-  const policies = yield* sql<PolicyRow>`
+  const policies = yield* sql.withTransaction(
+    Effect.gen(function* readPolicies() {
+      // Force schema-qualified ancestry relations in PostgreSQL's deparsed policy expressions.
+      yield* sql`set local search_path = pg_catalog`;
+      return yield* sql<PolicyRow>`
     select policy.tablename::text as relation, policy.policyname::text as name, policy.cmd as command,
       policy.permissive, array_to_string(policy.roles, ',') as roles, policy.qual as reading,
       policy.with_check as writing
     from pg_policies as policy
     where policy.schemaname = ${COMMERCE_SEARCH_SCHEMA_NAME}
-  `;
+    `;
+    }),
+  );
   return yield* requireValid(
     { valid: lineList(policies.map(policyLine)) === expectedPolicies },
     'Commerce Search tenant policy name, command, role or predicate mismatch',
@@ -327,6 +358,7 @@ const verifyRuntimePrivileges = Effect.fn('CommerceSearch.verifyRuntimePrivilege
         from unnest(privilege_sets.table_ops) as operation
         where has_table_privilege('ontos_runtime', relation.oid, operation)
       )
+      and has_any_column_privilege('ontos_runtime', relation.oid, 'INSERT') = (${expected} like '%INSERT%')
       and has_any_column_privilege('ontos_runtime', relation.oid, 'UPDATE') = (${expected} like '%UPDATE%')
       and not has_any_column_privilege('ontos_runtime', relation.oid, 'REFERENCES')
       and not exists (
@@ -394,7 +426,61 @@ const verifyLifecycleConstraints = Effect.gen(function* verifyCommerceSearchLife
   return yield* requireValid(result, 'Commerce Search configuration lifecycle constraints mismatch');
 });
 
-const verify = Effect.gen(function* verifyCommerceSearchSchema() {
+const verifyProjectionIndexes = Effect.gen(function* verifyCommerceSearchProjectionIndexes() {
+  const sql = yield* PgClient.PgClient;
+  const rows = yield* sql<{ readonly columns: string; readonly name: string; readonly predicate: string }>`
+    select index_relation.relname::text as name, pg_get_expr(key.indpred, key.indrelid) as predicate,
+      (select string_agg(attribute.attname::text, ',' order by position.ordinality)
+       from unnest(key.indkey) with ordinality as position(attnum, ordinality)
+       join pg_attribute as attribute on attribute.attrelid = key.indrelid and attribute.attnum = position.attnum
+      ) as columns
+    from pg_index as key
+    join pg_class as index_relation on index_relation.oid = key.indexrelid
+    where key.indrelid in (to_regclass(${qualified('slice_lanes')}), to_regclass(${qualified('slice_runs')}))
+      and key.indisunique and key.indisvalid and key.indisready and key.indimmediate
+      and key.indpred is not null and key.indexprs is null and key.indnatts = key.indnkeyatts
+  `;
+  const expected = lineList([
+    "commerce_search_slice_lanes_non_retired_uk:tenant_id,slice_id,profile_fingerprint,attribute_role_bindings:state <> 'RETIRED'",
+    "commerce_search_slice_runs_running_uk:tenant_id,lane_id:status = 'RUNNING'",
+  ]);
+  const actual = lineList(
+    rows.map(({ columns, name, predicate }) => `${name}:${columns}:${normalizePredicate(predicate)}`),
+  );
+  return yield* requireValid(
+    { valid: actual === expected },
+    'Commerce Search projection partial unique indexes mismatch',
+  );
+});
+
+const verifyProjectionRoutines = Effect.gen(function* verifyCommerceSearchProjectionRoutines() {
+  const sql = yield* PgClient.PgClient;
+  yield* Effect.forEach(
+    Object.values(runRoutines),
+    ({ name, parameters }) => {
+      const signature = `commerce_search.${name}(${parameters.map(({ type }) => type).join(', ')})`;
+      return sql<Verdict>`
+      select p.prosecdef and p.proconfig = array['search_path=pg_catalog, pg_temp']
+        and has_function_privilege('ontos_runtime', p.oid, 'EXECUTE')
+        and not has_function_privilege('ontos_runtime', p.oid, 'EXECUTE WITH GRANT OPTION')
+        and exists (
+          select 1 from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+          where a.grantee = to_regrole('ontos_runtime') and a.grantee <> p.proowner
+            and a.privilege_type = 'EXECUTE' and not a.is_grantable
+        )
+        and not exists (
+          select 1 from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+          where a.privilege_type = 'EXECUTE' and a.grantee <> p.proowner
+            and (a.grantee <> to_regrole('ontos_runtime') or a.is_grantable)
+        ) as valid
+      from pg_proc p where p.oid = to_regprocedure(${signature})
+    `.pipe(Effect.flatMap(([result]) => requireValid(result, `Commerce Search routine scope mismatch: ${signature}`)));
+    },
+    { discard: true },
+  );
+});
+
+export const verifyCommerceSearchSchema = Effect.gen(function* verifyCommerceSearchSchema() {
   yield* verifyReplayTable;
   yield* verifyInventory;
   yield* verifyGeneratedConstants;
@@ -406,11 +492,15 @@ const verify = Effect.gen(function* verifyCommerceSearchSchema() {
     ({ privileges, table }) => verifyRuntimePrivileges(table, privileges),
     { discard: true },
   );
-  return yield* verifyLifecycleConstraints;
+  yield* verifyLifecycleConstraints;
+  yield* verifyProjectionIndexes;
+  return yield* verifyProjectionRoutines;
 });
 
 const adminLive = Layer.effect(DatabaseConfig, loadDatabaseConnectionPair().pipe(Effect.map(({ admin }) => admin)));
 const verifierLive = GatewayAssertionRedemptionDatabaseLive.pipe(
   Layer.provide(Layer.mergeAll(adminLive, Reactivity.layer)),
 );
-await Effect.runPromise(verify.pipe(Effect.provide(verifierLive)));
+if (process.argv[1] === import.meta.filename) {
+  await Effect.runPromise(verifyCommerceSearchSchema.pipe(Effect.provide(verifierLive)));
+}

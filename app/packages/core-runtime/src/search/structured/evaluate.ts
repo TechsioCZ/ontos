@@ -688,7 +688,7 @@ const rank = (
   const textLevel = bestTextLevel(result.matched);
   const tier = isBrowse(compiled) ? undefined : bestTier(snapshot, compiled, result, textLevel);
   const base = { ...result, textLevel, tier };
-  const tail = { k4: document.titleSort, k5: document.resourceId };
+  const tail = { k4: order.kind === METRIC ? '' : document.titleSort, k5: document.resourceId };
   if (order.kind === RELEVANCE) {
     const protectedTier = result.matched.some(({ currentCode }) => currentCode);
     const score = fieldScore(order, compiled, document, textLevel);
@@ -723,11 +723,11 @@ const keyComparison = (order: ResolvedOrder): KeyComparison => {
   }
   const direction = order.direction === DESC ? -1 : 1;
   if (order.kind === METRIC) {
-    // Unknown metrics (k1 = 1) stay last in both directions and order by title and resource only.
+    // Unknown metrics (k1 = 1) stay last in both directions and order by resource id only.
     return (left, right) =>
       left.k1 - right.k1 ||
       (left.k1 === 0 ? direction * compareCoreSearchDecimal(left.k3, right.k3) : 0) ||
-      compareTail(left, right);
+      compareCoreSearchText(left.k5, right.k5);
   }
   return (left, right) =>
     direction * compareCoreSearchText(left.k3, right.k3) ||

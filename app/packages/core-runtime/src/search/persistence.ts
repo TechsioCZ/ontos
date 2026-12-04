@@ -30,6 +30,7 @@ import type {
 } from './projection.ts';
 import {
   CORE_SEARCH_EMPTY_GENERATION_DIGEST,
+  CoreSearchChangeKeySchema,
   CoreSearchGenerationCommandSchema,
   CoreSearchGenerationKeySchema,
   decodeProjectionUnit,
@@ -64,6 +65,7 @@ import {
 
 import { encodeExactLexicalSurface } from './lexical/exact.ts';
 import type { ExactLexicalSlots } from './lexical/exact.ts';
+import { CORE_SEARCH_MAX_COVERED_CHANGE_KEYS } from './projection-coverage.ts';
 import { coreSearchQueryMatchesScope } from './projection-store.ts';
 import { coreSearchStableDigest } from './structured/contracts.ts';
 
@@ -377,19 +379,30 @@ const storedCount = Schema.Number.check(
 );
 /** A generation key as stored on a row: also the key of rows a unit wrote before its first generation. */
 const StoredGenerationKeySchema = Schema.String.pipe(Schema.brand('CoreSearchStoredGenerationKey'));
+const stageFingerprint = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
 const StageStateSchema = Schema.Struct({
   /**
    * `lexicalScope` of the active generation while another generation is staged: a begin replaces
    * the stage of the active generation, and its pin is carried here.
    */
   activeLexicalScope: Schema.optionalKey(Schema.String),
-  digest: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
+  coveredActivation: Schema.optionalKey(
+    Schema.Struct({
+      activeRevision: storedVersion,
+      digest: stageFingerprint,
+      documentCount: storedCount,
+      fingerprint: stageFingerprint,
+      generationKey: CoreSearchGenerationKeySchema,
+      nextPage: storedCount,
+    }),
+  ),
+  digest: stageFingerprint,
   documentCount: storedCount,
   expectedActiveRevision: storedVersion,
   expectedDocumentCount: Schema.optionalKey(storedCount),
   expectedInvalidationRevision: storedVersion,
   generationKey: CoreSearchGenerationKeySchema,
-  lastPageFingerprint: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u))),
+  lastPageFingerprint: Schema.optionalKey(stageFingerprint),
   /**
    * The owner's lexical scope of the slice the staged structured generation began under, in stable
    * form. Absent for an unstructured generation only: a structured generation never begins
@@ -397,6 +410,15 @@ const StageStateSchema = Schema.Struct({
    */
   lexicalScope: Schema.optionalKey(Schema.String),
   nextPage: storedCount,
+  patchReceipts: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        changeKey: CoreSearchChangeKeySchema,
+        fingerprint: stageFingerprint,
+        revision: storedVersion,
+      }),
+    ).check(Schema.isMaxLength(CORE_SEARCH_MAX_COVERED_CHANGE_KEYS)),
+  ),
   rebuildVersion: Schema.String.check(Schema.isPattern(/^[1-9]\d*$/u)),
   /**
    * The superseded or abandoned generation whose retirement deleted rows and is not finished. Its
@@ -410,6 +432,7 @@ type MutableStageState = { -readonly [Key in keyof StageState]: StageState[Key] 
 /** What a new stage keeps of the unit beyond the generation it replaces. */
 interface CarriedStageState {
   readonly activeLexicalScope: StageState['activeLexicalScope'] | undefined;
+  readonly coveredActivation: StageState['coveredActivation'] | undefined;
   readonly lexicalScope: StageState['lexicalScope'] | undefined;
   readonly retiringGenerationKey: StageState['retiringGenerationKey'] | undefined;
 }
@@ -658,6 +681,12 @@ const invalidationPredicate = (unit: CoreSearchProjectionUnit) =>
     eq(searchProjectionInvalidations.sliceKey, unit.projection.sliceKey),
   );
 
+const persistedStructuredFingerprint = (row: SearchIndexEntry) =>
+  Effect.fromResult(decodePersistedPayload(row.facetsJson)).pipe(
+    Effect.map((stored) => stored.structuredFingerprint),
+    Effect.mapError(unavailable),
+  );
+
 const initialGenerationStage = (
   command: Extract<
     CoreSearchGenerationCommand,
@@ -678,6 +707,9 @@ const initialGenerationStage = (
   };
   if (command.expectedDocumentCount !== undefined) {
     stage.expectedDocumentCount = command.expectedDocumentCount;
+  }
+  if (carried.coveredActivation !== undefined) {
+    stage.coveredActivation = carried.coveredActivation;
   }
   if (carried.activeLexicalScope !== undefined) {
     stage.activeLexicalScope = carried.activeLexicalScope;
@@ -703,6 +735,23 @@ const generationProgress = (
   status,
 });
 
+const generationStateWithStage = Effect.fn('CoreSearchPersistence.generationStateWithStage')(
+  function* generationStateWithStage(active: ProjectionRebuild) {
+    const state = generationState(active);
+    if (active.stagingJson === null) {
+      return state;
+    }
+    const stage = yield* decodeStage(active.stagingJson);
+    return {
+      ...state,
+      stage: generationProgress(
+        stage,
+        active.activeRevision,
+        stage.generationKey === active.activeGenerationKey ? 'active' : 'staging',
+      ),
+    };
+  },
+);
 export const coreSearchReadTransaction = {
   accessMode: 'read only',
   isolationLevel: 'repeatable read',
@@ -967,6 +1016,77 @@ const projectionUnitOf = (unit: CoreSearchProjectionUnit): CoreSearchProjectionU
   resourceType: unit.resourceType,
   tenantId: unit.tenantId,
 });
+
+type CatchUpFailure = CoreSearchProjectionInvalid | InstanceType<typeof CoreSearchProjectionUnavailable>;
+
+interface CatchUpPersistenceSteps {
+  readonly bindingOf: (unit: CoreSearchProjectionUnit) => ReturnType<typeof resolveCoreSearchStructuredProfile>;
+  readonly checkpointDocumentCount: (
+    transaction: CoreTransaction,
+    input: CoreSearchProjectionUnit,
+    active: ProjectionRebuild,
+  ) => Effect.Effect<number, CatchUpFailure>;
+  readonly currentRebuild: typeof currentRebuild;
+  readonly currentRow: (
+    transaction: CoreTransaction,
+    ref: CoreSearchResourceRef,
+    location?: ProjectionLocation,
+  ) => Effect.Effect<Option.Option<SearchIndexEntry>, CatchUpFailure>;
+  readonly decodeStage: typeof decodeStage;
+  readonly ensureProjectionUnit: typeof ensureProjectionUnit;
+  readonly generationDocumentCount: (
+    transaction: CoreTransaction,
+    unit: CoreSearchProjectionUnit,
+    generationKey: string,
+  ) => Effect.Effect<number, CatchUpFailure>;
+  readonly generationProgress: typeof generationProgress;
+  readonly generationState: typeof generationStateWithStage;
+  readonly installTenantScope: typeof installTenantScope;
+  readonly invalid: typeof invalid;
+  readonly invalidationPredicate: typeof invalidationPredicate;
+  readonly lockProjectionUnit: typeof lockProjectionUnit;
+  readonly persistDelete: (
+    transaction: CoreTransaction,
+    mutation: Extract<CoreSearchProjectionMutation, { readonly kind: 'delete' }>,
+    updatedAt: Date,
+    location?: ProjectionLocation,
+  ) => Effect.Effect<PersistedWrite, CatchUpFailure>;
+  readonly persistedStructuredFingerprint: typeof persistedStructuredFingerprint;
+  readonly persistMutation: (
+    transaction: CoreTransaction,
+    mutation: CoreSearchProjectionMutation,
+    updatedAt: Date,
+    location: ProjectionLocation,
+    pinned: Option.Option<PinnedStructuredScope>,
+  ) => Effect.Effect<boolean, CatchUpFailure>;
+  readonly persistUpsert: (
+    transaction: CoreTransaction,
+    document: CoreSearchProjectionDocument,
+    updatedAt: Date,
+    location?: ProjectionLocation,
+    structured?: StructuredIndexRow,
+  ) => Effect.Effect<PersistedWrite, CatchUpFailure>;
+  readonly projectionLocation: typeof projectionLocation;
+  readonly readPinnedStructuredScope: typeof readPinnedStructuredScope;
+  readonly registrations: readonly CoreSearchProjectionRegistration[];
+  readonly requireSlicePin: (
+    binding: CoreSearchStructuredBinding | undefined,
+    pinned: string | undefined,
+  ) => Effect.Effect<void, CatchUpFailure>;
+  readonly structuredChangeOf: (
+    transaction: CoreTransaction,
+    mutation: CoreSearchProjectionMutation,
+    rebuild: Option.Option<ProjectionRebuild>,
+    generationKey: string,
+  ) => Effect.Effect<Option.Option<PinnedStructuredScope>, CatchUpFailure>;
+  readonly structuredWriteOf: (
+    scope: Option.Option<StructuredScope>,
+    binding: CoreSearchStructuredBinding | undefined,
+  ) => Effect.Effect<Option.Option<StructuredWrite>, CatchUpFailure>;
+  readonly unavailable: typeof unavailable;
+  readonly unitPredicate: typeof unitPredicate;
+  readonly verifyStructuredScope: typeof verifyStructuredScope;
+}
 
 const makeTransactionOperations = (
   registrations: readonly CoreSearchProjectionRegistration[],
@@ -1436,6 +1556,7 @@ const makeTransactionOperations = (
       const stage = initialGenerationStage(command, {
         activeLexicalScope:
           previous?.generationKey === active.activeGenerationKey ? previous.lexicalScope : previous?.activeLexicalScope,
+        coveredActivation: previous?.coveredActivation,
         lexicalScope,
         retiringGenerationKey: previous?.retiringGenerationKey,
       });
@@ -1755,6 +1876,60 @@ const makeTransactionOperations = (
       };
     },
   );
+  const generationDocumentCount = Effect.fn('CoreSearchPersistence.generationDocumentCount')(
+    function* generationDocumentCountEffect(
+      transaction: CoreTransaction,
+      input: CoreSearchProjectionUnit,
+      generationKey: string,
+    ) {
+      const totals = yield* transaction
+        .select({
+          total: count(),
+        })
+        .from(searchIndexEntries)
+        .where(
+          and(
+            eq(searchIndexEntries.tenantId, input.tenantId),
+            eq(searchIndexEntries.sourceModuleKey, input.moduleId),
+            eq(searchIndexEntries.sourceResourceType, input.resourceType),
+            eq(searchIndexEntries.writerModuleKey, input.projection.writerModuleKey),
+            eq(searchIndexEntries.projectionKey, input.projection.projectionKey),
+            eq(searchIndexEntries.sliceKey, input.projection.sliceKey),
+            eq(searchIndexEntries.generationKey, generationKey),
+            eq(searchIndexEntries.deleted, false),
+          ),
+        )
+        .pipe(Effect.mapError(unavailable));
+      const documentCount = totals[0]?.total;
+      if (documentCount === undefined) {
+        return yield* unavailable();
+      }
+      return documentCount;
+    },
+  );
+  const checkpointDocumentCount = Effect.fn('CoreSearchPersistence.checkpointDocumentCount')(
+    function* checkpointDocumentCountEffect(
+      transaction: CoreTransaction,
+      input: CoreSearchProjectionUnit,
+      active: ProjectionRebuild,
+    ) {
+      const documentCount = yield* generationDocumentCount(transaction, input, active.activeGenerationKey);
+      const binding = yield* Effect.fromResult(bindingOf(input));
+      // Both directions: coverage is not attested for a generation pinned to another declaration.
+      const scope = yield* readPinnedStructuredScope(
+        transaction,
+        coreSearchStructuredUnitColumns(input),
+        active.activeGenerationKey,
+        binding,
+      );
+      if (Option.isSome(scope)) {
+        // Nor for a generation of another slice than the one the unit resolves to now.
+        yield* requireSlicePin(binding, Option.getOrUndefined(yield* coreSearchActiveLexicalScope(active)));
+        yield* verifyStructuredScope(transaction, scope.value, documentCount);
+      }
+      return documentCount;
+    },
+  );
   const checkpointTransaction = Effect.fn('CoreSearchPersistence.checkpointTransaction')(
     function* checkpointTransactionEffect(
       transaction: CoreTransaction,
@@ -1776,41 +1951,7 @@ const makeTransactionOperations = (
       if (registration === undefined) {
         return yield* invalid('Core Search checkpoint writer is not registered');
       }
-      const totals = yield* transaction
-        .select({
-          total: count(),
-        })
-        .from(searchIndexEntries)
-        .where(
-          and(
-            eq(searchIndexEntries.tenantId, input.tenantId),
-            eq(searchIndexEntries.sourceModuleKey, input.moduleId),
-            eq(searchIndexEntries.sourceResourceType, input.resourceType),
-            eq(searchIndexEntries.writerModuleKey, input.projection.writerModuleKey),
-            eq(searchIndexEntries.projectionKey, input.projection.projectionKey),
-            eq(searchIndexEntries.sliceKey, input.projection.sliceKey),
-            eq(searchIndexEntries.generationKey, active.activeGenerationKey),
-            eq(searchIndexEntries.deleted, false),
-          ),
-        )
-        .pipe(Effect.mapError(unavailable));
-      const documentCount = totals[0]?.total;
-      if (documentCount === undefined) {
-        return yield* unavailable();
-      }
-      const binding = yield* Effect.fromResult(bindingOf(input));
-      // Both directions: coverage is not attested for a generation pinned to another declaration.
-      const scope = yield* readPinnedStructuredScope(
-        transaction,
-        coreSearchStructuredUnitColumns(input),
-        active.activeGenerationKey,
-        binding,
-      );
-      if (Option.isSome(scope)) {
-        // Nor for a generation of another slice than the one the unit resolves to now.
-        yield* requireSlicePin(binding, Option.getOrUndefined(yield* coreSearchActiveLexicalScope(active)));
-        yield* verifyStructuredScope(transaction, scope.value, documentCount);
-      }
+      const documentCount = yield* checkpointDocumentCount(transaction, input, active);
       yield* registration.validateCoverage(
         {
           ...input,
@@ -1853,23 +1994,7 @@ const makeTransactionOperations = (
           rebuildVersion: '0',
         };
       }
-      const active = current.value;
-      if (active.stagingJson === null) {
-        return generationState(active);
-      }
-      const stage = yield* decodeStage(active.stagingJson);
-      const progress: CoreSearchGenerationProgress = {
-        activeRevision: active.activeRevision.toString(),
-        digest: stage.digest,
-        documentCount: stage.documentCount,
-        generationKey: stage.generationKey,
-        nextPage: stage.nextPage,
-        status: stage.generationKey === active.activeGenerationKey ? 'active' : 'staging',
-      };
-      return {
-        ...generationState(active),
-        stage: progress,
-      };
+      return yield* generationStateWithStage(current.value);
     },
   );
   const readGenerationTransaction = Effect.fn('CoreSearchPersistence.readGenerationTransaction')(
@@ -2105,6 +2230,34 @@ const makeTransactionOperations = (
 
   return Object.freeze({
     applyMutationTransaction,
+    catchUp: Object.freeze<CatchUpPersistenceSteps>({
+      bindingOf,
+      checkpointDocumentCount,
+      currentRebuild,
+      currentRow,
+      decodeStage,
+      ensureProjectionUnit,
+      generationDocumentCount,
+      generationProgress,
+      generationState: generationStateWithStage,
+      installTenantScope,
+      invalid,
+      invalidationPredicate,
+      lockProjectionUnit,
+      persistDelete,
+      persistedStructuredFingerprint,
+      persistMutation,
+      persistUpsert,
+      projectionLocation,
+      readPinnedStructuredScope,
+      registrations,
+      requireSlicePin,
+      structuredChangeOf,
+      structuredWriteOf,
+      unavailable,
+      unitPredicate,
+      verifyStructuredScope,
+    }),
     checkpointTransaction,
     decodeMutation,
     decodeReplacement,
@@ -2117,6 +2270,13 @@ const makeTransactionOperations = (
     replaceProjectionTransaction,
   });
 };
+
+export const coreSearchCatchUpPersistence = (
+  registrations: readonly CoreSearchProjectionRegistration[],
+  environment: CoreSearchStructuredEnvironment,
+): CoreSearchCatchUpPersistence => makeTransactionOperations(registrations, environment).catchUp;
+
+export type CoreSearchCatchUpPersistence = CatchUpPersistenceSteps;
 
 /**
  * The transaction entry points of the Core Search store over one database: a plain transaction, the

@@ -59,6 +59,26 @@ describe('slice natural key', () => {
     expect(Result.isFailure(decode({ ...keyOf(czech), customerGroup: 'vip' }))).toBe(true);
   });
 
+  it('limits canonical language tags to 35 characters', () => {
+    const key = keyOf(czech);
+    expect(Result.isSuccess(decode({ ...key, languageTag: 'en-x-abcdefgh-abcdefgh-abcdefgh-abc' }))).toBe(true);
+    expect(Result.isFailure(decode({ ...key, languageTag: 'en-x-abcdefgh-abcdefgh-abcdefgh-abcd' }))).toBe(true);
+  });
+
+  it('rejects padded Market IDs, embedded NUL, and lone surrogates', () => {
+    const key = keyOf(czech);
+    for (const marketId of [' cz-retail', 'cz-retail ', 'cz\u0000retail', 'cz\uD800retail', 'cz\uDC00retail']) {
+      expect(Result.isFailure(decode({ ...key, marketId }))).toBe(true);
+    }
+  });
+
+  it('counts supplementary Market characters as two UTF-16 code units each', () => {
+    const key = keyOf(czech);
+    const supplementary = '\u{1F600}';
+    expect(Result.isSuccess(decode({ ...key, marketId: supplementary.repeat(150) }))).toBe(true);
+    expect(Result.isFailure(decode({ ...key, marketId: supplementary.repeat(151) }))).toBe(true);
+  });
+
   it('gives one identity per tuple and a different one for every changed dimension', () => {
     const identities = [
       keyOf(czech),

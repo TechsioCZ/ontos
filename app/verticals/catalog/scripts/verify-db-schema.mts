@@ -11,6 +11,18 @@ import { Reactivity } from 'effect/reactivity';
 
 import { compareCatalogTables } from '../src/database/catalog.ts';
 import { CATALOG_SCHEMA_NAME, CATALOG_TABLES } from '../src/database/schema.ts';
+import { CATALOG_DISCOVERY_FENCE_DEPENDENCIES } from '../src/persistence/discovery-fence-dependencies.ts';
+import {
+  CATALOG_DISCOVERY_FENCE_ADVANCE_FUNCTION,
+  CATALOG_DISCOVERY_FENCE_ADVANCE_TRIGGER,
+  CATALOG_DISCOVERY_FENCE_BASIS_FUNCTION,
+  CATALOG_DISCOVERY_FENCE_BOUNDARY_FUNCTION,
+  CATALOG_DISCOVERY_FENCE_RESTORE_FUNCTION,
+  CATALOG_DISCOVERY_FENCE_INSTALLATION_TENANT,
+  catalogDiscoveryFenceFunctionName,
+  catalogDiscoveryFenceStatements,
+  catalogDiscoveryFenceTriggerName,
+} from '../src/persistence/discovery-fence-sql.ts';
 
 class CatalogSchemaVerificationError extends Schema.TaggedError<CatalogSchemaVerificationError>()(
   'CatalogSchemaVerificationError',
@@ -84,6 +96,106 @@ const sameInventory = (actual: readonly number[] | undefined, expected: readonly
   actual !== undefined &&
   actual.length === expected.length &&
   actual.every((value, index) => value === expected[index]);
+
+const sourceEnter = 'enter_search_source_statement';
+const sourceRejectTruncate = 'reject_search_source_truncate';
+const sourceTriggers = [
+  ...CATALOG_DISCOVERY_FENCE_DEPENDENCIES.flatMap(({ table }) => [
+    [table, 'catalog_search_source_enter', sourceEnter, 30, false],
+    ...(['insert', 'update', 'delete'] as const).map((operation, index) => [
+      table,
+      catalogDiscoveryFenceTriggerName(table, operation),
+      catalogDiscoveryFenceFunctionName(table),
+      [4, 16, 8][index],
+      false,
+    ]),
+  ]),
+  ...[
+    ...CATALOG_DISCOVERY_FENCE_DEPENDENCIES.map(({ table }) => table),
+    'discovery_localized_label_revisions',
+    'discovery_unit_binding_revisions',
+  ].map((table) => [table, 'catalog_search_source_reject_truncate', sourceRejectTruncate, 34, false]),
+  ['search_source_impacts', CATALOG_DISCOVERY_FENCE_ADVANCE_TRIGGER, CATALOG_DISCOVERY_FENCE_ADVANCE_FUNCTION, 5, true],
+];
+const sourceRoutines = [
+  ...CATALOG_DISCOVERY_FENCE_DEPENDENCIES.map(({ table }) => [
+    catalogDiscoveryFenceFunctionName(table),
+    '',
+    true,
+    false,
+  ]),
+  ...[
+    sourceEnter,
+    sourceRejectTruncate,
+    CATALOG_DISCOVERY_FENCE_ADVANCE_FUNCTION,
+    CATALOG_DISCOVERY_FENCE_RESTORE_FUNCTION,
+  ].map((name) => [name, '', true, false]),
+  [CATALOG_DISCOVERY_FENCE_BASIS_FUNCTION, '', true, true],
+  [CATALOG_DISCOVERY_FENCE_BOUNDARY_FUNCTION, 'uuid,timestamptz', false, true],
+];
+
+export const verifyDiscoverySourceFence = Effect.fn('verifyDiscoverySourceFence')(function* verifyDiscoverySourceFence(
+  client: PgClient.PgClient,
+) {
+  const statements = catalogDiscoveryFenceStatements();
+  const bodies = sourceRoutines.map(
+    ([name]) =>
+      statements
+        .find((statement) => statement.includes(`CREATE FUNCTION "catalog"."${name}"(`))
+        ?.split('$function$')[1] ?? null,
+  );
+  const [sourceFence] = yield* client
+    .unsafe<{ valid: boolean }>(
+      `with expected_triggers(relation, trigger_name, routine, event_mask, deferred) as (values
+      ${sourceTriggers
+        .map(
+          ([relation, name, routine, mask, deferred]) =>
+            `('catalog.${relation}'::regclass, '${name}', 'catalog.${routine}()'::regprocedure, ${mask}, ${deferred})`,
+        )
+        .join(',\n      ')}
+    ), expected_routines(routine, definer, runtime_execute, body) as (values
+      ${sourceRoutines
+        .map(
+          ([name, args, definer, executable], index) =>
+            `('catalog.${name}(${args})'::regprocedure, ${definer}, ${executable}, $${index + 2}::text)`,
+        )
+        .join(',\n      ')}
+    ) select
+      exists (select 1 from catalog.search_source_epochs where tenant_id=$1 and epoch=0 and incarnation is not null)
+      and not exists (select 1 from expected_triggers e where not exists (
+        select 1 from pg_trigger t where t.tgrelid=e.relation and t.tgname=e.trigger_name
+          and t.tgfoid=e.routine and t.tgtype=e.event_mask and t.tgenabled='O' and not t.tgisinternal
+          and t.tgdeferrable=e.deferred and t.tginitdeferred=e.deferred
+          and t.tgoldtable is not distinct from case when e.event_mask in (8,16) then 'old_rows'::name end
+          and t.tgnewtable is not distinct from case when e.event_mask in (4,16) then 'new_rows'::name end
+          and case when e.deferred then
+            regexp_replace(split_part(split_part(lower(pg_get_triggerdef(t.oid)), ' when ', 2), ' execute function ', 1), '[()[:space:]"]', '', 'g') = 'new.epochisnull'
+            else t.tgqual is null end))
+      and not exists (select 1 from expected_routines e where not exists (
+        select 1 from pg_proc p where p.oid=e.routine and p.prosecdef=e.definer
+          and p.proowner=(select relowner from pg_catalog.pg_class where oid='catalog.search_source_epochs'::regclass)
+          and p.prosrc=e.body and p.proconfig=array['search_path=pg_catalog, pg_temp']
+          and has_function_privilege('ontos_runtime',p.oid,'EXECUTE')=e.runtime_execute
+          and e.runtime_execute = exists (
+            select 1 from aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+            where a.grantee='ontos_runtime'::regrole and a.privilege_type='EXECUTE' and not a.is_grantable)
+          and not exists (select 1 from aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+            where a.grantee<>p.proowner and not (
+              e.runtime_execute and a.grantee='ontos_runtime'::regrole
+                and a.privilege_type='EXECUTE' and not a.is_grantable)))) as valid`,
+      [CATALOG_DISCOVERY_FENCE_INSTALLATION_TENANT, ...bodies],
+    )
+    .pipe(
+      Effect.mapError(
+        () => new CatalogSchemaVerificationError({ reason: 'Unable to inspect Catalog discovery change fence' }),
+      ),
+    );
+  if (sourceFence?.valid !== true) {
+    yield* new CatalogSchemaVerificationError({
+      reason: 'Catalog discovery change fence triggers, definer configuration or execution grants mismatch',
+    });
+  }
+});
 
 const verification = Effect.gen(function* verifyCatalogDatabase() {
   const configuration = yield* loadDatabaseConnectionPair();
@@ -184,7 +296,7 @@ const verification = Effect.gen(function* verifyCatalogDatabase() {
   // Existing guards, two commit-coupled Product population/lifecycle inventory triggers and, for
   // each of the three discovery authority families: append-only and ordered decisions, immutable
   // head identity and the two commit-time head-names-latest-decision guards.
-  const expectedTriggerCount = 99;
+  const expectedTriggerCount = 99 + sourceTriggers.length;
   const expectedInfrastructure = [
     CATALOG_TABLES.filter((table) => getTableConfig(table).name !== 'gateway_assertion_redemptions').length,
     1,
@@ -230,6 +342,7 @@ const verification = Effect.gen(function* verifyCatalogDatabase() {
         }),
     ),
   );
+  yield* verifyDiscoverySourceFence(client);
   const [discoveryAuthority] = yield* inspect<{ valid: boolean }>(
     'Unable to inspect Catalog discovery authority storage',
     `select
@@ -763,5 +876,7 @@ const verification = Effect.gen(function* verifyCatalogDatabase() {
   Effect.tapError(Console.error),
 );
 
-const exit = await Effect.runPromiseExit(verification);
-process.exitCode = Exit.isFailure(exit) ? 1 : 0;
+if (import.meta.main) {
+  const exit = await Effect.runPromiseExit(verification);
+  process.exitCode = Exit.isFailure(exit) ? 1 : 0;
+}

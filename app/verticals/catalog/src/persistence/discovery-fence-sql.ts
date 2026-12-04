@@ -93,9 +93,21 @@ const EVENT_MATCH = `frame."relation_id" = TG_RELID AND frame."operation" = TG_O
 // remaining call stack separates DML entered through SQL or PL/pgSQL functions in expressions.
 const CAPTURE_CALLER = `GET DIAGNOSTICS v_caller = PG_CONTEXT;
   v_caller := coalesce(substr(v_caller, nullif(strpos(v_caller, chr(10)), 0) + 1), '');`;
-const DECLARE_FRAME = `DECLARE
-  v_caller text;
-  v_statement_id bigint;`;
+const VALUE_ITEMS = qualified('attribute_value_items');
+const VALUE_SETS = qualified('attribute_value_sets');
+
+// Catalog's only cascading source FK is the value-set/item DELETE. PostgreSQL's native RI
+// trigger executes a DELETE FROM ONLY via SPI without a separate AFTER query level. The SPI
+// frame immediately over the initiating caller distinguishes that action from user-function DML.
+// Match the SQL text, not the localized punctuation surrounding it in PG_CONTEXT.
+const reserveCascadeSql = `IF TG_RELID = '${VALUE_ITEMS}'::regclass AND TG_OP = 'DELETE'
+    AND strpos(split_part(v_caller, chr(10), 1), 'DELETE FROM ONLY ${VALUE_ITEMS} WHERE ') > 0
+  THEN
+    SELECT max(frame."statement_id") INTO v_statement_id FROM ${FRAMES} AS frame
+    WHERE frame."relation_id" = '${VALUE_SETS}'::regclass AND frame."operation" = 'DELETE'
+      AND frame."trigger_depth" = pg_trigger_depth() - 1
+      AND frame."caller_context" = coalesce(substr(v_caller, nullif(strpos(v_caller, chr(10)), 0) + 1), '');
+  END IF;`;
 
 // The runtime login has TEMPORARY: never use a same-name session object unless the definer owns
 // it. Only this routine creates the owner-private frame table, which is empty between transactions.
@@ -120,8 +132,10 @@ const enterFunctionSql = `CREATE FUNCTION ${qualified(ENTER_FUNCTION)}()
 RETURNS trigger
 ${DEFINER_HEADER}
 AS $function$
-${DECLARE_FRAME}
+DECLARE
+  v_caller text;
   v_owned boolean;
+  v_statement_id bigint;
 BEGIN
   ${ensureFrameTableSql}
   ${CAPTURE_CALLER}
@@ -132,10 +146,16 @@ BEGIN
   SELECT max(frame."statement_id") INTO v_statement_id FROM ${FRAMES} AS frame
     WHERE ${FRAME_SCOPE};
   IF v_statement_id IS NULL THEN
+    ${reserveCascadeSql}
+  END IF;
+  IF v_statement_id IS NULL THEN
     v_statement_id := nextval('${RESERVATIONS}'::regclass);
   END IF;
   INSERT INTO ${FRAMES} ("relation_id", "trigger_depth", "caller_context", "operation", "statement_id")
-  VALUES (TG_RELID, pg_trigger_depth(), v_caller, TG_OP, v_statement_id);
+  VALUES (TG_RELID, pg_trigger_depth(), v_caller, TG_OP, v_statement_id)
+  -- PostgreSQL coalesces queued statement events for the same relation and operation within
+  -- one query level, including multiple RI deletes. Nested commands have distinct IDs.
+  ON CONFLICT ("statement_id", "relation_id", "operation") DO NOTHING;
   RETURN NULL;
 END;
 $function$;`;
@@ -266,14 +286,16 @@ const triggerFunctionSql = (
 RETURNS trigger
 ${DEFINER_HEADER}
 AS $function$
-${DECLARE_FRAME}
+DECLARE
+  v_statement_id bigint;
 BEGIN
-  ${CAPTURE_CALLER}
+  -- Independent nested SQL finishes its AFTER events before the outer command resumes.
+  -- Native RI events can instead be delivered after unwinding the SPI and RI frames.
   DELETE FROM ${FRAMES} AS frame
-  WHERE ${FRAME_SCOPE} AND ${EVENT_MATCH}
+  WHERE ${EVENT_MATCH}
     AND frame."statement_id" = (
       SELECT max(frame."statement_id") FROM ${FRAMES} AS frame
-      WHERE ${FRAME_SCOPE} AND ${EVENT_MATCH}
+      WHERE ${EVENT_MATCH}
     )
   RETURNING frame."statement_id" INTO STRICT v_statement_id;
   IF TG_OP = 'INSERT' THEN

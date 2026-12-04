@@ -121,6 +121,8 @@ import { ensureRetailCustomerProfileAction } from './src/actions/ensure-retail-c
 import { executePrivacyMeasureAction } from './src/actions/execute-privacy-measure.action.ts';
 import { grantCounterpartyCommerceAccessAction } from './src/actions/grant-counterparty-commerce-access.action.ts';
 import { GuestAttributionStatusApi } from './shared/apis/guest-attribution-status.ts';
+import { GuestDiscoverySliceBasisApi } from '@app/commerce-customer-context-contracts/guest-discovery-slice-basis';
+import { guestDiscoverySliceBasisRead } from './src/api/guest-discovery-slice-basis.read.ts';
 import { GuestPaymentTermsResolutionApi } from './shared/apis/guest-payment-terms-resolution.ts';
 import { guestPaymentTermsResolutionRead } from './src/api/guest-payment-terms-resolution.read.ts';
 import { GuestStorefrontDiscoveryContextApi } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
@@ -227,6 +229,7 @@ import { VerifyEffectiveCustomerGroupMembershipSetV1Api } from './shared/apis/ve
 import { verifyEffectiveCustomerGroupMembershipSetV1Read } from './src/api/verify-effective-customer-group-membership-set-v1.read.ts';
 import { VerifyRetailPurchasingSubjectCurrentV1Api } from './shared/apis/verify-retail-purchasing-subject-current-v1.ts';
 // </generated-module-manifest-imports>
+import { guestProjectionOperationRequirements } from './src/integrations/guest-projection-requirements.ts';
 import { commerceCustomerContextRegisteredWorkloadCalls } from './src/registered-workload-calls.ts';
 
 const createCounterpartyProfileEntrypoint = 'commerce.customer-context.create-counterparty-purchasing-profile';
@@ -428,6 +431,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       'effective-customer-group-memberships': EffectiveCustomerGroupMembershipsApi,
       'ensure-retail-customer-profile-action': EnsureRetailCustomerProfileActionApi,
       'guest-attribution-status': GuestAttributionStatusApi,
+      'guest-discovery-slice-basis': GuestDiscoverySliceBasisApi,
       'guest-payment-terms-resolution': GuestPaymentTermsResolutionApi,
       'guest-storefront-discovery-context': GuestStorefrontDiscoveryContextApi,
       'invoice-recipient-resolution': InvoiceRecipientResolutionApi,
@@ -596,6 +600,11 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         apiKey: 'ensure-retail-customer-profile-action',
         operationKey: 'ensureRetailCustomerProfileAction.execute',
         registration: ensureRetailCustomerProfileAction,
+      },
+      {
+        apiKey: 'guest-discovery-slice-basis',
+        operationKey: 'guestDiscoverySliceBasis.execute',
+        registration: guestDiscoverySliceBasisRead,
       },
       {
         apiKey: 'guest-payment-terms-resolution',
@@ -771,6 +780,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
     coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],
     intrinsic: [],
     operations: [
+      ...guestProjectionOperationRequirements,
       {
         condition: currentSourceProcessingCondition,
         entrypointKey: createCounterpartyProfileEntrypoint,

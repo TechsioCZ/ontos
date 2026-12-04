@@ -13,6 +13,10 @@ import type { TestDatabaseFromClient } from '../../../../packages/core-runtime/t
 import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
 import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
 import { readVerifiedGatewayCompositionRevision } from '../../../../packages/core-runtime/src/auth/system-principal-context-provenance.ts';
+import { GuestProjectionMarketTupleRequestSchema } from '../../shared/apis/guest-projection-market-tuple.ts';
+import type { GuestProjectionMarketTupleRequest } from '../../shared/apis/guest-projection-market-tuple.ts';
+import { discoverEligibleMarketTuples, resolveCommerceMarket } from '../../src/domain/market-resolution.ts';
+import { resolveGuestProjectionMarketTuple } from '../../src/services/guest-projection-market-tuple.ts';
 import { EligibleMarketTuplesRequestSchema } from '../../shared/apis/eligible-market-tuples.ts';
 import type { MarketSubjectRestrictionSnapshot } from '../../src/integrations/market-subject-restrictions.ts';
 import {
@@ -23,7 +27,10 @@ import {
   storefrontAssociationRevisions,
   storefrontAssociations,
 } from '../../src/database/schema.ts';
-import { marketResolutionPersistenceForScope } from '../../src/persistence/market-resolution-persistence.ts';
+import {
+  guestProjectionMarketPersistenceForScope,
+  marketResolutionPersistenceForScope,
+} from '../../src/persistence/market-resolution-persistence.ts';
 
 const tenantId = randomUUID();
 const unrelatedTenantId = randomUUID();
@@ -81,6 +88,7 @@ const readSnapshot = (
   runtime: MarketCatalogTestDatabase,
   effectiveAt: string,
   subjectRestrictions?: MarketSubjectRestrictionSnapshot,
+  appId = storefrontAppId,
 ) =>
   runtime.transaction((transaction) =>
     Effect.gen(function* readEligibilitySnapshot() {
@@ -90,7 +98,44 @@ const readSnapshot = (
         scope,
         capturedCompositionRevision,
       );
-      return yield* persistence.load(requestAt(effectiveAt), subjectRestrictions);
+      return yield* persistence.load(
+        { ...requestAt(effectiveAt), storefrontRef: { appId, tenantId } },
+        subjectRestrictions,
+      );
+    }),
+  );
+
+const readProjectionTuple = (
+  runtime: MarketCatalogTestDatabase,
+  request: GuestProjectionMarketTupleRequest,
+  expectedFactCount: number,
+) =>
+  runtime.transaction((transaction) =>
+    Effect.gen(function* readProjection() {
+      const sellerScope = { ...scope, legalEntityId: sellerId };
+      const ownerTransaction = yield* installOperationalScope(transaction, sellerScope);
+      // Compare at PostgreSQL precision in the statement invoking the build routine.
+      const rows = yield* transaction.execute<{
+        readonly fact_count: number;
+        readonly observed_at_statement: boolean;
+      }>(
+        sql`
+        select jsonb_array_length(payload->'facts') as fact_count,
+          (payload->>'observedAt')::timestamptz = statement_timestamp() as observed_at_statement
+        from commerce_market_catalog.read_guest_projection_market_snapshot(
+          ${tenantId}::uuid, ${sellerId}::uuid, ${request.storefrontRef.appId}
+        )
+      `,
+        'objects',
+      );
+      expect(rows).toEqual([{ fact_count: expectedFactCount, observed_at_statement: true }]);
+      const persistence = yield* guestProjectionMarketPersistenceForScope(
+        ownerTransaction,
+        sellerScope,
+        capturedCompositionRevision,
+      );
+      const snapshot = yield* persistence.load(request);
+      return resolveGuestProjectionMarketTuple(request, snapshot);
     }),
   );
 
@@ -374,6 +419,165 @@ it.live('returns complete exact-predicate Market eligibility snapshots from Post
       );
       expect(afterUnrelatedTenantInsert.completenessEvidence.ownerRevision).toBe(
         afterMaterialInsert.completenessEvidence.ownerRevision,
+      );
+
+      const unchangedStorefront = `${storefrontAppId}-unchanged`;
+      const unchangedAssociationId = randomUUID();
+      const requestFor = (appId: string) =>
+        Schema.decodeUnknownSync(GuestProjectionMarketTupleRequestSchema)({
+          languageTag: 'cs-CZ',
+          marketRef: {
+            moduleId: 'commerce.market-catalog',
+            resourceId: marketId,
+            resourceType: 'commerce.market-catalog.market',
+            tenantId,
+          },
+          sellingLegalEntityRef: requestAt('2035-07-01T00:00:00.000Z').sellingLegalEntityRestriction,
+          storefrontRef: { appId, tenantId },
+        });
+      const scheduledRemoval = yield* DateTime.now.pipe(Effect.map(DateTime.add({ seconds: 3 })));
+      const laterBoundary = DateTime.add(scheduledRemoval, { days: 1 });
+      const removalIso = DateTime.formatIso(scheduledRemoval);
+      const laterIso = DateTime.formatIso(laterBoundary);
+      yield* admin.transaction((transaction) =>
+        Effect.gen(function* scheduleProjectionFixtures() {
+          yield* transaction.execute(sql`set local session_replication_role = 'replica'`);
+          yield* transaction.execute(sql`
+          update commerce_market_catalog.market_definition_revisions
+          set effective_from = '2000-01-01T00:00:00Z'::timestamptz
+          where market_definition_revision_id = ${definitionRevisionId}::uuid
+        `);
+          yield* transaction.execute(sql`
+          update commerce_market_catalog.market_lifecycle_periods
+          set effective_from = '2000-01-01T00:00:00Z'::timestamptz
+          where market_lifecycle_period_id = ${lifecyclePeriodId}::uuid
+        `);
+          yield* transaction.insert(storefrontAssociations).values({
+            createdAt: marketStartsAt,
+            createdByActionInvocationId: futureAssociationActionInvocationId,
+            createdByPrincipalId: principalId,
+            currentRevision: 2,
+            sellingLegalEntityId: sellerId,
+            storefrontAssociationId: unchangedAssociationId,
+            tenantId,
+          });
+          yield* transaction.execute(sql`
+          update commerce_market_catalog.storefront_association_revisions
+          set effective_from = '2000-01-01T00:00:00Z'::timestamptz,
+              effective_to = null,
+              removed_at = ${removalIso}::timestamptz
+          where storefront_association_revision_id = ${associationRevisionId}::uuid
+        `);
+          yield* transaction.execute(sql`
+          update commerce_market_catalog.storefront_association_revisions
+          set storefront_association_id = ${unchangedAssociationId}::uuid,
+              storefront_app_id = ${unchangedStorefront},
+              effective_from = '2000-01-01T00:00:00Z'::timestamptz,
+              effective_to = ${laterIso}::timestamptz
+          where storefront_association_revision_id = ${futureAssociationRevisionId}::uuid
+        `);
+        }),
+      );
+      const removedRequest = requestFor(storefrontAppId);
+      const unchangedRequest = requestFor(unchangedStorefront);
+      const beforeRemoval = yield* readProjectionTuple(runtime, removedRequest, 1);
+      const unchangedBefore = yield* readProjectionTuple(runtime, unchangedRequest, 1);
+      expect(beforeRemoval).toMatchObject({
+        nextApplicabilityBoundary: scheduledRemoval,
+        outcome: 'GUEST_PROJECTION_MARKET_TUPLE_CURRENT',
+      });
+      expect(unchangedBefore).toMatchObject({
+        nextApplicabilityBoundary: laterBoundary,
+        outcome: 'GUEST_PROJECTION_MARKET_TUPLE_CURRENT',
+      });
+      yield* admin.execute(sql`
+        select pg_sleep(greatest(0, extract(epoch from (${removalIso}::timestamptz - clock_timestamp()))))
+      `);
+      const historicalInstant = DateTime.formatIso(DateTime.subtract(scheduledRemoval, { milliseconds: 1 }));
+      const historical = yield* readSnapshot(runtime, historicalInstant);
+      const stillCurrent = yield* readSnapshot(runtime, historicalInstant, undefined, unchangedStorefront);
+      for (const [appId, snapshot, covered] of [
+        [storefrontAppId, historical, false],
+        [unchangedStorefront, stillCurrent, true],
+      ] as const) {
+        const request = { ...requestAt(historicalInstant), storefrontRef: { appId, tenantId } };
+        expect(discoverEligibleMarketTuples(request, snapshot)).toMatchObject({
+          guestPredicateCoveredToObservation: covered,
+          outcome: 'ELIGIBLE_MARKET_TUPLES',
+          tuples: [expect.objectContaining({ marketRef: expect.objectContaining({ resourceId: marketId }) })],
+        });
+        expect(resolveCommerceMarket({ request, snapshot })).toMatchObject({
+          guestPredicateCoveredToObservation: covered,
+          outcome: 'MARKET_RESOLVED',
+        });
+      }
+      expect(historical.nextApplicabilityBoundary).toBeUndefined();
+      expect(stillCurrent.nextApplicabilityBoundary).toEqual(laterBoundary);
+      expect((yield* readSnapshot(runtime, laterIso)).guestPredicateCoveredToObservation).toBe(false);
+      const removed = yield* readProjectionTuple(runtime, removedRequest, 0);
+      const unchanged = yield* readProjectionTuple(runtime, unchangedRequest, 1);
+      expect('effectiveAt' in removed && DateTime.toEpochMillis(removed.effectiveAt)).toBeGreaterThanOrEqual(
+        DateTime.toEpochMillis(scheduledRemoval),
+      );
+      expect(removed).toMatchObject({
+        cause: 'ASSOCIATION_MISSING',
+        outcome: 'GUEST_PROJECTION_MARKET_TUPLE_NOT_ELIGIBLE',
+      });
+      expect(unchanged).toMatchObject({
+        nextApplicabilityBoundary: laterBoundary,
+        outcome: 'GUEST_PROJECTION_MARKET_TUPLE_CURRENT',
+        tuple: { associationRef: { resourceId: unchangedAssociationId } },
+      });
+      yield* Effect.forEach([beforeRemoval, unchangedBefore, removed, unchanged], (outcome) =>
+        Effect.sync(() => {
+          expect(outcome).toHaveProperty('effectiveAt');
+          if ('effectiveAt' in outcome) {
+            expect(outcome.evaluatedAt).toEqual(outcome.effectiveAt);
+            expect(outcome.completenessEvidence.observedAt).toEqual(outcome.effectiveAt);
+            const boundary = outcome.nextApplicabilityBoundary;
+            expect(outcome.completenessEvidence.nextApplicabilityBoundary).toEqual(boundary);
+            if (boundary !== undefined) {
+              expect(DateTime.toEpochMillis(boundary)).toBeGreaterThan(DateTime.toEpochMillis(outcome.effectiveAt));
+            }
+          }
+        }),
+      );
+      // A single protocol statement fixes observation exactly at the removal, independent of scheduler time.
+      yield* admin.transaction((transaction) =>
+        Effect.gen(function* verifyDatabasePrecision() {
+          yield* transaction.execute(sql`set local session_replication_role = 'replica'`);
+          yield* transaction.execute(sql`
+            select set_config('ontos.tenant_id', ${tenantId}, true),
+              set_config('ontos.test_association_revision', ${associationRevisionId}, true)
+          `);
+          yield* transaction.execute(sql`
+            do $assert_coverage$
+            declare
+              edge timestamptz := statement_timestamp();
+              fixture record;
+              answer jsonb;
+            begin
+              update commerce_market_catalog.storefront_association_revisions
+              set removed_at = edge
+              where storefront_association_revision_id = current_setting('ontos.test_association_revision')::uuid
+              returning tenant_id, selling_legal_entity_id, storefront_app_id into strict fixture;
+              select payload into strict answer
+              from commerce_market_catalog.read_market_eligibility_snapshot(fixture.tenant_id, jsonb_build_object(
+                'channel', 'B2C',
+                'effectiveAt', edge - interval '1 microsecond',
+                'sellingLegalEntityId', fixture.selling_legal_entity_id,
+                'storefrontAppId', fixture.storefront_app_id
+              ));
+              if (answer->>'observedAt')::timestamptz is distinct from edge
+                 or answer->'guestPredicateCoveredToObservation' is distinct from 'false'::jsonb
+                 or jsonb_array_length(answer->'facts') is distinct from 1
+                 or answer->'nextApplicabilityBoundary' is distinct from 'null'::jsonb then
+                raise exception 'Observation-inclusive coverage lost an edge one microsecond after applicability';
+              end if;
+            end;
+            $assert_coverage$
+          `);
+        }),
       );
     }),
   ),

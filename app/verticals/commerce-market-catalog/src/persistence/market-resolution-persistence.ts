@@ -4,6 +4,11 @@ import type { OperationalScope, ReadServiceFactory, ScopedRoutineInvocationError
 import { defineScopedRoutine } from '@app/core-runtime';
 import { DateTime, Effect, Schema } from 'effect';
 
+import {
+  marketEligibilityPredicateRef,
+  marketEligibilityRevisionPrefix,
+} from '../../shared/apis/eligible-market-tuples.ts';
+import type { GuestProjectionMarketTupleRequest } from '../../shared/apis/guest-projection-market-tuple.ts';
 import type { EligibleMarketTuplesRequest } from '../../shared/apis/eligible-market-tuples.ts';
 import {
   EligibleMarketTupleSchema,
@@ -13,6 +18,10 @@ import {
 import type { MarketEligibilityFact, MarketEligibilitySnapshot } from '../domain/market-resolution.ts';
 import type { MarketSubjectRestrictionSnapshot } from '../integrations/market-subject-restrictions.ts';
 
+import type { GuestProjectionMarketSnapshot } from '../services/guest-projection-market-tuple.ts';
+import { guestProjectionMarketSnapshotRequest } from '../services/guest-projection-market-tuple.ts';
+
+const marketCatalogModuleKey = 'commerce.market-catalog' as const;
 const nonEmpty = Schema.String.check(Schema.isMinLength(1), Schema.isTrimmed());
 const uuid = Schema.String.check(Schema.isUUID());
 const AssociationIdSchema = uuid.pipe(Schema.brand('MarketResolutionAssociationId'), Schema.decodeTo(uuid));
@@ -38,6 +47,7 @@ const StoredFactSchema = Schema.Struct({
 const SnapshotPayloadSchema = Schema.Struct({
   facts: Schema.Array(StoredFactSchema),
   generation: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  guestPredicateCoveredToObservation: Schema.optionalKey(Schema.Boolean),
   nextApplicabilityBoundary: Schema.NullOr(nonEmpty),
   observedAt: nonEmpty,
   predicateRevision: nonEmpty,
@@ -46,13 +56,26 @@ const SnapshotRowSchema = Schema.Struct({ payload: SnapshotPayloadSchema });
 
 const readMarketEligibilitySnapshotRoutine = defineScopedRoutine({
   name: 'read_market_eligibility_snapshot',
-  ownerModuleKey: 'commerce.market-catalog',
+  ownerModuleKey: marketCatalogModuleKey,
   parameters: [
     { source: 'tenantId', type: 'uuid' },
     { source: 'input', type: 'jsonb' },
   ],
   resultSchema: SnapshotRowSchema,
   routineKey: 'market-resolution.read-eligibility-snapshot',
+  schema: 'commerce_market_catalog',
+});
+
+const readGuestProjectionSnapshotRoutine = defineScopedRoutine({
+  name: 'read_guest_projection_market_snapshot',
+  ownerModuleKey: marketCatalogModuleKey,
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'legalEntityId', type: 'uuid' },
+    { source: 'input', type: 'text' },
+  ],
+  resultSchema: SnapshotRowSchema,
+  routineKey: 'market-resolution.read-guest-projection-market-snapshot',
   schema: 'commerce_market_catalog',
 });
 
@@ -96,7 +119,7 @@ const ownerReference = <
   resourceId: string,
   resourceType: ResourceType,
 ) => ({
-  moduleId: 'commerce.market-catalog' as const,
+  moduleId: marketCatalogModuleKey,
   resourceId,
   resourceType,
   tenantId,
@@ -189,20 +212,10 @@ const decodeSnapshotRow = Effect.fn('MarketResolutionPersistence.decodeSnapshotR
       : yield* decodeInstant(row.payload.nextApplicabilityBoundary);
   const evidenceBase = {
     observedAt,
-    ownerRevision: `market-eligibility:v1:${row.payload.predicateRevision}`,
+    ownerRevision: `${marketEligibilityRevisionPrefix}:${row.payload.predicateRevision}`,
     scope: {
       kind: 'EXACT_PREDICATE' as const,
-      predicateRef: [
-        'market-eligibility:v1',
-        tenantId,
-        input.storefrontRef.appId,
-        input.channel,
-        DateTime.formatIso(input.effectiveAt),
-        input.sellingLegalEntityRestriction?.resourceId ?? 'all-sellers',
-        subjectRestrictions?.subjectKind ?? 'guest-or-unrestricted',
-        subjectRestrictions?.ownerRevision ?? 'none',
-        subjectRestrictions?.profileState ?? 'none',
-      ].join(':'),
+      predicateRef: marketEligibilityPredicateRef(input, subjectRestrictions),
     },
   };
   const completenessEvidence =
@@ -227,7 +240,11 @@ const decodeSnapshotRow = Effect.fn('MarketResolutionPersistence.decodeSnapshotR
     generation: row.payload.generation,
     subjectRestrictionStatus,
   };
-  return nextApplicabilityBoundary === undefined ? result : { ...result, nextApplicabilityBoundary };
+  const withCoverage =
+    row.payload.guestPredicateCoveredToObservation === undefined
+      ? result
+      : { ...result, guestPredicateCoveredToObservation: row.payload.guestPredicateCoveredToObservation };
+  return nextApplicabilityBoundary === undefined ? withCoverage : { ...withCoverage, nextApplicabilityBoundary };
 });
 
 const marketResolutionPersistenceForTransaction = (
@@ -249,3 +266,40 @@ export const marketResolutionPersistenceForScope: ReadServiceFactory<MarketResol
   transaction,
   scope,
 ) => Effect.succeed(marketResolutionPersistenceForTransaction(transaction, scope));
+
+export interface GuestProjectionMarketPersistence {
+  readonly load: (
+    request: GuestProjectionMarketTupleRequest,
+  ) => Effect.Effect<GuestProjectionMarketSnapshot, MarketResolutionPersistenceUnavailable>;
+}
+
+export const guestProjectionMarketPersistenceForScope: ReadServiceFactory<GuestProjectionMarketPersistence> = (
+  transaction,
+  scope,
+) =>
+  Effect.succeed({
+    load: Effect.fn('GuestProjectionMarketPersistence.load')(function* load(request) {
+      if (
+        request.storefrontRef.tenantId !== scope.tenantId ||
+        request.marketRef.tenantId !== scope.tenantId ||
+        request.sellingLegalEntityRef.tenantId !== scope.tenantId ||
+        request.sellingLegalEntityRef.resourceId !== scope.legalEntityId
+      ) {
+        return yield* unavailable('The projection predicate is outside the operational scope');
+      }
+      const [row] = yield* transaction
+        .invoke(readGuestProjectionSnapshotRoutine, [request.storefrontRef.appId])
+        .pipe(Effect.mapError(unavailable));
+      if (row === undefined) {
+        return yield* unavailable('The owner projection routine returned no snapshot');
+      }
+      const ownerInstant = yield* decodeInstant(row.payload.observedAt);
+      const snapshot = yield* decodeSnapshotRow(
+        guestProjectionMarketSnapshotRequest(request, ownerInstant),
+        undefined,
+        scope.tenantId,
+        row,
+      );
+      return { ...snapshot, timeBasis: 'DATABASE_STATEMENT' as const };
+    }),
+  });
