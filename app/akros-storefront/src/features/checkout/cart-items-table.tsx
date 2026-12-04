@@ -1,7 +1,7 @@
 "use client";
 
 import StoreLink from "@/components/store-link";
-import { useId, useRef, useState } from "react";
+import { useId, useState } from "react";
 import type { CSSProperties } from "react";
 import { ActionIcon } from "@techsio/ui-kit/atoms/action-icon";
 import { Link } from "@techsio/ui-kit/atoms/link";
@@ -87,7 +87,6 @@ const CartQuantity = ({ line }: { line: CartLine }) => {
   const cs = useDictionary();
   const { locale } = useMoney();
   const id = useId();
-  const quantityGroup = useRef<HTMLDivElement>(null);
   const { dispatch } = useCart();
   const [draftQuantity, setDraftQuantity] = useState<number | null>(null);
   const [adjustedQuantity, setAdjustedQuantity] = useState<number | null>(null);
@@ -103,6 +102,17 @@ const CartQuantity = ({ line }: { line: CartLine }) => {
       type: "set-quantity",
       variantId: line.variantId,
     });
+  const commitDraft = () => {
+    if (draftQuantity !== null && Number.isFinite(draftQuantity) && draftQuantity > 0) {
+      const rounded = Math.ceil(draftQuantity / step - 0.000001) * step;
+      const quantity = normalizeOrderQuantity(line, rounded);
+      commit(quantity);
+      if (quantity !== draftQuantity) {
+        setAdjustedQuantity(quantity);
+      }
+    }
+    setDraftQuantity(null);
+  };
   let quantityCopy = line.unit;
   if (adjustedQuantity !== null) {
     quantityCopy = cs.cart.quantityAdjusted(formatQuantity(adjustedQuantity), line.unit);
@@ -118,7 +128,7 @@ const CartQuantity = ({ line }: { line: CartLine }) => {
     ),
   };
   return (
-    <div data-sf-cart-line-quantity ref={quantityGroup} tabIndex={-1}>
+    <div data-sf-cart-line-quantity>
       <NumericInput
         allowMouseWheel={false}
         formatOptions={{ maximumFractionDigits: 6 }}
@@ -126,17 +136,7 @@ const CartQuantity = ({ line }: { line: CartLine }) => {
         locale="cs-CZ"
         max={maximum}
         min={line.minimumQuantity}
-        onBlur={() => {
-          if (draftQuantity !== null && Number.isFinite(draftQuantity) && draftQuantity > 0) {
-            const rounded = Math.ceil(draftQuantity / step - 0.000001) * step;
-            const quantity = normalizeOrderQuantity(line, rounded);
-            commit(quantity);
-            if (quantity !== draftQuantity) {
-              setAdjustedQuantity(quantity);
-            }
-          }
-          setDraftQuantity(null);
-        }}
+        onBlur={commitDraft}
         onChange={(quantity) => {
           // An emptied field reports NaN. Keep it as the draft, so the field stays empty while the shopper retypes;
           // blur then restores the cart quantity.
@@ -165,8 +165,7 @@ const CartQuantity = ({ line }: { line: CartLine }) => {
             onKeyDown={(event) => {
               if (event.key === "Enter") {
                 event.preventDefault();
-                // Keep focus with this quantity control and commit through the normal blur handler.
-                quantityGroup.current?.focus();
+                commitDraft();
               }
             }}
           />
