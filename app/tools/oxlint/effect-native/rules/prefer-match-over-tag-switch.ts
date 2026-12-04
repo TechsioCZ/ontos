@@ -3,7 +3,7 @@
  *
  * Audit findings: **A4** ("Rebuild the error system around typed channels and contract-owned Problem
  * Details"), **C2** ("Replace raw Option, Exit, and `_tag` inspection") and **B5** ("Adopt Effect's
- * ADTs and temporal model consistently") of `docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`.
+ * ADTs and temporal model consistently") of `docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98.
  *
  * A4 counts "roughly 113 manual `_tag` comparisons" and "non-exhaustive switches" as a load-bearing
  * part of the error-system problem, and names

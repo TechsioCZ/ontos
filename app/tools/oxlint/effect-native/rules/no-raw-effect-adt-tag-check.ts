@@ -2,7 +2,7 @@
  * effect-native/no-raw-effect-adt-tag-check
  *
  * Audit findings: **C2** — "Replace raw Option, Exit, and `_tag` inspection" — and **B5** — "Adopt
- * Effect's ADTs and temporal model consistently" (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`).
+ * Effect's ADTs and temporal model consistently" (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98).
  * C2 asks for `Option.match`, `Option.isSome`, `Exit.match`, `Exit.isFailure`, `Effect.catchTag(s)`
  * and exhaustive `Match` instead of hand-written tag equality; A4 counts these among the "roughly 113
  * manual `_tag` comparisons" behind the error-model rebuild (Action/Read/Outbox runtimes and the

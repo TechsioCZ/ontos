@@ -13,7 +13,6 @@ Read this guide, then only the rows that govern the task.
 | Typed failures and HTTP responses                     | [Effect Error and HTTP Contracts](docs/architecture/ERRORS.md)                                                      |
 | Access declarations, roles, approvals, and agents     | [Granular Authorization](docs/architecture/AUTHORIZATION.md)                                                        |
 | PostgreSQL ownership and governed access              | [Database Architecture](docs/architecture/DATABASE.md) and [Governed Data Access](docs/architecture/DATA_ACCESS.md) |
-| Drizzle cohort, migration layout, and re-proof steps  | [Drizzle v1 Upgrade](docs/architecture/DRIZZLE_V1_UPGRADE.md)                                                       |
 | Asynchronous consumers                                | [Outbox Worker Architecture](docs/architecture/OUTBOX_WORKERS.md)                                                   |
 | Pages, APIs, components, search, reports, and workers | [Module Entrypoints](docs/architecture/MODULE_ENTRYPOINTS.md)                                                       |
 | Deployment contracts and module identity              | [Module Manifests](docs/architecture/MODULE_MANIFESTS.md)                                                           |
@@ -24,39 +23,37 @@ Read this guide, then only the rows that govern the task.
 | Core Media files, byte transfer and Current V1        | [Core Media](docs/architecture/CORE_MEDIA.md)                                                                       |
 | Frontend work, including Figma                        | [Frontend Architecture](docs/frontend/FRONTEND.md)                                                                  |
 | ARES provider lookup and Party application            | [ARES reference](docs/integrations/ares.md) and [Party Registry](docs/architecture/PARTY_REGISTRY.md)               |
+| Quality reports and their blocking policy             | [Quality audits](docs/quality-audit.md)                                                                             |
 
-Read a specification only when the task or GitHub issue names it. A specification with `status: done`, `status: complete`, or `status: superseded` is historical implementation evidence, not current guidance. Do not browse `specs/` for background.
-
-## Non-negotiable rules
+## Rules
 
 - Use Effect for application behavior, I/O, resource management, concurrency, dependencies, BFF contracts and clients, schemas, and expected failures. Pure synchronous transformations and reusable presentation may stay plain TypeScript or React.
-- Model expected failures as tagged Effect errors. Do not throw, reject a Promise, return an untyped error object, or collapse an expected failure into a string.
-- Preserve strict independently deployable MicroVertical seams. Never import another deployment's private manifest, registration, table, handler, repository, route, migration, fixture, or test.
+- Model expected failures as tagged Effect errors; never collapse one into a string.
 - Frontends call only the owning MicroVertical's generated Effect BFF client. Run an Effect at the framework edge without erasing its typed failure channel.
-- All public writes and governed reads pass through Core-owned operation lifecycles. Tenant/system entrypoint scope and legal-entity scope are independent; invalid or indeterminate context fails closed before private code resolves.
 - Prefer direct values and typed references over stringly typed metadata. Reuse existing concepts and files; add an abstraction only for a concrete reuse case.
-- Business handlers receive owner-local transaction-scoped services, never a raw database executor.
-- Start supported business artifacts with Codesmith. If a category has no approved generator or gateway, extend or approve that boundary before creating the artifact.
 - Infrastructure and architecture files may be created directly when no generator applies.
-- Keep third-party HTTP adapters private to their owner. Define provider schemas, typed failures, request construction, resilience, diagnostics, and business mapping; use the generated Effect `HttpClient` service as the test seam.
-- Run pnpm commands from `app/` through `mise exec -- pnpm`.
+- Keep third-party HTTP adapters private to their owner, with provider schemas, typed failures and business mapping; use the generated Effect `HttpClient` service as the test seam.
+- Every protected surface asks the one Core gate (`AccessDecisionService`); do not add an unconfigured allow path or a second permission check.
+- Client `baseUrl` overrides are trusted application or test configuration, never request, form, query-string or tenant-controlled input: payload data must not choose where an assertion is sent.
+- Use the mise-managed toolchain; do not reintroduce Corepack or alternate pnpm aliases. The exact `typescript` peer and the scaffold's `@typescript/native` validation are required by the UltraModern tools; do not alias or remove them.
 
 ## Codesmith
 
-`package.json#scripts` is the command source of truth. Inspect supported flags with `mise exec -- pnpm <script> -- --help` before planning or generating.
+`package.json#scripts` is the command source of truth. Inspect flags with `mise exec -- pnpm <script> -- --help` before generating.
 
-```sh
-mise exec -- pnpm run
-mise exec -- pnpm <scaffold-script> -- --help
-```
-
-Create a new full-stack MicroVertical with the workspace-pinned `@modern-js/create` binary:
+Create a new full-stack MicroVertical with the workspace-pinned binary (never an unversioned `pnpm dlx`), then generate its module contract before its business artifacts:
 
 ```sh
 mise exec -- pnpm exec modern-js-create <vertical> --vertical
 ```
 
-Then generate its MicroVertical module contract before its business artifacts. Generated files and registration slots are the required starting point and may then be adapted. The same rule applies to delegated work. Do not replace the pinned binary with an unversioned `pnpm dlx` invocation.
+Prepare an existing MicroVertical once before its BFF accepts Shell-user Action calls:
+
+```sh
+mise exec -- pnpm scaffold:microvertical-action-boundary -- --vertical <vertical>
+```
+
+Generated files and registration slots are the starting point and may then be adapted.
 
 ## Sources of truth
 
@@ -70,31 +67,11 @@ Then generate its MicroVertical module contract before its business artifacts. G
 | CI and stage delivery                   | `../.github/workflows/ultramodern-workspace-gates.yml`                                         |
 | Local database defaults                 | `.env.example`, Compose configuration, and database scripts                                    |
 
-Do not cache current versions, vertical inventory, generated fields, or package-source strategy in prose. Where source files describe the same contract, they must agree; a mismatch is a generator or validation defect, not a choice for documentation to resolve. Use the mise-managed toolchain; do not reintroduce Corepack or alternate pnpm aliases. Run `mise exec -- pnpm typecheck` for the Effect-patched tsrs build. For a single project, use `mise exec -- pnpm exec ultramodern-create ultramodern typecheck --project <tsconfig>`. `mise exec -- pnpm lint` runs Oxlint’s type-aware rules on tsrs, then runs the five project-scoped Effect diagnostic checks through the same Rust binary’s native diagnostics protocol and runs UltraModern semantic lint. Effect warnings and errors both fail these project checks.
+Where source files describe the same contract they must agree; a mismatch is a generator or validation defect.
 
-The `typescript` dependency in the root and delivery units is not a second typecheck command: the installed `@modern-js/ultramodern-app-tools` declares it as an exact peer, and `rsbuild-plugin-dts` resolves its version from the build project. Fresh UltraModern scaffolds additionally use `@typescript/native/unstable/{ast,sync}` in the generator’s architecture validation. tsrs exposes `tsrs/{ast,sync}`, not those package identities; do not alias the peer or remove the scaffold validation.
+## Public output
 
-## Private-first routes and public output
-
-Generated routes are private and non-indexable by default. Colocated `src/routes/**/route.meta.ts` files own route metadata; `ultramodern-create ultramodern routes-generate` derives `src/routes/ultramodern-route-metadata.ts` from them, and the build derives public output. A route emits discovery output only when metadata explicitly marks it `public && indexable`. JSON-LD is explicit, never inferred, and uses the generated helpers for supported schema types. Dynamic public routes may provide a Node-safe `route.sitemap.mjs`. Generated public files belong in `dist/public` and `.output/public`, not hand-authored source directories.
-
-Use [Frontend Architecture](docs/frontend/FRONTEND.md) for user-facing behavior and [Module Entrypoints](docs/architecture/MODULE_ENTRYPOINTS.md) for governed page resolution, dynamic parameters, and lazy remote loading.
-
-## Local database
-
-`.env.example`, Compose, Drizzle journals, and database scripts own local role and connection details. Never read `.env`. For an existing volume, set the required URLs outside source control, then run:
-
-```sh
-mise exec -- pnpm db:bootstrap-runtime-role
-mise exec -- pnpm db:migrate
-mise exec -- pnpm db:verify
-```
-
-Party Registry and the Shell gateway issuer connect with their own PostgreSQL roles. Three more keys sit next to `DATABASE_URL`: `SHELL_GATEWAY_ISSUER_DATABASE_URL`, `PARTY_REGISTRY_DATABASE_URL` and `PARTY_REGISTRY_WORKER_DATABASE_URL`. `mise exec -- pnpm env:local:ensure` adds any missing ones from a loopback `DATABASE_URL`, with user and password equal to the role name, and never overwrites a value. `db:migrate` creates the roles. To check every identity against the checked-in grant manifest, run `mise exec -- pnpm database-trust:audit`.
-
-Each owner keeps its own schema, migration journal, and verifier. See [Database Architecture](docs/architecture/DATABASE.md) and [Database Trust Boundaries](docs/architecture/DATABASE_TRUST_BOUNDARIES.md).
-
-## Public URLs and Cloudflare proof
+Routes are private and non-indexable unless their colocated `route.meta.ts` marks them `public && indexable`. JSON-LD is explicit, never inferred. Generated public files belong in `dist/public` and `.output/public`, not in hand-authored source directories.
 
 | Variable                          | Role                                         |
 | --------------------------------- | -------------------------------------------- |
@@ -103,98 +80,28 @@ Each owner keeps its own schema, migration journal, and verifier. See [Database 
 | `ULTRAMODERN_ASSET_PREFIX`        | Compatibility asset prefix                   |
 | `ULTRAMODERN_PUBLIC_URL_<APP_ID>` | Per-app deployment, proof, and remote origin |
 
-Do not bake absolute localhost URLs into production asset configuration. Shell assets resolve `MODERN_ASSET_PREFIX`, then `ULTRAMODERN_ASSET_PREFIX`, then origin-relative `/`. Module Federation remotes use the same prefix precedence, then their configured per-app origin. `MODERN_PUBLIC_SITE_URL` is SEO-only and never an asset-prefix fallback. When it is unset, local and preview output remains non-public. App-specific public URL keys are generated from topology; hyphens become underscores and letters become uppercase.
+Do not bake absolute localhost URLs into production asset configuration. `MODERN_PUBLIC_SITE_URL` is SEO-only, never an asset-prefix fallback; when it is unset, output stays non-public. Local checks do not prove live Worker access; the live proof does:
 
 ```sh
-mise exec -- pnpm cloudflare:build
-mise exec -- pnpm cloudflare:deploy
 ULTRAMODERN_PUBLIC_URL_SHELL_SUPER_APP=https://shell-super-app.example.workers.dev \
   mise exec -- pnpm cloudflare:proof --require-public-urls
 ```
 
-The live proof checks route discovery consistency, preview noindex behavior, unknown-route status, asset headers, byte budgets, and public sourcemap exposure. Local checks do not prove live Worker access. See [Deployment](docs/architecture/DEPLOYMENT.md) for release and rollback gates.
+## Local database
 
-## Strict Effect API
-
-Generated HTTP APIs use one direct topology:
-
-- contract: `shared/api.ts`;
-- runtime entry: `api/index.ts`;
-- browser clients: `src/api/*-client.ts`;
-- Modern configuration: Effect runtime with `strictEffectApproach: true`.
-
-Codesmith-generated module API, search-provider, and report clients construct their typed clients through `makeGovernedEffectBffClient` from `@app/shared-contracts/client-runtime`. The generated owner wrapper still imports its owner-local API contract, acquires a fresh audience-scoped assertion from its owner-local operation gateway for every attempt, and supplies the bearer authorization and correlation headers explicitly. If validation reports a governed client-runtime failure, restore that shared factory import and rerun the governing scaffold instead of recreating low-level framework client or HTTP request transforms.
-
-A MicroVertical's own API client (`src/api/*-client.ts`) calls the native `makeEffectHttpApiClient(<owner contract>Api, options)` directly, because `api:check` proves only native factory calls on the owner's own contract. Build its options with `makeEffectBffClientOptions` from `@app/shared-contracts/client-runtime`, which carries the owner prefix, operation context, locale, traceparent, and transport headers; do not wrap the native factory.
-
-Generated report descriptor `label`, `dimensions` and `accessFiltering` are owner-adaptable presentation and report shape metadata. Reruns preserve these adaptations but keep the generated descriptor identity, owning module, and resource types fixed.
-
-Client `baseUrl` overrides are trusted application/test transport configuration, never request, form, query-string, or tenant-controlled input. Callers supplying an override are responsible for selecting the owning BFF destination; payload data must not choose where an assertion is sent.
-
-Do not add legacy nested API paths, Hono server imports, raw handlers, manual body parsing, manual `Response` construction, or generic JSON schemas in API modules. `api:check`, type checking, and linting enforce the boundary. Staff authentication and service identity remain Shell/Core capabilities; use [MicroVertical Architecture](docs/architecture/MICROVERTICALS.md) rather than duplicating those contracts here.
-
-Prepare an existing MicroVertical once before its BFF accepts Shell-user Action calls:
+`.env.example`, Compose, Drizzle journals, and database scripts own local role and connection details. For an existing volume, set the required URLs outside source control, then run:
 
 ```sh
-mise exec -- pnpm scaffold:microvertical-action-boundary -- --vertical <vertical>
+mise exec -- pnpm env:local:ensure
+mise exec -- pnpm db:migrate
+mise exec -- pnpm db:verify
 ```
 
-For an older generated workspace, inspect and run the repository-owned migration wrapper, then validate the API and workspace contracts:
-
-```sh
-mise exec -- pnpm migrate:strict-effect -- --help
-mise exec -- pnpm migrate:strict-effect -- <supported-arguments>
-mise exec -- pnpm api:check
-mise exec -- pnpm contract:check
-```
-
-Do not copy a generator release into prose or add compatibility shims around source that still needs migration.
-
-## Protected-entrypoint authorization
-
-Codesmith-generated entrypoint descriptors carry exactly one authorization classification for Actions, reads, pages, public components, APIs, search providers, reports, and Workers. Repository checks reject a missing or invalid classification and a protected entrypoint without an `accessDeclaration` or `accessWorkload`. Every protected surface asks the same Core gate (`AccessDecisionService`); do not add an unconfigured allow path or a second permission check. The focused contracts live in [Granular Authorization](docs/architecture/AUTHORIZATION.md), [Actions](docs/architecture/ACTIONS.md), and [Module Entrypoints](docs/architecture/MODULE_ENTRYPOINTS.md).
-
-Use the source-owned catalog commands:
-
-```sh
-mise exec -- pnpm authorization:inventory:check
-mise exec -- pnpm authorization:catalog:report
-mise exec -- pnpm deployment-impact:plan -- --outbox-worker-mode host
-mise exec -- pnpm test:scripts
-```
-
-The catalog report is a review artifact, not runtime policy. It lists every declaration, field group and review finding the installed modules carry; a missing or invalid declaration fails the check.
+`env:local:ensure` adds the missing per-role database URLs (Shell gateway issuer, Party Registry and its worker) from a loopback `DATABASE_URL` and never overwrites a value; `db:migrate` creates the roles.
 
 ## Validation
 
-For quality reports and their explicit blocking/advisory policy, see [Quality audits](docs/quality-audit.md). Run `mise exec -- pnpm quality:check` from this directory to produce a fresh full report and enforce the gate. `quality:audit` alone produces reports without rejecting Knip findings; `quality:audit:gate` applies the blocking checks to that report. Knip findings and report-integrity failures block; duplication, complexity, and semantic similarity findings are advisory. Upstream Effect TSGo, Ultracite, and custom Oxlint enforcement are unchanged.
-
-Use the explicit local feedback scopes instead of repeatedly running the aggregate gate while editing:
-
-```sh
-mise exec -- pnpm check:local --scope quality
-mise exec -- pnpm check:local --scope scripts
-mise exec -- pnpm check:local --scope generation
-mise exec -- pnpm check:local --scope tooling
-mise exec -- pnpm check:local --scope lint-rules
-mise exec -- pnpm check:local --scope unit
-mise exec -- pnpm check:local --dry-run
-```
-
-Scopes run existing package scripts; they do not infer impacted packages or replace the full gate.
-No scope means `full`, which runs `pnpm check`; an unknown scope fails rather than silently skipping
-validation. `pnpm check` runs its steps in four parallel lanes and prints each step's output when it
-finishes; every lane runs to completion and the summary names each failed step. On a machine with less
-than 32 GB of memory, run `mise exec -- pnpm check --concurrency 2`. `pnpm check` does not run CI's Repository Tooling gate; `--scope tooling` runs its exact
-commands (`test:scripts`, `test:deployment-impact`, `test:generation`). Use existing package-filtered
-tests for more focused application feedback. `--dry-run` prints the selected commands and the CI gates
-the full scope leaves out without running anything; it is not validation.
-
-Installation bootstraps agent skills but does not format source. Format deliberately with
-`mise exec -- pnpm exec oxfmt <edited-files>` or `mise exec -- pnpm format`; CI and the full gate
-use `format:check`. Do not disable lifecycle scripts globally as a substitute for this separation.
-
-Run focused tests first. Before completion, run the required task commands and the repository gate:
+While editing, use `mise exec -- pnpm check:local --scope <scope>` (`--dry-run` lists the scopes' commands). Focused success is not completion evidence: before completion run the task's tests and
 
 ```sh
 mise install
@@ -202,7 +109,7 @@ mise exec -- pnpm install
 mise exec -- pnpm check
 ```
 
-Run `mise exec -- pnpm build` when build output, routes, public surfaces, Module Federation, deployment artifacts, or runtime bundling changed.
+On a machine with less than 32 GB of memory, run `mise exec -- pnpm check --concurrency 2`. Run `mise exec -- pnpm build` when build output, routes, public surfaces, Module Federation, deployment artifacts, or runtime bundling changed. Installation does not format source; run `mise exec -- pnpm exec oxfmt <edited-files>`, and do not disable lifecycle scripts globally.
 
 ## Troubleshooting
 

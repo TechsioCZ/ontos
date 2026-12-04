@@ -1,7 +1,6 @@
 # OntOS documentation
 
-This is the authority and routing map for humans and agents. Follow the shortest route that
-answers the task; do not load the documentation tree by default.
+Follow the shortest route that answers the task; do not load the documentation tree by default.
 
 ## Authority by question
 
@@ -11,31 +10,22 @@ answers the task; do not load the documentation tree by default.
 | What does a domain term or invariant mean?    | The matching focused [context](../CONTEXT-MAP.md)                                                                    |
 | Why is a durable architecture choice accepted? | The relevant accepted [ADR](adr/README.md)                                                                           |
 | How must the current application implement it? | The matching current document under [`app/docs/`](../app/docs/)                                                      |
-| What exactly must this scoped change deliver? | The active specification explicitly named by the task or GitHub issue                                                |
+| What exactly must this scoped change deliver? | The specification named by the task or GitHub issue                                                                  |
 | What is implemented now?                       | Code, generated contracts, configuration, and tests                                                                  |
 
-These sources have different jobs rather than interchangeable rank. A context does not prescribe
-implementation mechanics. A specification cannot silently override accepted product semantics,
-an ADR, or current application guardrails. Code and tests show reality; disagreement with accepted
-guidance is a defect, unfinished work, or a decision that still needs to be recorded.
-
-Completed specifications and delivery evidence are historical records, not current guidance.
-Read them only when a task explicitly asks for provenance, regression evidence, or an earlier
-decision.
+A specification cannot silently override accepted product semantics, an ADR, or current
+application guardrails. Disagreement between code and accepted guidance is a defect, unfinished
+work, or a decision that still needs to be recorded.
 
 ## Reading routes
 
-- Product scope or boundaries: [Product](PRODUCT.md), then every context row whose trigger matches.
-- Product language or invariants: [Context map](../CONTEXT-MAP.md), then only the matching context
-  sections.
-- Architectural rationale: [ADR index](adr/README.md), then only the relevant ADR.
-- Application work: [`app/AGENTS.md`](../app/AGENTS.md), the
-  [application coding guide](../app/README.md), and only the implementation documents selected by
-  its routing table.
-- A scoped change: the specification explicitly named by its GitHub issue or task. Do not browse
-  completed specifications for background.
-- An operational procedure for a deployed capability (rotation, fresh deployment, rollback): the
-  matching runbook under [`docs/runbooks/`](runbooks/).
+- Product scope: [Product](PRODUCT.md), then every matching context row.
+- Product language or invariants: [Context map](../CONTEXT-MAP.md), then the matching context.
+- Architectural rationale: [ADR index](adr/README.md), then the relevant ADR.
+- Application work: the [application guide](../app/README.md) and the documents its routing table
+  selects.
+- Operating a deployed capability (rotation, fresh deployment, rollback): the matching
+  [runbook](runbooks/).
 
 Delivery dates, sequencing, open alternatives, and prioritization belong in GitHub issues.
 
@@ -56,7 +46,7 @@ Delivery dates, sequencing, open alternatives, and prioritization belong in GitH
 
 ## Supporting diagrams
 
-Diagrams explain authoritative prose but never override it:
+Diagrams explain authoritative prose but never override it.
 
 - [System context](diagrams/c4-L1-context.md)
 - [Runtime containers](diagrams/c4-L2-containers.md)
@@ -68,15 +58,10 @@ Diagrams explain authoritative prose but never override it:
 
 ## Documentation maintenance
 
-- Give each rule one canonical owner; other documents link to it instead of paraphrasing it.
-- Put accepted product semantics in a context, durable architectural rationale in an ADR, current
-  implementation mechanics in `app/docs`, and open or scheduled work in GitHub.
+- Give each rule one owner; link to it instead of paraphrasing it.
 - Label accepted target architecture separately from the currently implemented contract.
-- Derive versions, scripts, package inventory, topology, and generated fields from their source
-  files. Do not cache them in prose.
-- Keep completed specifications and delivery evidence out of default reading routes.
-- Keep measurements and cleanup history in the issue or pull request that produced them.
-- Retain superseded ADRs, normalize their status, and point to the replacement without presenting
-  superseded details as current.
-- Keep only linked Mermaid sources for diagrams. Generated images and HTML are not source.
+- Do not cache versions, scripts, package inventory, topology, generated fields, measurements or
+  delivery history in prose.
+- Retain superseded ADRs and point to the replacement.
+- Keep only linked Mermaid sources for diagrams.
 - Before deleting documentation, map every unique current decision or term to its surviving owner.

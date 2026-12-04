@@ -1,7 +1,7 @@
 /**
  * Audit findings: **A2** — "Make Schema the sole authority for contracts and domain models" and
  * **B5** — "Adopt Effect's ADTs and temporal model consistently"
- * (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`).
+ * (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98).
  *
  * A2 states the target verbatim: "Model absence and outcomes with `Option`, `Result`,
  * `Schema.OptionFromNullOr`, or typed failures as appropriate." B5 names the highest-value targets:

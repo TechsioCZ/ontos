@@ -3,7 +3,7 @@
  *
  * Audit findings: **A2** ("Make Schema the sole authority for contracts and domain models"),
  * **B5** ("Adopt Effect's ADTs and temporal model consistently") and **C2** ("Replace raw Option,
- * Exit, and `_tag` inspection") of `docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`.
+ * Exit, and `_tag` inspection") of `docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98.
  *
  * A2 records "approximately 119 `Schema.Codec<Interface>`-style declarations" and names
  * `packages/shared-contracts/src/gateway-context.ts`, `apps/shell-super-app/shared/api.ts`

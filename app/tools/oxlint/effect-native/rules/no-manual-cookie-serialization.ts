@@ -1,6 +1,6 @@
 /**
  * Audit finding: **C1** — "Remove remaining hand-owned serialization"
- * (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`). C1 names cookie construction explicitly and
+ * (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98). C1 names cookie construction explicitly and
  * prescribes "Effect HTTP Cookies" as the replacement, while the "Existing patterns to preserve"
  * section blesses cookie *parsing* ("Cookie parsing already uses better-auth and Effect HTTP
  * helpers") — so this rule targets the *write* side only.

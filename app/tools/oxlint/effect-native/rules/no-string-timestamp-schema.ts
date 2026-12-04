@@ -1,7 +1,7 @@
 /**
  * Audit findings: **A2** — "Make Schema the sole authority for contracts and domain models" — and
  * **B5** — "Adopt Effect's ADTs and temporal model consistently"
- * (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`).
+ * (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98).
  *
  * A2 asks explicitly to "Use `Schema.DateTimeUtc` and explicit date-only codecs instead of generic
  * strings and hand calendar arithmetic"; B5 lists timestamps among the highest-value targets for the

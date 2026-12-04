@@ -1,53 +1,43 @@
 # Runbook: Commerce portal-auth signing-secret rotation
 
-Owner: `app/verticals/commerce-customer-context`. For a deployment that has not yet opted into the
-realm, use the fresh-deploy runbook instead.
+Owner: `app/verticals/commerce-customer-context`. For a deployment that has not opted into the
+realm, use the fresh-deploy runbook.
 
-Env vars (`api/portal-auth/provider/config.ts`, `auth.ts`):
+- `COMMERCE_PORTAL_AUTH_SECRET` — required, ≥32 chars, must stay valid even while
+  `COMMERCE_PORTAL_AUTH_SECRETS` drives rotation.
+- `COMMERCE_PORTAL_AUTH_SECRETS` — comma-separated `version:value`, **current key first**
+  (e.g. `2:<new>,1:<old>`). Versions unique non-negative integers, values ≥32 chars.
 
-- `COMMERCE_PORTAL_AUTH_SECRET` — required, ≥32 chars. Legacy bare-value fallback; must stay valid
-  even while `COMMERCE_PORTAL_AUTH_SECRETS` drives rotation.
-- `COMMERCE_PORTAL_AUTH_SECRETS` — optional, comma-separated `version:value`, **current-key first**
-  (e.g. `2:<new>,1:<old>`). Each `version` unique non-negative int, each `value` ≥32 chars.
+## Rotate
 
-## Rotate (add a key)
+1. `openssl rand -hex 32`
+2. Prepend it with a new, unused version: `1:<v1>` → `2:<v2>,1:<v1>`.
+3. Do not blank `COMMERCE_PORTAL_AUTH_SECRET`.
+4. Redeploy/restart Commerce Customer Context (config is read once at boot).
+5. Verify.
+6. Drop the old entry in a separate, later deploy — never in the same step as adding the new one.
 
-1. `openssl rand -hex 32` to generate the new secret.
-2. Prepend it to `COMMERCE_PORTAL_AUTH_SECRETS` with a new, unused version number, current-key-first:
-   - before: `COMMERCE_PORTAL_AUTH_SECRETS=1:<secret-v1>`
-   - after: `COMMERCE_PORTAL_AUTH_SECRETS=2:<secret-v2>,1:<secret-v1>`
-3. Leave `COMMERCE_PORTAL_AUTH_SECRET` set to any valid (≥32 char) value. Do not blank it.
-4. Deploy/restart the Commerce Customer Context process (config is read once at boot; no hot reload).
-5. Verify (below).
-6. Once nothing needs the old key, drop its entry from `COMMERCE_PORTAL_AUTH_SECRETS` in a separate,
-   later deploy — never in the same step as adding the new one.
-
-Removing an old version invalidates every outstanding session cookie and signature under it
-(forces re-auth) but does not delete the DB session row or invalidate reset/verification tokens
-(those are opaque DB-backed values, not secret-signed). To revoke sessions outright, use
+Dropping an old version forces re-auth for every session signed under it; reset and verification
+tokens are DB-backed and unaffected. To revoke sessions outright, use
 `CommercePortalAuthSessionLifecycle.revoke` / `revokeAll`.
 
 ## Verify
 
-Run from `app/verticals/commerce-customer-context` (or `pnpm --filter @app/commerce-customer-context <script>` from `app/`):
+From `app/verticals/commerce-customer-context`:
 
 ```sh
-pnpm db:portal-auth:check              # drizzle-kit check --config drizzle.portal-auth.config.ts
-pnpm db:portal-auth:verify             # table catalog + runtime-role privilege proof
+pnpm db:portal-auth:check
+pnpm db:portal-auth:verify
 pnpm test:unit -- tests/unit/portal-auth-provider.test.ts
 ```
 
-Then send a portal-auth sign-in route a request with deliberately wrong credentials:
-
-- **`401`** — expected. New config parsed, realm live, bad credentials correctly rejected.
-- **`503`** (`"...realm is not installed..."`) — unexpected here; see Rollback.
+Then send a portal-auth sign-in route deliberately wrong credentials: `401` is expected; a `503`
+("...realm is not installed...") means roll back.
 
 ## Rollback
 
-A bad rotation (malformed `COMMERCE_PORTAL_AUTH_SECRETS` or under-length `COMMERCE_PORTAL_AUTH_SECRET`)
-does not degrade to the 503 fail-closed path — it fails the boot for the whole vertical
-(`Layer.orDie` in `api/index.ts` wraps the API handler layer).
+A malformed rotation does not degrade to the `503` path; it fails the boot of the whole vertical.
 
 1. Restore the previous known-good `COMMERCE_PORTAL_AUTH_SECRETS` (and `_SECRET` if touched).
-2. Redeploy/restart — there is no partial-degradation state to wait out.
-3. Re-run Verify before retrying the rotation.
+2. Redeploy/restart.
+3. Re-run Verify before retrying.

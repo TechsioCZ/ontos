@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 
 /**
- * Audit A6 (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`) targets repeated request
+ * Audit A6 (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98) targets repeated request
  * identity inputs and asks for ambient services/references plus one instrumentation seam.
  *
  * Reports configured identity names in interface/type/class fields and function parameters,
@@ -270,7 +270,7 @@ export const rule = defineRule({
     docs: {
       description:
         'Audit A6: detect identity-named fields and parameters that may thread request identity through internal operations. Use ambient Context plus one outer annotation seam. This AST-only check uses nearest-owner wire/durable/value naming conventions and recognizes imported Context payloads; it cannot prove producer/consumer roles or trace identity dataflow.',
-      url: 'docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#a6-activate-real-observability-at-the-runtime-roots',
+      url: 'https://github.com/TechsioCZ/ontos/blob/36aaa83c981b78b6fcbfbb8897e4e602e636a2a8/app/docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#a6-activate-real-observability-at-the-runtime-roots',
     },
     messages: {
       threadedField:

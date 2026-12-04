@@ -1,7 +1,7 @@
 /**
  * effect-native/no-process-exit-outside-script-entry
  *
- * Audit findings enforced (docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md):
+ * Audit findings enforced (docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md at 36aaa83c98):
  *   - **B3** "Convert consequential operational scripts into Effect programs" —
  *     "Approximately 79 of 103 scripts are primarily async/await; hundreds of manual throws and
  *     several independent argv parsers remain. […] Use scoped resources, shared Layers, typed
@@ -198,7 +198,7 @@ export const rule = defineRule({
     docs: {
       description:
         "Audit B3/A8: process.exit, process.exitCode writes and process.kill(process.pid) belong to the single process-exit adapter at a script's executable edge. Hard exits can skip finalizers; exitCode writes only decide eventual status. Lexical aliases and Effect-run Promise continuations are recognized; arbitrary callback contracts and computed runtime keys are not inferred. The last edge site receives the allowance (a source-order heuristic, not control-flow dominance).",
-      url: 'docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#b3-convert-consequential-operational-scripts-into-effect-programs',
+      url: 'https://github.com/TechsioCZ/ontos/blob/36aaa83c981b78b6fcbfbb8897e4e602e636a2a8/app/docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#b3-convert-consequential-operational-scripts-into-effect-programs',
     },
     messages: {
       exitCodeInsideFunction:

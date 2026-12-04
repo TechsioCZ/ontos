@@ -6,7 +6,7 @@
  * object constructors", "Declare public errors once on the HttpApi endpoint. Derive RFC 9457 payloads
  * and HTTP status from that contract") and **A5** ("Introduce an Effect-shaped persistence seam and
  * typed database failures" — "Never expose raw driver messages in public Problem Details") of
- * `docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`.
+ * `docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98.
  *
  * `apps/shell-super-app/api/index.ts`, `verticals/contacts/api/index.ts` and the five generated
  * `verticals/contacts/api/*-read-server.ts` BFFs each re-declare the RFC 9457 payload by hand:

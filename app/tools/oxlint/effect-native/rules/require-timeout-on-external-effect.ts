@@ -2,7 +2,7 @@
  * effect-native/require-timeout-on-external-effect
  *
  * Audit finding: **B1** — "Make workers and independent reads declaratively concurrent" of
- * `docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`: *"database and SpiceDB operations lack
+ * `docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98: *"database and SpiceDB operations lack
  * consistent typed timeout/retry policy … Use `Stream`, `Schedule`, bounded `Effect.forEach`/
  * `Effect.all`, typed retry schedules, explicit timeouts, and interruption-aware worker scopes."*
  *

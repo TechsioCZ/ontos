@@ -3,7 +3,7 @@
  *
  * Audit findings: **B2** (“Build one Effect-aware testing harness” — *“hand-built HTTP servers … three
  * copies of `node:http` bridging”*) and **A1** (“Establish one process-level Layer and ManagedRuntime
- * composition model”) of `docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`.
+ * composition model”) of `docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98.
  *
  * A test that boots a real `node:http` listener to exercise an HttpApi handler owns a second,
  * untyped composition root: a socket, a port, a lifecycle, and a hand-written request/response

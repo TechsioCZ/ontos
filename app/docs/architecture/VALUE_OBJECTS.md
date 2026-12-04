@@ -1,6 +1,6 @@
 # Value Objects
 
-Use a value object when a domain concept is defined entirely by its attributes and has no independent identity or lifecycle. Two value objects with the same normalized attributes are equal even when they were created separately.
+Use a value object when a domain concept is defined entirely by its attributes and has no independent identity or lifecycle.
 
 ## Entity or value object
 
@@ -33,4 +33,4 @@ When historical accuracy matters, store the accepted snapshot on the historical 
 
 An address is normally a value object owned by the record that uses it: billing address, delivery address, registered office snapshot, or Contact Point value. Store normalized structured fields and replace the address as one value. Two equal addresses do not imply one shared business object.
 
-Promote a place to an entity, such as a Location, only when that concrete place needs stable identity, its own lifecycle or permissions, independent relationships, or deliberate sharing across modules. One module then owns the Location and other modules use its ResourceRef and public contracts. Historical documents still retain the address snapshot accepted at the time.
+Promote a place to an entity, such as a Location, only when that concrete place needs stable identity, its own lifecycle or permissions, independent relationships, or deliberate sharing across modules.

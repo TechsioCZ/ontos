@@ -1,7 +1,7 @@
 /**
  * effect-native/no-sequential-independent-yields
  *
- * Audit finding enforced (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`):
+ * Audit finding enforced (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98):
  *
  *   - **B1** "Make workers and independent reads declaratively concurrent" — "independent remote
  *     providers and enrichment reads are frequently sequential". Evidence:

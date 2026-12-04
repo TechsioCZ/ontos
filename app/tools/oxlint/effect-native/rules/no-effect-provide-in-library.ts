@@ -3,7 +3,7 @@
  *
  * Audit findings: S1 ("Eliminate the Effect–Promise–Effect transaction sandwich") and
  * A1 ("Establish one process-level Layer and ManagedRuntime composition model") in
- * `docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`.
+ * `docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98.
  *
  * What is detected
  * ----------------

@@ -2,7 +2,7 @@
  * effect-native/no-duplicate-literal-vocabulary
  *
  * Audit finding: **B5** — "Adopt Effect's ADTs and temporal model consistently"
- * (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`). B5 states the problem verbatim: "Closed
+ * (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98). B5 states the problem verbatim: "Closed
  * vocabularies and timestamps are repeatedly re-declared", and names "closed status vocabularies"
  * among the highest-value targets. Its evidence list includes
  * `packages/core-runtime/src/auth/principal-administration-reads.ts` and

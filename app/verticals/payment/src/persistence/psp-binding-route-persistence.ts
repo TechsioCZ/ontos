@@ -26,7 +26,7 @@ import { pspBindingRoutes, pspProviderAccountBindings } from '../database/schema
  *   `payment.psp_resolve_binding_route`: the Read has no Legal Entity scope, and binding rows are Legal
  *   Entity scoped, so the routine reads the binding identity for exactly the Tenant the transaction is in.
  * - Capture and recovery (A10) recheck a Shell-signed route scope against the route of the binding it names,
- *   read in their own Selling Legal Entity scope (AUTHORIZATION.md:127).
+ *   read in their own Selling Legal Entity scope (AUTHORIZATION.md#registered-workload-gateway-authority).
  */
 
 /** The Shell route-scope key every Payment binding route scope carries (Shell: `routeScopeKey`). */

@@ -119,7 +119,7 @@ export const MediaFailureSchema = Schema.Union([
 export const isMediaFailure = Schema.is(MediaFailureSchema);
 
 /**
- * The HTTP status each failure keeps at a Core Media edge (ERRORS.md): a definite denial is 403, an absent or
+ * The HTTP status each failure keeps at a Core Media edge: a definite denial is 403, an absent or
  * foreign-tenant asset 404, a state or idempotency conflict 409, a body of unstated length 411, proven corruption or a
  * size the store cannot write 422, and uncertainty 503.
  * The record is keyed by tag, so a new failure cannot be added without choosing its status.

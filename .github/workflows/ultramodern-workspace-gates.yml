@@ -1,6 +1,6 @@
 name: Ultramodern Workspace Gates and Main-to-Stage Deploy
 
-# Repository-root documentation feeds no app check (app/ tools read app/AGENTS.md, not the root one), so it deploys nothing.
+# Repository-root documentation feeds no app check, so it deploys nothing.
 on:
   push:
     branches:

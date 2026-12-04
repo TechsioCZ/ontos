@@ -1,7 +1,7 @@
 /**
  * effect-native/no-imperative-loop-in-effect-gen
  *
- * Audit finding enforced (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`):
+ * Audit finding enforced (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98):
  *
  *   - **B1** "Make workers and independent reads declaratively concurrent" — "The outbox uses
  *     fixed-interval imperative polling; independent remote providers and enrichment reads are

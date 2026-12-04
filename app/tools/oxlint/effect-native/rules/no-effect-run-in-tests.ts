@@ -3,7 +3,7 @@
  *
  * Audit findings: **B2** (“Build one Effect-aware testing harness”) and **A1** (“Establish one
  * process-level Layer and ManagedRuntime composition model”) of
- * `docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`.
+ * `docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98.
  *
  * ## What this detects
  *

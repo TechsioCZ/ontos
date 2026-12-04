@@ -1,14 +1,14 @@
 # Deployment Architecture and Release Playbook
 
-This playbook is the authoritative release guidance for OntOS application delivery. It covers deployment configuration, CI/CD, PostgreSQL and SpiceDB changes, runtime packaging, Shell changes, and every new or changed MicroVertical.
+This playbook is the authoritative release guidance for OntOS application delivery: deployment configuration, PostgreSQL and SpiceDB changes, runtime packaging, Shell changes, and every new or changed MicroVertical.
 
 > [!IMPORTANT] Explicit `implementationId`, dependency-closure selection, public-contract hashes, migration-set identity, and full artifact metadata are accepted target architecture, not fields in the current manifest/catalog schema. Requirements below that name them become mandatory with that contract. Until then, releases use one implicit `standard` implementation per `moduleId` and the current generated `buildMarker`; do not simulate missing fields with ad hoc configuration.
 
-Application Composition validation and native publication are implemented; live Shell loading remains a separate integration concern. The current publisher writes the approved versioned snapshot to Workers KV and verifies readback under Core DB publication authority. Node consumers use a lazy HTTP source; Workers consumers use a native KV binding. The retired snapshot environment-variable/process-start transport is historical, not an operator recovery procedure. See [Current Composition transport](#current-composition-transport) and [ADR-0020](../../../docs/adr/0020-governed-application-composition.md). Until the live loader replaces generated registry paths, remote URL and lazy-registry changes still require Shell regeneration and redeployment; the broader composition promotion sequence remains target guidance.
+Until the live composition loader replaces generated registry paths, remote URL and lazy-registry changes still require Shell regeneration and redeployment. See [ADR-0020](../../../docs/adr/0020-governed-application-composition.md).
 
 ## Current Composition transport
 
-The source-owned publisher is `scripts/publish-active-application-composition.mts`. No GitHub workflow on `main` runs `publish`, `prepare`, `capture-approved-snapshot`, `refresh` or `configure-source`. PR #1496 deleted the deploy chain, the composition refresh workflow and the first-cutover workflow, and `ultramodern-workspace-gates.yml` only calls the offline `prove-build` command. Publication is therefore an operator-run or separately provisioned automation step. After the deployed candidate artifacts are observable, the operator supplies the reviewed intent, selection, candidate and expected-composition files:
+No workflow on `main` publishes a Composition; publication is an operator-run (or separately provisioned automation) step. After the deployed candidate artifacts are observable:
 
 ```sh
 mise exec -- pnpm active-composition:publish publish --environment <environment> \
@@ -16,92 +16,32 @@ mise exec -- pnpm active-composition:publish publish --environment <environment>
   --candidate-file <candidate.json> --expected-composition-file <expected-composition.json>
 ```
 
-The publisher observes served contracts, Module Federation manifests and Shell runtime evidence with bounded reads, validates the whole candidate, and derives its immutable content revision. It validates the provider-native KV value endpoint from `ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL`, authenticates publication with the operator's `CLOUDFLARE_API_TOKEN`, performs a native HTTP PUT and waits for matching readback. This is authorized operator (or separately provisioned automation) publication, not a new snapshot-signature protocol. Runtime readers use a separate read-only credential; neither credentials nor complete snapshots belong in logs.
+The operator's `CLOUDFLARE_API_TOKEN` authorizes publication to the KV endpoint in `ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL`; runtime readers use a separate read-only credential. Neither credentials nor complete snapshots belong in logs.
 
-Core DB authority coordinates publication and transaction admission with revision, phase and deadline fences. A successful HTTP/KV read alone does not authorize a business operation. Storage publication and DB settlement are distinct boundaries, not one atomic distributed transaction: failed PUT/readback or uncertain settlement must stop promotion and be resolved against the actual publication/authority state before retry. Preserve the exact candidate/revision and failure evidence.
+Storage publication and Core DB settlement are distinct boundaries, not one atomic distributed transaction: failed PUT/readback or uncertain settlement must stop promotion and be resolved against the actual publication/authority state before retry. Preserve the exact candidate/revision and failure evidence. A successful HTTP/KV read alone does not authorize a business operation. KV propagation is distinct from publication readback; this playbook promises no immediate global cutover SLA.
 
-- **Node:** `active-application-composition-source.node.ts` lazily reads `ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL`, with optional `ONTOS_ACTIVE_APPLICATION_COMPOSITION_READ_TOKEN`. It enforces the source URL contract, bounded body/read time and a short successful-read cache capped by the snapshot's original authority deadline. Failures are not cached. Reading the same old content never extends its lease. The source constants own the timeout/cache limits.
-- **Workers:** `active-application-composition-source.workerd.ts` reads native binding `ONTOS_ACTIVE_APPLICATION_COMPOSITION`, key `active`, as defined in `active-application-composition-edge.ts`. Missing binding/key, invalid content or bounded-read failure fail closed. KV propagation is distinct from publication readback; this playbook promises no immediate global cutover SLA.
+**Renewal is manual.** Each successful observation is valid for 24 hours and nothing schedules renewal. Before the current `validUntil`, run `mise exec -- pnpm active-composition:publish refresh --environment <environment>` (same configuration as `publish`) or publish a new candidate. Otherwise admission stops at the original `validUntil`, including otherwise healthy operations; cached bytes and an old hash do not extend that deadline. Missing or changed artifact bytes or a failed or stalled backend-identity observation can prevent renewal; a business endpoint returning HTTP 500 does not by itself.
 
-`ACTIVE_APPLICATION_COMPOSITION_POLICY` (`scripts/active-application-composition.mts`) gives each successful observation a 24-hour validity window; it holds no refresh cadence. **Scheduled refresh is not supported on this branch:** the workflow that ran it was removed (#1496) and nothing schedules the `refresh` command. Renewal happens only when an operator runs `mise exec -- pnpm active-composition:publish refresh --environment <environment>` (or a new `publish`) before the current `validUntil`; it needs the same publication configuration as `publish`. If neither runs, admission stops at the original `validUntil` and the rest of this section applies. Do not state or assume automatic renewal. A business endpoint returning HTTP 500 does not by itself prevent identity observation. Missing or changed artifact bytes, failed backend-identity observation, or a stalled identity response can prevent renewal of the complete snapshot. Without another successful authorized observation, admission expires at the original `validUntil`, including otherwise healthy operations; cached bytes and an old hash do not extend that deadline. This shared observation failure domain remains part of the bounded MIN behavior, rather than a new availability guarantee.
+Renewal preserves the Composition revision and admission phase. It does not make an ended business assignment Current, restore a revoked permission or rewrite accepted business history. `refresh` refuses changed artifacts; those need an explicit promotion. Draining or sealed authority still requires its lifecycle handling.
 
-Renewal preserves the Composition revision and existing admission phase. It does not make an ended business assignment Current, restore a revoked permission or rewrite accepted business history. Restore the failed identity-observation dependency and rerun `refresh --environment <environment>` (it refuses changed artifacts and requires an explicit promotion instead); draining or sealed authority still requires its existing lifecycle handling.
+Publishing or renewing never requires a restart, and a restart is never a recovery step. Do not restore a snapshot environment variable or restart to bypass missing, expired, inconsistent or draining/sealed authority. Check the configured source/binding, the published revision/deadline and the DB phase, then rerun `refresh` (same approved revision) or `publish` (new reviewed candidate). `configure-source` installs the Node source URL and read-only token; that and other configuration changes may need a normal deploy. Readiness and the [required smoke suite](#required-smoke-suite) still gate activation. Installation is not activation, and Tenant Module State never selects a different runtime graph.
 
-For Node source configuration the publisher's `configure-source` command installs the stable URL and read-only token through the existing provider configuration path; Workers placement supplies the native binding. Code or configuration changes (including a first `configure-source`) may still require normal deployment/restart, but publishing or renewing a snapshot never does: consumers pick it up through these native sources, so a restart is neither a prerequisite for a new publication nor a recovery step for it. Do not restore `ONTOS_ACTIVE_APPLICATION_COMPOSITION_SNAPSHOT_JSON` or use a restart to bypass missing, expired, inconsistent or draining/sealed authority. Check configured source/binding, published revision/deadline and DB phase, then rerun `refresh` (same approved revision) or `publish` (new reviewed candidate). Readiness and the [required smoke suite](#required-smoke-suite) still gate activation; that suite is an operator checklist, not a command in `app/package.json`. Installation is not activation, and Tenant Module State never selects a different runtime graph.
-
-Rollback remains an explicit audited promotion of a previously validated immutable revision with compatible artifact evidence (see [Rollback](#rollback)); there is no automatic last-known-good or untrusted fallback. Accepted future manifest/artifact fields in the warning above remain target architecture, not prerequisites that current tooling silently implements.
+Rollback is an explicit audited promotion of a previously validated immutable revision with compatible artifact evidence (see [Rollback](#rollback)); there is no automatic last-known-good or untrusted fallback.
 
 ### Selective releases and original receipts
 
-The reviewed release intent defines the complete business membership **N**. Topology inventories
-available deployments; source impact selects builds. Neither an available package nor a reachable
-service enrolls another member. Shell is a separate mandatory slot. Tenant activation and operation
-availability remain independent of all three sets.
+The reviewed release intent defines the complete business membership. Topology inventories available deployments; source impact selects builds. Neither an available package nor a reachable service enrolls another member. Shell is a separate mandatory slot. Tenant activation and operation availability remain independent of all three sets.
 
-`immutable-application-release.mts select` writes `complete`, `fresh`, `retained`, `removed` and the
-separate Shell mode. It consumes the existing impact closure, including shared contract/runtime/ABI
-consumers. A new member or changed provider placement requires a fresh build. Removing a member does
-not delete its retained artifacts. Zero source impact can retain every slot while still validating the
-complete desired candidate. Migration requirements remain a separate closure, including retained
-owner and Core verification where required.
+Operator order:
 
-The operator captures the approved baseline **B** before selection under the existing publication
-lock (no workflow on `main` does this for you). `capture-approved-snapshot --allow-absent --baseline-only` records literal JSON `null` only when
-both native storage and Core authority prove absence. Transport errors, invalid/expired snapshots and
-unapproved pointers are failures. Baseline-only capture permits a valid legacy graph to be replaced by
-an explicit full build; it does not approve reusing mutable legacy URLs. Default capture still requires
-retained artifact paths.
+1. Under the publication lock, capture the approved baseline before selection (`capture-approved-snapshot`; `--allow-absent --baseline-only` only for a first release replacing a legacy graph with an explicit full build). No workflow on `main` does this.
+2. `scripts/immutable-application-release.mts select` writes the complete, fresh, retained and removed sets and the Shell mode.
+3. `prepare` writes the expected Composition before DDL. Migration and verification commands receive the candidate, selection and expected Composition.
+4. Deploy backends; final observation must derive exactly the expected Composition before promotion.
 
-Every retained business slot needs its **original** receipt: original source revision, build marker,
-contract and MF-manifest URL/digest, and backend binding. Fresh slots must match the actual clean Git
-source and verified build. The receipt archive is named by its exact Composition Revision; retrieval
-uses that identity and qualified repository/main-run metadata, then validates the original pins and
-current native evidence. It never substitutes another Composition or reconstructs a source SHA from
-a snapshot. Missing or expired archives stop selective reuse. The first release without complete
-original receipts needs an explicit reviewed full build.
+Every retained business slot needs its original receipt; the publisher never reconstructs one from a snapshot or another Composition. Missing or expired receipt archives stop selective reuse: the first release without complete original receipts needs an explicit reviewed full build. A retry reuses the run's `prepared-application-release` artifact and skips successful deployments; it never redeploys over an existing receipt. Changed native evidence fails closed.
 
-Both backend targets use the existing immutable public asset Workers. Cloudflare retains its named
-backend version; Zerops keeps its Node backend and native application-version identity. Node build
-plans set the immutable asset prefix separately from the registered backend/API origin. The local Node
-SDK envelope proves the public build inventory. `node-assets` produces only retained public-asset
-evidence. `node-deploy` separately witnesses the successful clean-source provider push, preserves the
-provider's genuine Git-derived build marker, and checks the active native version and exact live
-contract before issuing a deployed receipt. An `ACTIVE` status or requested version name alone is not
-source proof; the CI public inventory is not presented as a digest of the provider-built backend.
-Public uploads use the existing deployment gateway credentials, separate from dependency-code builds
-and runtime read credentials. Worker host/dedicated mode remains explicit and independent of target.
-
-Before DDL, the existing publisher's `prepare` command fetches exact pinned public bytes, validates the
-whole graph's supported operation semantics, dependencies, Core capabilities, Shell ABI, exposes and
-singletons, and writes expected content **T**. This file contains a Composition only: no observation
-window, deployment approval or fabricated backend receipt. Fresh Node backends may still be planned;
-retained backends must already have valid native evidence. Migration and verification commands receive
-the candidate, selection and expected Composition. Under the existing native lock they require current
-authority to match B, or the exact already-active T for a legitimate retry, before provider or schema
-effects. `none` still performs no initialization. A verification-only replacement drains and seals
-the old release before worker replacement, then marks verification complete without running pending
-SQL. Verification of an already migrated or already active target does not repeat those transitions.
-
-After all actual backend deployments, final observation must derive **exactly T** before promotion.
-Matching deployment-document formats alone do not prove public-operation compatibility. Publication
-keeps the existing global admission, durable-work completion, drain/seal and revocation fences. Native
-storage readback and Core commit remain separate effects with explicit failure/reconciliation states.
-
-The immutable `prepared-application-release` artifact preserves original B, T, reviewed selection and
-receipt/plan evidence for the same run's retry. A completed Node deployment preserves its actual
-deployed receipt handoff before archiving the complete receipt set. Recovery verifies that original
-identity and skips successful deployments; it does not silently redeploy over an existing receipt or
-overwrite immutable asset addresses. Changed native evidence fails closed. New observation freshness
-never changes the Composition Revision or rewrites an Accepted Order Snapshot. Browser documents stay
-pinned to one revision until the existing document-replacement path admits another.
-
-An explicit rollback uses retained executable artifacts with the **current** captured baseline and a
-fresh validated observation of the older content. Do not replay the older candidate's stale baseline,
-remove additive schema, bypass owner verifiers, or assume artifact retention establishes compatibility.
-The existing authenticated smoke, audit and forward-only exceptions in [Rollback](#rollback) still
-apply. There is no automatic fallback, tenant-specific artifact pin or forced document hot-swap.
-
-The rules exist because the first Zerops stage rollout was merged after source-level validation and then required 43 linear repair commits. Stage had become the first production-shaped integration test. Future releases must prove the target artifact and the distributed user journey before promotion.
+An explicit rollback uses retained executable artifacts with the **current** captured baseline and a fresh validated observation of the older content. Do not replay the older candidate's stale baseline, remove additive schema, bypass owner verifiers, or assume artifact retention establishes compatibility. There is no automatic fallback, tenant-specific artifact pin or forced document hot-swap.
 
 ## Release invariants
 
@@ -109,131 +49,25 @@ These are non-negotiable:
 
 1. **Topology is the delivery inventory.** Every deployable `appId`, service, package path, port, readiness route, public URL, and migration owner derives from one generated or mechanically validated topology contract. Application Composition separately governs the approved runtime module graph and exact contract/remote artifacts; neither tenant state nor a reachable service may add an artifact.
 2. **Build once, promote unchanged.** A release deploys immutable artifacts identified by source SHA and digest. Do not rebuild the same revision separately for stage and production.
-3. **Prove the real artifact.** A successful source build is not a deploy test. CI must build, materialize, install, start, and probe the same runtime artifact shape used by the provider.
+3. **Prove the real artifact.** A successful source build is not a deploy test. CI must build, materialize, install, start, and probe the same runtime artifact shape used by the provider. The artifact deployed later must match that digest; if the provider builds itself, it must emit and verify the digest with an identical pinned build profile in every environment.
 4. **Providers precede consumers.** Migrations and compatible authorization schema precede MicroVertical services; referenced MicroVertical remotes precede Shell; activation follows all deployed smoke tests.
 5. **Installation is not activation.** Deploy a new MicroVertical dark. Tenant module state is the authoritative release flag and defaults inactive until canary verification succeeds.
 6. **Every overlap is backward compatible.** Database, authorization, manifest, BFF, Module Federation, and Shell/MicroVertical boundaries must work while old and new versions coexist.
 7. **Rollback is prepared before rollout.** Record a previously validated immutable composition and artifact for every affected delivery unit. Rollback is an explicit audited promotion, never an automatic persistent fallback, and must not depend on reversing a schema migration.
-8. **One failed required gate stops promotion.** The validated change plan selects the required CI checks; missing results and unplanned skips fail the required check. Preserve failed artifact and release evidence, reproduce in the parity environment, and fix the failure class before promotion.
+8. **One failed required gate stops promotion.** Preserve failed artifact and release evidence, reproduce in the parity environment, and fix the failure class before promotion. An affected CI plan is not a deployment plan and does not bypass migration, database-trust, artifact or activation checks.
 9. **Continuous product delivery is not customer version pinning.** OntOS controls promotion of immutable artifacts. Customer Configuration selects permitted modules/implementations and activation state, never a separate whole-product release line.
-
-### Change-aware CI
-
-`ultramodern-workspace-gates.yml` always reports the required `Workspace gates` check for
-pull requests and merge groups. `scripts/plan-ci-changes.sh` compares the exact base and the
-checked-out head with a NUL-delimited Git diff, including both sides of renames. A pull request's
-base is the first parent of the merge commit GitHub tests, so changes that reached `main` after the
-fork point never count as its own. A merge group's base is the queue base, which the planner reaches
-through the whole history it fetches without file contents. A diff confined to root `docs/`,
-`CONTEXT-MAP.md`, `README.md` and `AGENTS.md` needs no application installation, builds or
-services. Application documentation and unknown paths do not get this exemption. Missing history,
-an empty diff, nightly runs and an explicit full request require the full suite.
-
-The lint gate checks the changed files with the pre-commit hook's formatter and type-aware linter.
-A changed formatter, linter, hook, patch, TypeScript base, lockfile, workspace or toolchain file,
-the nightly run and any run without the exact changed-path list lint every tracked file instead.
-
-For application changes, `scripts/plan-ci-checks.mts` computes owner and transitive consumer
-impact from workspace manifests, public-contract producer metadata, topology ownership
-and runtime federation references, including the Shell's vertical consumers.
-CI and deployment share the fixed-point consumer traversal. The checked-in
-`scripts/ci-matrices.json` owns the complete source, unit and integration matrices. Every
-integration row lists the tasks it runs: package shards, root shards and whole-owner proofs. An
-affected plan keeps a package task when its package is affected, root tasks when the root package
-is, the preproposal proofs when one of their declared proof packages is, and the required Core Media
-proof ([Core Media](CORE_MEDIA.md)) when the Shell, Core runtime or Catalog is; a row with no task
-left is dropped. A task in an unknown form requires the full suite.
-
-An affected plan omits unrelated package tests; source checks, lint, static contracts and the
-complete Node artifact build remain required. Core, authorization, schema, public-API, package-metadata,
-workflow and unknown changes still require the complete suite. Source checks do not wait for Node
-artifact builds, and integration rows that need no built artifact start with the builds; the other
-unit and integration rows retain their same-run artifact dependency.
-
-The final verifier requires a successful plan and exact agreement between every job result
-and its planned `success` or `skipped` state. An affected plan is not a deployment plan and
-does not bypass migration, database-trust, artifact or activation checks. No assertion
-retries or test quarantines are introduced.
-
-A full regression run starts daily at 02:30 UTC. A workflow dispatch with
-`force-ci-full=true` runs every gate even for a merge-queue-proven commit and performs no deployment. Otherwise an
-exact-commit merge-queue proof retains the existing no-repeat behavior on main.
 
 ## Delivery-unit contract
 
-A new MicroVertical is not deployable until its delivery contract accounts for all of these fields:
+A new MicroVertical is not deployable until its delivery contract accounts for: topology `appId` and dotted `moduleId` (distinct); package and owner path; provider service identity; pinned Node/pnpm; `PORT`, service port variable and readiness route; artifact build/materialization; `buildMarker`; owned PostgreSQL schema, Drizzle journal, grants and verifier; SpiceDB requirements; public and module-manifest URLs; Module Federation remote and strict shared runtime cohort; Shell composition dependency; change-impact rules; failure-log collection, smoke checks and rollback target.
 
-- topology `appId` and dotted Module Contract Identity `moduleId`, kept distinct; add explicit `implementationId` when the accepted target contract is implemented;
-- package name and workspace-relative owner path;
-- provider service/setup identity and environment service-ID key;
-- build and runtime Node/pnpm versions;
-- declared `PORT`, service-specific port variable, and readiness route;
-- immutable artifact build/materialization command;
-- current immutable `buildMarker`, plus build revision/digest, public-contract hash/version, and migration-set identity when the target metadata contract is implemented;
-- owned PostgreSQL schema, Drizzle journal, migration, grant, and verifier commands;
-- compatible SpiceDB schema requirements;
-- public URL and module-manifest URL;
-- Module Federation remote and required strict shared runtime cohort;
-- Shell allowlist/composition dependency;
-- change-impact rules;
-- failure-log collection, smoke checks, and rollback target.
-
-Codesmith or another approved generator must update these surfaces atomically. Until the generator exists, do not add another copied Contacts block to the workflow, `zerops.yaml`, migration runner, or validator. Extend and test the generator first.
-
-Change planning must fail closed when a changed path under `apps/*`, `packages/*`, or `verticals/*` cannot be mapped to known delivery units. An unknown new vertical must never produce a no-op deploy.
-
-### Change-impact rules
-
-The generated plan must conservatively include:
-
-- an owner migration whenever the owner's Drizzle schema, migrations, migration config, or verifier changes;
-- every consumer when a shared runtime package or public contract changes;
-- SpiceDB whenever its schema, image, datastore bootstrap, transport, or client contract changes;
-- Shell whenever its code/config or contribution ABI changes, including remote URL and generated lazy-registry changes until the live composition loader is integrated. After that integration, compatible remote updates move through a new composition revision without redeploying Shell;
-- a MicroVertical whenever its owner-local code, manifest, registration, migrations, configuration, or runtime dependencies change;
-- all Node delivery units whenever the common lockfile, workspace dependency policy, runtime materializer, Node installer, or deployment manifest changes.
-
-The deployment plan, not a hand-written `case` statement, is the reviewable output.
-
-## Production-parity artifact gate
-
-Before merge or promotion, build from a clean checkout with the frozen lockfile in a target-equivalent Linux profile:
-
-1. use the exact pinned Node and pnpm versions;
-2. remove stale workspace `node_modules` links and host-global virtual-store state;
-3. install into a project-local virtual store;
-4. run each Modern.js Node build with bounded heap and dependency-trace concurrency;
-5. materialize each generated `.output` into its final runtime package;
-6. install production-only runtime dependencies outside the copied workspace tree;
-7. reject build-host system/home paths and incompatible OS/CPU packages;
-8. start every resulting artifact on its declared port;
-9. probe readiness and the delivery unit's public contract;
-10. publish the source SHA, artifact digest, dependency cohort, and gate result.
-
-The artifact deployed later must match that digest. If the provider cannot accept a prebuilt artifact, the provider build itself must emit and verify the digest and use an identical, pinned build profile in every environment.
-
-Commands run by agents, developers, and ordinary CI from `app/` use:
-
-```bash
-mise exec -- pnpm <command>
-```
+Codesmith or another approved generator must update these surfaces atomically. Do not add another copied per-unit block to the workflow, `zerops.yaml`, migration runner, or validator; extend and test the generator first.
 
 Commands embedded in a minimal provider image may use the deployment-pinned Node/pnpm bootstrap when mise is deliberately absent. This is a narrow deployment-runtime exception, not permission to run arbitrary local pnpm commands outside mise.
 
 ## Typed configuration preflight
 
-Configuration validation happens before the first service changes. It must verify, without printing secrets:
-
-- all required project and service IDs;
-- administrative and runtime PostgreSQL URLs use distinct identities;
-- the configured canonical authentication origin and external protocol;
-- SpiceDB endpoint, security mode, pre-shared-key presence, and environment restrictions;
-- generic `PORT` and service-specific port variables agree with provider declarations;
-- every MicroVertical public URL, module-manifest URL, and Shell remote URL;
-- build-time deployment environment and source revision;
-- gateway issuer/JWKS configuration and topology audiences;
-- required dependency/patch versions and provider CLI version;
-- readiness paths, timeouts, and retry periods with explicit units.
+Configuration validation happens before the first service changes and never prints secrets. It covers project and service IDs, distinct administrative and runtime PostgreSQL identities, the canonical authentication origin, SpiceDB endpoint and security mode, port agreement, every public/manifest/remote URL, deployment environment and source revision, gateway issuer/JWKS, pinned dependency and provider CLI versions, and readiness timeouts with explicit units.
 
 Do not infer the canonical authentication origin from a reverse-proxied request. Do not use a runtime database identity for role, database, schema, or migration work. Do not silently fall back to localhost or another environment.
 
@@ -251,183 +85,68 @@ Every owner retains its own schema and Drizzle journal. Run the release phase in
 6. run each owner verifier and the root exact schema/journal verifier;
 7. prove the previous and candidate application versions can use the expanded schema.
 
-The artifact build set and migration prerequisite closure are independent. A reviewed release intent may contain `migrationRequirements` with `mode: none`, `selected`, or `all` and explicit owner migration/verification requirements. The migration planner combines these requirements with source-owned prerequisites and actual journal names, hashes, and catalog observations. A retained owner or Core verifier can therefore run without a new build; rebuilding an owner does not create pending SQL. Deployment-impact output can carry this observed `migrationPlan` separately from its artifact phases. Without an observed plan, source-path impact remains a conservative trigger, not evidence that a migration is pending.
+The artifact build set and migration closure are independent: a reviewed intent's `migrationRequirements` (`none`, `selected` or `all`) can run a retained owner's verifier without a build, and rebuilding an owner does not create pending SQL. Without an observed migration plan, source-path impact is a conservative trigger, not evidence that a migration is pending. Scoped selection does not promise zero downtime.
 
-Only selected streams and genuine prerequisites load configuration. The default remains all primary streams plus a configured optional portal-auth stream. `none` performs no initialization. Both nonempty modes use the existing publication lock and release lifecycle. A verification-only replacement finishes old durable work and Outbox deliveries, seals admission, verifies the selected schemas, and marks the Composition as migrated before workers can be replaced. It refuses pending SQL before bootstrap. A retry after committed SQL follows this same verification path to complete a sealed migration without repeating DDL. An already migrated or already active target only repeats verification. First deployment retains the initial cutover checks without inventing an old authority row. The global fence includes debt owned by excluded migration owners. Scoped selection does not promise zero downtime. The native Drizzle command migrates its whole owner folder; a reviewed `throughMigration` bound that would leave additional pending SQL in that folder is rejected before writes.
-
-Never share a migration journal between owners. Never omit a migration because only an owner-local path changed. The first v1 `drizzle-kit migrate` against a database migrated before the [Drizzle v1 upgrade](./DRIZZLE_V1_UPGRADE.md) adds `name` and `applied_at` columns to that owner's bookkeeping table and backfills `name`; it applies no schema migration and needs no manual step beyond the administrative identity. Never execute deployment migrations through an assumed workspace pnpm layout after artifact relocation; use the verified owner-local runtime binary or an explicit migration artifact.
+Never share a migration journal between owners. Never execute deployment migrations through an assumed workspace pnpm layout after artifact relocation; use the verified owner-local runtime binary or an explicit migration artifact.
 
 Destructive contraction is a later release after all old readers and writers are gone. Ordinary rollback leaves additive schema changes in place.
 
 ### Database identities
 
-Party Registry and the Shell gateway-grant registrar use dedicated PostgreSQL logins instead of `ontos_runtime`. The design, rotation costs and the full rollback recipe are in [Database trust boundaries](./DATABASE_TRUST_BOUNDARIES.md#operations).
+Party Registry and the Shell gateway-grant registrar use dedicated PostgreSQL logins instead of `ontos_runtime`; design and rollback are in [Database trust boundaries](./DATABASE_TRUST_BOUNDARIES.md#operations). Their passwords are `migrator` service secrets referenced as `${migrator_<KEY>}`, never project variables, because every service inherits project variables. `zerops.yaml` is shared with production; production stays blocked until the same `migrator` secrets exist there.
 
-Stage provisioning, run by a human, never an agent:
+Rotation (human operator, during stage maintenance, back to back):
 
-1. From a host on the Zerops VPN, with `DATABASE_ADMIN_URL` set, run `node scripts/ops/cloudflare-stage-cutover.mts database-identities`. It creates the missing sensitive `migrator` service secrets `PARTY_REGISTRY_DB_PASSWORD`, `PARTY_REGISTRY_WORKER_DB_PASSWORD` and `SHELL_GATEWAY_ISSUER_DB_PASSWORD` (never printed), then creates the three login roles with `LOGIN` and `CONNECT` only. Roles must exist first because Hyperdrive tests the connection when a config is created.
-2. Run `provision`. It creates Hyperdrive `ontos-stage-party-registry` (user `party_registry_runtime`, caching off, origin limit 10) and `ontos-stage-gateway-issuer` (user `shell_gateway_issuer`, caching off, limit 5), and writes `ULTRAMODERN_CLOUDFLARE_PARTY_REGISTRY_HYPERDRIVE_ID` and `ULTRAMODERN_CLOUDFLARE_GATEWAY_ISSUER_HYPERDRIVE_ID` into `topology/cloudflare-placement.json` `buildEnvironment` for a reviewed PR. `verify` checks user, caching and limit drift.
-
-The passwords are `migrator` service secrets, referenced as `${migrator_<KEY>}`, never project variables: every service inherits project variables, which would hand every credential to every process. `scripts/tests/zerops-deployment-contract.test.mts` enforces this. Each process holds only its own URLs:
-
-| Service                 | Database URLs                                        |
-| ----------------------- | ---------------------------------------------------- |
-| `party-registry`        | `PARTY_REGISTRY_DATABASE_URL` only                   |
-| `party-registry-worker` | `PARTY_REGISTRY_WORKER_DATABASE_URL` only            |
-| `outbox-worker-host`    | `DATABASE_URL`, `PARTY_REGISTRY_WORKER_DATABASE_URL` |
-| `shellsuperapp`         | `DATABASE_URL`, `SHELL_GATEWAY_ISSUER_DATABASE_URL`  |
-| `migrator`              | all of them, plus `DATABASE_ADMIN_URL`               |
-
-Each selected login bootstrap resets its password and role settings, reapplies its existing grant manifest and rejects a URL whose user differs from the manifest role or targets another database. Selection includes identities referenced by genuinely pending SQL, such as roles required by Core policies, without loading unrelated passwords for already journaled SQL. An all-identity bootstrap retains the original full behavior. This is initialization of existing identities, not a new owner-role policy or permission rollout.
-
-Party requests fail closed during the first deploy of this change, from the end of the migrator until Shell finishes. The old Party Worker still connects as `ontos_runtime`, which no Party policy matches, or the new Party Worker receives assertions from an old Shell that registers no grants. The planner order (migrator, providers, workers, Shell) is unchanged, so announce that deploy as stage maintenance. Later deploys are unaffected.
-
-Rotation (human operator, during stage maintenance):
-
-1. Change the relevant sensitive `migrator` service secret, then explicitly run the existing administrative bootstrap for that login with `pnpm db:bootstrap-runtime-role --identities <identity-id>` and its matching administrative/runtime URLs. A migration run with no pending SQL does not rotate credentials. Use the canonical identity ID (`shared_runtime`, `party_registry_request`, `party_registry_worker`, or `shell_gateway_issuer`), not the PostgreSQL role name.
-2. For the Party runtime or gateway issuer credential, run `node scripts/ops/cloudflare-stage-cutover.mts provision` from the VPN host with `DATABASE_ADMIN_URL` set. Provision validates the existing Hyperdrive's non-secret settings, then sends `PUT /accounts/{accountId}/hyperdrive/configs/{id}` with the current origin password from the matching `migrator` service secret. Existing config IDs stay unchanged. Because Cloudflare does not reveal origin passwords, every provision re-applies them even when the other settings match; `--dry-run` only describes the update. A drift or update failure stops provisioning; do not treat it as a completed rotation.
-3. After provision succeeds, restart every service using the credential and verify fresh connections with its deployed runtime identity. `verify` checks non-secret settings, not password equality. For `PARTY_REGISTRY_WORKER_DB_PASSWORD`, skip the Hyperdrive step: the worker connects directly.
-
-New connections can fail after the migrator changes PostgreSQL's password until the Hyperdrive update and service restarts complete. Existing pooled connections can mask a stale credential, so run these steps back to back and confirm fresh connections before ending maintenance.
-
-`zerops.yaml` is shared with production. Production stays blocked until the same `migrator` secrets exist there.
+1. Change the sensitive `migrator` service secret, then run `mise exec -- pnpm db:bootstrap-runtime-role --identities <identity-id>` with the matching administrative/runtime URLs. Use the canonical identity ID (`shared_runtime`, `party_registry_request`, `party_registry_worker`, `shell_gateway_issuer`), not the PostgreSQL role name. A migration run with no pending SQL does not rotate credentials.
+2. For the Party runtime or gateway issuer credential, update the matching Hyperdrive config's origin password. Skip this for `party_registry_worker`, which connects directly.
+3. Restart every service using the credential and confirm fresh connections with its deployed runtime identity. Existing pooled connections can mask a stale credential.
 
 ### Module credentials and bindings
 
-Every module deployment that calls another module presents its own module credential, `ONTOS_GATEWAY_MODULE_API_KEY`, to the Shell's delegated issuance. The Shell binds each credential to exactly one module through `ONTOS_GATEWAY_MODULE_BINDINGS` and attests that module's identity on every call, so no module admits another by Principal ID or grant list. A binding carries the module's identity only; the Shell takes that module's registered-workload rules from its reviewed manifest (`registeredWorkloadCalls`) in the installed release, and only while the installed receiver declares each call. `scripts/ops/owner-runtime-configuration.mts` names every value each module reads; the Zerops generator and the Cloudflare Worker secret plan both read it. Before the first deploy that carries them, a human operator, never an agent, issues one module credential per module in Shell (one service Principal with one managed API key) and records the values. For each module:
+Every module that calls another module presents its own `ONTOS_GATEWAY_MODULE_API_KEY`; the Shell binds each credential to exactly one module through `ONTOS_GATEWAY_MODULE_BINDINGS`. `scripts/ops/owner-runtime-configuration.mts` names every value each module reads. Before the first deploy that carries them, a human operator, never an agent, issues one credential per module (stage bootstrap does not issue them, including the three hosted by `outbox-worker-host`):
 
-1. In the platform tenant, run `core.identity.create-non-human-principal` with `kind: service` and the module's name as the display name. Record the returned principal ID.
-2. Issue a managed API key for that principal through Shell's API key service. Its Better Auth key ID is the provider key ID.
-3. Run `core.identity.bind-managed-api-key` with that principal ID and provider key ID. It binds the key to the principal in the same tenant.
-4. Record the key as the module's `ONTOS_GATEWAY_MODULE_API_KEY_<UNIT>` secret, and add one binding for it to `ONTOS_GATEWAY_MODULE_BINDINGS`.
+1. In the platform tenant, run `core.identity.create-non-human-principal` with `kind: service` and the module's name as display name. Record the principal ID.
+2. Issue a managed API key for that principal through Shell's API key service; its Better Auth key ID is the provider key ID.
+3. Run `core.identity.bind-managed-api-key` with the principal ID and provider key ID.
+4. Store the key as the sensitive `migrator` secret `ONTOS_GATEWAY_MODULE_API_KEY_<UNIT>` and add one binding for it to `ONTOS_GATEWAY_MODULE_BINDINGS` (a `migrator` service variable; `[]` when no module is enrolled).
 
-Stage bootstrap does not issue these keys. `stage-accounts-file.ts` declares only the external workloads (`commerce.storefront-client`, `core.identity-provider`, `payment.source-ingress`, `payment.provider-notification-ingress`, `payment.provider-reconciliation`), and a test checks that list against the carriers' `accessWorkload` declarations.
+**The bindings pin the release.** The Shell accepts a module's call only while the binding's `compositionRevision` and `sourceBuildMarker` equal the current release, so every composition publish and every module redeploy changes them. Refresh `ONTOS_GATEWAY_MODULE_BINDINGS` in the same deploy, before the module calls it; until then every module-to-module call fails closed. Deployment checks only the shape, so the operator must compare the revision and build markers with the published release. Create every value before the deploy that first references it; production stays blocked until the same `migrator` values exist there.
 
-Local development sets `ONTOS_GATEWAY_MODULE_BINDINGS=[]` (`pnpm env:local:ensure`), so local module-to-module calls stay unprovisioned and fail closed.
+**Payment gateway.** Before a tenant uses a payment gateway, a human operator provisions two integration principals in that tenant:
 
-| Module (deployment)         | Module credential (sensitive, `migrator` secret)         | Other values                                                                                                                                              |
-| --------------------------- | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `catalog`                   | `ONTOS_GATEWAY_MODULE_API_KEY_CATALOG`                   |                                                                                                                                                           |
-| `commerce-cart`             | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_CART`             |                                                                                                                                                           |
-| `commerce-customer-context` | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_CUSTOMER_CONTEXT` |                                                                                                                                                           |
-| `commerce-market-catalog`   | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_MARKET_CATALOG`   |                                                                                                                                                           |
-| `commerce-order`            | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_ORDER`            |                                                                                                                                                           |
-| `party-registry`            | `ONTOS_GATEWAY_MODULE_API_KEY_PARTY_REGISTRY`            |                                                                                                                                                           |
-| `payment`                   | `ONTOS_GATEWAY_MODULE_API_KEY_PAYMENT`                   | `ONTOS_PAYMENT_PROVIDER_CREDENTIALS`, `ONTOS_PAYMENT_RECONCILIATION_CREDENTIALS` (secrets, see below); `ONTOS_PAYMENT_NOTIFICATION_BASE_URL`              |
-| `pricing`                   | `ONTOS_GATEWAY_MODULE_API_KEY_PRICING`                   | `ONTOS_PRICING_CONFIRMATION_SIGNING_SECRET` (secret); `ONTOS_PRICING_CONFIRMATION_KEY_{REF,VERSION,LINEAGE_REF}`                                          |
-| `shell-super-app`           |                                                          | `ONTOS_GATEWAY_MODULE_BINDINGS` (JSON array, one binding per module credential above); `ONTOS_PAYMENT_NOTIFICATION_RELAY_CREDENTIALS` (secret, see below) |
+1. `core.identity.create-non-human-principal` with `kind: integration`, display name `Payment notification relay`, workloads `payment.provider-notification-ingress` and `payment.source-ingress` (on stage through the accounts file `workloads`).
+2. The same with display name `Payment reconciliation driver`, workloads `payment.provider-reconciliation` and `payment.source-ingress`.
+3. For each, issue a managed API key and run `core.identity.bind-managed-api-key`, as above.
+4. Add the relay key to `ONTOS_PAYMENT_NOTIFICATION_RELAY_CREDENTIALS` (Shell) and the driver key to `ONTOS_PAYMENT_RECONCILIATION_CREDENTIALS` (Payment), each under the tenant's ID. A tenant needs exactly one valid entry; two entries for the same tenant mean no key.
 
-`party-registry` is the one worker-only unit: only its Outbox Worker makes delegated module calls, so its request service receives no module credential and none of the internal API bases its worker calls (`ONTOS_PARTY_REGISTRY_API_BASE_URL`, `ONTOS_PRIVACY_API_BASE_URL`, `ONTOS_SHELL_GATEWAY_BASE_URL`). `party-registry-worker` alone holds `ONTOS_GATEWAY_MODULE_API_KEY_PARTY_REGISTRY`.
+Rotating a relay or driver key changes only that secret; notification URLs stay the same. Revoking a key or workload binding makes that tenant's relay or driver fail closed, and providers retry within their own limits. `ONTOS_PAYMENT_PROVIDER_CREDENTIALS` is optional: while absent, every payment gateway operation is unavailable and the rest of Payment keeps working.
 
-Each binding is `{compositionRevision, providerKeyId, sourceAppId, sourceBuildMarker}`: the module key's Better Auth ID, the module's topology app ID, and the composition revision and build that module runs. The Shell refuses module and API-key issuance (as unavailable) while the value is absent or malformed, so a deployment with no module enrolled sets `[]`.
-
-`ONTOS_PAYMENT_PROVIDER_CREDENTIALS` is a secret JSON object keyed by the credential secret ref of a provider account binding. Each entry is `{ "family": "GOPAY", "clientId", "clientSecret" }`, `{ "family": "STRIPE", "secretKey", "webhookSigningSecret" }` or `{ "family": "COMGATE", "secret" }`; an entry with any other field is refused. The value is optional: while it is absent every payment gateway operation is unavailable and the other Payment features keep working. Payment reads it on each cache miss, so a rotation is picked up within 60 seconds.
-
-**Payment gateway relay.** Providers deliver notifications to the Shell's typed relay at `/api/payment/v1/notifications/{gopay,stripe,comgate}/<tenantId>/<routeKey>`, and the Payment reconciliation driver requests recoveries at `/api/payment/v1/reconciliation/<routeKey>/recoveries`. Three values serve them:
-
-- `ONTOS_PAYMENT_NOTIFICATION_BASE_URL` (Payment, not secret) is the public Shell origin. Payment composes each binding's notification URL from it, the provider family, the tenant and the binding's generated route key. It must be an exact `https` origin (scheme, host, optional port; one trailing slash is tolerated). While it is missing or invalid, configuring a provider binding fails with 503 `payment_notification_route_unavailable` and the rest of Payment keeps working.
-- `ONTOS_PAYMENT_NOTIFICATION_RELAY_CREDENTIALS` (Shell, secret) and `ONTOS_PAYMENT_RECONCILIATION_CREDENTIALS` (Payment, secret; read by the Payment Outbox Worker) are each a JSON array `[{ "tenantId": "<tenant uuid>", "apiKey": "<managed API key>" }]`, one entry per tenant. The reader decodes each entry on its own and only when it needs that tenant, so a malformed entry fails only its tenant and an absent value makes the relay or the driver unavailable while the rest keeps working. A tenant needs exactly one valid entry; two entries for the same tenant mean no key. A provider notification for a tenant with no relay entry gets the same 404 as an unknown route.
-
-The driver calls the Shell at the origin of `ONTOS_SHELL_GATEWAY_BASE_URL` (on Zerops `http://shellsuperapp:3020`) and drops the `/shell-super-app-api` path. The Shell mounts `/api/payment/v1` as its own always-on prefix, next to `/shell-super-app-api`, so relay paths are served at the Shell origin. The `payment-worker` and `outbox-worker-host` services need `ONTOS_PAYMENT_RECONCILIATION_CREDENTIALS` and `ONTOS_SHELL_GATEWAY_BASE_URL` for the driver to run. Without a valid tenant entry, that tenant is skipped and logged at most once per hour.
-
-Before a tenant uses a payment gateway, a human operator, never an agent, provisions two integration principals in that tenant and records their keys:
-
-1. Run `core.identity.create-non-human-principal` with `kind: integration` and the display name `Payment notification relay`. Bind its workloads `payment.provider-notification-ingress` and `payment.source-ingress` (on stage through the accounts file `workloads`).
-2. Run `core.identity.create-non-human-principal` with `kind: integration` and the display name `Payment reconciliation driver`. Bind its workloads `payment.provider-reconciliation` and `payment.source-ingress`.
-3. For each principal, issue a managed API key through Shell's API key service and run `core.identity.bind-managed-api-key` with the principal ID and provider key ID, as for module credentials above.
-4. Add the relay key to `ONTOS_PAYMENT_NOTIFICATION_RELAY_CREDENTIALS` and the driver key to `ONTOS_PAYMENT_RECONCILIATION_CREDENTIALS`, each under the tenant's ID.
-
-Rotating a relay or driver key changes only that secret; notification URLs stay the same. Revoking a key or a workload binding makes that tenant's relay or driver fail closed, and the providers retry within their own limits.
-
-**Payment evidence workers.** Payment's notification and recovery Outbox Workers submit provider evidence through Payment's own public `accept-payment-observation` Action with a registered-workload assertion. Payment's manifest declares both calls (`verticals/payment/src/registered-workload-calls.ts`), one per worker; the Payment binding in `ONTOS_GATEWAY_MODULE_BINDINGS` carries only the usual four keys. The Shell admits a request only for a live claim of that worker's delivery whose original invocation came from an active integration principal through one of Payment's `originatorActions`, in that invocation's own company. Each tenant needs exactly one active system principal bound to `payment.source-ingress`; it is the A8 executor. The Payment Outbox Worker reads `ONTOS_GATEWAY_MODULE_API_KEY` and `ONTOS_SHELL_GATEWAY_BASE_URL` like the request service. The issuer admits the `payment` audience only while Payment is in the installed composition.
-
-The bindings pin the release. The Shell accepts a module's call only while `compositionRevision` and `sourceBuildMarker` equal the current release, so every composition publish and every module redeploy changes what the bindings must say. Refresh `ONTOS_GATEWAY_MODULE_BINDINGS` in the same deploy that changes a release, before the module calls it. Until the refresh, every module-to-module call fails closed. The Worker secrets step checks the shape only: one binding per module credential, all for one composition revision. It does not compare the revision or build markers with the published release, so the operator must.
-
-1. Store the module credentials and the other credentials as sensitive `migrator` service secrets, and the per-environment values and `ONTOS_GATEWAY_MODULE_BINDINGS` as `migrator` service variables, under those names.
-2. Add all of them to the cut-over settings file for the Cloudflare Workers (see [Stage cut-over](#stage-cut-over-and-zerops-service-retirement)).
-
-Each module's service references only its own module credential and values as `${migrator_<KEY>}`; the Shell alone references `ONTOS_GATEWAY_MODULE_BINDINGS`. `scripts/tests/zerops-deployment-contract.test.mts` enforces these holders and derives the module callers from source. A module's Outbox Worker holds that module's credential too (`commerce-customer-context-worker`, `commerce-order-worker`, `party-registry-worker`).
-
-**Stage host:** `outbox-worker-host` runs the Order, Customer Context and Party Registry workers in one process. It receives each hosted owner's credential under its own per-unit name, `ONTOS_GATEWAY_MODULE_API_KEY_PARTY_REGISTRY`, `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_CUSTOMER_CONTEXT` and `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_ORDER`, and never a plain `ONTOS_GATEWAY_MODULE_API_KEY`. The host runtime gives each hosted owner's layer its own configuration overlay that reads the owner's per-unit variable as `ONTOS_GATEWAY_MODULE_API_KEY`; no other owner sees it. `scripts/generate-outbox-worker-deployment.mjs` writes those references and the host entry, and the deployment contract test checks them. Stage bootstrap does not issue these three keys: that stays a manual operator step, an accepted deviation, done with the procedure above and recorded as those three `migrator` secrets.
-
-Create the values before the deploy that first references them. Every module's base is the module's internal address `http://<hostname>:<port>/<unit>-api`, generated from topology. At runtime each module reads its values lazily, so an unusable one fails only the work that needs it. Production stays blocked until the same `migrator` values exist there.
+**Payment evidence workers.** Payment's notification and recovery Outbox Workers submit provider evidence through Payment's own `accept-payment-observation` Action with a registered-workload assertion. The Shell admits a request only for a live claim of that worker's delivery whose original invocation came from an active integration principal through one of Payment's `originatorActions`, in that invocation's own company. Each tenant needs exactly one active system principal bound to `payment.source-ingress`; it is the A8 executor.
 
 ### SpiceDB
 
-Distinguish Authzed datastore migrations from the OntOS authorization schema. A datastore migration does not publish a changed permission model.
-
-For every authorization-schema change:
+Distinguish Authzed datastore migrations from the OntOS authorization schema. A datastore migration does not publish a changed permission model. For every authorization-schema change:
 
 1. diff the currently deployed and candidate schema;
 2. reject incompatible changes unless a staged compatibility plan is documented;
 3. serialize the SpiceDB service upgrade so connection pools do not overlap;
-4. apply the candidate authorization schema even when the database is already initialized;
+4. apply the candidate authorization schema before any runtime reads it, even when the database is already initialized;
 5. verify representative existing and candidate permissions;
 6. retain a compatible rollback plan for application versions and relationship writers.
 
-Bootstrap files are only for an empty installation. They are not the ongoing authorization-schema deployment mechanism.
-
-Authorization v2 replaces the earlier model directly: no dual read or write, no legacy relations and no rollout contract. Deploying it publishes the v2-only SpiceDB schema, then bootstraps Tenant intent from the installed modules' declarations ([Granular Authorization](./AUTHORIZATION.md), [ADR-0028](../../../docs/adr/0028-stage-accounts-from-operator-data.md)). Apply the schema before any runtime that reads it. The v2 schema is generated from the Core schema constant and pinned by a test, so `stage-bootstrap.yaml` never drifts from it.
-
-Authorization intent is data, not a provisioning command. The stage operator bootstrap (`stage:bootstrap-accounts`) creates each stage Tenant's scopes, owner membership, "Plný přístup" Role and assignments through `bootstrapTenantAccess`, then reconciles the SpiceDB projection through the single Core writer. Nothing else writes v2 relationships; there is no separate Action-provisioning command, no per-Action assertion set and no `authorization:provision-current-actions` step.
-
-Rollback restores the previous application artifact. A rollback must not resurrect authority that was revoked in the meantime: the v2 projection follows Core intent, and only a reviewed intent change restores a grant.
+Bootstrap files are only for an empty installation, not the ongoing schema deployment mechanism. Authorization v2 is the only model ([Granular Authorization](./AUTHORIZATION.md)); its relationships are reconciled only through the single Core writer from Core intent. Rollback restores the previous application artifact and must not resurrect authority revoked in the meantime; only a reviewed intent change restores a grant. Production's promotion approval gate is owned by issue #369.
 
 ### Stage accounts bootstrap
 
-Stage bootstrap is an operator action, not a migration, startup hook, or automatic deploy step. It must remain:
+Stage bootstrap is an operator action, never a migration, startup hook, or automatic deploy step, and is gated to stage. The operator keeps every stage Tenant, account and grant in a mode-`600` JSON file outside the repository ([ADR-0028](../../../docs/adr/0028-stage-accounts-from-operator-data.md)); its schema is `packages/core-runtime/src/install/stage-accounts-file.ts`.
 
-- driven only by the operator stage accounts file; source control holds no stage Tenant, account, or grant ([ADR-0028](../../../docs/adr/0028-stage-accounts-from-operator-data.md));
-- explicitly gated to stage;
-- idempotent and conflict detecting;
-- interactive or otherwise secret-safe;
-- outside normal application startup;
-- responsible only for the documented initial installation exception.
-
-The operator supplies every stage Tenant, account, and grant in a JSON file outside the repository and names it with `ONTOS_STAGE_ACCOUNTS_FILE`. `mise exec -- pnpm --filter shell-super-app stage:bootstrap-accounts` fails when the variable is unset, the file cannot be read, the file is readable by group or others, or it does not match this shape. Errors never echo file values, and output names accounts but never passwords.
-
-```json
-{
-  "schemaVersion": 2,
-  "tenants": [
-    {
-      "tenantId": "<uuid>",
-      "slug": "<lowercase-slug>",
-      "displayName": "<name>",
-      "defaultLocale": "<locale>",
-      "moduleStateId": "<uuid>",
-      "legalEntity": {
-        "legalEntityId": "<uuid>",
-        "legalName": "<name>",
-        "registrationCountry": "<ISO 3166-1 alpha-2>",
-        "registrationNumber": "<number>"
-      },
-      "accounts": [
-        {
-          "principalId": "<uuid>",
-          "authBindingId": "<uuid>",
-          "email": "<email>",
-          "password": "<at least 8 characters>",
-          "displayName": "<name>",
-          "grants": {
-            "owner": true,
-            "roles": ["full_access"]
-          }
-        }
-      ]
-    }
-  ],
-  "retiredTenants": [{ "tenantId": "<uuid>", "legalEntityId": "<uuid>", "principalIds": ["<uuid>"] }],
-  "retiredAccountEmails": ["<email>"]
-}
+```sh
+ONTOS_STAGE_ACCOUNTS_FILE=<path> mise exec -- pnpm stage:bootstrap-accounts
 ```
 
-- Every Tenant, slug, legal entity, module state, Principal, binding, and email must be unique; unknown keys are rejected. Exactly one account per Tenant sets `grants.owner`.
-- `grants.owner` names the account that owns the Tenant. `bootstrapTenantAccess` creates the Tenant's scopes, memberships, the "Plný přístup" Role compiled from the current catalog, and the owner's Assignment in every scope. `grants.roles` lists the further roles the account holds beside its membership; today the only value is `full_access`.
-- The bootstrap writes Core intent and reconciles the SpiceDB projection; nothing writes SpiceDB relationships directly. Rerunning with a changed account re-reconciles the same intent.
-- `retiredTenants` (may be empty) lists former stage Tenants. The bootstrap revokes their memberships and assignments in PostgreSQL, archives their identity rows, and reconciles, so the projected tuples go with the intent.
-- `retiredAccountEmails` (may be empty) lists former stage accounts. The bootstrap bans each one, ends its sessions and removes its password credential. Retired data must not overlap an active Tenant, Principal, or email.
-- Keep the file mode `600`. Rerunning with a changed password resets that account's password and ends its sessions. Adding a grant to the file does not revoke anything; only removing or changing the account's data does.
+- Exactly one account per Tenant sets `grants.owner`; it gets the "Plný přístup" Role in every scope.
+- The bootstrap writes Core intent and reconciles SpiceDB; rerunning with changed data re-reconciles. A changed password resets that account's password and ends its sessions. Adding a grant revokes nothing; only removing or changing the account's data does.
+- `retiredTenants` revokes memberships and assignments and archives identity rows; `retiredAccountEmails` bans the account, ends its sessions and removes its password.
 
 Every later canonical state change uses a typed Action.
 
@@ -440,393 +159,50 @@ Use expand/deploy/contract. During a rolling overlap, both previous and candidat
 ### Module contracts and BFFs
 
 - Public contracts are versioned, bounded, and JSON-safe.
-- Normalize values to serializable primitives before public schema validation.
 - Test candidate Shell against the previous MicroVertical contract and candidate MicroVertical against the previous Shell contract.
 - A dependency outage produces a typed unavailable/degraded state; it must not corrupt persisted module state or disable unrelated modules.
-- Server-governed schemas stay server-local and use the Core Effect runtime. Do not reuse a client package's runtime schema object inside the governed server registration.
-- Once explicit alternatives are supported, a Customer Configuration resolves exactly one permitted healthy `implementationId` for each selected `moduleId` and rejects missing, ambiguous, invisible, or contract-incompatible alternatives. Until then, one implicit `standard` implementation exists.
+- Server-governed schemas stay server-local. Do not reuse a client package's runtime schema object inside the governed server registration.
+- Once explicit alternatives are supported, a Customer Configuration resolves exactly one permitted healthy `implementationId` for each selected `moduleId`. Until then, one implicit `standard` implementation exists.
 - Compatibility versions and immutable build revisions are rollout evidence, not customer-selectable product releases.
 
 ### Commerce applications
 
-Follow [Commerce Application Boundaries](./COMMERCE_APPLICATIONS.md). Storefront Applications and their local BFF/proxies deploy independently from OntOS. Promotion must verify each tenant-bound Storefront Client, the separate Portal Account realm, native Commerce Storefront API contracts, and any declared Medusa compatibility subset. Commerce Operations deploys as a purpose-built staff consumer of public module contracts, not as Shell/Core business behavior.
+Follow [Commerce Application Boundaries](./COMMERCE_APPLICATIONS.md). Storefront Applications deploy independently from OntOS. Promotion must verify each tenant-bound Storefront Client, the separate Portal Account realm, native Commerce Storefront API contracts, and any declared Medusa compatibility subset. Commerce Operations deploys as a staff consumer of public module contracts, not as Shell/Core business behavior.
 
 ### Module Federation and CSS
 
-- React, Modern runtime, and provider-context packages such as i18n must be exact strict singletons on both Shell and remotes.
-- `@techsio/ui-kit` is a strict singleton the Shell provides: the Shell shares every subpath the kit exports and loads the kit's precompiled `styles.css` once; a remote consumes the kit with no fallback (`import: false` through `createSharedRuntimeConfig`) and renders inside the Shell's provider tree. Application Composition rejects a remote that shares the kit at another version or with its own fallback, and `scripts/check-remote-ui-kit.mts` fails a remote build whose JavaScript carries kit code.
-- Promoted compositions pin immutable `mf-manifest.json` references and permit browser execution only. Routine upgrades wait for a new browser document; they never force-replace a loaded remote.
-- Shell/Core SSR renders stable framing and typed placeholders. Any future MicroVertical SSR runs in a MicroVertical-owned isolated process, not the Shell/Core Node.js process.
-- Every app owns a CSS prefix/namespace. A Shell or MicroVertical build must not scan, erase, or collide with another delivery unit's utility classes.
-- A remote is healthy only when its manifest, remote entry, chunks, shared runtime, localized page, and Shell integration all load successfully.
+- React, Modern runtime, provider-context packages such as i18n, and `@techsio/ui-kit` are exact strict singletons the Shell provides; remotes consume them with no fallback and render inside the Shell's provider tree.
+- Promoted compositions pin immutable `mf-manifest.json` references. Routine upgrades wait for a new browser document; they never force-replace a loaded remote.
+- Shell/Core SSR renders stable framing and typed placeholders. Any future MicroVertical SSR runs in a MicroVertical-owned isolated process.
+- Every app owns a CSS prefix/namespace and must not scan, erase, or collide with another delivery unit's utility classes.
+- A remote is healthy only when its manifest, remote entry, chunks, shared runtime, localized page, and Shell integration all load.
 
 ## Release sequence
 
-Use this sequence for a new or changed MicroVertical:
+For a new or changed MicroVertical:
 
 1. **Plan:** generate the impacted delivery-unit graph from topology and capture compatibility, migration, flag, smoke, and rollback declarations.
 2. **Preflight:** validate configuration and record last-known-good artifacts.
 3. **Build:** produce and verify immutable target-shaped artifacts.
 4. **Migrate:** expand PostgreSQL, verify schemas, publish the SpiceDB schema, and reconcile the v2 projection before deploying a consumer.
 5. **Deploy providers:** deploy affected MicroVerticals in dependency order, initially dark.
-6. **Expose providers:** verify readiness, module manifest, BFF, remote assets, and public endpoint. Stage public subdomains are declared at service creation in `zerops-import.yaml`, never re-enabled per deploy.
+6. **Expose providers:** verify readiness, module manifest, BFF, remote assets, and public endpoint.
 7. **Promote composition:** validate and explicitly promote one immutable candidate revision. A compatible MicroVertical update or installation does not redeploy Shell.
 8. **Smoke:** open a new browser document pinned to that revision and execute the authenticated distributed smoke suite.
-9. **Canary:** activate the selected module—and its explicit implementation once supported—plus affected Storefront Clients for one approved tenant/cohort.
+9. **Canary:** activate the selected module plus affected Storefront Clients for one approved tenant/cohort.
 10. **Observe:** hold expansion until the canary window and required signals are healthy.
 11. **Expand:** activate additional tenants gradually.
 12. **Close:** record deployed digests, smoke evidence, and the new last-known-good set.
 
 Do not report release success before all required smoke checks pass.
 
-### Node build shards
-
-The gate workflow builds the delivery units in parallel shards and uploads their git-ignored outputs.
-Every shard is a `node-artifact-build` row (its `shard` and `units` in the `build` list of
-`scripts/ci-matrices.json`) that only builds, packs and uploads. The `Deployment Bootstrap and Node
-Federation Proof` job, the owner rows (`owner-integration`, which also need the `Prepare integration
-database` producer) and the unit rows list `node-artifact-build` in `needs`, so GitHub starts them only
-once every shard has uploaded and none of them holds a runner while it waits; they then download them
-all (`scripts/unpack-unit-build-outputs.sh` fails naming any unit no shard built). A new unit joins one
-shard; `Repository Tooling Tests` fails until it does.
-
 ### Adding a vertical
 
-Stage deploys to Cloudflare, so a vertical that merges without its edge placement never reaches
-stage and fails the stage edge deploy. The `Repository Tooling Tests` check fails the pull request
-first: it needs no secrets, so it also runs for forks. In the same pull request as the vertical:
-
-1. Give the vertical a `cloudflare` block in `topology/reference-topology.json`, with its
-   `workerName` and `publicUrlEnv` (`ULTRAMODERN_PUBLIC_URL_<UNIT>`).
-2. Add its id to `units` in `topology/cloudflare-placement.json`, and add its service-binding
-   targets to `unitServiceBindings` when it calls other placed units.
-3. Set `buildEnvironment.ULTRAMODERN_PUBLIC_URL_<UNIT>` to its stage origin,
-   `https://ontos-stage-<unit>.<STAGE_ZONE>`.
-4. Pick its CPU tier in its `modern.config.ts`: the default is `CLOUDFLARE_WORKER_CPU_MS.vertical`.
-   Pass `cloudflareCpuMs: CLOUDFLARE_WORKER_CPU_MS.largeApiVertical` only when Workers analytics
-   shows its BFF hitting the default cap.
-
-Before the merge, an operator runs `node scripts/ops/cloudflare-stage-cutover.mts worker-secrets`
-from the pull request's checkout, so the new Worker holds its runtime secrets when the stage deploy
-ships it, and runs `verify` after that deploy. A vertical needs no new GitHub variables or secrets.
-
-## Stage cut-over and Zerops service retirement
-
-Two operator scripts own the one-time account and service changes around the Cloudflare stage. Run
-them from `app/` on a clean `main`. Both read before they write, so a re-run after a partial failure
-converges, and `--dry-run` performs every read and prints each mutation instead of running it. Zerops
-is reached through the locally authenticated `zcli` and GitHub through `gh`. Secret values stay in
-memory: they reach Cloudflare in request bodies, Wrangler and `zcli` on standard input, and never
-appear in a command line or in the output.
-
-`node scripts/ops/cloudflare-stage-cutover.mts <step> [--dry-run] [--env-file <path>]` reads
-`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `STAGE_ZONE` and `STAGE_SHELL_HOSTNAME` from the
-environment, or else from the dotenv file `~/.cloudflare-ontos-stage-token`. The optional
-`CLOUDFLARE_STAGE_EDGE_API_TOKEN` is the narrower token CI receives. Without it, CI receives
-`CLOUDFLARE_API_TOKEN`. The SpiceDB TLS step also needs `ZEROPS_TOKEN`, because `zcli` cannot set
-service secrets, and a `CLOUDFLARE_API_TOKEN` with the stage zone permission "SSL and
-Certificates: Edit" for the Origin CA.
-`provision` creates the composition KV namespace, and the publisher writes its `active` key with
-the `CLOUDFLARE_API_TOKEN` it is run with, so both tokens need the account permission "Workers KV Storage: Edit".
-
-The same file holds the Shell's two secrets, because the Zerops Shell they used to live on is
-retired: `shellsuperapp_BETTER_AUTH_SECRET` (at least 32 characters) and
-`shellsuperapp_ONTOS_GATEWAY_PRIVATE_JWK` (the Shell's Ed25519 gateway signing key as a private JWK,
-in single quotes). They use the vault export's `<hostname>_<KEY>` names, so the file also serves
-`stage-zerops-services.mts restore --secrets-file`. Zerops is no place for them: it returns a
-sensitive project variable only masked, and every service would inherit it. The Worker secrets step
-and `verify` fail when either is missing. The file also holds
-every module credential, `ONTOS_GATEWAY_MODULE_BINDINGS` and every value in
-[Module credentials and bindings](#module-credentials-and-bindings); the Worker secrets step fails before
-writing anything, naming the setting, when one is missing, is not one binding per module credential, or is not a reference
-where one is required. Those modules' Workers also receive the module API bases
-they call by URL on the owners' custom domains. A base a Worker reaches through a service binding, or
-only an Outbox Worker on Zerops reads (`ONTOS_ORDER_API_BASE_URL`), is not set. A new value takes effect only after `worker-secrets`, which
-gives the Shell the new key and every vertical its derived public JWKS in the same run. To create
-them:
-
-```sh
-node -e "const c=require('node:crypto');const k=c.generateKeyPairSync('ed25519').privateKey.export({format:'jwk'});const kid=c.createHash('sha256').update(JSON.stringify({crv:k.crv,kty:k.kty,x:k.x})).digest('base64url');console.log('shellsuperapp_BETTER_AUTH_SECRET='+c.randomBytes(48).toString('base64url'));console.log(\"shellsuperapp_ONTOS_GATEWAY_PRIVATE_JWK='\"+JSON.stringify({alg:'EdDSA',crv:k.crv,d:k.d,kid,kty:k.kty,use:'sig',x:k.x})+\"'\")" >> ~/.cloudflare-ontos-stage-token
-```
-
-- `spicedb-tls` creates the SpiceDB TLS material as sensitive secrets on the Zerops `spicedb` service,
-  and `provision` runs it first. The gRPC pair `SPICEDB_GRPC_TLS_CERT`/`SPICEDB_GRPC_TLS_KEY` is a
-  self-signed certificate for `spicedb`, `localhost` and `127.0.0.1` that Node clients pin. The HTTP
-  gateway pair `SPICEDB_HTTP_TLS_CERT`/`SPICEDB_HTTP_TLS_KEY` is a Cloudflare Origin CA certificate
-  for `ontos-stage-spicedb.<STAGE_ZONE>`, the server name Workers VPC verifies; it needs no DNS record.
-  A pair that exists and holds is kept. A partial pair, a wrong name, a mismatched key or a
-  certificate expiring within 30 days fails with the pair to remove, instead of rotating silently.
-- `provision` runs every step in dependency order. It creates or reuses the remotely managed Tunnel
-  `ontos-stage`. It imports `cloudflared` from `zerops-import.yaml`, with the tunnel connector token
-  as its `TUNNEL_TOKEN` secret, and imports `outboxworkerhost`. It records their `ZEROPS_*_SERVICE_ID`
-  stage variables and deploys `cloudflared`, then waits until the tunnel is healthy. Next it creates
-  the Workers VPC services `ontos-stage-db18` (tcp `db18.zerops:5432`, certificate verification
-  `disabled`, because Zerops Postgres serves a self-signed certificate and the hop stays inside the
-  Tunnel and the project network) and `ontos-stage-spicedb` (HTTPS `spicedb.zerops:8443`, certificate
-  verification `verify_full`). cloudflared resolves fully qualified names, and Zerops answers only a
-  service's `<hostname>.zerops` name that way. Then it creates Hyperdrive `ontos-stage-runtime`: role
-  `ontos_runtime`, caching disabled, origin connection limit 40, and the password read from Zerops
-  `db18_password`. Service values such as that password come from the service's data through the
-  Zerops API, because `zcli project env` prints sensitive secrets and generated passwords as `REDACTED`.
-  The db18 hop is encrypted but not certificate-checked; see "Why db18 TLS is not CA-verified" below.
-  It creates the KV namespace `ontos-stage-active-application-composition`, empty until the publisher
-  writes the first publication. It writes the IDs
-  and stage origins into this placement's `buildEnvironment` for a reviewed PR. It sets the
-  `stage-edge` variable `CLOUDFLARE_ACCOUNT_ID` and secret `CLOUDFLARE_API_TOKEN`. Last, it sets every
-  placed Worker's secrets with `wrangler secret bulk`: the Shell's secrets from the settings file, the
-  SpiceDB preshared key from Zerops, plus `ULTRAMODERN_DEPLOYMENT_ENVIRONMENT=stage`, because the Worker build's environment never
-  reaches the Worker's runtime. A Worker's `SPICEDB_ENDPOINT` is the gateway name
-  `ontos-stage-spicedb.<STAGE_ZONE>`, which the VPC service verifies. An existing object that differs from the runbook fails the step instead of being reused.
-- `cost-guards` repeats only the cost-guard step, which `provision` runs after the `stage-edge`
-  settings (see [Stage cost guards](#stage-cost-guards)).
-- `resume` turns the cost kill switch off again.
-- `worker-secrets` repeats only the Worker secrets step.
-- `verify` runs the cut-over checklist and changes nothing. The tunnel must be healthy, and both
-  SpiceDB TLS pairs must exist and hold. Both VPC
-  services and Hyperdrive must match the runbook, the composition KV namespace must exist, and the
-  reviewed `buildEnvironment` must name them. Every placed Worker must exist and hold each runtime secret `provision` plans for it, and the latest `stage-edge` deployment, which includes
-  `cloudflare:proof`, must have succeeded for the checked-out revision. Once `stage` targets
-  Cloudflare, the composition KV namespace must also hold key `active`, which the stage deploy's
-  composition sync writes. Before activation `verify` only reports that check as waiting, so run it again after
-  `activate` and the full deploy, and move DNS only when it passes.
-- `activate` runs `verify` and, only when every item holds, sets `OUTBOX_WORKER_MODE=host` and
-  `DEPLOY_TARGET=cloudflare` on `stage`. `provision` created the host service it needs.
-
-### Why db18 TLS is not CA-verified
-
-Checked on stage on 2026-10-01 with throwaway Workers VPC services and Hyperdrive configs, since
-removed. Hyperdrive tests the connection when a config is created, so each result below is real.
-
-| Path                                                                    | Result                                                                            |
-| ----------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| `db18.zerops:5432`, VPC `verify_ca`                                     | TLS works, self-signed certificate, so the check fails                            |
-| `db18.zerops:6432` (pgBouncer), VPC `disabled`                          | TLS works; `db` logs in, `ontos_runtime` gets "password authentication failed"    |
-| `db18.zerops:6432`, VPC `verify_ca` or `verify_full`                    | "unable to get local issuer certificate": Workers VPC doesn't trust the Zerops CA |
-| Hyperdrive `mtls` (CA id + `sslmode verify-ca`) with a VPC `service_id` | rejected: "mtls cannot be used with service_id"                                   |
-
-So the stage hop stays as it is: TLS to the 5432 self-signed certificate, with VPC verification
-`disabled`, inside the Tunnel and the Zerops project network. The Node services on Zerops connect to
-`db18:5432` over the private network with no `sslmode`. The Zerops CA (`https://app.zerops.io/ca`, an
-intermediate valid until 2027-09-01, also at `/etc/zerops-zembed/ca.crt` in every container) signs
-only pgBouncer on 6432, and `ontos_runtime` can't log in there.
-
-What would unblock a verified hop:
-
-- Hyperdrive: Workers VPC trusts a custom CA, or Hyperdrive allows `mtls` with `service_id`. It also
-  needs a Zerops-CA certificate on the port it reaches: 5432, or 6432 once pgBouncer accepts
-  `ontos_runtime`.
-- Node services: pgBouncer accepts `ontos_runtime`, or 5432 gets a Zerops-CA certificate. Then
-  `sslmode=verify-full` with `sslrootcert=/etc/zerops-zembed/ca.crt`.
-
-### Stage cost guards
-
-Stage runs on Workers Paid ($5 a month, which includes 10M requests and 30M CPU ms). That allowance
-covers the whole Cloudflare account, which also runs other projects' Workers, and the stage zone is
-shared with them. So the guards measure account-wide usage but only ever change OntOS stage objects. The cut-over script also reads `STAGE_ACCESS_EMAILS` (required, a comma-separated
-list of the usage notification emails) and `STAGE_ACCESS_ENFORCE` (default `false`).
-
-- Every Worker config sets `workers_dev: false` and `preview_urls: false`, so the only way in is the
-  zone routes the guards cover, and caps CPU per request at 200 ms for the Shell, 100 ms for a
-  vertical, and 3000 ms for Catalog and commerce-customer-context (`CLOUDFLARE_WORKER_CPU_MS` in
-  `packages/shared-contracts/tooling/modern-config.ts`). Each BFF request builds the whole Effect
-  HTTP API runtime, so CPU grows with the endpoint count, and those two verticals have far more
-  endpoints than the rest. Raise a cap only when Workers analytics shows real requests hitting it.
-- A WAF custom rule `ontos_stage_kill_switch` blocks exactly the placed OntOS stage hostnames. It is
-  added next to any rules other projects keep in the zone, created disabled, and re-runs keep its
-  current state. The WAF answers before a Worker runs, so blocked requests are never billed. There is
-  no rate-limit rule: on the Free plan a rate-limit expression cannot match a hostname, so it would
-  throttle every other project in the zone. `cost-guards` also records the zone as the `stage-edge` variable
-  `CLOUDFLARE_STAGE_ZONE_ID`.
-- `node scripts/ops/cloudflare-stage-cost-guard.mts check` reports the bill. Its hourly workflow is
-  removed: it was disabled on 2026-10-30 and the Cloudflare edge target it guarded is retired, so the
-  command is run by hand while that is true. It reads its settings from the shell, where the
-  `stage-edge` variables are not set, so export `CLOUDFLARE_STAGE_ZONE_ID`, `CLOUDFLARE_ACCOUNT_ID`
-  and `CLOUDFLARE_API_TOKEN` first. It sums the whole account's Workers requests and CPU time since
-  the billing cycle started, and logs each OntOS Worker's share and the other Workers' total
-  (`STAGE_BILLING_CYCLE_DAY`, 1-28, default 1). Past `STAGE_WORKERS_REQUEST_LIMIT` (default 8M) or
-  `STAGE_WORKERS_CPU_MS_LIMIT` (default 24M), it enables the kill switch and fails the run. Export
-  any of these three optional limits that `stage-edge` overrides. The kill switch only stops OntOS
-  stage traffic: if the breakdown shows other projects drive the usage, they need their own action.
-- The Workers requests usage notification `ontos-stage-workers-requests` emails `STAGE_ACCESS_EMAILS` at
-  5M requests. Cloudflare offers usage notifications to Pay-as-you-go accounts, which a Workers Paid
-  account is. If the API still rejects the policy, `cost-guards` and `provision` stop there with the
-  Cloudflare error; the notification is the last guard, so the kill switch and Access are already in
-  place.
-- Access: a service token `ontos-stage-ci` (one-year duration) and a policy `ontos-stage-ci-token`
-  for it. `stage-edge`
-  holds the token as the secrets `CLOUDFLARE_ACCESS_CLIENT_ID` and `CLOUDFLARE_ACCESS_CLIENT_SECRET`;
-  when they are missing, a re-run rotates the token to recover the secret. Enable Zero Trust once in
-  the dashboard (the Free plan covers 50 people) before the first run; until then Cloudflare answers
-  `access.api.error.not_enabled`, `cost-guards` stops with that to-do, and `verify` reports it.
-
-Only with `STAGE_ACCESS_ENFORCE=true` does `cost-guards` put stage behind Access. Its job is to keep
-bots and crawlers from spending the Workers allowance, not to pick who may look: anyone who proves an
-email address gets in, through the one-time PIN login set up in Zero Trust, and a login lasts 30 days (`720h`). Only then does it set the reusable policy `ontos-stage-people`
-to admit anyone who signs in, so the audience never widens ahead of the applications. It manages three
-applications:
-
-- `ontos-stage` covers every placed stage hostname with the people policy and the CI token policy.
-  `cloudflare:proof` sends the token as `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`.
-- `ontos-stage-public-paths` bypasses Access for the paths that must work without a login. On the
-  Shell that is `/shell-super-app-api/auth/api-key/gateway-context`, which verticals call with an API
-  key. On every vertical it is `/mf-manifest.json`, `/remoteEntry.js`, `/static/*` and `/locales/*`,
-  because the browser loads federated remotes cross-origin without credentials. Cloudflare applies
-  the more specific path application before the hostname one. Pages and BFF calls still need a login;
-  the browser reaches the BFFs through the Shell, which calls verticals over service bindings.
-- `ontos-stage-contracts` bypasses Access for the build-time contracts the Application Composition
-  publisher reads: the Shell's `/.well-known/ontos-shell-runtime.json` and `/mf-manifest.json`,
-  and every vertical's `/.well-known/ontos-module-manifest.json`. They hold build metadata, never data.
-  Access caps one application's destinations, so they do not fit into `ontos-stage-public-paths`.
-
-To turn it off, set `STAGE_ACCESS_ENFORCE=false` and delete the three applications in the Zero Trust
-dashboard; `cost-guards` never deletes them.
-
-To resume after the kill switch trips, find out why, then run
-`node scripts/ops/cloudflare-stage-cutover.mts resume` (the next manual check trips it again if usage
-is still over the limit, so raise the limit variables or wait for the next cycle). To undo the
-guards, delete the kill switch rule and the notification in the dashboard and remove the Access
-applications.
-
-The cut-over token needs these permissions. Account: Cloudflare Tunnel Edit, Workers Scripts Edit,
-Hyperdrive Edit, Connectivity Directory Admin, Access: Apps and Policies Edit, Access: Service Tokens
-Edit, Notifications Edit, Account Analytics Read and Account Settings Read. Zone: Zone Read, DNS
-Edit, Workers Routes Edit and Zone WAF Edit. A token for the manual check needs Account Analytics Read and Zone WAF
-Edit.
-
-### Zerops service retirement
-
-`node scripts/ops/stage-zerops-services.mts retire|restore [--dry-run]` handles the 9 stage
-application services that Cloudflare mode no longer uses. The migrator, SpiceDB, `outboxworkerhost`
-and the 3 per-vertical outbox workers stay: the workers remain stopped, and `active-composition:publish worker-mode-drift` reads
-their status to reconcile Outbox Workers after an Outbox Worker mode switch. The script never changes
-`zerops.yaml`, `zerops-import.yaml`, a deploy script, or a GitHub variable.
-
-- `retire` records each service in the versioned file `scripts/ops/stage-zerops-retirement.json`:
-  its ID, status, `zerops-import.yaml` entry and stage service-ID variable. It also records the KEYS
-  of its variables, split three ways: keys the setup's `run.envVariables` declares, keys inherited
-  from the project, and service-level secrets. Values are never recorded. Commit the file. With
-  `--confirm`, `retire` then deletes each service with `zcli service delete`. It refuses to delete
-  until `stage` deploys with `DEPLOY_TARGET=cloudflare` and `--dns-cut-over` confirms the stage
-  hostnames already route to the Workers, which `cloudflare-stage-cutover.mts verify` checked first. `DEPLOY_TARGET`
-  only chooses where CI deploys; moving the hostnames is a DNS step outside this repository.
-  A re-run keeps the records of services that are already gone.
-- `restore --secrets-file <vault export>` re-imports every recorded service that `zerops-import.yaml`
-  still declares. It passes each service's secrets as import `envSecrets`, read from a dotenv export
-  of the vault keyed `<hostname>_<KEY>`, the names `zcli project env` shows. The export is parsed with dotenv rules, so JSON values such as the private JWK belong in single quotes. Today those secrets are
-  `ONTOS_GATEWAY_PUBLIC_JWKS` on each vertical, plus `BETTER_AUTH_SECRET`,
-  `BETTER_AUTH_TRUSTED_ORIGINS`, `BETTER_AUTH_URL` and `ONTOS_GATEWAY_PRIVATE_JWK` on the Shell. If
-  the file lacks any recorded secret, `restore` changes nothing. Otherwise it points every stage
-  `ZEROPS_*_SERVICE_ID` at the new service (and fails, changing no variable, if Zerops does not list one), sets `DEPLOY_TARGET=zerops` and dispatches the full
-  Zerops deploy. Moving the Shell hostname back to Zerops remains a DNS step.
-
-## Stage cost profile
-
-Stage on the Cloudflare target keeps only the data plane and its helpers on Zerops, each in one
-container with a hard ceiling, so a runaway process cannot grow the bill:
-
-| Service                         | Runs                 | CPU (shared) | RAM          | Disk    |
-| ------------------------------- | -------------------- | ------------ | ------------ | ------- |
-| `db18` (`postgresql:single@18`) | always               | 1-2 cores    | 1-2 GB       | 1-10 GB |
-| `spicedb`                       | always               | 1 core       | 1 GB         | 5 GB    |
-| `cloudflared`                   | always, 1 connector  | 1 core       | 0.125-0.5 GB | 1 GB    |
-| `outboxworkerhost`              | always               | 1 core       | 0.125-1 GB   | 1-2 GB  |
-| `migrator`                      | only during a deploy | 1-2 cores    | 0.5-2 GB     | 5 GB    |
-
-`zerops-import.yaml` declares the ceilings of the stage-only services. The `db18`, `spicedb` and
-`migrator` ceilings are set on the stage services only, so production's derived import keeps Zerops'
-defaults. The dedicated per-vertical outbox workers do not exist on stage while
-`OUTBOX_WORKER_MODE=host`; each deploy reads a deleted worker as stopped. To switch stage back to
-`dedicated`, import their `zerops-import.yaml` entries again and point the
-`ZEROPS_*_WORKER_SERVICE_ID` stage variables at the new services before the deploy.
-
-High availability stays one command away: `production-environment.mts` (below) derives `:ha` managed
-services and at least two containers per runtime service from the same import, and production runs the
-dedicated outbox workers instead of the host.
-
-## Create production
-
-Stage stays cheap: `zerops-import.yaml` declares its services in single-container mode
-(`postgresql:single@18`, one container per runtime). Production runs the same topology in high
-availability. `node scripts/ops/production-environment.mts` derives production's import from
-`zerops-import.yaml` instead of keeping a second copy:
-
-- every managed service switches from `:single` to `:ha` (`db18` becomes `postgresql:ha@18`);
-- every runtime service runs at least 2 containers, except the migrator, which runs once per deploy;
-- `cloudflared` and `outboxworkerhost` are left out: they serve only stage's Cloudflare target, and
-  production runs each owner's dedicated outbox worker.
-
-`render-import` prints that import without secrets, for review. `provision` builds production. Run
-it from `app/` on a clean `main`. Like the stage scripts, it reads before it writes, so a re-run after
-a partial failure converges, and `--dry-run` performs every read and prints each mutation instead of
-running it. It reaches Zerops through the locally authenticated `zcli` and GitHub through `gh`. It
-never deletes a service, variable or secret, and never touches `stage` or `stage-edge`.
-
-Before running it:
-
-1. Log `zcli` in with an account that may create projects in the stage project's organization.
-2. Create a Zerops access token for production CI.
-3. Export the supplied service secrets from the vault as a dotenv file keyed `<hostname>_<KEY>`,
-   with JSON values in single quotes: `shellsuperapp_BETTER_AUTH_URL`,
-   `shellsuperapp_BETTER_AUTH_TRUSTED_ORIGINS`, `shellsuperapp_ONTOS_GATEWAY_PRIVATE_JWK`, and
-   `<vertical>_ONTOS_GATEWAY_PUBLIC_JWKS` for each vertical with a public subdomain. Production needs
-   its own gateway key pair and auth origin, not stage's.
-
-```sh
-cd app
-printf %s "$PRODUCTION_ZEROPS_TOKEN" | node scripts/ops/production-environment.mts provision \
-  --secrets-file <vault export> --zerops-token-stdin --dry-run
-# review the plan, then run the same command without --dry-run
-```
-
-`provision` does this, in order:
-
-1. Creates the GitHub environment `production` when it is missing, deployable only from `main`, with
-   no required reviewers.
-2. Finds the production project: the one `ZEROPS_PROJECT_ID` names, else the one named
-   `ontos-production`, else creates `ontos-production` in Serious core mode, in the stage project's
-   organization (`--org-id` overrides). It refuses a `ZEROPS_PROJECT_ID` that names the stage project.
-3. Imports the services the project lacks, with their secrets. Zerops generates
-   `BETTER_AUTH_SECRET` on the Shell and `SPICEDB_DATABASE_PASSWORD` and
-   `SPICEDB_GRPC_PRESHARED_KEY` on SpiceDB at import (`#yamlPreprocessor=on`); the rest come from the
-   vault export. If the export lacks one, nothing is imported. A service-ID variable that already
-   names a different service fails the run.
-4. Sets only the `production` variables that differ, once Zerops lists every service:
-
-   | Variable                                                  | Value                                                                       |
-   | --------------------------------------------------------- | --------------------------------------------------------------------------- |
-   | `ZEROPS_PROJECT_ID`                                       | the production project                                                      |
-   | `ZEROPS_MIGRATOR_SERVICE_ID`, `ZEROPS_SPICEDB_SERVICE_ID` | the migrator and SpiceDB                                                    |
-   | `ZEROPS_SHELL_SERVICE_ID`                                 | the Shell                                                                   |
-   | `ZEROPS_<SETUP>_SERVICE_ID`                               | each vertical and each outbox worker, named after its `zerops.yaml` setup   |
-   | `SPICEDB_ENDPOINT`                                        | `spicedb:50051`, the in-project SpiceDB whose gRPC certificate runtimes pin |
-   | `DEPLOY_TARGET`                                           | `zerops`                                                                    |
-   | `OUTBOX_WORKER_MODE`                                      | `dedicated`, one worker service per owner                                   |
-
-5. Sets the `ZEROPS_TOKEN` secret from standard input when `--zerops-token-stdin` is given. Until
-   `production` holds that secret, the flag is required and the run fails before changing anything.
-
-SpiceDB starts only with its gRPC and HTTP gateway TLS secrets. After `provision`, create them on
-production's `spicedb` service with `spicedb-tls`, which reads `CLOUDFLARE_ACCOUNT_ID`,
-`CLOUDFLARE_API_TOKEN` and `ZEROPS_TOKEN` from the environment or `--env-file`:
-
-```sh
-node scripts/ops/production-environment.mts spicedb-tls --gateway-hostname <name in a Cloudflare zone> --dry-run
-node scripts/ops/production-environment.mts spicedb-tls --gateway-hostname <name in a Cloudflare zone>
-```
-
-The first command only previews; the second creates the secrets.
-
-`provision --dry-run` needs neither the token nor the secrets file; it lists what the real run needs.
-[Stand up production in under an hour](../../../docs/runbooks/production-fresh-deploy.md) walks the whole sequence.
-
-`provision` does not set Zerops project variables. Before the first deploy, set on the production
-project the values stage holds at project scope, with production's own origins:
-`MODERN_PUBLIC_SITE_URL`, `ONTOS_GATEWAY_ISSUER` and `ULTRAMODERN_MF_DEV_ORIGIN`. Production also needs its own enforced authorization evidence and
-context (see [Fail-closed authorization promotion](#fail-closed-authorization-promotion)).
+In the same pull request: give it a `cloudflare` block (`workerName`, `publicUrlEnv`) in `topology/reference-topology.json`, add it to `units` (and `unitServiceBindings` when it calls placed units) and its `buildEnvironment.ULTRAMODERN_PUBLIC_URL_<UNIT>` in `topology/cloudflare-placement.json`. It uses `CLOUDFLARE_WORKER_CPU_MS.vertical`; pass `largeApiVertical` only when Workers analytics shows its BFF hitting the default cap.
 
 ## Required smoke suite
 
-Provider readiness alone is insufficient. The post-deploy release gate exercises:
+Provider readiness alone is insufficient; a root `/` health probe cannot substitute. The post-deploy operator checklist exercises:
 
 - readiness for every affected service;
 - PostgreSQL schema/journal/grant verification;
@@ -834,35 +210,22 @@ Provider readiness alone is insufficient. The post-deploy release gate exercises
 - Shell login and session resolution through the configured HTTPS origin;
 - tenant and legal-entity selection;
 - governed Shell composition and navigation;
-- module-manifest fetch;
-- Module Federation remote entry and chunk loading;
+- module-manifest fetch, Module Federation remote entry and chunk loading;
 - localized MicroVertical rendering with shared i18n context;
 - gateway assertion issuance and one authorized BFF read;
 - logout redirect and cookie clearing;
 - isolation of staff and Commerce Portal BetterAuth cookies/sessions;
 - one Storefront Client plus anonymous, B2C, and B2B customer-context checks when Commerce is affected;
-- contract/build-skew rejection and, once supported, explicit implementation-selection rejection;
+- contract/build-skew rejection;
 - native Commerce Storefront API and declared Medusa compatibility-route checks when present;
 - basic responsive layout/CSS geometry;
 - absence of unexpected browser errors and HTTP 5xx responses.
 
-Run affected unit, integration, database, contract, and browser tests in CI as well. A root `/` health probe cannot substitute for this suite.
-
 ## Observability
 
-Observability is part of the deployable contract, not a response to a failed release.
+Every deploy and smoke record includes environment, source SHA, artifact digest, `appId` and version; phase, operation, correlation ID and timing; readiness/smoke result and stable failure code; previous and candidate versions; bounded logs for the failing service and direct dependencies. Automatically collect failed-service logs. Alert if the administrative migrator remains running after the migration phase.
 
-Every deploy and smoke record includes:
-
-- environment, source SHA, artifact digest, delivery-unit `appId`, and version;
-- deployment phase, operation, correlation ID, start/end time, and duration;
-- readiness/smoke result and stable failure code/stage;
-- previous and candidate versions for rollback;
-- bounded logs for the failing service and direct dependencies.
-
-Automatically collect failed-service logs. Alert if the administrative migrator remains running after the migration phase.
-
-Never log credentials, signing material, cookies, raw assertions, complete tenant/composition payloads, or unbounded schema diagnostics. Unexpected defects keep full internal Effect causes at the owning server boundary with correlation context; public errors remain typed and sanitized.
+Never log credentials, signing material, cookies, raw assertions, complete tenant/composition payloads, or unbounded schema diagnostics.
 
 ## Rollback
 
@@ -872,79 +235,22 @@ Rollback must be executable and tested before rollout:
 2. stop further promotion;
 3. identify the failed unit and the last successful phase from structured evidence;
 4. explicitly promote the previously validated composition revision;
-5. restore affected delivery units using the deployment automation's immutable release records. Composition pins public contract and MF-manifest digests; its `buildMarker` alone is not an executable artifact identity. The publisher in #374 must bind the composition revision to those release records before supporting rollback;
-6. leave additive PostgreSQL and compatible SpiceDB changes in place;
-   Exception: the dedicated database identities cannot be rolled back by redeploying the previous release, because its verifiers reject the `trust` schema. Ship the forward rollback release described in [Database trust boundaries](./DATABASE_TRUST_BOUNDARIES.md#rollback) instead.
+5. restore affected delivery units from immutable release records. A composition's `buildMarker` alone is not an executable artifact identity; issue #374 must bind the composition revision to those records before supporting rollback;
+6. leave additive PostgreSQL and compatible SpiceDB changes in place. Exception: the dedicated database identities cannot be rolled back by redeploying the previous release; ship the forward rollback release in [Database trust boundaries](./DATABASE_TRUST_BOUNDARIES.md#rollback);
 7. rerun the complete authenticated smoke suite;
 8. record the rollback artifacts and outcome.
 
 If cleanup or endpoint provisioning returns an error, accept only a recognized idempotent state and verify the final state. `continue-on-error` without final-state verification is not rollback or idempotence.
 
-## Merge queue and the main deploy path
+## Merge queue
 
-`main` accepts changes only through the GitHub merge queue (the `Protect main` ruleset). The queue
-runs the gates once, on the exact commit that will land on `main`, and its required check is the
-`Workspace gates` job, which needs every gate job. Add a new gate job to that job's `needs`, not to
-the ruleset. The queue rebases, so `main` stays linear.
-
-Merge a green pull request by adding it to the queue:
-
-```sh
-gh pr merge <number>   # or the "Merge when ready" button
-```
-
-No merge strategy flag is needed: the queue rebases. Before the pull request's own checks pass, the
-command enables auto-merge, and the pull request joins the queue once they do. It leaves the queue if
-its merge-group run fails. Nobody bypasses the queue, so do not pass `--admin`.
-
-When an entry leaves the queue, the queue builds every entry behind it again on a new
-`gh-readonly-queue/main/pr-<number>-<base commit>` ref, and GitHub leaves the replaced entries' runs
-running. The `cancel-replaced-queue-runs` job of each new merge-group run cancels the older live
-merge-group runs of the same pull request as soon as it gets a runner. An entry that leaves without
-being rebuilt fires no event, so its run ends by itself. That job is outside `Workspace gates`; if it
-fails, the entry still merges, but its run concludes `failure`, so the push of that commit finds no
-proof and runs the gates once.
-
-A merge-group run stops itself as soon as one of its early checks fails: lint, the repository tooling
-tests, the source and static contracts, the build shards, the database producer, the browser checks or
-the deployment bootstrap. Each of them has a `stop-red-queue-run-after-*` job that starts only when that
-check failed and cancels the run. `Workspace gates` still runs on the cancelled run and fails, so the
-queue removes the entry without waiting for the owner rows. Pull request runs still run every job, so
-their authors see every failure.
-
-A merge-group entry of one pull request skips its gates when that pull request's own run already
-tested the same tree on the same base. Each pull-request run records the tree, base, head and plan mode
-of the merge commit it tested (the `ci-comparison` artifact, kept 30 days). The entry's `queue-proof`
-job merges the pull request's current head onto the entry's base itself (`git merge-tree`). It accepts a
-record only when that merge is exactly the entry's tree, the run is a successful `pull_request` run of
-this workflow from a head in this repository, and its record names that tree, base and head with a full
-or affected plan. `Workspace gates` then passes on that proof and the plan summary names the run. A group
-of several pull requests, a moved base, a fork head or any failed lookup gives no proof, so the gates run
-(`app/scripts/ci/pull-request-proof.sh`).
-
-The push that lands the commit deploys nothing. `queue-proof` looks for a successful `merge_group`
-run of the workflow on that commit; when one exists every gate job is skipped and `Workspace gates`
-passes on that proof. A commit without one (a dispatch on a commit pushed before the queue) runs the
-gates.
+`main` accepts changes only through the merge queue. Merge a green pull request with `gh pr merge <number>` (no strategy flag; the queue rebases). Nobody bypasses the queue: never pass `--admin`. Use the CI provider's rerun or manual dispatch for a genuine retry, never an empty commit.
 
 ## Pull-request and release hygiene
 
-Every deploy-affecting PR includes a deployment-impact section containing:
+Every deploy-affecting PR includes a deployment-impact section: affected delivery units and order; configuration/secret additions; PostgreSQL and SpiceDB compatibility; N/N-1 contract evidence; installation and tenant-activation plan; artifact digest and parity-gate result; smoke commands and expected signals; last-known-good versions and rollback commands; observability location; required generator changes.
 
-- affected delivery units and dependency order;
-- configuration/secrets additions and preflight evidence;
-- PostgreSQL and SpiceDB compatibility classification;
-- N/N-1 public contract evidence;
-- installation and tenant-activation plan;
-- immutable artifact digest and parity-gate result;
-- smoke commands and expected signals;
-- last-known-good versions and rollback commands;
-- observability fields/dashboard location;
-- generator changes required for future MicroVerticals.
-
-Separate review concerns when useful—normally deployment generator/infrastructure, compatible schema, application behavior, and activation—but assemble and prove one immutable release candidate before merge. Do not merge a release and then use stage to discover one failure per follow-up PR.
-
-After any failed rehearsal or rollout:
+Assemble and prove one immutable release candidate before merge. Do not merge a release and then use stage to discover one failure per follow-up PR. After any failed rehearsal or rollout:
 
 1. stop the train;
 2. preserve the exact artifact, deployment plan, and logs;
@@ -952,35 +258,19 @@ After any failed rehearsal or rollout:
 4. fix the entire failure class and add a regression test;
 5. rebuild once and rerun the ordered gates from the beginning.
 
-Use the CI provider's rerun or manual dispatch for a genuine retry. Do not create empty commits to retrigger a pipeline.
-
-## Historical release evidence
-
-Git history and regression tests own the detailed rollout-failure record. When a failure class recurs or deployment behavior changes, add a permanent automated contract test instead of extending a prose commit list.
-
-## Authorization deployment
-
-Authorization v2 is the only model: there is no compatibility baseline, no report-only window, no enforced-promotion artifact, no inventory/impact/readiness evidence chain and no fixed stage context. A release that changes authorization publishes the v2-only SpiceDB schema (generated from the Core schema constant and pinned by a test) and, for a new or changed stage Tenant, runs the operator stage bootstrap ([Stage accounts bootstrap](#stage-accounts-bootstrap)). Apply the schema before any runtime that reads it, and reconcile the projection through the single Core writer.
-
-Production has no fixed accounts and no operator stage accounts file. Its promotion approval gate is owned by issue #369 and is independent of the authorization model. Rollback restores the prior application artifact; it must not resurrect authority that was revoked in the meantime, because the v2 projection follows Core intent and only a reviewed intent change restores a grant.
-
 ## Operator-only legacy completion gate
 
-Before first authority publication, the first active-to-draining fence, a recovered migration, and a replacement pointer publication, the administrative publisher rechecks the configured retired-provider inventory and requires the published owner legacy-completion verifier. Missing verifier, incomplete observation, unknown owner database, unresolved legacy work, or failed evidence retention refuses publication. Closing new durable admission does not itself establish legacy absence.
+Before first authority publication, the first active-to-draining fence, a recovered migration, and a replacement pointer publication, the publisher requires the published owner legacy-completion verifier. Missing verifier, incomplete observation, unknown owner database, unresolved legacy work, or failed evidence retention refuses publication. Closing new durable admission does not itself establish legacy absence.
 
-The operator sets `ONTOS_LEGACY_COMPLETION_EVIDENCE_DIRECTORY` to an absolute private directory. Whoever runs the publisher (an operator or separately provisioned automation; no workflow on `main` does since #1496) creates that mode-0700 directory and keeps its sanitized evidence, including failed attempts, outside the logs. The publisher retains each sanitized native identity/result observation as an exclusive mode-0600 JSON artifact there. A retained observation cannot authorize a later attempt: its live callback, exact database/system/runtime identity, native transaction and revision must match the current transition. Provider credentials and database URLs remain the existing distinct operator/runtime configuration; evidence contains no handoff payload or credentials.
+Set `ONTOS_LEGACY_COMPLETION_EVIDENCE_DIRECTORY` to an absolute private mode-0700 directory and keep its sanitized evidence, including failed attempts, outside the logs. A retained observation never authorizes a later attempt. Unmarked legacy obligations remain unresolved; the gateway never adopts work, marks delivery done, or treats a fresh environment as evidence about another environment.
 
-Privacy observes all tenants through its deployment-only administrative verifier, with native full-visibility and READ COMMITTED checks. It holds its own dispatch/outcome table locks while Core verifies its immutable message evidence and commits the fence in a separate transaction. No raw executor crosses the published interface. Unmarked legacy obligations remain unresolved; the gateway never invents an original release, adopts work, marks delivery done, or treats a fresh environment as evidence about another environment. Current marked completion requires the exact owner handoff and immutable successful outcome.
-
-An existing base-schema authority first receives the additive opt-in Core completion and dead-delivery resolution migrations through the normal Drizzle journal. Only that compatible expansion runs before drain verification; the full owner migrator remains deferred until the old authority is verified and sealed. Repeated migration skips the already journaled expansion.
-
-Core acquires its exclusive authority fence before requesting owner leases, matching the authority-before-owner order of public Actions. The owner lock remains held through the actual Core commit. A later owner connection/finalizer failure does not undo an already committed Core transition: retain the exact failure and independently inspect native authority before recovery, as for provider settlement failures.
+If an owner connection fails after Core has committed a transition, the transition stands: retain the exact failure and inspect native authority before recovery.
 
 ## Dead Outbox deliveries during a composition drain
 
-A dead delivery never finishes by itself. While publication drains the old release, a dead delivery that carries completion debt blocks the durable-work phase, and any dead delivery blocks the final Outbox phase. The publisher keeps waiting so an operator can act. It logs a warning that names each blocking delivery as the exact command arguments, for example `--tenant-id <uuid> --message-id <uuid> --worker-key commerce.order.finalize-order-work (attempts 60)`. If the drain does not finish within its freshness lease (at most 20 minutes), the publisher fails, and the timeout error names the same deliveries. Durable admission stays closed, and the old release keeps running.
+A dead delivery blocks a drain: one carrying completion debt blocks the durable-work phase, and any dead delivery blocks the final Outbox phase. The publisher logs each blocking delivery as exact command arguments and keeps waiting; after its freshness lease (at most 20 minutes) it fails naming the same deliveries. Durable admission stays closed and the old release keeps running.
 
-Resolve each named delivery with the administrative database identity the publisher uses (`DATABASE_ADMIN_URL` and `DATABASE_URL`). A waiting drain then continues by itself; after a timeout, rerun the same publication:
+Resolve each named delivery with the publisher's administrative identity (`DATABASE_ADMIN_URL` and `DATABASE_URL`). A waiting drain then continues; after a timeout, rerun the same publication:
 
 ```sh
 mise exec -- pnpm outbox:dead-delivery list [--tracked-revision <old revision>] [--tenant-id <uuid>]
@@ -990,12 +280,9 @@ mise exec -- pnpm outbox:dead-delivery release --tenant-id <uuid> --message-id <
   --operator <who> --reason <why>
 ```
 
-- `list` shows each dead delivery with its attempt count and last sanitized error.
-- `redrive` is the default once the owner is healthy again. It returns the delivery to `pending` with a fresh attempt budget, and the normal Worker runs it. Its real acknowledgement then clears the debt.
-- `release` resolves the delivery without delivery and clears its completion debt. Use it only when no automatic outcome is safe and the owner's business effect has been settled by hand.
-- Only a `dead` delivery is eligible. A `released` delivery is terminal and cannot be redriven or released again.
-- Every redrive and release appends a row to `core.outbox_delivery_resolutions`. The row holds the operator, the reason, the database session user and the time. No runtime role can write it, so a release is always distinguishable from a Worker acknowledgement.
+- `redrive` is the default once the owner is healthy again; the Worker's real acknowledgement then clears the debt.
+- `release` clears the debt without delivery. Use it only when no automatic outcome is safe and the owner's business effect has been settled by hand.
 
 Order finalization retries for about 24.5 hours, so a dead finalization delivery means a lasting owner refusal. When Customer Context refused PROOF revalidation while the approval request was still valid, redrive the delivery once the owner is available. When CONSUME died after commit because the approval was cancelled or revised, the Order already exists and no automatic terminal outcome is safe. First reconcile the buyer-facing Order by hand, then release the delivery with a reason that records that reconciliation.
 
-Privacy still verifies its own successful measure outcome before publication, so a released Privacy delivery does not satisfy the Privacy legacy-completion gate. Redrive Privacy work instead.
+A released Privacy delivery does not satisfy the Privacy legacy-completion gate. Redrive Privacy work instead.

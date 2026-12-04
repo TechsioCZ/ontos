@@ -1,7 +1,7 @@
 /**
  * effect-native/no-environment-record-type
  *
- * Audit findings enforced (docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md):
+ * Audit findings enforced (docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md at 36aaa83c98):
  *   - A3 "Replace ambient configuration with Config, ConfigProvider, and Redacted" —
  *     `type Environment = Readonly<Record<string, string | undefined>>` is repeated across
  *     `packages/core-runtime/src/db/config.ts`, `packages/core-runtime/src/permissions/config.ts`,
@@ -280,7 +280,7 @@ export const rule = defineRule({
     docs: {
       description:
         'Audit A3/A2: `Record<string, string | undefined>`, `{ [key: string]: string | undefined }` and `NodeJS.ProcessEnv` / `typeof process.env` make an untyped environment dictionary the configuration authority instead of one Schema decoded through Config/ConfigProvider and injected as a Context.Service.',
-      url: 'docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#a3-replace-ambient-configuration-with-config-configprovider-and-redacted',
+      url: 'https://github.com/TechsioCZ/ontos/blob/36aaa83c981b78b6fcbfbb8897e4e602e636a2a8/app/docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#a3-replace-ambient-configuration-with-config-configprovider-and-redacted',
     },
     messages: {
       openDictionary:
