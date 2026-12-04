@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Option, Schema } from "effect";
 import { createOperation } from "@ontos/storefront-runtime";
 import "server-only";
 import { createHash } from "node:crypto";
@@ -18,13 +18,49 @@ import { readAccount } from "@/ontos/account";
 import { readCustomerOrders } from "@/ontos/customer-orders";
 import { readCheckoutOptions } from "@/ontos/checkout-options";
 import { getActiveMarket, marketReadsFor } from "@/ontos/active-market";
-import { ownerIssueText, type OwnerIssue } from "@/ontos/owner-issues";
+import { ownerIssueText } from "@/ontos/owner-issues";
+import type { OwnerIssue } from "@/ontos/owner-issues";
 import { groupPriceClaimOf } from "@/ontos/customer-prices";
+import { storefrontRuntime } from "@/ontos/runtime";
+import {
+  isCheckoutDraft,
+  validateAddresses,
+  getDeliveryAddress,
+} from "@/features/checkout/checkout-state";
 
-export async function GET(request: Request) {
+const isClientRequestId = Schema.is(Schema.String.check(Schema.isPattern(/^sf-[a-f0-9-]{36}$/u)));
+const isOrderVerdict = Schema.is(
+  Schema.Struct({
+    storefrontOrder: Schema.Struct({
+      issues: Schema.optional(Schema.Array(Schema.Unknown)),
+      orderNumber: Schema.optional(Schema.String),
+      outcome: Schema.String,
+    }),
+  }),
+);
+const isConfirmedOrder = Schema.is(
+  Schema.Struct({
+    orderNumber: Schema.String.check(Schema.isMinLength(1)),
+    outcome: Schema.Literals(["PLACED", "REPLAYED"]),
+  }),
+);
+const isOwnerIssue = Schema.is(Schema.JsonObject);
+const ownerText = Schema.decodeUnknownOption(Schema.String);
+const ownerNumber = Schema.decodeUnknownOption(Schema.Number);
+// Optional owner context must not hide a rejection when malformed; keep its raw fields in the response.
+const parseOwnerIssue = (issue: Schema.JsonObject): OwnerIssue => ({
+  availableQuantity: Option.getOrUndefined(ownerNumber(issue.availableQuantity)),
+  code: Option.getOrUndefined(ownerText(issue.code)),
+  currentUnitPriceMinor: Option.getOrUndefined(ownerNumber(issue.currentUnitPriceMinor)),
+  expectedUnitPriceMinor: Option.getOrUndefined(ownerNumber(issue.expectedUnitPriceMinor)),
+  productId: Option.getOrUndefined(ownerText(issue.productId)),
+  variantId: Option.getOrUndefined(ownerText(issue.variantId)),
+});
+
+export const GET = async (request: Request) => {
   const t = requestDictionary(request);
   const responseHeaders = new Headers({ "cache-control": "no-store" });
-  const lifetime = Effect.runSync(createOperation({ signal: request.signal }));
+  const lifetime = storefrontRuntime.runSync(createOperation({ signal: request.signal }));
   try {
     const account = await readAccount(requestOrigin(request), request.headers.get("cookie"), {
       operation: lifetime,
@@ -33,7 +69,7 @@ export async function GET(request: Request) {
     if (!account) {
       return Response.json(
         { message: t.server.orders.signIn },
-        { status: 401, headers: responseHeaders },
+        { headers: responseHeaders, status: 401 },
       );
     }
     const url = new URL(request.url);
@@ -53,17 +89,11 @@ export async function GET(request: Request) {
   } finally {
     lifetime.dispose();
   }
-}
-import {
-  isCheckoutDraft,
-  validateAddresses,
-  validateMethods,
-  getDeliveryAddress,
-} from "@/features/checkout/checkout-state";
-export async function POST(request: Request) {
+};
+export const POST = async (request: Request) => {
   const t = requestDictionary(request);
   const responseHeaders = new Headers({ "cache-control": "no-store" });
-  const lifetime = Effect.runSync(createOperation({ signal: request.signal }));
+  const lifetime = storefrontRuntime.runSync(createOperation({ signal: request.signal }));
   try {
     guard(request, t);
     // The browser's path locale only selects the market; the owners resolve it again for this order.
@@ -74,36 +104,46 @@ export async function POST(request: Request) {
       operation: lifetime,
       responseHeaders,
     });
-    const options = await readCheckoutOptions({ operation: lifetime }, marketReads);
-    const { cart, draft, clientRequestId } = await jsonBody(request, t, lifetime);
+    // Keep failure precedence: resolve the market and identity before shipping and browser input.
+    const reads = { operation: lifetime };
+    const options = await readCheckoutOptions(reads, marketReads);
+    // Shipping configuration and admitted identity are resolved before accepting the browser payload.
+    const body = await jsonBody(request, t, lifetime);
+    const { cart, clientRequestId, draft } = body;
     assertCart(cart, t);
     if (
-      typeof clientRequestId !== "string" ||
-      !/^sf-[a-f0-9-]{36}$/.test(clientRequestId) ||
+      !isClientRequestId(clientRequestId) ||
       !isCheckoutDraft(draft) ||
-      Object.keys(validateAddresses(draft)).length ||
-      Object.keys(validateMethods(draft, options.shippingMethods)).length
+      Object.keys(validateAddresses(draft)).length
     ) {
       throw new RequestError(400, t.server.orders.invalidDelivery);
     }
+    const delivery = options.shippingMethods.find((method) => method.id === draft.deliveryId);
+    if (delivery === undefined) {
+      throw new RequestError(400, t.server.orders.invalidDelivery);
+    }
     const address = getDeliveryAddress(draft);
-    const delivery = options.shippingMethods.find((method) => method.id === draft.deliveryId)!;
     // One fresh owner read: for a signed-in customer the cart's products with the customer's own group prices, read by
     // this server from Pricing for this order (never from the cart); for a guest only the aggregate revision.
     const snapshot = account
-      ? await readCartProducts(cart.lines, { operation: lifetime, charged: true })
-      : await readProducts({ pageSize: 1 }, "card", true, { operation: lifetime });
+      ? await readCartProducts(cart.lines, { charged: true, ...reads })
+      : await readProducts({ pageSize: 1 }, "card", true, reads);
     const priced = account ? snapshot : undefined;
     const command = {
       _tag: "PlaceStorefrontOrder",
       clientRequestId,
-      ...(market.marketId === undefined ? {} : { marketId: market.marketId }),
-      ...(account ? { customerAccountId: account.id, partyId: account.partyId } : {}),
+      marketId: market.marketId,
+      // Preserve the serialized command field order: it is part of the idempotency digest.
+      customerAccountId: account?.id,
+      partyId: account?.partyId,
+      // The contact follows the optional admitted identity in the idempotency payload.
       contact: {
         name: `${draft.billing.firstName} ${draft.billing.lastName}`,
+        // Contact name precedes email in the idempotency payload.
         email: account ? account.email : draft.email.trim(),
         phone: draft.billing.phone,
       },
+      // Billing follows contact in the idempotency payload.
       billingAddress: {
         city: draft.billing.city,
         country: draft.billing.country,
@@ -122,15 +162,19 @@ export async function POST(request: Request) {
         phone: address.phone,
       },
       shippingMethod: delivery.id,
+      // Shipping method precedes the expected price in the idempotency payload.
       expectedShippingPriceMinor: delivery.priceMinor,
       lines: cart.lines.map((l) => {
-        const customerGroupPrice = priced && groupPriceClaimOf(priced, l);
+        const customerGroupPrice = priced === undefined ? undefined : groupPriceClaimOf(priced, l);
         return {
           productId: l.productId,
-          ...(l.variantId ? { variantId: l.variantId } : {}),
+          variantId: l.variantId === "" ? undefined : l.variantId,
+          // Line fields retain the order used by existing idempotency keys.
           quantity: l.quantity,
+          // The expected price and optional claim complete the serialized line.
           expectedUnitPriceMinor: l.priceMinor,
-          ...(customerGroupPrice ? { customerGroupPrice } : {}),
+          // The group price claim follows the browser's expected price.
+          customerGroupPrice,
         };
       }),
       note: [
@@ -145,53 +189,56 @@ export async function POST(request: Request) {
     const payload = { command, expectedRevision: snapshot.revision };
     const digest = createHash("sha256").update(JSON.stringify(payload)).digest("hex").slice(0, 24);
     // The storefront key is admitted on merchandise's narrow storefront-order Action, not on apply-command.
-    const result = (await callAction(
+    const result = await callAction(
       "merchandise",
       "place-storefront-order",
       payload,
       `sf-${clientRequestId}-${digest}`,
-      { operation: lifetime },
-    )) as {
-      storefrontOrder?: {
-        outcome: string;
-        orderNumber?: string;
-        totalMinor?: number;
-        totalVatMinor?: number;
-        issues?: OwnerIssue[];
-      };
-    };
+      reads,
+    );
+    if (!isOrderVerdict(result)) {
+      throw new Error("Uložení objednávky nebylo potvrzeno.");
+    }
     const order = result.storefrontOrder;
     if (order?.outcome === "REJECTED") {
       // The owner's messages are Czech: each issue is worded from its code in the request's language.
       const money = { currency: market.currency, locale: market.formatLocale };
-      const ownerIssues = (order.issues ?? []).filter(
-        (issue) => typeof issue === "object" && issue !== null,
-      );
+      const ownerIssues = (order.issues ?? []).filter(isOwnerIssue);
       // The browser's cart line has no package: a quantity rule is named from a fresh read of the owner's units.
       const fresh = ownerIssues.some(
         (issue) => issue.code === "MINIMUM_QUANTITY" || issue.code === "PACKAGE_QUANTITY",
       )
-        ? createCatalog(await readCartProducts(cart.lines, { operation: lifetime }), {
+        ? createCatalog(await readCartProducts(cart.lines, reads), {
             categories: [],
           })
         : undefined;
       const issues = ownerIssues.map((issue) => {
+        const context = parseOwnerIssue(issue);
         const line = cart.lines.find(
-          (l) => l.productId === issue.productId && (l.variantId ?? "") === (issue.variantId ?? ""),
+          (l) =>
+            l.productId === context.productId && (l.variantId ?? "") === (context.variantId ?? ""),
         );
-        const product = issue.productId ? fresh?.getProductById(issue.productId) : undefined;
-        const item = issue.variantId
-          ? product?.detail.variants.find((variant) => variant.id === issue.variantId)
-          : product;
+        const product =
+          context.productId === undefined || context.productId === ""
+            ? undefined
+            : fresh?.getProductById(context.productId);
+        const item =
+          context.variantId !== undefined && context.variantId !== ""
+            ? product?.detail.variants.find((variant) => variant.id === context.variantId)
+            : product;
+        const lineName = line?.name ?? "";
+        const name = lineName === "" ? t.server.cart.fallbackItem : lineName;
+        const variantLabel = line?.variantLabel ?? "";
+        const label = variantLabel === "" ? name : `${name} (${variantLabel})`;
         return {
           ...issue,
           message: ownerIssueText(
-            issue,
+            context,
             line && {
-              label: `${line.name || t.server.cart.fallbackItem}${line.variantLabel ? ` (${line.variantLabel})` : ""}`,
-              unit: item?.unit ?? line.unit,
+              label,
               minimumQuantity: item?.minimumQuantity,
               packageQuantity: item?.packageQuantity,
+              unit: item?.unit ?? line.unit,
             },
             t,
             money,
@@ -200,19 +247,19 @@ export async function POST(request: Request) {
       });
       return Response.json(
         {
-          message: issues.map((i) => i.message).join(" ") || t.server.orders.cartChanged,
           issues,
+          message: issues.map((i) => i.message).join(" ") || t.server.orders.cartChanged,
         },
-        { status: 409, headers: responseHeaders },
+        { headers: responseHeaders, status: 409 },
       );
     }
-    if (!order?.orderNumber || !["PLACED", "REPLAYED"].includes(order.outcome)) {
+    if (!isConfirmedOrder(order)) {
       throw new Error("Uložení objednávky nebylo potvrzeno.");
     }
     return Response.json(order, { headers: responseHeaders });
-  } catch (e) {
-    return problem(e, t.server.outage.cart, responseHeaders);
+  } catch (error) {
+    return problem(error, t.server.outage.cart, responseHeaders);
   } finally {
     lifetime.dispose();
   }
-}
+};
