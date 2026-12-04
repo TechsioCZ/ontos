@@ -1,7 +1,7 @@
 "use client";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import { useDictionary, useMarket } from "./market-context";
-import { marketLabel } from "./market-pages";
+import { marketLabel } from "./market-label";
 
 /**
  * Compact header switcher of the live markets („CZ · Kč“, „SK · €“, „EN · €“). Links open the other market's
