@@ -1,29 +1,71 @@
 // @vitest-environment node
-import { Effect, Logger, Predicate } from "effect";
+import { NodeHttpServer, NodeHttpServerRequest } from "@effect/platform-node";
+import { Effect, Layer, Logger, ManagedRuntime, Schema } from "effect";
+import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { once } from "node:events";
-import { createServer } from "node:http";
+import type { Socket } from "node:net";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createOperation, OperationError } from "@ontos/storefront-runtime";
 import type { Operation } from "@ontos/storefront-runtime";
 import { callAction, ownerRequest, readRecords } from "@/ontos/gateway";
-import * as transport from "@/ontos/shell-fetch";
 
 const secret = "private-token-apiKey-body-url";
 const context = {
   apiBaseUrl: "/shell-super-app-api/module-api/owner",
   compositionRevision: "a".repeat(64),
-  token: secret,
   expiresAt: 99,
+  token: secret,
 };
 type Entry = ReturnType<typeof Logger.formatStructured.log>;
 let entries: Entry[];
 let operation: Operation;
-let server: ReturnType<typeof createServer>;
+let network: Awaited<ReturnType<typeof serveGateway>>;
 let paths: string[];
 let failAt: string;
 let responseStatus: number;
 let hold: boolean;
-let started: ReturnType<typeof Promise.withResolvers<void>>;
+let started: ReturnType<typeof Promise.withResolvers<null>>;
+
+const serveGateway = async () => {
+  const sockets = new Set<Socket>();
+  const handler = Effect.gen(function* gatewayRequest() {
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    yield* request.text;
+    const { socket } = NodeHttpServerRequest.toIncomingMessage(request);
+    sockets.add(socket);
+    const path = request.url;
+    paths.push(path);
+    if (path.endsWith(failAt)) {
+      const closed = once(socket, "close");
+      started.resolve(null);
+      if (!hold) {
+        socket.destroy();
+      }
+      yield* Effect.promise(() => closed);
+      return HttpServerResponse.empty();
+    }
+    return HttpServerResponse.fromWeb(
+      Response.json(path.endsWith("gateway-context") ? context : { ok: true }, {
+        headers: { "x-ontos-gateway-context": JSON.stringify(context) },
+        status: responseStatus,
+      }),
+    );
+  });
+  const runtime = ManagedRuntime.make(
+    Layer.provideMerge(HttpServer.serve(handler), NodeHttpServer.layerTest),
+  );
+  const origin = await runtime.runPromise(HttpServer.addressFormattedWith(Effect.succeed));
+  return {
+    close: async () => {
+      for (const socket of sockets) {
+        socket.destroy();
+      }
+      await runtime.dispose();
+    },
+    origin,
+    runtime,
+  };
+};
 
 beforeEach(async () => {
   entries = [];
@@ -31,8 +73,9 @@ beforeEach(async () => {
   failAt = "";
   responseStatus = 200;
   hold = false;
-  started = Promise.withResolvers<void>();
-  const base = Effect.runSync(createOperation());
+  started = Promise.withResolvers<null>();
+  network = await serveGateway();
+  const base = await network.runtime.runPromise(createOperation());
   const logs = Logger.layer([
     Logger.make((options) => entries.push(Logger.formatStructured.log(options))),
   ]);
@@ -40,55 +83,34 @@ beforeEach(async () => {
     ...base,
     run: (work) => base.run(work.pipe(Effect.provide(logs))),
   };
-  server = createServer((request, response) => {
-    request.resume();
-    const path = request.url ?? "";
-    paths.push(path);
-    if (path.endsWith(failAt)) {
-      started.resolve();
-      if (!hold) {
-        request.socket.destroy();
-      }
-      return;
-    }
-    response.writeHead(responseStatus, {
-      "content-type": "application/json",
-      "x-ontos-gateway-context": JSON.stringify(context),
-    });
-    response.end(JSON.stringify(path.endsWith("gateway-context") ? context : { ok: true }));
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const address = server.address();
-  if (address === null || typeof address === "string") {
-    throw new Error("Missing HTTP address");
-  }
-  vi.stubEnv("ONTOS_SHELL_URL", `http://127.0.0.1:${address.port}`);
+  vi.stubEnv("ONTOS_SHELL_URL", network.origin);
   vi.stubEnv("ONTOS_AKROS_STOREFRONT_API_KEY", secret);
 });
 
 afterEach(async () => {
-  operation.dispose();
-  server.closeAllConnections();
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
+  try {
+    operation.dispose();
+    await network.close();
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  }
 });
 
 const expectDiagnostic = (gatewayPhase: string, nativeCauseCode: string) => {
   expect(entries).toHaveLength(1);
   expect(entries[0]).toMatchObject({
+    annotations: {
+      abortKind: "unavailable",
+      gatewayPhase,
+      nativeCauseCode,
+      signalAborted: false,
+    },
     level: "WARN",
     message: "AKROS gateway fetch failed",
-    cause: undefined,
-    annotations: {
-      gatewayPhase,
-      signalAborted: false,
-      abortKind: "unavailable",
-      nativeCauseCode,
-    },
   });
-  expect(Object.keys(entries[0]?.annotations ?? {}).sort()).toEqual([
+  expect(entries[0]?.cause).toBeUndefined();
+  expect(Object.keys(entries[0]?.annotations ?? {}).toSorted()).toEqual([
     "abortKind",
     "gatewayPhase",
     "nativeCauseCode",
@@ -101,31 +123,46 @@ const expectDiagnostic = (gatewayPhase: string, nativeCauseCode: string) => {
 
 it.each(["gateway-context", "gateway-read", "action", "owner-request"])(
   "records native socket failure for %s without replay or changing the API error",
-  async (phase) => {
-    failAt =
-      phase === "action"
-        ? "/merchandise/actions/order"
-        : phase === "owner-request"
-          ? "/api/portal-auth/verify-email"
-          : phase;
-    const pending =
-      phase === "gateway-read"
-        ? readRecords("merchandise", "records", { secret }, { operation })
-        : phase === "owner-request"
-          ? ownerRequest(
-              "commerce-customer-context",
-              "/api/portal-auth/verify-email",
-              { method: "GET" },
-              { operation },
-            )
-          : callAction("merchandise", "order", { secret }, secret, { operation });
+  async (phase: string) => {
+    switch (phase) {
+      case "action": {
+        failAt = "/merchandise/actions/order";
+        break;
+      }
+      case "owner-request": {
+        failAt = "/api/portal-auth/verify-email";
+        break;
+      }
+      default: {
+        failAt = phase;
+      }
+    }
+    const dispatch = () => {
+      switch (phase) {
+        case "gateway-read": {
+          return readRecords("merchandise", "records", { secret }, { operation });
+        }
+        case "owner-request": {
+          return ownerRequest(
+            "commerce-customer-context",
+            "/api/portal-auth/verify-email",
+            { method: "GET" },
+            { operation },
+          );
+        }
+        default: {
+          return callAction("merchandise", "order", { secret }, secret, { operation });
+        }
+      }
+    };
+    const pending = dispatch();
     await expect(pending).rejects.toMatchObject({
-      name: "OntosError",
-      message: "OntOS is unreachable",
-      status: 503,
+      body: expect.toSatisfy(Schema.is(Schema.Undefined)),
       code: "backend_unreachable",
-      detail: undefined,
-      body: undefined,
+      detail: expect.toSatisfy(Schema.is(Schema.Undefined)),
+      message: "OntOS is unreachable",
+      name: "OntosError",
+      status: 503,
     });
     expect(paths).toHaveLength(phase === "gateway-read" || phase === "gateway-context" ? 1 : 2);
     expectDiagnostic(
@@ -136,10 +173,10 @@ it.each(["gateway-context", "gateway-read", "action", "owner-request"])(
 );
 
 it("records a native connection refusal, not an upstream HTTP 503", async () => {
-  await new Promise<void>((resolve) => server.close(() => resolve()));
+  await network.close();
   await expect(readRecords("merchandise", "records", {}, { operation })).rejects.toMatchObject({
-    status: 503,
     code: "backend_unreachable",
+    status: 503,
   });
   expectDiagnostic("gateway-read", "ECONNREFUSED");
 });
@@ -155,17 +192,17 @@ it.each([
   "UND_ERR_SOCKET",
   "ABORT_ERR",
   secret,
-])("allowlists a rejected fetch's native cause code: %s", async (code) => {
+])("allowlists a rejected fetch's native cause code: %s", async (code: string) => {
   const fetch = vi
-    .spyOn(transport, "shellFetch")
+    .spyOn(await import("@/ontos/shell-fetch"), "shellFetch")
     .mockRejectedValue(
       new TypeError(secret, { cause: Object.assign(new Error(secret), { code }) }),
     );
   await expect(
     readRecords("merchandise", "records", { secret }, { operation }),
   ).rejects.toMatchObject({
-    status: 503,
     code: "backend_unreachable",
+    status: 503,
   });
   expect(fetch).toHaveBeenCalledTimes(1);
   expectDiagnostic("gateway-read", code === secret ? "unavailable" : code);
@@ -177,10 +214,12 @@ it("does not let malformed error properties replace the original API error", asy
       throw new Error(secret);
     },
   });
-  const fetch = vi.spyOn(transport, "shellFetch").mockRejectedValue(error);
+  const fetch = vi
+    .spyOn(await import("@/ontos/shell-fetch"), "shellFetch")
+    .mockRejectedValue(error);
   await expect(readRecords("merchandise", "records", {}, { operation })).rejects.toMatchObject({
-    status: 503,
     code: "backend_unreachable",
+    status: 503,
   });
   expect(fetch).toHaveBeenCalledTimes(1);
   expectDiagnostic("gateway-read", "unavailable");
@@ -188,16 +227,18 @@ it("does not let malformed error properties replace the original API error", asy
 
 it.each(["cancelled", "deadline"] satisfies Parameters<Operation["abort"]>[0][])(
   "keeps %s precedence and never replays an in-flight native fetch",
-  async (kind) => {
+  async (kind: Parameters<Operation["abort"]>[0]) => {
     failAt = "gateway-read";
     hold = true;
     const pending = readRecords("merchandise", "records", { secret }, { operation });
-    const rejected = pending.catch((error: unknown) => error);
-    await started.promise;
-    operation.abort(kind);
-    const failure = await rejected;
-    expect(Predicate.isTagged(failure, "OperationError")).toBe(true);
-    expect(failure).toMatchObject({ kind });
+    const abortStarted = async () => {
+      await started.promise;
+      operation.abort(kind);
+    };
+    await Promise.all([
+      expect(pending).rejects.toMatchObject({ _tag: "OperationError", kind }),
+      abortStarted(),
+    ]);
     expect(paths).toHaveLength(1);
     expect(JSON.stringify(entries)).not.toContain(secret);
   },
@@ -217,8 +258,8 @@ it("does not diagnose HTTP responses as native fetch failures", async () => {
   failAt = "never";
   responseStatus = 503;
   await expect(readRecords("merchandise", "records", {}, { operation })).rejects.toMatchObject({
+    code: expect.toSatisfy(Schema.is(Schema.Undefined)),
     status: 503,
-    code: undefined,
   });
   expect(paths).toHaveLength(1);
   expect(entries).toHaveLength(0);
