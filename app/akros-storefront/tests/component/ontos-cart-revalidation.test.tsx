@@ -9,44 +9,47 @@ import { CartItemsTable } from "@/features/checkout/cart-items-table";
 import type { CartState } from "@/features/cart/cart-state";
 import { browserAt, serveHttp } from "../support/http";
 import { renderStorefront as render } from "../support/storefront";
+
 const cart: CartState = {
-  version: 3,
   lines: [
     {
-      productId: "p",
-      variantId: "v",
-      slug: "p",
-      name: "Vruty",
-      variantLabel: "3,5 × 16",
-      sku: "S",
-      imageSrc: "",
       imageAlt: "",
-      unit: "ks",
+      imageSrc: "",
       minimumQuantity: 200,
-      quantityStep: 200,
-      stockCount: 1000,
+      name: "Vruty",
       priceMinor: 121,
+      productId: "p",
       quantity: 200,
+      quantityStep: 200,
+      sku: "S",
+      slug: "p",
+      stockCount: 1000,
+      unit: "ks",
+      variantId: "v",
+      variantLabel: "3,5 × 16",
     },
   ],
+  version: 3,
 };
-function Harness() {
+const Harness = () => {
   const { cart: current, dispatch } = useCart();
   return (
     <>
-      <button onClick={() => dispatch({ type: "revalidate", cart })}>Načíst</button>
+      <button onClick={() => dispatch({ cart, type: "revalidate" })} type="button">
+        Načíst
+      </button>
       <output aria-label="Ceny">{JSON.stringify(current)}</output>
       <CartRevalidation />
     </>
   );
-}
-let network: Awaited<ReturnType<typeof serveHttp>> | undefined;
+};
+let network: Awaited<ReturnType<typeof serveHttp>> | null = null;
 afterEach(async () => {
   cleanup();
   if (network) {
     await network.idle();
     await network.close();
-    network = undefined;
+    network = null;
   }
 });
 it("discloses old/new unit, line and cart totals BEFORE acceptance and changes nothing until clicked", async () => {
@@ -55,7 +58,7 @@ it("discloses old/new unit, line and cart totals BEFORE acceptance and changes n
     if (request.method !== "POST" || new URL(request.url).pathname !== "/api/ontos/cart") {
       return new Response("Unknown endpoint", { status: 404 });
     }
-    return Response.json({ cart: quoted, priceChanged: true, issues: [], canCheckout: false });
+    return Response.json({ canCheckout: false, cart: quoted, issues: [], priceChanged: true });
   });
   browserAt(network.origin);
   const user = userEvent.setup();
@@ -69,13 +72,17 @@ it("discloses old/new unit, line and cart totals BEFORE acceptance and changes n
   await user.click(screen.getByRole("button", { name: "Načíst" }));
   await screen.findByRole("button", { name: "Přijmout nové ceny" });
   await settleBrowser();
-  expect(screen.getByText(/Za ks:/).textContent).toMatch(/1,21.*→.*1,22/);
-  expect(screen.getByText(/Za 200 ks:/).textContent).toMatch(/242.*→.*244/);
-  expect(screen.getByText(/Celkem za zboží:/).textContent).toMatch(/242.*→.*244/);
-  expect(JSON.parse(screen.getByLabelText("Ceny").textContent!).lines[0].priceMinor).toBe(121);
+  expect(screen.getByText(/Za ks:/u).textContent).toMatch(/1,21.*→.*1,22/u);
+  expect(screen.getByText(/Za 200 ks:/u).textContent).toMatch(/242.*→.*244/u);
+  expect(screen.getByText(/Celkem za zboží:/u).textContent).toMatch(/242.*→.*244/u);
+  expect(JSON.parse(screen.getByLabelText("Ceny").textContent ?? "null").lines[0].priceMinor).toBe(
+    121,
+  );
   await user.click(screen.getByRole("button", { name: "Přijmout nové ceny" }));
   await waitFor(() =>
-    expect(JSON.parse(screen.getByLabelText("Ceny").textContent!).lines[0].priceMinor).toBe(122),
+    expect(
+      JSON.parse(screen.getByLabelText("Ceny").textContent ?? "null").lines[0].priceMinor,
+    ).toBe(122),
   );
 });
 
@@ -90,12 +97,12 @@ it("shows an explicit error with 'Zkusit znovu' and keeps the continue action di
       return Response.json({ message: "Spojení s OntOS se nepodařilo." }, { status: 503 });
     }
     return Response.json({
+      canCheckout: true,
       cart,
-      priceChanged: false,
       issues: [],
       lineIssues: [],
-      canCheckout: true,
-      totals: { totalMinor: 24200, totalVatMinor: 4200, netMinor: 20000, shippingMinor: null },
+      priceChanged: false,
+      totals: { netMinor: 20_000, shippingMinor: null, totalMinor: 24_200, totalVatMinor: 4200 },
     });
   });
   browserAt(network.origin);
@@ -109,10 +116,10 @@ it("shows an explicit error with 'Zkusit znovu' and keeps the continue action di
     </CartProvider>,
   );
   await user.click(screen.getByRole("button", { name: "Načíst" }));
-  await screen.findByText(/Ceny a dostupnost se teď nepodařilo ověřit/);
+  await screen.findByText(/Ceny a dostupnost se teď nepodařilo ověřit/u);
   expect(screen.getByText("Aktuální ceny a dostupnost z OntOS")).toBeTruthy();
   expect(
-    (screen.getByRole("button", { name: "Vybrat dopravu a platbu" }) as HTMLButtonElement).disabled,
+    screen.getByRole<HTMLButtonElement>("button", { name: "Vybrat dopravu a platbu" }).disabled,
   ).toBe(true);
   await user.click(screen.getByRole("button", { name: "Zkusit znovu" }));
   await screen.findByText("Ceny, množství a dostupnost byly ověřeny v OntOS.");
@@ -126,11 +133,11 @@ it("marks a blocked line with its unavailable state and names the variant", asyn
       return new Response("Unknown endpoint", { status: 404 });
     }
     return Response.json({
-      cart,
-      priceChanged: false,
-      issues: [message],
-      lineIssues: [{ productId: "p", variantId: "v", code: "AVAILABILITY_UNKNOWN", message }],
       canCheckout: false,
+      cart,
+      issues: [message],
+      lineIssues: [{ code: "AVAILABILITY_UNKNOWN", message, productId: "p", variantId: "v" }],
+      priceChanged: false,
       totals: null,
     });
   });
@@ -152,43 +159,43 @@ it("marks a blocked line with its unavailable state and names the variant", asyn
   expect(screen.queryByText("Skladem")).toBeNull();
   expect(screen.getAllByText(message).length).toBeGreaterThan(0);
   expect(
-    (screen.getByRole("button", { name: "Vybrat dopravu a platbu" }) as HTMLButtonElement).disabled,
+    screen.getByRole<HTMLButtonElement>("button", { name: "Vybrat dopravu a platbu" }).disabled,
   ).toBe(true);
 });
 
 it.each([false, true])(
   "refreshes a blocked cart's sales limits so 200 can be corrected to 80 without accepting a changed price (%s)",
-  async (changePrice) => {
+  async (changePrice: boolean) => {
     const message = "Vruty (3,5 × 16): skladem je pouze 95 ks.";
     network = await serveHttp(async (request) => {
       if (request.method !== "POST" || new URL(request.url).pathname !== "/api/ontos/cart") {
         return new Response("Unknown endpoint", { status: 404 });
       }
       const { cart: requested } = await request.json();
-      const line = requested.lines[0];
+      const [line] = requested.lines;
       const insufficientStock = line.quantity > 95;
       const priceMinor = changePrice ? 122 : 121;
       const priceChanged = line.priceMinor !== priceMinor;
       return Response.json({
+        canCheckout: !insufficientStock && !priceChanged,
         cart: {
           ...requested,
           lines: [
             {
               ...line,
               minimumQuantity: 20,
+              priceExcludingVatMinor: 101,
+              priceMinor,
               quantityStep: 20,
               stockCount: 95,
-              priceMinor,
-              priceExcludingVatMinor: 101,
             },
           ],
         },
-        priceChanged,
         issues: insufficientStock ? [message] : [],
         lineIssues: insufficientStock
-          ? [{ productId: "p", variantId: "v", code: "INSUFFICIENT_STOCK", message }]
+          ? [{ code: "INSUFFICIENT_STOCK", message, productId: "p", variantId: "v" }]
           : [],
-        canCheckout: !insufficientStock && !priceChanged,
+        priceChanged,
       });
     });
     browserAt(network.origin);
@@ -206,7 +213,7 @@ it.each([false, true])(
     const input = await screen.findByRole("spinbutton");
     await waitFor(() => expect(input.getAttribute("aria-valuemin")).toBe("20"));
     expect(input.getAttribute("aria-valuemax")).toBe("80");
-    const blockedLine = JSON.parse(screen.getByLabelText("Ceny").textContent!).lines[0];
+    const [blockedLine] = JSON.parse(screen.getByLabelText("Ceny").textContent ?? "null").lines;
     expect(blockedLine.quantity).toBe(200);
     expect(blockedLine.priceMinor).toBe(121);
     expect(blockedLine.priceExcludingVatMinor).toBeUndefined();
@@ -219,18 +226,27 @@ it.each([false, true])(
     await user.type(input, "80");
     await user.tab();
     await waitFor(() =>
-      expect(JSON.parse(screen.getByLabelText("Ceny").textContent!).lines[0].quantity).toBe(80),
-    );
-    if (changePrice) {
-      await screen.findByRole("button", { name: "Přijmout nové ceny" });
-      expect(JSON.parse(screen.getByLabelText("Ceny").textContent!).lines[0].priceMinor).toBe(121);
       expect(
-        screen.getByRole<HTMLButtonElement>("button", { name: "Vybrat dopravu a platbu" }).disabled,
-      ).toBe(true);
+        JSON.parse(screen.getByLabelText("Ceny").textContent ?? "null").lines[0].quantity,
+      ).toBe(80),
+    );
+    await screen.findByRole(changePrice ? "button" : "link", {
+      name: changePrice ? "Přijmout nové ceny" : "Vybrat dopravu a platbu",
+    });
+    expect(
+      JSON.parse(screen.getByLabelText("Ceny").textContent ?? "null").lines[0].priceMinor,
+    ).toBe(121);
+    expect(
+      screen.queryByRole<HTMLButtonElement>("button", { name: "Vybrat dopravu a platbu" })
+        ?.disabled ?? false,
+    ).toBe(changePrice);
+    if (changePrice) {
       await user.click(screen.getByRole("button", { name: "Přijmout nové ceny" }));
     }
     await screen.findByRole("link", { name: "Vybrat dopravu a platbu" });
-    expect(JSON.parse(screen.getByLabelText("Ceny").textContent!).lines[0].quantity).toBe(80);
+    expect(JSON.parse(screen.getByLabelText("Ceny").textContent ?? "null").lines[0].quantity).toBe(
+      80,
+    );
     await settleBrowser();
   },
 );

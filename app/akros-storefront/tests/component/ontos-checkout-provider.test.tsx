@@ -4,7 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CheckoutProvider, useCheckout } from "@/features/checkout/checkout-provider";
 import { CartProvider, useCart } from "@/features/cart/cart-provider";
-import { type CheckoutDraft, createCheckoutDraft } from "@/features/checkout/checkout-state";
+import { createCheckoutDraft } from "@/features/checkout/checkout-state";
+import type { CheckoutDraft } from "@/features/checkout/checkout-state";
 import type { CartLine } from "@/features/cart/cart-state";
 import { cartCollectionStorageKey, createCartCollection } from "@/features/cart/cart-collection";
 import { checkoutSaveError } from "@/ontos/checkout-response";
@@ -12,89 +13,107 @@ import { CheckoutLayout } from "@/features/checkout/checkout-layout";
 import { ReviewStep } from "@/features/checkout/review-step";
 import { CartQuoteProvider } from "@/ontos/cart-revalidation";
 
-import { createServer } from "node:http";
+import { NextRouter } from "../support/router";
 import { renderStorefront as render } from "../support/storefront";
 import { browserAt, serveHttp } from "../support/http";
 
 let network: Awaited<ReturnType<typeof serveHttp>>;
-let disconnect: ReturnType<typeof createServer>;
 let disconnectUrl: string;
 
-// The server accepts the request, then loses the connection before sending a response.
+// The order endpoint accepts the request, then redirects to a closed loopback endpoint.
 // Checkout sees a native fetch rejection, not a substituted fetch implementation.
-async function startNetwork(answer: Parameters<typeof serveHttp>[0]) {
+const startNetwork = async (answer: Parameters<typeof serveHttp>[0]) => {
+  const unavailable = await serveHttp(() => new Response(null));
+  await unavailable.close();
+  disconnectUrl = `${unavailable.origin}/lost-response`;
   network = await serveHttp(answer);
   browserAt(`${network.origin}/kosik/shrnuti`);
-  disconnect = createServer((request) => request.socket.destroy());
-  await new Promise<void>((resolve) => disconnect.listen(0, "127.0.0.1", resolve));
-  const address = disconnect.address();
-  if (address === null || typeof address === "string") {
-    throw new Error("Missing disconnect address");
-  }
-  disconnectUrl = `http://127.0.0.1:${address.port}/lost-response`;
-}
+};
 
-function Probe({
-  lineChange,
+const checkout = () =>
+  act(async () =>
+    render(
+      <NextRouter>
+        <CartProvider>
+          <CheckoutProvider>
+            <CartQuoteProvider>
+              <CheckoutLayout recommendations={[]}>
+                <ReviewStep />
+              </CheckoutLayout>
+            </CartQuoteProvider>
+          </CheckoutProvider>
+        </CartProvider>
+      </NextRouter>,
+    ),
+  );
+
+const Probe = ({
   draftChange,
+  lineChange,
 }: {
-  lineChange?: Partial<CartLine>;
   draftChange?: Partial<CheckoutDraft>;
-}) {
+  lineChange?: Partial<CartLine>;
+}) => {
   const {
-    ready,
     accountEmail,
-    methods,
-    storageError,
-    draft,
     completeOrder,
-    updateDraft,
+    draft,
+    methods,
+    ready,
+    storageError,
     submitted,
+    updateDraft,
   } = useCheckout();
-  const { cart, activeCartId, selectCart, dispatch } = useCart();
+  const { activeCartId, cart, dispatch, selectCart } = useCart();
   return (
     <>
-      <output aria-label="Ready">{String(ready && !!accountEmail && !!methods.length)}</output>
+      <output aria-label="Ready">
+        {String(ready && accountEmail !== null && accountEmail !== "" && methods.length > 0)}
+      </output>
       <output aria-label="Cart">{cart.lines.length}</output>
       <output aria-label="Stock">{cart.lines[0]?.stockCount}</output>
       <output aria-label="Submitted">{String(submitted)}</output>
       <output aria-label="Methods">{methods.length}</output>
       <button
         onClick={() => {
-          if (lineChange) {
+          if (lineChange !== undefined) {
             dispatch({
-              type: "revalidate",
               cart: { ...cart, lines: cart.lines.map((line) => ({ ...line, ...lineChange })) },
+              type: "revalidate",
             });
           }
-          if (draftChange) {
+          if (draftChange !== undefined) {
             updateDraft((current) => ({ ...current, ...draftChange }));
           }
         }}
+        type="button"
       >
         Edit order
       </button>
       <output aria-label="Active cart">{activeCartId}</output>
-      <button onClick={() => selectCart("default")}>Default cart</button>
-      <button onClick={() => selectCart("commission")}>Commission cart</button>
+      <button onClick={() => selectCart("default")} type="button">
+        Default cart
+      </button>
+      <button onClick={() => selectCart("commission")} type="button">
+        Commission cart
+      </button>
       <output aria-label="Error">{storageError}</output>
       <output aria-label="Delivery">{draft.deliveryId}</output>
-      <button onClick={() => completeOrder()}>Submit</button>
+      <button
+        onClick={() => {
+          void completeOrder();
+        }}
+        type="button"
+      >
+        Submit
+      </button>
     </>
   );
-}
+};
 afterEach(async () => {
   cleanup();
-  if (network) {
-    await network.idle();
-    await network.close();
-  }
-  if (disconnect) {
-    disconnect.closeAllConnections();
-    await new Promise<void>((resolve, reject) =>
-      disconnect.close((error) => (error ? reject(error) : resolve())),
-    );
-  }
+  await network.idle();
+  await network.close();
 });
 beforeEach(() => {
   localStorage.clear();
@@ -102,43 +121,43 @@ beforeEach(() => {
   localStorage.setItem(
     "akros-demo-cart-v3",
     JSON.stringify({
-      version: 3,
       lines: [
         {
-          productId: "p",
-          slug: "p",
-          name: "Šroub",
-          sku: "s",
-          imageSrc: "/s.jpg",
           imageAlt: "Šroub",
-          unit: "ks",
+          imageSrc: "/s.jpg",
           minimumQuantity: 1,
-          stockCount: 100,
-          priceMinor: 121,
+          name: "Šroub",
           priceExcludingVatMinor: 100,
+          priceMinor: 121,
+          productId: "p",
           quantity: 1,
+          sku: "s",
+          slug: "p",
+          stockCount: 100,
+          unit: "ks",
         },
       ],
+      version: 3,
     }),
   );
   sessionStorage.setItem(
     "sf-checkout-v2",
     JSON.stringify({
-      version: 1,
       draft: {
         ...createCheckoutDraft(),
-        deliveryId: "PPL",
-        email: "verified@example.test",
         billing: {
+          city: "Brno",
+          country: "CZ",
           firstName: "Test",
           lastName: "Customer",
-          street: "Test 1",
-          city: "Brno",
-          postalCode: "60200",
-          country: "CZ",
           phone: "+420777123456",
+          postalCode: "60200",
+          street: "Test 1",
         },
+        deliveryId: "PPL",
+        email: "verified@example.test",
       },
+      version: 1,
     }),
   );
 });
@@ -152,8 +171,7 @@ describe("OntOS submission recovery", () => {
     { failure: "unavailable", remount: true },
   ])(
     "recovers through the real layout after $failure refresh, remount=$remount",
-    async ({ failure, remount }) => {
-      const { NextRouter } = await import("../support/router");
+    async ({ failure, remount }: { failure: string; remount: boolean }) => {
       const user = userEvent.setup();
       const orderId = `persisted-order-${failure}-${remount ? "remount" : "focus"}`;
       const requests: string[] = [];
@@ -171,21 +189,22 @@ describe("OntOS submission recovery", () => {
         if (url.endsWith("/checkout")) {
           return Response.json({
             shippingMethods:
-              requests.length && remount ? [] : [{ id: "PPL", title: "PPL", priceMinor: 12900 }],
+              requests.length && remount ? [] : [{ id: "PPL", priceMinor: 12_900, title: "PPL" }],
           });
         }
         if (url.endsWith("/cart")) {
           if (requests.length) {
-            rejectedRefreshes++;
+            rejectedRefreshes += 1;
           }
           if (requests.length && failure === "unavailable") {
             return new Response(null, { status: 503 });
           }
+          const body = await request.json();
           return Response.json({
-            cart: (await request.json()).cart,
             canCheckout: requests.length === 0,
-            priceChanged: requests.length > 0 && failure === "price",
+            cart: body.cart,
             issues: requests.length ? ["Stock or price changed after placement"] : [],
+            priceChanged: requests.length > 0 && failure === "price",
           });
         }
         if (url !== "/api/ontos/orders") {
@@ -196,29 +215,13 @@ describe("OntOS submission recovery", () => {
           return Response.redirect(disconnectUrl, 307);
         }
         return Response.json({
-          outcome: "REPLAYED",
           orderId,
           orderNumber: "OBJ-1",
+          outcome: "REPLAYED",
           totalMinor: 121,
           totalVatMinor: 21,
         });
       });
-      const checkout = () =>
-        act(async () =>
-          render(
-            <NextRouter>
-              <CartProvider>
-                <CheckoutProvider>
-                  <CartQuoteProvider>
-                    <CheckoutLayout recommendations={[]}>
-                      <ReviewStep />
-                    </CheckoutLayout>
-                  </CartQuoteProvider>
-                </CheckoutProvider>
-              </CartProvider>
-            </NextRouter>,
-          ),
-        );
       let view = await checkout();
       const submit = await screen.findByRole("button", { name: "Odeslat objednávku" });
       await waitFor(() => expect(submit.hasAttribute("disabled")).toBe(false));
@@ -252,49 +255,51 @@ describe("OntOS submission recovery", () => {
     },
   );
 
-  it.each<{
-    name: string;
-    lineChange?: Partial<CartLine>;
-    draftChange?: Partial<CheckoutDraft>;
-  }>([
-    { name: "quantity", lineChange: { quantity: 2 } },
-    { name: "accepted price", lineChange: { priceMinor: 242 } },
-    { name: "product", lineChange: { productId: "other" } },
-    { name: "variant", lineChange: { variantId: "other" } },
-    { name: "shipping", draftChange: { deliveryId: "DPD" } },
-    { name: "company note", draftChange: { company: "Other company" } },
+  it.each([
+    { lineChange: { quantity: 2 }, name: "quantity" },
+    { lineChange: { priceMinor: 242 }, name: "accepted price" },
+    { lineChange: { productId: "other" }, name: "product" },
+    { lineChange: { variantId: "other" }, name: "variant" },
+    { draftChange: { deliveryId: "DPD" }, name: "shipping" },
+    { draftChange: { company: "Other company" }, name: "company note" },
     {
-      name: "delivery recipient",
       draftChange: {
-        differentDeliveryAddress: true,
         delivery: {
+          city: "Praha",
+          country: "CZ",
           firstName: "Other",
           lastName: "Recipient",
-          street: "Other 2",
-          city: "Praha",
-          postalCode: "11000",
-          country: "CZ",
           phone: "+420777123457",
+          postalCode: "11000",
+          street: "Other 2",
         },
+        differentDeliveryAddress: true,
       },
+      name: "delivery recipient",
     },
     {
-      name: "billing address",
       draftChange: {
         billing: {
+          city: "Brno",
+          country: "CZ",
           firstName: "Test",
           lastName: "Customer",
-          street: "Other 2",
-          city: "Brno",
-          postalCode: "60200",
-          country: "CZ",
           phone: "+420777123456",
+          postalCode: "60200",
+          street: "Other 2",
         },
       },
+      name: "billing address",
     },
   ])(
     "blocks $name edits without replacing an uncertain request",
-    async ({ lineChange, draftChange }) => {
+    async ({
+      draftChange,
+      lineChange,
+    }: {
+      draftChange?: Partial<CheckoutDraft>;
+      lineChange?: Partial<CartLine>;
+    }) => {
       const user = userEvent.setup();
       const originalCart = JSON.parse(localStorage.getItem("akros-demo-cart-v3") ?? "null");
       const originalDraft = JSON.parse(sessionStorage.getItem("sf-checkout-v2") ?? "null").draft;
@@ -305,8 +310,8 @@ describe("OntOS submission recovery", () => {
         if (url.endsWith("/checkout")) {
           return Response.json({
             shippingMethods: [
-              { id: "PPL", title: "PPL", priceMinor: 12900 },
-              { id: "DPD", title: "DPD", priceMinor: 12900 },
+              { id: "PPL", priceMinor: 12_900, title: "PPL" },
+              { id: "DPD", priceMinor: 12_900, title: "DPD" },
             ],
           });
         }
@@ -314,8 +319,8 @@ describe("OntOS submission recovery", () => {
           return Response.json({ account: { email: "verified@example.test" } });
         }
         if (url.endsWith("/cart")) {
-          quoteChecks++;
-          return Response.json({ canCheckout: true, priceChanged: false, issues: [] });
+          quoteChecks += 1;
+          return Response.json({ canCheckout: true, issues: [], priceChanged: false });
         }
         if (url !== "/api/ontos/orders") {
           return new Response("Unknown endpoint", { status: 404 });
@@ -325,9 +330,9 @@ describe("OntOS submission recovery", () => {
           return Response.redirect(disconnectUrl, 307);
         }
         return Response.json({
-          outcome: "REPLAYED",
           orderId: "order-1",
           orderNumber: "OBJ-1",
+          outcome: "REPLAYED",
           totalMinor: 121,
           totalVatMinor: 21,
         });
@@ -335,7 +340,7 @@ describe("OntOS submission recovery", () => {
       const view = render(
         <CartProvider>
           <CheckoutProvider>
-            <Probe lineChange={lineChange} draftChange={draftChange} />
+            <Probe draftChange={draftChange} lineChange={lineChange} />
           </CheckoutProvider>
         </CartProvider>,
       );
@@ -360,8 +365,8 @@ describe("OntOS submission recovery", () => {
         <CartProvider>
           <CheckoutProvider>
             <Probe
-              lineChange={{ variantId: undefined, ...originalCart.lines[0] }}
               draftChange={originalDraft}
+              lineChange={{ variantId: originalCart.lines[0].variantId, ...originalCart.lines[0] }}
             />
           </CheckoutProvider>
         </CartProvider>,
@@ -388,7 +393,7 @@ describe("OntOS submission recovery", () => {
     "PRICE_CHANGED",
     "PRICE_UNAVAILABLE",
     "SHIPPING_PRICE_CHANGED",
-  ])("allows semantic edits after a confirmed %s rejection", async (rejection) => {
+  ])("allows semantic edits after a confirmed %s rejection", async (rejection: string) => {
     const user = userEvent.setup();
     const requests: string[] = [];
     let quoteChecks = 0;
@@ -396,19 +401,19 @@ describe("OntOS submission recovery", () => {
       const url = new URL(request.url).pathname;
       if (url.endsWith("/checkout")) {
         return Response.json({
-          shippingMethods: [{ id: "PPL", title: "PPL", priceMinor: 12900 }],
+          shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }],
         });
       }
       if (url.endsWith("/account")) {
         return Response.json({ account: { email: "verified@example.test" } });
       }
       if (url.endsWith("/cart")) {
-        quoteChecks++;
+        quoteChecks += 1;
         const blocked = rejection === "quote" && quoteChecks === 1;
         return Response.json({
           canCheckout: !blocked,
-          priceChanged: false,
           issues: blocked ? ["Unavailable"] : [],
+          priceChanged: false,
         });
       }
       if (url !== "/api/ontos/orders") {
@@ -429,9 +434,9 @@ describe("OntOS submission recovery", () => {
         );
       }
       return Response.json({
-        outcome: "PLACED",
         orderId: "order-2",
         orderNumber: "OBJ-2",
+        outcome: "PLACED",
         totalMinor: 242,
         totalVatMinor: 42,
       });
@@ -451,7 +456,7 @@ describe("OntOS submission recovery", () => {
     await user.click(screen.getByText("Edit order"));
     await user.click(screen.getByText("Submit"));
     await waitFor(() => expect(screen.getByLabelText("Submitted").textContent).toBe("true"));
-    const placed = JSON.parse(requests[requests.length - 1]);
+    const placed = JSON.parse(requests.at(-1) ?? "null");
     expect(placed.clientRequestId).not.toBe(pending.clientRequestId);
     expect(placed.cart.lines[0].quantity).toBe(2);
     await settleBrowser();
@@ -465,22 +470,22 @@ describe("OntOS submission recovery", () => {
       const url = new URL(request.url).pathname;
       if (url.endsWith("/checkout")) {
         return Response.json({
-          shippingMethods: [{ id: "PPL", title: "PPL", priceMinor: 12900 }],
+          shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }],
         });
       }
       if (url.endsWith("/account")) {
         return Response.json({ account: null });
       }
       if (url.endsWith("/cart")) {
-        return Response.json({ canCheckout: true, priceChanged: false, issues: [] });
+        return Response.json({ canCheckout: true, issues: [], priceChanged: false });
       }
       if (url !== "/api/ontos/orders") {
         return new Response("Unknown endpoint", { status: 404 });
       }
       return Response.json({
-        outcome: "PLACED",
         orderId: "guest-order-1",
         orderNumber: "OBJ-2026-0100",
+        outcome: "PLACED",
         totalMinor: 121,
         totalVatMinor: 21,
       });
@@ -501,44 +506,47 @@ describe("OntOS submission recovery", () => {
       (request) => new URL(request.url).pathname === "/api/ontos/orders",
     );
     expect(orderRequests).toHaveLength(1);
-    const request = orderRequests[0];
+    const [request] = orderRequests;
+    if (request === undefined) {
+      throw new Error("Missing order request");
+    }
     expect(new URL(request.url).pathname).toBe("/api/ontos/orders");
     const body = await request.json();
     expect(body.draft.email).toBe("verified@example.test");
     expect(JSON.parse(sessionStorage.getItem("sf-guest-order") ?? "null")).toEqual({
-      orderId: "guest-order-1",
-      orderNumber: "OBJ-2026-0100",
       clientRequestId: body.clientRequestId,
       email: "verified@example.test",
+      orderId: "guest-order-1",
+      orderNumber: "OBJ-2026-0100",
     });
   });
 
-  it("clears only the submitted cart after switching carts during an order request", async () => {
+  it("submits once and clears only the submitted cart after switching carts during an order request", async () => {
     const user = userEvent.setup();
     const cart = JSON.parse(localStorage.getItem("akros-demo-cart-v3") ?? "null");
     const collection = createCartCollection(cart);
     collection.carts[1].cart = { ...cart, lines: [{ ...cart.lines[0], quantity: 3 }] };
     localStorage.setItem(cartCollectionStorageKey, JSON.stringify({ version: 1, ...collection }));
     const pendingOrder = Promise.withResolvers<Response>();
-    const orderArrived = Promise.withResolvers<void>();
+    const orderArrived = Promise.withResolvers<null>();
     await startNetwork(async (request) => {
       const url = new URL(request.url).pathname;
       if (url.endsWith("/checkout")) {
         return Response.json({
-          shippingMethods: [{ id: "PPL", title: "PPL", priceMinor: 12900 }],
+          shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }],
         });
       }
       if (url.endsWith("/account")) {
         return Response.json({ account: { email: "verified@example.test", name: "Customer" } });
       }
       if (url.endsWith("/cart")) {
-        return Response.json({ canCheckout: true, priceChanged: false, issues: [] });
+        return Response.json({ canCheckout: true, issues: [], priceChanged: false });
       }
       if (url !== "/api/ontos/orders") {
         return new Response("Unknown endpoint", { status: 404 });
       }
-      orderArrived.resolve();
-      return pendingOrder.promise;
+      orderArrived.resolve(null);
+      return await pendingOrder.promise;
     });
     render(
       <CartProvider>
@@ -550,6 +558,7 @@ describe("OntOS submission recovery", () => {
     await waitFor(() => expect(screen.getByLabelText("Ready").textContent).toBe("true"));
     await user.click(screen.getByText("Submit"));
     await orderArrived.promise;
+    await user.click(screen.getByText("Submit"));
     expect(
       network.requests.filter((request) => new URL(request.url).pathname === "/api/ontos/orders"),
     ).toHaveLength(1);
@@ -558,9 +567,9 @@ describe("OntOS submission recovery", () => {
     await act(async () => {
       pendingOrder.resolve(
         Response.json({
-          outcome: "PLACED",
           orderId: "order-persisted-1",
           orderNumber: "OBJ-2026-0099",
+          outcome: "PLACED",
           totalMinor: 121,
           totalVatMinor: 21,
         }),
@@ -573,6 +582,10 @@ describe("OntOS submission recovery", () => {
       expect(stored.carts[0].cart.lines).toEqual([]);
       expect(stored.carts[1].cart.lines[0].quantity).toBe(3);
     });
+    await settleBrowser();
+    expect(
+      network.requests.filter((request) => new URL(request.url).pathname === "/api/ontos/orders"),
+    ).toHaveLength(1);
     await user.click(screen.getByText("Default cart"));
     expect(screen.getByLabelText("Cart").textContent).toBe("0");
     await user.click(screen.getByText("Commission cart"));
@@ -588,7 +601,7 @@ describe("OntOS submission recovery", () => {
     "unknown-rejection",
   ])(
     "replays the exact pending request after %s failure and a stock-only refresh",
-    async (failure) => {
+    async (failure: string) => {
       const user = userEvent.setup();
       const requests: string[] = [];
       let quoteChecks = 0;
@@ -597,18 +610,18 @@ describe("OntOS submission recovery", () => {
         const url = new URL(request.url).pathname;
         if (url.endsWith("/checkout")) {
           return Response.json({
-            shippingMethods: [{ id: "PPL", title: "PPL", priceMinor: 12900 }],
+            shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }],
           });
         }
         if (url.endsWith("/account")) {
           return Response.json({ account: { email: "verified@example.test", name: "Customer" } });
         }
         if (url.endsWith("/cart")) {
-          quoteChecks++;
+          quoteChecks += 1;
           return Response.json({
             canCheckout: !attempted,
-            priceChanged: false,
             issues: attempted ? ["Stock already debited"] : [],
+            priceChanged: false,
           });
         }
         if (url !== "/api/ontos/orders") {
@@ -635,9 +648,9 @@ describe("OntOS submission recovery", () => {
           return new Response("broken JSON");
         }
         return Response.json({
-          outcome: "REPLAYED",
           orderId: "order-persisted-1",
           orderNumber: "OBJ-2026-0099",
+          outcome: "REPLAYED",
           totalMinor: 121,
           totalVatMinor: 21,
         });
