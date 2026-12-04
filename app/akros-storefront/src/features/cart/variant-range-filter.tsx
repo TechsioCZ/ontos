@@ -1,6 +1,8 @@
 "use client";
 
-import { useMemo, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useState } from "react";
+import type { InputEvent, KeyboardEvent } from "react";
+import { Schema } from "effect";
 import { NumericInput } from "@techsio/ui-kit/atoms/numeric-input";
 import { Slider } from "@techsio/ui-kit/molecules/slider";
 import type {
@@ -12,17 +14,32 @@ import { useDictionary } from "@/ontos/market-context";
 // The kit's numeric inputs parse Czech decimals (comma) in every market; a typed dot is normalized below.
 const formatter = new Intl.NumberFormat("cs-CZ", { maximumFractionDigits: 6 });
 const isHTMLElement = (value: EventTarget): value is HTMLElement =>
-  HTMLElement.prototype.isPrototypeOf(value);
+  Object.prototype.isPrototypeOf.call(HTMLElement.prototype, value);
 
-export function VariantRangeFilter({
+// The kit's Czech parser rejects a dot before onValueChange can normalize it.
+const validateDecimalInput = (event: InputEvent<HTMLInputElement>) => {
+  const data = "data" in event.nativeEvent ? event.nativeEvent.data : null;
+  if (!Schema.is(Schema.String)(data)) {
+    return;
+  }
+  const input = event.currentTarget;
+  const start = input.selectionStart ?? input.value.length;
+  const end = input.selectionEnd ?? start;
+  const next = (input.value.slice(0, start) + data + input.value.slice(end)).replaceAll(/\s/gu, "");
+  if (!/^\d*(?:[.,]\d*)?$/u.test(next)) {
+    event.preventDefault();
+  }
+};
+
+export const VariantRangeFilter = ({
   filter,
-  value,
   onChange,
+  value,
 }: {
   filter: FilterDefinition;
-  value: NumericRange;
   onChange: (value: NumericRange) => void;
-}) {
+  value: NumericRange;
+}) => {
   const cs = useDictionary();
   const label = filter.dimension
     ? cs.variants.dimensionLabel(cs.variants.dimensions[filter.dimension], filter.unit ?? "mm")
@@ -30,21 +47,27 @@ export function VariantRangeFilter({
   // Controlled strings preserve empty/trailing-decimal text and accept both separators.
   const [inputs, setInputs] = useState(() => value.map((number) => formatter.format(number)));
   const [sliderRevision, setSliderRevision] = useState(0);
-  const stops = useMemo(
-    () => [...new Set(filter.values.values())].sort((left, right) => left - right),
-    [filter.values],
-  );
+  const stops = [...new Set(filter.values.values())].toSorted((left, right) => left - right);
   const updateSlider = (next: NumericRange) => {
     onChange(next);
     setInputs(next.map((number) => formatter.format(number)));
     setSliderRevision((revision) => revision + 1);
   };
-  const snap = (number: number, index: 0 | 1) =>
-    stops
-      .filter((stop) => (index === 0 ? stop <= value[1] : stop >= value[0]))
-      .reduce((closest, stop) =>
-        Math.abs(stop - number) < Math.abs(closest - number) ? stop : closest,
-      );
+  const snap = (number: number, index: 0 | 1) => {
+    const [first, ...remaining] = stops.filter((stop) =>
+      index === 0 ? stop <= value[1] : stop >= value[0],
+    );
+    if (first === undefined) {
+      throw new TypeError("Reduce of empty array with no initial value");
+    }
+    let closest = first;
+    for (const stop of remaining) {
+      if (Math.abs(stop - number) < Math.abs(closest - number)) {
+        closest = stop;
+      }
+    }
+    return closest;
+  };
   // Keep the real measurement scale (including ARIA values). The kit supports a fixed
   // step, so arrows and Page keys must move to the next existing dimension across uneven gaps.
   const stepSlider = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -56,7 +79,7 @@ export function VariantRangeFilter({
     if (!forward && !backward) {
       return;
     }
-    const index = event.target.getAttribute("data-index") === "0" ? 0 : 1;
+    const index = event.target.dataset.index === "0" ? 0 : 1;
     const next = forward
       ? stops.find((stop) => stop > value[index])
       : stops.findLast((stop) => stop < value[index]);
@@ -81,23 +104,9 @@ export function VariantRangeFilter({
     setInputs((current) =>
       current.map((input, position) => (position === index ? normalized : input)),
     );
-    const number = normalized.replace(/\s/g, "").replace(",", ".");
-    if (/^\d+(?:\.\d+)?$/.test(number)) {
+    const number = normalized.replaceAll(/\s/gu, "").replace(",", ".");
+    if (/^\d+(?:\.\d+)?$/u.test(number)) {
       updateEndpoint(index, Number(number));
-    }
-  };
-  // The kit's Czech parser rejects a dot before onValueChange can normalize it.
-  const validateDecimalInput = (event: FormEvent<HTMLInputElement>) => {
-    const data = "data" in event.nativeEvent ? event.nativeEvent.data : null;
-    if (typeof data !== "string") {
-      return;
-    }
-    const input = event.currentTarget;
-    const start = input.selectionStart ?? input.value.length;
-    const end = input.selectionEnd ?? start;
-    const next = (input.value.slice(0, start) + data + input.value.slice(end)).replace(/\s/g, "");
-    if (!/^\d*(?:[.,]\d*)?$/.test(next)) {
-      event.preventDefault();
     }
   };
 
@@ -108,17 +117,17 @@ export function VariantRangeFilter({
     >
       <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-end gap-(--dimension-8)">
         <NumericInput
-          key={`minimum-${sliderRevision}`}
+          allowMouseWheel={false}
           className="w-(--sf-variant-filter-input-width)"
+          key={`minimum-${sliderRevision}`}
           locale="cs-CZ"
-          min={filter.bounds[0]}
           max={value[1]}
+          min={filter.bounds[0]}
+          onValueChange={({ value: text }) => updateInput(0, text)}
           precision={6}
+          size="sm"
           step={filter.step}
           value={inputs[0]}
-          onValueChange={({ value }) => updateInput(0, value)}
-          allowMouseWheel={false}
-          size="sm"
         >
           <NumericInput.Control>
             <NumericInput.Input
@@ -148,17 +157,17 @@ export function VariantRangeFilter({
           value={value}
         />
         <NumericInput
-          key={`maximum-${sliderRevision}`}
+          allowMouseWheel={false}
           className="w-(--sf-variant-filter-input-width)"
+          key={`maximum-${sliderRevision}`}
           locale="cs-CZ"
-          min={value[0]}
           max={filter.bounds[1]}
+          min={value[0]}
+          onValueChange={({ value: text }) => updateInput(1, text)}
           precision={6}
+          size="sm"
           step={filter.step}
           value={inputs[1]}
-          onValueChange={({ value }) => updateInput(1, value)}
-          allowMouseWheel={false}
-          size="sm"
         >
           <NumericInput.Control>
             <NumericInput.Input
@@ -170,4 +179,4 @@ export function VariantRangeFilter({
       </div>
     </div>
   );
-}
+};
