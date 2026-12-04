@@ -1,4 +1,17 @@
-import { Cause, Effect, Logger, Option, Predicate, References, Schema, Tracer } from 'effect';
+import {
+  Cause,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Logger,
+  Match,
+  Option,
+  Predicate,
+  References,
+  Schema,
+  Tracer,
+} from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { PersistenceFailure } from '../../src/database/persistence-failure.ts';
@@ -8,9 +21,9 @@ import type { OutboxWorkerHandler } from '../../src/outbox/definition.ts';
 import type { OutboxClaim, OutboxRepositoryService } from '../../src/outbox/repository.ts';
 import { makeOutboxRuntime } from '../../src/outbox/runtime.ts';
 
-// Outbox log messages, logged causes, log annotations and span names, attributes and events identify a delivery; they
-// must never carry the payload, a handler error or a driver diagnostic. A failed span's exit status still carries the
-// failure cause (handler defects and persistence failures) and is not read here.
+// Outbox log messages, logged causes, log annotations and span names, attributes, events, status and exit identify a
+// delivery; they must never carry the payload, a handler error or a driver diagnostic. A failed span's exit is read the
+// way an OpenTelemetry exporter reads it: the pretty cause plus every error's message and stack with its causes.
 const SECRET = 'outbox-telemetry-secret-7f3a';
 
 const HandlerFailure = Schema.TaggedError<{ readonly _tag: 'HandlerFailure'; readonly reason: string }>()(
@@ -101,13 +114,34 @@ const scenarios = [
   },
 ] as const;
 
-/** The captured log entries and span names, attributes and events as one searchable text; timestamps are bigint. */
+/** The captured log entries and span names, attributes, events and status as one searchable text; timestamps are bigint. */
 const telemetryText = (emitted: readonly unknown[]): string =>
   JSON.stringify(emitted, (_key, value) => (Predicate.isBigInt(value) ? String(value) : value));
 
+const UNENDED_SPAN = 'outbox-span-not-ended';
+
+/** What an exporter derives from an ended span's exit: the pretty cause and each error's message and full stack. */
+const spanExitText = (span: Tracer.NativeSpan): readonly string[] =>
+  Match.value(span.status).pipe(
+    Match.tag('Started', () => [UNENDED_SPAN]),
+    Match.tag('Ended', ({ exit }) =>
+      Exit.match(exit, {
+        onFailure: (cause) => [
+          Cause.pretty(cause),
+          ...Cause.prettyErrors(cause, { includeCauseInStack: true }).flatMap((failure) => [
+            failure.message,
+            failure.stack ?? '',
+          ]),
+        ],
+        onSuccess: () => [],
+      }),
+    ),
+    Match.exhaustive,
+  );
+
 for (const scenario of scenarios) {
   it.effect(
-    `${scenario.name}: logs and span names, attributes and events never contain the payload or error text`,
+    `${scenario.name}: logs and span names, attributes, events, status and exit never contain the payload or error text`,
     () =>
       Effect.gen(function* redactedTelemetry() {
         const emitted: unknown[] = [];
@@ -129,12 +163,42 @@ for (const scenario of scenarios) {
             Effect.provideService(Tracer.Tracer, recordingTracer(spans)),
           );
         for (const span of spans) {
-          emitted.push(span.name, [...span.attributes], span.events);
+          emitted.push(span.name, [...span.attributes], span.events, span.status, spanExitText(span));
         }
         const telemetry = telemetryText(emitted);
         // The recorder really sees per-delivery identities, so an absent secret is evidence rather than an empty capture.
         expect(telemetry).toContain('delivery-1');
+        expect(telemetry).not.toContain(UNENDED_SPAN);
         expect(telemetry).not.toContain(SECRET);
       }),
   );
 }
+
+it.effect('an interrupted handler ends the cycle and its handle span interrupted, not failed', () =>
+  Effect.gen(function* interruptedTelemetry() {
+    const spans: Tracer.NativeSpan[] = [];
+    const entered = yield* Deferred.make<null>();
+    const registration = worker(() => Deferred.succeed(entered, null).pipe(Effect.andThen(Effect.never)));
+    const running = yield* makeOutboxRuntime(repository(claim({ messageKey: SECRET }), false))
+      .runCycle({
+        claimOwner: 'unit-runtime',
+        compositionRevision: 'a'.repeat(64),
+        registrations: [registration],
+        subscriptions: [registration.descriptor],
+      })
+      .pipe(Effect.provideService(Tracer.Tracer, recordingTracer(spans)), Effect.forkChild);
+    yield* Deferred.await(entered);
+    const cycleExit = yield* Fiber.interrupt(running).pipe(Effect.andThen(Fiber.await(running)));
+    const handleExits = spans
+      .filter((span) => span.name === 'OutboxWorker.handle')
+      .map((span) =>
+        Match.value(span.status).pipe(
+          Match.tag('Ended', ({ exit }) => Exit.hasInterrupts(exit)),
+          Match.tag('Started', () => false),
+          Match.exhaustive,
+        ),
+      );
+    expect(Exit.hasInterrupts(cycleExit)).toBe(true);
+    expect(handleExits).toEqual([true]);
+  }),
+);

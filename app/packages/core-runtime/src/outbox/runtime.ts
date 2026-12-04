@@ -22,10 +22,10 @@ import {
   OutboxWorkerDeferred,
   OutboxWorkerDescriptorError,
 } from './errors.ts';
-import type { PersistenceFailure } from '../database/persistence-failure.ts';
+import { PersistenceFailure } from '../database/persistence-failure.ts';
 import type { OutboxClaimLostError } from './errors.ts';
 import { OutboxRepository } from './repository.ts';
-import type { ApplicationCompositionAuthorityError } from '../modules/application-composition-authority.ts';
+import { ApplicationCompositionAuthorityError } from '../modules/application-composition-authority.ts';
 import type { OutboxClaim, OutboxRepositoryService as OutboxRepositoryPort } from './repository.ts';
 
 const withOptionalProperty = <Base extends object, Key extends PropertyKey, Value, Trailing extends object>(
@@ -160,6 +160,19 @@ const logUnexpectedPersistence = (claim?: OutboxClaim) =>
     claim === undefined ? { outcome: 'persistence_failure' } : claimAnnotations(claim, 'persistence_failure'),
   );
 
+// A repository failure carries the driver diagnostic as its cause, and a span ends with the failure that leaves it.
+// The runtime therefore propagates only its own text: the same tag, code and reason, never the driver cause.
+const unexpectedPersistence = (claim?: OutboxClaim) =>
+  Effect.andThen(
+    logUnexpectedPersistence(claim),
+    Effect.fail(new PersistenceFailure({ cause: null, reason: 'The Outbox Worker persistence operation failed' })),
+  );
+
+const compositionAuthorityUnavailable = (error: ApplicationCompositionAuthorityError) =>
+  Effect.fail(new ApplicationCompositionAuthorityError({ code: error.code, reason: error.reason }));
+
+const unexpectedHandlerFailureReason = 'The Outbox Worker handler failed unexpectedly';
+
 const withOutcomeSpan = <Value, Error, Requirements>(
   effect: Effect.Effect<Value, Error, Requirements>,
   claim: OutboxClaim,
@@ -284,9 +297,12 @@ const matchMessagesWithRepository = Effect.fn('makeOutboxRuntime.matchMessages')
     if (Number.isNaN(now.getTime())) {
       return yield* descriptorFailure('now must be a valid timestamp');
     }
-    return yield* repository
-      .matchUnmatched(input.compositionRevision, now)
-      .pipe(Effect.tapErrorTag('PersistenceFailure', () => logUnexpectedPersistence()));
+    return yield* repository.matchUnmatched(input.compositionRevision, now).pipe(
+      Effect.catchTags({
+        ApplicationCompositionAuthorityError: compositionAuthorityUnavailable,
+        PersistenceFailure: () => unexpectedPersistence(),
+      }),
+    );
   },
 );
 
@@ -300,7 +316,7 @@ const failOutboxDelivery = Effect.fn('OutboxRuntime.failDelivery')(function* fai
   wakeAt?: Date,
 ) {
   const status = yield* repository.fail(claim, reason, now, wakeAt).pipe(
-    Effect.tapErrorTag('PersistenceFailure', () => logUnexpectedPersistence(claim)),
+    Effect.catchTag('PersistenceFailure', () => unexpectedPersistence(claim)),
     (effect) => withOutcomeSpan(effect, claim, outcome),
   );
   return {
@@ -323,7 +339,13 @@ const processNextOutboxDelivery = Effect.fn('makeOutboxRuntime.processNextDelive
     const deliveryNow = execution.clockOverride ?? (yield* DateTime.nowAsDate);
     const claimOption = yield* repository
       .claimNext(execution.registrations, execution.claimOwner, deliveryNow, execution.compositionRevision)
-      .pipe(Effect.tapError(() => logUnexpectedPersistence()));
+      .pipe(
+        Effect.catchTags({
+          ApplicationCompositionAuthorityError: (error) =>
+            Effect.andThen(logUnexpectedPersistence(), compositionAuthorityUnavailable(error)),
+          PersistenceFailure: () => unexpectedPersistence(),
+        }),
+      );
     if (Option.isNone(claimOption)) {
       return { ...state, stopped: true };
     }
@@ -370,6 +392,19 @@ const processNextOutboxDelivery = Effect.fn('makeOutboxRuntime.processNextDelive
           onFailure: (error) => (Schema.is(OutboxWorkerDeferred)(error) ? error : ('declared_failure' as const)),
           onSuccess: () => 'success' as const,
         }),
+        // A defect is settled inside the span, so the span ends with the runtime's own failure and never the defect.
+        // Interruption skips this step and ends the span interrupted.
+        Effect.exit,
+        Effect.flatMap((exit) =>
+          Exit.isSuccess(exit)
+            ? Effect.succeed(exit.value)
+            : Effect.fail(
+                new OutboxHandlerExecutionError({
+                  code: 'outbox_handler_execution_failed',
+                  reason: unexpectedHandlerFailureReason,
+                }),
+              ),
+        ),
         Effect.withSpan('OutboxWorker.handle', {
           attributes: claimAnnotations(claim),
         }),
@@ -401,7 +436,7 @@ const processNextOutboxDelivery = Effect.fn('makeOutboxRuntime.processNextDelive
       const executionError = new OutboxHandlerExecutionError({
         code: 'outbox_handler_execution_failed',
         reason: Exit.isFailure(handlerExit)
-          ? 'The Outbox Worker handler failed unexpectedly'
+          ? unexpectedHandlerFailureReason
           : 'The Outbox Worker handler returned a declared failure',
       });
       return yield* failOutboxDelivery(
@@ -415,7 +450,7 @@ const processNextOutboxDelivery = Effect.fn('makeOutboxRuntime.processNextDelive
     }
 
     yield* repository.complete(claim, settledAt).pipe(
-      Effect.tapErrorTag('PersistenceFailure', () => logUnexpectedPersistence(claim)),
+      Effect.catchTag('PersistenceFailure', () => unexpectedPersistence(claim)),
       (effect) => withOutcomeSpan(effect, claim, 'success'),
     );
     return { ...claimedState, succeeded: claimedState.succeeded + 1 };
