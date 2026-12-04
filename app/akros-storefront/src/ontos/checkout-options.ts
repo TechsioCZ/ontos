@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Effect, Option, Schema } from "effect";
 import type { OperationOptions } from "@ontos/storefront-runtime";
 import { createOperation } from "@ontos/storefront-runtime";
 import "server-only";
@@ -6,80 +6,73 @@ import type { MarketReadOperation } from "./market";
 import { getActiveMarket, marketReadsFor } from "./active-market";
 import { hasRenderLifetime, renderOperation } from "./render-operation";
 import { readRecords } from "./gateway";
-import type { DeliveryMethod } from "@/features/checkout/checkout-state";
+import { storefrontRuntime } from "./runtime";
+
+const CheckoutOptions = Schema.Struct({
+  carrierTrackingAvailable: Schema.Boolean,
+  paymentAvailable: Schema.Boolean,
+  shippingMethods: Schema.mutable(
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        priceMinor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+        title: Schema.String,
+      }),
+    ),
+  ),
+});
+const decodeCheckoutOptions = Schema.decodeUnknownOption(
+  Schema.Struct({
+    checkout: Schema.declare(Schema.is(CheckoutOptions)),
+    market: Schema.optionalKey(
+      Schema.NullOr(Schema.Struct({ marketId: Schema.optionalKey(Schema.String) })),
+    ),
+  }),
+);
 
 /** Shipping methods of the request's market: merchandise converts their prices into the market currency. */
-export async function readCheckoutOptions(
+export const readCheckoutOptions = async (
   options: OperationOptions = {},
   marketReads?: MarketReadOperation,
-): Promise<{
-  shippingMethods: DeliveryMethod[];
-  paymentAvailable: boolean;
-  carrierTrackingAvailable: boolean;
-}> {
+): Promise<typeof CheckoutOptions.Type> => {
   const standalone = options.operation === undefined && !hasRenderLifetime();
   const base =
-    options.operation ?? (standalone ? Effect.runSync(createOperation()) : renderOperation());
+    options.operation ??
+    (standalone ? storefrontRuntime.runSync(createOperation()) : renderOperation());
   const operation = options.signal
-    ? Effect.runSync(
+    ? storefrontRuntime.runSync(
         createOperation({
-          signal: AbortSignal.any([base.signal, options.signal]),
           parent: base,
+          signal: AbortSignal.any([base.signal, options.signal]),
         }),
       )
     : base;
   try {
-    return await Effect.runPromise(
+    return await storefrontRuntime.runPromise(
       operation.run(
         Effect.tryPromise({
+          catch: (cause) => cause,
           try: async () => {
             const { marketId } = await getActiveMarket(marketReads ?? marketReadsFor(operation));
-            const body = (await readRecords(
-              "merchandise",
-              "records",
-              {
-                view: {
-                  storefront: true,
-                  storefrontCheckout: true,
-                  // Without a market (none exists yet) the owner answers in CZK and carries no `market`.
-                  ...(marketId === undefined
-                    ? {}
-                    : {
-                        storefrontCatalog: {
-                          marketId,
-                          mode: "categories",
-                          includeCategories: false,
-                        },
-                      }),
-                },
-              },
-              { operation },
-            )) as {
-              market?: { marketId?: unknown };
-              checkout?: {
-                shippingMethods: DeliveryMethod[];
-                paymentAvailable: boolean;
-                carrierTrackingAvailable: boolean;
-              };
-            };
-            const value = body.checkout;
-            if (
-              body.market?.marketId !== marketId ||
-              !value ||
-              !Array.isArray(value.shippingMethods) ||
-              !value.shippingMethods.every(
-                (method) =>
-                  typeof method.id === "string" &&
-                  typeof method.title === "string" &&
-                  Number.isSafeInteger(method.priceMinor) &&
-                  method.priceMinor >= 0,
-              )
-            ) {
+            const storefront = { storefront: true, storefrontCheckout: true };
+            // Without a market (none exists yet) the owner answers in CZK and carries no `market`.
+            const view =
+              marketId === undefined
+                ? storefront
+                : {
+                    ...storefront,
+                    storefrontCatalog: { includeCategories: false, marketId, mode: "categories" },
+                  };
+            const body = Option.getOrUndefined(
+              decodeCheckoutOptions(
+                await readRecords("merchandise", "records", { view }, { operation }),
+              ),
+            );
+            if (body === undefined || body.market?.marketId !== marketId) {
               throw new Error("OntOS checkout options response is malformed");
             }
-            return value;
+            return body.checkout;
           },
-          catch: (cause) => cause,
         }),
       ),
     );
@@ -91,4 +84,4 @@ export async function readCheckoutOptions(
       base.dispose();
     }
   }
-}
+};
