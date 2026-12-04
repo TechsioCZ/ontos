@@ -4,6 +4,11 @@
  * without pretty-printing: every comparison, null test, `= ANY` and AND or OR group in parentheses of its own, an IN list
  * as `= ANY (ARRAY[...])`, a literal compared with a text column as `'...'::text`, and a BETWEEN as its `>=` and `<=`
  * comparisons in an AND group of their own. The grouping is part of the predicate, so it is compared as printed.
+ *
+ * A constraint has a second printed form when its expression starts with an AND group: a dump prints the analysed
+ * expression, and on restore the parser folds a leading AND group into the enclosing AND, which analysis of the
+ * original BETWEEN never did. Both forms are the same predicate, so each constraint lists every form PostgreSQL prints
+ * for it: as migrated first, then as restored from a dump.
  */
 export const ROUTE_ENROLLMENT_RECORD_CHECKS = [
   [
@@ -22,6 +27,11 @@ export const ROUTE_ENROLLMENT_RECORD_CHECKS = [
       ' AND ((char_length(route_revision) >= 1) AND (char_length(route_revision) <= 80))' +
       ' AND ((previous_revision IS NULL)' +
       ' OR ((char_length(previous_revision) >= 1) AND (char_length(previous_revision) <= 80)))))',
+    'CHECK (((char_length(stated_operator_ref) >= 1) AND (char_length(stated_operator_ref) <= 200)' +
+      ' AND ((char_length(reason) >= 1) AND (char_length(reason) <= 500))' +
+      ' AND ((char_length(route_revision) >= 1) AND (char_length(route_revision) <= 80))' +
+      ' AND ((previous_revision IS NULL)' +
+      ' OR ((char_length(previous_revision) >= 1) AND (char_length(previous_revision) <= 80)))))',
   ],
 ] as const;
 
@@ -34,3 +44,7 @@ export const MEMBERSHIP_RESERVATION_WHEN =
  * Parentheses, operators, identifiers, literals and casts stay as printed; none of these column names needs quoting.
  */
 export const normalizeConstraintDefinition = (definition: string): string => definition.replaceAll(/\s+/gu, ' ').trim();
+
+/** Whether PostgreSQL's printed definition is one of the forms a constraint is printed in. */
+export const isPrintedConstraint = (actual: string, printed: readonly string[]): boolean =>
+  printed.some((definition) => normalizeConstraintDefinition(definition) === normalizeConstraintDefinition(actual));
