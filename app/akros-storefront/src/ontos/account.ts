@@ -1,5 +1,5 @@
 import "server-only";
-import { Effect } from "effect";
+import { Effect, Option, Schema } from "effect";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { ownerRequest } from "./gateway";
@@ -12,21 +12,29 @@ import { marketHref } from "./active-market";
 
 /** Public account transport; provider internals never reach the browser. */
 export type AccountSubmissionResponse =
-  | { readonly outcome: string; readonly message?: never; readonly code?: never }
+  | { readonly code?: never; readonly message?: never; readonly outcome: string }
   | {
-      readonly outcome?: never;
-      readonly message: string;
       readonly code?: "verification_required";
+      readonly message: string;
+      readonly outcome?: never;
     };
 
-export interface CustomerAccount {
+const accountText = Schema.String.check(Schema.isMinLength(1));
+const customerAccountSchema = Schema.Struct({
+  email: accountText,
   /** Stable owner-authenticated provider subject; never accepted from a browser request body. */
-  readonly id: string;
-  readonly partyId: string;
-  readonly tenantId: string;
-  readonly email: string;
-  readonly name: string;
-}
+  id: accountText,
+  name: accountText,
+  partyId: accountText,
+  tenantId: accountText,
+});
+export type CustomerAccount = typeof customerAccountSchema.Type;
+const decodeAccount = Schema.decodeUnknownOption(
+  Schema.Union([
+    Schema.Struct({ state: Schema.Literal("anonymous") }),
+    Schema.Struct({ account: customerAccountSchema, state: Schema.Literal("authenticated") }),
+  ]),
+);
 
 const owner = "commerce-customer-context";
 const base = "/api/portal-auth";
@@ -36,7 +44,7 @@ export const portalCookie = (cookie: string | null): string =>
   (cookie ?? "")
     .split(";")
     .map((part) => part.trim())
-    .filter((part) => /^(?:__Secure-)?commerce-portal\.[\w.-]+=/.test(part))
+    .filter((part) => /^(?:__Secure-)?commerce-portal\.[\w.-]+=/u.test(part))
     .join("; ");
 
 /** Response state is owned by the native incoming request, never the gateway or a render cache. */
@@ -56,9 +64,9 @@ export const portalSetCookies = (cookies: readonly string[]): string[] =>
     );
   });
 
-export const appendPortalCookies = (headers: Headers, cookies: readonly string[]): void => {
+export const appendPortalCookies = (responseHeaders: Headers, cookies: readonly string[]): void => {
   for (const cookie of portalSetCookies(cookies)) {
-    headers.append("set-cookie", cookie);
+    responseHeaders.append("set-cookie", cookie);
   }
 };
 
@@ -75,33 +83,35 @@ export const portalRequest = async (
   path: string,
   origin: string,
   cookie: string | null,
-  body?: unknown,
+  body?: Schema.JsonObject,
   idempotencyKey?: string,
   options: PortalRequestOptions = {},
 ): Promise<Response> => {
+  const requestHeaders = new Headers({ cookie: portalCookie(cookie), origin });
   const init: RequestInit = {
+    headers: requestHeaders,
     method: body === undefined ? "GET" : "POST",
-    headers: {
-      origin,
-      cookie: portalCookie(cookie),
-      ...(body === undefined ? {} : { "content-type": "application/json" }),
-      ...(idempotencyKey === undefined ? {} : { "idempotency-key": idempotencyKey }),
-    },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   };
-  return ownerRequest(owner, `${base}${path}`, init, {
+  if (body !== undefined) {
+    requestHeaders.set("content-type", "application/json");
+    init.body = JSON.stringify(body);
+  }
+  if (idempotencyKey !== undefined) {
+    requestHeaders.set("idempotency-key", idempotencyKey);
+  }
+  return await ownerRequest(owner, `${base}${path}`, init, {
     ...options,
     onResponse: (response) =>
       Effect.sync(() => {
-        const headers = options.responseHeaders;
-        if (headers === undefined || publicPortalPath(path)) {
+        const { responseHeaders } = options;
+        if (responseHeaders === undefined || publicPortalPath(path)) {
           return;
         }
         const updates = portalSetCookies(response.headers.getSetCookie());
         // A sign-in/enrollment body must confirm admission before creating a session.
         // Revocations, and rotations by existing-session operations, survive body failures.
         appendPortalCookies(
-          headers,
+          responseHeaders,
           createsPortalSession(path) ? updates.filter(revokesPortalCookie) : updates,
         );
       }),
@@ -109,23 +119,24 @@ export const portalRequest = async (
 };
 
 /** Holds the one-time reset credential between the mail link and the new-password form. Scripts cannot read it. */
-export const passwordResetCookieName = "akros-password-reset";
+const resetCredentialCookieName = "akros-password-reset";
+export { resetCredentialCookieName as passwordResetCookieName };
 const passwordResetMaxAge = 600;
 
 export const passwordResetCookie = (origin: string, token: string | null): string =>
-  `${passwordResetCookieName}=${token ?? ""}; Max-Age=${token === null ? 0 : passwordResetMaxAge}; Path=/; HttpOnly; SameSite=Lax${new URL(origin).protocol === "https:" ? "; Secure" : ""}`;
+  `${resetCredentialCookieName}=${token ?? ""}; Max-Age=${token === null ? 0 : passwordResetMaxAge}; Path=/; HttpOnly; SameSite=Lax${new URL(origin).protocol === "https:" ? "; Secure" : ""}`;
 
 export const passwordResetToken = (cookie: string | null): string | null => {
   const pairs = (cookie ?? "")
     .split(";")
     .map((part) => part.trim())
-    .filter((part) => part.startsWith(`${passwordResetCookieName}=`));
+    .filter((part) => part.startsWith(`${resetCredentialCookieName}=`));
   // Two copies may come from different hosts or paths. Never choose between them.
   const [pair] = pairs;
   if (pairs.length !== 1 || pair === undefined) {
     return null;
   }
-  const token = pair.slice(passwordResetCookieName.length + 1);
+  const token = pair.slice(resetCredentialCookieName.length + 1);
   return token.length <= 2048 && /^[\w.~-]+$/u.test(token) ? token : null;
 };
 
@@ -153,34 +164,53 @@ export const accountMessage = (t: Dictionary, status: number, code?: string): st
   return messages.unavailable;
 };
 
-const text = (value: unknown, maximum: number): value is string =>
-  typeof value === "string" && value.length > 0 && value.length <= maximum;
+const registrationSchema = Schema.Struct({
+  email: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(320)),
+  firstName: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(100)),
+  lastName: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(99)),
+  password: Schema.String.check(Schema.isMinLength(12), Schema.isMaxLength(128)),
+  passwordConfirmation: Schema.String,
+  phone: Schema.optional(Schema.String.check(Schema.isMaxLength(100))),
+  termsAccepted: Schema.Literal(true),
+});
+const decodeRegistration = Schema.decodeUnknownOption(registrationSchema);
+type RegistrationEnrollment = Pick<typeof registrationSchema.Type, "email" | "password"> & {
+  displayName: string;
+  journey: "RETAIL_SELF_ENROLLMENT";
+  phone?: string;
+  sellingLegalEntityId: string;
+};
 
 /** Passwords are never included in an idempotency key, digest, log or browser storage. */
-export const registrationInput = (input: Record<string, unknown>, t: Dictionary = cs) => {
+export const registrationInput = (
+  input: Schema.JsonObject,
+  t: Dictionary = cs,
+): RegistrationEnrollment => {
+  const parsed = decodeRegistration(input);
+  if (Option.isNone(parsed)) {
+    throw new RequestError(400, t.server.account.invalidRegistration);
+  }
+  const registration = parsed.value;
   if (
-    !text(input.firstName, 100) ||
-    !input.firstName.trim() ||
-    !text(input.lastName, 99) ||
-    !input.lastName.trim() ||
-    !text(input.email, 320) ||
-    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email.trim()) ||
-    (input.phone !== undefined && input.phone !== "" && !text(input.phone, 100)) ||
-    !text(input.password, 128) ||
-    input.password.length < 12 ||
-    input.password !== input.passwordConfirmation ||
-    input.termsAccepted !== true
+    registration.firstName.trim() === "" ||
+    registration.lastName.trim() === "" ||
+    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(registration.email.trim()) ||
+    registration.password !== registration.passwordConfirmation
   ) {
     throw new RequestError(400, t.server.account.invalidRegistration);
   }
-  return {
-    displayName: `${input.firstName.trim()} ${input.lastName.trim()}`.trim(),
-    email: input.email.trim().toLowerCase(),
+  const enrollment: RegistrationEnrollment = {
+    displayName: `${registration.firstName.trim()} ${registration.lastName.trim()}`.trim(),
+    email: registration.email.trim().toLowerCase(),
     journey: "RETAIL_SELF_ENROLLMENT",
-    password: input.password,
-    ...(typeof input.phone === "string" && input.phone.trim() ? { phone: input.phone.trim() } : {}),
+    password: registration.password,
     sellingLegalEntityId: getConfig().legalEntityId,
   };
+  const phone = registration.phone?.trim();
+  if (phone !== undefined && phone !== "") {
+    enrollment.phone = phone;
+  }
+  return enrollment;
 };
 
 /**
@@ -189,9 +219,9 @@ export const registrationInput = (input: Record<string, unknown>, t: Dictionary 
  * context: it sees, quotes and orders exactly as a guest does, and is offered to finish the registration; never an error.
  */
 export type AccountState =
-  | { readonly state: "anonymous"; readonly account: null }
-  | { readonly state: "enrollment"; readonly account: null }
-  | { readonly state: "authenticated"; readonly account: CustomerAccount };
+  | { readonly account: null; readonly state: "anonymous" }
+  | { readonly account: null; readonly state: "enrollment" }
+  | { readonly account: CustomerAccount; readonly state: "authenticated" };
 
 export const readAccountState = async (
   origin: string,
@@ -207,37 +237,31 @@ export const readAccountState = async (
     options,
   );
   if (response.status === 401) {
-    return { state: "anonymous", account: null };
+    return { account: null, state: "anonymous" };
   }
   if (response.status === 403) {
-    return { state: "enrollment", account: null };
+    return { account: null, state: "enrollment" };
   }
   if (!response.ok) {
     throw new Error("Customer account unavailable");
   }
-  const value = (await response.json()) as { state?: string; account?: CustomerAccount };
-  if (value.state === "anonymous") {
-    return { state: "anonymous", account: null };
-  }
-  if (
-    value.state !== "authenticated" ||
-    !value.account?.email ||
-    !value.account.name ||
-    !value.account.id ||
-    !value.account.partyId ||
-    !value.account.tenantId
-  ) {
+  const parsed = decodeAccount(await response.json());
+  if (Option.isNone(parsed)) {
     throw new Error("Customer account response is malformed");
   }
+  const { value } = parsed;
+  if (value.state === "anonymous") {
+    return { account: null, state: "anonymous" };
+  }
   return {
-    state: "authenticated",
     account: {
+      email: value.account.email,
       id: value.account.id,
+      name: value.account.name,
       partyId: value.account.partyId,
       tenantId: value.account.tenantId,
-      email: value.account.email,
-      name: value.account.name,
     },
+    state: "authenticated",
   };
 };
 
@@ -246,33 +270,36 @@ export const readAccount = async (
   origin: string,
   cookie: string | null,
   options: PortalRequestOptions = {},
-): Promise<CustomerAccount | null> => (await readAccountState(origin, cookie, options)).account;
+): Promise<CustomerAccount | null> => {
+  const current = await readAccountState(origin, cookie, options);
+  return current.account;
+};
 
 /** The current server request's own origin and cookie, as the portal routes are called with them. */
-export const requestPortal = async (): Promise<{ origin: string; cookie: string | null }> => {
+export const requestPortal = async (): Promise<{ cookie: string | null; origin: string }> => {
   const requestHeaders = await headers();
   const host = requestHeaders.get("host");
-  if (!host) {
+  if (host === null || host === "") {
     throw new Error("Storefront request host is missing");
   }
   const protocol =
     host.startsWith("localhost:") || host.startsWith("127.0.0.1:") ? "http" : "https";
-  return { origin: `${protocol}://${host}`, cookie: requestHeaders.get("cookie") };
+  return { cookie: requestHeaders.get("cookie"), origin: `${protocol}://${host}` };
 };
 
 /** The fresh owner admission of the current server request, or null for a guest. */
 export const readRequestAccount = async (
   options: PortalRequestOptions = {},
 ): Promise<CustomerAccount | null> => {
-  const { origin, cookie } = await requestPortal();
-  return readAccount(origin, cookie, options);
+  const { cookie, origin } = await requestPortal();
+  return await readAccount(origin, cookie, options);
 };
 
 /** Server pages require a fresh owner admission. No browser-storage or email-based identity fallback. */
 export const requireCustomerAccount = async (
   options: PortalRequestOptions = {},
 ): Promise<CustomerAccount> => {
-  const { origin, cookie } = await requestPortal();
+  const { cookie, origin } = await requestPortal();
   const current = await readAccountState(origin, cookie, options);
   // Signed in with an unfinished registration: the shop offers to finish it rather than a second sign-in.
   if (current.state === "enrollment") {
