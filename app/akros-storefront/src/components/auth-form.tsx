@@ -52,10 +52,10 @@ const submitAccount = async (
     method: "POST",
   });
   const decoded = Schema.decodeUnknownResult(accountResponseSchema)(await response.json());
-  if (Result.isFailure(decoded)) {
-    throw decoded.failure;
-  }
-  return { ...decoded.success, ok: response.ok };
+  const result: typeof accountResponseSchema.Type = Result.isSuccess(decoded)
+    ? decoded.success
+    : {};
+  return { ...result, ok: response.ok };
 };
 
 export const LoginForm = () => {
