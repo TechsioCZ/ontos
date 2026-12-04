@@ -82,12 +82,13 @@ export const isCommandDocument = (file: string): boolean =>
   file === 'app/README.md' || file.startsWith('app/docs/') || file.startsWith('docs/runbooks/');
 
 /**
- * Deployment descriptors, shell scripts, workflows and hooks: their commands and comments name `scripts/` paths
- * relative to `app/`, and a comment kept naming two provisioning scripts long after they were deleted.
+ * Deployment descriptors, the root manifest, shell scripts, workflows and hooks: their commands and comments name
+ * `scripts/` paths relative to `app/`, and a comment kept naming two provisioning scripts long after they were deleted.
  */
 export const isOperationalFile = (file: string): boolean =>
   /^app\/[^/]+\.ya?ml$/u.test(file) ||
-  /^app\/scripts\/.+\.sh$/u.test(file) ||
+  file === 'app/package.json' ||
+  file.endsWith('.sh') ||
   /^\.github\/workflows\/[^/]+\.ya?ml$/u.test(file) ||
   file === 'lefthook.yml';
 
@@ -144,11 +145,13 @@ const PNPM_VALUE_OPTIONS = new Set([...PNPM_FILTER_OPTIONS, '--dir', '--workspac
 const SCRIPT_NAME = /^[a-z][\w:.-]*$/u;
 const PNPM_INVOCATION = /(?:^|[\s;&|(])pnpm\s+(?<rest>[^;&|)]*)/gu;
 const SCRIPT_PATH =
-  /(?:^|[\s"'(=`])(?:\.\/|app\/)?(?<path>scripts\/[\w./-]+\.(?:mts|cts|ts|tsx|mjs|cjs|js|jsx|sh|json))(?=$|[\s"'):;,`])/gu;
+  /(?:^|[\s"'(=`<>])(?:\.\/|app\/)?(?<path>scripts\/[\w./-]+\.(?:[cm]?[jt]s|[jt]sx|sh|json|sql))(?=$|[\s"'):;,`])/gu;
+
+const unquoted = (word: string) => word.replace(/^(?<quote>["'])(?<value>.*)\k<quote>$/u, '$<value>');
 
 /**
  * The package script a `pnpm [options] [run] <script>` invocation names, with the package selectors of its filter
- * options, or nothing for a pnpm built-in.
+ * options (`--filter x`, `--filter=x`, quoted or not), or nothing for a pnpm built-in.
  */
 const pnpmScript = (rest: string): { readonly filters: readonly string[]; readonly script: string } | undefined => {
   const words = rest.trim().split(/\s+/u);
@@ -156,11 +159,12 @@ const pnpmScript = (rest: string): { readonly filters: readonly string[]; readon
   let index = 0;
   const nextCommandWord = () => {
     while (words[index]?.startsWith('-') === true) {
-      const option = words[index] ?? '';
+      const [option = '', attached] = (words[index] ?? '').split('=', 2);
+      const value = attached ?? words[index + 1] ?? '';
       if (PNPM_FILTER_OPTIONS.has(option)) {
-        filters.push(words[index + 1] ?? '');
+        filters.push(unquoted(value));
       }
-      index += PNPM_VALUE_OPTIONS.has(option) ? 2 : 1;
+      index += attached === undefined && PNPM_VALUE_OPTIONS.has(option) ? 2 : 1;
     }
     const word = words[index];
     index += 1;
@@ -173,19 +177,33 @@ const pnpmScript = (rest: string): { readonly filters: readonly string[]; readon
     : undefined;
 };
 
-const PACKAGE_NAME = /^(?:@[\w.-]+\/)?[\w.-]+$/u;
+/** A literal package name: no glob, path, dependency (`...`, `^`), changed-since or exclusion syntax. */
+const PACKAGE_NAME = /^(?:@[\w-]+\/)?[\w-]+(?:\.[\w-]+)*$/u;
+
+/**
+ * The scripts of the one package a literal filter selects, as pnpm resolves it: the package of that name, else the only
+ * scoped package of that unscoped name. Nothing when no package or several match.
+ */
+const filteredPackageScripts = (filter: string, scripts: WorkspaceScripts): ReadonlySet<string> | undefined => {
+  const exact = scripts.byPackage.get(filter);
+  if (exact !== undefined || filter.startsWith('@')) {
+    return exact;
+  }
+  const scoped = [...scripts.byPackage].filter(([name]) => name.startsWith('@') && name.endsWith(`/${filter}`));
+  return scoped.length === 1 ? scoped[0]?.[1] : undefined;
+};
 
 /**
  * Whether the packages an invocation runs in declare its script. Filters that each name one package are held to those
- * packages' scripts, so a misspelt package fails; a pattern, a path selector or no filter is held to any workspace
- * package's.
+ * packages' scripts, so a misspelt package fails; a pattern, a path or dependency selector or no filter is held to any
+ * workspace package's.
  */
 const declaresScript = (
   { filters, script }: { readonly filters: readonly string[]; readonly script: string },
   scripts: WorkspaceScripts,
 ): boolean =>
   filters.length > 0 && filters.every((filter) => PACKAGE_NAME.test(filter))
-    ? filters.some((filter) => scripts.byPackage.get(filter)?.has(script) === true)
+    ? filters.some((filter) => filteredPackageScripts(filter, scripts)?.has(script) === true)
     : scripts.any.has(script);
 
 const FENCE = /^\s*(?:```|~~~)/u;
@@ -269,15 +287,15 @@ export const brokenLinks = (
     isTracked(path.posix.normalize(path.posix.join(path.posix.dirname(file), target))) ? [] : [`${file} -> ${target}`],
   );
 
-/** Every `scripts/` path in a text that names no tracked file under `app/`. */
+/** Every `scripts/` path in a text that names no tracked file under `app/`; a directory is not a script. */
 export const missingScriptPaths = (
   file: string,
   text: string,
-  isTracked: (repositoryPath: string) => boolean,
+  isTrackedFile: (repositoryPath: string) => boolean,
 ): readonly string[] =>
   [...text.matchAll(SCRIPT_PATH)].flatMap(({ groups }) => {
     const scriptPath = groups?.['path'] ?? '';
-    return isTracked(`app/${scriptPath}`) ? [] : [`${file} -> ${scriptPath}`];
+    return isTrackedFile(`app/${scriptPath}`) ? [] : [`${file} -> ${scriptPath}`];
   });
 
 /** Every `scripts/` path and `pnpm <script>` in one document's code that names nothing tracked or declared. */
@@ -285,10 +303,10 @@ export const missingCommands = (
   file: string,
   source: string,
   scripts: WorkspaceScripts,
-  isTracked: (repositoryPath: string) => boolean,
+  isTrackedFile: (repositoryPath: string) => boolean,
 ): readonly string[] =>
   splitMarkdown(source).code.flatMap((snippet) => [
-    ...missingScriptPaths(file, snippet, isTracked),
+    ...missingScriptPaths(file, snippet, isTrackedFile),
     ...[...snippet.matchAll(PNPM_INVOCATION)].flatMap(({ groups }) => {
       const invocation = pnpmScript(groups?.['rest'] ?? '');
       return invocation === undefined || declaresScript(invocation, scripts)
@@ -309,10 +327,14 @@ export const documentationReferenceFailures = (input: {
   readonly trackedFiles: readonly string[];
 }): readonly string[] => {
   const isTracked = trackedPaths(input.trackedFiles);
+  const files = new Set(input.trackedFiles);
+  const isTrackedFile = (repositoryPath: string) => files.has(repositoryPath);
   const scripts = workspaceScripts(input.manifests);
   return input.documents.flatMap(({ file, source }) => [
     ...(file.endsWith('.md') ? brokenLinks(file, source, isTracked) : []),
-    ...(isCommandDocument(file) ? missingCommands(file, source, scripts, isTracked) : []),
-    ...(isOperationalFile(file) ? source.split('\n').flatMap((line) => missingScriptPaths(file, line, isTracked)) : []),
+    ...(isCommandDocument(file) ? missingCommands(file, source, scripts, isTrackedFile) : []),
+    ...(isOperationalFile(file)
+      ? source.split('\n').flatMap((line) => missingScriptPaths(file, line, isTrackedFile))
+      : []),
   ]);
 };

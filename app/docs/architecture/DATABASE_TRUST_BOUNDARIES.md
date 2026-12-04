@@ -128,20 +128,22 @@ Rollback is in place and forward-only. It is one rollback release applied to the
    Core before Contacts and Party, so it must first finish the Core inverse migrations, then Contacts,
    then Party, and verify that no surviving policy references a pilot-specific `trust` object. Only
    then may this step retire pilot-specific objects and grants and run
-   `GRANT TEMPORARY ON DATABASE <db> TO PUBLIC;`. Preserve schema `trust` and every routine still
-   used by another owner: `TRUST_ROUTINES` also lists routines that non-Party code calls directly
-   (mandate execution through `trust.lock_access_scope_fence`,
-   registered-workload authorization through `trust.registered_workload_delivery_is_active`, the
-   source-execution fence and source-effect routines), and the plpgsql bodies of Assortment, Symmy
-   Integration and Commerce Customer Context migrations call `trust` routines, including
-   `trust.scope_mac`. Neither a policy count nor `pg_depend` detects these. After removing remaining dependencies, retire the pilot roles
+   `GRANT TEMPORARY ON DATABASE <db> TO PUBLIC;`. Preserve schema `trust` and everything another
+   owner still uses. Do not work from a list: before retiring any `trust` object, search every
+   owner's migrations (function and trigger bodies included) and `packages/core-runtime/src` for
+   it, and keep whatever a retained routine itself reads. Neither a policy count nor `pg_depend`
+   detects these. Today that is at least mandate execution (`trust.lock_access_scope_fence`),
+   registered-workload authorization, the source-execution fence, gate and source-effect routines
+   that Core, Assortment and Symmy Integration call, and `trust.scope_mac` with the
+   `trust.scope_sealing_keys` row it reads, which Commerce Customer Context calls.
+   After removing remaining dependencies, retire the pilot roles
    idempotently as admin. Run the rollback release's verifiers and grant audit only after retirement;
    they must expect the retained `trust` schema and its non-Party routines and assert only that the
    retired objects are absent, because the pre-pilot verifiers reject that schema. Never
    retire `trust` objects before owner `ALTER POLICY` migrations: cascading would delete those
    policies and the later alters would fail with SQLSTATE 42704.
 
-Rehearse the complete Core → Contacts → Party → retirement → verification sequence on an isolated disposable PostgreSQL cluster, including policy counts before and after retirement, then rehearse a mandate and a registered-workload call. Login roles are cluster-global, so a disposable database on a cluster shared with other lane tests is not enough. Party recovers when the migrator finishes.
+Rehearse the complete Core → Contacts → Party → retirement → verification sequence on an isolated disposable PostgreSQL cluster, including policy counts before and after retirement, then rehearse a mandate, a registered-workload call, a source-gated Symmy write and a Commerce membership decision. Login roles are cluster-global, so a disposable database on a cluster shared with other lane tests is not enough. Party recovers when the migrator finishes.
 
 ## Explicit limits
 

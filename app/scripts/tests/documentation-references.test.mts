@@ -86,6 +86,15 @@ it('parses angle-bracketed and parenthesized link destinations and ignores fragm
   ]);
 });
 
+const filterScripts = workspaceScripts([
+  { scripts: { 'db:migrate': 'x' } },
+  { name: '@app/x', scripts: { 'ops:route': 'x' } },
+  { name: '@app/y', scripts: { 'db:migrate': 'x' } },
+  { name: '@other/y', scripts: {} },
+]);
+const WRONG_PACKAGE = 'docs/runbooks/x.md -> pnpm --filter @app/x db:migrate';
+const isPresentScript = (repositoryPath: string) => repositoryPath === 'app/scripts/present.mts';
+
 it('reports a missing script path and an undeclared pnpm script, and holds --filter to the package it names', () => {
   expect(
     missingCommands(
@@ -98,34 +107,72 @@ it('reports a missing script path and an undeclared pnpm script, and holds --fil
         'pnpm install --frozen-lockfile && pnpm exec oxfmt x && pnpm <script>',
         '```',
       ].join('\n'),
-      workspaceScripts([{ scripts: { 'db:migrate': 'x' } }, { name: '@app/x', scripts: { 'ops:route': 'x' } }]),
-      trackedPaths(['app/scripts/present.mts']),
+      filterScripts,
+      isPresentScript,
     ),
   ).toEqual([
     'docs/runbooks/x.md -> scripts/absent-tool.mts',
     'docs/runbooks/x.md -> scripts/also-absent.mjs',
     'docs/runbooks/x.md -> pnpm db:nope',
-    'docs/runbooks/x.md -> pnpm --filter @app/x db:migrate',
+    WRONG_PACKAGE,
     'docs/runbooks/x.md -> pnpm --filter @app/unknown db:migrate',
   ]);
 });
 
-const operationalFailures = (file: string) =>
+it('reads a filter attached with =, quoted, unscoped or with dependency markers the way pnpm selects packages', () => {
+  expect(
+    missingCommands(
+      'docs/runbooks/x.md',
+      [
+        '`pnpm --filter=@app/x db:migrate` `pnpm --filter "@app/x" db:migrate` `pnpm -F=x db:migrate`',
+        '`pnpm --filter x ops:route` `pnpm --filter @app/x... db:migrate` `pnpm --filter ...^@app/x db:migrate`',
+        '`pnpm --filter y db:migrate` `pnpm --filter=@app/y db:migrate`',
+      ].join('\n'),
+      filterScripts,
+      isPresentScript,
+    ),
+  ).toEqual([
+    WRONG_PACKAGE,
+    WRONG_PACKAGE,
+    'docs/runbooks/x.md -> pnpm --filter x db:migrate',
+    // Two scoped packages are named y, so the unscoped filter selects neither.
+    'docs/runbooks/x.md -> pnpm --filter y db:migrate',
+  ]);
+});
+
+const operationalFailures = (
+  file: string,
+  source = '# Derived by `scripts/ops/retired.mts`.\nrun: node scripts/present.mts\n',
+) =>
   documentationReferenceFailures({
-    documents: [{ file, source: '# Derived by `scripts/ops/retired.mts`.\nrun: node scripts/present.mts\n' }],
+    documents: [{ file, source }],
     manifests: [],
-    trackedFiles: ['app/scripts/present.mts'],
+    trackedFiles: ['app/scripts/present.mts', 'app/scripts/directory.mts/README.md'],
   });
 
-it('reports a script path a deployment descriptor, shell script, workflow or hook names but nobody tracks', () => {
+it('reports a script path a deployment descriptor, manifest, shell script, workflow or hook names but nobody tracks', () => {
   for (const file of [
     'app/zerops-import.yaml',
-    'app/scripts/run.sh',
+    'app/package.json',
     'app/scripts/ci/prepare.sh',
+    'app/apps/shell/tests/support/smoke.sh',
     '.github/workflows/gates.yml',
     'lefthook.yml',
   ]) {
     expect(operationalFailures(file)).toEqual([`${file} -> scripts/ops/retired.mts`]);
   }
   expect(operationalFailures('app/verticals/privacy/zerops.yaml')).toEqual([]);
+});
+
+it('reads SQL scripts and redirections, and does not take a directory for a script', () => {
+  expect(
+    operationalFailures(
+      'app/scripts/ci/export.sh',
+      'psql <scripts/ci/acl.sql >scripts/ci/out.json\nnode scripts/directory.mts\nnode scripts/present.mts\n',
+    ),
+  ).toEqual([
+    'app/scripts/ci/export.sh -> scripts/ci/acl.sql',
+    'app/scripts/ci/export.sh -> scripts/ci/out.json',
+    'app/scripts/ci/export.sh -> scripts/directory.mts',
+  ]);
 });

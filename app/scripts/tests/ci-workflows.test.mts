@@ -713,6 +713,16 @@ it('classifies documentation before installation and schedules full regression w
   // WorkflowStepSchema omits uses-only metadata, but preserves the controlling if condition.
   expect(selection?.if).toBe("steps.changes.outputs.mode != 'docs' && steps.changes.outputs.mode != 'proven'");
   expect(selection?.env?.['BOOTSTRAP_MODE']).toBe(expression('steps.changes.outputs.mode'));
+  // Root documentation selects no gate, so the plan job itself checks references in docs mode, before selection.
+  const node = steps.findIndex(
+    ({ name }) => name === 'Select the preinstalled Node runtime for dependency-free planning',
+  );
+  const references = steps.findIndex(({ run }) => run === 'bash app/scripts/ci/check-documentation-references.sh');
+  expect(steps[node]?.if).toBe("steps.changes.outputs.mode != 'proven'");
+  expect(steps[references]?.if).toBe("steps.changes.outputs.mode != 'proven'");
+  expect(classify).toBeLessThan(node);
+  expect(node).toBeLessThan(references);
+  expect(references).toBeLessThan(steps.findIndex(({ id }) => id === 'selection'));
   // The planner selects from the changed paths on every run. A repository variable that has never
   // existed must not decide whether the selection applies: that silently planned the full matrix.
   const source = readFileSync(GATES_WORKFLOW_URL, 'utf-8');
