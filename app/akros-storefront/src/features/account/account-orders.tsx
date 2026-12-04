@@ -24,15 +24,44 @@ const orderMonth = (order: CustomerOrder) => {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
 };
 
-const OrderActions = ({ cs, order }: { cs: Dictionary; order: CustomerOrder }) => (
-  <div className="sf-order-actions">
-    <ReorderAction lineCount={order.lines.length} orderId={order.id} orderNumber={order.number} />
-    <StoreLink className={linkClass} href={orderHref(order)}>
-      {cs.account.orders.open}
-      <span className="sr-only"> {cs.account.orders.openOrder(order.number)}</span>
-    </StoreLink>
-  </div>
+type OrderCellProps = Parameters<Exclude<ColumnDef<CustomerOrder>["cell"], string | undefined>>[0];
+
+const OrderNumberCell = ({ row: { original: order } }: OrderCellProps) => (
+  <StoreLink className={linkClass} href={orderHref(order)}>
+    {order.number}
+  </StoreLink>
 );
+
+const OrderDateCell = ({ row: { original: order } }: OrderCellProps) => {
+  const locale = useMarket()?.formatLocale ?? "cs-CZ";
+  return new Date(order.createdAt).toLocaleDateString(locale);
+};
+
+const OrderItemsCell = ({ row: { original: order } }: OrderCellProps) => (
+  <span className="tabular-nums">{order.lines.length}</span>
+);
+
+const OrderTotalCell = ({ row: { original: order } }: OrderCellProps) => (
+  <strong className="whitespace-nowrap tabular-nums">
+    {formatPrice(order.totalMinor, orderMoney(order))}
+  </strong>
+);
+
+const OrderStatusCell = ({ row: { original: order } }: OrderCellProps) =>
+  useDictionary().account.orderStatus[order.status];
+
+const OrderActionsCell = ({ row: { original: order } }: OrderCellProps) => {
+  const text = useDictionary().account.orders;
+  return (
+    <div className="sf-order-actions">
+      <ReorderAction lineCount={order.lines.length} orderId={order.id} orderNumber={order.number} />
+      <StoreLink className={linkClass} href={orderHref(order)}>
+        {text.open}
+        <span className="sr-only"> {text.openOrder(order.number)}</span>
+      </StoreLink>
+    </div>
+  );
+};
 
 const orderMonths = (orders: CustomerOrder[], locale: string) => {
   const monthLabel = new Intl.DateTimeFormat(locale, { month: "long", year: "numeric" });
@@ -46,53 +75,25 @@ const orderMonths = (orders: CustomerOrder[], locale: string) => {
     });
 };
 
-const orderColumns = (cs: Dictionary, locale: string): ColumnDef<CustomerOrder>[] => {
-  const text = cs.account.orders;
-  return [
-    {
-      accessorKey: "number",
-      cell: ({ row }) => (
-        <StoreLink className={linkClass} href={orderHref(row.original)}>
-          {row.original.number}
-        </StoreLink>
-      ),
-      header: text.number,
-    },
-    {
-      accessorKey: "createdAt",
-      cell: ({ row }) => new Date(row.original.createdAt).toLocaleDateString(locale),
-      header: text.date,
-    },
-    {
-      accessorFn: (order) => order.lines.length,
-      cell: ({ row }) => <span className="tabular-nums">{row.original.lines.length}</span>,
-      header: text.items,
-      id: "items",
-      meta: { align: "end" },
-    },
-    {
-      accessorKey: "totalMinor",
-      cell: ({ row }) => (
-        <strong className="whitespace-nowrap tabular-nums">
-          {formatPrice(row.original.totalMinor, orderMoney(row.original))}
-        </strong>
-      ),
-      header: text.total,
-      meta: { align: "end" },
-    },
-    {
-      accessorKey: "status",
-      cell: ({ row }) => cs.account.orderStatus[row.original.status],
-      header: text.state,
-    },
-    {
-      cell: ({ row }) => <OrderActions cs={cs} order={row.original} />,
-      enableSorting: false,
-      header: text.actions,
-      id: "actions",
-    },
-  ];
-};
+const orderColumns = (text: Dictionary["account"]["orders"]): ColumnDef<CustomerOrder>[] => [
+  { accessorKey: "number", cell: OrderNumberCell, header: text.number },
+  { accessorKey: "createdAt", cell: OrderDateCell, header: text.date },
+  {
+    accessorFn: (order) => order.lines.length,
+    cell: OrderItemsCell,
+    header: text.items,
+    id: "items",
+    meta: { align: "end" },
+  },
+  {
+    accessorKey: "totalMinor",
+    cell: OrderTotalCell,
+    header: text.total,
+    meta: { align: "end" },
+  },
+  { accessorKey: "status", cell: OrderStatusCell, header: text.state },
+  { cell: OrderActionsCell, enableSorting: false, header: text.actions, id: "actions" },
+];
 
 export const AccountOrders = ({
   offset = 0,
@@ -111,7 +112,7 @@ export const AccountOrders = ({
   const [month, setMonth] = useState("all");
   const formatDate = (order: CustomerOrder) => new Date(order.createdAt).toLocaleDateString(locale);
   const months = orderMonths(orders, locale);
-  const columns = orderColumns(cs, locale);
+  const columns = orderColumns(text);
   const visible = orders.filter(
     (order) =>
       order.number.toLowerCase().includes(query.trim().toLowerCase()) &&
