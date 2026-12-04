@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { useEffect } from "react";
+import { useLayoutEffect } from "react";
 import { settleBrowser } from "../support/browser";
 import { cleanup, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -21,7 +21,8 @@ const Probe = ({ onAccountReady }: { onAccountReady?: (email: string) => void })
     storageError,
     updateDraft,
   } = useCheckout();
-  useEffect(() => {
+  // Record every committed ready email before DOM-based waits can resolve.
+  useLayoutEffect(() => {
     if (accountReady) {
       onAccountReady?.(draft.email);
     }
