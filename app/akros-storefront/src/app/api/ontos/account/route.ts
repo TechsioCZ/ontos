@@ -218,7 +218,13 @@ export const GET = async (request: Request) => {
   }
 };
 
-const accountWrite = (data: Schema.JsonObject, t: Dictionary) => {
+interface AccountWrite {
+  body: Schema.JsonObject;
+  idempotencyKey?: string;
+  path: string;
+}
+
+const accountWrite = (data: Schema.JsonObject, t: Dictionary): AccountWrite => {
   if (data.operation === "register") {
     const body = registrationInput(data, t);
     if (
