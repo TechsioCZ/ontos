@@ -7,18 +7,18 @@ import { StorefrontWideShell } from "@/components/storefront-shell";
 import { contentLocale } from "@/content/locale";
 import { faqCopy } from "@/content/editorial";
 
-export async function generateMetadata(): Promise<Metadata> {
+export const generateMetadata = async (): Promise<Metadata> => {
   const locale = await contentLocale();
   return { title: faqCopy[locale](getBrand().contact.inquiryEmail).chrome.pageTitle };
-}
+};
 
-export default async function FaqPage() {
+const FaqPage = async () => {
   const faq = faqCopy[await contentLocale()](getBrand().contact.inquiryEmail);
   return (
     <StorefrontWideShell fullBleed>
       <article className="sf-faq-page">
         <FaqExplorer faq={faq} />
-        <section className="sf-faq-contact" aria-labelledby="faq-contact-title">
+        <section aria-labelledby="faq-contact-title" className="sf-faq-contact">
           <h2 id="faq-contact-title">{faq.chrome.contactHeading}</h2>
           <p>{faq.chrome.contactText}</p>
           <ContactForm compact />
@@ -26,4 +26,6 @@ export default async function FaqPage() {
       </article>
     </StorefrontWideShell>
   );
-}
+};
+
+export default FaqPage;

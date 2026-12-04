@@ -5,11 +5,12 @@ import { shippingCopy } from "@/content/pages";
 import { readCheckoutOptions } from "@/ontos/checkout-options";
 import { formatPrice } from "@/lib/format";
 import { getMoney } from "@/ontos/active-market";
+
 export const dynamic = "force-dynamic";
-export async function generateMetadata(): Promise<Metadata> {
-  return { title: shippingCopy[await contentLocale()].metadataTitle };
-}
-export default async function ShippingPage() {
+export const generateMetadata = async (): Promise<Metadata> => ({
+  title: shippingCopy[await contentLocale()].metadataTitle,
+});
+const ShippingPage = async () => {
   const [locale, options, money] = await Promise.all([
     contentLocale(),
     readCheckoutOptions(),
@@ -44,4 +45,6 @@ export default async function ShippingPage() {
       </article>
     </StorefrontWideShell>
   );
-}
+};
+
+export default ShippingPage;
