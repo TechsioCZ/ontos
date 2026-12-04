@@ -236,7 +236,8 @@ it.each(["cancelled", "deadline"] satisfies Parameters<Operation["abort"]>[0][])
       operation.abort(kind);
     };
     await Promise.all([
-      expect(pending).rejects.toMatchObject({ _tag: "OperationError", kind }),
+      expect(pending).rejects.toBeInstanceOf(OperationError),
+      expect(pending).rejects.toMatchObject({ kind }),
       abortStarted(),
     ]);
     expect(paths).toHaveLength(1);
