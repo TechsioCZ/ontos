@@ -52,6 +52,7 @@ const StageAccountSchema = Schema.Struct({
 export const STAGE_DECLARED_WORKLOAD_KEYS: ReadonlySet<string> = new Set([
   'commerce.storefront-client',
   'commerce.storefront.guest-discovery',
+  'commerce.search.discovery-projection',
   'commerce.search.product-title-projection',
   'core.identity-provider',
   'core.media.ingest',
@@ -67,6 +68,7 @@ export const STAGE_DECLARED_WORKLOAD_KEYS: ReadonlySet<string> = new Set([
   'commerce.catalog.symmy-variant-gtin-recovery',
   'commerce.catalog.symmy-variant-localized-facts',
   'commerce.catalog.symmy-variant-localized-facts-recovery',
+  'commerce.assortment.discovery-build-facts',
   'commerce.assortment.symmy-fixture-currentness',
   'commerce.inventory.source-write',
   'commerce.inventory.source-read',

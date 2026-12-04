@@ -35,7 +35,10 @@ const PageProductRefsSchema = Schema.Array(GuestCoverageProductRefSchema).check(
   uniqueProducts,
 );
 
-/** Owner stamps are opaque to every consumer: they are compared for equality, never parsed. */
+/**
+ * Owner stamps are compared for equality. Only the Catalog basis stamp is parsed, with
+ * `parseCatalogSearchBasisStamp`, and only at Assortment's Catalog adapter.
+ */
 const postgresText = Schema.makeFilter(
   (value: string) =>
     (!value.includes('\u0000') && value.isWellFormed()) || 'Coverage text must be well-formed Unicode without NUL',

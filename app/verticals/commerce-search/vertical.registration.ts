@@ -6,6 +6,9 @@ import { commerceSearchManifest } from './vertical.manifest.ts';
 // <generated-module-registration-imports>
 import { rebuildProductTitleProjectionAction } from './src/actions/rebuild-product-title-projection.action.ts';
 import { rebuildProductTitleProjectionWorkerWorker } from './src/workers/rebuild-product-title-projection-worker.worker.ts';
+import { saveSearchConfigurationDraftAction } from './src/actions/save-search-configuration-draft.action.ts';
+import { saveSearchLexiconDraftAction } from './src/actions/save-search-lexicon-draft.action.ts';
+import { saveSearchMerchandisingDraftAction } from './src/actions/save-search-merchandising-draft.action.ts';
 import { storefrontProductSearchRead } from './src/api/storefront-product-search.read.ts';
 import { storefrontSearchRead } from './src/api/storefront-search.read.ts';
 // </generated-module-registration-imports>
@@ -14,6 +17,9 @@ export const commerceSearchRegistration = defineVerticalRuntimeRegistration({
   actions: [
     // <generated-module-registration-actions>
     rebuildProductTitleProjectionAction,
+    saveSearchConfigurationDraftAction,
+    saveSearchLexiconDraftAction,
+    saveSearchMerchandisingDraftAction,
     // </generated-module-registration-actions>
   ],
   entrypoints: {

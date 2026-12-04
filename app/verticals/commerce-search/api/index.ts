@@ -41,6 +41,9 @@ import {
 // </generated-governed-http-handler-support-imports>
 // <generated-governed-http-handler-imports>
 import { rebuildProductTitleProjectionActionApiLive } from './rebuild-product-title-projection-action-server.ts';
+import { saveSearchConfigurationDraftActionApiLive } from './save-search-configuration-draft-action-server.ts';
+import { saveSearchLexiconDraftActionApiLive } from './save-search-lexicon-draft-action-server.ts';
+import { saveSearchMerchandisingDraftActionApiLive } from './save-search-merchandising-draft-action-server.ts';
 import { storefrontProductSearchReadApiLive } from './storefront-product-search-read-server.ts';
 import { storefrontSearchReadApiLive } from './storefront-search-read-server.ts';
 // </generated-governed-http-handler-imports>
@@ -100,6 +103,9 @@ const governedActionRuntimeLive = makeActionRuntimeLive(ultramodernDeliveryUnit,
 export const governedReadApiHandlersLive = Layer.mergeAll(
   // <generated-governed-http-handler-layers>
   rebuildProductTitleProjectionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  saveSearchConfigurationDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  saveSearchLexiconDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  saveSearchMerchandisingDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   storefrontProductSearchReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   storefrontSearchReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   // </generated-governed-http-handler-layers>

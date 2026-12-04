@@ -46,6 +46,7 @@ export const REVIEWED_REGISTERED_WORKLOAD_CALLERS: ReadonlyMap<string, readonly 
   string,
   readonly [string, ...string[]]
 >([
+  ['commerce.assortment.discovery-build-facts', ['assortment']],
   ['commerce.assortment.symmy-fixture-currentness', ['assortment']],
   ['commerce.assortment.symmy-fixture-rule-import', [symmyIntegration]],
   ['commerce.catalog.symmy-product-import', [symmyIntegration]],
@@ -117,7 +118,9 @@ export const registeredWorkloadCallerIssues = (
 export const REVIEWED_REGISTERED_WORKLOAD_CALLS = {
   assortment: [
     '{"audience":"catalog","declarationKey":"commerce.catalog.assortment-product-classification-v1.read","entrypointKey":"commerce.catalog.api.assortment-product-classification-v1","jobKey":"integration.symmy.execute-symmy-job","legalEntityScope":"forbidden","schemaVersion":"1","sourceWorkloadKey":"commerce.assortment.symmy-fixture-rule-import","workloadKey":"commerce.assortment.symmy-fixture-currentness"}',
+    '{"audience":"catalog","declarationKey":"commerce.catalog.discovery-classifications.read","entrypointKey":"commerce.catalog.api.discovery-classifications","jobKey":"commerce.search.run-search-projection-work","legalEntityScope":"required","schemaVersion":"1","sourceWorkloadKey":"commerce.search.discovery-projection","workloadKey":"commerce.assortment.discovery-build-facts"}',
     '{"audience":"commerce-customer-context","declarationKey":"commerce.customer-context.customer-group.read","entrypointKey":"commerce.customer-context.api.customer-group-detail","jobKey":"integration.symmy.execute-symmy-job","legalEntityScope":"required","schemaVersion":"1","sourceWorkloadKey":"commerce.assortment.symmy-fixture-rule-import","workloadKey":"commerce.assortment.symmy-fixture-currentness"}',
+    '{"audience":"commerce-customer-context","declarationKey":"commerce.customer-context.guest-discovery-slice-basis.read","entrypointKey":"commerce.customer-context.api.guest-discovery-slice-basis","jobKey":"commerce.search.run-search-projection-work","legalEntityScope":"required","schemaVersion":"1","sourceWorkloadKey":"commerce.search.discovery-projection","workloadKey":"commerce.assortment.discovery-build-facts"}',
     '{"audience":"commerce-market-catalog","declarationKey":"commerce.market-catalog.assortment-fixture-market-association.read","entrypointKey":"commerce.market-catalog.api.assortment-fixture-market-association","jobKey":"integration.symmy.execute-symmy-job","legalEntityScope":"required","schemaVersion":"1","sourceWorkloadKey":"commerce.assortment.symmy-fixture-rule-import","workloadKey":"commerce.assortment.symmy-fixture-currentness"}',
     '{"audience":"storefront-registry","declarationKey":"commerce.storefront-registry.storefront-application.read-current","entrypointKey":"commerce.storefront-registry.api.current-storefront-application","jobKey":"integration.symmy.execute-symmy-job","legalEntityScope":"optional","schemaVersion":"1","sourceWorkloadKey":"commerce.assortment.symmy-fixture-rule-import","workloadKey":"commerce.assortment.symmy-fixture-currentness"}',
   ],

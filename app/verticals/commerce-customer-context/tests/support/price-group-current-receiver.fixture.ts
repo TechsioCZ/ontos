@@ -129,6 +129,8 @@ import {
   priceGroupTemporalProtocol,
   priceGroupDedicatedUrlMatches,
   openPriceGroupTemporalChannel,
+  priceGroupCatalogMutationFailureStages,
+  priceGroupCatalogMutationProblemCodes,
   priceGroupTemporalSocketEnvironment,
   priceGroupTemporalLines,
   CreatedCatalogResponseTypeSchema,
@@ -184,6 +186,7 @@ const CatalogResponseSchema = Schema.Union([
         'price_group_persistence_unavailable',
         'module_state_check_unavailable',
         'operation_context_unavailable',
+        ...priceGroupCatalogMutationProblemCodes,
       ]),
     ),
     stage: Schema.Literals([
@@ -199,6 +202,7 @@ const CatalogResponseSchema = Schema.Union([
       'CREATE_UNAVAILABLE',
       'CREATE_INTERNAL',
       'CREATE_DECODE',
+      ...priceGroupCatalogMutationFailureStages,
     ]),
     type: Schema.Literal('FAILED'),
     version: Schema.Literal(catalogProtocol),
@@ -1335,6 +1339,23 @@ const validateBootstrap = Effect.fn('PriceGroupTemporal.validateBootstrap')(func
   yield* checkFixedEnvironment(bootstrap);
 });
 
+const catalogResponseDecodeStage = 'CATALOG_RESPONSE_DECODE' as const;
+const CatalogChannelFailureStageSchema = Schema.Literals([
+  'CATALOG_EXITED',
+  'CATALOG_CHANNEL_ENDED',
+  catalogResponseDecodeStage,
+]);
+/** Name how the private Catalog channel ended; every unnamed end stays a channel end. */
+const catalogChannelFailureStage = (stage: string): typeof CatalogChannelFailureStageSchema.Type => {
+  if (stage === 'catalog-exited') {
+    return 'CATALOG_EXITED';
+  }
+  if (stage === 'private-response-decode') {
+    return catalogResponseDecodeStage;
+  }
+  return 'CATALOG_CHANNEL_ENDED';
+};
+
 export const runReceiver = Effect.fn('PriceGroupTemporal.runReceiver')(function* runPriceGroupCurrentReceiver(
   retailResolverLayerFor: RetailResolverLayerFor,
 ) {
@@ -1454,7 +1475,18 @@ export const runReceiver = Effect.fn('PriceGroupTemporal.runReceiver')(function*
       );
     } else {
       yield* requireCondition(!catalogStopped, 'catalog-alive');
-      const result = yield* catalog.invoke(command.type, command.requestId);
+      // Best-effort report of a lost Catalog child; the original error still ends this child.
+      const reportCatalogFailure = (stage: typeof CatalogChannelFailureStageSchema.Type) =>
+        sendParent({ stage, type: 'FAILED', version: priceGroupTemporalProtocol }).pipe(Effect.ignore);
+      const result = yield* catalog
+        .invoke(command.type, command.requestId)
+        .pipe(
+          Effect.tapError((error) =>
+            Schema.is(TemporalFixtureUnavailable)(error)
+              ? reportCatalogFailure(catalogChannelFailureStage(error.stage))
+              : Effect.void,
+          ),
+        );
       if (result.type === 'BOOTED' || result.type === 'STOPPED') {
         return yield* failure('catalog-mutation-order');
       }
@@ -1465,7 +1497,7 @@ export const runReceiver = Effect.fn('PriceGroupTemporal.runReceiver')(function*
       const businessResponse = yield* Schema.decodeUnknownEffect(Schema.toType(PriceGroupTemporalResponseSchema))({
         ...result,
         version: priceGroupTemporalProtocol,
-      });
+      }).pipe(Effect.tapError(() => reportCatalogFailure(catalogResponseDecodeStage)));
       yield* sendParent(businessResponse);
     }
   }

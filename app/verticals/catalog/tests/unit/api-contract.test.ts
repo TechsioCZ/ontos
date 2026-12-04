@@ -408,6 +408,7 @@ it('publishes only explicitly implemented atomic permissions with disjoint autho
     'commerce.catalog.create-product-category',
     'commerce.catalog.create-product-type',
     'commerce.catalog.create-product-unit',
+    'commerce.catalog.govern-discovery-authority',
     'commerce.catalog.move-product-category',
     'commerce.catalog.promote-package-definition',
     'commerce.catalog.reactivate-brand',
@@ -453,8 +454,25 @@ it('publishes only explicitly implemented atomic permissions with disjoint autho
       'commerce.catalog.read.catalog-search-currentness',
       'commerce.catalog.read.catalog-search-source',
       'commerce.catalog.read.discovery-classifications',
+      'commerce.catalog.read.govern-discovery-authority-recovery',
     ]),
   );
+  expect(catalogPublicOperationContracts['commerce.catalog.govern-discovery-authority']).toEqual({
+    accessKind: 'action',
+    authorityBundle: 'CATALOG_DEFINITION_MANAGER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.govern-discovery-authority',
+    scope: 'tenant',
+    version: '1',
+  });
+  expect(catalogPublicOperationContracts['commerce.catalog.api.govern-discovery-authority-recovery']).toEqual({
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.govern-discovery-authority-recovery',
+    scope: 'tenant',
+    version: '1',
+  });
   expect(catalogPublicOperationContracts['commerce.catalog.api.catalog-search-currentness']).toEqual({
     accessKind: 'read',
     authorityBundle: 'CATALOG_READER',

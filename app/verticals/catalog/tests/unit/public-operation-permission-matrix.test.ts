@@ -53,6 +53,7 @@ import { reviseProductTypeRecoveryRead } from '../../src/api/revise-product-type
 import { reviseProductUnitRecoveryRead } from '../../src/api/revise-product-unit-recovery.read.ts';
 import { reviseSetCompositionRecoveryRead } from '../../src/api/revise-set-composition-recovery.read.ts';
 import { retireBrandRecoveryRead } from '../../src/api/retire-brand-recovery.read.ts';
+import { governDiscoveryAuthorityRecoveryRead } from '../../src/api/govern-discovery-authority-recovery.read.ts';
 import { governProductAttributeApplicabilityRecoveryRead } from '../../src/api/govern-product-attribute-applicability-recovery.read.ts';
 import { governVariantAllowedValuesRecoveryRead } from '../../src/api/govern-variant-allowed-values-recovery.read.ts';
 import { governVariantAxesRecoveryRead } from '../../src/api/govern-variant-axes-recovery.read.ts';
@@ -188,6 +189,7 @@ const reads = [
   reviseProductUnitRecoveryRead,
   reviseSetCompositionRecoveryRead,
   retireBrandRecoveryRead,
+  governDiscoveryAuthorityRecoveryRead,
   governProductAttributeApplicabilityRecoveryRead,
   governVariantAllowedValuesRecoveryRead,
   governVariantAxesRecoveryRead,
@@ -380,6 +382,26 @@ it('keeps read, ordinary edit, shared-definition, and high-impact lifecycle auth
       scope: 'tenant',
     });
   }
+  expect(bundles.CATALOG_DEFINITION_MANAGER).toContain('commerce.catalog.govern-discovery-authority');
+  expect(bundles.PRODUCT_EDITOR).not.toContain('commerce.catalog.govern-discovery-authority');
+  expect(bundles.CATALOG_LIFECYCLE_MANAGER).not.toContain('commerce.catalog.govern-discovery-authority');
+  expect(catalogPublicOperationContracts['commerce.catalog.govern-discovery-authority']).toEqual({
+    accessKind: 'action',
+    authorityBundle: 'CATALOG_DEFINITION_MANAGER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.govern-discovery-authority',
+    scope: 'tenant',
+    version: '1',
+  });
+  expect(bundles.CATALOG_READER).toContain('commerce.catalog.read.govern-discovery-authority-recovery');
+  expect(catalogPublicOperationContracts['commerce.catalog.api.govern-discovery-authority-recovery']).toEqual({
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.govern-discovery-authority-recovery',
+    scope: 'tenant',
+    version: '1',
+  });
   expect(bundles.CATALOG_DEFINITION_MANAGER).toContain('commerce.catalog.activate-package-option');
   expect(bundles.CATALOG_DEFINITION_MANAGER).toContain('commerce.catalog.retire-package-option');
   for (const productAction of [

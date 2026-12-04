@@ -185,8 +185,10 @@ it.effect('accepts only the workloads a carrier declares, and refuses module-to-
     });
     for (const workloadKey of [
       buildFactsWorkloadKey,
+      'commerce.assortment.discovery-build-facts',
       'commerce.storefront-client',
       'commerce.storefront.guest-discovery',
+      'commerce.search.discovery-projection',
       'commerce.search.product-title-projection',
       'core.identity-provider',
       'payment.provider-notification-ingress',

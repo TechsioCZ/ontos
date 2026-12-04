@@ -26,6 +26,7 @@ import {
   sliceRunPages,
   sliceRuns,
 } from '../../src/database/schema.ts';
+import { CONFIGURATION_LANE_ROUTINE_SQL } from '../../src/configuration/lifecycle/lane-routines.ts';
 import { COMMERCE_SEARCH_ROUTINE_SQL } from '../../src/projection/run/routines.sql.ts';
 import { DiscoverySliceKeySchema } from '../../src/projection/slice/identity.ts';
 
@@ -263,16 +264,19 @@ describe('Commerce Search database contract', () => {
     const expectedRoutines = [
       'claim_runner_lease(uuid, uuid, text, integer)',
       'claim_slice_run(uuid, uuid, uuid, uuid, uuid, bigint, text, integer)',
+      'configuration_lane_inventory(uuid)',
       'finish_run(uuid, uuid, uuid, text, text)',
       'next_slice_version(uuid, uuid, uuid)',
+      'promote_configuration_lane(uuid, uuid, jsonb)',
       'promote_lane(uuid, uuid, uuid, jsonb)',
       'record_run_page(uuid, uuid, uuid, integer, jsonb, text, integer, text)',
+      'request_configuration_lane(uuid, uuid, uuid, text, jsonb)',
       'request_lane(uuid, uuid, uuid, uuid, text, jsonb)',
       'retire_slice(uuid, uuid, uuid)',
       'seal_lane(uuid, uuid, uuid, jsonb, uuid, text, text, text, text, timestamptz, timestamptz, text, text, bigint, jsonb)',
       'upsert_slice_plan(uuid, uuid, uuid, text, text, text, jsonb)',
     ].map((signature) => `GRANT EXECUTE ON FUNCTION commerce_search.commerce_search_${signature} TO ontos_runtime;`);
-    expect(routineGrants).toHaveLength(10);
+    expect(routineGrants).toHaveLength(13);
     expect(EffectArray.sort(routineGrants, Order.String)).toEqual(EffectArray.sort(expectedRoutines, Order.String));
     expect(
       EffectArray.sort(
@@ -298,6 +302,15 @@ describe('Commerce Search database contract', () => {
     expect(folder).toBeDefined();
     const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
     expect(withoutTerminalNewline(installed)).toBe(withoutTerminalNewline(COMMERCE_SEARCH_ROUTINE_SQL));
+  });
+
+  it('installs exactly the rendered Tenant-wide configuration lane routines', () => {
+    const folders = migrationFolders().filter((name) => name.endsWith('_configuration_lane_routines'));
+    expect(folders).toHaveLength(1);
+    const installed = readFileSync(new URL(`${folders[0]}/migration.sql`, migrationRoot), 'utf-8');
+    expect(installed).toBe(`${CONFIGURATION_LANE_ROUTINE_SQL}\n`);
+    const verifier = readFileSync(new URL('../../scripts/verify-db-schema.mts', import.meta.url), 'utf-8');
+    expect(verifier).toContain('[...Object.values(runRoutines), ...Object.values(configurationLaneRoutines)]');
   });
 
   it('makes every governed write replay-safe with unique (tenant_id, action_invocation_id)', () => {

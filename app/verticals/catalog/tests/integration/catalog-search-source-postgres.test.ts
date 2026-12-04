@@ -1,0 +1,1573 @@
+import { findPostgresFailure } from '@app/core-runtime';
+import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
+import type {
+  CatalogSearchBasis,
+  CatalogSearchCurrentnessResponse,
+  CatalogSearchProductRef,
+} from '@app/catalog-selection-contracts/catalog-search-basis';
+import type { CatalogSearchPublicClassification } from '@app/catalog-selection-contracts/catalog-search-facts';
+import type { CatalogSearchCode } from '@app/catalog-selection-contracts/catalog-search-member';
+import type {
+  CatalogSearchSourceRequest,
+  CatalogSearchSourceResponse,
+  CatalogSearchSourceRow,
+} from '@app/catalog-selection-contracts/catalog-search-source-contract';
+import type {
+  DiscoveryClassificationsRequest,
+  DiscoveryClassificationsResponse,
+} from '@app/catalog-selection-contracts/discovery-classifications-contract';
+import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
+import { PgClient } from '@effect/sql-pg';
+import { sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
+import { readMigrationFiles } from 'drizzle-orm/migrator';
+import { DateTime, Effect, Layer, Match, Option, Redacted, Ref, Schedule, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
+import { Reactivity } from 'effect/reactivity';
+import { Statement } from 'effect/sql';
+import { TestClock } from 'effect/testing';
+import { expect, it } from 'effect-rstest';
+
+import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
+import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
+import { makeTestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
+import type { TestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
+import { grantSharedRuntimeRole, legacySharedEntries } from '../../../../scripts/postgres/runtime-role-bootstrap.mts';
+
+import { assortmentProductClassificationV1SourceForScope } from '../../src/persistence/assortment-product-classification-v1.ts';
+import {
+  readCatalogSearchBasis,
+  readCatalogSearchCurrentness,
+} from '../../src/persistence/catalog-search-currentness.ts';
+import {
+  assembleCatalogSearchMembers,
+  catalogSearchMemberStatements,
+} from '../../src/persistence/catalog-search-member-facts.ts';
+import type { CatalogSearchMemberRows } from '../../src/persistence/catalog-search-member-facts.ts';
+import { readCatalogSearchSource } from '../../src/persistence/catalog-search-source-batch.ts';
+import { readCatalogSearchImpacts } from '../../src/persistence/catalog-search-source-impact.ts';
+import { discoveryClassificationsForScope } from '../../src/persistence/discovery-classifications.ts';
+import { CATALOG_DISCOVERY_FENCE_EPOCH_ZERO_INCARNATION } from '../../src/persistence/discovery-fence-sql.ts';
+import { localizedFactsReadsForScope } from '../../src/persistence/localized-facts-reads.ts';
+import { skuPersistenceForScope } from '../../src/persistence/sku-persistence.ts';
+import { recordedVariantCombinationKey } from '../../src/persistence/variant-axis-persistence.ts';
+
+// Runtime-role PostgreSQL proof of the Catalog build reader: every owner read runs on the scoped
+// executor of `ontos_runtime`; fixtures are written by the administrator of an isolated, schema-only
+// database (no migration data) that the fixture's own administrator finalizer drops after each test.
+
+const services = NodeChildProcessSpawner.layer.pipe(
+  Layer.provideMerge(NodeServices.layer),
+  Layer.provideMerge(NodeCrypto.layer),
+);
+const uuid = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
+const migrations = {
+  migrationsFolder: new URL('../../drizzle/', import.meta.url).pathname,
+  migrationsSchema: 'drizzle',
+  migrationsTable: '__drizzle_migrations_catalog',
+};
+const oneByOne = { concurrency: 1 } as const;
+const inOrder = { concurrency: 1, discard: true } as const;
+const heavy = 120_000;
+const locale = 'cs';
+const active = 'ACTIVE';
+const display = 'DISPLAY';
+const pastInstant = '2026-01-01T00:00:00Z';
+const variantType = 'commerce.catalog.variant';
+const categoryType = 'commerce.catalog.product-category';
+const packageType = 'commerce.catalog.package-definition';
+const epochIndex = 'catalog_search_source_impacts_epoch_idx';
+const queryPlan = 'QUERY PLAN';
+const firstImpact = '0';
+/** A future-effective edge strictly inside the millisecond after `edgeReadInstant`. */
+const subMillisecondEdge = '2099-01-01T00:00:00.000500Z';
+const edgeReadInstant = '2099-01-01T00:00:00.000Z';
+const afterEdgeInstant = '2099-01-01T00:00:00.001Z';
+
+type Client = PgClient.PgClient;
+type Runtime = TestDatabaseFromClient<typeof coreRelations>;
+type Executor = ScopedTransactionExecutor;
+
+// ---------------------------------------------------------------------------------------------
+// Isolated database
+
+const setup = Effect.fn('CatalogSearchSourcePostgres.setup')(function* setup() {
+  const isolated = yield* makeIsolatedNativeDatabaseFixture({
+    mode: 'empty',
+    purpose: 'implementation-1692-catalog-product-inventory',
+  });
+  yield* isolated.migrateCoreSchema();
+  const reactivity = yield* Reactivity.make;
+  const connect = (url: string) =>
+    PgClient.make({ maxConnections: 1, url: Redacted.make(url) }).pipe(
+      Effect.provideService(Reactivity.Reactivity, reactivity),
+    );
+  const admin = yield* connect(isolated.connections.admin.connectionString);
+  const statements = readMigrationFiles(migrations)
+    .flatMap(({ sql: migration }) => migration)
+    .filter((statement) => statement.trim().length > 0);
+  yield* admin.withTransaction(Effect.forEach(statements, (statement) => admin.unsafe(statement), inOrder));
+  yield* Effect.forEach(legacySharedEntries, (entry) => grantSharedRuntimeRole(admin, entry), inOrder);
+  const runtimeClient = yield* connect(isolated.connections.runtime.connectionString);
+  const runtime = yield* makeTestDatabaseFromClient(runtimeClient, coreRelations);
+  const principalId = yield* uuid;
+  return { admin, principalId, runtime, runtimeClient };
+});
+
+const scopeFor = (tenantId: string, principalId: string): OperationalScope => ({
+  authContextRef: `job:catalog-search-source-postgres:${principalId}`,
+  authMethod: 'system',
+  correlationId: principalId,
+  principalId,
+  tenantId,
+});
+
+/** One runtime-role transaction with the Tenant's operational scope installed. */
+const inTenant = <Value, Failure>(
+  runtime: Runtime,
+  scope: OperationalScope,
+  work: (transaction: Executor) => Effect.Effect<Value, Failure>,
+) => runtime.transaction((transaction) => installOperationalScope(transaction, scope).pipe(Effect.flatMap(work)));
+
+const defineScope = (client: Client, tenant: string) =>
+  client.unsafe("select set_config('ontos.tenant_id', $1, true)", [tenant]);
+
+// ---------------------------------------------------------------------------------------------
+// Administrator fixtures
+
+const addProduct = (admin: Client, tenant: string, product: string, lifecycle: typeof active | 'DRAFT') =>
+  admin.unsafe(
+    `insert into catalog.products
+    (tenant_id, product_id, name, lifecycle_state, created_by_action_invocation_id, created_by_principal_id)
+    values ($1, $2, 'Owner name', $3, gen_random_uuid(), gen_random_uuid())`,
+    [tenant, product, lifecycle],
+  );
+
+/** An ACTIVE Product with a complete exact-locale title head; its PRODUCT_TITLE needs no grant. */
+const addTitledProduct = (admin: Client, tenant: string, product: string, title: string) =>
+  admin.withTransaction(
+    Effect.all(
+      [
+        addProduct(admin, tenant, product, active),
+        admin.unsafe(
+          `insert into catalog.product_localized_facts (tenant_id, product_id, locale, current_revision, state, name)
+          values ($1, $2, $3, 1, 'SET', $4)`,
+          [tenant, product, locale, title],
+        ),
+        admin.unsafe(
+          `insert into catalog.product_localized_fact_revisions
+          (tenant_id, product_id, locale, revision, state, name, reason, evidence_refs, action_invocation_id, acting_principal_id)
+          values ($1, $2, $3, 1, 'SET', $4, 'Initial title', array[]::text[], gen_random_uuid(), gen_random_uuid())`,
+          [tenant, product, locale, title],
+        ),
+      ],
+      inOrder,
+    ),
+  );
+
+const addClassificationFence = (admin: Client, tenant: string) =>
+  admin.unsafe(
+    `insert into catalog.product_category_hierarchy_revisions (tenant_id, hierarchy_revision, assignment_revision)
+    values ($1, 1, 1)`,
+    [tenant],
+  );
+
+const addCategory = (admin: Client, tenant: string, category: string, parent: string | null) =>
+  admin.unsafe(
+    `insert into catalog.product_categories
+    (tenant_id, category_id, parent_category_id, name, created_by_action_invocation_id, created_by_principal_id)
+    values ($1, $2, $3, 'Category', gen_random_uuid(), gen_random_uuid())`,
+    [tenant, category, parent],
+  );
+
+const assignCategory = (admin: Client, tenant: string, product: string, category: string) =>
+  admin.unsafe(
+    `insert into catalog.product_category_assignments
+    (tenant_id, product_id, category_id, assigned_by_action_invocation_id, assigned_by_principal_id)
+    values ($1, $2, $3, gen_random_uuid(), gen_random_uuid())`,
+    [tenant, product, category],
+  );
+
+interface GrantTarget {
+  readonly field: string;
+  readonly memberVariantId: string | null;
+  readonly resourceId: string;
+  readonly resourceType: string;
+  readonly use: string;
+}
+
+/** One authored grant head and its first GRANTED decision, in the one commit the head guards require. */
+const addGrant = Effect.fn('CatalogSearchSourcePostgres.addGrant')(function* addGrant(
+  admin: Client,
+  tenant: string,
+  target: GrantTarget,
+  effectiveFrom = pastInstant,
+) {
+  const grant = yield* uuid;
+  yield* admin.withTransaction(
+    Effect.all(
+      [
+        admin.unsafe(
+          `insert into catalog.discovery_field_grants
+          (tenant_id, grant_id, scope, field, resource_type, resource_id, member_variant_id, "use", current_revision)
+          values ($1, $2, 'B2C_GUEST_DISCOVERY', $3, $4, $5, $6, $7, 1)`,
+          [tenant, grant, target.field, target.resourceType, target.resourceId, target.memberVariantId, target.use],
+        ),
+        admin.unsafe(
+          `insert into catalog.discovery_field_grant_revisions
+          (tenant_id, grant_id, revision, state, effective_from, reason, evidence_refs, action_invocation_id, acting_principal_id)
+          values ($1, $2, 1, 'GRANTED', $3::timestamptz, 'Search source proof', array[]::text[], gen_random_uuid(), gen_random_uuid())`,
+          [tenant, grant, effectiveFrom],
+        ),
+      ],
+      inOrder,
+    ),
+  );
+});
+
+const categoryGrant = (category: string): GrantTarget => ({
+  field: 'CATEGORY_IDENTITY',
+  memberVariantId: null,
+  resourceId: category,
+  resourceType: categoryType,
+  use: display,
+});
+
+const variantGrant = (field: 'SKU' | 'VARIANT_IDENTITY', variant: string, use: string): GrantTarget => ({
+  field,
+  memberVariantId: variant,
+  resourceId: variant,
+  resourceType: variantType,
+  use,
+});
+
+/** A granted category under an optional parent. */
+const addGrantedCategory = Effect.fn('CatalogSearchSourcePostgres.addGrantedCategory')(function* addGrantedCategory(
+  admin: Client,
+  tenant: string,
+  parent: string | null,
+) {
+  const category = yield* uuid;
+  yield* addCategory(admin, tenant, category, parent);
+  yield* addGrant(admin, tenant, categoryGrant(category));
+  return category;
+});
+
+/** The single recorded member of a Product without axes, complete with its revision. */
+const addVariant = Effect.fn('CatalogSearchSourcePostgres.addVariant')(function* addVariant(
+  admin: Client,
+  tenant: string,
+  product: string,
+) {
+  const variant = yield* uuid;
+  const combinationKey = recordedVariantCombinationKey([], tenant);
+  yield* admin.unsafe(
+    `insert into catalog.product_variant_axis_events
+    (tenant_id,product_id,axis_revision,attribute_definition_ids,attribute_definition_revisions,reason,evidence_refs,action_invocation_id,acting_principal_id)
+    values ($1,$2,1,array[]::uuid[],array[]::integer[],'Initial axes',array[]::text[],gen_random_uuid(),gen_random_uuid())`,
+    [tenant, product],
+  );
+  yield* admin.unsafe(
+    `insert into catalog.product_variants
+    (tenant_id,product_id,variant_id,lifecycle_state,combination_key,combination_axis_revision,created_by_action_invocation_id,created_by_principal_id)
+    values ($1,$2,$3,'ACTIVE',$4,1,gen_random_uuid(),gen_random_uuid())`,
+    [tenant, product, variant, combinationKey],
+  );
+  yield* admin.unsafe(
+    `insert into catalog.product_variant_revisions
+    (tenant_id,product_id,variant_id,revision,lifecycle_state,combination_key,combination_axis_revision,change_kind,reason,evidence_refs,action_invocation_id,acting_principal_id)
+    values ($1,$2,$3,1,'ACTIVE',$4,1,'CREATED','Initial variant',array[]::text[],gen_random_uuid(),gen_random_uuid())`,
+    [tenant, product, variant, combinationKey],
+  );
+  return variant;
+});
+
+/** A selectable Package Option whose second content revision takes effect at `edge`. */
+const addOption = Effect.fn('CatalogSearchSourcePostgres.addOption')(function* addOption(
+  admin: Client,
+  tenant: string,
+  product: string,
+  variant: string,
+  edge: string,
+) {
+  const unit = yield* uuid;
+  const definition = yield* uuid;
+  yield* admin.unsafe(
+    `insert into catalog.product_units
+    (tenant_id,unit_id,code,label,lifecycle_state,current_rule_revision) values ($1,$2,'box','Box','ACTIVE',1)`,
+    [tenant, unit],
+  );
+  yield* admin.unsafe(
+    `insert into catalog.package_definitions
+    (tenant_id,product_id,variant_id,package_definition_id,lifecycle_state,option_state,current_option_revision,created_by_action_invocation_id,created_by_principal_id)
+    values ($1,$2,$3,$4,'ACTIVE','ACTIVE',1,gen_random_uuid(),gen_random_uuid())`,
+    [tenant, product, variant, definition],
+  );
+  yield* admin.unsafe(
+    `insert into catalog.package_content_revisions
+    (tenant_id,product_id,variant_id,package_definition_id,revision,lifecycle_state,amount,unit_resource_type,unit_resource_id,effective_at,reason,evidence_refs,action_invocation_id,acting_principal_id)
+    select $1,$2,$3,$4,revision,'ACTIVE',1,'commerce.catalog.product-unit',$5,effective_at,
+      'Option content',array['evidence'],gen_random_uuid(),gen_random_uuid()
+    from (values (1,$6::timestamptz),(2,$7::timestamptz)) as history(revision,effective_at)`,
+    [tenant, product, variant, definition, unit, pastInstant, edge],
+  );
+  yield* admin.unsafe(
+    `insert into catalog.package_option_role_revisions
+    (tenant_id,product_id,variant_id,package_definition_id,revision,content_revision,state,independently_requested,loose_units_substitutable,effective_at,validation_reason,evidence_refs,action_invocation_id,acting_principal_id)
+    values ($1,$2,$3,$4,1,1,'ACTIVE',true,false,$5,'Initial role',array['evidence'],gen_random_uuid(),gen_random_uuid())`,
+    [tenant, product, variant, definition, pastInstant],
+  );
+  return definition;
+});
+
+const renameProduct = (admin: Client, product: string, name: string) =>
+  admin.unsafe('update catalog.products set name=$2 where product_id=$1', [product, name]);
+
+interface SkuRevision {
+  readonly code: string;
+  readonly kind: 'ASSIGN' | 'CORRECT' | 'RENAME';
+  readonly number: number;
+  readonly product: string;
+  readonly state: 'CURRENT' | 'HISTORICAL';
+  readonly variant: string;
+}
+
+const reserveSku = (admin: Client, tenant: string, revision: SkuRevision) =>
+  admin.unsafe(
+    `insert into catalog.commercial_sku_reservations
+    (tenant_id,normalized_code,display_code,product_id,variant_id,state,current_revision)
+    values ($1,$2,$2,$3,$4,$5,$6)`,
+    [tenant, revision.code, revision.product, revision.variant, revision.state, revision.number],
+  );
+
+const reviseSku = (admin: Client, tenant: string, revision: SkuRevision) =>
+  admin.unsafe(
+    `insert into catalog.commercial_sku_assignment_revisions
+    (tenant_id,normalized_code,revision,display_code,product_id,variant_id,state,change_kind,reason,evidence_refs,effective_at,action_invocation_id,acting_principal_id)
+    values ($1,$2,$3,$2,$4,$5,$6,$7,'Code history',array['evidence'],clock_timestamp(),gen_random_uuid(),gen_random_uuid())`,
+    [tenant, revision.code, revision.number, revision.product, revision.variant, revision.state, revision.kind],
+  );
+
+const moveReservation = (admin: Client, tenant: string, revision: SkuRevision) =>
+  admin.unsafe(
+    `update catalog.commercial_sku_reservations
+    set product_id=$3, variant_id=$4, state=$5, current_revision=$6 where tenant_id=$1 and normalized_code=$2`,
+    [tenant, revision.code, revision.product, revision.variant, revision.state, revision.number],
+  );
+
+/** A new code: its reservation and ASSIGN revision, as the SKU owner writes them. */
+const assignSku = (admin: Client, tenant: string, code: string, product: string, variant: string) => {
+  const revision: SkuRevision = { code, kind: 'ASSIGN', number: 1, product, state: 'CURRENT', variant };
+  return admin.withTransaction(
+    Effect.all([reserveSku(admin, tenant, revision), reviseSku(admin, tenant, revision)], inOrder),
+  );
+};
+
+/** RENAME as the SKU owner writes it: the new code is reserved first, then the old one is retained. */
+const renameSku = (admin: Client, tenant: string, from: SkuRevision, to: string) => {
+  const retained: SkuRevision = { ...from, kind: 'RENAME', number: from.number + 1, state: 'HISTORICAL' };
+  const renamed: SkuRevision = { ...from, code: to, kind: 'RENAME', number: 1, state: 'CURRENT' };
+  return admin.withTransaction(
+    Effect.all(
+      [
+        reserveSku(admin, tenant, { ...renamed, state: 'HISTORICAL' }),
+        moveReservation(admin, tenant, retained),
+        moveReservation(admin, tenant, renamed),
+        reviseSku(admin, tenant, retained),
+        reviseSku(admin, tenant, renamed),
+      ],
+      inOrder,
+    ),
+  );
+};
+
+// ---------------------------------------------------------------------------------------------
+// Runtime reads and their Effect-native readings
+
+const refOf = (tenantId: string, resourceId: string): CatalogSearchProductRef => ({
+  moduleId: 'commerce.catalog',
+  resourceId,
+  resourceType: 'commerce.catalog.product',
+  tenantId,
+});
+
+const source = (executor: Executor, request: CatalogSearchSourceRequest) => readCatalogSearchSource(executor, request);
+
+const classify = (executor: Executor, request: DiscoveryClassificationsRequest) =>
+  discoveryClassificationsForScope(executor).pipe(Effect.flatMap(({ answer }) => answer(request)));
+
+const clockBasis = (executor: Executor, tenantId: string) =>
+  readCatalogSearchBasis(executor, { at: 'CLOCK', locale, tenantId });
+
+const currentness = (executor: Executor, expectedBasis: CatalogSearchBasis) =>
+  readCatalogSearchCurrentness(executor, { expectedBasis, tenantId: executor.scope.tenantId });
+
+const impactsSince = (executor: Executor, basis: CatalogSearchBasis) =>
+  readCatalogSearchImpacts(executor, { afterImpactSeq: firstImpact, basis, limit: 30 });
+
+const rootPage = (executor: Executor) => source(executor, { _tag: 'ROOT', limit: 30, locale });
+
+type Answer = CatalogSearchCurrentnessResponse | CatalogSearchSourceResponse | DiscoveryClassificationsResponse;
+
+/** The owner's answer kind, read exhaustively from its tagged vocabulary. */
+const answerOf = (answer: Answer) =>
+  Match.value(answer).pipe(
+    Match.tag('COVERED', () => 'covered'),
+    Match.tag('CURRENT', () => 'current'),
+    Match.tag('IMPACTED', () => 'impacted'),
+    Match.tag('IMPACTS', () => 'impacts'),
+    Match.tag('NOT_COVERED', () => 'not covered'),
+    Match.tag('OBSERVED', () => 'observed'),
+    Match.tag('PAGE', () => 'page'),
+    Match.tag('REBUILD', () => 'rebuild'),
+    Match.tag('REFS', () => 'refs'),
+    Match.tag('RESTART', () => 'restart'),
+    Match.tag('STALE', () => 'stale'),
+    Match.tag('UNAVAILABLE', () => 'unavailable'),
+    Match.exhaustive,
+  );
+
+const rowOf = (row: CatalogSearchSourceRow | undefined) =>
+  Match.value(row).pipe(
+    Match.tag('CANDIDATE', () => 'candidate'),
+    Match.tag('NOT_CANDIDATE', ({ reason }) => `omitted ${reason}`),
+    Match.tag('NOT_FOUND', () => 'not found'),
+    Match.tag('OVERSIZE', () => 'oversize'),
+    Match.orElse(() => expect.unreachable('Expected a row')),
+  );
+
+const pageOf = (response: CatalogSearchSourceResponse) =>
+  Match.value(response).pipe(
+    Match.tag('PAGE', (page) => page),
+    Match.orElse(() => expect.unreachable('Expected a PAGE')),
+  );
+type Page = ReturnType<typeof pageOf>;
+const refsOf = (response: CatalogSearchSourceResponse) =>
+  Match.value(response).pipe(
+    Match.tag('REFS', ({ rows }) => rows),
+    Match.orElse(() => expect.unreachable('Expected REFS')),
+  );
+const receiptOf = (response: CatalogSearchSourceResponse) =>
+  Match.value(response).pipe(
+    Match.tag('IMPACTS', (receipt) => receipt),
+    Match.orElse(() => expect.unreachable('Expected IMPACTS')),
+  );
+const restartOf = (response: CatalogSearchSourceResponse) =>
+  Match.value(response).pipe(
+    Match.tag('RESTART', ({ currentBasis }) => currentBasis),
+    Match.orElse(() => expect.unreachable('Expected a RESTART')),
+  );
+const candidateOf = (row: CatalogSearchSourceRow | undefined) =>
+  Match.value(row).pipe(
+    Match.tag('CANDIDATE', (candidate) => candidate),
+    Match.orElse(() => expect.unreachable('Expected a CANDIDATE row')),
+  );
+const observedOf = (response: DiscoveryClassificationsResponse) =>
+  Match.value(response).pipe(
+    Match.tag('OBSERVED', ({ observations }) => observations),
+    Match.orElse(() => expect.unreachable('Expected OBSERVED')),
+  );
+const impactedOf = (response: DiscoveryClassificationsResponse) =>
+  Match.value(response).pipe(
+    Match.tag('IMPACTED', ({ productRefs }) => productRefs),
+    Match.orElse(() => expect.unreachable('Expected IMPACTED')),
+  );
+const cursorOf = (page: Page) =>
+  Match.value(page.position).pipe(
+    Match.tag('MORE', ({ cursor }) => cursor),
+    Match.orElse(() => expect.unreachable('Expected a continuation')),
+  );
+const positionOf = (page: Page) =>
+  Match.value(page.position).pipe(
+    Match.tag('MORE', () => 'more'),
+    Match.tag('SUFFIX_EXHAUSTED', () => 'exhausted'),
+    Match.exhaustive,
+  );
+const intervalOf = (page: Page) =>
+  Match.value(page.interval).pipe(
+    Match.tag('AFTER', ({ afterProductId, throughProductId }) => ({
+      afterProductId,
+      throughProductId: throughProductId ?? null,
+    })),
+    Match.tag('ROOT', ({ throughProductId }) => ({ afterProductId: null, throughProductId: throughProductId ?? null })),
+    Match.exhaustive,
+  );
+const impactNamesOf = (response: CatalogSearchSourceResponse) => {
+  const receipt = receiptOf(response);
+  return {
+    impacts: receipt.impacts.map((impact) =>
+      Match.value(impact).pipe(
+        Match.tag('PRODUCT', ({ productRef }) => productRef.resourceId),
+        Match.tag('SHARED_FAMILY', () => 'shared family'),
+        Match.exhaustive,
+      ),
+    ),
+    position: Match.value(receipt.position).pipe(
+      Match.tag('MORE', () => 'more'),
+      Match.tag('WATERMARK_REACHED', () => 'watermark'),
+      Match.exhaustive,
+    ),
+  };
+};
+const rootInterval = (ids: readonly string[]) => {
+  const last = ids.at(-1);
+  return last === undefined ? ({ _tag: 'ROOT' } as const) : ({ _tag: 'ROOT', throughProductId: last } as const);
+};
+
+interface CategoryIdentity {
+  readonly resourceId: string;
+}
+interface ClassificationPath {
+  readonly ancestorRef: CategoryIdentity;
+  readonly viaDirectCategories: readonly CategoryIdentity[];
+}
+interface OwnerClassificationFacts {
+  readonly ancestors: readonly ClassificationPath[];
+  readonly directCategories: readonly CategoryIdentity[];
+  readonly revision: { readonly assignments: number; readonly hierarchy: number };
+}
+
+const identities = (refs: readonly CategoryIdentity[]) => refs.map(({ resourceId }) => resourceId).toSorted();
+const paths = (ancestors: readonly ClassificationPath[]) =>
+  ancestors
+    .map(
+      ({ ancestorRef, viaDirectCategories }) =>
+        `${ancestorRef.resourceId}<${identities(viaDirectCategories).join(',')}`,
+    )
+    .toSorted();
+/** Category paths of the owner's classification read, comparable with the public view. */
+const ownerCategories = ({ ancestors, directCategories, revision }: OwnerClassificationFacts) => ({
+  ancestors: paths(ancestors),
+  direct: identities(directCategories),
+  revision,
+});
+/** Category paths a published row carries. */
+const publicCategories = ({ ancestors, direct, revision }: CatalogSearchPublicClassification) => ({
+  ancestors: paths(ancestors),
+  direct: identities(direct.map(({ categoryRef }) => categoryRef)),
+  revision,
+});
+
+/** The existing single-Product classification read of Catalog. */
+const singleProductCategories = (executor: Executor, scope: OperationalScope, productId: string) =>
+  assortmentProductClassificationV1SourceForScope(executor, scope)
+    .read(productId)
+    .pipe(
+      Effect.map((facts) =>
+        Option.match(facts, {
+          onNone: () => expect.unreachable('Expected the owner classification'),
+          onSome: ownerCategories,
+        }),
+      ),
+    );
+
+interface RecordedStatement {
+  readonly params: readonly unknown[];
+  readonly sql: string;
+}
+
+/** Runs `self` with a statement transformer that records every statement it sends, unchanged. */
+const recorded = <Value, Failure, Requirements>(self: Effect.Effect<Value, Failure, Requirements>) =>
+  Effect.gen(function* recordStatements() {
+    const log = yield* Ref.make<readonly RecordedStatement[]>([]);
+    const value = yield* Effect.provideService(self, Statement.CurrentTransformer, (statement) => {
+      const [text, params] = statement.compile();
+      return Ref.update(log, (list) => [...list, { params, sql: text }]).pipe(Effect.as(statement));
+    });
+    return { statements: yield* Ref.get(log), value };
+  });
+
+const familyOf = ({ sql: text }: RecordedStatement) =>
+  /\/\* catalog-search-source (?<family>[a-zA-Z.]+) \*\//u.exec(text)?.groups?.['family'] ?? 'owner';
+
+const statementOf = (statements: readonly RecordedStatement[], family: string) =>
+  statements.find((statement) => familyOf(statement) === family) ?? expect.unreachable(`Expected ${family}`);
+
+interface JsonPlanRow {
+  readonly 'QUERY PLAN': Schema.Json;
+}
+interface TextPlanRow {
+  readonly 'QUERY PLAN': string;
+}
+
+/** What ANALYZE and BUFFERS must have added to the top plan node. */
+const AnalyzedPlanSchema = Schema.Tuple([
+  Schema.Struct({
+    'Execution Time': Schema.Number,
+    Plan: Schema.Struct({ 'Actual Rows': Schema.Number, 'Shared Hit Blocks': Schema.Number }),
+  }),
+]);
+
+/** `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` of one recorded statement, as the runtime role of its Tenant. */
+const explainAnalyze = Effect.fn('CatalogSearchSourcePostgres.explainAnalyze')(function* explainAnalyze(
+  client: Client,
+  tenant: string,
+  family: string,
+  statement: RecordedStatement,
+) {
+  const [row] = yield* client.withTransaction(
+    defineScope(client, tenant).pipe(
+      Effect.andThen(
+        client.unsafe<JsonPlanRow>(`explain (analyze, buffers, format json) ${statement.sql}`, statement.params),
+      ),
+    ),
+  );
+  const plan = row?.[queryPlan] ?? expect.unreachable(`Expected the ${family} plan`);
+  yield* Effect.logInfo(`catalog-search-source EXPLAIN (ANALYZE, BUFFERS) ${family}`, plan);
+  return yield* Schema.decodeUnknownEffect(AnalyzedPlanSchema)(plan);
+});
+
+class RolledBackPlan extends Schema.TaggedError<RolledBackPlan>()('RolledBackPlan', { plan: Schema.String }) {}
+
+/** The plan with sequential scans disabled, read inside a transaction that is always rolled back. */
+const planWithoutSeqscan = (client: Client, tenant: string, statement: RecordedStatement) =>
+  client
+    .withTransaction(
+      Effect.gen(function* rolledBackPlan() {
+        yield* defineScope(client, tenant);
+        yield* client.unsafe('set local enable_seqscan = off');
+        const lines = yield* client.unsafe<TextPlanRow>(`explain ${statement.sql}`, statement.params);
+        return yield* Effect.fail(new RolledBackPlan({ plan: lines.map((line) => line[queryPlan]).join('\n') }));
+      }),
+    )
+    .pipe(Effect.catchTag('RolledBackPlan', ({ plan }) => Effect.succeed(plan)));
+
+/** One owner statement as JSON rows on the runtime executor, as the build reader runs its families. */
+const familyRows = <Row>(executor: Executor, statement: SQL) =>
+  executor
+    .select({ row: sql<Row>`to_jsonb(family_rows)` })
+    .from(sql`(${statement}) as family_rows`)
+    .pipe(Effect.map((rows) => rows.map(({ row }) => row)));
+
+type MemberRow<Family extends keyof CatalogSearchMemberRows> = CatalogSearchMemberRows[Family][number];
+
+/** The recorded members of one Product read at an explicit read instant. */
+const membersAt = (executor: Executor, asOf: DateTime.Utc, productId: string) => {
+  const page = { asOf, locale, productIds: [productId], tenantId: executor.scope.tenantId };
+  const statements = catalogSearchMemberStatements(page);
+  return Effect.all(
+    {
+      allowances: familyRows<MemberRow<'allowances'>>(executor, statements.allowances),
+      axes: familyRows<MemberRow<'axes'>>(executor, statements.axes),
+      axisHeads: familyRows<MemberRow<'axisHeads'>>(executor, statements.axisHeads),
+      localized: familyRows<MemberRow<'localized'>>(executor, statements.localized),
+      packages: familyRows<MemberRow<'packages'>>(executor, statements.packages),
+      values: familyRows<MemberRow<'values'>>(executor, statements.values),
+      variants: familyRows<MemberRow<'variants'>>(executor, statements.variants),
+    },
+    oneByOne,
+  ).pipe(Effect.map((rows) => assembleCatalogSearchMembers(page, rows)));
+};
+
+interface CodeDecision {
+  readonly revision: number;
+  readonly state: 'CURRENT' | 'HISTORICAL';
+  readonly variantId: string | null;
+}
+
+/** The exact-code decision of a bulk row: the published SKU of that comparison key, or none. */
+const bulkDecision = (codes: readonly CatalogSearchCode[], key: string): CodeDecision | null =>
+  Option.match(Option.fromNullishOr(codes.find((code) => 'comparisonKey' in code && code.comparisonKey === key)), {
+    onNone: () => null,
+    onSome: (code) =>
+      Match.value(code).pipe(
+        Match.tag('CURRENT_SKU', ({ sourceRevision, target }) => ({
+          revision: sourceRevision,
+          state: 'CURRENT' as const,
+          variantId: 'variantRef' in target ? target.variantRef.resourceId : null,
+        })),
+        Match.tag('HISTORICAL_SKU', ({ sourceRevision, target }) => ({
+          revision: sourceRevision,
+          state: 'HISTORICAL' as const,
+          variantId: 'variantRef' in target ? target.variantRef.resourceId : null,
+        })),
+        Match.orElse(() => null),
+      ),
+  });
+
+type LookupOutcome = Effect.Success<ReturnType<ReturnType<typeof skuPersistenceForScope>['lookup']>>;
+
+/** The exact-code decision of Catalog's bare lookup: a found target, or none. */
+const lookupDecision = (outcome: LookupOutcome): CodeDecision | null =>
+  Match.value(outcome).pipe(
+    Match.tag('found', ({ revision, state, target }) => ({
+      revision,
+      state,
+      variantId: 'variantId' in target ? target.variantId : null,
+    })),
+    Match.orElse(() => null),
+  );
+const lookupOf = (outcome: LookupOutcome) =>
+  Match.value(outcome).pipe(
+    Match.tag('ambiguous', () => 'ambiguous'),
+    Match.tag('found', () => 'found'),
+    Match.tag('invalid', () => 'invalid'),
+    Match.tag('not_found', () => 'not found'),
+    Match.exhaustive,
+  );
+
+/** The bulk decision and the bare lookup of every code, with only `product` requested. */
+const codeDecisions = Effect.fn('CatalogSearchSourcePostgres.codeDecisions')(function* codeDecisions(
+  executor: Executor,
+  scope: OperationalScope,
+  product: string,
+  codes: readonly string[],
+) {
+  const [row] = refsOf(
+    yield* source(executor, { _tag: 'BY_REFS', locale, productRefs: [refOf(scope.tenantId, product)] }),
+  );
+  const published = candidateOf(row).variants.flatMap((member) => member.codes);
+  const { lookup } = skuPersistenceForScope(executor, scope);
+  const outcomes = yield* Effect.forEach(codes, lookup, oneByOne);
+  return {
+    bulk: codes.map((code) => bulkDecision(published, code)),
+    lookup: outcomes.map(lookupDecision),
+    lookupKinds: outcomes.map(lookupOf),
+  };
+});
+
+const expectRuntimeDenied = (client: Client, tenant: string, statement: string, params: readonly unknown[]) =>
+  Effect.gen(function* runtimeDenied() {
+    const failure = yield* Effect.flip(
+      client.withTransaction(defineScope(client, tenant).pipe(Effect.andThen(client.unsafe(statement, params)))),
+    );
+    expect(Option.getOrNull(findPostgresFailure(failure))?.code).toBe('42501');
+  });
+
+// ---------------------------------------------------------------------------------------------
+// Case 1: bulk rows equal the single-Product owner reads on one snapshot
+
+interface BulkTenant {
+  readonly child: string;
+  readonly draft: string;
+  readonly ids: readonly string[];
+  readonly parent: string;
+  readonly scope: OperationalScope;
+  readonly variant: string;
+  readonly withChild: string;
+  readonly withMember: string;
+}
+
+const bulkEqualsSingle = Effect.fn('CatalogSearchSourcePostgres.bulkEqualsSingle')(function* bulkEqualsSingle(
+  executor: Executor,
+  fixture: BulkTenant,
+  effectiveAt: DateTime.Utc,
+) {
+  const { tenantId } = fixture.scope;
+  const refs = fixture.ids.map((id) => refOf(tenantId, id));
+  const root = pageOf(yield* source(executor, { _tag: 'ROOT', limit: 2, locale }));
+  const after = pageOf(yield* source(executor, { _tag: 'AFTER', ...cursorOf(root), limit: 30 }));
+  const bulk = refsOf(yield* source(executor, { _tag: 'BY_REFS', locale, productRefs: refs }));
+  const singles = yield* Effect.forEach(
+    refs,
+    (ref) => source(executor, { _tag: 'BY_REFS', locale, productRefs: [ref] }).pipe(Effect.map(refsOf)),
+    oneByOne,
+  );
+  expect(positionOf(root)).toBe('more');
+  expect(positionOf(after)).toBe('exhausted');
+  expect(intervalOf(after)).toEqual({
+    afterProductId: cursorOf(root).afterProductId,
+    throughProductId: fixture.ids.at(-1),
+  });
+  expect(after.basis).toEqual(root.basis);
+  expect([...root.rows, ...after.rows]).toEqual(bulk);
+  expect(singles.flat()).toEqual(bulk);
+  const byId = new Map(bulk.map((row) => [row.productRef.resourceId, row] as const));
+  expect(fixture.ids.map((id) => rowOf(byId.get(id)))).toEqual(
+    fixture.ids.map((id) => (id === fixture.draft ? 'omitted PRODUCT_NOT_ACTIVE' : 'candidate')),
+  );
+  expect(candidateOf(byId.get(fixture.withMember)).variants).toMatchObject([
+    { identityUses: [display], variantRef: { resourceId: fixture.variant } },
+  ]);
+
+  const observed = observedOf(yield* classify(executor, { _tag: 'OBSERVE', effectiveAt, productRefs: refs }));
+  const observedFacts = new Map(
+    observed.flatMap((answer) => ('facts' in answer ? [[answer.productRef.resourceId, answer.facts] as const] : [])),
+  );
+  expect(observed.map(({ productRef }) => productRef.resourceId)).toEqual(fixture.ids);
+  expect([...observedFacts.keys()].toSorted()).toEqual(fixture.ids.filter((id) => id !== fixture.draft));
+  const localized = localizedFactsReadsForScope(executor, fixture.scope);
+  yield* Effect.forEach(
+    [...observedFacts],
+    ([productId, facts]) =>
+      Effect.gen(function* sameAsSingleProductReads() {
+        const owner = yield* singleProductCategories(executor, fixture.scope, productId);
+        const candidate = candidateOf(byId.get(productId));
+        expect(publicCategories(candidate.categories)).toEqual(owner);
+        expect(ownerCategories(facts)).toEqual(owner);
+        expect(yield* localized.currentProduct(refOf(tenantId, productId), locale)).toMatchObject({
+          kind: 'PRESENT',
+          name: candidate.title.text,
+          revision: candidate.title.revision,
+        });
+      }),
+    inOrder,
+  );
+  expect(yield* singleProductCategories(executor, fixture.scope, fixture.withChild)).toEqual({
+    ancestors: [`${fixture.parent}<${fixture.child}`],
+    direct: [fixture.child],
+    revision: { assignments: 1, hierarchy: 1 },
+  });
+});
+
+it.live(
+  'reads bulk ROOT, AFTER and BY_REFS rows equal to the single-Product owner reads on one snapshot',
+  () =>
+    Effect.gen(function* bulkRows() {
+      const { admin, principalId, runtime } = yield* setup();
+      const tenant = yield* uuid;
+      yield* addClassificationFence(admin, tenant);
+      const parent = yield* addGrantedCategory(admin, tenant, null);
+      const child = yield* addGrantedCategory(admin, tenant, parent);
+      const [withChild, withParent, withMember, draft] = [yield* uuid, yield* uuid, yield* uuid, yield* uuid];
+      yield* addTitledProduct(admin, tenant, withChild, 'Child category product');
+      yield* addTitledProduct(admin, tenant, withParent, 'Parent category product');
+      yield* addTitledProduct(admin, tenant, withMember, 'Uncategorized member product');
+      yield* addProduct(admin, tenant, draft, 'DRAFT');
+      yield* assignCategory(admin, tenant, withChild, child);
+      yield* assignCategory(admin, tenant, withParent, parent);
+      const variant = yield* addVariant(admin, tenant, withMember);
+      yield* addGrant(admin, tenant, variantGrant('VARIANT_IDENTITY', variant, display));
+      const scope = scopeFor(tenant, principalId);
+      const fixture: BulkTenant = {
+        child,
+        draft,
+        ids: [withChild, withParent, withMember, draft].toSorted(),
+        parent,
+        scope,
+        variant,
+        withChild,
+        withMember,
+      };
+      const effectiveAt = yield* DateTime.now;
+      yield* inTenant(runtime, scope, (transaction) => bulkEqualsSingle(transaction, fixture, effectiveAt));
+    }).pipe(Effect.provide(services)),
+  heavy,
+);
+
+// ---------------------------------------------------------------------------------------------
+// Case 2: Tenants never cross
+
+/** The same fixture sequence in every Tenant, so equal steps reach equal epoch numbers. */
+const addCategorizedTenant = Effect.fn('CatalogSearchSourcePostgres.addCategorizedTenant')(
+  function* addCategorizedTenant(admin: Client, tenant: string) {
+    const product = yield* uuid;
+    yield* addClassificationFence(admin, tenant);
+    const category = yield* addGrantedCategory(admin, tenant, null);
+    yield* addTitledProduct(admin, tenant, product, 'Tenant product');
+    yield* assignCategory(admin, tenant, product, category);
+    return { category, product };
+  },
+);
+
+interface TenantPair {
+  readonly a: { readonly category: string; readonly product: string };
+  readonly b: { readonly category: string; readonly product: string };
+  readonly basisB: CatalogSearchBasis;
+  readonly effectiveAt: DateTime.Utc;
+  readonly tenantA: string;
+  readonly tenantB: string;
+}
+
+const coverOne = (executor: Executor, basis: CatalogSearchBasis, productRef: CatalogSearchProductRef) =>
+  classify(executor, {
+    _tag: 'COVER',
+    basis,
+    interval: rootInterval([productRef.resourceId]),
+    productRefs: [productRef],
+    terminal: true,
+  });
+
+const readAsTenantA = Effect.fn('CatalogSearchSourcePostgres.readAsTenantA')(function* readAsTenantA(
+  executor: Executor,
+  pair: TenantPair,
+) {
+  const { a, b, basisB, effectiveAt, tenantA, tenantB } = pair;
+  const own = refOf(tenantA, a.product);
+  const foreign = refOf(tenantA, b.product);
+  const basis = yield* clockBasis(executor, tenantA);
+  expect(basis.sourceEpoch).toBe(basisB.sourceEpoch);
+  expect(basis.incarnation).not.toBe(basisB.incarnation);
+  const rows = refsOf(yield* source(executor, { _tag: 'BY_REFS', locale, productRefs: [own, foreign] }));
+  expect(rows.map(rowOf)).toEqual(['candidate', 'not found']);
+  expect(rows.map(({ productRef }) => productRef)).toEqual([own, foreign]);
+  expect(publicCategories(candidateOf(rows[0]).categories).direct).toEqual([a.category]);
+  expect(answerOf(yield* source(executor, { _tag: 'BY_REFS', locale, productRefs: [refOf(tenantB, b.product)] }))).toBe(
+    'unavailable',
+  );
+  expect(pageOf(yield* rootPage(executor)).rows.map(({ productRef }) => productRef)).toEqual([own]);
+  expect(answerOf(yield* classify(executor, { _tag: 'OBSERVE', effectiveAt, productRefs: [foreign] }))).toBe(
+    'unavailable',
+  );
+  expect(answerOf(yield* coverOne(executor, basis, own))).toBe('covered');
+  expect(answerOf(yield* coverOne(executor, basis, foreign))).toBe('not covered');
+  expect(answerOf(yield* coverOne(executor, basisB, refOf(tenantB, b.product)))).toBe('stale');
+  expect(answerOf(yield* currentness(executor, basis))).toBe('current');
+  expect(answerOf(yield* currentness(executor, basisB))).toBe('stale');
+  return basis;
+});
+
+const catchUpAsTenantA = Effect.fn('CatalogSearchSourcePostgres.catchUpAsTenantA')(function* catchUpAsTenantA(
+  executor: Executor,
+  pair: TenantPair,
+  start: CatalogSearchBasis,
+) {
+  const current = yield* clockBasis(executor, pair.tenantA);
+  expect(impactNamesOf(yield* impactsSince(executor, start))).toEqual({
+    impacts: [pair.a.product],
+    position: 'watermark',
+  });
+  expect(impactedOf(yield* classify(executor, { _tag: 'IMPACTED', basis: current, previousBasis: start }))).toEqual([
+    refOf(pair.tenantA, pair.a.product),
+  ]);
+  expect(answerOf(yield* impactsSince(executor, pair.basisB))).toBe('unavailable');
+  expect(
+    answerOf(yield* classify(executor, { _tag: 'IMPACTED', basis: pair.basisB, previousBasis: pair.basisB })),
+  ).toBe('stale');
+  expect(answerOf(yield* currentness(executor, start))).toBe('stale');
+});
+
+it.live(
+  "never lets one Tenant's Product, category, ledger or basis answer for another Tenant",
+  () =>
+    Effect.gen(function* tenantIsolation() {
+      const { admin, principalId, runtime } = yield* setup();
+      const [tenantA, tenantB] = [yield* uuid, yield* uuid];
+      const a = yield* addCategorizedTenant(admin, tenantA);
+      const b = yield* addCategorizedTenant(admin, tenantB);
+      const scopeA = scopeFor(tenantA, principalId);
+      const basisB = yield* inTenant(runtime, scopeFor(tenantB, principalId), (transaction) =>
+        clockBasis(transaction, tenantB),
+      );
+      const pair: TenantPair = { a, b, basisB, effectiveAt: yield* DateTime.now, tenantA, tenantB };
+      const start = yield* inTenant(runtime, scopeA, (transaction) => readAsTenantA(transaction, pair));
+      yield* renameProduct(admin, b.product, 'Renamed in the other Tenant');
+      yield* renameProduct(admin, a.product, 'Renamed in this Tenant');
+      yield* inTenant(runtime, scopeA, (transaction) => catchUpAsTenantA(transaction, pair, start));
+    }).pipe(Effect.provide(services)),
+  heavy,
+);
+
+// ---------------------------------------------------------------------------------------------
+// Cases 3 and 4: constant statement count, plans and index usability
+
+const factFamilies = [
+  'heads',
+  'classifications.fence',
+  'classifications.closure',
+  'profile.grants',
+  'profile.labels',
+  'codes.gtins',
+  'members.allowances',
+  'members.axes',
+  'members.axisHeads',
+  'members.localized',
+  'members.packages',
+  'members.values',
+  'members.variants',
+  'codes.skus',
+  'values.rules',
+  'values.sets',
+  'values.units',
+  'values.variants',
+];
+const explainedFamilies = ['codes.gtins', 'codes.skus', 'classifications.fence', 'classifications.closure'];
+
+const addPageProduct = Effect.fn('CatalogSearchSourcePostgres.addPageProduct')(function* addPageProduct(
+  admin: Client,
+  tenant: string,
+  category: string,
+  position: number,
+) {
+  const product = yield* uuid;
+  yield* addTitledProduct(admin, tenant, product, `Page product ${position}`);
+  yield* assignCategory(admin, tenant, product, category);
+  return product;
+});
+
+it.live(
+  'issues the same statements for 1 and 30 Products and records the code, classification and impact plans',
+  () =>
+    Effect.gen(function* statementBudget() {
+      const { admin, principalId, runtime, runtimeClient } = yield* setup();
+      const tenant = yield* uuid;
+      yield* addClassificationFence(admin, tenant);
+      const category = yield* addGrantedCategory(admin, tenant, null);
+      const created = yield* Effect.forEach(
+        Array.from({ length: 30 }, (_, index) => index + 1),
+        (position) => addPageProduct(admin, tenant, category, position),
+        oneByOne,
+      );
+      const refs = created.toSorted().map((id) => refOf(tenant, id));
+      const scope = scopeFor(tenant, principalId);
+      const read = (request: CatalogSearchSourceRequest) =>
+        inTenant(runtime, scope, (transaction) => recorded(source(transaction, request)));
+
+      const one = yield* read({ _tag: 'BY_REFS', locale, productRefs: refs.slice(0, 1) });
+      const thirty = yield* read({ _tag: 'BY_REFS', locale, productRefs: refs });
+      const rootOne = yield* read({ _tag: 'ROOT', limit: 1, locale });
+      const rootThirty = yield* read({ _tag: 'ROOT', limit: 30, locale });
+      expect(refsOf(one.value).map(rowOf)).toEqual(['candidate']);
+      expect(refsOf(thirty.value).map(rowOf)).toEqual(refs.map(() => 'candidate'));
+      expect(pageOf(rootOne.value).rows).toHaveLength(1);
+      expect(pageOf(rootThirty.value).rows).toHaveLength(30);
+      expect(thirty.statements).toHaveLength(one.statements.length);
+      expect(rootThirty.statements).toHaveLength(rootOne.statements.length);
+      expect(thirty.statements.map(familyOf)).toEqual(one.statements.map(familyOf));
+      expect(rootThirty.statements.map(familyOf)).toEqual(rootOne.statements.map(familyOf));
+      expect(rootThirty.statements.map(familyOf).filter((family) => family !== 'owner')).toEqual(factFamilies);
+      yield* Effect.forEach(
+        explainedFamilies,
+        (family) => explainAnalyze(runtimeClient, tenant, family, statementOf(rootThirty.statements, family)),
+        inOrder,
+      );
+
+      // A representative ledger: many settled rows of this Tenant below the catch-up start.
+      yield* Effect.forEach(
+        Array.from({ length: 60 }, (_, index) => index + 1),
+        (round) =>
+          admin.unsafe('update catalog.products set name=$2 where tenant_id=$1', [tenant, `Bulk rename ${round}`]),
+        inOrder,
+      );
+      const start = yield* inTenant(runtime, scope, (transaction) => clockBasis(transaction, tenant));
+      const changed = refs[0]?.resourceId ?? expect.unreachable('Expected a Product');
+      yield* renameProduct(admin, changed, 'Single rename after the start');
+      yield* admin.unsafe('analyze catalog.search_source_impacts');
+      const impact = yield* inTenant(runtime, scope, (transaction) => recorded(impactsSince(transaction, start)));
+      expect(impactNamesOf(impact.value)).toEqual({ impacts: [changed], position: 'watermark' });
+      expect(impact.statements).toHaveLength(1);
+      const impactStatement = impact.statements[0] ?? expect.unreachable('Expected the impact statement');
+      yield* explainAnalyze(runtimeClient, tenant, 'impacts', impactStatement);
+
+      // Usability, not choice: the index exists, is valid, and serves the impact statement without seq scans.
+      expect(
+        yield* admin.unsafe(
+          `select i.indisvalid as valid from pg_catalog.pg_index i
+          join pg_catalog.pg_class c on c.oid = i.indexrelid
+          join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+          where n.nspname = 'catalog' and c.relname = $1`,
+          [epochIndex],
+        ),
+      ).toEqual([{ valid: true }]);
+      expect(yield* planWithoutSeqscan(runtimeClient, tenant, impactStatement)).toContain(epochIndex);
+    }).pipe(Effect.provide(services)),
+  heavy,
+);
+
+// ---------------------------------------------------------------------------------------------
+// Case 5: the epoch-zero step
+
+const v4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+
+const readEpochZero = Effect.fn('CatalogSearchSourcePostgres.readEpochZero')(function* readEpochZero(
+  executor: Executor,
+  tenant: string,
+) {
+  const page = pageOf(yield* rootPage(executor));
+  expect(page.basis).toEqual({
+    incarnation: CATALOG_DISCOVERY_FENCE_EPOCH_ZERO_INCARNATION,
+    inventoryEpoch: '0',
+    locale,
+    schemaVersion: '1',
+    sourceEpoch: '0',
+    tenantId: tenant,
+  });
+  expect(intervalOf(page)).toEqual({ afterProductId: null, throughProductId: null });
+  expect(positionOf(page)).toBe('exhausted');
+  expect(page.rows).toEqual([]);
+  return page.basis;
+});
+
+const readFirstWrite = Effect.fn('CatalogSearchSourcePostgres.readFirstWrite')(function* readFirstWrite(
+  executor: Executor,
+  tenant: string,
+  start: CatalogSearchBasis,
+) {
+  const first = yield* clockBasis(executor, tenant);
+  expect(first).toMatchObject({ inventoryEpoch: '1', sourceEpoch: '1' });
+  expect(first.incarnation).not.toBe(CATALOG_DISCOVERY_FENCE_EPOCH_ZERO_INCARNATION);
+  expect(first.incarnation).toMatch(v4);
+  expect(answerOf(yield* currentness(executor, first))).toBe('current');
+  expect(answerOf(yield* currentness(executor, start))).toBe('stale');
+  expect(restartOf(yield* impactsSince(executor, start))).toEqual(first);
+  expect(answerOf(yield* classify(executor, { _tag: 'IMPACTED', basis: first, previousBasis: start }))).toBe('rebuild');
+});
+
+it.live(
+  'steps a Tenant without an epoch row from the epoch-zero incarnation to a random one at its first write',
+  () =>
+    Effect.gen(function* epochZero() {
+      const { admin, principalId, runtime } = yield* setup();
+      const tenant = yield* uuid;
+      const scope = scopeFor(tenant, principalId);
+      const start = yield* inTenant(runtime, scope, (transaction) => readEpochZero(transaction, tenant));
+      yield* addProduct(admin, tenant, yield* uuid, 'DRAFT');
+      yield* inTenant(runtime, scope, (transaction) => readFirstWrite(transaction, tenant, start));
+    }).pipe(Effect.provide(services)),
+  heavy,
+);
+
+// ---------------------------------------------------------------------------------------------
+// Case 6: an edge crossed without a write, and the restore rotation
+
+/** COVER, currentness, IMPACTED and the ledger read of one start basis against the current one. */
+const verdictsOf = Effect.fn('CatalogSearchSourcePostgres.verdictsOf')(function* verdictsOf(
+  executor: Executor,
+  product: string,
+  start: CatalogSearchBasis,
+  current: CatalogSearchBasis,
+) {
+  const answers = yield* Effect.all(
+    {
+      cover: coverOne(executor, start, refOf(executor.scope.tenantId, product)),
+      currentness: currentness(executor, start),
+      impacted: classify(executor, { _tag: 'IMPACTED', basis: current, previousBasis: start }),
+      impacts: impactsSince(executor, start),
+    },
+    oneByOne,
+  );
+  return {
+    cover: answerOf(answers.cover),
+    currentness: answerOf(answers.currentness),
+    impacted: answerOf(answers.impacted),
+    impacts: answerOf(answers.impacts),
+    restartBasis: Match.value(answers.impacts).pipe(
+      Match.tag('RESTART', ({ currentBasis }) => currentBasis),
+      Match.orElse(() => null),
+    ),
+  };
+});
+
+const invalidated = { cover: 'stale', currentness: 'stale', impacted: 'rebuild', impacts: 'restart' } as const;
+
+const readBeforeEdge = Effect.fn('CatalogSearchSourcePostgres.readBeforeEdge')(function* readBeforeEdge(
+  executor: Executor,
+  product: string,
+  edge: string,
+) {
+  const basis = yield* clockBasis(executor, executor.scope.tenantId);
+  expect(basis.nextBoundary).toBe(edge);
+  expect(pageOf(yield* rootPage(executor)).basis).toEqual(basis);
+  expect(yield* verdictsOf(executor, product, basis, basis)).toEqual({
+    cover: 'covered',
+    currentness: 'current',
+    impacted: 'impacted',
+    impacts: 'impacts',
+    restartBasis: null,
+  });
+  return basis;
+});
+
+const readAfterEdge = Effect.fn('CatalogSearchSourcePostgres.readAfterEdge')(function* readAfterEdge(
+  executor: Executor,
+  product: string,
+  before: CatalogSearchBasis,
+) {
+  const current = yield* clockBasis(executor, executor.scope.tenantId);
+  expect(current.nextBoundary).toBeUndefined();
+  expect(current).toMatchObject({ incarnation: before.incarnation, sourceEpoch: before.sourceEpoch });
+  expect(yield* verdictsOf(executor, product, before, current)).toEqual({ ...invalidated, restartBasis: current });
+  return current;
+});
+
+const readAfterRotation = Effect.fn('CatalogSearchSourcePostgres.readAfterRotation')(function* readAfterRotation(
+  executor: Executor,
+  product: string,
+  before: CatalogSearchBasis,
+) {
+  const rotated = yield* clockBasis(executor, executor.scope.tenantId);
+  expect(rotated.incarnation).not.toBe(before.incarnation);
+  expect(rotated.sourceEpoch).toBe(before.sourceEpoch);
+  expect(yield* verdictsOf(executor, product, before, rotated)).toEqual({ ...invalidated, restartBasis: rotated });
+});
+
+it.live(
+  'invalidates every reader at an edge crossed without a write and again after the restore rotation',
+  () =>
+    Effect.gen(function* edgeAndRotation() {
+      const { admin, principalId, runtime } = yield* setup();
+      const tenant = yield* uuid;
+      const product = yield* uuid;
+      yield* addClassificationFence(admin, tenant);
+      yield* addTitledProduct(admin, tenant, product, 'Edge product');
+      const [ahead] = yield* admin.unsafe<{ edge: string }>(
+        `select to_char((clock_timestamp() + interval '3 seconds') at time zone 'UTC',
+          'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as edge`,
+      );
+      const edge = ahead?.edge ?? expect.unreachable('Expected an edge');
+      yield* addGrant(admin, tenant, categoryGrant(yield* uuid), edge);
+      const scope = scopeFor(tenant, principalId);
+      const before = yield* inTenant(runtime, scope, (transaction) => readBeforeEdge(transaction, product, edge));
+      // Bounded poll on the database clock (at most 50 spaced checks, 5 s), never a blind sleep.
+      const crossed = yield* admin
+        .unsafe<{ crossed: boolean }>('select clock_timestamp() > $1::timestamptz as crossed', [edge])
+        .pipe(
+          Effect.map(([row]) => row?.crossed === true),
+          Effect.repeat({ schedule: Schedule.spaced('100 millis'), times: 50, until: (done) => done }),
+          TestClock.withLive,
+        );
+      expect(crossed).toBe(true);
+      const afterEdge = yield* inTenant(runtime, scope, (transaction) => readAfterEdge(transaction, product, before));
+      const [rotation] = yield* admin.unsafe<{ rotated: number }>(
+        'select catalog.rotate_search_source_incarnation()::int as rotated',
+      );
+      expect(rotation?.rotated).toBeGreaterThanOrEqual(1);
+      yield* inTenant(runtime, scope, (transaction) => readAfterRotation(transaction, product, afterEdge));
+    }).pipe(Effect.provide(services)),
+  heavy,
+);
+
+// ---------------------------------------------------------------------------------------------
+// Case 7: COVER and IMPACTED
+
+type CoverInterval = Extract<DiscoveryClassificationsRequest, { readonly _tag: 'COVER' }>['interval'];
+
+const coverPages = Effect.fn('CatalogSearchSourcePostgres.coverPages')(function* coverPages(
+  executor: Executor,
+  ids: readonly string[],
+  invented: string,
+) {
+  const { tenantId } = executor.scope;
+  const basis = yield* clockBasis(executor, tenantId);
+  const cover = (
+    productIds: readonly string[],
+    terminal: boolean,
+    interval: CoverInterval = rootInterval(productIds),
+  ) =>
+    classify(executor, {
+      _tag: 'COVER',
+      basis,
+      interval,
+      productRefs: productIds.map((id) => refOf(tenantId, id)),
+      terminal,
+    }).pipe(Effect.map(answerOf));
+  const [p1 = '', p2 = '', p3 = '', p4 = ''] = ids;
+  const verdicts = yield* Effect.all(
+    [
+      cover([p1, p2], false),
+      cover(ids, true),
+      cover([p3, p4], true, { _tag: 'AFTER', afterProductId: p2, throughProductId: p4 }),
+      cover([], true, { _tag: 'AFTER', afterProductId: p4 }),
+      cover([p1, p3], false),
+      cover([p1, p2, invented].toSorted(), false),
+      cover([p2, p1], false, rootInterval([p1, p2])),
+      cover([p1, p2], true),
+      cover(ids, false),
+      // An exhausted empty suffix that omits the Product behind it.
+      cover([], true, { _tag: 'AFTER', afterProductId: p3 }),
+    ],
+    oneByOne,
+  );
+  expect(verdicts).toEqual([
+    'covered',
+    'covered',
+    'covered',
+    'covered',
+    'not covered',
+    'not covered',
+    'not covered',
+    'not covered',
+    'not covered',
+    'not covered',
+  ]);
+  return basis;
+});
+
+const coverEmptyInventory = Effect.fn('CatalogSearchSourcePostgres.coverEmptyInventory')(function* coverEmpty(
+  executor: Executor,
+) {
+  const basis = yield* clockBasis(executor, executor.scope.tenantId);
+  const emptyRoot = (terminal: boolean) =>
+    classify(executor, { _tag: 'COVER', basis, interval: { _tag: 'ROOT' }, productRefs: [], terminal }).pipe(
+      Effect.map(answerOf),
+    );
+  expect(yield* Effect.all([emptyRoot(true), emptyRoot(false)], oneByOne)).toEqual(['covered', 'not covered']);
+});
+
+const impactedSince = (executor: Executor, previousBasis: CatalogSearchBasis) =>
+  clockBasis(executor, executor.scope.tenantId).pipe(
+    Effect.flatMap((basis) =>
+      classify(executor, { _tag: 'IMPACTED', basis, previousBasis }).pipe(Effect.map((answer) => ({ answer, basis }))),
+    ),
+  );
+
+it.live(
+  'covers exactly the enumerated identities and names the distinct changed Products of a range',
+  () =>
+    Effect.gen(function* coverAndImpacted() {
+      const { admin, principalId, runtime } = yield* setup();
+      const [tenant, emptyTenant, invented] = [yield* uuid, yield* uuid, yield* uuid];
+      const ids = (yield* Effect.forEach([1, 2, 3, 4], () => uuid, oneByOne)).toSorted();
+      yield* Effect.forEach(ids, (id) => addProduct(admin, tenant, id, 'DRAFT'), inOrder);
+      const [first = '', , third = ''] = ids;
+      const scope = scopeFor(tenant, principalId);
+      const start = yield* inTenant(runtime, scope, (transaction) => coverPages(transaction, ids, invented));
+      yield* inTenant(runtime, scopeFor(emptyTenant, principalId), coverEmptyInventory);
+
+      yield* renameProduct(admin, third, 'Third renamed');
+      yield* renameProduct(admin, first, 'First renamed');
+      yield* renameProduct(admin, third, 'Third renamed again');
+      const changed = yield* inTenant(runtime, scope, (transaction) => impactedSince(transaction, start));
+      expect(impactedOf(changed.answer)).toEqual([first, third].map((id) => refOf(tenant, id)));
+      yield* addGrant(admin, tenant, categoryGrant(yield* uuid));
+      const shared = yield* inTenant(runtime, scope, (transaction) => impactedSince(transaction, changed.basis));
+      const whole = yield* inTenant(runtime, scope, (transaction) => impactedSince(transaction, start));
+      expect([answerOf(shared.answer), answerOf(whole.answer)]).toEqual(['rebuild', 'rebuild']);
+    }).pipe(Effect.provide(services)),
+  heavy,
+);
+
+// ---------------------------------------------------------------------------------------------
+// Case 9: SKU history against the bare lookup
+
+const grantCodes = (admin: Client, tenant: string, variant: string) =>
+  addGrant(admin, tenant, variantGrant('VARIANT_IDENTITY', variant, display)).pipe(
+    Effect.andThen(addGrant(admin, tenant, variantGrant('SKU', variant, 'LOOKUP'))),
+  );
+
+const exactCodes = Effect.fn('CatalogSearchSourcePostgres.exactCodes')(function* exactCodes(
+  executor: Executor,
+  scope: OperationalScope,
+  targets: { readonly corrected: string; readonly ordinary: string },
+  variants: { readonly corrected: string; readonly ordinary: string },
+) {
+  const corrected = yield* codeDecisions(executor, scope, targets.corrected, ['SKU-MOVED', 'SKU-RENAMED']);
+  expect(corrected.lookupKinds).toEqual(['ambiguous', 'found']);
+  expect(corrected.bulk).toEqual(corrected.lookup);
+  expect(corrected.bulk).toEqual([null, { revision: 1, state: 'CURRENT', variantId: variants.corrected }]);
+  const ordinary = yield* codeDecisions(executor, scope, targets.ordinary, ['SKU-OLD', 'SKU-NEW']);
+  expect(ordinary.lookupKinds).toEqual(['found', 'found']);
+  expect(ordinary.bulk).toEqual(ordinary.lookup);
+  expect(ordinary.bulk).toEqual([
+    { revision: 2, state: 'HISTORICAL', variantId: variants.ordinary },
+    { revision: 1, state: 'CURRENT', variantId: variants.ordinary },
+  ]);
+});
+
+it.live(
+  'decides an exact code like the bare SKU lookup after a target-changing correction and a rename',
+  () =>
+    Effect.gen(function* skuHistory() {
+      const { admin, principalId, runtime } = yield* setup();
+      const tenant = yield* uuid;
+      const [original, corrected, ordinary] = [yield* uuid, yield* uuid, yield* uuid];
+      yield* addClassificationFence(admin, tenant);
+      yield* addTitledProduct(admin, tenant, original, 'Original code target');
+      yield* addTitledProduct(admin, tenant, corrected, 'Corrected code target');
+      yield* addTitledProduct(admin, tenant, ordinary, 'Ordinary renamed target');
+      const originalVariant = yield* addVariant(admin, tenant, original);
+      const correctedVariant = yield* addVariant(admin, tenant, corrected);
+      const ordinaryVariant = yield* addVariant(admin, tenant, ordinary);
+      yield* Effect.forEach(
+        [originalVariant, correctedVariant, ordinaryVariant],
+        (variant) => grantCodes(admin, tenant, variant),
+        inOrder,
+      );
+      // ASSIGN to the original Product, CORRECT to another Product, then RENAME on the corrected target.
+      yield* assignSku(admin, tenant, 'SKU-MOVED', original, originalVariant);
+      const correction: SkuRevision = {
+        code: 'SKU-MOVED',
+        kind: 'CORRECT',
+        number: 2,
+        product: corrected,
+        state: 'CURRENT',
+        variant: correctedVariant,
+      };
+      yield* admin.withTransaction(
+        Effect.all([reviseSku(admin, tenant, correction), moveReservation(admin, tenant, correction)], inOrder),
+      );
+      yield* renameSku(admin, tenant, correction, 'SKU-RENAMED');
+      // An ordinary rename on one unchanged target.
+      yield* assignSku(admin, tenant, 'SKU-OLD', ordinary, ordinaryVariant);
+      yield* renameSku(
+        admin,
+        tenant,
+        { code: 'SKU-OLD', kind: 'ASSIGN', number: 1, product: ordinary, state: 'CURRENT', variant: ordinaryVariant },
+        'SKU-NEW',
+      );
+      const scope = scopeFor(tenant, principalId);
+      yield* inTenant(runtime, scope, (transaction) =>
+        exactCodes(
+          transaction,
+          scope,
+          { corrected, ordinary },
+          { corrected: correctedVariant, ordinary: ordinaryVariant },
+        ),
+      );
+    }).pipe(Effect.provide(services)),
+  heavy,
+);
+
+// ---------------------------------------------------------------------------------------------
+// Cases 10 and 6 (last part): member authority and an edge inside the next millisecond
+
+interface PackagedProduct {
+  readonly definition: string;
+  readonly product: string;
+  readonly variant: string;
+}
+
+const readPackageGrantAlone = Effect.fn('CatalogSearchSourcePostgres.readPackageGrantAlone')(function* grantAlone(
+  executor: Executor,
+) {
+  const page = pageOf(yield* rootPage(executor));
+  expect(page.basis.nextBoundary).toBe(subMillisecondEdge);
+  expect(page.rows.map(rowOf)).toEqual(['candidate']);
+  expect(candidateOf(page.rows[0]).variants).toEqual([]);
+});
+
+const readIdentityGranted = Effect.fn('CatalogSearchSourcePostgres.readIdentityGranted')(function* identityGranted(
+  executor: Executor,
+  packaged: PackagedProduct,
+) {
+  const page = pageOf(yield* rootPage(executor));
+  expect(page.basis.nextBoundary).toBe(subMillisecondEdge);
+  expect(candidateOf(page.rows[0]).variants).toMatchObject([
+    {
+      identityUses: [display],
+      packages: [
+        {
+          contentRevision: 1,
+          definitionRef: { resourceId: packaged.definition },
+          role: 'SELECTABLE_OPTION',
+          uses: [display],
+        },
+      ],
+      variantRef: { resourceId: packaged.variant },
+    },
+  ]);
+  // The read instant `at` is a millisecond; the edge lies strictly inside the millisecond after it.
+  const { tenantId } = executor.scope;
+  const at = DateTime.makeUnsafe(edgeReadInstant);
+  const later = DateTime.makeUnsafe(afterEdgeInstant);
+  const basisAt = yield* readCatalogSearchBasis(executor, { at, locale, tenantId });
+  const basisLater = yield* readCatalogSearchBasis(executor, { at: later, locale, tenantId });
+  expect(basisAt.nextBoundary).toBe(subMillisecondEdge);
+  expect(basisLater.nextBoundary).toBeUndefined();
+  expect(yield* membersAt(executor, at, packaged.product)).toMatchObject({
+    products: [{ members: [{ packages: [{ contentRevision: 1, role: 'SELECTABLE_OPTION' }] }] }],
+  });
+  expect(yield* membersAt(executor, later, packaged.product)).toMatchObject({
+    products: [{ members: [{ packages: [{ contentRevision: 2, role: 'PACKAGE_LEVEL' }] }] }],
+  });
+});
+
+it.live(
+  'publishes a member only by its own identity grant and keeps an edge inside the next millisecond out of the page',
+  () =>
+    Effect.gen(function* memberAuthority() {
+      const { admin, principalId, runtime } = yield* setup();
+      const tenant = yield* uuid;
+      const product = yield* uuid;
+      yield* addClassificationFence(admin, tenant);
+      yield* addTitledProduct(admin, tenant, product, 'Packaged product');
+      const variant = yield* addVariant(admin, tenant, product);
+      const definition = yield* addOption(admin, tenant, product, variant, subMillisecondEdge);
+      yield* addGrant(admin, tenant, {
+        field: 'PACKAGE_ROLE',
+        memberVariantId: variant,
+        resourceId: definition,
+        resourceType: packageType,
+        use: display,
+      });
+      const scope = scopeFor(tenant, principalId);
+      yield* inTenant(runtime, scope, readPackageGrantAlone);
+      yield* addGrant(admin, tenant, variantGrant('VARIANT_IDENTITY', variant, display));
+      yield* inTenant(runtime, scope, (transaction) =>
+        readIdentityGranted(transaction, { definition, product, variant }),
+      );
+    }).pipe(Effect.provide(services)),
+  heavy,
+);
+
+// ---------------------------------------------------------------------------------------------
+// Case 11: no classification fence
+
+const readUnfenced = (effectiveAt: DateTime.Utc, product: string) => (executor: Executor) =>
+  Effect.all(
+    {
+      observe: classify(executor, {
+        _tag: 'OBSERVE',
+        effectiveAt,
+        productRefs: [refOf(executor.scope.tenantId, product)],
+      }),
+      root: rootPage(executor),
+    },
+    oneByOne,
+  );
+
+it.live(
+  'answers UNAVAILABLE, never an empty classification, for a Tenant with Products and no classification fence',
+  () =>
+    Effect.gen(function* missingFence() {
+      const { admin, principalId, runtime } = yield* setup();
+      const tenant = yield* uuid;
+      const product = yield* uuid;
+      yield* addTitledProduct(admin, tenant, product, 'Unfenced product');
+      const scope = scopeFor(tenant, principalId);
+      const reads = readUnfenced(yield* DateTime.now, product);
+      const unfenced = yield* inTenant(runtime, scope, reads);
+      expect([answerOf(unfenced.observe), answerOf(unfenced.root)]).toEqual(['unavailable', 'unavailable']);
+      yield* addClassificationFence(admin, tenant);
+      const fenced = yield* inTenant(runtime, scope, reads);
+      expect(publicCategories(candidateOf(pageOf(fenced.root).rows[0]).categories)).toEqual({
+        ancestors: [],
+        direct: [],
+        revision: { assignments: 1, hierarchy: 1 },
+      });
+      expect(observedOf(fenced.observe)).toMatchObject([{ facts: { directCategories: [] } }]);
+    }).pipe(Effect.provide(services)),
+  heavy,
+);
+
+// ---------------------------------------------------------------------------------------------
+// Case 8: append-only ledger
+
+it.live(
+  'refuses every runtime write to the impact ledger and the source epochs',
+  () =>
+    Effect.gen(function* appendOnly() {
+      const { admin, runtimeClient } = yield* setup();
+      const tenant = yield* uuid;
+      const product = yield* uuid;
+      yield* addProduct(admin, tenant, product, 'DRAFT');
+      const owned = Effect.all(
+        [
+          admin.unsafe(
+            'select impact_seq::text, epoch::text, product_id from catalog.search_source_impacts where tenant_id=$1 order by impact_seq',
+            [tenant],
+          ),
+          admin.unsafe('select incarnation::text, epoch::text from catalog.search_source_epochs where tenant_id=$1', [
+            tenant,
+          ]),
+        ],
+        oneByOne,
+      );
+      const [ledger, epochs] = yield* owned;
+      expect(ledger.length).toBeGreaterThan(0);
+      expect(epochs).toHaveLength(1);
+      yield* Effect.forEach(
+        [
+          {
+            params: [tenant, product],
+            statement: `insert into catalog.search_source_impacts (tenant_id, family, impact_kind, product_id, statement_id)
+              values ($1, 'PRODUCT', 'PRODUCT', $2, 1)`,
+          },
+          { params: [tenant], statement: 'update catalog.search_source_impacts set epoch=epoch where tenant_id=$1' },
+          { params: [tenant], statement: 'delete from catalog.search_source_impacts where tenant_id=$1' },
+          {
+            params: [tenant],
+            statement:
+              'insert into catalog.search_source_epochs (tenant_id, incarnation, epoch) values ($1, gen_random_uuid(), 1)',
+          },
+          { params: [tenant], statement: 'update catalog.search_source_epochs set epoch=epoch+1 where tenant_id=$1' },
+          { params: [tenant], statement: 'delete from catalog.search_source_epochs where tenant_id=$1' },
+        ],
+        ({ params, statement }) => expectRuntimeDenied(runtimeClient, tenant, statement, params),
+        inOrder,
+      );
+      expect(yield* owned).toEqual([ledger, epochs]);
+    }).pipe(Effect.provide(services)),
+  heavy,
+);

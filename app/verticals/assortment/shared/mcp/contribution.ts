@@ -94,6 +94,8 @@ export const assortmentMcpContribution = defineOntosMcpContribution({
         en: 'Assortment purchase assessment',
       },
     },
+    // System-workload build read of Search's discovery projection worker; never an agent tool.
+    'seal-guest-discovery-coverage': OntosMcpHidden,
     visibility: {
       title: {
         cs: 'Posouzení viditelnosti sortimentu',

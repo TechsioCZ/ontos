@@ -18,6 +18,7 @@ import { issueAssortmentCommitmentConfirmationAction } from './src/actions/issue
 import { replaceApplicabilityBindingAction } from './src/actions/replace-applicability-binding.action.ts';
 import { replaceClosedAssortmentBoundaryAction } from './src/actions/replace-closed-assortment-boundary.action.ts';
 import { retireRuleAction } from './src/actions/retire-rule.action.ts';
+import { sealGuestDiscoveryCoverageRead } from './src/api/seal-guest-discovery-coverage.read.ts';
 // </generated-module-registration-imports>
 
 export const assortmentRegistration = defineVerticalRuntimeRegistration({
@@ -43,6 +44,7 @@ export const assortmentRegistration = defineVerticalRuntimeRegistration({
       'decision-explanation': () => import('./src/api/decision-explanation-client.ts'),
       'discovery-disclosure': () => import('@app/assortment-contracts/discovery-disclosure/client'),
       purchase: () => import('./src/api/purchase-client.ts'),
+      'seal-guest-discovery-coverage': () => import('@app/assortment-contracts/seal-guest-discovery-coverage/client'),
       visibility: () => import('./src/api/visibility-client.ts'),
       // </generated-module-registration-apis>
     },
@@ -73,6 +75,7 @@ export const assortmentRegistration = defineVerticalRuntimeRegistration({
     configurationRead,
     decisionExplanationRead,
     discoveryDisclosureRead,
+    sealGuestDiscoveryCoverageRead,
     // </generated-module-registration-reads>
   ],
 });

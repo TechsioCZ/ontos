@@ -18,7 +18,6 @@ import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/re
 import { DateTime, Effect, Option, Schema } from 'effect';
 import {
   DiscoveryDisclosureRequestSchema,
-  discoveryDisclosureOperation,
   DiscoveryDisclosureResponseSchema,
 } from '@app/assortment-contracts/discovery-disclosure';
 import type { DiscoveryDisclosureRequest } from '@app/assortment-contracts/discovery-disclosure';
@@ -29,6 +28,7 @@ import {
   discoveryClassificationFromObservation,
   sameCurrentDiscoveryClassification,
 } from '../adapters/discovery-category-classification.ts';
+import { discoveryDisclosureRequirementKeys } from '../adapters/discovery-disclosure-calls.ts';
 import { readDecisionSetFenceToken } from '../services/decision-set-proof.ts';
 import {
   discoveryDisclosureUnavailable,
@@ -46,28 +46,9 @@ const discoveryDisclosureEntrypoint = defineTenantModuleEntrypoint({
 });
 
 const discoveryDisclosureCalls = {
-  classification: declaredCall(
-    guestProductClassificationOperation,
-    'commerce.assortment.requirement.guest-catalog-classification',
-  ),
-  guest: declaredCall(
-    guestStorefrontDiscoveryContextOperation,
-    'commerce.assortment.requirement.guest-discovery-admission',
-  ),
+  classification: declaredCall(guestProductClassificationOperation, discoveryDisclosureRequirementKeys.classification),
+  guest: declaredCall(guestStorefrontDiscoveryContextOperation, discoveryDisclosureRequirementKeys.guest),
 };
-
-export const assortmentDiscoveryRequirements = Object.values(discoveryDisclosureCalls).map((call) => ({
-  callers: [{ kind: 'person' as const, legalEntityScope: 'subject' as const }],
-  condition: 'commerce.assortment.condition.guest-discovery-disclosure',
-  entrypointKey: discoveryDisclosureOperation.provider.entrypointKey,
-  evidence: [
-    call === discoveryDisclosureCalls.guest
-      ? 'commerce.customer-context.evidence.discovery.selection-current'
-      : 'commerce.catalog.evidence.discovery.product-classification-current',
-  ],
-  key: call.requirementKey,
-  provider: call.operation.provider,
-}));
 
 interface DiscoveryDisclosureServices {
   readonly transaction: ScopedTransactionExecutor;

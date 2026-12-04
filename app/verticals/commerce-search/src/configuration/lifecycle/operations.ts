@@ -1,4 +1,4 @@
-import type { ActionServiceFactory, ScopedTransactionExecutor } from '@app/core-runtime';
+import type { ActionServiceFactory, ScopedRoutineInvoker } from '@app/core-runtime';
 import { CoreSearchTenantIdSchema } from '@app/core-runtime/search/structured/contracts';
 import { Array as Arr, DateTime, Effect, Option, Schema } from 'effect';
 
@@ -66,9 +66,11 @@ export const configurationStorageCodecs = {
   warning: ValidationWarningCodeSchema,
 };
 
+/** Only what the commands use of the Action's transaction: its routine invoker and its Tenant. */
 export interface ConfigurationCommandContext {
   readonly records: ConfigurationCommandRecords;
-  readonly transaction: ScopedTransactionExecutor;
+  readonly routines: ScopedRoutineInvoker;
+  readonly tenantId: string;
 }
 
 const unavailable = (cause: unknown) => new ConfigurationPersistenceUnavailable({ cause });
@@ -176,7 +178,7 @@ const scopeEvidence = (
  * Shared by validation and by the re-assessment inside activation; it requests no lane itself.
  */
 const assessCandidate = Effect.fn('CommerceSearch.assessConfigurationCandidate')(function* assessCandidate(
-  { records, transaction }: ConfigurationCommandContext,
+  { records, routines, tenantId }: ConfigurationCommandContext,
   { revision, sections, target }: ConfigurationCandidate,
   inputs: ConfigurationAssessmentInputs,
 ) {
@@ -185,7 +187,7 @@ const assessCandidate = Effect.fn('CommerceSearch.assessConfigurationCandidate')
   }
   const retirements = yield* records.loadRetirements();
   const inventory = configurationLaneSlices(
-    yield* readConfigurationLaneInventory(transaction).pipe(Effect.mapError(unavailable)),
+    yield* readConfigurationLaneInventory(routines).pipe(Effect.mapError(unavailable)),
   );
   const assessment = yield* assessConfigurationReadiness({
     capabilities: inputs.capabilities,
@@ -196,7 +198,7 @@ const assessCandidate = Effect.fn('CommerceSearch.assessConfigurationCandidate')
     retirementRevision: retirementRevision(retirements),
     scopes: yield* scopeEvidence(inventory, sections, inputs),
     target,
-    tenantId: yield* decodeTenantId(transaction.scope.tenantId).pipe(Effect.mapError(unavailable)),
+    tenantId: yield* decodeTenantId(tenantId).pipe(Effect.mapError(unavailable)),
   });
   const { basis, laneRequests, outcome, problems, targetRetirementIds, warnings } = assessment;
   const verdict = yield* decodeVerdict({ outcome, problems, warnings }).pipe(Effect.mapError(unavailable));
@@ -214,7 +216,7 @@ const recordAssessment = Effect.fn('CommerceSearch.assessValidationCandidate')(f
     laneRequests,
     (request) =>
       inputs.allocateLaneId.pipe(
-        Effect.flatMap((laneId) => requestConfigurationLane(context.transaction, { ...request, laneId })),
+        Effect.flatMap((laneId) => requestConfigurationLane(context.routines, { ...request, laneId })),
         Effect.mapError(unavailable),
       ),
     { concurrency: 1, discard: true },
@@ -275,11 +277,15 @@ export const makeConfigurationCommands: ActionServiceFactory<ConfigurationComman
       codecs: configurationStorageCodecs,
       principalId: scope.principalId,
     });
-    const context: ConfigurationCommandContext = { records, transaction };
+    const context: ConfigurationCommandContext = {
+      records,
+      routines: transaction,
+      tenantId: transaction.scope.tenantId,
+    };
     return {
       activateConfiguration: (input, inputs) =>
         activateConfiguration(
-          { assess: (candidate) => assessCandidate(context, candidate, inputs), records, transaction },
+          { assess: (candidate) => assessCandidate(context, candidate, inputs), records, routines: transaction },
           input,
         ),
       saveSectionDraft: (input) => saveSectionDraft(records, input),

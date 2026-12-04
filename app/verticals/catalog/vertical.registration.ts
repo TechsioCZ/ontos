@@ -63,6 +63,7 @@ export const catalogRegistration = defineVerticalRuntimeRegistration({
       'discovery-classifications': () => import('@app/catalog-selection-contracts/discovery-classifications/client'),
       'effective-attribute-values-current': () => import('./src/api/effective-attribute-values-current-client.ts'),
       'external-target-resolution': () => import('./src/api/external-target-resolution-client.ts'),
+      'govern-discovery-authority-recovery': () => import('./src/api/govern-discovery-authority-recovery-client.ts'),
       'govern-product-attribute-applicability-recovery': () =>
         import('./src/api/govern-product-attribute-applicability-recovery-client.ts'),
       'govern-variant-allowed-values-recovery': () =>

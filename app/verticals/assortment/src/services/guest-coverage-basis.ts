@@ -41,7 +41,7 @@ const COVER_INCOMPLETE = 'COVER_INCOMPLETE';
 const NO_COMMON_INTERVAL = 'NO_COMMON_INTERVAL';
 
 /**
- * The published `build-guest-discovery-coverage` rejection for every seal rejection. The worker needs three
+ * The published `seal-guest-discovery-coverage` rejection for every seal rejection. The worker needs three
  * answers only: a basis moved (rebuild now), a policy boundary cuts the build (rebuild after it), the cover is
  * not complete (stage the missing pages). Everything else means the staged evidence is not one set of exact
  * proofs and the build is abandoned; which invariant broke is never published.

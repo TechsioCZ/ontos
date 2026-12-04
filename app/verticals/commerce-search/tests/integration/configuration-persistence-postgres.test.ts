@@ -20,6 +20,10 @@ import type {
   WithCurrentAssessment,
 } from '../../src/configuration/persistence/configuration-persistence.ts';
 import { StaleDraft, StaleGeneration, StaleValidation } from '../../src/configuration/lifecycle/errors.ts';
+import {
+  promoteConfigurationLane,
+  readConfigurationLaneInventory,
+} from '../../src/configuration/lifecycle/lane-routines.ts';
 import { BUSINESS_DEFAULTS_VERSION } from '../../src/configuration/policy/defaults.ts';
 import { runRoutines } from '../../src/projection/run/routines.sql.ts';
 import { verifyCommerceSearchSchema } from '../../scripts/verify-db-schema.mts';
@@ -208,6 +212,105 @@ it.live('persists draft, validation and activation with CAS and denies rewriting
         }),
       { discard: true },
     );
+  }).pipe(Effect.provide(Reactivity.layer)),
+);
+
+it.live('promotes configuration lanes Tenant-wide across sellers and storefronts and refuses a seller session', () =>
+  Effect.gen(function* configurationLanes() {
+    const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+    const admin = yield* connect(connections.admin.connectionString);
+    const client = yield* connect(connections.runtime.connectionString);
+    const db = yield* makeWithDefaults({ relations }).pipe(Effect.provideService(PgClient.PgClient, client));
+    const tenantId = crypto.randomUUID();
+    const sellers = [crypto.randomUUID(), crypto.randomUUID()] as const;
+    const stamp = 'lane-proof';
+    yield* Effect.addFinalizer(() =>
+      Effect.all(
+        [
+          admin`update commerce_search.discovery_slices set serving_lane_id = null, state = 'PLANNED'
+            where tenant_id = ${tenantId}`,
+          admin`delete from commerce_search.slice_lanes where tenant_id = ${tenantId}`,
+          admin`delete from commerce_search.discovery_slices where tenant_id = ${tenantId}`,
+        ],
+        { concurrency: 1, discard: true },
+      ).pipe(Effect.orDie),
+    );
+    const seed = Effect.fn('CommerceSearch.seedConfigurationLane')(function* seedConfigurationLane(
+      seller: string,
+      storefront: string,
+    ) {
+      const slice = crypto.randomUUID();
+      const lane = crypto.randomUUID();
+      yield* admin`insert into commerce_search.discovery_slices
+        (tenant_id, selling_legal_entity_id, slice_id, storefront_app_id, market_id, language_tag, channel,
+         subject_class, state, planned_from)
+        values (${tenantId}, ${seller}, ${slice}, ${storefront}, 'sample-market', 'cs', 'B2C', 'GUEST', 'PLANNED',
+         '{}'::jsonb)`;
+      yield* admin`insert into commerce_search.slice_lanes
+        (tenant_id, slice_id, lane_id, profile_fingerprint, state, attribute_role_bindings, analyzer_identity,
+         catalog_basis, classification_basis, coverage_digest, coverage_set_id, policy_epoch, slice_basis_key,
+         valid_from, valid_until)
+        values (${tenantId}, ${slice}, ${lane}, ${stamp}, 'VERIFIED', '{}'::jsonb, ${stamp}, '{}'::jsonb, ${stamp},
+         ${stamp}, ${crypto.randomUUID()}, ${stamp}, ${stamp}, '2026-01-01'::timestamptz, '2099-01-01'::timestamptz)`;
+      return { lane, slice };
+    });
+    const first = yield* seed(sellers[0], 'store-one');
+    const second = yield* seed(sellers[1], 'store-one');
+    const other = yield* seed(sellers[0], 'store-two');
+    const tenantWide = <A, E, R>(
+      use: (executor: Parameters<typeof promoteConfigurationLane>[0]) => Effect.Effect<A, E, R>,
+    ) =>
+      db.transaction((transaction) =>
+        installOperationalScope(transaction, makeScope(tenantId)).pipe(Effect.flatMap(use)),
+      );
+    const state = Effect.gen(function* readState() {
+      const slices = yield* admin<{ lane: string | null; slice: string; state: string }>`select slice_id as slice,
+        serving_lane_id as lane, state from commerce_search.discovery_slices where tenant_id = ${tenantId}`;
+      const lanes = yield* admin<{ lane: string; state: string }>`select lane_id as lane, state
+        from commerce_search.slice_lanes where tenant_id = ${tenantId}`;
+      return {
+        lanes: Object.fromEntries(lanes.map((row) => [row.lane, row.state])),
+        slices: Object.fromEntries(slices.map((row) => [row.slice, { lane: row.lane, state: row.state }])),
+      };
+    });
+
+    const inventory = yield* tenantWide(readConfigurationLaneInventory);
+    expect(new Set(inventory.map(({ slice_id: slice }) => slice))).toEqual(
+      new Set([first.slice, second.slice, other.slice]),
+    );
+    yield* Effect.forEach(
+      [first, second],
+      ({ lane }) =>
+        tenantWide((executor) => promoteConfigurationLane(executor, { attributeRoleBindings: {}, laneId: lane })).pipe(
+          Effect.map((rows) => expect(rows).toEqual([{ applied: true }])),
+        ),
+      { discard: true },
+    );
+    const promoted = {
+      lanes: { [first.lane]: 'SERVING', [other.lane]: 'VERIFIED', [second.lane]: 'SERVING' },
+      slices: {
+        [first.slice]: { lane: first.lane, state: 'ACTIVE' },
+        [other.slice]: { lane: null, state: 'PLANNED' },
+        [second.slice]: { lane: second.lane, state: 'ACTIVE' },
+      },
+    };
+    expect(yield* state).toEqual(promoted);
+
+    const sellerSession = (statement: Effect.Effect<unknown, unknown>) =>
+      Effect.flip(
+        client.withTransaction(
+          client`select set_config('ontos.tenant_id', ${tenantId}, true),
+            set_config('ontos.legal_entity_id', ${sellers[0]}, true)`.pipe(Effect.andThen(statement)),
+        ),
+      ).pipe(Effect.map((failure) => expect(Option.getOrNull(findPostgresFailure(failure))?.code).toBe('42501')));
+    yield* sellerSession(
+      client`select * from commerce_search.commerce_search_promote_configuration_lane(
+        ${tenantId}, ${other.lane}, '{}'::jsonb)`,
+    );
+    yield* sellerSession(
+      client`select * from commerce_search.commerce_search_configuration_lane_inventory(${tenantId})`,
+    );
+    expect(yield* state).toEqual(promoted);
   }).pipe(Effect.provide(Reactivity.layer)),
 );
 

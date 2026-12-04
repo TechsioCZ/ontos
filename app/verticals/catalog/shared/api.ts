@@ -87,6 +87,8 @@ import { DecideProductTypeUnnecessaryRecoveryApi } from './apis/decide-product-t
 import { DiscoveryClassificationsApi } from '@app/catalog-selection-contracts/discovery-classifications';
 import { EffectiveAttributeValuesCurrentApi } from './apis/effective-attribute-values-current.ts';
 import { ExternalTargetResolutionApi } from './apis/external-target-resolution.ts';
+import { GovernDiscoveryAuthorityActionApi } from './apis/govern-discovery-authority-action.ts';
+import { GovernDiscoveryAuthorityRecoveryApi } from './apis/govern-discovery-authority-recovery.ts';
 import { GovernProductAttributeApplicabilityActionApi } from './apis/govern-product-attribute-applicability-action.ts';
 import { GovernProductAttributeApplicabilityRecoveryApi } from './apis/govern-product-attribute-applicability-recovery.ts';
 import { GovernVariantAllowedValuesActionApi } from './apis/govern-variant-allowed-values-action.ts';
@@ -328,6 +330,8 @@ type CatalogApiGroups = GroupsOf<
   | typeof DiscoveryClassificationsApi
   | typeof EffectiveAttributeValuesCurrentApi
   | typeof ExternalTargetResolutionApi
+  | typeof GovernDiscoveryAuthorityActionApi
+  | typeof GovernDiscoveryAuthorityRecoveryApi
   | typeof GovernProductAttributeApplicabilityActionApi
   | typeof GovernProductAttributeApplicabilityRecoveryApi
   | typeof GovernVariantAllowedValuesActionApi
@@ -546,6 +550,8 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(DiscoveryClassificationsApi)
   .addHttpApi(EffectiveAttributeValuesCurrentApi)
   .addHttpApi(ExternalTargetResolutionApi)
+  .addHttpApi(GovernDiscoveryAuthorityActionApi)
+  .addHttpApi(GovernDiscoveryAuthorityRecoveryApi)
   .addHttpApi(GovernProductAttributeApplicabilityActionApi)
   .addHttpApi(GovernProductAttributeApplicabilityRecoveryApi)
   .addHttpApi(GovernVariantAllowedValuesActionApi)
@@ -1146,6 +1152,14 @@ export const catalogPublicOperationContracts = {
     authorityBundle: 'CATALOG_READER',
     businessTarget: catalogSourceBusinessTarget,
     permission: 'commerce.catalog.read.external-target-resolution',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.govern-discovery-authority-recovery': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.govern-discovery-authority-recovery',
     scope: 'tenant',
     version: '1',
   },
@@ -1989,6 +2003,14 @@ export const catalogPublicOperationContracts = {
     scope: 'tenant',
     version: '1',
   },
+  'commerce.catalog.govern-discovery-authority': {
+    accessKind: 'action',
+    authorityBundle: 'CATALOG_DEFINITION_MANAGER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.govern-discovery-authority',
+    scope: 'tenant',
+    version: '1',
+  },
   'commerce.catalog.govern-product-attribute-applicability': {
     accessKind: 'action',
     authorityBundle: 'PRODUCT_EDITOR',
@@ -2428,6 +2450,7 @@ export const catalogAuthorityBundles = {
     'commerce.catalog.create-product-category',
     'commerce.catalog.create-product-type',
     'commerce.catalog.create-product-unit',
+    'commerce.catalog.govern-discovery-authority',
     'commerce.catalog.move-product-category',
     'commerce.catalog.promote-package-definition',
     'commerce.catalog.reactivate-brand',
@@ -2513,6 +2536,7 @@ export const catalogAuthorityBundles = {
     'commerce.catalog.read.revise-product-type-recovery',
     'commerce.catalog.read.revise-product-unit-recovery',
     'commerce.catalog.read.revise-set-composition-recovery',
+    'commerce.catalog.read.govern-discovery-authority-recovery',
     'commerce.catalog.read.govern-product-attribute-applicability-recovery',
     'commerce.catalog.read.govern-variant-allowed-values-recovery',
     'commerce.catalog.read.govern-variant-axes-recovery',

@@ -3,6 +3,9 @@ import { createMicroVerticalOperationContext } from '@modern-js/bff-effect/micro
 import type { MicroVerticalOperationContext } from '@modern-js/bff-effect/microvertical-api';
 // <generated-governed-http-api-imports>
 import { RebuildProductTitleProjectionActionApi } from './apis/rebuild-product-title-projection-action.ts';
+import { SaveSearchConfigurationDraftActionApi } from './apis/save-search-configuration-draft-action.ts';
+import { SaveSearchLexiconDraftActionApi } from './apis/save-search-lexicon-draft-action.ts';
+import { SaveSearchMerchandisingDraftActionApi } from './apis/save-search-merchandising-draft-action.ts';
 import { StorefrontProductSearchApi } from './apis/storefront-product-search.ts';
 import { StorefrontSearchApi } from './apis/storefront-search.ts';
 // </generated-governed-http-api-imports>
@@ -23,6 +26,9 @@ export const commerceSearchApi = HttpApi.make('CommerceSearchApi')
   .addHttpApi(commerceSearchFoundationApi)
   // <generated-governed-http-api-additions>
   .addHttpApi(RebuildProductTitleProjectionActionApi)
+  .addHttpApi(SaveSearchConfigurationDraftActionApi)
+  .addHttpApi(SaveSearchLexiconDraftActionApi)
+  .addHttpApi(SaveSearchMerchandisingDraftActionApi)
   .addHttpApi(StorefrontProductSearchApi)
   .addHttpApi(StorefrontSearchApi)
   // </generated-governed-http-api-additions>

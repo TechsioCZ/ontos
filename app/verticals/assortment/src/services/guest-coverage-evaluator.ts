@@ -1,0 +1,739 @@
+import {
+  GUEST_COVERAGE_PARSE_OPTIONS,
+  GuestCoverageBuildRejectionSchema,
+  GuestCoverageBuildRequestSchema,
+  GuestCoverageBuildResponseSchema,
+  GuestCoverageSealSchema,
+  GuestCoverageSliceSchema,
+} from '@app/assortment-contracts/guest-discovery-coverage';
+import type {
+  GuestCoverageBuildRejection,
+  GuestCoverageBuildRequest,
+  GuestCoverageBuildResponse,
+  GuestCoverageSlice,
+} from '@app/assortment-contracts/guest-discovery-coverage';
+import {
+  DiscoveryClassificationInactiveSchema,
+  discoveryClassificationsMatchRequest,
+} from '@app/catalog-selection-contracts/discovery-classifications-contract';
+import type { DiscoveryClassificationObservation } from '@app/catalog-selection-contracts/discovery-classifications-contract';
+import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import { Context, DateTime, Effect, Match, Option, Schema } from 'effect';
+
+import {
+  AssortmentGuestPurchaseContextSchema,
+  AssortmentOwnerResourceRefSchema,
+  AssortmentTrustedCommerceContextSchema,
+  CatalogProductRefSchema,
+} from '../../shared/domain/decision-contracts.ts';
+import {
+  GuestCoverageApplicabilitySchema,
+  GuestCoverageMemberSchema,
+  guestCoverageProofId,
+  isCoverageIntervalCurrent,
+} from '../../shared/domain/guest-coverage-set.ts';
+import { discoveryClassificationFromObservation } from '../adapters/discovery-category-classification.ts';
+import { GuestBuildOwnerUnavailable, isGuestBuildCatalogBasis } from '../adapters/guest-build-owner-calls.ts';
+import type { GuestBuildOwnerCalls, GuestBuildSliceBasis } from '../adapters/guest-build-owner-calls.ts';
+import type { DecisionSetReadTransaction, GuestPolicyContext } from './decision-set-reader.ts';
+import { evaluateGuestBuildBatch, readGuestPolicyValidity } from './discovery-build-decisions.ts';
+import type { GuestBuildProduct } from './discovery-build-decisions.ts';
+import { publishedGuestCoverageRejection } from './guest-coverage-basis.ts';
+import type { GuestCoverageBuildBasis } from './guest-coverage-basis.ts';
+import {
+  GuestCoverageRepository,
+  guestCoverageRepositoryForTransaction,
+  readGuestCoverageSeal,
+} from './guest-coverage-set.repository.ts';
+import type { CoverageBuildRow, CoverageMemberRow, CoverageSealRow } from './guest-coverage-set.repository.ts';
+import {
+  beginGuestCoverage,
+  patchGuestCoverage,
+  sealGuestCoverage,
+  stageGuestCoveragePage,
+} from './guest-coverage-stage.ts';
+
+class GuestBuildRejected extends Schema.TaggedError<GuestBuildRejected>()('GuestBuildRejected', {
+  reason: GuestCoverageBuildRejectionSchema,
+}) {}
+
+const BASIS_CHANGED = 'BASIS_CHANGED';
+const BUILD_INCONSISTENT = 'BUILD_INCONSISTENT';
+const BUILD_UNKNOWN = 'BUILD_UNKNOWN';
+const CLASSIFICATION_UNAVAILABLE = 'CLASSIFICATION_UNAVAILABLE';
+const POLICY_UNAVAILABLE = 'POLICY_UNAVAILABLE';
+const STAGED = 'STAGED';
+const SEALED = 'SEALED';
+const UNVERIFIABLE = { outcome: 'UNVERIFIABLE', step: 'STATUS' } as const;
+const STALE = { outcome: 'STALE', step: 'STATUS' } as const;
+
+const reject = (reason: GuestCoverageBuildRejection) => new GuestBuildRejected({ reason });
+const rejectWith = (reason: GuestCoverageBuildRejection) => () => reject(reason);
+
+type Request<Step extends GuestCoverageBuildRequest['step']> = Extract<GuestCoverageBuildRequest, { step: Step }>;
+type ProductRefs = Request<'PAGE'>['productRefs'];
+type RepositoryFactory = typeof guestCoverageRepositoryForTransaction;
+type StoreFailure = Effect.Error<ReturnType<RepositoryFactory>>;
+
+/** Opens one seller-scoped local transaction; the build read binds it to `context.transaction`. */
+export type GuestBuildTransact<Transaction = ScopedTransactionExecutor> = <A, E>(
+  work: (transaction: Transaction) => Effect.Effect<A, E>,
+) => Effect.Effect<A, E | GuestBuildOwnerUnavailable>;
+
+/** The coverage repository of exactly one transaction. */
+export type GuestBuildRepositoryFor<Transaction> = (
+  transaction: Transaction,
+) => Effect.Effect<Effect.Success<ReturnType<RepositoryFactory>>, StoreFailure>;
+
+/**
+ * Neither the policy boundary nor the Customer Context basis names an end: the proof then holds until an owner
+ * stamp moves, which every live verification checks. The store and the wire both carry this instant.
+ */
+const OPEN_END = DateTime.makeUnsafe('9999-12-31T23:59:59.999Z');
+
+const earliest = (ends: readonly (DateTime.Utc | undefined)[]): DateTime.Utc =>
+  ends
+    .flatMap((end) => (end === undefined ? [] : [end]))
+    .toSorted((left, right) => DateTime.toEpochMillis(left) - DateTime.toEpochMillis(right))
+    .at(0) ?? OPEN_END;
+
+const sameEnd = (left: DateTime.Utc | undefined, right: DateTime.Utc | undefined): boolean =>
+  left === undefined || right === undefined ? left === right : DateTime.Equivalence(left, right);
+
+const ownerRef = (tenantId: string, moduleId: string, resourceType: string, resourceId: string) => ({
+  moduleId,
+  resourceId,
+  resourceType,
+  tenantId,
+});
+
+const customerContextModule = 'commerce.customer-context';
+
+/** The slice dimensions exactly as Customer Context attested them, never as a caller wrote them. */
+const sliceRefs = ({ tuple }: GuestBuildSliceBasis) => ({
+  channelRef: ownerRef(tuple.tenantId, 'commerce.channel', 'commerce.channel.channel', tuple.channel),
+  commerceMarketRef: ownerRef(
+    tuple.tenantId,
+    'commerce.market-catalog',
+    'commerce.market-catalog.market',
+    tuple.marketId,
+  ),
+  sellingLegalEntityRef: ownerRef(
+    tuple.tenantId,
+    'core.identity',
+    'core.identity.legal-entity',
+    tuple.sellingLegalEntityId,
+  ),
+  storefrontRef: ownerRef(
+    tuple.tenantId,
+    'commerce.storefront-registry',
+    'commerce.storefront-registry.storefront-application',
+    tuple.storefrontAppId,
+  ),
+});
+
+const GuestBuildPolicyContextSchema = Schema.toType(
+  Schema.Struct({
+    subject: AssortmentGuestPurchaseContextSchema,
+    trustedContext: Schema.Struct({
+      ...AssortmentTrustedCommerceContextSchema.fields,
+      commerceMarketRef: AssortmentOwnerResourceRefSchema,
+      storefrontRef: AssortmentOwnerResourceRefSchema,
+    }),
+  }),
+);
+const decodePolicyContext = Schema.decodeUnknownEffect(GuestBuildPolicyContextSchema);
+const decodeApplicability = Schema.decodeUnknownEffect(Schema.toType(GuestCoverageApplicabilitySchema));
+const decodeSliceBasisKey = Schema.decodeUnknownEffect(GuestCoverageSealSchema.fields.sliceBasisKey);
+const decodeMember = Schema.decodeUnknownEffect(Schema.toType(GuestCoverageMemberSchema));
+const decodeProductRef = Schema.decodeUnknownEffect(CatalogProductRefSchema);
+const decodeSeal = Schema.decodeUnknownEffect(Schema.toType(GuestCoverageSealSchema));
+const decodeSlice = Schema.decodeUnknownEffect(Schema.toType(GuestCoverageSliceSchema));
+const decodeRequest = Schema.decodeUnknownEffect(Schema.toType(GuestCoverageBuildRequestSchema));
+const decodeResponse = Schema.decodeUnknownEffect(Schema.toType(GuestCoverageBuildResponseSchema));
+const isInactive = Schema.is(DiscoveryClassificationInactiveSchema);
+
+/**
+ * Everything the build derives from the Customer Context basis it obtained itself: the Guest policy context of
+ * the slice, the applicability every proof is bound to, the slice key and the end of the material interval.
+ * The Guest evidence is the material basis: a build has no Guest admission, and no policy reads it.
+ */
+const sliceBases = Effect.fn('GuestCoverageEvaluator.sliceBases')(function* sliceBases(
+  basis: GuestBuildSliceBasis,
+  operationAt: DateTime.Utc,
+) {
+  const { tenantId } = basis.tuple;
+  const refs = sliceRefs(basis);
+  const [context, applicability, sliceBasisKey] = yield* Effect.all(
+    [
+      decodePolicyContext({
+        subject: {
+          guestEvidence: {
+            evidenceRef: ownerRef(
+              tenantId,
+              customerContextModule,
+              'commerce.customer-context.guest-material-basis',
+              basis.basisKey,
+            ),
+            ownerModuleId: customerContextModule,
+          },
+          kind: 'GUEST_PURCHASE_CONTEXT',
+        },
+        trustedContext: { ...refs, operationTime: operationAt, tenantId },
+      }),
+      decodeApplicability({ ...refs, decisionPurpose: 'VISIBILITY', subjectClass: 'GUEST', tenantId }),
+      decodeSliceBasisKey(basis.basisKey),
+    ],
+    { concurrency: 1 },
+  ).pipe(Effect.mapError(rejectWith(BUILD_INCONSISTENT)));
+  const policyContext: GuestPolicyContext = context;
+  return { applicability, context: policyContext, sliceBasisKey, sliceEnd: basis.interval.validUntil };
+});
+type SliceBases = Effect.Success<ReturnType<typeof sliceBases>>;
+
+interface Environment {
+  readonly operationAt: DateTime.Utc;
+  readonly owners: GuestBuildOwnerCalls;
+  /** One local transaction whose coverage repository is the one of exactly that transaction. */
+  readonly store: <A, E>(
+    work: (transaction: DecisionSetReadTransaction) => Effect.Effect<A, E, GuestCoverageRepository>,
+  ) => Effect.Effect<A, E | StoreFailure | GuestBuildOwnerUnavailable>;
+  readonly transact: GuestBuildTransact<DecisionSetReadTransaction>;
+}
+
+const eligibleSlice = Effect.fn('GuestCoverageEvaluator.eligibleSlice')(function* eligibleSlice(
+  env: Environment,
+  slice: GuestCoverageSlice,
+) {
+  const sliceAnswer = yield* env.owners.sliceBasis(slice);
+  return yield* Match.valueTags(sliceAnswer, {
+    ELIGIBLE: ({ basis }) => Effect.succeed(basis),
+    NOT_APPLICABLE: () => Effect.fail(reject('SLICE_NOT_APPLICABLE')),
+  });
+});
+
+const eligibleBases = (env: Environment, slice: GuestCoverageSlice) =>
+  eligibleSlice(env, slice).pipe(Effect.flatMap((basis) => sliceBases(basis, env.operationAt)));
+
+const storedSlice = (build: CoverageBuildRow) =>
+  decodeSlice({
+    channel: build.channel,
+    languageTag: build.languageTag,
+    marketId: build.marketId,
+    storefrontAppId: build.storefrontAppId,
+  }).pipe(Effect.mapError(rejectWith(BUILD_INCONSISTENT)));
+
+interface ClassifiedPart {
+  readonly classificationBasis: Option.Option<string>;
+  readonly observations: readonly DiscoveryClassificationObservation[];
+  readonly products: readonly GuestBuildProduct[];
+}
+
+const EMPTY_PART: ClassifiedPart = { classificationBasis: Option.none(), observations: [], products: [] };
+
+/**
+ * One OBSERVE for the part, at the build operation instant. Only Products Catalog answered with an observation
+ * are classified and evaluated; an INACTIVE Product gets no proof. An answer that does not answer the request,
+ * an unavailable one, or a batch on two classification revisions leaves the part unclassified.
+ */
+const classifyPart = Effect.fn('GuestCoverageEvaluator.classifyPart')(function* classifyPart(
+  env: Environment,
+  productRefs: ProductRefs,
+) {
+  if (productRefs.length === 0) {
+    return EMPTY_PART;
+  }
+  const observed = yield* env.owners.observe(env.operationAt, productRefs);
+  if (!discoveryClassificationsMatchRequest({ _tag: 'OBSERVE', effectiveAt: env.operationAt, productRefs }, observed)) {
+    return yield* reject(CLASSIFICATION_UNAVAILABLE);
+  }
+  const answers = yield* Match.valueTags(observed, {
+    OBSERVED: ({ observations }) => Effect.succeed(observations),
+    UNAVAILABLE: () => Effect.fail(reject(CLASSIFICATION_UNAVAILABLE)),
+  });
+  const observations = answers.flatMap((item) => (isInactive(item) ? [] : [item]));
+  const revisions = new Set(observations.map(({ completeness }) => completeness.ownerRevision));
+  if (revisions.size > 1) {
+    return yield* reject(CLASSIFICATION_UNAVAILABLE);
+  }
+  const products = yield* Effect.forEach(
+    observations,
+    Effect.fnUntraced(function* classified(observation) {
+      const productRef = yield* decodeProductRef(observation.productRef);
+      const categoryClassification = yield* discoveryClassificationFromObservation(
+        observation,
+        productRef,
+        env.operationAt,
+      );
+      const product: GuestBuildProduct = { categoryClassification, productRef };
+      return product;
+    }),
+    { concurrency: 1 },
+  ).pipe(Effect.mapError(rejectWith(CLASSIFICATION_UNAVAILABLE)));
+  const part: ClassifiedPart = {
+    classificationBasis: Option.fromUndefinedOr([...revisions][0]),
+    observations,
+    products,
+  };
+  return part;
+});
+
+/** The basis of a part without any observation is carried from the store; a root page has none to carry. */
+const partClassificationBasis = (part: ClassifiedPart, carried: Option.Option<string>) =>
+  Option.orElse(part.classificationBasis, () => carried).pipe(
+    Option.match({
+      onNone: () => Effect.fail(reject(CLASSIFICATION_UNAVAILABLE)),
+      onSome: (classificationBasis) => Effect.succeed(classificationBasis),
+    }),
+  );
+
+interface StagedPart {
+  readonly buildId: GuestCoverageBuildBasis['buildId'];
+  readonly catalogBasis: string;
+  readonly classificationBasis: string;
+  readonly ordinal: number;
+  readonly part: ClassifiedPart;
+  readonly slice: GuestCoverageSlice;
+}
+
+interface Evaluation {
+  readonly basis: GuestCoverageBuildBasis;
+  readonly positives: readonly Effect.Success<ReturnType<typeof decodeMember>>[];
+}
+
+/** The second reading of the slice basis and of every classification observed for the part. */
+const recheckOwnerStamps = Effect.fn('GuestCoverageEvaluator.recheckOwnerStamps')(function* recheckOwnerStamps(
+  env: Environment,
+  bases: SliceBases,
+  input: StagedPart,
+) {
+  const again = yield* env.owners.sliceBasis(input.slice);
+  const unchangedSlice = Match.valueTags(again, {
+    ELIGIBLE: ({ basis }) => basis.basisKey === bases.sliceBasisKey,
+    NOT_APPLICABLE: () => false,
+  });
+  if (!unchangedSlice) {
+    return yield* reject(BASIS_CHANGED);
+  }
+  if (input.part.observations.length === 0) {
+    return yield* Effect.void;
+  }
+  const verdict = yield* env.owners.verify(input.part.observations);
+  return yield* Match.valueTags(verdict, {
+    CURRENT: () => Effect.void,
+    STALE: () => Effect.fail(reject(BASIS_CHANGED)),
+    UNAVAILABLE: () => Effect.fail(reject(CLASSIFICATION_UNAVAILABLE)),
+  });
+});
+
+const positivesOf = (
+  env: Environment,
+  bases: SliceBases,
+  input: StagedPart,
+  batch: Effect.Success<ReturnType<typeof evaluateGuestBuildBatch>>,
+  validUntil: DateTime.Utc,
+) =>
+  Effect.forEach(
+    batch.decisions.flatMap((decision) => (decision.outcome === 'ELIGIBLE' ? [decision.productRef] : [])),
+    (productRef) =>
+      decodeMember({
+        buildId: input.buildId,
+        classificationBasis: input.classificationBasis,
+        coverageRef: ownerRef(
+          productRef.tenantId,
+          'commerce.assortment',
+          'commerce.assortment.guest-coverage-proof',
+          guestCoverageProofId(input.buildId, productRef.resourceId),
+        ),
+        pageOrdinal: input.ordinal,
+        policyEpoch: batch.policyEpoch,
+        productRef,
+        sliceBasisKey: bases.sliceBasisKey,
+        validFrom: env.operationAt,
+        validUntil,
+      }),
+    { concurrency: 1 },
+  ).pipe(Effect.mapError(rejectWith(BUILD_INCONSISTENT)));
+
+/**
+ * Policy work outside any owner call, then every stamp again, then staging under the decision-set fence.
+ * (A) evaluates the observed Products under one policy epoch. Between the transactions the slice basis and the
+ * observed classifications are read again. (B) takes the fence, requires the same epoch and boundary as (A)
+ * and stages in the same transaction, so a page whose stamps moved during policy work is never staged.
+ */
+const evaluateAndStage = Effect.fn('GuestCoverageEvaluator.evaluateAndStage')(function* evaluateAndStage<A, E>(
+  env: Environment,
+  bases: SliceBases,
+  input: StagedPart,
+  stage: (evaluation: Evaluation) => Effect.Effect<A, E, GuestCoverageRepository>,
+) {
+  const [batch] = yield* Effect.all(
+    [
+      env.transact((transaction) =>
+        evaluateGuestBuildBatch(transaction, bases.context, input.part.products).pipe(
+          Effect.mapError(rejectWith(POLICY_UNAVAILABLE)),
+        ),
+      ),
+      recheckOwnerStamps(env, bases, input),
+    ],
+    { concurrency: 1 },
+  );
+  const validUntil = earliest([batch.validUntil, bases.sliceEnd]);
+  if (!DateTime.isLessThan(env.operationAt, validUntil)) {
+    return yield* reject(BASIS_CHANGED);
+  }
+  const basis: GuestCoverageBuildBasis = {
+    applicability: bases.applicability,
+    buildId: input.buildId,
+    catalogBasis: input.catalogBasis,
+    classificationBasis: input.classificationBasis,
+    policyEpoch: batch.policyEpoch,
+    sliceBasisKey: bases.sliceBasisKey,
+    validFrom: env.operationAt,
+    validUntil,
+  };
+  const positives = yield* positivesOf(env, bases, input, batch, validUntil);
+  return yield* env.store(
+    Effect.fn('GuestCoverageEvaluator.stageUnderFence')(function* stageUnderFence(
+      transaction: DecisionSetReadTransaction,
+    ) {
+      const validity = yield* readGuestPolicyValidity(transaction, bases.context).pipe(
+        Effect.mapError(rejectWith(POLICY_UNAVAILABLE)),
+      );
+      if (validity.policyEpoch !== batch.policyEpoch || !sameEnd(validity.validUntil, batch.validUntil)) {
+        return yield* reject(BASIS_CHANGED);
+      }
+      return yield* stage({ basis, positives });
+    }),
+  );
+});
+
+/** The staged Products in the order the request named them. */
+const includedRefs = (productRefs: ProductRefs, included: readonly CoverageMemberRow[]) => {
+  const ids = new Set(included.map(({ productRef }) => productRef));
+  return productRefs.filter(({ resourceId }) => ids.has(resourceId));
+};
+
+const publishedSeal = (row: CoverageSealRow) =>
+  decodeSeal({
+    catalogBasis: row.catalogBasis,
+    classificationBasis: row.classificationBasis,
+    digest: row.digest,
+    policyEpoch: row.policyEpoch,
+    setId: row.setId,
+    sliceBasisKey: row.sliceBasisKey,
+    validFrom: DateTime.fromDateUnsafe(row.validFrom),
+    validUntil: DateTime.fromDateUnsafe(row.validUntil),
+  });
+
+const respond = (response: GuestCoverageBuildResponse) =>
+  decodeResponse(response).pipe(Effect.mapError(rejectWith(BUILD_INCONSISTENT)));
+
+const begin = Effect.fn('GuestCoverageEvaluator.begin')(function* begin(env: Environment, request: Request<'BEGIN'>) {
+  const basis = yield* eligibleSlice(env, request.slice);
+  const row = yield* env.store(() => beginGuestCoverage(request, basis.basisKey));
+  const sliceBasisKey = yield* decodeSliceBasisKey(row.sliceBasisKey).pipe(
+    Effect.mapError(rejectWith(BUILD_INCONSISTENT)),
+  );
+  return yield* respond({ buildId: request.buildId, outcome: 'STARTED', sliceBasisKey, step: request.step });
+});
+
+const readStoredBuild = Effect.fn('GuestCoverageEvaluator.readStoredBuild')(function* readStoredBuild(buildId: string) {
+  const repo = yield* GuestCoverageRepository;
+  const [build, latest] = yield* Effect.all([repo.build(buildId), repo.latestPage(buildId)], { concurrency: 1 });
+  return { build, latest };
+});
+
+/** COVER runs first: nothing is read, classified, evaluated or staged for a page Catalog does not attest. */
+const page = Effect.fn('GuestCoverageEvaluator.page')(function* page(env: Environment, request: Request<'PAGE'>) {
+  const coverAnswer = yield* env.owners.coverPage(request.catalogBasis, request.interval, request.productRefs);
+  const cover = yield* Match.valueTags(coverAnswer, {
+    COVERED: ({ cover: attested }) => Effect.succeed(attested),
+    INVALID_REQUEST: () => Effect.fail(reject(BUILD_INCONSISTENT)),
+    INVALID_STAMP: () => Effect.fail(reject(BUILD_INCONSISTENT)),
+    NOT_COVERED: () => Effect.fail(reject(BUILD_INCONSISTENT)),
+    STALE: () => Effect.fail(reject(BASIS_CHANGED)),
+  });
+  const { build, latest } = yield* env.store(() => readStoredBuild(request.buildId));
+  if (build?.buildKind !== 'COVER') {
+    return yield* reject(BUILD_UNKNOWN);
+  }
+  const slice = yield* storedSlice(build);
+  const [bases, part] = yield* Effect.all([eligibleBases(env, slice), classifyPart(env, request.productRefs)], {
+    concurrency: 1,
+  });
+  const carried = request.pageOrdinal === 0 ? Option.none() : Option.fromUndefinedOr(latest?.classificationBasis);
+  const included = yield* evaluateAndStage(
+    env,
+    bases,
+    {
+      buildId: request.buildId,
+      catalogBasis: request.catalogBasis,
+      classificationBasis: yield* partClassificationBasis(part, carried),
+      ordinal: request.pageOrdinal,
+      part,
+      slice,
+    },
+    (evaluation) => stageGuestCoveragePage(request, evaluation, cover),
+  );
+  return yield* respond({
+    buildId: request.buildId,
+    includedProductRefs: includedRefs(request.productRefs, included),
+    outcome: STAGED,
+    pageOrdinal: request.pageOrdinal,
+    step: request.step,
+  });
+});
+
+const impactedSet = Effect.fn('GuestCoverageEvaluator.impactedSet')(function* impactedSet(
+  env: Environment,
+  previousCatalogBasis: string,
+  request: Request<'PATCH'>,
+) {
+  const impact = yield* env.owners.impacted(previousCatalogBasis, request.catalogBasis);
+  const changed = yield* Match.valueTags(impact, {
+    IMPACTED: ({ productRefs }) => Effect.succeed(productRefs),
+    INVALID_STAMP: () => Effect.fail(reject(BUILD_INCONSISTENT)),
+    REBUILD: () => Effect.fail(reject(BASIS_CHANGED)),
+    STALE: () => Effect.fail(reject(BASIS_CHANGED)),
+  });
+  const changedIds = new Set(changed.map(({ resourceId }) => resourceId));
+  return request.productRefs.every(({ resourceId }) => changedIds.has(resourceId))
+    ? changed
+    : yield* reject(BUILD_INCONSISTENT);
+});
+
+/** IMPACTED names the complete changed set between the stored previous seal and the target basis. */
+const patch = Effect.fn('GuestCoverageEvaluator.patch')(function* patch(env: Environment, request: Request<'PATCH'>) {
+  const previous = yield* env.store(() => readGuestCoverageSeal(request.previous, []));
+  if (previous === undefined) {
+    return yield* reject(BUILD_UNKNOWN);
+  }
+  const previousCatalogBasis = previous.seal.catalogBasis;
+  const [bases, changed, part] = yield* Effect.all(
+    [
+      eligibleBases(env, request.slice),
+      impactedSet(env, previousCatalogBasis, request),
+      classifyPart(env, request.productRefs),
+    ],
+    { concurrency: 1 },
+  );
+  const cover = { catalogBasis: request.catalogBasis, previousCatalogBasis, productRefs: changed };
+  const { included, seal: sealed } = yield* evaluateAndStage(
+    env,
+    bases,
+    {
+      buildId: request.patchId,
+      catalogBasis: request.catalogBasis,
+      classificationBasis: yield* partClassificationBasis(part, Option.some(previous.seal.classificationBasis)),
+      ordinal: request.partOrdinal,
+      part,
+      slice: request.slice,
+    },
+    (evaluation) => patchGuestCoverage(request, evaluation, cover, evaluation.basis),
+  );
+  const includedProductRefs = includedRefs(request.productRefs, included);
+  if (sealed === null) {
+    return yield* respond({
+      includedProductRefs,
+      outcome: STAGED,
+      partOrdinal: request.partOrdinal,
+      patchId: request.patchId,
+      step: request.step,
+    });
+  }
+  const published = yield* publishedSeal(sealed).pipe(Effect.mapError(rejectWith(BUILD_INCONSISTENT)));
+  return yield* respond({ includedProductRefs, outcome: SEALED, seal: published, step: request.step });
+});
+
+/** The seal carries the classification basis every stored receipt of the build shares. */
+const sealUnderFence = Effect.fn('GuestCoverageEvaluator.sealUnderFence')(function* sealUnderFence(
+  env: Environment,
+  bases: SliceBases,
+  request: Request<'SEAL'>,
+  transaction: DecisionSetReadTransaction,
+) {
+  const validity = yield* readGuestPolicyValidity(transaction, bases.context).pipe(
+    Effect.mapError(rejectWith(POLICY_UNAVAILABLE)),
+  );
+  const repo = yield* GuestCoverageRepository;
+  const latest = yield* repo.latestPage(request.buildId);
+  if (latest === undefined) {
+    return yield* reject('COVER_INCOMPLETE');
+  }
+  const validUntil = earliest([validity.validUntil, bases.sliceEnd]);
+  if (!DateTime.isLessThan(env.operationAt, validUntil)) {
+    return yield* reject(BASIS_CHANGED);
+  }
+  return yield* sealGuestCoverage(request, {
+    applicability: bases.applicability,
+    buildId: request.buildId,
+    catalogBasis: request.catalogBasis,
+    classificationBasis: latest.classificationBasis,
+    policyEpoch: validity.policyEpoch,
+    sliceBasisKey: bases.sliceBasisKey,
+    validFrom: env.operationAt,
+    validUntil,
+  });
+});
+
+const seal = Effect.fn('GuestCoverageEvaluator.seal')(function* seal(env: Environment, request: Request<'SEAL'>) {
+  const { build } = yield* env.store(() => readStoredBuild(request.buildId));
+  if (build?.buildKind !== 'COVER') {
+    return yield* reject(BUILD_UNKNOWN);
+  }
+  const bases = yield* eligibleBases(env, yield* storedSlice(build));
+  const row = yield* env.store((transaction) => sealUnderFence(env, bases, request, transaction));
+  const published = yield* publishedSeal(row).pipe(Effect.mapError(rejectWith(BUILD_INCONSISTENT)));
+  return yield* respond({ outcome: SEALED, seal: published, step: request.step });
+});
+
+const sameSlice = (build: CoverageBuildRow, slice: GuestCoverageSlice) =>
+  build.channel === slice.channel &&
+  build.languageTag === slice.languageTag &&
+  build.marketId === slice.marketId &&
+  build.storefrontAppId === slice.storefrontAppId;
+
+const statusPolicyEpoch = (transaction: DecisionSetReadTransaction, bases: Option.Option<SliceBases>) =>
+  Option.match(bases, {
+    onNone: () => Effect.succeed(Option.none<string>()),
+    onSome: ({ context }) =>
+      readGuestPolicyValidity(transaction, context).pipe(Effect.map(({ policyEpoch }) => Option.some(policyEpoch))),
+  });
+
+const readStatus = Effect.fn('GuestCoverageEvaluator.readStatus')(function* readStatus(
+  transaction: DecisionSetReadTransaction,
+  request: Request<'STATUS'>,
+  bases: Option.Option<SliceBases>,
+) {
+  const [stored, policy] = yield* Effect.all(
+    [readGuestCoverageSeal(request.seal, []), statusPolicyEpoch(transaction, bases)],
+    { concurrency: 1 },
+  );
+  return { policy, stored };
+});
+
+const statusBases = (env: Environment, slice: GuestCoverageSlice) =>
+  env.owners.sliceBasis(slice).pipe(
+    Effect.flatMap((sliceAnswer) =>
+      Match.valueTags(sliceAnswer, {
+        ELIGIBLE: ({ basis }) => sliceBases(basis, env.operationAt).pipe(Effect.option),
+        NOT_APPLICABLE: () => Effect.succeed(Option.none<SliceBases>()),
+      }),
+    ),
+  );
+
+/** CURRENT only while the slice basis, the policy epoch and the interval of the stored seal all still hold. */
+const status = Effect.fn('GuestCoverageEvaluator.status')(function* status(
+  env: Environment,
+  request: Request<'STATUS'>,
+) {
+  const bases = yield* statusBases(env, request.slice);
+  const { policy, stored } = yield* env.store((transaction) => readStatus(transaction, request, bases));
+  if (stored === undefined || !sameSlice(stored.build, request.slice)) {
+    return UNVERIFIABLE;
+  }
+  const record = stored.seal;
+  const current =
+    Option.isSome(bases) &&
+    Option.isSome(policy) &&
+    record.sliceBasisKey === bases.value.sliceBasisKey &&
+    record.policyEpoch === policy.value &&
+    isCoverageIntervalCurrent(
+      { validFrom: DateTime.fromDateUnsafe(record.validFrom), validUntil: DateTime.fromDateUnsafe(record.validUntil) },
+      env.operationAt,
+    );
+  if (!current) {
+    return STALE;
+  }
+  const published = yield* publishedSeal(record).pipe(Effect.option);
+  if (Option.isNone(published)) {
+    return UNVERIFIABLE;
+  }
+  return yield* decodeResponse({ outcome: 'CURRENT', seal: published.value, step: request.step }).pipe(
+    Effect.orElseSucceed(() => UNVERIFIABLE),
+  );
+});
+
+const asOwnerUnavailable = <E>(failure: E) =>
+  Schema.is(GuestBuildOwnerUnavailable)(failure)
+    ? failure
+    : new GuestBuildOwnerUnavailable({ cause: failure, reason: 'The coverage store could not answer the build' });
+
+/**
+ * One build operation of the projection workload. The request is decoded strictly again, so a caller can never
+ * hand Assortment a Customer Context basis, a slice key or classification material: Assortment obtains each of
+ * them itself, with a fresh delegated assertion per owner call, and never inside a local transaction. Every
+ * non-retryable outcome is a typed answer; only a retryable owner or store failure fails.
+ */
+export const resolveGuestBuildCoverageWith = Effect.fn('GuestCoverageEvaluator.resolve')(function* resolve<
+  Transaction extends DecisionSetReadTransaction,
+>(
+  request: GuestCoverageBuildRequest,
+  scope: OperationalScope,
+  owners: GuestBuildOwnerCalls,
+  transact: GuestBuildTransact<Transaction>,
+  repositoryFor: GuestBuildRepositoryFor<Transaction>,
+) {
+  const env: Environment = {
+    operationAt: yield* DateTime.now,
+    owners,
+    store: (work) =>
+      transact((transaction) =>
+        repositoryFor(transaction).pipe(
+          Effect.flatMap((repository) =>
+            work(transaction).pipe(Effect.provideContext(Context.make(GuestCoverageRepository, repository))),
+          ),
+        ),
+      ),
+    transact: (work) => transact(work),
+  };
+  const decoded = yield* decodeRequest(request, GUEST_COVERAGE_PARSE_OPTIONS).pipe(Effect.option);
+  if (Option.isNone(decoded)) {
+    const refused: GuestCoverageBuildResponse =
+      request.step === 'STATUS'
+        ? UNVERIFIABLE
+        : { outcome: 'REJECTED', reason: BUILD_INCONSISTENT, step: request.step };
+    return refused;
+  }
+  const input = decoded.value;
+  if (input.step === 'STATUS') {
+    const statusAnswer: GuestCoverageBuildResponse = yield* status(env, input).pipe(
+      Effect.mapError(asOwnerUnavailable),
+    );
+    return statusAnswer;
+  }
+  const { step } = input;
+  if (!isGuestBuildCatalogBasis(scope, input.catalogBasis)) {
+    const refused: GuestCoverageBuildResponse = { outcome: 'REJECTED', reason: BUILD_INCONSISTENT, step };
+    return refused;
+  }
+  const rejected = (reason: GuestCoverageBuildRejection) =>
+    Effect.succeed<GuestCoverageBuildResponse>({ outcome: 'REJECTED', reason, step });
+  const built: GuestCoverageBuildResponse = yield* Effect.suspend(() =>
+    Match.value(input).pipe(
+      Match.discriminatorsExhaustive('step')({
+        BEGIN: (value) => begin(env, value),
+        PAGE: (value) => page(env, value),
+        PATCH: (value) => patch(env, value),
+        SEAL: (value) => seal(env, value),
+      }),
+    ),
+  ).pipe(
+    Effect.catchTags({
+      GuestBuildRejected: ({ reason }) => rejected(reason),
+      GuestCoverageSealRejected: ({ reason }) => rejected(publishedGuestCoverageRejection(reason)),
+      GuestCoverageStageRejected: ({ reason }) => rejected(reason),
+    }),
+    Effect.mapError(asOwnerUnavailable),
+  );
+  return built;
+});
+
+/** The production binding: the seller-scoped coverage store of the build read's own transaction. */
+export const resolveGuestBuildCoverage = (
+  request: GuestCoverageBuildRequest,
+  scope: OperationalScope,
+  owners: GuestBuildOwnerCalls,
+  transact: GuestBuildTransact,
+) => resolveGuestBuildCoverageWith(request, scope, owners, transact, guestCoverageRepositoryForTransaction);

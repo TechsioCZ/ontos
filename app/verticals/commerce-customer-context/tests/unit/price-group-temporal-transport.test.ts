@@ -119,6 +119,62 @@ it.layer(
       }),
     ),
   );
+  suite.effect('fails typed with private-response-decode when the peer sends an undecodable frame', () =>
+    Effect.scoped(
+      Effect.gen(function* undecodableFrame() {
+        const channel = yield* openPriceGroupTemporalChannel(responseSchema);
+        const peer = yield* Effect.scoped(
+          Effect.gen(function* undecodablePeer() {
+            const socket = yield* NodeSocket.makeNet({ openTimeout: '2 seconds', path: channel.socketPath });
+            yield* Socket.readerBytes(socket);
+            const writer = yield* socket.writer;
+            yield* writer.write('{"type":"UNKNOWN"}\n');
+          }),
+        ).pipe(Effect.forkChild);
+        const failure = yield* channel.next.pipe(Effect.flip);
+        assert(Schema.is(TemporalFixtureUnavailable)(failure));
+        expect(failure.stage).toBe('private-response-decode');
+        yield* Fiber.join(peer);
+      }),
+    ),
+  );
+  suite.effect('relays a declared catalog mutation failure with its owner code', () =>
+    Effect.scoped(
+      Effect.gen(function* mutationFailureThenStop() {
+        const declared = {
+          code: 'price_group_retirement_effective_time_conflict',
+          stage: 'MUTATION_CONFLICT',
+          type: 'FAILED',
+          version: priceGroupTemporalProtocol,
+        } as const;
+        const channel = yield* openPriceGroupTemporalChannel(PriceGroupTemporalResponseSchema);
+        const peer = yield* Effect.gen(function* mutationFailurePeer() {
+          const socket = yield* NodeSocket.makeNet({ openTimeout: '2 seconds', path: channel.socketPath });
+          const pull = yield* Socket.readerBytes(socket);
+          const writer = yield* socket.writer;
+          const encodedFailure = yield* Schema.encodeEffect(Schema.fromJsonString(PriceGroupTemporalResponseSchema))(
+            declared,
+          );
+          yield* writer.write(`${encodedFailure}\n`);
+          const line = yield* priceGroupTemporalLines(pull).pipe(Stream.runHead);
+          const command = yield* Schema.decodeUnknownEffect(
+            Schema.fromJsonString(Schema.Struct({ type: Schema.Literal('STOP') })),
+          )(Option.getOrThrow(line));
+          expect(command.type).toBe('STOP');
+          const encodedStop = yield* Schema.encodeEffect(Schema.fromJsonString(PriceGroupTemporalResponseSchema))({
+            type: 'STOPPED',
+            version: priceGroupTemporalProtocol,
+          });
+          yield* writer.write(`${encodedStop}\n`);
+        }).pipe(Effect.forkChild);
+        expect(yield* channel.next).toEqual(declared);
+        yield* channel.beginClose;
+        yield* channel.send('{"type":"STOP"}');
+        expect(yield* channel.next).toEqual({ type: 'STOPPED', version: priceGroupTemporalProtocol });
+        yield* Fiber.join(peer);
+      }),
+    ),
+  );
   for (const owner of ['commerce-customer-context', 'party-registry', 'price-group-catalog'] as const) {
     suite.effect(
       `resolves published ${owner} TEST entry and describes its real child without a database`,

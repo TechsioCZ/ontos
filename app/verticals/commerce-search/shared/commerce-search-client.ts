@@ -28,4 +28,19 @@ export {
   executeRebuildProductTitleProjectionWithAuthorization,
 } from '../src/api/rebuild-product-title-projection-action-client.ts';
 export type { RebuildProductTitleProjectionActionClientOptions } from '../src/api/rebuild-product-title-projection-action-client.ts';
+export {
+  executeSaveSearchConfigurationDraft,
+  executeSaveSearchConfigurationDraftWithAuthorization,
+} from '../src/api/save-search-configuration-draft-action-client.ts';
+export type { SaveSearchConfigurationDraftActionClientOptions } from '../src/api/save-search-configuration-draft-action-client.ts';
+export {
+  executeSaveSearchLexiconDraft,
+  executeSaveSearchLexiconDraftWithAuthorization,
+} from '../src/api/save-search-lexicon-draft-action-client.ts';
+export type { SaveSearchLexiconDraftActionClientOptions } from '../src/api/save-search-lexicon-draft-action-client.ts';
+export {
+  executeSaveSearchMerchandisingDraft,
+  executeSaveSearchMerchandisingDraftWithAuthorization,
+} from '../src/api/save-search-merchandising-draft-action-client.ts';
+export type { SaveSearchMerchandisingDraftActionClientOptions } from '../src/api/save-search-merchandising-draft-action-client.ts';
 // </generated-action-http-client-exports>

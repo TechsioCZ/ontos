@@ -178,6 +178,12 @@ export const catalogMcpContribution = defineOntosMcpContribution({
         en: 'Mark a product type as unnecessary',
       },
     },
+    'govern-discovery-authority': {
+      title: {
+        cs: 'Spravovat zveřejnění katalogových údajů ve vyhledávání',
+        en: 'Manage catalog facts disclosed to discovery',
+      },
+    },
     'govern-product-attribute-applicability': {
       title: {
         cs: 'Spravovat použitelnost atributů produktu',
@@ -611,6 +617,7 @@ export const catalogMcpContribution = defineOntosMcpContribution({
       },
     },
     'external-target-resolution': 'hidden',
+    'govern-discovery-authority-recovery': 'hidden',
     'govern-product-attribute-applicability-recovery': 'hidden',
     'govern-variant-allowed-values-recovery': 'hidden',
     'govern-variant-axes-recovery': 'hidden',

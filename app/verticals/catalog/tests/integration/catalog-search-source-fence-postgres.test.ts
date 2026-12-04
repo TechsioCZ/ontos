@@ -27,6 +27,7 @@ const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeCrypto.layer),
 );
 const uuid = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
+const randomIncarnation = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 const migrations = {
   migrationsFolder: new URL('../../drizzle/', import.meta.url).pathname,
   migrationsSchema: 'drizzle',
@@ -257,7 +258,7 @@ it.live(
       const first = yield* basis(runtime, tenant);
       expect(first?.epoch).toBe('1');
       expect(first?.incarnation).not.toBe(CATALOG_DISCOVERY_FENCE_EPOCH_ZERO_INCARNATION);
-      expect(first?.incarnation).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
+      expect(first?.incarnation).toMatch(randomIncarnation);
       expect(yield* epochRows).toBe(1);
       expect(yield* basis(runtime, emptyTenant)).toEqual(epochZero);
       const [inventory] = yield* admin.unsafe<{ epoch: string }>(
@@ -830,6 +831,8 @@ it.live('finds the pre-installation option edge and fences Unit retirement alone
       tenant,
     ]);
     const before = yield* basis(runtime, tenant);
+    expect(before).toEqual({ epoch: '0', incarnation: CATALOG_DISCOVERY_FENCE_EPOCH_ZERO_INCARNATION });
+    expect(yield* epochRowCount(admin)).toBe(0);
     const inventoryBefore = yield* inventory;
     const [edges] = yield* runtime.withTransaction(
       defineScope(runtime, tenant).pipe(
@@ -846,7 +849,11 @@ it.live('finds the pre-installation option edge and fences Unit retirement alone
     expect(edges).toEqual({ crossed: true, sees_edge: true });
     expect(yield* basis(runtime, tenant)).toEqual(before);
     yield* admin.unsafe("update catalog.product_units set lifecycle_state='RETIRED' where unit_id=$1", [unit]);
-    expect(yield* basis(runtime, tenant)).toEqual({ epoch: '1', incarnation: before?.incarnation });
+    const retired = yield* basis(runtime, tenant);
+    expect(retired?.epoch).toBe('1');
+    expect(retired?.incarnation).not.toBe(CATALOG_DISCOVERY_FENCE_EPOCH_ZERO_INCARNATION);
+    expect(retired?.incarnation).toMatch(randomIncarnation);
+    expect(yield* epochRowCount(admin)).toBe(1);
     expect(
       yield* admin.unsafe(
         `select family, impact_kind, product_id from catalog.search_source_impacts where tenant_id=$1`,

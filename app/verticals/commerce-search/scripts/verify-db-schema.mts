@@ -12,6 +12,7 @@ import {
   COMMERCE_SEARCH_TENANT_TABLES,
 } from '../src/database/schema.ts';
 
+import { configurationLaneRoutines } from '../src/configuration/lifecycle/lane-routines.ts';
 import { runRoutines } from '../src/projection/run/routines.sql.ts';
 
 class CommerceSearchSchemaInvalid extends Schema.TaggedError<CommerceSearchSchemaInvalid>()(
@@ -456,7 +457,7 @@ const verifyProjectionIndexes = Effect.gen(function* verifyCommerceSearchProject
 const verifyProjectionRoutines = Effect.gen(function* verifyCommerceSearchProjectionRoutines() {
   const sql = yield* PgClient.PgClient;
   yield* Effect.forEach(
-    Object.values(runRoutines),
+    [...Object.values(runRoutines), ...Object.values(configurationLaneRoutines)],
     ({ name, parameters }) => {
       const signature = `commerce_search.${name}(${parameters.map(({ type }) => type).join(', ')})`;
       return sql<Verdict>`

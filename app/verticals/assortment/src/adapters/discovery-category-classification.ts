@@ -31,8 +31,19 @@ export const sameCurrentDiscoveryClassification = (
   actual.completeness.scope.predicateRef === observed.completeness.scope.predicateRef &&
   equivalentFacts(actual.facts, observed.facts);
 
+/**
+ * What both Catalog classification observations share: the Guest `assortment-product-classification-v1` one and
+ * the build `discovery-classifications` one are converted by the same rules.
+ */
+type CategoryClassificationObservation = Pick<
+  AssortmentProductClassificationObservationV1,
+  'effectiveAt' | 'facts' | 'productRef'
+> & {
+  readonly completeness: Pick<AssortmentProductClassificationObservationV1['completeness'], 'ownerRevision' | 'scope'>;
+};
+
 export const discoveryClassificationFromObservation = (
-  observation: AssortmentProductClassificationObservationV1,
+  observation: CategoryClassificationObservation,
   productRef: CatalogProductRef,
   effectiveAt: DateTime.Utc,
 ) => {

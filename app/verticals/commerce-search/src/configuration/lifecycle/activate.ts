@@ -1,4 +1,4 @@
-import type { ScopedTransactionExecutor } from '@app/core-runtime';
+import type { ScopedRoutineInvoker } from '@app/core-runtime';
 import { compareCoreSearchText } from '@app/core-runtime/search/structured/contracts';
 import { Effect, Match, Option, Schema } from 'effect';
 
@@ -52,7 +52,8 @@ export interface ActivationContext<E> {
   /** Re-assesses in this transaction; it requests no lane. */
   readonly assess: (candidate: ConfigurationCandidate) => Effect.Effect<CandidateAssessment, E>;
   readonly records: ConfigurationCommandRecords;
-  readonly transaction: ScopedTransactionExecutor;
+  /** The transaction's routine invoker; the lane switch commits with the activation row. */
+  readonly routines: ScopedRoutineInvoker;
 }
 
 interface ResolvedCandidate {
@@ -163,7 +164,7 @@ const replayCandidate = (
   );
 
 /** Switch every assessed slice to its assessed lane in slice order; only the target's scopes were assessed. */
-const promoteAssessedLanes = (transaction: ScopedTransactionExecutor, { basis, inventory }: CandidateAssessment) =>
+const promoteAssessedLanes = (routines: ScopedRoutineInvoker, { basis, inventory }: CandidateAssessment) =>
   Effect.forEach(
     basis.scopes
       .flatMap(({ slices }) =>
@@ -179,7 +180,7 @@ const promoteAssessedLanes = (transaction: ScopedTransactionExecutor, { basis, i
       if (lane === undefined) {
         return Effect.fail(stale(READINESS_CHANGED));
       }
-      return promoteConfigurationLane(transaction, { attributeRoleBindings: lane.attributeRoleBindings, laneId }).pipe(
+      return promoteConfigurationLane(routines, { attributeRoleBindings: lane.attributeRoleBindings, laneId }).pipe(
         Effect.mapError(unavailable),
         Effect.flatMap((rows) => (rows.length === 0 ? Effect.fail(stale(READINESS_CHANGED)) : Effect.void)),
       );
@@ -188,7 +189,7 @@ const promoteAssessedLanes = (transaction: ScopedTransactionExecutor, { basis, i
   );
 
 const activateCandidate = Effect.fn('CommerceSearch.activateConfiguration')(function* activateCandidate<E>(
-  { assess, records, transaction }: ActivationContext<E>,
+  { assess, records, routines }: ActivationContext<E>,
   { actionInvocationId, expectedGeneration, operation, target }: ActivateConfigurationInput,
 ) {
   const replay = yield* records.loadActivationByInvocation(actionInvocationId);
@@ -204,7 +205,7 @@ const activateCandidate = Effect.fn('CommerceSearch.activateConfiguration')(func
             ...current.verdict,
             basis: current.basis,
             targetRetirementIds: current.targetRetirementIds,
-          }).pipe(Effect.tap(() => promoteAssessedLanes(transaction, current))),
+          }).pipe(Effect.tap(() => promoteAssessedLanes(routines, current))),
         ),
       ),
   );

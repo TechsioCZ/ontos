@@ -96,6 +96,11 @@ export * from './set-product-unit-target-divisibility-action-client.ts';
 export * from './set-variant-attribute-override-action-client.ts';
 export * from './set-variant-localized-facts-action-client.ts';
 export * from './update-product-action-client.ts';
+export {
+  executeGovernDiscoveryAuthority,
+  executeGovernDiscoveryAuthorityWithAuthorization,
+} from './govern-discovery-authority-action-client.ts';
+export type { GovernDiscoveryAuthorityActionClientOptions } from './govern-discovery-authority-action-client.ts';
 // </generated-action-http-client-exports>
 export {
   executeAssortmentSelectionAssessmentV1,

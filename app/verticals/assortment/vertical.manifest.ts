@@ -33,7 +33,7 @@ import { createRuleRevisionAction } from './src/actions/create-rule-revision.act
 import { DecisionExplanationApi } from './shared/apis/decision-explanation.ts';
 import { decisionSetProofResourceDescriptor } from './shared/resources/decision-set-proof.ts';
 import { DiscoveryDisclosureApi } from '@app/assortment-contracts/discovery-disclosure';
-import { assortmentDiscoveryRequirements, discoveryDisclosureRead } from './src/api/discovery-disclosure.read.ts';
+import { discoveryDisclosureRead } from './src/api/discovery-disclosure.read.ts';
 import { endApplicabilityBindingAction } from './src/actions/end-applicability-binding.action.ts';
 import { endClosedAssortmentBoundaryAction } from './src/actions/end-closed-assortment-boundary.action.ts';
 import { importSymmyRuleAction } from './src/actions/import-symmy-rule.action.ts';
@@ -44,9 +44,13 @@ import { replaceApplicabilityBindingAction } from './src/actions/replace-applica
 import { replaceClosedAssortmentBoundaryAction } from './src/actions/replace-closed-assortment-boundary.action.ts';
 import { retireRuleAction } from './src/actions/retire-rule.action.ts';
 import { ruleRevisionResourceDescriptor } from './shared/resources/rule-revision.ts';
+import { SealGuestDiscoveryCoverageApi } from '@app/assortment-contracts/seal-guest-discovery-coverage';
+import { sealGuestDiscoveryCoverageRead } from './src/api/seal-guest-discovery-coverage.read.ts';
 import { stableRuleResourceDescriptor } from './shared/resources/stable-rule.ts';
 import { VisibilityApi } from './shared/apis/visibility.ts';
 // </generated-module-manifest-imports>
+import { assortmentDiscoveryRequirements } from './src/adapters/discovery-disclosure-calls.ts';
+import { guestBuildOperationRequirements } from './src/adapters/guest-build-owner-calls.ts';
 import { assortmentMcpContribution } from './shared/mcp/contribution.ts';
 import { assortmentRegisteredWorkloadCalls } from './src/registered-workload-calls.ts';
 
@@ -104,6 +108,7 @@ export const assortmentManifest = defineOntosModuleManifest({
       'discovery-disclosure': DiscoveryDisclosureApi,
       'import-symmy-rule-action': ImportSymmyRuleActionApi,
       purchase: PurchaseApi,
+      'seal-guest-discovery-coverage': SealGuestDiscoveryCoverageApi,
       visibility: VisibilityApi,
       // </generated-module-manifest-apis>
     },
@@ -137,6 +142,11 @@ export const assortmentManifest = defineOntosModuleManifest({
         apiKey: 'import-symmy-rule-action',
         operationKey: 'importSymmyRuleAction.execute',
         registration: importSymmyRuleAction,
+      },
+      {
+        apiKey: 'seal-guest-discovery-coverage',
+        operationKey: 'sealGuestDiscoveryCoverage.execute',
+        registration: sealGuestDiscoveryCoverageRead,
       },
       // </generated-module-manifest-operation-contracts>
     ],
@@ -190,6 +200,7 @@ export const assortmentManifest = defineOntosModuleManifest({
     operations: [
       ...assortmentFixtureOwnerRequirements,
       ...assortmentDiscoveryRequirements,
+      ...guestBuildOperationRequirements,
       ...assortmentProposedOwnerRequirements,
     ],
     schemaVersion: '1',

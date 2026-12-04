@@ -1,3 +1,5 @@
+import { guestProductClassificationOperation } from '@app/catalog-selection-contracts/guest-product-classification';
+import { guestStorefrontDiscoveryContextOperation } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import type { OperationalScope } from '@app/core-runtime';
 import { Effect, Exit, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
@@ -16,7 +18,17 @@ import {
   AssortmentPolicyTargetInvariant,
 } from '../../shared/domain/policy-errors.ts';
 import { assortmentConfigurationReadService } from '../../src/services/governed-configuration-read.service.ts';
+import { importSymmyRuleAction } from '../../src/actions/import-symmy-rule.action.ts';
+import {
+  assortmentDiscoveryRequirements,
+  discoveryDisclosureRequirementKeys,
+} from '../../src/adapters/discovery-disclosure-calls.ts';
+import { configurationRead } from '../../src/api/configuration.read.ts';
+import { decisionExplanationRead } from '../../src/api/decision-explanation.read.ts';
+import { discoveryDisclosureRead } from '../../src/api/discovery-disclosure.read.ts';
+import { sealGuestDiscoveryCoverageRead } from '../../src/api/seal-guest-discovery-coverage.read.ts';
 import { assortmentDecisionExplanationReadService } from '../../src/services/decision-explanation-read.service.ts';
+import { assortmentManifest } from '../../vertical.manifest.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const legalEntityId = '30000000-0000-4000-8000-000000000001';
@@ -128,6 +140,67 @@ it.effect('requires one exact owner resource and trusted tenant for configuratio
     expect(Schema.is(AssortmentPolicyPersistenceUnavailable)(foreignError)).toStrictEqual(true);
   }),
 );
+
+it('publishes exactly the governed Assortment reads, each seller-scoped', () => {
+  const reads = [configurationRead, decisionExplanationRead, discoveryDisclosureRead, sealGuestDiscoveryCoverageRead];
+  expect(reads.map(({ descriptor }) => [descriptor.readKey, descriptor.legalEntityScope])).toStrictEqual(
+    [
+      'commerce.assortment.api.configuration',
+      'commerce.assortment.api.decision-explanation',
+      'commerce.assortment.api.discovery-disclosure',
+      'commerce.assortment.api.seal-guest-discovery-coverage',
+    ].map((readKey) => [readKey, 'required']),
+  );
+  const { api, operationContracts } = assortmentManifest.publicSurface;
+  expect(Object.keys(api)).toStrictEqual([
+    'configuration',
+    'decision-explanation',
+    'discovery-disclosure',
+    'import-symmy-rule-action',
+    'purchase',
+    'seal-guest-discovery-coverage',
+    'visibility',
+  ]);
+  expect(operationContracts.map(({ apiKey, registration }) => [apiKey, registration])).toStrictEqual([
+    ['discovery-disclosure', discoveryDisclosureRead],
+    ['import-symmy-rule-action', importSymmyRuleAction],
+    ['seal-guest-discovery-coverage', sealGuestDiscoveryCoverageRead],
+  ]);
+});
+
+it('declares the discovery-disclosure owner requirements outside the read, classification first', () => {
+  const disclosureCondition = 'commerce.assortment.condition.guest-discovery-disclosure';
+  const disclosureEntrypoint = 'commerce.assortment.api.discovery-disclosure';
+  expect(assortmentDiscoveryRequirements).toStrictEqual([
+    {
+      callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+      condition: disclosureCondition,
+      entrypointKey: disclosureEntrypoint,
+      evidence: ['commerce.catalog.evidence.discovery.product-classification-current'],
+      key: 'commerce.assortment.requirement.guest-catalog-classification',
+      provider: guestProductClassificationOperation.provider,
+    },
+    {
+      callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+      condition: disclosureCondition,
+      entrypointKey: disclosureEntrypoint,
+      evidence: ['commerce.customer-context.evidence.discovery.selection-current'],
+      key: 'commerce.assortment.requirement.guest-discovery-admission',
+      provider: guestStorefrontDiscoveryContextOperation.provider,
+    },
+  ]);
+  expect(assortmentDiscoveryRequirements.map(({ key }) => key)).toStrictEqual(
+    Object.values(discoveryDisclosureRequirementKeys),
+  );
+  const { operations } = assortmentManifest.requirements;
+  expect(
+    assortmentDiscoveryRequirements.every((requirement) =>
+      operations.some(
+        ({ entrypointKey, key }) => key === requirement.key && entrypointKey === requirement.entrypointKey,
+      ),
+    ),
+  ).toBe(true);
+});
 
 it.effect('resolves protected explanation only from owner-loaded exact evidence', () =>
   Effect.gen(function* exactEvidence() {

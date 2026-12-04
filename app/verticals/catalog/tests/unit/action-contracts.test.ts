@@ -2,18 +2,29 @@ import { describe, expect, it } from 'effect-rstest';
 import { Schema } from 'effect';
 
 import {
+  ActionAlreadyCommitted,
   ActionCommitIndeterminate,
   ActionPermissionCheckError,
   ActionPermissionDenied,
   ActionRequestHashConflict,
 } from '@app/core-runtime';
 import { mapCorrectProductActionProblem } from '../../api/correct-product-action-problems.ts';
+import { mapGovernDiscoveryAuthorityActionProblem } from '../../api/govern-discovery-authority-action-problems.ts';
 import { mapCreateProductActionProblem } from '../../api/create-product-action-problems.ts';
 import { mapReactivateProductActionProblem } from '../../api/reactivate-product-action-problems.ts';
 import { mapRetireProductActionProblem } from '../../api/retire-product-action-problems.ts';
 import { mapUpdateProductActionProblem } from '../../api/update-product-action-problems.ts';
 
 import { CorrectProductPayloadSchema, correctProductAction } from '../../src/actions/correct-product.action.ts';
+import { governDiscoveryAuthorityAction } from '../../src/actions/govern-discovery-authority.action.ts';
+import { governDiscoveryAuthorityRecoveryRead } from '../../src/api/govern-discovery-authority-recovery.read.ts';
+import {
+  GovernDiscoveryAuthorityPayloadSchema,
+  GovernDiscoveryAuthorityResultSchema,
+} from '../../shared/actions/govern-discovery-authority.ts';
+import { GovernDiscoveryAuthorityRecoveryResponseSchema } from '../../shared/apis/govern-discovery-authority-recovery.ts';
+import { DiscoveryAuthorityInvalid } from '../../shared/domain/discovery-field-use.ts';
+import { DiscoveryAuthorityStale } from '../../src/persistence/discovery-field-authority.ts';
 import { ProductSelectionRevalidationRequiredSchema } from '../../shared/actions/correct-product.ts';
 import { CreateProductActionForbiddenProblemSchema } from '../../shared/apis/create-product-action.ts';
 import { catalogAuthorityBundles } from '../../shared/api.ts';
@@ -289,5 +300,86 @@ describe('Catalog Product Action contracts', () => {
     expect(correctProductAction.descriptor.domainEvents).toHaveProperty(
       'commerce.catalog.selection-revalidation-required.v1',
     );
+  });
+});
+
+describe('Catalog govern discovery authority Action contract', () => {
+  const invocationId = '44444444-4444-4444-8444-444444444444';
+  const recoveryResolution = 'RECOVER_GOVERN_DISCOVERY_AUTHORITY';
+
+  it('pins the tenant-wide sensitive Action to the shared payload and result schemas', () => {
+    const { descriptor } = governDiscoveryAuthorityAction;
+    expect(descriptor.actionKey).toBe('commerce.catalog.govern-discovery-authority');
+    expect(descriptor.entrypoint.entrypointKey).toBe('commerce.catalog.govern-discovery-authority');
+    expect(descriptor.entrypoint.authorization).toEqual({ kind: 'protected' });
+    expect(descriptor.entrypoint.scope).toBe('tenant');
+    expect(descriptor.legalEntityScope).toBe('forbidden');
+    expect(descriptor.idempotency).toBe('required');
+    expect(descriptor.accessDeclaration).toMatchObject({
+      key: 'commerce.catalog.discovery-authority.govern',
+      kind: 'action',
+      risk: 'sensitive',
+      selectors: [],
+    });
+    expect(descriptor.payloadSchema).toBe(GovernDiscoveryAuthorityPayloadSchema);
+    expect(descriptor.resultSchema).toBe(GovernDiscoveryAuthorityResultSchema);
+    expect(descriptor.schemaVersion).toBe('1');
+    expect(catalogAuthorityBundles.CATALOG_DEFINITION_MANAGER).toContain(descriptor.actionKey);
+    expect(catalogAuthorityBundles.PRODUCT_EDITOR).not.toContain(descriptor.actionKey);
+  });
+
+  it('recovers the committed result through its own tenant-wide recovery read', () => {
+    const { descriptor } = governDiscoveryAuthorityRecoveryRead;
+    expect(descriptor.readKey).toBe('commerce.catalog.api.govern-discovery-authority-recovery');
+    expect(descriptor.legalEntityScope).toBe('forbidden');
+    expect(descriptor.entrypoint.authorization).toEqual({ kind: 'protected' });
+    expect(descriptor.resultSchema).toBe(GovernDiscoveryAuthorityRecoveryResponseSchema);
+    expect(GovernDiscoveryAuthorityRecoveryResponseSchema).toBe(GovernDiscoveryAuthorityResultSchema);
+  });
+
+  it('maps each discovery authority domain error to its own problem', () => {
+    const isDomainError = Schema.is(governDiscoveryAuthorityAction.descriptor.domainErrorSchema);
+    const invalid = new DiscoveryAuthorityInvalid({ reason: 'secret invalid head' });
+    const stale = new DiscoveryAuthorityStale({ actualRevision: 3 });
+    const unavailable = new CatalogPersistenceUnavailable({
+      code: 'catalog_persistence_unavailable',
+      reason: 'secret storage outage',
+    });
+    for (const failure of [invalid, stale, unavailable]) {
+      expect(isDomainError(failure)).toBe(true);
+    }
+
+    expect(mapGovernDiscoveryAuthorityActionProblem(invalid)).toMatchObject({
+      code: 'discovery_authority_invalid',
+      status: 422,
+    });
+    const staleProblem = mapGovernDiscoveryAuthorityActionProblem(stale);
+    expect(staleProblem).toMatchObject({ code: 'discovery_authority_stale', status: 409 });
+    expect(staleProblem).not.toHaveProperty('retryable');
+    expect(mapGovernDiscoveryAuthorityActionProblem(unavailable)).toMatchObject({
+      code: 'catalog_persistence_unavailable',
+      retryable: true,
+      status: 503,
+    });
+    expect(JSON.stringify(mapGovernDiscoveryAuthorityActionProblem(invalid))).not.toContain('secret');
+    expect(JSON.stringify(mapGovernDiscoveryAuthorityActionProblem(unavailable))).not.toContain('secret');
+  });
+
+  it('directs committed and uncertain invocations to the recovery read', () => {
+    expect(
+      mapGovernDiscoveryAuthorityActionProblem(
+        new ActionAlreadyCommitted({ code: 'action_already_committed', invocationId, reason: 'committed' }),
+      ),
+    ).toMatchObject({ invocationId, resolution: recoveryResolution, retryCommand: false, status: 409 });
+    expect(
+      mapGovernDiscoveryAuthorityActionProblem(
+        new ActionCommitIndeterminate({ code: 'action_commit_indeterminate', invocationId, reason: 'uncertain' }),
+      ),
+    ).toMatchObject({ invocationId, resolution: recoveryResolution, retryCommand: false, status: 503 });
+    const conflict = mapGovernDiscoveryAuthorityActionProblem(
+      new ActionRequestHashConflict({ code: 'action_request_hash_conflict', reason: 'different payload' }),
+    );
+    expect(conflict).toMatchObject({ code: 'action_request_hash_conflict', status: 409 });
+    expect(conflict).not.toHaveProperty('resolution');
   });
 });

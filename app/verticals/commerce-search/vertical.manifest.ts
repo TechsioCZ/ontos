@@ -12,6 +12,9 @@ import {
   rebuildProductTitleProjectionAction,
   rebuildProductTitleProjectionActionKey,
 } from './src/actions/rebuild-product-title-projection.action.ts';
+import { saveSearchConfigurationDraftAction } from './src/actions/save-search-configuration-draft.action.ts';
+import { saveSearchLexiconDraftAction } from './src/actions/save-search-lexicon-draft.action.ts';
+import { saveSearchMerchandisingDraftAction } from './src/actions/save-search-merchandising-draft.action.ts';
 import { StorefrontProductSearchApi } from './shared/apis/storefront-product-search.ts';
 import { storefrontProductSearchRead } from './src/api/storefront-product-search.read.ts';
 import { StorefrontSearchApi } from './shared/apis/storefront-search.ts';
@@ -57,6 +60,9 @@ export const commerceSearchManifest: CommerceSearchManifest = defineOntosModuleM
     actions: [
       // <generated-module-manifest-actions>
       rebuildProductTitleProjectionAction,
+      saveSearchConfigurationDraftAction,
+      saveSearchLexiconDraftAction,
+      saveSearchMerchandisingDraftAction,
       // </generated-module-manifest-actions>
     ],
     api: {

@@ -123,6 +123,8 @@ import { decideProductTypeUnnecessaryRecoveryReadApiLive } from './decide-produc
 import { discoveryClassificationsReadApiLive } from './discovery-classifications-read-server.ts';
 import { effectiveAttributeValuesCurrentReadApiLive } from './effective-attribute-values-current-read-server.ts';
 import { externalTargetResolutionReadApiLive } from './external-target-resolution-read-server.ts';
+import { governDiscoveryAuthorityActionApiLive } from './govern-discovery-authority-action-server.ts';
+import { governDiscoveryAuthorityRecoveryReadApiLive } from './govern-discovery-authority-recovery-read-server.ts';
 import { governProductAttributeApplicabilityActionApiLive } from './govern-product-attribute-applicability-action-server.ts';
 import { governProductAttributeApplicabilityRecoveryReadApiLive } from './govern-product-attribute-applicability-recovery-read-server.ts';
 import { governVariantAllowedValuesActionApiLive } from './govern-variant-allowed-values-action-server.ts';
@@ -481,6 +483,8 @@ export const makeCatalogApiRuntime = (
     discoveryClassificationsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     effectiveAttributeValuesCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     externalTargetResolutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    governDiscoveryAuthorityActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    governDiscoveryAuthorityRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     governProductAttributeApplicabilityActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     governProductAttributeApplicabilityRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     governVariantAllowedValuesActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),

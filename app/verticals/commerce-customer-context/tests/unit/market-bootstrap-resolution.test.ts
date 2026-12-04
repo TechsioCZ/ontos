@@ -72,12 +72,14 @@ const evaluatedAtInstant = Schema.decodeUnknownSync(Schema.DateTimeUtcFromString
 const catalogBoundary = '2030-09-01T00:00:00.000Z';
 const marketBoundary = '2030-08-01T00:00:00.000Z';
 const policyBoundary = '2030-07-01T00:00:00.000Z';
+const marketSnapshotRevision = 'market-eligibility:v1:17';
 
 type CompleteEligibleMarketResponse = Extract<
   EligibleMarketTuplesResponse,
   { readonly outcome: 'ELIGIBLE_MARKET_TUPLES' }
 >;
 type EligibleMarketTuple = CompleteEligibleMarketResponse['tuples'][number];
+type ResolvedMarketResponse = Extract<ResolveCommerceMarketResponse, { readonly outcome: 'MARKET_RESOLVED' }>;
 type PolicyCandidate = MarketBootstrapPolicyBatchCurrentResponse['sellers'][number]['candidates'][number];
 
 const storefrontRef = { appId: storefrontId, tenantId } as const;
@@ -128,8 +130,9 @@ const eligible = (
 ): CompleteEligibleMarketResponse => {
   const response = Schema.decodeUnknownSync(EligibleMarketTuplesResponseSchema)({
     completenessEvidence: {
+      ...(nextApplicabilityBoundary === undefined ? {} : { nextApplicabilityBoundary }),
       observedAt: evaluatedAt,
-      ownerRevision: 'market-catalog:eligible:17',
+      ownerRevision: marketSnapshotRevision,
       scope: { kind: 'EXACT_PREDICATE', predicateRef: 'market-catalog:shop-b2b:B2B:all-sellers' },
     },
     effectiveAt: evaluatedAt,
@@ -148,12 +151,14 @@ const resolved = (
   selectedTuple: EligibleMarketTuple,
   selectionSource: 'BOOTSTRAP_DEFAULT' | 'EXPLICIT' | 'SOLE_ELIGIBLE',
   nextApplicabilityBoundary?: string,
-): ResolveCommerceMarketResponse =>
-  Schema.decodeUnknownSync(ResolveCommerceMarketResponseSchema)({
+  ownerRevision = marketSnapshotRevision,
+): ResolvedMarketResponse => {
+  const response = Schema.decodeUnknownSync(ResolveCommerceMarketResponseSchema)({
     associationRevision: selectedTuple.associationRevision,
     completenessEvidence: {
+      ...(nextApplicabilityBoundary === undefined ? {} : { nextApplicabilityBoundary }),
       observedAt: evaluatedAt,
-      ownerRevision: 'market-catalog:resolution:17',
+      ownerRevision,
       scope: { kind: 'EXACT_PREDICATE', predicateRef: 'market-catalog:shop-b2b:B2B:all-sellers' },
     },
     effectiveAt: evaluatedAt,
@@ -164,6 +169,11 @@ const resolved = (
     selectedTuple,
     selectionSource,
   });
+  if (response.outcome !== 'MARKET_RESOLVED') {
+    throw new Error('Expected a resolved Market fixture');
+  }
+  return response;
+};
 
 const selectionRequired = (
   choices: readonly [EligibleMarketTuple, EligibleMarketTuple],
@@ -743,7 +753,7 @@ const storefrontScopeForGuest = (revision = 'a'.repeat(64)) =>
   );
 const guestHarness = (
   options: {
-    readonly market?: 'FOREIGN_SELLER' | 'OUTAGE' | 'UNSUPPORTED_LANGUAGE';
+    readonly market?: 'FOREIGN_SELLER' | 'OUTAGE' | 'SNAPSHOT_REVISED' | 'UNSUPPORTED_LANGUAGE';
     readonly registry?: 'DISABLED' | 'STALE' | 'OUTAGE';
     readonly registryAfterMarket?: 'BINDING_REVOKED' | 'BINDING_UNAVAILABLE' | 'APPLICATION_REVISED';
     readonly registryRevision?: string;
@@ -804,14 +814,22 @@ const guestHarness = (
       eligibleTuples: (input) =>
         Effect.sync(() => {
           marketInputs.push(input);
-          return { _tag: 'Ok', value: eligible([marketTuple], catalogBoundary) };
+          return { _tag: 'Ok', value: eligible([marketTuple], marketBoundary) };
         }),
       resolveMarket: (input) => {
         marketInputs.push(input);
         marketResolved = true;
         return options.market === 'OUTAGE'
           ? Effect.succeed(CallUnavailableSchema.make({ reason: 'Market down', retryable: true }))
-          : Effect.succeed({ _tag: 'Ok', value: resolved(marketTuple, 'EXPLICIT', marketBoundary) });
+          : Effect.succeed({
+              _tag: 'Ok',
+              value: resolved(
+                marketTuple,
+                'EXPLICIT',
+                marketBoundary,
+                options.market === 'SNAPSHOT_REVISED' ? 'market-eligibility:v1:18' : marketSnapshotRevision,
+              ),
+            });
       },
     },
     operationAt: evaluatedAtInstant,
@@ -933,6 +951,16 @@ describe('Public Guest storefront discovery', () => {
         const answer = yield* runGuestStorefrontDiscoveryContext(guestRequest, context);
         expect(answer.result).toEqual({ outcome: 'UNAVAILABLE', retryable: true });
       }
+    }),
+  );
+
+  it.effect('refuses Market answers from two different owner snapshots as retryable unavailable', () =>
+    Effect.gen(function* refusesMixedMarketSnapshots() {
+      yield* TestClock.setTime(Date.parse(evaluatedAt));
+      const fixture = guestHarness({ market: 'SNAPSHOT_REVISED' });
+      const answer = yield* runGuestStorefrontDiscoveryContext(guestRequest, fixture.context);
+      expect(answer.result).toEqual({ outcome: 'UNAVAILABLE', retryable: true });
+      expect(fixture.marketInputs).toHaveLength(2);
     }),
   );
 
@@ -1113,27 +1141,31 @@ it.layer(NodeCrypto.layer)('Guest discovery through Core admission and declared 
                 const request = Schema.decodeUnknownSync(
                   guestStorefrontDiscoveryContextCalls.eligibleTuples.operation.request,
                 )(encodedInput);
-                const at = DateTime.formatIso(request.effectiveAt);
+                const at = request.effectiveAt;
+                const answer = eligible([marketTuple]);
                 return {
                   _tag: 'Answered',
-                  encoded: {
-                    ...Schema.encodeSync(EligibleMarketTuplesResponseSchema)(eligible([marketTuple])),
+                  encoded: Schema.encodeSync(EligibleMarketTuplesResponseSchema)({
+                    ...answer,
+                    completenessEvidence: { ...answer.completenessEvidence, observedAt: at },
                     effectiveAt: at,
                     evaluatedAt: at,
-                  },
+                  }),
                 };
               }
               const request = Schema.decodeUnknownSync(
                 guestStorefrontDiscoveryContextCalls.resolveMarket.operation.request,
               )(encodedInput);
-              const at = DateTime.formatIso(request.effectiveAt);
+              const at = request.effectiveAt;
+              const answer = resolved(marketTuple, 'EXPLICIT');
               return {
                 _tag: 'Answered',
-                encoded: {
-                  ...Schema.encodeSync(ResolveCommerceMarketResponseSchema)(resolved(marketTuple, 'EXPLICIT')),
+                encoded: Schema.encodeSync(ResolveCommerceMarketResponseSchema)({
+                  ...answer,
+                  completenessEvidence: { ...answer.completenessEvidence, observedAt: at },
                   effectiveAt: at,
                   evaluatedAt: at,
-                },
+                }),
               };
             }),
         },

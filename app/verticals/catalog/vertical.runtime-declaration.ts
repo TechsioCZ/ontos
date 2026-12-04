@@ -117,6 +117,9 @@ import { DiscoveryClassificationsApi } from '@app/catalog-selection-contracts/di
 import { discoveryClassificationsRead } from './src/api/discovery-classifications.read.ts';
 import { EffectiveAttributeValuesCurrentApi } from './shared/apis/effective-attribute-values-current.ts';
 import { ExternalTargetResolutionApi } from './shared/apis/external-target-resolution.ts';
+import { governDiscoveryAuthorityAction } from './src/actions/govern-discovery-authority.action.ts';
+import { GovernDiscoveryAuthorityRecoveryApi } from './shared/apis/govern-discovery-authority-recovery.ts';
+import { governDiscoveryAuthorityRecoveryRead } from './src/api/govern-discovery-authority-recovery.read.ts';
 import { governProductAttributeApplicabilityAction } from './src/actions/govern-product-attribute-applicability.action.ts';
 import { GovernProductAttributeApplicabilityRecoveryApi } from './shared/apis/govern-product-attribute-applicability-recovery.ts';
 import { governVariantAllowedValuesAction } from './src/actions/govern-variant-allowed-values.action.ts';
@@ -311,6 +314,7 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       assertSizeEquivalenceAction,
       assignCatalogMediaAction,
       assignSkuAction,
+      bindInitialVariantSourceAction,
       changeLocalOverrideAction,
       changeProductManufacturerAction,
       changeProductRelationshipAction,
@@ -333,6 +337,7 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       createSetCompositionAction,
       createVariantAction,
       decideProductTypeUnnecessaryAction,
+      governDiscoveryAuthorityAction,
       governProductAttributeApplicabilityAction,
       governVariantAllowedValuesAction,
       governVariantAxesAction,
@@ -386,7 +391,6 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       setVariantAttributeOverrideAction,
       setVariantLocalizedFactsAction,
       updateProductAction,
-      bindInitialVariantSourceAction,
       // </generated-module-manifest-actions>
     ],
     api: {
@@ -448,6 +452,7 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'discovery-classifications': DiscoveryClassificationsApi,
       'effective-attribute-values-current': EffectiveAttributeValuesCurrentApi,
       'external-target-resolution': ExternalTargetResolutionApi,
+      'govern-discovery-authority-recovery': GovernDiscoveryAuthorityRecoveryApi,
       'govern-product-attribute-applicability-recovery': GovernProductAttributeApplicabilityRecoveryApi,
       'govern-variant-allowed-values-recovery': GovernVariantAllowedValuesRecoveryApi,
       'govern-variant-axes-action': GovernVariantAxesActionApi,
@@ -653,6 +658,11 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         registration: discoveryClassificationsRead,
       },
       {
+        apiKey: 'govern-discovery-authority-recovery',
+        operationKey: 'governDiscoveryAuthorityRecovery.execute',
+        registration: governDiscoveryAuthorityRecoveryRead,
+      },
+      {
         apiKey: 'govern-variant-axes-action',
         operationKey: 'governVariantAxesAction.execute',
         registration: governVariantAxesAction,
@@ -852,6 +862,7 @@ export const catalogRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     createVariantRecoveryRead,
     decideProductTypeUnnecessaryRecoveryRead,
     discoveryClassificationsRead,
+    governDiscoveryAuthorityRecoveryRead,
     governVariantAxesRecoveryRead,
     gtinCurrentRead,
     guestProductClassificationRead,

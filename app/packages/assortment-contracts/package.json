@@ -7,7 +7,9 @@
     "./discovery-disclosure": "./src/apis/discovery-disclosure.ts",
     "./discovery-disclosure/client": "./src/api/discovery-disclosure-client.ts",
     "./guest-discovery-coverage": "./src/guest-discovery-coverage.ts",
-    "./references": "./src/references.ts"
+    "./references": "./src/references.ts",
+    "./seal-guest-discovery-coverage": "./src/apis/seal-guest-discovery-coverage.ts",
+    "./seal-guest-discovery-coverage/client": "./src/api/seal-guest-discovery-coverage-client.ts"
   },
   "dependencies": {
     "@app/catalog-selection-contracts": "workspace:*",
@@ -19,7 +21,8 @@
   "ontosContractOwner": {
     "appId": "assortment",
     "moduleApis": [
-      "discovery-disclosure"
+      "discovery-disclosure",
+      "seal-guest-discovery-coverage"
     ],
     "moduleId": "commerce.assortment",
     "packageName": "@app/assortment"
