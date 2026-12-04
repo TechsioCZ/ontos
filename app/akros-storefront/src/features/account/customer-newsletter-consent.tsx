@@ -1,102 +1,178 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useReducer, useSyncExternalStore } from "react";
+import { Option, Predicate, Schema } from "effect";
+import { identity } from "effect/Function";
 import { FormCheckbox } from "@techsio/ui-kit/molecules/form-checkbox";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { isCustomerNewsletterConsent } from "@/ontos/consent-model";
 import type { CustomerNewsletterConsent } from "@/ontos/consent-model";
 import { useDictionary } from "@/ontos/market-context";
 
-const isError = (value: unknown): value is Error =>
-  value !== null && value !== undefined && Error.prototype.isPrototypeOf(value);
+type NewsletterCopy = ReturnType<typeof useDictionary>["account"]["newsletter"];
+interface ConsentState {
+  consent: CustomerNewsletterConsent | null;
+  error: string;
+  pending: boolean;
+  saved: boolean;
+}
+const responseSchema = Schema.Struct({
+  consent: Schema.optional(Schema.Unknown),
+  message: Schema.optional(Schema.String),
+});
+const readResponse = async (response: Response) => {
+  const body: unknown = await response.json();
+  const result = Option.getOrNull(Schema.decodeUnknownOption(responseSchema)(body));
+  return {
+    consent: isCustomerNewsletterConsent(result?.consent) ? result.consent : null,
+    message: result?.message,
+    ok: response.ok,
+    status: response.status,
+  };
+};
 
-/** Only an actual owner projection reveals the control; unavailable authorization never becomes a default choice. */
-export function CustomerNewsletterConsentForm() {
-  const copy = useDictionary().account.newsletter;
-  const [consent, setConsent] = useState<CustomerNewsletterConsent | null>(null);
-  const [pending, setPending] = useState(true);
-  const [error, setError] = useState("");
-  const [saved, setSaved] = useState(false);
-  const request = useRef<{ identity: string; requestId: string } | null>(null);
-  function load(signal?: AbortSignal) {
-    return fetch("/api/ontos/account/consent", { cache: "no-store", signal })
-      .then(async (response) => {
-        const result = (await response.json()) as { consent?: unknown; message?: string };
-        if (!response.ok || !isCustomerNewsletterConsent(result.consent)) {
-          throw new Error(result.message ?? copy.unverifiable);
-        }
-        return result.consent;
-      })
-      .then((current) => {
-        if (!signal?.aborted) {
-          setConsent(current);
-        }
-      })
-      .catch((cause) => {
-        if (signal?.aborted) {
-          return;
-        }
-        setConsent(null);
-        setError(isError(cause) ? cause.message : copy.unavailable);
-      })
-      .finally(() => {
-        if (!signal?.aborted) {
-          setPending(false);
-        }
-      });
-  }
-  useEffect(() => {
-    const controller = new AbortController();
-    void load(controller.signal);
-    return () => controller.abort();
-  }, []);
-  async function choose(subscribed: boolean) {
-    if (!consent || pending) {
-      return;
+// Each mounted form owns its authenticated data and cancellation; no preference is shared or persisted.
+const createConsentStore = (copy: NewsletterCopy) => {
+  let state: ConsentState = { consent: null, error: "", pending: true, saved: false };
+  let request: { identity: string; requestId: string } | null = null;
+  let controller: AbortController | null = null;
+  const listeners = new Set<() => void>();
+  const publish = (next: ConsentState) => {
+    state = next;
+    for (const listener of listeners) {
+      listener();
     }
-    const fields = {
-      decision: subscribed ? "GRANTED" : "WITHDRAWN",
-      noticeAcknowledged: subscribed,
-      noticeVersionId: consent.notice.noticeVersionId,
-      expectedRevision: consent.revision,
-    };
-    const identity = JSON.stringify(fields);
-    if (request.current?.identity !== identity) {
-      request.current = { identity, requestId: crypto.randomUUID() };
-    }
-    setPending(true);
-    setSaved(false);
-    setError("");
+  };
+  const load = async (signal: AbortSignal) => {
     try {
-      const response = await fetch("/api/ontos/account/consent", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ ...fields, requestId: request.current.requestId }),
-      });
-      const result = (await response.json()) as { consent?: unknown; message?: string };
-      if (response.status === 409) {
-        request.current = null;
-        await load();
-        setError(result.message ?? copy.changed);
+      const result = await readResponse(
+        await fetch("/api/ontos/account/consent", { cache: "no-store", signal }),
+      );
+      if (signal.aborted) {
         return;
       }
-      if (
-        !response.ok ||
-        !isCustomerNewsletterConsent(result.consent) ||
-        result.consent.decision !== fields.decision
-      ) {
-        throw new Error(result.message ?? copy.notConfirmed);
+      if (!result.ok || result.consent === null) {
+        publish({
+          ...state,
+          consent: null,
+          error: result.message ?? copy.unverifiable,
+          pending: false,
+        });
+        return;
       }
-      setConsent(result.consent);
-      request.current = null;
-      setSaved(true);
-    } catch (cause) {
-      setConsent(null);
-      setError(isError(cause) ? cause.message : copy.changeUnconfirmed);
-    } finally {
-      setPending(false);
+      publish({ ...state, consent: result.consent, pending: false });
+    } catch (error) {
+      if (!signal.aborted) {
+        publish({
+          ...state,
+          consent: null,
+          error: Predicate.isError(error) ? error.message : copy.unavailable,
+          pending: false,
+        });
+      }
     }
-  }
+  };
+  const reload = async () => {
+    if (controller === null || state.pending) {
+      return;
+    }
+    publish({ ...state, error: "", pending: true });
+    await load(controller.signal);
+  };
+  const choose = async (subscribed: boolean) => {
+    if (state.consent === null || state.pending || controller === null) {
+      return;
+    }
+    const { signal } = controller;
+    const fields = {
+      decision: subscribed ? "GRANTED" : "WITHDRAWN",
+      expectedRevision: state.consent.revision,
+      noticeAcknowledged: subscribed,
+      noticeVersionId: state.consent.notice.noticeVersionId,
+    };
+    const requestIdentity = JSON.stringify(fields);
+    if (request?.identity !== requestIdentity) {
+      request = { identity: requestIdentity, requestId: crypto.randomUUID() };
+    }
+    publish({ ...state, error: "", pending: true, saved: false });
+    try {
+      const result = await readResponse(
+        await fetch("/api/ontos/account/consent", {
+          body: JSON.stringify({ ...fields, requestId: request.requestId }),
+          headers: { "content-type": "application/json" },
+          method: "POST",
+          signal,
+        }),
+      );
+      if (signal.aborted) {
+        return;
+      }
+      if (result.status === 409) {
+        request = null;
+        await load(signal);
+        if (!signal.aborted) {
+          publish({ ...state, error: result.message ?? copy.changed });
+        }
+        return;
+      }
+      if (!result.ok || result.consent === null || result.consent.decision !== fields.decision) {
+        publish({
+          ...state,
+          consent: null,
+          error: result.message ?? copy.notConfirmed,
+          pending: false,
+        });
+        return;
+      }
+      request = null;
+      publish({ consent: result.consent, error: "", pending: false, saved: true });
+    } catch (error) {
+      if (!signal.aborted) {
+        publish({
+          ...state,
+          consent: null,
+          error: Predicate.isError(error) ? error.message : copy.changeUnconfirmed,
+          pending: false,
+        });
+      }
+    }
+  };
+  return {
+    choose,
+    getSnapshot: () => state,
+    reload,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      if (controller === null) {
+        controller = new AbortController();
+        publish({ ...state, pending: true });
+        void load(controller.signal);
+      }
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0) {
+          controller?.abort();
+          controller = null;
+        }
+      };
+    },
+  };
+};
+
+/** Only an actual owner projection reveals the control; unavailable authorization never becomes a default choice. */
+export const CustomerNewsletterConsentForm = () => {
+  const copy = useDictionary().account.newsletter;
+  const [store] = useReducer(
+    identity<ReturnType<typeof createConsentStore>>,
+    copy,
+    createConsentStore,
+  );
+  const { consent, error, pending, saved } = useSyncExternalStore(
+    store.subscribe,
+    store.getSnapshot,
+    store.getSnapshot,
+  );
+  const choices = { ABSENT: copy.notGranted, GRANTED: copy.granted, WITHDRAWN: copy.withdrawn };
   return (
     <section aria-labelledby="newsletter-consent-heading" className="sf-auth-form">
       <h2 id="newsletter-consent-heading">{copy.title}</h2>
@@ -107,24 +183,18 @@ export function CustomerNewsletterConsentForm() {
           </p>
           <p>{copy.acknowledgement}</p>
           <FormCheckbox
-            id="account-newsletter"
-            name="newsletterConsent"
-            label={copy.label}
-            size="sm"
             checked={consent.decision === "GRANTED"}
             disabled={pending}
+            id="account-newsletter"
+            label={copy.label}
+            name="newsletterConsent"
             onCheckedChange={(checked) => {
-              void choose(checked);
+              void store.choose(checked);
             }}
+            size="sm"
           />
           <p>
-            {copy.state}{" "}
-            {consent.decision === "GRANTED"
-              ? copy.granted
-              : consent.decision === "WITHDRAWN"
-                ? copy.withdrawn
-                : copy.notGranted}
-            .
+            {copy.state} {choices[consent.decision]}.
           </p>
         </>
       ) : (
@@ -133,13 +203,11 @@ export function CustomerNewsletterConsentForm() {
       {error && <p role="alert">{error}</p>}
       {!consent && !pending && (
         <Button
-          type="button"
-          size="sm"
           onClick={() => {
-            setPending(true);
-            setError("");
-            void load();
+            void store.reload();
           }}
+          size="sm"
+          type="button"
         >
           {copy.reload}
         </Button>
@@ -147,4 +215,4 @@ export function CustomerNewsletterConsentForm() {
       {saved && <output>{copy.saved}</output>}
     </section>
   );
-}
+};
