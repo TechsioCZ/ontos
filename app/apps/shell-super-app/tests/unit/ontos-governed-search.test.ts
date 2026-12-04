@@ -18,6 +18,7 @@ import {
   Redacted,
   Result,
   Schema,
+  Struct,
 } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
@@ -35,6 +36,11 @@ import type {
   GovernedSearchOwnerBinding,
 } from '../../api/ontos-search/governed-search/retrieval.ts';
 import { ShellProviderUnavailableError } from '../../api/ontos-search/provider-contracts.ts';
+import type {
+  OntosSearchRequest,
+  ShellProviderAssertionIssuer,
+  ShellSearchProviderRequest,
+} from '../../api/ontos-search/provider-contracts.ts';
 import { searchProviders } from '../../api/ontos-search/providers.ts';
 import { makeOntosSearch } from '../../api/ontos-search/service.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
@@ -209,7 +215,6 @@ const makeFixture = Effect.fn('GovernedSearchTest.fixture')(function* fixture(
   respond: GovernedSearchOwnerBinding['read'],
   options: {
     readonly authority?: GovernedSearchOwnerBinding['readCurrentAuthority'];
-    readonly bare?: boolean;
     readonly grants?: readonly ReturnType<typeof hit>[];
     readonly partyAccess?: 'allowed' | 'denied';
     readonly roleStatus?: 'satisfied' | 'not-satisfied';
@@ -271,8 +276,7 @@ const makeFixture = Effect.fn('GovernedSearchTest.fixture')(function* fixture(
       });
     },
   };
-  const bare = { search: () => Effect.succeed([party(1, query)]) };
-  const gateway: GovernedSearchGateway = options.bare === true ? bare : { ...bare, governed };
+  const gateway: GovernedSearchGateway = { governed, search: () => Effect.succeed([party(1, query)]) };
   const service = makeOntosSearch(
     {
       access: makeShellTestAccessGate({
@@ -408,9 +412,147 @@ it.effect('rechecks the combined successful set and never releases a revoked mat
       authority: () => Effect.fail({ kind: 'unavailable' }),
     });
     expect(yield* rejected(run(finalFails))).toBe(true);
-    const bare = yield* makeFixture(empty, { bare: true });
-    expect(yield* rejected(run(bare))).toBe(true);
   }),
+);
+
+/** An owner's bare wire row: the Shell adds `kind` (and a Counterparty's title) when it decodes the row. */
+const wire = (row: ReturnType<typeof party>) => Struct.omit(row, ['kind']);
+const counterpartyWire = () => Struct.omit(counterparty(), ['kind', 'title']);
+const reportedRequestKeys = [
+  'appId',
+  'authorization',
+  'catalog',
+  'compositionRevision',
+  'contributionKey',
+  'correlationId',
+  'moduleId',
+  'query',
+  'release',
+  'resourceType',
+  'searchKey',
+];
+const unavailableModes = { lexical: 'unavailable', semantic: 'unavailable', visual: 'unavailable' };
+const makeReportedFixture = Effect.fn('GovernedSearchTest.reportedFixture')(function* reportedFixture(
+  respond: (request: ShellSearchProviderRequest) => Effect.Effect<readonly unknown[], ShellProviderUnavailableError>,
+  partyAccess: 'allowed' | 'denied' = 'allowed',
+) {
+  const catalog = yield* makeInstalledModuleCatalogLoader(makeCompositionSnapshot([contract]));
+  const calls: ShellSearchProviderRequest[] = [];
+  const assertions: Parameters<ShellProviderAssertionIssuer['issueAssertion']>[0][] = [];
+  const countedAssertion: ShellProviderAssertionIssuer['issueAssertion'] = (input) =>
+    Effect.sync(() => assertions.push(input)).pipe(Effect.andThen(issueAssertion()));
+  const gateway: GovernedSearchGateway = {
+    search: (request) => Effect.sync(() => calls.push(request)).pipe(Effect.andThen(respond(request))),
+  };
+  const service = makeOntosSearch(
+    {
+      access: makeShellTestAccessGate({ answers: { [counterpartyKey]: 'allowed', [partyKey]: partyAccess } }),
+      catalog: Effect.succeed(catalog),
+      issueAssertion: countedAssertion,
+      moduleStates: {
+        getTenantModuleStates: (_tenant, modules) =>
+          Effect.succeed(modules.map((moduleKey) => ({ moduleKey, state: 'active' }))),
+      },
+    },
+    gateway,
+  );
+  const runReported = (request: OntosSearchRequest, onlyParty = false) =>
+    runOntosGovernedSearch({
+      catalog,
+      context,
+      issueAssertion: countedAssertion,
+      providers: searchProviders(catalog).filter(
+        ({ descriptor }) => !onlyParty || descriptor.resourceType === partyResourceDescriptor.key,
+      ),
+      request,
+    }).pipe(Effect.provideContext(Context.make(GovernedSearchRegistry, gateway)));
+  return { assertions, calls, run: runReported, service };
+});
+const isPartySearch = ({ contributionKey }: ShellSearchProviderRequest) => contributionKey.endsWith('.parties');
+
+it.effect('releases owner-reported rows without Core verification when the gateway carries no governed binding', () =>
+  Effect.gen(function* ownerReported() {
+    const first = party(1, query);
+    const second = party(2, query);
+    const withheld = party(3);
+    const earlier = party(4, 'Aardvark');
+    const foreignTenant = { ...earlier, ref: { ...earlier.ref, tenantId: '10000000-0000-4000-8000-000000000002' } };
+    const foreignSurface = { ...earlier, ref: { ...earlier.ref, resourceType: counterpartyResourceDescriptor.key } };
+    const fixture = yield* makeReportedFixture((request) =>
+      Effect.succeed(
+        isPartySearch(request)
+          ? [withheld, second, foreignTenant, earlier, foreignSurface, first, first].map(wire)
+          : [counterpartyWire()],
+      ),
+    );
+    const result = yield* fixture.run({ query });
+    const display = { partial: false, results: [earlier, first, counterparty(), second, withheld] };
+    expect(result).toEqual({ groups: [], readiness: unavailableModes, response: display });
+    expect(fixture.calls).toHaveLength(2);
+    expect(fixture.assertions).toHaveLength(2);
+    expect(fixture.calls.map((call) => Object.keys(call).toSorted())).toEqual([
+      reportedRequestKeys,
+      reportedRequestKeys,
+    ]);
+    expect(fixture.calls.map((call) => call.query)).toEqual([query, query]);
+    expect(yield* fixture.service.search(context, { query })).toEqual(display);
+    expect(fixture.calls).toHaveLength(4);
+    expect(fixture.assertions).toHaveLength(4);
+  }),
+);
+
+it.effect('forwards and certifies only declared owner-reported filters and refuses an undeclared one unread', () =>
+  Effect.gen(function* ownerReportedFilters() {
+    const row = party(1, query);
+    const archived = yield* makeReportedFixture((request) => Effect.succeed(isPartySearch(request) ? [wire(row)] : []));
+    expect(yield* archived.service.search(context, { includeArchived: true, query })).toEqual({
+      partial: false,
+      results: [row],
+    });
+    expect(archived.calls.map(({ includeArchived }) => includeArchived)).toEqual([true, true]);
+    expect(archived.calls.map((call) => Object.keys(call).toSorted())).toEqual(
+      [0, 1].map(() => [...reportedRequestKeys, 'includeArchived'].toSorted()),
+    );
+    const undeclared = yield* makeReportedFixture(() => Effect.succeed([wire(row)]));
+    expect(yield* rejected(undeclared.service.search(context, { query, role: 'CUSTOMER' }))).toBe(true);
+    expect(yield* rejected(undeclared.run({ query, role: 'CUSTOMER' }))).toBe(true);
+    expect(undeclared.calls).toEqual([]);
+    expect(undeclared.assertions).toEqual([]);
+    const role = yield* makeReportedFixture(() => Effect.succeed([counterpartyWire()]), 'denied');
+    expect(yield* role.service.search(context, { query, role: 'CUSTOMER' })).toEqual({
+      partial: false,
+      results: [counterparty()],
+    });
+    expect(role.calls.map(({ resourceType, role: forwarded }) => ({ forwarded, resourceType }))).toEqual([
+      { forwarded: 'CUSTOMER', resourceType: counterpartyResourceDescriptor.key },
+    ]);
+  }),
+);
+
+it.effect(
+  'fails an owner-reported step over its limit without truncation and counts a failed provider as partial',
+  () =>
+    Effect.gen(function* ownerReportedBounds() {
+      const rows = (count: number) => Array.from({ length: count }, (_, index) => wire(party(index + 1, query)));
+      const sole = yield* makeReportedFixture(() => Effect.succeed(rows(64)));
+      expect(yield* rejected(sole.run({ query }, true))).toBe(true);
+      const bounded = yield* makeReportedFixture(() => Effect.succeed(rows(63)));
+      expect((yield* bounded.run({ query }, true)).response.results).toHaveLength(63);
+      const overrun = yield* makeReportedFixture((request) =>
+        Effect.succeed(isPartySearch(request) ? rows(32) : [counterpartyWire()]),
+      );
+      expect((yield* overrun.run({ query })).response).toEqual({ partial: true, results: [counterparty()] });
+      const failing = yield* makeReportedFixture((request) =>
+        isPartySearch(request) ? Effect.succeed([wire(party(1, query))]) : fail(),
+      );
+      expect(yield* failing.service.search(context, { query })).toEqual({
+        partial: true,
+        results: [party(1, query)],
+      });
+      const outage = yield* makeReportedFixture(fail);
+      expect(yield* rejected(outage.service.search(context, { query }))).toBe(true);
+      expect(outage.calls).toHaveLength(2);
+    }),
 );
 
 const withBasis = (row: ReturnType<typeof hit>, ref: ReturnType<typeof party>['ref'], revision: string) => ({

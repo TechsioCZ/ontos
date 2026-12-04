@@ -24,10 +24,15 @@
  * The two fences take their tenant rows in trigger-queue order; a transaction that settles them in
  * the opposite order of a concurrent one can be chosen as a deadlock victim at commit.
  *
- * A tenant without a write since installation has no epoch row. Its basis is the installation row
- * (the nil tenant key) at epoch zero: `search_source_basis` returns that incarnation, the first
- * settled statement copies it into the tenant row, and the restore rotation replaces it like any
- * other. So unchanged pre-install data and an empty tenant have a stable, rotatable incarnation.
+ * A tenant that has not settled a source statement has no epoch row. Its basis is the epoch-zero
+ * incarnation constant at epoch zero. Its first settled statement draws a random incarnation at
+ * epoch one, and later settlements increment the epoch. No migration writes an epoch row.
+ *
+ * Restore: a restored database without a row for a tenant holds exactly that tenant's epoch-zero
+ * data. Its next first write draws a new random incarnation, and the restore rotation renews every
+ * restored row, so no (incarnation, epoch) pair issued before the restore recurs for other facts.
+ * This holds for backups taken after the fence was installed. After any restore, RECOVER rebuilds
+ * Search from its owners anyway (R9).
  *
  * Future-effective edges are not stored: `search_source_next_boundary` reads the validity columns of
  * the source rows at the requested instant, so facts written before the fence was installed and
@@ -35,8 +40,7 @@
  *
  * Required shape of the stamp tables (owned by the schema migration):
  * `search_source_epochs (tenant_id primary key, incarnation uuid not null, epoch bigint not null)`
- * with no foreign key on `tenant_id` and an epoch check that admits zero (the installation row has
- * the nil key and epoch zero), and
+ * with no foreign key on `tenant_id` and the epoch check `epoch > 0` (epoch zero has no row), and
  * `search_source_impacts (tenant_id, impact_seq bigint identity, epoch bigint null, family,
  * impact_kind, product_id null, statement_id bigint not null)` with primary key
  * `(tenant_id, impact_seq)`.
@@ -53,8 +57,13 @@ export const CATALOG_DISCOVERY_FENCE_ADVANCE_TRIGGER = 'catalog_search_source_im
 export const CATALOG_DISCOVERY_FENCE_BOUNDARY_FUNCTION = 'search_source_next_boundary';
 export const CATALOG_DISCOVERY_FENCE_RESTORE_FUNCTION = 'rotate_search_source_incarnation';
 export const CATALOG_DISCOVERY_FENCE_BASIS_FUNCTION = 'search_source_basis';
-/** Key of the installation row in the epoch table: the incarnation of every tenant at epoch zero. */
-export const CATALOG_DISCOVERY_FENCE_INSTALLATION_TENANT = '00000000-0000-0000-0000-000000000000';
+/**
+ * The incarnation of every tenant at epoch zero (no epoch row). It satisfies
+ * `CatalogSearchIncarnationSchema`, because Effect `isUUID()` accepts the nil UUID and the spelling
+ * is lowercase. `gen_random_uuid()` emits only version 4, so it can never produce this value, and
+ * the constant can never equal a settled incarnation.
+ */
+export const CATALOG_DISCOVERY_FENCE_EPOCH_ZERO_INCARNATION = '00000000-0000-0000-0000-000000000000';
 export const CATALOG_DISCOVERY_FENCE_STATEMENT_BREAKPOINT = '--> statement-breakpoint';
 
 const OPERATIONS = ['insert', 'update', 'delete'] as const;
@@ -68,7 +77,7 @@ const SAME = 'same';
 const NO_ARGUMENTS = '';
 const TENANT_ID = 'tenant_id';
 const HEAD = 'head';
-const INSTALLATION_KEY = `'${CATALOG_DISCOVERY_FENCE_INSTALLATION_TENANT}'::uuid`;
+const EPOCH_ZERO_INCARNATION = `'${CATALOG_DISCOVERY_FENCE_EPOCH_ZERO_INCARNATION}'::uuid`;
 const SESSION_TENANT = `nullif(current_setting('ontos.tenant_id', true), '')::uuid`;
 const DEFINER_HEADER = `LANGUAGE plpgsql
 SECURITY DEFINER
@@ -365,23 +374,17 @@ REFERENCING ${TRANSITION_CLAUSE[operation]}
 FOR EACH STATEMENT EXECUTE FUNCTION ${qualified(catalogDiscoveryFenceFunctionName(table))}();`;
 
 const lockSql = `-- Drain prior writers of every source table before the fence becomes the boundary. Tenants start at
--- epoch zero (no epoch row) on the installation incarnation. Nothing is backfilled: future-effective edges are read from the source
+-- epoch zero (no epoch row) on the constant epoch-zero incarnation. Nothing is backfilled: future-effective edges are read from the source
 -- rows themselves, so the ones that already exist are seen.
 LOCK TABLE ${TRUNCATE_TABLES.map(qualified).join(',\n  ')}
 IN SHARE ROW EXCLUSIVE MODE;`;
 
 const stampTables = [CATALOG_DISCOVERY_FENCE_EPOCH_TABLE, CATALOG_DISCOVERY_FENCE_IMPACT_TABLE] as const;
 
-const installationSql = `-- The incarnation of every tenant that has no epoch row yet: data that existed before the fence and
--- tenants that are still empty read it at epoch zero. It is one row, so the restore rotation and
--- the stamp privileges cover it like any tenant row; tenant RLS hides it from the runtime role.
-INSERT INTO ${EPOCHS} ("tenant_id", "incarnation", "epoch")
-VALUES (${INSTALLATION_KEY}, gen_random_uuid(), 0);`;
-
 const advanceFunctionSql = `-- The only writer of the tenant source epoch and of ledger positions. It runs at commit for every
 -- pending impact row; the first event settles all pending rows of the tenant, one epoch per source
--- statement in statement order, and the rest find none. The first epoch of a tenant keeps the
--- installation incarnation its epoch-zero readers saw; without that row the transaction fails.
+-- statement in statement order, and the rest find none. The first settlement of a tenant draws a
+-- fresh incarnation at epoch one; nothing is read from another row.
 CREATE FUNCTION ${qualified(CATALOG_DISCOVERY_FENCE_ADVANCE_FUNCTION)}()
 RETURNS trigger
 ${DEFINER_HEADER}
@@ -405,8 +408,7 @@ BEGIN
       INSERT INTO ${EPOCHS} AS stamp ("tenant_id", "incarnation", "epoch")
       VALUES (
         NEW."tenant_id",
-        (SELECT installation."incarnation" FROM ${EPOCHS} AS installation
-          WHERE installation."tenant_id" = ${INSTALLATION_KEY}),
+        gen_random_uuid(),
         1
       )
       ON CONFLICT ("tenant_id") DO UPDATE SET "epoch" = stamp."epoch" + 1
@@ -433,9 +435,9 @@ EXECUTE FUNCTION ${qualified(CATALOG_DISCOVERY_FENCE_ADVANCE_FUNCTION)}();`;
 
 const restoreFunctionSql = `-- Restore transition. A restored database repeats epochs it has already issued for other facts, so
 -- the operator runs this as the owner role after every restore and before Catalog serves again:
--- every restored row gets a new incarnation and no earlier (incarnation, epoch) pair can recur.
--- The installation row is rotated with the tenant rows, so a tenant restored without an epoch row
--- reads, and later keeps, the rotated installation incarnation.
+-- every existing row rotates to a new incarnation, so no earlier (incarnation, epoch) pair can
+-- recur. A tenant without a row keeps the epoch-zero constant and draws a random incarnation at its
+-- first write.
 CREATE FUNCTION ${qualified(CATALOG_DISCOVERY_FENCE_RESTORE_FUNCTION)}()
 RETURNS bigint
 ${DEFINER_HEADER}
@@ -449,21 +451,21 @@ BEGIN
 END;
 $function$;`;
 
-const basisFunctionSql = `-- The source basis of the session tenant: its own stamp, or the installation incarnation at epoch
--- zero while it has none. Definer rights are needed for the installation row only; the tenant is
--- taken from the session scope, never from an argument, so no other tenant's stamp can be read.
+const basisFunctionSql = `-- The source basis of the session tenant: its own stamp, or the epoch-zero incarnation constant at
+-- epoch zero while it has none. The tenant is taken from the session scope only, never from an
+-- argument. Invoker rights suffice: the runtime role reads its own row under tenant RLS, and the
+-- session predicate keeps the answer tenant-scoped for a caller that bypasses RLS too.
 CREATE FUNCTION ${qualified(CATALOG_DISCOVERY_FENCE_BASIS_FUNCTION)}()
 RETURNS TABLE ("incarnation" uuid, "epoch" bigint)
 LANGUAGE sql
 STABLE
-SECURITY DEFINER
+SECURITY INVOKER
 SET search_path = pg_catalog, pg_temp
 AS $function$
-  SELECT coalesce(own."incarnation", installation."incarnation"), coalesce(own."epoch", 0)
-  FROM ${EPOCHS} AS installation
-  LEFT JOIN ${EPOCHS} AS own ON own."tenant_id" = ${SESSION_TENANT}
-  WHERE installation."tenant_id" = ${INSTALLATION_KEY}
-    AND ${SESSION_TENANT} IS NOT NULL;
+  SELECT coalesce(own."incarnation", ${EPOCH_ZERO_INCARNATION}), coalesce(own."epoch", 0)
+  FROM (SELECT ${SESSION_TENANT} AS "tenant_id") AS session
+  LEFT JOIN ${EPOCHS} AS own ON own."tenant_id" = session."tenant_id"
+  WHERE session."tenant_id" IS NOT NULL;
 $function$;`;
 
 const edgeSelect = (table: string, name: string) =>
@@ -502,7 +504,6 @@ ON TABLE ${qualified(table)} FROM PUBLIC, ontos_runtime;`,
 /** Statements of the custom migration, in execution order. Rendered only from the closed Catalog map. */
 export const catalogDiscoveryFenceStatements = (): readonly string[] => [
   lockSql,
-  installationSql,
   ...stampTables.flatMap(stampPrivilegeSql),
   `REVOKE ALL ON SEQUENCE ${RESERVATIONS} FROM PUBLIC, ontos_runtime;`,
   enterFunctionSql,

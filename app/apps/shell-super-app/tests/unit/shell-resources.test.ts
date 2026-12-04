@@ -471,14 +471,14 @@ const realAccess = (held: boolean): ShellAccessGate => {
 };
 
 it.effect(
-  'a tenant-scoped Party search needs no Legal Entity, is decided in the tenant context and forwards only declared filters',
+  'a tenant-scoped Party search needs no Legal Entity, is decided in the tenant context and refuses an undeclared mandatory filter',
   () =>
     Effect.gen(function* tenantScopedPartySearchNeedsNo() {
       const partyCatalog = yield* makeInstalledModuleCatalogLoader(makeCompositionSnapshot([partyContract]));
       const calls: unknown[] = [];
       const baseline = dependencies({ access: 'allowed' });
       const access = makeShellTestAccessGate({ answers: { [PARTY_SEARCH_KEY]: 'allowed' } });
-      const result = yield* makeOntosSearch(
+      const search = makeOntosSearch(
         redactedSearchDependencies({ ...baseline, access, catalog: Effect.succeed(partyCatalog) }),
         {
           search: (input) => {
@@ -498,13 +498,18 @@ it.effect(
             ]);
           },
         },
-      ).search(tenantContext, {
-        includeArchived: true,
-        query: ' party ',
-        role: 'CUSTOMER',
-      });
+      );
+      // The Party provider declares no `role` filter, so a mandatory role fails before any owner read.
+      const refused = yield* search
+        .search(tenantContext, { includeArchived: true, query: ' party ', role: 'CUSTOMER' })
+        .pipe(Effect.flip);
+      expect(Schema.is(ShellProviderUnavailableError)(refused)).toBe(true);
+      expect(calls).toEqual([]);
 
-      expect(access.batches[0]?.[0]?.legalEntityScope).toBe('optional');
+      const result = yield* search.search(tenantContext, { includeArchived: true, query: ' party ' });
+
+      expect(access.batches.at(-1)?.[0]?.legalEntityScope).toBe('optional');
+      expect(calls).toHaveLength(1);
       expect(calls[0]).toMatchObject({ includeArchived: true, query: 'party' });
       expect(calls[0]).not.toHaveProperty('role');
       expect(result).toEqual({

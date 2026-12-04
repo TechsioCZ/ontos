@@ -1,4 +1,6 @@
+import { CatalogSearchIncarnationSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
 import { getTableConfig } from 'drizzle-orm/pg-core';
+import { Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { CATALOG_TABLES } from '../../src/database/schema.ts';
@@ -7,7 +9,7 @@ import {
   CATALOG_DISCOVERY_FENCE_FAMILY,
 } from '../../src/persistence/discovery-fence-dependencies.ts';
 import {
-  CATALOG_DISCOVERY_FENCE_INSTALLATION_TENANT,
+  CATALOG_DISCOVERY_FENCE_EPOCH_ZERO_INCARNATION,
   catalogDiscoveryFenceFunctionName,
   catalogDiscoveryFenceMigrationSql,
   catalogDiscoveryFenceStatements,
@@ -44,8 +46,6 @@ const columnsOf = (table: string) => schemaColumns.get(table);
 const edgeOf = (table: string, column: string) =>
   `SELECT min(src."${column}") AS "edge" FROM "catalog"."${table}" AS src\n    WHERE src."tenant_id" = p_tenant_id AND src."${column}" > p_after`;
 
-const INSTALLATION_KEY = `'${CATALOG_DISCOVERY_FENCE_INSTALLATION_TENANT}'::uuid`;
-const INSTALLATION_ROW = `INSERT INTO "catalog"."search_source_epochs" ("tenant_id", "incarnation", "epoch")\nVALUES (${INSTALLATION_KEY}, gen_random_uuid(), 0);`;
 const factImage = (alias: string) => `(to_jsonb(${alias}) - ARRAY['updated_at']::text[])`;
 const lockOf = (transitions: readonly string[]) =>
   `PERFORM 1 FROM "catalog"."attribute_value_sets" AS head\n  WHERE ${transitions
@@ -340,10 +340,15 @@ it('gives every created function a fixed search_path and no PUBLIC execute', () 
     'GRANT EXECUTE ON FUNCTION "catalog"."search_source_basis"() TO ontos_runtime;',
     'GRANT EXECUTE ON FUNCTION "catalog"."search_source_next_boundary"(uuid, timestamptz) TO ontos_runtime;',
   ]);
-  expect(functions.filter((statement) => !statement.includes('SECURITY DEFINER'))).toHaveLength(1);
-  expect(functions.find((statement) => statement.includes('SECURITY INVOKER'))).toContain(
-    '"catalog"."search_source_next_boundary"(p_tenant_id uuid, p_after timestamptz)',
-  );
+  expect(functions.filter((statement) => statement.includes('SECURITY INVOKER'))).toEqual([
+    expect.stringContaining('CREATE FUNCTION "catalog"."search_source_basis"()\n'),
+    expect.stringContaining(
+      'CREATE FUNCTION "catalog"."search_source_next_boundary"(p_tenant_id uuid, p_after timestamptz)\n',
+    ),
+  ]);
+  expect(
+    functions.filter((statement) => !statement.includes('SECURITY DEFINER') && !statement.includes('SECURITY INVOKER')),
+  ).toEqual([]);
 });
 
 it('renders both sides of a writable CTE that deletes a category assignment and updates a Product', () => {
@@ -398,9 +403,11 @@ it('takes one tenant epoch per source statement at commit, and only in the settl
     expect(body, table).not.toContain('nextval');
   }
   expect(statements.filter((statement) => statement.includes('INSERT INTO "catalog"."search_source_epochs"'))).toEqual([
-    expect.stringContaining(INSTALLATION_ROW),
     advance,
   ]);
+  expect(
+    statements.filter((statement) => statement.includes(`VALUES ('${CATALOG_DISCOVERY_FENCE_EPOCH_ZERO_INCARNATION}'`)),
+  ).toEqual([]);
   expect(statements.join('\n')).not.toContain('"catalog"."product_inventory_epochs"');
 });
 
@@ -701,38 +708,44 @@ it('reads every future-effective edge from the source rows at the requested inst
   expect(statements[0]).toContain('Nothing is backfilled');
 });
 
-it('gives a tenant without an epoch row the installation incarnation at epoch zero', () => {
+it('gives a tenant without an epoch row the constant incarnation at epoch zero and a random one at its first settlement', () => {
   // Products that existed before the fence and a tenant that is still empty have no epoch row.
-  // Their basis is the persisted installation row; no Catalog mutation is needed to read it.
-  expect(statements[1]).toContain(INSTALLATION_ROW);
+  // Their basis is the epoch-zero constant; no row and no Catalog mutation is needed to read it.
   const basis = created('search_source_basis');
+  expect(basis).toContain('CREATE FUNCTION "catalog"."search_source_basis"()\n');
   expect(basis).toContain(
-    'RETURNS TABLE ("incarnation" uuid, "epoch" bigint)\nLANGUAGE sql\nSTABLE\nSECURITY DEFINER\nSET search_path = pg_catalog, pg_temp\n',
+    'RETURNS TABLE ("incarnation" uuid, "epoch" bigint)\nLANGUAGE sql\nSTABLE\nSECURITY INVOKER\nSET search_path = pg_catalog, pg_temp\n',
   );
-  expect(basis).toContain('SELECT coalesce(own."incarnation", installation."incarnation"), coalesce(own."epoch", 0)');
   // The tenant comes from the session scope only: the function takes no argument.
-  expect(basis).toContain(
-    `LEFT JOIN "catalog"."search_source_epochs" AS own ON own."tenant_id" = nullif(current_setting('ontos.tenant_id', true), '')::uuid`,
-  );
-  expect(basis).toContain(
-    `WHERE installation."tenant_id" = ${INSTALLATION_KEY}\n    AND nullif(current_setting('ontos.tenant_id', true), '')::uuid IS NOT NULL;`,
+  expect(basis.replaceAll(/\s+/gu, ' ')).toContain(
+    `AS $function$ SELECT coalesce(own."incarnation", '${CATALOG_DISCOVERY_FENCE_EPOCH_ZERO_INCARNATION}'::uuid), coalesce(own."epoch", 0) FROM (SELECT nullif(current_setting('ontos.tenant_id', true), '')::uuid AS "tenant_id") AS session LEFT JOIN "catalog"."search_source_epochs" AS own ON own."tenant_id" = session."tenant_id" WHERE session."tenant_id" IS NOT NULL; $function$;`,
   );
   expect(basis).not.toMatch(/INSERT|UPDATE|DELETE/u);
+  expect(basis).not.toContain('installation');
   expect(statements).toContain('REVOKE ALL ON FUNCTION "catalog"."search_source_basis"() FROM PUBLIC;');
+  expect(statements).toContain('GRANT EXECUTE ON FUNCTION "catalog"."search_source_basis"() TO ontos_runtime;');
 
-  // The first settled statement keeps that incarnation, so epoch zero and epoch one share it; a
-  // missing installation row leaves a null incarnation and fails the transaction.
+  // The first settled statement draws a fresh incarnation at epoch one; later ones only advance.
   const advance = created('advance_search_source_epoch');
-  expect(advance).toContain(
-    `VALUES (\n        NEW."tenant_id",\n        (SELECT installation."incarnation" FROM "catalog"."search_source_epochs" AS installation\n          WHERE installation."tenant_id" = ${INSTALLATION_KEY}),\n        1\n      )`,
-  );
-  expect(advance).not.toContain('gen_random_uuid');
+  expect(advance).toContain('VALUES (\n        NEW."tenant_id",\n        gen_random_uuid(),\n        1\n      )');
+  expect(advance).toContain('ON CONFLICT ("tenant_id") DO UPDATE SET "epoch" = stamp."epoch" + 1');
+  expect(advance).not.toContain(CATALOG_DISCOVERY_FENCE_EPOCH_ZERO_INCARNATION);
+  expect(advance).not.toContain('SET "incarnation"');
 
-  // Rotation has no tenant predicate: the installation row, and with it every tenant that has no
-  // row before or after the restore, gets a new incarnation too.
+  // Rotation has no tenant predicate: every existing row gets a new incarnation.
   expect(created('rotate_search_source_incarnation')).toContain(
     'UPDATE "catalog"."search_source_epochs" SET "incarnation" = gen_random_uuid();\n',
   );
+});
+
+it('keeps the epoch-zero incarnation a valid incarnation that gen_random_uuid() cannot produce', () => {
+  expect(Schema.decodeUnknownSync(CatalogSearchIncarnationSchema)(CATALOG_DISCOVERY_FENCE_EPOCH_ZERO_INCARNATION)).toBe(
+    CATALOG_DISCOVERY_FENCE_EPOCH_ZERO_INCARNATION,
+  );
+  // The version nibble is the first character of the third group; gen_random_uuid() emits version 4.
+  const versionGroup = CATALOG_DISCOVERY_FENCE_EPOCH_ZERO_INCARNATION.split('-').at(2) ?? '';
+  expect(versionGroup).toHaveLength(4);
+  expect(versionGroup.charAt(0)).not.toBe('4');
 });
 
 it('rotates the incarnation of every tenant on restore, for the owner only', () => {

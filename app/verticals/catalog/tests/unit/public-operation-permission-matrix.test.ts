@@ -87,6 +87,9 @@ import { catalogMediaCurrentRead } from '../../src/api/catalog-media-current.rea
 import { catalogDocumentCurrentRead } from '../../src/api/catalog-document-current.read.ts';
 import { catalogSourceResolutionRead } from '../../src/api/catalog-source-resolution.read.ts';
 import { catalogProductInventoryRead } from '../../src/api/catalog-product-inventory.read.ts';
+import { catalogSearchCurrentnessRead } from '../../src/api/catalog-search-currentness.read.ts';
+import { catalogSearchSourceRead } from '../../src/api/catalog-search-source.read.ts';
+import { discoveryClassificationsRead } from '../../src/api/discovery-classifications.read.ts';
 import { guestProductClassificationRead } from '../../src/api/guest-product-classification.read.ts';
 import { externalTargetResolutionRead } from '../../src/api/external-target-resolution.read.ts';
 import { selectionEvidenceRead } from '../../src/api/selection-evidence.read.ts';
@@ -219,6 +222,9 @@ const reads = [
   catalogDocumentCurrentRead,
   catalogSourceResolutionRead,
   catalogProductInventoryRead,
+  catalogSearchCurrentnessRead,
+  catalogSearchSourceRead,
+  discoveryClassificationsRead,
   guestProductClassificationRead,
   externalTargetResolutionRead,
   selectionEvidenceRead,

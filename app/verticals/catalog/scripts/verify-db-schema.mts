@@ -18,7 +18,6 @@ import {
   CATALOG_DISCOVERY_FENCE_BASIS_FUNCTION,
   CATALOG_DISCOVERY_FENCE_BOUNDARY_FUNCTION,
   CATALOG_DISCOVERY_FENCE_RESTORE_FUNCTION,
-  CATALOG_DISCOVERY_FENCE_INSTALLATION_TENANT,
   catalogDiscoveryFenceFunctionName,
   catalogDiscoveryFenceStatements,
   catalogDiscoveryFenceTriggerName,
@@ -130,7 +129,7 @@ const sourceRoutines = [
     CATALOG_DISCOVERY_FENCE_ADVANCE_FUNCTION,
     CATALOG_DISCOVERY_FENCE_RESTORE_FUNCTION,
   ].map((name) => [name, '', true, false]),
-  [CATALOG_DISCOVERY_FENCE_BASIS_FUNCTION, '', true, true],
+  [CATALOG_DISCOVERY_FENCE_BASIS_FUNCTION, '', false, true],
   [CATALOG_DISCOVERY_FENCE_BOUNDARY_FUNCTION, 'uuid,timestamptz', false, true],
 ];
 
@@ -157,12 +156,11 @@ export const verifyDiscoverySourceFence = Effect.fn('verifyDiscoverySourceFence'
       ${sourceRoutines
         .map(
           ([name, args, definer, executable], index) =>
-            `('catalog.${name}(${args})'::regprocedure, ${definer}, ${executable}, $${index + 2}::text)`,
+            `('catalog.${name}(${args})'::regprocedure, ${definer}, ${executable}, $${index + 1}::text)`,
         )
         .join(',\n      ')}
     ) select
-      exists (select 1 from catalog.search_source_epochs where tenant_id=$1 and epoch=0 and incarnation is not null)
-      and not exists (select 1 from expected_triggers e where not exists (
+      not exists (select 1 from expected_triggers e where not exists (
         select 1 from pg_trigger t where t.tgrelid=e.relation and t.tgname=e.trigger_name
           and t.tgfoid=e.routine and t.tgtype=e.event_mask and t.tgenabled='O' and not t.tgisinternal
           and t.tgdeferrable=e.deferred and t.tginitdeferred=e.deferred
@@ -183,7 +181,7 @@ export const verifyDiscoverySourceFence = Effect.fn('verifyDiscoverySourceFence'
             where a.grantee<>p.proowner and not (
               e.runtime_execute and a.grantee='ontos_runtime'::regrole
                 and a.privilege_type='EXECUTE' and not a.is_grantable)))) as valid`,
-      [CATALOG_DISCOVERY_FENCE_INSTALLATION_TENANT, ...bodies],
+      bodies,
     )
     .pipe(
       Effect.mapError(
@@ -422,8 +420,7 @@ const verification = Effect.gen(function* verifyCatalogDatabase() {
       and exists(select 1 from pg_constraint k
         where k.conrelid='catalog.search_source_epochs'::regclass and k.contype='c' and k.convalidated
           and k.conname='catalog_search_source_epochs_epoch_ck'
-          and pg_get_expr(k.conbin,k.conrelid) =
-            '((epoch >= 0) AND ((epoch = 0) = (tenant_id = ''00000000-0000-0000-0000-000000000000''::uuid)))')
+          and pg_get_expr(k.conbin,k.conrelid) = '(epoch > 0)')
       as valid`,
   );
   yield* Schema.decodeUnknownEffect(Schema.Struct({ valid: Schema.Literal(true) }))(discoveryAuthority).pipe(

@@ -29,6 +29,8 @@ export const catalogRegistration = defineVerticalRuntimeRegistration({
       'catalog-document-current': () => import('./src/api/catalog-document-current-client.ts'),
       'catalog-media-current': () => import('./src/api/catalog-media-current-client.ts'),
       'catalog-product-inventory': () => import('@app/catalog-selection-contracts/catalog-product-inventory/client'),
+      'catalog-search-currentness': () => import('@app/catalog-selection-contracts/catalog-search-currentness/client'),
+      'catalog-search-source': () => import('@app/catalog-selection-contracts/catalog-search-source/client'),
       'catalog-source-product-page': () => import('./src/api/catalog-source-product-page-client.ts'),
       'catalog-source-products': () => import('./src/api/catalog-source-products-client.ts'),
       'catalog-source-resolution': () => import('./src/api/catalog-source-resolution-client.ts'),
@@ -58,6 +60,7 @@ export const catalogRegistration = defineVerticalRuntimeRegistration({
       'create-variant-recovery': () => import('./src/api/create-variant-recovery-client.ts'),
       'decide-product-type-unnecessary-recovery': () =>
         import('./src/api/decide-product-type-unnecessary-recovery-client.ts'),
+      'discovery-classifications': () => import('@app/catalog-selection-contracts/discovery-classifications/client'),
       'effective-attribute-values-current': () => import('./src/api/effective-attribute-values-current-client.ts'),
       'external-target-resolution': () => import('./src/api/external-target-resolution-client.ts'),
       'govern-product-attribute-applicability-recovery': () =>

@@ -17,7 +17,7 @@ import { guestProjectionJobKey } from '../integrations/guest-projection-requirem
 import { assessGuestProjectionBasis } from '../services/guest-projection-basis.ts';
 
 const declarationKey = 'commerce.customer-context.guest-discovery-slice-basis.read';
-const { entrypointKey, moduleId, schemaVersion } = guestDiscoverySliceBasisOperation.provider;
+const { entrypointKey, schemaVersion } = guestDiscoverySliceBasisOperation.provider;
 const searchApp = 'commerce-search';
 const assortmentApp = 'assortment';
 const searchBuildWorkload = 'commerce.search.discovery-projection';
@@ -111,12 +111,12 @@ export const guestDiscoverySliceBasisRead = defineRead(
     },
     inputSchema: GuestDiscoverySliceBasisRequestSchema,
     legalEntityScope: 'required',
-    owningModuleKey: moduleId,
+    owningModuleKey: 'commerce.customer-context',
     policies: [],
-    readKey: entrypointKey,
+    readKey: 'commerce.customer-context.api.guest-discovery-slice-basis',
     resultSchema: GuestDiscoverySliceBasisResponseSchema,
-    schemaVersion,
+    schemaVersion: '1',
   },
-  { run: (input, context) => runGuestDiscoverySliceBasis(input, context) },
+  { run: runGuestDiscoverySliceBasis },
   () => Effect.succeed({}),
 );

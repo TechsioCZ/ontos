@@ -134,11 +134,14 @@ describe('Catalog owner-authored dependency contracts', () => {
   it('validates all actual consumer registrations and publishes only safe own provider claims', () => {
     const safe = extractVerticalRuntimeSafeDescriptors(catalogRegistration);
     expect(safe.requirements).toEqual(catalogManifest.requirements);
-    expect(safe.operationContracts).toHaveLength(39);
+    expect(safe.operationContracts).toHaveLength(42);
     expect(safe.operationContracts).toEqual(
       expect.arrayContaining(
         [
           'catalog-product-inventory',
+          'catalog-search-currentness',
+          'catalog-search-source',
+          'discovery-classifications',
           'product-detail',
           'guest-product-classification',
           'govern-variant-axes-recovery',

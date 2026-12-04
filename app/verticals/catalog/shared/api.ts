@@ -33,6 +33,8 @@ import { BrandHistoryApi } from './apis/brand-history.ts';
 import { CatalogDocumentCurrentApi } from './apis/catalog-document-current.ts';
 import { CatalogMediaCurrentApi } from './apis/catalog-media-current.ts';
 import { CatalogProductInventoryApi } from '@app/catalog-selection-contracts/catalog-product-inventory';
+import { CatalogSearchCurrentnessApi } from '@app/catalog-selection-contracts/catalog-search-currentness';
+import { CatalogSearchSourceApi } from '@app/catalog-selection-contracts/catalog-search-source';
 import { CatalogSourceProductPageApi } from './apis/catalog-source-product-page.ts';
 import { CatalogSourceProductsApi } from './apis/catalog-source-products.ts';
 import { CatalogSourceResolutionApi } from './apis/catalog-source-resolution.ts';
@@ -82,6 +84,7 @@ import { CreateVariantActionApi } from './apis/create-variant-action.ts';
 import { CreateVariantRecoveryApi } from './apis/create-variant-recovery.ts';
 import { DecideProductTypeUnnecessaryActionApi } from './apis/decide-product-type-unnecessary-action.ts';
 import { DecideProductTypeUnnecessaryRecoveryApi } from './apis/decide-product-type-unnecessary-recovery.ts';
+import { DiscoveryClassificationsApi } from '@app/catalog-selection-contracts/discovery-classifications';
 import { EffectiveAttributeValuesCurrentApi } from './apis/effective-attribute-values-current.ts';
 import { ExternalTargetResolutionApi } from './apis/external-target-resolution.ts';
 import { GovernProductAttributeApplicabilityActionApi } from './apis/govern-product-attribute-applicability-action.ts';
@@ -273,6 +276,8 @@ type CatalogApiGroups = GroupsOf<
   | typeof CatalogMediaCurrentApi
   | typeof CatalogSourceProductPageApi
   | typeof CatalogProductInventoryApi
+  | typeof CatalogSearchCurrentnessApi
+  | typeof CatalogSearchSourceApi
   | typeof CatalogSourceResolutionApi
   | typeof ChangeLocalOverrideActionApi
   | typeof ChangeLocalOverrideRecoveryApi
@@ -320,6 +325,7 @@ type CatalogApiGroups = GroupsOf<
   | typeof CreateVariantRecoveryApi
   | typeof DecideProductTypeUnnecessaryActionApi
   | typeof DecideProductTypeUnnecessaryRecoveryApi
+  | typeof DiscoveryClassificationsApi
   | typeof EffectiveAttributeValuesCurrentApi
   | typeof ExternalTargetResolutionApi
   | typeof GovernProductAttributeApplicabilityActionApi
@@ -486,6 +492,8 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(CatalogDocumentCurrentApi)
   .addHttpApi(CatalogMediaCurrentApi)
   .addHttpApi(CatalogProductInventoryApi)
+  .addHttpApi(CatalogSearchCurrentnessApi)
+  .addHttpApi(CatalogSearchSourceApi)
   .addHttpApi(CatalogSourceProductPageApi)
   .addHttpApi(CatalogSourceProductsApi)
   .addHttpApi(CatalogSourceResolutionApi)
@@ -535,6 +543,7 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(CreateVariantRecoveryApi)
   .addHttpApi(DecideProductTypeUnnecessaryActionApi)
   .addHttpApi(DecideProductTypeUnnecessaryRecoveryApi)
+  .addHttpApi(DiscoveryClassificationsApi)
   .addHttpApi(EffectiveAttributeValuesCurrentApi)
   .addHttpApi(ExternalTargetResolutionApi)
   .addHttpApi(GovernProductAttributeApplicabilityActionApi)
@@ -884,6 +893,22 @@ export const catalogPublicOperationContracts = {
     scope: 'tenant',
     version: '1',
   },
+  'commerce.catalog.api.catalog-search-currentness': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.catalog-search-currentness',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.catalog-search-source': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.catalog-search-source',
+    scope: 'tenant',
+    version: '1',
+  },
   'commerce.catalog.api.catalog-source-product-page': {
     accessKind: 'read',
     authorityBundle: 'CATALOG_READER',
@@ -1097,6 +1122,14 @@ export const catalogPublicOperationContracts = {
     authorityBundle: 'CATALOG_READER',
     businessTarget: 'product',
     permission: 'commerce.catalog.read.decide-product-type-unnecessary-recovery',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.discovery-classifications': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.discovery-classifications',
     scope: 'tenant',
     version: '1',
   },
@@ -2433,7 +2466,10 @@ export const catalogAuthorityBundles = {
     'commerce.catalog.read.bind-initial-variant-source-recovery',
     'commerce.catalog.read.catalog-source-products',
     'commerce.catalog.read.catalog-product-inventory',
+    'commerce.catalog.read.catalog-search-currentness',
+    'commerce.catalog.read.catalog-search-source',
     'commerce.catalog.read.catalog-source-product-page',
+    'commerce.catalog.read.discovery-classifications',
     'commerce.catalog.read.activate-local-override-recovery',
     'commerce.catalog.read.change-local-override-recovery',
     'commerce.catalog.read.import-source-assertion-recovery',

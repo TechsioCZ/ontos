@@ -1,7 +1,7 @@
 {
   "version": "8",
   "dialect": "postgres",
-  "id": "7a987750-a84a-47cd-9fbf-e705a72b374c",
+  "id": "674e3774-46f5-442e-93a5-b74747b170dc",
   "prevIds": [
     "8078b3dc-1f0d-4a1d-baa4-a8382fa60ac7"
   ],
@@ -21882,7 +21882,7 @@
       "table": "products"
     },
     {
-      "value": "\"epoch\" >= 0 and (\"epoch\" = 0) = (\"tenant_id\" = '00000000-0000-0000-0000-000000000000'::uuid)",
+      "value": "\"epoch\" > 0",
       "name": "catalog_search_source_epochs_epoch_ck",
       "entityType": "checks",
       "schema": "catalog",

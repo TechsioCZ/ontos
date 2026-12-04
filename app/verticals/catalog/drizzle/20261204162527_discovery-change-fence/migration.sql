@@ -1,7 +1,8 @@
-CREATE INDEX "catalog_search_source_impacts_epoch_idx" ON "catalog"."search_source_impacts" ("tenant_id","epoch","impact_seq");
+CREATE INDEX "catalog_search_source_impacts_epoch_idx" ON "catalog"."search_source_impacts" ("tenant_id","epoch","impact_seq");--> statement-breakpoint
+ALTER TABLE "catalog"."search_source_epochs" DROP CONSTRAINT "catalog_search_source_epochs_epoch_ck", ADD CONSTRAINT "catalog_search_source_epochs_epoch_ck" CHECK ("epoch" > 0);
 --> statement-breakpoint
 -- Drain prior writers of every source table before the fence becomes the boundary. Tenants start at
--- epoch zero (no epoch row) on the installation incarnation. Nothing is backfilled: future-effective edges are read from the source
+-- epoch zero (no epoch row) on the constant epoch-zero incarnation. Nothing is backfilled: future-effective edges are read from the source
 -- rows themselves, so the ones that already exist are seen.
 LOCK TABLE "catalog"."attribute_definition_revisions",
   "catalog"."attribute_definitions",
@@ -52,12 +53,6 @@ LOCK TABLE "catalog"."attribute_definition_revisions",
   "catalog"."variant_localized_fact_revisions",
   "catalog"."variant_localized_facts"
 IN SHARE ROW EXCLUSIVE MODE;
---> statement-breakpoint
--- The incarnation of every tenant that has no epoch row yet: data that existed before the fence and
--- tenants that are still empty read it at epoch zero. It is one row, so the restore rotation and
--- the stamp privileges cover it like any tenant row; tenant RLS hides it from the runtime role.
-INSERT INTO "catalog"."search_source_epochs" ("tenant_id", "incarnation", "epoch")
-VALUES ('00000000-0000-0000-0000-000000000000'::uuid, gen_random_uuid(), 0);
 --> statement-breakpoint
 ALTER TABLE "catalog"."search_source_epochs" FORCE ROW LEVEL SECURITY;
 --> statement-breakpoint
@@ -343,8 +338,8 @@ FOR EACH STATEMENT EXECUTE FUNCTION "catalog"."reject_search_source_truncate"();
 --> statement-breakpoint
 -- The only writer of the tenant source epoch and of ledger positions. It runs at commit for every
 -- pending impact row; the first event settles all pending rows of the tenant, one epoch per source
--- statement in statement order, and the rest find none. The first epoch of a tenant keeps the
--- installation incarnation its epoch-zero readers saw; without that row the transaction fails.
+-- statement in statement order, and the rest find none. The first settlement of a tenant draws a
+-- fresh incarnation at epoch one; nothing is read from another row.
 CREATE FUNCTION "catalog"."advance_search_source_epoch"()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -370,8 +365,7 @@ BEGIN
       INSERT INTO "catalog"."search_source_epochs" AS stamp ("tenant_id", "incarnation", "epoch")
       VALUES (
         NEW."tenant_id",
-        (SELECT installation."incarnation" FROM "catalog"."search_source_epochs" AS installation
-          WHERE installation."tenant_id" = '00000000-0000-0000-0000-000000000000'::uuid),
+        gen_random_uuid(),
         1
       )
       ON CONFLICT ("tenant_id") DO UPDATE SET "epoch" = stamp."epoch" + 1
@@ -400,9 +394,9 @@ EXECUTE FUNCTION "catalog"."advance_search_source_epoch"();
 --> statement-breakpoint
 -- Restore transition. A restored database repeats epochs it has already issued for other facts, so
 -- the operator runs this as the owner role after every restore and before Catalog serves again:
--- every restored row gets a new incarnation and no earlier (incarnation, epoch) pair can recur.
--- The installation row is rotated with the tenant rows, so a tenant restored without an epoch row
--- reads, and later keeps, the rotated installation incarnation.
+-- every existing row rotates to a new incarnation, so no earlier (incarnation, epoch) pair can
+-- recur. A tenant without a row keeps the epoch-zero constant and draws a random incarnation at its
+-- first write.
 CREATE FUNCTION "catalog"."rotate_search_source_incarnation"()
 RETURNS bigint
 LANGUAGE plpgsql
@@ -420,21 +414,21 @@ $function$;
 --> statement-breakpoint
 REVOKE ALL ON FUNCTION "catalog"."rotate_search_source_incarnation"() FROM PUBLIC;
 --> statement-breakpoint
--- The source basis of the session tenant: its own stamp, or the installation incarnation at epoch
--- zero while it has none. Definer rights are needed for the installation row only; the tenant is
--- taken from the session scope, never from an argument, so no other tenant's stamp can be read.
+-- The source basis of the session tenant: its own stamp, or the epoch-zero incarnation constant at
+-- epoch zero while it has none. The tenant is taken from the session scope only, never from an
+-- argument. Invoker rights suffice: the runtime role reads its own row under tenant RLS, and the
+-- session predicate keeps the answer tenant-scoped for a caller that bypasses RLS too.
 CREATE FUNCTION "catalog"."search_source_basis"()
 RETURNS TABLE ("incarnation" uuid, "epoch" bigint)
 LANGUAGE sql
 STABLE
-SECURITY DEFINER
+SECURITY INVOKER
 SET search_path = pg_catalog, pg_temp
 AS $function$
-  SELECT coalesce(own."incarnation", installation."incarnation"), coalesce(own."epoch", 0)
-  FROM "catalog"."search_source_epochs" AS installation
-  LEFT JOIN "catalog"."search_source_epochs" AS own ON own."tenant_id" = nullif(current_setting('ontos.tenant_id', true), '')::uuid
-  WHERE installation."tenant_id" = '00000000-0000-0000-0000-000000000000'::uuid
-    AND nullif(current_setting('ontos.tenant_id', true), '')::uuid IS NOT NULL;
+  SELECT coalesce(own."incarnation", '00000000-0000-0000-0000-000000000000'::uuid), coalesce(own."epoch", 0)
+  FROM (SELECT nullif(current_setting('ontos.tenant_id', true), '')::uuid AS "tenant_id") AS session
+  LEFT JOIN "catalog"."search_source_epochs" AS own ON own."tenant_id" = session."tenant_id"
+  WHERE session."tenant_id" IS NOT NULL;
 $function$;
 --> statement-breakpoint
 REVOKE ALL ON FUNCTION "catalog"."search_source_basis"() FROM PUBLIC;

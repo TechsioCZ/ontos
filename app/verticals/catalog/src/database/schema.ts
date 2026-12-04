@@ -4306,11 +4306,11 @@ export const discoveryUnitBindingRevisions = catalogSchema.table.withRLS(
 );
 
 /**
- * Source stamp of the discovery basis. A tenant row advances in the same commit as every indexed
- * source fact, starting at epoch one; the incarnation changes after a restore, so a repeated epoch
- * never compares equal. The installation row (the nil tenant key) is the only row at epoch zero: a
- * tenant without a write yet reads its incarnation. Runtime reads the stamp; only the change fence
- * writes it.
+ * Source stamp of the discovery basis. A tenant row exists only after the tenant's first settled
+ * source statement and starts at epoch one; it advances in the same commit as every later indexed
+ * source fact. A tenant without a row reads the constant epoch-zero incarnation at epoch zero
+ * through `search_source_basis()`. The incarnation changes on the restore rotation, so a repeated
+ * epoch never compares equal. Runtime reads the stamp; only the change fence writes it.
  */
 export const searchSourceEpochs = catalogSchema.table.withRLS(
   'search_source_epochs',
@@ -4320,10 +4320,7 @@ export const searchSourceEpochs = catalogSchema.table.withRLS(
     epoch: bigint('epoch', { mode: 'bigint' }).notNull(),
   },
   (table) => [
-    check(
-      'catalog_search_source_epochs_epoch_ck',
-      sql`${table.epoch} >= 0 and (${table.epoch} = 0) = (${table.tenantId} = '00000000-0000-0000-0000-000000000000'::uuid)`,
-    ),
+    check('catalog_search_source_epochs_epoch_ck', sql`${table.epoch} > 0`),
     ...tenantRlsPolicies('catalog_search_source_epochs_tenant', table.tenantId),
   ],
 );

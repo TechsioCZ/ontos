@@ -559,6 +559,10 @@ export const catalogMcpContribution = defineOntosMcpContribution({
     },
     // Internal inventory handoff, not a general agent tool or public Search.
     'catalog-product-inventory': OntosMcpHidden,
+    // Owner-to-owner build/verifier read; never a general agent tool.
+    'catalog-search-currentness': OntosMcpHidden,
+    // Owner-to-owner build/verifier read; never a general agent tool.
+    'catalog-search-source': OntosMcpHidden,
     // Owner-to-owner or enrolled source-workload integration read; never a general agent tool.
     'catalog-source-product-page': OntosMcpHidden,
     // Owner-to-owner or enrolled source-workload integration read; never a general agent tool.
@@ -598,6 +602,8 @@ export const catalogMcpContribution = defineOntosMcpContribution({
     'create-set-composition-recovery': 'hidden',
     'create-variant-recovery': 'hidden',
     'decide-product-type-unnecessary-recovery': 'hidden',
+    // Owner-to-owner build/verifier read; never a general agent tool.
+    'discovery-classifications': OntosMcpHidden,
     'effective-attribute-values-current': {
       title: {
         cs: 'Aktuální účinné hodnoty atributů',

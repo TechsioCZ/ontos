@@ -1,4 +1,7 @@
-import { GuestDiscoverySliceBasisRequestSchema } from '@app/commerce-customer-context-contracts/guest-discovery-slice-basis';
+import {
+  GuestDiscoverySliceBasisRequestSchema,
+  guestDiscoverySliceBasisOperation,
+} from '@app/commerce-customer-context-contracts/guest-discovery-slice-basis';
 import type { OperationalScope } from '@app/core-runtime';
 import { ReadPermissionDenied } from '@app/core-runtime';
 import {
@@ -124,6 +127,15 @@ it('pins the two workload keys and rejects B2B, missing Market and caller-select
   expect(Option.isNone(decode({ ...request, marketId: null }))).toBe(true);
   expect(Option.isNone(decode({ ...request, sellingLegalEntityId: principalId }))).toBe(true);
   expect(Option.isNone(decode({ ...request, principalId }))).toBe(true);
+});
+
+it('declares the read under the identity of the published operation', () => {
+  const { descriptor } = guestDiscoverySliceBasisRead;
+  const { provider } = guestDiscoverySliceBasisOperation;
+  expect(descriptor.owningModuleKey).toBe(provider.moduleId);
+  expect(descriptor.readKey).toBe(provider.entrypointKey);
+  expect(descriptor.schemaVersion).toBe(provider.schemaVersion);
+  expect(descriptor.entrypoint.entrypointKey).toBe(descriptor.readKey);
 });
 
 it.effect('returns the seller’s material projection basis, not customer admission, for both build sources', () =>

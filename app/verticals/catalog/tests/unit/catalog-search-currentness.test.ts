@@ -19,11 +19,12 @@ import {
   readCatalogSearchBasis,
   readCatalogSearchCurrentness,
 } from '../../src/persistence/catalog-search-currentness.ts';
+import { CATALOG_DISCOVERY_FENCE_EPOCH_ZERO_INCARNATION } from '../../src/persistence/discovery-fence-sql.ts';
 
 const tenantId = 'a1111111-1111-4111-8111-111111111111';
 const foreignTenantId = 'b1111111-1111-4111-8111-111111111111';
 const incarnation = 'c1111111-1111-4111-8111-111111111111';
-const installationIncarnation = 'd1111111-1111-4111-8111-111111111111';
+const otherIncarnation = 'd1111111-1111-4111-8111-111111111111';
 const boundary = '2027-01-01T00:00:00.123456Z';
 const laterBoundary = '2027-01-01T00:00:00.123457Z';
 const role = 'catalog_test_admin';
@@ -151,7 +152,7 @@ describe('catalog search currentness', () => {
   );
 
   const changes: readonly (readonly [string, CatalogSearchBasis, OwnerRow])[] = [
-    ['incarnation', basis, { ...ownerRow, incarnation: installationIncarnation }],
+    ['incarnation', basis, { ...ownerRow, incarnation: otherIncarnation }],
     ['source epoch', basis, { ...ownerRow, sourceEpoch: '42' }],
     ['inventory epoch', basis, { ...ownerRow, inventoryEpoch: '8' }],
     ['boundary present to absent', basis, { ...ownerRow, nextBoundary: null }],
@@ -187,32 +188,34 @@ describe('catalog search currentness', () => {
     }),
   );
 
-  it.effect('reads a tenant without rows at epoch zero on the installation incarnation', () =>
+  it.effect('reads a tenant without rows at epoch zero on the constant incarnation, twice equal', () =>
     Effect.gen(function* empty() {
-      const script = fixture({
-        owner: [{ incarnation: installationIncarnation, inventoryEpoch: '0', nextBoundary: null, sourceEpoch: '0' }],
-      });
-      const owner = yield* scoped(script, (executor) =>
+      const epochZeroRow = {
+        incarnation: CATALOG_DISCOVERY_FENCE_EPOCH_ZERO_INCARNATION,
+        inventoryEpoch: '0',
+        nextBoundary: null,
+        sourceEpoch: '0',
+      } as const;
+      const owner = yield* scoped(fixture({ owner: [epochZeroRow] }), (executor) =>
         readCatalogSearchBasis(executor, { at: 'CLOCK', locale: 'cs', tenantId }),
       );
-      expect(owner).toEqual({
-        incarnation: installationIncarnation,
+      const epochZeroBasis = {
+        ...unboundedBasis,
+        incarnation: CATALOG_DISCOVERY_FENCE_EPOCH_ZERO_INCARNATION,
         inventoryEpoch: '0',
-        locale: 'cs',
-        schemaVersion: '1',
         sourceEpoch: '0',
-        tenantId,
-      });
+      };
+      expect(owner).toEqual(epochZeroBasis);
+      expect(yield* verify(epochZeroBasis, fixture({ owner: [epochZeroRow] }))).toEqual(current);
+      expect(yield* verify(epochZeroBasis, fixture({ owner: [epochZeroRow] }))).toEqual(current);
       expect(
         yield* verify(
-          { ...unboundedBasis, incarnation: installationIncarnation, inventoryEpoch: '0', sourceEpoch: '0' },
+          epochZeroBasis,
           fixture({
-            owner: [
-              { incarnation: installationIncarnation, inventoryEpoch: '0', nextBoundary: null, sourceEpoch: '0' },
-            ],
+            owner: [{ incarnation: otherIncarnation, inventoryEpoch: '0', nextBoundary: null, sourceEpoch: '1' }],
           }),
         ),
-      ).toEqual(current);
+      ).toEqual(stale);
     }),
   );
 

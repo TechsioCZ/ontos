@@ -111,7 +111,7 @@ const harness = ({
   registryBoundary?: string | null;
   registryChannelDenied?: boolean;
   registryEnd?: string;
-  wrongPredicate?: 'seller' | 'storefront';
+  wrongPredicate?: 'instant' | 'seller' | 'storefront';
 } = {}) => {
   const calls: string[] = [];
   const requests: Parameters<Ports['acquire']>[0][] = [];
@@ -146,7 +146,7 @@ const harness = ({
             kind: 'EXACT_PREDICATE',
             predicateRef: marketEligibilityPredicateRef({
               channel: tuple.channel,
-              effectiveAt,
+              effectiveAt: wrongPredicate === 'instant' ? DateTime.add(effectiveAt, { milliseconds: 1 }) : effectiveAt,
               sellingLegalEntityRestriction:
                 wrongPredicate === 'seller'
                   ? { ...request.sellingLegalEntityRef, resourceId: principalId }
@@ -419,6 +419,7 @@ it.effect('accepts an earlier atomic Market instant but still fences Registry re
 it.effect('rejects wrong Market predicates and contradictory optional boundaries', () =>
   Effect.gen(function* checkEvidence() {
     const cases = [
+      { wrongPredicate: 'instant' },
       { wrongPredicate: 'seller' },
       { negative: true, wrongPredicate: 'storefront' },
       { evidenceEnd: laterBoundary },

@@ -1,6 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Migration contract reads checked-in Catalog SQL; expires: 2027-03-31.
 import { expect, it } from 'effect-rstest';
-import { getTableConfig } from 'drizzle-orm/pg-core';
+import { getTableConfig, PgDialect } from 'drizzle-orm/pg-core';
 import { Array as EffectArray, Order } from 'effect';
 import { readdirSync, readFileSync } from 'node:fs';
 
@@ -94,15 +94,17 @@ import {
   variantLocalizedFactRevisions,
   variantLocalizedFacts,
 } from '../../src/database/schema.ts';
-import {
-  CATALOG_DISCOVERY_FENCE_INSTALLATION_TENANT,
-  catalogDiscoveryFenceMigrationSql,
-} from '../../src/persistence/discovery-fence-sql.ts';
+import { catalogDiscoveryFenceMigrationSql } from '../../src/persistence/discovery-fence-sql.ts';
 
 const DISCOVERY_AUTHORITY_MIGRATION = new URL(
   '../../drizzle/20261204081645_discovery-authority/migration.sql',
   import.meta.url,
 );
+const MIGRATION_ROOT = new URL('../../drizzle/', import.meta.url);
+const discoveryChangeFenceFolders = () =>
+  readdirSync(MIGRATION_ROOT).filter((folder) => folder.endsWith('_discovery-change-fence'));
+const EPOCH_CHECK_REPLACEMENT =
+  'ALTER TABLE "catalog"."search_source_epochs" DROP CONSTRAINT "catalog_search_source_epochs_epoch_ck", ADD CONSTRAINT "catalog_search_source_epochs_epoch_ck" CHECK ("epoch" > 0);';
 const DISCOVERY_HEAD_TABLES = {
   discovery_field_grants: discoveryFieldGrants,
   discovery_localized_labels: discoveryLocalizedLabels,
@@ -1153,7 +1155,10 @@ it('keeps the source epoch and its impact ledger read-only for the runtime role'
     ['epoch', true, false],
   ]);
   expect(epochs.foreignKeys).toEqual([]);
-  expect(epochs.checks.map((rule) => rule.name)).toEqual(['catalog_search_source_epochs_epoch_ck']);
+  // A tenant row starts at epoch one; epoch zero has no row.
+  expect(epochs.checks.map((rule) => [rule.name, new PgDialect().sqlToQuery(rule.value, 'indexes').sql])).toEqual([
+    ['catalog_search_source_epochs_epoch_ck', '"epoch" > 0'],
+  ]);
 
   const impacts = getTableConfig(searchSourceImpacts);
   expect(impacts.columns.map((column) => column.name)).toEqual([
@@ -1202,13 +1207,15 @@ it('keeps the source epoch and its impact ledger read-only for the runtime role'
   expect(migration).toContain(
     'REVOKE ALL ON SEQUENCE "catalog"."search_source_impacts_impact_seq_seq" FROM PUBLIC, ontos_runtime;',
   );
-  // Exactly the fence's installation row may sit at epoch zero; a tenant row starts at one.
-  expect(migration).toContain(
-    `CONSTRAINT "catalog_search_source_epochs_epoch_ck" CHECK ("epoch" >= 0 and ("epoch" = 0) = ("tenant_id" = '${CATALOG_DISCOVERY_FENCE_INSTALLATION_TENANT}'::uuid))`,
+  // The fence migration replaces the epoch check: a tenant row starts at one, epoch zero has no row.
+  const [fenceFolder] = discoveryChangeFenceFolders();
+  expect(readFileSync(new URL(`${fenceFolder}/migration.sql`, MIGRATION_ROOT), 'utf-8')).toContain(
+    EPOCH_CHECK_REPLACEMENT,
   );
-  // The fence writes these exact statements against this storage.
+  // The fence writes these exact statements against this storage; no migration writes an epoch row.
   const fence = catalogDiscoveryFenceMigrationSql();
-  expect(fence).toContain(`VALUES ('${CATALOG_DISCOVERY_FENCE_INSTALLATION_TENANT}'::uuid, gen_random_uuid(), 0);`);
+  expect(fence).toContain('gen_random_uuid(),\n        1');
+  expect(fence).not.toContain("VALUES ('00000000-0000-0000-0000-000000000000'");
   expect(fence).toContain('("tenant_id", "family", "impact_kind", "product_id", "statement_id")');
   expect(fence).toContain(`nextval('"catalog"."search_source_impacts_impact_seq_seq"'::regclass)`);
   expect(fence).toContain('settled."tenant_id" = NEW."tenant_id" AND settled."statement_id" = v_statement');
@@ -1222,12 +1229,12 @@ it('keeps the source epoch and its impact ledger read-only for the runtime role'
 });
 
 it('installs the ledger epoch index and exactly the rendered discovery fence in one forward migration', () => {
-  const migrationRoot = new URL('../../drizzle/', import.meta.url);
-  const fences = readdirSync(migrationRoot).filter((folder) => folder.endsWith('_discovery-change-fence'));
+  const fences = discoveryChangeFenceFolders();
   expect(fences).toHaveLength(1);
   const [fence] = fences;
-  expect(readFileSync(new URL(`${fence}/migration.sql`, migrationRoot), 'utf-8')).toBe(
-    'CREATE INDEX "catalog_search_source_impacts_epoch_idx" ON "catalog"."search_source_impacts" ("tenant_id","epoch","impact_seq");\n' +
-      `--> statement-breakpoint\n${catalogDiscoveryFenceMigrationSql()}\n`,
+  // Generated statements in generated order and spelling, then the rendered fence.
+  expect(readFileSync(new URL(`${fence}/migration.sql`, MIGRATION_ROOT), 'utf-8')).toBe(
+    'CREATE INDEX "catalog_search_source_impacts_epoch_idx" ON "catalog"."search_source_impacts" ("tenant_id","epoch","impact_seq");--> statement-breakpoint\n' +
+      `${EPOCH_CHECK_REPLACEMENT}\n--> statement-breakpoint\n${catalogDiscoveryFenceMigrationSql()}\n`,
   );
 });

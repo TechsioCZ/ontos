@@ -13,7 +13,7 @@ import { createRequire } from 'node:module';
 import { grantSharedRuntimeRole, legacySharedEntries } from '../../../../scripts/postgres/runtime-role-bootstrap.mts';
 
 import { verifyDiscoverySourceFence } from '../../scripts/verify-db-schema.mts';
-import { CATALOG_DISCOVERY_FENCE_INSTALLATION_TENANT } from '../../src/persistence/discovery-fence-sql.ts';
+import { CATALOG_DISCOVERY_FENCE_EPOCH_ZERO_INCARNATION } from '../../src/persistence/discovery-fence-sql.ts';
 
 import {
   assembleCatalogSearchMembers,
@@ -72,6 +72,10 @@ const basis = (client: PgClient.PgClient, tenant: string) =>
       ),
     )
     .pipe(Effect.map(([row]) => row));
+const epochRowCount = (admin: PgClient.PgClient) =>
+  admin
+    .unsafe<{ count: number }>('select count(*)::int as count from catalog.search_source_epochs')
+    .pipe(Effect.map(([row]) => row?.count));
 const renameProduct = (client: PgClient.PgClient, product: string, name: string) =>
   client.unsafe('update catalog.products set name=$2 where product_id=$1', [product, name]);
 const backendPid = (client: PgClient.PgClient) =>
@@ -204,18 +208,21 @@ const setup = Effect.fn('CatalogSearchSourceFence.setup')(function* setup(withOp
 });
 
 it.live(
-  'starts at zero for pre-installation Products and empty tenants, rotates, and rolls back an already settled edit',
+  'starts every Tenant on an EMPTY epoch table at the constant incarnation, draws a random one at the first commit, rotates and rolls back',
   () =>
     Effect.gen(function* epochs() {
       const { a, admin, emptyTenant, runtime, tenant } = yield* setup();
-      const original = yield* basis(runtime, tenant);
-      expect(original?.epoch).toBe('0');
-      expect(yield* basis(runtime, emptyTenant)).toEqual(original);
-      yield* admin.unsafe('select catalog.rotate_search_source_incarnation()');
-      const rotated = yield* basis(runtime, tenant);
-      expect(rotated?.epoch).toBe('0');
-      expect(rotated?.incarnation).not.toBe(original?.incarnation);
-      expect(yield* basis(runtime, emptyTenant)).toEqual(rotated);
+      const epochZero = { epoch: '0', incarnation: CATALOG_DISCOVERY_FENCE_EPOCH_ZERO_INCARNATION };
+      const epochRows = epochRowCount(admin);
+      const rotate = admin
+        .unsafe<{ rotated: number }>('select catalog.rotate_search_source_incarnation()::int as rotated')
+        .pipe(Effect.map(([row]) => row?.rotated));
+      expect(yield* epochRows).toBe(0);
+      expect(yield* basis(runtime, tenant)).toEqual(epochZero);
+      expect(yield* basis(runtime, emptyTenant)).toEqual(epochZero);
+      expect(yield* rotate).toBe(0);
+      expect(yield* basis(runtime, tenant)).toEqual(epochZero);
+      expect(yield* basis(runtime, emptyTenant)).toEqual(epochZero);
 
       const intentionalAbort = 'abort source edit';
       const rolledBack = yield* Effect.flip(
@@ -236,23 +243,36 @@ it.live(
       expect(yield* admin.unsafe('select name from catalog.products where product_id=$1', [a])).toEqual([
         { name: 'Before edit' },
       ]);
-      expect(yield* basis(runtime, tenant)).toEqual(rotated);
+      expect(yield* epochRows).toBe(0);
+      expect(yield* basis(runtime, tenant)).toEqual(epochZero);
       const [remaining] = yield* admin.unsafe<{ count: number }>(
         'select count(*)::int from catalog.search_source_impacts where tenant_id=$1',
         [tenant],
       );
       expect(remaining?.count).toBe(0);
 
-      yield* runtime.withTransaction(
-        defineScope(runtime, tenant).pipe(Effect.andThen(renameProduct(runtime, a, 'Committed source-only edit'))),
-      );
-      expect(yield* basis(runtime, tenant)).toEqual({ epoch: '1', incarnation: rotated?.incarnation });
-      expect(yield* basis(runtime, emptyTenant)).toEqual(rotated);
+      const commitEdit = (name: string) =>
+        runtime.withTransaction(defineScope(runtime, tenant).pipe(Effect.andThen(renameProduct(runtime, a, name))));
+      yield* commitEdit('Committed source-only edit');
+      const first = yield* basis(runtime, tenant);
+      expect(first?.epoch).toBe('1');
+      expect(first?.incarnation).not.toBe(CATALOG_DISCOVERY_FENCE_EPOCH_ZERO_INCARNATION);
+      expect(first?.incarnation).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
+      expect(yield* epochRows).toBe(1);
+      expect(yield* basis(runtime, emptyTenant)).toEqual(epochZero);
       const [inventory] = yield* admin.unsafe<{ epoch: string }>(
         'select epoch::text from catalog.product_inventory_epochs where tenant_id=$1',
         [tenant],
       );
       expect(inventory?.epoch).toBe('1');
+
+      expect(yield* rotate).toBe(1);
+      const rotated = yield* basis(runtime, tenant);
+      expect(rotated?.epoch).toBe('1');
+      expect(rotated?.incarnation).not.toBe(first?.incarnation);
+      expect(yield* basis(runtime, emptyTenant)).toEqual(epochZero);
+      yield* commitEdit('Second committed source-only edit');
+      expect(yield* basis(runtime, tenant)).toEqual({ epoch: '2', incarnation: rotated?.incarnation });
     }).pipe(Effect.provide(services)),
 );
 
@@ -528,23 +548,12 @@ it.live('advances for a retained Brand decision ahead of its head and denies run
 );
 
 it.live(
-  'rejects a missing installation row, replaced routine body, unexpected execute grant, or untrusted routine owner',
+  'accepts an empty epoch table and rejects a replaced routine body, unexpected execute grant, or untrusted routine owner',
   () =>
     Effect.gen(function* verifyInstalledFence() {
       const { admin } = yield* setup();
+      expect(yield* epochRowCount(admin)).toBe(0);
       yield* verifyDiscoverySourceFence(admin);
-      const removed = yield* Effect.flip(
-        admin.withTransaction(
-          admin
-            .unsafe('delete from catalog.search_source_epochs where tenant_id=$1', [
-              CATALOG_DISCOVERY_FENCE_INSTALLATION_TENANT,
-            ])
-            .pipe(Effect.andThen(verifyDiscoverySourceFence(admin))),
-        ),
-      );
-      expect(removed).toMatchObject({
-        reason: 'Catalog discovery change fence triggers, definer configuration or execution grants mismatch',
-      });
       const replaced = yield* Effect.flip(
         admin.withTransaction(
           admin
@@ -554,7 +563,17 @@ it.live(
             .pipe(Effect.andThen(verifyDiscoverySourceFence(admin))),
         ),
       );
-      expect(replaced).toEqual(removed);
+      expect(replaced).toMatchObject({
+        reason: 'Catalog discovery change fence triggers, definer configuration or execution grants mismatch',
+      });
+      const definerBasis = yield* Effect.flip(
+        admin.withTransaction(
+          admin
+            .unsafe('alter function catalog.search_source_basis() security definer')
+            .pipe(Effect.andThen(verifyDiscoverySourceFence(admin))),
+        ),
+      );
+      expect(definerBasis).toEqual(replaced);
       const unexpectedGrant = yield* Effect.flip(
         admin.withTransaction(
           admin
@@ -570,7 +589,7 @@ it.live(
             ),
         ),
       );
-      expect(unexpectedGrant).toEqual(removed);
+      expect(unexpectedGrant).toEqual(replaced);
       const transferred = yield* Effect.flip(
         admin.withTransaction(
           Effect.gen(function* transferRoutineOwner() {
@@ -588,7 +607,7 @@ it.live(
           }),
         ),
       );
-      expect(transferred).toEqual(removed);
+      expect(transferred).toEqual(replaced);
       yield* verifyDiscoverySourceFence(admin);
     }).pipe(Effect.provide(services)),
 );

@@ -447,6 +447,38 @@ it('publishes only explicitly implemented atomic permissions with disjoint autho
   expect(bundlePermissions).toHaveLength(contracts.length);
   expect(catalogAuthorityBundles.PRODUCT_EDITOR).not.toContain('commerce.catalog.retire-product');
   expect(catalogAuthorityBundles.CATALOG_READER).not.toContain('commerce.catalog.create-product');
+  // The owner-to-owner discovery reads are atomic reader permissions of their own.
+  expect(catalogAuthorityBundles.CATALOG_READER).toEqual(
+    expect.arrayContaining([
+      'commerce.catalog.read.catalog-search-currentness',
+      'commerce.catalog.read.catalog-search-source',
+      'commerce.catalog.read.discovery-classifications',
+    ]),
+  );
+  expect(catalogPublicOperationContracts['commerce.catalog.api.catalog-search-currentness']).toEqual({
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.catalog-search-currentness',
+    scope: 'tenant',
+    version: '1',
+  });
+  expect(catalogPublicOperationContracts['commerce.catalog.api.catalog-search-source']).toEqual({
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.catalog-search-source',
+    scope: 'tenant',
+    version: '1',
+  });
+  expect(catalogPublicOperationContracts['commerce.catalog.api.discovery-classifications']).toEqual({
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.discovery-classifications',
+    scope: 'tenant',
+    version: '1',
+  });
 });
 
 it('publishes seven exhaustive and safely bounded Catalog outcome meanings', () => {

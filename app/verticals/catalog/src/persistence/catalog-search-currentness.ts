@@ -83,8 +83,9 @@ interface BasisRead {
 
 /**
  * The owner's current basis of the scoped Tenant in ONE statement: incarnation and source epoch
- * from `catalog.search_source_basis()` (the installation incarnation at epoch zero for a Tenant
- * without writes), the inventory epoch (zero without a row) and the nearest future-effective edge
+ * from `catalog.search_source_basis()` (the constant epoch-zero incarnation
+ * (`CATALOG_DISCOVERY_FENCE_EPOCH_ZERO_INCARNATION`) at epoch zero for a Tenant without an epoch
+ * row), the inventory epoch (zero without a row) and the nearest future-effective edge
  * after `at`, formatted to exactly microseconds in UTC. A missing basis row is unavailable, never a
  * default basis.
  */

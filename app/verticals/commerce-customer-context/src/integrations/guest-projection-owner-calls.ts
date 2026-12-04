@@ -2,8 +2,10 @@ import {
   GUEST_PROJECTION_BASIS_PARSE_OPTIONS,
   GuestProjectionTupleSchema,
 } from '@app/commerce-customer-context-contracts/guest-projection-basis';
-import { matchesGuestMarketPredicate } from '@app/commerce-market-catalog/api/eligible-market-tuples';
-import type { GuestProjectionMarketTupleOutcome } from '@app/commerce-market-catalog/api/guest-projection-market-tuple';
+import type {
+  GuestProjectionMarketTupleOutcome,
+  GuestProjectionMarketTupleRequest,
+} from '@app/commerce-market-catalog/api/guest-projection-market-tuple';
 import { GuestProjectionMarketTupleRequestSchema } from '@app/commerce-market-catalog/api/guest-projection-market-tuple';
 import { executeGuestProjectionMarketTupleWithAuthorization } from '@app/commerce-market-catalog/api/guest-projection-market-tuple-client';
 import type { OperationalScope } from '@app/core-runtime';
@@ -11,6 +13,7 @@ import {
   readVerifiedGatewayCompositionRevision,
   readVerifiedGatewayWorkload,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
+import type { OwnerVerifiableSetCompletenessEvidence } from '@app/shared-contracts';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
 import type { CurrentStorefrontApplicationResponse } from '@app/storefront-registry-contracts/current-storefront-application';
 import { CurrentStorefrontApplicationRequestSchema } from '@app/storefront-registry-contracts/current-storefront-application';
@@ -148,6 +151,28 @@ const registryHorizon = (response: Extract<CurrentStorefrontApplicationResponse,
 
 const hasExpired = (end: DateTime.Utc | undefined, at: DateTime.Utc): boolean =>
   end !== undefined && !DateTime.isLessThan(at, end);
+
+/** Market's Guest predicate: B2C, this seller only, no purchasing subject (format pinned by Market's own tests). */
+const guestMarketPredicateRef = (request: GuestProjectionMarketTupleRequest, effectiveAt: DateTime.Utc): string =>
+  [
+    'market-eligibility:v1',
+    request.storefrontRef.tenantId,
+    request.storefrontRef.appId,
+    'B2C',
+    DateTime.formatIso(effectiveAt),
+    request.sellingLegalEntityRef.resourceId,
+    'guest-or-unrestricted',
+    'none',
+    'none',
+  ].join(':');
+
+const answersGuestMarketPredicate = (
+  evidence: OwnerVerifiableSetCompletenessEvidence,
+  request: GuestProjectionMarketTupleRequest,
+  effectiveAt: DateTime.Utc,
+): boolean =>
+  evidence.scope.kind === 'EXACT_PREDICATE' &&
+  evidence.scope.predicateRef === guestMarketPredicateRef(request, effectiveAt);
 
 const mapOwnerFacts = Effect.fn('GuestProjectionOwnerFacts.map')(function* mapFacts(
   tuple: GuestProjectionRequestedTuple,
@@ -346,7 +371,7 @@ export const readGuestProjectionOwnerFacts = Effect.fn('GuestProjectionOwnerFact
   const after = yield* readRegistry(effectiveAt);
   const answeredAt = yield* DateTime.now;
   if (
-    !matchesGuestMarketPredicate(market.completenessEvidence, { ...marketRequest, effectiveAt }) ||
+    !answersGuestMarketPredicate(market.completenessEvidence, marketRequest, effectiveAt) ||
     !sameEnd(market.completenessEvidence.nextApplicabilityBoundary, market.nextApplicabilityBoundary)
   ) {
     return yield* unavailable('Market completeness evidence contradicts the projection response');
