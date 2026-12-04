@@ -9,16 +9,16 @@ describe("public storefront rewrites", () => {
     expect(rewrites).toEqual(
       expect.arrayContaining([
         {
-          source: "/zavitove-tyce",
           destination: "/kategorie/zavitove-tyce-a-svorniky",
+          source: "/zavitove-tyce",
         },
         {
-          source: "/kotevni-technika",
           destination: "/kategorie/kotevni-technikalepidla",
+          source: "/kotevni-technika",
         },
         {
-          source: "/retezy-a-lana",
           destination: "/kategorie/lanaretezypantyjachtdopln",
+          source: "/retezy-a-lana",
         },
       ]),
     );
@@ -28,8 +28,8 @@ describe("public storefront rewrites", () => {
     const rewrites = await nextConfig.rewrites?.();
 
     expect(rewrites).toContainEqual({
-      source: "/matice-sestihranna-m8-din-934-a2",
       destination: "/produkt/matice-sestihranne-0-8-d-din-934-a2?variant=10093400080000",
+      source: "/matice-sestihranna-m8-din-934-a2",
     });
   });
 });
