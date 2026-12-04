@@ -2,51 +2,109 @@ import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { fileURLToPath, URL as NodeURL } from "node:url";
 import { build } from "esbuild";
+import { Schema } from "effect";
+import { StorefrontCatalogQuerySchema } from "@app/merchandise/apis/records";
+import type {
+  CatalogQuery,
+  getCatalog,
+  getCatalogPage,
+  getCategoryBranch,
+  getCategoryListing,
+  getCategoryTree,
+  getShellSnapshot,
+  readCartProducts,
+  readProducts,
+} from "@/ontos/catalog-server";
+import type { CatalogCategory } from "@/ontos/catalog-types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { browserAt, serveHttp } from "../support/http";
-import { nextRequest } from "../support/next-request";
+import type { nextRequest } from "../support/next-request";
 
-type Server = typeof import("@/ontos/catalog-server");
-type Query = { view: { storefrontCatalog: Record<string, unknown> } };
+interface Server {
+  getCatalog: typeof getCatalog;
+  getCatalogPage: typeof getCatalogPage;
+  getCategoryBranch: typeof getCategoryBranch;
+  getCategoryListing: typeof getCategoryListing;
+  getCategoryTree: typeof getCategoryTree;
+  getShellSnapshot: typeof getShellSnapshot;
+  readCartProducts: typeof readCartProducts;
+  readProducts: typeof readProducts;
+}
+const gatewayReadSchema = Schema.Struct({
+  audience: Schema.String,
+  query: Schema.Struct({
+    view: Schema.Struct({
+      storefront: Schema.optionalKey(Schema.Boolean),
+      storefrontCatalog: StorefrontCatalogQuerySchema,
+    }),
+  }),
+  readName: Schema.String,
+});
+type Query = typeof gatewayReadSchema.Type.query;
+type OwnerQuery = typeof StorefrontCatalogQuerySchema.Type;
+const parseGatewayRead = Schema.decodeUnknownSync(gatewayReadSchema);
+const parseAudience = Schema.decodeUnknownSync(Schema.Struct({ audience: Schema.String }));
+const parseRenderResult = Schema.decodeUnknownSync(
+  Schema.Struct({ probe: Schema.Array(Schema.Number) }),
+);
 type Read = [string, string, Query];
 const storefrontAppId = "sroubshop-storefront";
 const czMarketId = "0b3d6c1e-2f4a-4c5b-8d6e-7f8091a2b3c4";
 const skMarketId = "5c6d7e8f-9a0b-4c1d-8e2f-3a4b5c6d7e8f";
-const requestMarket: { id: string | undefined } = { id: czMarketId };
+interface RequestMarket {
+  id?: string;
+}
+const requestMarket: RequestMarket = { id: czMarketId };
 const calls: Read[] = [];
 const catalogOf = (call: Read) => {
-  const { storefrontAppId: appId, marketId, ...query } = call[2].view.storefrontCatalog;
+  const { marketId, storefrontAppId: appId, ...query } = call[2].view.storefrontCatalog;
   expect(appId).toBe(storefrontAppId);
   expect(marketId).toBe(requestMarket.id);
   return query;
 };
-const category = (id: string, parentId: string | null, slug: string, content = false) => ({
-  id,
-  parentId,
-  slug,
-  name: slug,
-  position: 1,
-  hasChildren: false,
-  ...(content
-    ? {
-        heading: `Nadpis ${slug}`,
-        description: `Popis ${slug}`,
-        longDescription: "Velmi dlouhý popis kategorie",
-        imageSrc: "/akros/products/product-02.jpg",
-        imageAlt: slug,
-      }
-    : {}),
-});
+type CategoryFixture = Pick<
+  CatalogCategory,
+  | "id"
+  | "parentId"
+  | "slug"
+  | "name"
+  | "position"
+  | "hasChildren"
+  | "heading"
+  | "description"
+  | "longDescription"
+  | "imageSrc"
+  | "imageAlt"
+>;
+const category = (
+  id: string,
+  parentId: string | null,
+  slug: string,
+  content = false,
+): CategoryFixture => {
+  const node = { hasChildren: false, id, name: slug, parentId, position: 1, slug };
+  if (!content) {
+    return node;
+  }
+  return {
+    ...node,
+    description: `Popis ${slug}`,
+    heading: `Nadpis ${slug}`,
+    imageAlt: slug,
+    imageSrc: "/akros/products/product-02.jpg",
+    longDescription: "Velmi dlouhý popis kategorie",
+  };
+};
 const product = (id: string) => ({
-  id,
-  slug: id,
-  name: id,
   active: true,
   availability: "IN_STOCK",
-  grossPriceMinor: 121,
   currentPriceMinor: 100,
-  stockOnHand: 5,
+  grossPriceMinor: 121,
+  id,
   minimumQuantity: 1,
+  name: id,
+  slug: id,
+  stockOnHand: 5,
   variantSummary: { count: 0, minGrossPriceMinor: null, stockOnHand: 0, units: [] },
 });
 const tree = [
@@ -62,7 +120,16 @@ let network: Awaited<ReturnType<typeof serveHttp>>;
 let requestContext: typeof nextRequest;
 let ownerUnavailable = false;
 let revisionReads = 0;
-let answer: (catalog: Record<string, unknown>) => unknown;
+interface CatalogAnswer {
+  categories?: CategoryFixture[];
+  homepageFeaturedProductIds?: string[];
+  page?: number;
+  pageSize?: number;
+  products?: ReturnType<typeof product>[];
+  revision?: number;
+  total?: number;
+}
+let answer: (catalog: OwnerQuery) => CatalogAnswer;
 const legalEntityId = "71000000-0000-4000-8000-000000000024";
 const effectivePeriod = { startsAt: "2020-01-01T00:00:00.000Z" };
 const marketCatalog = () => {
@@ -70,28 +137,28 @@ const marketCatalog = () => {
     requestMarket.id === undefined
       ? []
       : [
-          { marketId: czMarketId, locale: "cs", currency: "CZK" },
-          { marketId: skMarketId, locale: "sk", currency: "EUR" },
+          { currency: "CZK", locale: "cs", marketId: czMarketId },
+          { currency: "EUR", locale: "sk", marketId: skMarketId },
         ];
   return {
-    markets: markets.map(({ marketId, locale }) => ({
-      marketRef: { resourceId: marketId },
-      marketCode: `AKROS-${locale.toUpperCase()}`,
-      supportedLocales: [locale],
-      lifecycle: "ACTIVE",
-      effectivePeriod,
-      sellingLegalEntityRef: { resourceId: legalEntityId },
-    })),
     associations: markets.map(({ marketId }) => ({
-      marketRef: { resourceId: marketId },
       channel: "B2C",
       effectivePeriod,
-      storefrontRef: { appId: storefrontAppId, tenantId: "test-tenant" },
+      marketRef: { resourceId: marketId },
       sellingLegalEntityRef: { resourceId: legalEntityId },
+      storefrontRef: { appId: storefrontAppId, tenantId: "test-tenant" },
+    })),
+    markets: markets.map(({ locale, marketId }) => ({
+      effectivePeriod,
+      lifecycle: "ACTIVE",
+      marketCode: `AKROS-${locale.toUpperCase()}`,
+      marketRef: { resourceId: marketId },
+      sellingLegalEntityRef: { resourceId: legalEntityId },
+      supportedLocales: [locale],
     })),
   };
 };
-async function inRequest<T>(action: () => T): Promise<Awaited<T>> {
+const inRequest = async <T>(action: () => T): Promise<Awaited<T>> => {
   const context = requestContext("http://shop.test/", {
     headers: { "x-akros-market-locale": requestMarket.id === skMarketId ? "sk" : "cs" },
   });
@@ -100,18 +167,24 @@ async function inRequest<T>(action: () => T): Promise<Awaited<T>> {
   } finally {
     await context.close();
   }
-}
+};
 
 // Next request stores supply headers/after, not React's render dispatcher. A native RSC
 // render in a server-conditioned Node realm proves request memoization without replacing React.
-async function renderConcurrentCatalog() {
+const renderConcurrentCatalog = async () => {
   const require = createRequire(import.meta.url);
   const storefront = fileURLToPath(new NodeURL("../../", import.meta.url));
   const bundle = await build({
+    alias: {
+      "server-only": require.resolve("next/dist/compiled/server-only/empty.js"),
+      // Apply Next's RSC navigation alias: the default entry loads client contexts.
+      "next/navigation": "next/dist/client/components/navigation.react-server.js",
+    },
+    bundle: true,
+    format: "cjs",
+    packages: "external",
+    platform: "node",
     stdin: {
-      resolveDir: storefront,
-      sourcefile: "ontos-catalog-server-render.ts",
-      loader: "ts",
       contents: `
         import { cache, createElement } from "react";
         import { renderToReadableStream } from "next/dist/compiled/react-server-dom-webpack/server.node";
@@ -130,7 +203,7 @@ async function renderConcurrentCatalog() {
             server.getCategoryTree(undefined),
             server.getCategoryTree(""),
             server.getCatalogPage({ slug: "p1", pageSize: 1 }, { fields: "full" }),
-            server.readProducts({ slug: "p1", pageSize: 1 }, "full"),
+            server.readProducts({ pageSize: 1, slug: "p1" }, "full"),
             server.getCatalog(),
           ]);
           probe.push(memo());
@@ -154,68 +227,116 @@ async function renderConcurrentCatalog() {
           }
         })().catch(error => { console.error(error); process.exitCode = 1; });
       `,
+      loader: "ts",
+      resolveDir: storefront,
+      sourcefile: "ontos-catalog-server-render.ts",
     },
-    bundle: true,
-    write: false,
-    platform: "node",
-    format: "cjs",
-    packages: "external",
     tsconfig: fileURLToPath(new NodeURL("../../tsconfig.json", import.meta.url)),
-    alias: {
-      "server-only": require.resolve("next/dist/compiled/server-only/empty.js"),
-      // Apply Next's RSC navigation alias: the default entry loads client contexts.
-      "next/navigation": "next/dist/client/components/navigation.react-server.js",
-    },
+    write: false,
   });
-  const output = bundle.outputFiles[0];
-  if (!output) {
+  const [output] = bundle.outputFiles;
+  if (output === undefined) {
     throw new Error("Missing catalog RSC entry bundle");
   }
-  const probe = await new Promise<unknown>((resolve, reject) => {
-    const child = spawn(
-      process.execPath,
-      [
-        "--conditions=react-server",
-        "--require",
-        require.resolve("next/dist/server/node-environment-baseline"),
-        "--input-type=commonjs",
-      ],
-      {
-        cwd: storefront,
-        env: process.env,
-        signal: AbortSignal.timeout(10_000),
-        stdio: ["pipe", "pipe", "pipe", "ipc"],
-      },
-    );
-    const { stdin, stdout, stderr: errors } = child;
-    if (!stdin || !stdout || !errors) {
-      throw new Error("RSC process pipes were not created");
-    }
-    let stderr = "";
-    let completed = false;
-    let result: unknown;
-    errors.on("data", (chunk) => {
-      stderr += String(chunk);
-    });
-    stdout.resume();
-    child.on("error", reject);
-    child.on("message", (message) => {
-      if (typeof message === "object" && message !== null && "probe" in message) {
-        completed = true;
-        result = message.probe;
-      }
-    });
-    child.on("close", (code) => {
-      if (code !== 0 || !completed) {
-        reject(new Error(`Catalog RSC render exited ${code}: ${stderr}`));
-      } else {
-        resolve(result);
-      }
-    });
-    stdin.end(output.text);
+  const { promise, reject, resolve } = Promise.withResolvers<readonly number[]>();
+  const child = spawn(
+    process.execPath,
+    [
+      "--conditions=react-server",
+      "--require",
+      require.resolve("next/dist/server/node-environment-baseline"),
+      "--input-type=commonjs",
+    ],
+    {
+      cwd: storefront,
+      env: process.env,
+      signal: AbortSignal.timeout(10_000),
+      stdio: ["pipe", "pipe", "pipe", "ipc"],
+    },
+  );
+  const { stderr: errors, stdin, stdout } = child;
+  if (stdin === null || stdout === null || errors === null) {
+    throw new Error("RSC process pipes were not created");
+  }
+  let stderr = "";
+  let result: readonly number[] | undefined;
+  errors.on("data", (chunk) => {
+    stderr += String(chunk);
   });
-  expect(probe).toEqual([1, 1]);
-}
+  stdout.resume();
+  child.on("error", reject);
+  child.on("message", (message) => {
+    try {
+      result = parseRenderResult(message).probe;
+    } catch (error) {
+      reject(error);
+    }
+  });
+  child.on("close", (code) => {
+    if (code !== 0 || result === undefined) {
+      reject(new Error(`Catalog RSC render exited ${code}: ${stderr}`));
+    } else {
+      resolve(result);
+    }
+  });
+  stdin.end(output.text);
+  return await promise;
+};
+
+const respondToCatalog = async (request: Request) => {
+  expect(new URL(request.url).pathname).toBe("/shell-super-app-api/auth/api-key/gateway-read");
+  expect(request.method).toBe("POST");
+  expect(request.headers.get("x-api-key")).toBe("catalog-server-test-key");
+  const input: unknown = await request.json();
+  const { audience } = parseAudience(input);
+  const headers = {
+    "x-ontos-gateway-context": JSON.stringify({
+      apiBaseUrl: "/shell-super-app-api/merchandise",
+      compositionRevision: "a".repeat(64),
+      expiresAt: Date.now() + 60_000,
+      token: "catalog-server-test-assertion",
+    }),
+  };
+  if (audience === "commerce-market-catalog") {
+    return Response.json(marketCatalog(), { headers });
+  }
+  const body = parseGatewayRead(input);
+  const catalog = body.query.view.storefrontCatalog;
+  // The catalogue revision check (the company head only) is not a product/navigation read either.
+  if (
+    Object.keys(catalog).toSorted().join(",") === "includeCategories,mode,storefrontAppId" &&
+    catalog.mode === "categories" &&
+    catalog.includeCategories === false
+  ) {
+    revisionReads += 1;
+    return ownerUnavailable
+      ? Response.json({ code: "owner_unavailable" }, { headers, status: 500 })
+      : Response.json({ products: [], revision: answer(catalog).revision }, { headers });
+  }
+  // Market resolution's real offer reads are not product/navigation reads.
+  if (
+    Object.keys(catalog).toSorted().join(",") === "includeCategories,marketId,mode" &&
+    catalog.mode === "categories" &&
+    catalog.includeCategories === false
+  ) {
+    return Response.json(
+      {
+        market: {
+          configured: true,
+          currency: catalog.marketId === skMarketId ? "EUR" : "CZK",
+          marketId: catalog.marketId,
+        },
+        products: [],
+      },
+      { headers },
+    );
+  }
+  calls.push([body.audience, body.readName, body.query]);
+  if (ownerUnavailable) {
+    return Response.json({ code: "owner_unavailable" }, { headers, status: 500 });
+  }
+  return Response.json(answer(catalog), { headers });
+};
 
 beforeEach(async () => {
   vi.resetModules();
@@ -223,89 +344,37 @@ beforeEach(async () => {
   calls.length = 0;
   ownerUnavailable = false;
   revisionReads = 0;
-  answer = (catalog) => ({
-    revision: 5,
-    ...(catalog.mode === "categories"
-      ? { products: [] }
-      : {
-          total: 1,
-          page: 1,
-          pageSize: Number(catalog.pageSize ?? 24),
-          homepageFeaturedProductIds: [],
-          products: [product("p1")],
-        }),
-    ...(catalog.includeCategories || catalog.includeCategoryContent
-      ? {
-          categories: tree
-            .filter(
-              (node) =>
-                !catalog.includeCategoryContent ||
-                node.slug === catalog.categorySlug ||
-                node.parentId === tree.find((entry) => entry.slug === catalog.categorySlug)?.id,
-            )
-            .map((node) =>
-              node.slug === catalog.categorySlug
-                ? category(node.id, node.parentId, node.slug, true)
-                : node,
-            ),
+  answer = (catalog) => {
+    const result: CatalogAnswer = { products: [], revision: 5 };
+    if (catalog.mode !== "categories") {
+      Object.assign(result, {
+        homepageFeaturedProductIds: [],
+        page: 1,
+        pageSize: catalog.pageSize ?? 24,
+        products: [product("p1")],
+        total: 1,
+      });
+    }
+    if (catalog.includeCategories === true || catalog.includeCategoryContent === true) {
+      result.categories = tree.flatMap((node) => {
+        const parent = tree.find((entry) => entry.slug === catalog.categorySlug);
+        if (
+          catalog.includeCategoryContent === true &&
+          node.slug !== catalog.categorySlug &&
+          node.parentId !== parent?.id
+        ) {
+          return [];
         }
-      : {}),
-  });
-  network = await serveHttp(async (request) => {
-    expect(new URL(request.url).pathname).toBe("/shell-super-app-api/auth/api-key/gateway-read");
-    expect(request.method).toBe("POST");
-    expect(request.headers.get("x-api-key")).toBe("catalog-server-test-key");
-    const body = await request.json();
-    const headers = {
-      "x-ontos-gateway-context": JSON.stringify({
-        apiBaseUrl: "/shell-super-app-api/merchandise",
-        compositionRevision: "a".repeat(64),
-        token: "catalog-server-test-assertion",
-        expiresAt: Date.now() + 60_000,
-      }),
-    };
-    if (body.audience === "commerce-market-catalog") {
-      return Response.json(marketCatalog(), { headers });
+        return [
+          node.slug === catalog.categorySlug
+            ? category(node.id, node.parentId, node.slug, true)
+            : node,
+        ];
+      });
     }
-    const catalog = body.query.view.storefrontCatalog;
-    // The catalogue revision check (the company head only) is not a product/navigation read either.
-    if (
-      Object.keys(catalog).sort().join(",") === "includeCategories,mode,storefrontAppId" &&
-      catalog.mode === "categories" &&
-      catalog.includeCategories === false
-    ) {
-      revisionReads += 1;
-      return ownerUnavailable
-        ? Response.json({ code: "owner_unavailable" }, { status: 500, headers })
-        : Response.json(
-            { products: [], revision: (answer(catalog) as { revision?: number }).revision },
-            { headers },
-          );
-    }
-    // Market resolution's real offer reads are not product/navigation reads.
-    if (
-      Object.keys(catalog).sort().join(",") === "includeCategories,marketId,mode" &&
-      catalog.mode === "categories" &&
-      catalog.includeCategories === false
-    ) {
-      return Response.json(
-        {
-          products: [],
-          market: {
-            marketId: catalog.marketId,
-            currency: catalog.marketId === skMarketId ? "EUR" : "CZK",
-            configured: true,
-          },
-        },
-        { headers },
-      );
-    }
-    calls.push([body.audience, body.readName, body.query]);
-    if (ownerUnavailable) {
-      return Response.json({ code: "owner_unavailable" }, { status: 500, headers });
-    }
-    return Response.json(answer(catalog), { headers });
-  });
+    return result;
+  };
+  network = await serveHttp(respondToCatalog);
   browserAt(network.origin);
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
   vi.stubEnv("ONTOS_AKROS_STOREFRONT_API_KEY", "catalog-server-test-key");
@@ -314,12 +383,16 @@ beforeEach(async () => {
   ({ nextRequest: requestContext } = await import("../support/next-request"));
   server = await import("@/ontos/catalog-server");
 });
+const assertStorefrontCalls = () => {
+  for (const call of calls) {
+    expect(call[2].view.storefrontCatalog.storefrontAppId).toBe(storefrontAppId);
+  }
+};
+
 afterEach(async () => {
   try {
     await network.idle();
-    for (const call of calls) {
-      expect(call[2].view.storefrontCatalog.storefrontAppId).toBe(storefrontAppId);
-    }
+    assertStorefrontCalls();
   } finally {
     vi.useRealTimers();
     vi.unstubAllEnvs();
@@ -327,53 +400,68 @@ afterEach(async () => {
   }
 });
 
+const readCategoryListingPage = async () =>
+  await inRequest(() => server.getCatalogPage({ categorySlug: "srouby", pageSize: 24 }));
+
 describe("OntOS catalog server reads", () => {
   const pricedViews = [
     {
       name: "product detail",
-      read: async () =>
-        (await inRequest(() => server.readProducts({ slug: "p1", pageSize: 1 }, "full")))
-          .products[0],
+      read: async () => {
+        const page = await inRequest(() =>
+          server.readProducts({ pageSize: 1, slug: "p1" }, "full"),
+        );
+        return page.products[0];
+      },
     },
     {
       name: "product listing",
-      read: async () =>
-        (await inRequest(() => server.getCatalogPage({ categorySlug: "srouby", pageSize: 24 })))
-          .products[0],
+      read: async () => {
+        const page = await inRequest(() =>
+          server.getCatalogPage({ categorySlug: "srouby", pageSize: 24 }),
+        );
+        return page.products[0];
+      },
     },
     {
       name: "category first page",
-      read: async () =>
-        (await inRequest(() => server.getCategoryListing({ categorySlug: "srouby", pageSize: 24 })))
-          .products[0],
+      read: async () => {
+        const page = await inRequest(() =>
+          server.getCategoryListing({ categorySlug: "srouby", pageSize: 24 }),
+        );
+        return page.products[0];
+      },
     },
     {
       name: "home selection",
-      read: async () => (await inRequest(() => server.getCatalog())).getProducts()[0],
+      read: async () => {
+        const model = await inRequest(() => server.getCatalog());
+        return model.getProducts()[0];
+      },
     },
   ];
   it.each(pricedViews)(
     "shows an admin price and stock edit on the first $name read 2 s after the save",
-    async ({ read }) => {
+    async ({ read }: (typeof pricedViews)[number]) => {
       vi.useFakeTimers({ toFake: ["Date"] });
       expect(await read()).toMatchObject({ priceMinor: 121, stockCount: 5 });
       answer = () => ({
-        revision: 6,
-        total: 1,
+        categories: tree,
+        homepageFeaturedProductIds: [],
         page: 1,
         pageSize: 24,
-        homepageFeaturedProductIds: [],
         products: [{ ...product("p1"), grossPriceMinor: 242, stockOnHand: 2 }],
-        categories: tree,
+        revision: 6,
+        total: 1,
       });
-      vi.advanceTimersByTime(2_000);
+      vi.advanceTimersByTime(2000);
       expect(await read()).toMatchObject({ priceMinor: 242, stockCount: 2 });
       await network.idle();
     },
   );
   it.each(pricedViews)(
     "keeps $name prices while the owner is unavailable, and rejects them once over 10 minutes old",
-    async ({ read }) => {
+    async ({ read }: (typeof pricedViews)[number]) => {
       vi.useFakeTimers({ toFake: ["Date"] });
       await read();
       ownerUnavailable = true;
@@ -386,23 +474,22 @@ describe("OntOS catalog server reads", () => {
   );
   it("checks the revision at most every 1.5 s and reads no catalogue again while it is unchanged", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
-    const view = () =>
-      inRequest(() => server.getCatalogPage({ categorySlug: "srouby", pageSize: 24 }));
-    await view();
+    await readCategoryListingPage();
     await network.idle();
     const reads = calls.length;
     expect(revisionReads).toBe(1);
-    await Promise.all(Array.from({ length: 5 }, view));
-    vi.advanceTimersByTime(2_000);
-    await Promise.all(Array.from({ length: 5 }, view));
+    await Promise.all(Array.from({ length: 5 }, readCategoryListingPage));
+    vi.advanceTimersByTime(2000);
+    await Promise.all(Array.from({ length: 5 }, readCategoryListingPage));
     await network.idle();
     expect(calls).toHaveLength(reads);
     expect(revisionReads).toBe(2);
   });
   it("reads products as bounded cards without the category tree and without unset keys", async () => {
+    const unsetFilters: CatalogQuery = {};
     await inRequest(() =>
       server.readProducts(
-        { categorySlug: "srouby", page: 2, pageSize: 24, q: "", minMinor: undefined },
+        { categorySlug: "srouby", minMinor: unsetFilters.minMinor, page: 2, pageSize: 24, q: "" },
         "card",
       ),
     );
@@ -416,12 +503,12 @@ describe("OntOS catalog server reads", () => {
             storefront: true,
             storefrontCatalog: {
               categorySlug: "srouby",
-              page: 2,
-              pageSize: 24,
               fields: "card",
               includeCategories: false,
-              storefrontAppId,
               marketId: czMarketId,
+              page: 2,
+              pageSize: 24,
+              storefrontAppId,
             },
           },
         },
@@ -429,63 +516,97 @@ describe("OntOS catalog server reads", () => {
     ]);
   });
   it("sends no market before any market exists (the whole CZK catalogue)", async () => {
-    requestMarket.id = undefined;
-    await inRequest(() => server.readProducts({ slug: "cache-test", pageSize: 1 }, "full"));
+    delete requestMarket.id;
+    await inRequest(() => server.readProducts({ pageSize: 1, slug: "cache-test" }, "full"));
     await inRequest(() => server.getCategoryTree());
     for (const call of calls) {
-      expect((call[2] as Query).view.storefrontCatalog).not.toHaveProperty("marketId");
+      expect(call[2].view.storefrontCatalog).not.toHaveProperty("marketId");
     }
     await network.idle();
     expect(calls).toHaveLength(2);
   });
   it("shares equal product queries across independent requests; fresh reads bypass", async () => {
-    await inRequest(() => server.readProducts({ slug: "same-query", pageSize: 1 }, "full"));
-    await inRequest(() => server.readProducts({ slug: "same-query", pageSize: 1 }, "full"));
+    await inRequest(() => server.readProducts({ pageSize: 1, slug: "same-query" }, "full"));
+    await inRequest(() => server.readProducts({ pageSize: 1, slug: "same-query" }, "full"));
     await network.idle();
     expect(calls).toHaveLength(1);
-    await inRequest(() => server.readProducts({ slug: "same-query", pageSize: 1 }, "full", true));
+    await inRequest(() => server.readProducts({ pageSize: 1, slug: "same-query" }, "full", true));
     await network.idle();
     expect(calls).toHaveLength(2);
   });
+  it("shares the existence probe and rendered product despite query field insertion order", async () => {
+    const probe = await inRequest(() => server.readProducts({ pageSize: 1, slug: "p1" }, "full"));
+    const detail = { slug: "p1" };
+    const rendered = await inRequest(() =>
+      server.getCatalogPage({ ...detail, pageSize: 1 }, { fields: "full" }),
+    );
+    await network.idle();
+    expect(probe.products.map(({ id }) => id)).toEqual(["p1"]);
+    expect(rendered.products).toEqual(probe.products);
+    expect(calls.map(catalogOf).filter((query) => query.fields === "full")).toHaveLength(1);
+    expect(revisionReads).toBe(1);
+  });
+  it("keeps fields, filters, ID order and markets in the product cache identity", async () => {
+    const detail = { pageSize: 1, slug: "p1" };
+    await inRequest(() => server.readProducts(detail, "full"));
+    await inRequest(() => server.readProducts(detail, "card"));
+    await inRequest(() => server.readProducts({ ...detail, slug: "p2" }, "full"));
+    await inRequest(() => server.readProducts({ ...detail, variantIds: ["v1", "v2"] }, "full"));
+    await inRequest(() => server.readProducts({ ...detail, variantIds: ["v2", "v1"] }, "full"));
+    await inRequest(() => server.readProducts({ pageSize: 2, productIds: ["p1", "p2"] }, "full"));
+    await inRequest(() => server.readProducts({ pageSize: 2, productIds: ["p2", "p1"] }, "full"));
+    requestMarket.id = skMarketId;
+    await inRequest(() => server.readProducts(detail, "full"));
+    await network.idle();
+    expect(calls.map((call) => call[2].view.storefrontCatalog)).toEqual([
+      expect.objectContaining({ ...detail, fields: "full", marketId: czMarketId }),
+      expect.objectContaining({ ...detail, fields: "card", marketId: czMarketId }),
+      expect.objectContaining({ ...detail, fields: "full", marketId: czMarketId, slug: "p2" }),
+      expect.objectContaining({ ...detail, variantIds: ["v1", "v2"] }),
+      expect.objectContaining({ ...detail, variantIds: ["v2", "v1"] }),
+      expect.objectContaining({ pageSize: 2, productIds: ["p1", "p2"] }),
+      expect.objectContaining({ pageSize: 2, productIds: ["p2", "p1"] }),
+      expect.objectContaining({ ...detail, fields: "full", marketId: skMarketId }),
+    ]);
+  });
   it("joins layout and page tree reads with omitted, undefined and empty arguments", async () => {
-    await renderConcurrentCatalog();
+    expect(await renderConcurrentCatalog()).toEqual([1, 1]);
     await network.idle();
     const queries = calls.map(catalogOf);
-    expect(queries.filter((call) => call.includeCategories)).toHaveLength(1);
+    expect(queries.filter((call) => call.includeCategories === true)).toHaveLength(1);
     expect(queries).toHaveLength(3);
   });
   it("adds the content of the requested category from its own detail read", async () => {
     const model = await inRequest(() => server.getCatalog("srouby"));
     expect(calls.map(catalogOf)).toContainEqual({
       categorySlug: "srouby",
-      page: 1,
-      pageSize: 24,
-      sort: "name",
       fields: "card",
       includeCategories: false,
       includeCategoryContent: true,
+      page: 1,
+      pageSize: 24,
+      sort: "name",
     });
     expect(model.getCategoryBySlug("srouby")).toMatchObject({
-      heading: "Nadpis srouby",
       description: "Popis srouby",
+      heading: "Nadpis srouby",
       longDescription: "Velmi dlouhý popis kategorie",
     });
     // Navigation-only nodes have no content fields.
-    expect(model.getCategoryBySlug("din-933")).toMatchObject({
-      description: undefined,
-      imageSrc: undefined,
-    });
+    expect(model.getCategoryBySlug("din-933")?.description).toBeUndefined();
+    expect(model.getCategoryBySlug("din-933")?.imageSrc).toBeUndefined();
     expect(model.getProducts().map((p) => p.id)).toEqual(["p1"]);
   });
   it("reads a category's tree and its unfiltered first listing page in one owner read", async () => {
+    const queryDefaults: CatalogQuery = {};
     // (Within one page render React's request cache also joins the two concurrent calls.)
     const model = await inRequest(() => server.getCatalog("srouby"));
     const listing = await inRequest(() =>
       server.getCategoryListing({
         categorySlug: "srouby",
+        page: 1,
         pageSize: 24,
         sort: "name",
-        page: 1,
       }),
     );
     await network.idle();
@@ -497,9 +618,9 @@ describe("OntOS catalog server reads", () => {
     await inRequest(() =>
       server.getCategoryListing({
         categorySlug: "srouby",
+        page: 2,
         pageSize: 24,
         sort: "name",
-        page: 2,
       }),
     );
     await inRequest(() =>
@@ -509,11 +630,11 @@ describe("OntOS catalog server reads", () => {
       calls
         .map(catalogOf)
         .filter((call) => call.categorySlug === "srouby")
-        .map(({ page, sort, includeCategories }) => ({ page, sort, includeCategories })),
+        .map(({ includeCategories, page, sort }) => ({ includeCategories, page, sort })),
     ).toEqual([
-      { page: 1, sort: "name", includeCategories: false },
-      { page: 2, sort: "name", includeCategories: false },
-      { page: undefined, sort: "price-asc", includeCategories: false },
+      { includeCategories: false, page: 1, sort: "name" },
+      { includeCategories: false, page: 2, sort: "name" },
+      { includeCategories: false, page: queryDefaults.page, sort: "price-asc" },
     ]);
   });
   it("shows a category edit on the first read 2 s after the save", async () => {
@@ -521,18 +642,16 @@ describe("OntOS catalog server reads", () => {
     const first = await inRequest(() => server.getCatalog("srouby"));
     expect(first.getCategoryBySlug("srouby")?.longDescription).toBe("Velmi dlouhý popis kategorie");
     answer = () => ({
-      revision: 6,
-      products: [product("p2")],
       categories: [category("srouby", "root", "srouby", true)].map((node) => ({
         ...node,
         longDescription: "Fresh source content",
       })),
+      products: [product("p2")],
+      revision: 6,
     });
-    vi.advanceTimersByTime(2_000);
-    expect(
-      (await inRequest(() => server.getCatalog("srouby"))).getCategoryBySlug("srouby")
-        ?.longDescription,
-    ).toBe("Fresh source content");
+    vi.advanceTimersByTime(2000);
+    const freshModel = await inRequest(() => server.getCatalog("srouby"));
+    expect(freshModel.getCategoryBySlug("srouby")?.longDescription).toBe("Fresh source content");
     const listing = await inRequest(() =>
       server.getCategoryListing({ categorySlug: "srouby", pageSize: 24 }),
     );
@@ -540,7 +659,7 @@ describe("OntOS catalog server reads", () => {
   });
 
   it("reads product detail in full and listings as cards", async () => {
-    await inRequest(() => server.getCatalogPage({ slug: "p1", pageSize: 1 }, { fields: "full" }));
+    await inRequest(() => server.getCatalogPage({ pageSize: 1, slug: "p1" }, { fields: "full" }));
     await inRequest(() => server.getCatalogPage({ categorySlug: "srouby", pageSize: 24 }));
     const products = calls.map(catalogOf).filter((call) => call.includeCategories === false);
     expect(products.map((call) => call.fields)).toEqual(["full", "card"]);
@@ -556,35 +675,35 @@ describe("OntOS catalog server reads", () => {
     await inRequest(() => server.readCartProducts([{ productId: "p1", variantId: "v1" }]));
     expect(calls.map(catalogOf)).toEqual([
       {
+        fields: "full",
+        includeCategories: false,
+        pageSize: 2,
         productIds: ["p1", "p2"],
         variantIds: ["v1", "v2"],
-        pageSize: 2,
-        fields: "full",
-        includeCategories: false,
       },
       {
-        productIds: ["p1"],
-        variantIds: ["v1"],
-        pageSize: 1,
         fields: "full",
         includeCategories: false,
+        pageSize: 1,
+        productIds: ["p1"],
+        variantIds: ["v1"],
       },
     ]);
   });
   it("ships only the slim navigation to the layout: no products, no deep categories", async () => {
     const snapshot = await inRequest(() => server.getShellSnapshot());
-    expect(calls.map(catalogOf)).toEqual([{ mode: "categories", includeCategories: true }]);
+    expect(calls.map(catalogOf)).toEqual([{ includeCategories: true, mode: "categories" }]);
     expect(snapshot.catalog.products).toEqual([]);
     expect(snapshot.categories.categories.map((c) => c.id)).toEqual(["other", "root", "srouby"]);
     expect(snapshot.categories.categories.find(({ id }) => id === "root")).toEqual({
-      id: "root",
-      parentId: null,
       hasChildren: true,
-      slug: "nerezovy-spojovaci-material",
-      name: "nerezovy-spojovaci-material",
-      position: 1,
-      imageSrc: "/akros/products/product-02.jpg",
+      id: "root",
       imageAlt: "nerezovy-spojovaci-material",
+      imageSrc: "/akros/products/product-02.jpg",
+      name: "nerezovy-spojovaci-material",
+      parentId: null,
+      position: 1,
+      slug: "nerezovy-spojovaci-material",
     });
     // A category page adds only its own trail and the children of each trail level.
     const branch = await inRequest(() => server.getCategoryBranch("din-933"));
@@ -592,35 +711,28 @@ describe("OntOS catalog server reads", () => {
     expect(branch[0]).not.toHaveProperty("longDescription");
   });
   it("maps storefront sections to owner labels and merges promotion reads", async () => {
-    answer = (catalog) => {
-      return {
-        revision: 5,
-        homepageFeaturedProductIds: [],
-        categories: catalog.includeCategories ? tree : undefined,
-        products:
-          catalog.label === "action"
-            ? [product("p-action"), product("p-both")]
-            : [product("p-both"), product("p-sale")],
-      };
-    };
+    answer = (catalog) => ({
+      categories: catalog.includeCategories === true ? tree : [],
+      homepageFeaturedProductIds: [],
+      products:
+        catalog.label === "action"
+          ? [product("p-action"), product("p-both")]
+          : [product("p-both"), product("p-sale")],
+      revision: 5,
+    });
     const page = await inRequest(() => server.getCatalogPage({ flag: "promotion", pageSize: 48 }));
     const sent = calls.map(catalogOf).filter((call) => call.includeCategories === false);
     expect(sent).toEqual([
-      { pageSize: 48, label: "action", fields: "card", includeCategories: false },
-      { pageSize: 48, label: "sale", fields: "card", includeCategories: false },
+      { fields: "card", includeCategories: false, label: "action", pageSize: 48 },
+      { fields: "card", includeCategories: false, label: "sale", pageSize: 48 },
     ]);
     expect(page.products.map((p) => p.id)).toEqual(["p-action", "p-both", "p-sale"]);
     await inRequest(() => server.getCatalogPage({ flag: "new", pageSize: 48 }));
-    expect(
-      calls
-        .map(catalogOf)
-        .filter((query) => query.includeCategories === false)
-        .at(-1),
-    ).toEqual({
-      pageSize: 48,
-      label: "new",
+    expect(calls.map(catalogOf).findLast((query) => query.includeCategories === false)).toEqual({
       fields: "card",
       includeCategories: false,
+      label: "new",
+      pageSize: 48,
     });
   });
 });
