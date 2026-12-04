@@ -1,3 +1,4 @@
+import { Predicate, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { cs } from "@/i18n/cs";
@@ -5,11 +6,22 @@ import { en } from "@/i18n/en";
 import { sk } from "@/i18n/sk";
 import type { Dictionary } from "@/i18n";
 
-type Leaves = ReadonlyMap<string, unknown>;
+const dictionaryTemplate = Schema.declare(Predicate.isFunction);
+type DictionaryTemplate = typeof dictionaryTemplate.Type;
+type DictionaryLeaf = string | DictionaryTemplate;
+interface DictionaryBranch {
+  readonly [key: string]: DictionaryBranch | DictionaryLeaf;
+}
+type DictionaryNode = DictionaryBranch | DictionaryLeaf;
+type Leaves = ReadonlyMap<string, DictionaryLeaf>;
 
 /** Every value of a dictionary by its dotted key (`product.stockStatus.in-stock`, `cart.issue.OUT_OF_STOCK`). */
-function leaves(value: unknown, path = "", into = new Map<string, unknown>()): Leaves {
-  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+const leaves = (
+  value: DictionaryNode,
+  path = "",
+  into = new Map<string, DictionaryLeaf>(),
+): Leaves => {
+  if (!Schema.is(Schema.String)(value) && !Schema.is(dictionaryTemplate)(value)) {
     for (const [key, child] of Object.entries(value)) {
       leaves(child, path ? `${path}.${key}` : key, into);
     }
@@ -17,20 +29,20 @@ function leaves(value: unknown, path = "", into = new Map<string, unknown>()): L
   }
   into.set(path, value);
   return into;
-}
+};
 
 /**
  * The sentence a template function produces. Functions are called with the arguments their arity
  * suggests (quantity numbers first, labels second); the first call that returns text wins.
  */
-function renderTemplate(value: unknown): string | null {
-  if (typeof value === "string") {
+const renderTemplate = (value: DictionaryLeaf | undefined): string | null => {
+  if (Schema.is(Schema.String)(value)) {
     return value;
   }
-  if (typeof value !== "function") {
+  if (!Predicate.isFunction(value)) {
     return null;
   }
-  const attempts: unknown[][] = [
+  const attempts: (number | string)[][] = [
     [1234, "ks", 10],
     [1234, "ks"],
     ["Label", "ks", 10],
@@ -39,8 +51,8 @@ function renderTemplate(value: unknown): string | null {
   ];
   for (const args of attempts) {
     try {
-      const rendered = (value as (...rest: unknown[]) => unknown)(...args.slice(0, value.length));
-      if (typeof rendered === "string") {
+      const rendered: unknown = value(...args.slice(0, value.length));
+      if (Schema.is(Schema.String)(rendered)) {
         return rendered;
       }
     } catch {
@@ -48,18 +60,18 @@ function renderTemplate(value: unknown): string | null {
     }
   }
   return null;
-}
+};
 
-const czechOnly = /[ěĚřŘůŮ]/;
-const slovakOnly = /[äÄľĽĺĹŕŔôÔ]/;
-const dictionaries: Record<"sk" | "en", Dictionary> = { sk, en };
+const czechOnly = /[ěĚřŘůŮ]/u;
+const slovakOnly = /[äÄľĽĺĹŕŔôÔ]/u;
+const dictionaries = { en, sk } satisfies Record<"sk" | "en", Dictionary>;
 const czech = leaves(cs);
 
 describe("market dictionaries", () => {
   it("have the same keys as the Czech dictionary", () => {
-    const keys = [...czech.keys()].sort();
+    const keys = [...czech.keys()].toSorted();
     for (const [locale, dictionary] of Object.entries(dictionaries)) {
-      expect({ locale, keys: [...leaves(dictionary).keys()].sort() }).toEqual({ locale, keys });
+      expect({ keys: [...leaves(dictionary).keys()].toSorted(), locale }).toEqual({ keys, locale });
     }
   });
 
