@@ -100,7 +100,7 @@ export const AddressAutocomplete = ({
     footer = (
       <span>
         {attributions.map((a) =>
-          /^https?:\/\//iu.test(a.url ?? "") ? (
+          /^[Hh][Tt][Tt][Pp][Ss]?:\/\//u.test(a.url ?? "") ? (
             <a href={a.url} key={a.label} rel="noreferrer" target="_blank">
               {a.label}
             </a>
