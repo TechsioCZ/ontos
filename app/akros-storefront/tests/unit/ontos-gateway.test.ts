@@ -308,11 +308,9 @@ describe("OntOS gateway assertions", () => {
       ),
     );
     await network.idle();
-    expect(await requestAt(0).json()).toEqual({
-      audience: "merchandise",
-      query: { items: [null, {}], nested: { retained: "yes" } },
-      readName: "records",
-    });
+    expect(await requestAt(0).text()).toBe(
+      '{"audience":"merchandise","readName":"records","query":{"items":[null,{}],"nested":{"retained":"yes"}}}',
+    );
   });
   it.each([
     "null",
@@ -386,12 +384,9 @@ describe("OntOS gateway assertions", () => {
     expect(network.requests).toHaveLength(1);
     const request = requestAt(0);
     expect(request.url).toBe(`${network.origin}/shell-super-app-api/auth/api-key/gateway-read`);
-    expect(await request.json()).toEqual({
-      audience: "merchandise",
-      legalEntityId: "71000000-0000-4000-8000-000000000024",
-      query: { slug: "fresh-product" },
-      readName: "records",
-    });
+    expect(await request.text()).toBe(
+      '{"audience":"merchandise","legalEntityId":"71000000-0000-4000-8000-000000000024","readName":"records","query":{"slug":"fresh-product"}}',
+    );
     expect(request.headers.get("x-api-key")).toBe("key");
     expect(request.headers.get("authorization")).toBeNull();
   });

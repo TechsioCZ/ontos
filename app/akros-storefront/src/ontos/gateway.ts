@@ -294,11 +294,16 @@ export const readRecords = async <Query>(
       Effect.gen(function* readAttempt() {
         const name = yield* Effect.try({ catch: (cause) => cause, try: () => segment(readName) });
         const path = `/reads/${name}`;
-        const request = { audience: vertical, query, readName: name };
-        const requestBody = company
-          ? { ...request, legalEntityId: getConfig().legalEntityId }
-          : request;
-        const response = yield* credentialRequest(GATEWAY_READ_PATH, requestBody, operation);
+        const audience = { audience: vertical };
+        const scope = company
+          ? { ...audience, legalEntityId: getConfig().legalEntityId }
+          : audience;
+        const target = { ...scope, readName: name };
+        const response = yield* credentialRequest(
+          GATEWAY_READ_PATH,
+          { ...target, query },
+          operation,
+        );
         // Drain/validate the bounded body even if the assertion header is absent or malformed.
         const body = yield* parseResponse(response, path, operation);
         const encoded = response.headers.get("x-ontos-gateway-context");
