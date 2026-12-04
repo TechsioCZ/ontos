@@ -6,6 +6,7 @@ import { storefrontRuntime } from "@/ontos/runtime";
 import {
   clearSharedReads,
   createSharedReader,
+  joined,
   MAX_STALE_MS,
   renewSharedReads,
 } from "@/ontos/shared-read";
@@ -113,6 +114,41 @@ it("coalesces pending loads while cancellation stops only the caller, then dispo
     expect(await other).toBe("answer");
     expect(ownerOperations[0]?.signal.aborted).toBe(true);
     expect(await sharedRead("k", 15_000, async () => "unused")).toBe("answer");
+  } finally {
+    caller.dispose();
+  }
+});
+
+it.each(["resolve", "reject"] as const)(
+  "keeps cancellation when the owner will %s later in the same turn",
+  async (settle) => {
+    const caller = storefrontRuntime.runSync(createOperation());
+    const pending = Promise.withResolvers<string>();
+    try {
+      const waiting = joined(pending.promise, caller);
+      caller.abort("cancelled");
+      if (settle === "resolve") {
+        pending.resolve("answer");
+      } else {
+        pending.reject(new Error("owner down"));
+      }
+      await expect(waiting).rejects.toMatchObject({ kind: "cancelled" });
+    } finally {
+      caller.dispose();
+    }
+  },
+);
+
+it("observes a failing read even when the caller has already cancelled", async () => {
+  const caller = storefrontRuntime.runSync(createOperation());
+  try {
+    caller.abort("cancelled");
+    await expect(sharedRead("k", 15_000, down, { caller })).rejects.toMatchObject({
+      kind: "cancelled",
+    });
+    // Give Node a turn to report an unobserved rejection before retrying.
+    await later(0);
+    expect(await sharedRead("k", 15_000, async () => "recovered")).toBe("recovered");
   } finally {
     caller.dispose();
   }

@@ -48,20 +48,22 @@ export const joined = async <A>(value: Promise<A>, caller: Operation | undefined
   if (caller === undefined) {
     return await value;
   }
-  if (caller.signal.aborted) {
-    caller.check();
-    return await value;
-  }
-  const stopped = Promise.withResolvers<null>();
-  const stop = () => stopped.resolve(null);
-  const cancelled = async () => {
-    await stopped.promise;
-    caller.check();
-    return await value;
+  const stopped = Promise.withResolvers<never>();
+  const stop = () => {
+    try {
+      caller.check();
+    } catch (error) {
+      stopped.reject(error);
+    }
   };
+  if (caller.signal.aborted) {
+    stop();
+    // Cancellation wins even against a settled read, but its eventual rejection is still observed.
+    return await Promise.race([stopped.promise, value]);
+  }
   caller.signal.addEventListener("abort", stop, { once: true });
   try {
-    return await Promise.race([value, cancelled()]);
+    return await Promise.race([value, stopped.promise]);
   } finally {
     caller.signal.removeEventListener("abort", stop);
   }
