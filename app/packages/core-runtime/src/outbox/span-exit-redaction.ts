@@ -1,11 +1,59 @@
-import { Cause, Context, Effect, Exit, Option, Predicate, Tracer } from 'effect';
+import { Cause, Effect, Exit, Option, Predicate, Schema, Tracer } from 'effect';
 
-// An exporter reads a failed span's exit as the pretty cause plus every error's message, stack and cause chain. Inside
-// an Outbox operation that exit can hold a driver diagnostic or handler error text, so every span created there,
-// including spans that repositories and handlers create for themselves, records only the outcome of its exit: success,
-// interruption, a failure by its `_tag`, or the fact of a defect. The error channel and the fiber's exit are unchanged.
+import { PersistenceFailure } from '../database/persistence-failure.ts';
+import { ApplicationCompositionAuthorityError } from '../modules/application-composition-authority.ts';
+import {
+  OutboxClaimLostError,
+  OutboxHandlerExecutionError,
+  OutboxPayloadDecodeError,
+  OutboxWorkerDeferred,
+  OutboxWorkerDescriptorError,
+} from './errors.ts';
+
+// An exporter reads a failed span's exit as the pretty cause plus every error's message, stack and cause chain, and
+// Effect's tracer logger copies a logged cause into a span event. Inside an Outbox operation both can hold a driver
+// diagnostic or handler error text, so every span created there, including spans that repositories and handlers create
+// for themselves, records only the outcome of its exit (success, interruption, a failure classified by the Outbox
+// runtime's own error classes, or the fact of a defect) and no logged cause. The span stays the object the surrounding
+// tracer created, so parents, links and the tracer's own context see it unchanged; only what it records is intercepted.
+// The error channel and the fiber's exit are unchanged.
+// What a handler deliberately writes as its own span attribute, event name or event attribute is its responsibility.
 
 const redactedMessage = 'The Outbox telemetry records only the outcome of this exit';
+
+interface RuntimeFailureClass {
+  readonly is: (error: Cause.Fail<unknown>['error']) => boolean;
+  readonly tag: string;
+}
+
+const schemaFailure = (failure: Schema.Constraint & { readonly identifier: string }): RuntimeFailureClass => ({
+  is: Schema.is(failure),
+  tag: failure.identifier,
+});
+
+/** The failures the Outbox runtime itself declares, each recorded by its class's own tag; any other is `Failure`. */
+const runtimeFailureClasses: readonly RuntimeFailureClass[] = [
+  schemaFailure(ApplicationCompositionAuthorityError),
+  schemaFailure(OutboxClaimLostError),
+  schemaFailure(OutboxHandlerExecutionError),
+  schemaFailure(OutboxPayloadDecodeError),
+  schemaFailure(OutboxWorkerDeferred),
+  schemaFailure(OutboxWorkerDescriptorError),
+  // `PersistenceFailure` is a `Data.TaggedError`, which has no schema and names its prototype by its tag.
+  {
+    is: (error) => Predicate.isTagged(error, PersistenceFailure.prototype.name),
+    tag: PersistenceFailure.prototype.name,
+  },
+];
+
+const unclassifiedFailure = 'Failure';
+
+/** Classifies by the runtime's own error classes, so the recorded tag is always theirs; a check that throws is `Failure`. */
+const runtimeFailureTag = (reason: Cause.Fail<unknown>): string =>
+  Option.liftThrowable(() => runtimeFailureClasses.find((failure) => failure.is(reason.error))?.tag)().pipe(
+    Option.flatMap(Option.fromNullishOr),
+    Option.getOrElse(() => unclassifiedFailure),
+  );
 
 interface RedactedExitReason {
   readonly _tag: string;
@@ -18,10 +66,7 @@ const redactedReason = (tag: string): RedactedExitReason =>
 
 const redactReason = (reason: Cause.Reason<unknown>): Cause.Reason<RedactedExitReason> => {
   if (Cause.isFailReason(reason)) {
-    const { error } = reason;
-    return Cause.makeFailReason(
-      redactedReason(Predicate.hasProperty(error, '_tag') && Predicate.isString(error._tag) ? error._tag : 'Failure'),
-    );
+    return Cause.makeFailReason(redactedReason(runtimeFailureTag(reason)));
   }
   if (Cause.isDieReason(reason)) {
     return Cause.makeDieReason(redactedReason('Defect'));
@@ -35,67 +80,25 @@ const redactExit = (exit: Exit.Exit<unknown, unknown>): Exit.Exit<void, Redacted
     onSuccess: () => Exit.void,
   });
 
-/** The span the surrounding tracer created, annotated on the redacting span that Effect sees in its place. */
-class SurroundingSpan extends Context.Service<SurroundingSpan, Tracer.Span>()(
-  '@app/core-runtime/outbox/span-exit-redaction/SurroundingSpan',
-) {}
+/** The event attribute Effect's tracer logger writes with the pretty logged cause. */
+const loggedCauseAttribute = 'effect.cause';
 
-// The surrounding tracer sees its own spans as parents and link targets, exactly as it would without redaction.
-const surroundingSpan = (span: Tracer.AnySpan): Tracer.AnySpan =>
-  Option.getOrElse(Context.getOption(span.annotations, SurroundingSpan), () => span);
-
-const surroundingLink = (link: Tracer.SpanLink): Tracer.SpanLink => ({
-  attributes: link.attributes,
-  span: surroundingSpan(link.span),
-});
+const withoutLoggedCause = (attributes: Parameters<Tracer.Span['event']>[2]): Parameters<Tracer.Span['event']>[2] =>
+  attributes === undefined || !Object.hasOwn(attributes, loggedCauseAttribute)
+    ? attributes
+    : Object.fromEntries(Object.entries(attributes).filter(([key]) => key !== loggedCauseAttribute));
 
 const redactSpanExits = (tracer: Tracer.Tracer): Tracer.Tracer => {
   const { context } = tracer;
   return Tracer.make({
     context,
     span: (options) => {
-      const span = tracer.span({
-        ...options,
-        links: options.links.map(surroundingLink),
-        parent: options.parent.pipe(Option.map(surroundingSpan)),
-      });
-      // Everything reads through to the span the surrounding tracer created; only the exit it records is redacted.
-      const annotations = Context.add(span.annotations, SurroundingSpan, span);
-      return {
-        _tag: span._tag,
-        addLinks: (links) => span.addLinks(links.map(surroundingLink)),
-        annotations,
-        attribute: (key, value) => span.attribute(key, value),
-        get attributes() {
-          return span.attributes;
-        },
-        end: (endTime, exit) => span.end(endTime, redactExit(exit)),
-        event: (name, startTime, attributes) => span.event(name, startTime, attributes),
-        get kind() {
-          return span.kind;
-        },
-        get links() {
-          return span.links;
-        },
-        get name() {
-          return span.name;
-        },
-        get parent() {
-          return span.parent;
-        },
-        get sampled() {
-          return span.sampled;
-        },
-        get spanId() {
-          return span.spanId;
-        },
-        get status() {
-          return span.status;
-        },
-        get traceId() {
-          return span.traceId;
-        },
-      };
+      const span = tracer.span(options);
+      const recordEnd = span.end.bind(span);
+      const recordEvent = span.event.bind(span);
+      span.end = (endTime, exit) => recordEnd(endTime, redactExit(exit));
+      span.event = (name, startTime, attributes) => recordEvent(name, startTime, withoutLoggedCause(attributes));
+      return span;
     },
   });
 };

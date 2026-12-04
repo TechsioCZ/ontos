@@ -105,8 +105,18 @@ const tracedRepository = (
   };
 };
 
-const recordingTracer = (spans: Tracer.NativeSpan[]): Tracer.Tracer =>
+/**
+ * Records every span it creates and every span its own context sees as current, the way the OpenTelemetry bridge reads
+ * the current span to install its active context.
+ */
+const recordingTracer = (spans: Tracer.NativeSpan[], contextSpans: Set<Tracer.AnySpan>): Tracer.Tracer =>
   Tracer.make({
+    context: (primitive, fiber) => {
+      if (fiber.cache.span !== undefined) {
+        contextSpans.add(fiber.cache.span);
+      }
+      return primitive['~effect/Effect/evaluate'](fiber);
+    },
     span: (options) => {
       const span = new Tracer.NativeSpan(options);
       spans.push(span);
@@ -137,6 +147,13 @@ const lookupThenDie = () =>
   });
 
 const UNENDED_SPAN = 'outbox-span-not-ended';
+
+/** A failure whose `_tag` cannot be read: span finalization must still classify it without throwing. */
+const throwingTagFailure = {
+  get _tag(): string {
+    throw new Error(SECRET);
+  },
+};
 
 /** What an exporter derives from an ended span's exit: the pretty cause and each error's name, message and full stack. */
 const statusText = (status: Tracer.SpanStatus): readonly string[] =>
@@ -210,6 +227,7 @@ const exitOutcome = (exit: Option.Option<Exit.Exit<unknown, unknown>>): string =
   });
 
 interface Capture {
+  readonly contextSpans: Set<Tracer.AnySpan>;
   readonly emitted: unknown[];
   readonly logger: Logger.Logger<unknown, void>;
   readonly spans: Tracer.NativeSpan[];
@@ -218,6 +236,7 @@ interface Capture {
 const capture = (): Capture => {
   const emitted: unknown[] = [];
   return {
+    contextSpans: new Set(),
     emitted,
     logger: Logger.make(({ cause, fiber, message }) => {
       emitted.push(message, Cause.pretty(cause), fiber.getRef(References.CurrentLogAnnotations));
@@ -232,7 +251,7 @@ const observed = <Value, Failure>(recorded: Capture, operation: Effect.Effect<Va
     Effect.linkSpans(inboundBatch, { reason: INBOUND_LINK }),
     Effect.exit,
     Effect.provideService(Logger.CurrentLoggers, new Set([recorded.logger])),
-    Effect.provideService(Tracer.Tracer, recordingTracer(recorded.spans)),
+    Effect.provideService(Tracer.Tracer, recordingTracer(recorded.spans, recorded.contextSpans)),
   );
 
 const telemetryOf = (recorded: Capture): string =>
@@ -272,7 +291,7 @@ const scenarios = [
     succeeded: 0,
   },
   {
-    expected: { 'OutboxWorker.handle': ['success'], 'TestHandler.apply': ['fail:HandlerFailure'] },
+    expected: { 'OutboxWorker.handle': ['success'], 'TestHandler.apply': ['fail:Failure'] },
     handler: () => Effect.fail(new HandlerFailure({ message: SECRET })).pipe(Effect.withSpan('TestHandler.apply')),
     name: 'declared handler failure in its own span',
     payload: { messageKey: SECRET },
@@ -283,7 +302,7 @@ const scenarios = [
     expected: {
       'OutboxWorker.handle': ['die'],
       'TestHandler.apply': ['die'],
-      'TestHandler.lookup': ['fail:HandlerFailure'],
+      'TestHandler.lookup': ['fail:Failure'],
     },
     handler: lookupThenDie,
     name: 'handler defect in its own span, linked to a failed span',
@@ -295,6 +314,22 @@ const scenarios = [
     expected: { 'OutboxWorker.handle': ['interrupted'], 'TestHandler.apply': ['interrupted'] },
     handler: () => Effect.interrupt.pipe(Effect.withSpan('TestHandler.apply')),
     name: 'handler that interrupts itself',
+    payload: { messageKey: SECRET },
+    retried: 1,
+    succeeded: 0,
+  },
+  {
+    expected: { 'OutboxWorker.handle': ['success'], 'TestHandler.apply': ['fail:Failure'] },
+    handler: () => Effect.fail({ _tag: SECRET }).pipe(Effect.withSpan('TestHandler.apply')),
+    name: 'handler failure whose _tag is diagnostic text',
+    payload: { messageKey: SECRET },
+    retried: 1,
+    succeeded: 0,
+  },
+  {
+    expected: { 'OutboxWorker.handle': ['success'], 'TestHandler.apply': ['fail:Failure'] },
+    handler: () => Effect.fail(throwingTagFailure).pipe(Effect.withSpan('TestHandler.apply')),
+    name: 'handler failure whose _tag accessor throws',
     payload: { messageKey: SECRET },
     retried: 1,
     succeeded: 0,
@@ -400,5 +435,75 @@ it.effect('interrupting the cycle ends it, its handle span and the handler span 
     for (const name of ['TestHandler.apply', 'OutboxWorker.handle', 'OutboxWorker.runCycle']) {
       expect(spanNamed(recorded.spans, name).map(exitOutcome)).toEqual(['interrupted']);
     }
+  }),
+);
+
+it.effect(
+  'a cause the handler logs never reaches the event Effect records on its span, even when the span succeeds',
+  () =>
+    Effect.gen(function* redactedLoggedCause() {
+      // Effect's tracer logger copies the pretty logged cause into the event; the capturing logger is left out on purpose.
+      const recorded = { ...capture(), logger: Logger.tracerLogger };
+      const registration = worker(() =>
+        Effect.logError(
+          'Handler recovered from a lookup failure',
+          Cause.fail(new HandlerFailure({ message: SECRET })),
+        ).pipe(Effect.withSpan('TestHandler.apply')),
+      );
+      yield* observed(recorded, runCycle(tracedRepository(claim({ messageKey: SECRET })), registration));
+      const apply = recorded.spans.find((span) => span.name === 'TestHandler.apply');
+      expect(apply?.events.map(([name, , attributes]) => [name, attributes['effect.logLevel']])).toEqual([
+        ['Handler recovered from a lookup failure', 'ERROR'],
+      ]);
+      expectRedacted(telemetryOf(recorded), 'delivery-1');
+      expect(spanNamed(recorded.spans, 'TestHandler.apply').map(exitOutcome)).toEqual(['success']);
+    }),
+);
+
+it.effect('the span the surrounding tracer created is the span Effect and that tracer see as current', () =>
+  Effect.gen(function* preservedSpanIdentity() {
+    const recorded = capture();
+    const seen: Tracer.Span[] = [];
+    const registration = worker(() =>
+      Effect.currentSpan.pipe(
+        Effect.tap((span) => Effect.sync(() => seen.push(span))),
+        Effect.asVoid,
+        Effect.orDie,
+        Effect.withSpan('TestHandler.apply'),
+      ),
+    );
+    yield* observed(recorded, runCycle(tracedRepository(claim({ messageKey: SECRET })), registration));
+    const apply = recorded.spans.find((span) => span.name === 'TestHandler.apply');
+    expect(seen).toEqual([apply]);
+    expect(seen[0]).toBe(apply);
+    expect(recorded.contextSpans.has(seen[0] ?? inboundBatch)).toBe(true);
+    const created = new Set<Tracer.AnySpan>(recorded.spans);
+    expect([...recorded.contextSpans].filter((span) => !created.has(span))).toEqual([]);
+  }),
+);
+
+it.effect('an explicit external parent or late link that copies the current annotations stays the external span', () =>
+  Effect.gen(function* preservedExternalSpan() {
+    const recorded = capture();
+    const external: Tracer.ExternalSpan[] = [];
+    const registration = worker(() =>
+      Effect.gen(function* externalRelations() {
+        const current = yield* Effect.orDie(Effect.currentSpan);
+        const remote = Tracer.externalSpan({
+          annotations: current.annotations,
+          spanId: 'external-parent-span',
+          traceId: 'external-parent-trace',
+        });
+        external.push(remote);
+        current.addLinks([{ attributes: { reason: 'late' }, span: remote }]);
+        yield* Effect.void.pipe(Effect.withSpan('TestHandler.remote', { parent: remote }));
+      }).pipe(Effect.withSpan('TestHandler.apply')),
+    );
+    yield* observed(recorded, runCycle(tracedRepository(claim({ messageKey: SECRET })), registration));
+    const apply = recorded.spans.find((span) => span.name === 'TestHandler.apply');
+    const remote = recorded.spans.find((span) => span.name === 'TestHandler.remote');
+    expect(external).toHaveLength(1);
+    expect(Option.getOrUndefined(remote?.parent ?? Option.none())).toBe(external[0]);
+    expect(apply?.links.at(-1)?.span).toBe(external[0]);
   }),
 );
