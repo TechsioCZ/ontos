@@ -66,3 +66,5 @@ Create or update one section in the plan:
 ```
 
 Report the plan path and final status, tests, validation results, review fixes, `git diff --stat`, and any blockers or deviations.
+
+Do not create a branch, commit, push, pull request or GitHub issue unless the user explicitly asks.

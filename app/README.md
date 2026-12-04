@@ -64,7 +64,7 @@ Generated files and registration slots are the starting point and may then be ad
 | Framework release and package aliases   | `pnpm-workspace.yaml#catalogs.ultramodern` and the installed generator's `release-cohort.json` |
 | Deployments, remotes, ports, and owners | `topology/` and generated ownership metadata                                                   |
 | Agent skill sources and install target  | `.agents/skills-lock.json` and its bootstrap script                                            |
-| CI and stage delivery                   | `../.github/workflows/ultramodern-workspace-gates.yml`                                         |
+| CI and artifact proof                   | `../.github/workflows/ultramodern-workspace-gates.yml`                                         |
 | Local database defaults                 | `.env.example`, Compose configuration, and database scripts                                    |
 
 Where source files describe the same contract they must agree; a mismatch is a generator or validation defect.

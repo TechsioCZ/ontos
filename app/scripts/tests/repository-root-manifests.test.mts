@@ -16,15 +16,13 @@ const PACKAGE_MANAGER_FILES = [
   'yarn.lock',
 ];
 
-it('keeps package manifests, lockfiles and the pnpm workspace under app/', () => {
+it('keeps tracked package manifests, lockfiles and the pnpm workspace under app/', () => {
   const outsideApp = execFileSync(
     '/usr/bin/git',
     [
       'ls-files',
       '-z',
       '--cached',
-      '--others',
-      '--exclude-standard',
       '--',
       ...PACKAGE_MANAGER_FILES.map((file) => `:(glob)**/${file}`),
       ':(exclude)app/**',

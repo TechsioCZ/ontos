@@ -63,8 +63,9 @@ ADR-0016 remains binding throughout. A clone between MicroVerticals never permit
 
 Tool upgrades must rerun the report integrity tests and representative real-source scans. Compare discovery, findings, native exit behavior, and report schemas before updating policy. An audit implementation defect is fixed in the reporting tooling; existing application debt stays in the corresponding follow-up PR.
 
-For a lint preset upgrade, run `pnpm quality:lint-policy diff` with dependencies installed in both
-checkouts and link the artifact at the reviewed commit so the evidence identifies the exact
+For a lint preset upgrade, run
+`pnpm quality:lint-policy diff /absolute/base/app /absolute/candidate/app BASE_COMMIT` with
+dependencies installed in both checkouts and link the artifact at the reviewed commit so the evidence identifies the exact
 candidate.
 
 ## Tests that block merges

@@ -8,7 +8,9 @@ import type { OutboxWorkerHandler } from '../../src/outbox/definition.ts';
 import type { OutboxClaim, OutboxRepositoryService } from '../../src/outbox/repository.ts';
 import { makeOutboxRuntime } from '../../src/outbox/runtime.ts';
 
-// Outbox telemetry identifies a delivery; it must never carry the payload, a handler error or a driver diagnostic.
+// Outbox log messages, logged causes, log annotations and span names, attributes and events identify a delivery; they
+// must never carry the payload, a handler error or a driver diagnostic. A failed span's exit status still carries the
+// failure cause (handler defects and persistence failures) and is not read here.
 const SECRET = 'outbox-telemetry-secret-7f3a';
 
 const HandlerFailure = Schema.TaggedError<{ readonly _tag: 'HandlerFailure'; readonly reason: string }>()(
@@ -99,38 +101,40 @@ const scenarios = [
   },
 ] as const;
 
-/** Everything the recorder captured as one searchable text; span timestamps are bigint. */
+/** The captured log entries and span names, attributes and events as one searchable text; timestamps are bigint. */
 const telemetryText = (emitted: readonly unknown[]): string =>
   JSON.stringify(emitted, (_key, value) => (Predicate.isBigInt(value) ? String(value) : value));
 
 for (const scenario of scenarios) {
-  it.effect(`${scenario.name}: logs and span attributes never contain the payload or error text`, () =>
-    Effect.gen(function* redactedTelemetry() {
-      const emitted: unknown[] = [];
-      const spans: Tracer.NativeSpan[] = [];
-      const registration = worker(scenario.handler);
-      const logger = Logger.make(({ cause, fiber, message }) => {
-        emitted.push(message, Cause.pretty(cause), fiber.getRef(References.CurrentLogAnnotations));
-      });
-      yield* makeOutboxRuntime(repository(claim(scenario.payload), 'completeFailsWithSecret' in scenario))
-        .runCycle({
-          claimOwner: 'unit-runtime',
-          compositionRevision: 'a'.repeat(64),
-          registrations: [registration],
-          subscriptions: [registration.descriptor],
-        })
-        .pipe(
-          Effect.exit,
-          Effect.provideService(Logger.CurrentLoggers, new Set([logger])),
-          Effect.provideService(Tracer.Tracer, recordingTracer(spans)),
-        );
-      for (const span of spans) {
-        emitted.push(span.name, [...span.attributes], span.events);
-      }
-      const telemetry = telemetryText(emitted);
-      // The recorder really sees per-delivery identities, so an absent secret is evidence rather than an empty capture.
-      expect(telemetry).toContain('delivery-1');
-      expect(telemetry).not.toContain(SECRET);
-    }),
+  it.effect(
+    `${scenario.name}: logs and span names, attributes and events never contain the payload or error text`,
+    () =>
+      Effect.gen(function* redactedTelemetry() {
+        const emitted: unknown[] = [];
+        const spans: Tracer.NativeSpan[] = [];
+        const registration = worker(scenario.handler);
+        const logger = Logger.make(({ cause, fiber, message }) => {
+          emitted.push(message, Cause.pretty(cause), fiber.getRef(References.CurrentLogAnnotations));
+        });
+        yield* makeOutboxRuntime(repository(claim(scenario.payload), 'completeFailsWithSecret' in scenario))
+          .runCycle({
+            claimOwner: 'unit-runtime',
+            compositionRevision: 'a'.repeat(64),
+            registrations: [registration],
+            subscriptions: [registration.descriptor],
+          })
+          .pipe(
+            Effect.exit,
+            Effect.provideService(Logger.CurrentLoggers, new Set([logger])),
+            Effect.provideService(Tracer.Tracer, recordingTracer(spans)),
+          );
+        for (const span of spans) {
+          emitted.push(span.name, [...span.attributes], span.events);
+        }
+        const telemetry = telemetryText(emitted);
+        // The recorder really sees per-delivery identities, so an absent secret is evidence rather than an empty capture.
+        expect(telemetry).toContain('delivery-1');
+        expect(telemetry).not.toContain(SECRET);
+      }),
   );
 }

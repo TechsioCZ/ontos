@@ -34,6 +34,21 @@ it.effect('bounds handler audit evidence at 4 KiB of encoded JSON', () =>
   }),
 );
 
+it.effect('counts UTF-8 bytes, not characters, toward the 4 KiB bound', () =>
+  Effect.gen(function* countsAuditEvidenceBytes() {
+    // `é` is one UTF-16 code unit but two UTF-8 bytes: 11 + 1 + 2 × 2042 = 4096 bytes in 2054 code units.
+    const atLimit = makeCollector();
+    yield* atLimit.recordAuditEvidence({ note: `x${'é'.repeat(2042)}` });
+    expect(atLimit.snapshot().auditEvidence['note']).toHaveLength(2043);
+
+    // 11 + 2 × 2043 = 4097 bytes, although the JSON is only 2054 code units long.
+    const overLimit = makeCollector();
+    const error = yield* Effect.flip(overLimit.recordAuditEvidence({ note: 'é'.repeat(2043) }));
+    expect(Predicate.isTagged(error, 'ActionCollectorError')).toBe(true);
+    expect(overLimit.snapshot().auditEvidence).toEqual({});
+  }),
+);
+
 it.effect('refuses handler audit evidence that would replace runtime-owned fields', () =>
   Effect.gen(function* refusesRuntimeOwnedAuditFields() {
     yield* makeCollector().recordAuditEvidence({ note: 'declared' });

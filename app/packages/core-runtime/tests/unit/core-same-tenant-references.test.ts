@@ -1,8 +1,14 @@
+import { isTable } from 'drizzle-orm';
 import { getTableConfig, pgSchema, uuid } from 'drizzle-orm/pg-core';
 import type { PgTable } from 'drizzle-orm/pg-core';
 import { expect, it } from 'effect-rstest';
 
-import { CORE_TABLES, principals } from '../../src/db/schema.ts';
+import { principals } from '../../src/db/schema.ts';
+
+/** Every table the Core schema module exports, so a new table cannot escape the check. */
+const coreTables: readonly PgTable[] = Object.values(await import('../../src/db/schema.ts')).flatMap((value) =>
+  isTable(value) ? [value] : [],
+);
 
 const TENANT_COLUMN = 'tenant_id';
 
@@ -34,7 +40,8 @@ const crossTenantReferences = (tables: readonly PgTable[]): readonly string[] =>
   });
 
 it('pairs tenant_id in every foreign key between tenant-owned Core tables', () => {
-  expect(crossTenantReferences(CORE_TABLES)).toEqual([]);
+  expect(coreTables.length).toBeGreaterThan(0);
+  expect(crossTenantReferences(coreTables)).toEqual([]);
 });
 
 it('reports a tenant-owned reference that omits the tenant', () => {

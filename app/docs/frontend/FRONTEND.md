@@ -22,6 +22,8 @@ Frontend and backend code inside one MicroVertical are not separate domain modul
 
 ## Effect BFF Client
 
+Browser code calls its backend only through the owning MicroVertical's generated Effect BFF client, never raw `fetch`, `XMLHttpRequest` or an HTTP client library.
+
 - Preserve declared backend errors, transport failures, and decoding failures in typed Effect error channels.
 - Handle the operation-specific error union exhaustively in route or feature code.
 - Map typed errors to explicit loading, empty, unavailable, forbidden, validation, conflict, retry, or other UI states before rendering reusable presentation.

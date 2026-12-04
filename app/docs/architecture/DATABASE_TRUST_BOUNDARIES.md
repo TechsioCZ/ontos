@@ -14,7 +14,7 @@ Design record for [TechsioCZ/ontos#174](https://github.com/TechsioCZ/ontos/issue
 | D6  | Trusted RLS path       | For `party_registry_runtime`, every forced-RLS table in `party` and `contacts`, Party rows in `core.search_index_entries`, inserts of Party-produced `core.domain_events` and `core.outbox_messages` rows, and Party row locks on `core.tenants` take tenant and legal entity only from the `trust.current_*` accessors.                                                                            |
 | D7  | Issuer-backed artifact | The issuer-registered gateway scope grant. Shell, connected as `shell_gateway_issuer`, registers the SHA-256 digest of every Ed25519 assertion it issues for an enrolled audience. The JWT contract does not change, and no extension is needed.                                                                                                                                                    |
 | D8  | Trusted state          | A sealed, transaction-local setting, `ontos_trust.scope`. Its HMAC-SHA-256 key never leaves the database. The seal is bound to the top-level transaction ID (`xid8`), to `session_user`, and to a deadline sealed inside it (stored grant expiry + 30 s; the stored expiry is capped at 300 s after registration). The deadline is checked against `clock_timestamp()` every time the seal is read. |
-| D9  | Core evidence          | Core writes some Party evidence before the trusted scope exists: `core.action_invocations`, `core.audit_events` and `core.data_access_events`. Row-level security binds these rows to module `party.registry`, not to a tenant.                                                                                                                                                                     |
+| D9  | Core evidence          | Party request evidence (`core.action_invocations`, `core.audit_events`, `core.data_access_events`) is constrained to its module and trusted tenant, including the applicable legal-entity boundary. That isolates evidence; it does not prove that the claimed business event occurred.                                                                                                             |
 | D10 | Worker                 | The worker is excluded from the trusted path. Its Core write privileges are reduced to lock-only wherever Core takes a row lock.                                                                                                                                                                                                                                                                    |
 | D11 | Credentials            | Passwords for the dedicated logins are Zerops service secrets on `migrator`, and each service that needs one references it explicitly. They are never Zerops project variables, because every service inherits those.                                                                                                                                                                               |
 
@@ -126,13 +126,18 @@ Rollback is in place and forward-only. It is one rollback release applied to the
 3. Ships the reverted bootstrap, which grants `party` and `contacts` back to `ontos_runtime`, and the reverted wiring, which points Party back to `DATABASE_URL` and `HYPERDRIVE` and drops the Shell issuer binding.
 4. Adds an explicit **post-owner-migrations retirement step**, not a Core migration. The migrator runs
    Core before Contacts and Party, so it must first finish the Core inverse migrations, then Contacts,
-   then Party, and verify that no surviving policy references `trust`. Only then may this step run
-   `DROP SCHEMA trust CASCADE;` and `GRANT TEMPORARY ON DATABASE <db> TO PUBLIC;`. After removing
-   remaining dependencies, retire the pilot roles idempotently as admin. Run the rollback verifiers
-   and grant audit only after retirement. Never drop `trust` before owner `ALTER POLICY` migrations:
-   cascading would delete those policies and the later alters would fail with SQLSTATE 42704.
+   then Party, and verify that no surviving policy references a pilot-specific `trust` object. Only
+   then may this step retire pilot-specific objects and grants and run
+   `GRANT TEMPORARY ON DATABASE <db> TO PUBLIC;`. Preserve schema `trust` and every routine still
+   used by another owner: `TRUST_ROUTINES` also lists routines that non-Party code calls directly
+   (mandate execution through `trust.lock_access_scope_fence`,
+   registered-workload authorization through `trust.registered_workload_delivery_is_active`), which
+   no policy count detects. After removing remaining dependencies, retire the pilot roles
+   idempotently as admin. Run the rollback verifiers and grant audit only after retirement. Never
+   retire `trust` objects before owner `ALTER POLICY` migrations: cascading would delete those
+   policies and the later alters would fail with SQLSTATE 42704.
 
-Rehearse the complete Core → Contacts → Party → retirement → verification sequence on a disposable database, including policy counts before and after retirement; do not retire cluster-global roles on a database shared with other lane tests. Party recovers when the migrator finishes.
+Rehearse the complete Core → Contacts → Party → retirement → verification sequence on a disposable database, including policy counts before and after retirement, then rehearse a mandate and a registered-workload call; do not retire cluster-global roles on a database shared with other lane tests. Party recovers when the migrator finishes.
 
 ## Explicit limits
 

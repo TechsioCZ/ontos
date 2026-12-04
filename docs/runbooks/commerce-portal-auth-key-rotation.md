@@ -15,7 +15,9 @@ realm, use the fresh-deploy runbook.
 3. Do not blank `COMMERCE_PORTAL_AUTH_SECRET`.
 4. Redeploy/restart Commerce Customer Context (config is read once at boot).
 5. Verify.
-6. Drop the old entry in a separate, later deploy — never in the same step as adding the new one.
+6. Once no live session needs the old key (sessions signed under it have expired), or forced re-auth
+   is an intentional operator decision, drop its entry in a separate, later deploy — never in the
+   same step as adding the new one.
 
 Dropping an old version forces re-auth for every session signed under it; reset and verification
 tokens are DB-backed and unaffected. To revoke sessions outright, use
@@ -31,8 +33,11 @@ pnpm db:portal-auth:verify
 pnpm test:unit -- tests/unit/portal-auth-provider.test.ts
 ```
 
-Then send a portal-auth sign-in route deliberately wrong credentials: `401` is expected; a `503`
-("...realm is not installed...") means roll back.
+Then send the portal-auth sign-in route deliberately wrong credentials with an `Origin` of
+`COMMERCE_PORTAL_AUTH_URL` or a listed trusted origin: `401` is expected, and `403`
+`origin_not_trusted` means the probe's `Origin` is wrong. A `503` body is generic; roll back if the
+vertical failed to boot or its warning log `reason` says the realm is not installed. Any other
+`reason` is a dependency outage, not a rotation fault.
 
 ## Rollback
 

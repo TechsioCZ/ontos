@@ -38,3 +38,5 @@ Finally run the focused tests, the specification's validation commands, and the 
 **PR ready: no** only when a developer decision, missing authority, external dependency, or proven baseline failure makes a required gate impossible after all safe in-scope fixes. State the exact blocker and the smallest action that clears it.
 
 Lead the report with the verdict, then give the specification path and base, findings and fixes, tests added, validation results, diff stat, and remaining follow-ups.
+
+Do not create a branch, commit, push, pull request or GitHub issue unless the user explicitly asks.

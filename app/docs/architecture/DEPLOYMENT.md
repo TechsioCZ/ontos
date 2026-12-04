@@ -4,7 +4,7 @@ This playbook is the authoritative release guidance for OntOS application delive
 
 > [!IMPORTANT] Explicit `implementationId`, dependency-closure selection, public-contract hashes, migration-set identity, and full artifact metadata are accepted target architecture, not fields in the current manifest/catalog schema. Requirements below that name them become mandatory with that contract. Until then, releases use one implicit `standard` implementation per `moduleId` and the current generated `buildMarker`; do not simulate missing fields with ad hoc configuration.
 
-Until the live composition loader replaces generated registry paths, remote URL and lazy-registry changes still require Shell regeneration and redeployment. See [ADR-0020](../../../docs/adr/0020-governed-application-composition.md).
+A compatible page-remote URL change is promoted through a validated composition and picked up by a new browser document. Rebuild Shell when its own loader, code, or shared-runtime contract changes. See [ADR-0020](../../../docs/adr/0020-governed-application-composition.md).
 
 ## Current Composition transport
 
@@ -34,7 +34,7 @@ The reviewed release intent defines the complete business membership. Topology i
 
 Operator order:
 
-1. Under the publication lock, capture the approved baseline before selection (`capture-approved-snapshot`; `--allow-absent --baseline-only` only for a first release replacing a legacy graph with an explicit full build). No workflow on `main` does this.
+1. Under the publication lock, capture the approved baseline before selection (`capture-approved-snapshot`). Use `--allow-absent` for first publication only when storage and Core both prove absence. Use `--baseline-only` to capture an approved legacy graph for a reviewed full build; it does not authorize selective reuse. No workflow on `main` does this.
 2. `scripts/immutable-application-release.mts select` writes the complete, fresh, retained and removed sets and the Shell mode.
 3. `prepare` writes the expected Composition before DDL. Migration and verification commands receive the candidate, selection and expected Composition.
 4. Deploy backends; final observation must derive exactly the expected Composition before promotion.
@@ -95,11 +95,17 @@ Destructive contraction is a later release after all old readers and writers are
 
 Party Registry and the Shell gateway-grant registrar use dedicated PostgreSQL logins instead of `ontos_runtime`; design and rollback are in [Database trust boundaries](./DATABASE_TRUST_BOUNDARIES.md#operations). Their passwords are `migrator` service secrets referenced as `${migrator_<KEY>}`, never project variables, because every service inherits project variables. `zerops.yaml` is shared with production; production stays blocked until the same `migrator` secrets exist there.
 
-Rotation (human operator, during stage maintenance, back to back):
+For a new environment using these bindings, a human operator provisions the dedicated service secrets and login roles first, then creates the matching Hyperdrive origins (the provider tests the connection on creation) and verifies a fresh connection as each deployed identity before traffic.
 
-1. Change the sensitive `migrator` service secret, then run `mise exec -- pnpm db:bootstrap-runtime-role --identities <identity-id>` with the matching administrative/runtime URLs. Use the canonical identity ID (`shared_runtime`, `party_registry_request`, `party_registry_worker`, `shell_gateway_issuer`), not the PostgreSQL role name. A migration run with no pending SQL does not rotate credentials.
+Rotation of a dedicated login (human operator, during stage maintenance, back to back):
+
+1. Change the sensitive `migrator` service secret, then run `mise exec -- pnpm db:bootstrap-runtime-role --identities <identity-id>` with the matching administrative/runtime URLs. Use the canonical identity ID (`party_registry_request`, `party_registry_worker`, `shell_gateway_issuer`), not the PostgreSQL role name. A migration run with no pending SQL does not rotate credentials.
 2. For the Party runtime or gateway issuer credential, update the matching Hyperdrive config's origin password. Skip this for `party_registry_worker`, which connects directly.
 3. Restart every service using the credential and confirm fresh connections with its deployed runtime identity. Existing pooled connections can mask a stale credential.
+
+The shared `ontos_runtime` password is not a `migrator` secret: rotating it (`--identities shared_runtime`) requires synchronizing the `db18_password` credential and any deployed shared `HYPERDRIVE` origin, then proving a fresh connection.
+
+**Production prerequisites.** This repository has no supported scripted production bootstrap. Before the first production deploy, provision a production-only gateway signing key, keep its private key material in the vault, distribute its matching public JWKS, and set production's own auth origin and issuer; bind the chosen public domain to that same canonical auth origin before first traffic. Keep the production provider token separate from stage's. Do not copy the stage values.
 
 ### Module credentials and bindings
 
