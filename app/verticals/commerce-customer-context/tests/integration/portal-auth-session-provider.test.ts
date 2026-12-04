@@ -341,11 +341,13 @@ const publicRefresh = (fixture: ProviderFixture, headers: Headers): Effect.Effec
 const makeProviderFixture = Effect.fn('CommercePortalAuthProviderIntegration.makeFixture')(function* makeFixture(
   caseName: string,
   ipPrefix: string,
+  versionedSecrets = '',
 ): Effect.fn.Return<ProviderFixture, unknown, Scope.Scope | SecureRandom.SecureRandom> {
   const connectionString = yield* DATABASE_URL;
   const configuration = yield* parseCommercePortalAuthConfig({
     COMMERCE_PORTAL_AUTH_DATABASE_URL: Redacted.value(connectionString),
     COMMERCE_PORTAL_AUTH_SECRET: SECRET,
+    COMMERCE_PORTAL_AUTH_SECRETS: versionedSecrets,
     COMMERCE_PORTAL_AUTH_URL: ORIGIN,
   });
   const database = yield* acquireOutlivingCleanup(makeCommercePortalAuthDatabase(configuration));
@@ -648,6 +650,64 @@ it.live('admits exactly one concurrent public sign-in at the five-session cap', 
 
       const after = yield* readActiveRows(fixture.database, firstSession.value.userId);
       expect(after.length).toBe(5);
+    }),
+  ).pipe(Effect.provide(commercePortalAuthPlatformCryptoLive)),
+);
+
+/** The realm a restarted Commerce Customer Context builds: configuration is read once at boot. */
+const restartedRealm = Effect.fn('CommercePortalAuthProviderIntegration.restartedRealm')(function* restartedRealm(
+  fixture: ProviderFixture,
+  versionedSecrets: string,
+) {
+  const configuration = yield* parseCommercePortalAuthConfig({
+    COMMERCE_PORTAL_AUTH_DATABASE_URL: Redacted.value(yield* DATABASE_URL),
+    COMMERCE_PORTAL_AUTH_SECRET: SECRET,
+    COMMERCE_PORTAL_AUTH_SECRETS: versionedSecrets,
+    COMMERCE_PORTAL_AUTH_URL: ORIGIN,
+  });
+  return yield* makeCommercePortalAuth({
+    configuration,
+    databaseAdapter: fixture.database.adapter,
+    emailDelivery: {
+      sendOTP: () => Promise.resolve(),
+      sendResetPassword: () => Promise.resolve(),
+      sendVerificationEmail: () => Promise.resolve(),
+    },
+  });
+});
+
+const hasProviderSession = (auth: ProviderAuth, headers: Headers): Effect.Effect<boolean, unknown> =>
+  Effect.tryPromise({
+    catch: (cause) => cause,
+    try: () => auth.api.getSession({ headers, query: { disableCookieCache: true, disableRefresh: true } }),
+  }).pipe(Effect.map((result) => result !== null));
+
+// docs/runbooks/commerce-portal-auth-key-rotation.md, Rotate steps 2-4 and 6.
+it.live('rotates the signing secret: the new current key ends existing sessions, retiring the old one does not', () =>
+  Effect.scoped(
+    Effect.gen(function* signingSecretRotation() {
+      const previous = `1:${'1'.repeat(64)}`;
+      const current = `2:${'2'.repeat(64)}`;
+      const fixture = yield* makeProviderFixture('rotation', '198.51.140.', previous);
+      yield* withFixtureCleanup(fixture);
+      const signIn = yield* publicSignIn(fixture, `${fixture.ipPrefix}2`);
+      yield* assertPublicStatus(fixture, signIn, 200, 'Public sign-in before rotation');
+      const previousBrowser = browserHeadersFrom(signIn.headers, requestHeaders(`${fixture.ipPrefix}2`));
+      expect(yield* hasProviderSession(fixture.auth, previousBrowser)).toBe(true);
+
+      // Better Auth signs session cookies with the current (first) key only.
+      const rotated = yield* restartedRealm(fixture, `${current},${previous}`);
+      expect(yield* hasProviderSession(rotated, previousBrowser)).toBe(false);
+      const renewed = yield* Effect.tryPromise({
+        catch: (cause) => cause,
+        try: () =>
+          rotated.api.signInEmail({ body: { email: fixture.email, password: fixture.password }, returnHeaders: true }),
+      });
+      const currentBrowser = browserHeadersFrom(renewed.headers, requestHeaders(`${fixture.ipPrefix}3`));
+      expect(yield* hasProviderSession(rotated, currentBrowser)).toBe(true);
+
+      const retired = yield* restartedRealm(fixture, current);
+      expect(yield* hasProviderSession(retired, currentBrowser)).toBe(true);
     }),
   ).pipe(Effect.provide(commercePortalAuthPlatformCryptoLive)),
 );

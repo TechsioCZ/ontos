@@ -131,8 +131,10 @@ Rollback is in place and forward-only. It is one rollback release applied to the
    `GRANT TEMPORARY ON DATABASE <db> TO PUBLIC;`. Preserve schema `trust` and every routine still
    used by another owner: `TRUST_ROUTINES` also lists routines that non-Party code calls directly
    (mandate execution through `trust.lock_access_scope_fence`,
-   registered-workload authorization through `trust.registered_workload_delivery_is_active`), which
-   no policy count detects. After removing remaining dependencies, retire the pilot roles
+   registered-workload authorization through `trust.registered_workload_delivery_is_active`, the
+   source-execution fence and source-effect routines), and the plpgsql bodies of Assortment, Symmy
+   Integration and Commerce Customer Context migrations call `trust` routines, including
+   `trust.scope_mac`. Neither a policy count nor `pg_depend` detects these. After removing remaining dependencies, retire the pilot roles
    idempotently as admin. Run the rollback release's verifiers and grant audit only after retirement;
    they must expect the retained `trust` schema and its non-Party routines and assert only that the
    retired objects are absent, because the pre-pilot verifiers reject that schema. Never

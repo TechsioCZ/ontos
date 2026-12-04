@@ -46,7 +46,9 @@ curl -sf https://<deployment-host>/commerce-customer-context-api/commerce-custom
 Expect `"status":"ready"`. Readiness does not depend on the realm, so then send the portal-auth
 sign-in route deliberately wrong credentials with an `Origin` of `COMMERCE_PORTAL_AUTH_URL` or a
 listed trusted origin. `401` means the realm is live; `403` `origin_not_trusted` means the probe's
-`Origin` is wrong. Every `503` answers the same `authentication_unavailable`, and sign-in spends its
+`Origin` is wrong. CI proves this `401` against the migrated realm in
+`app/verticals/commerce-customer-context/tests/integration/portal-auth-configured-composition.test.ts`.
+Every `503` answers the same `authentication_unavailable`, and sign-in spends its
 rate-limit budget before it reaches the realm, so no response or log line names a missing realm:
 confirm the admission keys are present in the deployed configuration, then read the rate-limit and
 audit errors in the Commerce Customer Context log for a dependency outage.

@@ -3,25 +3,28 @@
 Owner: `app/verticals/commerce-customer-context`. For a deployment that has not opted into the
 realm, use the fresh-deploy runbook.
 
-- `COMMERCE_PORTAL_AUTH_SECRET` — required, ≥32 chars, must stay valid even while
-  `COMMERCE_PORTAL_AUTH_SECRETS` drives rotation.
+- `COMMERCE_PORTAL_AUTH_SECRET` — required, ≥32 chars, must stay valid and unchanged even while
+  `COMMERCE_PORTAL_AUTH_SECRETS` drives rotation: it still decrypts MFA secrets stored before
+  `COMMERCE_PORTAL_AUTH_SECRETS` was set.
 - `COMMERCE_PORTAL_AUTH_SECRETS` — comma-separated `version:value`, **current key first**
   (e.g. `2:<new>,1:<old>`). Versions unique non-negative integers, values ≥32 chars.
 
 ## Rotate
 
 1. `openssl rand -hex 32`
-2. Prepend it with a new, unused version: `1:<v1>` → `2:<v2>,1:<v1>`.
-3. Do not blank `COMMERCE_PORTAL_AUTH_SECRET`.
-4. Redeploy/restart Commerce Customer Context (config is read once at boot).
+2. Prepend it with a new, unused version: `1:<v1>` → `2:<v2>,1:<v1>` (first rotation: set `1:<v1>`).
+3. Do not blank or change `COMMERCE_PORTAL_AUTH_SECRET`.
+4. Redeploy/restart Commerce Customer Context (config is read once at boot). This ends every
+   existing session: Better Auth signs session cookies with the current (first) key only.
 5. Verify.
-6. Once no live session needs the old key (sessions signed under it have expired), or forced re-auth
-   is an intentional operator decision, drop its entry in a separate, later deploy — never in the
-   same step as adding the new one.
+6. Drop an older entry only when no MFA secret or backup code is encrypted under its version:
+   rotation does not re-encrypt them, and they stop decrypting once their version is dropped.
+   Dropping it ends no session.
 
-Dropping an old version forces re-auth for every session signed under it; reset and verification
-tokens are DB-backed and unaffected. To revoke sessions outright, use
-`CommercePortalAuthSessionLifecycle.revoke` / `revokeAll`.
+Reset and verification tokens are DB-backed and unaffected. To revoke sessions outright, use
+`CommercePortalAuthSessionLifecycle.revoke` / `revokeAll`. CI runs steps 2–4 and 6 against the
+migrated realm in
+`app/verticals/commerce-customer-context/tests/integration/portal-auth-session-provider.test.ts`.
 
 ## Verify
 

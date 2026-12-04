@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { NodeServices } from '@effect/platform-node';
+import type { PgClient } from '@effect/sql-pg';
 import { Config, Console, Deferred, Effect, Fiber, FileSystem, Layer, Ref, Schema, Stream } from 'effect';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 import { Reactivity } from 'effect/reactivity';
@@ -193,7 +194,53 @@ const withDatabase = (url: string, database: string) => {
   return parsed.href;
 };
 
-const fixture = Effect.fn('ScopedOwnerMigrations.ownedDatabase')(function* ownedDatabase() {
+/** Runs a root workspace script exactly as an operator does, against only the environment it is given. */
+const workspaceScript = Effect.fn('ScopedOwnerMigrations.workspaceScript')(function* workspaceScript(
+  script: 'db:migrate' | 'db:verify',
+  env: Environment,
+) {
+  const result = yield* collectToolingProcess(
+    ChildProcess.make('pnpm', [script], {
+      cwd: workspaceRoot,
+      env,
+      extendEnv: false,
+      stderr: 'pipe',
+      stdin: 'ignore',
+      stdout: 'pipe',
+    }),
+  ).pipe(Effect.scoped, Effect.timeout('10 minutes'));
+  if (result.status !== 0) {
+    return yield* new ScopedOwnerNativeFailure({
+      diagnostic: sanitizedDiagnostic(`${result.stdout}\n${result.stderr}`, env),
+      stage: script,
+      status: result.status,
+    });
+  }
+  return yield* Effect.void;
+});
+
+// The administrator is the cluster superuser, so row-level security hides no row from these counts.
+const tableRowCounts = Effect.fn('ScopedOwnerMigrations.tableRowCounts')(function* tableRowCounts(
+  client: PgClient.PgClient,
+) {
+  return yield* client.unsafe<{ readonly count: string; readonly relation: string }>(
+    `select format('%I.%I', namespace.nspname, relation.relname) as relation,
+            (xpath('/row/count/text()',
+                   query_to_xml(format('select count(*) from %I.%I', namespace.nspname, relation.relname),
+                                false, true, '')))[1]::text as count
+       from pg_catalog.pg_class as relation
+       join pg_catalog.pg_namespace as namespace on namespace.oid = relation.relnamespace
+      where relation.relkind in ('r', 'p')
+        and namespace.nspname <> 'information_schema'
+        and namespace.nspname !~ '^pg_'
+      order by 1`,
+  );
+});
+
+const fixture = Effect.fn('ScopedOwnerMigrations.ownedDatabase')(function* ownedDatabase(
+  // The migrated database this CI lane was restored from (`scripts/ci/restore-integration-workers.sh`).
+  copyOfMigrated: boolean,
+) {
   const connections = yield* loadSelectedDatabaseIdentityConnections({
     envPath: '/dev/null',
     identityIds: DATABASE_IDENTITIES.map(({ id }) => id),
@@ -224,7 +271,9 @@ const fixture = Effect.fn('ScopedOwnerMigrations.ownedDatabase')(function* owned
   );
   expect(physicalIdentity).toBe(expectedIdentity);
   const database = `ontos_1293_scoped_${randomUUID().replaceAll('-', '')}`;
-  yield* Effect.acquireRelease(administrator.unsafe(`create database ${quoteIdentifier(database)}`), () =>
+  const baseline = quoteIdentifier(`${admin.database}_baseline`);
+  const template = copyOfMigrated ? ` template ${baseline}` : '';
+  yield* Effect.acquireRelease(administrator.unsafe(`create database ${quoteIdentifier(database)}${template}`), () =>
     administrator.unsafe(`drop database ${quoteIdentifier(database)} with (force)`).pipe(Effect.orDie),
   );
   const adminUrl = withDatabase(admin.connectionString, database);
@@ -277,7 +326,7 @@ it.live(
       const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'ontos-scoped-owner-native-' });
       const allFile = yield* requirementsFile(directory, 'all', { mode: 'all', owners: [] });
       const selectedFile = yield* requirementsFile(directory, 'selected-tax-retained-catalog', selected);
-      const native = yield* fixture();
+      const native = yield* fixture(false);
       yield* runToReadiness(allFile, native.allEnvironment, false);
       const streams = (yield* loadApplicationMigrationInventory()).filter(({ optional }) => !optional);
       expect(streams.map(({ ownerId }) => ownerId)).toEqual([
@@ -396,4 +445,27 @@ it.live(
       );
     }).pipe(Effect.scoped, Effect.provide(nativeLayer)),
   900_000,
+);
+
+// docs/architecture/DEPLOYMENT.md, "Bumping the Drizzle cohort", step 3, on this lane's own cluster.
+it.live(
+  'the cohort rehearsal migrates a copy of the migrated database twice without a row change, then verifies it',
+  () =>
+    Effect.gen(function* cohortRehearsal() {
+      const native = yield* fixture(true);
+      const env = {
+        ...native.allEnvironment,
+        // The realm pair targets the same disposable copy, as it did when the copied database was migrated.
+        COMMERCE_PORTAL_AUTH_DATABASE_ADMIN_URL: native.allEnvironment.DATABASE_ADMIN_URL,
+        COMMERCE_PORTAL_AUTH_DATABASE_URL: native.selectedEnvironment.DATABASE_URL,
+      };
+      const before = yield* tableRowCounts(native.client);
+      expect(before.length).toBeGreaterThan(0);
+      yield* workspaceScript('db:migrate', env);
+      expect(yield* tableRowCounts(native.client)).toEqual(before);
+      yield* workspaceScript('db:migrate', env);
+      expect(yield* tableRowCounts(native.client)).toEqual(before);
+      yield* workspaceScript('db:verify', env);
+    }).pipe(Effect.scoped, Effect.provide(nativeLayer)),
+  1_800_000,
 );
