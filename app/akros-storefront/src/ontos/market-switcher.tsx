@@ -7,7 +7,7 @@ import { marketLabel } from "./market-pages";
  * Compact header switcher of the live markets („CZ · Kč“, „SK · €“, „EN · €“). Links open the other market's
  * homepage as a full page load: each market has its own offer, prices, currency and carts.
  */
-export function MarketSwitcher() {
+export const MarketSwitcher = () => {
   const market = useMarket();
   const dictionary = useDictionary();
   if (!market || market.live.length < 2) {
@@ -21,19 +21,19 @@ export function MarketSwitcher() {
     >
       {market.live.map((entry) => (
         <LinkButton
-          key={entry.locale}
+          appearance="ghost"
           aria-current={entry.locale === market.locale ? "page" : undefined}
           className="leading-(--text-sm--line-height)"
           href={`/${entry.locale}`}
           hrefLang={entry.locale}
+          key={entry.locale}
           lang={entry.locale}
-          size="sm"
-          appearance="ghost"
           severity="secondary"
+          size="sm"
         >
           {marketLabel(entry)}
         </LinkButton>
       ))}
     </nav>
   );
-}
+};

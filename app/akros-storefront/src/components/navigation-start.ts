@@ -2,8 +2,8 @@ export const NAVIGATION_START = "sf:navigation-start";
 
 /** Shows the top progress bar at once; hash-only and same-URL navigations are skipped. UI-free, so links and the
  * metadata path that reach it load no component. */
-export function startNavigationProgress(href?: string) {
-  if (typeof window === "undefined") {
+export const startNavigationProgress = (href?: string) => {
+  if (globalThis.window === undefined) {
     return;
   }
   if (href !== undefined) {
@@ -21,4 +21,4 @@ export function startNavigationProgress(href?: string) {
     }
   }
   window.dispatchEvent(new CustomEvent(NAVIGATION_START, { detail: href }));
-}
+};

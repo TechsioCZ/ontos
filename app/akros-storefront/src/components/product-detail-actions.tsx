@@ -7,7 +7,7 @@ import { ProductShare } from "./product-share";
 import { ProductVariantActions } from "./product-variant-actions";
 
 /** Product-level actions: variant favorites (several variants), watch, question, share and print. */
-export function ProductDetailActions({
+export const ProductDetailActions = ({
   showVariantFavorites = false,
   ...props
 }: {
@@ -15,27 +15,27 @@ export function ProductDetailActions({
   productName: string;
   productSlug: string;
   showVariantFavorites?: boolean;
-}) {
+}) => {
   const cs = useDictionary();
   return (
-    <div
-      className="sf-product-actions -mt-(--sf-product-actions-offset) flex flex-wrap gap-x-(--sf-product-actions-column-gap) gap-y-(--dimension-8) pt-(--dimension-4)"
+    <section
       aria-label={cs.product.otherActions}
+      className="sf-product-actions -mt-(--sf-product-actions-offset) flex flex-wrap gap-x-(--sf-product-actions-column-gap) gap-y-(--dimension-8) pt-(--dimension-4)"
     >
       {showVariantFavorites && <FavoriteButton {...props} placement="action" />}
       <ProductVariantActions {...props} />
       <ProductShare {...props} />
       <Button
+        appearance="ghost"
         className="sf-product-actions__print hover:underline focus-visible:underline"
         icon="token-icon-sf-product-print"
         iconSize="sm"
         onClick={() => window.print()}
-        size="sm"
-        appearance="ghost"
         severity="secondary"
+        size="sm"
       >
         {cs.productActions.print}
       </Button>
-    </div>
+    </section>
   );
-}
+};

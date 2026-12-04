@@ -4,19 +4,19 @@ import { CatalogBranchProvider } from "./catalog-provider";
 import { getCategoryBranch } from "./catalog-server";
 
 /** Ships only the active category branch to the browser navigation, not the whole tree. */
-export async function CategoryBranch({
+export const CategoryBranch = async ({
   activeSlug,
   children,
 }: {
   activeSlug?: string;
   children: ReactNode;
-}) {
-  if (!activeSlug) {
-    return children;
+}) => {
+  if (activeSlug === undefined || activeSlug === "") {
+    return await children;
   }
   return (
     <CatalogBranchProvider categories={await getCategoryBranch(activeSlug)}>
       {children}
     </CatalogBranchProvider>
   );
-}
+};
