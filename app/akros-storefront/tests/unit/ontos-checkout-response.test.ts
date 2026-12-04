@@ -1,3 +1,4 @@
+import { Predicate } from "effect";
 import { describe, expect, it } from "vitest";
 import {
   CheckoutStockError,
@@ -11,12 +12,30 @@ import { en } from "@/i18n/en";
 import { sk } from "@/i18n/sk";
 
 const valid = {
-  outcome: "PLACED",
   orderId: "e12a77c6-c624-46bf-88fe-13d8c386e099",
   orderNumber: "OBJ-2026-0020",
-  totalMinor: 12100,
+  outcome: "PLACED",
+  totalMinor: 12_100,
   totalVatMinor: 2100,
 };
+const readOrderError = async (response: Response) => {
+  try {
+    await readOrderResponse(response);
+  } catch (error) {
+    if (Predicate.isError(error)) {
+      return error;
+    }
+    throw error;
+  }
+  throw new Error("Expected the checkout response to reject");
+};
+
+const reject = (code: string, message = "Owner text") =>
+  readOrderResponse(
+    Response.json({ issues: [{ code, message }] }, { status: 409 }),
+    en.checkout.errors,
+  );
+
 describe("connected checkout response boundary", () => {
   it.each([
     [503, { error: "unavailable" }],
@@ -28,22 +47,25 @@ describe("connected checkout response boundary", () => {
     [200, { ...valid, outcome: "REJECTED" }],
     [200, { ...valid, totalMinor: "12100" }],
     [200, { ...valid, totalVatMinor: -1 }],
-    [200, { ...valid, totalVatMinor: 99999 }],
-  ])("rejects invalid HTTP/shape %j with Czech retry guidance", async (status, body) => {
-    await expect(
-      readOrderResponse(Response.json(body, { status: status as number })),
-    ).rejects.toThrow(checkoutSaveError);
-  });
+    [200, { ...valid, totalVatMinor: 99_999 }],
+  ] satisfies [number, unknown][])(
+    "rejects invalid HTTP/shape %j with Czech retry guidance",
+    async (status, body) => {
+      await expect(readOrderResponse(Response.json(body, { status }))).rejects.toThrow(
+        checkoutSaveError,
+      );
+    },
+  );
   it.each([
-    ["NOT_OFFERED_IN_MARKET", /není v nabídce tohoto trhu/],
-    ["MARKET_UNAVAILABLE", /nepřijímá/],
+    ["NOT_OFFERED_IN_MARKET", /není v nabídce tohoto trhu/u],
+    ["MARKET_UNAVAILABLE", /nepřijímá/u],
   ])("explains a market rejection %s without placing an order", async (code, message) => {
-    const error = await readOrderResponse(
+    const error = await readOrderError(
       Response.json(
-        { message: "ignored", issues: [{ code, message: "Owner text" }] },
+        { issues: [{ code, message: "Owner text" }], message: "ignored" },
         { status: 409 },
       ),
-    ).catch((caught: unknown) => caught);
+    );
     expect(error).toBeInstanceOf(CheckoutRejectionError);
     expect(error).not.toBeInstanceOf(CheckoutStockError);
     expect(String(error)).toMatch(message);
@@ -52,15 +74,15 @@ describe("connected checkout response boundary", () => {
     "shows the owner %s message when stock ran out after the cart check",
     async (code) => {
       const issue = {
-        code,
         availableQuantity: 7,
+        code,
         message: "Kartáč (dvouřadý): k dispozici je jen 7 ks.",
       };
-      const error = await readOrderResponse(
-        Response.json({ message: "ignored", issues: [issue] }, { status: 409 }),
-      ).catch((caught: unknown) => caught);
+      const error = await readOrderError(
+        Response.json({ issues: [issue], message: "ignored" }, { status: 409 }),
+      );
       expect(error).toBeInstanceOf(CheckoutStockError);
-      expect((error as Error).message).toBe(
+      expect(error.message).toBe(
         "Kartáč (dvouřadý): k dispozici je jen 7 ks. Upravte množství v košíku a objednávku odešlete znovu.",
       );
     },
@@ -68,12 +90,12 @@ describe("connected checkout response boundary", () => {
   it.each(["PRICE_CHANGED", "SHIPPING_PRICE_CHANGED"])(
     "requires fresh price acceptance for %s without exposing upstream text",
     async (code) => {
-      const error = await readOrderResponse(
+      const error = await readOrderError(
         Response.json({ issues: [{ code, message: "Raw upstream text" }] }, { status: 409 }),
-      ).catch((error: unknown) => error);
+      );
       expect(error).toBeInstanceOf(CheckoutPriceError);
-      expect((error as Error).message).toContain("Cena zboží nebo dopravy se změnila");
-      expect((error as Error).message).not.toContain("Raw upstream text");
+      expect(error.message).toContain("Cena zboží nebo dopravy se změnila");
+      expect(error.message).not.toContain("Raw upstream text");
     },
   );
   it.each([
@@ -89,13 +111,13 @@ describe("connected checkout response boundary", () => {
   it.each([undefined, "", "x".repeat(301)])(
     "retires a recognized stock rejection with safe guidance when its message is invalid: %j",
     async (message) => {
-      const error = await readOrderResponse(
+      const error = await readOrderError(
         Response.json({ issues: [{ code: "OUT_OF_STOCK", message }] }, { status: 409 }),
-      ).catch((caught: unknown) => caught);
+      );
       expect(error).toBeInstanceOf(CheckoutRejectionError);
       expect(error).toBeInstanceOf(CheckoutStockError);
-      expect((error as Error).message).toContain("Zboží již není dostupné");
-      expect((error as Error).message).not.toContain("x".repeat(301));
+      expect(error.message).toContain("Zboží již není dostupné");
+      expect(error.message).not.toContain("x".repeat(301));
     },
   );
   it("keeps the OntOS order id for the live status when the owner returns it", async () => {
@@ -106,7 +128,7 @@ describe("connected checkout response boundary", () => {
     ).toEqual({
       orderId: valid.orderId,
       orderNumber: valid.orderNumber,
-      totalMinor: 12100,
+      totalMinor: 12_100,
       totalVatMinor: 2100,
     });
   });
@@ -119,7 +141,7 @@ describe("connected checkout response boundary", () => {
     expect(await readOrderResponse(Response.json({ ...valid, outcome }))).toEqual({
       orderId: valid.orderId,
       orderNumber: valid.orderNumber,
-      totalMinor: 12100,
+      totalMinor: 12_100,
       totalVatMinor: 2100,
     });
   });
@@ -127,8 +149,8 @@ describe("connected checkout response boundary", () => {
     {},
     null,
     { canCheckout: true },
-    { canCheckout: true, priceChanged: true, issues: [] },
-    { canCheckout: true, priceChanged: false, issues: ["blocked"] },
+    { canCheckout: true, issues: [], priceChanged: true },
+    { canCheckout: true, issues: ["blocked"], priceChanged: false },
   ])("rejects invalid quotes %j", async (body) => {
     await expect(readCheckoutQuote(Response.json(body))).rejects.toThrow(checkoutSaveError);
   });
@@ -144,11 +166,6 @@ describe("checkout response errors follow the market dictionary", () => {
     ).rejects.toThrow(sk.checkout.errors.saveUnconfirmed);
   });
   it("words owner rejections in English", async () => {
-    const reject = (code: string, message = "Owner text") =>
-      readOrderResponse(
-        Response.json({ issues: [{ code, message }] }, { status: 409 }),
-        en.checkout.errors,
-      );
     await expect(reject("PRICE_CHANGED")).rejects.toThrow(en.checkout.errors.ownerPriceChanged);
     await expect(reject("MARKET_UNAVAILABLE")).rejects.toThrow(en.checkout.errors.marketClosed);
     await expect(reject("OUT_OF_STOCK", "Vruty: only 3 ks available.")).rejects.toThrow(
