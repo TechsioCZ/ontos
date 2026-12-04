@@ -1,5 +1,6 @@
 import { settleBrowser } from "../support/browser";
 import { act, cleanup, screen } from "@testing-library/react";
+import { renderToString } from "react-dom/server";
 import { browserAt, serveHttp } from "../support/http";
 import { renderStorefront as render } from "../support/storefront";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -161,6 +162,12 @@ it("confirms a guest order from this tab's receipt with live status and e-mail r
   expect(emailRequest?.url).toBe(
     `${network.origin}/api/ontos/order-emails?email=guest%40example.test&orderNumber=OBJ-2026-0100`,
   );
+});
+
+it("shows a loading placeholder before the browser reads its guest receipt", () => {
+  const markup = renderToString(<GuestOrderConfirmation orderId="guest-order-1" />);
+  expect(markup).toBe("<output>Načítám potvrzení…</output>");
+  expect(network.requests).toHaveLength(0);
 });
 
 it("does not confirm a guest order that this tab did not place", async () => {
