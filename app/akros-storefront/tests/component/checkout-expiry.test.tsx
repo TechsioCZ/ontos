@@ -1,4 +1,4 @@
-import { settleBrowser } from "../support/browser";
+import "../support/browser";
 import "next/dist/client/app-bootstrap";
 import { act, cleanup, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -18,24 +18,24 @@ import { createCheckoutDraft } from "@/features/checkout/checkout-state";
 // Shipping methods expire 9.75 s after their request started; refreshes run every 7 s and are
 // skipped while the tab is hidden. happy-dom offers no visibility control, so a hidden tab is
 // covered by its observable effect: the virtual clock passes expiry without a fresh list landing.
-const ppl = { id: "PPL", title: "PPL", priceMinor: 12900 };
-const dpd = { id: "DPD", title: "DPD", priceMinor: 9900 };
+const ppl = { id: "PPL", priceMinor: 12_900, title: "PPL" };
+const dpd = { id: "DPD", priceMinor: 9900, title: "DPD" };
 const billing = {
+  city: "Brno",
+  country: "CZ",
   firstName: "Test",
   lastName: "Customer",
-  street: "Test 1",
-  city: "Brno",
-  postalCode: "60200",
-  country: "CZ",
   phone: "+420777123456",
+  postalCode: "60200",
+  street: "Test 1",
 };
 const steps = {
-  address: { path: "/cs/kosik/dodaci-udaje", page: <AddressStep /> },
-  summary: { path: "/cs/kosik/shrnuti", page: <ReviewStep /> },
+  address: { page: <AddressStep />, path: "/cs/kosik/dodaci-udaje" },
+  summary: { page: <ReviewStep />, path: "/cs/kosik/shrnuti" },
 };
 
 /** Each shipping-list request waits for its own reply, so a test decides what every refresh returns. */
-function replies() {
+const replies = () => {
   const calls: { arrived: PromiseWithResolvers<void>; reply: PromiseWithResolvers<Response> }[] =
     [];
   let served = 0;
@@ -44,12 +44,13 @@ function replies() {
   return {
     call,
     serve() {
-      const current = call(served++);
+      const current = call(served);
+      served += 1;
       current.arrived.resolve();
       return current.reply.promise;
     },
   };
-}
+};
 
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let shipping: ReturnType<typeof replies>;
@@ -62,35 +63,35 @@ beforeEach(async () => {
   localStorage.setItem(
     "akros-demo-cart-v3",
     JSON.stringify({
-      version: 3,
       lines: [
         {
-          productId: "p",
-          slug: "p",
-          name: "Šroub",
-          sku: "s",
-          imageSrc: "/s.jpg",
           imageAlt: "Šroub",
-          unit: "ks",
+          imageSrc: "/s.jpg",
           minimumQuantity: 1,
-          stockCount: 100,
-          priceMinor: 121,
+          name: "Šroub",
           priceExcludingVatMinor: 100,
+          priceMinor: 121,
+          productId: "p",
           quantity: 1,
+          sku: "s",
+          slug: "p",
+          stockCount: 100,
+          unit: "ks",
         },
       ],
+      version: 3,
     }),
   );
   sessionStorage.setItem(
     "sf-checkout-v2",
     JSON.stringify({
-      version: 1,
       draft: {
         ...createCheckoutDraft(),
+        billing,
         deliveryId: "PPL",
         email: "verified@example.test",
-        billing,
       },
+      version: 1,
     }),
   );
   network = await serveHttp(async (request) => {
@@ -99,21 +100,22 @@ beforeEach(async () => {
       return Response.json({ account: { email: "verified@example.test" } });
     }
     if (pathname === "/api/ontos/checkout") {
-      return shipping.serve();
+      return await shipping.serve();
     }
     if (pathname === "/api/ontos/cart") {
-      return Response.json({ canCheckout: true, priceChanged: false, issues: [] });
+      return Response.json({ canCheckout: true, issues: [], priceChanged: false });
     }
     if (pathname === "/api/ontos/orders") {
       return Response.json({
-        outcome: "PLACED",
         orderId: "order-1",
         orderNumber: "OBJ-1",
-        totalMinor: 13021,
+        outcome: "PLACED",
+        totalMinor: 13_021,
         totalVatMinor: 21,
       });
     }
-    return (await navigated).clone();
+    const navigationResponse = await navigated;
+    return navigationResponse.clone();
   });
 });
 
@@ -123,7 +125,7 @@ afterEach(async () => {
   await network.close();
 });
 
-async function openCheckout(step: keyof typeof steps) {
+const openCheckout = async (step: keyof typeof steps) => {
   browserAt(`${network.origin}${steps[step].path}`);
   await act(async () => {
     renderStorefront(
@@ -136,7 +138,7 @@ async function openCheckout(step: keyof typeof steps) {
       </NextRouter>,
     );
   });
-}
+};
 
 const route = () => getCurrentAppRouterState()?.canonicalUrl;
 const pathsOf = (filter: (pathname: string) => boolean) =>
@@ -155,12 +157,16 @@ const submitButton = () => screen.getByRole("button", { name: cs.checkout.review
 /** Refreshes the way a returning customer does: the window regains focus. */
 const refocus = () => act(async () => window.dispatchEvent(new Event("focus")));
 /** Virtual time only; real HTTP keeps running between timer advances. */
-const passExpiry = () => new Promise((resolve) => setTimeout(resolve, 10_000));
+const passExpiry = () => {
+  const elapsed = Promise.withResolvers<undefined>();
+  setTimeout(elapsed.resolve, 10_000);
+  return elapsed.promise;
+};
 
 describe("checkout shipping-method expiry", () => {
   it.each(["address", "summary"] as const)(
     "keeps the %s step and its draft while an expired list's refresh is in flight and then fails",
-    async (step) => {
+    async (step: keyof typeof steps) => {
       shipping.call(0).reply.resolve(Response.json({ shippingMethods: [ppl] }));
       await openCheckout(step);
       await network.idle();
@@ -177,7 +183,7 @@ describe("checkout shipping-method expiry", () => {
         expect(stepHeading(step)).not.toBeNull();
         expect(route()).toBe(steps[step].path);
         expect(navigations()).toEqual([]);
-        expect(savedDraft()).toMatchObject({ deliveryId: "PPL", billing });
+        expect(savedDraft()).toMatchObject({ billing, deliveryId: "PPL" });
       });
     },
   );
@@ -207,7 +213,10 @@ describe("checkout shipping-method expiry", () => {
       const order = network.requests.find(
         (request) => new URL(request.url).pathname === "/api/ontos/orders",
       );
-      expect(JSON.parse(await order!.text()).draft.deliveryId).toBe("PPL");
+      if (order === undefined) {
+        throw new Error("Expected an order request after confirming the shipping method");
+      }
+      expect(JSON.parse(await order.text()).draft.deliveryId).toBe("PPL");
     });
   });
 
