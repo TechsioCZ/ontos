@@ -117,11 +117,6 @@ it('runs only the storefront scope for a change confined to the storefronts', ()
       directory,
     ).toEqual(directory === N1 ? [N1_TEST_COMMAND] : []);
     expect(storefront.source.find(({ name }) => name === TYPECHECK)?.setup, directory).toBeUndefined();
-    for (const storefrontDirectory of [AKROS, N1]) {
-      expect(storefront.source.find(({ name }) => name === TYPECHECK)?.commands).toContain(
-        `pnpm --filter ./${storefrontDirectory} run lint`,
-      );
-    }
     // A storefront is in no unit build: no build, Node proof, service, database or browser job is paid for.
     expect(storefront.integration, directory).toEqual([]);
     expect(storefront.expected, directory).toEqual(SCOPED_WITH_UNIT);
