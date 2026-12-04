@@ -10,63 +10,73 @@ import "server-only";
 // part of this storefront's approved composition yet), `/cs` serves the Czech CZK catalogue without a market filter; every other
 // locale is unknown. As soon as one market or association exists, only the owners' markets are served.
 // The path locale is only a selector: nothing a browser sends is used before the owners confirmed it.
-import { Effect, Match } from "effect";
+import { Effect, Option, Schema } from "effect";
 import { isOperationError } from "@ontos/storefront-runtime";
 import { getConfig } from "./config";
 import { createOperation, OntosError, readRecords } from "./gateway";
 import type { OperationOptions } from "./gateway";
 import { isLocaleSegment } from "./market-locale";
-import { isStoreCurrency, type StoreCurrency } from "@/lib/format";
+import { isStoreCurrency } from "@/lib/format";
+import type { StoreCurrency } from "@/lib/format";
 import { sharedRead } from "./shared-read";
+import { storefrontRuntime } from "./runtime";
 
 /** Directory and offers change rarely; one owner read per process per minute. */
 const MARKET_TTL_MS = 60_000;
 
 const MARKET_CATALOG_AUDIENCE = "commerce-market-catalog";
+const NOT_ACTIVE = "not-active";
 const CHANNEL = "B2C";
 
-type Raw = Record<string, unknown>;
-const isRaw = (value: unknown): value is Raw =>
-  value !== null && typeof value === "object" && !Array.isArray(value);
-const rows = (value: unknown): Raw[] => (Array.isArray(value) ? value.filter(isRaw) : []);
-const text = (value: unknown): string => (typeof value === "string" ? value : "");
+// Owner references intentionally retain additional fields and partially populated records.
+const ownerRecordSchema = Schema.Record(Schema.String, Schema.Unknown);
+type OwnerRecord = typeof ownerRecordSchema.Type;
+const isOwnerRecord = Schema.is(ownerRecordSchema);
+const ownerRows = Schema.decodeUnknownOption(Schema.Array(Schema.Unknown));
+const rows = <Input>(value: Input): OwnerRecord[] => {
+  const entries: readonly unknown[] = Option.getOrElse(ownerRows(value), () => []);
+  return entries.filter((entry): entry is OwnerRecord => isOwnerRecord(entry));
+};
+const recordOf = <Input>(value: Input): OwnerRecord => (isOwnerRecord(value) ? value : {});
+const text = <Input>(value: Input): string =>
+  Option.getOrElse(Schema.decodeUnknownOption(Schema.String)(value), () => "");
 
 /** One market this storefront is associated with (B2C, effective now), as the market catalog describes it. */
 export interface StorefrontMarketEntry {
-  marketId: string;
-  marketCode: string;
-  /** Path segment: language subtag of the primary locale (`cs`, `sk`, `en`, `de`). */
-  locale: string;
   /** The market's primary locale for formatting (`cs`, `en-GB`, …). */
   formatLocale: string;
-  lifecycle: "ACTIVE" | "SUSPENDED";
-  /** Effective now by the market's own validity (the association is always effective now). */
-  marketEffective: boolean;
   /** Switcher label: the single country jurisdiction (`CZ`) or the locale (`EN`). */
   label: string;
+  lifecycle: "ACTIVE" | "SUSPENDED";
+  /** Path segment: language subtag of the primary locale (`cs`, `sk`, `en`, `de`). */
+  locale: string;
+  marketCode: string;
+  /** Effective now by the market's own validity (the association is always effective now). */
+  marketEffective: boolean;
+  marketId: string;
+  marketRef: OwnerRecord;
+  sellingLegalEntityRef: OwnerRecord;
   tenantId: string;
-  marketRef: Raw;
-  sellingLegalEntityRef: Raw;
 }
 
 /** A market a customer can open now (switcher, hreflang, 404 / unavailable pages). */
 export interface LiveMarket {
+  currency?: StoreCurrency;
+  label: string;
   locale: string;
   marketCode: string;
-  label: string;
-  currency?: StoreCurrency;
 }
 
 /** The resolved market of one request. */
 export interface ActiveMarket {
-  /** Absent only before any market exists: catalog reads, quotes and orders then carry no `marketId` (CZK). */
-  marketId?: string;
-  marketCode: string;
-  locale: string;
-  formatLocale: string;
-  currency: StoreCurrency;
   /** false: merchandise has no offer for this market yet (no products are sold). */
   configured: boolean;
+  currency: StoreCurrency;
+  formatLocale: string;
+  locale: string;
+  marketCode: string;
+  /** Absent only before any market exists: catalog reads, quotes and orders then carry no `marketId` (CZK). */
+  marketId?: string;
 }
 
 /** Which storefront this instance is in the market catalog (`getConfig()`: app id and selling legal entity). */
@@ -76,12 +86,12 @@ export interface StorefrontIdentity {
 }
 
 export type MarketResolution =
-  | { kind: "live"; market: ActiveMarket; live: LiveMarket[] }
-  | { kind: "not-active"; locale: string; marketCode: string; live: LiveMarket[] }
-  | { kind: "unknown"; locale: string; live: LiveMarket[] };
+  | { kind: "live"; live: LiveMarket[]; market: ActiveMarket }
+  | { kind: typeof NOT_ACTIVE; live: LiveMarket[]; locale: string; marketCode: string }
+  | { kind: "unknown"; live: LiveMarket[]; locale: string };
 
-const effectiveAt = (period: unknown, now: number): boolean => {
-  if (!isRaw(period)) {
+const effectiveAt = <Input>(period: Input, now: number): boolean => {
+  if (!isOwnerRecord(period)) {
     return false;
   }
   const startsAt = Date.parse(text(period.startsAt));
@@ -90,11 +100,23 @@ const effectiveAt = (period: unknown, now: number): boolean => {
   return Number.isFinite(startsAt) && startsAt <= now && now < endsAt;
 };
 
-const labelOf = (market: Raw, locale: string): string => {
+const labelOf = (market: OwnerRecord, locale: string): string => {
   const countries = rows(market.jurisdictions).filter((entry) => entry.kind === "COUNTRY");
-  return countries.length === 1 && text(countries[0].code)
+  return countries.length === 1 && text(countries[0].code) !== ""
     ? text(countries[0].code).toUpperCase()
     : locale.toUpperCase();
+};
+
+const marketRank = (entry: StorefrontMarketEntry) => (entry.lifecycle === "ACTIVE" ? 0 : 1);
+
+const marketsById = (entries: OwnerRecord[]) => {
+  const markets = new Map<string, OwnerRecord>();
+  for (const market of entries) {
+    if (isOwnerRecord(market.marketRef) && text(market.marketRef.resourceId) !== "") {
+      markets.set(text(market.marketRef.resourceId), market);
+    }
+  }
+  return markets;
 };
 
 /**
@@ -102,26 +124,18 @@ const labelOf = (market: Raw, locale: string): string => {
  * `identity.appId`, channel B2C, effective at `now`, sold by `identity.legalEntityId`; retired markets are excluded.
  * Two markets with the same path locale: an ACTIVE one wins, then the lower market code.
  */
-export function storefrontMarkets(
-  catalog: unknown,
+export const storefrontMarkets = <Input>(
+  catalog: Input,
   now: number,
   { appId, legalEntityId }: StorefrontIdentity,
-): StorefrontMarketEntry[] {
-  const body = isRaw(catalog) ? catalog : {};
-  const markets = new Map(
-    rows(body.markets).flatMap((market) =>
-      isRaw(market.marketRef) && text(market.marketRef.resourceId)
-        ? [[text(market.marketRef.resourceId), market] as const]
-        : [],
-    ),
-  );
+): StorefrontMarketEntry[] => {
+  const body = recordOf(catalog);
+  const markets = marketsById(rows(body.markets));
   const byLocale = new Map<string, StorefrontMarketEntry>();
   for (const association of rows(body.associations)) {
-    const storefront = isRaw(association.storefrontRef) ? association.storefrontRef : {};
-    const seller = isRaw(association.sellingLegalEntityRef)
-      ? association.sellingLegalEntityRef
-      : {};
-    const marketRef = isRaw(association.marketRef) ? association.marketRef : {};
+    const storefront = recordOf(association.storefrontRef);
+    const seller = recordOf(association.sellingLegalEntityRef);
+    const marketRef = recordOf(association.marketRef);
     const market = markets.get(text(marketRef.resourceId));
     if (
       market === undefined ||
@@ -130,89 +144,82 @@ export function storefrontMarkets(
       text(seller.resourceId) !== legalEntityId ||
       !effectiveAt(association.effectivePeriod, now) ||
       (market.lifecycle !== "ACTIVE" && market.lifecycle !== "SUSPENDED") ||
-      !isRaw(market.sellingLegalEntityRef) ||
-      !isRaw(market.marketRef)
+      !isOwnerRecord(market.sellingLegalEntityRef) ||
+      !isOwnerRecord(market.marketRef)
     ) {
       continue;
     }
     const formatLocale = text(
       Array.isArray(market.supportedLocales) ? market.supportedLocales[0] : undefined,
     );
-    const locale = formatLocale.split("-")[0];
-    if (!isLocaleSegment(locale)) {
-      continue;
-    }
-    const entry: StorefrontMarketEntry = {
-      marketId: text(marketRef.resourceId),
-      marketCode: text(market.marketCode),
-      locale,
-      formatLocale,
-      lifecycle: market.lifecycle,
-      marketEffective: effectiveAt(market.effectivePeriod, now),
-      label: labelOf(market, locale),
-      tenantId: text(storefront.tenantId),
-      marketRef: market.marketRef,
-      sellingLegalEntityRef: market.sellingLegalEntityRef,
-    };
-    const held = byLocale.get(locale);
-    const rank = (value: StorefrontMarketEntry) => (value.lifecycle === "ACTIVE" ? 0 : 1);
-    if (
-      held === undefined ||
-      rank(entry) < rank(held) ||
-      (rank(entry) === rank(held) && entry.marketCode < held.marketCode)
-    ) {
-      byLocale.set(locale, entry);
+    const [locale] = formatLocale.split("-");
+    if (isLocaleSegment(locale)) {
+      const entry: StorefrontMarketEntry = {
+        formatLocale,
+        label: labelOf(market, locale),
+        lifecycle: market.lifecycle,
+        locale,
+        marketCode: text(market.marketCode),
+        marketEffective: effectiveAt(market.effectivePeriod, now),
+        marketId: text(marketRef.resourceId),
+        marketRef: market.marketRef,
+        sellingLegalEntityRef: market.sellingLegalEntityRef,
+        tenantId: text(storefront.tenantId),
+      };
+      const held = byLocale.get(locale);
+      if (
+        held === undefined ||
+        marketRank(entry) < marketRank(held) ||
+        (marketRank(entry) === marketRank(held) && entry.marketCode < held.marketCode)
+      ) {
+        byLocale.set(locale, entry);
+      }
     }
   }
-  return [...byLocale.values()].sort((a, b) => a.marketCode.localeCompare(b.marketCode));
-}
+  return [...byLocale.values()].toSorted((a, b) => a.marketCode.localeCompare(b.marketCode));
+};
 
 /**
  * Whether the market catalog knows any market of `identity.legalEntityId` (any lifecycle) or any association of
  * this storefront. Without either, the storefront runs as one Czech CZK market (see UNMARKETED_MARKET).
  */
-export function hasMarketData(
-  catalog: unknown,
+export const hasMarketData = <Input>(
+  catalog: Input,
   { appId, legalEntityId }: StorefrontIdentity,
-): boolean {
-  const body = isRaw(catalog) ? catalog : {};
+): boolean => {
+  const body = recordOf(catalog);
   return (
     rows(body.markets).some(
       (market) =>
-        isRaw(market.sellingLegalEntityRef) &&
+        isOwnerRecord(market.sellingLegalEntityRef) &&
         text(market.sellingLegalEntityRef.resourceId) === legalEntityId,
     ) ||
     rows(body.associations).some(
       (association) =>
-        isRaw(association.storefrontRef) && text(association.storefrontRef.appId) === appId,
+        isOwnerRecord(association.storefrontRef) && text(association.storefrontRef.appId) === appId,
     )
   );
-}
+};
 
 /**
  * An audience rejection identifies a market owner absent from the approved composition.
  * A denied read or missing handler cannot prove that unrestricted catalogue access is appropriate.
  */
-export const isMarketOwnerNotProvisioned = (error: unknown): boolean =>
-  OntosError.is(error) &&
-  error.status === 400 &&
-  isRaw(error.body) &&
-  Match.value(error.body).pipe(
-    Match.when({ _tag: "GatewayAudienceInvalidProblem" }, () => true),
-    Match.orElse(() => false),
-  );
+const AudienceRejection = Schema.Struct({ _tag: Schema.Literal("GatewayAudienceInvalidProblem") });
+export const isMarketOwnerNotProvisioned = <Input>(error: Input): boolean =>
+  OntosError.is(error) && error.status === 400 && Schema.is(AudienceRejection)(error.body);
 
 /** The storefront's only market before any market exists: Czech, CZK, the whole published catalogue. */
 export const UNMARKETED_LOCALE = "cs";
 const UNMARKETED_MARKET: ActiveMarket = {
-  marketCode: "",
-  locale: UNMARKETED_LOCALE,
-  formatLocale: "cs-CZ",
-  currency: "CZK",
   configured: true,
+  currency: "CZK",
+  formatLocale: "cs-CZ",
+  locale: UNMARKETED_LOCALE,
+  marketCode: "",
 };
 const UNMARKETED_LIVE: LiveMarket[] = [
-  { locale: UNMARKETED_LOCALE, marketCode: "", label: "CZ", currency: "CZK" },
+  { currency: "CZK", label: "CZ", locale: UNMARKETED_LOCALE, marketCode: "" },
 ];
 
 /** This storefront's markets; `unmarketed`: no market data exists yet (see hasMarketData). */
@@ -222,17 +229,17 @@ export interface MarketDirectory {
 }
 
 /** Whether one associated market is open now, from its definition in the market catalog. */
-export type ResolutionOutcome = "live" | "not-active" | "unknown";
+export type ResolutionOutcome = ActiveMarketResolution["kind"];
 const outcomeOf = (entry: StorefrontMarketEntry): ResolutionOutcome =>
-  entry.lifecycle === "ACTIVE" && entry.marketEffective ? "live" : "not-active";
+  entry.lifecycle === "ACTIVE" && entry.marketEffective ? "live" : NOT_ACTIVE;
 
 /** Merchandise market offer summary (`storefrontCatalog.market`). */
 export interface MarketOffer {
-  currency: StoreCurrency;
   configured: boolean;
+  currency: StoreCurrency;
 }
-export function marketOfferOf(body: unknown, marketId: string): MarketOffer {
-  const market = isRaw(body) && isRaw(body.market) ? body.market : undefined;
+export const marketOfferOf = <Input>(body: Input, marketId: string): MarketOffer => {
+  const market = isOwnerRecord(body) && isOwnerRecord(body.market) ? body.market : undefined;
   if (
     market === undefined ||
     text(market.marketId) !== marketId ||
@@ -244,8 +251,8 @@ export function marketOfferOf(body: unknown, marketId: string): MarketOffer {
       "market_offer_malformed",
     );
   }
-  return { currency: market.currency, configured: market.configured !== false };
-}
+  return { configured: market.configured !== false, currency: market.currency };
+};
 
 /** Read the directory at this operation's instant; a denial is never proof of an empty installation. */
 const loadMarketDirectory = async (options: OperationOptions): Promise<MarketDirectory> => {
@@ -266,8 +273,10 @@ const loadMarketDirectory = async (options: OperationOptions): Promise<MarketDir
     if (!isMarketOwnerNotProvisioned(error)) {
       throw error;
     }
-    console.warn(
-      "[akros] commerce-market-catalog is not available to this storefront; serving /cs without a market",
+    storefrontRuntime.runSync(
+      Effect.logWarning(
+        "commerce-market-catalog is not available to this storefront; serving /cs without a market",
+      ),
     );
     return { entries: [], unmarketed: true };
   }
@@ -286,7 +295,7 @@ const loadMarketOffer = async (marketId: string, options: OperationOptions): Pro
       {
         view: {
           storefront: true,
-          storefrontCatalog: { marketId, mode: "categories", includeCategories: false },
+          storefrontCatalog: { includeCategories: false, marketId, mode: "categories" },
         },
       },
       options,
@@ -296,77 +305,81 @@ const loadMarketOffer = async (marketId: string, options: OperationOptions): Pro
 
 /** Directory and offers are shared process-wide for MARKET_TTL_MS (see shared-read.ts); a failure is never kept. */
 export const createMarketReadOperation = (options: OperationOptions = {}) => {
-  const owned = options.operation === undefined || options.signal !== undefined;
-  const operation = owned
-    ? Effect.runSync(
-        createOperation({
-          signal: options.operation
-            ? AbortSignal.any([
-                options.operation.signal,
-                ...(options.signal ? [options.signal] : []),
-              ])
-            : options.signal,
-          parent: options.operation,
-        }),
-      )
-    : options.operation!;
+  const parent = options.operation;
+  const owned = parent === undefined || options.signal !== undefined;
+  const operation =
+    parent === undefined || options.signal !== undefined
+      ? storefrontRuntime.runSync(
+          createOperation({
+            parent: options.operation,
+            signal: options.operation
+              ? AbortSignal.any([
+                  options.operation.signal,
+                  ...(options.signal ? [options.signal] : []),
+                ])
+              : options.signal,
+          }),
+        )
+      : parent;
   let directory: Promise<MarketDirectory> | undefined;
   const offers = new Map<string, Promise<MarketOffer>>();
   return {
+    check: () => operation.check(),
+    directory: async () => {
+      operation.check();
+      directory ??= sharedRead(
+        "market:directory",
+        MARKET_TTL_MS,
+        async (detached) => await loadMarketDirectory({ operation: detached }),
+        { caller: operation, stale: true },
+      );
+      return await directory;
+    },
     dispose: () => {
       if (owned) {
         operation.dispose();
       }
     },
-    check: () => operation.check(),
-    directory: (): Promise<MarketDirectory> => {
-      operation.check();
-      return (directory ??= sharedRead(
-        "market:directory",
-        MARKET_TTL_MS,
-        (detached) => loadMarketDirectory({ operation: detached }),
-        { stale: true, caller: operation },
-      ));
-    },
-    offer: (marketId: string): Promise<MarketOffer> => {
+    offer: async (marketId: string) => {
       operation.check();
       const held = offers.get(marketId);
       if (held !== undefined) {
-        return held;
+        return await held;
       }
       const offer = sharedRead(
         `market:offer:${marketId}`,
         MARKET_TTL_MS,
-        (detached) => loadMarketOffer(marketId, { operation: detached }),
-        { stale: true, caller: operation },
+        async (detached) => await loadMarketOffer(marketId, { operation: detached }),
+        { caller: operation, stale: true },
       );
       offers.set(marketId, offer);
-      return offer;
+      return await offer;
     },
   };
 };
 export type MarketReadOperation = ReturnType<typeof createMarketReadOperation>;
 export type ActiveMarketResolution =
   | { kind: "live"; market: ActiveMarket }
-  | { kind: "not-active"; locale: string; marketCode: string }
+  | { kind: typeof NOT_ACTIVE; locale: string; marketCode: string }
   | { kind: "unknown"; locale: string };
 
 /** Markets a customer can open now, with currency when merchandise reports it. */
-async function liveMarkets(
+const liveMarkets = async (
   entries: StorefrontMarketEntry[],
   operation: MarketReadOperation,
-): Promise<LiveMarket[]> {
+): Promise<LiveMarket[]> => {
   const open = entries.filter((entry) => entry.lifecycle === "ACTIVE" && entry.marketEffective);
-  const live: LiveMarket[] = open.map(({ locale, marketCode, label }) => ({
+  const live: LiveMarket[] = open.map(({ label, locale, marketCode }) => ({
+    label,
     locale,
     marketCode,
-    label,
   }));
   let next = 0;
   const worker = async () => {
-    while (next < open.length) {
+    if (next < open.length) {
       operation.check();
-      const index = next++;
+      const index = next;
+      next += 1;
       try {
         const offer = await operation.offer(open[index].marketId);
         live[index].currency = offer.currency;
@@ -377,19 +390,20 @@ async function liveMarkets(
         }
         // Switcher currencies are optional, including when owner admission is saturated.
       }
+      await worker();
     }
   };
   // Start owner work lazily: the number of open markets must not exhaust process admission.
   await Promise.all(Array.from({ length: Math.min(2, open.length) }, worker));
   operation.check();
   return live;
-}
+};
 
 /** Proxy routing only. This is a separate operation from the subsequent Next render. */
-export async function storefrontMarketKind(
+export const storefrontMarketKind = async (
   locale: string,
   options: OperationOptions = {},
-): Promise<ResolutionOutcome> {
+): Promise<ResolutionOutcome> => {
   const operation = createMarketReadOperation(options);
   try {
     const directory = await operation.directory();
@@ -401,22 +415,13 @@ export async function storefrontMarketKind(
   } finally {
     operation.dispose();
   }
-}
+};
 
-/** API reads need only the selected offer, never the switcher's all-market fanout. */
-export async function resolveActiveStorefrontMarket(
+const resolveMarketEntry = async (
   locale: string,
-  operation?: MarketReadOperation,
-): Promise<ActiveMarketResolution> {
-  if (operation === undefined) {
-    const owned = createMarketReadOperation();
-    try {
-      return await resolveActiveStorefrontMarket(locale, owned);
-    } finally {
-      owned.dispose();
-    }
-  }
-  const { entries, unmarketed } = await operation.directory();
+  { entries, unmarketed }: MarketDirectory,
+  operation: MarketReadOperation,
+): Promise<ActiveMarketResolution> => {
   if (unmarketed) {
     return locale === UNMARKETED_LOCALE
       ? { kind: "live", market: UNMARKETED_MARKET }
@@ -428,28 +433,45 @@ export async function resolveActiveStorefrontMarket(
   if (entry === undefined) {
     return { kind: "unknown", locale };
   }
-  if (outcomeOf(entry) === "not-active") {
-    return { kind: "not-active", locale, marketCode: entry.marketCode };
+  if (outcomeOf(entry) === NOT_ACTIVE) {
+    return { kind: NOT_ACTIVE, locale, marketCode: entry.marketCode };
   }
   const offer = await operation.offer(entry.marketId);
   return {
     kind: "live",
     market: {
-      marketId: entry.marketId,
-      marketCode: entry.marketCode,
-      locale: entry.locale,
-      formatLocale: entry.formatLocale,
-      currency: offer.currency,
       configured: offer.configured,
+      currency: offer.currency,
+      formatLocale: entry.formatLocale,
+      locale: entry.locale,
+      marketCode: entry.marketCode,
+      marketId: entry.marketId,
     },
   };
-}
+};
 
-/** Render chrome and selected market share one directory and the same selected-offer promise. */
-export async function resolveStorefrontMarket(
+/** API reads need only the selected offer, never the switcher's all-market fanout. */
+export const resolveActiveStorefrontMarket = async (
   locale: string,
   operation?: MarketReadOperation,
-): Promise<MarketResolution> {
+): Promise<ActiveMarketResolution> => {
+  if (operation === undefined) {
+    const owned = createMarketReadOperation();
+    try {
+      return await resolveActiveStorefrontMarket(locale, owned);
+    } finally {
+      owned.dispose();
+    }
+  }
+  const { entries, unmarketed } = await operation.directory();
+  return await resolveMarketEntry(locale, { entries, unmarketed }, operation);
+};
+
+/** Render chrome and selected market share one directory and the same selected-offer promise. */
+export const resolveStorefrontMarket = async (
+  locale: string,
+  operation?: MarketReadOperation,
+): Promise<MarketResolution> => {
   if (operation === undefined) {
     const owned = createMarketReadOperation();
     try {
@@ -460,7 +482,8 @@ export async function resolveStorefrontMarket(
   }
   const { entries, unmarketed } = await operation.directory();
   // Required work takes precedence over optional switcher currencies.
-  const resolution = await resolveActiveStorefrontMarket(locale, operation);
+  operation.check();
+  const resolution = await resolveMarketEntry(locale, { entries, unmarketed }, operation);
   const live = unmarketed ? UNMARKETED_LIVE : await liveMarkets(entries, operation);
   return { ...resolution, live };
-}
+};
