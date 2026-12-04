@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { Result, Schema } from "effect";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import StoreLink from "@/components/store-link";
@@ -13,14 +14,30 @@ import { loadFavoriteProduct } from "./catalog";
 import type { FavoriteCatalogProduct } from "./catalog";
 import { saveProductFavorites, useFavorites } from "./use-favorites";
 
-const indexCatalog = (catalog: FavoriteCatalogProduct[]) => {
+const decodeRequestKey = Schema.decodeUnknownResult(
+  Schema.fromJsonString(Schema.Tuple([Schema.Number, Schema.Array(Schema.String)])),
+);
+
+const lookupCatalog = (catalog: FavoriteCatalogProduct[]) => {
   const entries = new Map<string, FavoriteCatalogProduct>();
-  for (const entry of catalog) {
-    if (!entries.has(entry.product.id)) {
-      entries.set(entry.product.id, entry);
+  const remaining = catalog.values();
+  const findEntry = (productId: string) => {
+    const cached = entries.get(productId);
+    if (cached !== undefined) {
+      return cached;
     }
-  }
-  return entries;
+    for (const entry of remaining) {
+      const { id } = entry.product;
+      if (!entries.has(id)) {
+        entries.set(id, entry);
+      }
+      if (id === productId) {
+        return entry;
+      }
+    }
+    return null;
+  };
+  return findEntry;
 };
 
 /** Browser-saved favorite references resolved against the live OntOS catalogue of the current market. */
@@ -33,14 +50,15 @@ export const FavoritesList = () => {
   const [message, setMessage] = useState("");
   const slugs = [...new Set(favorites.map((item) => item.productSlug))];
   const slugsKey = JSON.stringify(slugs);
-  const requestKey = new URLSearchParams([
-    ["attempt", String(attempt)],
-    ...slugs.map((slug): [string, string] => ["slug", slug]),
-  ]).toString();
+  const requestKey = JSON.stringify([attempt, slugs]);
   useEffect(() => {
     const controller = new AbortController();
-    const requestSlugs = new URLSearchParams(requestKey).getAll("slug");
     const loadCatalog = async () => {
+      const request = decodeRequestKey(requestKey);
+      if (Result.isFailure(request)) {
+        return;
+      }
+      const [, requestSlugs] = request.success;
       const results = await Promise.allSettled(
         requestSlugs.map(async (slug) => await loadFavoriteProduct(slug, controller.signal)),
       );
@@ -55,11 +73,11 @@ export const FavoritesList = () => {
     void loadCatalog();
     return () => controller.abort();
   }, [requestKey]);
-  const catalogByProductId = indexCatalog(catalog);
+  const findCatalogEntry = lookupCatalog(catalog);
   const products: ProductGridItem[] = [];
   const missing = [];
   for (const reference of favorites) {
-    const entry = catalogByProductId.get(reference.productId);
+    const entry = findCatalogEntry(reference.productId);
     const variant = entry?.variants.find(
       (item) => item.id === (reference.variantId ?? reference.productId),
     );
