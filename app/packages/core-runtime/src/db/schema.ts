@@ -25,7 +25,7 @@ import {
   STRUCTURED_MAX_RESOURCE_ID_BYTES,
   STRUCTURED_MAX_TITLE_BYTES,
   STRUCTURED_MAX_TITLE_KEY_BYTES,
-} from '@app/core-runtime/search/structured/model';
+} from '#search-structured-model';
 import type { OutboxWorkerSubscription } from '../outbox/definition.ts';
 import type { TenantThemeDefaults } from '../themes/contract.ts';
 import { defineAccessTables } from './access-schema.ts';

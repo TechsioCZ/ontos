@@ -150,6 +150,10 @@
       "workerd": "./src/db/database-runtime.workerd.ts",
       "default": "./src/db/database-runtime.node.ts"
     },
+    "#search-structured-model": {
+      "workerd": "./src/search/structured/model.ts",
+      "default": "./src/search/structured/model.ts"
+    },
     "#unit-service-fetch": {
       "workerd": "./src/http/unit-service-fetch.workerd.ts",
       "node": "./src/http/unit-service-fetch.node.ts"
