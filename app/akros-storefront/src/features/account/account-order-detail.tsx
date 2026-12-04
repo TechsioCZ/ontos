@@ -8,21 +8,22 @@ import { ReorderAction } from "./reorder-action";
 import { formatQuantity } from "@/features/cart/cart-state";
 import { formatPrice } from "@/lib/format";
 import { useDictionary, useMarket } from "@/ontos/market-context";
-import { orderMoney, type CustomerOrder } from "@/ontos/order-model";
+import { orderMoney } from "@/ontos/order-model";
+import type { CustomerOrder } from "@/ontos/order-model";
 
 const lineKey = (line: CustomerOrder["lines"][number]) =>
   `${line.productId}:${line.variantId ?? ""}`;
-const lineName = (line: CustomerOrder["lines"][number]) =>
-  `${line.productName}${line.variantName ? ` – ${line.variantName}` : ""}`;
+const lineName = ({ productName, variantName }: CustomerOrder["lines"][number]) =>
+  (variantName ?? "") === "" ? productName : `${productName} – ${variantName}`;
 
-export function AccountOrderDetail({
+export const AccountOrderDetail = ({
   order,
   repeatable = true,
 }: {
   order: CustomerOrder;
   /** „Objednat znovu“ in the account; the order confirmation right after checkout hides it. */
   repeatable?: boolean;
-}) {
+}) => {
   const cs = useDictionary();
   const text = cs.account.orderDetail;
   const locale = useMarket()?.formatLocale ?? "cs-CZ";
@@ -34,33 +35,33 @@ export function AccountOrderDetail({
   return (
     <>
       <AccountHeading
-        title={text.title(order.number)}
         description={text.created(new Date(order.createdAt).toLocaleDateString(locale), status)}
+        title={text.title(order.number)}
       >
         {repeatable && (
           <ReorderAction
+            lineCount={order.lines.length}
             orderId={order.id}
             orderNumber={order.number}
-            lineCount={order.lines.length}
           />
         )}
         <LinkButton
-          as={StoreLink}
-          href="/historie-objednavek"
-          data-account-action
-          size="sm"
           appearance="outline"
+          as={StoreLink}
+          data-account-action
+          href="/historie-objednavek"
           severity="secondary"
+          size="sm"
         >
           {text.back}
         </LinkButton>
         <LinkButton
-          as={StoreLink}
-          href={`/sledovani-zasilky?order=${encodeURIComponent(order.id)}`}
-          data-account-action
-          size="sm"
           appearance="outline"
+          as={StoreLink}
+          data-account-action
+          href={`/sledovani-zasilky?order=${encodeURIComponent(order.id)}`}
           severity="secondary"
+          size="sm"
         >
           {order.status === "SHIPPED" ? text.trackShipment : text.orderState}
         </LinkButton>
@@ -72,7 +73,7 @@ export function AccountOrderDetail({
               {order.contact.name}
               <br />
               {order.contact.email}
-              {order.contact.phone && (
+              {(order.contact.phone ?? "") !== "" && (
                 <>
                   <br />
                   {order.contact.phone}
@@ -85,7 +86,7 @@ export function AccountOrderDetail({
               {address.street}
               <br />
               {address.postalCode} {address.city}
-              {address.country && (
+              {(address.country ?? "") !== "" && (
                 <>
                   <br />
                   {address.country}
@@ -126,13 +127,13 @@ export function AccountOrderDetail({
       </div>
       <section aria-labelledby="account-order-lines">
         <h2
-          id="account-order-lines"
           className="mb-(--dimension-24) text-(length:--sf-account-section-size) font-bold leading-(--sf-account-heading-leading)"
+          id="account-order-lines"
         >
           {text.lines}
         </h2>
-        <div data-account-table className="hidden xl:block">
-          <Table size="sm" appearance="line">
+        <div className="hidden xl:block" data-account-table>
+          <Table appearance="line" size="sm">
             <Table.Header>
               <Table.Row>
                 <Table.ColumnHeader>{text.product}</Table.ColumnHeader>
@@ -150,13 +151,13 @@ export function AccountOrderDetail({
                       {text.code(line.sku)}
                     </p>
                   </Table.Cell>
-                  <Table.Cell numeric className="whitespace-nowrap tabular-nums">
+                  <Table.Cell className="whitespace-nowrap tabular-nums" numeric>
                     {formatQuantity(line.quantity)}
                   </Table.Cell>
-                  <Table.Cell numeric className="whitespace-nowrap tabular-nums">
+                  <Table.Cell className="whitespace-nowrap tabular-nums" numeric>
                     {formatPrice(line.unitPriceMinor, money)}
                   </Table.Cell>
-                  <Table.Cell numeric className="whitespace-nowrap font-bold tabular-nums">
+                  <Table.Cell className="whitespace-nowrap font-bold tabular-nums" numeric>
                     {lineTotal(line)}
                   </Table.Cell>
                 </Table.Row>
@@ -167,8 +168,8 @@ export function AccountOrderDetail({
         <ul className="grid gap-(--dimension-24) xl:hidden">
           {order.lines.map((line) => (
             <li
-              key={lineKey(line)}
               className="min-w-0 wrap-anywhere rounded-(--dimension-8) bg-(--sf-account-surface) p-(--dimension-24) max-sm:p-(--dimension-16)"
+              key={lineKey(line)}
             >
               <h3 className="font-bold">{lineName(line)}</h3>
               <p className="mt-(--dimension-8) text-(length:--dimension-16) text-(--sf-account-muted)">
@@ -194,4 +195,4 @@ export function AccountOrderDetail({
       </section>
     </>
   );
-}
+};
