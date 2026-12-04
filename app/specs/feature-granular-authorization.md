@@ -106,7 +106,7 @@ Use these files to implement the feature:
 - #173 (protected-entrypoint authorization; its inventory, classifications and report-only rollout mechanism are in the code, while production enforcement still waits on the #369 approval gate) — the feature that owns the same protected-entrypoint inventory script (`scripts/check-module-entrypoint-boundaries.mts`) and an earlier report-only compatibility period. The v2 catalog extends both rather than designing them a second time.
 - `../docs/contexts/ontos/CONTEXT.md` — Capability, Access declaration, Risk tier, Role, Role revision, Assignment, Delegation, Access change, Adoption, Legacy-default Role, Mandate, Principal and agent, Agent connection and Scope fence.
 - `docs/architecture/AUTHORIZATION.md` — rules for module authors and Core.
-- `docs/architecture/ACTIONS.md`, `docs/architecture/MODULE_ENTRYPOINTS.md` — the Action lifecycle and entrypoint classification that the new decision plugs into.
+- `packages/core-runtime/src/actions/`, `docs/architecture/MODULE_ENTRYPOINTS.md` — the Action lifecycle and entrypoint classification that the new decision plugs into.
 - `packages/core-runtime/src/authorization/entrypoint-classification.ts` — existing closed `authorization` classification; it decides which entrypoints may carry a declaration.
 - `packages/core-runtime/src/actions/definition.ts`, `packages/core-runtime/src/reads/definition.ts` — Action and governed read descriptors that carry `accessDeclaration`.
 - `packages/core-runtime/src/permissions/schema.ts`, `packages/core-runtime/spicedb/bootstrap.yaml` — SpiceDB schema; v2 definitions are additive next to the legacy ones.

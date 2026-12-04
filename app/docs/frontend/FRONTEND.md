@@ -4,8 +4,6 @@ Follow these rules for user-facing frontend work with Modern.js, React 19, TypeS
 
 Also follow:
 
-- [MicroVertical Architecture](../architecture/MICROVERTICALS.md) for vertical deployment seams and the virtual horizontal BFF seam;
-- [Effect Error and HTTP Contracts](../architecture/ERRORS.md) for BFF client and error behavior.
 - [Module Entrypoints and Tenant State](../architecture/MODULE_ENTRYPOINTS.md) for lazy route/component loads, request batching, and explicit unavailable/forbidden UI states.
 
 Do not introduce React Server Components unless the developer explicitly requests them.

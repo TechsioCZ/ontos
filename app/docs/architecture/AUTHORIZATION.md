@@ -4,7 +4,7 @@ Implementation rules for the granular authorization model accepted in [ADR-0030]
 
 ## The one gate
 
-Every protected entrypoint calls the Core enforcement seam (`packages/core-runtime/src/access/enforcement/`). `AccessDecisionService` in `access/enforcement/contract.ts` is the only authorization surface; its refusal codes, inputs and outcomes are defined there and mapped to HTTP as in [Effect Error and HTTP Contracts](./ERRORS.md).
+Every protected entrypoint calls the Core enforcement seam (`packages/core-runtime/src/access/enforcement/`). `AccessDecisionService` in `access/enforcement/contract.ts` is the only authorization surface; its refusal codes, inputs and outcomes are defined there.
 
 The gate fails closed. A missing or invalid caveat context, and a caveat that leaves the permissionship indeterminate, is `DENIED` and logged as a defect, because retrying cannot repair it.
 

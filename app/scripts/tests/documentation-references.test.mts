@@ -37,9 +37,7 @@ const readTracked = (file: string) => readFileSync(path.join(repositoryRoot, fil
 
 /** Documents whose commands an operator or developer runs by hand from `app/` or from a workspace package. */
 const isCommandDocument = (file: string) =>
-  ['app/README.md', 'app/DEVELOPMENT.md'].includes(file) ||
-  file.startsWith('app/docs/') ||
-  file.startsWith('docs/runbooks/');
+  file === 'app/README.md' || file.startsWith('app/docs/') || file.startsWith('docs/runbooks/');
 
 /** pnpm's own commands; any other first word after `pnpm` (and its options) is a package script. */
 const PNPM_BUILTINS = new Set([
@@ -220,9 +218,9 @@ it('parses angle-bracketed and parenthesized link destinations and ignores fragm
     brokenLinks(
       'app/docs/guide.md',
       [
-        '[ok](../README.md#setup) [anchor](#local) [web](https://example.com/x)',
+        '[ok](../package.json#scripts) [anchor](#local) [web](https://example.com/x)',
         '[spaced](<missing file.md>) [nested](missing_(draft).md) [frag](absent.md#section)',
-        '[ref]: <../DEVELOPMENT.md> "title"',
+        '[ref]: <../pnpm-workspace.yaml> "title"',
         '`[code](not-a-link.md)`',
       ].join('\n'),
     ),

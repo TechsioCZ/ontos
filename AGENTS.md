@@ -1,10 +1,9 @@
 # Agent instructions
 
-- The application root is `app/`. Run pnpm there through `mise exec -- pnpm`. Before changing it, read
-  [the application guide](app/README.md) and only the documents its routing table selects; for
-  product meaning use [`docs/README.md`](docs/README.md).
-- Outside `app/`, change root documentation, `.agents/skills/` or `.github/workflows/` only when the
-  task concerns them.
+- The application root is `app/`. Run pnpm there through `mise exec -- pnpm`.
+- Product meaning, accepted decisions and operator procedures are indexed in
+  [`docs/README.md`](docs/README.md); open them when a task needs them. Outside `app/`, change root
+  documentation or `.github/workflows/` only when the task concerns them.
 - Never read an `.env` file.
 - Never bypass Git hooks with `--no-verify`, `LEFTHOOK=0` or a `core.hooksPath` override; fix the
   failing check.

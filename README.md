@@ -6,4 +6,4 @@ into purpose-specific Application Compositions.
 
 - [Documentation map](docs/README.md) — authority, reading routes, decisions, and diagrams.
 - [Context map](CONTEXT-MAP.md) — focused product contexts by trigger.
-- [Application guide](app/README.md) — setup, generators, coding rules, and validation.
+- [Application guide](app/README.md) — local setup.

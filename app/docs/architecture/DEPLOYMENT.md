@@ -91,6 +91,14 @@ Never share a migration journal between owners. Never execute deployment migrati
 
 Destructive contraction is a later release after all old readers and writers are gone. Ordinary rollback leaves additive schema changes in place.
 
+### Bumping the Drizzle cohort
+
+1. Bump `drizzle-orm` and `drizzle-kit` together in every owner manifest, plus the Better Auth cohort when its Drizzle peer range moves; run `mise exec -- pnpm install --no-frozen-lockfile`.
+2. Run `pnpm db:generate` and `pnpm db:check`; both must report no changes for unchanged schemas. A generated folder for an unchanged owner is a converter or reader regression, not a schema change, and must not be applied or committed. When Kit emits false check-constraint or index rebuilds, normalize the latest snapshots by stripping only each entity's own `"<schema>"."<table>".` qualifier from index `where` predicates, check `value` expressions and expression index columns. Leave RLS policy predicates qualified; stripping them reintroduces a false `ALTER POLICY` migration.
+3. On an isolated disposable PostgreSQL cluster (login and password changes are cluster-wide), create a copy of a migrated database (`create database <name> template ontos`). Point `DATABASE_ADMIN_URL` and every runtime identity URL at it (configuration rejects a runtime URL that targets another database); point the optional `COMMERCE_PORTAL_AUTH_DATABASE_*` pair at a disposable realm or leave it unset, because its runner migrates whatever that pair targets. Verify the effective targets, then run `pnpm db:migrate` twice followed by `pnpm db:verify`. Row counts per owner must not change and the second run must be a no-op.
+4. Run `pnpm db:migrate` and `pnpm db:verify` against an empty database.
+5. Run `pnpm db:test` and the full gate.
+
 ### Database identities
 
 Party Registry and the Shell gateway-grant registrar use dedicated PostgreSQL logins instead of `ontos_runtime`; design and rollback are in [Database trust boundaries](./DATABASE_TRUST_BOUNDARIES.md#operations). Their passwords are `migrator` service secrets referenced as `${migrator_<KEY>}`, never project variables, because every service inherits project variables. `zerops.yaml` is shared with production; production stays blocked until the same `migrator` secrets exist there.
@@ -271,6 +279,10 @@ Before first authority publication, the first active-to-draining fence, a recove
 Set `ONTOS_LEGACY_COMPLETION_EVIDENCE_DIRECTORY` to an absolute private mode-0700 directory and keep its sanitized evidence, including failed attempts, outside the logs. A retained observation never authorizes a later attempt. Unmarked legacy obligations remain unresolved; the gateway never adopts work, marks delivery done, or treats a fresh environment as evidence about another environment.
 
 If an owner connection fails after Core has committed a transition, the transition stands: retain the exact failure and inspect native authority before recovery.
+
+## Symmy route enrollment
+
+The Symmy route enrollment runs with `DATABASE_ADMIN_URL` (`pnpm --filter @app/symmy-integration ops:route-enrollment dry-run|apply|verify --request <route.json>`). It inserts, replaces, deactivates or verifies exactly one `symmy_integration.job_routes` row at the change token the operator read, and appends who, why and the before/after revision to the append-only `symmy_integration.route_enrollment_records`. It grants no binding and calls no owner.
 
 ## Dead Outbox deliveries during a composition drain
 

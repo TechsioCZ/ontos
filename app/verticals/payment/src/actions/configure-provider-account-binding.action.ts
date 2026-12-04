@@ -26,7 +26,7 @@ const domainEvents = {} as const;
 const PAYMENT_MODULE_KEY = 'payment.core';
 
 /**
- * Data Access evidence of the Provider Account Binding read an Action decided on (ACTIONS.md): the closed
+ * Data Access evidence of the Provider Account Binding read an Action decided on: the closed
  * query name, the binding id it was keyed on and the result count; never a ref, an identity or a secret.
  */
 export const recordProviderAccountBindingLookup = (

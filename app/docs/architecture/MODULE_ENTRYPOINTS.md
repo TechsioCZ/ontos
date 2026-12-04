@@ -1,6 +1,6 @@
 # Module Entrypoints and Tenant State
 
-Entrypoint `tenant`/`system` scope is independent from the descriptor's required/optional/forbidden legal-entity scope. Both must be explicit. Missing, malformed, denied, or indeterminate operation context fails closed before private implementation resolution as defined by [Governed Data Access and Operation Scope](./DATA_ACCESS.md).
+Entrypoint `tenant`/`system` scope is independent from the descriptor's required/optional/forbidden legal-entity scope. Both must be explicit. Missing, malformed, denied, or indeterminate operation context fails closed before private implementation resolution.
 
 This document defines the Core-owned invariant for loading or dispatching OntOS Business Module entrypoints. The gate is separate from authentication, the access decision gate, and business Policy; passing module state never grants another kind of access.
 
@@ -14,7 +14,7 @@ Descriptors and private implementations are different surfaces. Private handlers
 
 The state/access matrix is `allowedAccessByState` in `packages/core-runtime/src/modules/module-state-gate.ts`; runtime adapters call it instead of keeping local state lists. `historical_read` is explicit and never a fallback from a denied normal read. Normal Shell navigation includes installed, authorized `active`, `read_only`, and `deprecated` modules. The latter two remain readable and visibly non-writable. Definite permission denial omits normal navigation; authorization uncertainty preserves an otherwise eligible item as disabled.
 
-Missing state is a definite denial. An unavailable database read, malformed persisted state, undeclared snapshot key, absent trusted tenant context, or other indeterminate check is a sanitized typed unavailable failure. Core is transport-neutral; HTTP mapping is in [Errors](./ERRORS.md).
+Missing state is a definite denial. An unavailable database read, malformed persisted state, undeclared snapshot key, absent trusted tenant context, or other indeterminate check is a sanitized typed unavailable failure. Core is transport-neutral.
 
 ## Request snapshots
 

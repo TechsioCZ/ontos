@@ -10,7 +10,7 @@ An upload needs two capabilities, `core.media.asset.upload` to reserve and `core
 
 The origin a caller states (`user`, `system`, `integration`, `import`) is recorded provenance and grants nothing. It is cross-checked against the carrier, consistency only (BR-06 of #1430): a person or agent may state only `user`, a workload principal only `system`, `integration` or `import`. `system`, `integration` and `import` are not told apart: no principal kind identifies `import` and a `service` principal has no origin of its own. No origin gains or loses a permission.
 
-`HEAD .../content` stats the stored object and reads no provider byte, so it answers `503` for a missing object, another size or an unavailable store even where `GET` would read the whole object and prove corruption with `422`. Status meanings are in [Effect Error and HTTP Contracts](ERRORS.md).
+`HEAD .../content` stats the stored object and reads no provider byte, so it answers `503` for a missing object, another size or an unavailable store even where `GET` would read the whole object and prove corruption with `422`.
 
 The confirm route is the recovery step for a client that sent its bytes and never learned the outcome. Only the principal that reserved the asset can cause a read-back of the stored object (anyone else gets the answer of an absent asset). Its key identifies one attempt: an attempt that ended uncertain (`503`) is retried under a new key, as the byte edge does for its own confirm.
 
