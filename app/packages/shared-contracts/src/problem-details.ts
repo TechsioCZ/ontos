@@ -8,8 +8,9 @@ import { Match, Predicate, Schema, SchemaAST } from 'effect';
  * of failure, not what repeating the request will do; a contract that answers that says so in its
  * own body fields, such as `retryable` or `retryCommand`. 409: the request conflicts with current
  * state, a concurrent write or an earlier invocation. 422: the request is well-formed but a rule
- * refuses it. 401: the caller is not authenticated. 403: the caller is refused. 503: a dependency
- * or decision is unavailable, or a commit's outcome is unknown. 500: an internal failure.
+ * refuses it. 401: authentication or step-up was not accepted for this request. 403: the caller is
+ * refused. 503: a dependency or decision is unavailable, or a commit's outcome is unknown. 500: an
+ * internal failure.
  */
 export type ProblemDetailsStatus = 400 | 401 | 403 | 404 | 405 | 409 | 411 | 422 | 428 | 429 | 500 | 503 | 504;
 

@@ -237,6 +237,41 @@ const tableRowCounts = Effect.fn('ScopedOwnerMigrations.tableRowCounts')(functio
   );
 });
 
+// Tables, columns, indexes and constraints as PostgreSQL prints them, without privileges: a re-issued grant may
+// reorder a privilege list, but a migrate run that replays nothing leaves every one of these as it was.
+const catalogObjects = Effect.fn('ScopedOwnerMigrations.catalogObjects')(function* catalogObjects(
+  client: PgClient.PgClient,
+) {
+  return yield* client.unsafe<{ readonly definition: string; readonly kind: string; readonly name: string }>(
+    `select 'relation' as kind, format('%I.%I', namespace.nspname, relation.relname) as name,
+            relation.relkind::text as definition
+       from pg_catalog.pg_class as relation
+       join pg_catalog.pg_namespace as namespace on namespace.oid = relation.relnamespace
+      where namespace.nspname <> 'information_schema' and namespace.nspname !~ '^pg_'
+     union all
+     select 'column', format('%I.%I.%I', namespace.nspname, relation.relname, attribute.attname),
+            pg_catalog.format_type(attribute.atttypid, attribute.atttypmod)
+              || case when attribute.attnotnull then ' not null' else '' end
+       from pg_catalog.pg_attribute as attribute
+       join pg_catalog.pg_class as relation on relation.oid = attribute.attrelid
+       join pg_catalog.pg_namespace as namespace on namespace.oid = relation.relnamespace
+      where attribute.attnum > 0 and not attribute.attisdropped and relation.relkind in ('r', 'p')
+        and namespace.nspname <> 'information_schema' and namespace.nspname !~ '^pg_'
+     union all
+     select 'index', format('%I.%I', indexes.schemaname, indexes.indexname), indexes.indexdef
+       from pg_catalog.pg_indexes as indexes
+      where indexes.schemaname <> 'information_schema' and indexes.schemaname !~ '^pg_'
+     union all
+     select 'constraint', format('%I.%I.%I', namespace.nspname, relation.relname, definition.conname),
+            pg_catalog.pg_get_constraintdef(definition.oid)
+       from pg_catalog.pg_constraint as definition
+       join pg_catalog.pg_class as relation on relation.oid = definition.conrelid
+       join pg_catalog.pg_namespace as namespace on namespace.oid = relation.relnamespace
+      where namespace.nspname <> 'information_schema' and namespace.nspname !~ '^pg_'
+      order by 1, 2, 3`,
+  );
+});
+
 const fixture = Effect.fn('ScopedOwnerMigrations.ownedDatabase')(function* ownedDatabase(
   // The migrated database this CI lane was restored from (`scripts/ci/restore-integration-workers.sh`).
   copyOfMigrated: boolean,
@@ -486,6 +521,7 @@ it.live(
             pendingMigrations,
             schemasPresent: before.schemasPresent,
           })),
+          objects: yield* catalogObjects(native.client),
           plan,
           rows: yield* tableRowCounts(native.client),
         };
@@ -494,12 +530,17 @@ it.live(
       expect(before.rows.length).toBeGreaterThan(0);
       expect(before.journals.map(({ ownerId }) => ownerId)).toContain('commerce-customer-context-portal-auth');
       expect(before.journals.every(({ pendingMigrations }) => pendingMigrations.length === 0)).toBe(true);
-      // The first run replays no owner migration and changes no row. It does re-issue the bootstrap grants, and
+      // The first run replays no owner migration and changes no row, table, column, index or constraint. It does
+      // re-issue the bootstrap grants, and
       // this lane's copy was restored from a dump, so the order of its privileges, which the fingerprint reads,
       // may change once.
       yield* workspaceScript('db:migrate', env);
       const first = yield* observe;
-      expect({ journals: first.journals, rows: first.rows }).toEqual({ journals: before.journals, rows: before.rows });
+      expect({ journals: first.journals, objects: first.objects, rows: first.rows }).toEqual({
+        journals: before.journals,
+        objects: before.objects,
+        rows: before.rows,
+      });
       // The second run is a no-op: the whole plan, fingerprint included, is what the first run left.
       yield* workspaceScript('db:migrate', env);
       expect(yield* observe).toEqual(first);

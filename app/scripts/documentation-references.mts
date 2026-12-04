@@ -173,7 +173,7 @@ const PNPM_VALUE_OPTIONS = new Set([...PNPM_FILTER_OPTIONS, '--dir', '--workspac
 const SCRIPT_NAME = /^[a-z][\w:.-]*$/u;
 const PNPM_INVOCATION = /(?:^|[\s;&|(])pnpm\s+(?<rest>[^;&|)]*)/gu;
 const SCRIPT_PATH =
-  /(?:^|[\s"'(=`<>])(?:\.\/|app\/)?(?<path>scripts\/[\w./-]+\.(?:[cm]?[jt]s|[jt]sx|sh|json|sql))(?=$|[\s"'):;,`<>|&])/gu;
+  /(?:^|[\s"'(=`<>|&;])(?:\.\/|app\/)?(?<path>scripts\/[\w./-]+\.(?:[cm]?[jt]s|[jt]sx|sh|json|sql))(?=$|[\s"'):;,`<>|&])/gu;
 
 const unquoted = (word: string) => word.replace(/^(?<quote>["'])(?<value>.*)\k<quote>$/u, '$<value>');
 
@@ -224,12 +224,12 @@ const selectedPackage = (name: string, scripts: WorkspaceScripts): string | unde
   return scoped.length === 1 ? scoped[0] : undefined;
 };
 
-/** Every package reachable from `start` along `edges`, without `start` itself. */
+/** Every package reachable from `start` along `edges`; `start` itself only when a dependency cycle leads back to it. */
 const reachable = (start: string, edges: (name: string) => readonly string[]): readonly string[] => {
   const seen = new Set<string>();
   const pending = [...edges(start)];
   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
-    if (next !== start && !seen.has(next)) {
+    if (!seen.has(next)) {
       seen.add(next);
       pending.push(...edges(next));
     }

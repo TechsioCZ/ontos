@@ -91,12 +91,15 @@ it('parses angle-bracketed and parenthesized link destinations and ignores fragm
   ]);
 });
 
+const WORKSPACE = 'workspace:*';
 const filterScripts = workspaceScripts([
   { scripts: { 'db:migrate': 'x' } },
-  { dependencies: { '@app/contracts': 'workspace:*', effect: '4.0.0' }, name: '@app/x', scripts: { 'ops:route': 'x' } },
+  { dependencies: { '@app/contracts': WORKSPACE, effect: '4.0.0' }, name: '@app/x', scripts: { 'ops:route': 'x' } },
   { name: '@app/y', scripts: { 'db:migrate': 'x' } },
   { name: '@other/y', scripts: {} },
   { name: '@app/contracts', scripts: { typecheck: 'x' } },
+  { devDependencies: { '@app/loop-b': WORKSPACE }, name: '@app/loop-a', scripts: { 'only:a': 'x' } },
+  { dependencies: { '@app/loop-a': WORKSPACE }, name: '@app/loop-b', scripts: {} },
 ]);
 const RUNBOOK = 'docs/runbooks/x.md';
 const WRONG_PACKAGE = 'docs/runbooks/x.md -> pnpm --filter @app/x db:migrate';
@@ -157,6 +160,8 @@ it('widens a dependency selector along the workspace graph only, with or without
         '`pnpm --filter ...@app/contracts ops:route` `pnpm --filter ...^@app/contracts typecheck`',
         // A package with no workspace dependency selects only itself, whatever another package declares.
         '`pnpm --filter @app/contracts... db:migrate` `pnpm --filter "@app/*" db:migrate`',
+        // A dependency cycle leads back to the named package, so even the selectors that exclude it select it.
+        '`pnpm --filter @app/loop-a^... only:a` `pnpm --filter ...^@app/loop-a only:a`',
       ].join('\n'),
       filterScripts,
       isPresentScript,
@@ -197,7 +202,8 @@ it('reads SQL scripts and redirections, and does not take a directory for a scri
     operationalFailures(
       'app/scripts/ci/export.sh',
       'psql <scripts/ci/acl.sql >scripts/ci/out.json\nnode scripts/directory.mts\nnode scripts/present.mts\n' +
-        'psql <scripts/ci/gone.sql>/dev/null; sh scripts/ci/piped.sh|tee log; node scripts/ci/chained.mts&&true\n',
+        'psql <scripts/ci/gone.sql>/dev/null; sh scripts/ci/piped.sh|tee log; node scripts/ci/chained.mts&&true\n' +
+        'true|scripts/ci/after-pipe.sh;scripts/ci/after-semicolon.sh&&scripts/ci/after-and.sh\n',
     ),
   ).toEqual([
     'app/scripts/ci/export.sh -> scripts/ci/acl.sql',
@@ -206,5 +212,8 @@ it('reads SQL scripts and redirections, and does not take a directory for a scri
     'app/scripts/ci/export.sh -> scripts/ci/gone.sql',
     'app/scripts/ci/export.sh -> scripts/ci/piped.sh',
     'app/scripts/ci/export.sh -> scripts/ci/chained.mts',
+    'app/scripts/ci/export.sh -> scripts/ci/after-pipe.sh',
+    'app/scripts/ci/export.sh -> scripts/ci/after-semicolon.sh',
+    'app/scripts/ci/export.sh -> scripts/ci/after-and.sh',
   ]);
 });
