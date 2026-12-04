@@ -86,7 +86,7 @@ export const ownerIssueText = (
   const messages = t.server.cart;
   const { label: lineLabel, minimumQuantity, packageQuantity, unit = "" } = line ?? { label: "" };
   const label = lineLabel === "" ? messages.fallbackItem : lineLabel;
-  switch (issue.code) {
+  switch (issue.code ?? "") {
     case "NOT_FOUND":
     case "NOT_AVAILABLE":
     case "NOT_OFFERED_IN_MARKET": {
@@ -121,10 +121,6 @@ export const ownerIssueText = (
     }
     case "MARKET_UNAVAILABLE": {
       return messages.marketUnavailable;
-    }
-
-    case undefined: {
-      throw new Error("Not implemented yet: undefined case");
     }
     default: {
       return messages.ownerRejected(label);
