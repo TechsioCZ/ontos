@@ -130,8 +130,10 @@ Rollback is in place and forward-only. It is one rollback release applied to the
    then may this step retire pilot-specific objects and grants and run
    `GRANT TEMPORARY ON DATABASE <db> TO PUBLIC;`. Preserve schema `trust` and everything another
    owner still uses. Do not work from a list: before retiring any `trust` object, search every
-   owner's migrations (function and trigger bodies included) and `packages/core-runtime/src` for
-   it, and keep whatever a retained routine itself reads. Neither a policy count nor `pg_depend`
+   owner's migrations (function and trigger bodies included), every application caller under
+   `apps/`, `packages/` and `verticals/` (the Shell calls `trust` routines in direct SQL), and the
+   role bootstrap's `EXECUTE` and schema `USAGE` grants for it, and keep whatever a retained
+   routine itself reads. Neither a policy count nor `pg_depend`
    detects these. Today that is at least mandate execution (`trust.lock_access_scope_fence`),
    registered-workload authorization, the source-execution fence, gate and source-effect routines
    that Core, Assortment and Symmy Integration call, and `trust.scope_mac` with the

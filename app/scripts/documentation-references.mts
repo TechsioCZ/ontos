@@ -9,25 +9,53 @@ import { workspacePackageDirectories } from './ci-impact.mts';
  */
 
 /** A workspace manifest as far as documented commands need it. */
+type ManifestDependencies = Readonly<Record<string, string>>;
+
 export interface DocumentedManifest {
+  readonly dependencies?: ManifestDependencies;
+  readonly devDependencies?: ManifestDependencies;
   readonly name?: string;
+  readonly optionalDependencies?: ManifestDependencies;
+  readonly peerDependencies?: ManifestDependencies;
   readonly scripts?: Readonly<Record<string, string>>;
 }
 
-/** Scripts a documented `pnpm <script>` may name: any workspace package's, or one package's behind `--filter`. */
+/**
+ * Scripts a documented `pnpm <script>` may name: any workspace package's, or behind `--filter` those of the packages
+ * the filter selects, which a dependency selector widens along the workspace dependency graph.
+ */
 export interface WorkspaceScripts {
   readonly any: ReadonlySet<string>;
   readonly byPackage: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly dependencies: ReadonlyMap<string, ReadonlySet<string>>;
 }
 
-export const workspaceScripts = (manifests: readonly DocumentedManifest[]): WorkspaceScripts => ({
-  any: new Set(manifests.flatMap((manifest) => Object.keys(manifest.scripts ?? {}))),
-  byPackage: new Map(
-    manifests.flatMap((manifest) =>
-      manifest.name === undefined ? [] : [[manifest.name, new Set(Object.keys(manifest.scripts ?? {}))] as const],
+export const workspaceScripts = (manifests: readonly DocumentedManifest[]): WorkspaceScripts => {
+  const named = manifests.flatMap((manifest) =>
+    manifest.name === undefined ? [] : [{ ...manifest, name: manifest.name }],
+  );
+  const names = new Set(named.map(({ name }) => name));
+  return {
+    any: new Set(manifests.flatMap((manifest) => Object.keys(manifest.scripts ?? {}))),
+    byPackage: new Map(named.map((manifest) => [manifest.name, new Set(Object.keys(manifest.scripts ?? {}))] as const)),
+    dependencies: new Map(
+      named.map(
+        (manifest) =>
+          [
+            manifest.name,
+            new Set(
+              [
+                manifest.dependencies,
+                manifest.devDependencies,
+                manifest.optionalDependencies,
+                manifest.peerDependencies,
+              ].flatMap((group) => Object.keys(group ?? {}).filter((dependency) => names.has(dependency))),
+            ),
+          ] as const,
+      ),
     ),
-  ),
-});
+  };
+};
 
 /** Whether a repository path is a tracked file or a directory holding one. */
 export const trackedPaths = (files: readonly string[]): ((repositoryPath: string) => boolean) => {
@@ -145,7 +173,7 @@ const PNPM_VALUE_OPTIONS = new Set([...PNPM_FILTER_OPTIONS, '--dir', '--workspac
 const SCRIPT_NAME = /^[a-z][\w:.-]*$/u;
 const PNPM_INVOCATION = /(?:^|[\s;&|(])pnpm\s+(?<rest>[^;&|)]*)/gu;
 const SCRIPT_PATH =
-  /(?:^|[\s"'(=`<>])(?:\.\/|app\/)?(?<path>scripts\/[\w./-]+\.(?:[cm]?[jt]s|[jt]sx|sh|json|sql))(?=$|[\s"'):;,`])/gu;
+  /(?:^|[\s"'(=`<>])(?:\.\/|app\/)?(?<path>scripts\/[\w./-]+\.(?:[cm]?[jt]s|[jt]sx|sh|json|sql))(?=$|[\s"'):;,`<>|&])/gu;
 
 const unquoted = (word: string) => word.replace(/^(?<quote>["'])(?<value>.*)\k<quote>$/u, '$<value>');
 
@@ -177,34 +205,77 @@ const pnpmScript = (rest: string): { readonly filters: readonly string[]; readon
     : undefined;
 };
 
-/** A literal package name: no glob, path, dependency (`...`, `^`), changed-since or exclusion syntax. */
+/** A literal package name: no glob, path, changed-since or exclusion syntax. */
 const PACKAGE_NAME = /^(?:@[\w-]+\/)?[\w-]+(?:\.[\w-]+)*$/u;
+/** pnpm's dependency selectors around a package name: `name...`, `name^...`, `...name` and `...^name`. */
+const DEPENDENCY_SELECTOR = /^(?<dependents>\.{3}\^?)?(?<name>[^.^].*?)(?<dependencies>\^?\.{3})?$/u;
 
 /**
- * The scripts of the one package a literal filter selects, as pnpm resolves it: the package of that name, else the only
- * scoped package of that unscoped name. Nothing when no package or several match.
+ * The one package a literal name selects, as pnpm resolves it: the package of that name, else the only scoped package
+ * of that unscoped name. Nothing when no package or several match.
  */
-const filteredPackageScripts = (filter: string, scripts: WorkspaceScripts): ReadonlySet<string> | undefined => {
-  const exact = scripts.byPackage.get(filter);
-  if (exact !== undefined || filter.startsWith('@')) {
-    return exact;
+const selectedPackage = (name: string, scripts: WorkspaceScripts): string | undefined => {
+  if (scripts.byPackage.has(name) || name.startsWith('@')) {
+    return scripts.byPackage.has(name) ? name : undefined;
   }
-  const scoped = [...scripts.byPackage].filter(([name]) => name.startsWith('@') && name.endsWith(`/${filter}`));
-  return scoped.length === 1 ? scoped[0]?.[1] : undefined;
+  const scoped = [...scripts.byPackage.keys()].filter(
+    (candidate) => candidate.startsWith('@') && candidate.endsWith(`/${name}`),
+  );
+  return scoped.length === 1 ? scoped[0] : undefined;
+};
+
+/** Every package reachable from `start` along `edges`, without `start` itself. */
+const reachable = (start: string, edges: (name: string) => readonly string[]): readonly string[] => {
+  const seen = new Set<string>();
+  const pending = [...edges(start)];
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    if (next !== start && !seen.has(next)) {
+      seen.add(next);
+      pending.push(...edges(next));
+    }
+  }
+  return [...seen];
 };
 
 /**
- * Whether the packages an invocation runs in declare its script. Filters that each name one package are held to those
- * packages' scripts, so a misspelt package fails; a pattern, a path or dependency selector or no filter is held to any
- * workspace package's.
+ * The packages one filter selects, or `'any'` for a glob, path, changed-since or exclusion selector this check does
+ * not expand. A name that selects no package selects nothing, so a misspelt package fails.
+ */
+const selectedPackages = (filter: string, scripts: WorkspaceScripts): readonly string[] | 'any' => {
+  const { dependencies, dependents, name = '' } = DEPENDENCY_SELECTOR.exec(filter)?.groups ?? {};
+  if (!PACKAGE_NAME.test(name)) {
+    return 'any';
+  }
+  const selected = selectedPackage(name, scripts);
+  if (selected === undefined) {
+    return [];
+  }
+  const downstream = (dependency: string) =>
+    [...scripts.dependencies].flatMap(([dependent, needs]) => (needs.has(dependency) ? [dependent] : []));
+  return [
+    ...(dependencies?.startsWith('^') === true || dependents?.endsWith('^') === true ? [] : [selected]),
+    ...(dependencies === undefined ? [] : reachable(selected, (from) => [...(scripts.dependencies.get(from) ?? [])])),
+    ...(dependents === undefined ? [] : reachable(selected, downstream)),
+  ];
+};
+
+/**
+ * Whether the packages an invocation runs in declare its script. Filters that each select by package name are held to
+ * the packages they select, dependencies and dependents included; any other selector or no filter is held to any
+ * workspace package's scripts.
  */
 const declaresScript = (
   { filters, script }: { readonly filters: readonly string[]; readonly script: string },
   scripts: WorkspaceScripts,
-): boolean =>
-  filters.length > 0 && filters.every((filter) => PACKAGE_NAME.test(filter))
-    ? filters.some((filter) => filteredPackageScripts(filter, scripts)?.has(script) === true)
-    : scripts.any.has(script);
+): boolean => {
+  const selections = filters.map((filter) => selectedPackages(filter, scripts));
+  return selections.length === 0 || selections.includes('any')
+    ? scripts.any.has(script)
+    : selections.some(
+        (selection) =>
+          selection !== 'any' && selection.some((name) => scripts.byPackage.get(name)?.has(script) === true),
+      );
+};
 
 const FENCE = /^\s*(?:```|~~~)/u;
 
