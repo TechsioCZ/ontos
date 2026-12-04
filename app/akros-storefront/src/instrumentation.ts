@@ -1,6 +1,9 @@
+import { Effect, ManagedRuntime } from "effect";
+import type { FileSystem } from "effect/FileSystem";
 import { markLandingAnswered } from "./ontos/readiness.ts";
 
 let observing = false;
+let instrumentationRuntime: ManagedRuntime.ManagedRuntime<FileSystem, never> | undefined;
 
 // Shared owner reads are served stale for at most 10 minutes (shared-read.ts). One request to the landing page every
 // few minutes keeps the market directory, the category tree and the featured products inside that window, so the first
@@ -9,7 +12,7 @@ let observing = false;
 // was answered (src/app/api/ontos/ready/route.ts).
 const WARM_EVERY_MS = 4 * 60_000;
 let warming = false;
-const warmLanding = () => {
+const warmLanding = (runtime: ManagedRuntime.ManagedRuntime<FileSystem, never>) => {
   if (warming) {
     return;
   }
@@ -30,14 +33,14 @@ const warmLanding = () => {
         return false;
       }
       const search = await fetch(`${origin}/api/ontos/search`, {
-        method: "POST",
+        body: JSON.stringify({ q: "vrut" }),
         cache: "no-store",
         headers: {
-          "user-agent": agent,
           "content-type": "application/json",
+          "user-agent": agent,
           "x-akros-market-locale": "cs",
         },
-        body: JSON.stringify({ q: "vrut" }),
+        method: "POST",
         signal: AbortSignal.timeout(30_000),
       });
       await search.arrayBuffer();
@@ -51,27 +54,33 @@ const warmLanding = () => {
     if ((await visit()) || attempt >= 24) {
       return;
     }
-    setTimeout(() => void first(attempt + 1), 5_000).unref();
+    setTimeout(() => {
+      runtime.runFork(Effect.promise(async () => await first(attempt + 1)));
+    }, 5000).unref();
   };
-  setTimeout(() => void first(0), 2_000).unref();
-  setInterval(() => void visit(), WARM_EVERY_MS).unref();
+  setTimeout(() => {
+    runtime.runFork(Effect.promise(async () => await first(0)));
+  }, 2000).unref();
+  setInterval(() => {
+    runtime.runFork(Effect.promise(visit));
+  }, WARM_EVERY_MS).unref();
 };
 
 export const register = async () => {
   if (process.env.NEXT_RUNTIME === "nodejs") {
-    warmLanding();
-    const [Effect, NodeFileSystem, { startStorefrontObservability }, { observeShellConnections }] =
-      await Promise.all([
-        import("effect/Effect"),
-        import("@effect/platform-node/NodeFileSystem"),
-        import("@ontos/storefront-runtime/observability"),
-        import("./ontos/connection-diagnostics.ts"),
-      ]);
+    const { layer } = await import("@effect/platform-node/NodeFileSystem");
+    instrumentationRuntime ??= ManagedRuntime.make(layer);
+    const runtime = instrumentationRuntime;
+    warmLanding(runtime);
+    const [{ startStorefrontObservability }, { observeShellConnections }] = await Promise.all([
+      import("@ontos/storefront-runtime/observability"),
+      import("./ontos/connection-diagnostics.ts"),
+    ]);
     if (observing) {
       return;
     }
     observing = true;
-    Effect.runFork(
+    runtime.runFork(
       Effect.acquireUseRelease(
         Effect.sync(() => observeShellConnections(process.env.ONTOS_SHELL_URL)),
         () =>
@@ -81,7 +90,6 @@ export const register = async () => {
           ),
         (stop) => Effect.sync(stop),
       ).pipe(
-        Effect.provide(NodeFileSystem.layer),
         Effect.ensuring(
           Effect.sync(() => {
             observing = false;
