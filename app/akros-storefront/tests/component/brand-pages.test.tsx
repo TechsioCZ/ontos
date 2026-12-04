@@ -1,4 +1,6 @@
 import "next/dist/client/app-bootstrap";
+import { Schema } from "effect";
+import { constVoid } from "effect/Function";
 import type { ReactElement } from "react";
 import { cleanup, render } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,7 +15,8 @@ import { getBrand, toClientBrand } from "@/brand";
 import { BrandProvider } from "@/brand/brand-context";
 import { CartProvider } from "@/features/cart/cart-provider";
 import { MarketGatePage } from "@/ontos/market-pages";
-import { MarketProvider, type ClientMarket } from "@/ontos/market-context";
+import { MarketProvider } from "@/ontos/market-context";
+import type { ClientMarket } from "@/ontos/market-context";
 import { Unavailable } from "@/ontos/unavailable";
 import { dictionaryFor } from "@/i18n";
 import { SiteFooter } from "@/components/site-footer";
@@ -39,31 +42,31 @@ import GlobalError from "@/app/global-error";
 
 // Owner-supplied labels are language-neutral so the entire rendered page, including cards, is checked.
 const categories = [
-  { id: "din", parentId: null, slug: "din", name: "DIN", position: 1, hasChildren: true },
+  { hasChildren: true, id: "din", name: "DIN", parentId: null, position: 1, slug: "din" },
   {
-    id: "din-7997",
-    parentId: "din",
-    slug: "din-7997",
-    name: "DIN 7997",
-    position: 1,
     hasChildren: false,
+    id: "din-7997",
+    name: "DIN 7997",
+    parentId: "din",
+    position: 1,
+    slug: "din-7997",
   },
 ];
 const snapshot = {
-  catalog: { products: [], homepageFeaturedProductIds: [] },
+  catalog: { homepageFeaturedProductIds: [], products: [] },
   categories: { categories },
 };
 const featuredProduct = {
-  id: "m6",
-  slug: "m6",
-  name: "M6",
-  sku: "M6",
+  availability: "IN_STOCK",
   categoryId: "din-7997",
+  currentPriceMinor: 1000,
   featuredPosition: 1,
   grossPriceMinor: 1200,
-  currentPriceMinor: 1000,
+  id: "m6",
+  name: "M6",
+  sku: "M6",
+  slug: "m6",
   stockOnHand: 10,
-  availability: "IN_STOCK",
   unit: "mm",
 };
 
@@ -77,9 +80,24 @@ const period = { startsAt: "2020-01-01T00:00:00.000Z" };
 const gatewayContext = JSON.stringify({
   apiBaseUrl: "/shell-super-app-api/brand-pages",
   compositionRevision: "a".repeat(64),
-  token: "brand-pages-contract",
   expiresAt: 4_000_000_000_000,
+  token: "brand-pages-contract",
 });
+const parseGatewayAudience = Schema.decodeUnknownSync(Schema.Struct({ audience: Schema.String }));
+const parseMerchandiseRead = Schema.decodeUnknownSync(
+  Schema.Struct({
+    query: Schema.Struct({
+      view: Schema.Struct({
+        storefrontCatalog: Schema.optionalKey(
+          Schema.Struct({
+            featured: Schema.optionalKey(Schema.Boolean),
+            marketId: Schema.optionalKey(Schema.String),
+          }),
+        ),
+      }),
+    }),
+  }),
+);
 let network: Awaited<ReturnType<typeof serveHttp>>;
 
 beforeAll(async () => {
@@ -87,52 +105,54 @@ beforeAll(async () => {
     if (new URL(incoming.url).pathname !== "/shell-super-app-api/auth/api-key/gateway-read") {
       return Response.json({ error: "Unexpected endpoint" }, { status: 404 });
     }
-    const body = await incoming.json();
-    if (body.audience === "commerce-market-catalog") {
+    const body: unknown = await incoming.json();
+    const { audience } = parseGatewayAudience(body);
+    if (audience === "commerce-market-catalog") {
       return Response.json(
         {
-          markets: locales.map((locale) => ({
-            marketRef: { resourceId: marketId(locale) },
-            marketCode: `SHOP-${locale}`,
-            sellingLegalEntityRef: seller,
-            lifecycle: "ACTIVE",
-            supportedLocales: [locale],
-            effectivePeriod: period,
-          })),
           associations: locales.map((locale) => ({
-            marketRef: { resourceId: marketId(locale) },
-            storefrontRef: { appId: "akros-storefront", tenantId: "brand-pages" },
-            sellingLegalEntityRef: seller,
             channel: "B2C",
             effectivePeriod: period,
+            marketRef: { resourceId: marketId(locale) },
+            sellingLegalEntityRef: seller,
+            storefrontRef: { appId: "akros-storefront", tenantId: "brand-pages" },
+          })),
+          markets: locales.map((locale) => ({
+            effectivePeriod: period,
+            lifecycle: "ACTIVE",
+            marketCode: `SHOP-${locale}`,
+            marketRef: { resourceId: marketId(locale) },
+            sellingLegalEntityRef: seller,
+            supportedLocales: [locale],
           })),
         },
         { headers: { "x-ontos-gateway-context": gatewayContext } },
       );
     }
-    if (body.audience !== "merchandise") {
+    if (audience !== "merchandise") {
       return Response.json({ error: "Unexpected audience" }, { status: 400 });
     }
-    const locale =
-      locales.find((value) => marketId(value) === body.query.view.storefrontCatalog?.marketId) ??
-      "cs";
+    const { query } = parseMerchandiseRead(body);
+    const { storefrontCatalog } = query.view;
+    const locale = locales.find((value) => marketId(value) === storefrontCatalog?.marketId) ?? "cs";
     return Response.json(
       {
-        market: {
-          marketId: marketId(locale),
-          marketCode: `SHOP-${locale}`,
-          currency: locale === "cs" ? "CZK" : "EUR",
-          configured: true,
-        },
         categories,
-        products: body.query.view.storefrontCatalog?.featured
-          ? [{ ...featuredProduct, currency: locale === "cs" ? "CZK" : "EUR" }]
-          : [],
         checkout: {
-          shippingMethods: [{ id: "ppl", title: "PPL", priceMinor: 12_900 }],
-          paymentAvailable: false,
           carrierTrackingAvailable: false,
+          paymentAvailable: false,
+          shippingMethods: [{ id: "ppl", priceMinor: 12_900, title: "PPL" }],
         },
+        market: {
+          configured: true,
+          currency: locale === "cs" ? "CZK" : "EUR",
+          marketCode: `SHOP-${locale}`,
+          marketId: marketId(locale),
+        },
+        products:
+          storefrontCatalog?.featured === true
+            ? [{ ...featuredProduct, currency: locale === "cs" ? "CZK" : "EUR" }]
+            : [],
       },
       { headers: { "x-ontos-gateway-context": gatewayContext } },
     );
@@ -142,12 +162,12 @@ afterAll(async () => {
   await network.close();
 });
 
-async function inRequest<T>(operation: () => T): Promise<Awaited<T>> {
+const inRequest = async <T,>(operation: () => T): Promise<Awaited<T>> => {
   const context = nextRequest(`https://shop.test/${request.locale}`, {
     headers: {
       host: "shop.test",
-      "x-forwarded-proto": "https",
       "x-akros-market-locale": request.locale,
+      "x-forwarded-proto": "https",
     },
   });
   try {
@@ -155,16 +175,16 @@ async function inRequest<T>(operation: () => T): Promise<Awaited<T>> {
   } finally {
     await context.close();
   }
-}
+};
 const generateMetadata = () => inRequest(() => storefrontMetadata());
 
 const market = (locale: string): ClientMarket => ({
-  locale,
-  marketCode: "SHOP",
+  configured: true,
   currency: locale === "cs" ? "CZK" : "EUR",
   formatLocale: locale,
-  configured: true,
   live: [],
+  locale,
+  marketCode: "SHOP",
 });
 
 const html = (page: ReactElement, locale = "cs") => {
@@ -179,7 +199,7 @@ const html = (page: ReactElement, locale = "cs") => {
       </BrandProvider>
     </NextRouter>,
   );
-  return container.innerHTML;
+  return container.getHTML();
 };
 
 /** Editorial pages of the storefront (the ones translated per language). */
@@ -204,9 +224,9 @@ const pages: [string, () => Promise<ReactElement> | ReactElement][] = [
 ];
 
 /** Czech-only letters: a Slovak or English page never shows them (branch and address data excepted). */
-const czechOnlyLetters = /[ěřůĚŘŮ]/;
+const czechOnlyLetters = /[ěřůĚŘŮ]/u;
 const czechSnippets = (markup: string) =>
-  markup.match(new RegExp(`.{0,30}${czechOnlyLetters.source}.{0,20}`, "g")) ?? [];
+  markup.match(new RegExp(`.{0,30}${czechOnlyLetters.source}.{0,20}`, "gu")) ?? [];
 
 beforeEach(() => {
   request.locale = "cs";
@@ -238,25 +258,23 @@ describe("ŠroubShop brand (STOREFRONT_BRAND=sroubshop)", () => {
       );
       expect(markup).toContain("ŠroubShop");
       expect(markup).toContain("mailto:eshop@sroubarna.demo");
-      expect(markup).not.toMatch(/akros/i);
+      expect(markup).not.toMatch(/akros/iu);
     },
   );
 
   it.each(pages)("renders the %s page in the shop chrome without AKROS", async (_name, page) => {
     const markup = html(await inRequest(page));
     expect(markup).toContain("ŠroubShop");
-    expect(markup).not.toMatch(/akros/i);
+    expect(markup).not.toMatch(/akros/iu);
   });
 
-  it.each(["sk", "en"])(
-    "renders the content, contacts, login and 404 pages in %s without AKROS or Czech-only letters",
-    async (locale) => {
+  it.each(["sk", "en"].flatMap((locale) => pages.map(([name, page]) => ({ locale, name, page }))))(
+    "renders $name in $locale without AKROS or Czech-only letters",
+    async ({ locale, name, page }) => {
       request.locale = locale;
-      for (const [name, page] of pages) {
-        const markup = html(await inRequest(page), locale);
-        expect({ name, akros: /akros/i.test(markup) }).toEqual({ name, akros: false });
-        expect({ name, czech: czechSnippets(markup) }).toEqual({ name, czech: [] });
-      }
+      const markup = html(await inRequest(page), locale);
+      expect({ akros: /akros/iu.test(markup), name }).toEqual({ akros: false, name });
+      expect({ czech: czechSnippets(markup), name }).toEqual({ czech: [], name });
     },
   );
 
@@ -271,10 +289,10 @@ describe("ŠroubShop brand (STOREFRONT_BRAND=sroubshop)", () => {
     const layoutMetadata = await loadLayoutMetadata();
     const metadata = await inRequest(() => layoutMetadata());
     expect(metadata).toMatchObject({
-      title: { default: "ŠroubShop | Spojovací a nerezový materiál", template: "%s | ŠroubShop" },
       icons: { icon: { url: "/sroubshop/icon.svg" } },
+      title: { default: "ŠroubShop | Spojovací a nerezový materiál", template: "%s | ŠroubShop" },
     });
-    expect(JSON.stringify(metadata)).not.toMatch(/akros/i);
+    expect(JSON.stringify(metadata)).not.toMatch(/akros/iu);
   });
 
   it("names the shop on the market gate and error pages", () => {
@@ -285,16 +303,20 @@ describe("ŠroubShop brand (STOREFRONT_BRAND=sroubshop)", () => {
         kind="unknown"
         live={[]}
       />,
-    ).container.innerHTML;
+    ).container.getHTML();
     expect(gate).toContain("ŠroubShop");
-    const error = render(<Unavailable reset={() => undefined} storeName="ŠroubShop" />).container
-      .innerHTML;
-    expect(`${gate}${error}`).not.toMatch(/akros/i);
+    const error = render(
+      <Unavailable reset={constVoid} storeName="ŠroubShop" />,
+    ).container.getHTML();
+    expect(`${gate}${error}`).not.toMatch(/akros/iu);
   });
 });
 
 describe("AKROS brand (default)", () => {
-  beforeEach(() => vi.stubEnv("STOREFRONT_BRAND", undefined));
+  beforeEach(() => {
+    vi.stubEnv("STOREFRONT_BRAND", process.env.STOREFRONT_BRAND);
+    delete process.env.STOREFRONT_BRAND;
+  });
 
   it("keeps the AKROS logo, contacts, production links and metadata", async () => {
     const markup = html(
@@ -312,9 +334,9 @@ describe("AKROS brand (default)", () => {
     expect(markup).toContain('href="https://www.akroscz.cz/"');
     expect(markup).toContain("Copyright (c) 2014–2026 AKROS b2c");
     expect(await generateMetadata()).toMatchObject({
-      title: { default: "AKROS | Nerezový a spojovací materiál", template: "%s | AKROS" },
       description:
         "E-shop AKROS s nerezovým, hutním a spojovacím materiálem v prezentačním prostředí OntOS.",
+      title: { default: "AKROS | Nerezový a spojovací materiál", template: "%s | AKROS" },
     });
   });
 
@@ -336,26 +358,27 @@ describe("AKROS brand (default)", () => {
     expect(home).toContain('href="/cs/produkt/m6"');
   });
 
-  it.each(["sk", "en"])(
-    "serves the AKROS content in %s, without Czech-only letters",
-    async (locale) => {
-      request.locale = locale;
-      expect(html(await inRequest(() => AboutPage()), locale)).toContain("AKROS, s.r.o.");
-      expect(html(await inRequest(() => TermsPage()), locale)).toContain("AKROS");
-      expect(html(await inRequest(() => ManufacturingPage()), locale)).toMatch(
-        /AKROS CZ (výroba|manufacturing)/,
-      );
-      for (const [name, page] of contentPages) {
-        const markup = html(await inRequest(page), locale);
-        expect({ name, czech: czechSnippets(markup) }).toEqual({ name, czech: [] });
-      }
-    },
-  );
+  it.each(["sk", "en"])("serves the translated AKROS headings in %s", async (locale) => {
+    request.locale = locale;
+    expect(html(await inRequest(() => AboutPage()), locale)).toContain("AKROS, s.r.o.");
+    expect(html(await inRequest(() => TermsPage()), locale)).toContain("AKROS");
+    expect(html(await inRequest(() => ManufacturingPage()), locale)).toMatch(
+      /AKROS CZ (?:výroba|manufacturing)/u,
+    );
+  });
+
+  it.each(
+    ["sk", "en"].flatMap((locale) => contentPages.map(([name, page]) => ({ locale, name, page }))),
+  )("renders $name in $locale without Czech-only letters", async ({ locale, name, page }) => {
+    request.locale = locale;
+    const markup = html(await inRequest(page), locale);
+    expect({ czech: czechSnippets(markup), name }).toEqual({ czech: [], name });
+  });
 
   it("shows no brand when the root layout itself failed", () => {
-    const markup = render(<GlobalError reset={() => undefined} />, {
+    const markup = render(<GlobalError reset={constVoid} />, {
       container: document.createElement("html"),
-    }).container.innerHTML;
-    expect(markup).not.toMatch(/akros|šroubshop/i);
+    }).container.getHTML();
+    expect(markup).not.toMatch(/akros|šroubshop/iu);
   });
 });
