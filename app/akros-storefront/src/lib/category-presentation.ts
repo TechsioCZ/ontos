@@ -3,24 +3,31 @@ import { cs } from "@/i18n/cs";
 import { imagePlaceholder } from "@/ontos/media-path";
 import type { CatalogCategory } from "@/ontos/catalog-types";
 
-export function categoryDescription(value: string | null | undefined): string | undefined {
+export const categoryDescription = (value: string | null | undefined): string | undefined => {
   const description = value?.trim();
-  return description && !/^(null|undefined)$/i.test(description) ? description : undefined;
-}
+  if (
+    description === undefined ||
+    description === "" ||
+    /^(?:null|undefined)$/iu.test(description)
+  ) {
+    return undefined;
+  }
+  return description;
+};
 
-export function categoryImage(
+export const categoryImage = (
   category: CatalogCategory,
   t: Dictionary = cs,
-): { src: string; alt: string } | undefined {
-  if (!category.imageSrc) {
+): { alt: string; src: string } | undefined => {
+  if (category.imageSrc === undefined || category.imageSrc === "") {
     return undefined;
   }
   // This source image is a confirmed 404. Do not send customers to the broken optimizer URL.
   if (category.imageSrc === "https://www.akros.cz/data/category/6622070c9b4c7.jpg") {
     return {
-      src: imagePlaceholder,
       alt: t.catalog.categoryImageUnavailable(category.name),
+      src: imagePlaceholder,
     };
   }
-  return { src: category.imageSrc, alt: category.imageAlt ?? category.name };
-}
+  return { alt: category.imageAlt ?? category.name, src: category.imageSrc };
+};
