@@ -1,10 +1,11 @@
 // @vitest-environment node
-import { NodeHttpServer, NodeHttpServerRequest } from "@effect/platform-node";
+import { NodeHttpServerRequest } from "@effect/platform-node";
 import { Effect, Layer, Logger, ManagedRuntime, Schema } from "effect";
 import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { once } from "node:events";
 import type { Socket } from "node:net";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { loopbackHttpLayer } from "../support/loopback-http";
 import { createOperation, OperationError } from "@ontos/storefront-runtime";
 import type { Operation } from "@ontos/storefront-runtime";
 import { callAction, ownerRequest, readRecords } from "@/ontos/gateway";
@@ -52,7 +53,7 @@ const serveGateway = async () => {
     );
   });
   const runtime = ManagedRuntime.make(
-    Layer.provideMerge(HttpServer.serve(handler), NodeHttpServer.layerTest),
+    Layer.provideMerge(HttpServer.serve(handler), loopbackHttpLayer),
   );
   const origin = await runtime.runPromise(HttpServer.addressFormattedWith(Effect.succeed));
   return {

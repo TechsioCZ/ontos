@@ -1,8 +1,9 @@
-import { NodeHttpServer, NodeHttpServerRequest } from "@effect/platform-node";
+import { NodeHttpServerRequest } from "@effect/platform-node";
 import { Effect, Layer, ManagedRuntime, Option } from "effect";
 import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 import type { DetachedWindowAPI } from "happy-dom";
 import { settleBrowser } from "./browser";
+import { loopbackHttpLayer } from "./loopback-http";
 
 declare global {
   interface Window {
@@ -89,7 +90,7 @@ export const serveHttp = async (answer: (request: Request) => Response | Promise
     );
   });
   const runtime = ManagedRuntime.make(
-    Layer.provideMerge(HttpServer.serve(handler), NodeHttpServer.layerTest),
+    Layer.provideMerge(HttpServer.serve(handler), loopbackHttpLayer),
   );
   const origin = await runtime.runPromise(HttpServer.addressFormattedWith(Effect.succeed));
   return {

@@ -1,7 +1,8 @@
-import { NodeHttpServer, NodeHttpServerRequest } from "@effect/platform-node";
+import { NodeHttpServerRequest } from "@effect/platform-node";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { describe, expect, it } from "vitest";
+import { loopbackHttpLayer } from "../support/loopback-http";
 import { browserAt, serveHttp } from "../support/http";
 import { settleBrowser } from "../support/browser";
 import {
@@ -79,7 +80,7 @@ describe("Smart Suggest public v1 integration", () => {
       );
     });
     const redirected = ManagedRuntime.make(
-      Layer.provideMerge(HttpServer.serve(redirectedHandler), NodeHttpServer.layerTest),
+      Layer.provideMerge(HttpServer.serve(redirectedHandler), loopbackHttpLayer),
     );
     const redirectedOrigin = await redirected.runPromise(
       HttpServer.addressFormattedWith(Effect.succeed),
@@ -112,7 +113,7 @@ describe("Smart Suggest public v1 integration", () => {
       return HttpServerResponse.jsonUnsafe({ suggestions: [suggestion] });
     });
     const network = ManagedRuntime.make(
-      Layer.provideMerge(HttpServer.serve(handler), NodeHttpServer.layerTest),
+      Layer.provideMerge(HttpServer.serve(handler), loopbackHttpLayer),
     );
     const origin = await network.runPromise(HttpServer.addressFormattedWith(Effect.succeed));
     const previousUrl = window.location.href;

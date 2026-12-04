@@ -1,11 +1,12 @@
 // @vitest-environment node
-import { NodeHttpServer, NodeHttpServerRequest } from "@effect/platform-node";
+import { NodeHttpServerRequest } from "@effect/platform-node";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { once } from "node:events";
 import type { ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { loopbackHttpLayer } from "../support/loopback-http";
 import {
   createOperation,
   ERROR_BYTES,
@@ -36,7 +37,7 @@ const serveGateway = async () => {
     yield* request.text;
     const response = NodeHttpServerRequest.toServerResponse(request);
     if ("stream" in response) {
-      throw new Error("Gateway fixture requires the layerTest HTTP/1 transport");
+      throw new Error("Gateway fixture requires the loopback HTTP/1 transport");
     }
     sockets.add(NodeHttpServerRequest.toIncomingMessage(request).socket);
     const closed = once(response, "close");
@@ -45,7 +46,7 @@ const serveGateway = async () => {
     return HttpServerResponse.empty();
   });
   const runtime = ManagedRuntime.make(
-    Layer.provideMerge(HttpServer.serve(handler), NodeHttpServer.layerTest),
+    Layer.provideMerge(HttpServer.serve(handler), loopbackHttpLayer),
   );
   const origin = await runtime.runPromise(HttpServer.addressFormattedWith(Effect.succeed));
   return {
