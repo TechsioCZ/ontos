@@ -1,3 +1,4 @@
+import { Effect, Schema } from "effect";
 import type { Metadata } from "next";
 
 import { AccountShell } from "@/components/account-shell";
@@ -7,27 +8,35 @@ import { readCustomerOrders } from "@/ontos/customer-orders";
 import { getDictionary } from "@/ontos/active-market";
 import type { CustomerOrder } from "@/ontos/order-model";
 
-const isError = (value: unknown): value is Error =>
-  value !== null && value !== undefined && Error.prototype.isPrototypeOf(value);
+import { storefrontRuntime } from "@/ontos/runtime";
 
-export async function generateMetadata(): Promise<Metadata> {
-  return { title: (await getDictionary()).account.shell.overview };
-}
+const isError = Schema.is(Schema.instanceOf(Error));
+
+export const generateMetadata = async (): Promise<Metadata> => {
+  const { account } = await getDictionary();
+  return { title: account.shell.overview };
+};
 
 export const dynamic = "force-dynamic";
 
-export default async function AccountPage() {
+const AccountPage = async () => {
   const account = await requireCustomerAccount();
   // The newest saved OntOS order; an owner outage only hides the panel's order, never the overview.
   let latest: CustomerOrder | null | undefined;
   try {
-    latest = (await readCustomerOrders(account)).orders[0] ?? null;
+    const { orders } = await readCustomerOrders(account);
+    const [order] = orders;
+    latest = order ?? null;
   } catch (error) {
-    console.error("[AKROS] overview orders", isError(error) ? error.message : error);
+    storefrontRuntime.runSync(
+      Effect.logError("[AKROS] overview orders", isError(error) ? error.message : error),
+    );
   }
   return (
     <AccountShell active="overview">
       <AccountOverview account={account} latest={latest} />
     </AccountShell>
   );
-}
+};
+
+export default AccountPage;
