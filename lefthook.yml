@@ -22,3 +22,8 @@ pre-commit:
       glob: *lint_sources
       exclude: *lint_exclusions
       run: pnpm exec ultramodern-create ultramodern semantic-lint {staged_files}
+    # CI runs no gate for root documentation changes (app/scripts/plan-ci-changes.sh), so links and documented
+    # commands in every staged markdown file are checked here.
+    - name: documentation-references
+      glob: '*.md'
+      run: cd app && pnpm exec rstest run --project scripts scripts/tests/documentation-references.test.mts

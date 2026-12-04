@@ -1,6 +1,6 @@
 /**
  * Audit finding: **A2** — "Make Schema the sole authority for contracts and domain models"
- * (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`). A2 counts "approximately 119
+ * (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98). A2 counts "approximately 119
  * `Schema.Codec<Interface>`-style declarations" and states the target directly: "Derive types from
  * the Schema rather than annotating the Schema with a prior interface."
  *

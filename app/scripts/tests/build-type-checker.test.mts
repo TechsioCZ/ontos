@@ -82,7 +82,7 @@ const resolveBuildOutputs = Effect.fn(function* resolveBuildOutputs(
 });
 
 // Every app gets the one shared browser policy, for JavaScript and CSS alike. The versions live in
-// createWorkspaceModernConfig and FRONTEND.md, not here.
+// createWorkspaceModernConfig, not here.
 const expectSharedBrowserTargets = (outputs: typeof BuildOutputsSchema.Type) => {
   const policies = new Set(Object.values(outputs).map(({ overrideBrowserslist }) => overrideBrowserslist.join(',')));
   expect([...policies]).toHaveLength(1);

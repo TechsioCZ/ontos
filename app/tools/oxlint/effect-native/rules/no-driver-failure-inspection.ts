@@ -1,6 +1,6 @@
 /**
  * Audit finding: **A5** — "Introduce an Effect-shaped persistence seam and typed database failures"
- * in `docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`: *"PostgreSQL failures are either walked
+ * in `docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98: *"PostgreSQL failures are either walked
  * manually through unknown `.cause` chains or collapsed into generic retryable 503 errors"*, with the
  * target *"Introduce a Core-owned database failure taxonomy and one decoder for SQLSTATE,
  * constraints, connectivity, deadlock, serialization, scope/RLS, and unexpected defects."*

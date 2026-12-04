@@ -1,7 +1,7 @@
 /**
  * effect-native/no-native-timers
  *
- * Audit findings enforced (docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md):
+ * Audit findings enforced (docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md at 36aaa83c98):
  *   - **B1** "Make workers and independent reads declaratively concurrent" — "the outbox uses
  *     fixed-interval imperative polling; database and SpiceDB operations lack consistent typed
  *     timeout/retry policy. Use `Stream`, `Schedule`, bounded `Effect.forEach`/`Effect.all`, typed

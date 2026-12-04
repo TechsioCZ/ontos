@@ -1,6 +1,6 @@
 /**
  * Audit finding: **A1** — "Establish one process-level Layer and ManagedRuntime composition model"
- * (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`). A1 records that "some library layers internally
+ * (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98). A1 records that "some library layers internally
  * provide their own dependencies, hiding their true requirements and prompting `Layer.fresh`
  * workarounds", with `packages/core-runtime/src/reads/runtime.ts:746` as the evidence site.
  *

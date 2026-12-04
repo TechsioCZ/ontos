@@ -3,7 +3,7 @@
  * ("Move Bearer/JWK verification and imported key material into long-lived services rather than
  * rebuilding them per request") and **A3** — "Replace ambient configuration with Config,
  * ConfigProvider, and Redacted" ("Load and import JWK material once in a Layer").
- * See `docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`.
+ * See `docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98.
  *
  * Concrete evidence the rule exists for:
  * - `apps/shell-super-app/api/auth/gateway-issuer.ts:97` — `importJWK(configuration.privateJwk, …)`

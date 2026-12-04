@@ -73,7 +73,7 @@ export const rule = defineRule({
     docs: {
       description:
         'Audit B3/A6: operational scripts must log through the Effect runtime. Severity/debug console methods and stderr writes in script segments are reported using lexical import/global identity. Successful operational output (log/info/table and stdout), sink assignments, and save/restore vendor capture are preserved per existing script policy and audit D tier. This is a method-based boundary, not semantic inference of message success; ambient declarations, dynamic levels and opaque sink handoffs remain unknown.',
-      url: 'docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#b3-convert-consequential-operational-scripts-into-effect-programs',
+      url: 'https://github.com/TechsioCZ/ontos/blob/36aaa83c981b78b6fcbfbb8897e4e602e636a2a8/app/docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#b3-convert-consequential-operational-scripts-into-effect-programs',
     },
     messages: {
       consoleCall:

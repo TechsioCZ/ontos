@@ -3,7 +3,7 @@
  * ("Model absence and outcomes with `Option`, `Result`, `Schema.OptionFromNullOr`, or typed
  * failures as appropriate") and **B5** — "Adopt Effect's ADTs and temporal model consistently"
  * ("Highest-value targets are service outcomes, persistence absence, ...").
- * See `docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`.
+ * See `docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98.
  *
  * The audit's own evidence lines for A2/B5 are exactly this shape:
  * `packages/core-runtime/src/auth/principal-management.ts:61`

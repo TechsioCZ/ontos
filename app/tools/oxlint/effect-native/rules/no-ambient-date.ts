@@ -1,7 +1,7 @@
 /**
  * effect-native/no-ambient-date
  *
- * Audit findings enforced (docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md):
+ * Audit findings enforced (docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md at 36aaa83c98):
  *   - A2 "Make Schema the sole authority for contracts and domain models" —
  *     "Use `Schema.DateTimeUtc` and explicit date-only codecs instead of generic strings and hand
  *     calendar arithmetic."
@@ -468,7 +468,7 @@ export const rule = defineRule({
     docs: {
       description:
         'Audit A2/B5/B2: `new Date`, `Date.now`, `performance.now`, `getTime`/`toISOString`/`setHours`-style calls and hand-written millisecond arithmetic bypass Clock, DateTime, Duration and Schema.DateTimeUtc.',
-      url: 'docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#a2-make-schema-the-sole-authority-for-contracts-and-domain-models',
+      url: 'https://github.com/TechsioCZ/ontos/blob/36aaa83c981b78b6fcbfbb8897e4e602e636a2a8/app/docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#a2-make-schema-the-sole-authority-for-contracts-and-domain-models',
     },
     messages: {
       ambientDateConstruction:

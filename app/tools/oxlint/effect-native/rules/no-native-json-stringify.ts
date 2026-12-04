@@ -1,7 +1,7 @@
 /**
  * effect-native/no-native-json-stringify
  *
- * Audit findings enforced (docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md):
+ * Audit findings enforced (docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md at 36aaa83c98):
  *   - C1 "Remove remaining hand-owned serialization" — "Localized examples remain in API-key
  *     metadata, cookie construction, identity/equality keys, JSON-LD embedding, tests, and build
  *     injection. […] Use `Schema.fromJsonString`, Schema encoders, Effect HTTP Cookies, and
@@ -205,7 +205,7 @@ export const rule = defineRule({
     docs: {
       description:
         'Audit C1/A7: `JSON.stringify` is hand-owned serialization — it re-decides key order, `undefined`/`bigint`/`Date` handling and escaping at every call site, including identity keys, equality comparisons, cookie/token metadata, JSON-LD embedding and build injection. Static global references only: dynamic keys and cross-file aliases are not resolved.',
-      url: 'docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#c1-remove-remaining-hand-owned-serialization',
+      url: 'https://github.com/TechsioCZ/ontos/blob/36aaa83c981b78b6fcbfbb8897e4e602e636a2a8/app/docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#c1-remove-remaining-hand-owned-serialization',
     },
     messages: {
       nativeJsonStringify:

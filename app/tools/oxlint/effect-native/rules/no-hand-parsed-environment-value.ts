@@ -1,7 +1,7 @@
 /**
  * effect-native/no-hand-parsed-environment-value
  *
- * Audit findings enforced (docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md):
+ * Audit findings enforced (docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md at 36aaa83c98):
  *   - **A3** "Replace ambient configuration with Config, ConfigProvider, and Redacted" —
  *     "Configuration currently combines `process.env`, per-module dotenv loading, `trim`, `new URL`,
  *     number/range checks, `JSON.parse`, synchronous Schema decoding, and throws"; scale is
@@ -319,7 +319,7 @@ export const rule = defineRule({
         'on `process.env`, `import.meta.env`, an injected `environment` record or a `readEnvironment(...)` ' +
         'helper — re-implements `Config.String`/`integer`/`url`/`boolean`/`schema` with an ad hoc error ' +
         'vocabulary and hides the requirement from the root ConfigProvider. Syntax-only: injected record/reader names are configurable heuristics; bounded local aliases are tracked, not arbitrary cross-module flow.',
-      url: 'docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#a3-replace-ambient-configuration-with-config-configprovider-and-redacted',
+      url: 'https://github.com/TechsioCZ/ontos/blob/36aaa83c981b78b6fcbfbb8897e4e602e636a2a8/app/docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#a3-replace-ambient-configuration-with-config-configprovider-and-redacted',
     },
     messages: {
       envStringSurgery:

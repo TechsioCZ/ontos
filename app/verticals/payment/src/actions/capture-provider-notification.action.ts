@@ -69,7 +69,7 @@ const ownerScopeOf = (context: CaptureContext) =>
       );
 
 /**
- * AUTHORIZATION.md:127, #1157: the admitted invocation must carry the Shell-signed route scope of exactly one
+ * AUTHORIZATION.md#registered-workload-gateway-authority, #1157: the admitted invocation must carry the Shell-signed route scope of exactly one
  * binding route. Without one nothing is read or written; the relay gets a retryable failure.
  */
 const requireRouteScope = (context: CaptureContext) =>

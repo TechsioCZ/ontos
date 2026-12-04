@@ -50,7 +50,7 @@ const RECOVERY_REQUESTED = 'payment.core.operation-recovery-requested.v1' as con
 const RECONCILIATION_WORKLOAD = 'payment.provider-reconciliation' as const;
 
 /**
- * A route-scoped recovery request whose route does not authorize it (#1153, AUTHORIZATION.md:127): the caller
+ * A route-scoped recovery request whose route does not authorize it (#1153, AUTHORIZATION.md#registered-workload-gateway-authority): the caller
  * is not the admitted reconciliation workload, or the operation was not dispatched through the signed route's
  * binding. Nothing was written. A request without a route scope never meets this refusal.
  */
@@ -221,7 +221,7 @@ export const handleRequestPaymentOperationRecovery = Effect.fn('RequestPaymentOp
   ) {
     const { aggregate, evidence, scope } = context.services;
     const provenance = provenanceOf(context);
-    // #1153 / AUTHORIZATION.md:127: a route-scoped invocation is rechecked against its route; a person's
+    // #1153 / AUTHORIZATION.md#registered-workload-gateway-authority: a route-scoped invocation is rechecked against its route; a person's
     // request carries no route scope and is unchanged.
     const proof = readVerifiedGatewayRouteScope(context.scope);
     if (proof !== undefined) {

@@ -1,8 +1,7 @@
 # OntOS context map
 
-This file selects product context; it is not a default reading list. Open only rows whose trigger
-materially matches the task. Most tasks need one context, while a cross-domain decision may need
-more than one. Stop when the required product meaning is resolved.
+Open only the rows whose trigger materially matches the task; stop when the product meaning is
+resolved.
 
 | Context                                       | Read when the task concerns                                                                                |
 | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
@@ -17,8 +16,6 @@ more than one. Stop when the required product meaning is resolved.
 | [Consent + Privacy](docs/contexts/privacy/CONTEXT.md) | personal data, privacy responsibility/applicability, processing purposes, legal basis, notices, Consent, Processing Eligibility, DSR, retention/disposition, Legal Hold, or privacy owner contracts |
 | [Communications](docs/contexts/communications/CONTEXT.md) | D21/D22 transactional communication, owner request/decision, intent and attempt identity, original bindings, protected preparation and release, provider submission/acceptance/evidence, reconciliation, or resend |
 
-Contexts own canonical product semantics and vocabulary, not storage, file layout, transport, or
-other implementation mechanics. Accepted durable architecture lives in
-[ADRs](docs/adr/README.md); current implementation rules live under [`app/docs/`](app/docs/). Keep
-unsettled terms in the relevant GitHub issue until agreed.
+Contexts own product semantics and vocabulary, not implementation mechanics. Keep unsettled terms
+in the relevant GitHub issue until agreed.
 

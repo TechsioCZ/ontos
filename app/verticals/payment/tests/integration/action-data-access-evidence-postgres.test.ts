@@ -38,7 +38,7 @@ import {
 import type { EvidenceNativeDatabase, EvidenceScenario } from './evidence-native-support.ts';
 
 /**
- * ACTIONS.md "Record a Data Access Event whenever Action processing reads business data whose result
+ * Core `actions/collector.ts` "Record a Data Access Event whenever Action processing reads business data whose result
  * contributes to a successful response or write" on native PostgreSQL: registered Payment Actions run
  * through the real Core Action runtime, and the Core `data_access_events` table must hold the bounded
  * read evidence (resource kind and ids, counts, no payload) of every successful invocation, including an
@@ -192,7 +192,7 @@ const paymentAggregateRead = (paymentId: string, policyKey: string) => ({
 const eventsOfInvocation = (events: readonly AccessEvent[], actionInvocationId: string | null | undefined) =>
   events.filter((event) => event.actionInvocationId === actionInvocationId);
 
-it.live('ACTIONS.md: a successful COLLECT start persists Data Access Events for its Payment invariant reads', () =>
+it.live('a successful COLLECT start persists Data Access Events for its Payment invariant reads', () =>
   native(
     Effect.gen(function* successfulCollectEvidence() {
       const evidence = yield* scenario();
@@ -229,7 +229,7 @@ it.live('ACTIONS.md: a successful COLLECT start persists Data Access Events for 
   ),
 );
 
-it.live('ACTIONS.md: a COLLECT replay under a new invocation persists its own Data Access Events', () =>
+it.live('a COLLECT replay under a new invocation persists its own Data Access Events', () =>
   native(
     Effect.gen(function* replayedCollectEvidence() {
       const evidence = yield* scenario();
@@ -256,7 +256,7 @@ it.live('ACTIONS.md: a COLLECT replay under a new invocation persists its own Da
   ),
 );
 
-it.live('ACTIONS.md: a failed COLLECT start persists no Data Access Event', () =>
+it.live('a failed COLLECT start persists no Data Access Event', () =>
   native(
     Effect.gen(function* failedCollectEvidence() {
       const evidence = yield* scenario();
@@ -273,7 +273,7 @@ it.live('ACTIONS.md: a failed COLLECT start persists no Data Access Event', () =
   ),
 );
 
-it.live('ACTIONS.md: an accepted source statement persists Data Access Events for the reads it was decided on', () =>
+it.live('an accepted source statement persists Data Access Events for the reads it was decided on', () =>
   native(
     Effect.gen(function* acceptedObservationEvidence() {
       const evidence = yield* scenario();
@@ -352,7 +352,7 @@ const unresolvedStatement = (missingPaymentId: string) =>
     sourceRevision: 0,
   }) as const;
 
-it.live('ACTIONS.md: a statement held for a missing Payment persists its zero-result Payment lookup', () =>
+it.live('a statement held for a missing Payment persists its zero-result Payment lookup', () =>
   native(
     Effect.gen(function* unresolvedTargetEvidence() {
       const evidence = yield* scenario();
@@ -391,7 +391,7 @@ it.live('ACTIONS.md: a statement held for a missing Payment persists its zero-re
   ),
 );
 
-it.live('ACTIONS.md: a refused statement for a missing Payment persists no Data Access Event', () =>
+it.live('a refused statement for a missing Payment persists no Data Access Event', () =>
   native(
     Effect.gen(function* refusedUnresolvedTargetEvidence() {
       const evidence = yield* scenario();

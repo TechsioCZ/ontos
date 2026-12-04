@@ -1,7 +1,7 @@
 /**
  * effect-native/no-throw-in-scripts
  *
- * Audit findings enforced (docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md):
+ * Audit findings enforced (docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md at 36aaa83c98):
  *   - **B3** "Convert consequential operational scripts into Effect programs" —
  *     "Approximately 79 of 103 scripts are primarily async/await; **hundreds of manual throws** and
  *     several independent argv parsers remain. […] Use scoped resources, shared Layers, **typed
@@ -209,7 +209,7 @@ export const rule = defineRule({
     docs: {
       description:
         'Audit B3/A8/A4: operational scripts must fail through typed Effect errors. Every throw statement under scripts/** (tests excluded) is reported — native error throws, catch-clause rethrows and thrown sentinels alike — because thrown failures lack an Effect error channel. Script segments include workspace-local scripts; classification is syntactic, not proof that a throw is reachable or uncaught.',
-      url: 'docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#b3-convert-consequential-operational-scripts-into-effect-programs',
+      url: 'https://github.com/TechsioCZ/ontos/blob/36aaa83c981b78b6fcbfbb8897e4e602e636a2a8/app/docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#b3-convert-consequential-operational-scripts-into-effect-programs',
     },
     messages: {
       throwError:

@@ -4,7 +4,7 @@ import { Effect, Option } from 'effect';
 import type { PaymentSourceServices } from '../persistence/payment-source-persistence.ts';
 
 /**
- * Bounded Data Access evidence of the Payment-owned reads an Action decides on (ACTIONS.md, DATA_ACCESS.md).
+ * Bounded Data Access evidence of the Payment-owned reads an Action decides on.
  * Core persists these only with a successful invocation. Evidence carries the closed query name, the
  * owner record id it was keyed on and the result count; never a payload, a purchase or intent key, or a
  * source reference. Reads of a Payment target the declared `payment.core.payment` resource.

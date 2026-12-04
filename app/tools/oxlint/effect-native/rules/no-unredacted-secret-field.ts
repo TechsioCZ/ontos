@@ -1,7 +1,7 @@
 /**
  * effect-native/no-unredacted-secret-field
  *
- * Audit finding enforced (docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md):
+ * Audit finding enforced (docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md at 36aaa83c98):
  *   - **A3** "Replace ambient configuration with Config, ConfigProvider, and Redacted" —
  *     "Credentials, private keys, Bearer tokens, and passwords often remain ordinary strings."
  *     The A3 target says verbatim: "Represent key material and credentials using
@@ -453,7 +453,7 @@ export const rule = defineRule({
     docs: {
       description:
         'Audit A3: credential-shaped fields, parameters, Schema fields and Config keys declared as plain strings can leak through logs and serialization. Use Redacted, Schema.Redacted and Config.Redacted. Syntax-only: credential names are heuristics; bounded local aliases and structural redaction are recognized, not arbitrary external types or schema transforms.',
-      url: 'docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#a3-replace-ambient-configuration-with-config-configprovider-and-redacted',
+      url: 'https://github.com/TechsioCZ/ontos/blob/36aaa83c981b78b6fcbfbb8897e4e602e636a2a8/app/docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#a3-replace-ambient-configuration-with-config-configprovider-and-redacted',
     },
     messages: {
       secretConfigKey:

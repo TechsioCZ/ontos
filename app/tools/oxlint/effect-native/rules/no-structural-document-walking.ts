@@ -6,7 +6,7 @@
  * `JSON.parse`, `Schema.Json`, optional interfaces, **structural walking**, **exact-key
  * comparisons**, and casts") and **A2** — "Make Schema the sole authority for contracts and domain
  * models" ("Move refinements and cross-field rules into the owning Schema"; "removal of manual
- * guards") — `docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`.
+ * guards") — `docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98.
  *
  * The repository decodes authoritative documents — reference topology, deployment allowlists,
  * installed-vertical manifests, module contracts, authorization rollout evidence — into
@@ -243,7 +243,7 @@ export const rule = defineRule({
     docs: {
       description:
         "Audit A7/A2: topology, allowlist, manifest and authorization-evidence documents are validated by structural walking — object guards plus `Array.isArray`, string-keyed field probes, `'x' in decoded` membership tests, `Object.hasOwn` field checks, exact-key joins and `JSON.stringify` comparisons — instead of by a shared `Schema.Struct`/`Schema.Union` decoded with `onExcessProperty: 'error'`.",
-      url: 'docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#a7-give-topology-composition-and-authorization-evidence-shared-schemas',
+      url: 'https://github.com/TechsioCZ/ontos/blob/36aaa83c981b78b6fcbfbb8897e4e602e636a2a8/app/docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#a7-give-topology-composition-and-authorization-evidence-shared-schemas',
     },
     messages: {
       structuralObjectGuard:

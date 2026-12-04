@@ -2,7 +2,7 @@
  * effect-native/no-layer-provide-in-library
  *
  * Audit finding: **A1 — "Establish one process-level Layer and ManagedRuntime composition model"**
- * (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`). The audit records that "some library layers
+ * (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98). The audit records that "some library layers
  * internally provide their own dependencies, hiding their true requirements and prompting
  * `Layer.fresh` workarounds", and the Effect v4 target is: "Keep library Live layers
  * dependency-transparent; compose dependencies at the application root."

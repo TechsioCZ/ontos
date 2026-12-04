@@ -1,7 +1,7 @@
 /**
  * Audit findings: **A3** — "Replace ambient configuration with Config, ConfigProvider, and Redacted"
  * and **A7** — "Give topology, composition, and authorization evidence shared Schemas"
- * (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`).
+ * (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98).
  *
  * A3 records that configuration "combines `process.env`, per-module dotenv loading, `trim`,
  * `new URL`, number/range checks, `JSON.parse`, synchronous Schema decoding, and throws", with

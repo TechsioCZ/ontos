@@ -5,7 +5,7 @@
  * persistence seam and typed database failures" ("PostgreSQL failures are either walked manually
  * through unknown `.cause` chains or collapsed into generic retryable 503 errors", "Introduce a
  * Core-owned database failure taxonomy and one decoder"), both in
- * `docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`.
+ * `docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98.
  *
  * A `catch`/`mapError` callback that takes no argument — or takes one and never reads it — throws the
  * only evidence away at the exact seam where SQLSTATE, connectivity, decode and timeout failures still

@@ -1,7 +1,7 @@
 /**
  * Audit findings: **A8** — "Fix the generators before generating more code" — and **A3** — "Replace
  * ambient configuration with Config, ConfigProvider, and Redacted"
- * (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`).
+ * (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98).
  *
  * A8 records that generators "emit Promise-first browser code, repeated route argument types,
  * per-call clients, manual error switches, and—in one stale template—manual JWK parsing that

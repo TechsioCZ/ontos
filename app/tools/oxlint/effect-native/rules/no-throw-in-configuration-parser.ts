@@ -1,7 +1,7 @@
 /**
  * effect-native/no-throw-in-configuration-parser
  *
- * Audit finding enforced (docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md):
+ * Audit finding enforced (docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md at 36aaa83c98):
  *   - **A3** "Replace ambient configuration with Config, ConfigProvider, and Redacted" —
  *     "Configuration currently combines `process.env`, per-module dotenv loading, `trim`, `new URL`,
  *     number/range checks, `JSON.parse`, synchronous Schema decoding, **and throws**."
@@ -274,7 +274,7 @@ export const rule = defineRule({
         'configuration failure is signalled synchronously and keeps the requirement out of the Layer graph rather than being ' +
         'driven from a map-backed `ConfigProvider` in tests. Model the value with `Config`/`Config.schema` or ' +
         'return `Effect.fail(new XConfigError(...))`. Syntax-only: record names and lexical ownership are heuristics; only bounded local return/alias provenance and private helper calls are followed.',
-      url: 'docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#a3-replace-ambient-configuration-with-config-configprovider-and-redacted',
+      url: 'https://github.com/TechsioCZ/ontos/blob/36aaa83c981b78b6fcbfbb8897e4e602e636a2a8/app/docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#a3-replace-ambient-configuration-with-config-configprovider-and-redacted',
     },
     messages: {
       throwInConfigurationParser:

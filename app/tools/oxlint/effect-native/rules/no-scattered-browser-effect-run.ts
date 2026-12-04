@@ -1,7 +1,7 @@
 /**
  * Audit findings: A9 (preserve typed Effects through the frontend), A1 (one ManagedRuntime per
  * host), A4 (typed error channels — frontend reclassification after `runPromise` erases the union).
- * See `docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`.
+ * See `docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98.
  *
  * Detected in browser code (`browserGlobs`, excluding `adapterFiles`, `serverGlobs` and tests):
  *  1. Every Effect run seam — `Effect.runPromise` / `runSync` / `runFork` / `runCallback`

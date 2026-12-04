@@ -1,7 +1,7 @@
 /**
  * effect-native/no-promise-first-scaffold-templates
  *
- * Audit findings enforced (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`):
+ * Audit findings enforced (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98):
  *
  *   - **A8 "Fix the generators before generating more code."** "Generators currently emit
  *     **Promise-first browser code, repeated route argument types, per-call clients**, manual error
@@ -332,7 +332,7 @@ export const rule = defineRule({
         'parameters as `Readonly<Partial<Record<…, string>>>`. Emit Effect data hooks on the shared browser ' +
         "`ManagedRuntime`, one long-lived client from the runtime's Layer, and Schema route parameters " +
         '(`Schema.standardSchemaV1` over branded identifiers). Lexical static-fragment scan; no generated type/lifetime proof.',
-      url: 'docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#a8-fix-the-generators-before-generating-more-code',
+      url: 'https://github.com/TechsioCZ/ontos/blob/36aaa83c981b78b6fcbfbb8897e4e602e636a2a8/app/docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#a8-fix-the-generators-before-generating-more-code',
     },
     messages: {
       promiseFirst:

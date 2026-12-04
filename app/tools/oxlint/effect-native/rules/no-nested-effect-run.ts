@@ -3,7 +3,7 @@
  *
  * Audit findings: **S1** (Eliminate the Effect–Promise–Effect transaction sandwich) and **A1**
  * (Establish one process-level Layer and ManagedRuntime composition model) of
- * `docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`.
+ * `docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98.
  *
  * ## What is detected
  *
@@ -257,7 +257,7 @@ export const rule = defineRule({
     docs: {
       description:
         'Disallow Effect.run* re-entry inside Effect-owned code (audit S1 transaction sandwich, A1 runtime composition). Keep the body an Effect and capture the context once at the single unavoidable Promise boundary.',
-      url: 'docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#s1-eliminate-the-effectpromiseeffect-transaction-sandwich',
+      url: 'https://github.com/TechsioCZ/ontos/blob/36aaa83c981b78b6fcbfbb8897e4e602e636a2a8/app/docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#s1-eliminate-the-effectpromiseeffect-transaction-sandwich',
     },
     messages: {
       nestedRun:
