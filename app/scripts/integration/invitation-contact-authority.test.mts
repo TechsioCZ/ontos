@@ -19,6 +19,7 @@ import {
   deployedInvitationOwner,
 } from '../../verticals/commerce-customer-context/tests/support/invitation-owner-deployment.ts';
 import partyRegistryApi from '../../verticals/party-registry/api/index.ts';
+import { ultramodernApiMarker as partyRegistryMarker } from '../../verticals/party-registry/shared/ultramodern-build.ts';
 
 /**
  * #1405: who may name which contact for an invitation, over the deployed Customer Context and Party Registry APIs, real
@@ -173,9 +174,11 @@ it.live(
       Effect.gen(function* contactAuthority() {
         const label = 'ccc-invitation-contact';
         const counterpartyId = randomUUID();
-        const snapshot = yield* makeEnrollmentApplicationCompositionSnapshot(ultramodernApiMarker.buildMarker, [
-          'party-registry',
-        ]);
+        const snapshot = yield* makeEnrollmentApplicationCompositionSnapshot(
+          ultramodernApiMarker.buildMarker,
+          ['party-registry'],
+          { 'party-registry': partyRegistryMarker.buildMarker },
+        );
         const seeded = yield* makeEnrollmentAcceptanceFixture(
           { tenantId: randomUUID() },
           snapshot.composition.revision,

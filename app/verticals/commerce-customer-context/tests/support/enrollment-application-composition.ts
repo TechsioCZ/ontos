@@ -33,10 +33,14 @@ const unavailable = (cause: unknown) =>
 
 /** INTERNAL_CONTRACT: actual owner source and compiled Shell metadata; no promotable release is claimed. */
 export const makeEnrollmentApplicationCompositionSnapshot = Effect.fn('EnrollmentTests.makeApplicationComposition')(
-  function* makeEnrollmentApplicationComposition(buildMarker: string, additionalAppIds: readonly string[]) {
+  function* makeEnrollmentApplicationComposition(
+    buildMarker: string,
+    additionalAppIds: readonly string[],
+    providerRuntimeMarkers: Readonly<Record<string, string>> = {},
+  ) {
     const providers = yield* Effect.forEach(
       Effect.fn('EnrollmentTests.compiledProviderContract')(function* compiledProviderContract(appId) {
-        const contractDocument = yield* Effect.tryPromise({
+        const compiledDocument = yield* Effect.tryPromise({
           catch: unavailable,
           try: async () =>
             await readFile(
@@ -47,10 +51,23 @@ export const makeEnrollmentApplicationCompositionSnapshot = Effect.fn('Enrollmen
               'utf-8',
             ),
         });
-        const contract = yield* Schema.decodeEffect(contractJson)(contractDocument).pipe(Effect.mapError(unavailable));
-        if (contract.deployment.appId !== appId) {
+        const compiledContract = yield* Schema.decodeEffect(contractJson)(compiledDocument).pipe(
+          Effect.mapError(unavailable),
+        );
+        if (compiledContract.deployment.appId !== appId) {
           return yield* unavailable('The compiled provider contract does not match the selected deployment');
         }
+        // A provider API that runs from source in the same process names its own build; the release the composition
+        // approves for it must be that build, not the marker of the compiled output beside it.
+        const runtimeMarker = providerRuntimeMarkers[appId];
+        const contract =
+          runtimeMarker === undefined
+            ? compiledContract
+            : { ...compiledContract, deployment: { ...compiledContract.deployment, buildMarker: runtimeMarker } };
+        const contractDocument =
+          runtimeMarker === undefined
+            ? compiledDocument
+            : yield* Schema.encodeEffect(contractJson)(contract).pipe(Effect.mapError(unavailable));
         const { components, shellContributions } = contract.manifest.publicSurface;
         const contributionKeys = Object.values(shellContributions).flatMap((entries) =>
           entries.map(({ contributionKey }) => contributionKey),
