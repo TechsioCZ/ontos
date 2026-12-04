@@ -7,24 +7,26 @@ import type { CheckoutAddress, CheckoutErrors } from "@/features/checkout/checko
 import { AddressAutocomplete } from "./address-autocomplete";
 import { useDictionary } from "@/ontos/market-context";
 
-const czechiaFlag = <Image src="/storefront/checkout/czechia.svg" width={40} height={40} alt="" />;
+const czechiaFlag = <Image alt="" height={40} src="/storefront/checkout/czechia.svg" width={40} />;
 
-export function AddressFields({
+export const AddressFields = ({
   address,
-  prefix,
-  onChange,
   errors,
+  onChange,
+  prefix,
 }: {
   address: CheckoutAddress;
-  prefix: "billing" | "delivery";
-  onChange: (address: CheckoutAddress) => void;
   errors: CheckoutErrors;
-}) {
+  onChange: (address: CheckoutAddress) => void;
+  prefix: "billing" | "delivery";
+}) => {
   const section = prefix === "billing" ? "billing" : "shipping";
-  const fields = useDictionary().checkout.fields;
-  const countries = [{ value: "CZ", label: fields.czechia }];
+  const {
+    checkout: { fields },
+  } = useDictionary();
+  const countries = [{ label: fields.czechia, value: "CZ" }];
   const phoneCountries = [
-    { value: "CZ" as const, label: fields.czechia, callingCode: "420", flag: czechiaFlag },
+    { callingCode: "420", flag: czechiaFlag, label: fields.czechia, value: "CZ" as const },
   ];
   return (
     <div className="sf-checkout-address-fields">
@@ -39,53 +41,53 @@ export function AddressFields({
       ).map(([key, label, autocomplete]) =>
         key === "street" ? (
           <AddressAutocomplete
-            key={key}
-            id={`${prefix}-${key}`}
-            label={label}
-            value={address.street}
             country={address.country}
             error={errors[`${prefix}.${key}`]}
+            id={`${prefix}-${key}`}
+            key={key}
+            label={label}
             onInput={(street) => onChange({ ...address, street })}
             onSelect={(parts) => onChange({ ...address, ...parts })}
+            value={address.street}
           />
         ) : (
           <FormInput
-            key={key}
-            id={`${prefix}-${key}`}
-            label={label}
             autoComplete={`${section} ${autocomplete}`}
-            size="sm"
-            required
-            value={address[key]}
-            onChange={(event) => onChange({ ...address, [key]: event.target.value })}
-            validateStatus={errors[`${prefix}.${key}`] ? "error" : "default"}
             helpText={errors[`${prefix}.${key}`]}
+            id={`${prefix}-${key}`}
+            key={key}
+            label={label}
+            onChange={(event) => onChange({ ...address, [key]: event.target.value })}
+            required
+            size="sm"
+            validateStatus={errors[`${prefix}.${key}`] ? "error" : "default"}
+            value={address[key]}
           />
         ),
       )}
       <CheckoutSelect
-        id={`${prefix}-country`}
-        label={fields.country}
-        value={address.country}
-        items={countries}
-        onChange={(country) => onChange({ ...address, country })}
         error={errors[`${prefix}.country`]}
+        id={`${prefix}-country`}
+        items={countries}
+        label={fields.country}
+        onChange={(country) => onChange({ ...address, country })}
+        value={address.country}
       />
       <PhoneInput
-        id={`${prefix}-phone`}
         countries={phoneCountries}
         defaultCountry="CZ"
-        value={address.phone}
-        onValueChange={({ value }) => onChange({ ...address, phone: value })}
-        size="sm"
-        required
+        id={`${prefix}-phone`}
         nativeValidation={false}
+        onValueChange={({ value }) => onChange({ ...address, phone: value })}
+        required
+        size="sm"
         validateStatus={errors[`${prefix}.phone`] ? "error" : "default"}
+        value={address.phone}
       >
         <PhoneInputLabel>{fields.phone}</PhoneInputLabel>
         <PhoneInput.Control>
           <PhoneInput.CountryPicker triggerProps={{ "aria-label": fields.phonePrefix }} />
-          <PhoneInput.Input placeholder={fields.phonePlaceholder} autoComplete={`${section} tel`} />
+          <PhoneInput.Input autoComplete={`${section} tel`} placeholder={fields.phonePlaceholder} />
         </PhoneInput.Control>
         {errors[`${prefix}.phone`] && (
           <PhoneInput.StatusText status="error">{errors[`${prefix}.phone`]}</PhoneInput.StatusText>
@@ -93,10 +95,12 @@ export function AddressFields({
       </PhoneInput>
     </div>
   );
-}
+};
 
-export function AddressText({ address }: { address: CheckoutAddress }) {
-  const fields = useDictionary().checkout.fields;
+export const AddressText = ({ address }: { address: CheckoutAddress }) => {
+  const {
+    checkout: { fields },
+  } = useDictionary();
   return (
     <address className="sf-checkout-compact-copy wrap-anywhere not-italic">
       <p>
@@ -110,4 +114,4 @@ export function AddressText({ address }: { address: CheckoutAddress }) {
       <p>{address.phone}</p>
     </address>
   );
-}
+};

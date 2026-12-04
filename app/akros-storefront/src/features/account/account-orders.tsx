@@ -1,24 +1,20 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import StoreLink from "@/components/store-link";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import { FormInput } from "@/components/form-controls";
-import { DataTable, type ColumnDef } from "@techsio/ui-kit/organisms/data-table";
+import { DataTable } from "@techsio/ui-kit/organisms/data-table";
+import type { ColumnDef } from "@techsio/ui-kit/organisms/data-table";
 import { AccountHeading } from "./account-content";
 import { ReorderAction } from "./reorder-action";
 import { CheckoutSelect } from "@/features/checkout/checkout-select";
 import type { Dictionary } from "@/i18n";
 import { formatPrice } from "@/lib/format";
 import { useDictionary, useMarket } from "@/ontos/market-context";
-import {
-  orderHref,
-  orderMoney,
-  orderStatusLabels,
-  type CustomerOrder,
-  type OntosOrderStatus,
-} from "@/ontos/order-model";
+import { orderHref, orderMoney, orderStatuses } from "@/ontos/order-model";
+import type { CustomerOrder } from "@/ontos/order-model";
 
 const PAGE_SIZE = 50;
 const linkClass = "underline underline-offset-4 hover:no-underline";
@@ -27,29 +23,86 @@ const orderMonth = (order: CustomerOrder) => {
   const date = new Date(order.createdAt);
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
 };
-const statuses = Object.keys(orderStatusLabels) as OntosOrderStatus[];
 
-function OrderActions({ order, cs }: { order: CustomerOrder; cs: Dictionary }) {
-  return (
-    <div className="sf-order-actions">
-      <ReorderAction orderId={order.id} orderNumber={order.number} lineCount={order.lines.length} />
-      <StoreLink className={linkClass} href={orderHref(order)}>
-        {cs.account.orders.open}
-        <span className="sr-only"> {cs.account.orders.openOrder(order.number)}</span>
-      </StoreLink>
-    </div>
-  );
-}
+const OrderActions = ({ cs, order }: { cs: Dictionary; order: CustomerOrder }) => (
+  <div className="sf-order-actions">
+    <ReorderAction lineCount={order.lines.length} orderId={order.id} orderNumber={order.number} />
+    <StoreLink className={linkClass} href={orderHref(order)}>
+      {cs.account.orders.open}
+      <span className="sr-only"> {cs.account.orders.openOrder(order.number)}</span>
+    </StoreLink>
+  </div>
+);
 
-export function AccountOrders({
+const orderMonths = (orders: CustomerOrder[], locale: string) => {
+  const monthLabel = new Intl.DateTimeFormat(locale, { month: "long", year: "numeric" });
+  return [...new Set(orders.map(orderMonth))]
+    .toSorted()
+    .toReversed()
+    .map((value) => {
+      const [year, monthNumber] = value.split("-").map(Number);
+      const label = monthLabel.format(new Date(year, monthNumber - 1, 1));
+      return { label: label.charAt(0).toLocaleUpperCase(locale) + label.slice(1), value };
+    });
+};
+
+const orderColumns = (cs: Dictionary, locale: string): ColumnDef<CustomerOrder>[] => {
+  const text = cs.account.orders;
+  return [
+    {
+      accessorKey: "number",
+      cell: ({ row }) => (
+        <StoreLink className={linkClass} href={orderHref(row.original)}>
+          {row.original.number}
+        </StoreLink>
+      ),
+      header: text.number,
+    },
+    {
+      accessorKey: "createdAt",
+      cell: ({ row }) => new Date(row.original.createdAt).toLocaleDateString(locale),
+      header: text.date,
+    },
+    {
+      accessorFn: (order) => order.lines.length,
+      cell: ({ row }) => <span className="tabular-nums">{row.original.lines.length}</span>,
+      header: text.items,
+      id: "items",
+      meta: { align: "end" },
+    },
+    {
+      accessorKey: "totalMinor",
+      cell: ({ row }) => (
+        <strong className="whitespace-nowrap tabular-nums">
+          {formatPrice(row.original.totalMinor, orderMoney(row.original))}
+        </strong>
+      ),
+      header: text.total,
+      meta: { align: "end" },
+    },
+    {
+      accessorKey: "status",
+      cell: ({ row }) => cs.account.orderStatus[row.original.status],
+      header: text.state,
+    },
+    {
+      cell: ({ row }) => <OrderActions cs={cs} order={row.original} />,
+      enableSorting: false,
+      header: text.actions,
+      id: "actions",
+    },
+  ];
+};
+
+export const AccountOrders = ({
+  offset = 0,
   orders,
   total,
-  offset = 0,
 }: {
+  offset?: number;
   orders: CustomerOrder[];
   total: number;
-  offset?: number;
-}) {
+}) => {
   const cs = useDictionary();
   const locale = useMarket()?.formatLocale ?? "cs-CZ";
   const text = cs.account.orders;
@@ -57,64 +110,8 @@ export function AccountOrders({
   const [status, setStatus] = useState("all");
   const [month, setMonth] = useState("all");
   const formatDate = (order: CustomerOrder) => new Date(order.createdAt).toLocaleDateString(locale);
-  const months = useMemo(() => {
-    const monthLabel = new Intl.DateTimeFormat(locale, { month: "long", year: "numeric" });
-    return [...new Set(orders.map(orderMonth))]
-      .sort()
-      .reverse()
-      .map((value) => {
-        const [year, monthNumber] = value.split("-").map(Number);
-        const label = monthLabel.format(new Date(year, monthNumber - 1, 1));
-        return { value, label: label.charAt(0).toLocaleUpperCase(locale) + label.slice(1) };
-      });
-  }, [orders, locale]);
-  const columns = useMemo<ColumnDef<CustomerOrder>[]>(
-    () => [
-      {
-        accessorKey: "number",
-        header: text.number,
-        cell: ({ row }) => (
-          <StoreLink className={linkClass} href={orderHref(row.original)}>
-            {row.original.number}
-          </StoreLink>
-        ),
-      },
-      {
-        accessorKey: "createdAt",
-        header: text.date,
-        cell: ({ row }) => new Date(row.original.createdAt).toLocaleDateString(locale),
-      },
-      {
-        id: "items",
-        accessorFn: (order) => order.lines.length,
-        header: text.items,
-        meta: { align: "end" },
-        cell: ({ row }) => <span className="tabular-nums">{row.original.lines.length}</span>,
-      },
-      {
-        accessorKey: "totalMinor",
-        header: text.total,
-        meta: { align: "end" },
-        cell: ({ row }) => (
-          <strong className="whitespace-nowrap tabular-nums">
-            {formatPrice(row.original.totalMinor, orderMoney(row.original))}
-          </strong>
-        ),
-      },
-      {
-        accessorKey: "status",
-        header: text.state,
-        cell: ({ row }) => cs.account.orderStatus[row.original.status],
-      },
-      {
-        id: "actions",
-        header: text.actions,
-        enableSorting: false,
-        cell: ({ row }) => <OrderActions order={row.original} cs={cs} />,
-      },
-    ],
-    [cs, text, locale],
-  );
+  const months = orderMonths(orders, locale);
+  const columns = orderColumns(cs, locale);
   const visible = orders.filter(
     (order) =>
       order.number.toLowerCase().includes(query.trim().toLowerCase()) &&
@@ -130,15 +127,15 @@ export function AccountOrders({
   const latest = offset === 0 ? orders[0] : undefined;
   return (
     <>
-      <AccountHeading title={text.title} description={text.description}>
+      <AccountHeading description={text.description} title={text.title}>
         {latest && (
           <LinkButton
-            as={StoreLink}
-            href={`/sledovani-zasilky?order=${encodeURIComponent(latest.id)}`}
-            data-account-action
-            size="sm"
             appearance="outline"
+            as={StoreLink}
+            data-account-action
+            href={`/sledovani-zasilky?order=${encodeURIComponent(latest.id)}`}
             severity="secondary"
+            size="sm"
           >
             {text.trackLatest}
           </LinkButton>
@@ -149,27 +146,27 @@ export function AccountOrders({
           <FormInput
             id="account-order-search"
             label={text.search}
+            onChange={(event) => setQuery(event.target.value)}
             size="sm"
             type="search"
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
           />
           <CheckoutSelect
             id="account-order-month"
+            items={[{ label: text.allPeriods, value: "all" }, ...months]}
             label={text.period}
-            value={month}
             onChange={setMonth}
-            items={[{ value: "all", label: text.allPeriods }, ...months]}
+            value={month}
           />
           <CheckoutSelect
             id="account-order-status"
-            label={text.status}
-            value={status}
-            onChange={setStatus}
             items={[
-              { value: "all", label: text.allStatuses },
-              ...statuses.map((value) => ({ value, label: cs.account.orderStatus[value] })),
+              { label: text.allStatuses, value: "all" },
+              ...orderStatuses.map((value) => ({ label: cs.account.orderStatus[value], value })),
             ]}
+            label={text.status}
+            onChange={setStatus}
+            value={status}
           />
         </div>
       )}
@@ -179,40 +176,42 @@ export function AccountOrders({
           {total > orders.length && ` · ${text.pageFiltersNote}`}
         </output>
         {filtered && (
-          <Button size="sm" unstyled onClick={clear} className="underline">
+          <Button className="underline" onClick={clear} size="sm" unstyled>
             {text.clearFilters}
           </Button>
         )}
       </div>
-      {orders.length === 0 ? (
+      {orders.length === 0 && (
         <p className="rounded-(--dimension-8) bg-(--sf-account-surface) p-(--dimension-24)">
           {text.empty}
         </p>
-      ) : visible.length === 0 ? (
+      )}
+      {orders.length > 0 && visible.length === 0 && (
         <div className="rounded-(--dimension-8) bg-(--sf-account-surface) p-(--dimension-24)">
           <h2 className="font-bold">{text.noMatchTitle}</h2>
           <p className="mt-(--dimension-8)">{text.noMatchText}</p>
         </div>
-      ) : (
+      )}
+      {visible.length > 0 && (
         <>
-          <div data-account-table className="hidden min-w-0 xl:block">
+          <div className="hidden min-w-0 xl:block" data-account-table>
             <DataTable
-              data={visible}
-              columns={columns}
-              size="sm"
               appearance="line"
+              columns={columns}
+              data={visible}
               enableSorting
+              size="sm"
               translations={{ emptyTitle: text.noMatchTitle }}
             />
           </div>
           <ul
-            data-account-order-cards
             className="grid gap-(--dimension-24) md:grid-cols-2 xl:hidden"
+            data-account-order-cards
           >
             {visible.map((order) => (
               <li
-                key={order.id}
                 className="min-w-0 rounded-(--dimension-8) bg-(--sf-account-surface) p-(--dimension-24) max-sm:p-(--dimension-16)"
+                key={order.id}
               >
                 <h2 className="font-bold">
                   <StoreLink className={linkClass} href={orderHref(order)}>
@@ -238,17 +237,17 @@ export function AccountOrders({
                 </dl>
                 <div className="sf-order-actions">
                   <ReorderAction
+                    lineCount={order.lines.length}
                     orderId={order.id}
                     orderNumber={order.number}
-                    lineCount={order.lines.length}
                   />
                   <LinkButton
-                    as={StoreLink}
-                    href={orderHref(order)}
-                    size="sm"
                     appearance="outline"
-                    severity="secondary"
+                    as={StoreLink}
                     data-account-action
+                    href={orderHref(order)}
+                    severity="secondary"
+                    size="sm"
                   >
                     {text.detail}
                   </LinkButton>
@@ -280,4 +279,4 @@ export function AccountOrders({
       )}
     </>
   );
-}
+};
