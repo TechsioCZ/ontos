@@ -4,7 +4,7 @@ import { buildVariantWeights } from "./variant-weights.mjs";
 import nodePath from "node:path";
 
 import { NodeRuntime, NodeServices } from "@effect/platform-node";
-import { Cause, Config, Console, Effect, FileSystem, Schema } from "effect";
+import { Cause, Config, ConfigProvider, Console, Effect, FileSystem, Schema } from "effect";
 
 import { unzipSync } from "fflate";
 import { SaxesParser } from "saxes";
@@ -677,6 +677,10 @@ NodeRuntime.runMain(
   main.pipe(
     Effect.tapCause((cause) => Console.error(Cause.pretty(cause))),
     Effect.provide(NodeServices.layer),
+    Effect.provideService(
+      ConfigProvider.ConfigProvider,
+      ConfigProvider.fromEnv({ preserveEmptyStrings: true }),
+    ),
   ),
   { disableErrorReporting: true },
 );
