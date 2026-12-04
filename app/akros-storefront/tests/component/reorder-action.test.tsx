@@ -6,50 +6,46 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CartProvider, useCart } from "@/features/cart/cart-provider";
 import type { CartLine } from "@/features/cart/cart-state";
-import {
-  ReorderAction,
-  type ReorderResult,
-  type RepeatOrder,
-} from "@/features/account/reorder-action";
+import { ReorderAction } from "@/features/account/reorder-action";
+import type { ReorderResult, RepeatOrder } from "@/features/account/reorder-action";
+import type { ReorderResolution } from "@/ontos/reorder";
 import { browserAt, serveHttp } from "../support/http";
 
-function CurrentCart() {
+const CurrentCart = () => {
   const { cart } = useCart();
   return (
     <output aria-label="Cart contents">
       {cart.lines.map((line) => `${line.variantId}:${line.quantity}:${line.priceMinor}`).join(",")}
     </output>
   );
-}
+};
 
-function DemoCart({ children }: { children: ReactNode }) {
-  return (
-    <CartProvider storage={null}>
-      {children}
-      <Toaster />
-    </CartProvider>
-  );
-}
+const DemoCart = ({ children }: { children: ReactNode }) => (
+  <CartProvider storage={null}>
+    {children}
+    <Toaster />
+  </CartProvider>
+);
 
 const line = (variantId: string, quantity: number): CartLine => ({
-  productId: "p",
-  variantId,
-  slug: "srouby",
-  name: "Šrouby",
-  sku: `SKU-${variantId}`,
-  imageSrc: "/srouby.png",
   imageAlt: "Šrouby",
-  unit: "ks",
+  imageSrc: "/srouby.png",
   minimumQuantity: 10,
-  stockCount: 1000,
+  name: "Šrouby",
   priceMinor: 121,
+  productId: "p",
   quantity,
+  sku: `SKU-${variantId}`,
+  slug: "srouby",
+  stockCount: 1000,
+  unit: "ks",
+  variantId,
 });
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let response: Response;
-function respond(body: unknown, status = 200) {
+const respond = (body: ReorderResolution | { message: string }, status = 200) => {
   response = Response.json(body, { status });
-}
+};
 
 describe("repeat order", () => {
   beforeEach(async () => {
@@ -77,13 +73,13 @@ describe("repeat order", () => {
     respond(resolution);
     render(
       <DemoCart>
-        <ReorderAction orderId="o1" orderNumber="2026-001" lineCount={2} />
+        <ReorderAction lineCount={2} orderId="o1" orderNumber="2026-001" />
         <CurrentCart />
       </DemoCart>,
     );
     const user = userEvent.setup();
     const button = screen.getByRole("button", { name: "Objednat znovu 2026-001" });
-    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    await waitFor(() => expect(button).toHaveProperty("disabled", false));
     await user.dblClick(button);
     expect(await screen.findByText("Přidáno položek: 2.")).toBeTruthy();
     await settleBrowser();
@@ -102,7 +98,7 @@ describe("repeat order", () => {
   });
 
   it("reports lines OntOS no longer offers and adds the rest", async () => {
-    respond({ items: [line("a", 20)], skipped: [{ sku: "OLD-1", reason: "not-offered" }] });
+    respond({ items: [line("a", 20)], skipped: [{ reason: "not-offered", sku: "OLD-1" }] });
     render(
       <DemoCart>
         <ReorderAction orderId="o2" orderNumber="2026-002" />
@@ -111,7 +107,7 @@ describe("repeat order", () => {
     );
     const user = userEvent.setup();
     const button = screen.getByRole("button", { name: "Objednat znovu 2026-002" });
-    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    await waitFor(() => expect(button).toHaveProperty("disabled", false));
     await user.click(button);
     expect(await screen.findByText("OLD-1: varianta již není v nabídce.")).toBeTruthy();
     expect(screen.getByText("Přidáno položek: 1.")).toBeTruthy();
@@ -128,7 +124,7 @@ describe("repeat order", () => {
     );
     const user = userEvent.setup();
     const button = screen.getByRole("button", { name: "Objednat znovu 2026-003" });
-    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    await waitFor(() => expect(button).toHaveProperty("disabled", false));
     await user.click(button);
     expect(await screen.findByText("Objednávku se nepodařilo zopakovat.")).toBeTruthy();
     expect(screen.getByLabelText("Cart contents").textContent).toBe("");
@@ -137,21 +133,23 @@ describe("repeat order", () => {
   it("explains an order without lines", async () => {
     render(
       <DemoCart>
-        <ReorderAction orderId="o4" orderNumber="2026-004" lineCount={0} />
+        <ReorderAction lineCount={0} orderId="o4" orderNumber="2026-004" />
       </DemoCart>,
     );
     const button = await screen.findByRole("button", { name: "Objednat znovu 2026-004" });
-    expect((button as HTMLButtonElement).disabled).toBe(true);
-    expect(
-      document.getElementById(button.getAttribute("aria-describedby")!)?.textContent,
-    ).toContain("nejsou dostupné");
+    expect(button).toHaveProperty("disabled", true);
+    const descriptionId = button.getAttribute("aria-describedby");
+    expect(descriptionId).not.toBeNull();
+    expect(document.querySelector(`[id="${descriptionId}"]`)?.textContent).toContain(
+      "nejsou dostupné",
+    );
   });
 
   it("passes the exact order and cart once to an injected service and shows its restrictions", async () => {
-    const entered = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<boolean>();
     const result = Promise.withResolvers<ReorderResult>();
     const repeatOrder = vi.fn<RepeatOrder>(() => {
-      entered.resolve();
+      entered.resolve(true);
       return result.promise;
     });
     render(
@@ -161,7 +159,7 @@ describe("repeat order", () => {
     );
     const user = userEvent.setup();
     const button = screen.getByRole("button", { name: "Objednat znovu #XYZ" });
-    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    await waitFor(() => expect(button).toHaveProperty("disabled", false));
     await user.dblClick(button);
     await entered.promise;
     await settleBrowser();
