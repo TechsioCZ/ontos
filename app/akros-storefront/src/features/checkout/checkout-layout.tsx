@@ -1,12 +1,14 @@
 "use client";
 import StoreLink from "@/components/store-link";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import { useRouter } from "next/navigation";
 import { useDictionary, useStoreHref, useStorePathname } from "@/ontos/market-context";
 import { Steps, useSteps } from "@techsio/ui-kit/molecules/steps";
-import { ProductGrid, type ProductGridItem } from "@/components/product-grid";
+import { ProductGrid } from "@/components/product-grid";
+import type { ProductGridItem } from "@/components/product-grid";
 import { useCart } from "@/features/cart/cart-provider";
 import { CartNavigation } from "@/features/cart/cart-content";
 import { CartSelector } from "@/features/cart/cart-selector";
@@ -15,97 +17,239 @@ import { useCheckout } from "./checkout-provider";
 import { useCartQuote } from "@/ontos/cart-revalidation";
 import { CheckoutSummary } from "./checkout-summary";
 
-function UnconfirmedOrder() {
+const UnconfirmedOrder = () => {
   const cs = useDictionary();
   const { completeOrder, storageError } = useCheckout();
   const router = useRouter();
   const storeHref = useStoreHref();
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
+  const confirmOrder = async () => {
+    if (sendingRef.current) {
+      return;
+    }
+    sendingRef.current = true;
+    setSending(true);
+    try {
+      const order = await completeOrder();
+      if (order) {
+        router.push(storeHref(`/potvrzeni-objednavky?order=${encodeURIComponent(order.orderId)}`));
+      }
+    } catch (error) {
+      sendingRef.current = false;
+      setSending(false);
+      throw error;
+    }
+    sendingRef.current = false;
+    setSending(false);
+  };
   return (
     <section
-      className="order-1 grid gap-4 rounded-sm bg-(--color-base) p-6"
       aria-label={cs.checkout.unconfirmed.label}
+      className="order-1 grid gap-4 rounded-sm bg-(--color-base) p-6"
     >
       <h1 className="font-bold">{cs.checkout.unconfirmed.title}</h1>
       <p>{cs.checkout.unconfirmed.description}</p>
       {storageError && (
-        <p role="alert" className="text-sm text-(--color-danger)">
+        <p className="text-sm text-(--color-danger)" role="alert">
           {storageError}
         </p>
       )}
       <Button
-        type="button"
         disabled={sending}
-        onClick={async () => {
-          if (sendingRef.current) {
-            return;
-          }
-          sendingRef.current = true;
-          setSending(true);
-          try {
-            const order = await completeOrder();
-            if (order) {
-              router.push(
-                storeHref(`/potvrzeni-objednavky?order=${encodeURIComponent(order.orderId)}`),
-              );
-            }
-          } finally {
-            sendingRef.current = false;
-            setSending(false);
-          }
+        onClick={() => {
+          void confirmOrder();
         }}
+        type="button"
       >
         {sending ? cs.checkout.unconfirmed.checking : cs.checkout.unconfirmed.confirm}
       </Button>
     </section>
   );
-}
+};
 
-export function CheckoutLayout({
+const CheckoutStepContent = ({
+  children,
+  pricesVisible,
+  reachable,
+  step,
+}: {
+  children: ReactNode;
+  pricesVisible: boolean;
+  reachable: number | null;
+  step: number;
+}) => {
+  const cs = useDictionary();
+  const { hasUnconfirmedOrder, methodsError, ready } = useCheckout();
+  if (hasUnconfirmedOrder && step === 3) {
+    return null;
+  }
+  if (!ready || reachable !== step) {
+    return (
+      <output className="block py-12 text-center">
+        {(reachable === null && methodsError) || cs.cart.loading}
+      </output>
+    );
+  }
+  return (
+    <Steps.Content className="order-1 min-w-0" index={step}>
+      {pricesVisible ? children : <output>{cs.checkout.pricesNotVerified}</output>}
+    </Steps.Content>
+  );
+};
+
+const CheckoutNavigation = ({ step }: { step: number }) => {
+  const cs = useDictionary();
+  const quote = useCartQuote();
+  const router = useRouter();
+  const storeHref = useStoreHref();
+  const { cart } = useCart();
+  const {
+    accountEmail,
+    accountReady,
+    chooseGuestCheckout,
+    guestCheckout,
+    hasUnconfirmedOrder,
+    ready,
+  } = useCheckout();
+  const cartBlocked = quote ? !quote.canContinue : false;
+  if (!ready || cart.lines.length === 0 || hasUnconfirmedOrder || step !== 0) {
+    return null;
+  }
+  if (!accountReady) {
+    return <output>{cs.checkout.verifyingLogin}</output>;
+  }
+  if (accountEmail !== null || guestCheckout) {
+    return <CartNavigation />;
+  }
+  return (
+    <section
+      aria-labelledby="checkout-choice"
+      className="order-3 mt-6 grid gap-3 rounded-sm bg-(--color-base) p-6"
+    >
+      <h2 className="font-bold" id="checkout-choice">
+        {cs.checkout.chooser.title}
+      </h2>
+      <p>{cs.checkout.chooser.description}</p>
+      <div className="sf-checkout-actions">
+        <LinkButton
+          as={StoreLink}
+          className="sf-checkout-back"
+          data-sf-checkout-action
+          href="/"
+          severity="secondary"
+          size="sm"
+          uppercase
+        >
+          {cs.cart.backToShop}
+        </LinkButton>
+        <div className="sf-checkout-next">
+          <Button
+            aria-describedby={cartBlocked ? "checkout-choice-blocked" : undefined}
+            data-sf-checkout-action
+            disabled={cartBlocked}
+            onClick={() => {
+              chooseGuestCheckout();
+              router.push(storeHref(checkoutSteps[1].href));
+            }}
+            severity="primary"
+            size="sm"
+            type="button"
+            uppercase
+          >
+            {cs.checkout.chooser.withoutAccount}
+          </Button>
+          <div data-sf-checkout-account-links>
+            <StoreLink href="/prihlaseni?returnTo=%2Fkosik">{cs.checkout.chooser.signIn}</StoreLink>
+            <StoreLink href="/registrace?returnTo=%2Fkosik">
+              {cs.checkout.chooser.createAccount}
+            </StoreLink>
+          </div>
+        </div>
+      </div>
+      {cartBlocked && (
+        <p className="text-xs text-(--color-fg-secondary)" id="checkout-choice-blocked">
+          {quote?.blockedReason}
+        </p>
+      )}
+    </section>
+  );
+};
+
+const CheckoutRecommendations = ({
+  recommendations,
+  step,
+}: {
+  recommendations: ProductGridItem[];
+  step: number;
+}) => {
+  const cs = useDictionary();
+  const { cart } = useCart();
+  const { hasUnconfirmedOrder, ready } = useCheckout();
+  if (!ready || hasUnconfirmedOrder || cart.lines.length === 0 || step >= 3) {
+    return null;
+  }
+  return (
+    <section
+      aria-labelledby="checkout-recommendations"
+      className="sf-checkout-recommendations"
+      data-sf-checkout-recommendations={checkoutSteps[step].key}
+    >
+      <h2
+        className={step === 1 ? "sr-only" : "sf-checkout-recommendations-heading"}
+        id="checkout-recommendations"
+      >
+        {cs.checkout.recommendationsTitle}
+      </h2>
+      <ProductGrid action="detail" columns="checkout" products={recommendations} />
+    </section>
+  );
+};
+
+const hasVerifiedPrices = (quote: ReturnType<typeof useCartQuote>) =>
+  quote?.enabled !== true || (quote.status === "ready" && quote.quote?.priceChanged !== true);
+
+export const CheckoutLayout = ({
   children,
   recommendations,
 }: {
   children: ReactNode;
   recommendations: ProductGridItem[];
-}) {
+}) => {
   const cs = useDictionary();
   const quote = useCartQuote();
-  const pricesVisible = !quote?.enabled || (quote.status === "ready" && !quote.quote?.priceChanged);
+  const pricesVisible = hasVerifiedPrices(quote);
   const pathname = useStorePathname();
   const router = useRouter();
   const storeHref = useStoreHref();
   const { cart } = useCart();
   const {
+    accountEmail,
+    accountReady,
     draft,
-    methodsError,
+    guestCheckout,
+    hasUnconfirmedOrder,
     navigationMethods,
     ready,
     storageError,
     submitted,
-    accountEmail,
-    accountReady,
-    guestCheckout,
-    chooseGuestCheckout,
-    hasUnconfirmedOrder,
   } = useCheckout();
   const canCheckout = accountEmail !== null || guestCheckout;
-  const cartBlocked = quote ? !quote.canContinue : false;
   const step = Math.max(
     0,
     checkoutSteps.findIndex((item) => item.href === pathname),
   );
   // Steps follow the last verified list; a deep link past delivery waits (null) for the first one.
   const navigable = navigationMethods ?? [];
-  const reachable =
-    !canCheckout || cart.lines.length === 0
-      ? 0
-      : navigationMethods === null && step > 1
+  let reachable: number | null = 0;
+  if (canCheckout && cart.lines.length > 0) {
+    reachable =
+      navigationMethods === null && step > 1
         ? null
         : getReachableStep(step, cart, draft, navigable);
+  }
   const steps = useSteps({
     count: 4,
-    step,
     onStepChange: ({ step: next }) => {
       router.push(
         storeHref(
@@ -113,6 +257,7 @@ export function CheckoutLayout({
         ),
       );
     },
+    step,
   });
   useEffect(() => {
     if (
@@ -128,18 +273,18 @@ export function CheckoutLayout({
   }, [ready, accountReady, reachable, router, step, submitted, hasUnconfirmedOrder, storeHref]);
   return (
     <div
-      data-sf-checkout
       className="bg-(--color-fill-surface) px-(--sf-checkout-page-gutter) pt-(--sf-checkout-padding-top) pb-(--sf-checkout-padding-bottom) font-medium leading-(--sf-checkout-body-leading) text-(--sf-checkout-ink)"
+      data-sf-checkout
     >
-      <Steps.RootProvider value={steps} size="md" appearance="subtle">
+      <Steps.RootProvider appearance="subtle" size="md" value={steps}>
         <div
-          data-sf-checkout-body
           className="mx-auto grid w-full max-w-(--sf-checkout-content-width) items-start gap-(--dimension-24) 2xl:grid-cols-[minmax(0,1fr)_var(--sf-checkout-sidebar-width)]"
+          data-sf-checkout-body
         >
           <div className="contents min-w-0 2xl:block">
             <Steps.List aria-label={cs.checkout.stepsLabel} data-sf-checkout-steps>
               {checkoutSteps.map((item, index) => (
-                <Steps.Item key={item.href} index={index}>
+                <Steps.Item index={index} key={item.href}>
                   <Steps.Trigger
                     disabled={
                       !ready ||
@@ -159,97 +304,16 @@ export function CheckoutLayout({
               ))}
             </Steps.List>
             {storageError && step !== 3 && !hasUnconfirmedOrder && (
-              <p role="alert" className="mb-4 text-sm text-(--color-danger)">
+              <p className="mb-4 text-sm text-(--color-danger)" role="alert">
                 {storageError}
               </p>
             )}
             {ready && hasUnconfirmedOrder && <UnconfirmedOrder />}
-            {hasUnconfirmedOrder && step === 3 ? null : !ready || reachable !== step ? (
-              <output className="block py-12 text-center">
-                {(reachable === null && methodsError) || cs.cart.loading}
-              </output>
-            ) : (
-              <Steps.Content index={step} className="order-1 min-w-0">
-                {pricesVisible ? children : <output>{cs.checkout.pricesNotVerified}</output>}
-              </Steps.Content>
-            )}
-            {ready &&
-              cart.lines.length > 0 &&
-              !hasUnconfirmedOrder &&
-              step === 0 &&
-              (!accountReady ? (
-                <output>{cs.checkout.verifyingLogin}</output>
-              ) : canCheckout ? (
-                <CartNavigation />
-              ) : (
-                <section
-                  className="order-3 mt-6 grid gap-3 rounded-sm bg-(--color-base) p-6"
-                  aria-labelledby="checkout-choice"
-                >
-                  <h2 id="checkout-choice" className="font-bold">
-                    {cs.checkout.chooser.title}
-                  </h2>
-                  <p>{cs.checkout.chooser.description}</p>
-                  <div className="sf-checkout-actions">
-                    <LinkButton
-                      as={StoreLink}
-                      href="/"
-                      className="sf-checkout-back"
-                      data-sf-checkout-action
-                      size="sm"
-                      uppercase
-                      severity="secondary"
-                    >
-                      {cs.cart.backToShop}
-                    </LinkButton>
-                    <div className="sf-checkout-next">
-                      <Button
-                        type="button"
-                        severity="primary"
-                        size="sm"
-                        data-sf-checkout-action
-                        uppercase
-                        disabled={cartBlocked}
-                        aria-describedby={cartBlocked ? "checkout-choice-blocked" : undefined}
-                        onClick={() => {
-                          chooseGuestCheckout();
-                          router.push(storeHref(checkoutSteps[1].href));
-                        }}
-                      >
-                        {cs.checkout.chooser.withoutAccount}
-                      </Button>
-                      <div data-sf-checkout-account-links>
-                        <StoreLink href="/prihlaseni?returnTo=%2Fkosik">
-                          {cs.checkout.chooser.signIn}
-                        </StoreLink>
-                        <StoreLink href="/registrace?returnTo=%2Fkosik">
-                          {cs.checkout.chooser.createAccount}
-                        </StoreLink>
-                      </div>
-                    </div>
-                  </div>
-                  {cartBlocked && (
-                    <p id="checkout-choice-blocked" className="text-xs text-(--color-fg-secondary)">
-                      {quote?.blockedReason}
-                    </p>
-                  )}
-                </section>
-              ))}
-            {ready && !hasUnconfirmedOrder && cart.lines.length > 0 && step < 3 && (
-              <section
-                data-sf-checkout-recommendations={checkoutSteps[step].key}
-                className="sf-checkout-recommendations"
-                aria-labelledby="checkout-recommendations"
-              >
-                <h2
-                  id="checkout-recommendations"
-                  className={step === 1 ? "sr-only" : "sf-checkout-recommendations-heading"}
-                >
-                  {cs.checkout.recommendationsTitle}
-                </h2>
-                <ProductGrid products={recommendations} action="detail" columns="checkout" />
-              </section>
-            )}
+            <CheckoutStepContent pricesVisible={pricesVisible} reachable={reachable} step={step}>
+              {children}
+            </CheckoutStepContent>
+            <CheckoutNavigation step={step} />
+            <CheckoutRecommendations recommendations={recommendations} step={step} />
           </div>
           {ready && (
             <div className="order-2 grid min-w-0 gap-(--dimension-16) 2xl:order-none">
@@ -263,4 +327,4 @@ export function CheckoutLayout({
       </Steps.RootProvider>
     </div>
   );
-}
+};
