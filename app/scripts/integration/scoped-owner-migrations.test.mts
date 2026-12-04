@@ -476,17 +476,33 @@ it.live(
       };
       // The read-only plan carries every owner's journal names and hashes, the realm's included, and the
       // global schema/ACL fingerprint. Equal row counts alone would pass a rewritten journal or updated rows.
-      const before = { plan: yield* prepareNative(env, allFile), rows: yield* tableRowCounts(native.client) };
+      const observe = Effect.gen(function* observeCopy() {
+        const { plan } = yield* prepareNative(env, allFile);
+        return {
+          journals: plan.owners.map(({ before, ownerId, pendingMigrations }) => ({
+            entries: before.entries,
+            journalExists: before.journalExists,
+            ownerId,
+            pendingMigrations,
+            schemasPresent: before.schemasPresent,
+          })),
+          plan,
+          rows: yield* tableRowCounts(native.client),
+        };
+      });
+      const before = yield* observe;
       expect(before.rows.length).toBeGreaterThan(0);
-      expect(before.plan.plan.owners.map(({ ownerId }) => ownerId)).toContain('commerce-customer-context-portal-auth');
-      expect(before.plan.plan.owners.every(({ pendingMigrations }) => pendingMigrations.length === 0)).toBe(true);
-      for (const run of ['first', 'second']) {
-        yield* workspaceScript('db:migrate', env);
-        expect({ plan: yield* prepareNative(env, allFile), rows: yield* tableRowCounts(native.client), run }).toEqual({
-          ...before,
-          run,
-        });
-      }
+      expect(before.journals.map(({ ownerId }) => ownerId)).toContain('commerce-customer-context-portal-auth');
+      expect(before.journals.every(({ pendingMigrations }) => pendingMigrations.length === 0)).toBe(true);
+      // The first run replays no owner migration and changes no row. It does re-issue the bootstrap grants, and
+      // this lane's copy was restored from a dump, so the order of its privileges, which the fingerprint reads,
+      // may change once.
+      yield* workspaceScript('db:migrate', env);
+      const first = yield* observe;
+      expect({ journals: first.journals, rows: first.rows }).toEqual({ journals: before.journals, rows: before.rows });
+      // The second run is a no-op: the whole plan, fingerprint included, is what the first run left.
+      yield* workspaceScript('db:migrate', env);
+      expect(yield* observe).toEqual(first);
       yield* workspaceScript('db:verify', env);
     }).pipe(Effect.scoped, Effect.provide(nativeLayer)),
   1_800_000,
