@@ -1,6 +1,8 @@
 "use client";
 
-import { useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useRef, useState } from "react";
+import type { ReactNode, SubmitEvent } from "react";
+import { Predicate, Result, Schema } from "effect";
 import { useRouter } from "next/navigation";
 import { useDictionary, useStoreHref } from "@/ontos/market-context";
 import { Button } from "@techsio/ui-kit/atoms/button";
@@ -9,85 +11,88 @@ import { FormCheckbox } from "@techsio/ui-kit/molecules/form-checkbox";
 import { FormInput } from "@/components/form-controls";
 import StoreLink from "@/components/store-link";
 import { VerificationResendForm } from "@/components/verification-resend-form";
-import type { AccountSubmissionResponse } from "@/ontos/account";
 import { marketRequestHeaders } from "@/ontos/market-locale";
 
-const isError = (value: unknown): value is Error =>
-  value !== null && value !== undefined && Error.prototype.isPrototypeOf(value);
+const accountResponseSchema = Schema.Struct({
+  code: Schema.optionalKey(Schema.String),
+  message: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  outcome: Schema.optionalKey(Schema.String),
+});
 
 // Keep LinkButton's event handlers inside a client boundary for the auth server pages.
-export function AuthPageLink({ href, children }: { href: string; children: ReactNode }) {
-  return (
-    <LinkButton
-      as={StoreLink}
-      href={href}
-      data-sf-auth-link
-      appearance="ghost"
-      severity="secondary"
-      size="current"
-      className="inline"
-    >
-      {children}
-    </LinkButton>
-  );
-}
+export const AuthPageLink = ({ children, href }: { children: ReactNode; href: string }) => (
+  <LinkButton
+    appearance="ghost"
+    as={StoreLink}
+    className="inline"
+    data-sf-auth-link
+    href={href}
+    severity="secondary"
+    size="current"
+  >
+    {children}
+  </LinkButton>
+);
 
-async function submitAccount(
+const submitAccount = async (
   form: HTMLFormElement,
   operation: "login" | "register",
   requestId?: string,
-) {
+) => {
   const fields = new FormData(form);
   const response = await fetch("/api/ontos/account", {
-    method: "POST",
-    headers: { "content-type": "application/json", ...marketRequestHeaders() },
     body: JSON.stringify({
       ...Object.fromEntries(fields),
       operation,
-      requestId,
       rememberMe: fields.has("rememberMe"),
+      requestId,
       termsAccepted: fields.has("privacyConsent"),
     }),
+    headers: { "content-type": "application/json", ...marketRequestHeaders() },
+    method: "POST",
   });
-  const result = (await response.json()) as AccountSubmissionResponse;
-  return { ...result, ok: response.ok };
-}
+  const decoded = Schema.decodeUnknownResult(accountResponseSchema)(await response.json());
+  if (Result.isFailure(decoded)) {
+    throw decoded.failure;
+  }
+  return { ...decoded.success, ok: response.ok };
+};
 
-export function LoginForm() {
+export const LoginForm = () => {
   const router = useRouter();
   const storeHref = useStoreHref();
   const copy = useDictionary().auth;
-  const [error, setError] = useState("");
+  const [errorMessage, setErrorMessage] = useState("");
   const [verificationRequired, setVerificationRequired] = useState(false);
   const [pending, setPending] = useState(false);
-  async function login(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (pending) {
-      return;
-    }
-    const form = event.currentTarget;
+  const performLogin = async (form: HTMLFormElement) => {
     setPending(true);
-    setError("");
+    setErrorMessage("");
     setVerificationRequired(false);
     try {
       const result = await submitAccount(form, "login");
       if (!result.ok) {
         setVerificationRequired(result.code === "verification_required");
-        setError(result.message ?? copy.accountUnavailable);
-        return;
+        setErrorMessage(result.message ?? copy.accountUnavailable);
+      } else if (result.outcome === "SESSION_CREATED") {
+        form.reset();
+        router.push(storeHref("/dokonceni-registrace"));
+        router.refresh();
+      } else {
+        setErrorMessage(copy.loginNotConfirmed);
       }
-      if (result.outcome !== "SESSION_CREATED") {
-        throw new Error(copy.loginNotConfirmed);
-      }
-      form.reset();
-      router.push(storeHref("/dokonceni-registrace"));
-      router.refresh();
-    } catch (cause) {
-      setError(isError(cause) ? cause.message : copy.loginFailed);
-    } finally {
-      setPending(false);
+    } catch (error) {
+      setErrorMessage(Predicate.isError(error) ? error.message : copy.loginFailed);
     }
-  }
+    setPending(false);
+  };
+  const login = (event: SubmitEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (pending) {
+      return;
+    }
+    void performLogin(event.currentTarget);
+  };
 
   return (
     <>
@@ -95,8 +100,8 @@ export function LoginForm() {
         <FormInput
           autoComplete="username"
           id="login-email"
-          name="email"
           label={copy.loginEmail}
+          name="email"
           required
           size="sm"
           type="email"
@@ -104,32 +109,51 @@ export function LoginForm() {
         <FormInput
           autoComplete="current-password"
           id="login-password"
-          name="password"
           label={copy.password}
+          name="password"
           required
           size="sm"
           type="password"
         />
         <div className="sf-auth-form__row">
-          <FormCheckbox name="rememberMe" label={copy.rememberMe} size="sm" />
+          <FormCheckbox label={copy.rememberMe} name="rememberMe" size="sm" />
         </div>
-        <Button block disabled={pending} size="md" type="submit" severity="primary">
+        <Button block disabled={pending} severity="primary" size="md" type="submit">
           {pending ? copy.loggingIn : copy.logIn}
         </Button>
-        {error && <p role="alert">{error}</p>}
+        {errorMessage && <p role="alert">{errorMessage}</p>}
       </form>
       {verificationRequired && <VerificationResendForm />}
     </>
   );
-}
+};
 
-export function RegistrationForm() {
+export const RegistrationForm = () => {
   const copy = useDictionary().auth;
   const [submitted, setSubmitted] = useState(false);
-  const [error, setError] = useState("");
+  const [errorMessage, setErrorMessage] = useState("");
   const [pending, setPending] = useState(false);
   const requestId = useRef<string | undefined>(undefined);
-  async function register(event: FormEvent<HTMLFormElement>) {
+  const performRegistration = async (form: HTMLFormElement) => {
+    requestId.current ??= crypto.randomUUID();
+    setPending(true);
+    setErrorMessage("");
+    try {
+      const result = await submitAccount(form, "register", requestId.current);
+      if (!result.ok) {
+        setErrorMessage(result.message ?? copy.accountUnavailable);
+      } else if (result.outcome === "ENROLLMENT_STARTED") {
+        form.reset();
+        setSubmitted(true);
+      } else {
+        setErrorMessage(copy.registrationNotAccepted);
+      }
+    } catch (error) {
+      setErrorMessage(Predicate.isError(error) ? error.message : copy.registrationFailed);
+    }
+    setPending(false);
+  };
+  const register = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (pending || submitted) {
       return;
@@ -137,28 +161,11 @@ export function RegistrationForm() {
     const form = event.currentTarget;
     const fields = new FormData(form);
     if (fields.get("password") !== fields.get("passwordConfirmation")) {
-      setError(copy.passwordMismatch);
+      setErrorMessage(copy.passwordMismatch);
       return;
     }
-    requestId.current ??= crypto.randomUUID();
-    setPending(true);
-    setError("");
-    try {
-      const result = await submitAccount(form, "register", requestId.current);
-      if (!result.ok) {
-        throw new Error(result.message ?? copy.accountUnavailable);
-      }
-      if (result.outcome !== "ENROLLMENT_STARTED") {
-        throw new Error(copy.registrationNotAccepted);
-      }
-      form.reset();
-      setSubmitted(true);
-    } catch (cause) {
-      setError(isError(cause) ? cause.message : copy.registrationFailed);
-    } finally {
-      setPending(false);
-    }
-  }
+    void performRegistration(form);
+  };
 
   return (
     <form action="/api/ontos/account" className="sf-auth-form" method="post" onSubmit={register}>
@@ -166,8 +173,8 @@ export function RegistrationForm() {
         <FormInput
           autoComplete="given-name"
           id="register-first-name"
-          name="firstName"
           label={copy.firstName}
+          name="firstName"
           required
           size="sm"
           type="text"
@@ -175,8 +182,8 @@ export function RegistrationForm() {
         <FormInput
           autoComplete="family-name"
           id="register-last-name"
-          name="lastName"
           label={copy.lastName}
+          name="lastName"
           required
           size="sm"
           type="text"
@@ -184,8 +191,8 @@ export function RegistrationForm() {
         <FormInput
           autoComplete="username"
           id="register-email"
-          name="email"
           label={copy.email}
+          name="email"
           required
           size="sm"
           type="email"
@@ -193,8 +200,8 @@ export function RegistrationForm() {
         <FormInput
           autoComplete="tel"
           id="register-phone"
-          name="phone"
           label={copy.phone}
+          name="phone"
           required
           size="sm"
           type="tel"
@@ -202,9 +209,9 @@ export function RegistrationForm() {
         <FormInput
           autoComplete="new-password"
           id="register-password"
-          name="password"
           label={copy.passwordWithHint}
           minLength={12}
+          name="password"
           {...{ passwordrules: "minlength: 12;" }}
           required
           size="sm"
@@ -213,21 +220,21 @@ export function RegistrationForm() {
         <FormInput
           autoComplete="new-password"
           id="register-password-confirm"
-          name="passwordConfirmation"
           label={copy.passwordConfirmation}
           minLength={12}
+          name="passwordConfirmation"
           {...{ passwordrules: "minlength: 12;" }}
           required
           size="sm"
           type="password"
         />
       </div>
-      <FormCheckbox name="privacyConsent" label={copy.consent} required size="sm" />
-      <Button disabled={pending || submitted} size="md" type="submit" severity="primary">
+      <FormCheckbox label={copy.consent} name="privacyConsent" required size="sm" />
+      <Button disabled={pending || submitted} severity="primary" size="md" type="submit">
         {pending ? copy.creating : copy.create}
       </Button>
-      {error && <p role="alert">{error}</p>}
+      {errorMessage && <p role="alert">{errorMessage}</p>}
       {submitted && <output className="sf-form-success">{copy.registrationAccepted}</output>}
     </form>
   );
-}
+};
