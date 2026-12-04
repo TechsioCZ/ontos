@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Schema } from "effect";
-import type * as MarketModule from "@/ontos/market";
+import type { resolveStorefrontMarket, storefrontMarketKind } from "@/ontos/market";
 import { browserAt, serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
 
@@ -19,37 +19,46 @@ const NOW = Date.parse("2026-11-04T10:00:00Z");
 const gatewayRead = Schema.Struct({
   audience: Schema.String,
   legalEntityId: Schema.Literal(AKROS),
-  readName: Schema.String,
   query: Schema.Unknown,
+  readName: Schema.String,
 });
 const decodeRead = Schema.decodeUnknownSync(gatewayRead);
 const emptyCatalog = {
-  markets: [],
   associations: [],
   completenessEvidence: {},
+  markets: [],
   observedAt: "2026-11-04T10:00:00Z",
 };
 
 const offer = {
-  market: { marketId: MARKET, marketCode: "AKROS-CZ", currency: "CZK", configured: true },
+  market: { configured: true, currency: "CZK", marketCode: "AKROS-CZ", marketId: MARKET },
   products: [],
 };
 const unmarketed = {
   kind: "live",
+  live: [{ currency: "CZK", label: "CZ", locale: "cs", marketCode: "" }],
   market: {
-    marketCode: "",
-    locale: "cs",
-    formatLocale: "cs-CZ",
-    currency: "CZK",
     configured: true,
+    currency: "CZK",
+    formatLocale: "cs-CZ",
+    locale: "cs",
+    marketCode: "",
   },
-  live: [{ locale: "cs", marketCode: "", label: "CZ", currency: "CZK" }],
 };
 
-let market$: typeof MarketModule;
+interface MarketModule {
+  resolveStorefrontMarket: typeof resolveStorefrontMarket;
+  storefrontMarketKind: typeof storefrontMarketKind;
+}
+interface OwnerResponse {
+  body: typeof emptyCatalog | { _tag: string };
+  status: number;
+}
+
+let market$: MarketModule;
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let request: ReturnType<typeof nextRequest>;
-let ownerResponse: { body: unknown; status: number };
+let ownerResponse: OwnerResponse;
 beforeEach(async () => {
   vi.resetModules();
   vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
@@ -67,12 +76,12 @@ beforeEach(async () => {
       "x-ontos-gateway-context": JSON.stringify({
         apiBaseUrl: `/shell-super-app-api/${read.audience}`,
         compositionRevision: "a".repeat(64),
-        token: "served-read-assertion",
         expiresAt: NOW + 300_000,
+        token: "served-read-assertion",
       }),
     };
     if (read.audience === "commerce-market-catalog" && read.readName === "current-market-catalog") {
-      return Response.json(ownerResponse.body, { status: ownerResponse.status, headers });
+      return Response.json(ownerResponse.body, { headers, status: ownerResponse.status });
     }
     if (read.audience === "merchandise" && read.readName === "records") {
       return Response.json(offer, { headers });
