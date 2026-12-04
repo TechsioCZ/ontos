@@ -9,7 +9,8 @@ import { useCart } from "@/features/cart/cart-provider";
 import type { Dictionary } from "@/i18n";
 import { useDictionary, useStoreHref } from "@/ontos/market-context";
 import { marketRequestHeaders } from "@/ontos/market-locale";
-import { parseReorderResolution, prepareReorder, type ReorderResult } from "./reorder";
+import { parseReorderResolution, prepareReorder } from "./reorder";
+import type { ReorderResult } from "./reorder";
 
 export type { ReorderResult } from "./reorder";
 
@@ -17,60 +18,86 @@ export type { ReorderResult } from "./reorder";
 export type RepeatOrder = (orderId: string, cartId: string) => Promise<ReorderResult>;
 const notificationId = "sf-reorder-feedback";
 
-function showResult(cs: Dictionary, cartHref: string, orderNumber: string, result: ReorderResult) {
+const showResult = (
+  cs: Dictionary,
+  cartHref: string,
+  orderNumber: string,
+  result: ReorderResult,
+) => {
+  const occurrences = new Map<string, number>();
+  const notices = result.notices.map((notice) => {
+    const occurrence = occurrences.get(notice) ?? 0;
+    occurrences.set(notice, occurrence + 1);
+    return { id: JSON.stringify([notice, occurrence]), notice };
+  });
   toaster.create({
-    id: notificationId,
-    type: result.notices.length || result.addedLines === 0 ? "warning" : "success",
-    title: cs.account.reorder.resultTitle(orderNumber),
-    duration: result.notices.length ? Infinity : 6000,
     description: (
-      <div data-sf-cart-notification className="grid gap-(--dimension-12)">
+      <div className="grid gap-(--dimension-12)" data-sf-cart-notification>
         <p>{cs.account.reorder.added(result.addedLines)}</p>
         {result.addedLines > 0 && <p>{cs.account.reorder.currentPrices}</p>}
         {result.notices.length > 0 && (
           <ul className="grid gap-(--dimension-8) wrap-anywhere">
-            {result.notices.map((notice, index) => (
-              <li key={index}>{notice}</li>
+            {notices.map(({ id, notice }) => (
+              <li key={id}>{notice}</li>
             ))}
           </ul>
         )}
         {result.addedLines > 0 && (
           <LinkButton
+            appearance="outline"
             as={NextLink}
             href={cartHref}
-            prefetch={false}
-            size="sm"
-            appearance="outline"
-            severity="primary"
             onClick={() => toaster.dismiss(notificationId)}
+            prefetch={false}
+            severity="primary"
+            size="sm"
           >
             {cs.account.reorder.goToCart}
           </LinkButton>
         )}
       </div>
     ),
+    duration: result.notices.length ? Infinity : 6000,
+    id: notificationId,
+    title: cs.account.reorder.resultTitle(orderNumber),
+    type: result.notices.length || result.addedLines === 0 ? "warning" : "success",
   });
-}
+};
+
+const resolveOrder = async (orderId: string) => {
+  const response = await fetch("/api/ontos/account/reorder", {
+    body: JSON.stringify({ orderId }),
+    cache: "no-store",
+    headers: { "content-type": "application/json", ...marketRequestHeaders() },
+    method: "POST",
+    signal: AbortSignal.timeout(10_000),
+  });
+  const resolution = parseReorderResolution(await response.json());
+  if (!response.ok || !resolution) {
+    throw new Error("Repeat order was not resolved");
+  }
+  return resolution;
+};
 
 /**
  * „Objednat znovu“: puts the exact variants of a saved OntOS order into the active cart at current prices.
  * Other carts and unrelated lines stay untouched; the cart quote re-checks prices and stock in OntOS.
  */
-export function ReorderAction({
+export const ReorderAction = ({
+  lineCount,
   orderId,
   orderNumber,
-  lineCount,
   repeatOrder,
 }: {
-  orderId: string;
-  orderNumber: string;
   /** Lines of the saved order; an order without lines cannot be repeated. */
   lineCount?: number;
+  orderId: string;
+  orderNumber: string;
   repeatOrder?: RepeatOrder;
-}) {
+}) => {
   const cs = useDictionary();
   const storeHref = useStoreHref();
-  const { activeCartId, ready, cart, dispatch } = useCart();
+  const { activeCartId, cart, dispatch, ready } = useCart();
   const latestCart = useRef(cart);
   useEffect(() => {
     latestCart.current = cart;
@@ -79,72 +106,65 @@ export function ReorderAction({
   const id = useId();
   const busy = useRef(false);
   const [pending, setPending] = useState(false);
-  async function repeat() {
+  const reorder = async () => {
+    if (repeatOrder) {
+      showResult(cs, storeHref("/kosik"), orderNumber, await repeatOrder(orderId, activeCartId));
+    } else {
+      const resolution = await resolveOrder(orderId);
+      // Word the outcome against the cart the reducer will extend (it may have changed while loading).
+      const prepared = prepareReorder(latestCart.current, resolution, cs);
+      if (prepared.items.length) {
+        dispatch({ items: prepared.items, type: "reorder" });
+      }
+      showResult(cs, storeHref("/kosik"), orderNumber, prepared.result);
+    }
+  };
+  const repeat = async () => {
     if (!available || !ready || busy.current) {
       return;
     }
     busy.current = true;
     setPending(true);
     toaster.remove(notificationId);
-    try {
-      if (repeatOrder) {
-        showResult(cs, storeHref("/kosik"), orderNumber, await repeatOrder(orderId, activeCartId));
-      } else {
-        const response = await fetch("/api/ontos/account/reorder", {
-          method: "POST",
-          headers: { "content-type": "application/json", ...marketRequestHeaders() },
-          body: JSON.stringify({ orderId }),
-          cache: "no-store",
-          signal: AbortSignal.timeout(10_000),
+    await reorder()
+      .catch(() => {
+        toaster.create({
+          description: cs.account.reorder.retry,
+          duration: Infinity,
+          id: notificationId,
+          title: cs.account.reorder.failed,
+          type: "error",
         });
-        const resolution = parseReorderResolution(await response.json());
-        if (!response.ok || !resolution) {
-          throw new Error("Repeat order was not resolved");
-        }
-        // Word the outcome against the cart the reducer will extend (it may have changed while loading).
-        const prepared = prepareReorder(latestCart.current, resolution, cs);
-        if (prepared.items.length) {
-          dispatch({ type: "reorder", items: prepared.items });
-        }
-        showResult(cs, storeHref("/kosik"), orderNumber, prepared.result);
-      }
-    } catch {
-      toaster.create({
-        id: notificationId,
-        type: "error",
-        title: cs.account.reorder.failed,
-        description: cs.account.reorder.retry,
-        duration: Infinity,
+      })
+      .finally(() => {
+        busy.current = false;
+        setPending(false);
       });
-    } finally {
-      busy.current = false;
-      setPending(false);
-    }
-  }
+  };
   return (
     <div className="sf-reorder-action">
       <Button
-        type="button"
-        size="sm"
-        severity="primary"
+        aria-describedby={available ? undefined : id}
+        aria-label={cs.account.reorder.actionLabel(orderNumber)}
         disabled={!available || !ready}
         isLoading={pending}
         loadingText={cs.account.reorder.pending}
-        aria-label={cs.account.reorder.actionLabel(orderNumber)}
-        aria-describedby={!available ? id : undefined}
         onClick={(event) => {
           if (event.detail < 2) {
             void repeat();
           }
         }}
+        severity="primary"
+        size="sm"
+        type="button"
       >
         {cs.account.reorder.action}
       </Button>
       {!available && (
-        <span id={id} className="sr-only">
+        <span className="sr-only" id={id}>
           {cs.account.reorder.unavailable}
         </span>
       )}
     </div>
   );
-}
+};
