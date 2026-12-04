@@ -1,5 +1,6 @@
 "use client";
-import { useEffect, useState } from "react";
+import { Schema } from "effect";
+import { useState, useSyncExternalStore } from "react";
 import { useDictionary, useMoney } from "@/ontos/market-context";
 
 /** Polling interval of the live OntOS order status on the confirmation page. */
@@ -7,94 +8,152 @@ const LIVE_ORDER_STATUS_POLL_MS = 10_000;
 
 type State =
   | { kind: "loading" }
-  | { kind: "ready"; status?: string; statusLabel: string; updatedAt: string }
+  | { kind: "ready"; status: string | undefined; statusLabel: string; updatedAt: string }
   | { kind: "missing" }
   | { kind: "error" };
 
-export function LiveOrderStatus({
-  orderId,
-  clientRequestId,
-}: {
-  orderId: string;
+const loadingState: State = { kind: "loading" };
+const isStatusText = Schema.is(Schema.String);
+const isStatusEnvelope = Schema.is(
+  Schema.Struct({
+    final: Schema.optionalKey(Schema.Unknown),
+    status: Schema.optionalKey(Schema.Unknown),
+    statusLabel: Schema.String,
+    updatedAt: Schema.String.check(
+      Schema.makeFilter((value) => Number.isFinite(Date.parse(value))),
+    ),
+  }),
+);
+
+interface OrderStatusIdentity {
   clientRequestId: string;
-}) {
-  const [state, setState] = useState<State>({ kind: "loading" });
-  const { checkout, account } = useDictionary();
-  const copy = checkout.liveStatus;
-  const { locale } = useMoney();
-  useEffect(() => {
-    let stopped = false;
-    let timer: number | undefined;
-    // One request at a time; a focus during an in-flight read or after a final status is a no-op.
-    let busy = false;
-    let final = false;
-    const load = async () => {
-      if (busy || final) {
+  orderId: string;
+}
+
+interface OrderStatusSubscription extends OrderStatusIdentity {
+  setState: (state: State) => void;
+}
+
+/** Owns one serialized polling session and its focus listener until unsubscribed. */
+const subscribeOrderStatus = ({ clientRequestId, orderId, setState }: OrderStatusSubscription) => {
+  let stopped = false;
+  let timer: number | undefined;
+  // One request at a time; a focus during an in-flight read or after a final status is a no-op.
+  let busy = false;
+  let final = false;
+  const load = async () => {
+    if (busy || final) {
+      return;
+    }
+    busy = true;
+    window.clearTimeout(timer);
+    try {
+      const response = await fetch("/api/ontos/order-status", {
+        body: JSON.stringify({ clientRequestId, orderId }),
+        cache: "no-store",
+        headers: { "content-type": "application/json" },
+        method: "POST",
+      });
+      if (stopped) {
         return;
       }
-      busy = true;
-      window.clearTimeout(timer);
-      try {
-        const response = await fetch("/api/ontos/order-status", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ orderId, clientRequestId }),
-          cache: "no-store",
-        });
+      if (response.status === 404) {
+        setState({ kind: "missing" });
+      } else if (response.ok) {
+        const body: unknown = await response.json();
         if (stopped) {
           return;
         }
-        if (response.status === 404) {
-          setState({ kind: "missing" });
-        } else if (!response.ok) {
-          setState({ kind: "error" });
+        if (isStatusEnvelope(body)) {
+          setState({
+            kind: "ready",
+            status: isStatusText(body.status) ? body.status : undefined,
+            statusLabel: body.statusLabel,
+            updatedAt: body.updatedAt,
+          });
+          final = body.final === true;
         } else {
-          const body = (await response.json()) as {
-            status?: unknown;
-            statusLabel?: unknown;
-            updatedAt?: unknown;
-            final?: unknown;
-          };
-          if (stopped) {
-            return;
-          }
-          if (
-            typeof body.statusLabel !== "string" ||
-            typeof body.updatedAt !== "string" ||
-            !Number.isFinite(Date.parse(body.updatedAt))
-          ) {
-            setState({ kind: "error" });
-          } else {
-            setState({
-              kind: "ready",
-              ...(typeof body.status === "string" ? { status: body.status } : {}),
-              statusLabel: body.statusLabel,
-              updatedAt: body.updatedAt,
-            });
-            final = body.final === true;
-          }
-        }
-      } catch {
-        if (!stopped) {
           setState({ kind: "error" });
         }
+      } else {
+        setState({ kind: "error" });
       }
-      busy = false;
-      if (!stopped && !final) {
-        timer = window.setTimeout(load, LIVE_ORDER_STATUS_POLL_MS);
+    } catch {
+      if (!stopped) {
+        setState({ kind: "error" });
       }
-    };
-    const onFocus = () => {
-      void load();
-    };
+    }
+    busy = false;
+    if (!stopped && !final) {
+      timer = window.setTimeout(() => {
+        void load();
+      }, LIVE_ORDER_STATUS_POLL_MS);
+    }
+  };
+  const onFocus = () => {
     void load();
-    window.addEventListener("focus", onFocus);
-    return () => {
-      stopped = true;
-      window.clearTimeout(timer);
-      window.removeEventListener("focus", onFocus);
-    };
-  }, [orderId, clientRequestId]);
+  };
+  void load();
+  window.addEventListener("focus", onFocus);
+  return () => {
+    stopped = true;
+    window.clearTimeout(timer);
+    window.removeEventListener("focus", onFocus);
+  };
+};
+
+const createOrderStatusStore = (
+  identity: OrderStatusIdentity,
+  initialSnapshot: State = loadingState,
+) => {
+  let snapshot = initialSnapshot;
+  return {
+    ...identity,
+    getServerSnapshot: () => initialSnapshot,
+    getSnapshot: () => snapshot,
+    subscribe: (listener: () => void) =>
+      subscribeOrderStatus({
+        ...identity,
+        setState: (next) => {
+          snapshot = next;
+          listener();
+        },
+      }),
+  };
+};
+
+const dateFormatters = new Map<string, Intl.DateTimeFormat>();
+const formatTime = (iso: string, locale: string) => {
+  let formatter = dateFormatters.get(locale);
+  if (formatter === undefined) {
+    formatter = new Intl.DateTimeFormat(locale, {
+      dateStyle: "medium",
+      timeStyle: "short",
+      timeZone: "Europe/Prague",
+    });
+    dateFormatters.set(locale, formatter);
+  }
+  return formatter.format(new Date(iso));
+};
+
+export const LiveOrderStatus = ({
+  clientRequestId,
+  orderId,
+}: {
+  clientRequestId: string;
+  orderId: string;
+}) => {
+  const [store, setStore] = useState(() => createOrderStatusStore({ clientRequestId, orderId }));
+  if (store.clientRequestId !== clientRequestId || store.orderId !== orderId) {
+    setStore(createOrderStatusStore({ clientRequestId, orderId }, store.getSnapshot()));
+  }
+  const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot);
+  const { account, checkout } = useDictionary();
+  const copy = checkout.liveStatus;
+  const { locale } = useMoney();
+  const statusLabels: Readonly<Record<string, string>> = account.orderStatus;
+  const localizedStatus =
+    state.kind === "ready" && state.status !== undefined ? statusLabels[state.status] : undefined;
 
   return (
     <output aria-live="polite" className="block text-sm" data-sf-live-order-status="">
@@ -105,20 +164,15 @@ export function LiveOrderStatus({
         <>
           {copy.current}{" "}
           <strong>
-            {(state.status !== undefined &&
-              (account.orderStatus as Readonly<Record<string, string>>)[state.status]) ||
-              state.statusLabel}
+            {localizedStatus !== undefined && localizedStatus !== ""
+              ? localizedStatus
+              : state.statusLabel}
           </strong>
           <span className="block text-xs text-(--color-fg-secondary)">
-            {copy.updated} {/* Same format as the e-mail receipts below: "21. 10. 2026 3:08". */}
-            {new Intl.DateTimeFormat(locale, {
-              dateStyle: "medium",
-              timeStyle: "short",
-              timeZone: "Europe/Prague",
-            }).format(new Date(state.updatedAt))}
+            {copy.updated} {formatTime(state.updatedAt, locale)}
           </span>
         </>
       )}
     </output>
   );
-}
+};
