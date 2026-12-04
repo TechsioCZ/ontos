@@ -3,12 +3,12 @@ import type { CatalogParameter, CatalogProductVariant } from "@/ontos/catalog-ty
 export const normalizeCatalogSearchTerm = (value: string) =>
   value
     .normalize("NFD")
-    .replaceAll(/[\u0300-\u036f]/g, "")
+    .replaceAll(/[\u0300-\u036F]/gu, "")
     .toLocaleLowerCase("cs-CZ")
     .trim();
 
 const formatCatalogParametersForSearch = (parameters: CatalogParameter[]) =>
-  parameters.map(({ label, value, unit }) => `${label} ${value} ${unit}`).join(" ");
+  parameters.map(({ label, unit, value }) => `${label} ${value} ${unit}`).join(" ");
 
 export const matchesProductVariantSearch = (
   variant: Pick<CatalogProductVariant, "sku" | "label" | "parameters">,
