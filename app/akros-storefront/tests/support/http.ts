@@ -1,4 +1,6 @@
-import { createServer } from "node:http";
+import { NodeHttpServer, NodeHttpServerRequest } from "@effect/platform-node";
+import { Effect, Layer, ManagedRuntime, Option } from "effect";
+import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 import type { DetachedWindowAPI } from "happy-dom";
 import { settleBrowser } from "./browser";
 
@@ -9,85 +11,108 @@ declare global {
 }
 
 /** Real loopback HTTP. Browser requests use happy-dom's own fetch, never a replaced global. */
-export async function serveHttp(answer: (request: Request) => Response | Promise<Response>) {
+export const serveHttp = async (answer: (request: Request) => Response | Promise<Response>) => {
   const requests: Request[] = [];
   const aborts: Promise<void>[] = [];
   const pending = new Set<Promise<void>>();
-  const server = createServer(async (incoming, outgoing) => {
-    const finished = Promise.withResolvers<void>();
+  const handler = Effect.gen(function* handleRequest() {
+    const incoming = yield* HttpServerRequest.HttpServerRequest;
+    const outgoing = NodeHttpServerRequest.toServerResponse(incoming);
+    const finished: PromiseWithResolvers<void> = Promise.withResolvers();
+    const aborted: PromiseWithResolvers<void> = Promise.withResolvers();
+    let answered = false;
+    let answerStarted = false;
+    let drained = false;
+    const complete = () => {
+      if (answered && drained) {
+        pending.delete(finished.promise);
+        finished.resolve();
+      }
+    };
     pending.add(finished.promise);
-    try {
-      const chunks: Buffer[] = [];
-      for await (const chunk of incoming) {
-        chunks.push(Buffer.from(chunk));
+    aborts.push(aborted.promise);
+    outgoing.once("finish", () => {
+      drained = true;
+      complete();
+    });
+    outgoing.once("close", () => {
+      if (!outgoing.writableFinished) {
+        aborted.resolve();
       }
-      const headers = new Headers();
+      drained = true;
+      complete();
+    });
+    return yield* Effect.gen(function* respond() {
+      const body = yield* incoming.arrayBuffer;
+      const init: RequestInit = { method: incoming.method };
+      if (body.byteLength > 0) {
+        init.body = body;
+      }
+      const request = new Request(Option.getOrThrow(HttpServerRequest.toURL(incoming)), init);
+      // A browser Request constructor strips Cookie/Host. Headers.set is the public
+      // API for retaining the actual server-side headers on both independent records.
       for (const [name, value] of Object.entries(incoming.headers)) {
-        if (Array.isArray(value)) {
-          for (const item of value) {
-            headers.append(name, item);
-          }
-        } else if (value !== undefined) {
-          headers.set(name, value);
-        }
+        request.headers.set(name, value);
       }
-      const request = new Request(`${origin}${incoming.url}`, {
-        method: incoming.method,
-        headers,
-        ...(chunks.length ? { body: Buffer.concat(chunks).toString() } : {}),
+      const recorded = request.clone();
+      for (const [name, value] of request.headers) {
+        recorded.headers.set(name, value);
+      }
+      requests.push(recorded);
+      const response = yield* Effect.tryPromise({
+        catch: String,
+        try: async () => {
+          answerStarted = true;
+          try {
+            return await answer(request);
+          } finally {
+            // Client interruption stops the fiber, not the underlying answer promise.
+            answered = true;
+            complete();
+          }
+        },
       });
-      requests.push(request.clone());
-      aborts.push(
-        new Promise<void>((resolve) => {
-          outgoing.once("close", () => {
-            if (!outgoing.writableFinished) {
-              resolve();
-            }
-          });
+      return HttpServerResponse.fromWeb(response);
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.succeed(HttpServerResponse.text(String(error), { status: 500 })),
+      ),
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (!answerStarted) {
+            answered = true;
+            complete();
+          }
         }),
-      );
-      const response = await answer(request);
-      const body = Buffer.from(await response.arrayBuffer());
-      outgoing.writeHead(response.status, Object.fromEntries(response.headers));
-      outgoing.end(body);
-    } catch (error) {
-      outgoing.writeHead(500, { "content-type": "text/plain" });
-      outgoing.end(String(error));
-    } finally {
-      pending.delete(finished.promise);
-      finished.resolve();
-    }
+      ),
+      Effect.interruptible,
+    );
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address === "string") {
-    throw new Error("Missing HTTP address");
-  }
-  const origin = `http://127.0.0.1:${address.port}`;
+  const runtime = ManagedRuntime.make(
+    Layer.provideMerge(HttpServer.serve(handler), NodeHttpServer.layerTest),
+  );
+  const origin = await runtime.runPromise(HttpServer.addressFormattedWith(Effect.succeed));
   return {
-    origin,
-    requests,
     aborts,
+    // The managed server drains real responses before its scope releases sockets.
+    close: () => runtime.dispose(),
     /** Consume/abort native client requests and commit React before draining server handlers. */
     async idle() {
-      if (typeof window !== "undefined") {
+      if ("window" in globalThis) {
         await settleBrowser();
       }
-      while (pending.size > 0) {
-        await Promise.all(pending);
-      }
-    },
-    async close() {
-      // server.close() drains active responses; destroying sockets first races
-      // outgoing.end() and makes Next prefetches report ECONNRESET.
-      await new Promise<void>((resolve, reject) =>
-        server.close((error) => (error ? reject(error) : resolve())),
+      await runtime.runPromise(
+        Effect.promise(() => Promise.all(pending)).pipe(
+          Effect.repeat({ while: () => pending.size > 0 }),
+        ),
       );
     },
+    origin,
+    requests,
   };
-}
+};
 
 /** happy-dom's documented browser control API changes the document URL, not any global implementation. */
-export function browserAt(url: string) {
+export const browserAt = (url: string) => {
   window.happyDOM.setURL(url);
-}
+};
