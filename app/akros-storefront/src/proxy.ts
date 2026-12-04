@@ -1,4 +1,5 @@
-import { NextResponse, type NextRequest } from "next/server";
+import { NextResponse } from "next/server";
+import type { NextRequest } from "next/server";
 import { hasCredentialQuery } from "@/ontos/credential-url";
 import { requestOrigin } from "@/ontos/http";
 import { storefrontMarketKind } from "@/ontos/market";
@@ -35,14 +36,14 @@ const missingItem = async (rest: string, headers: Headers, signal: AbortSignal) 
   });
   for (const name of ["x-forwarded-host", "x-forwarded-proto"]) {
     const value = headers.get(name);
-    if (value) {
+    if (value !== null && value !== "") {
       forwarded.set(name, value);
     }
   }
   try {
     const response = await fetch(probe, {
-      headers: forwarded,
       cache: "no-store",
+      headers: forwarded,
       signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
     });
     return response.status === 404;
@@ -56,7 +57,7 @@ const missingItem = async (rest: string, headers: Headers, signal: AbortSignal) 
  * request header (a browser-sent header of the same name is overwritten). Legacy URLs without a locale
  * redirect permanently (308) into the Czech market, keeping the query.
  */
-export async function proxy(request: NextRequest) {
+export const proxy = async (request: NextRequest) => {
   const { pathname, search } = request.nextUrl;
   const { locale, rest } = splitLocale(pathname);
   if (hasCredentialQuery(request.nextUrl)) {
@@ -88,12 +89,11 @@ export async function proxy(request: NextRequest) {
   // NextURL normalizes loopback IPs to localhost. Rewrites must keep the receiving
   // server origin, otherwise Next treats them as external and runs the proxy again.
   const target = new URL(request.url);
-  target.pathname =
-    kind === "unknown"
-      ? UNKNOWN_MARKET_PATH
-      : kind === "not-active"
-        ? UNAVAILABLE_MARKET_PATH
-        : rest;
+  if (kind === "unknown") {
+    target.pathname = UNKNOWN_MARKET_PATH;
+  } else {
+    target.pathname = kind === "not-active" ? UNAVAILABLE_MARKET_PATH : rest;
+  }
   const headers = new Headers(request.headers);
   headers.set(MARKET_LOCALE_HEADER, locale);
   headers.set(STORE_PATH_HEADER, rest);
@@ -102,4 +102,4 @@ export async function proxy(request: NextRequest) {
     target.pathname = UNKNOWN_MARKET_PATH;
   }
   return NextResponse.rewrite(target, { request: { headers } });
-}
+};

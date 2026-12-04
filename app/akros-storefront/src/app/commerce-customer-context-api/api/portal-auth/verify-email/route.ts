@@ -1,11 +1,19 @@
+import { Schema } from "effect";
 import { portalRequest } from "@/ontos/account";
 import { requestOrigin } from "@/ontos/http";
 
+const isVerificationCompleted = Schema.is(
+  Schema.Struct({ outcome: Schema.Literal("EMAIL_VERIFICATION_COMPLETED_SAME_SUBJECT") }),
+);
+const isReconciliationRequired = Schema.is(
+  Schema.Struct({ outcome: Schema.Literal("ACCOUNT_RECOVERY_RECONCILIATION_REQUIRED") }),
+);
+
 /** Mail links terminate here; the typed owner recovery route alone may consume their token. */
-export async function GET(request: Request): Promise<Response> {
+export const GET = async (request: Request): Promise<Response> => {
   const url = new URL(request.url);
   const tokens = url.searchParams.getAll("token");
-  const token = tokens[0];
+  const [token] = tokens;
   let status = "neplatne";
   if (tokens.length === 1 && token && token.length <= 2048) {
     try {
@@ -21,14 +29,11 @@ export async function GET(request: Request): Promise<Response> {
       );
       if (response.ok) {
         const result: unknown = await response.json();
-        status =
-          typeof result === "object" && result !== null && "outcome" in result
-            ? result.outcome === "EMAIL_VERIFICATION_COMPLETED_SAME_SUBJECT"
-              ? "overeno"
-              : result.outcome === "ACCOUNT_RECOVERY_RECONCILIATION_REQUIRED"
-                ? "podpora"
-                : "nedostupne"
-            : "nedostupne";
+        if (isVerificationCompleted(result)) {
+          status = "overeno";
+        } else {
+          status = isReconciliationRequired(result) ? "podpora" : "nedostupne";
+        }
       } else if (response.status === 429) {
         status = "limit";
       } else if (response.status !== 400) {
@@ -40,12 +45,12 @@ export async function GET(request: Request): Promise<Response> {
     }
   }
   return new Response(null, {
-    status: 303,
     headers: {
-      location: `${requestOrigin(request)}/overeni-emailu?${new URLSearchParams({ stav: status })}`,
       "cache-control": "no-store",
+      location: `${requestOrigin(request)}/overeni-emailu?${new URLSearchParams({ stav: status })}`,
       pragma: "no-cache",
       "referrer-policy": "no-referrer",
     },
+    status: 303,
   });
-}
+};
