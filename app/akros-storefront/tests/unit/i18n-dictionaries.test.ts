@@ -7,6 +7,7 @@ import { sk } from "@/i18n/sk";
 import type { Dictionary } from "@/i18n";
 
 const dictionaryTemplate = Schema.declare(Predicate.isFunction);
+const isDictionaryBranch = Schema.is(Schema.Record(Schema.String, Schema.Unknown));
 type DictionaryTemplate = typeof dictionaryTemplate.Type;
 type DictionaryLeaf = string | DictionaryTemplate;
 interface DictionaryBranch {
@@ -22,6 +23,9 @@ const leaves = (
   into = new Map<string, DictionaryLeaf>(),
 ): Leaves => {
   if (!Schema.is(Schema.String)(value) && !Schema.is(dictionaryTemplate)(value)) {
+    if (!isDictionaryBranch(value)) {
+      throw new Error(`Invalid dictionary value at ${path}`);
+    }
     for (const [key, child] of Object.entries(value)) {
       leaves(child, path ? `${path}.${key}` : key, into);
     }
