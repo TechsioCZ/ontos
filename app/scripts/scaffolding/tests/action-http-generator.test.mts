@@ -15,6 +15,7 @@ import {
   decodeActionRegistration,
   inspectAction,
   patchRuntimeRoot,
+  patchSharedApiRoot,
   renderActionHttpClient,
   renderActionHttpContract,
   renderActionHttpProblems,
@@ -374,6 +375,56 @@ it.live(
       'executePrivacyMeasureActionApiLive',
     );
     expect(patched).toContain(invocation);
+  }),
+);
+
+const inventoryOwner = { ...vertical, appId: 'inventory', moduleId: 'commerce.inventory', slug: 'inventory' };
+const CREATE_STOCK_LOCATION = 'create-stock-location';
+const inventoryApiGroups = (content: string) =>
+  content.slice(content.indexOf('type InventoryApiGroups = GroupsOf<'), content.indexOf('\n>;'));
+
+it.live(
+  'keeps the Action runtime type of a root that composes its runtime inline',
+  Effect.fn(function* inlineActionRuntimeType() {
+    const source = yield* Effect.promise(() =>
+      readFile(path.join(appRoot, 'verticals/inventory/api/index.ts'), 'utf-8'),
+    );
+    expect(source).toContain('const inventoryActionRuntimeLive = makeActionRuntimeLive(');
+    expect(source).toContain(
+      'actionRuntime: Layer.Layer<ActionRuntime, Layer.Error<typeof inventoryActionRuntimeLive>>,',
+    );
+    expect(source).not.toContain('const productionActionRuntimeLive =');
+    expect(patchRuntimeRoot(source, inventoryOwner, 'createStockLocationActionApiLive')).toBe(source);
+  }),
+);
+
+it.live(
+  'adds a new Action API to the declared API group union in the additions chain order',
+  Effect.fn(function* declaredApiGroupUnion() {
+    const source = yield* Effect.promise(() =>
+      readFile(path.join(appRoot, 'verticals/inventory/shared/api.ts'), 'utf-8'),
+    );
+    const apiImport = "import { CreateStockLocationActionApi } from './apis/create-stock-location-action.ts';\n";
+    const apiAddition = '  .addHttpApi(CreateStockLocationActionApi)\n';
+    let unregistered = source;
+    for (const line of [apiImport, '  | typeof CreateStockLocationActionApi\n', apiAddition]) {
+      expect(unregistered.split(line)).toHaveLength(2);
+      unregistered = unregistered.replace(line, '');
+    }
+    const patched = patchSharedApiRoot(unregistered, inventoryOwner, CREATE_STOCK_LOCATION);
+    expect(inventoryApiGroups(patched)).toBe(inventoryApiGroups(source));
+    expect(patched).toContain(apiImport);
+    expect(patched).toContain(apiAddition);
+    expect(patchSharedApiRoot(patched, inventoryOwner, CREATE_STOCK_LOCATION)).toBe(patched);
+    expect(patchSharedApiRoot(source, inventoryOwner, CREATE_STOCK_LOCATION)).toBe(source);
+    const unsupported = unregistered.replace(
+      '  | typeof inventoryFoundationApi\n',
+      '  | typeof inventoryFoundationApi // foundation\n',
+    );
+    expect(unsupported).not.toBe(unregistered);
+    expect(() => patchSharedApiRoot(unsupported, inventoryOwner, CREATE_STOCK_LOCATION)).toThrow(
+      /API group union has unsupported content/u,
+    );
   }),
 );
 

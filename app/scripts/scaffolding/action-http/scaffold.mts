@@ -1463,10 +1463,14 @@ export const patchRuntimeRoot = (content: string, vertical: OntosVerticalMetadat
       vertical,
     );
   }
-  nextContent = nextContent.replace(
-    `actionRuntime: Layer.Layer<ActionRuntime, Layer.Error<typeof ${actionLive}>>,`,
-    'actionRuntime: Layer.Layer<ActionRuntime, Layer.Error<typeof productionActionRuntimeLive>>,',
-  );
+  // The tuple names the wrapper only where the root defines it; a root that composes
+  // `${actionLive}` inline passes that binding itself, so its type must keep naming it.
+  if (nextContent.includes('const productionActionRuntimeLive =')) {
+    nextContent = nextContent.replace(
+      `actionRuntime: Layer.Layer<ActionRuntime, Layer.Error<typeof ${actionLive}>>,`,
+      'actionRuntime: Layer.Layer<ActionRuntime, Layer.Error<typeof productionActionRuntimeLive>>,',
+    );
+  }
   nextContent = nextContent.replace(
     `${tuple}  actionRuntime: Layer.Layer<ActionRuntime, Layer.Error<typeof productionActionRuntimeLive>>,\n  readRuntime: Layer.Layer<ReadRuntime, Layer.Error<typeof productionReadRuntimeLive>>,`,
     `${tuple}  readRuntime: Layer.Layer<ReadRuntime, Layer.Error<typeof productionReadRuntimeLive>>,\n  actionRuntime: Layer.Layer<ActionRuntime, Layer.Error<typeof productionActionRuntimeLive>>,`,
@@ -1530,6 +1534,62 @@ export const patchRuntimeRoot = (content: string, vertical: OntosVerticalMetadat
     `${layerValue}.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),`,
     (candidate) => /^[A-Za-z][A-Za-z0-9]*(?:Read|Action)ApiLive\.pipe\(/u.test(candidate) && candidate.endsWith('),'),
   );
+};
+
+const API_GROUP_UNION_MEMBER = /^ {2}\| typeof (?<api>[A-Za-z][A-Za-z0-9]*)$/u;
+const API_ADDITION_ENTRY = /^\.addHttpApi\((?<api>[A-Za-z][A-Za-z0-9]*)\)$/u;
+
+/**
+ * A root that bounds declaration emit (TS7056) annotates its HttpApi with an explicit
+ * `<Vertical>ApiGroups = GroupsOf<...>` union. `HttpApi` is invariant in its groups, so that union
+ * must name every API the additions chain composes. The new member is placed before the member of
+ * the next API in that chain, so the union keeps the chain's order.
+ */
+const addDeclaredApiGroupMember = (content: string, vertical: OntosVerticalMetadata, apiValue: string): string => {
+  const declaration = `type ${toPascalCase(vertical.slug)}ApiGroups = GroupsOf<\n`;
+  const declarationStart = content.indexOf(declaration);
+  if (declarationStart === -1) {
+    return content;
+  }
+  const bodyStart = declarationStart + declaration.length;
+  const bodyEnd = content.indexOf('\n>;', bodyStart);
+  const lines = bodyEnd === -1 ? [] : content.slice(bodyStart, bodyEnd).split('\n');
+  const members = lines.map((line) => API_GROUP_UNION_MEMBER.exec(line)?.groups?.['api']);
+  if (members.length === 0 || content.includes(declaration, bodyStart) || !members.every(Predicate.isString)) {
+    return raiseScaffoldFailure(`vertical ${vertical.slug} API group union has unsupported content`);
+  }
+  const declared = new Set(members);
+  if (declared.has(apiValue)) {
+    return content;
+  }
+  const chain = readGeneratedSlotEntries(
+    content,
+    GOVERNED_HTTP_API_ADDITION_SLOT_START,
+    GOVERNED_HTTP_API_ADDITION_SLOT_END,
+  ).map((entry) => API_ADDITION_ENTRY.exec(entry)?.groups?.['api']);
+  const successor = chain
+    .slice(chain.indexOf(apiValue) + 1)
+    .find((api): api is string => api !== undefined && declared.has(api));
+  lines.splice(successor === undefined ? lines.length : members.indexOf(successor), 0, `  | typeof ${apiValue}`);
+  return `${content.slice(0, bodyStart)}${lines.join('\n')}${content.slice(bodyEnd)}`;
+};
+
+export const patchSharedApiRoot = (content: string, vertical: OntosVerticalMetadata, action: string): string => {
+  const apiValue = `${toPascalCase(action)}ActionApi`;
+  const composed = insertIdempotently(
+    insertIdempotently(
+      stabilizeGovernedHttpApiAdditionSlot(content),
+      GOVERNED_HTTP_API_IMPORT_SLOT_START,
+      GOVERNED_HTTP_API_IMPORT_SLOT_END,
+      `import { ${apiValue} } from './apis/${action}-action.ts';`,
+      (candidate) => candidate.startsWith('import { ') && candidate.endsWith("';"),
+    ),
+    GOVERNED_HTTP_API_ADDITION_SLOT_START,
+    GOVERNED_HTTP_API_ADDITION_SLOT_END,
+    `.addHttpApi(${apiValue})`,
+    (candidate) => candidate.startsWith('.addHttpApi(') && candidate.endsWith(')'),
+  );
+  return addDeclaredApiGroupMember(composed, vertical, apiValue);
 };
 
 /* oxlint-disable typescript/consistent-return -- Effect failure branches return yielded scaffold errors while successful validation intentionally falls through with void. */
@@ -1858,22 +1918,9 @@ const plan = Effect.fn('ActionHttpScaffold.plan')(function* planActionHttp(
     createOrUpdateOwnedGeneratedMutationEffect(serverPath, artifacts.server, ownsGeneratedActionHttpArtifact),
     createOrUpdateOwnedGeneratedMutationEffect(clientPath, artifacts.client, ownsGeneratedActionHttpArtifact),
   ]);
-  const apiValue = `${type}ActionApi`;
   const layerValue = `${toCamelCase(action)}ActionApiLive`;
   const nextSharedApi = yield* tryScaffold('failed to patch public API root', () =>
-    insertIdempotently(
-      insertIdempotently(
-        stabilizeGovernedHttpApiAdditionSlot(sharedApi),
-        GOVERNED_HTTP_API_IMPORT_SLOT_START,
-        GOVERNED_HTTP_API_IMPORT_SLOT_END,
-        `import { ${apiValue} } from './apis/${action}-action.ts';`,
-        (candidate) => candidate.startsWith('import { ') && candidate.endsWith("';"),
-      ),
-      GOVERNED_HTTP_API_ADDITION_SLOT_START,
-      GOVERNED_HTTP_API_ADDITION_SLOT_END,
-      `.addHttpApi(${apiValue})`,
-      (candidate) => candidate.startsWith('.addHttpApi(') && candidate.endsWith(')'),
-    ),
+    patchSharedApiRoot(sharedApi, vertical, action),
   );
   const nextRuntimeRoot = yield* tryScaffold('failed to patch Action HTTP runtime root', () =>
     patchRuntimeRoot(
