@@ -2,18 +2,20 @@ import { settleBrowser } from "../support/browser";
 import { cleanup, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { FormEvent } from "react";
+import type { SubmitEvent } from "react";
+import { Schema } from "effect";
 import { renderStorefront as render } from "../support/storefront";
 import { browserAt, serveHttp } from "../support/http";
 import {
-  PasswordChange,
-  PasswordChangeRefused,
+  PasswordChangeRefusedError,
   requestPasswordChange,
-  type ChangePassword,
-} from "@/features/account/password-change";
+} from "@/features/account/password-change-request";
+import type { ChangePassword } from "@/features/account/password-change-request";
+import { PasswordChange } from "@/features/account/password-change";
 
 const current = "current-password-1";
 const fresh = "example-password-12";
+const hasCurrentPassword = Schema.is(Schema.Struct({ currentPassword: Schema.String }));
 
 describe("password change frontend", () => {
   let network: Awaited<ReturnType<typeof serveHttp>>;
@@ -27,12 +29,7 @@ describe("password change frontend", () => {
         return new Response("Unknown endpoint", { status: 404 });
       }
       const payload: unknown = await request.json();
-      if (
-        typeof payload === "object" &&
-        payload !== null &&
-        "currentPassword" in payload &&
-        payload.currentPassword === "wrong"
-      ) {
+      if (hasCurrentPassword(payload) && payload.currentPassword === "wrong") {
         return Response.json({ message: "Současné heslo nesouhlasí." }, { status: 400 });
       }
       return Response.json({ outcome: "PASSWORD_CHANGED" });
@@ -50,8 +47,8 @@ describe("password change frontend", () => {
     await network.close();
   });
   it("validates the current password, the new password and its confirmation without submitting the parent", async () => {
-    const onSubmit = vi.fn<(e: FormEvent) => void>((e) => e.preventDefault());
-    const changePassword = vi.fn<ChangePassword>().mockResolvedValue(undefined);
+    const onSubmit = vi.fn<(e: SubmitEvent<HTMLFormElement>) => void>((e) => e.preventDefault());
+    const changePassword = vi.fn<ChangePassword>().mockImplementation(async () => {});
     render(
       <form onSubmit={onSubmit}>
         <PasswordChange changePassword={changePassword} />
@@ -73,7 +70,7 @@ describe("password change frontend", () => {
     const changePassword = vi
       .fn<ChangePassword>()
       .mockRejectedValueOnce(new Error("Offline"))
-      .mockResolvedValue(undefined);
+      .mockImplementation(async () => {});
     render(<PasswordChange changePassword={changePassword} />);
     const user = userEvent.setup();
     const currentInput = screen.getByLabelText<HTMLInputElement>("Současné heslo");
@@ -82,7 +79,7 @@ describe("password change frontend", () => {
     await user.type(input, fresh);
     await user.type(screen.getByLabelText("Potvrdit heslo"), fresh);
     await user.click(screen.getByRole("button", { name: "Změnit heslo" }));
-    expect(await screen.findByText(/Heslo se nepodařilo změnit/)).toBeTruthy();
+    expect(await screen.findByText(/Heslo se nepodařilo změnit/u)).toBeTruthy();
     expect(currentInput.value).toBe(current);
     expect(input.value).toBe(fresh);
     await user.click(screen.getByRole("button", { name: "Změnit heslo" }));
@@ -104,7 +101,7 @@ describe("password change frontend", () => {
     sessionStorage.setItem("unrelated-setting", "keep-session");
     const changePassword = vi
       .fn<ChangePassword>()
-      .mockRejectedValue(new PasswordChangeRefused("Současné heslo nesouhlasí."));
+      .mockRejectedValue(new PasswordChangeRefusedError("Současné heslo nesouhlasí."));
     render(<PasswordChange changePassword={changePassword} />);
     const user = userEvent.setup();
     await user.type(screen.getByLabelText("Současné heslo"), current);
@@ -131,7 +128,7 @@ describe("password change frontend", () => {
     );
     await expect(
       requestPasswordChange({ currentPassword: "wrong", newPassword: fresh }),
-    ).rejects.toBeInstanceOf(PasswordChangeRefused);
+    ).rejects.toBeInstanceOf(PasswordChangeRefusedError);
     await settleBrowser();
     expect(network.requests).toHaveLength(2);
     expect(await network.requests[1].json()).toEqual({
