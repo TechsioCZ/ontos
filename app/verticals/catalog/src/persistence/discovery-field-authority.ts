@@ -1,6 +1,10 @@
 import { DateTime, Effect, Schema } from 'effect';
 
-import { CatalogSearchPublicProfileRevisionSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
+import {
+  CatalogSearchBasisSchema,
+  CatalogSearchEpochSchema,
+} from '@app/catalog-selection-contracts/catalog-search-basis';
+import type { CatalogSearchBasis } from '@app/catalog-selection-contracts/catalog-search-basis';
 
 import type {
   DiscoveryAuthoritySnapshot,
@@ -20,7 +24,6 @@ import {
   DiscoveryLocalizedFactSchema,
   DiscoveryLocalizedLabelSchema,
   DiscoverySetLocalizedFactSchema,
-  DiscoveryTenantIdSchema,
   discoveryFieldSemantics,
 } from '../../shared/domain/discovery-field-use.ts';
 
@@ -72,28 +75,24 @@ const validateSnapshot = Effect.fn('Catalog.validateDiscoveryAuthority')(functio
   return snapshot;
 });
 
-const profilePinSchema = Schema.Struct({
-  publicProfile: CatalogSearchPublicProfileRevisionSchema,
-  tenantId: DiscoveryTenantIdSchema,
-});
-
 /**
- * Pure owner view of bounded current heads. Supply the tenant-wide revision from the same pinned
- * Catalog basis as those heads; a missing required join is unavailable, not an empty snapshot.
+ * Pure owner view of bounded current heads, read on the same pinned Catalog basis. The grant, label
+ * and unit-binding heads are fenced into the basis `sourceEpoch`, so that epoch is the profile
+ * revision; a missing required join is unavailable, not an empty snapshot.
  */
 export const readDiscoveryPublicProfile = Effect.fn('Catalog.readDiscoveryPublicProfile')(function* readProfile(
   input: DiscoveryAuthoritySnapshot,
-  pin: typeof profilePinSchema.Type,
+  pin: CatalogSearchBasis,
   evaluatedAt: DateTime.Utc,
 ) {
   const snapshot = yield* validateSnapshot(input);
-  const basis = yield* Schema.decodeUnknownEffect(profilePinSchema)(pin, strict).pipe(
+  const basis = yield* Schema.decodeUnknownEffect(CatalogSearchBasisSchema)(pin, strict).pipe(
     Effect.mapError((cause) => new DiscoveryAuthorityInvalid({ cause, reason: invalidSnapshot })),
   );
   if (basis.tenantId !== snapshot.tenantId) {
     return yield* new DiscoveryAuthorityInvalid({ reason: invalidSnapshot });
   }
-  return { ...snapshot, evaluatedAt, revision: basis.publicProfile };
+  return { ...snapshot, evaluatedAt, revision: basis.sourceEpoch };
 });
 export type DiscoveryPublicProfile = Effect.Success<ReturnType<typeof readDiscoveryPublicProfile>>;
 
@@ -121,7 +120,7 @@ export const DiscoveryFieldRequestSchema = Schema.Struct({
 export type DiscoveryFieldRequest = typeof DiscoveryFieldRequestSchema.Type;
 export const DiscoveryFieldGrantedSchema = Schema.TaggedStruct(grantedState, {
   authority: Schema.Literals(['AUTHORED', 'STATIC_PRODUCT_FACT']),
-  revision: CatalogSearchPublicProfileRevisionSchema,
+  revision: CatalogSearchEpochSchema,
   text: Schema.optionalKey(DiscoverySetLocalizedFactSchema),
   validUntil: Schema.optionalKey(Schema.DateTimeUtc),
 });

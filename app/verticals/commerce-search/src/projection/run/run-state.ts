@@ -78,6 +78,7 @@ export const sealLane = (
   invoker: ScopedRoutineInvoker,
   input: {
     analyzerIdentity: string;
+    attributeRoleBindings: Readonly<Record<string, string>>;
     catalogBasis: CatalogSearchBasis;
     classificationBasis: string;
     coverageDigest: string;
@@ -105,11 +106,14 @@ export const sealLane = (
         input.analyzerIdentity,
         input.runnerId,
         input.expectedSealRevision,
+        input.attributeRoleBindings,
       ])
     : Effect.succeed([]);
 
-export const promoteLane = (invoker: ScopedRoutineInvoker, input: { laneId: string }) =>
-  invoker.invoke(definitions.promoteLane, [input.laneId]);
+export const promoteLane = (
+  invoker: ScopedRoutineInvoker,
+  input: { attributeRoleBindings: Readonly<Record<string, string>>; laneId: string },
+) => invoker.invoke(definitions.promoteLane, [input.laneId, input.attributeRoleBindings]);
 
 export const makeRunState = (invoker: ScopedRoutineInvoker) => ({
   claimRunnerLease: (input: Parameters<typeof claimRunnerLease>[1]) => claimRunnerLease(invoker, input),
@@ -134,8 +138,18 @@ export const makeRunState = (invoker: ScopedRoutineInvoker) => ({
   nextSliceVersion: (input: Parameters<typeof nextSliceVersion>[1]) => nextSliceVersion(invoker, input),
   promoteLane: (input: Parameters<typeof promoteLane>[1]) => promoteLane(invoker, input),
   recordRunPage: (input: Parameters<typeof recordRunPage>[1]) => recordRunPage(invoker, input),
-  requestLane: (input: { laneId: string; profileFingerprint: string; sliceId: string }) =>
-    invoker.invoke(definitions.requestLane, [input.sliceId, input.laneId, input.profileFingerprint]),
+  requestLane: (input: {
+    attributeRoleBindings: Readonly<Record<string, string>>;
+    laneId: string;
+    profileFingerprint: string;
+    sliceId: string;
+  }) =>
+    invoker.invoke(definitions.requestLane, [
+      input.sliceId,
+      input.laneId,
+      input.profileFingerprint,
+      input.attributeRoleBindings,
+    ]),
   retireSlice: (input: { sliceId: string }) => invoker.invoke(definitions.retireSlice, [input.sliceId]),
   sealLane: (input: Parameters<typeof sealLane>[1]) => sealLane(invoker, input),
   upsertSlicePlan: (input: {

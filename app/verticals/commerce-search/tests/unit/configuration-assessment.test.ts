@@ -1,6 +1,6 @@
 import { MorphologyIdentitySchema } from '@app/core-runtime/search/lexical/contracts';
 import { coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
-import { Effect, Schema } from 'effect';
+import { Effect, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { ValidationVerdictSchema } from '../../shared/actions/validate-search-configuration.ts';
@@ -124,7 +124,9 @@ it.effect('blocks on an unavailable required capability and never treats an empt
           expect(yield* decode(producerVerdict)).toEqual(producerVerdict);
         }),
     );
-    expect((yield* Effect.result(decode({ ...verdict, problems: ['NOT_A_VALIDATION_CODE'] })))._tag).toBe('Failure');
+    expect(Result.isFailure(yield* Effect.result(decode({ ...verdict, problems: ['NOT_A_VALIDATION_CODE'] })))).toBe(
+      true,
+    );
   }),
 );
 

@@ -4351,6 +4351,8 @@ export const searchSourceImpacts = catalogSchema.table.withRLS(
     index('catalog_search_source_impacts_pending_idx')
       .on(table.tenantId)
       .where(sql`${table.epoch} is null`),
+    // Catch-up reads settled rows of one tenant above an epoch in ledger order.
+    index('catalog_search_source_impacts_epoch_idx').on(table.tenantId, table.epoch, table.impactSeq),
     check('catalog_search_source_impacts_epoch_ck', sql`${table.epoch} is null or ${table.epoch} > 0`),
     check('catalog_search_source_impacts_family_ck', sql`${table.family} ~ '^[A-Z][A-Z_]{0,63}$'`),
     check(

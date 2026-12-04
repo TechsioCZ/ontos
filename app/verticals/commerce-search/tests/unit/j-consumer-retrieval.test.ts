@@ -14,7 +14,7 @@ import type { RetrievalBatch } from '@app/core-runtime/search/retrieval/contract
 import { CoreRetrievalCurrentAuthorityRead } from '@app/core-runtime/search/retrieval/current-authority-read';
 import { RetrievalSessionLive } from '@app/core-runtime/search/retrieval/session';
 import type { CoreSearchStructuredHit } from '@app/core-runtime/search/structured/contracts';
-import { Effect, Schema } from 'effect';
+import { Effect, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
@@ -358,7 +358,7 @@ describe('Commerce discovery retrieval', () => {
         witnesses: current.witnesses.map((witness) => ({ ...witness, documentRevision: 'stale-revision' })),
       };
       const outcome = yield* Effect.result(toRetrievalBatch({ group, request, rows: [current, stale] }));
-      expect(outcome._tag).toBe('Failure');
+      expect(Result.isFailure(outcome)).toBe(true);
     }),
   );
 
@@ -682,7 +682,9 @@ describe('Commerce discovery retrieval', () => {
       const content = Schema.decodeUnknownSync(RetrievalGroupSchema, QUERY_PARSE_OPTIONS)('CONTENT');
       const multi = { ...request, groups: [group, content] } as const;
       const rows = [row(firstProduct)];
-      expect((yield* Effect.result(toRetrievalBatch({ group: content, request: multi, rows })))._tag).toBe('Failure');
+      expect(Result.isFailure(yield* Effect.result(toRetrievalBatch({ group: content, request: multi, rows })))).toBe(
+        true,
+      );
       const lexicalBatch = yield* toRetrievalBatch({ group, request: multi, rows });
       const valid = providersBatch(firstProduct);
       const mismatched = {

@@ -396,6 +396,19 @@ const verification = Effect.gen(function* verifyCatalogDatabase() {
             join pg_attribute a on a.attrelid=k.conrelid and a.attnum=key.attnum)
             = array['tenant_id','scope','field','resource_type','resource_id','attribute_definition_id',
               'member_variant_id','use','language']::text[])
+      and (select array_agg(c.relname::text order by c.relname)
+        from pg_index i join pg_class c on c.oid=i.indexrelid
+        where i.indrelid='catalog.search_source_impacts'::regclass and i.indisvalid and not i.indisprimary)
+        = array['catalog_search_source_impacts_epoch_idx','catalog_search_source_impacts_pending_idx',
+          'catalog_search_source_impacts_statement_idx']::text[]
+      and exists(select 1 from pg_index i join pg_class c on c.oid=i.indexrelid
+        where i.indrelid='catalog.search_source_impacts'::regclass
+          and c.relname='catalog_search_source_impacts_epoch_idx'
+          and i.indisvalid and not i.indisunique and i.indpred is null and i.indexprs is null
+          and (select array_agg(a.attname::text order by key.ordinality)
+            from unnest(i.indkey::int2[]) with ordinality as key(attnum, ordinality)
+            join pg_attribute a on a.attrelid=i.indrelid and a.attnum=key.attnum)
+            = array['tenant_id','epoch','impact_seq']::text[])
       and (select a.attidentity='a' and a.atttypid='bigint'::regtype from pg_attribute a
         where a.attrelid='catalog.search_source_impacts'::regclass and a.attname='impact_seq')
       and (select a.attnotnull and not a.atthasdef and a.atttypid='bigint'::regtype from pg_attribute a

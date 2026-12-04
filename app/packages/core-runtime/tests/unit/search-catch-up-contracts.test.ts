@@ -1,4 +1,4 @@
-import { Result, Schema } from 'effect';
+import { DateTime, Option, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
   CORE_SEARCH_MAX_COVERED_CHANGE_KEYS,
@@ -82,6 +82,7 @@ const change = {
 const upsert = { document, kind: 'upsert' };
 const deletion = { kind: 'delete', projectionVersion: '4', ref };
 const decodeChange = Schema.decodeUnknownResult(CoreSearchCoveredChangeSchema, parseOptions);
+const decodeActivationResult = Schema.decodeUnknownResult(CoreSearchCoveredActivationSchema, parseOptions);
 const decodePatch = Schema.decodeUnknownResult(CoreSearchStagingPatchSchema, parseOptions);
 
 it('requires projection identity on both covered mutations', () => {
@@ -102,6 +103,69 @@ it('rejects unknown envelope fields on all three commands under strict decoding'
   const decode = Schema.decodeUnknownResult(CoreSearchCoveredActivationSchema, parseOptions);
   expect(Result.isSuccess(decode(activationInput))).toBe(true);
   expect(Result.isFailure(decode({ ...activationInput, patched: true }))).toBe(true);
+});
+
+class OwnerProof {
+  readonly basis = 'owner-current';
+}
+const withAccessor = Object.defineProperty({}, 'basis', { enumerable: true, get: () => 'owner-current' });
+const cyclic = { basis: 'owner-current', self: {} };
+cyclic.self = cyclic;
+const shared = { basis: 'owner-current' };
+const nullPrototype = Object.assign(Object.create(null), { basis: 'owner-current', nested: [1, 'two', null] });
+const extended = Object.assign(['owner-current'], { extra: true });
+const holed: string[] = [];
+holed[1] = 'owner-current';
+const canonicalProofs = [
+  null,
+  true,
+  false,
+  0,
+  -1.5,
+  'owner-current',
+  [],
+  [null, true, 1, 'two', [shared, shared], { nested: { deep: [] } }],
+  {},
+  { basis: 'owner-current', keys: ['catalog.changed:1'], terminal: 12, verified: true },
+  nullPrototype,
+];
+const nonCanonicalProofs = {
+  accessor: withAccessor,
+  'array hole': holed,
+  'array with an extra own property': extended,
+  bigint: 1n,
+  'class instance': new OwnerProof(),
+  'cyclic object': cyclic,
+  date: DateTime.toDateUtc(DateTime.makeUnsafe(1)),
+  infinity: { value: Number.POSITIVE_INFINITY },
+  map: new Map([['basis', 'owner-current']]),
+  nan: { value: Number.NaN },
+  'negative zero': { n: -0 },
+  set: new Set(['owner-current']),
+  'undefined member': { basis: Option.getOrUndefined(Option.none<string>()) },
+};
+/** Whether each covered command decodes with the proof. */
+const coverageCommands = {
+  activation: (coverage: typeof Schema.Unknown.Type) =>
+    Result.isSuccess(decodeActivationResult({ ...activationInput, coverage })),
+  change: (coverage: typeof Schema.Unknown.Type) =>
+    Result.isSuccess(decodeChange({ ...change, coverage, mutation: { ...deletion, projection: unit.projection } })),
+};
+
+it('accepts canonical JSON coverage proofs on covered changes and activations', () => {
+  for (const [command, decodes] of Object.entries(coverageCommands)) {
+    for (const [index, proof] of canonicalProofs.entries()) {
+      expect(decodes(proof), `${command}: proof ${index}`).toBe(true);
+    }
+  }
+});
+
+it('rejects every coverage proof that is not canonical JSON data', () => {
+  for (const [command, decodes] of Object.entries(coverageCommands)) {
+    for (const [name, proof] of Object.entries(nonCanonicalProofs)) {
+      expect(decodes(proof), `${command}: ${name}`).toBe(false);
+    }
+  }
 });
 
 it('requires each catch-up revision fence to fit a canonical PostgreSQL bigint', () => {

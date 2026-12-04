@@ -134,14 +134,14 @@ export const runRoutines = {
   ),
   promoteLane: routine(
     'promote_lane',
-    [uuid],
+    [uuid, json],
     applied,
     `
     WITH target AS MATERIALIZED (
       SELECT s.slice_id, s.serving_lane_id, l.lane_id
       FROM commerce_search.discovery_slices s
       JOIN commerce_search.slice_lanes l ON l.tenant_id = s.tenant_id AND l.slice_id = s.slice_id
-      WHERE ${liveSlice} AND l.lane_id = $3 AND l.state = 'VERIFIED'
+      WHERE ${liveSlice} AND l.lane_id = $3 AND l.state = 'VERIFIED' AND l.attribute_role_bindings = $4
     ), retired AS (
       UPDATE commerce_search.slice_lanes l SET state = 'RETIRED'
       FROM target t WHERE l.tenant_id = $1 AND l.slice_id = t.slice_id AND l.lane_id = t.serving_lane_id
@@ -172,11 +172,11 @@ export const runRoutines = {
   ),
   requestLane: routine(
     'request_lane',
-    [uuid, uuid, text],
+    [uuid, uuid, text, json],
     applied,
     `
-    INSERT INTO commerce_search.slice_lanes (tenant_id, slice_id, lane_id, profile_fingerprint, state)
-    SELECT $1, s.slice_id, $4, $5, 'REQUESTED'
+    INSERT INTO commerce_search.slice_lanes (tenant_id, slice_id, lane_id, profile_fingerprint, state, attribute_role_bindings)
+    SELECT $1, s.slice_id, $4, $5, 'REQUESTED', $6
     FROM commerce_search.discovery_slices s
     WHERE ${liveSlice} AND ${sliceById}
     ON CONFLICT DO NOTHING
@@ -203,7 +203,7 @@ export const runRoutines = {
   ),
   sealLane: routine(
     'seal_lane',
-    [uuid, json, uuid, text, text, text, text, timestamp, timestamp, text, text, bigint],
+    [uuid, json, uuid, text, text, text, text, timestamp, timestamp, text, text, bigint, json],
     applied,
     `
     UPDATE commerce_search.slice_lanes l
@@ -212,7 +212,7 @@ export const runRoutines = {
         slice_basis_key = $7, policy_epoch = $8, classification_basis = $9,
         valid_from = $10, valid_until = $11, analyzer_identity = $12,
         seal_revision = l.seal_revision + 1
-    WHERE ${laneScope} AND l.lane_id = $3 AND l.state IN ('REQUESTED', 'SERVING') AND $10 < $11
+    WHERE ${laneScope} AND l.lane_id = $3 AND l.state IN ('REQUESTED', 'SERVING') AND $10 < $11 AND l.attribute_role_bindings = $15
       AND $14 >= 0 AND l.seal_revision = $14 AND EXISTS (
         SELECT 1 FROM commerce_search.projection_runners runner
         WHERE ${sealLeaseOwner} AND runner.lease_expires_at > clock_timestamp()

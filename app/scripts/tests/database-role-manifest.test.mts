@@ -51,6 +51,8 @@ it('keeps every shared runtime exception within its exact owner privileges', () 
     { privileges: ['select'], table: 'catalog.product_inventory_epochs' },
     { privileges: ['select', 'insert', 'update', 'delete'], table: 'catalog.products' },
     { privileges: ['select', 'insert'], table: 'core.search_projection_invalidations' },
+    { privileges: ['select', 'insert', 'update'], table: 'core.search_representation_sources' },
+    { privileges: ['select', 'insert', 'update'], table: 'core.search_representations' },
     { privileges: [], table: 'core.source_execution_fences' },
     { privileges: [], table: 'core.source_execution_gate_actions' },
     { privileges: [], table: 'core.source_execution_gates' },
@@ -129,6 +131,12 @@ it('keeps every shared runtime exception within its exact owner privileges', () 
     { privileges: ['select'], table: 'commerce_search.slice_run_pages' },
     { privileges: ['select'], table: 'commerce_search.slice_runs' },
   ]);
+  expect(
+    entry.tableGrantExceptions?.find(({ table }) => table === 'core.search_representation_sources')?.columns,
+  ).toEqual({ update: ['admission', 'fence', 'snapshot'] });
+  expect(entry.tableGrantExceptions?.find(({ table }) => table === 'core.search_representations')?.columns).toEqual({
+    update: ['snapshot', 'status'],
+  });
   for (const exception of entry.tableGrantExceptions ?? []) {
     expect(exception.reason.trim()).not.toBe('');
   }

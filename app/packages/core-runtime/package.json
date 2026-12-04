@@ -93,6 +93,7 @@
     "./testing/source-execution-fence-native": "./src/testing/source-execution-fence-native.ts",
     "./testing/workload-binding-native": "./src/testing/workload-binding-native.ts",
     "./testing/scripted-pg-client": "./src/testing/scripted-pg-client.ts",
+    "./testing/search-catch-up-in-memory": "./src/testing/search-catch-up-in-memory.ts",
     "./testing/tenant-access": "./src/testing/tenant-access.ts",
     "./testing/module-contract": "./src/testing/module-contract.ts",
     "./unit-service-fetch": "./src/http/unit-service-fetch.export.ts",
@@ -132,6 +133,8 @@
     "./search/retrieval/session": "./src/search/retrieval/session-live.ts",
     "./search/retrieval/current-authority-read": "./src/search/retrieval/current-authority-read.ts",
     "./search/retrieval/complete-set-read": "./src/search/retrieval/complete-set-read.ts",
+    "./search/catch-up/contracts": "./src/search/catch-up/contracts.ts",
+    "./search/catch-up/live": "./src/search/catch-up/live.ts",
     "./search/coverage/contract": "./src/search/coverage/contract.ts",
     "./search/coverage/access": "./src/search/coverage/access.ts",
     "./search/coverage/runtime": "./src/search/coverage/runtime.ts",
@@ -143,7 +146,9 @@
     "./search/representations/source": "./src/search/representations/source.ts",
     "./search/representations/lifecycle": "./src/search/representations/lifecycle.ts",
     "./search/representations/text-extraction": "./src/search/representations/text-extraction.ts",
-    "./search/representations/extraction-error": "./src/search/representations/extraction-error.ts"
+    "./search/representations/extraction-error": "./src/search/representations/extraction-error.ts",
+    "./search/representations/store": "./src/search/representations/store.ts",
+    "./search/representations/processing": "./src/search/representations/processing.ts"
   },
   "imports": {
     "#database-runtime": {

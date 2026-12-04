@@ -2,7 +2,12 @@ import { OwnerVerifiableSetCompletenessEvidenceSchema } from '@app/shared-contra
 import { DateTime, Match, Schema } from 'effect';
 
 import { ProductCategoryRefSchema } from '../resources/product-category.ts';
-import { CatalogSearchProductRefSchema } from './catalog-search-basis.ts';
+import {
+  CATALOG_SEARCH_REF_LIMIT,
+  CatalogSearchBasisSchema,
+  CatalogSearchIntervalSchema,
+  CatalogSearchProductRefSchema,
+} from './catalog-search-basis.ts';
 import {
   CatalogSearchProductRefsSchema,
   CatalogSearchUnavailableSchema,
@@ -29,6 +34,13 @@ const observedTag = 'OBSERVED';
 const currentTag = 'CURRENT';
 const verifyTag = 'VERIFY';
 const staleTag = 'STALE';
+const inactiveTag = 'INACTIVE';
+const coverTag = 'COVER';
+const coveredTag = 'COVERED';
+const notCoveredTag = 'NOT_COVERED';
+const impactedTag = 'IMPACTED';
+const rebuildTag = 'REBUILD';
+const unavailableTag = 'UNAVAILABLE';
 
 export const DiscoveryClassificationFactsSchema = Schema.Struct({
   ancestors: catalogSearchBounded(
@@ -112,63 +124,172 @@ export const DiscoveryClassificationObservationSchema = Schema.Struct({
 );
 export type DiscoveryClassificationObservation = typeof DiscoveryClassificationObservationSchema.Type;
 
+/**
+ * Answer for a requested Product that exists but is not ACTIVE. It carries no fact and no reason;
+ * Assortment issues no proof for it and drops a previous one.
+ */
+export const DiscoveryClassificationInactiveSchema = Schema.TaggedStruct(inactiveTag, {
+  productRef: CatalogSearchProductRefSchema,
+});
+export type DiscoveryClassificationInactive = typeof DiscoveryClassificationInactiveSchema.Type;
+
+const isInactive = Schema.is(DiscoveryClassificationInactiveSchema);
+
+const sharesInstantAndRevisions = (items: readonly DiscoveryClassificationObservation[]): boolean => {
+  const [first] = items;
+  return items.every(
+    ({ effectiveAt, facts }) =>
+      first !== undefined &&
+      DateTime.toEpochMillis(effectiveAt) === DateTime.toEpochMillis(first.effectiveAt) &&
+      facts.revision.assignments === first.facts.revision.assignments &&
+      facts.revision.hierarchy === first.facts.revision.hierarchy,
+  );
+};
+
+const batchMessage =
+  'Classifications must name unique Products in a single Tenant at one effective instant and on shared revisions';
+
 const observations = catalogSearchBoundedRefs(DiscoveryClassificationObservationSchema).check(
-  Schema.makeFilter((items) => {
-    const [first] = items;
-    return (
-      (first !== undefined &&
-        catalogSearchDistinctTenantRefs(items.map(({ productRef }) => productRef)) &&
-        items.every(
-          ({ effectiveAt, facts }) =>
-            DateTime.toEpochMillis(effectiveAt) === DateTime.toEpochMillis(first.effectiveAt) &&
-            facts.revision.assignments === first.facts.revision.assignments &&
-            facts.revision.hierarchy === first.facts.revision.hierarchy,
+  Schema.makeFilter(
+    (items) =>
+      (catalogSearchDistinctTenantRefs(items.map(({ productRef }) => productRef)) &&
+        sharesInstantAndRevisions(items)) ||
+      batchMessage,
+  ),
+);
+
+/** One answer per requested Product: its observation when ACTIVE, else `INACTIVE`. */
+const observedAnswers = catalogSearchBoundedRefs(
+  Schema.Union([DiscoveryClassificationObservationSchema, DiscoveryClassificationInactiveSchema]),
+).check(
+  Schema.makeFilter(
+    (items) =>
+      (catalogSearchDistinctTenantRefs(items.map(({ productRef }) => productRef)) &&
+        sharesInstantAndRevisions(items.flatMap((item) => (isInactive(item) ? [] : [item])))) ||
+      batchMessage,
+  ),
+);
+
+const ascendsFrom = (start: string | undefined, ids: readonly string[]): boolean =>
+  ids.every((id, index) => {
+    const previous = index === 0 ? start : ids[index - 1];
+    return previous === undefined || previous < id;
+  });
+
+const coverRefs = Schema.Array(CatalogSearchProductRefSchema).check(Schema.isMaxLength(CATALOG_SEARCH_REF_LIMIT));
+
+/**
+ * Verification of one Catalog PAGE as Search staged it: every identity the page enumerated, in
+ * ascending order, with the page interval and terminal flag. The interval ends at the last ref and
+ * has no end only when there is none; an empty page is legal only as the terminal one.
+ */
+export const DiscoveryCoverRequestSchema = Schema.TaggedStruct(coverTag, {
+  basis: CatalogSearchBasisSchema,
+  interval: CatalogSearchIntervalSchema,
+  productRefs: coverRefs,
+  terminal: Schema.Boolean,
+}).check(
+  Schema.makeFilter(
+    ({ basis, interval, productRefs, terminal }) =>
+      (productRefs.every((ref) => ref.tenantId === basis.tenantId) &&
+        ascendsFrom(
+          'afterProductId' in interval ? interval.afterProductId : undefined,
+          productRefs.map(({ resourceId }) => resourceId),
+        ) &&
+        productRefs.at(-1)?.resourceId === interval.throughProductId &&
+        (productRefs.length > 0 || terminal)) ||
+      'A covered page must name ascending basis Products inside its interval, ending it, and be terminal when empty',
+  ),
+);
+export type DiscoveryCoverRequest = typeof DiscoveryCoverRequestSchema.Type;
+
+/**
+ * Complete changed set of one catch-up from the basis of the previous seal to the target basis.
+ * Both bases are accepted as given; the owner answers REBUILD when they do not form one range.
+ */
+export const DiscoveryImpactedRequestSchema = Schema.TaggedStruct(impactedTag, {
+  basis: CatalogSearchBasisSchema,
+  previousBasis: CatalogSearchBasisSchema,
+});
+export type DiscoveryImpactedRequest = typeof DiscoveryImpactedRequestSchema.Type;
+
+/** Largest changed set one catch-up may name; equal to Core's `CORE_SEARCH_MAX_COVERED_CHANGE_KEYS`. */
+export const DISCOVERY_IMPACTED_PRODUCT_LIMIT = 1000;
+
+const impactedRefs = Schema.Array(CatalogSearchProductRefSchema).check(
+  Schema.isMaxLength(DISCOVERY_IMPACTED_PRODUCT_LIMIT),
+  Schema.makeFilter(
+    (refs) =>
+      (refs.every((ref) => ref.tenantId === refs[0]?.tenantId) &&
+        ascendsFrom(
+          undefined,
+          refs.map(({ resourceId }) => resourceId),
         )) ||
-      'Classifications must name unique Products in a single Tenant at one effective instant and on shared revisions'
-    );
-  }),
+      'Changed Products must be unique, ascending and in one Tenant',
+  ),
 );
 
 export const DiscoveryClassificationsRequestSchema = Schema.Union([
   Schema.TaggedStruct(observeTag, { effectiveAt: instant, productRefs: CatalogSearchProductRefsSchema }),
   Schema.TaggedStruct(verifyTag, { observations }),
+  DiscoveryCoverRequestSchema,
+  DiscoveryImpactedRequestSchema,
 ]).annotate({ parseOptions: CATALOG_SEARCH_PARSE_OPTIONS });
 export type DiscoveryClassificationsRequest = typeof DiscoveryClassificationsRequestSchema.Type;
 
+/** Every answer other than OBSERVED and IMPACTED is a verdict without a field. */
 export const DiscoveryClassificationsResponseSchema = Schema.Union([
-  Schema.TaggedStruct(observedTag, { observations }),
+  Schema.TaggedStruct(observedTag, { observations: observedAnswers }),
   Schema.TaggedStruct(currentTag, {}),
   Schema.TaggedStruct(staleTag, {}),
+  Schema.TaggedStruct(coveredTag, {}),
+  Schema.TaggedStruct(notCoveredTag, {}),
+  Schema.TaggedStruct(impactedTag, { productRefs: impactedRefs }),
+  Schema.TaggedStruct(rebuildTag, {}),
   CatalogSearchUnavailableSchema,
 ]).annotate({ parseOptions: CATALOG_SEARCH_PARSE_OPTIONS });
 export type DiscoveryClassificationsResponse = typeof DiscoveryClassificationsResponseSchema.Type;
 
 /** VERIFY rechecks current owner facts for the observations' shared effective instant.
- * CURRENT is not a validity interval.
+ * CURRENT is not a validity interval. Each request is answered only by its own answers or UNAVAILABLE.
  */
 export const discoveryClassificationsMatchRequest = (
   request: DiscoveryClassificationsRequest,
   response: DiscoveryClassificationsResponse,
 ): boolean =>
-  Match.value(response).pipe(
-    Match.tag('UNAVAILABLE', () => true),
-    Match.tag(currentTag, staleTag, () =>
-      Match.value(request).pipe(
-        Match.tag(verifyTag, () => true),
-        Match.tag(observeTag, () => false),
-        Match.exhaustive,
+  Match.value(request).pipe(
+    Match.tag(observeTag, ({ effectiveAt, productRefs }) =>
+      Match.value(response).pipe(
+        Match.tag(
+          observedTag,
+          ({ observations: batch }) =>
+            catalogSearchRefsMatchInOrder(productRefs, batch) &&
+            batch.every(
+              (item) =>
+                isInactive(item) || DateTime.toEpochMillis(item.effectiveAt) === DateTime.toEpochMillis(effectiveAt),
+            ),
+        ),
+        Match.tag(unavailableTag, () => true),
+        Match.orElse(() => false),
       ),
     ),
-    Match.tag(observedTag, ({ observations: batch }) =>
-      Match.value(request).pipe(
-        Match.tag(
-          observeTag,
-          ({ effectiveAt, productRefs }) =>
-            catalogSearchRefsMatchInOrder(productRefs, batch) &&
-            batch.every((item) => DateTime.toEpochMillis(item.effectiveAt) === DateTime.toEpochMillis(effectiveAt)),
-        ),
-        Match.tag(verifyTag, () => false),
-        Match.exhaustive,
+    Match.tag(verifyTag, () =>
+      Match.value(response).pipe(
+        Match.tag(currentTag, staleTag, unavailableTag, () => true),
+        Match.orElse(() => false),
+      ),
+    ),
+    Match.tag(coverTag, () =>
+      Match.value(response).pipe(
+        Match.tag(coveredTag, notCoveredTag, staleTag, unavailableTag, () => true),
+        Match.orElse(() => false),
+      ),
+    ),
+    Match.tag(impactedTag, ({ basis }) =>
+      Match.value(response).pipe(
+        Match.tag(impactedTag, ({ productRefs }) => productRefs.every((ref) => ref.tenantId === basis.tenantId)),
+        Match.tag(rebuildTag, staleTag, unavailableTag, () => true),
+        Match.orElse(() => false),
       ),
     ),
     Match.exhaustive,

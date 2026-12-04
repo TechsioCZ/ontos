@@ -28,7 +28,7 @@ const basis = {
   incarnation: '55555555-5555-4555-8555-555555555555',
   inventoryEpoch: '12',
   locale: 'cs-CZ',
-  publicProfile: '3',
+  nextBoundary: '2026-12-05T00:00:00.000000Z',
   schemaVersion: '1',
   sourceEpoch: '48',
   tenantId,
@@ -56,6 +56,10 @@ it('decodes all four build modes, and rejects limits outside 1..30', () => {
   expect(() => request({ ...after, limit: 31 })).toThrow();
   expect(() => request({ ...impact, afterImpactSeq: '-1' })).toThrow();
   expect(() => request({ ...root, locale: 'cs-cz' })).toThrow();
+  const { nextBoundary: _omitted, ...unbounded } = basis;
+  expect(request({ ...after, basis: unbounded })).toEqual({ ...after, basis: unbounded });
+  expect(() => request({ ...after, basis: { ...basis, publicProfile: '3' } })).toThrow();
+  expect(() => request({ ...impact, basis: { ...basis, nextBoundary: '2026-12-05T00:00:00.000Z' } })).toThrow();
 });
 
 it('accepts 1..30 unique Product refs in exactly one Tenant', () => {
@@ -168,6 +172,23 @@ it('accepts a direct category as an ancestor but rejects cycles of two or three 
   expect(() => decodeObservation(withEdges([a, b, c], [edge(b, a), edge(a, c), edge(c, b)]))).toThrow();
 });
 
+const inactive = (index: number) => ({ _tag: 'INACTIVE', productRef: productRef(index) });
+const cover = (productRefs: readonly ReturnType<typeof productRef>[], terminal: boolean, afterProductId?: string) => {
+  const last = productRefs.at(-1);
+  const through = last === undefined ? {} : { throughProductId: last.resourceId };
+  return {
+    _tag: 'COVER',
+    basis,
+    interval:
+      afterProductId === undefined ? { _tag: 'ROOT', ...through } : { _tag: 'AFTER', afterProductId, ...through },
+    productRefs,
+    terminal,
+  };
+};
+const impacted = (productRefs: readonly unknown[]) => ({ _tag: 'IMPACTED', productRefs });
+const targetBasis = { ...basis, sourceEpoch: '60' };
+const productRefRange = (length: number) => Array.from({ length }, (_, index) => productRef(index + 1));
+
 it('matches every classification request and response tag and binds OBSERVED to order and instant', () => {
   const items = [observation(1), observation(2)];
   const observe = classificationRequest({
@@ -176,21 +197,114 @@ it('matches every classification request and response tag and binds OBSERVED to 
     productRefs: items.map((item) => item.productRef),
   });
   const verification = classificationRequest(verify(items));
-  for (const [result, forObserve, forVerify] of [
-    [observed(items), true, false],
-    [{ _tag: 'CURRENT' }, false, true],
-    [{ _tag: 'STALE' }, false, true],
-    [{ _tag: 'UNAVAILABLE' }, true, true],
+  const coverRequest = classificationRequest(cover([productRef(1), productRef(2)], false));
+  const impactedRequest = classificationRequest({ _tag: 'IMPACTED', basis: targetBasis, previousBasis: basis });
+  for (const [result, forObserve, forVerify, forCover, forImpacted] of [
+    [observed(items), true, false, false, false],
+    [observed([inactive(1), items[1]]), true, false, false, false],
+    [{ _tag: 'CURRENT' }, false, true, false, false],
+    [{ _tag: 'STALE' }, false, true, true, true],
+    [{ _tag: 'COVERED' }, false, false, true, false],
+    [{ _tag: 'NOT_COVERED' }, false, false, true, false],
+    [impacted([productRef(3)]), false, false, false, true],
+    [impacted([]), false, false, false, true],
+    [{ _tag: 'REBUILD' }, false, false, false, true],
+    [{ _tag: 'UNAVAILABLE' }, true, true, true, true],
   ] as const) {
     const decoded = classificationResponse(result);
     expect(discoveryClassificationsMatchRequest(observe, decoded)).toBe(forObserve);
     expect(discoveryClassificationsMatchRequest(verification, decoded)).toBe(forVerify);
+    expect(discoveryClassificationsMatchRequest(coverRequest, decoded)).toBe(forCover);
+    expect(discoveryClassificationsMatchRequest(impactedRequest, decoded)).toBe(forImpacted);
   }
   const moved = items.map((item, index) => observation(index + 1, item.facts.revision, later));
-  for (const batch of [items.toReversed(), items.slice(0, 1), moved]) {
+  for (const batch of [items.toReversed(), items.slice(0, 1), moved, [inactive(2), items[0]], [inactive(1)]]) {
     expect(discoveryClassificationsMatchRequest(observe, classificationResponse(observed(batch)))).toBe(false);
   }
+  expect(
+    discoveryClassificationsMatchRequest(
+      impactedRequest,
+      classificationResponse(impacted([productRef(3, foreignTenant)])),
+    ),
+  ).toBe(false);
   expect(() => classificationRequest(verify([observation(1), observation(2, undefined, later)]))).toThrow();
+});
+
+it('answers every OBSERVED ref with an observation or a field-less INACTIVE', () => {
+  const answers = [inactive(1), observation(2), inactive(3)];
+  const observe = classificationRequest({
+    _tag: 'OBSERVE',
+    effectiveAt,
+    productRefs: answers.map((a) => a.productRef),
+  });
+  expect(discoveryClassificationsMatchRequest(observe, classificationResponse(observed(answers)))).toBe(true);
+  expect(
+    discoveryClassificationsMatchRequest(
+      observe,
+      classificationResponse(observed([inactive(1), inactive(2), inactive(3)])),
+    ),
+  ).toBe(true);
+  for (const batch of [
+    [inactive(1), inactive(1)],
+    [inactive(1), { ...inactive(2), productRef: productRef(2, foreignTenant) }],
+    [{ ...inactive(1), reason: 'ARCHIVED' }],
+    [{ ...inactive(1), lifecycle: 'ARCHIVED' }],
+    [inactive(1), observation(2), observation(3, { assignments: 5, hierarchy: 9 })],
+    [],
+  ]) {
+    expect(() => classificationResponse(observed(batch))).toThrow();
+  }
+  expect(() => classificationRequest(verify([inactive(1)]))).toThrow();
+});
+
+it('accepts only an ascending basis page that ends its interval and is terminal when empty', () => {
+  const page = [productRef(2), productRef(3)];
+  for (const valid of [
+    cover(page, false),
+    cover(page, true),
+    cover(page, false, id(1)),
+    cover([], true),
+    cover([], true, id(9)),
+    cover(productRefRange(30), false),
+  ]) {
+    expect(() => classificationRequest(valid)).not.toThrow();
+  }
+  for (const invalid of [
+    cover([], false),
+    cover([], false, id(9)),
+    cover(page, false, id(2)),
+    cover(page, false, id(5)),
+    cover(page.toReversed(), false),
+    cover([productRef(2), productRef(2)], false),
+    cover([productRef(2), productRef(3, foreignTenant)], false),
+    cover(productRefRange(31), false),
+    { ...cover(page, false), interval: { _tag: 'ROOT', throughProductId: id(2) } },
+    { ...cover(page, false), interval: { _tag: 'ROOT', throughProductId: id(4) } },
+    { ...cover(page, false), interval: { _tag: 'ROOT' } },
+    { ...cover([], true), interval: { _tag: 'ROOT', throughProductId: id(1) } },
+    { ...cover(page, false), basis: { ...basis, publicProfile: '3' } },
+  ]) {
+    expect(() => classificationRequest(invalid)).toThrow();
+  }
+});
+
+it('carries an IMPACTED answer of at most 1000 unique ascending Products in one Tenant', () => {
+  expect(() => classificationRequest({ _tag: 'IMPACTED', basis: targetBasis, previousBasis: basis })).not.toThrow();
+  expect(() =>
+    classificationRequest({ _tag: 'IMPACTED', basis: targetBasis, previousBasis: basis, productRefs: [] }),
+  ).toThrow();
+  expect(() => classificationResponse(impacted(productRefRange(1000)))).not.toThrow();
+  for (const invalid of [
+    productRefRange(1001),
+    [productRef(2), productRef(1)],
+    [productRef(1), productRef(1)],
+    [productRef(1), productRef(2, foreignTenant)],
+  ]) {
+    expect(() => classificationResponse(impacted(invalid))).toThrow();
+  }
+  for (const verdict of ['COVERED', 'NOT_COVERED', 'REBUILD', 'STALE']) {
+    expect(() => classificationResponse({ _tag: verdict, reason: 'detail' })).toThrow();
+  }
 });
 
 const empty = (seed: string) => ({ digest: seed.repeat(64), state: 'ESTABLISHED_EMPTY' });
@@ -311,6 +425,7 @@ it('matches only build successes for the requested mode, scope, limit and positi
     [root, rootPage([first, third])],
     [after, afterPage([third], id(2))],
     [after, afterPage([third], id(1), { ...basis, inventoryEpoch: '13' })],
+    [after, afterPage([third], id(1), { ...basis, nextBoundary: '2026-12-05T00:00:00.000001Z' })],
     [after, afterPage([third, fourth])],
     [refRequest, refs([first, second], { ...basis, locale: 'en-US' })],
     [impact, receipt({ ...basis, sourceEpoch: '98' })],

@@ -1,6 +1,4 @@
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { pathToFileURL } from 'node:url';
 
 import { Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
@@ -41,13 +39,13 @@ const privateActionDependencies = (entries: readonly string[]): readonly string[
       privateImports.add(file.href);
     } else {
       const source = readFileSync(file, 'utf-8');
-      const imports = source.matchAll(/\b(?:from|import(?:\s*\()?)\s*['"](?<specifier>[^'"\r\n]+)['"]/gu);
+      const imports = source.matchAll(/\b(?:from\s*|import\s*(?:\(\s*)?)['"](?<specifier>[^'"\r\n]+)['"]/gu);
       for (const { groups } of imports) {
         const specifier = groups?.['specifier'] ?? '';
         if (specifier.startsWith('.')) {
           pending.push(new URL(specifier, file));
         } else if (specifier.startsWith('@app/commerce-search/')) {
-          pending.push(pathToFileURL(createRequire(file).resolve(specifier)));
+          privateImports.add(specifier);
         }
       }
     }

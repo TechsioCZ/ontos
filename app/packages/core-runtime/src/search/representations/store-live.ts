@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from 'node:util';
 import type { SQL } from 'drizzle-orm';
 import { Effect, Option, Result, Schema } from 'effect';
 
@@ -179,7 +178,9 @@ type StoredState = Effect.Success<ReturnType<typeof requireState>>;
 
 const readChangedState = (tx: CoreTransaction, identity: RepresentationIdentity, previous: StoredState) =>
   requireState(tx, identity).pipe(
-    Effect.flatMap((next) => (isDeepStrictEqual(next, previous) ? Effect.fail(unavailable()) : Effect.succeed(next))),
+    Effect.flatMap((next) =>
+      coreSearchStableJson(next) === coreSearchStableJson(previous) ? Effect.fail(unavailable()) : Effect.succeed(next),
+    ),
   );
 
 const writeState = (

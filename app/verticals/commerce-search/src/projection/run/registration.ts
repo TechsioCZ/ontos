@@ -5,7 +5,7 @@ import type {
   GuestCoverageSeal,
   GuestCoverageSlice,
 } from '@app/assortment-contracts/guest-discovery-coverage';
-import { sameCatalogSearchBasis } from '@app/catalog-selection-contracts/catalog-search-basis';
+import { catalogSearchBasisStamp, sameCatalogSearchBasis } from '@app/catalog-selection-contracts/catalog-search-basis';
 import type { CatalogSearchBasisSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
 import {
   CoreSearchProjectionInvalid,
@@ -24,11 +24,7 @@ import type {
 import { coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
 import { Clock, Effect, Option, Result, Schema } from 'effect';
 
-import {
-  DiscoveryLaneCoverageSchema,
-  discoveryCatalogBasisKey,
-  discoveryCoverageParseOptions,
-} from './activation-proof.ts';
+import { DiscoveryLaneCoverageSchema, discoveryCoverageParseOptions } from './activation-proof.ts';
 import type { DiscoveryCatalogTraversal, DiscoveryLaneCoverage } from './activation-proof.ts';
 
 const projectionKey = 'commerce.search.discovery';
@@ -138,7 +134,7 @@ const matchesStage = (
   input.documentCount === proof.documentCount &&
   input.expectedDocumentCount === proof.documentCount &&
   input.expectedDigest === proof.digest &&
-  proof.seal.catalogBasis === discoveryCatalogBasisKey(proof.catalogReceipt.basis);
+  proof.seal.catalogBasis === catalogSearchBasisStamp(proof.catalogReceipt.basis);
 
 const matchesAcknowledgedProgress = (
   input: Extract<CoreSearchCoverageValidation, { kind: 'activate' }>,

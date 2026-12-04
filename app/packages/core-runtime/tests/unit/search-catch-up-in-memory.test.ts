@@ -14,15 +14,19 @@ import {
   CoreSearchProjectionDocumentSchema,
   CoreSearchProjectionInvalid,
   CoreSearchProjectionStore,
+  CoreSearchProjectionUnavailable,
   makeInMemoryCoreSearchProjectionStore,
 } from '../../src/search/projection.ts';
 import type { CoreSearchCoverageValidation, CoreSearchProjectionRegistration } from '../../src/search/projection.ts';
-import { LexicalScopeSchema } from '../../src/search/lexical/contracts.ts';
+import { LexicalScopeSchema, MorphologyIdentitySchema } from '../../src/search/lexical/contracts.ts';
 import {
   coreSearchStructuredProfileFingerprint,
   CoreSearchStructuredProfileSchema,
   CoreSearchProjectionUnitSchema,
 } from '../../src/search/structured/contracts.ts';
+import type { CoreSearchStructuredDocumentInput } from '../../src/search/structured/contracts.ts';
+import { StructuredMorphologyLexicons } from '../../src/search/structured/model.ts';
+import type { MorphologyLexicon } from '../../src/search/structured/model.ts';
 import { makeInMemoryCoreSearchCatchUp } from '../../src/testing/search-catch-up-in-memory.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
@@ -62,14 +66,36 @@ const scope = {
   }),
   correlationId: 'core-search-catch-up-in-memory-test',
 };
-const profile = Schema.decodeSync(CoreSearchStructuredProfileSchema)({
+const profileInput = {
   analyzer: { kind: 'none' },
   exactTitle: true,
   formatVersion: 1,
   language: 'cs',
   metrics: [],
   roles: [{ key: 'title', typo: false, weightClass: 'A' }],
+} as const;
+const profile = Schema.decodeSync(CoreSearchStructuredProfileSchema)(profileInput);
+/** Two compatible profiles with a price metric whose fingerprints differ only by a weight class. */
+const pricedProfile = (weightClass: 'A' | 'B') =>
+  Schema.decodeSync(CoreSearchStructuredProfileSchema)({
+    ...profileInput,
+    metrics: ['price'],
+    roles: [{ key: 'title', typo: false, weightClass }],
+  });
+const identityInput = {
+  analyzerId: 'core.cs-inflection',
+  analyzerVersion: '1',
+  dictionaryId: 'core.cs-inflection-lexicon',
+  dictionaryVersion: '2026-01-01.0a1b2c3d',
+};
+const morphologyProfile = Schema.decodeSync(CoreSearchStructuredProfileSchema)({
+  ...profileInput,
+  analyzer: { identity: identityInput, kind: 'morphology' },
 });
+const lexicon: MorphologyLexicon = {
+  identity: Schema.decodeSync(MorphologyIdentitySchema)(identityInput),
+  lookup: () => [],
+};
 const lexicalScope = Schema.decodeSync(LexicalScopeSchema)({
   actualLanguage: 'cs',
   consumer: 'commerce-search',
@@ -102,8 +128,26 @@ const stores = (
     Effect.provideService(CoreSearchProjectionStore, makeInMemoryCoreSearchProjectionStore(registrations)),
   );
 };
+/** Stores of a unit whose profile and lexicon the test switches between calls. */
+const switchingStores = (
+  profileOf: () => typeof profile,
+  resolveLexicon: () => MorphologyLexicon | null = () => null,
+) => {
+  const registrations = [
+    { ...registrationOf(() => Effect.void), structured: { lexicalScope: () => lexicalScope, profile: profileOf } },
+  ];
+  return makeInMemoryCoreSearchCatchUp(registrations).pipe(
+    Effect.provideService(CoreSearchProjectionStore, makeInMemoryCoreSearchProjectionStore(registrations)),
+    Effect.provideService(StructuredMorphologyLexicons, { resolve: () => resolveLexicon() ?? undefined }),
+  );
+};
 type Search = Effect.Success<ReturnType<typeof stores>>;
-const product = (resourceId: string, title: string, projectionVersion: string) =>
+const product = (
+  resourceId: string,
+  title: string,
+  projectionVersion: string,
+  metrics: CoreSearchStructuredDocumentInput['metrics'] = [],
+) =>
   Schema.decodeSync(CoreSearchProjectionDocumentSchema)({
     archived: false,
     facets: [],
@@ -112,10 +156,13 @@ const product = (resourceId: string, title: string, projectionVersion: string) =
     ref: { moduleId: unit.moduleId, resourceId, resourceType: unit.resourceType, tenantId },
     searchableText: [],
     sourceRevision: projectionVersion,
-    structured: { codes: [], facets: [], fields: [{ role: 'title', text: title }], members: [], metrics: [] },
+    structured: { codes: [], facets: [], fields: [{ role: 'title', text: title }], members: [], metrics },
     title,
   });
 const shelf = product('p-shelf', 'Polička', '1');
+/** The lamp at its version with a known price. */
+const priced = (amount: string) =>
+  product('p-lamp', 'Lampa', '3', [{ key: 'price', value: { kind: 'known', value: amount } }]);
 const lamp = product('p-lamp', 'Lampa', '3');
 const holder = product('p-holder', 'Držák', '4');
 const parseKey = Schema.decodeSync(CoreSearchApplyChangeSchema.fields.changeKey);
@@ -722,6 +769,109 @@ describe('in-memory Core Search catch-up', () => {
       yield* expectInvalid(search.catchUpStore.patchStaging(overflow, worker));
       expect(yield* owner.readGenerationForWorker(unit, worker)).toEqual(before);
       expect(yield* search.catchUpStore.patchStaging(noCountPatch(0), worker)).toEqual(atLimit);
+    }),
+  );
+
+  it.effect('promotes equal content at an equal version written under another compatible profile', () =>
+    Effect.forEach(
+      ['100', '200'],
+      (stagedPrice) =>
+        Effect.gen(function* comparesContent() {
+          const profileP = pricedProfile('A');
+          const profileQ = pricedProfile('B');
+          expect(coreSearchStructuredProfileFingerprint(profileP)).not.toBe(
+            coreSearchStructuredProfileFingerprint(profileQ),
+          );
+          let current = profileP;
+          const search = yield* switchingStores(() => current);
+          yield* bootstrap(search);
+          current = profileQ;
+          const staged = yield* stage(search, generationTwo, '2', '1', '0');
+          current = profileP;
+          yield* search.catchUpStore.applyCoveredChange(
+            { ...covered(), mutation: { document: priced('100'), kind: 'upsert', projection } },
+            worker,
+          );
+          current = profileQ;
+          const progress = yield* search.catchUpStore.patchStaging(
+            { ...patch, documents: [priced(stagedPrice)] },
+            worker,
+          );
+          const activation = activationAt(staged, progress, [changeKey]);
+          if (stagedPrice === '100') {
+            expect(yield* search.catchUpStore.activateCovered(activation, worker)).toMatchObject({
+              generationKey: generationTwo,
+              status: 'active',
+            });
+          } else {
+            expect(yield* Effect.flip(search.catchUpStore.activateCovered(activation, worker))).toMatchObject({
+              reason: 'Core Search covered promotion would change content at a persisted resource version',
+            });
+          }
+        }),
+      { discard: true },
+    ),
+  );
+
+  it.effect('resolves the lexicon of a structured staged generation for a delete-only patch', () =>
+    Effect.gen(function* deleteNeedsLexicon() {
+      let resolved: MorphologyLexicon | null = lexicon;
+      const search = yield* switchingStores(
+        () => morphologyProfile,
+        () => resolved,
+      );
+      yield* bootstrap(search);
+      yield* stage(search, generationTwo, '2', '1', '0');
+      yield* search.projectionStore.invalidate({ ...unit, changeKey: secondKey }, worker);
+      const before = yield* search.projectionStore.readGenerationForWorker(unit, worker);
+      resolved = null;
+      expect(yield* Effect.flip(search.catchUpStore.patchStaging(removeShelf, worker))).toBeInstanceOf(
+        CoreSearchProjectionUnavailable,
+      );
+      expect(yield* search.projectionStore.readGenerationForWorker(unit, worker)).toEqual(before);
+      resolved = lexicon;
+      expect(yield* search.catchUpStore.patchStaging(removeShelf, worker)).toMatchObject({ documentCount: 0 });
+    }),
+  );
+
+  it.effect('commits an unchanged covered upsert without a lexicon', () =>
+    Effect.gen(function* unchangedWithoutLexicon() {
+      let resolved: MorphologyLexicon | null = lexicon;
+      const search = yield* switchingStores(
+        () => morphologyProfile,
+        () => resolved,
+      );
+      yield* bootstrap(search);
+      const first = yield* search.catchUpStore.applyCoveredChange(covered(), worker);
+      resolved = null;
+      const fresh = {
+        ...covered(first.invalidationRevision),
+        changeKey: secondKey,
+        expectedActiveRevision: first.activeRevision,
+      };
+      const unchanged = yield* search.catchUpStore.applyCoveredChange(fresh, worker);
+      const nextInvalidationRevision = (BigInt(first.invalidationRevision) + 1n).toString();
+      expect(unchanged).toEqual({
+        ...first,
+        coveredInvalidationRevision: nextInvalidationRevision,
+        invalidationRevision: nextInvalidationRevision,
+      });
+      yield* expectInvalid(
+        search.catchUpStore.applyCoveredChange(
+          {
+            ...fresh,
+            changeKey: parseKey('catalog:product-renamed'),
+            expectedInvalidationRevision: unchanged.invalidationRevision,
+            mutation: {
+              document: product(lamp.ref.resourceId, 'Lampička', lamp.projectionVersion),
+              kind: 'upsert',
+              projection,
+            },
+          },
+          worker,
+        ),
+      );
+      expect(yield* search.projectionStore.readGenerationForWorker(unit, worker)).toEqual(unchanged);
     }),
   );
 });

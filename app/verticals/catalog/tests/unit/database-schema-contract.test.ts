@@ -1182,7 +1182,16 @@ it('keeps the source epoch and its impact ledger read-only for the runtime role'
   expect(impacts.indexes.map((item) => item.config.name)).toEqual([
     'catalog_search_source_impacts_statement_idx',
     'catalog_search_source_impacts_pending_idx',
+    'catalog_search_source_impacts_epoch_idx',
   ]);
+  // Catch-up reads settled rows of one tenant above an epoch in ledger order.
+  const epochIndex = impacts.indexes.find((item) => item.config.name === 'catalog_search_source_impacts_epoch_idx');
+  expect(epochIndex?.config.columns.map((item) => ('name' in item ? item.name : undefined))).toEqual([
+    'tenant_id',
+    'epoch',
+    'impact_seq',
+  ]);
+  expect([epochIndex?.config.unique, epochIndex?.config.where]).toEqual([false, undefined]);
 
   const migration = readFileSync(DISCOVERY_AUTHORITY_MIGRATION, 'utf-8');
   expect(migration).toContain('"impact_seq" bigint GENERATED ALWAYS AS IDENTITY');
@@ -1212,12 +1221,13 @@ it('keeps the source epoch and its impact ledger read-only for the runtime role'
   }
 });
 
-it('installs exactly the rendered discovery fence in one forward migration', () => {
+it('installs the ledger epoch index and exactly the rendered discovery fence in one forward migration', () => {
   const migrationRoot = new URL('../../drizzle/', import.meta.url);
   const fences = readdirSync(migrationRoot).filter((folder) => folder.endsWith('_discovery-change-fence'));
   expect(fences).toHaveLength(1);
   const [fence] = fences;
   expect(readFileSync(new URL(`${fence}/migration.sql`, migrationRoot), 'utf-8')).toBe(
-    `-- Custom SQL migration file, put your code below! --\n${catalogDiscoveryFenceMigrationSql()}\n`,
+    'CREATE INDEX "catalog_search_source_impacts_epoch_idx" ON "catalog"."search_source_impacts" ("tenant_id","epoch","impact_seq");\n' +
+      `--> statement-breakpoint\n${catalogDiscoveryFenceMigrationSql()}\n`,
   );
 });

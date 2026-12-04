@@ -11,6 +11,10 @@
  * child is still its Product when the child commits. Variants and Package Definitions cannot change
  * Product at all (identity triggers), so override lineage needs no lock.
  *
+ * A SKU or GTIN assignment revision names, besides its own target, every Product of any revision of
+ * the same code and the Product of the code head, all resolved through the code key in the same set
+ * statement: an earlier target makes a code ambiguous or historical for the Product that holds it.
+ *
  * The tenant epoch is taken at commit, like the `product_inventory_epochs` fence: a deferred
  * constraint trigger on the impact ledger advances `search_source_epochs` once per source statement
  * and stamps that statement's pending rows with the epoch and a fresh `impact_seq`. Pending rows
@@ -199,10 +203,38 @@ const PACKAGE_LINEAGE = lineageJoin(
   ' AND src."target_kind" = \'PACKAGE_DEFINITION\'',
 );
 
+const NAMED = 'named';
+const HISTORY = 'history';
+const PRODUCT_ID = 'product_id';
+
+/**
+ * Every Product a code revision can affect, resolved through the code key in one set: the row's
+ * own target, every revision of the same code (the table itself, own rows included) and the head.
+ */
+const codeHistoryJoin = (table: string, head: string, key: string) => {
+  const sameCode = (alias: string) =>
+    `${alias}."tenant_id" = src."tenant_id" AND ${column(alias, key)} = ${source(key)}`;
+  return `\n    CROSS JOIN LATERAL (
+      SELECT ${source(PRODUCT_ID)}
+      UNION
+      SELECT ${column(HISTORY, PRODUCT_ID)} FROM ${qualified(table)} AS ${HISTORY}
+      WHERE ${sameCode(HISTORY)}
+      UNION
+      SELECT ${column(HEAD, PRODUCT_ID)} FROM ${qualified(head)} AS ${HEAD}
+      WHERE ${sameCode(HEAD)}
+    ) AS ${NAMED} (${quoted(PRODUCT_ID)})`;
+};
+
 const parentSql = (dependency: CatalogDiscoveryFenceDependency) => {
   const { parent } = dependency;
   if (parent.kind === 'PRODUCT_COLUMN') {
     return { joins: '', product: 'src."product_id"' };
+  }
+  if (parent.kind === 'CODE_HISTORY') {
+    return {
+      joins: codeHistoryJoin(dependency.table, parent.table, parent.keyColumn),
+      product: column(NAMED, PRODUCT_ID),
+    };
   }
   if (parent.kind === 'PARENT_HEAD') {
     return {
@@ -239,10 +271,12 @@ const image = (dependency: CatalogDiscoveryFenceDependency, alias: string) => {
  * Share lock on the heads of the touched child rows, in key order. It conflicts with every update
  * and delete of the head by another transaction until this one ends, so the lineage read below it
  * is the lineage at commit. A concurrent uncommitted move is waited for and then read as moved.
+ * A code revision locks its code head the same way; the code writers already hold that head for
+ * update, so successive revisions of one code are serialized and each reads the earlier ones.
  */
 const lineageLockSql = (dependency: CatalogDiscoveryFenceDependency, transitions: readonly string[]) => {
   const { parent } = dependency;
-  if (parent.kind !== 'PARENT_HEAD') {
+  if (parent.kind !== 'PARENT_HEAD' && parent.kind !== 'CODE_HISTORY') {
     return '';
   }
   const key = column(HEAD, parent.keyColumn);

@@ -5,21 +5,28 @@ import {
   RegisteredGatewayWorkloadSchema,
   trustVerifiedGatewayPrincipalContext,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
-import { DateTime, Effect, Schema } from 'effect';
+import { Context, DateTime, Effect, Option, Schema } from 'effect';
+import { HttpApi } from 'effect/http-api';
 import { expect, it } from 'effect-rstest';
+import { commerceCustomerContextApi } from '../../shared/api.ts';
 import {
   guestDiscoverySliceBasisRead,
   runGuestDiscoverySliceBasis,
 } from '../../src/api/guest-discovery-slice-basis.read.ts';
+import { GuestProjectionOwnerFactsUnavailable } from '../../src/integrations/guest-projection-owner-calls.ts';
 import type { GuestProjectionRequestedTuple } from '../../src/services/guest-projection-basis.ts';
 
 const search = 'commerce.search.discovery-projection';
 const assortment = 'commerce.assortment.discovery-build-facts';
+const searchApp = 'commerce-search';
+const assortmentApp = 'assortment';
 const jobKey = 'commerce.search.run-search-projection-work';
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const principalId = '22222222-2222-4222-8222-222222222222';
 const seller = '44444444-4444-4444-8444-444444444444';
+const otherSeller = '88888888-8888-4888-8888-888888888888';
 const runReference = '55555555-5555-4555-8555-555555555555';
+const notApplicable = 'NOT_APPLICABLE';
 const scope: OperationalScope = {
   authContextRef: `job:${jobKey}:run:${runReference}`,
   authMethod: 'system',
@@ -35,7 +42,20 @@ const request = {
   storefrontAppId: 'shop-cz',
 } as const;
 
-const verified = (workloadKey: typeof search | typeof assortment, sourceAppId: string) => {
+interface VerifiedOverrides {
+  /** Claim fields to replace; a `workerKey` of `null` removes the worker from the claim. */
+  readonly claim?: {
+    readonly legalEntityScope?: 'optional' | 'required';
+    readonly workerKey?: string | null;
+  };
+  readonly scope?: Partial<OperationalScope>;
+}
+
+const verified = (
+  workloadKey: typeof search | typeof assortment,
+  sourceAppId: string,
+  overrides: VerifiedOverrides = {},
+) => {
   const claim = {
     admissionInvocationId: '33333333-3333-4333-8333-333333333333',
     bindingIncarnation: seller,
@@ -53,15 +73,17 @@ const verified = (workloadKey: typeof search | typeof assortment, sourceAppId: s
     sourceAppId,
     sourceBuildMarker: 'test-build',
     sourceMode: 'worker',
+    workerKey: workloadKey === search ? jobKey : null,
     workloadKey,
+    ...overrides.claim,
   };
   return trustVerifiedGatewayPrincipalContext(
-    { ...scope },
+    { ...scope, ...overrides.scope },
     'c'.repeat(64),
     undefined,
     undefined,
     Schema.decodeUnknownSync(RegisteredGatewayWorkloadSchema)(
-      workloadKey === search ? { ...claim, workerKey: jobKey } : claim,
+      Object.fromEntries(Object.entries(claim).filter(([, value]) => value !== null)),
     ),
   );
 };
@@ -87,32 +109,40 @@ const ownerFacts = (caller: OperationalScope, tuple: GuestProjectionRequestedTup
     } as const;
   });
 
+const ownerFactsNeverRead = () => Effect.die('The owner facts must not be read');
+
+const isPermissionDenied = Schema.is(ReadPermissionDenied);
+
 it('pins the two workload keys and rejects B2B, missing Market and caller-selected identity at the wire', () => {
   expect(guestDiscoverySliceBasisRead.descriptor.accessWorkload?.workloads).toEqual([search, assortment]);
-  const decode = Schema.decodeUnknownOption(GuestDiscoverySliceBasisRequestSchema);
-  expect(decode(request)).toMatchObject({ _tag: 'Some', value: request });
-  expect(decode({ ...request, channel: 'B2B' })).toMatchObject({ _tag: 'None' });
-  expect(decode({ ...request, marketId: null })).toMatchObject({ _tag: 'None' });
-  expect(decode({ ...request, sellingLegalEntityId: principalId })).toMatchObject({ _tag: 'None' });
-  expect(decode({ ...request, principalId })).toMatchObject({ _tag: 'None' });
+  expect(Context.getOrUndefined(commerceCustomerContextApi.annotations, HttpApi.ParseOptions)).toEqual({
+    onExcessProperty: 'error',
+  });
+  const decode = Schema.decodeUnknownOption(GuestDiscoverySliceBasisRequestSchema, { onExcessProperty: 'error' });
+  expect(Option.getOrUndefined(decode(request))).toEqual(request);
+  expect(Option.isNone(decode({ ...request, channel: 'B2B' }))).toBe(true);
+  expect(Option.isNone(decode({ ...request, marketId: null }))).toBe(true);
+  expect(Option.isNone(decode({ ...request, sellingLegalEntityId: principalId }))).toBe(true);
+  expect(Option.isNone(decode({ ...request, principalId }))).toBe(true);
 });
 
 it.effect('returns the seller’s material projection basis, not customer admission, for both build sources', () =>
   Effect.gen(function* verifyRead() {
-    const direct = yield* runGuestDiscoverySliceBasis(
-      request,
-      { scope: verified(search, 'commerce-search') },
-      ownerFacts,
-    );
+    const direct = yield* runGuestDiscoverySliceBasis(request, { scope: verified(search, searchApp) }, ownerFacts);
     const delegated = yield* runGuestDiscoverySliceBasis(
       request,
-      { scope: verified(assortment, 'assortment') },
+      { scope: verified(assortment, assortmentApp) },
       ownerFacts,
     );
-    expect(direct.result).toMatchObject({
-      basis: { tuple: { ...request, sellingLegalEntityId: seller, tenantId } },
-      outcome: 'ELIGIBLE_PROJECTION_BASIS',
-    });
+    expect(Object.keys(direct.result).toSorted()).toEqual(['basis', 'outcome']);
+    expect(direct.result.outcome).toBe('ELIGIBLE_PROJECTION_BASIS');
+    if (direct.result.outcome !== 'ELIGIBLE_PROJECTION_BASIS') {
+      return;
+    }
+    expect(direct.result.basis.tuple).toEqual({ ...request, sellingLegalEntityId: seller, tenantId });
+    const forbiddenBasisKeys = new Set(['evaluatedAt', 'guestEvidence', 'subject', 'sellingLegalEntityId', 'tenantId']);
+    expect(Object.keys(direct.result.basis).filter((key) => forbiddenBasisKeys.has(key))).toEqual([]);
+    expect(direct.evidence.resultCount).toBe(1);
     expect(delegated.result).toEqual(direct.result);
   }),
 );
@@ -120,10 +150,75 @@ it.effect('returns the seller’s material projection basis, not customer admiss
 it.effect('refuses verified workloads from the wrong source and unverified scopes', () =>
   Effect.gen(function* verifyRead() {
     const wrongSource = yield* Effect.flip(
-      runGuestDiscoverySliceBasis(request, { scope: verified(assortment, 'commerce-search') }, ownerFacts),
+      runGuestDiscoverySliceBasis(request, { scope: verified(assortment, searchApp) }, ownerFactsNeverRead),
     );
-    const unverified = yield* Effect.flip(runGuestDiscoverySliceBasis(request, { scope }, ownerFacts));
-    expect(Schema.is(ReadPermissionDenied)(wrongSource)).toBe(true);
-    expect(Schema.is(ReadPermissionDenied)(unverified)).toBe(true);
+    const unverified = yield* Effect.flip(runGuestDiscoverySliceBasis(request, { scope }, ownerFactsNeverRead));
+    expect(isPermissionDenied(wrongSource)).toBe(true);
+    expect(isPermissionDenied(unverified)).toBe(true);
+  }),
+);
+
+it.effect('takes the seller only from a claim that matches the scope and requires a seller-scoped claim', () =>
+  Effect.gen(function* verifyRead() {
+    const otherScopeSeller = yield* Effect.flip(
+      runGuestDiscoverySliceBasis(
+        request,
+        { scope: verified(search, searchApp, { scope: { legalEntityId: otherSeller } }) },
+        ownerFactsNeverRead,
+      ),
+    );
+    const optionalScope = yield* Effect.flip(
+      runGuestDiscoverySliceBasis(
+        request,
+        { scope: verified(search, searchApp, { claim: { legalEntityScope: 'optional' } }) },
+        ownerFactsNeverRead,
+      ),
+    );
+    expect(isPermissionDenied(otherScopeSeller)).toBe(true);
+    expect(isPermissionDenied(optionalScope)).toBe(true);
+  }),
+);
+
+it.effect('admits Search only as its worker and Assortment only without a worker', () =>
+  Effect.gen(function* verifyRead() {
+    const searchWithoutWorker = yield* Effect.flip(
+      runGuestDiscoverySliceBasis(
+        request,
+        { scope: verified(search, searchApp, { claim: { workerKey: null } }) },
+        ownerFactsNeverRead,
+      ),
+    );
+    const assortmentAsWorker = yield* Effect.flip(
+      runGuestDiscoverySliceBasis(
+        request,
+        { scope: verified(assortment, assortmentApp, { claim: { workerKey: jobKey } }) },
+        ownerFactsNeverRead,
+      ),
+    );
+    expect(isPermissionDenied(searchWithoutWorker)).toBe(true);
+    expect(isPermissionDenied(assortmentAsWorker)).toBe(true);
+  }),
+);
+
+it.effect('maps unavailable and not applicable owner facts to outcomes without a result', () =>
+  Effect.gen(function* verifyRead() {
+    const unavailable = yield* runGuestDiscoverySliceBasis(request, { scope: verified(search, searchApp) }, () =>
+      Effect.fail(new GuestProjectionOwnerFactsUnavailable({ reason: 'down' })),
+    );
+    const absent = yield* runGuestDiscoverySliceBasis(
+      request,
+      { scope: verified(search, searchApp) },
+      (_caller: OperationalScope, tuple: GuestProjectionRequestedTuple) =>
+        Effect.succeed({
+          evaluatedAt: DateTime.makeUnsafe('2026-12-04T12:00:00Z'),
+          market: { kind: notApplicable },
+          registry: { kind: notApplicable },
+          tuple,
+        } as const),
+    );
+    expect(unavailable.result).toEqual({ outcome: 'UNAVAILABLE', retryable: true });
+    expect(unavailable.evidence.resultCount).toBe(0);
+    expect(absent.result).toEqual({ outcome: notApplicable });
+    expect(absent.evidence.resultCount).toBe(0);
   }),
 );

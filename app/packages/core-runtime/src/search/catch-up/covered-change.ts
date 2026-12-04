@@ -30,6 +30,38 @@ const validatePersistedVersion = Effect.fn('CoreSearchCatchUp.validatePersistedV
   },
 );
 
+type CurrentRow = Effect.Success<ReturnType<CoreSearchCatchUpPersistence['currentRow']>>;
+interface UnchangedUpsert {
+  readonly document: Extract<CoreSearchCoveredChange['mutation'], { readonly kind: 'upsert' }>['document'];
+  readonly row: Option.Option.Value<CurrentRow>;
+}
+
+/** An upsert at the version of its current, live row: it writes nothing, so it needs no lexicon. */
+const unchangedUpsert = (
+  mutation: CoreSearchCoveredChange['mutation'],
+  technicalVersion: bigint,
+  current: CurrentRow,
+): Option.Option<UnchangedUpsert> =>
+  mutation.kind === 'upsert' &&
+  Option.isSome(current) &&
+  !current.value.deleted &&
+  current.value.projectionVersion === technicalVersion
+    ? Option.some({ document: mutation.document, row: current.value })
+    : Option.none();
+
+/** Equal content is a no-op that does not advance; other content reuses the version. */
+const verifyUnchangedUpsert = Effect.fn('CoreSearchCatchUp.verifyUnchangedUpsert')(function* verifyUnchangedUpsert(
+  { invalid, rowMatchesDocument, structuredContentFingerprint }: CoreSearchCatchUpPersistence,
+  { document, row }: UnchangedUpsert,
+  structured: boolean,
+) {
+  const fingerprint = structured ? structuredContentFingerprint(document) : undefined;
+  if (!(yield* Effect.fromResult(rowMatchesDocument(row, document, fingerprint)))) {
+    return yield* invalid('Core Search mutation reuses a version for different content');
+  }
+  return false;
+});
+
 export const applyCoveredChangeTransaction = (persistence: CoreSearchCatchUpPersistence) =>
   Effect.fn('CoreSearchCatchUp.applyCoveredChangeTransaction')(function* applyCoveredChange(
     transaction: CoreTransaction,
@@ -98,7 +130,10 @@ export const applyCoveredChangeTransaction = (persistence: CoreSearchCatchUpPers
     );
     yield* validatePersistedVersion(persistence, mutation, technicalVersion, current);
     const updatedAt = DateTime.toDateUtc(yield* DateTime.now);
-    const advanced = yield* persistence.persistMutation(transaction, mutation, updatedAt, location, pinned);
+    const unchanged = unchangedUpsert(mutation, technicalVersion, current);
+    const advanced = Option.isSome(unchanged)
+      ? yield* verifyUnchangedUpsert(persistence, unchanged.value, Option.isSome(pinned))
+      : yield* persistence.persistMutation(transaction, mutation, updatedAt, location, pinned);
     const invalidationRevision = active.invalidationRevision + 1n;
     const activeRevision = active.activeRevision + (advanced ? 1n : 0n);
     yield* transaction

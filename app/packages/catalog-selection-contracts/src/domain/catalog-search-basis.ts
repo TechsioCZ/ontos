@@ -1,10 +1,9 @@
-import { Match, Schema } from 'effect';
+import { Data, DateTime, Match, Option, Result, Schema } from 'effect';
 
 import { ProductRefSchema } from '../resources/product.ts';
-import { CatalogRevisionInstantSchema } from './catalog-resource-reference.ts';
 import { StoredCatalogLocaleSchema } from './product-current.ts';
 
-/** Largest number of Product identities one build page or one currentness check may name. */
+/** Largest number of Product identities one build page may name and of entries one impact receipt carries. */
 export const CATALOG_SEARCH_REF_LIMIT = 30;
 
 const counter = Schema.String.check(
@@ -62,10 +61,6 @@ export type CatalogSearchLocale = typeof CatalogSearchLocaleSchema.Type;
 export const CatalogSearchEpochSchema = counter;
 export type CatalogSearchEpoch = typeof CatalogSearchEpochSchema.Type;
 
-/** Revision of the deny-by-default public discovery profile (grants, labels, unit bindings). */
-export const CatalogSearchPublicProfileRevisionSchema = counter;
-export type CatalogSearchPublicProfileRevision = typeof CatalogSearchPublicProfileRevisionSchema.Type;
-
 /**
  * Identity of one life of the tenant's epoch counters. A restore allocates a new incarnation, so
  * a counter value that repeats after a restore never compares equal to the earlier one.
@@ -73,21 +68,52 @@ export type CatalogSearchPublicProfileRevision = typeof CatalogSearchPublicProfi
 export const CatalogSearchIncarnationSchema = Schema.String.check(Schema.isUUID(), canonicalIdentity);
 export type CatalogSearchIncarnation = typeof CatalogSearchIncarnationSchema.Type;
 
-/** Owner digest of one indexed Product document: lowercase SHA-256 hex, never blank. */
-export const CatalogSearchMemberDigestSchema = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u));
-export type CatalogSearchMemberDigest = typeof CatalogSearchMemberDigestSchema.Type;
+/** `YYYY-MM-DDTHH:MM:SS.ffffffZ`: the millisecond ISO spelling with three more fraction digits. */
+const MICROSECOND_SPELLING_LENGTH = 27;
+const MILLISECOND_PREFIX_LENGTH = 23;
+
+const isMicrosecondUtcSpelling = (value: string): boolean => {
+  const millisecondSpelling = `${value.slice(0, MILLISECOND_PREFIX_LENGTH)}Z`;
+  return (
+    value.length === MICROSECOND_SPELLING_LENGTH &&
+    value.endsWith('Z') &&
+    /^\d{3}$/u.test(value.slice(MILLISECOND_PREFIX_LENGTH, -1)) &&
+    Option.match(DateTime.make(millisecondSpelling), {
+      onNone: () => false,
+      onSome: (instant) => DateTime.formatIso(instant) === millisecondSpelling,
+    })
+  );
+};
+
+/**
+ * Next future-effective edge of the Tenant's source facts: a UTC instant in exactly microsecond
+ * spelling, as PostgreSQL renders it with
+ * `to_char(<boundary> at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`. It stays text because
+ * `DateTime.Utc` holds milliseconds only and the boundary is compared and stamped to the
+ * microsecond; the calendar part is decoded through `DateTime` and must spell itself back exactly.
+ * One spelling only, so text equality is instant equality.
+ */
+export const CatalogSearchBoundarySchema = Schema.String.check(
+  Schema.makeFilter(
+    (value: string) => isMicrosecondUtcSpelling(value) || 'A boundary must be a UTC instant in microsecond spelling',
+  ),
+);
+export type CatalogSearchBoundary = typeof CatalogSearchBoundarySchema.Type;
 
 /**
  * Everything in Catalog that can influence a discovery answer of one Tenant and locale. Catalog
- * advances `sourceEpoch` in the same commit as every indexed fact, so equality of two bases proves
- * that no indexed fact changed between them. The Tenant is a binding checked against the verified
- * scope; it never chooses database scope.
+ * advances `sourceEpoch` in the same commit as every indexed fact, including the public profile
+ * (grant, label and unit-binding heads), and `inventoryEpoch` with every inventory change.
+ * `nextBoundary` is the owner's next future-effective edge at the read instant, absent when no
+ * source row has one. Two equal bases observed at `T1 < T2` therefore prove that no source fact was
+ * written and that no effective edge lies in `(T1, T2]`. The Tenant is a binding checked against
+ * the verified scope; it never chooses database scope.
  */
 export const CatalogSearchBasisSchema = Schema.Struct({
   incarnation: CatalogSearchIncarnationSchema,
   inventoryEpoch: CatalogSearchEpochSchema,
   locale: CatalogSearchLocaleSchema,
-  publicProfile: CatalogSearchPublicProfileRevisionSchema,
+  nextBoundary: Schema.optionalKey(CatalogSearchBoundarySchema),
   schemaVersion: Schema.Literal('1'),
   sourceEpoch: CatalogSearchEpochSchema,
   tenantId: CatalogSearchTenantIdSchema,
@@ -98,21 +124,73 @@ interface BasisIdentity {
   readonly incarnation: string;
   readonly inventoryEpoch: string;
   readonly locale: string;
-  readonly publicProfile: string;
+  readonly nextBoundary?: string;
   readonly schemaVersion: string;
   readonly sourceEpoch: string;
   readonly tenantId: string;
 }
 
-/** Two bases are the same only when every stamp, the locale and the Tenant are identical. */
+/**
+ * Two bases are the same only when every stamp, the boundary, the locale and the Tenant are
+ * identical. An absent boundary equals only an absent boundary.
+ */
 export const sameCatalogSearchBasis = (left: BasisIdentity, right: BasisIdentity): boolean =>
   left.incarnation === right.incarnation &&
   left.inventoryEpoch === right.inventoryEpoch &&
   left.locale === right.locale &&
-  left.publicProfile === right.publicProfile &&
+  left.nextBoundary === right.nextBoundary &&
   left.schemaVersion === right.schemaVersion &&
   left.sourceEpoch === right.sourceEpoch &&
   left.tenantId === right.tenantId;
+
+const STAMP_VERSION = 'v1';
+const STAMP_SEPARATOR = '|';
+const STAMP_ABSENT_BOUNDARY = '-';
+const STAMP_PART_COUNT = 7;
+
+/**
+ * THE text of a Catalog basis outside Catalog:
+ * `v1|<tenantId>|<incarnation>|<inventoryEpoch>|<sourceEpoch>|<nextBoundary or ->|<locale>`.
+ * No other encoding of a basis exists.
+ */
+export const catalogSearchBasisStamp = (basis: CatalogSearchBasis): string =>
+  [
+    STAMP_VERSION,
+    basis.tenantId,
+    basis.incarnation,
+    basis.inventoryEpoch,
+    basis.sourceEpoch,
+    basis.nextBoundary ?? STAMP_ABSENT_BOUNDARY,
+    basis.locale,
+  ].join(STAMP_SEPARATOR);
+
+/** A text that is not the exact stamp of a basis. */
+export class CatalogSearchBasisStampInvalid extends Data.TaggedError('CatalogSearchBasisStampInvalid')<{
+  readonly reason: string;
+}> {}
+
+const decodeStampedBasis = Schema.decodeUnknownResult(CatalogSearchBasisSchema, { onExcessProperty: 'error' });
+
+const invalidStamp = (reason: string): CatalogSearchBasisStampInvalid => new CatalogSearchBasisStampInvalid({ reason });
+
+/** Strict inverse of `catalogSearchBasisStamp`: any other spelling is rejected. */
+export const parseCatalogSearchBasisStamp = (
+  text: string,
+): Result.Result<CatalogSearchBasis, CatalogSearchBasisStampInvalid> => {
+  const parts = text.split(STAMP_SEPARATOR);
+  const [version, tenantId, incarnation, inventoryEpoch, sourceEpoch, boundary, locale] = parts;
+  const unbounded = { incarnation, inventoryEpoch, locale, schemaVersion: '1', sourceEpoch, tenantId };
+  const candidate = boundary === STAMP_ABSENT_BOUNDARY ? unbounded : { ...unbounded, nextBoundary: boundary };
+  return parts.length === STAMP_PART_COUNT && version === STAMP_VERSION
+    ? decodeStampedBasis(candidate).pipe(
+        Result.mapError(() => invalidStamp('A stamp part is not a canonical basis value')),
+        Result.filterOrFail(
+          (basis) => catalogSearchBasisStamp(basis) === text,
+          () => invalidStamp('A stamp must be the exact spelling of its basis'),
+        ),
+      )
+    : Result.fail(invalidStamp('A stamp must have the v1 version and seven parts'));
+};
 
 /** The owner compares a caller's basis with the verified scope before using any of its stamps. */
 export const catalogSearchBasisBelongsToTenant = (basis: Pick<BasisIdentity, 'tenantId'>, tenantId: string): boolean =>
@@ -189,62 +267,21 @@ export type CatalogSearchPageCoverage = typeof CatalogSearchPageCoverageSchema.T
 export const CatalogSearchRestartSchema = Schema.TaggedStruct('RESTART', { currentBasis: CatalogSearchBasisSchema });
 export type CatalogSearchRestart = typeof CatalogSearchRestartSchema.Type;
 
-/** One page member whose indexed document must still be the owner's current document. */
-export const CatalogSearchCurrentnessMemberSchema = Schema.Struct({
-  docDigest: CatalogSearchMemberDigestSchema,
-  productRef: CatalogSearchProductRefSchema,
-});
-export type CatalogSearchCurrentnessMember = typeof CatalogSearchCurrentnessMemberSchema.Type;
-
-interface CurrentnessIdentity {
-  readonly expectedBasis: { readonly tenantId: string };
-  readonly products: readonly { readonly productRef: { readonly resourceId: string; readonly tenantId: string } }[];
-}
-
-const namesOnlyBasisTenant = (request: CurrentnessIdentity): boolean =>
-  request.products.every(({ productRef }) => productRef.tenantId === request.expectedBasis.tenantId);
-
-const namesEachProductOnce = (request: CurrentnessIdentity): boolean =>
-  new Set(request.products.map(({ productRef }) => productRef.resourceId)).size === request.products.length;
-
 /**
- * Request of the live verifier. The basis is always checked, so zero Products is a legal request:
- * a zero-hit or aggregate answer is released only on a current basis as well.
+ * Request of the live verifier: the basis the caller's answer was built on. It names no Product;
+ * the owner compares the whole current basis with it.
  */
 export const CatalogSearchCurrentnessRequestSchema = Schema.Struct({
   expectedBasis: CatalogSearchBasisSchema,
-  products: Schema.Array(CatalogSearchCurrentnessMemberSchema).check(Schema.isMaxLength(CATALOG_SEARCH_REF_LIMIT)),
-}).check(
-  Schema.makeFilter((value) =>
-    namesOnlyBasisTenant(value) ? undefined : 'Every Product must belong to the Tenant of the expected basis',
-  ),
-  Schema.makeFilter((value) => (namesEachProductOnce(value) ? undefined : 'A Product may be named only once')),
-);
+});
 export type CatalogSearchCurrentnessRequest = typeof CatalogSearchCurrentnessRequestSchema.Type;
 
-/** Both accepted spellings of one instant, brought to millisecond precision so text order is time order. */
-const millisecondInstant = (instant: string): string =>
-  instant.length === 20 ? instant.replace(/Z$/u, '.000Z') : instant;
-
-/** Bounded period for which the owner attests the checked basis; it ends at the next known boundary. */
-export const CatalogSearchValiditySchema = Schema.Struct({
-  validFrom: CatalogRevisionInstantSchema,
-  validUntil: CatalogRevisionInstantSchema,
-}).check(
-  Schema.makeFilter((value) =>
-    millisecondInstant(value.validFrom) < millisecondInstant(value.validUntil)
-      ? undefined
-      : 'A validity interval must end after it starts',
-  ),
-);
-export type CatalogSearchValidity = typeof CatalogSearchValiditySchema.Type;
-
 /**
- * Answer of the live verifier: a verdict and, when current, its validity interval. It carries no
- * document, no Product identity, no inventory and no reason.
+ * Answer of the live verifier: a verdict only, true as of the snapshot of the statement that
+ * produced it. It carries no document, no Product identity, no inventory, no instant and no reason.
  */
 export const CatalogSearchCurrentnessResponseSchema = Schema.Union([
-  Schema.TaggedStruct('CURRENT', { validity: CatalogSearchValiditySchema }),
+  Schema.TaggedStruct('CURRENT', {}),
   Schema.TaggedStruct('STALE', {}),
   Schema.TaggedStruct('UNAVAILABLE', {}),
 ]);

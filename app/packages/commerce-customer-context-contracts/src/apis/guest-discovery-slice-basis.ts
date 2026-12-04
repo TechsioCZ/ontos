@@ -6,18 +6,7 @@ import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 const { channel, languageTag, marketId, storefrontAppId } = GuestProjectionTupleSchema.fields;
-const requestTuple = Schema.Struct({ channel, languageTag, marketId, storefrontAppId });
-
-// HttpApi decodes before Core runs the read. Check the original keys before a Struct can strip them.
-export const GuestDiscoverySliceBasisRequestSchema = Schema.Record(Schema.String, Schema.Unknown)
-  .check(
-    Schema.makeFilter(
-      (input) =>
-        Object.keys(input).every((key) => Object.hasOwn(requestTuple.fields, key)) ||
-        'Expected only the explicit Guest discovery tuple fields',
-    ),
-  )
-  .pipe(Schema.decodeTo(requestTuple));
+export const GuestDiscoverySliceBasisRequestSchema = Schema.Struct({ channel, languageTag, marketId, storefrontAppId });
 export type GuestDiscoverySliceBasisRequest = typeof GuestDiscoverySliceBasisRequestSchema.Type;
 export const GuestDiscoverySliceBasisResponseSchema = GuestDiscoverySliceBasisOutcomeSchema;
 

@@ -1,6 +1,7 @@
 import { DateTime, Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
+import type { CatalogSearchBasis } from '@app/catalog-selection-contracts/catalog-search-basis';
 import { ProductCategoryRefSchema } from '@app/catalog-selection-contracts/resources/product-category';
 
 import type {
@@ -34,8 +35,15 @@ const labelId = 'c0ffee00-0000-4000-8000-000000000005';
 const at = DateTime.makeUnsafe('2026-12-04T12:00:00Z');
 const before = DateTime.subtract(at, { hours: 1 });
 const after = DateTime.add(at, { hours: 1 });
-const pin = { publicProfile: '41', tenantId };
-const nextPin = { ...pin, publicProfile: '42' };
+const pin: CatalogSearchBasis = {
+  incarnation: 'c0ffee00-0000-4000-8000-000000000007',
+  inventoryEpoch: '9',
+  locale: 'cs',
+  schemaVersion: '1',
+  sourceEpoch: '41',
+  tenantId,
+};
+const nextPin: CatalogSearchBasis = { ...pin, sourceEpoch: '42' };
 const empty: DiscoveryAuthoritySnapshot = { grants: [], labels: [], tenantId };
 const codeTarget: DiscoveryFieldTarget = {
   field: 'SKU',
@@ -418,14 +426,14 @@ describe('Catalog discovery field authority', () => {
       const limited = yield* reviseDiscoveryFieldGrant(revoked, { ...decision, expectedRevision: 1, revision: 2 });
       expect(
         yield* resolveDiscoveryFieldUse(
-          yield* readDiscoveryPublicProfile(limited, { ...pin, publicProfile: '43' }, at),
+          yield* readDiscoveryPublicProfile(limited, { ...pin, sourceEpoch: '43' }, at),
           display,
         ),
       ).toMatchObject({ authority: 'AUTHORED', validUntil: after });
       expect(
         isDenied(
           yield* resolveDiscoveryFieldUse(
-            yield* readDiscoveryPublicProfile(limited, { ...pin, publicProfile: '43' }, after),
+            yield* readDiscoveryPublicProfile(limited, { ...pin, sourceEpoch: '43' }, after),
             display,
           ),
         ),
@@ -487,14 +495,16 @@ describe('Catalog discovery field authority', () => {
     }),
   );
 
-  it.effect('uses the pinned tenant revision independently of the bounded heads', () =>
+  it.effect('uses the source epoch of the pinned basis as revision, independently of the bounded heads', () =>
     Effect.gen(function* pinnedRevision() {
       const pageA = { ...empty, grants: [codeGrant] };
       const pageB = { ...empty, grants: [labelGrant], labels: [label] };
       const first = yield* readDiscoveryPublicProfile(pageA, pin, at);
-      expect(first.revision).toBe(pin.publicProfile);
+      expect(first.revision).toBe(pin.sourceEpoch);
       expect((yield* readDiscoveryPublicProfile(pageB, pin, at)).revision).toBe(first.revision);
       expect((yield* readDiscoveryPublicProfile(empty, pin, at)).revision).toBe(first.revision);
+      const otherInventory = { ...pin, inventoryEpoch: '10', nextBoundary: '2026-12-05T00:00:00.000000Z' };
+      expect((yield* readDiscoveryPublicProfile(pageA, otherInventory, at)).revision).toBe(pin.sourceEpoch);
       const changedPageB = yield* setDiscoveryLocalizedLabel(pageB, {
         ...label,
         expectedRevision: 1,
@@ -504,14 +514,15 @@ describe('Catalog discovery field authority', () => {
       // The next pin is supplied by the owner; this does not exercise database advancement.
       const next = yield* readDiscoveryPublicProfile(pageA, nextPin, at);
       expect((yield* readDiscoveryPublicProfile(changedPageB, nextPin, at)).revision).toBe(next.revision);
-      expect(next.revision).toBe(nextPin.publicProfile);
+      expect(next.revision).toBe(nextPin.sourceEpoch);
       expect(yield* resolveDiscoveryFieldUse(next, { target: codeTarget, use: 'LOOKUP' })).toMatchObject({
-        revision: nextPin.publicProfile,
+        revision: nextPin.sourceEpoch,
       });
       yield* Effect.forEach(
         [
           { ...pin, tenantId: anotherId },
-          { ...pin, publicProfile: '01' },
+          { ...pin, sourceEpoch: '01' },
+          { ...pin, publicProfile: pin.sourceEpoch },
         ],
         (invalidPin) =>
           readDiscoveryPublicProfile(pageA, invalidPin, at).pipe(

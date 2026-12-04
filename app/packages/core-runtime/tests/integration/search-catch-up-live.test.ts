@@ -1,5 +1,5 @@
 import { makeInMemoryCoreSearchStructuredSearch } from '../../src/search/structured/in-memory.ts';
-import { Context, Effect, Layer, Schema } from 'effect';
+import { Context, DateTime, Effect, Layer, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
   CoreSearchCatchUpStore,
@@ -11,6 +11,7 @@ import type { CoreSearchCatchUpStoreService } from '../../src/search/catch-up/co
 import { makeCoreSearchCatchUpLive } from '../../src/search/catch-up/live.ts';
 import { makeCoreSearchProjectionStoreLive } from '../../src/search/persistence.ts';
 import { CoreSearchChangeKeySchema, makeInMemoryCoreSearchProjectionStore } from '../../src/search/projection.ts';
+import type { CoreSearchStructuredPage } from '../../src/search/structured/contracts.ts';
 import { makeCoreSearchStructuredStoreLive } from '../../src/search/structured/live.ts';
 import { makeInMemoryCoreSearchCatchUp } from '../../src/testing/search-catch-up-in-memory.ts';
 import { makeTestDatabaseFromClient } from '../support/database.ts';
@@ -68,6 +69,13 @@ const fourthKey = Schema.decodeUnknownSync(CoreSearchChangeKeySchema)('catch-up:
 const fifthKey = Schema.decodeUnknownSync(CoreSearchChangeKeySchema)('catch-up:fifth');
 const sixthKey = Schema.decodeUnknownSync(CoreSearchChangeKeySchema)('catch-up:sixth');
 const coverage = { basis: 'owner-current' };
+const laterCoverage = { basis: 'owner-later' };
+// Scope IDs are allocated by each store, so only their local identity can be compared.
+const comparable = ({ basis, next, ...page }: CoreSearchStructuredPage) => ({
+  ...page,
+  basis: { ...basis, scopeId: 'local' },
+  next: next === undefined ? undefined : { ...next, scopeId: 'local' },
+});
 
 const exerciseChanges = Effect.fn('CatchUpIntegration.changes')(function* exerciseChanges(
   fixture: StructuredFixture,
@@ -91,8 +99,14 @@ const exerciseChanges = Effect.fn('CatchUpIntegration.changes')(function* exerci
     (command: typeof upsert) =>
     ({ catchUpStore }: Store) =>
       catchUpStore.applyCoveredChange(command, context);
+  expect(
+    yield* both((store) =>
+      failure(apply({ ...upsert, coverage: { at: DateTime.toDateUtc(DateTime.makeUnsafe(1)) } })(store)),
+    ),
+  ).toBe(invalid);
   yield* both(apply(upsert));
   yield* both(apply(upsert));
+  expect(yield* both((store) => failure(apply({ ...upsert, coverage: laterCoverage })(store)))).toBe(invalid);
   const remove = yield* Schema.decodeUnknownEffect(CoreSearchCoveredChangeSchema)({
     ...upsert,
     changeKey: secondKey,
@@ -173,12 +187,16 @@ const exercisePromotion = Effect.fn('CatchUpIntegration.promotion')(function* ex
   const activate = ({ catchUpStore }: Store) => catchUpStore.activateCovered(command, context);
   yield* both(activate);
   yield* both(activate);
-  const hits = yield* both(({ structuredStore }) =>
-    structuredStore
-      .queryPage(fixture.requestOf(), fixture.scope)
-      .pipe(Effect.map((page) => page.hits.map(({ document }) => document))),
+  expect(
+    yield* both(({ catchUpStore }) =>
+      failure(catchUpStore.activateCovered({ ...command, coverage: laterCoverage }, context)),
+    ),
+  ).toBe(invalid);
+  const page = yield* both(({ structuredStore }) =>
+    structuredStore.queryPage(fixture.requestOf(), fixture.scope).pipe(Effect.map(comparable)),
   );
-  expect(hits.map(({ ref }) => ref.resourceId)).toEqual(['promoted']);
+  expect(page.hits.map(({ document }) => document.ref.resourceId)).toEqual(['promoted']);
+  expect(page.total).toBe(1);
   const next = ({ projectionStore }: Store) =>
     generationOps(fixture, projectionStore, generationThree, { active: '4', invalidation: '4' });
   yield* both((store) => next(store).begin('6'));
@@ -285,6 +303,71 @@ const rejectStructuredVersionConflict = Effect.fn('CatchUpIntegration.structured
   },
 );
 
+/**
+ * A generation begun again keeps the resident rows of its earlier begin. A patch counts its
+ * manifest, not those rows, and the covered activation refuses the generation in both stores.
+ */
+const rejectResidentRows = Effect.fn('CatchUpIntegration.residentRows')(function* rejectResidentRows(
+  fixture: StructuredFixture,
+  both: ReturnType<typeof compare>,
+) {
+  const { context, product, unit } = fixture;
+  const original = product('original', 'Original');
+  const initial = ({ projectionStore }: Store) => generationOps(fixture, projectionStore, generationOne);
+  yield* both((store) => initial(store).begin('1'));
+  const page = yield* both((store) => initial(store).stage([original]));
+  yield* both((store) => initial(store).activate(page));
+  const fence = { active: '1', invalidation: '0' };
+  const resident = ({ projectionStore }: Store) => generationOps(fixture, projectionStore, generationTwo, fence);
+  const superseding = ({ projectionStore }: Store) => generationOps(fixture, projectionStore, generationThree, fence);
+  yield* both((store) => resident(store).begin('4'));
+  yield* both((store) => resident(store).stage([product('resident-a', 'Resident A')]));
+  yield* both((store) => superseding(store).begin('5'));
+  yield* both(({ projectionStore }) =>
+    projectionStore.rebuildGeneration(
+      {
+        ...unit,
+        expectedActiveRevision: fence.active,
+        expectedDocumentCount: 1,
+        expectedInvalidationRevision: fence.invalidation,
+        generationKey: generationTwo,
+        kind: 'begin',
+        rebuildVersion: '6',
+      },
+      context,
+    ),
+  );
+  yield* both((store) => resident(store).stage([product('staged-b', 'Staged B')]));
+  yield* both(({ projectionStore }) => projectionStore.invalidate({ ...unit, changeKey: firstKey }, context));
+  const patch = yield* Schema.decodeUnknownEffect(CoreSearchStagingPatchSchema)({
+    ...unit,
+    changeKey: firstKey,
+    deletes: [],
+    documents: [product('patched-c', 'Patched C', {}, '7')],
+    generationKey: generationTwo,
+    kind: 'patch',
+  });
+  const progress = yield* both(({ catchUpStore }) => catchUpStore.patchStaging(patch, context));
+  expect(progress.documentCount).toBe(2);
+  const command = yield* Schema.decodeUnknownEffect(CoreSearchCoveredActivationSchema)({
+    ...unit,
+    coverage,
+    coveredChangeKeys: [firstKey],
+    coveredInvalidationRevision: '1',
+    expectedActiveRevision: fence.active,
+    expectedDigest: progress.digest,
+    expectedDocumentCount: progress.documentCount,
+    expectedInvalidationRevision: fence.invalidation,
+    generationKey: generationTwo,
+    kind: 'activate',
+  });
+  const read = ({ projectionStore }: Store) => projectionStore.readGeneration(unit, fixture.scope);
+  const before = yield* both(read);
+  expect(yield* both(({ catchUpStore }) => failure(catchUpStore.activateCovered(command, context)))).toBe(invalid);
+  expect(yield* both(read)).toEqual(before);
+  expect(before.activeGenerationKey).toBe(generationOne);
+});
+
 it.layer(structuredTestLayer, { excludeTestServices: true })('catch-up PostgreSQL differential', (suite) => {
   suite.effect('matches memory on covered changes, patch receipts and published structured documents', () =>
     Effect.gen(function* compareCatchUpStores() {
@@ -307,6 +390,17 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('catch-up PostgreSQ
       expect(memory).toBeDefined();
       if (live !== undefined && memory !== undefined) {
         yield* rejectStructuredVersionConflict(fixture, compare({ ...fixture.postgres, catchUpStore: live }, memory));
+      }
+    }),
+  );
+  suite.effect('counts the staged manifest and refuses resident rows of an earlier begin', () =>
+    Effect.gen(function* verifyResidentRows() {
+      yield* installSearchTestAuthority();
+      const { fixture, live, memory } = yield* fixtureEffect();
+      expect(live).toBeDefined();
+      expect(memory).toBeDefined();
+      if (live !== undefined && memory !== undefined) {
+        yield* rejectResidentRows(fixture, compare({ ...fixture.postgres, catchUpStore: live }, memory));
       }
     }),
   );

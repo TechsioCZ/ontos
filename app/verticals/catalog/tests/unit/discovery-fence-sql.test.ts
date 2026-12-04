@@ -146,22 +146,21 @@ it('names only known Catalog tables and columns, each table once and in lock ord
     if (columns === undefined) {
       return [`${dependency.table}: unknown table`];
     }
+    const { parent } = dependency;
+    const keyed = parent.kind === 'PARENT_HEAD' || parent.kind === 'CODE_HISTORY' ? parent : undefined;
     const lineage = {
+      CODE_HISTORY: ['product_id', ...(keyed === undefined ? [] : [keyed.keyColumn])],
       OVERRIDE_TARGET: ['target_kind', 'target_id'],
-      PARENT_HEAD: dependency.parent.kind === 'PARENT_HEAD' ? [dependency.parent.keyColumn] : [],
+      PARENT_HEAD: keyed === undefined ? [] : [keyed.keyColumn],
       PRODUCT_COLUMN: ['product_id'],
       SHARED_FAMILY: [],
-    }[dependency.parent.kind];
+    }[parent.kind];
     const head =
-      dependency.parent.kind === 'PARENT_HEAD'
-        ? ['product_id', dependency.parent.keyColumn]
-            .filter(
-              (column) =>
-                columnsOf(dependency.parent.kind === 'PARENT_HEAD' ? dependency.parent.table : '')?.includes(column) !==
-                true,
-            )
-            .map((column) => `${dependency.table}: head lacks ${column}`)
-        : [];
+      keyed === undefined
+        ? []
+        : ['product_id', keyed.keyColumn]
+            .filter((column) => columnsOf(keyed.table)?.includes(column) !== true)
+            .map((column) => `${dependency.table}: head lacks ${column}`);
     return [
       ...head,
       ...[
@@ -187,7 +186,9 @@ it('renders only the closed Catalog map: the renderers take no caller-supplied n
     ...dependency.guardColumns,
     ...dependency.boundaryColumns,
     ...dependency.auditColumns,
-    ...(dependency.parent.kind === 'PARENT_HEAD' ? [dependency.parent.table, dependency.parent.keyColumn] : []),
+    ...(dependency.parent.kind === 'PARENT_HEAD' || dependency.parent.kind === 'CODE_HISTORY'
+      ? [dependency.parent.table, dependency.parent.keyColumn]
+      : []),
   ]);
   expect(names.filter((name) => !/^[a-z][a-z_]*$/u.test(name))).toEqual([]);
 });
@@ -424,6 +425,85 @@ it('records the old and the new Product of a moved row, including removals', () 
   expect(branchesOf('variant_localized_facts').deleted).toContain('FROM old_rows AS src');
 });
 
+const CODE_HISTORIES = [
+  ['commercial_sku_assignment_revisions', 'commercial_sku_reservations', 'normalized_code', 'SKU'],
+  ['commercial_gtin_assignment_revisions', 'commercial_gtin_assignments', 'gtin', 'GTIN'],
+] as const;
+const sameCode = (alias: string, key: string) =>
+  `${alias}."tenant_id" = src."tenant_id" AND ${alias}."${key}" = src."${key}"`;
+const codeTargets = (table: string, head: string, key: string) => `CROSS JOIN LATERAL (
+      SELECT src."product_id"
+      UNION
+      SELECT history."product_id" FROM "catalog"."${table}" AS history
+      WHERE ${sameCode('history', key)}
+      UNION
+      SELECT head."product_id" FROM "catalog"."${head}" AS head
+      WHERE ${sameCode('head', key)}
+    ) AS named ("product_id")`;
+
+it('resolves the other targets of a code revision through the code key', () => {
+  for (const [table, head, key, family] of CODE_HISTORIES) {
+    expect(dependencyOf(table), table).toMatchObject({
+      boundaryColumns: ['effective_at'],
+      family,
+      parent: { keyColumn: key, kind: 'CODE_HISTORY', table: head },
+    });
+    const { deleted, inserted, updated } = branchesOf(table);
+    for (const [branch, transitions] of [
+      [inserted, ['new_rows']],
+      [deleted, ['old_rows']],
+      [updated, ['old_rows', 'new_rows']],
+    ] as const) {
+      // The head is share-locked first, like any child lineage, so the history read is the one at commit.
+      expect(branch, table).toContain(
+        `PERFORM 1 FROM "catalog"."${head}" AS head\n  WHERE ${transitions
+          .map(
+            (transition) =>
+              `EXISTS (SELECT 1 FROM ${transition} AS src WHERE src."tenant_id" = head."tenant_id" AND src."${key}" = head."${key}")`,
+          )
+          .join('\n    OR ')}\n  ORDER BY head."tenant_id", head."${key}"\n  FOR SHARE OF head;`,
+      );
+      for (const transition of transitions) {
+        expect(branch, table).toContain(
+          `SELECT src."tenant_id" AS "tenant_id", named."product_id" AS "product_id"\n    FROM ${transition} AS src\n    ${codeTargets(table, head, key)}`,
+        );
+      }
+      expect(branch, table).toContain(`SELECT DISTINCT changed."tenant_id", '${family}',`);
+      expect(branch, table).toContain(`WHEN changed."product_id" IS NULL THEN 'SHARED_FAMILY' ELSE 'PRODUCT' END`);
+    }
+    // An update still compares the revision row itself, not the resolved targets.
+    expect(updated.split('WHERE NOT EXISTS'), table).toHaveLength(3);
+    expect(updated, table).toContain(
+      'WHERE NOT EXISTS (SELECT 1 FROM new_rows AS same WHERE to_jsonb(same) = to_jsonb(src))',
+    );
+  }
+});
+
+it('names Product A and Product B when a revision for A is written on a code an earlier revision gave B', () => {
+  // Revision 2 of code X names Product A; revision 1 of X named Product B. The inserted row yields
+  // A from itself and B from the stored history of X (and the head's Product), one DISTINCT row each.
+  for (const [table, head, key] of CODE_HISTORIES) {
+    const { inserted } = branchesOf(table);
+    const targets = inserted.split('CROSS JOIN LATERAL (')[1]?.split(') AS named')[0] ?? '';
+    const sources = targets.split('\n      UNION\n').map((part) => part.trim());
+    expect(sources, table).toEqual([
+      'SELECT src."product_id"',
+      `SELECT history."product_id" FROM "catalog"."${table}" AS history\n      WHERE ${sameCode('history', key)}`,
+      `SELECT head."product_id" FROM "catalog"."${head}" AS head\n      WHERE ${sameCode('head', key)}`,
+    ]);
+    // The history is matched by tenant and code alone: no revision, Product or Variant predicate
+    // narrows it to the written target.
+    expect(targets, table).not.toMatch(/"revision"|"variant_id"|"product_id" =/u);
+    expect(inserted, table).toContain('changed."product_id", v_statement_id');
+  }
+  // Only the code histories resolve targets through another table of their own family.
+  expect(
+    CATALOG_DISCOVERY_FENCE_DEPENDENCIES.filter((dependency) => dependency.parent.kind === 'CODE_HISTORY').map(
+      ({ table }) => table,
+    ),
+  ).toEqual(['commercial_gtin_assignment_revisions', 'commercial_sku_assignment_revisions']);
+});
+
 it('fences the revision that selects the current axis and allowance set by Product', () => {
   // An emptied allowance and an axis-free declaration insert only the event row.
   for (const table of ['product_variant_axis_allowance_events', 'product_variant_axis_events']) {
@@ -474,9 +554,9 @@ it('keeps the head of a touched child row from moving to another Product before 
     functionOf(dependency.table).includes('FOR SHARE OF head'),
   ).map((dependency) => dependency.parent.kind);
   expect(locking).toEqual(
-    CATALOG_DISCOVERY_FENCE_DEPENDENCIES.filter((dependency) => dependency.parent.kind === 'PARENT_HEAD').map(
-      (dependency) => dependency.parent.kind,
-    ),
+    CATALOG_DISCOVERY_FENCE_DEPENDENCIES.filter(
+      (dependency) => dependency.parent.kind === 'PARENT_HEAD' || dependency.parent.kind === 'CODE_HISTORY',
+    ).map((dependency) => dependency.parent.kind),
   );
   expect(locking.length).toBeGreaterThan(0);
   expect(statements.join('\n')).not.toContain('FOR KEY SHARE');

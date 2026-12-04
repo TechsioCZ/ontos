@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from 'node:util';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
 
@@ -1949,7 +1948,7 @@ export const makeInMemoryCoreSearchProjectionStore = (
       const before = stateFor(key);
       const prior = coveredChanges.get(key)?.get(changeKey);
       if (prior !== undefined) {
-        return isDeepStrictEqual(prior.input, input)
+        return coreSearchStableJson(prior.input) === coreSearchStableJson(input)
           ? before
           : yield* invalid('Core Search covered change key was reused with a different payload');
       }
@@ -2117,7 +2116,7 @@ export const makeInMemoryCoreSearchProjectionStore = (
         state.activeRevision !== committed.progress.activeRevision ||
         state.invalidationRevision !== command.coveredInvalidationRevision ||
         state.coveredInvalidationRevision !== command.coveredInvalidationRevision ||
-        !isDeepStrictEqual(committed.command, command)
+        coreSearchStableJson(committed.command) !== coreSearchStableJson(command)
       ) {
         return yield* invalid('Core Search covered activation replay no longer matches the committed promotion');
       }

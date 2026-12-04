@@ -704,6 +704,89 @@ it.live('fences the matching Variant revision alone and rejects owner truncation
   }).pipe(Effect.provide(services)),
 );
 
+const reserveSku = (admin: PgClient.PgClient, tenant: string, code: string, product: string, variant: string) =>
+  admin.unsafe(
+    `insert into catalog.commercial_sku_reservations
+    (tenant_id,normalized_code,display_code,product_id,variant_id,state,current_revision)
+    values ($1,$2,$2,$3,$4,'CURRENT',1)`,
+    [tenant, code, product, variant],
+  );
+const reviseSku = (
+  admin: PgClient.PgClient,
+  revision: { code: string; kind: string; number: number; product: string; state: string; variant: string },
+  tenant: string,
+) =>
+  admin.unsafe(
+    `insert into catalog.commercial_sku_assignment_revisions
+    (tenant_id,normalized_code,revision,display_code,product_id,variant_id,state,change_kind,reason,evidence_refs,effective_at,action_invocation_id,acting_principal_id)
+    values ($1,$2,$3,$2,$4,$5,$6,$7,'Code history',array[]::text[],clock_timestamp(),gen_random_uuid(),gen_random_uuid())`,
+    [tenant, revision.code, revision.number, revision.product, revision.variant, revision.state, revision.kind],
+  );
+
+it.live('fences every Product that any revision of the written SKU code names', () =>
+  Effect.gen(function* skuHistory() {
+    const { a, admin, b, runtime, tenant } = yield* setup();
+    const other = yield* uuid;
+    yield* addProduct(admin, tenant, b);
+    yield* addProduct(admin, tenant, other);
+    const first = yield* seedVariantHead(admin, tenant, a);
+    const second = yield* seedVariantHead(admin, tenant, b);
+    const unrelated = yield* seedVariantHead(admin, tenant, other);
+    const code = 'SKU-HISTORY';
+    yield* reserveSku(admin, tenant, code, a, first.variant);
+    yield* reviseSku(
+      admin,
+      { code, kind: 'ASSIGN', number: 1, product: a, state: 'CURRENT', variant: first.variant },
+      tenant,
+    );
+    // The code is corrected to Product B: its history still names Product A.
+    yield* admin.withTransaction(
+      Effect.gen(function* correctCode() {
+        yield* reviseSku(
+          admin,
+          { code, kind: 'CORRECT', number: 2, product: b, state: 'CURRENT', variant: second.variant },
+          tenant,
+        );
+        yield* admin.unsafe(
+          `update catalog.commercial_sku_reservations set product_id=$3, variant_id=$4, current_revision=2
+          where tenant_id=$1 and normalized_code=$2`,
+          [tenant, code, b, second.variant],
+        );
+      }),
+    );
+    // Another code of another Product is not part of this code's history.
+    yield* reserveSku(admin, tenant, 'SKU-OTHER', other, unrelated.variant);
+    yield* reviseSku(
+      admin,
+      { code: 'SKU-OTHER', kind: 'ASSIGN', number: 1, product: other, state: 'CURRENT', variant: unrelated.variant },
+      tenant,
+    );
+    const before = yield* basis(runtime, tenant).pipe(Effect.flatMap(Effect.fromNullishOr), Effect.orDie);
+
+    // A revision ahead of its head that names only Product B, whose head names only Product B too.
+    yield* reviseSku(
+      admin,
+      { code, kind: 'RETIRE', number: 3, product: b, state: 'HISTORICAL', variant: second.variant },
+      tenant,
+    );
+    const after = { epoch: (BigInt(before.epoch) + 1n).toString(), incarnation: before.incarnation };
+    expect(yield* basis(runtime, tenant)).toEqual(after);
+    const impacts = yield* admin.unsafe<{ epoch: string; family: string; impact_kind: string; product_id: string }>(
+      `select epoch::text, family, impact_kind, product_id from catalog.search_source_impacts
+      where tenant_id=$1 and (epoch > $2 or epoch is null) order by product_id`,
+      [tenant, before.epoch],
+    );
+    expect(impacts).toEqual(
+      [a, b].toSorted().map((product) => ({
+        epoch: after.epoch,
+        family: 'SKU',
+        impact_kind: 'PRODUCT',
+        product_id: product,
+      })),
+    );
+  }).pipe(Effect.provide(services)),
+);
+
 it.live('finds the pre-installation option edge and fences Unit retirement alone', () =>
   Effect.gen(function* unitAndBoundary() {
     const { a, admin, runtime, tenant, unit } = yield* setup(true);

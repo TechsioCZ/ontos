@@ -82,33 +82,45 @@ export const patchStagedGenerationTransaction = (persistence: CoreSearchCatchUpP
     if (Option.isSome(scope)) {
       yield* Effect.fromResult(validateStructuredPageBudget(documents));
     }
+    // The lexicon of a structured generation is resolved once, before anything is removed.
+    const write = Option.getOrUndefined(yield* persistence.structuredWriteOf(scope, binding));
     const location = persistence.projectionLocation(projection, generationKey);
+    /** Removes the staged row of a target; true when it held a document before the patch. */
     const remove = Effect.fn('CoreSearchCatchUp.removeStagedDocument')(function* removeStagedDocument(
       ref: CoreSearchResourceRef,
     ) {
       const row = yield* persistence.currentRow(transaction, ref, location);
-      if (Option.isSome(row)) {
-        const id = row.value.searchIndexEntryId;
-        if (Option.isSome(scope)) {
-          yield* removeStructuredEntry(transaction, scope.value, id);
-        }
-        yield* transaction
-          .delete(searchIndexEntries)
-          .where(eq(searchIndexEntries.searchIndexEntryId, id))
-          .pipe(Effect.mapError(unavailable));
+      if (Option.isNone(row)) {
+        return false;
       }
+      const id = row.value.searchIndexEntryId;
+      if (Option.isSome(scope)) {
+        yield* removeStructuredEntry(transaction, scope.value, id);
+      }
+      yield* transaction
+        .delete(searchIndexEntries)
+        .where(eq(searchIndexEntries.searchIndexEntryId, id))
+        .pipe(Effect.mapError(unavailable));
+      return !row.value.deleted;
     });
-    yield* Effect.forEach([...deletes, ...documents.map(({ ref }) => ref)], remove, { concurrency: 1, discard: true });
-    const pinned =
-      binding === undefined || Option.isNone(scope) ? Option.none() : Option.some({ binding, scope: scope.value });
+    const removed = yield* Effect.forEach(deletes, remove, { concurrency: 1 });
+    const replaced = yield* Effect.forEach(
+      documents.map(({ ref }) => ref),
+      remove,
+      { concurrency: 1 },
+    );
     const updatedAt = DateTime.toDateUtc(yield* DateTime.now);
     yield* Effect.forEach(
       documents,
-      (document) =>
-        persistence.persistMutation(transaction, { document, kind: 'upsert', projection }, updatedAt, location, pinned),
+      (document) => persistence.persistStructuredUpsert(transaction, document, updatedAt, location, write),
       { concurrency: 1, discard: true },
     );
-    const documentCount = yield* persistence.generationDocumentCount(transaction, patch, generationKey);
+    // The manifest count: the physical rows of the generation may include resident rows of an earlier begin.
+    const documentCount =
+      stage.documentCount - removed.filter(Boolean).length + replaced.filter((held) => !held).length;
+    if (documentCount < 0) {
+      return yield* invalid('Core Search patch removes more documents than its staged manifest holds');
+    }
     const progress = { digest: coreSearchGenerationDigest(stage.digest, fingerprint), documentCount };
     const receipt = { changeKey, fingerprint, revision: ledger.revision.toString() };
     const received = yield* transaction

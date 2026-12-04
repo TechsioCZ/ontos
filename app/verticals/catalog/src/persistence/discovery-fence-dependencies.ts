@@ -11,6 +11,13 @@ export type CatalogDiscoveryFenceParent =
   | { readonly kind: 'PRODUCT_COLUMN' }
   /** The row hangs under a head row that carries `product_id`; a missing head is a shared marker. */
   | { readonly keyColumn: string; readonly kind: 'PARENT_HEAD'; readonly table: string }
+  /**
+   * One revision of a commercial code (`keyColumn`) whose head is `table`. A written revision can
+   * change the document of every Product the code ever named: an earlier target makes the code
+   * ambiguous or historical, and the head's Product reads the revision its head points at. So the
+   * row names its own Product, the Product of every revision of the same code and the head's Product.
+   */
+  | { readonly keyColumn: string; readonly kind: 'CODE_HISTORY'; readonly table: string }
   /** Local override head: `target_kind` selects Product, Variant or Package Definition lineage. */
   | { readonly kind: 'OVERRIDE_TARGET' }
   /** Tenant-shared input (vocabulary, hierarchy, authority): no Product key, one family marker. */
@@ -118,6 +125,12 @@ const sharedHead = (family: CatalogDiscoveryFenceFamily, table: string) =>
 const underValueSet = (table: string) =>
   dependency(FAMILY.attributeValues, table, { keyColumn: VALUE_SET_KEY, kind: 'PARENT_HEAD', table: VALUE_SETS });
 
+const SKU_HEADS = 'commercial_sku_reservations';
+const GTIN_HEADS = 'commercial_gtin_assignments';
+
+const codeHistory = (family: CatalogDiscoveryFenceFamily, table: string, head: string, keyColumn: string) =>
+  dependency(family, table, { keyColumn, kind: 'CODE_HISTORY', table: head }, { boundaryColumns: [EFFECTIVE_AT] });
+
 /** Sorted by table name: the lock order and the statement order of the rendered fence. */
 export const CATALOG_DISCOVERY_FENCE_DEPENDENCIES: readonly CatalogDiscoveryFenceDependency[] = [
   shared(FAMILY.attributeDefinition, 'attribute_definition_revisions', { boundaryColumns: [EFFECTIVE_AT] }),
@@ -132,10 +145,12 @@ export const CATALOG_DISCOVERY_FENCE_DEPENDENCIES: readonly CatalogDiscoveryFenc
   shared(FAMILY.brand, 'brands', { guardColumns: ['brand_id', NAME, LIFECYCLE_STATE, CURRENT_REVISION] }),
   dependency(FAMILY.sourceOverride, 'catalog_local_override_heads', OVERRIDE_TARGET, { auditColumns: REFRESHED }),
   dependency(FAMILY.sourceOverride, 'catalog_local_override_revisions', OVERRIDE_TARGET),
-  byProduct(FAMILY.gtin, 'commercial_gtin_assignment_revisions', [EFFECTIVE_AT]),
-  headByProduct(FAMILY.gtin, 'commercial_gtin_assignments'),
-  byProduct(FAMILY.sku, 'commercial_sku_assignment_revisions', [EFFECTIVE_AT]),
-  headByProduct(FAMILY.sku, 'commercial_sku_reservations'),
+  // A code revision names every Product of its code's history and head (see CODE_HISTORY). The GTIN
+  // read consults only the head and its current revision, so its history is a harmless superset.
+  codeHistory(FAMILY.gtin, 'commercial_gtin_assignment_revisions', GTIN_HEADS, 'gtin'),
+  headByProduct(FAMILY.gtin, GTIN_HEADS),
+  codeHistory(FAMILY.sku, 'commercial_sku_assignment_revisions', SKU_HEADS, 'normalized_code'),
+  headByProduct(FAMILY.sku, SKU_HEADS),
   shared(FAMILY.measurementUnit, 'configuration_unit_revisions', { boundaryColumns: VALIDITY }),
   shared(FAMILY.controlledValue, 'controlled_attribute_value_revisions', { boundaryColumns: [EFFECTIVE_AT] }),
   sharedHead(FAMILY.controlledValue, 'controlled_attribute_values'),

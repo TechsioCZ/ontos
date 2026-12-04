@@ -23,6 +23,8 @@ const laneId = '00000000-0000-4000-8000-000000000006';
 const runId = '00000000-0000-4000-8000-000000000007';
 const runnerId = 'projection-runner';
 const duration = 300_000;
+const binding = { 'a.123456789abc': '10000000-0000-4000-8000-000000000001' };
+const boundJson = (value: Readonly<Record<string, string>>) => expect.objectContaining({ oid: 3802, value });
 
 const recording = () => {
   const dialect = new PgDialect();
@@ -62,15 +64,19 @@ describe('projection run state', () => {
       const seal = {
         ...conflictingScope,
         analyzerIdentity: 'analyzer',
-        catalogBasis: yield* Schema.decodeUnknownEffect(CatalogSearchBasisSchema)({
-          incarnation: sliceA,
-          inventoryEpoch: '1',
-          locale: 'cs-CZ',
-          publicProfile: '2',
-          schemaVersion: '1',
-          sourceEpoch: '3',
-          tenantId,
-        }),
+        attributeRoleBindings: binding,
+        catalogBasis: yield* Schema.decodeUnknownEffect(CatalogSearchBasisSchema)(
+          {
+            incarnation: sliceA,
+            inventoryEpoch: '1',
+            locale: 'cs-CZ',
+            nextBoundary: '2026-12-02T00:00:00.000000Z',
+            schemaVersion: '1',
+            sourceEpoch: '3',
+            tenantId,
+          },
+          { onExcessProperty: 'error' },
+        ),
         classificationBasis: 'classification-2',
         coverageDigest: 'digest',
         coverageSetId: sliceB,
@@ -84,7 +90,7 @@ describe('projection run state', () => {
       };
       const lease = { ...conflictingScope, leaseDurationMs: duration, runnerId };
       const slice = { ...conflictingScope, sliceId: sliceA };
-      const lane = { ...conflictingScope, laneId };
+      const lane = { ...conflictingScope, attributeRoleBindings: binding, laneId };
       const plan = {
         ...slice,
         languageTag: 'cs-CZ',
@@ -148,8 +154,9 @@ describe('projection run state', () => {
           'analyzer',
           runnerId,
           seal.expectedSealRevision,
+          boundJson(binding),
         ],
-        [tenantId, legalEntityId, laneId],
+        [tenantId, legalEntityId, laneId, boundJson(binding)],
         [
           tenantId,
           legalEntityId,
@@ -160,7 +167,7 @@ describe('projection run state', () => {
           expect.objectContaining({ oid: 3802, value: plan.plannedFrom }),
         ],
         [tenantId, legalEntityId, sliceA],
-        [tenantId, legalEntityId, sliceA, laneId, 'profile'],
+        [tenantId, legalEntityId, sliceA, laneId, 'profile', boundJson(binding)],
         [tenantId, legalEntityId, laneId, runId, sliceB, '17', runnerId, duration],
         [tenantId, legalEntityId, runId, runnerId, 'ACTIVATED'],
       ]);
@@ -241,7 +248,7 @@ describe('projection run state', () => {
       const { scoped, statements } = recording();
       const state = makeRunState(scoped(legalEntityId));
       const freshLane = '00000000-0000-4000-8000-000000000008';
-      const request = { laneId, profileFingerprint: 'profile', sliceId: sliceA };
+      const request = { attributeRoleBindings: binding, laneId, profileFingerprint: 'profile', sliceId: sliceA };
       yield* state.requestLane(request);
       yield* state.retireSlice({ sliceId: sliceA });
       yield* state.upsertSlicePlan({
@@ -252,11 +259,27 @@ describe('projection run state', () => {
         storefrontAppId: 'cz-shop',
       });
       yield* state.requestLane({ ...request, laneId: freshLane });
-      const rejected = yield* state.promoteLane({ laneId });
+      const rejected = yield* state.promoteLane({ attributeRoleBindings: binding, laneId });
+      yield* state.requestLane({ ...request, attributeRoleBindings: {} });
       expect(rejected).toEqual([]);
-      expect(statements[0]?.params).toEqual([tenantId, legalEntityId, sliceA, laneId, request.profileFingerprint]);
-      expect(statements[3]?.params).toEqual([tenantId, legalEntityId, sliceA, freshLane, request.profileFingerprint]);
-      expect(statements[4]?.params).toEqual([tenantId, legalEntityId, laneId]);
+      expect(statements[0]?.params).toEqual([
+        tenantId,
+        legalEntityId,
+        sliceA,
+        laneId,
+        request.profileFingerprint,
+        boundJson(binding),
+      ]);
+      expect(statements[3]?.params).toEqual([
+        tenantId,
+        legalEntityId,
+        sliceA,
+        freshLane,
+        request.profileFingerprint,
+        boundJson(binding),
+      ]);
+      expect(statements[4]?.params).toEqual([tenantId, legalEntityId, laneId, boundJson(binding)]);
+      expect(statements[5]?.params.at(-1)).toEqual(boundJson({}));
     }),
   );
 
@@ -271,15 +294,25 @@ describe('projection run state', () => {
     );
     expect(sqlFor('claimSliceRun')).toContain("l.state IN ('REQUESTED', 'SERVING')");
     expect(sqlFor('requestLane')).toMatch(
-      /SELECT \$1, s\.slice_id, \$4, \$5, 'REQUESTED'[\s\S]*ON CONFLICT DO NOTHING/u,
+      /INSERT INTO commerce_search\.slice_lanes \(tenant_id, slice_id, lane_id, profile_fingerprint, state, attribute_role_bindings\)\s+SELECT \$1, s\.slice_id, \$4, \$5, 'REQUESTED', \$6[\s\S]*ON CONFLICT DO NOTHING/u,
     );
+  });
+
+  it('binds the attribute role map last and compares it as plain jsonb', () => {
+    expect(sqlFor('requestLane')).toMatch(
+      /^uuid, uuid, uuid, uuid, text, jsonb\)\s+RETURNS TABLE \(applied boolean\)/u,
+    );
+    expect(sqlFor('promoteLane')).toMatch(/^uuid, uuid, uuid, jsonb\)\s+RETURNS TABLE \(applied boolean\)/u);
+    expect(COMMERCE_SEARCH_ROUTINE_SQL).not.toContain('attribute_role_bindings::text');
   });
 
   it('fences sealing with the live runner lease and expected revision without promoting', () => {
     const seal = sqlFor('sealLane');
     expect(seal).toMatch(
-      /^uuid, uuid, uuid, jsonb, uuid, text, text, text, text, timestamptz, timestamptz, text, text, bigint\)\s+RETURNS TABLE \(applied boolean\)/u,
+      /^uuid, uuid, uuid, jsonb, uuid, text, text, text, text, timestamptz, timestamptz, text, text, bigint, jsonb\)\s+RETURNS TABLE \(applied boolean\)/u,
     );
+    expect(seal).toContain('l.attribute_role_bindings = $15');
+    expect(seal?.split('SET state')[1]?.split('WHERE ')[0]).not.toContain('attribute_role_bindings');
     expect(seal).toMatch(
       /WHERE runner\.tenant_id = \$1 AND runner\.selling_legal_entity_id = \$2 AND runner\.lease_owner = \$13\s+FOR UPDATE OF runner;[\s\S]*RETURN QUERY\s+UPDATE/u,
     );
@@ -295,7 +328,9 @@ describe('projection run state', () => {
 
   it('installs the pointer and activates a live parent only on verified-lane promotion', () => {
     const promote = sqlFor('promoteLane');
-    expect(promote).toMatch(/s\.state <> 'RETIRED' AND l\.lane_id = \$3 AND l\.state = 'VERIFIED'/u);
+    expect(promote).toMatch(
+      /s\.state <> 'RETIRED' AND l\.lane_id = \$3 AND l\.state = 'VERIFIED' AND l\.attribute_role_bindings = \$4/u,
+    );
     expect(promote).toContain('l.lane_id = t.serving_lane_id');
     // An empty VERIFIED target cannot produce a success row: the function returns only
     // the scoped pointer update, which requires a row from the target's lane update.

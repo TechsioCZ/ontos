@@ -41,6 +41,7 @@ const anchor = (id: string) => ({
   productId: id,
   productLifecycle: 'ACTIVE',
 });
+const bare = (id: string, productLifecycle: string) => ({ ...anchor(id), productLifecycle });
 const rows = [
   anchor(emptyProduct),
   row(first, first, intermediate),
@@ -121,18 +122,50 @@ describe('Catalog discovery classification batches', () => {
     }),
   );
 
-  it.effect('requires a scoped active identity rather than a requested ID', () =>
+  it.effect('answers a mixed page per Product: observation when ACTIVE, INACTIVE when not, nothing when unknown', () =>
     Effect.gen(function* identities() {
       const unknownOrForeign = uuid(8);
-      const inactive = uuid(9);
-      const input = { ...page, productIds: [...page.productIds, unknownOrForeign, inactive] };
-      const { owner } = yield* assembleDiscoveryClassifications(input, fence, [
-        ...rows,
-        { ...row(first, first, null), productId: inactive, productLifecycle: 'RETIRED' },
-      ]);
-      expect(owner.get(emptyProduct)).toEqual({ ancestors: [], directCategories: [], revision });
-      expect(owner.has(unknownOrForeign)).toBe(false);
-      expect(owner.has(inactive)).toBe(false);
+      const retiredProduct = uuid(9);
+      const draftProduct = uuid(10);
+      const input = { ...page, productIds: [draftProduct, ...page.productIds, unknownOrForeign, retiredProduct] };
+      const mixed = [bare(retiredProduct, 'RETIRED'), ...rows, bare(draftProduct, 'DRAFT')];
+      for (const authority of [undefined, publication(new Map())]) {
+        const { inactive, owner } = yield* assembleDiscoveryClassifications(input, fence, mixed, authority);
+        expect([...owner.keys()].toSorted()).toEqual([productId, emptyProduct].toSorted());
+        expect(owner.get(emptyProduct)).toEqual({ ancestors: [], directCategories: [], revision });
+        expect([...inactive.entries()]).toEqual(
+          [draftProduct, retiredProduct].map((id) => [
+            id,
+            {
+              _tag: 'INACTIVE',
+              productRef: {
+                moduleId: 'commerce.catalog',
+                resourceId: id,
+                resourceType: 'commerce.catalog.product',
+                tenantId,
+              },
+            },
+          ]),
+        );
+        expect(Object.keys(inactive.get(draftProduct) ?? {})).toEqual(['_tag', 'productRef']);
+      }
+    }),
+  );
+
+  it.effect('refuses an inactive Product that also carries closure rows or an ACTIVE group', () =>
+    Effect.gen(function* contradictory() {
+      const retiredProduct = uuid(9);
+      const input = { ...page, productIds: [...page.productIds, retiredProduct] };
+      const contradictions = [
+        [...rows, { ...row(first, first, null), productId: retiredProduct, productLifecycle: 'RETIRED' }],
+        [...rows, { ...anchor(productId), productLifecycle: 'RETIRED' }],
+        [{ ...anchor(emptyProduct), productLifecycle: 'RETIRED' }, anchor(emptyProduct)],
+      ];
+      for (const closure of contradictions) {
+        expect((yield* Effect.flip(assembleDiscoveryClassifications(input, fence, closure))).reason).toBe(
+          'INVALID_SNAPSHOT',
+        );
+      }
     }),
   );
 

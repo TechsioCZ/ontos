@@ -1,11 +1,11 @@
 #!/usr/bin/env node
+import { NodeServices } from '@effect/platform-node';
 import { loadConfig } from '@rstest/core';
 import { createRstest } from '@rstest/core/api';
-import { Config, Console, Effect, FileSystem, Option, Path, Schema, Stream } from 'effect';
+import { Config, Console, Effect, Exit, FileSystem, ManagedRuntime, Option, Path, Schema, Stream } from 'effect';
 import { Command, Flag } from 'effect/cli';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 
-import { runQualityCli } from './quality-cli-lifecycle.mts';
 import {
   capacityBoundary,
   commerceAcceptanceInventoryHRevision,
@@ -581,5 +581,11 @@ const cli = Command.make(
 );
 
 if (Schema.is(Schema.Struct({ main: Schema.Literal(true) }))(import.meta)) {
-  runQualityCli(Command.run(cli, { version: '2.0.0' }));
+  // Set the exit code instead of exiting, so Node exits only after the record stream on stdout has drained.
+  const exit = await ManagedRuntime.make(NodeServices.layer).runPromiseExit(
+    Effect.scoped(Command.run(cli, { version: '2.0.0' })).pipe(
+      Effect.tapError((issue) => Console.error(String(issue))),
+    ),
+  );
+  process.exitCode = Exit.isSuccess(exit) ? 0 : 1;
 }

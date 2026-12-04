@@ -32,6 +32,18 @@ export const SHARED_RUNTIME_TABLE_GRANT_EXCEPTIONS = [
     table: 'core.search_projection_invalidations',
   },
   {
+    columns: { update: ['admission', 'fence', 'snapshot'] },
+    privileges: ['select', 'insert', 'update'],
+    reason: 'Core representation sources: runtime appends rows and advances only admission, fence and snapshot',
+    table: 'core.search_representation_sources',
+  },
+  {
+    columns: { update: ['snapshot', 'status'] },
+    privileges: ['select', 'insert', 'update'],
+    reason: 'Core representations: runtime appends rows and advances only status and snapshot',
+    table: 'core.search_representations',
+  },
+  {
     privileges: [],
     reason: 'Only hardened trust routines may access source execution fence state',
     table: 'core.source_execution_fences',

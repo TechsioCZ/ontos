@@ -129,7 +129,7 @@ REVOKE ALL ON FUNCTION commerce_search.commerce_search_next_slice_version(uuid, 
 --> statement-breakpoint
 GRANT EXECUTE ON FUNCTION commerce_search.commerce_search_next_slice_version(uuid, uuid, uuid) TO ontos_runtime;
 --> statement-breakpoint
-CREATE FUNCTION commerce_search.commerce_search_promote_lane(uuid, uuid, uuid)
+CREATE FUNCTION commerce_search.commerce_search_promote_lane(uuid, uuid, uuid, jsonb)
 RETURNS TABLE (applied boolean)
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $routine$
@@ -150,7 +150,7 @@ BEGIN
       SELECT s.slice_id, s.serving_lane_id, l.lane_id
       FROM commerce_search.discovery_slices s
       JOIN commerce_search.slice_lanes l ON l.tenant_id = s.tenant_id AND l.slice_id = s.slice_id
-      WHERE s.tenant_id = $1 AND s.selling_legal_entity_id = $2 AND s.state <> 'RETIRED' AND l.lane_id = $3 AND l.state = 'VERIFIED'
+      WHERE s.tenant_id = $1 AND s.selling_legal_entity_id = $2 AND s.state <> 'RETIRED' AND l.lane_id = $3 AND l.state = 'VERIFIED' AND l.attribute_role_bindings = $4
     ), retired AS (
       UPDATE commerce_search.slice_lanes l SET state = 'RETIRED'
       FROM target t WHERE l.tenant_id = $1 AND l.slice_id = t.slice_id AND l.lane_id = t.serving_lane_id
@@ -165,9 +165,9 @@ BEGIN
 END;
 $routine$;
 --> statement-breakpoint
-REVOKE ALL ON FUNCTION commerce_search.commerce_search_promote_lane(uuid, uuid, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION commerce_search.commerce_search_promote_lane(uuid, uuid, uuid, jsonb) FROM PUBLIC;
 --> statement-breakpoint
-GRANT EXECUTE ON FUNCTION commerce_search.commerce_search_promote_lane(uuid, uuid, uuid) TO ontos_runtime;
+GRANT EXECUTE ON FUNCTION commerce_search.commerce_search_promote_lane(uuid, uuid, uuid, jsonb) TO ontos_runtime;
 --> statement-breakpoint
 CREATE FUNCTION commerce_search.commerce_search_record_run_page(uuid, uuid, uuid, integer, jsonb, text, integer, text)
 RETURNS TABLE (applied boolean)
@@ -210,7 +210,7 @@ REVOKE ALL ON FUNCTION commerce_search.commerce_search_record_run_page(uuid, uui
 --> statement-breakpoint
 GRANT EXECUTE ON FUNCTION commerce_search.commerce_search_record_run_page(uuid, uuid, uuid, integer, jsonb, text, integer, text) TO ontos_runtime;
 --> statement-breakpoint
-CREATE FUNCTION commerce_search.commerce_search_request_lane(uuid, uuid, uuid, uuid, text)
+CREATE FUNCTION commerce_search.commerce_search_request_lane(uuid, uuid, uuid, uuid, text, jsonb)
 RETURNS TABLE (applied boolean)
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $routine$
@@ -224,8 +224,8 @@ BEGIN
     FOR UPDATE OF s;
     IF NOT FOUND THEN RETURN; END IF;
   RETURN QUERY
-    INSERT INTO commerce_search.slice_lanes (tenant_id, slice_id, lane_id, profile_fingerprint, state)
-    SELECT $1, s.slice_id, $4, $5, 'REQUESTED'
+    INSERT INTO commerce_search.slice_lanes (tenant_id, slice_id, lane_id, profile_fingerprint, state, attribute_role_bindings)
+    SELECT $1, s.slice_id, $4, $5, 'REQUESTED', $6
     FROM commerce_search.discovery_slices s
     WHERE s.tenant_id = $1 AND s.selling_legal_entity_id = $2 AND s.state <> 'RETIRED' AND s.slice_id = $3
     ON CONFLICT DO NOTHING
@@ -233,9 +233,9 @@ BEGIN
 END;
 $routine$;
 --> statement-breakpoint
-REVOKE ALL ON FUNCTION commerce_search.commerce_search_request_lane(uuid, uuid, uuid, uuid, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION commerce_search.commerce_search_request_lane(uuid, uuid, uuid, uuid, text, jsonb) FROM PUBLIC;
 --> statement-breakpoint
-GRANT EXECUTE ON FUNCTION commerce_search.commerce_search_request_lane(uuid, uuid, uuid, uuid, text) TO ontos_runtime;
+GRANT EXECUTE ON FUNCTION commerce_search.commerce_search_request_lane(uuid, uuid, uuid, uuid, text, jsonb) TO ontos_runtime;
 --> statement-breakpoint
 CREATE FUNCTION commerce_search.commerce_search_retire_slice(uuid, uuid, uuid)
 RETURNS TABLE (applied boolean)
@@ -269,7 +269,7 @@ REVOKE ALL ON FUNCTION commerce_search.commerce_search_retire_slice(uuid, uuid, 
 --> statement-breakpoint
 GRANT EXECUTE ON FUNCTION commerce_search.commerce_search_retire_slice(uuid, uuid, uuid) TO ontos_runtime;
 --> statement-breakpoint
-CREATE FUNCTION commerce_search.commerce_search_seal_lane(uuid, uuid, uuid, jsonb, uuid, text, text, text, text, timestamptz, timestamptz, text, text, bigint)
+CREATE FUNCTION commerce_search.commerce_search_seal_lane(uuid, uuid, uuid, jsonb, uuid, text, text, text, text, timestamptz, timestamptz, text, text, bigint, jsonb)
 RETURNS TABLE (applied boolean)
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $routine$
@@ -299,7 +299,7 @@ BEGIN
     WHERE l.tenant_id = $1 AND EXISTS (
   SELECT 1 FROM commerce_search.discovery_slices s
   WHERE s.tenant_id = $1 AND s.selling_legal_entity_id = $2 AND s.slice_id = l.slice_id
-) AND l.lane_id = $3 AND l.state IN ('REQUESTED', 'SERVING') AND $10 < $11
+) AND l.lane_id = $3 AND l.state IN ('REQUESTED', 'SERVING') AND $10 < $11 AND l.attribute_role_bindings = $15
       AND $14 >= 0 AND l.seal_revision = $14 AND EXISTS (
         SELECT 1 FROM commerce_search.projection_runners runner
         WHERE runner.tenant_id = $1 AND runner.selling_legal_entity_id = $2 AND runner.lease_owner = $13 AND runner.lease_expires_at > clock_timestamp()
@@ -308,9 +308,9 @@ BEGIN
 END;
 $routine$;
 --> statement-breakpoint
-REVOKE ALL ON FUNCTION commerce_search.commerce_search_seal_lane(uuid, uuid, uuid, jsonb, uuid, text, text, text, text, timestamptz, timestamptz, text, text, bigint) FROM PUBLIC;
+REVOKE ALL ON FUNCTION commerce_search.commerce_search_seal_lane(uuid, uuid, uuid, jsonb, uuid, text, text, text, text, timestamptz, timestamptz, text, text, bigint, jsonb) FROM PUBLIC;
 --> statement-breakpoint
-GRANT EXECUTE ON FUNCTION commerce_search.commerce_search_seal_lane(uuid, uuid, uuid, jsonb, uuid, text, text, text, text, timestamptz, timestamptz, text, text, bigint) TO ontos_runtime;
+GRANT EXECUTE ON FUNCTION commerce_search.commerce_search_seal_lane(uuid, uuid, uuid, jsonb, uuid, text, text, text, text, timestamptz, timestamptz, text, text, bigint, jsonb) TO ontos_runtime;
 --> statement-breakpoint
 CREATE FUNCTION commerce_search.commerce_search_upsert_slice_plan(uuid, uuid, uuid, text, text, text, jsonb)
 RETURNS TABLE ("sliceId" uuid)

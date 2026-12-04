@@ -2,7 +2,7 @@ import { coreSearchStructuredProfileFingerprint } from '@app/core-runtime/search
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'effect-rstest';
 import { StorefrontApplicationIdSchema } from '@app/storefront-registry-contracts/current-storefront-application';
-import { Array as EffectArray, Effect, Order, Schema } from 'effect';
+import { Array as EffectArray, Effect, Option, Order, Schema } from 'effect';
 import { readdirSync, readFileSync } from 'node:fs';
 import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
 import { discoveryFieldRole, discoveryStructuredProfile } from '../../src/configuration/policy/profile.ts';
@@ -746,7 +746,7 @@ describe('Commerce Search projection schema', () => {
     };
     const decode = Schema.decodeUnknownOption(DiscoverySliceKeySchema);
     expect(decode(key)).toMatchObject({ value: { marketId } });
-    expect(decode({ ...key, marketId: `${marketId}\u{1F600}` })).toMatchObject({ _tag: 'None' });
+    expect(Option.isNone(decode({ ...key, marketId: `${marketId}\u{1F600}` }))).toBe(true);
   });
 
   it.effect('distinguishes colliding role bindings, ignores object order, and reuses a retired binding', () =>

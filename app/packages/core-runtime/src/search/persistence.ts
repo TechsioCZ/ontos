@@ -131,7 +131,10 @@ const PersistedDocumentPayloadSchema = Schema.Struct({
   schemaVersion: Schema.Literal('1'),
   sourceRevision: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300))),
   sourceSearchableText: Schema.optionalKey(Schema.Array(Schema.String)),
-  /** Digest of the structured content and its profile; detects a reused version with other structured content. */
+  /**
+   * Digest of the structured content only, never of its profile; detects a reused version with
+   * other structured content. The profile is pinned to each generation and checked there.
+   */
   structuredFingerprint: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u))),
   subjectRef: Schema.optionalKey(CoreSearchResourceRefSchema),
   temporalFacets: Schema.optionalKey(Schema.Array(CoreSearchTemporalFacetSchema)),
@@ -386,15 +389,26 @@ const StageStateSchema = Schema.Struct({
    * the stage of the active generation, and its pin is carried here.
    */
   activeLexicalScope: Schema.optionalKey(Schema.String),
+  /**
+   * The receipt of a covered promotion. The progress it produced (digest, documentCount,
+   * generationKey, nextPage) is kept together or not at all: it carries the replay result across
+   * a later begin.
+   */
   coveredActivation: Schema.optionalKey(
     Schema.Struct({
       activeRevision: storedVersion,
-      digest: stageFingerprint,
-      documentCount: storedCount,
+      digest: Schema.optionalKey(stageFingerprint),
+      documentCount: Schema.optionalKey(storedCount),
       fingerprint: stageFingerprint,
-      generationKey: CoreSearchGenerationKeySchema,
-      nextPage: storedCount,
-    }),
+      generationKey: Schema.optionalKey(CoreSearchGenerationKeySchema),
+      nextPage: Schema.optionalKey(storedCount),
+    }).check(
+      Schema.makeFilter(
+        ({ digest, documentCount, generationKey, nextPage }) =>
+          new Set([digest, documentCount, generationKey, nextPage].map((value) => value === undefined)).size === 1 ||
+          'Covered activation progress must be complete or absent',
+      ),
+    ),
   ),
   digest: stageFingerprint,
   documentCount: storedCount,
@@ -982,6 +996,13 @@ export const recordCoreSearchRetirement = Effect.fn('CoreSearchPersistence.recor
 /** A write that left its index row as it was. */
 const NOT_APPLIED: PersistedWrite = { applied: false, entryId: Option.none() };
 
+/**
+ * The stored structured fingerprint of a document: its structured content only. Two rows of one
+ * resource version written under different profiles agree exactly when their content does.
+ */
+const structuredContentFingerprint = (document: CoreSearchProjectionDocument): string =>
+  coreSearchStableDigest({ structured: document.structured });
+
 const structuredIndexRow = (
   structured: StructuredWrite | undefined,
   document: CoreSearchProjectionDocument,
@@ -989,10 +1010,7 @@ const structuredIndexRow = (
   structured === undefined
     ? undefined
     : {
-        fingerprint: coreSearchStableDigest({
-          profile: structured.binding.fingerprint,
-          structured: document.structured,
-        }),
+        fingerprint: structuredContentFingerprint(document),
         scopeId: BigInt(structured.scope.scopeId),
       };
 
@@ -1059,13 +1077,13 @@ interface CatchUpPersistenceSteps {
     location: ProjectionLocation,
     pinned: Option.Option<PinnedStructuredScope>,
   ) => Effect.Effect<boolean, CatchUpFailure>;
-  readonly persistUpsert: (
+  readonly persistStructuredUpsert: (
     transaction: CoreTransaction,
     document: CoreSearchProjectionDocument,
     updatedAt: Date,
-    location?: ProjectionLocation,
-    structured?: StructuredIndexRow,
-  ) => Effect.Effect<PersistedWrite, CatchUpFailure>;
+    location: ProjectionLocation,
+    structured: StructuredWrite | undefined,
+  ) => Effect.Effect<boolean, CatchUpFailure>;
   readonly projectionLocation: typeof projectionLocation;
   readonly readPinnedStructuredScope: typeof readPinnedStructuredScope;
   readonly registrations: readonly CoreSearchProjectionRegistration[];
@@ -1073,12 +1091,14 @@ interface CatchUpPersistenceSteps {
     binding: CoreSearchStructuredBinding | undefined,
     pinned: string | undefined,
   ) => Effect.Effect<void, CatchUpFailure>;
+  readonly rowMatchesDocument: typeof rowMatchesDocument;
   readonly structuredChangeOf: (
     transaction: CoreTransaction,
     mutation: CoreSearchProjectionMutation,
     rebuild: Option.Option<ProjectionRebuild>,
     generationKey: string,
   ) => Effect.Effect<Option.Option<PinnedStructuredScope>, CatchUpFailure>;
+  readonly structuredContentFingerprint: typeof structuredContentFingerprint;
   readonly structuredWriteOf: (
     scope: Option.Option<StructuredScope>,
     binding: CoreSearchStructuredBinding | undefined,
@@ -1413,6 +1433,35 @@ const makeTransactionOperations = (
   });
 
   /**
+   * Writes the index row of an upsert and, with a structured write whose lexicon is already
+   * resolved, its structured rows. True when applied.
+   */
+  const persistStructuredUpsert = Effect.fn('CoreSearchPersistence.persistStructuredUpsert')(
+    function* persistStructuredUpsertEffect(
+      transaction: CoreTransaction,
+      document: CoreSearchProjectionDocument,
+      updatedAt: Date,
+      location: ProjectionLocation,
+      structured: StructuredWrite | undefined,
+    ) {
+      const written = yield* persistUpsert(
+        transaction,
+        document,
+        updatedAt,
+        location,
+        structuredIndexRow(structured, document),
+      );
+      if (written.applied && structured !== undefined) {
+        if (Option.isNone(written.entryId)) {
+          return yield* unavailable();
+        }
+        yield* applyStructuredEntry(transaction, structured, written.entryId.value, document);
+      }
+      return written.applied;
+    },
+  );
+
+  /**
    * Writes the index row of a change and, for a structured unit, its structured rows. True when
    * applied. A delete removes the structured rows of its entry from what is stored and resolves
    * no lexicon; only an upsert builds rows and needs the lexicon of the pinned profile.
@@ -1435,20 +1484,7 @@ const makeTransactionOperations = (
     const structured = Option.isNone(pinned)
       ? undefined
       : Option.getOrUndefined(yield* structuredWriteOf(Option.some(pinned.value.scope), pinned.value.binding));
-    const written = yield* persistUpsert(
-      transaction,
-      mutation.document,
-      updatedAt,
-      location,
-      structuredIndexRow(structured, mutation.document),
-    );
-    if (written.applied && structured !== undefined) {
-      if (Option.isNone(written.entryId)) {
-        return yield* unavailable();
-      }
-      yield* applyStructuredEntry(transaction, structured, written.entryId.value, mutation.document);
-    }
-    return written.applied;
+    return yield* persistStructuredUpsert(transaction, mutation.document, updatedAt, location, structured);
   });
 
   const applyMutationTransaction = Effect.fn('CoreSearchPersistence.applyMutationTransaction')(
@@ -2247,12 +2283,14 @@ const makeTransactionOperations = (
       persistDelete,
       persistedStructuredFingerprint,
       persistMutation,
-      persistUpsert,
+      persistStructuredUpsert,
       projectionLocation,
       readPinnedStructuredScope,
       registrations,
       requireSlicePin,
+      rowMatchesDocument,
       structuredChangeOf,
+      structuredContentFingerprint,
       structuredWriteOf,
       unavailable,
       unitPredicate,

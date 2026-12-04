@@ -4,31 +4,24 @@ import {
   GuestDiscoverySliceBasisResponseSchema,
   guestDiscoverySliceBasisOperation,
 } from '@app/commerce-customer-context-contracts/guest-discovery-slice-basis';
-import { GUEST_PROJECTION_BASIS_PARSE_OPTIONS } from '@app/commerce-customer-context-contracts/guest-projection-basis';
 import type { OperationalScope } from '@app/core-runtime';
-import {
-  ReadInputValidationError,
-  ReadPermissionDenied,
-  defineRead,
-  defineTenantModuleEntrypoint,
-} from '@app/core-runtime';
+import { ReadPermissionDenied, defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import {
   readVerifiedGatewayCompositionRevision,
   readVerifiedGatewayWorkload,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { readAnswer } from '@app/core-runtime/sdk/read';
-import { Effect, Schema } from 'effect';
+import { Effect } from 'effect';
 import { readGuestProjectionOwnerFacts } from '../integrations/guest-projection-owner-calls.ts';
-import {
-  guestProjectionJobKey,
-  guestProjectionSourceWorkloads,
-} from '../integrations/guest-projection-requirements.ts';
+import { guestProjectionJobKey } from '../integrations/guest-projection-requirements.ts';
 import { assessGuestProjectionBasis } from '../services/guest-projection-basis.ts';
 
 const declarationKey = 'commerce.customer-context.guest-discovery-slice-basis.read';
 const { entrypointKey, moduleId, schemaVersion } = guestDiscoverySliceBasisOperation.provider;
 const searchApp = 'commerce-search';
 const assortmentApp = 'assortment';
+const searchBuildWorkload = 'commerce.search.discovery-projection';
+const assortmentBuildWorkload = 'commerce.assortment.discovery-build-facts';
 
 const verifiedBuildWorkload = (
   scope: OperationalScope,
@@ -49,10 +42,10 @@ const verifiedBuildWorkload = (
     workload.sourceMode !== 'worker' ||
     !(
       (workload.sourceAppId === searchApp &&
-        workload.workloadKey === guestProjectionSourceWorkloads[searchApp] &&
+        workload.workloadKey === searchBuildWorkload &&
         workload.workerKey === guestProjectionJobKey) ||
       (workload.sourceAppId === assortmentApp &&
-        workload.workloadKey === guestProjectionSourceWorkloads[assortmentApp] &&
+        workload.workloadKey === assortmentBuildWorkload &&
         workload.workerKey === undefined)
     )
   ) {
@@ -73,33 +66,17 @@ export const runGuestDiscoverySliceBasis = Effect.fn('GuestDiscoverySliceBasis.r
       reason: 'Guest discovery basis requires a verified seller-scoped discovery build workload',
     });
   }
-  const request = yield* Schema.decodeUnknownEffect(GuestDiscoverySliceBasisRequestSchema)(
-    input,
-    GUEST_PROJECTION_BASIS_PARSE_OPTIONS,
-  ).pipe(
-    Effect.catchTag('SchemaError', () =>
-      Effect.fail(
-        new ReadInputValidationError({
-          code: 'read_input_invalid',
-          reason: 'Expected an explicit B2C Guest discovery tuple',
-        }),
-      ),
-    ),
-  );
   const result = yield* readOwnerFacts(scope, {
-    ...request,
+    ...input,
     ...sellerScope,
   }).pipe(
     Effect.flatMap(assessGuestProjectionBasis),
     Effect.catchTag('GuestProjectionOwnerFactsUnavailable', () =>
       Effect.succeed({ outcome: 'UNAVAILABLE', retryable: true } as const),
     ),
-    Effect.catchTags({
-      GuestProjectionInvalidTuple: ({ reason }) =>
-        Effect.fail(new ReadInputValidationError({ code: 'read_input_invalid', reason })),
-      GuestProjectionSourceRefused: ({ reason }) =>
-        Effect.fail(new ReadPermissionDenied({ code: 'read_permission_denied', reason })),
-    }),
+    Effect.catchTag('GuestProjectionSourceRefused', ({ reason }) =>
+      Effect.fail(new ReadPermissionDenied({ code: 'read_permission_denied', reason })),
+    ),
   );
   return readAnswer(result, { resultCount: result.outcome === 'ELIGIBLE_PROJECTION_BASIS' ? 1 : 0 });
 });
@@ -107,8 +84,8 @@ export const runGuestDiscoverySliceBasis = Effect.fn('GuestDiscoverySliceBasis.r
 const guestDiscoverySliceBasisEntrypoint = defineTenantModuleEntrypoint({
   access: 'read',
   authorization: { kind: 'protected' },
-  entrypointKey,
-  moduleKey: moduleId,
+  entrypointKey: 'commerce.customer-context.api.guest-discovery-slice-basis',
+  moduleKey: 'commerce.customer-context',
   role: 'api',
 });
 
@@ -125,7 +102,7 @@ export const guestDiscoverySliceBasisRead = defineRead(
     accessKind: 'detail',
     accessWorkload: {
       reason: 'Verifies the enrolled Guest discovery tuple for projection builders',
-      workloads: [guestProjectionSourceWorkloads[searchApp], guestProjectionSourceWorkloads[assortmentApp]],
+      workloads: [searchBuildWorkload, assortmentBuildWorkload],
     },
     entrypoint: guestDiscoverySliceBasisEntrypoint,
     evidencePolicy: {

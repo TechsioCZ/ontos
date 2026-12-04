@@ -7,7 +7,7 @@ import {
   sameCatalogSearchBasis,
 } from '@app/catalog-selection-contracts/catalog-search-basis';
 import { CoreSearchProjectionInvalid } from '@app/core-runtime';
-import { CoreSearchDigestSchema, coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
+import { CoreSearchDigestSchema } from '@app/core-runtime/search/structured/contracts';
 import { Effect, Schema } from 'effect';
 
 import { DiscoveryProjectionVersionSchema } from './versions.ts';
@@ -16,9 +16,6 @@ export const discoveryCoverageParseOptions = { onExcessProperty: 'error' } as co
 const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const pageCount = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
 const revision = Schema.String.check(Schema.isPattern(/^(?:0|[1-9]\d*)$/u));
-
-export const discoveryCatalogBasisKey = (basis: typeof CatalogSearchBasisSchema.Type): string =>
-  coreSearchStableJson(basis);
 
 const catalogReceipt = Schema.Struct({
   basis: CatalogSearchBasisSchema,

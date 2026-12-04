@@ -75,10 +75,13 @@ const makesProgress = (receipt: ReceiptOrder): boolean =>
   );
 
 /**
- * Receipt of one ledger read: every entry behind `afterImpactSeq` in ledger order, attested on
- * `basis`. `throughImpactSeq` is the position the consumer has now covered: the last entry, or
- * `afterImpactSeq` itself when there is none. `WATERMARK_REACHED` proves that the ledger holds
- * nothing further on that basis, so an empty receipt with it proves that nothing changed. Lost
+ * Receipt of one ledger read: every entry behind `afterImpactSeq` in ledger order. `basis` is the
+ * current basis of the read, observed in the same snapshot as the entries; it is not the basis the
+ * consumer asked with. A traversal passes its START basis (the one its index is built on) on every
+ * call and adopts the receipt basis only when a receipt says `WATERMARK_REACHED`; a `MORE` receipt
+ * never moves it. `throughImpactSeq` is the position the consumer has now covered: the last entry,
+ * or `afterImpactSeq` itself when there is none. `WATERMARK_REACHED` proves that the ledger holds
+ * nothing further up to `basis`, so an empty receipt with it proves that nothing changed. Lost
  * ledger history is never a receipt: the read answers a restart instead.
  */
 export const CatalogSearchImpactReceiptSchema = Schema.TaggedStruct('IMPACTS', {

@@ -1,4 +1,5 @@
 import type { AssortmentProductClassificationFactsV1Schema } from '@app/catalog-selection-contracts/assortment-product-classification-v1';
+import type { DiscoveryClassificationInactive } from '@app/catalog-selection-contracts/discovery-classifications-contract';
 import {
   CATALOG_SEARCH_PARSE_OPTIONS,
   CatalogSearchPublicClassificationSchema,
@@ -93,13 +94,20 @@ export const catalogSearchClassificationStatements = ({ productIds, tenantId }: 
     from ${productCategoryHierarchyRevisions} where tenant_id = ${tenantId}::uuid for share`,
 });
 
+const catalogModule = 'commerce.catalog';
 const categoryRef = (tenantId: string, resourceId: string) =>
   ({
-    moduleId: 'commerce.catalog',
+    moduleId: catalogModule,
     resourceId,
     resourceType: 'commerce.catalog.product-category',
     tenantId,
   }) as const;
+
+/** OBSERVED answer for a requested Product that exists and is not ACTIVE: no fact, no reason. */
+const inactiveAnswer = (tenantId: string, resourceId: string): DiscoveryClassificationInactive => ({
+  _tag: 'INACTIVE',
+  productRef: { moduleId: catalogModule, resourceId, resourceType: 'commerce.catalog.product', tenantId },
+});
 
 const follow = (directId: string, nodes: ReadonlyMap<string, PathNode>) => {
   const path = new Set<string>();
@@ -124,17 +132,30 @@ const follow = (directId: string, nodes: ReadonlyMap<string, PathNode>) => {
   return path.size === nodes.size ? Effect.succeed([...path]) : Effect.fail(failure(invalidSnapshot));
 };
 
+const hasClosure = (row: ClosureRow): boolean =>
+  Option.isSome(row.directId) ||
+  Option.isSome(row.categoryId) ||
+  Option.isSome(row.lifecycle) ||
+  Option.isSome(row.parentId);
+
 const groupRows = (page: Page, rows: readonly ClosureRow[]) => {
   const requested = new Set(page.productIds);
   const grouped = new Map<string, { anchor: boolean; count: number; paths: Map<string, Map<string, PathNode>> }>();
+  const inactive = new Set<string>();
   if (requested.size !== page.productIds.length) {
     return Effect.fail(failure(invalidSnapshot));
   }
   for (const row of rows) {
-    if (!requested.has(row.productId)) {
+    if (!requested.has(row.productId) || inactive.has(row.productId)) {
       return Effect.fail(failure(invalidSnapshot));
     }
     if (row.productLifecycle !== active) {
+      // The closure walks only from an ACTIVE Product, so an existing inactive one is exactly one
+      // bare row and never also an ACTIVE group.
+      if (hasClosure(row) || grouped.has(row.productId)) {
+        return Effect.fail(failure(invalidSnapshot));
+      }
+      inactive.add(row.productId);
       continue;
     }
     const group = grouped.get(row.productId) ?? {
@@ -144,14 +165,7 @@ const groupRows = (page: Page, rows: readonly ClosureRow[]) => {
     };
     grouped.set(row.productId, group);
     if (Option.isNone(row.directId) || Option.isNone(row.categoryId)) {
-      if (
-        Option.isSome(row.directId) ||
-        Option.isSome(row.categoryId) ||
-        Option.isSome(row.lifecycle) ||
-        Option.isSome(row.parentId) ||
-        group.anchor ||
-        group.count > 0
-      ) {
+      if (hasClosure(row) || group.anchor || group.count > 0) {
         return Effect.fail(failure(invalidSnapshot));
       }
       group.anchor = true;
@@ -168,7 +182,7 @@ const groupRows = (page: Page, rows: readonly ClosureRow[]) => {
       group.paths.set(row.directId.value, path);
     }
   }
-  return Effect.succeed(grouped);
+  return Effect.succeed({ grouped, inactive });
 };
 
 const groupAncestors = <A>(
@@ -283,7 +297,10 @@ const publicFor = (
 };
 
 /** Input rows must come from the two statements above, not an optional or stale category lookup.
- * Omit authority for Assortment; a public build must supply a pinned publication source. */
+ * Omit authority for Assortment; a public build must supply a pinned publication source.
+ * Every requested Product lands in exactly one place: `owner` when it is ACTIVE (or the public
+ * build's `oversizedProductIds`), `inactive` when it exists and is not ACTIVE (answered
+ * `INACTIVE`, with no fact), and nowhere when the Tenant has no such Product. */
 export const assembleDiscoveryClassifications = Effect.fn('Catalog.assembleDiscoveryClassifications')(
   function* assembleDiscoveryClassifications(
     input: Page,
@@ -310,7 +327,13 @@ export const assembleDiscoveryClassifications = Effect.fn('Catalog.assembleDisco
       closureRows,
       CATALOG_SEARCH_PARSE_OPTIONS,
     ).pipe(Effect.mapError(invalid));
-    const grouped = yield* groupRows(page, rows);
+    const grouping = yield* groupRows(page, rows);
+    const { grouped } = grouping;
+    const inactive = new Map(
+      page.productIds.flatMap((id) =>
+        grouping.inactive.has(id) ? [[id, inactiveAnswer(page.tenantId, id)] as const] : [],
+      ),
+    );
     const oversizedProductIds = new Set<string>();
     const productPaths = yield* Effect.forEach(
       grouped,
@@ -345,7 +368,7 @@ export const assembleDiscoveryClassifications = Effect.fn('Catalog.assembleDisco
     const entries = productPaths.flat();
     const owner = new Map(entries.map(([id, paths]) => [id, ownerFor(page.tenantId, revision, paths)]));
     if (authority === undefined) {
-      return { owner, revision };
+      return { inactive, owner, revision };
     }
 
     const categoryIds = new Set(entries.flatMap(([, paths]) => paths.flat()));
@@ -378,6 +401,6 @@ export const assembleDiscoveryClassifications = Effect.fn('Catalog.assembleDisco
     const validUntil = earliestExpiry(
       authority.validUntil === undefined ? expiries : [...expiries, authority.validUntil],
     );
-    return { oversizedProductIds, owner, public: new Map(publicEntries), revision, validUntil };
+    return { inactive, oversizedProductIds, owner, public: new Map(publicEntries), revision, validUntil };
   },
 );

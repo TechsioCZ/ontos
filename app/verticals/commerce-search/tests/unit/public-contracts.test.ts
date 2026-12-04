@@ -172,35 +172,39 @@ describe('Commerce Search public contracts', () => {
     const listing = Schema.decodeUnknownOption(StorefrontListingRequestSchema, STOREFRONT_SEARCH_PARSE_OPTIONS);
     for (const decode of [full, listing]) {
       for (const pageSize of [1, 24]) {
-        expect(decode({ ...request, pageSize })._tag).toBe('Some');
+        expect(Option.isSome(decode({ ...request, pageSize }))).toBe(true);
       }
       for (const pageSize of [0, 25, 1.5]) {
-        expect(decode({ ...request, pageSize })._tag).toBe('None');
+        expect(Option.isNone(decode({ ...request, pageSize }))).toBe(true);
       }
     }
-    expect(full({ ...request, tenantId: 'another tenant' })._tag).toBe('None');
-    expect(listing({ ...request, sort: 'PRICE_ASC' })._tag).toBe('None');
-    expect(listing({ ...request, sort: 'TITLE_ASC' })._tag).toBe('Some');
+    expect(Option.isNone(full({ ...request, tenantId: 'another tenant' }))).toBe(true);
+    expect(Option.isNone(listing({ ...request, sort: 'PRICE_ASC' }))).toBe(true);
+    expect(Option.isSome(listing({ ...request, sort: 'TITLE_ASC' }))).toBe(true);
     const suggest = Schema.decodeUnknownOption(StorefrontSuggestionsRequestSchema, STOREFRONT_SEARCH_PARSE_OPTIONS);
-    expect(suggest(request)._tag).toBe('Some');
-    expect(suggest({ ...request, query: '' })._tag).toBe('None');
-    expect(suggest({ ...request, query: 'a'.repeat(201) })._tag).toBe('None');
+    expect(Option.isSome(suggest(request))).toBe(true);
+    expect(Option.isNone(suggest({ ...request, query: '' }))).toBe(true);
+    expect(Option.isNone(suggest({ ...request, query: 'a'.repeat(201) }))).toBe(true);
   });
 
   it('requires a nonempty filter for queryless browse', () => {
     const decode = Schema.decodeUnknownOption(StorefrontListingRequestSchema, STOREFRONT_SEARCH_PARSE_OPTIONS);
     const category = catalogRef('commerce.catalog.product-category');
-    expect(decode({ languageTag })._tag).toBe('None');
-    expect(decode({ filters: { attributes: [], brands: [], categories: [] }, languageTag })._tag).toBe('None');
-    expect(decode({ languageTag, query: '' })).toMatchObject({ _tag: 'Some', value: { query: '' } });
-    expect(decode({ filters: { brands: [catalogRef('commerce.catalog.brand')] }, languageTag })._tag).toBe('Some');
+    expect(Option.isNone(decode({ languageTag }))).toBe(true);
+    expect(Option.isNone(decode({ filters: { attributes: [], brands: [], categories: [] }, languageTag }))).toBe(true);
+    expect(Option.getOrUndefined(decode({ languageTag, query: '' }))).toMatchObject({ query: '' });
+    expect(Option.isSome(decode({ filters: { brands: [catalogRef('commerce.catalog.brand')] }, languageTag }))).toBe(
+      true,
+    );
     const attribute = {
       definitionRef: catalogRef('commerce.catalog.attribute-definition'),
       values: [{ kind: 'text', text: 'ocel' }],
     };
-    expect(decode({ filters: { attributes: [attribute] }, languageTag })._tag).toBe('Some');
-    expect(decode({ filters: { categories: [category] }, languageTag })._tag).toBe('Some');
-    expect(decode({ filters: { categories: [{ ...category, label: 'Nářadí' }] }, languageTag })._tag).toBe('None');
+    expect(Option.isSome(decode({ filters: { attributes: [attribute] }, languageTag }))).toBe(true);
+    expect(Option.isSome(decode({ filters: { categories: [category] }, languageTag }))).toBe(true);
+    expect(Option.isNone(decode({ filters: { categories: [{ ...category, label: 'Nářadí' }] }, languageTag }))).toBe(
+      true,
+    );
   });
 
   it('keeps state, exact totals and cursor restarts truthful', () => {
@@ -213,40 +217,44 @@ describe('Commerce Search public contracts', () => {
       products,
       state: 'results',
     };
-    expect(full(result)._tag).toBe('Some');
-    expect(full({ ...result, products: { ...products, total: { kind: 'exact', value: 1 } } })._tag).toBe('Some');
-    expect(full({ ...result, categories: { state: 'unavailable' } })._tag).toBe('None');
-    expect(full({ ...result, categories: { setting: 'TENANT', state: 'disabled' } })._tag).toBe('None');
-    expect(full({ ...result, content: { state: 'forced_off' } })._tag).toBe('None');
+    expect(Option.isSome(full(result))).toBe(true);
+    expect(Option.isSome(full({ ...result, products: { ...products, total: { kind: 'exact', value: 1 } } }))).toBe(
+      true,
+    );
+    expect(Option.isNone(full({ ...result, categories: { state: 'unavailable' } }))).toBe(true);
+    expect(Option.isNone(full({ ...result, categories: { setting: 'TENANT', state: 'disabled' } }))).toBe(true);
+    expect(Option.isNone(full({ ...result, content: { state: 'forced_off' } }))).toBe(true);
     for (const decode of [full, listing]) {
-      expect(decode({ state: 'restart_required' })._tag).toBe('Some');
-      expect(decode({ reason: 'generation changed', state: 'restart_required' })._tag).toBe('None');
+      expect(Option.isSome<unknown>(decode({ state: 'restart_required' }))).toBe(true);
+      expect(Option.isNone<unknown>(decode({ reason: 'generation changed', state: 'restart_required' }))).toBe(true);
     }
-    expect(listing({ appliedSort: 'RELEVANCE', products: { hits: [hit] }, state: 'results' })._tag).toBe('Some');
+    expect(Option.isSome(listing({ appliedSort: 'RELEVANCE', products: { hits: [hit] }, state: 'results' }))).toBe(
+      true,
+    );
   });
 
   it('only accepts explicitly scoped projection work and returns its request ID', () => {
     const decode = Schema.decodeUnknownOption(RequestSearchProjectionWorkPayloadSchema, PROJECTION_WORK_PARSE_OPTIONS);
     for (const kind of ['ENROLL', 'REBUILD', 'RECONCILE', 'RECOVER', 'RETIRE']) {
-      expect(decode({ ...tuple, kind })._tag).toBe('Some');
-      expect(decode({ ...tuple, kind, query: request.query })._tag).toBe('None');
+      expect(Option.isSome(decode({ ...tuple, kind }))).toBe(true);
+      expect(Option.isNone(decode({ ...tuple, kind, query: request.query }))).toBe(true);
     }
-    expect(decode({ ...tuple, kind: 'PLAN' })._tag).toBe('None');
+    expect(Option.isNone(decode({ ...tuple, kind: 'PLAN' }))).toBe(true);
     const result = Schema.decodeUnknownOption(RequestSearchProjectionWorkResultSchema, PROJECTION_WORK_PARSE_OPTIONS);
     const payload = { ...tuple, kind: 'ENROLL' };
     for (const field of ['languageTag', 'marketId', 'storefrontAppId'] as const) {
       const { [field]: omitted, ...withoutField } = payload;
-      expect(decode(withoutField)._tag, `omitted ${omitted}`).toBe('None');
+      expect(Option.isNone(decode(withoutField)), `omitted ${omitted}`).toBe(true);
     }
-    expect(decode({ ...payload, channel: 'B2C' })._tag, 'caller supplied channel').toBe('None');
+    expect(Option.isNone(decode({ ...payload, channel: 'B2C' })), 'caller supplied channel').toBe(true);
     for (const field of ['sellingLegalEntityId', 'tenantId']) {
-      expect(decode({ ...payload, [field]: tenantId })._tag, `caller supplied ${field}`).toBe('None');
+      expect(Option.isNone(decode({ ...payload, [field]: tenantId })), `caller supplied ${field}`).toBe(true);
     }
     type RequestId = (typeof RequestSearchProjectionWorkResultSchema.Type)['requestId'];
     type IsConfigurationId = RequestId extends typeof ConfigurationRecordIdSchema.Type ? true : false;
     expect(false satisfies IsConfigurationId).toBe(false);
-    expect(result({ requestId: recordId })._tag).toBe('Some');
-    expect(result({ requestId: recordId.toUpperCase() })._tag).toBe('None');
+    expect(Option.isSome(result({ requestId: recordId }))).toBe(true);
+    expect(Option.isNone(result({ requestId: recordId.toUpperCase() }))).toBe(true);
   });
 
   it('preserves opaque enrollment Markets and rejects text that PostgreSQL cannot represent', () => {
@@ -254,37 +262,39 @@ describe('Commerce Search public contracts', () => {
     const payload = { ...tuple, kind: 'ENROLL', marketId: 'CZ:Retail/🛍️' };
     expect(decode(payload)).toEqual(Option.some(payload));
     for (const marketId of ['Retail\u0000CZ', 'Retail\uD800', ' Retail ']) {
-      expect(decode({ ...payload, marketId })._tag).toBe('None');
+      expect(Option.isNone(decode({ ...payload, marketId }))).toBe(true);
     }
-    expect(decode({ ...payload, languageTag: 'cs-cz' })._tag).toBe('None');
+    expect(Option.isNone(decode({ ...payload, languageTag: 'cs-cz' }))).toBe(true);
   });
 
   it('rejects duplicate suggestion groups but preserves the order of unsuppressed groups', () => {
     const decode = Schema.decodeUnknownOption(StorefrontSuggestionsResponseSchema, STOREFRONT_SEARCH_PARSE_OPTIONS);
     const products = { group: 'PRODUCTS', hits: [hit] };
     const state = 'suggestions';
-    expect(decode({ groups: [products, products], state })._tag).toBe('None');
+    expect(Option.isNone(decode({ groups: [products, products], state }))).toBe(true);
     const groups = [{ group: 'CONTENT', hits: [] }, products];
-    expect(decode({ groups, state })).toMatchObject({ _tag: 'Some', value: { groups, state } });
+    expect(Option.getOrUndefined(decode({ groups, state }))).toMatchObject({ groups, state });
   });
 
   it('distinguishes defaults-only views from activated revisions independently of draft edits', () => {
     const current = Schema.decodeUnknownOption(ConfigurationViewSchema, CONFIGURATION_READ_PARSE_OPTIONS);
     const capabilities = Schema.decodeUnknownOption(CapabilitiesViewSchema, CONFIGURATION_READ_PARSE_OPTIONS);
-    expect(current({ ...currentView, draftVersion: 1 })).toMatchObject({
-      _tag: 'Some',
-      value: { draftVersion: 1, generation: 0 },
+    expect(Option.getOrUndefined(current({ ...currentView, draftVersion: 1 }))).toMatchObject({
+      draftVersion: 1,
+      generation: 0,
     });
     for (const { decode, view } of [
       { decode: current, view: currentView },
       { decode: capabilities, view: capabilityView },
     ]) {
-      expect(decode(view)._tag).toBe('Some');
-      expect(decode({ ...view, activationId: recordId })._tag).toBe('None');
-      expect(decode({ ...view, revisionId: recordId })._tag).toBe('None');
-      expect(decode({ ...view, activationId: recordId, generation: 1 })._tag).toBe('None');
-      expect(decode({ ...view, generation: 1, revisionId: recordId })._tag).toBe('None');
-      expect(decode({ ...view, activationId: recordId, generation: 1, revisionId: recordId })._tag).toBe('Some');
+      expect(Option.isSome<unknown>(decode(view))).toBe(true);
+      expect(Option.isNone<unknown>(decode({ ...view, activationId: recordId }))).toBe(true);
+      expect(Option.isNone<unknown>(decode({ ...view, revisionId: recordId }))).toBe(true);
+      expect(Option.isNone<unknown>(decode({ ...view, activationId: recordId, generation: 1 }))).toBe(true);
+      expect(Option.isNone<unknown>(decode({ ...view, generation: 1, revisionId: recordId }))).toBe(true);
+      expect(
+        Option.isSome<unknown>(decode({ ...view, activationId: recordId, generation: 1, revisionId: recordId })),
+      ).toBe(true);
     }
   });
 
@@ -399,24 +409,21 @@ describe('Commerce Search public contracts', () => {
   it('accepts READY history and rejects invalid verdicts', () => {
     const decode = Schema.decodeUnknownOption(ConfigurationRevisionsPageSchema, CONFIGURATION_READ_PARSE_OPTIONS);
     const problems = ['PROFILE_GENERATION_REQUIRED'];
-    expect(decode(validationHistoryPage('READY', []))).toMatchObject({
-      _tag: 'Some',
-      value: {
-        items: [
-          {
-            validation: {
-              assessment: { outcome: 'READY', problems: [], warnings: [] },
-            },
+    expect(Option.getOrUndefined(decode(validationHistoryPage('READY', [])))).toMatchObject({
+      items: [
+        {
+          validation: {
+            assessment: { outcome: 'READY', problems: [], warnings: [] },
           },
-        ],
-      },
+        },
+      ],
     });
-    expect(decode(validationHistoryPage('BLOCKED', []))._tag).toBe('None');
-    expect(decode(validationHistoryPage('READY', problems))._tag).toBe('None');
-    expect(decode(validationHistoryPage('BLOCKED', ['NOT_A_VALIDATION_CODE']))._tag).toBe('None');
-    expect(decode(validationHistoryPage('BLOCKED', problems, ['Czech lexicon coverage is seed-only']))._tag).toBe(
-      'None',
-    );
+    expect(Option.isNone(decode(validationHistoryPage('BLOCKED', [])))).toBe(true);
+    expect(Option.isNone(decode(validationHistoryPage('READY', problems)))).toBe(true);
+    expect(Option.isNone(decode(validationHistoryPage('BLOCKED', ['NOT_A_VALIDATION_CODE'])))).toBe(true);
+    expect(
+      Option.isNone(decode(validationHistoryPage('BLOCKED', problems, ['Czech lexicon coverage is seed-only']))),
+    ).toBe(true);
   });
 
   it('separates configured options, supported bounds, installed data and current scoped usability', () => {
@@ -427,21 +434,20 @@ describe('Commerce Search public contracts', () => {
       data: { coverage: expect.any(String), version: expect.any(String) },
       kind: 'installed',
     });
-    expect(decode(capabilityView)).toMatchObject({
-      _tag: 'Some',
-      value: {
-        configured: { morphologyEnabled: true, typoBudgets: { long: 1, medium: 0 } },
-        installed: { [morphology]: lexicon },
-        supported: { typoBudgets: { long: [0, 1, 2], medium: [0, 1] } },
-        usableNow: { capabilities: { [morphology]: false } },
-      },
+    expect(Option.getOrUndefined(decode(capabilityView))).toMatchObject({
+      configured: { morphologyEnabled: true, typoBudgets: { long: 1, medium: 0 } },
+      installed: { [morphology]: lexicon },
+      supported: { typoBudgets: { long: [0, 1, 2], medium: [0, 1] } },
+      usableNow: { capabilities: { [morphology]: false } },
     });
     expect(
-      decode({
-        ...capabilityView,
-        supported: { ...capabilityView.supported, typoBudgets: { long: [0, 1, 2], medium: [0, 1, 2] } },
-      })._tag,
-    ).toBe('None');
+      Option.isNone(
+        decode({
+          ...capabilityView,
+          supported: { ...capabilityView.supported, typoBudgets: { long: [0, 1, 2], medium: [0, 1, 2] } },
+        }),
+      ),
+    ).toBe(true);
   });
 
   it('reports requested lanes without runs and the reconciliation schedule independently of the heartbeat', () => {
@@ -465,27 +471,24 @@ describe('Commerce Search public contracts', () => {
       slices: [slice],
     };
     const result = decode(status);
-    expect(result).toMatchObject({
-      _tag: 'Some',
-      value: {
-        reconciliationIntervalMs: 900_000,
-        slices: [
-          {
-            lanes: [serving, requested],
-            runs: [{ laneId: serving.laneId }],
-            servingLaneId: serving.laneId,
-          },
-        ],
-      },
+    expect(Option.getOrUndefined(result)).toMatchObject({
+      reconciliationIntervalMs: 900_000,
+      slices: [
+        {
+          lanes: [serving, requested],
+          runs: [{ laneId: serving.laneId }],
+          servingLaneId: serving.laneId,
+        },
+      ],
     });
     if (Option.isSome(result)) {
       expect(result.value.runnerHeartbeatAt && DateTime.formatIso(result.value.runnerHeartbeatAt)).toBe(instant);
       expect(result.value.nextReconciliationAt && DateTime.formatIso(result.value.nextReconciliationAt)).toBe(next);
     }
-    expect(decode({ ...status, reconciliationIntervalMs: 0 })._tag).toBe('None');
+    expect(Option.isNone(decode({ ...status, reconciliationIntervalMs: 0 }))).toBe(true);
     expect(
-      decode({ ...status, slices: [{ ...slice, lanes: [serving, { ...requested, state: 'QUEUED' }] }] })._tag,
-    ).toBe('None');
+      Option.isNone(decode({ ...status, slices: [{ ...slice, lanes: [serving, { ...requested, state: 'QUEUED' }] }] })),
+    ).toBe(true);
   });
 
   it('detects an optional JSON declaration nested inside a struct', () => {

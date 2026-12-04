@@ -1,4 +1,5 @@
--- Custom SQL migration file, put your code below! --
+CREATE INDEX "catalog_search_source_impacts_epoch_idx" ON "catalog"."search_source_impacts" ("tenant_id","epoch","impact_seq");
+--> statement-breakpoint
 -- Drain prior writers of every source table before the fence becomes the boundary. Tenants start at
 -- epoch zero (no epoch row) on the installation incarnation. Nothing is backfilled: future-effective edges are read from the source
 -- rows themselves, so the ones that already exist are seen.
@@ -1246,35 +1247,84 @@ BEGIN
     )
   RETURNING frame."statement_id" INTO STRICT v_statement_id;
   IF TG_OP = 'INSERT' THEN
+  PERFORM 1 FROM "catalog"."commercial_gtin_assignments" AS head
+  WHERE EXISTS (SELECT 1 FROM new_rows AS src WHERE src."tenant_id" = head."tenant_id" AND src."gtin" = head."gtin")
+  ORDER BY head."tenant_id", head."gtin"
+  FOR SHARE OF head;
   INSERT INTO "catalog"."search_source_impacts" ("tenant_id", "family", "impact_kind", "product_id", "statement_id")
   SELECT DISTINCT changed."tenant_id", 'GTIN',
     CASE WHEN changed."product_id" IS NULL THEN 'SHARED_FAMILY' ELSE 'PRODUCT' END,
     changed."product_id", v_statement_id
   FROM (
-    SELECT src."tenant_id" AS "tenant_id", src."product_id" AS "product_id"
+    SELECT src."tenant_id" AS "tenant_id", named."product_id" AS "product_id"
     FROM new_rows AS src
+    CROSS JOIN LATERAL (
+      SELECT src."product_id"
+      UNION
+      SELECT history."product_id" FROM "catalog"."commercial_gtin_assignment_revisions" AS history
+      WHERE history."tenant_id" = src."tenant_id" AND history."gtin" = src."gtin"
+      UNION
+      SELECT head."product_id" FROM "catalog"."commercial_gtin_assignments" AS head
+      WHERE head."tenant_id" = src."tenant_id" AND head."gtin" = src."gtin"
+    ) AS named ("product_id")
   ) AS changed;
   ELSIF TG_OP = 'DELETE' THEN
+  PERFORM 1 FROM "catalog"."commercial_gtin_assignments" AS head
+  WHERE EXISTS (SELECT 1 FROM old_rows AS src WHERE src."tenant_id" = head."tenant_id" AND src."gtin" = head."gtin")
+  ORDER BY head."tenant_id", head."gtin"
+  FOR SHARE OF head;
   INSERT INTO "catalog"."search_source_impacts" ("tenant_id", "family", "impact_kind", "product_id", "statement_id")
   SELECT DISTINCT changed."tenant_id", 'GTIN',
     CASE WHEN changed."product_id" IS NULL THEN 'SHARED_FAMILY' ELSE 'PRODUCT' END,
     changed."product_id", v_statement_id
   FROM (
-    SELECT src."tenant_id" AS "tenant_id", src."product_id" AS "product_id"
+    SELECT src."tenant_id" AS "tenant_id", named."product_id" AS "product_id"
     FROM old_rows AS src
+    CROSS JOIN LATERAL (
+      SELECT src."product_id"
+      UNION
+      SELECT history."product_id" FROM "catalog"."commercial_gtin_assignment_revisions" AS history
+      WHERE history."tenant_id" = src."tenant_id" AND history."gtin" = src."gtin"
+      UNION
+      SELECT head."product_id" FROM "catalog"."commercial_gtin_assignments" AS head
+      WHERE head."tenant_id" = src."tenant_id" AND head."gtin" = src."gtin"
+    ) AS named ("product_id")
   ) AS changed;
   ELSE
+  PERFORM 1 FROM "catalog"."commercial_gtin_assignments" AS head
+  WHERE EXISTS (SELECT 1 FROM old_rows AS src WHERE src."tenant_id" = head."tenant_id" AND src."gtin" = head."gtin")
+    OR EXISTS (SELECT 1 FROM new_rows AS src WHERE src."tenant_id" = head."tenant_id" AND src."gtin" = head."gtin")
+  ORDER BY head."tenant_id", head."gtin"
+  FOR SHARE OF head;
   INSERT INTO "catalog"."search_source_impacts" ("tenant_id", "family", "impact_kind", "product_id", "statement_id")
   SELECT DISTINCT changed."tenant_id", 'GTIN',
     CASE WHEN changed."product_id" IS NULL THEN 'SHARED_FAMILY' ELSE 'PRODUCT' END,
     changed."product_id", v_statement_id
   FROM (
-    SELECT src."tenant_id" AS "tenant_id", src."product_id" AS "product_id"
+    SELECT src."tenant_id" AS "tenant_id", named."product_id" AS "product_id"
     FROM old_rows AS src
+    CROSS JOIN LATERAL (
+      SELECT src."product_id"
+      UNION
+      SELECT history."product_id" FROM "catalog"."commercial_gtin_assignment_revisions" AS history
+      WHERE history."tenant_id" = src."tenant_id" AND history."gtin" = src."gtin"
+      UNION
+      SELECT head."product_id" FROM "catalog"."commercial_gtin_assignments" AS head
+      WHERE head."tenant_id" = src."tenant_id" AND head."gtin" = src."gtin"
+    ) AS named ("product_id")
     WHERE NOT EXISTS (SELECT 1 FROM new_rows AS same WHERE to_jsonb(same) = to_jsonb(src))
     UNION ALL
-    SELECT src."tenant_id" AS "tenant_id", src."product_id" AS "product_id"
+    SELECT src."tenant_id" AS "tenant_id", named."product_id" AS "product_id"
     FROM new_rows AS src
+    CROSS JOIN LATERAL (
+      SELECT src."product_id"
+      UNION
+      SELECT history."product_id" FROM "catalog"."commercial_gtin_assignment_revisions" AS history
+      WHERE history."tenant_id" = src."tenant_id" AND history."gtin" = src."gtin"
+      UNION
+      SELECT head."product_id" FROM "catalog"."commercial_gtin_assignments" AS head
+      WHERE head."tenant_id" = src."tenant_id" AND head."gtin" = src."gtin"
+    ) AS named ("product_id")
     WHERE NOT EXISTS (SELECT 1 FROM old_rows AS same WHERE to_jsonb(same) = to_jsonb(src))
   ) AS changed;
   END IF;
@@ -1398,35 +1448,84 @@ BEGIN
     )
   RETURNING frame."statement_id" INTO STRICT v_statement_id;
   IF TG_OP = 'INSERT' THEN
+  PERFORM 1 FROM "catalog"."commercial_sku_reservations" AS head
+  WHERE EXISTS (SELECT 1 FROM new_rows AS src WHERE src."tenant_id" = head."tenant_id" AND src."normalized_code" = head."normalized_code")
+  ORDER BY head."tenant_id", head."normalized_code"
+  FOR SHARE OF head;
   INSERT INTO "catalog"."search_source_impacts" ("tenant_id", "family", "impact_kind", "product_id", "statement_id")
   SELECT DISTINCT changed."tenant_id", 'SKU',
     CASE WHEN changed."product_id" IS NULL THEN 'SHARED_FAMILY' ELSE 'PRODUCT' END,
     changed."product_id", v_statement_id
   FROM (
-    SELECT src."tenant_id" AS "tenant_id", src."product_id" AS "product_id"
+    SELECT src."tenant_id" AS "tenant_id", named."product_id" AS "product_id"
     FROM new_rows AS src
+    CROSS JOIN LATERAL (
+      SELECT src."product_id"
+      UNION
+      SELECT history."product_id" FROM "catalog"."commercial_sku_assignment_revisions" AS history
+      WHERE history."tenant_id" = src."tenant_id" AND history."normalized_code" = src."normalized_code"
+      UNION
+      SELECT head."product_id" FROM "catalog"."commercial_sku_reservations" AS head
+      WHERE head."tenant_id" = src."tenant_id" AND head."normalized_code" = src."normalized_code"
+    ) AS named ("product_id")
   ) AS changed;
   ELSIF TG_OP = 'DELETE' THEN
+  PERFORM 1 FROM "catalog"."commercial_sku_reservations" AS head
+  WHERE EXISTS (SELECT 1 FROM old_rows AS src WHERE src."tenant_id" = head."tenant_id" AND src."normalized_code" = head."normalized_code")
+  ORDER BY head."tenant_id", head."normalized_code"
+  FOR SHARE OF head;
   INSERT INTO "catalog"."search_source_impacts" ("tenant_id", "family", "impact_kind", "product_id", "statement_id")
   SELECT DISTINCT changed."tenant_id", 'SKU',
     CASE WHEN changed."product_id" IS NULL THEN 'SHARED_FAMILY' ELSE 'PRODUCT' END,
     changed."product_id", v_statement_id
   FROM (
-    SELECT src."tenant_id" AS "tenant_id", src."product_id" AS "product_id"
+    SELECT src."tenant_id" AS "tenant_id", named."product_id" AS "product_id"
     FROM old_rows AS src
+    CROSS JOIN LATERAL (
+      SELECT src."product_id"
+      UNION
+      SELECT history."product_id" FROM "catalog"."commercial_sku_assignment_revisions" AS history
+      WHERE history."tenant_id" = src."tenant_id" AND history."normalized_code" = src."normalized_code"
+      UNION
+      SELECT head."product_id" FROM "catalog"."commercial_sku_reservations" AS head
+      WHERE head."tenant_id" = src."tenant_id" AND head."normalized_code" = src."normalized_code"
+    ) AS named ("product_id")
   ) AS changed;
   ELSE
+  PERFORM 1 FROM "catalog"."commercial_sku_reservations" AS head
+  WHERE EXISTS (SELECT 1 FROM old_rows AS src WHERE src."tenant_id" = head."tenant_id" AND src."normalized_code" = head."normalized_code")
+    OR EXISTS (SELECT 1 FROM new_rows AS src WHERE src."tenant_id" = head."tenant_id" AND src."normalized_code" = head."normalized_code")
+  ORDER BY head."tenant_id", head."normalized_code"
+  FOR SHARE OF head;
   INSERT INTO "catalog"."search_source_impacts" ("tenant_id", "family", "impact_kind", "product_id", "statement_id")
   SELECT DISTINCT changed."tenant_id", 'SKU',
     CASE WHEN changed."product_id" IS NULL THEN 'SHARED_FAMILY' ELSE 'PRODUCT' END,
     changed."product_id", v_statement_id
   FROM (
-    SELECT src."tenant_id" AS "tenant_id", src."product_id" AS "product_id"
+    SELECT src."tenant_id" AS "tenant_id", named."product_id" AS "product_id"
     FROM old_rows AS src
+    CROSS JOIN LATERAL (
+      SELECT src."product_id"
+      UNION
+      SELECT history."product_id" FROM "catalog"."commercial_sku_assignment_revisions" AS history
+      WHERE history."tenant_id" = src."tenant_id" AND history."normalized_code" = src."normalized_code"
+      UNION
+      SELECT head."product_id" FROM "catalog"."commercial_sku_reservations" AS head
+      WHERE head."tenant_id" = src."tenant_id" AND head."normalized_code" = src."normalized_code"
+    ) AS named ("product_id")
     WHERE NOT EXISTS (SELECT 1 FROM new_rows AS same WHERE to_jsonb(same) = to_jsonb(src))
     UNION ALL
-    SELECT src."tenant_id" AS "tenant_id", src."product_id" AS "product_id"
+    SELECT src."tenant_id" AS "tenant_id", named."product_id" AS "product_id"
     FROM new_rows AS src
+    CROSS JOIN LATERAL (
+      SELECT src."product_id"
+      UNION
+      SELECT history."product_id" FROM "catalog"."commercial_sku_assignment_revisions" AS history
+      WHERE history."tenant_id" = src."tenant_id" AND history."normalized_code" = src."normalized_code"
+      UNION
+      SELECT head."product_id" FROM "catalog"."commercial_sku_reservations" AS head
+      WHERE head."tenant_id" = src."tenant_id" AND head."normalized_code" = src."normalized_code"
+    ) AS named ("product_id")
     WHERE NOT EXISTS (SELECT 1 FROM old_rows AS same WHERE to_jsonb(same) = to_jsonb(src))
   ) AS changed;
   END IF;

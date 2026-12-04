@@ -2,6 +2,8 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { DateTime, Effect, Schema } from 'effect';
 import { expect, it, rs } from 'effect-rstest';
 
+import type { CatalogSearchBasis } from '@app/catalog-selection-contracts/catalog-search-basis';
+
 import {
   assembleCatalogSearchValues,
   catalogSearchValueStatements,
@@ -131,7 +133,15 @@ const variantGrant = (variantId: string, state: 'GRANTED' | 'REVOKED' = 'GRANTED
       resourceType: 'commerce.catalog.variant',
     },
   }) as const;
-const pin = { publicProfile: '1', tenantId };
+const pin: CatalogSearchBasis = {
+  incarnation: 'c0ffee00-0000-4000-8000-000000000007',
+  inventoryEpoch: '9',
+  locale: 'cs',
+  nextBoundary: '2026-12-03T00:00:00.000000Z',
+  schemaVersion: '1',
+  sourceEpoch: '41',
+  tenantId,
+};
 const profile = readDiscoveryPublicProfile(
   { grants: [grant, variantGrant(firstVariant), variantGrant(secondVariant)], labels: [], tenantId },
   pin,

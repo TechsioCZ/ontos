@@ -44,7 +44,8 @@ export const activateCoveredGenerationTransaction = (persistence: CoreSearchCatc
     const replay = Effect.gen(function* replayCoveredActivation() {
       const committed = stage.coveredActivation;
       if (
-        committed?.generationKey !== generationKey ||
+        committed === undefined ||
+        (committed.generationKey ?? stage.generationKey) !== generationKey ||
         committed.fingerprint !== fingerprint ||
         committed.activeRevision !== active.activeRevision.toString() ||
         active.invalidationRevision.toString() !== coveredInvalidationRevision ||
@@ -59,7 +60,10 @@ export const activateCoveredGenerationTransaction = (persistence: CoreSearchCatc
         stage.generationKey === generationKey ? stage.lexicalScope : stage.activeLexicalScope,
       );
       const { activeRevision, digest, documentCount, nextPage } = committed;
-      return { activeRevision, digest, documentCount, generationKey, nextPage, status: 'active' as const };
+      // The stage holds every progress key or none; without them the promoted stage is still in place.
+      return digest === undefined || documentCount === undefined || nextPage === undefined
+        ? persistence.generationProgress(stage, BigInt(activeRevision), 'active')
+        : { activeRevision, digest, documentCount, generationKey, nextPage, status: 'active' as const };
     });
     if (active.activeGenerationKey === generationKey) {
       return yield* replay;

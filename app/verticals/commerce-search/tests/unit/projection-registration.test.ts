@@ -3,6 +3,7 @@ import {
   GuestCoverageSealSchema,
   GuestCoverageSliceSchema,
 } from '@app/assortment-contracts/guest-discovery-coverage';
+import { catalogSearchBasisStamp } from '@app/catalog-selection-contracts/catalog-search-basis';
 import {
   CORE_SEARCH_EMPTY_GENERATION_DIGEST,
   CoreSearchGenerationCommandSchema,
@@ -20,7 +21,6 @@ import { TestClock } from 'effect/testing';
 
 import {
   advanceDiscoveryCatalogTraversal,
-  discoveryCatalogBasisKey,
   discoveryCoverageParseOptions,
   encodeDiscoveryLaneCoverage,
 } from '../../src/projection/run/activation-proof.ts';
@@ -51,15 +51,17 @@ const stageMismatch = 'Discovery staged progress does not match the acknowledged
 const sealMismatch = 'Discovery seal does not match the run build';
 const outsideInterval = 'Discovery seal is outside its activation interval';
 const allocatorError = 'Slice did not allocate one projection version';
-const basis = {
+const nextBoundary = '2026-12-20T10:15:30.123456Z';
+const unboundedBasis = {
   incarnation: generationKey,
   inventoryEpoch: '0',
   locale: 'en',
-  publicProfile: '0',
   schemaVersion: '1',
   sourceEpoch: '0',
   tenantId,
 } as const;
+const basis = { ...unboundedBasis, nextBoundary } as const;
+const stageRefused = 'Discovery coverage does not match the sealed staged generation';
 const terminal = { basis, interval: { _tag: 'ROOT' }, position: { _tag: 'SUFFIX_EXHAUSTED' } } as const;
 const makeProfile = (language: string) =>
   Schema.decodeUnknownSync(
@@ -128,7 +130,7 @@ const fixture = (locale = 'en', language = 'en', positive = false, twoPages = fa
       GuestCoverageSealSchema,
       discoveryCoverageParseOptions,
     )({
-      catalogBasis: discoveryCatalogBasisKey(pageBasis),
+      catalogBasis: catalogSearchBasisStamp(pageBasis),
       classificationBasis: 'classifications-1',
       digest: `v1-${digest}`,
       policyEpoch: 'policy-1',
@@ -321,6 +323,12 @@ describe('discovery projection registration', () => {
       expect(yield* failureReason(changed.validateCoverage(input, context))).toBe(
         'Discovery Catalog basis is not current',
       );
+      const unbounded = registration({
+        readCatalogBasis: () => Effect.succeed(Option.some({ ...unboundedBasis, locale: pageBasis.locale })),
+      });
+      expect(yield* failureReason(unbounded.validateCoverage(input, context))).toBe(
+        'Discovery Catalog basis is not current',
+      );
       const unavailable = registration({
         readCatalogBasis: () =>
           Effect.fail(
@@ -333,6 +341,29 @@ describe('discovery projection registration', () => {
       expect(yield* failureReason(unavailable.validateCoverage(input, context))).toBe(
         'Discovery Catalog basis is unavailable',
       );
+    }),
+  );
+
+  it.effect('compares the seal catalogBasis with the Catalog stamp of the receipt basis, boundary included', () =>
+    Effect.gen(function* stampedBasis() {
+      const { coverage, input, registration, seal } = yield* fixture();
+      expect(seal.catalogBasis).toBe(`v1|${tenantId}|${generationKey}|0|0|${nextBoundary}|en`);
+      const validate = registration().validateCoverage;
+      expect(yield* validate(input, context)).toBeUndefined();
+      const otherBoundary = { ...basis, nextBoundary: '2026-12-20T10:15:30.123457Z' };
+      const refusedSeals = [catalogSearchBasisStamp(unboundedBasis), catalogSearchBasisStamp(otherBoundary)];
+      yield* Effect.forEach([...refusedSeals], (catalogBasis) =>
+        Effect.gen(function* refuseSeal() {
+          const candidate = { ...input, coverage: { ...coverage, seal: { ...coverage.seal, catalogBasis } } };
+          expect(yield* failureReason(validate(candidate, context))).toBe(stageRefused);
+        }),
+      );
+      const unboundedReceipt = { ...coverage.catalogReceipt, basis: unboundedBasis };
+      expect(
+        yield* failureReason(
+          validate({ ...input, coverage: { ...coverage, catalogReceipt: unboundedReceipt } }, context),
+        ),
+      ).toBe(stageRefused);
     }),
   );
 

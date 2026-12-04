@@ -71,7 +71,8 @@
         "root:scripts/integration/symmy-privacy-dispatch-native.test.mts",
         "./verticals/commerce-customer-context#31/56",
         "root:scripts/integration/auth-communications-privacy-blocked.test.mts",
-        "root:scripts/integration/access-approvals-canonical-owner.test.mts"
+        "root:scripts/integration/access-approvals-canonical-owner.test.mts",
+        "./verticals/commerce-search"
       ]
     },
     {

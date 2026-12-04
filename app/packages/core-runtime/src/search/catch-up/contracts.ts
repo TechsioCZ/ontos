@@ -1,8 +1,7 @@
-import { Context, Result, Schema } from 'effect';
+import { Context, Predicate, Result, Schema } from 'effect';
 import type { OutboxWorkerHandlerContext } from '../../outbox/definition.ts';
 import {
   CoreSearchApplyChangeSchema,
-  CoreSearchCheckpointSchema,
   CoreSearchGenerationCommandSchema,
   CoreSearchGenerationKeySchema,
   CoreSearchProjectionDocumentSchema,
@@ -36,10 +35,67 @@ const stagedDeleteRef = Schema.Struct({
   resourceId: CoreSearchResourceRefSchema.fields.resourceId.check(Schema.makeFilter(isCoreSearchPostgresText)),
 });
 
+/** A coverage proof as the owner hands it over, before it is known to be canonical JSON data. */
+type UnparsedCoverageProof = typeof Schema.Unknown.Type;
+
+const ARRAY_INDEX = /^(?:0|[1-9]\d*)$/u;
+
+/**
+ * `ancestors` holds the objects on the current path: a repeated ancestor is a cycle, a shared
+ * reference outside the path is not. An array member is an index below its length, and as many
+ * of them as the length, so the array is dense and carries no other own key than `length`.
+ */
+const isCanonicalJsonValue = (value: UnparsedCoverageProof, ancestors: Set<object>): boolean => {
+  if (Predicate.isNull(value) || Predicate.isString(value) || Predicate.isBoolean(value)) {
+    return true;
+  }
+  if (Predicate.isNumber(value)) {
+    return Number.isFinite(value) && !Object.is(value, -0);
+  }
+  if (!Predicate.isObjectKeyword(value) || ancestors.has(value)) {
+    return false;
+  }
+  const prototype: UnparsedCoverageProof = Reflect.getPrototypeOf(value);
+  const length = Array.isArray(value) && prototype === Array.prototype ? value.length : undefined;
+  if (length === undefined && prototype !== Object.prototype && prototype !== null) {
+    return false;
+  }
+  const members = Reflect.ownKeys(value).filter((key) => length === undefined || key !== 'length');
+  ancestors.add(value);
+  const canonical =
+    (length === undefined || members.length === length) &&
+    members.every((key) => {
+      if (!Predicate.isString(key) || (length !== undefined && !(ARRAY_INDEX.test(key) && Number(key) < length))) {
+        return false;
+      }
+      const descriptor = Reflect.getOwnPropertyDescriptor(value, key);
+      return (
+        descriptor?.enumerable === true && 'value' in descriptor && isCanonicalJsonValue(descriptor.value, ancestors)
+      );
+    });
+  ancestors.delete(value);
+  return canonical;
+};
+
+/**
+ * Canonical JSON data: null, booleans, strings, finite numbers other than negative zero, dense
+ * plain arrays and plain objects of those, without cycles. Deep equality and the stable JSON
+ * digest decide identically over exactly this domain.
+ */
+const isCoreSearchCanonicalJson = (value: UnparsedCoverageProof): boolean => isCanonicalJsonValue(value, new Set());
+
+/**
+ * The owner's coverage proof of a catch-up command. It travels through the outbox as JSON, so
+ * nothing but canonical JSON data is a legal proof. The decoded type stays opaque to Core.
+ */
+export const CoreSearchCatchUpCoverageSchema = Schema.Unknown.check(
+  Schema.makeFilter((value) => isCoreSearchCanonicalJson(value) || 'Coverage proof must be canonical JSON data'),
+);
+
 /** Coverage belongs to the registered owner. The revisions fence the pre-change state. */
 export const CoreSearchCoveredChangeSchema = Schema.Struct({
   ...CoreSearchApplyChangeSchema.fields,
-  coverage: CoreSearchCheckpointSchema.fields.coverage,
+  coverage: CoreSearchCatchUpCoverageSchema,
   expectedActiveRevision: catchUpRevision,
   expectedInvalidationRevision: catchUpRevision,
   mutation: Schema.Union([
@@ -90,6 +146,7 @@ export type CoreSearchStagingPatch = typeof CoreSearchStagingPatchSchema.Type;
 
 export const CoreSearchCoveredActivationSchema = Schema.Struct({
   ...CoreSearchGenerationCommandSchema.members[2].fields,
+  coverage: CoreSearchCatchUpCoverageSchema,
   coveredChangeKeys: Schema.Array(CoreSearchApplyChangeSchema.fields.changeKey).check(
     Schema.isMaxLength(CORE_SEARCH_MAX_COVERED_CHANGE_KEYS),
   ),
@@ -102,7 +159,8 @@ export type CoreSearchCoveredActivation = typeof CoreSearchCoveredActivationSche
 /**
  * Same worker authority as ordinary projection writes, with a separate activation entry point.
  * Implementations must decode every command with its corresponding exported schema and
- * `onExcessProperty: 'error'` before acting. Owner-specific coverage stays opaque to Core decoding.
+ * `onExcessProperty: 'error'` before acting. Owner-specific coverage stays opaque to Core decoding,
+ * which only requires it to be canonical JSON data.
  */
 export interface CoreSearchCatchUpStoreService {
   /** Require locked, exact patch coverage in addition to the ordinary activation checks. */

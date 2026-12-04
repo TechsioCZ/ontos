@@ -3,7 +3,11 @@ import {
   GuestCoverageBuildRequestSchema,
   GuestCoverageProductRefSchema,
 } from '@app/assortment-contracts/guest-discovery-coverage';
-import { CatalogSearchCursorSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
+import {
+  CatalogSearchBasisSchema,
+  CatalogSearchCursorSchema,
+  catalogSearchBasisStamp,
+} from '@app/catalog-selection-contracts/catalog-search-basis';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { DateTime, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
@@ -46,8 +50,21 @@ const c = '018f8b4e-35a2-7b51-8d56-91a4f37d6c03';
 const market = 'market-cz';
 const storefront = 'storefront-1';
 const locale = 'cs-CZ';
-const initialBasis = 'catalog-basis-7';
-const nextBasis = 'catalog-basis-8';
+const catalogStart = Schema.decodeUnknownSync(CatalogSearchBasisSchema)({
+  incarnation: id,
+  inventoryEpoch: '1',
+  locale,
+  schemaVersion: '1',
+  sourceEpoch: '7',
+  tenantId: scope.tenantId,
+});
+const catalogNext = Schema.decodeUnknownSync(CatalogSearchBasisSchema)({
+  ...catalogStart,
+  nextBoundary: '2026-09-22T12:00:00.000000Z',
+  sourceEpoch: '8',
+});
+const initialBasis = catalogSearchBasisStamp(catalogStart);
+const nextBasis = catalogSearchBasisStamp(catalogNext);
 const sliceKey = 'slice-basis-1';
 const validFrom = '2026-09-22T10:00:00.000Z';
 const validUntil = '2026-09-22T11:00:00.000Z';
@@ -125,15 +142,7 @@ const firstPage = page(0, { kind: 'root', terminal: false, throughProductId: a }
 const secondPage = page(1, { afterProductId: a, kind: 'after', terminal: true, throughProductId: b }, [product(b)]);
 const cursor = Schema.decodeUnknownSync(CatalogSearchCursorSchema)({
   afterProductId: a,
-  basis: {
-    incarnation: id,
-    inventoryEpoch: '1',
-    locale,
-    publicProfile: '1',
-    schemaVersion: '1',
-    sourceEpoch: '1',
-    tenantId: scope.tenantId,
-  },
+  basis: catalogStart,
 });
 const root = {
   catalogBasis: initialBasis,
