@@ -19,23 +19,23 @@ beforeAll(async () => {
     }
     return Response.json(
       {
-        markets: [
-          {
-            marketRef,
-            marketCode: "CZ",
-            supportedLocales: ["cs-CZ"],
-            sellingLegalEntityRef: { resourceId: legalEntityId },
-            lifecycle: "ACTIVE",
-            effectivePeriod,
-          },
-        ],
         associations: [
           {
-            marketRef,
-            storefrontRef: { appId: "akros-storefront" },
-            sellingLegalEntityRef: { resourceId: legalEntityId },
             channel: "B2C",
             effectivePeriod,
+            marketRef,
+            sellingLegalEntityRef: { resourceId: legalEntityId },
+            storefrontRef: { appId: "akros-storefront" },
+          },
+        ],
+        markets: [
+          {
+            effectivePeriod,
+            lifecycle: "ACTIVE",
+            marketCode: "CZ",
+            marketRef,
+            sellingLegalEntityRef: { resourceId: legalEntityId },
+            supportedLocales: ["cs-CZ"],
           },
         ],
       },
@@ -44,8 +44,8 @@ beforeAll(async () => {
           "x-ontos-gateway-context": JSON.stringify({
             apiBaseUrl: "/shell-super-app-api/commerce-market-catalog",
             compositionRevision: "a".repeat(64),
-            token: "credential-url-market-read",
             expiresAt: Date.now() + 60_000,
+            token: "credential-url-market-read",
           }),
         },
       },
@@ -65,14 +65,14 @@ afterAll(async () => {
   }
 });
 
-async function requestProxy(url: URL, init?: RequestInit) {
+const requestProxy = async (url: URL, init?: RequestInit) => {
   const context = nextRequest(url.href, init);
   try {
     return await context.run(() => proxy(context.request));
   } finally {
     await context.close();
   }
-}
+};
 
 describe("credential query guard", () => {
   it.each(["password", "newPassword", "Password", "api_key", "client_secret", "access_token"])(
@@ -102,8 +102,16 @@ describe("credential query guard", () => {
     );
   });
   it("preserves legitimate verification tokens and normal navigation", async () => {
-    for (const path of ["/cs/overeni-emailu?token=one-use", "/cs/prihlaseni?returnTo=%2Fkosik"]) {
-      const response = await requestProxy(new URL(path, "https://store.test"));
+    const verificationPath = "/cs/overeni-emailu?token=one-use";
+    const navigationPath = "/cs/prihlaseni?returnTo=%2Fkosik";
+    const verificationResponse = await requestProxy(
+      new URL(verificationPath, "https://store.test"),
+    );
+    const navigationResponse = await requestProxy(new URL(navigationPath, "https://store.test"));
+    for (const { path, response } of [
+      { path: verificationPath, response: verificationResponse },
+      { path: navigationPath, response: navigationResponse },
+    ]) {
       expect(response.status).toBe(200);
       expect(response.headers.get("x-middleware-rewrite")).toBe(
         new URL(path.slice(3), "https://store.test").href,
@@ -113,14 +121,17 @@ describe("credential query guard", () => {
     // Both navigations resolve their market from one directory read the process shares for 60 s (400f19cd47); the
     // read carries the storefront key and its own correlation, never a shopper's credential.
     expect(network.requests).toHaveLength(1);
-    for (const read of network.requests) {
+    const reads = await Promise.all(
+      network.requests.map(async (read) => ({ body: await read.json(), read })),
+    );
+    for (const { body, read } of reads) {
       expect(read.headers.get("x-api-key")).toBe("credential-url-test-key");
       expect(read.headers.get("x-correlation-id")).toEqual(expect.any(String));
-      expect(await read.json()).toEqual({
+      expect(body).toEqual({
         audience: "commerce-market-catalog",
         legalEntityId,
-        readName: "current-market-catalog",
         query: { at: expect.any(String) },
+        readName: "current-market-catalog",
       });
     }
     expect(new Set(network.requests.map((read) => read.headers.get("x-correlation-id"))).size).toBe(

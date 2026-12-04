@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { proxy as marketProxy } from "@/proxy";
 import { serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
 
@@ -8,31 +9,31 @@ const legalEntityId = "71000000-0000-4000-8000-000000000024";
 const appId = "akros-storefront";
 const effectivePeriod = { startsAt: "2000-01-01T00:00:00.000Z" };
 const markets = [
-  { locale: "cs", lifecycle: "ACTIVE" },
-  { locale: "sk", lifecycle: "ACTIVE" },
-  { locale: "en", lifecycle: "ACTIVE" },
-  { locale: "pl", lifecycle: "SUSPENDED" },
-].map(({ locale, lifecycle }, index) => ({
+  { lifecycle: "ACTIVE", locale: "cs" },
+  { lifecycle: "ACTIVE", locale: "sk" },
+  { lifecycle: "ACTIVE", locale: "en" },
+  { lifecycle: "SUSPENDED", locale: "pl" },
+].map(({ lifecycle, locale }, index) => ({
+  effectivePeriod,
+  lifecycle,
+  marketCode: locale.toUpperCase(),
   marketRef: { resourceId: `72000000-0000-4000-8000-00000000000${index}` },
   sellingLegalEntityRef: { resourceId: legalEntityId },
-  marketCode: locale.toUpperCase(),
   supportedLocales: [locale],
-  lifecycle,
-  effectivePeriod,
 }));
 const catalog = {
-  markets,
   associations: markets.map(({ marketRef, sellingLegalEntityRef }) => ({
+    channel: "B2C",
+    effectivePeriod,
     marketRef,
     sellingLegalEntityRef,
     storefrontRef: { appId, tenantId: "market-proxy-test" },
-    channel: "B2C",
-    effectivePeriod,
   })),
+  markets,
 };
 
 let network: Awaited<ReturnType<typeof serveHttp>>;
-let proxy: typeof import("@/proxy").proxy;
+let proxy: typeof marketProxy;
 let ownerUnavailable = false;
 const run = async (path: string, headers: Record<string, string> = {}) => {
   const context = nextRequest(new URL(path, origin).href, { headers });
@@ -46,6 +47,23 @@ const run = async (path: string, headers: Record<string, string> = {}) => {
 const rewrite = (response: Response) => response.headers.get("x-middleware-rewrite");
 const forwarded = (response: Response, header: string) =>
   response.headers.get(`x-middleware-request-${header}`);
+const expectOwnerRequests = async () => {
+  await network.idle();
+  const requests = await Promise.all(
+    network.requests.map(async (request) => ({ body: await request.json(), request })),
+  );
+  for (const { body, request } of requests) {
+    expect(request.method).toBe("POST");
+    expect(new URL(request.url).pathname).toBe("/shell-super-app-api/auth/api-key/gateway-read");
+    expect(request.headers.get("x-api-key")).toBe("market-proxy-test-key");
+    expect(body).toEqual({
+      audience: "commerce-market-catalog",
+      legalEntityId,
+      query: { at: expect.any(String) },
+      readName: "current-market-catalog",
+    });
+  }
+};
 
 beforeEach(async () => {
   // Each proxy invocation has its own owner operation, separate from a later render.
@@ -61,8 +79,8 @@ beforeEach(async () => {
             "x-ontos-gateway-context": JSON.stringify({
               apiBaseUrl: "/shell-super-app-api/module-api/commerce-market-catalog",
               compositionRevision: "a".repeat(64),
-              token: "market-proxy-read",
               expiresAt: Math.floor(Date.now() / 1000) + 300,
+              token: "market-proxy-read",
             }),
           },
         }),
@@ -76,20 +94,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
   try {
-    await network.idle();
-    for (const request of network.requests) {
-      expect(request.method).toBe("POST");
-      expect(new URL(request.url).pathname).toBe("/shell-super-app-api/auth/api-key/gateway-read");
-      expect(request.headers.get("x-api-key")).toBe("market-proxy-test-key");
-      expect(await request.json()).toEqual({
-        audience: "commerce-market-catalog",
-        legalEntityId,
-        readName: "current-market-catalog",
-        query: { at: expect.any(String) },
-      });
-    }
-  } finally {
     await network.close();
+  } finally {
     vi.unstubAllEnvs();
   }
 });
@@ -106,6 +112,7 @@ describe("market routing proxy", () => {
     } finally {
       await context.close();
     }
+    await expectOwnerRequests();
   });
   it.each([
     ["/", "/cs"],
@@ -119,6 +126,7 @@ describe("market routing proxy", () => {
     expect(response.status).toBe(308);
     expect(response.headers.get("location")).toBe(`${origin}${target}`);
     expect(network.requests).toHaveLength(0);
+    await expectOwnerRequests();
   });
 
   it.each([
@@ -133,6 +141,7 @@ describe("market routing proxy", () => {
     expect(response.headers.get("x-middleware-next")).toBe("1");
     expect(rewrite(response)).toBeNull();
     expect(network.requests).toHaveLength(0);
+    await expectOwnerRequests();
   });
 
   it.each([
@@ -149,6 +158,7 @@ describe("market routing proxy", () => {
       expect(rewrite(response)).toBe(`${origin}${target}`);
       expect(forwarded(response, "x-akros-market-locale")).toBe(locale);
       expect(forwarded(response, "x-akros-store-path")).toBe(store);
+      await expectOwnerRequests();
     },
   );
 
@@ -156,6 +166,7 @@ describe("market routing proxy", () => {
     const response = await run("/sk/kosik", { "x-akros-market-locale": "cs" });
     expect(network.requests).toHaveLength(1);
     expect(forwarded(response, "x-akros-market-locale")).toBe("sk");
+    await expectOwnerRequests();
   });
 
   it.each(["localhost:3070", "127.0.0.1:3070"])(
@@ -171,6 +182,7 @@ describe("market routing proxy", () => {
       } finally {
         await context.close();
       }
+      await expectOwnerRequests();
     },
   );
 
@@ -183,6 +195,7 @@ describe("market routing proxy", () => {
     expect(forwarded(inactive, "x-akros-market-locale")).toBe("pl");
     // The market directory is shared across requests.
     expect(network.requests).toHaveLength(1);
+    await expectOwnerRequests();
   });
 
   it("leaves an OntOS outage to the page render instead of reporting an unknown market", async () => {
@@ -191,5 +204,6 @@ describe("market routing proxy", () => {
     expect(rewrite(response)).toBe(`${origin}/kosik`);
     expect(network.requests).toHaveLength(1);
     expect(forwarded(response, "x-akros-market-locale")).toBe("sk");
+    await expectOwnerRequests();
   });
 });
