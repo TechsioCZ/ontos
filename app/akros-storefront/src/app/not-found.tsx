@@ -3,22 +3,25 @@
 import StoreLink from "@/components/store-link";
 import { useRouter } from "next/navigation";
 import { useDictionary, useStoreHref } from "@/ontos/market-context";
-import type { FormEvent } from "react";
+import { Schema } from "effect";
+import type { SubmitEvent } from "react";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import { SearchForm } from "@techsio/ui-kit/molecules/search-form";
 
 import { StorefrontWideShell } from "@/components/storefront-shell";
 import { startNavigationProgress } from "@/components/navigation-start";
 
-export default function NotFoundPage() {
+const isSearchQuery = Schema.is(Schema.String);
+
+const NotFoundPage = () => {
   const router = useRouter();
   const storeHref = useStoreHref();
-  const { errorPages: copy, actions } = useDictionary();
+  const { actions, errorPages: copy } = useDictionary();
 
-  const handleSearch = (event: FormEvent<HTMLFormElement>) => {
+  const handleSearch = (event: SubmitEvent<HTMLFormElement>) => {
     const query = new FormData(event.currentTarget).get("q");
 
-    if (typeof query === "string" && query.trim()) {
+    if (isSearchQuery(query) && query.trim()) {
       const target = storeHref(`/vyhledavani?q=${encodeURIComponent(query.trim())}`);
       startNavigationProgress(target);
       router.push(target);
@@ -27,8 +30,8 @@ export default function NotFoundPage() {
 
   return (
     <StorefrontWideShell fullBleed>
-      <section className="sf-not-found" aria-labelledby="not-found-title">
-        <div className="sf-not-found__code" aria-hidden="true">
+      <section aria-labelledby="not-found-title" className="sf-not-found">
+        <div aria-hidden="true" className="sf-not-found__code">
           <span>4</span>
           <span className="sf-not-found__product">
             <span className="inline-block -rotate-[45deg] leading-none">🔩</span>
@@ -57,38 +60,40 @@ export default function NotFoundPage() {
           <strong>{copy.categoriesIntro}</strong>
           <div>
             <LinkButton
+              appearance="outline"
               as={StoreLink}
               href="/kategorie/srouby"
-              size="sm"
-              appearance="outline"
               severity="primary"
+              size="sm"
             >
               {copy.screws}
             </LinkButton>
             <LinkButton
+              appearance="outline"
               as={StoreLink}
               href="/kategorie/matice"
-              size="sm"
-              appearance="outline"
               severity="primary"
+              size="sm"
             >
               {copy.nuts}
             </LinkButton>
             <LinkButton
+              appearance="outline"
               as={StoreLink}
               href="/zavitove-tyce"
-              size="sm"
-              appearance="outline"
               severity="primary"
+              size="sm"
             >
               {copy.threadedRods}
             </LinkButton>
           </div>
         </div>
-        <LinkButton as={StoreLink} href="/" size="md" appearance="solid" severity="primary">
+        <LinkButton appearance="solid" as={StoreLink} href="/" severity="primary" size="md">
           {copy.backHome}
         </LinkButton>
       </section>
     </StorefrontWideShell>
   );
-}
+};
+
+export default NotFoundPage;

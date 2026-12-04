@@ -5,16 +5,17 @@ import { OrderEmailStatus } from "./order-email-status";
 import { useDictionary } from "@/ontos/market-context";
 import type { CustomerOrder } from "@/ontos/order-model";
 
-export function OrderConfirmation({ order }: { order: CustomerOrder }) {
+export const OrderConfirmation = ({ order }: { order: CustomerOrder }) => {
   const copy = useDictionary().checkout.placed;
+  const email = order.contact?.email;
   return (
-    <section data-sf-checkout className="mx-auto grid max-w-5xl gap-8 py-8">
+    <section className="mx-auto grid max-w-5xl gap-8 py-8" data-sf-checkout>
       <header>
         <h1 className="text-lg font-bold">{copy.saved(order.number)}</h1>
         <p className="mt-4">{copy.accountText}</p>
       </header>
-      {order.contact?.email && (
-        <OrderEmailStatus email={order.contact.email} orderNumber={order.number} />
+      {email !== undefined && email !== "" && (
+        <OrderEmailStatus email={email} orderNumber={order.number} />
       )}
       <AccountOrderDetail order={order} repeatable={false} />
       <StoreLink className="underline" href="/historie-objednavek">
@@ -22,4 +23,4 @@ export function OrderConfirmation({ order }: { order: CustomerOrder }) {
       </StoreLink>
     </section>
   );
-}
+};

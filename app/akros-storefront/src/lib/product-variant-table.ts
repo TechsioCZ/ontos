@@ -5,12 +5,15 @@ import type { VariantRangeFilter } from "@/lib/product-variant-filters";
 export const VARIANT_PAGE_SIZE = 20;
 
 export const formatVariantLabel = (variant: Pick<CatalogPurchaseVariant, "label">) => {
-  const dimension = variant.label.match(/\bM\s*(\d+(?:[.,]\d+)?)\s*[x×]\s*(\d+(?:[.,]\d+)?)/i);
+  const dimension =
+    /\b[Mm]\s*(?<diameter>\d+(?:[.,]\d+)?)\s*[xX×]\s*(?<length>\d+(?:[.,]\d+)?)/u.exec(
+      variant.label,
+    )?.groups;
   if (!dimension) {
     return variant.label;
   }
 
-  return `M ${dimension[1]} × ${dimension[2]}`;
+  return `M ${dimension.diameter} × ${dimension.length}`;
 };
 
 const variantCollator = new Intl.Collator("cs-CZ", {
@@ -32,14 +35,14 @@ export type VariantFilterBounds = Omit<VariantRangeFilter, "values"> & { stops: 
 
 export const toFilterBounds = ({ values, ...filter }: VariantRangeFilter): VariantFilterBounds => ({
   ...filter,
-  stops: [...new Set(values.values())].sort((left, right) => left - right),
+  stops: [...new Set(values.values())].toSorted((left, right) => left - right),
 });
 
 /** The server's first page of a long variant table; the rest loads on demand. */
 export interface VariantTablePage {
-  /** Every variant of the product. */
-  total: number;
+  filters: VariantFilterBounds[];
   /** Variants matching the `?variant=` search (equal to `total` without one). */
   matching: number;
-  filters: VariantFilterBounds[];
+  /** Every variant of the product. */
+  total: number;
 }
