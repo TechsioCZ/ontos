@@ -731,6 +731,22 @@ describe('standing source processing authorization', () => {
       expect(currentProcessingIntervention(rows, 'RESTRICTION', active.scope, at).status).toBe('ACTIVE');
       expect(currentProcessingIntervention(rows, 'RESTRICTION', active.scope, later).status).toBe('RESOLVED');
     });
+    // A timestamp outside the UTC `Z` form is not an instant this owner can order: it conflicts, it never releases.
+    it('never lets an uninterpretable timestamp release a restriction', () => {
+      const active = restrictionFor(fixture.authorization, assertedId);
+      const restriction = { ...active, currentness: { ...currentness, observedAt: '2026-11-07T10:00:00Z' } };
+      for (const observedAt of ['2026-11-07T11:00:00', '2026-11-07T11:00:00+00:00', '2026-11-07T11:60:00Z']) {
+        const release = { ...active, currentness: { ...currentness, observedAt }, status: 'RESOLVED' as const };
+        for (const rows of [
+          [restriction, release],
+          [release, restriction],
+        ]) {
+          expect(
+            currentProcessingIntervention(rows, 'RESTRICTION', active.scope, '2026-11-07T12:00:00Z'),
+          ).toMatchObject({ currentness: { authoritative: false, revision: 'conflict' }, status: 'ACTIVE' });
+        }
+      }
+    });
     it.effect('never clears a predecessor restriction with an expired resolution', () =>
       Effect.gen(function* expiredResolution() {
         const history = [fixture.ended, renewed.authorization];

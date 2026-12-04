@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 
 /**
- * Audit A6/B4 (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`) asks for Effect.fn
+ * Audit A6/B4 (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98) asks for Effect.fn
  * on service operations and handlers. Named Effect.fn standardizes spans and definition/call-site
  * tracing; it does not automatically annotate argument values or prove a plain gen lacks tracing.
  *

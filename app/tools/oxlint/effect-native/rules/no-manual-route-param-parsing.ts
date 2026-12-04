@@ -2,7 +2,7 @@
  * Audit findings: **A9** — "Preserve typed Effects through the frontend" (target: "Schema-driven
  * route/search parameters through `Schema.standardSchemaV1`" and "Form codecs derived from payload
  * Schemas") and **A2** — "Make Schema the sole authority for contracts and domain models"
- * (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`). A9 lists "repeated manual route/form parsing"
+ * (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98). A9 lists "repeated manual route/form parsing"
  * as part of the ~40-seam frontend cluster; A2 requires route/search/form models to be derived from a
  * Schema rather than re-parsed and re-validated by hand at every route module.
  *

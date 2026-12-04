@@ -1,7 +1,7 @@
 /**
  * effect-native/no-throw-in-effect-callback
  *
- * Audit findings enforced (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`):
+ * Audit findings enforced (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98):
  *
  *   - **S1** "Eliminate the Effect–Promise–Effect transaction sandwich" — the Action and Read
  *     runtimes leave Effect to enter a Drizzle Promise transaction and then signal rollback by

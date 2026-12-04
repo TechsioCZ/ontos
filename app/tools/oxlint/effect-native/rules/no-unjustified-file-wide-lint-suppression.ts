@@ -1,6 +1,6 @@
 /**
  * Audit finding: **A8** — "Fix the generators before generating more code"
- * (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`). A8's Effect v4 target ends with an explicit
+ * (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98). A8's Effect v4 target ends with an explicit
  * instruction: "Bring `scripts/` and `tools/oxlint` under explicit TypeScript and anti-slop gates.
  * **Govern file-wide Effect diagnostic suppressions with narrow justifications and expiry/removal
  * criteria.**"

@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 
 /**
- * Audit A6 (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`) calls for one outer
+ * Audit A6 (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98) calls for one outer
  * instrumentation seam and ambient identity annotations, replacing copied per-handler records.
  *
  * Detects configured identity keys in flat literal annotation records, key/value overloads and

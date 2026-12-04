@@ -1,7 +1,7 @@
 /**
  * effect-native/no-manual-error-handling-in-scaffold-templates
  *
- * Audit findings enforced (docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md):
+ * Audit findings enforced (docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md at 36aaa83c98):
  *   - **A8** "Fix the generators before generating more code" — "Generators currently emit
  *     Promise-first browser code, repeated route argument types, per-call clients, **manual error
  *     switches**, and—in one stale template—manual JWK parsing that production Contacts had already
@@ -207,7 +207,7 @@ export const rule = defineRule({
         '`instanceof SomeError` narrowing or `.catch` classifiers. Generated code must ' +
         'discriminate failures with `Effect.catchTag`/`catchTags` or an exhaustive `Match` over the ' +
         'contract-owned `Schema.TaggedError` vocabulary. Lexical generated-text analysis only: dynamic fragments, error types and binding identities cannot be proven.',
-      url: 'docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#a8-fix-the-generators-before-generating-more-code',
+      url: 'https://github.com/TechsioCZ/ontos/blob/36aaa83c981b78b6fcbfbb8897e4e602e636a2a8/app/docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#a8-fix-the-generators-before-generating-more-code',
     },
     messages: {
       tagSwitch:

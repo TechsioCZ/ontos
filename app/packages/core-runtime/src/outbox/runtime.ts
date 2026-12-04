@@ -25,6 +25,7 @@ import {
 import type { PersistenceFailure } from '../database/persistence-failure.ts';
 import type { OutboxClaimLostError } from './errors.ts';
 import { OutboxRepository } from './repository.ts';
+import { withRedactedSpanExits } from './span-exit-redaction.ts';
 import type { ApplicationCompositionAuthorityError } from '../modules/application-composition-authority.ts';
 import type { OutboxClaim, OutboxRepositoryService as OutboxRepositoryPort } from './repository.ts';
 
@@ -462,13 +463,18 @@ const runCycleWithRepository = Effect.fn('makeOutboxRuntime.runCycle')(function*
 });
 
 export const makeOutboxRuntime = (repository: OutboxRepositoryPort): OutboxRuntimeService => {
+  // The redacting tracer surrounds the outermost span, so every span of the operation, children included, uses it.
   const matchMessages: OutboxRuntimeService['matchMessages'] = (input) =>
-    matchMessagesWithRepository(repository, input).pipe(Effect.withSpan('OutboxMatcher.matchMessages'));
+    matchMessagesWithRepository(repository, input).pipe(
+      Effect.withSpan('OutboxMatcher.matchMessages'),
+      withRedactedSpanExits,
+    );
   const runCycle: OutboxRuntimeService['runCycle'] = (input) =>
     withoutModuleOperationExecution(runCycleWithRepository(repository, input)).pipe(
       Effect.withSpan('OutboxWorker.runCycle', {
         attributes: { claimOwner: input.claimOwner },
       }),
+      withRedactedSpanExits,
     );
 
   return Object.freeze({ matchMessages, runCycle });

@@ -28,6 +28,7 @@ const FALLOW_HEALTH = 'fallow-health';
 const CONFIG_DIRECTORY = 'quality-audit';
 const REPORT_DIRECTORY = 'reports';
 const SUMMARY_FILE = 'summary.json';
+const SUMMARY_REPORT = 'summary.md';
 const GITIGNORE_FILE = '.gitignore';
 const KNIP_CONFIG = 'quality-audit/knip.json';
 const PACKAGE_JSON = 'package.json';
@@ -409,6 +410,11 @@ it.live(
         `${name} must report injected debt`,
       ).toBe(true);
     }
+    const reading = readFileSync(path.join(output, SUMMARY_REPORT), 'utf-8');
+    expect(reading).toContain('These counts overlap and have different units; do not add them into an error total.');
+    expect(reading).toContain(
+      'Unused exports describe an unused public binding; they do not establish that the implementation body is unused.',
+    );
     writeFileSync(path.join(root, 'quality-audit/jscpd.json'), '{invalid unrelated config');
     yield* runFixture(root, output, 'knip');
     const lastGood = yield* summary(output);
@@ -421,7 +427,7 @@ it.live(
     expect(second.results[0]?.status).toBe('error');
     expect(readdirSync(path.join(root, '.codex'))).toEqual([CALLER_OWNED_FILE]);
     expect(readFileSync(path.join(root, '.codex/caller-owned.txt'), 'utf-8')).toBe('keep');
-    expect(readFileSync(path.join(output, 'summary.md'), 'utf-8')).toMatch(/Malformed .*configs\/knip\.json/u);
+    expect(readFileSync(path.join(output, SUMMARY_REPORT), 'utf-8')).toMatch(/Malformed .*configs\/knip\.json/u);
     expect(readFileSync(path.join(lastGood.runDirectory, 'knip/report.ndjson'), 'utf-8').length > 0).toBe(true);
   }),
 );
@@ -580,7 +586,7 @@ it.live(
     expect(sourceOutputError.message).toMatch(/analysis failed/u);
     const report = yield* summary(output);
     expect(report.results[0]?.name).toBe('setup');
-    expect(readFileSync(path.join(output, 'summary.md'), 'utf-8')).toMatch(
+    expect(readFileSync(path.join(output, SUMMARY_REPORT), 'utf-8')).toMatch(
       /output directory outside configured source roots/u,
     );
     expect(readdirSync(report.runDirectory)).toEqual([]);

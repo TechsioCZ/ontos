@@ -145,7 +145,7 @@ export const rule = defineRule({
     docs: {
       description:
         'Audit B4/A1: detect dependency-shaped parameters and nested option bags using lexical Effect/Layer identity and bounded local type expansion. Unknown application type suffixes are a heuristic, not proof of runtime provisioning. Root ManagedRuntime inputs and pure local Resolver data are excluded.',
-      url: 'docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#b4-make-context-services-and-effectfn-the-default-dependency-vocabulary',
+      url: 'https://github.com/TechsioCZ/ontos/blob/36aaa83c981b78b6fcbfbb8897e4e602e636a2a8/app/docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#b4-make-context-services-and-effectfn-the-default-dependency-vocabulary',
     },
     messages: {
       dependencyParameter:

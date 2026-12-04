@@ -4,7 +4,7 @@
  * outcomes, persistence absence, closed status vocabularies, …") and **A2** — "Make Schema the sole
  * authority for contracts and domain models" ("Derive types from the Schema rather than annotating
  * the Schema with a prior interface"), both in
- * `docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`.
+ * `docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98.
  *
  * `export type ActionAuditProfile = 'minimal' | 'sensitive' | 'standard'`
  * (`packages/core-runtime/src/actions/definition.ts:21`) is a *second* authority for a vocabulary

@@ -2,10 +2,11 @@ import { describe, expect, it } from 'effect-rstest';
 
 import {
   ROUTE_ENROLLMENT_RECORD_CHECKS,
+  isPrintedConstraint,
   normalizeConstraintDefinition,
 } from '../../scripts/route-enrollment-record-checks.mts';
 
-const [[, changeCheck], [, textCheck]] = ROUTE_ENROLLMENT_RECORD_CHECKS;
+const [[, changeCheck], [, textCheck, restoredTextCheck]] = ROUTE_ENROLLMENT_RECORD_CHECKS;
 
 describe('route enrollment record check definitions', () => {
   it('match themselves as PostgreSQL prints them', () => {
@@ -32,5 +33,18 @@ describe('route enrollment record check definitions', () => {
     );
     expect(ungrouped).not.toBe(changeCheck);
     expect(normalizeConstraintDefinition(ungrouped)).not.toBe(normalizeConstraintDefinition(changeCheck));
+  });
+
+  // pg_dump prints the analysed expression and pg_restore re-parses it: only the leading BETWEEN group is folded.
+  it('accept the text check as a restored database prints it, and no other regrouping', () => {
+    expect(restoredTextCheck).not.toBe(textCheck);
+    expect(isPrintedConstraint(restoredTextCheck, [textCheck, restoredTextCheck])).toBe(true);
+    expect(isPrintedConstraint(textCheck, [textCheck, restoredTextCheck])).toBe(true);
+    const everyGroupFolded = restoredTextCheck.replace(
+      ' AND ((char_length(reason) >= 1) AND (char_length(reason) <= 500))',
+      ' AND (char_length(reason) >= 1) AND (char_length(reason) <= 500)',
+    );
+    expect(everyGroupFolded).not.toBe(restoredTextCheck);
+    expect(isPrintedConstraint(everyGroupFolded, [textCheck, restoredTextCheck])).toBe(false);
   });
 });

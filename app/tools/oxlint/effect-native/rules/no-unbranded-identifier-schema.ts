@@ -1,6 +1,6 @@
 /**
  * Audit finding: **A2** — "Make Schema the sole authority for contracts and domain models"
- * (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`). A2 measures **zero branded identifiers** and
+ * (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98). A2 measures **zero branded identifiers** and
  * asks explicitly to "Introduce `Schema.brand` for tenant, principal, legal-entity, module, action,
  * customer, contact, deployment, IČO, and idempotency identifiers". Today every identifier is a bare
  * `Schema.String` (sometimes `.check(Schema.isUUID())`), so a `tenantId` is structurally assignable to

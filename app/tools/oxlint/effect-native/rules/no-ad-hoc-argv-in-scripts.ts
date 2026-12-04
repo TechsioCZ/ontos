@@ -130,7 +130,7 @@ export const rule = defineRule({
         'instead of parsing process.argv by hand. Every member access, index and destructuring of argv under ' +
         'scripts/** is reported — except the argv[0]/argv[1] entry guard — as are node:util parseArgs and ' +
         'third-party argument parsers. Static lexical provenance includes immutable aliases and literal computed keys; opaque call arguments remain permitted as CLI forwarding seams, not proven CLI identities. Copies and slices are syntactic migration candidates, not proof of parsing.',
-      url: 'docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#b3-convert-consequential-operational-scripts-into-effect-programs',
+      url: 'https://github.com/TechsioCZ/ontos/blob/36aaa83c981b78b6fcbfbb8897e4e602e636a2a8/app/docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#b3-convert-consequential-operational-scripts-into-effect-programs',
     },
     messages: {
       argvIndexAccess:

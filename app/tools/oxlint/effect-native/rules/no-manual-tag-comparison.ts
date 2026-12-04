@@ -5,7 +5,7 @@
  * Details" ("Roughly 113 manual `_tag` comparisons", "`_tag ===` inside `Effect.catch` and
  * `mapError`", "Use `Effect.catchTag`, `Effect.catchTags`, and exhaustive `Match`"), **C2** —
  * "Replace raw Option, Exit, and `_tag` inspection", and **B5** — "Adopt Effect's ADTs and temporal
- * model consistently" (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`).
+ * model consistently" (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98).
  *
  * The repository discriminates failures and outcomes by hand: if-ladders and nested ternaries in
  * every Contacts and Shell route (`apps/shell-super-app/api/index.ts`,

@@ -1,7 +1,7 @@
 /**
  * effect-native/no-native-error-construction
  *
- * Audit findings enforced (docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md):
+ * Audit findings enforced (docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md at 36aaa83c98):
  *
  *   - **A4** "Rebuild the error system around typed channels and contract-owned Problem Details" —
  *     the audit records "roughly 113 manual `_tag` comparisons, numerous blanket `mapError`
@@ -221,7 +221,7 @@ export const rule = defineRule({
     docs: {
       description:
         'Audit A4/A5: native `Error`/`TypeError`/… construction, `extends Error` hierarchies, `instanceof Error` narrowing and `Error.captureStackTrace` build untyped, unserialisable failures that escape the Effect error channel into the defect channel. Model expected failures as `Schema.TaggedError` + `Effect.fail`, invariants as typed defects via `Effect.die`/`Cause.die`, and decode manifests, topology documents and configuration through `Schema` instead of throwing. Runtime globals and immutable local aliases are resolved syntactically; dynamic construction and cross-module aliases remain unknown.',
-      url: 'docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#a4-rebuild-the-error-system-around-typed-channels-and-contract-owned-problem-details',
+      url: 'https://github.com/TechsioCZ/ontos/blob/36aaa83c981b78b6fcbfbb8897e4e602e636a2a8/app/docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#a4-rebuild-the-error-system-around-typed-channels-and-contract-owned-problem-details',
     },
     messages: {
       nativeErrorConstruction:

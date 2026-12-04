@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 
 /**
- * Audit A6 (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`) asks for Logger,
+ * Audit A6 (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98) asks for Logger,
  * Tracer/OpenTelemetry and minimum-level Layers at runtime roots.
  *
  * Recognizes runtime-construction member references, module-level Effect.run* references (including

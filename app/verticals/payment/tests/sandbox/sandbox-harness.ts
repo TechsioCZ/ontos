@@ -69,8 +69,8 @@ import {
 
 /**
  * Opt-in provider sandbox conformance (#1159 evidence level 4, plan §6). Run from `app/` with
- * `pnpm --filter @app/payment test:sandbox`; `tests/sandbox/README.md` lists the scenarios and the hosted-page
- * instruments a browser agent can complete.
+ * `pnpm --filter @app/payment test:sandbox`; `tests/sandbox/README.md` lists the hosted-page instruments a
+ * browser agent can complete.
  *
  * Every suite reads only its own `ONTOS_C17_SANDBOX_*` variables through `Config` (never `process.env`):
  * - GoPay: `ONTOS_C17_SANDBOX_GOPAY_CLIENT_ID`, `ONTOS_C17_SANDBOX_GOPAY_CLIENT_SECRET`,

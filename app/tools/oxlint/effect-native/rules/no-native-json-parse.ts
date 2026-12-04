@@ -1,7 +1,7 @@
 /**
  * effect-native/no-native-json-parse
  *
- * Audit findings enforced (docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md):
+ * Audit findings enforced (docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md at 36aaa83c98):
  *   - A3 "Replace ambient configuration with Config, ConfigProvider, and Redacted" —
  *     "Configuration currently combines `process.env`, per-module dotenv loading, `trim`, `new URL`,
  *     number/range checks, `JSON.parse`, synchronous Schema decoding, and throws"; the stated target
@@ -140,7 +140,7 @@ export const rule = defineRule({
     docs: {
       description:
         'Audit A3/A7/C1: `JSON.parse` yields untyped data plus an out-of-band SyntaxError, so configuration, topology documents and API-key metadata are parsed here and validated (if ever) somewhere else. Decode JSON text through `Schema.fromJsonString`, which composes parse and decode into one typed failure. Static global references only; direct in-memory JSON round-trip copies are excluded, without claiming they are safe.',
-      url: 'docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#a7-give-topology-composition-and-authorization-evidence-shared-schemas',
+      url: 'https://github.com/TechsioCZ/ontos/blob/36aaa83c981b78b6fcbfbb8897e4e602e636a2a8/app/docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#a7-give-topology-composition-and-authorization-evidence-shared-schemas',
     },
     messages: {
       nativeJsonParse:

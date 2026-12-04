@@ -11,6 +11,16 @@ const SubjectResourceIdSchema = decodedStringBrand(nonEmptyString, 'SubjectResou
 
 export type DomainEventContractMap = Readonly<Record<string, Schema.ConstraintDecoder<unknown>>>;
 
+/**
+ * Which Data Access evidence an Action's `recordDataAccess` accepts; the scaffolds emit
+ * `metadata_only`. Every mode requires the handler's `queryHash` and `resultCount`, and a target
+ * only as all three parts or none. `metadata_only` rejects a result fingerprint and a payload.
+ * `hash_only` rejects a payload and accepts an optional handler-supplied `resultFingerprintHash`,
+ * which Core stores with the policy's `resultFingerprintSchema` without checking it against the
+ * result. `redacted_payload` requires a handler-supplied payload, rejects a fingerprint, and stores
+ * the payload labelled with the policy's `redactionProfile`; Core does not apply that profile, so the
+ * payload lands in Core evidence as the handler gave it.
+ */
 export type ActionAccessEvidencePolicy =
   | {
       readonly captureMode: 'hash_only';

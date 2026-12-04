@@ -1,7 +1,7 @@
 /**
  * effect-native/no-async-script-program
  *
- * Audit findings enforced (docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md):
+ * Audit findings enforced (docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md at 36aaa83c98):
  *   - B3 "Convert consequential operational scripts into Effect programs" —
  *     "Approximately 79 of 103 scripts are primarily async/await; hundreds of manual throws and
  *     several independent argv parsers remain. Use scoped resources, shared Layers, typed errors,
@@ -260,7 +260,7 @@ export const rule = defineRule({
     docs: {
       description:
         'Audit B3/A8: operational scripts must be Effect programs. Every async function in scripts/** is reported unless it is the driver-edge Promise seam of Effect.tryPromise/promise/callback, and module-level await/await using outside a lexically identified Effect.run* or ManagedRuntime adapter is reported. Immutable local aliases and Promise tails are supported; opaque imported runtimes and framework callback contracts require explicit path configuration.',
-      url: 'docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#b3-convert-consequential-operational-scripts-into-effect-programs',
+      url: 'https://github.com/TechsioCZ/ontos/blob/36aaa83c981b78b6fcbfbb8897e4e602e636a2a8/app/docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#b3-convert-consequential-operational-scripts-into-effect-programs',
     },
     messages: {
       asyncFunction:

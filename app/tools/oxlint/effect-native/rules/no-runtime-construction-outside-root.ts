@@ -1,6 +1,6 @@
 /**
  * Audit finding: **A1** — "Establish one process-level Layer and ManagedRuntime composition model"
- * (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`). A1 records "four runtime roots, 15+ manually
+ * (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98). A1 records "four runtime roots, 15+ manually
  * wired layers, ... duplicated persistence providers, multiple pools" and prescribes: "Create one
  * `ManagedRuntime` per long-lived host/runtime" and "Capture the runtime at forced Promise adapters
  * rather than calling bare `Effect.runPromise`". The reference shape is

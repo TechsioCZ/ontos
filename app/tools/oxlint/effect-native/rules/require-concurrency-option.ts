@@ -2,7 +2,7 @@
  * effect-native/require-concurrency-option
  *
  * Audit finding: **B1** — "Make workers and independent reads declaratively concurrent"
- * (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`). B1 records that "independent remote providers
+ * (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98). B1 records that "independent remote providers
  * and enrichment reads are frequently sequential" and prescribes "bounded `Effect.forEach`/`Effect.all`".
  * Evidence sites: `apps/shell-super-app/api/modules/shell-resources.ts:191,236`,
  * `apps/shell-super-app/src/routes/module-entrypoint-loader.ts:32`.

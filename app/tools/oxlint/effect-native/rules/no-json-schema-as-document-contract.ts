@@ -1,6 +1,6 @@
 /**
  * Audit finding: **A7** — "Give topology, composition, and authorization evidence shared Schemas"
- * (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`).
+ * (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98).
  *
  * A7 records that "authoritative topology and authorization documents are decoded using
  * combinations of `JSON.parse`, `Schema.Json`, optional interfaces, structural walking, exact-key

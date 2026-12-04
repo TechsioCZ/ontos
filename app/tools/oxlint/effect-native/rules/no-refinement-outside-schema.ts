@@ -2,7 +2,7 @@
  * effect-native/no-refinement-outside-schema
  *
  * Audit finding: **A2** — "Make Schema the sole authority for contracts and domain models"
- * (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`). A2's Effect v4 target says in as many words:
+ * (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98). A2's Effect v4 target says in as many words:
  * *"Move refinements and cross-field rules into the owning Schema."* Its headline evidence is
  * `packages/shared-contracts/src/index.ts:178-209`, a block of hand-written
  * `<Value>(value: Value): value is Value & string` guards (`isRecord`, `isNonEmptyString`,

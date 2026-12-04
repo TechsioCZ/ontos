@@ -22,7 +22,7 @@ import {
 import {
   MEMBERSHIP_RESERVATION_WHEN,
   ROUTE_ENROLLMENT_RECORD_CHECKS,
-  normalizeConstraintDefinition,
+  isPrintedConstraint,
 } from './route-enrollment-record-checks.mts';
 
 class SymmySchemaVerificationError extends Schema.TaggedError<SymmySchemaVerificationError>()(
@@ -99,11 +99,11 @@ const verifyRouteEnrollmentRecords = Effect.fn('SymmySchema.verifyRouteEnrollmen
     where c.conrelid = 'symmy_integration.route_enrollment_records'::regclass and c.contype = 'c'
   `;
   // Each mismatch prints PostgreSQL's own text, so one failed run shows the exact definition to compare with.
-  const mismatches = ROUTE_ENROLLMENT_RECORD_CHECKS.flatMap(([name, expected]) => {
+  const mismatches = ROUTE_ENROLLMENT_RECORD_CHECKS.flatMap(([name, ...printed]) => {
     const actual = checks.find((check) => check.name === name)?.definition;
-    return actual !== undefined && normalizeConstraintDefinition(actual) === normalizeConstraintDefinition(expected)
+    return actual !== undefined && isPrintedConstraint(actual, printed)
       ? []
-      : [`constraint: ${name}`, `expected: ${expected}`, `actual: ${actual ?? '(none)'}`];
+      : [`constraint: ${name}`, ...printed.map((expected) => `expected: ${expected}`), `actual: ${actual ?? '(none)'}`];
   });
   if (mismatches.length > 0) {
     yield* new SymmySchemaVerificationError({

@@ -4,7 +4,7 @@
  * "Rebuild the error system around typed channels and contract-owned Problem Details" ("frontend
  * reclassification after `runPromise` erases the original union", "Generate or centralize frontend
  * classification from the same error vocabulary"), both in
- * `docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`.
+ * `docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98.
  *
  * Sixteen `classify*Error` / `classifyHttpClientFailure` functions live inside Contacts and Shell
  * route pages; three are verbatim copies. Each one re-derives a UI state from `_tag` *after* the

@@ -1435,6 +1435,9 @@ const patchCanonicalActionRuntime = (content: string, vertical: OntosVerticalMet
   return nextContent;
 };
 
+const actionRuntimeType = (binding: string): string =>
+  `actionRuntime: Layer.Layer<ActionRuntime, Layer.Error<typeof ${binding}>>,`;
+
 export const patchRuntimeRoot = (content: string, vertical: OntosVerticalMetadata, layerValue: string): string => {
   let nextContent = deduplicateGeneratedSlotEntries(
     content,
@@ -1463,18 +1466,33 @@ export const patchRuntimeRoot = (content: string, vertical: OntosVerticalMetadat
       vertical,
     );
   }
-  nextContent = nextContent.replace(
-    `actionRuntime: Layer.Layer<ActionRuntime, Layer.Error<typeof ${actionLive}>>,`,
-    'actionRuntime: Layer.Layer<ActionRuntime, Layer.Error<typeof productionActionRuntimeLive>>,',
+  // The root's Action runtime binding is resolved once: the wrapper where the root defines it,
+  // otherwise the root's own inline binding. The tuple type and the default call both name it.
+  const actionRuntime = ['productionActionRuntimeLive', actionLive].find((binding) =>
+    nextContent.includes(`const ${binding} =`),
   );
-  nextContent = nextContent.replace(
-    `${tuple}  actionRuntime: Layer.Layer<ActionRuntime, Layer.Error<typeof productionActionRuntimeLive>>,\n  readRuntime: Layer.Layer<ReadRuntime, Layer.Error<typeof productionReadRuntimeLive>>,`,
-    `${tuple}  readRuntime: Layer.Layer<ReadRuntime, Layer.Error<typeof productionReadRuntimeLive>>,\n  actionRuntime: Layer.Layer<ActionRuntime, Layer.Error<typeof productionActionRuntimeLive>>,`,
-  );
+  const requireActionRuntime = (): string =>
+    actionRuntime ??
+    raiseScaffoldFailure(
+      `vertical ${vertical.slug} API root api/index.ts defines no Action runtime binding (const productionActionRuntimeLive or const ${actionLive})`,
+    );
+  if (actionRuntime === 'productionActionRuntimeLive') {
+    nextContent = nextContent.replace(
+      `actionRuntime: Layer.Layer<ActionRuntime, Layer.Error<typeof ${actionLive}>>,`,
+      'actionRuntime: Layer.Layer<ActionRuntime, Layer.Error<typeof productionActionRuntimeLive>>,',
+    );
+  }
+  const readRuntimeType = 'readRuntime: Layer.Layer<ReadRuntime, Layer.Error<typeof productionReadRuntimeLive>>,';
+  if (actionRuntime !== undefined) {
+    nextContent = nextContent.replace(
+      `${tuple}  ${actionRuntimeType(actionRuntime)}\n  ${readRuntimeType}`,
+      `${tuple}  ${readRuntimeType}\n  ${actionRuntimeType(actionRuntime)}`,
+    );
+  }
   if (nextContent.includes(tuple) && !nextContent.includes('actionRuntime: Layer.Layer<ActionRuntime')) {
     nextContent = nextContent.replace(
-      'readRuntime: Layer.Layer<ReadRuntime, Layer.Error<typeof productionReadRuntimeLive>>,',
-      'readRuntime: Layer.Layer<ReadRuntime, Layer.Error<typeof productionReadRuntimeLive>>,\n  actionRuntime: Layer.Layer<ActionRuntime, Layer.Error<typeof productionActionRuntimeLive>>,',
+      readRuntimeType,
+      `${readRuntimeType}\n  ${actionRuntimeType(requireActionRuntime())}`,
     );
   }
   const runtimeDestructure =
@@ -1496,18 +1514,14 @@ export const patchRuntimeRoot = (content: string, vertical: OntosVerticalMetadat
     'Layer.mergeAll(actionPrincipalVerifierLive, gatewayAssertionRedemption)',
   );
   const defaultCall = `const apiRuntime = make${appType}ApiRuntime(\n`;
-  nextContent = nextContent.replace(
-    `${defaultCall}  productionActionRuntimeLive,\n  productionActionRuntimeLive,\n  productionReadRuntimeLive,`,
-    `${defaultCall}  productionReadRuntimeLive,\n  productionActionRuntimeLive,`,
-  );
-  nextContent = nextContent.replace(
-    `${defaultCall}  productionActionRuntimeLive,\n  productionReadRuntimeLive,`,
-    `${defaultCall}  productionReadRuntimeLive,\n  productionActionRuntimeLive,`,
-  );
-  nextContent = nextContent.replace(
-    `${defaultCall}  ${actionLive},\n  productionReadRuntimeLive,`,
-    `${defaultCall}  productionReadRuntimeLive,\n  productionActionRuntimeLive,`,
-  );
+  if (actionRuntime !== undefined) {
+    for (const passed of [`${actionRuntime},\n  ${actionRuntime}`, actionRuntime, actionLive]) {
+      nextContent = nextContent.replace(
+        `${defaultCall}  ${passed},\n  productionReadRuntimeLive,`,
+        `${defaultCall}  productionReadRuntimeLive,\n  ${actionRuntime},`,
+      );
+    }
+  }
   const defaultCallStart = nextContent.indexOf(defaultCall);
   const defaultCallEnd = nextContent.indexOf('\n);', defaultCallStart);
   const defaultCallSource =
@@ -1515,12 +1529,12 @@ export const patchRuntimeRoot = (content: string, vertical: OntosVerticalMetadat
   // Owners can inject additional services before the Action runtime. Its existing argument must
   // stay at that owner's declared position, not be duplicated into a presumed second slot.
   const hasActionRuntimeArgument = scanClientExport(defaultCallSource).some(
-    ({ kind, text }) => kind === SyntaxKind.Identifier && text === 'productionActionRuntimeLive',
+    ({ kind, text }) => kind === SyntaxKind.Identifier && text === actionRuntime,
   );
-  if (defaultCallSource.length > 0 && !hasActionRuntimeArgument) {
+  if (defaultCallSource.includes(`${defaultCall}  productionReadRuntimeLive,`) && !hasActionRuntimeArgument) {
     nextContent = nextContent.replace(
       `${defaultCall}  productionReadRuntimeLive,`,
-      `${defaultCall}  productionReadRuntimeLive,\n  productionActionRuntimeLive,`,
+      `${defaultCall}  productionReadRuntimeLive,\n  ${requireActionRuntime()},`,
     );
   }
   return insertIdempotently(
@@ -1530,6 +1544,159 @@ export const patchRuntimeRoot = (content: string, vertical: OntosVerticalMetadat
     `${layerValue}.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),`,
     (candidate) => /^[A-Za-z][A-Za-z0-9]*(?:Read|Action)ApiLive\.pipe\(/u.test(candidate) && candidate.endsWith('),'),
   );
+};
+
+const API_ADDITION_ENTRY = /^\.addHttpApi\((?<api>[A-Za-z][A-Za-z0-9]*)\)$/u;
+
+interface ApiGroupUnionToken {
+  readonly end: number;
+  /** Whitespace between the previous token and this one. */
+  readonly gap: string;
+  readonly kind: SyntaxKind;
+  readonly start: number;
+  readonly text: string;
+}
+
+interface ApiGroupUnionMember {
+  readonly api: string;
+  readonly bar: boolean;
+  readonly end: number;
+  /** Whitespace before the member. */
+  readonly gap: string;
+  /** Offset of the member's leading `|`, or of its `typeof` when it has none. */
+  readonly start: number;
+}
+
+/** Tokens of one statement from `from` through its `;`; whitespace and line breaks become gaps, comments stay tokens. */
+const scanStatementTokens = (content: string, from: number): readonly ApiGroupUnionToken[] => {
+  const scanner = createScanner(false, LanguageVariant.Standard, content, from);
+  const tokens: ApiGroupUnionToken[] = [];
+  let gap = '';
+  for (let kind = scanner.scan(); kind !== SyntaxKind.EndOfFile; kind = scanner.scan()) {
+    const text = scanner.getTokenText();
+    if (kind === SyntaxKind.WhitespaceTrivia || kind === SyntaxKind.NewLineTrivia) {
+      gap += text;
+    } else {
+      tokens.push({ end: scanner.getTokenEnd(), gap, kind, start: scanner.getTokenStart(), text });
+      gap = '';
+      if (kind === SyntaxKind.SemicolonToken) {
+        break;
+      }
+    }
+  }
+  return tokens;
+};
+
+/** `| typeof A | typeof B` (the first `|` optional), or undefined for anything else. */
+const readApiGroupUnionMembers = (body: readonly ApiGroupUnionToken[]): readonly ApiGroupUnionMember[] | undefined => {
+  const members: ApiGroupUnionMember[] = [];
+  let index = 0;
+  while (index < body.length) {
+    const lead = body[index];
+    const bar = lead?.kind === SyntaxKind.BarToken;
+    const width = bar ? 3 : 2;
+    const [typeOf, name] = body.slice(index + width - 2, index + width);
+    if (
+      lead === undefined ||
+      (!bar && members.length > 0) ||
+      typeOf?.kind !== SyntaxKind.TypeOfKeyword ||
+      name?.kind !== SyntaxKind.Identifier
+    ) {
+      return undefined;
+    }
+    members.push({ api: name.text, bar, end: name.end, gap: lead.gap, start: lead.start });
+    index += width;
+  }
+  return members.length === 0 ? undefined : members;
+};
+
+/**
+ * Reads `type <Vertical>ApiGroups = GroupsOf<| typeof A | typeof B>;` by its tokens, so any
+ * whitespace and line wrapping oxfmt chooses is accepted and anything else (comments, non-`typeof`
+ * members) is rejected rather than skipped.
+ */
+const readDeclaredApiGroupUnion = (
+  content: string,
+  vertical: OntosVerticalMetadata,
+): readonly ApiGroupUnionMember[] | undefined => {
+  const alias = `${toPascalCase(vertical.slug)}ApiGroups`;
+  const declarations = [...content.matchAll(new RegExp(String.raw`\btype\s+${alias}\b`, 'gu'))];
+  const [declaration] = declarations;
+  if (declaration === undefined) {
+    return undefined;
+  }
+  const tokens = scanStatementTokens(content, declaration.index);
+  // Token texts alone identify the head: each of these spellings has exactly one token kind.
+  const head = ['type', alias, '=', 'GroupsOf', '<'];
+  const members =
+    declarations.length === 1 &&
+    tokens
+      .slice(0, head.length)
+      .map(({ text }) => text)
+      .join(' ') === head.join(' ') &&
+    tokens.at(-2)?.kind === SyntaxKind.GreaterThanToken &&
+    tokens.at(-1)?.kind === SyntaxKind.SemicolonToken
+      ? readApiGroupUnionMembers(tokens.slice(head.length, -2))
+      : undefined;
+  return (
+    members ??
+    raiseScaffoldFailure(`vertical ${vertical.slug} API group union has unsupported content: ${alias} in shared/api.ts`)
+  );
+};
+
+/**
+ * A root that bounds declaration emit (TS7056) annotates its HttpApi with an explicit
+ * `<Vertical>ApiGroups = GroupsOf<...>` union. `HttpApi` is invariant in its groups, so that union
+ * must name every API the additions chain composes. The new member is placed before the member of
+ * the next API in that chain, so the union keeps the chain's order; existing members never move.
+ */
+const addDeclaredApiGroupMember = (content: string, vertical: OntosVerticalMetadata, apiValue: string): string => {
+  const members = readDeclaredApiGroupUnion(content, vertical);
+  if (members === undefined) {
+    return content;
+  }
+  const declared = new Set(members.map(({ api }) => api));
+  if (declared.has(apiValue)) {
+    return content;
+  }
+  const chain = readGeneratedSlotEntries(
+    content,
+    GOVERNED_HTTP_API_ADDITION_SLOT_START,
+    GOVERNED_HTTP_API_ADDITION_SLOT_END,
+  ).map((entry) => API_ADDITION_ENTRY.exec(entry)?.groups?.['api']);
+  const successorApi = chain
+    .slice(chain.indexOf(apiValue) + 1)
+    .find((api): api is string => api !== undefined && declared.has(api));
+  const successor = members.find(({ api }) => api === successorApi);
+  // Members are separated as the union already separates them: the gap before a `|`-led member.
+  const separator = members.find(({ bar, gap }) => bar && gap.length > 0)?.gap ?? ' ';
+  const last = members.at(-1);
+  if (successor === undefined && last !== undefined) {
+    return `${content.slice(0, last.end)}${separator}| typeof ${apiValue}${content.slice(last.end)}`;
+  }
+  if (successor === undefined) {
+    return content;
+  }
+  const inserted = successor.bar ? `| typeof ${apiValue}${separator}` : `typeof ${apiValue} | `;
+  return `${content.slice(0, successor.start)}${inserted}${content.slice(successor.start)}`;
+};
+
+export const patchSharedApiRoot = (content: string, vertical: OntosVerticalMetadata, action: string): string => {
+  const apiValue = `${toPascalCase(action)}ActionApi`;
+  const composed = insertIdempotently(
+    insertIdempotently(
+      stabilizeGovernedHttpApiAdditionSlot(content),
+      GOVERNED_HTTP_API_IMPORT_SLOT_START,
+      GOVERNED_HTTP_API_IMPORT_SLOT_END,
+      `import { ${apiValue} } from './apis/${action}-action.ts';`,
+      (candidate) => candidate.startsWith('import { ') && candidate.endsWith("';"),
+    ),
+    GOVERNED_HTTP_API_ADDITION_SLOT_START,
+    GOVERNED_HTTP_API_ADDITION_SLOT_END,
+    `.addHttpApi(${apiValue})`,
+    (candidate) => candidate.startsWith('.addHttpApi(') && candidate.endsWith(')'),
+  );
+  return addDeclaredApiGroupMember(composed, vertical, apiValue);
 };
 
 /* oxlint-disable typescript/consistent-return -- Effect failure branches return yielded scaffold errors while successful validation intentionally falls through with void. */
@@ -1858,22 +2025,9 @@ const plan = Effect.fn('ActionHttpScaffold.plan')(function* planActionHttp(
     createOrUpdateOwnedGeneratedMutationEffect(serverPath, artifacts.server, ownsGeneratedActionHttpArtifact),
     createOrUpdateOwnedGeneratedMutationEffect(clientPath, artifacts.client, ownsGeneratedActionHttpArtifact),
   ]);
-  const apiValue = `${type}ActionApi`;
   const layerValue = `${toCamelCase(action)}ActionApiLive`;
   const nextSharedApi = yield* tryScaffold('failed to patch public API root', () =>
-    insertIdempotently(
-      insertIdempotently(
-        stabilizeGovernedHttpApiAdditionSlot(sharedApi),
-        GOVERNED_HTTP_API_IMPORT_SLOT_START,
-        GOVERNED_HTTP_API_IMPORT_SLOT_END,
-        `import { ${apiValue} } from './apis/${action}-action.ts';`,
-        (candidate) => candidate.startsWith('import { ') && candidate.endsWith("';"),
-      ),
-      GOVERNED_HTTP_API_ADDITION_SLOT_START,
-      GOVERNED_HTTP_API_ADDITION_SLOT_END,
-      `.addHttpApi(${apiValue})`,
-      (candidate) => candidate.startsWith('.addHttpApi(') && candidate.endsWith(')'),
-    ),
+    patchSharedApiRoot(sharedApi, vertical, action),
   );
   const nextRuntimeRoot = yield* tryScaffold('failed to patch Action HTTP runtime root', () =>
     patchRuntimeRoot(

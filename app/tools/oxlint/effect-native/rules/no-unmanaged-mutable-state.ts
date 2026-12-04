@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 
 /**
- * Audit A4/C3/B4 (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`) targets WeakMap
+ * Audit A4/C3/B4 (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98) targets WeakMap
  * defect-cause storage, non-reactive Contacts UI side channels and module memoization whose lifecycle
  * should be runtime-owned. This is a bounded AST detector, not proof that all native state is wrong.
  *
@@ -225,7 +225,7 @@ export const rule = defineRule({
     docs: {
       description:
         'Audit A4/C3/B4: detect retained weak-allocation candidates and syntactically mutable module/static/global state. Prefer typed cause/UI contracts and runtime-owned resources where lifecycle matters. Native ephemeral computation is preserved; bounded initializer/reference analysis is not escape analysis or proof of absent ownership.',
-      url: 'docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#a4-rebuild-the-error-system-around-typed-channels-and-contract-owned-problem-details',
+      url: 'https://github.com/TechsioCZ/ontos/blob/36aaa83c981b78b6fcbfbb8897e4e602e636a2a8/app/docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#a4-rebuild-the-error-system-around-typed-channels-and-contract-owned-problem-details',
     },
     messages: {
       weakSideChannel:

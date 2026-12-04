@@ -1,7 +1,7 @@
 /**
  * effect-native/no-ambient-process-env
  *
- * Audit findings enforced (docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md):
+ * Audit findings enforced (docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md at 36aaa83c98):
  *   - A3 "Replace ambient configuration with Config, ConfigProvider, and Redacted" —
  *     "Baseline of 141 `process.env` occurrences; approximately 80–110 hand-parsed configuration
  *     sites". Every ambient read bypasses `Config`, hides the requirement from the Layer graph and
@@ -376,7 +376,7 @@ export const rule = defineRule({
     docs: {
       description:
         'Audit A3/B2: ambient `process.env` / `import.meta.env` / `Bun.env` / `Deno.env` reads and mutations bypass Config, ConfigProvider and Redacted, hide the requirement from the Layer graph and make tests depend on the real environment. Syntax-only: bounded immutable local aliases and static keys, not arbitrary cross-module flow or dynamic keys.',
-      url: 'docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#a3-replace-ambient-configuration-with-config-configprovider-and-redacted',
+      url: 'https://github.com/TechsioCZ/ontos/blob/36aaa83c981b78b6fcbfbb8897e4e602e636a2a8/app/docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md#a3-replace-ambient-configuration-with-config-configprovider-and-redacted',
     },
     messages: {
       ambientEnvRead:

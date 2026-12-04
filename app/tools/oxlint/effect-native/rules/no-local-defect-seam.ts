@@ -1,7 +1,7 @@
 /**
  * Audit findings: **A4** — "Rebuild the error system around typed channels and contract-owned Problem
  * Details" and **A6** — "Activate real observability at the runtime roots"
- * (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`).
+ * (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98).
  *
  * A4 counts *"approximately 20 local defect-to-500 seams"* and lists as evidence
  * `apps/shell-super-app/api/index.ts:186`, `verticals/contacts/api/index.ts:179` and

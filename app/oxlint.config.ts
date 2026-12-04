@@ -41,7 +41,7 @@ const antiSlopEffectRules = {
   'anti-slop-effect/no-service-constructor-imports': 'error',
 };
 
-// Effect-native architecture rules derived from docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md.
+// Effect-native architecture rules; each rule file states the anti-pattern it rejects.
 // Each rule cites the audit finding it enforces; see tools/oxlint/effect-native/README.md.
 const effectNativeRules: NonNullable<Parameters<typeof defineConfig>[0]['rules']> = {
   'effect-native/no-ad-hoc-argv-in-scripts': 'error',

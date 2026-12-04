@@ -1,6 +1,6 @@
 name: Ultramodern Workspace Gates and Main-to-Stage Deploy
 
-# Repository-root documentation feeds no app check (app/ tools read app/AGENTS.md, not the root one), so it deploys nothing.
+# Repository-root documentation feeds no app check, so it deploys nothing.
 on:
   push:
     branches:
@@ -334,10 +334,15 @@ jobs:
           overwrite: true
           retention-days: 1
       - name: Select the preinstalled Node runtime for dependency-free planning
-        if: steps.changes.outputs.mode != 'docs' && steps.changes.outputs.mode != 'proven'
+        if: steps.changes.outputs.mode != 'proven'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24'
+      # Root documentation selects no gate below, so this job proves every markdown link and documented command
+      # itself, on every run that is not already proven.
+      - name: Check documentation links and documented commands
+        if: steps.changes.outputs.mode != 'proven'
+        run: bash app/scripts/ci/check-documentation-references.sh
       - name: Resolve affected packages and required matrices
         id: selection
         if: steps.changes.outputs.mode != 'docs' && steps.changes.outputs.mode != 'proven'

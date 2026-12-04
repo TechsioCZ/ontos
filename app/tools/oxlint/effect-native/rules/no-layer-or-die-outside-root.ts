@@ -1,6 +1,6 @@
 /**
  * Audit finding: **A1** — "Establish one process-level Layer and ManagedRuntime composition model"
- * (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md`). A1 counts 12 `Layer.orDie` sites while the
+ * (`docs/architecture/EFFECT_V4_ANTIPATTERN_AUDIT.md` at 36aaa83c98). A1 counts 12 `Layer.orDie` sites while the
  * D-tier list blesses exactly one shape: "`Layer.orDie` at a deliberate outer startup boundary —
  * provided the typed cause is logged first."
  *
