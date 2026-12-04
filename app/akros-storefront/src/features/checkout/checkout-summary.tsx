@@ -6,21 +6,21 @@ import { formatCheckoutPrice } from "./checkout-format";
 import { useServerTotals } from "./server-totals";
 import { useMoney, useDictionary } from "@/ontos/market-context";
 
-export function CheckoutSummary() {
+export const CheckoutSummary = () => {
   const cs = useDictionary();
   const money = useMoney();
   const { cart } = useCart();
   const { draft, methods } = useCheckout();
   const server = useServerTotals(getCheckoutTotals(cart, draft, methods));
-  const totals = server.totals;
+  const { totals } = server;
   return (
     <aside
-      className="rounded-sm bg-(--color-base) px-(--dimension-32) py-(--dimension-24)"
       aria-labelledby="checkout-summary-title"
+      className="rounded-sm bg-(--color-base) px-(--dimension-32) py-(--dimension-24)"
     >
       <h2
-        id="checkout-summary-title"
         className="mb-(--dimension-32) text-(length:--sf-checkout-heading-size) leading-(--sf-checkout-heading-leading) font-medium"
+        id="checkout-summary-title"
       >
         {cs.checkout.summary.title}
       </h2>
@@ -56,8 +56,8 @@ export function CheckoutSummary() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <dt className="text-(length:--dimension-20)">{cs.checkout.summary.totalWithVat}</dt>
           <dd
-            className="text-(length:--sf-checkout-total-size) leading-(--sf-checkout-heading-leading) font-extrabold"
             aria-live="polite"
+            className="text-(length:--sf-checkout-total-size) leading-(--sf-checkout-heading-leading) font-extrabold"
           >
             {formatCheckoutPrice(totals.total, money)}
           </dd>
@@ -71,4 +71,4 @@ export function CheckoutSummary() {
       )}
     </aside>
   );
-}
+};

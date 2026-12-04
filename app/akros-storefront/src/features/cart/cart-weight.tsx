@@ -6,7 +6,7 @@ import { formatWeight } from "@/lib/format";
 import { useDictionary, useMoney } from "@/ontos/market-context";
 
 /** Cart weight from each line's kg per sales unit (OntOS projection of the source feed); unknown lines are named. */
-export function CartWeight() {
+export const CartWeight = () => {
   const { cart } = useCart();
   const cs = useDictionary();
   const { locale } = useMoney();
@@ -27,4 +27,4 @@ export function CartWeight() {
       {!complete && <p>{cs.cart.weight.missing(missingLines, knownKg > 0)}</p>}
     </div>
   );
-}
+};
