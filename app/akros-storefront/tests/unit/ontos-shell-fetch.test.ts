@@ -1,9 +1,11 @@
-import { once } from "node:events";
-import { createServer } from "node:http";
+import { NodeHttpServerRequest } from "@effect/platform-node";
+import { Effect, Layer, ManagedRuntime } from "effect";
+import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { setImmediate } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
 import { shellFetch } from "@/ontos/shell-fetch";
 import { browserAt, serveHttp } from "../support/http";
+import { loopbackHttpLayer } from "../support/loopback-http";
 
 describe("Shell transport", () => {
   it("sends the Shell request through fetch with its init unchanged", async () => {
@@ -12,7 +14,7 @@ describe("Shell transport", () => {
     );
     browserAt(network.origin);
     try {
-      const init = { method: "POST", headers: { "x-api-key": "scoped" }, body: "{}" };
+      const init = { body: "{}", headers: { "x-api-key": "scoped" }, method: "POST" };
       const response = await shellFetch(`${network.origin}/read`, init);
       expect(response.status).toBe(200);
       expect(response.headers.get("x-shell-response")).toBe("read");
@@ -24,7 +26,7 @@ describe("Shell transport", () => {
       expect(request.method).toBe("POST");
       expect(request.headers.get("x-api-key")).toBe("scoped");
       expect(await request.text()).toBe("{}");
-      expect(init).toEqual({ method: "POST", headers: { "x-api-key": "scoped" }, body: "{}" });
+      expect(init).toEqual({ body: "{}", headers: { "x-api-key": "scoped" }, method: "POST" });
     } finally {
       await network.close();
     }
@@ -32,29 +34,27 @@ describe("Shell transport", () => {
 
   it("surfaces a failed Shell request instead of retrying it", async () => {
     const requests: string[] = [];
-    const server = createServer((request, response) => {
+    const arrived = Promise.withResolvers<null>();
+    const handler = Effect.gen(function* failRequest() {
+      const request = yield* HttpServerRequest.HttpServerRequest;
       requests.push(`${request.method} ${request.url}`);
-      response.destroy();
+      NodeHttpServerRequest.toServerResponse(request).destroy();
+      arrived.resolve(null);
+      return HttpServerResponse.empty();
     });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const runtime = ManagedRuntime.make(
+      Layer.provideMerge(HttpServer.serve(handler), loopbackHttpLayer),
+    );
     try {
-      const address = server.address();
-      if (address === null || typeof address === "string") {
-        throw new Error("Missing HTTP address");
-      }
-      const origin = `http://127.0.0.1:${address.port}`;
+      const origin = await runtime.runPromise(HttpServer.addressFormattedWith(Effect.succeed));
       browserAt(origin);
-      const arrived = once(server, "request");
       await expect(shellFetch(`${origin}/read`, {})).rejects.toThrow("socket hang up");
-      await arrived;
+      await arrived.promise;
       await setImmediate();
       await setImmediate();
       expect(requests).toEqual(["GET /read"]);
     } finally {
-      server.closeAllConnections();
-      await new Promise<void>((resolve, reject) =>
-        server.close((error) => (error ? reject(error) : resolve())),
-      );
+      await runtime.dispose();
     }
   });
 });
