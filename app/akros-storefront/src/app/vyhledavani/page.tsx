@@ -5,6 +5,7 @@ import { ProductGrid } from "@/components/product-grid";
 import type { ProductGridItem } from "@/components/product-grid";
 import { StorefrontBreadcrumbs } from "@/components/storefront-breadcrumbs";
 import { StorefrontShell } from "@/components/storefront-shell";
+import { catalogPageNumber } from "@/lib/catalog-pagination";
 import { getDictionary } from "@/ontos/active-market";
 import { getCatalogPage } from "@/ontos/catalog-server";
 import { placeholdersLast, toSearchGridItem } from "@/ontos/search-suggestions";
@@ -22,10 +23,7 @@ const SearchPage = async ({
   searchParams: Promise<{ page?: string; q?: string }>;
 }) => {
   const [{ page = "1", q = "" }, cs] = await Promise.all([searchParams, getDictionary()]);
-  // Preserve decimal prefix parsing for existing URLs, including "2.5" and "2x".
-  const [pagePrefix] = /^\s*[+-]?\d+/u.exec(page) ?? [];
-  const requestedPage = Number(pagePrefix);
-  const requested = Math.max(Number.isFinite(requestedPage) ? requestedPage : 1, 1);
+  const requested = catalogPageNumber(page);
   const term = q.trim();
   let items: ProductGridItem[] = [];
   let itemCount = 0;
