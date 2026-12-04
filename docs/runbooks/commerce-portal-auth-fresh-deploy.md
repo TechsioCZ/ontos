@@ -46,9 +46,10 @@ curl -sf https://<deployment-host>/commerce-customer-context-api/commerce-custom
 Expect `"status":"ready"`. Readiness does not depend on the realm, so then send the portal-auth
 sign-in route deliberately wrong credentials with an `Origin` of `COMMERCE_PORTAL_AUTH_URL` or a
 listed trusted origin. `401` means the realm is live; `403` `origin_not_trusted` means the probe's
-`Origin` is wrong. Every `503` answers the same `authentication_unavailable`, so read the `reason` in
-its Commerce Customer Context warning log: "realm is not installed" means the admission keys were not
-read; any other reason is a dependency outage such as the audit store.
+`Origin` is wrong. Every `503` answers the same `authentication_unavailable`, and sign-in spends its
+rate-limit budget before it reaches the realm, so no response or log line names a missing realm:
+confirm the admission keys are present in the deployed configuration, then read the rate-limit and
+audit errors in the Commerce Customer Context log for a dependency outage.
 
 From `app/verticals/commerce-customer-context`:
 

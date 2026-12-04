@@ -35,9 +35,11 @@ pnpm test:unit -- tests/unit/portal-auth-provider.test.ts
 
 Then send the portal-auth sign-in route deliberately wrong credentials with an `Origin` of
 `COMMERCE_PORTAL_AUTH_URL` or a listed trusted origin: `401` is expected, and `403`
-`origin_not_trusted` means the probe's `Origin` is wrong. A `503` body is generic; roll back if the
-vertical failed to boot or its warning log `reason` says the realm is not installed. Any other
-`reason` is a dependency outage, not a rotation fault.
+`origin_not_trusted` means the probe's `Origin` is wrong. Only the `401` proves the realm. A `503`
+body is generic, and sign-in spends its rate-limit budget before it reaches the realm, so no response
+or log line names a missing realm: confirm the admission keys are present in the deployed
+configuration and read the rate-limit and audit errors in the log. Roll back if the vertical failed
+to boot or the keys were not read; anything else is a dependency outage, not a rotation fault.
 
 ## Rollback
 
