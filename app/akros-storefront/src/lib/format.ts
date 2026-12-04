@@ -1,11 +1,13 @@
+import { Schema } from "effect";
+import { isString } from "effect/Predicate";
 import type { Dictionary } from "@/i18n";
 import { cs } from "@/i18n/cs";
 
 /** Currencies a storefront market can sell in (merchandise `MarketSettings.currency`). */
-export type StoreCurrency = "CZK" | "EUR" | "PLN";
-const STORE_CURRENCIES: ReadonlySet<string> = new Set<StoreCurrency>(["CZK", "EUR", "PLN"]);
-export const isStoreCurrency = (value: unknown): value is StoreCurrency =>
-  typeof value === "string" && STORE_CURRENCIES.has(value);
+const StoreCurrencySchema = Schema.Literals(["CZK", "EUR", "PLN"]);
+export type StoreCurrency = typeof StoreCurrencySchema.Type;
+export const isStoreCurrency = Schema.is(StoreCurrencySchema);
+const isPriceMinor = Schema.is(Schema.Int);
 
 /** How a market shows money: its currency and its primary locale (`cs`, `sk`, `en`, …). */
 export interface MoneyFormat {
@@ -17,17 +19,17 @@ export const CZK_MONEY: MoneyFormat = { currency: "CZK", locale: "cs-CZ" };
 
 export const formatPrice = (priceMinor: number, money: MoneyFormat = CZK_MONEY) =>
   new Intl.NumberFormat(money.locale, {
-    style: "currency",
     currency: money.currency,
     minimumFractionDigits: 2,
+    style: "currency",
   }).format(priceMinor / 100);
 
 /** Narrow currency symbol of a market (`Kč`, `€`, `zł`) for labels such as „Cena od (Kč)“. */
 export const currencySymbol = (money: MoneyFormat = CZK_MONEY) =>
   new Intl.NumberFormat(money.locale, {
-    style: "currency",
     currency: money.currency,
     currencyDisplay: "narrowSymbol",
+    style: "currency",
   })
     .formatToParts(0)
     .find((part) => part.type === "currency")?.value ?? money.currency;
@@ -46,41 +48,41 @@ export type PriceUnavailableReason =
   | "missing-currency"
   | `currency:${string}`;
 
+const missingPrice = "missing-price";
+const zeroPrice = "zero-price";
+
 /** Reason code of an owner price (`undefined` = sellable in the market currency). */
-export function priceUnavailableCode(
+export const priceUnavailableCode = (
   gross: number | undefined,
   net: number | undefined,
-  currency: unknown,
+  currency: string | undefined,
   money: MoneyFormat,
-): PriceUnavailableReason | undefined {
-  if (
-    typeof currency === "string" &&
-    currency.trim() &&
-    currency.trim().toUpperCase() !== money.currency
-  ) {
-    return `currency:${currency.trim().toUpperCase()}`;
+): PriceUnavailableReason | undefined => {
+  const currencyCode = isString(currency) ? currency.trim().toUpperCase() : "";
+  if (currencyCode !== "" && currencyCode !== money.currency) {
+    return `currency:${currencyCode}`;
   }
   if (gross === undefined || net === undefined) {
-    return "missing-price";
+    return missingPrice;
   }
   if (gross <= 0 || net <= 0) {
-    return "zero-price";
+    return zeroPrice;
   }
   return undefined;
-}
+};
 
 /** The reason in the dictionary's language; any non-code text is shown as it is. */
-export function priceUnavailableText(
+export const priceUnavailableText = (
   reason: string,
   t: Dictionary = cs,
   money: MoneyFormat = CZK_MONEY,
-): string {
+): string => {
   const words = t.product.priceReason;
   const value = reason.trim();
-  if (value === "missing-price") {
+  if (value === missingPrice) {
     return words.missingPrice;
   }
-  if (value === "zero-price") {
+  if (value === zeroPrice) {
     return words.zeroPrice;
   }
   if (value === "missing-currency") {
@@ -90,12 +92,12 @@ export function priceUnavailableText(
     return words.unsupportedCurrency(value.slice("currency:".length), currencySymbol(money));
   }
   return value;
-}
+};
 
 export interface OfferPriceInput {
-  priceMinor: unknown;
   currency: unknown;
   priceIsFrom?: boolean;
+  priceMinor: unknown;
   priceUnavailableReason?: string;
 }
 
@@ -108,37 +110,33 @@ export type OfferPrice =
  * another currency than the market's, is never formatted as „0,00 Kč“ or a foreign amount: it becomes
  * „Cena není dostupná“ (in the dictionary's language) with the reason.
  */
-export function describeOfferPrice(
-  { priceMinor, currency, priceIsFrom = false, priceUnavailableReason }: OfferPriceInput,
+export const describeOfferPrice = (
+  { currency, priceIsFrom = false, priceMinor, priceUnavailableReason }: OfferPriceInput,
   money: MoneyFormat = CZK_MONEY,
   t: Dictionary = cs,
-): OfferPrice {
+): OfferPrice => {
   const unavailable = (reason: string): OfferPrice => ({
     available: false,
     label: t.product.priceUnavailable,
     reason: priceUnavailableText(reason, t, money),
   });
-  if (priceUnavailableReason?.trim()) {
-    return unavailable(priceUnavailableReason);
+  const reason = priceUnavailableReason?.trim() ?? "";
+  if (reason !== "") {
+    return unavailable(reason);
   }
   if (currency !== money.currency) {
-    return unavailable(
-      typeof currency === "string" && currency.trim()
-        ? `currency:${currency.trim().toUpperCase()}`
-        : "missing-currency",
-    );
+    const currencyCode = isString(currency) ? currency.trim().toUpperCase() : "";
+    return unavailable(currencyCode === "" ? "missing-currency" : `currency:${currencyCode}`);
   }
-  if (typeof priceMinor !== "number" || !Number.isSafeInteger(priceMinor)) {
-    return unavailable("missing-price");
+  if (!isPriceMinor(priceMinor)) {
+    return unavailable(missingPrice);
   }
   if (priceMinor <= 0) {
-    return unavailable("zero-price");
+    return unavailable(zeroPrice);
   }
-  return {
-    available: true,
-    label: `${priceIsFrom ? `${t.product.from} ` : ""}${formatPrice(priceMinor, money)}`,
-  };
-}
+  const prefix = priceIsFrom ? `${t.product.from} ` : "";
+  return { available: true, label: `${prefix}${formatPrice(priceMinor, money)}` };
+};
 
 /**
  * Kilograms with the source precision (up to six decimals), e.g. „0,0034 kg“. Unknown, zero or invalid weights
