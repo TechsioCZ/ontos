@@ -18,11 +18,13 @@ import type { OperationOptions } from "./gateway";
 import { isLocaleSegment } from "./market-locale";
 import { isStoreCurrency } from "@/lib/format";
 import type { StoreCurrency } from "@/lib/format";
-import { sharedRead } from "./shared-read";
+import { createSharedReader } from "./shared-read";
 import { storefrontRuntime } from "./runtime";
 
 /** Directory and offers change rarely; one owner read per process per minute. */
 const MARKET_TTL_MS = 60_000;
+const sharedDirectory = createSharedReader<MarketDirectory>();
+const sharedOffer = createSharedReader<MarketOffer>();
 
 const MARKET_CATALOG_AUDIENCE = "commerce-market-catalog";
 const NOT_ACTIVE = "not-active";
@@ -327,7 +329,7 @@ export const createMarketReadOperation = (options: OperationOptions = {}) => {
     check: () => operation.check(),
     directory: async () => {
       operation.check();
-      directory ??= sharedRead(
+      directory ??= sharedDirectory(
         "market:directory",
         MARKET_TTL_MS,
         async (detached) => await loadMarketDirectory({ operation: detached }),
@@ -346,7 +348,7 @@ export const createMarketReadOperation = (options: OperationOptions = {}) => {
       if (held !== undefined) {
         return await held;
       }
-      const offer = sharedRead(
+      const offer = sharedOffer(
         `market:offer:${marketId}`,
         MARKET_TTL_MS,
         async (detached) => await loadMarketOffer(marketId, { operation: detached }),

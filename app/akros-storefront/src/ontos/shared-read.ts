@@ -1,144 +1,123 @@
 import "server-only";
-import { Effect } from "effect";
 import { createOperation } from "@ontos/storefront-runtime";
 import type { Operation } from "@ontos/storefront-runtime";
+import { storefrontRuntime } from "./runtime";
 
-// Process-wide owner reads shared across requests for a short time. Each load runs under its own operation, so one
-// shopper's aborted request (header search aborts on every keystroke) never rejects the read for other waiters.
-// A rejected read is evicted at once; it is never served.
-interface Entry {
-  at: number;
+// Values remain in their typed namespace. This process-wide index owns only eviction and renewal controls.
+interface Control {
+  evict: () => void;
   generation: number | undefined;
-  value: Promise<unknown>;
+  hitAt: number;
+  renew: (generation: number) => Promise<void>;
+}
+interface Answer<A> {
+  at: number;
+  value: Promise<A>;
+}
+interface Entry<A> extends Answer<A> {
+  control: Control;
   done: boolean;
   refreshing: boolean;
   /** The settled answer of the generation this entry's first read replaces, for readers with `waitMs`. */
-  replaced: { at: number; value: Promise<unknown> } | undefined;
-  /** When a visitor last read this key (a renewal is none). */
-  hitAt: number;
-  /** Reads this key again for a newer generation (`renewSharedReads`). */
-  renew: (generation: number) => Promise<void>;
+  replaced?: Answer<A>;
 }
-const entries = new Map<string, Entry>();
-// Full product records are large and the heap is about 281 MB: keep the newest entries only.
+const controls = new Set<Control>();
+// Full product records are large and the heap is about 281 MB: bound all namespaces together.
 const MAX_ENTRIES = 200;
-// Older stale values are not served; they reload with a blocking read.
 export const MAX_STALE_MS = 10 * 60_000;
-// Least recently used goes first: every hit and write moves its key to the end, so the market directory and the
-// tree, hit on every request, are never evicted by a burst of distinct search terms.
-const put = (key: string, entry: Entry) => {
-  entries.delete(key);
-  entries.set(key, entry);
-  if (entries.size > MAX_ENTRIES) {
-    entries.delete(entries.keys().next().value!);
+
+/** Tests: forget every shared read, including values retained by typed namespaces. */
+export const clearSharedReads = () => {
+  for (const control of controls) {
+    control.evict();
+  }
+  controls.clear();
+};
+
+const detached = async <A>(load: (operation: Operation) => Promise<A>): Promise<A> => {
+  const operation = storefrontRuntime.runSync(createOperation());
+  try {
+    return await load(operation);
+  } finally {
+    operation.dispose();
   }
 };
 
-/** Tests: forget every shared read. */
-export const clearSharedReads = () => entries.clear();
-
-const detached = <A>(load: (operation: Operation) => Promise<A>): Promise<A> => {
-  const operation = Effect.runSync(createOperation());
-  return load(operation).finally(() => operation.dispose());
+/** The caller stops waiting when its own operation ends; the shared read itself goes on for other waiters. */
+export const joined = async <A>(value: Promise<A>, caller: Operation | undefined): Promise<A> => {
+  if (caller === undefined) {
+    return await value;
+  }
+  if (caller.signal.aborted) {
+    caller.check();
+    return await value;
+  }
+  const stopped = Promise.withResolvers<null>();
+  const stop = () => stopped.resolve(null);
+  const cancelled = async () => {
+    await stopped.promise;
+    caller.check();
+    return await value;
+  };
+  caller.signal.addEventListener("abort", stop, { once: true });
+  try {
+    return await Promise.race([value, cancelled()]);
+  } finally {
+    caller.signal.removeEventListener("abort", stop);
+  }
 };
 
-/** The caller stops waiting when its own operation ends; the shared read itself goes on for other waiters. */
-export const joined = <A>(value: Promise<A>, caller: Operation | undefined): Promise<A> =>
-  caller === undefined
-    ? value
-    : new Promise<A>((resolve, reject) => {
-        const stop = () => {
-          try {
-            caller.check();
-          } catch (error) {
-            reject(error);
-          }
-        };
-        if (caller.signal.aborted) {
-          return stop();
-        }
-        caller.signal.addEventListener("abort", stop, { once: true });
-        value.then(
-          (result) => {
-            caller.signal.removeEventListener("abort", stop);
-            resolve(result);
-          },
-          (error: unknown) => {
-            caller.signal.removeEventListener("abort", stop);
-            reject(error);
-          },
-        );
-      });
-
-/** Entries a visitor read within this long (as long as a stale answer is served) are read again for a new generation. */
-const RENEW_WITHIN_MS = MAX_STALE_MS;
 const RENEW_LIMIT = 24;
 const RENEW_CONCURRENCY = 4;
-// The generation the running renewal pass reads, and the newest one asked for while it runs.
-let renewing: number | undefined;
-let renewNext: number | undefined;
+let renewing: number | null = null;
+let renewNext: number | null = null;
 
 /**
- * Reads the entries visitors used lately again for `generation` (the owner's newer revision) in the background, newest
- * visit first and four at a time, so the first visit after an admin save finds its answer read; no visit waits for it
- * (a visit meanwhile takes the replaced generation's answer). One pass runs at a time: generations announced during a
- * pass are folded into one pass for the newest of them, so a burst of writes (stock movements) reads each entry once.
+ * Renew at most 24 recently visited entries, newest first and four at a time. Announcements during a pass fold into
+ * one more pass for the newest generation, so stock-write bursts do not start a pass for every intermediate revision.
  */
 export const renewSharedReads = (generation: number) => {
-  if (renewing !== undefined) {
-    if (generation > renewing && (renewNext === undefined || generation > renewNext)) {
+  if (renewing !== null) {
+    if (generation > renewing && (renewNext === null || generation > renewNext)) {
       renewNext = generation;
     }
     return;
   }
   renewing = generation;
   const now = Date.now();
-  const due = [...entries.values()]
+  const due = [...controls]
     .filter(
-      (entry) =>
-        entry.generation !== undefined &&
-        entry.generation < generation &&
-        now - entry.hitAt < RENEW_WITHIN_MS,
+      (control) =>
+        control.generation !== undefined &&
+        control.generation < generation &&
+        now - control.hitAt < MAX_STALE_MS,
     )
-    .sort((left, right) => right.hitAt - left.hitAt)
+    .toSorted((left, right) => right.hitAt - left.hitAt)
     .slice(0, RENEW_LIMIT);
-  const work = async () => {
-    for (let entry = due.shift(); entry !== undefined; entry = due.shift()) {
-      await entry.renew(generation);
+  const worker = async (): Promise<void> => {
+    const control = due.shift();
+    if (control !== undefined) {
+      await control.renew(generation);
+      await worker();
     }
   };
-  void Promise.all(Array.from({ length: RENEW_CONCURRENCY }, work)).finally(() => {
-    renewing = undefined;
-    const next = renewNext;
-    renewNext = undefined;
-    if (next !== undefined && next > generation) {
-      renewSharedReads(next);
+  const run = async () => {
+    try {
+      await Promise.all(Array.from({ length: RENEW_CONCURRENCY }, worker));
+    } finally {
+      renewing = null;
+      const next = renewNext;
+      renewNext = null;
+      if (next !== null && next > generation) {
+        renewSharedReads(next);
+      }
     }
-  });
+  };
+  void run();
 };
 
-/**
- * `ttlMs` fresh; with `stale`, an older settled value keeps being served while one background refresh replaces it.
- * A value read at another `generation` (the owner's revision) is served only to a reader with `waitMs` whose new
- * generation's read has not answered within `waitMs` (while an owner outage would still serve it); otherwise the
- * read waits for its own load.
- */
-export function sharedRead<A>(
-  key: string,
-  ttlMs: number,
-  load: (operation: Operation) => Promise<A>,
-  {
-    stale = false,
-    caller,
-    generation,
-    waitMs,
-  }: { stale?: boolean; caller?: Operation; generation?: number; waitMs?: number } = {},
-): Promise<A> {
-  return joined(read(key, ttlMs, load, stale, generation, waitMs), caller);
-}
-
 /** The entry's read, or after `waitMs` (or when it fails) the answer of the generation it replaces. */
-const within = <A>(entry: Entry, waitMs: number | undefined): Promise<A> => {
+const within = async <A>(entry: Entry<A>, waitMs: number | undefined): Promise<A> => {
   const { replaced } = entry;
   if (
     entry.done ||
@@ -146,103 +125,154 @@ const within = <A>(entry: Entry, waitMs: number | undefined): Promise<A> => {
     replaced === undefined ||
     Date.now() - replaced.at >= MAX_STALE_MS
   ) {
-    return entry.value as Promise<A>;
+    return await entry.value;
   }
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  return Promise.race([
-    entry.value.catch(() => replaced.value),
-    new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, waitMs);
-    }).then(() => replaced.value),
-  ]).finally(() => clearTimeout(timer)) as Promise<A>;
+  const timeout = Promise.withResolvers<A>();
+  const timer = setTimeout(() => timeout.resolve(replaced.value), waitMs);
+  const answer = async () => {
+    try {
+      return await entry.value;
+    } catch {
+      return await replaced.value;
+    }
+  };
+  try {
+    return await Promise.race([answer(), timeout.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
 };
 
-function read<A>(
-  key: string,
-  ttlMs: number,
-  load: (operation: Operation) => Promise<A>,
-  stale: boolean,
-  generation: number | undefined,
-  waitMs: number | undefined,
-  renewal = false,
-): Promise<A> {
-  const found = entries.get(key);
-  const held = found?.generation === generation ? found : undefined;
-  if (held !== undefined && !renewal) {
-    held.hitAt = Date.now();
-  }
-  if (held !== undefined) {
-    entries.delete(key);
-    entries.set(key, held);
-  }
-  if (held !== undefined && (Date.now() - held.at < ttlMs || !held.done)) {
-    return within(held, waitMs);
-  }
-  if (held !== undefined && stale && Date.now() - held.at < MAX_STALE_MS) {
-    if (!held.refreshing) {
-      held.refreshing = true;
-      detached(load).then(
-        (value) => {
-          // Replaced by another generation's read (or evicted) meanwhile: this refresh no longer belongs here.
-          if (entries.get(key) !== held) {
-            return;
-          }
-          put(key, {
-            at: Date.now(),
-            generation,
-            value: Promise.resolve(value),
-            done: true,
-            refreshing: false,
-            replaced: undefined,
-            hitAt: held.hitAt,
-            renew: held.renew,
-          });
-        },
-        () => {
-          held.refreshing = false;
-        },
-      );
-    }
-    return held.value as Promise<A>;
-  }
-  const value = detached(load);
-  // A new generation's first read keeps the settled answer it replaces for readers that cannot wait.
-  const replaced =
-    found === undefined || found === held
-      ? undefined
-      : found.done
-        ? { at: found.at, value: found.value }
-        : found.replaced;
-  const entry: Entry = {
-    at: Date.now(),
-    generation,
-    value,
-    done: false,
-    refreshing: false,
-    replaced,
-    hitAt: renewal && found !== undefined ? found.hitAt : Date.now(),
-    renew: async (next) => {
-      const current = entries.get(key)?.generation;
-      // A visitor or an earlier renewal already reads this key at that generation or a newer one.
-      if (current !== undefined && current >= next) {
-        return;
-      }
-      await read(key, ttlMs, load, stale, next, undefined, true).then(
-        () => undefined,
-        () => undefined,
-      );
-    },
-  };
-  put(key, entry);
-  value.then(
-    () => {
-      entry.done = true;
-    },
-    () => {
-      if (entries.get(key) === entry) {
-        entries.delete(key);
-      }
-    },
-  );
-  return within(entry, waitMs);
+interface ReadOptions {
+  caller?: Operation;
+  generation?: number;
+  stale?: boolean;
+  waitMs?: number;
 }
+
+/**
+ * A namespace has one result type, so equal string keys cannot mix product pages, trees, and market offers.
+ * `ttlMs` fresh; `stale` keeps a settled answer while one refresh runs. Across generations, only a reader with
+ * `waitMs` may receive the replaced answer while its generation is loading, and never an answer ten minutes old.
+ */
+export const createSharedReader = <A>() => {
+  const entries = new Map<string, Entry<A>>();
+  const put = (key: string, entry: Entry<A>) => {
+    const previous = entries.get(key);
+    if (previous !== undefined) {
+      controls.delete(previous.control);
+    }
+    entries.set(key, entry);
+    controls.add(entry.control);
+    if (controls.size > MAX_ENTRIES) {
+      const oldest = controls.values().next();
+      if (oldest.done !== true) {
+        oldest.value.evict();
+        controls.delete(oldest.value);
+      }
+    }
+  };
+  const refresh = async (
+    key: string,
+    held: Entry<A>,
+    load: (operation: Operation) => Promise<A>,
+  ) => {
+    held.refreshing = true;
+    try {
+      const value = await detached(load);
+      // A newer generation (or eviction) owns the key now: this refresh no longer belongs here.
+      if (entries.get(key) === held) {
+        put(key, {
+          at: Date.now(),
+          control: held.control,
+          done: true,
+          refreshing: false,
+          value: Promise.resolve(value),
+        });
+      }
+    } catch {
+      held.refreshing = false;
+    }
+  };
+  const read = async (
+    key: string,
+    ttlMs: number,
+    load: (operation: Operation) => Promise<A>,
+    stale: boolean,
+    generation: number | undefined,
+    waitMs: number | undefined,
+    renewal = false,
+  ): Promise<A> => {
+    const found = entries.get(key);
+    const held = found?.control.generation === generation ? found : undefined;
+    if (held !== undefined) {
+      if (!renewal) {
+        held.control.hitAt = Date.now();
+      }
+      controls.delete(held.control);
+      controls.add(held.control);
+      if (Date.now() - held.at < ttlMs || !held.done) {
+        return await within(held, waitMs);
+      }
+      if (stale && Date.now() - held.at < MAX_STALE_MS) {
+        if (!held.refreshing) {
+          void refresh(key, held, load);
+        }
+        return await held.value;
+      }
+    }
+    const value = detached(load);
+    let replaced: Answer<A> | undefined;
+    if (found !== undefined && found !== held) {
+      replaced = found.done ? { at: found.at, value: found.value } : found.replaced;
+    }
+    const control: Control = {
+      evict: () => {
+        if (entries.get(key)?.control === control) {
+          entries.delete(key);
+        }
+      },
+      generation,
+      hitAt: renewal && found !== undefined ? found.control.hitAt : Date.now(),
+      renew: async (next) => {
+        const current = entries.get(key)?.control.generation;
+        if (current !== undefined && current >= next) {
+          return;
+        }
+        try {
+          await read(key, ttlMs, load, stale, next, undefined, true);
+        } catch {
+          // Failed generations are evicted; the other renewal workers must continue.
+        }
+      },
+    };
+    const entry: Entry<A> = {
+      at: Date.now(),
+      control,
+      done: false,
+      refreshing: false,
+      replaced,
+      value,
+    };
+    put(key, entry);
+    const settle = async () => {
+      try {
+        await value;
+        entry.done = true;
+      } catch {
+        if (entries.get(key) === entry) {
+          control.evict();
+          controls.delete(control);
+        }
+      }
+    };
+    void settle();
+    return await within(entry, waitMs);
+  };
+  return async (
+    key: string,
+    ttlMs: number,
+    load: (operation: Operation) => Promise<A>,
+    { caller, generation, stale = false, waitMs }: ReadOptions = {},
+  ): Promise<A> => await joined(read(key, ttlMs, load, stale, generation, waitMs), caller);
+};

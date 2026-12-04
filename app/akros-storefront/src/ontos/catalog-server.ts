@@ -13,7 +13,7 @@ import { getConfig } from "./config";
 import { readRecords } from "./gateway";
 import { createFreshReader } from "./fresh-read";
 import { MERCHANDISE_OWNERS } from "./live-changes";
-import { renewSharedReads, sharedRead } from "./shared-read";
+import { createSharedReader, renewSharedReads } from "./shared-read";
 import { withCustomerPrices } from "./customer-prices";
 import { projectCategories, projectProducts } from "./catalog-projection";
 import type { CatalogSnapshot, ProductPage } from "./catalog-projection";
@@ -61,6 +61,9 @@ export const CATEGORY_PAGE_SIZE = 24;
 const homeQuery: CatalogQuery = { featured: true, pageSize: 20 };
 // Public catalogue reads are equal for every shopper of a market: shared across requests, served stale while refreshing.
 const CATALOG_TTL_MS = 15_000;
+const sharedProducts = createSharedReader<ProductPage>();
+const sharedCategoryPage = createSharedReader<CategoryPage>();
+const sharedRootTree = createSharedReader<CatalogCategory[]>();
 
 // Operations of a page render (a server component that passed no operation of its own, so its reads share the render's
 // one). Route handlers (search, cart, orders) pass their own operation and are never one.
@@ -248,7 +251,7 @@ export const readProducts = async (
     const key = productKey(marketId, query, fields);
     const page = fresh
       ? await loadProducts(key, operation)()
-      : await sharedRead(
+      : await sharedProducts(
           `products:${key}`,
           CATALOG_TTL_MS,
           async (detached) => await loadProducts(key, detached)(),
@@ -316,7 +319,7 @@ const cachedCategoryPage = cache(
       marketIdOf(operation),
       catalogRevision(operation),
     ]);
-    return await sharedRead(
+    return await sharedCategoryPage(
       `catpage:${marketId ?? ""}:${categorySlug}`,
       CATALOG_TTL_MS,
       async (detached) => await loadCategoryPage(marketId, categorySlug, detached)(),
@@ -332,7 +335,7 @@ const rootTree = cache(async (operation: Operation) => {
     marketIdOf(operation),
     catalogRevision(operation),
   ]);
-  return await sharedRead(
+  return await sharedRootTree(
     `tree:${marketId ?? ""}`,
     TREE_TTL_MS,
     async (detached) => await loadRootTree(marketId, detached)(),
