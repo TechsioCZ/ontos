@@ -133,11 +133,13 @@ Rollback is in place and forward-only. It is one rollback release applied to the
    (mandate execution through `trust.lock_access_scope_fence`,
    registered-workload authorization through `trust.registered_workload_delivery_is_active`), which
    no policy count detects. After removing remaining dependencies, retire the pilot roles
-   idempotently as admin. Run the rollback verifiers and grant audit only after retirement. Never
+   idempotently as admin. Run the rollback release's verifiers and grant audit only after retirement;
+   they must expect the retained `trust` schema and its non-Party routines and assert only that the
+   retired objects are absent, because the pre-pilot verifiers reject that schema. Never
    retire `trust` objects before owner `ALTER POLICY` migrations: cascading would delete those
    policies and the later alters would fail with SQLSTATE 42704.
 
-Rehearse the complete Core → Contacts → Party → retirement → verification sequence on a disposable database, including policy counts before and after retirement, then rehearse a mandate and a registered-workload call; do not retire cluster-global roles on a database shared with other lane tests. Party recovers when the migrator finishes.
+Rehearse the complete Core → Contacts → Party → retirement → verification sequence on an isolated disposable PostgreSQL cluster, including policy counts before and after retirement, then rehearse a mandate and a registered-workload call. Login roles are cluster-global, so a disposable database on a cluster shared with other lane tests is not enough. Party recovers when the migrator finishes.
 
 ## Explicit limits
 

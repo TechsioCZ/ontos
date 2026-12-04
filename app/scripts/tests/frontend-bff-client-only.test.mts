@@ -65,13 +65,8 @@ const httpClientImports = (file: string, source: string): readonly string[] => {
       specifiers.push(node.exportKind === 'type' ? undefined : node.source?.value);
     },
     ImportDeclaration: (node) => {
-      const typeOnly =
-        node.importKind === 'type' ||
-        (node.specifiers.length > 0 &&
-          node.specifiers.every(
-            (specifier) => specifier.type === 'ImportSpecifier' && specifier.importKind === 'type',
-          ));
-      specifiers.push(typeOnly ? undefined : node.source.value);
+      // Only a declaration-level `import type` is erased: `import { type X } from` still loads the module.
+      specifiers.push(node.importKind === 'type' ? undefined : node.source.value);
     },
     ImportExpression: (node) => {
       specifiers.push(literalSpecifier(node.source));
@@ -92,11 +87,11 @@ it('recognizes value imports of an HTTP client library and ignores type-only imp
         "const got = await import('got');",
         "const { request } = require('undici');",
         "import type { AxiosInstance } from 'axios';",
-        "import { type Options } from 'ky';",
+        "import { type Options } from 'superagent';",
         "const text = 'axios';",
       ].join('\n'),
     ),
-  ).toEqual(['axios', 'ky', 'got', 'undici']);
+  ).toEqual(['axios', 'ky', 'got', 'undici', 'superagent']);
 });
 
 it('imports no HTTP client library in browser code', () => {

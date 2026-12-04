@@ -272,6 +272,8 @@ Assemble and prove one immutable release candidate before merge. Do not merge a 
 4. fix the entire failure class and add a regression test;
 5. rebuild once and rerun the ordered gates from the beginning.
 
+An analyzer or lint preset upgrade reruns the report integrity tests and representative real-source scans, and compares discovery, findings, native exit behavior and report schemas before any policy changes. Run `pnpm quality:lint-policy diff /absolute/base/app /absolute/candidate/app BASE_COMMIT` with dependencies installed in both checkouts and attach its output to the pull request at the reviewed candidate commit.
+
 ## Operator-only legacy completion gate
 
 Before first authority publication, the first active-to-draining fence, a recovered migration, and a replacement pointer publication, the publisher requires the published owner legacy-completion verifier. Missing verifier, incomplete observation, unknown owner database, unresolved legacy work, or failed evidence retention refuses publication. Closing new durable admission does not itself establish legacy absence.
@@ -282,7 +284,7 @@ If an owner connection fails after Core has committed a transition, the transiti
 
 ## Symmy route enrollment
 
-The Symmy route enrollment runs with `DATABASE_ADMIN_URL` (`pnpm --filter @app/symmy-integration ops:route-enrollment dry-run|apply|verify --request <route.json>`). It inserts, replaces, deactivates or verifies exactly one `symmy_integration.job_routes` row at the change token the operator read, and appends who, why and the before/after revision to the append-only `symmy_integration.route_enrollment_records`. It grants no binding and calls no owner.
+The Symmy route enrollment runs with `DATABASE_ADMIN_URL` through `pnpm --filter @app/symmy-integration ops:route-enrollment`; the exact invocations for `dry-run`, `apply` (which requires `--operator` and `--reason`), `verify` and deactivation are at the top of `verticals/symmy-integration/scripts/route-enrollment.mts`. `dry-run` and `verify` only read. `apply` inserts, replaces or deactivates exactly one `symmy_integration.job_routes` row at the change token the operator read, and appends who, why and the before/after revision to the append-only `symmy_integration.route_enrollment_records`. It grants no binding and calls no owner.
 
 ## Dead Outbox deliveries during a composition drain
 
