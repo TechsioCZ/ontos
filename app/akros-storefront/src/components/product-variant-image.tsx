@@ -6,32 +6,33 @@ import { useDictionary } from "@/ontos/market-context";
 import { imagePlaceholder } from "@/ontos/media-path";
 
 /** The variant's own image, else the product image, else the neutral placeholder. */
-export function ProductVariantImage({
-  src,
-  fallback,
+export const ProductVariantImage = ({
   alt,
+  fallback,
   preview = false,
+  src,
 }: {
-  src?: string;
-  fallback: string;
   alt: string;
+  fallback: string;
   preview?: boolean;
-}) {
+  src?: string;
+}) => {
   const cs = useDictionary();
   const [failed, setFailed] = useState<string[]>([]);
   const image = [src, fallback, imagePlaceholder].find(
-    (candidate): candidate is string => !!candidate && !failed.includes(candidate),
+    (candidate): candidate is string =>
+      candidate !== undefined && candidate !== "" && !failed.includes(candidate),
   );
-  return image ? (
-    <Image
-      src={image}
-      alt={alt}
-      width={preview ? 160 : 480}
-      height={preview ? 160 : 400}
-      className={preview ? "sf-variant-preview__image" : "sf-variant-detail__image"}
-      onError={() => setFailed((current) => [...current, image])}
-    />
-  ) : (
+  return image === undefined ? (
     <span>{cs.variants.imageUnavailable}</span>
+  ) : (
+    <Image
+      alt={alt}
+      className={preview ? "sf-variant-preview__image" : "sf-variant-detail__image"}
+      height={preview ? 160 : 400}
+      onError={() => setFailed((current) => [...current, image])}
+      src={image}
+      width={preview ? 160 : 480}
+    />
   );
-}
+};
