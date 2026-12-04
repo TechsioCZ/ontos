@@ -1,5 +1,6 @@
 // @vitest-environment node
-import { Window, type Element } from "happy-dom";
+import { Window } from "happy-dom";
+import assert from "node:assert/strict";
 import type { ReactNode } from "react";
 import { renderToReadableStream } from "react-dom/server.node";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
@@ -23,52 +24,52 @@ import { StorefrontProviders } from "../support/storefront";
 
 /** Owner wire data, deliberately passed through the real catalog projection and loaders. */
 const ownerOffer = (variant: CatalogProductVariant) => ({
-  id: variant.id,
-  name: variant.label,
-  sku: variant.sku,
-  imageSrc: variant.imageSrc,
+  availability: "IN_STOCK",
   currency: "CZK",
   grossPriceMinor: variant.priceMinor,
+  id: variant.id,
+  imageSrc: variant.imageSrc,
+  minimumQuantity: variant.minimumQuantity,
+  name: variant.label,
+  packageQuantity: variant.packageQuantity,
   priceMinor:
     variant.priceTiers.find((tier) => tier.priceMinor === variant.priceMinor)
       ?.priceExcludingVatMinor ?? variant.priceMinor,
-  availability: "IN_STOCK",
+  sku: variant.sku,
   stockOnHand: variant.stockCount,
-  minimumQuantity: variant.minimumQuantity,
-  packageQuantity: variant.packageQuantity,
   unit: variant.unit,
 });
 const ownerProduct = (product: CatalogProduct) => ({
-  id: product.id,
-  slug: product.slug,
-  name: product.name,
-  sku: product.sku,
+  availability: "IN_STOCK",
   categoryId: product.categoryId,
   currency: product.currency,
-  unit: product.unit,
-  imageSrc: product.imageSrc,
-  imageAlt: product.imageAlt,
-  grossPriceMinor: product.priceMinor,
   currentPriceMinor: product.priceMinor,
-  availability: "IN_STOCK",
+  grossPriceMinor: product.priceMinor,
+  id: product.id,
+  imageAlt: product.imageAlt,
+  imageSrc: product.imageSrc,
+  name: product.name,
+  sku: product.sku,
+  slug: product.slug,
   stockOnHand: product.stockCount,
+  unit: product.unit,
   variantSummary: product.variantSummary,
 });
 const categoryProducts = fixtureCategoryProducts("srouby").slice(0, 3);
 const listingPage = (total: number) => ({
-  products: categoryProducts.map(ownerProduct),
-  total,
+  homepageFeaturedProductIds: [],
   page: 2,
   pageSize: 24,
+  products: categoryProducts.map(ownerProduct),
   revision: 1,
-  homepageFeaturedProductIds: [],
+  total,
 });
 
 type OwnerQuery = CatalogQuery & {
-  mode?: string;
   fields?: string;
   includeCategories?: boolean;
   includeCategoryContent?: boolean;
+  mode?: string;
 };
 let answerListing: (query: OwnerQuery) => ReturnType<typeof listingPage>;
 let network: Awaited<ReturnType<typeof serveHttp>>;
@@ -80,37 +81,38 @@ beforeEach(async () => {
   listingQueries.length = 0;
   answerListing = () => listingPage(100);
   network = await serveHttp(async (incoming) => {
-    expect(new URL(incoming.url).pathname).toBe("/shell-super-app-api/auth/api-key/gateway-read");
-    expect(incoming.headers.get("x-api-key")).toBe("catalog-pages-test-key");
+    assert.equal(new URL(incoming.url).pathname, "/shell-super-app-api/auth/api-key/gateway-read");
+    assert.equal(incoming.headers.get("x-api-key"), "catalog-pages-test-key");
     const body: { audience: string; query: { view?: { storefrontCatalog?: OwnerQuery } } } =
       await incoming.json();
-    let result: unknown;
-    if (body.audience === "commerce-market-catalog") {
-      result = { markets: [], associations: [] };
-    } else {
-      expect(body.audience).toBe("merchandise");
+    const result = (() => {
+      if (body.audience === "commerce-market-catalog") {
+        return { associations: [], markets: [] };
+      }
+      assert.equal(body.audience, "merchandise");
       const query = body.query.view?.storefrontCatalog;
       if (!query) {
         throw new Error("Missing storefront catalog query");
       }
       if (query.mode === "categories") {
-        result = { categories: fixtureCategories };
-      } else if (query.includeCategoryContent) {
-        result = { ...listingPage(100), categories: fixtureCategories };
-      } else if (query.featured) {
-        result = { ...listingPage(0), products: [] };
-      } else {
-        listingQueries.push(query);
-        result = answerListing(query);
+        return { categories: fixtureCategories };
       }
-    }
+      if (query.includeCategoryContent === true) {
+        return { ...listingPage(100), categories: fixtureCategories };
+      }
+      if (query.featured === true) {
+        return { ...listingPage(0), products: [] };
+      }
+      listingQueries.push(query);
+      return answerListing(query);
+    })();
     return Response.json(result, {
       headers: {
         "x-ontos-gateway-context": JSON.stringify({
           apiBaseUrl: "/shell-super-app-api/merchandise",
-          token: "catalog-pages-token",
           compositionRevision: "a".repeat(64),
           expiresAt: Date.now() + 60_000,
+          token: "catalog-pages-token",
         }),
       },
     });
@@ -129,13 +131,15 @@ afterEach(async () => {
   }
 });
 
+const appRouter = adaptForAppRouterInstance(singletonRouter);
+
 /** React's public server renderer awaits the real async page and its async children. */
-async function renderPage(page: () => Promise<ReactNode>) {
-  return request.run(async () => {
+const renderPage = async (page: () => Promise<ReactNode>) =>
+  await request.run(async () => {
     const content = await page();
     const errors: unknown[] = [];
     const stream = await renderToReadableStream(
-      <AppRouterContext.Provider value={adaptForAppRouterInstance(singletonRouter)}>
+      <AppRouterContext.Provider value={appRouter}>
         <StorefrontProviders>
           <CartProvider storage={null}>{content}</CartProvider>
         </StorefrontProviders>
@@ -156,7 +160,6 @@ async function renderPage(page: () => Promise<ReactNode>) {
     browsers.push(browser);
     return new browser.DOMParser().parseFromString(html, "text/html");
   });
-}
 
 describe("OntOS category and search pages", () => {
   it("lets OntOS filter, sort and page the category and shows its total", async () => {
@@ -164,22 +167,22 @@ describe("OntOS category and search pages", () => {
       CategoryPage({
         params: Promise.resolve({ slug: "srouby" }),
         searchParams: Promise.resolve({
+          availability: "in-stock",
+          min: "10",
           page: "2",
           sort: "price-asc",
-          min: "10",
-          availability: "in-stock",
         }),
       }),
     );
     expect(listingQueries).toContainEqual({
+      availability: "in-stock",
       categorySlug: "srouby",
+      fields: "card",
+      includeCategories: false,
+      minMinor: 1000,
       page: 2,
       pageSize: 24,
       sort: "price-asc",
-      minMinor: 1000,
-      availability: "in-stock",
-      fields: "card",
-      includeCategories: false,
       storefrontAppId: "akros-storefront",
     });
     // The staff-edited heading is the page heading; the name stays the navigation label (d893cf61f4).
@@ -217,29 +220,28 @@ describe("OntOS category and search pages", () => {
   it("searches through OntOS and skips the read for an empty query", async () => {
     answerListing = () => ({
       ...listingPage(100),
-      products: categoryProducts.map((product) => ({
-        ...ownerProduct(product),
-        searchMatch: {
-          kind: "product",
-          ...(product.variantSummary.count === 1
-            ? {
-                onlyVariant: ownerOffer(
-                  product.detail.variants.find((item) => item.priceMinor > 0)!,
-                ),
-              }
-            : {}),
-        },
-      })),
+      products: categoryProducts.map((product) => {
+        const searchMatch = { kind: "product" };
+        if (product.variantSummary.count === 1) {
+          const variant = product.detail.variants.find((item) => item.priceMinor > 0);
+          assert.ok(variant, "Single-variant fixture must include a priced variant");
+          return {
+            ...ownerProduct(product),
+            searchMatch: { ...searchMatch, onlyVariant: ownerOffer(variant) },
+          };
+        }
+        return { ...ownerProduct(product), searchMatch };
+      }),
     });
     const document = await renderPage(() =>
-      SearchPage({ searchParams: Promise.resolve({ q: " šroub ", page: "2" }) }),
+      SearchPage({ searchParams: Promise.resolve({ page: "2", q: " šroub " }) }),
     );
     expect(listingQueries).toContainEqual({
-      q: "šroub",
-      page: 2,
-      pageSize: 24,
       fields: "card",
       includeCategories: false,
+      page: 2,
+      pageSize: 24,
+      q: "šroub",
       storefrontAppId: "akros-storefront",
     });
     expect(document.querySelectorAll(".sf-catalog-product-card").length).toBeGreaterThanOrEqual(3);
@@ -250,27 +252,39 @@ describe("OntOS category and search pages", () => {
     expect(network.requests).toHaveLength(readsBeforeEmpty);
   });
   it("routes search hits to the exact variant or to the query-filtered variant table", async () => {
-    const exact = fixtureCatalog.getProductBySlug(
-      "matice-nytovaci-se-zapustnou-hlavou-an-1972-a2",
-    )!;
-    const shared = fixtureCatalog.getProductBySlug("dvojniply-typ-310-mat-1-4404")!;
-    const variant = exact.detail.variants.find((item) => item.id === "item-9025")!;
-    const cards: Element[] = [];
-    for (const [query, product, searchMatch] of [
-      ["10197200040300", exact, { kind: "single", variant: ownerOffer(variant) }],
-      ["3dn31028000000025", shared, { kind: "multiple", count: 2 }],
-    ] as const) {
+    const exact = fixtureCatalog.getProductBySlug("matice-nytovaci-se-zapustnou-hlavou-an-1972-a2");
+    const shared = fixtureCatalog.getProductBySlug("dvojniply-typ-310-mat-1-4404");
+    assert.ok(exact, "Exact-hit product fixture must exist");
+    assert.ok(shared, "Shared-hit product fixture must exist");
+    const variant = exact.detail.variants.find((item) => item.id === "item-9025");
+    assert.ok(variant, "Exact-hit variant fixture must exist");
+    const renderSearchCard = async (
+      query: string,
+      product: CatalogProduct,
+      searchMatch:
+        | { kind: "single"; variant: ReturnType<typeof ownerOffer> }
+        | { count: number; kind: "multiple" },
+    ) => {
       answerListing = () => ({
         ...listingPage(1),
-        products: [{ ...ownerProduct(product), searchMatch }],
         page: 1,
+        products: [{ ...ownerProduct(product), searchMatch }],
       });
       const document = await renderPage(() =>
         SearchPage({ searchParams: Promise.resolve({ q: query }) }),
       );
-      cards.push(...document.querySelectorAll("article"));
-    }
-    const [exactCard, sharedCard] = cards;
+      const card = document.querySelector("article");
+      assert.ok(card, "Search fixture must render a product card");
+      return card;
+    };
+    const exactCard = await renderSearchCard("10197200040300", exact, {
+      kind: "single",
+      variant: ownerOffer(variant),
+    });
+    const sharedCard = await renderSearchCard("3dn31028000000025", shared, {
+      count: 2,
+      kind: "multiple",
+    });
     expect(exactCard.querySelector("a")?.getAttribute("href")).toBe(
       `/cs/produkt/${exact.slug}?variantIds=item-9025#product-variants`,
     );
