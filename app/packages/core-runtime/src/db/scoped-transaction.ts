@@ -285,9 +285,18 @@ const gatewayTenantPredicate = (tenantColumn: AnyPgColumn) => sql`${tenantColumn
 const gatewayTenantLegalEntityPredicate = (tenantColumn: AnyPgColumn, legalEntityColumn: AnyPgColumn) =>
   sql`${tenantColumn} = (select trust.current_tenant_id()) and ((select trust.current_legal_entity_id()) is null or ${legalEntityColumn} is null or ${legalEntityColumn} = (select trust.current_legal_entity_id()))`;
 
+/**
+ * Tenant policies for `ontos_runtime`, which installs its own scope through session settings. They
+ * isolate correct code, not a compromised process; a role whose scope must come from Shell uses the
+ * gateway-scoped helpers instead.
+ */
 export const tenantRlsPolicies = (prefix: string, tenantColumn: AnyPgColumn) =>
   operationalRlsPolicies(prefix, sessionTenantPredicate(tenantColumn), 'ontos_runtime');
 
+/**
+ * Tenant and legal-entity policies for `ontos_runtime`. A row is visible only when its legal entity
+ * equals the selected one, so rows without a legal entity and requests without a selection see none.
+ */
 export const tenantLegalEntityRlsPolicies = (
   prefix: string,
   tenantColumn: AnyPgColumn,
@@ -299,7 +308,10 @@ export const tenantLegalEntityRlsPolicies = (
 export const gatewayScopedTenantRlsPolicies = (prefix: string, tenantColumn: AnyPgColumn, role: string) =>
   operationalRlsPolicies(prefix, gatewayTenantPredicate(tenantColumn), role);
 
-/** Tenant and legal-entity policies for a request role whose scope comes only from a gateway grant. */
+/**
+ * Tenant and legal-entity policies for a request role whose scope comes only from a gateway grant.
+ * An unselected scope sees the whole tenant; a selected one sees its legal entity and rows without one.
+ */
 export const gatewayScopedTenantLegalEntityRlsPolicies = (
   prefix: string,
   tenantColumn: AnyPgColumn,

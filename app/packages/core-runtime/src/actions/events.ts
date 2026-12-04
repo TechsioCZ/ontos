@@ -11,6 +11,13 @@ const SubjectResourceIdSchema = decodedStringBrand(nonEmptyString, 'SubjectResou
 
 export type DomainEventContractMap = Readonly<Record<string, Schema.ConstraintDecoder<unknown>>>;
 
+/**
+ * How much Data Access evidence an Action keeps. `metadata_only` is the default: kind, counts and
+ * target, and it rejects hashes and payloads. `hash_only` adds a result fingerprint with its schema,
+ * proving what was served without keeping it. `redacted_payload` keeps a payload under a named
+ * redaction profile. Choosing more than the obligation needs copies business data into Core evidence;
+ * choosing less leaves no proof of what was served.
+ */
 export type ActionAccessEvidencePolicy =
   | {
       readonly captureMode: 'hash_only';
