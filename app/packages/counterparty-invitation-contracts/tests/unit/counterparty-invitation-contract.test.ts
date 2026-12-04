@@ -62,7 +62,7 @@ it('keeps the safe assessment unable to carry a proof, an address, a link or a P
   }
   expect(Result.isSuccess(assessmentOf({ ...current, claimLinkTemplate: 'MISSING' }))).toBe(true);
   expect(Result.isFailure(assessmentOf({ ...current, claimLinkTemplate: 'x' }))).toBe(true);
-  expect(Result.isFailure(assessmentOf({ ...current, claimLinkTemplate: undefined }))).toBe(true);
+  expect(Result.isFailure(assessmentOf({ ...current, claimLinkTemplate: null }))).toBe(true);
   expect(Result.isSuccess(assessmentOf({ kind: 'REFUSED', reason: 'AUTHORITY_LOST' }))).toBe(true);
   expect(Result.isSuccess(assessmentOf({ kind: 'UNCONFIRMED' }))).toBe(true);
   expect(Result.isFailure(assessmentOf({ kind: 'REFUSED', reason: 'UNKNOWN_STATE' }))).toBe(true);
