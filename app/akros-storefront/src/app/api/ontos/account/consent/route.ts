@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { storefrontRuntime } from "@/ontos/runtime";
 import { createOperation } from "@ontos/storefront-runtime";
 import "server-only";
 import { getBrand } from "@/brand";
@@ -15,15 +15,16 @@ import {
 } from "@/ontos/http";
 
 const noStore = { "cache-control": "no-store" };
-async function ownerResponse(response: Response, t: Dictionary, responseHeaders: Headers) {
+const ownerResponse = async (response: Response, t: Dictionary, responseHeaders: Headers) => {
   if (!response.ok) {
     const status = [400, 401, 403, 409].includes(response.status) ? response.status : 503;
-    const message =
-      status === 401
-        ? t.server.consent.signIn
-        : status === 409
-          ? t.server.consent.changed
-          : t.server.consent.unconfirmed;
+    const { changed, signIn, unconfirmed } = t.server.consent;
+    let message = unconfirmed;
+    if (status === 401) {
+      message = signIn;
+    } else if (status === 409) {
+      message = changed;
+    }
     return Response.json({ message }, { headers: responseHeaders, status });
   }
   const owner: unknown = await response.json();
@@ -37,11 +38,11 @@ async function ownerResponse(response: Response, t: Dictionary, responseHeaders:
       ? owner
       : { ...owner, notice: { ...owner.notice, wording: consentWording } };
   return Response.json({ consent }, { headers: responseHeaders });
-}
-export async function GET(request: Request) {
+};
+export const GET = async (request: Request) => {
   const t = requestDictionary(request);
   const responseHeaders = new Headers(noStore);
-  const lifetime = Effect.runSync(createOperation({ signal: request.signal }));
+  const lifetime = storefrontRuntime.runSync(createOperation({ signal: request.signal }));
   try {
     return await ownerResponse(
       await portalRequest(
@@ -60,11 +61,11 @@ export async function GET(request: Request) {
   } finally {
     lifetime.dispose();
   }
-}
-export async function POST(request: Request) {
+};
+export const POST = async (request: Request) => {
   const t = requestDictionary(request);
   const responseHeaders = new Headers(noStore);
-  const lifetime = Effect.runSync(createOperation({ signal: request.signal }));
+  const lifetime = storefrontRuntime.runSync(createOperation({ signal: request.signal }));
   try {
     guard(request, t);
     const origin = requestOrigin(request);
@@ -92,4 +93,4 @@ export async function POST(request: Request) {
   } finally {
     lifetime.dispose();
   }
-}
+};

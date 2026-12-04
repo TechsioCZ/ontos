@@ -1,4 +1,5 @@
-import { Effect } from "effect";
+import { Option, Schema } from "effect";
+import { storefrontRuntime } from "@/ontos/runtime";
 import { createOperation } from "@ontos/storefront-runtime";
 import "server-only";
 import { portalRequest } from "@/ontos/account";
@@ -16,7 +17,7 @@ import { passwordChangeInput } from "@/ontos/password-change-model";
 const noStore = { "cache-control": "no-store" };
 
 /** The owner's message for a refusal, in the request's language; the owner's raw body never reaches the browser. */
-function refusal(status: number, t: Dictionary, code: string | undefined) {
+const refusal = (status: number, t: Dictionary, code: string | undefined) => {
   const messages = t.server.password;
   if (code === "current_password_invalid") {
     return messages.currentInvalid;
@@ -34,21 +35,23 @@ function refusal(status: number, t: Dictionary, code: string | undefined) {
     return messages.refused;
   }
   return messages.unavailable;
-}
+};
 
-async function ownerCode(response: Response): Promise<string | undefined> {
+const parseOwnerCode = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ code: Schema.String })),
+);
+const ownerCode = async (response: Response): Promise<string | undefined> => {
   try {
-    const body = (await response.json()) as { code?: unknown };
-    return typeof body.code === "string" ? body.code : undefined;
+    return Option.getOrUndefined(parseOwnerCode(await response.text()))?.code;
   } catch {
     return undefined;
   }
-}
+};
 
-export async function POST(request: Request) {
+export const POST = async (request: Request) => {
   const t = requestDictionary(request);
   const responseHeaders = new Headers(noStore);
-  const lifetime = Effect.runSync(createOperation({ signal: request.signal }));
+  const lifetime = storefrontRuntime.runSync(createOperation({ signal: request.signal }));
   try {
     guard(request, t);
     const origin = requestOrigin(request);
@@ -79,4 +82,4 @@ export async function POST(request: Request) {
   } finally {
     lifetime.dispose();
   }
-}
+};
