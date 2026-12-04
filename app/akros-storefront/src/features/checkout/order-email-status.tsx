@@ -1,13 +1,21 @@
 "use client";
+import { Schema } from "effect";
 import { useEffect, useState } from "react";
 import type { Dictionary } from "@/i18n";
 import { useDictionary, useMoney } from "@/ontos/market-context";
 
-type Receipt = { event: string; eventLabel?: string | null; status: string; sentAt: string | null };
+const ReceiptSchema = Schema.Struct({
+  event: Schema.String,
+  eventLabel: Schema.optional(Schema.NullOr(Schema.String)),
+  sentAt: Schema.NullOr(Schema.String),
+  status: Schema.String,
+});
+type Receipt = typeof ReceiptSchema.Type;
+const isReceiptEnvelope = Schema.is(Schema.Struct({ deliveries: Schema.Array(ReceiptSchema) }));
 type State =
   | { kind: "loading" }
   | { kind: "unavailable" }
-  | { kind: "ready"; deliveries: Receipt[] };
+  | { deliveries: readonly Receipt[]; kind: "ready" };
 type EmailCopy = Dictionary["checkout"]["emails"];
 const label = (labels: Readonly<Record<string, string>>, key: string) =>
   Object.hasOwn(labels, key) ? labels[key] : undefined;
@@ -23,7 +31,13 @@ const formatTime = (iso: string, locale: string) =>
     timeZone: "Europe/Prague",
   }).format(new Date(iso));
 
-export function OrderEmailStatus({ email, orderNumber }: { email: string; orderNumber: string }) {
+export const OrderEmailStatus = ({
+  email,
+  orderNumber,
+}: {
+  email: string;
+  orderNumber: string;
+}) => {
   const [state, setState] = useState<State>({ kind: "loading" });
   const copy = useDictionary().checkout.emails;
   const { locale } = useMoney();
@@ -36,12 +50,13 @@ export function OrderEmailStatus({ email, orderNumber }: { email: string; orderN
           `/api/ontos/order-emails?${new URLSearchParams({ email, orderNumber }).toString()}`,
           { cache: "no-store" },
         );
-        if (!response.ok) {
-          throw new Error(String(response.status));
-        }
-        const body = (await response.json()) as { deliveries: Receipt[] };
+        const body: unknown = response.ok ? await response.json() : null;
         if (!cancelled) {
-          setState({ kind: "ready", deliveries: body.deliveries });
+          setState(
+            isReceiptEnvelope(body)
+              ? { deliveries: body.deliveries, kind: "ready" }
+              : { kind: "unavailable" },
+          );
         }
       } catch {
         if (!cancelled) {
@@ -68,7 +83,7 @@ export function OrderEmailStatus({ email, orderNumber }: { email: string; orderN
       aria-labelledby="order-emails-title"
       className="grid grid-cols-1 gap-2 rounded-sm border border-(--color-border-primary) p-4 text-sm"
     >
-      <h2 id="order-emails-title" className="font-bold">
+      <h2 className="font-bold" id="order-emails-title">
         {copy.title}
       </h2>
       <p className="wrap-anywhere text-(--color-fg-secondary)">{copy.recipient(email)}</p>
@@ -78,10 +93,10 @@ export function OrderEmailStatus({ email, orderNumber }: { email: string; orderN
       {state.kind === "ready" && state.deliveries.length > 0 && (
         <ul className="grid gap-1">
           {state.deliveries.map((d) => (
-            <li key={d.event} className="flex flex-wrap justify-between gap-2">
+            <li className="flex flex-wrap justify-between gap-2" key={d.event}>
               <span>{receiptLabel(d, copy)}</span>
               <strong>
-                {d.status === "SENT" && d.sentAt
+                {d.status === "SENT" && d.sentAt !== null && d.sentAt !== ""
                   ? `${copy.statuses.SENT} · ${formatTime(d.sentAt, locale)}`
                   : (label(copy.statuses, d.status) ?? d.status)}
               </strong>
@@ -91,4 +106,4 @@ export function OrderEmailStatus({ email, orderNumber }: { email: string; orderN
       )}
     </section>
   );
-}
+};
