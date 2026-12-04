@@ -1,4 +1,5 @@
 // @vitest-environment node
+import type { Json } from "effect/Schema";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST } from "@/app/api/ontos/order-status/route";
 import { serveHttp } from "../support/http";
@@ -9,16 +10,16 @@ const clientRequestId = "sf-12345678-1234-4234-8234-123456789abc";
 const legalEntityId = "71000000-0000-4000-8000-000000000024";
 const gatewayReadPath = "/shell-super-app-api/auth/api-key/gateway-read";
 let network: Awaited<ReturnType<typeof serveHttp>>;
-let ownerAnswer: unknown;
+let ownerAnswer: Json;
 
 const gatewayRequests = () =>
   network.requests.filter((request) => new URL(request.url).pathname === gatewayReadPath);
 
-const ask = async (body: unknown, origin = network.origin) => {
+const ask = async (body: Json, origin = network.origin) => {
   const response = await fetch(`${network.origin}/api/ontos/order-status`, {
-    method: "POST",
-    headers: { origin, "content-type": "application/json" },
     body: JSON.stringify(body),
+    headers: { "content-type": "application/json", origin },
+    method: "POST",
   });
   // The BFF response has arrived before checking that no owner read occurred, or counting reads.
   await network.idle();
@@ -42,17 +43,17 @@ beforeEach(async () => {
           "x-ontos-gateway-context": JSON.stringify({
             apiBaseUrl: "/shell-super-app-api/merchandise",
             compositionRevision: "a".repeat(64),
-            token: "order-status-test-assertion",
             expiresAt: Date.now() + 60_000,
+            token: "order-status-test-assertion",
           }),
         },
       });
     }
     if (path === "/api/ontos/order-status") {
       const context = nextRequest(request.url, {
-        method: request.method,
-        headers: request.headers,
         body: await request.text(),
+        headers: request.headers,
+        method: request.method,
       });
       try {
         return await context.run(() => POST(context.request));
@@ -78,16 +79,16 @@ afterEach(async () => {
 
 describe("live order status BFF", () => {
   it("reads only the owner storefrontOrderStatus view and returns a Czech label", async () => {
-    const response = await ask({ orderId, clientRequestId });
+    const response = await ask({ clientRequestId, orderId });
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(await response.json()).toEqual({
+      final: false,
       id: orderId,
       number: "OBJ-2026-0031",
       status: "PACKING",
       statusLabel: "Připravená k předání",
       updatedAt: "2026-10-20T21:40:00.000Z",
-      final: false,
     });
     expect(network.requests.map((request) => new URL(request.url).pathname)).toEqual([
       "/api/ontos/order-status",
@@ -95,44 +96,40 @@ describe("live order status BFF", () => {
     ]);
     const reads = gatewayRequests();
     expect(reads).toHaveLength(1);
-    for (const request of reads) {
-      expect(request.method).toBe("POST");
-      expect(request.headers.get("x-api-key")).toBe("order-status-test-api-key");
-      expect(await request.json()).toEqual({
-        audience: "merchandise",
-        legalEntityId,
-        readName: "records",
-        query: {
-          view: { storefront: true, storefrontOrderStatus: { orderId, clientRequestId } },
-        },
-      });
-    }
-  });
-  it("marks delivered and cancelled orders as final", async () => {
-    for (const [status, statusLabel] of [
-      ["CANCELLED", "Stornovaná"],
-      ["DELIVERED", "Dokončená"],
-    ]) {
-      ownerAnswer = {
-        orderStatus: {
-          id: orderId,
-          number: "OBJ-2026-0031",
-          status,
-          updatedAt: "2026-10-20T21:40:00.000Z",
-        },
-      };
-      expect(await (await ask({ orderId, clientRequestId })).json()).toMatchObject({
-        statusLabel,
-        final: true,
-      });
-    }
+    const [request] = reads;
+    expect(request.method).toBe("POST");
+    expect(request.headers.get("x-api-key")).toBe("order-status-test-api-key");
+    expect(await request.json()).toEqual({
+      audience: "merchandise",
+      legalEntityId,
+      query: {
+        view: { storefront: true, storefrontOrderStatus: { clientRequestId, orderId } },
+      },
+      readName: "records",
+    });
   });
   it.each([
-    [{ orderId, clientRequestId: "bad" }],
-    [{ orderId: "x", clientRequestId }],
+    ["CANCELLED", "Stornovaná"],
+    ["DELIVERED", "Dokončená"],
+  ])("marks %s orders as final", async (status, statusLabel) => {
+    ownerAnswer = {
+      orderStatus: {
+        id: orderId,
+        number: "OBJ-2026-0031",
+        status,
+        updatedAt: "2026-10-20T21:40:00.000Z",
+      },
+    };
+    const response = await ask({ clientRequestId, orderId });
+    expect(await response.json()).toMatchObject({ final: true, statusLabel });
+  });
+  it.each([
+    [{ clientRequestId: "bad", orderId }],
+    [{ clientRequestId, orderId: "x" }],
     [{ clientRequestId }],
   ])("rejects invalid input %j without reading OntOS", async (body) => {
-    expect((await ask(body)).status).toBe(400);
+    const response = await ask(body);
+    expect(response.status).toBe(400);
     expect(gatewayRequests()).toEqual([]);
   });
   it.each([
@@ -141,10 +138,17 @@ describe("live order status BFF", () => {
     { orderStatus: { id: orderId, number: "X", status: "LOST", updatedAt: "x" } },
   ])("answers 404 for an unknown or malformed owner answer %j", async (owner) => {
     ownerAnswer = owner;
-    expect((await ask({ orderId, clientRequestId })).status).toBe(404);
+    const response = await ask({ clientRequestId, orderId });
+    expect(response.status).toBe(404);
+  });
+  it("keeps an absent owner envelope distinct from an unknown order", async () => {
+    ownerAnswer = null;
+    const response = await ask({ clientRequestId, orderId });
+    expect(response.status).toBe(503);
   });
   it("refuses cross-origin calls", async () => {
-    expect((await ask({ orderId, clientRequestId }, "https://evil.example")).status).toBe(403);
+    const response = await ask({ clientRequestId, orderId }, "https://foreign.example");
+    expect(response.status).toBe(403);
     expect(gatewayRequests()).toEqual([]);
   });
 });

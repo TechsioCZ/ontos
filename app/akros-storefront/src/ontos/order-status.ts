@@ -52,6 +52,9 @@ export const readOrderStatus = async (
     },
     options,
   );
+  if (raw === null) {
+    throw new Error("OntOS order status response is missing");
+  }
   const value = Option.getOrUndefined(decodeStatus(raw))?.orderStatus;
   if (value === undefined || value.id !== request.orderId) {
     return null;
