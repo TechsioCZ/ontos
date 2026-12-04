@@ -4,31 +4,33 @@ import { VerificationResendForm } from "@/components/verification-resend-form";
 import { StorefrontWideShell } from "@/components/storefront-shell";
 import { getDictionary } from "@/ontos/active-market";
 
-export async function generateMetadata(): Promise<Metadata> {
+export const generateMetadata = async (): Promise<Metadata> => {
+  const { auth } = await getDictionary();
   return {
-    title: (await getDictionary()).auth.verification.title,
-    robots: { index: false, follow: false },
     referrer: "no-referrer",
+    robots: { follow: false, index: false },
+    title: auth.verification.title,
   };
-}
+};
 
-export default async function EmailVerificationPage({
+const EmailVerificationPage = async ({
   searchParams,
 }: {
   searchParams: Promise<{ stav?: string | string[] }>;
-}) {
-  const { stav } = await searchParams;
-  const copy = (await getDictionary()).auth.verification;
+}) => {
+  const [{ stav }, { auth }] = await Promise.all([searchParams, getDictionary()]);
+  const copy = auth.verification;
   const verified = stav === "overeno";
-  const message = verified
-    ? copy.verified
-    : stav === "nedostupne"
-      ? copy.unavailable
-      : stav === "limit"
-        ? copy.limit
-        : stav === "podpora"
-          ? copy.support
-          : copy.invalid;
+  let message = copy.invalid;
+  if (verified) {
+    message = copy.verified;
+  } else if (stav === "nedostupne") {
+    message = copy.unavailable;
+  } else if (stav === "limit") {
+    message = copy.limit;
+  } else if (stav === "podpora") {
+    message = copy.support;
+  }
   return (
     <StorefrontWideShell>
       <section className="sf-auth-page">
@@ -50,4 +52,6 @@ export default async function EmailVerificationPage({
       </section>
     </StorefrontWideShell>
   );
-}
+};
+
+export default EmailVerificationPage;

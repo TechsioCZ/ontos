@@ -10,43 +10,47 @@ import { useDictionary } from "@/ontos/market-context";
 
 /** Account tabs; the label is the `account.shell` dictionary key, tabs without `href` are not in the prototype. */
 const navigation = [
-  { key: "overview", href: "/muj-ucet/prehled" },
-  { key: "profile", href: "/muj-ucet" },
-  { key: "orders", href: "/historie-objednavek" },
+  { href: "/muj-ucet/prehled", key: "overview" },
+  { href: "/muj-ucet", key: "profile" },
+  { href: "/historie-objednavek", key: "orders" },
   { key: "invoices" },
   { key: "watchdog" },
-  { key: "claims", href: "/muj-ucet/reklamace" },
+  { href: "/muj-ucet/reklamace", key: "claims" },
   { key: "commission" },
   { key: "service" },
 ] as const;
 type AccountSection = "overview" | "profile" | "orders" | "favorites" | "tracking" | "claims";
-
-export function AccountShell({
+export const AccountShell = ({
   active,
-  title: customTitle,
   children,
+  title: customTitle,
 }: {
   active: AccountSection;
-  title?: string;
   children: ReactNode;
-}) {
-  const { header, account } = useDictionary();
+  title?: string;
+}) => {
+  const { account, header } = useDictionary();
   const labels = account.shell;
   const title = customTitle ?? labels[active];
-  const parent = active === "favorites" ? "overview" : active === "tracking" ? "orders" : active;
+  let parent = active;
+  if (active === "favorites") {
+    parent = "overview";
+  } else if (active === "tracking") {
+    parent = "orders";
+  }
   return (
     <div className="min-h-screen bg-(--color-base)">
       <SiteHeader />
       <main
-        data-sf-account
         className="bg-(--sf-account-surface) px-(--dimension-16) pt-(--dimension-40) pb-(--dimension-80) text-(length:--sf-account-body-size) font-medium leading-(--sf-account-leading) text-fg-primary [font-optical-sizing:var(--sf-account-optical-sizing)]"
+        data-sf-account
       >
-        <div data-sf-account-body className="mx-auto w-full max-w-(--sf-account-width)">
+        <div className="mx-auto w-full max-w-(--sf-account-width)" data-sf-account-body>
           <StorefrontBreadcrumbs
             className="mb-(--dimension-20)"
             items={[
-              { label: header.home, href: "/" },
-              ...(active === "profile" ? [] : [{ label: labels.profile, href: "/muj-ucet" }]),
+              { href: "/", label: header.home },
+              ...(active === "profile" ? [] : [{ href: "/muj-ucet", label: labels.profile }]),
               { label: title },
             ]}
           />
@@ -56,20 +60,20 @@ export function AccountShell({
           >
             <nav
               aria-label={labels.navigation}
-              data-account-navigation
               className="mb-(--dimension-40) flex flex-wrap border-b border-(--sf-account-divider)"
+              data-account-navigation
             >
               {navigation.map((item) => (
                 <LinkButton
-                  as={StoreLink}
-                  key={item.key}
-                  href={"href" in item ? item.href : "#"}
-                  disabled={!("href" in item)}
-                  title={"href" in item ? undefined : labels.unavailableSection}
-                  size="sm"
-                  unstyled
                   aria-current={item.key === parent ? "page" : undefined}
+                  as={StoreLink}
                   className="shrink-0 whitespace-nowrap hover:underline data-disabled:opacity-50 aria-[current=page]:border-b-(length:--sf-account-tab-border) aria-[current=page]:border-(--sf-account-accent)"
+                  disabled={!("href" in item)}
+                  href={"href" in item ? item.href : "#"}
+                  key={item.key}
+                  size="sm"
+                  title={"href" in item ? undefined : labels.unavailableSection}
+                  unstyled
                 >
                   {labels[item.key]}
                 </LinkButton>
@@ -82,4 +86,4 @@ export function AccountShell({
       <SiteFooter />
     </div>
   );
-}
+};

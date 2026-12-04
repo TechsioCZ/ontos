@@ -9,13 +9,13 @@ import { MarketNotConfigured } from "@/ontos/market-not-configured";
 import { useMarket, useStorePathname } from "@/ontos/market-context";
 import { isCatalogPath } from "@/ontos/market-locale";
 
-export function StorefrontShell({
+export const StorefrontShell = ({
   activeCategorySlug,
   children,
 }: {
   activeCategorySlug?: string;
   children: ReactNode;
-}) {
+}) => {
   const { getSidebarCategories } = useCatalog();
   // A market without a merchandise offer sells nothing yet: catalog pages show one friendly empty state.
   // Content pages (about, contacts, …) stay readable.
@@ -35,23 +35,20 @@ export function StorefrontShell({
       <SiteFooter />
     </div>
   );
-}
+};
 
-export function StorefrontWideShell({
+export const StorefrontWideShell = ({
   children,
   fullBleed = false,
 }: {
   children: ReactNode;
   fullBleed?: boolean;
-}) {
-  const { getSidebarCategories } = useCatalog();
-  return (
-    <div className="sf-shell">
-      <SiteHeader />
-      <main className={fullBleed ? "sf-wide-main sf-wide-main--full-bleed" : "sf-wide-main"}>
-        {children}
-      </main>
-      <SiteFooter />
-    </div>
-  );
-}
+}) => (
+  <div className="sf-shell">
+    <SiteHeader />
+    <main className={fullBleed ? "sf-wide-main sf-wide-main--full-bleed" : "sf-wide-main"}>
+      {children}
+    </main>
+    <SiteFooter />
+  </div>
+);
