@@ -1,3 +1,7 @@
+import { Schema } from "effect";
+import { StorefrontCatalogQuerySchema } from "@app/merchandise/apis/records";
+import type { Dictionary } from "@/i18n";
+import type { OwnerIssue } from "@/ontos/owner-issues";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { quoteCart } from "@/ontos/quote";
 import { ownerIssueText } from "@/ontos/owner-issues";
@@ -14,7 +18,7 @@ import { testMarket } from "../support/market-fixture";
 
 const eur: MoneyFormat = { currency: "EUR", locale: "en-GB" };
 const czechOnly = /[ěřůĚŘŮ]/u;
-const line = { label: "Bolts (M8)", unit: "pcs", minimumQuantity: 10, packageQuantity: 50 };
+const line = { label: "Bolts (M8)", minimumQuantity: 10, packageQuantity: 50, unit: "pcs" };
 const codes = [
   "NOT_FOUND",
   "NOT_AVAILABLE",
@@ -38,15 +42,15 @@ describe("owner issues are worded from their code, never from the owner's Czech 
   it.each([
     ["sk", sk],
     ["en", en],
-  ])("words every owner code in %s without Czech", (_locale, t) => {
+  ])("words every owner code in %s without Czech", (_locale: string, t: Dictionary) => {
     const texts = codes.map((code) =>
       ownerIssueText(
         {
-          code,
-          message: czechOwnerMessage,
           availableQuantity: 7,
-          expectedUnitPriceMinor: 100,
+          code,
           currentUnitPriceMinor: 250,
+          expectedUnitPriceMinor: 100,
+          message: czechOwnerMessage,
         },
         line,
         t,
@@ -61,14 +65,14 @@ describe("owner issues are worded from their code, never from the owner's Czech 
   it("keeps the numbers the owner and the catalog provide", () => {
     expect(
       ownerIssueText(
-        { code: "PRICE_CHANGED", expectedUnitPriceMinor: 100, currentUnitPriceMinor: 250 },
+        { code: "PRICE_CHANGED", currentUnitPriceMinor: 250, expectedUnitPriceMinor: 100 },
         line,
         en,
         eur,
       ),
     ).toBe("Bolts (M8): the price changed from €1.00 to €2.50. Please confirm the new price.");
     expect(
-      ownerIssueText({ code: "INSUFFICIENT_STOCK", availableQuantity: 7 }, line, en, eur),
+      ownerIssueText({ availableQuantity: 7, code: "INSUFFICIENT_STOCK" }, line, en, eur),
     ).toBe("Bolts (M8): only 7 pcs available.");
     expect(ownerIssueText({ code: "PACKAGE_QUANTITY" }, line, sk, eur)).toBe(
       sk.server.cart.packageQuantity("Bolts (M8)", 50, "pcs"),
@@ -96,87 +100,112 @@ describe("owner issues are worded from their code, never from the owner's Czech 
   });
 });
 
-const product = {
-  id: "p",
-  slug: "vruty",
-  name: "Vruty",
+const variant = {
   active: true,
-  vatRate: 21,
   availability: "IN_STOCK",
+  grossPriceMinor: 121,
+  id: "v",
+  minimumQuantity: 1,
+  name: "3,5 × 16",
+  priceMinor: 100,
+  sku: "V-1",
+  stockOnHand: 1000,
+};
+const product = {
+  active: true,
+  availability: "IN_STOCK",
+  id: "p",
+  name: "Vruty",
+  slug: "vruty",
+  variantRecords: [variant],
   variantSummary: { count: 1, minGrossPriceMinor: 121, stockOnHand: 1000, units: ["ks"] },
-  variantRecords: [
-    {
-      id: "v",
-      sku: "V-1",
-      name: "3,5 × 16",
-      active: true,
-      priceMinor: 100,
-      grossPriceMinor: 121,
-      stockOnHand: 1000,
-      availability: "IN_STOCK",
-      minimumQuantity: 1,
-    },
-  ],
+  vatRate: 21,
 };
 const cartLine = {
-  productId: "p",
-  variantId: "v",
-  slug: "vruty",
-  name: "Vruty",
-  variantLabel: "3,5 × 16",
-  sku: "V-1",
-  imageSrc: "",
   imageAlt: "",
-  unit: "ks",
+  imageSrc: "",
   minimumQuantity: 1,
-  stockCount: 1000,
+  name: "Vruty",
   priceMinor: 121,
+  productId: "p",
   quantity: 10,
+  sku: "V-1",
+  slug: "vruty",
+  stockCount: 1000,
+  unit: "ks",
+  variantId: "v",
+  variantLabel: "3,5 × 16",
 };
 const rejected = {
   storefrontOrder: {
-    outcome: "REJECTED",
     issues: [
       {
+        availableQuantity: 4,
         code: "INSUFFICIENT_STOCK",
+        message: "Vruty (3,5 × 16): k dispozici je jen 4 ks.",
         productId: "p",
         variantId: "v",
-        availableQuantity: 4,
-        message: "Vruty (3,5 × 16): k dispozici je jen 4 ks.",
       },
       {
         code: "PRICE_CHANGED",
-        productId: "p",
-        variantId: "v",
-        expectedUnitPriceMinor: 121,
         currentUnitPriceMinor: 130,
+        expectedUnitPriceMinor: 121,
         message:
           "Vruty (3,5 × 16): cena se změnila z 1,21 Kč na 1,30 Kč. Potvrďte prosím novou cenu.",
+        productId: "p",
+        variantId: "v",
       },
     ],
+    outcome: "REJECTED",
   },
 };
 
-let orderVerdict: unknown = rejected;
-let catalogProducts: unknown[] = [product];
+interface OwnerVerdict {
+  storefrontOrder: { issues: OwnerIssue[]; outcome: string };
+}
+let orderVerdict: OwnerVerdict = rejected;
+type CatalogProductFixture = Omit<typeof product, "variantRecords"> & {
+  variantRecords: (typeof variant & { packageQuantity?: number })[];
+};
+let catalogProducts: CatalogProductFixture[] = [product];
+const reject = (code: string): OwnerVerdict => ({
+  storefrontOrder: { issues: [{ code, productId: "p", variantId: "v" }], outcome: "REJECTED" },
+});
+const parseRead = Schema.decodeUnknownSync(
+  Schema.Struct({ query: Schema.optionalKey(Schema.Unknown), readName: Schema.String }),
+);
+const parseCatalogQuery = Schema.decodeUnknownSync(
+  Schema.Struct({
+    view: Schema.Struct({
+      storefrontCatalog: StorefrontCatalogQuerySchema,
+      storefrontCheckout: Schema.optionalKey(Schema.Boolean),
+    }),
+  }),
+);
+const parseOrderResponse = Schema.decodeUnknownSync(
+  Schema.Struct({
+    issues: Schema.Array(Schema.Struct({ code: Schema.String, message: Schema.String })),
+    message: Schema.String,
+  }),
+);
 
 describe("cart quote and order speak the market language for owner rejections", () => {
   const markets = [
     testMarket,
     {
       ...testMarket,
-      marketId: "0b3d6c1e-2f4a-4c5b-8d6e-7f8091a2b3c5",
-      marketCode: "AKROS-EU",
-      locale: "en",
-      formatLocale: "en-GB",
       currency: "EUR",
+      formatLocale: "en-GB",
+      locale: "en",
+      marketCode: "AKROS-EU",
+      marketId: "0b3d6c1e-2f4a-4c5b-8d6e-7f8091a2b3c5",
     },
     {
       ...testMarket,
-      marketId: "0b3d6c1e-2f4a-4c5b-8d6e-7f8091a2b3c6",
-      marketCode: "AKROS-SK",
-      locale: "sk",
       formatLocale: "sk-SK",
+      locale: "sk",
+      marketCode: "AKROS-SK",
+      marketId: "0b3d6c1e-2f4a-4c5b-8d6e-7f8091a2b3c6",
     },
   ];
   const originalBrowserUrl = window.location.href;
@@ -188,8 +217,8 @@ describe("cart quote and order speak the market language for owner rejections", 
       const context = {
         apiBaseUrl: "/shell-super-app-api/owner",
         compositionRevision: "a".repeat(64),
-        token: "owner-issues-test-assertion",
         expiresAt: Date.now() + 60_000,
+        token: "owner-issues-test-assertion",
       };
       if (path === "/shell-super-app-api/auth/api-key/gateway-context") {
         return Response.json(context);
@@ -204,75 +233,60 @@ describe("cart quote and order speak the market language for owner rejections", 
         throw new Error(`Unexpected owner request: ${request.method} ${path}`);
       }
 
-      const body: unknown = await request.json();
-      if (typeof body !== "object" || body === null || !("readName" in body)) {
-        throw new Error("Missing governed read name");
-      }
+      const body = parseRead(await request.json());
       const headers = { "x-ontos-gateway-context": JSON.stringify(context) };
       if (body.readName === "current-market-catalog") {
         const { appId, legalEntityId } = getConfig();
         const effectivePeriod = { startsAt: "2020-01-01T00:00:00.000Z" };
         return Response.json(
           {
-            markets: markets.map((market) => ({
-              marketRef: { resourceId: market.marketId },
-              sellingLegalEntityRef: { resourceId: legalEntityId },
-              marketCode: market.marketCode,
-              supportedLocales: [market.formatLocale],
-              lifecycle: "ACTIVE",
-              effectivePeriod,
-            })),
             associations: markets.map((market) => ({
-              marketRef: { resourceId: market.marketId },
-              storefrontRef: { appId },
-              sellingLegalEntityRef: { resourceId: legalEntityId },
               channel: "B2C",
               effectivePeriod,
+              marketRef: { resourceId: market.marketId },
+              sellingLegalEntityRef: { resourceId: legalEntityId },
+              storefrontRef: { appId },
+            })),
+            markets: markets.map((market) => ({
+              effectivePeriod,
+              lifecycle: "ACTIVE",
+              marketCode: market.marketCode,
+              marketRef: { resourceId: market.marketId },
+              sellingLegalEntityRef: { resourceId: legalEntityId },
+              supportedLocales: [market.formatLocale],
             })),
           },
           { headers },
         );
       }
-      if (
-        body.readName !== "records" ||
-        !("query" in body) ||
-        typeof body.query !== "object" ||
-        body.query === null ||
-        !("view" in body.query) ||
-        typeof body.query.view !== "object" ||
-        body.query.view === null ||
-        !("storefrontCatalog" in body.query.view)
-      ) {
+      if (body.readName !== "records") {
         throw new Error("Unexpected catalog read");
       }
-      const view = body.query.view;
-      const catalog = view.storefrontCatalog;
-      if (typeof catalog !== "object" || catalog === null || !("marketId" in catalog)) {
-        throw new Error("Missing owner market selector");
-      }
+      const { view } = parseCatalogQuery(body.query);
+      const { storefrontCatalog: catalog } = view;
       const market = markets.find((entry) => entry.marketId === catalog.marketId);
       if (!market) {
         throw new Error("Unknown owner market");
       }
-      if ("storefrontCheckout" in view && view.storefrontCheckout === true) {
+      if (view.storefrontCheckout === true) {
         return Response.json(
           {
-            market,
             checkout: {
-              shippingMethods: [{ id: "PPL", title: "PPL", priceMinor: 12900 }],
-              paymentAvailable: false,
               carrierTrackingAvailable: false,
+              paymentAvailable: false,
+              shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }],
             },
+            market,
           },
           { headers },
         );
       }
-      const full = "fields" in catalog && catalog.fields === "full";
+      const full = catalog.fields === "full";
       return Response.json(
         {
           market,
-          revision: full ? 3 : 7,
           products: full ? catalogProducts : [],
+          revision: full ? 3 : 7,
         },
         { headers },
       );
@@ -295,9 +309,12 @@ describe("cart quote and order speak the market language for owner rejections", 
     const request = nextRequest(`${network.origin}/api/ontos/cart`, {
       headers: { "x-akros-market-locale": "en" },
     });
-    const quote = await request
-      .run(() => quoteCart({ version: 3, lines: [cartLine] }, undefined, en))
-      .finally(() => request.close());
+    let quote: Awaited<ReturnType<typeof quoteCart>>;
+    try {
+      quote = await request.run(() => quoteCart({ lines: [cartLine], version: 3 }, undefined, en));
+    } finally {
+      await request.close();
+    }
     await network.idle();
     expect(quote.canCheckout).toBe(false);
     expect(quote.priceChanged).toBe(true);
@@ -315,65 +332,67 @@ describe("cart quote and order speak the market language for owner rejections", 
     const request = nextRequest(`${network.origin}/api/ontos/cart`, {
       headers: { "x-akros-market-locale": "cs" },
     });
-    const quote = await request
-      .run(() => quoteCart({ version: 3, lines: [cartLine] }))
-      .finally(() => request.close());
+    let quote: Awaited<ReturnType<typeof quoteCart>>;
+    try {
+      quote = await request.run(() => quoteCart({ lines: [cartLine], version: 3 }));
+    } finally {
+      await request.close();
+    }
     await network.idle();
     expect(quote.issues[0]).toBe("Vruty (3,5 × 16): k dispozici je jen 4 ks.");
   });
 
-  const placeOrder = async (line: typeof cartLine & { quantityStep?: number }, locale: string) => {
+  const placeOrder = async (
+    orderLine: typeof cartLine & { quantityStep?: number },
+    locale: string,
+  ) => {
     const request = nextRequest(`${network.origin}/api/ontos/orders`, {
-      method: "POST",
-      headers: {
-        origin: network.origin,
-        "content-type": "application/json",
-        "x-akros-market-locale": locale,
-      },
       body: JSON.stringify({
+        cart: { lines: [orderLine], version: 3 },
         clientRequestId: "sf-12345678-1234-4234-8234-123456789abc",
-        cart: { version: 3, lines: [line] },
         draft: {
           ...createCheckoutDraft(),
-          deliveryId: "PPL",
-          email: "guest@example.test",
           billing: {
+            city: "Brno",
+            country: "CZ",
             firstName: "Guest",
             lastName: "Test",
-            street: "Test 1",
-            city: "Brno",
-            postalCode: "60200",
-            country: "CZ",
             phone: "+420777123456",
+            postalCode: "60200",
+            street: "Test 1",
           },
+          deliveryId: "PPL",
+          email: "guest@example.test",
         },
       }),
+      headers: {
+        "content-type": "application/json",
+        origin: network.origin,
+        "x-akros-market-locale": locale,
+      },
+      method: "POST",
     });
-    const response = await request
-      .run(() => orderRoute(request.request))
-      .finally(() => request.close());
+    let response: Awaited<ReturnType<typeof orderRoute>>;
+    try {
+      response = await request.run(() => orderRoute(request.request));
+    } finally {
+      await request.close();
+    }
     await network.idle();
     expect(response.status).toBe(409);
-    return (await response.json()) as {
-      message: string;
-      issues: { code: string; message: string }[];
-    };
+    return parseOrderResponse(await response.json());
   };
 
   it("rewords a rejected order in Slovak (409)", async () => {
     const body = await placeOrder(cartLine, "sk");
     expect(body.issues.map((issue) => issue.code)).toEqual(["INSUFFICIENT_STOCK", "PRICE_CHANGED"]);
-    expect(body.issues[0]!.message).toBe(
+    expect(body.issues[0]?.message).toBe(
       sk.server.cart.insufficientStock("Vruty (3,5 × 16)", 4, "ks"),
     );
     expect(body.message).not.toMatch(czechOnly);
   });
 
   it("names the owner's current quantity rule, never the browser's cart line (409)", async () => {
-    const [variant] = product.variantRecords;
-    const reject = (code: string) => ({
-      storefrontOrder: { outcome: "REJECTED", issues: [{ code, productId: "p", variantId: "v" }] },
-    });
     // The browser's line claims an unpackaged unit sold from one piece.
     const browserLine = { ...cartLine, minimumQuantity: 1, quantityStep: 1 };
     try {
