@@ -1,7 +1,9 @@
-import { Effect } from "effect";
+import { Option, Schema } from "effect";
 import { createOperation } from "@ontos/storefront-runtime";
 import "server-only";
 import { accountMessage, portalRequest } from "@/ontos/account";
+import { storefrontRuntime } from "@/ontos/runtime";
+import type { Dictionary } from "@/i18n";
 import {
   guard,
   jsonBody,
@@ -12,19 +14,34 @@ import {
 } from "@/ontos/http";
 
 const noStore = { "cache-control": "no-store" };
-const states = [
-  "IN_PROGRESS",
-  "VERIFICATION_REQUIRED",
-  "COMPLETE",
-  "RECONCILIATION_REQUIRED",
-  "TERMINATED",
-  "FAILED",
-];
+const isAdmitted = Schema.is(Schema.Struct({ state: Schema.Literal("authenticated") }));
+const decodeProgress = Schema.decodeUnknownOption(
+  Schema.Struct({
+    revision: Schema.Number.check(Schema.makeFilter(Number.isInteger, { expected: "an integer" })),
+    state: Schema.Literals([
+      "IN_PROGRESS",
+      "VERIFICATION_REQUIRED",
+      "COMPLETE",
+      "RECONCILIATION_REQUIRED",
+      "TERMINATED",
+      "FAILED",
+    ]),
+  }),
+);
+const enrollmentMessage = (t: Dictionary, status: number) => {
+  if (status === 404) {
+    return t.server.account.enrollmentNotFound;
+  }
+  if (status === 401) {
+    return t.server.account.enrollmentSignIn;
+  }
+  return accountMessage(t, status);
+};
 
-async function progress(request: Request, operation: "read" | "resume" | "restart") {
+const progress = async (request: Request, operation: "read" | "resume" | "restart") => {
   const t = requestDictionary(request);
   const responseHeaders = new Headers(noStore);
-  const lifetime = Effect.runSync(createOperation({ signal: request.signal }));
+  const lifetime = storefrontRuntime.runSync(createOperation({ signal: request.signal }));
   try {
     const url = new URL(request.url);
     if (url.search) {
@@ -35,13 +52,8 @@ async function progress(request: Request, operation: "read" | "resume" | "restar
       if (request.headers.get("origin") !== requestOrigin(request)) {
         throw new RequestError(403, t.server.request.foreignOrigin);
       }
-      const body: unknown = await jsonBody(request, t, lifetime);
-      if (
-        !body ||
-        typeof body !== "object" ||
-        Array.isArray(body) ||
-        Object.keys(body).length !== 0
-      ) {
+      const body = await jsonBody(request, t, lifetime);
+      if (Object.keys(body).length !== 0) {
         throw new RequestError(400, t.server.request.noAccountIdentifier);
       }
     }
@@ -56,14 +68,20 @@ async function progress(request: Request, operation: "read" | "resume" | "restar
       { operation: lifetime, responseHeaders },
     );
     if (admitted.ok) {
-      const account = (await admitted.json()) as { state?: string };
-      if (account.state === "authenticated") {
+      const account: unknown = await admitted.json();
+      if (account === null) {
+        return Response.json(
+          { message: accountMessage(t, 503) },
+          { headers: responseHeaders, status: 503 },
+        );
+      }
+      if (isAdmitted(account)) {
         return Response.json({ state: "ADMITTED" }, { headers: responseHeaders });
       }
     } else if (admitted.status !== 401 && admitted.status !== 403) {
       return Response.json(
         { message: accountMessage(t, admitted.status) },
-        { status: admitted.status, headers: responseHeaders },
+        { headers: responseHeaders, status: admitted.status },
       );
     }
     const response = await portalRequest(
@@ -76,24 +94,24 @@ async function progress(request: Request, operation: "read" | "resume" | "restar
     );
     if (!response.ok) {
       return Response.json(
-        {
-          message:
-            response.status === 404
-              ? t.server.account.enrollmentNotFound
-              : response.status === 401
-                ? t.server.account.enrollmentSignIn
-                : accountMessage(t, response.status),
-        },
-        { status: response.status, headers: responseHeaders },
+        { message: enrollmentMessage(t, response.status) },
+        { headers: responseHeaders, status: response.status },
       );
     }
-    const result = (await response.json()) as { state?: string; revision?: number };
-    if (!result.state || !states.includes(result.state) || !Number.isInteger(result.revision)) {
-      throw new Error("Enrollment progress response is malformed");
+    const result = decodeProgress(await response.json());
+    if (Option.isNone(result)) {
+      return Response.json(
+        { message: accountMessage(t, 503) },
+        { headers: responseHeaders, status: 503 },
+      );
     }
     // Never forward Attempt/Party/provider identifiers or private owner failure evidence.
+    // The ordered entries retain the public response's state/revision wire order.
     return Response.json(
-      { state: result.state, revision: result.revision },
+      Object.fromEntries([
+        ["state", result.value.state],
+        ["revision", result.value.revision],
+      ]),
       { headers: responseHeaders },
     );
   } catch (error) {
@@ -101,9 +119,9 @@ async function progress(request: Request, operation: "read" | "resume" | "restar
   } finally {
     lifetime.dispose();
   }
-}
+};
 
-export const GET = (request: Request) => progress(request, "read");
-export const POST = (request: Request) => progress(request, "resume");
+export const GET = async (request: Request) => await progress(request, "read");
+export const POST = async (request: Request) => await progress(request, "resume");
 
-export const PUT = (request: Request) => progress(request, "restart");
+export const PUT = async (request: Request) => await progress(request, "restart");
