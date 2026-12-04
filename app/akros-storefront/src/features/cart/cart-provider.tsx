@@ -1,6 +1,6 @@
 "use client";
 
-import { Schema } from "effect";
+import { Result, Schema } from "effect";
 
 import {
   createContext,
@@ -380,7 +380,7 @@ const requestCartAddition = async (
     const decoded = Schema.decodeUnknownResult(Schema.fromJsonString(cartQuoteSchema))(
       await response.text(),
     );
-    if (decoded._tag === "Failure") {
+    if (Result.isFailure(decoded)) {
       return { kind: "failed" };
     }
     return { kind: "quoted", quote: decoded.success };

@@ -1,4 +1,4 @@
-import { Option, Schema } from "effect";
+import { Option, Result, Schema } from "effect";
 
 import type { CartState } from "./cart-state";
 import { createEmptyCart } from "./cart-state";
@@ -57,7 +57,7 @@ export const parseCartCollection = (
   names: DefaultCartNames = CZECH_DEFAULT_CART_NAMES,
 ): CartCollection => {
   const decoded = Schema.decodeUnknownResult(storedCollectionSchema)(value);
-  if (decoded._tag === "Failure") {
+  if (Result.isFailure(decoded)) {
     return createCartCollection(fallback, names);
   }
   const parsed = decoded.success;

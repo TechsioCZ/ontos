@@ -1,6 +1,6 @@
 "use client";
 
-import { Schema } from "effect";
+import { Result, Schema } from "effect";
 import type { Dispatch, ReactNode } from "react";
 import type { Dictionary } from "@/i18n";
 import type { CartState } from "@/features/cart/cart-state";
@@ -169,7 +169,7 @@ const requestShippingOptions = async (signal: AbortSignal): Promise<ShippingOpti
       return null;
     }
     const decoded = Schema.decodeUnknownResult(methodsSchema)(await response.text());
-    return decoded._tag === "Success"
+    return Result.isSuccess(decoded)
       ? { loadedAt, methods: [...decoded.success.shippingMethods] }
       : null;
   } catch {
@@ -228,7 +228,7 @@ const requestAccountEmail = async (signal: AbortSignal): Promise<string | null> 
       return null;
     }
     const decoded = Schema.decodeUnknownResult(accountSchema)(await response.text());
-    return decoded._tag === "Success" ? (decoded.success.account?.email ?? null) : null;
+    return Result.isSuccess(decoded) ? (decoded.success.account?.email ?? null) : null;
   } catch {
     return null;
   }
@@ -313,7 +313,7 @@ const useCheckoutReads = (dispatch: Dispatch<CheckoutAction>) => {
 
 const readPendingOrder = (storage: CheckoutStorage, key: string): PendingOrder | null => {
   const decoded = Schema.decodeUnknownResult(pendingSchema)(storage.getItem(key) ?? "null");
-  if (decoded._tag === "Failure") {
+  if (Result.isFailure(decoded)) {
     // Never replace an unreadable uncertain order with a new idempotency key.
     throw new Error("Invalid pending checkout request");
   }
@@ -519,7 +519,7 @@ const useCheckoutContextValue = ({
       const pending = Schema.decodeUnknownResult(pendingSchema)(
         storageRef.current.getItem(pendingKey) ?? "null",
       );
-      setHasUnconfirmedOrder(pending._tag === "Failure" || pending.success?.sent === true);
+      setHasUnconfirmedOrder(Result.isFailure(pending) || pending.success?.sent === true);
       setGuestCheckout(storageRef.current.getItem(guestCheckoutKey) === "true");
       checkoutDispatch({
         draft: parseCheckoutDraft(storageRef.current.getItem(draftStorageKey)),

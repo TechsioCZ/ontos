@@ -1,4 +1,4 @@
-import { Effect, Option, Schema } from "effect";
+import { Effect, Option, Result, Schema } from "effect";
 
 import type { CartLine, CartState } from "./cart-state";
 import { createEmptyCart, normalizeOrderQuantity } from "./cart-state";
@@ -39,14 +39,14 @@ const storedCartSchema = Schema.fromJsonString(
 
 export const parseStoredCart = (value: string | null): CartState => {
   const parsed = Schema.decodeUnknownResult(storedCartSchema)(value);
-  if (parsed._tag === "Failure") {
+  if (Result.isFailure(parsed)) {
     return createEmptyCart();
   }
 
   const lines: CartLine[] = [];
   for (const candidate of parsed.success.lines) {
     const decoded = Schema.decodeUnknownResult(storedLineSchema)(candidate);
-    if (decoded._tag === "Failure") {
+    if (Result.isFailure(decoded)) {
       continue;
     }
     const line: CartLine = { ...decoded.success };
