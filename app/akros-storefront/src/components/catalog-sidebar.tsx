@@ -11,31 +11,29 @@ import type { CatalogCategory } from "@/ontos/catalog-types";
 
 interface CategoryNavigationItemProps {
   activeIds: ReadonlySet<string>;
+  categories: CatalogCategory[];
   category: CatalogCategory;
   currentCategoryId?: string;
   depth?: number;
-  navigationId: string;
-  categories: CatalogCategory[];
   expandRoots: boolean;
+  navigationId: string;
 }
 
 /** Keep the kit's navigation behavior, but ship its repeated link utilities once in CSS, not per link. */
-function CatalogLink({ className, ...props }: ComponentProps<typeof StoreLink>) {
-  return (
-    <StoreLink
-      {...props}
-      className={`sf-catalog-link${className?.includes("justify-between") ? " sf-catalog-link--branch" : ""}`}
-    />
-  );
-}
+const CatalogLink = ({ className, ...props }: ComponentProps<typeof StoreLink>) => (
+  <StoreLink
+    {...props}
+    className={`sf-catalog-link${className?.includes("justify-between") === true ? " sf-catalog-link--branch" : ""}`}
+  />
+);
 
-function SpecialCategoriesNavigation({
-  navigationId,
+const SpecialCategoriesNavigation = ({
   expandRoots,
+  navigationId,
 }: {
-  navigationId: string;
   expandRoots: boolean;
-}) {
+  navigationId: string;
+}) => {
   const cs = useDictionary();
   // The brand's own manufacturing site; a brand without one has no special categories.
   const { production } = useBrand();
@@ -61,17 +59,17 @@ function SpecialCategoriesNavigation({
       </VerticalNavigation.BranchContent>
     </VerticalNavigation.Branch>
   );
-}
+};
 
-function CategoryNavigationItem({
+const CategoryNavigationItem = ({
   activeIds,
+  categories,
   category,
   currentCategoryId,
   depth = 0,
-  navigationId,
-  categories,
   expandRoots,
-}: CategoryNavigationItemProps) {
+  navigationId,
+}: CategoryNavigationItemProps) => {
   const children = categories.filter((candidate) => candidate.parentId === category.id);
   const href = `/kategorie/${category.slug}`;
   const isCurrent = currentCategoryId === category.id;
@@ -134,45 +132,61 @@ function CategoryNavigationItem({
           {children.map((child) => (
             <CategoryNavigationItem
               activeIds={activeIds}
+              categories={categories}
               category={child}
               currentCategoryId={currentCategoryId}
               depth={depth + 1}
+              expandRoots={expandRoots}
               key={child.id}
               navigationId={navigationId}
-              categories={categories}
-              expandRoots={expandRoots}
             />
           ))}
         </VerticalNavigation.List>
       </VerticalNavigation.BranchContent>
     </VerticalNavigation.Branch>
   );
-}
+};
 
-export function CatalogNavigation({
+const collectActiveIds = (
+  categories: CatalogCategory[],
+  activeCategory: CatalogCategory | undefined,
+) => {
+  const activeIds = new Set<string>();
+  if (activeCategory === undefined) {
+    return activeIds;
+  }
+  const byId = new Map<string, CatalogCategory>();
+  for (const category of categories) {
+    if (!byId.has(category.id)) {
+      byId.set(category.id, category);
+    }
+  }
+  let current: CatalogCategory | undefined = activeCategory;
+  while (current !== undefined) {
+    activeIds.add(current.id);
+    const parentId: string | null = current.parentId;
+    current = parentId === null || parentId === "" ? undefined : byId.get(parentId);
+  }
+  return activeIds;
+};
+
+export const CatalogNavigation = ({
   activeSlug,
   categories,
-  navigationId,
   expandRoots = true,
+  navigationId,
 }: {
   activeSlug?: string;
   categories: CatalogCategory[];
-  navigationId: string;
   expandRoots?: boolean;
-}) {
+  navigationId: string;
+}) => {
   const cs = useDictionary();
-  const activeCategory = activeSlug
-    ? categories.find((category) => category.slug === activeSlug)
-    : undefined;
-  const activeTrail: CatalogCategory[] = [];
-  let trailCategory = activeCategory;
-  while (trailCategory) {
-    activeTrail.unshift(trailCategory);
-    trailCategory = trailCategory.parentId
-      ? categories.find((category) => category.id === trailCategory?.parentId)
-      : undefined;
-  }
-  const activeIds = new Set(activeTrail.map((category) => category.id));
+  const activeCategory =
+    activeSlug === undefined || activeSlug === ""
+      ? undefined
+      : categories.find((category) => category.slug === activeSlug);
+  const activeIds = collectActiveIds(categories, activeCategory);
   const topCategories = categories.filter((category) => category.parentId === null);
 
   return (
@@ -185,25 +199,25 @@ export function CatalogNavigation({
     >
       <VerticalNavigation.Group appearance="subtle">
         <VerticalNavigation.List>
-          <SpecialCategoriesNavigation navigationId={navigationId} expandRoots={expandRoots} />
+          <SpecialCategoriesNavigation expandRoots={expandRoots} navigationId={navigationId} />
           {topCategories.map((category) => (
             <CategoryNavigationItem
               activeIds={activeIds}
+              categories={categories}
               category={category}
               currentCategoryId={activeCategory?.id}
+              expandRoots={expandRoots}
               key={category.id}
               navigationId={navigationId}
-              categories={categories}
-              expandRoots={expandRoots}
             />
           ))}
         </VerticalNavigation.List>
       </VerticalNavigation.Group>
     </VerticalNavigation>
   );
-}
+};
 
-export function CatalogHelpNavigation() {
+export const CatalogHelpNavigation = () => {
   const cs = useDictionary();
   return (
     <VerticalNavigation
@@ -224,20 +238,20 @@ export function CatalogHelpNavigation() {
       </VerticalNavigation.Group>
     </VerticalNavigation>
   );
-}
+};
 
-export function CatalogSidebar({
+export const CatalogSidebar = ({
   activeSlug,
   categories,
 }: {
   activeSlug?: string;
   categories: CatalogCategory[];
-}) {
+}) => {
   const cs = useDictionary();
   return (
     <aside
-      className="sf-sidebar flex max-h-(--sf-sidebar-max-height) flex-col gap-(--dimension-24)"
       aria-label={cs.catalog.title}
+      className="sf-sidebar flex max-h-(--sf-sidebar-max-height) flex-col gap-(--dimension-24)"
     >
       <div className="sf-sidebar__desktop min-h-0 shrink">
         <CatalogNavigation
@@ -249,4 +263,4 @@ export function CatalogSidebar({
       <CatalogHelpNavigation />
     </aside>
   );
-}
+};
