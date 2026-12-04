@@ -8,126 +8,135 @@ import { blogArticles } from "@/content/editorial";
 import { akrosCopy } from "./akros-copy";
 import type { Brand, GalleryImage, PerLocale } from "./types";
 
+const ABOUT_CERTIFICATE = "/akros/content/about-certificate.png";
+const ABOUT_BRANCH = "/akros/content/about-branch.png";
+const FASTENER_WAREHOUSE = "/storefront/content/about-fastener-warehouse.png";
+const STEEL_WAREHOUSE = "/storefront/content/about-steel-warehouse.png";
+const WELDING = "/storefront/content/about-welding.png";
+const RAILING = "/storefront/content/about-railing.png";
+const POWDER_COATING = "/storefront/content/about-powder-coating.png";
+const BRANCH_PHONE = "734 151 938";
+
 const aboutGalleryCs: readonly GalleryImage[] = [
   {
-    src: "/akros/content/about-certificate.png",
     alt: "Certifikát systému jakosti ISO 9001:2016",
     caption: "Certifikát systému jakosti ISO 9001:2016",
+    src: ABOUT_CERTIFICATE,
   },
   {
-    src: "/akros/content/about-branch.png",
     alt: "Žlutá budova pobočky AKROS",
     caption: "Pobočka AKROS",
+    src: ABOUT_BRANCH,
   },
   {
-    src: "/storefront/content/about-fastener-warehouse.png",
     alt: "Sklad nerezového spojovacího materiálu",
     caption: "Sklad spojovacího materiálu",
+    src: FASTENER_WAREHOUSE,
   },
   {
-    src: "/storefront/content/about-steel-warehouse.png",
     alt: "Nerezový hutní materiál ve skladu",
     caption: "Nerezový materiál ve skladu",
+    src: STEEL_WAREHOUSE,
   },
 ];
 
 const aboutGallerySk: readonly GalleryImage[] = [
   {
-    src: "/akros/content/about-certificate.png",
     alt: "Certifikát systému kvality ISO 9001:2016",
     caption: "Certifikát systému kvality ISO 9001:2016",
+    src: ABOUT_CERTIFICATE,
   },
   {
-    src: "/akros/content/about-branch.png",
     alt: "Žltá budova pobočky AKROS",
     caption: "Pobočka AKROS",
+    src: ABOUT_BRANCH,
   },
   {
-    src: "/storefront/content/about-fastener-warehouse.png",
     alt: "Sklad nerezového spojovacieho materiálu",
     caption: "Sklad spojovacieho materiálu",
+    src: FASTENER_WAREHOUSE,
   },
   {
-    src: "/storefront/content/about-steel-warehouse.png",
     alt: "Nerezový hutnícky materiál na sklade",
     caption: "Nerezový materiál na sklade",
+    src: STEEL_WAREHOUSE,
   },
 ];
 
 const aboutGalleryEn: readonly GalleryImage[] = [
   {
-    src: "/akros/content/about-certificate.png",
     alt: "ISO 9001:2016 quality management system certificate",
     caption: "ISO 9001:2016 quality management certificate",
+    src: ABOUT_CERTIFICATE,
   },
   {
-    src: "/akros/content/about-branch.png",
     alt: "Yellow building of the AKROS branch",
     caption: "AKROS branch",
+    src: ABOUT_BRANCH,
   },
   {
-    src: "/storefront/content/about-fastener-warehouse.png",
     alt: "Warehouse of stainless fasteners",
     caption: "Fastener warehouse",
+    src: FASTENER_WAREHOUSE,
   },
   {
-    src: "/storefront/content/about-steel-warehouse.png",
     alt: "Stainless steel material in the warehouse",
     caption: "Stainless steel in stock",
+    src: STEEL_WAREHOUSE,
   },
 ];
 
 const manufacturingGalleryCs: readonly GalleryImage[] = [
   {
-    src: "/storefront/content/about-welding.png",
     alt: "Svářeč při práci v provozu AKROS",
     caption: "Svařování",
+    src: WELDING,
   },
   {
-    src: "/storefront/content/about-railing.png",
     alt: "Instalované nerezové zábradlí",
     caption: "Instalace nerezových zábradlí",
+    src: RAILING,
   },
   {
-    src: "/storefront/content/about-powder-coating.png",
     alt: "Práškově lakované kovové díly",
     caption: "Práškové lakování",
+    src: POWDER_COATING,
   },
 ];
 
 const manufacturingGallerySk: readonly GalleryImage[] = [
   {
-    src: "/storefront/content/about-welding.png",
     alt: "Zvárač pri práci v prevádzke AKROS",
     caption: "Zváranie",
+    src: WELDING,
   },
   {
-    src: "/storefront/content/about-railing.png",
     alt: "Nainštalované nerezové zábradlie",
     caption: "Inštalácia nerezových zábradlí",
+    src: RAILING,
   },
   {
-    src: "/storefront/content/about-powder-coating.png",
     alt: "Práškovo lakované kovové diely",
     caption: "Práškové lakovanie",
+    src: POWDER_COATING,
   },
 ];
 
 const manufacturingGalleryEn: readonly GalleryImage[] = [
   {
-    src: "/storefront/content/about-welding.png",
     alt: "Welder at work in the AKROS production hall",
     caption: "Welding",
+    src: WELDING,
   },
   {
-    src: "/storefront/content/about-railing.png",
     alt: "Installed stainless steel railing",
     caption: "Installed stainless steel railings",
+    src: RAILING,
   },
   {
-    src: "/storefront/content/about-powder-coating.png",
     alt: "Powder-coated metal parts",
     caption: "Powder coating",
+    src: POWDER_COATING,
   },
 ];
 
@@ -142,7 +151,7 @@ const aboutCs = (
       </p>
     </header>
 
-    <section className="sf-content-panel" aria-labelledby="company-history-title">
+    <section aria-labelledby="company-history-title" className="sf-content-panel">
       <h2 id="company-history-title">AKROS, s.r.o.</h2>
       <p>
         Společnost AKROS, s.r.o. se specializuje na dodávky nerezového materiálu, hutního materiálu
@@ -155,7 +164,7 @@ const aboutCs = (
       </p>
     </section>
 
-    <section className="sf-content-section" aria-labelledby="certification-title">
+    <section aria-labelledby="certification-title" className="sf-content-section">
       <h2 id="certification-title">Certifikace</h2>
       <p>Certifikát systému jakosti ISO 9001:2016</p>
       <ContentGallery items={aboutGalleryCs} />
@@ -169,7 +178,7 @@ const aboutCs = (
       </p>
     </section>
 
-    <section className="sf-content-section" aria-labelledby="services-title">
+    <section aria-labelledby="services-title" className="sf-content-section">
       <h2 id="services-title">Výrobní služby</h2>
       <ul className="sf-service-list">
         <li>Zakázková výroba</li>
@@ -179,7 +188,7 @@ const aboutCs = (
       </ul>
     </section>
 
-    <section className="sf-content-section" aria-labelledby="finishing-title">
+    <section aria-labelledby="finishing-title" className="sf-content-section">
       <div className="sf-content-panel">
         <h2 id="finishing-title">Galvanické povrchové úpravy</h2>
         <p>Nabízíme také galvanické povrchové úpravy pro vybrané materiály.</p>
@@ -200,7 +209,7 @@ const aboutSk = (
       </p>
     </header>
 
-    <section className="sf-content-panel" aria-labelledby="company-history-title">
+    <section aria-labelledby="company-history-title" className="sf-content-panel">
       <h2 id="company-history-title">AKROS, s.r.o.</h2>
       <p>
         Spoločnosť AKROS, s.r.o. sa špecializuje na dodávky nerezového materiálu, hutníckeho
@@ -213,7 +222,7 @@ const aboutSk = (
       </p>
     </section>
 
-    <section className="sf-content-section" aria-labelledby="certification-title">
+    <section aria-labelledby="certification-title" className="sf-content-section">
       <h2 id="certification-title">Certifikácia</h2>
       <p>Certifikát systému kvality ISO 9001:2016</p>
       <ContentGallery items={aboutGallerySk} />
@@ -227,7 +236,7 @@ const aboutSk = (
       </p>
     </section>
 
-    <section className="sf-content-section" aria-labelledby="services-title">
+    <section aria-labelledby="services-title" className="sf-content-section">
       <h2 id="services-title">Výrobné služby</h2>
       <ul className="sf-service-list">
         <li>Zákazková výroba</li>
@@ -237,7 +246,7 @@ const aboutSk = (
       </ul>
     </section>
 
-    <section className="sf-content-section" aria-labelledby="finishing-title">
+    <section aria-labelledby="finishing-title" className="sf-content-section">
       <div className="sf-content-panel">
         <h2 id="finishing-title">Galvanické povrchové úpravy</h2>
         <p>Ponúkame aj galvanické povrchové úpravy pre vybrané materiály.</p>
@@ -258,7 +267,7 @@ const aboutEn = (
       </p>
     </header>
 
-    <section className="sf-content-panel" aria-labelledby="company-history-title">
+    <section aria-labelledby="company-history-title" className="sf-content-panel">
       <h2 id="company-history-title">AKROS, s.r.o.</h2>
       <p>
         AKROS, s.r.o. specialises in supplying stainless steel, steel products and fasteners. We
@@ -271,7 +280,7 @@ const aboutEn = (
       </p>
     </section>
 
-    <section className="sf-content-section" aria-labelledby="certification-title">
+    <section aria-labelledby="certification-title" className="sf-content-section">
       <h2 id="certification-title">Certification</h2>
       <p>ISO 9001:2016 quality management system certificate</p>
       <ContentGallery items={aboutGalleryEn} />
@@ -284,7 +293,7 @@ const aboutEn = (
       </p>
     </section>
 
-    <section className="sf-content-section" aria-labelledby="services-title">
+    <section aria-labelledby="services-title" className="sf-content-section">
       <h2 id="services-title">Manufacturing services</h2>
       <ul className="sf-service-list">
         <li>Custom manufacturing</li>
@@ -294,7 +303,7 @@ const aboutEn = (
       </ul>
     </section>
 
-    <section className="sf-content-section" aria-labelledby="finishing-title">
+    <section aria-labelledby="finishing-title" className="sf-content-section">
       <div className="sf-content-panel">
         <h2 id="finishing-title">Electroplating</h2>
         <p>We also offer electroplated surface finishes for selected materials.</p>
@@ -310,7 +319,7 @@ const productionCs = (
       <h1>AKROS CZ výroba</h1>
       <p>Zakázková výroba a zpracování materiálu pro průmysl, stavebnictví a technické projekty.</p>
     </header>
-    <section className="sf-content-panel" aria-labelledby="manufacturing-services-title">
+    <section aria-labelledby="manufacturing-services-title" className="sf-content-panel">
       <h2 id="manufacturing-services-title">Výrobní služby</h2>
       <p>
         AKROS CZ nabízí zakázkovou výrobu, laserové řezání, svařování a tváření plechů. Součástí
@@ -324,7 +333,7 @@ const productionCs = (
         <li>Galvanické povrchové úpravy</li>
       </ul>
     </section>
-    <section className="sf-content-panel" aria-labelledby="manufacturing-contact-title">
+    <section aria-labelledby="manufacturing-contact-title" className="sf-content-panel">
       <h2 id="manufacturing-contact-title">Řešení pro váš projekt</h2>
       <p>
         Pro informace o možnostech zpracování materiálu a zakázkové výrobě přejděte na{" "}
@@ -350,7 +359,7 @@ const productionSk = (
         Zákazková výroba a spracovanie materiálu pre priemysel, stavebníctvo a technické projekty.
       </p>
     </header>
-    <section className="sf-content-panel" aria-labelledby="manufacturing-services-title">
+    <section aria-labelledby="manufacturing-services-title" className="sf-content-panel">
       <h2 id="manufacturing-services-title">Výrobné služby</h2>
       <p>
         AKROS CZ ponúka zákazkovú výrobu, laserové rezanie, zváranie a tvárnenie plechov. Súčasťou
@@ -364,7 +373,7 @@ const productionSk = (
         <li>Galvanické povrchové úpravy</li>
       </ul>
     </section>
-    <section className="sf-content-panel" aria-labelledby="manufacturing-contact-title">
+    <section aria-labelledby="manufacturing-contact-title" className="sf-content-panel">
       <h2 id="manufacturing-contact-title">Riešenia pre váš projekt</h2>
       <p>
         Informácie o možnostiach spracovania materiálu a zákazkovej výroby nájdete na stránke{" "}
@@ -391,7 +400,7 @@ const productionEn = (
         projects.
       </p>
     </header>
-    <section className="sf-content-panel" aria-labelledby="manufacturing-services-title">
+    <section aria-labelledby="manufacturing-services-title" className="sf-content-panel">
       <h2 id="manufacturing-services-title">Manufacturing services</h2>
       <p>
         AKROS CZ offers custom manufacturing, laser cutting, welding and sheet forming.
@@ -405,7 +414,7 @@ const productionEn = (
         <li>Electroplating</li>
       </ul>
     </section>
-    <section className="sf-content-panel" aria-labelledby="manufacturing-contact-title">
+    <section aria-labelledby="manufacturing-contact-title" className="sf-content-panel">
       <h2 id="manufacturing-contact-title">Solutions for your project</h2>
       <p>
         For details of our material processing and custom manufacturing, go to{" "}
@@ -427,135 +436,135 @@ const blogImages = [
   "/storefront/content/blog-photovoltaics.png",
 ] as const;
 
-const about: PerLocale<ReactNode> = { cs: aboutCs, sk: aboutSk, en: aboutEn };
+const about: PerLocale<ReactNode> = { cs: aboutCs, en: aboutEn, sk: aboutSk };
 
 export const akros: Brand = {
-  id: "akros",
-  name: "AKROS",
-  legalName: "AKROS, s.r.o.",
-  logo: { header: "/akros/logo-akros.png", footer: "/akros/footer/logo.png" },
   contact: {
-    phone: { display: "737 591 849", href: "tel:+420737591849" },
     email: "akros@akros.cz",
     inquiryEmail: "poptavky@akros.cz",
+    phone: { display: "737 591 849", href: "tel:+420737591849" },
   },
-  production: {
-    externalUrl: "https://www.akroscz.cz/",
-    pages: {
-      cs: { title: "AKROS CZ výroba", page: productionCs },
-      sk: { title: "AKROS CZ výroba", page: productionSk },
-      en: { title: "AKROS CZ manufacturing", page: productionEn },
-    },
-  },
+  copy: akrosCopy,
+  id: "akros",
+  legalName: "AKROS, s.r.o.",
+  logo: { footer: "/akros/footer/logo.png", header: "/akros/logo-akros.png" },
   metadata: {
     defaultTitle: {
       cs: "AKROS | Nerezový a spojovací materiál",
-      sk: "AKROS | Nerezový a spojovací materiál",
       en: "AKROS | Stainless steel and fasteners",
+      sk: "AKROS | Nerezový a spojovací materiál",
     },
     description: {
       cs: "E-shop AKROS s nerezovým, hutním a spojovacím materiálem v prezentačním prostředí OntOS.",
-      sk: "E-shop AKROS s nerezovým, hutníckym a spojovacím materiálom v ukážkovom prostredí OntOS.",
       en: "AKROS online shop for stainless steel, steel products and fasteners in the OntOS demo environment.",
+      sk: "E-shop AKROS s nerezovým, hutníckym a spojovacím materiálom v ukážkovom prostredí OntOS.",
     },
     icon: "/akros/icon.svg",
   },
-  copy: akrosCopy,
+  name: "AKROS",
+  production: {
+    externalUrl: "https://www.akroscz.cz/",
+    pages: {
+      cs: { page: productionCs, title: "AKROS CZ výroba" },
+      en: { page: productionEn, title: "AKROS CZ manufacturing" },
+      sk: { page: productionSk, title: "AKROS CZ výroba" },
+    },
+  },
   // Original banners and destinations from https://www.akros.cz/.
   carousel: [
     {
-      id: "assortment",
-      src: "/akros/home/carousel/67500399600e5.jpg",
       alt: {
         cs: "Nejširší sortiment v České republice. Nerezový spojovací a hutní materiál skladem v Praze, Ostravě i Chomutově.",
-        sk: "Najširší sortiment v Českej republike. Nerezový spojovací a hutnícky materiál skladom v Prahe, Ostrave aj Chomutove.",
         en: "The widest range in the Czech Republic. Stainless fasteners and steel products in stock in Prague, Ostrava and Chomutov.",
+        sk: "Najširší sortiment v Českej republike. Nerezový spojovací a hutnícky materiál skladom v Prahe, Ostrave aj Chomutove.",
       },
+      id: "assortment",
+      src: "/akros/home/carousel/67500399600e5.jpg",
     },
     {
-      id: "partner-program",
-      src: "/akros/home/carousel/68d136545eac8.jpg",
       alt: {
         cs: "AKROS Partner. Výhody partnerského programu. Registrujte se do programu AKROS Partner.",
-        sk: "AKROS Partner. Výhody partnerského programu. Zaregistrujte sa do programu AKROS Partner.",
         en: "AKROS Partner. Benefits of the partner programme. Register for the AKROS Partner programme.",
+        sk: "AKROS Partner. Výhody partnerského programu. Zaregistrujte sa do programu AKROS Partner.",
       },
       href: "/partnersky-program",
+      id: "partner-program",
+      src: "/akros/home/carousel/68d136545eac8.jpg",
     },
     {
-      id: "laser",
-      src: "/akros/home/carousel/692e9fb636f53.jpg",
       alt: {
         cs: "AKROS CZ. Od ledna třikrát výkonnější laser. Rychlejší, čistší a kvalitnější řez materiálů do 40 mm.",
-        sk: "AKROS CZ. Od januára trikrát výkonnejší laser. Rýchlejší, čistejší a kvalitnejší rez materiálov do 40 mm.",
         en: "AKROS CZ. Since January, a laser that is three times more powerful. Faster, cleaner and better cuts in materials up to 40 mm.",
+        sk: "AKROS CZ. Od januára trikrát výkonnejší laser. Rýchlejší, čistejší a kvalitnejší rez materiálov do 40 mm.",
       },
       href: "https://www.akroscz.cz/",
+      id: "laser",
+      src: "/akros/home/carousel/692e9fb636f53.jpg",
     },
     {
-      id: "black-stainless-steel",
-      src: "/akros/home/carousel/69dde68adb8d0.jpg",
       alt: {
         cs: "Nerezový sortiment v černé barvě. Novinka v nabídce: nerezová odolnost A4 v novém designu. Prohlédnout si.",
-        sk: "Nerezový sortiment v čiernej farbe. Novinka v ponuke: nerezová odolnosť A4 v novom dizajne. Pozrite si.",
         en: "Stainless steel range in black. New in our range: A4 stainless corrosion resistance in a new design. Take a look.",
+        sk: "Nerezový sortiment v čiernej farbe. Novinka v ponuke: nerezová odolnosť A4 v novom dizajne. Pozrite si.",
       },
       href: "https://www.akros.cz/nerez-cerny-design-product-37766",
+      id: "black-stainless-steel",
+      src: "/akros/home/carousel/69dde68adb8d0.jpg",
     },
     {
-      id: "solar-panels",
-      src: "/akros/home/carousel/635c34c853149.jpg",
       alt: {
         cs: "Upevňovací systémy solárních panelů. Kompletní řešení pro všechny střechy, skladem na našich pobočkách.",
-        sk: "Upevňovacie systémy solárnych panelov. Kompletné riešenia pre všetky strechy, skladom na našich pobočkách.",
         en: "Solar panel mounting systems. Complete solutions for all roofs, in stock at our branches.",
+        sk: "Upevňovacie systémy solárnych panelov. Kompletné riešenia pre všetky strechy, skladom na našich pobočkách.",
       },
       href: "https://www.akros.cz/solar-system",
+      id: "solar-panels",
+      src: "/akros/home/carousel/635c34c853149.jpg",
     },
     {
-      id: "branches",
-      src: "/akros/home/carousel/6964ae6ccd0bf.jpg",
       alt: {
         cs: "Tři pobočky v České republice: Praha, Ostrava, Chomutov. Nerezavíme již 36 let, na trhu již od roku 1990.",
-        sk: "Tri pobočky v Českej republike: Praha, Ostrava, Chomutov. Nehrdzavieme už 36 rokov, na trhu od roku 1990.",
         en: "Three branches in the Czech Republic: Prague, Ostrava and Chomutov. Not rusting for 36 years, on the market since 1990.",
+        sk: "Tri pobočky v Českej republike: Praha, Ostrava, Chomutov. Nehrdzavieme už 36 rokov, na trhu od roku 1990.",
       },
       href: "/kontakty",
+      id: "branches",
+      src: "/akros/home/carousel/6964ae6ccd0bf.jpg",
     },
   ],
   pages: {
     about,
+    blog: {
+      articles: blogArticles(blogImages),
+      featuredImage: "/storefront/content/blog-featured.png",
+    },
     branches: [
       {
-        id: "praha",
-        city: "Praha",
-        title: "Prodejní sklad Praha – Ďáblice",
         address: "Chřibská 207/41, 182 00 Praha 8 – Ďáblice",
+        city: "Praha",
         details: "IČO: 00536792 · DIČ: CZ00536792",
-        phone: "734 151 938",
+        id: "praha",
         mapSrc: "/akros/content/contact-prague.png",
+        phone: BRANCH_PHONE,
+        title: "Prodejní sklad Praha – Ďáblice",
       },
       {
-        id: "ostrava",
-        city: "Ostrava",
-        title: "Prodejní sklad Ostrava",
         address: "Mírová 385/57, 703 00 Ostrava – Vítkovice",
-        phone: "734 151 938",
+        city: "Ostrava",
+        id: "ostrava",
         mapSrc: "/akros/content/contact-ostrava.png",
+        phone: BRANCH_PHONE,
+        title: "Prodejní sklad Ostrava",
       },
       {
-        id: "chomutov",
-        city: "Chomutov",
-        title: "Prodejní sklad Chomutov – Údlice",
         address: "Droužkovická 399, 431 41 Údlice",
-        phone: "734 151 938",
+        city: "Chomutov",
+        id: "chomutov",
         mapSrc: "/akros/content/contact-chomutov.png",
+        phone: BRANCH_PHONE,
+        title: "Prodejní sklad Chomutov – Údlice",
       },
     ],
-    blog: {
-      featuredImage: "/storefront/content/blog-featured.png",
-      articles: blogArticles(blogImages),
-    },
     newsHero: "/storefront/content/news-hero.png",
   },
 };
