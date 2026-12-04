@@ -1,5 +1,7 @@
 import "server-only";
+import { Console, Effect, Predicate } from "effect";
 import { getConfig } from "./config";
+import { storefrontRuntime } from "./runtime";
 import { shellFetch } from "./shell-fetch";
 
 // The Shell pushes one invalidation for every owner Action that commits for this storefront's company: the app ids of
@@ -11,7 +13,7 @@ import { shellFetch } from "./shell-fetch";
 const LIVE_CHANGES_PATH = "/shell-super-app-api/live-changes";
 /** The hub pings every 25 s: a stream silent for longer is gone. */
 const SILENCE_MS = 60_000;
-const RETRY_MIN_MS = 1_000;
+const RETRY_MIN_MS = 1000;
 const RETRY_MAX_MS = 30_000;
 /** A stream that stayed open this long ended normally (the hub's 10-minute maximum age): reconnect at once. */
 const HEALTHY_MS = 30_000;
@@ -21,26 +23,28 @@ const MAX_FRAME = 64_000;
 export const MERCHANDISE_OWNERS = ["merchandise"] as const;
 
 interface Feed {
+  /** The newest change of each owner app id (ms). */
+  changedAt: Map<string, number>;
   connected: boolean;
   /** When the current stream opened or the hub asked to revalidate everything (ms). */
   everyChangedAt: number;
-  /** The newest change of each owner app id (ms). */
-  changedAt: Map<string, number>;
   listeners: Set<() => void>;
   running: boolean;
 }
 // The route handlers and the server components are separate bundles of one process: the stream and its state are
 // process-wide.
 const FEED = Symbol.for("ontos.akros-storefront.live-changes");
+// SAFETY: this module alone owns the process-wide symbol and initializes its value with blank().
 const store = globalThis as typeof globalThis & { [FEED]?: Feed };
 const blank = (): Feed => ({
+  changedAt: new Map(),
   connected: false,
   everyChangedAt: 0,
-  changedAt: new Map(),
   listeners: new Set(),
   running: false,
 });
-const feed: Feed = (store[FEED] ??= blank());
+store[FEED] ??= blank();
+const feed: Feed = store[FEED];
 
 const notify = () => {
   // A listener removes itself; deleting the visited entry of a Set does not disturb its iteration.
@@ -64,17 +68,21 @@ export const isCurrent = (startedAt: number, owners: readonly string[]): boolean
 export const liveConnected = (): boolean => feed.connected;
 
 /** Resolves at the next change the stream reports (or its connect or loss), or after `ms`. */
-export const nextLiveChange = (ms: number): Promise<void> =>
-  new Promise<void>((resolve) => {
-    const done = () => {
+export const nextLiveChange = async (ms: number): Promise<void> => {
+  const pending: PromiseWithResolvers<void> = Promise.withResolvers();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const done = () => {
+    if (timer !== null) {
       clearTimeout(timer);
-      feed.listeners.delete(done);
-      resolve();
-    };
-    const timer = setTimeout(done, ms);
-    timer.unref?.();
-    feed.listeners.add(done);
-  });
+    }
+    feed.listeners.delete(done);
+    pending.resolve();
+  };
+  timer = setTimeout(done, ms);
+  timer.unref?.();
+  feed.listeners.add(done);
+  await pending.promise;
+};
 
 export const setLiveConnected = (connected: boolean, at = Date.now()) => {
   feed.connected = connected;
@@ -95,8 +103,8 @@ export const applyLiveFrame = (frame: string, at = Date.now()) => {
       continue;
     }
     const colon = line.indexOf(":");
-    const field = colon < 0 ? line : line.slice(0, colon);
-    const value = colon < 0 ? "" : line.slice(colon + 1).replace(/^ /u, "");
+    const field = colon === -1 ? line : line.slice(0, colon);
+    const value = colon === -1 ? "" : line.slice(colon + 1).replace(/^ /u, "");
     if (field === "event") {
       event = value;
     } else if (field === "data") {
@@ -127,7 +135,11 @@ export const resetLiveChanges = () => {
   Object.assign(feed, blank(), { listeners, running });
 };
 
-const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms).unref?.());
+const pause = async (ms: number) => {
+  const pending: PromiseWithResolvers<void> = Promise.withResolvers();
+  setTimeout(pending.resolve, ms).unref?.();
+  await pending.promise;
+};
 
 /** One stream until it ends: resolves when the hub closes it, rejects when it cannot be opened or goes silent. */
 export const followLiveChanges = async (owners: readonly string[]) => {
@@ -137,27 +149,25 @@ export const followLiveChanges = async (owners: readonly string[]) => {
   try {
     const response = await shellFetch(`${shellUrl}${LIVE_CHANGES_PATH}`, {
       cache: "no-store",
-      redirect: "manual",
-      signal: abort.signal,
       headers: {
         accept: "text/event-stream",
         "x-api-key": apiKey ?? "",
         "x-ontos-legal-entity-id": legalEntityId,
         "x-ontos-live-audiences": owners.join(","),
       },
+      redirect: "manual",
+      signal: abort.signal,
     });
     if (response.status !== 200 || response.body === null) {
       await response.body?.cancel();
       throw new Error(`HTTP ${response.status}`);
     }
-    console.info(`[ontos] live changes stream open for ${owners.join(",")}`);
-    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    storefrontRuntime.runSync(
+      Console.info(`[ontos] live changes stream open for ${owners.join(",")}`),
+    );
+    const text = response.body.pipeThrough(new TextDecoderStream());
     let buffer = "";
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) {
-        return;
-      }
+    for await (const value of text.values({ preventCancel: true })) {
       clearTimeout(silence);
       silence = setTimeout(() => abort.abort(), SILENCE_MS);
       buffer += value.replaceAll("\r\n", "\n");
@@ -187,8 +197,9 @@ export const startLiveChanges = () => {
     return;
   }
   feed.running = true;
-  void (async () => {
-    for (let failures = 0; ;) {
+  let failures = 0;
+  void storefrontRuntime.runPromise(
+    Effect.promise(async () => {
       const openedAt = Date.now();
       let problem: unknown;
       try {
@@ -199,11 +210,17 @@ export const startLiveChanges = () => {
       }
       failures = Date.now() - openedAt >= HEALTHY_MS ? 0 : failures + 1;
       if (failures > 0) {
-        console.warn(
-          `[ontos] live changes stream ${problem === undefined ? "ended" : `failed (${String(problem)})`}; shared answers fall back to their time bound`,
+        const reason = problem === undefined ? "ended" : "failed";
+        storefrontRuntime.runSync(
+          Console.warn(
+            `[ontos] live changes stream ${reason}; shared answers fall back to their time bound`,
+            ...(problem === undefined
+              ? []
+              : [Predicate.isError(problem) ? problem.toString() : problem]),
+          ),
         );
       }
       await pause(failures === 0 ? 0 : Math.min(RETRY_MAX_MS, RETRY_MIN_MS * 2 ** (failures - 1)));
-    }
-  })();
+    }).pipe(Effect.forever),
+  );
 };
