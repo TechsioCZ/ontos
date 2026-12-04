@@ -428,6 +428,63 @@ it.live(
   }),
 );
 
+const apiRuntimeCall = (content: string) => content.slice(content.indexOf('const apiRuntime = make'));
+const wrappedApiGroups = (content: string) =>
+  content.slice(content.indexOf('type InventoryApiGroups =\n  GroupsOf<'), content.indexOf('\n>;'));
+
+it.live(
+  'passes the root’s own inline Action runtime binding to the default call, never an undeclared wrapper',
+  Effect.fn(function* inlineActionRuntimeCall() {
+    const source = yield* Effect.promise(() =>
+      readFile(path.join(appRoot, 'verticals/price-group-catalog/api/index.ts'), 'utf-8'),
+    );
+    // A valid variant of the root whose Read runtime binding carries the production name.
+    const root = source.replaceAll('priceGroupCatalogReadRuntimeLive', 'productionReadRuntimeLive');
+    expect(root).not.toBe(source);
+    expect(root).toContain('const priceGroupCatalogActionRuntimeLive = makeActionRuntimeLive(');
+    expect(root).not.toContain('productionActionRuntimeLive');
+    const owner = { ...vertical, appId: 'price-group-catalog', slug: 'price-group-catalog' };
+    const patched = patchRuntimeRoot(root, owner, 'probeActionApiLive');
+    expect(patched).not.toContain('productionActionRuntimeLive');
+    expect(apiRuntimeCall(patched)).toBe(apiRuntimeCall(root));
+    const storefrontRoot = yield* Effect.promise(() =>
+      readFile(path.join(appRoot, 'verticals/storefront-registry/api/index.ts'), 'utf-8'),
+    );
+    const storefront = { ...vertical, appId: 'storefront-registry', slug: 'storefront-registry' };
+    expect(() => patchRuntimeRoot(storefrontRoot, storefront, 'probeActionApiLive')).toThrow(
+      /storefront-registry API root api\/index\.ts defines no Action runtime binding/u,
+    );
+  }),
+);
+
+it.live(
+  'reads a declared API group union that oxfmt wrapped onto the next line',
+  Effect.fn(function* wrappedApiGroupUnion() {
+    const source = yield* Effect.promise(() =>
+      readFile(path.join(appRoot, 'verticals/inventory/shared/api.ts'), 'utf-8'),
+    );
+    const wrapped = source.replace('type InventoryApiGroups = GroupsOf<\n', 'type InventoryApiGroups =\n  GroupsOf<\n');
+    expect(wrapped).not.toBe(source);
+    const apiImport = "import { CreateStockLocationActionApi } from './apis/create-stock-location-action.ts';\n";
+    const apiAddition = '  .addHttpApi(CreateStockLocationActionApi)\n';
+    let unregistered = wrapped;
+    for (const line of [apiImport, '  | typeof CreateStockLocationActionApi\n', apiAddition]) {
+      expect(unregistered.split(line)).toHaveLength(2);
+      unregistered = unregistered.replace(line, '');
+    }
+    const patched = patchSharedApiRoot(unregistered, inventoryOwner, CREATE_STOCK_LOCATION);
+    expect(wrappedApiGroups(patched)).toBe(wrappedApiGroups(wrapped));
+    expect(patched).toContain(apiImport);
+    expect(patched).toContain(apiAddition);
+    expect(patchSharedApiRoot(patched, inventoryOwner, CREATE_STOCK_LOCATION)).toBe(patched);
+    const unreadable = unregistered.replace('  | typeof inventoryFoundationApi\n', '  | InventoryFoundationGroups\n');
+    expect(unreadable).not.toBe(unregistered);
+    expect(() => patchSharedApiRoot(unreadable, inventoryOwner, CREATE_STOCK_LOCATION)).toThrow(
+      /API group union has unsupported content: InventoryApiGroups in shared\/api\.ts/u,
+    );
+  }),
+);
+
 it('renders exact secondary reason-code mappings without collapsing HTTP semantics', () => {
   const errors = [
     {
