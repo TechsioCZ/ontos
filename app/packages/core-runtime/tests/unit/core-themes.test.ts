@@ -229,6 +229,28 @@ it.layer(TenantThemeKitLive)('with the kit bound as the Shell binds it', (suite)
     }),
   );
 
+  // The kit sees the theme as it was sent: a NUL never hides what the kit refuses about the same token.
+  suite.effect('reports a NUL in a token name and value separately, next to the kit refusal of that token', () =>
+    Effect.gen(function* saveNulBesideKitRefusal() {
+      const store = memoryThemes();
+      const failure = yield* save(
+        {
+          ...acme,
+          tokens: { '--color-not-in-the-foundation': '#000\u0000000', '--color-pri\u0000mary': 'var(--x)\u0000' },
+        },
+        store.repository,
+      ).pipe(Effect.flip);
+      expect(Schema.is(TenantThemeInvalid)(failure) ? failure.issues : []).toEqual([
+        'tokens.--color-not-in-the-foundation: must not contain a NUL character',
+        'tokens: a name must not contain a NUL character',
+        'tokens.--color-pri\u0000mary: must not contain a NUL character',
+        '--color-not-in-the-foundation: not a safe token value',
+        '--color-pri\u0000mary: not a token name',
+      ]);
+      expect(store.themes.size).toBe(0);
+    }),
+  );
+
   /*
    * Both Actions through the real Action runtime, as the Shell calls them for an administrator who has a company
    * selected. They are tenant-wide (`forbidden` company scope), so the runtime refuses a principal that carries one:
