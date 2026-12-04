@@ -50,6 +50,7 @@ Delivery dates, sequencing, open alternatives, and prioritization belong in GitH
 - [Core Media](../app/docs/architecture/CORE_MEDIA.md)
 - [Database trust boundaries](../app/docs/architecture/DATABASE_TRUST_BOUNDARIES.md)
 - [Deployment playbook](../app/docs/architecture/DEPLOYMENT.md)
+- [MicroVertical seams](../app/docs/architecture/MICROVERTICALS.md)
 - [Module entrypoints](../app/docs/architecture/MODULE_ENTRYPOINTS.md)
 - [Module manifests](../app/docs/architecture/MODULE_MANIFESTS.md)
 - [Outbox workers](../app/docs/architecture/OUTBOX_WORKERS.md)
