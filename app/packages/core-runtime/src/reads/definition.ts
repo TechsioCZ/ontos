@@ -92,9 +92,12 @@ class ReadPrivateStorage<Value> {
 export const READ_ACCESS_KINDS = ['detail', 'download', 'export', 'list', 'report', 'search'] as const;
 export type ReadAccessKind = (typeof READ_ACCESS_KINDS)[number];
 /**
- * Data Access evidence a read keeps. `metadata_only` is the default and rejects hashes. `hash_only`
- * makes Core hash the canonical decoded input and accepts a SHA-256 result fingerprint paired with
- * its schema; choose it only when the read must later prove which query and result it served.
+ * Data Access evidence a read keeps; the scaffold emits `metadata_only`. Under `metadata_only` Core
+ * stores no query hash, and handler evidence with a `queryHash` or result fingerprint is rejected.
+ * Under `hash_only` Core stores its own hash of the canonical decoded input and rejects a
+ * handler-supplied `queryHash`; the handler may add a lowercase hex SHA-256 `resultFingerprintHash`
+ * only together with a `resultFingerprintSchema`, and Core stores that pair without checking it
+ * against the result.
  */
 export const READ_EVIDENCE_CAPTURE_MODES = ['hash_only', 'metadata_only'] as const;
 export type ReadEvidenceCaptureMode = (typeof READ_EVIDENCE_CAPTURE_MODES)[number];

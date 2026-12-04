@@ -383,8 +383,8 @@ ownership to Core or the consumer.
 lifecycle, Permission or history of its own; it is replaced whole, never shared and mutated. It
 becomes a Resource only when the business must tell equal instances apart or another module must
 address it, never merely to normalize storage. Across a module seam a consumer receives a published
-snapshot when it needs the value as observed, and a ResourceRef only when it needs the owner's
-identity. A historical record keeps the snapshot it accepted, even when the source Resource changes.
+snapshot when it needs the value as observed, and a ResourceRef to the Resource that holds the
+value only when it needs that Resource's identity. A historical record keeps the snapshot it accepted, even when the source Resource changes.
 
 **Core Media** — Core-owned system capability for governed receipt, metadata, and authorized
 retrieval of files. It is not a separate Business Module or the owner of consumer-specific
