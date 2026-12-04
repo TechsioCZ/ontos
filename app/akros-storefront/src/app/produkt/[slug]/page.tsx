@@ -26,15 +26,12 @@ import {
   matchesProductVariantSearch,
   normalizeCatalogSearchTerm,
 } from "@/lib/product-variant-search";
-import {
-  compareVariants,
-  toFilterBounds,
-  VARIANT_PAGE_SIZE,
-  type VariantTablePage,
-} from "@/lib/product-variant-table";
+import { compareVariants, toFilterBounds, VARIANT_PAGE_SIZE } from "@/lib/product-variant-table";
+import type { VariantTablePage } from "@/lib/product-variant-table";
 import { getDictionary, getMoney, marketHref } from "@/ontos/active-market";
 import { getCatalog, getCatalogPage } from "@/ontos/catalog-server";
 import { purchaseProductOf, purchaseVariantOf } from "@/ontos/catalog-projection";
+import type { CatalogProduct } from "@/ontos/catalog-types";
 import { isImagePlaceholder } from "@/ontos/media-path";
 
 interface ProductPageProps {
@@ -42,18 +39,19 @@ interface ProductPageProps {
   /** `variant`: a search term that narrows the variant table; `variantIds`: a shared/exact variant selection. */
   searchParams: Promise<{
     variant?: string | string[];
-    variantIds?: string | string[];
     /** The variant detail dialog (opened by the variant table's links). */
     variantDetail?: string | string[];
+    variantIds?: string | string[];
   }>;
 }
 
 /** The one `full` read: this product with its variants, parameters and description (metadata and page share it). */
-const getProductDetail = cache(
-  async (slug: string) => (await getCatalogPage({ slug, pageSize: 1 }, { fields: "full" })).model,
-);
+const getProductDetail = cache(async (slug: string) => {
+  const page = await getCatalogPage({ pageSize: 1, slug }, { fields: "full" });
+  return page.model;
+});
 
-export async function generateMetadata({ params }: ProductPageProps): Promise<Metadata> {
+export const generateMetadata = async ({ params }: ProductPageProps): Promise<Metadata> => {
   const { slug } = await params;
   const [product, cs] = await Promise.all([
     getProductDetail(slug).then((catalog) => catalog.getProductBySlug(slug)),
@@ -65,76 +63,70 @@ export async function generateMetadata({ params }: ProductPageProps): Promise<Me
   }
   const requestHeaders = await headers();
   const host = requestHeaders.get("x-forwarded-host") ?? requestHeaders.get("host");
-  const origin = host
-    ? `${requestHeaders.get("x-forwarded-proto") ?? "https"}://${host}`
-    : undefined;
-  const absolute = (path: string) => (origin ? new URL(path, origin).toString() : path);
-  const title = product.seoTitle || product.name;
+  const origin =
+    host !== null && host !== ""
+      ? `${requestHeaders.get("x-forwarded-proto") ?? "https"}://${host}`
+      : undefined;
+  const absolute = (path: string) =>
+    origin === undefined ? path : new URL(path, origin).toString();
+  const title =
+    product.seoTitle !== undefined && product.seoTitle !== "" ? product.seoTitle : product.name;
   const description =
-    product.seoDescription || product.detail.descriptionParagraphs[0] || product.description;
+    [product.seoDescription, product.detail.descriptionParagraphs[0]].find(
+      (text) => text !== undefined && text !== "",
+    ) ?? product.description;
   const canonical = absolute(await marketHref(`/produkt/${slug}`));
   return {
-    title,
-    description,
     alternates: { canonical },
+    description,
     openGraph: {
-      title,
       description,
-      url: canonical,
       images: [absolute(product.imageSrc)],
+      title,
+      url: canonical,
     },
+    title,
   };
-}
+};
 
-export default async function ProductPage({ params, searchParams }: ProductPageProps) {
-  const { slug } = await params;
-  // Recommendations come from the homepage selection (cards), read alongside the product detail.
-  const [
-    featuredCatalog,
-    { getCategoryById, getCategoryTrail, getProductBySlug, toProductSummary },
-    cs,
-    money,
-  ] = await Promise.all([getCatalog(), getProductDetail(slug), getDictionary(), getMoney()]);
-  const {
-    variant: requestedVariantSearch,
-    variantIds: requestedVariantIds,
-    variantDetail: requestedVariantDetail,
-  } = await searchParams;
-  const product = getProductBySlug(slug);
-  if (!product) {
-    notFound();
+type Dictionary = Awaited<ReturnType<typeof getDictionary>>;
+type Money = Awaited<ReturnType<typeof getMoney>>;
+type PurchaseItem = CatalogProduct | CatalogProduct["detail"]["variants"][number];
+const getPriceUnavailableReason = (item: PurchaseItem, cs: Dictionary, money: Money) => {
+  if (item.priceUnavailableReason !== undefined && item.priceUnavailableReason !== "") {
+    return priceUnavailableText(item.priceUnavailableReason, cs, money);
   }
-
-  const category = getCategoryById(product.categoryId);
-  const categoryTrail = category ? getCategoryTrail(category) : [];
-  const detail = product.detail;
+  return item.priceMinor > 0 ? undefined : cs.product.noValidPrice;
+};
+const getStockState = (status: ReturnType<typeof getProductStockStatus>) => {
+  if (status === "unknown") {
+    return "limited";
+  }
+  return status === "in-stock" ? "available" : "unavailable";
+};
+const getPurchaseState = (product: CatalogProduct, cs: Dictionary, money: Money) => {
+  const { detail } = product;
   const purchaseProduct = purchaseProductOf(product);
   // One array for the table and the variant modal, so the RSC payload carries the variants once.
   const purchaseVariants = detail.variants.map(purchaseVariantOf);
-  const sharedIds = parseVariantIds(requestedVariantIds);
-  const sharedVariantIds = new Set(
-    resolveVariantSelection(detail.variants, requestedVariantIds).map((variant) => variant.id),
-  );
-  const sharedVariants = purchaseVariants.filter((variant) => sharedVariantIds.has(variant.id));
   const singleVariant = detail.variants.length === 1 ? detail.variants[0] : undefined;
   const hasMultipleVariants = detail.variants.length > 1;
-  const invalidSingleSelection =
-    sharedIds.length > 0 && !hasMultipleVariants && !sharedVariants.length;
   const purchaseItem = singleVariant ?? product;
   const productWeight = formatWeight(
     singleVariant ? singleVariant.sourceNetWeight : product.netWeight,
     money.locale,
   );
-  const purchasePriceTiers = singleVariant?.priceTiers.length
-    ? singleVariant.priceTiers
-    : detail.priceTiers;
+  const purchasePriceTiers =
+    singleVariant !== undefined && singleVariant.priceTiers.length > 0
+      ? singleVariant.priceTiers
+      : detail.priceTiers;
   const basePriceTier =
     purchasePriceTiers.find((tier) => tier.minimumQuantity === purchaseItem.minimumQuantity) ??
     purchasePriceTiers[0];
-  const packageQuantity = purchaseItem.packageQuantity;
-  const customerPrice = purchaseItem.customerPrice;
+  const { packageQuantity } = purchaseItem;
+  const { customerPrice } = purchaseItem;
   // The base is struck through only when the customer's own price is below it: a group price above it is no discount.
-  const BaseCustomerPrice =
+  const BaseCustomerPrice: "s" | "span" =
     customerPrice?.basePriceExcludingVatMinor !== undefined &&
     customerPrice.basePriceExcludingVatMinor > customerPrice.netMinor
       ? "s"
@@ -149,18 +141,61 @@ export default async function ProductPage({ params, searchParams }: ProductPageP
   ).length;
   const number = (value: number, maximumFractionDigits = 0) =>
     value.toLocaleString(money.locale, { maximumFractionDigits });
-  const priceUnavailableReason = purchaseItem.priceUnavailableReason
-    ? priceUnavailableText(purchaseItem.priceUnavailableReason, cs, money)
-    : purchaseItem.priceMinor > 0
-      ? undefined
-      : cs.product.noValidPrice;
+  const priceUnavailableReason = getPriceUnavailableReason(purchaseItem, cs, money);
+  const purchaseStock = getProductStockStatus(purchaseItem);
+  const simpleStockLabel = stockStatusLabel(
+    cs,
+    purchaseStock,
+    purchaseItem.belowPackage,
+    purchaseItem.unit,
+  );
+  const stockState = getStockState(purchaseStock);
+
+  return {
+    availableVariantCount,
+    BaseCustomerPrice,
+    basePriceTier,
+    belowPackageVariantCount,
+    customerPrice,
+    detail,
+    hasMultipleVariants,
+    number,
+    originalPriceMinor,
+    packageQuantity,
+    priceUnavailableReason,
+    productWeight,
+    purchaseItem,
+    purchasePriceTiers,
+    purchaseProduct,
+    purchaseVariants,
+    simpleStockLabel,
+    singleVariant,
+    stockState,
+    unknownVariantCount,
+  };
+};
+const getVariantTableState = (
+  search: Awaited<ProductPageProps["searchParams"]>,
+  purchase: ReturnType<typeof getPurchaseState>,
+) => {
+  const {
+    variant: requestedVariantSearch,
+    variantDetail: requestedVariantDetail,
+    variantIds: requestedVariantIds,
+  } = search;
+  const { detail, hasMultipleVariants, purchaseProduct, purchaseVariants } = purchase;
+  const sharedIds = parseVariantIds(requestedVariantIds);
+  const sharedVariantIds = new Set(
+    resolveVariantSelection(detail.variants, requestedVariantIds).map((variant) => variant.id),
+  );
+  const sharedVariants = purchaseVariants.filter((variant) => sharedVariantIds.has(variant.id));
   const variantSearch = Array.isArray(requestedVariantSearch)
     ? requestedVariantSearch[0]
     : requestedVariantSearch;
   const normalizedVariantSearch = normalizeCatalogSearchTerm(variantSearch ?? "");
   const initialVariantSearch =
     !sharedIds.length &&
-    normalizedVariantSearch &&
+    normalizedVariantSearch !== "" &&
     detail.variants.some((variant) => matchesProductVariantSearch(variant, normalizedVariantSearch))
       ? variantSearch?.trim()
       : undefined;
@@ -171,32 +206,45 @@ export default async function ProductPage({ params, searchParams }: ProductPageP
   const matchingVariants = tableSearch
     ? purchaseVariants.filter((variant) => matchesProductVariantSearch(variant, tableSearch))
     : purchaseVariants;
-  const tableVariants = sharedIds.length
-    ? sharedVariants
-    : pagedTable
-      ? [...matchingVariants].sort(compareVariants).slice(0, VARIANT_PAGE_SIZE)
-      : purchaseVariants;
+  let tableVariants = purchaseVariants;
+  if (sharedIds.length > 0) {
+    tableVariants = sharedVariants;
+  } else if (pagedTable) {
+    tableVariants = matchingVariants.toSorted(compareVariants).slice(0, VARIANT_PAGE_SIZE);
+  }
   const variantPage: VariantTablePage | undefined = pagedTable
     ? {
-        total: purchaseVariants.length,
-        matching: matchingVariants.length,
         filters: getVariantRangeFilters(purchaseProduct, purchaseVariants).map(toFilterBounds),
+        matching: matchingVariants.length,
+        total: purchaseVariants.length,
       }
     : undefined;
   const detailVariantId = Array.isArray(requestedVariantDetail)
     ? requestedVariantDetail[0]
     : requestedVariantDetail;
   const detailVariant =
-    detailVariantId && !tableVariants.some((variant) => variant.id === detailVariantId)
+    detailVariantId !== undefined &&
+    detailVariantId !== "" &&
+    !tableVariants.some((variant) => variant.id === detailVariantId)
       ? purchaseVariants.find((variant) => variant.id === detailVariantId)
       : undefined;
-  const productDescriptionParagraphs = getProductDescriptionParagraphs(
-    detail.descriptionParagraphs,
-  );
-  // The printed sheet names the market's own product address.
-  const productPath = await marketHref(`/produkt/${product.slug}`);
-  const brand = getBrand();
-  const materialMarkers = product.name.match(/\bA[1-5]\b|\b1\.\d{4}\b/gi) ?? [];
+  const invalidSingleSelection =
+    sharedIds.length > 0 && !hasMultipleVariants && !sharedVariants.length;
+  return {
+    detailVariant,
+    initialVariantSearch,
+    invalidSingleSelection,
+    sharedIds,
+    sharedVariants,
+    tableVariants,
+    variantPage,
+  };
+};
+const getRecommendations = async (
+  product: CatalogProduct,
+  featuredCatalog: Awaited<ReturnType<typeof getCatalog>>,
+) => {
+  const materialMarkers = product.name.match(/\bA[1-5]\b|\b1\.\d{4}\b/giu) ?? [];
   const recommendationScore = (candidateName: string) =>
     materialMarkers.filter((marker) =>
       candidateName.toLocaleUpperCase("cs-CZ").includes(marker.toLocaleUpperCase("cs-CZ")),
@@ -204,7 +252,7 @@ export default async function ProductPage({ params, searchParams }: ProductPageP
   const relatedIds = (product.relatedProductIds ?? []).filter((id) => id !== product.id);
   const relatedProducts = relatedIds.length
     ? await getCatalogPage(
-        { productIds: relatedIds, pageSize: relatedIds.length },
+        { pageSize: relatedIds.length, productIds: relatedIds },
         { fields: "card" },
       )
         .then(({ products }) =>
@@ -223,27 +271,552 @@ export default async function ProductPage({ params, searchParams }: ProductPageP
             candidate.priceMinor > 0 &&
             !isImagePlaceholder(candidate.imageSrc),
         )
-        .sort(
+        .toSorted(
           (left, right) =>
             recommendationScore(right.name) - recommendationScore(left.name) ||
             left.name.localeCompare(right.name, "cs"),
         )
         .slice(0, 3);
 
-  const purchaseStock = getProductStockStatus(purchaseItem);
-  const simpleStockLabel = stockStatusLabel(
+  return { recommendations, relatedProducts };
+};
+const loadProductPage = async ({ params, searchParams }: ProductPageProps) => {
+  const { slug } = await params;
+  // Recommendations come from the homepage selection (cards), read alongside the product detail.
+  const [
+    featuredCatalog,
+    { getCategoryById, getCategoryTrail, getProductBySlug, toProductSummary },
     cs,
-    purchaseStock,
-    purchaseItem.belowPackage,
-    purchaseItem.unit,
-  );
-  const stockState =
-    purchaseStock === "unknown"
-      ? "limited"
-      : purchaseStock === "in-stock"
-        ? "available"
-        : "unavailable";
+    money,
+  ] = await Promise.all([getCatalog(), getProductDetail(slug), getDictionary(), getMoney()]);
+  const search = await searchParams;
+  const product = getProductBySlug(slug);
+  if (!product) {
+    notFound();
+  }
 
+  const category = getCategoryById(product.categoryId);
+  const categoryTrail = category ? getCategoryTrail(category) : [];
+  const purchase = getPurchaseState(product, cs, money);
+  const table = getVariantTableState(search, purchase);
+  const related = await getRecommendations(product, featuredCatalog);
+  const productDescriptionParagraphs = getProductDescriptionParagraphs(
+    product.detail.descriptionParagraphs,
+  );
+  const productPath = await marketHref(`/produkt/${product.slug}`);
+  return {
+    ...purchase,
+    ...table,
+    ...related,
+    brand: getBrand(),
+    category,
+    categoryTrail,
+    cs,
+    money,
+    product,
+    productDescriptionParagraphs,
+    productPath,
+    toProductSummary,
+  };
+};
+type ProductPageData = Awaited<ReturnType<typeof loadProductPage>>;
+const getVariantStockLabel = (data: ProductPageData) => {
+  const { availableVariantCount, belowPackageVariantCount, cs, detail, unknownVariantCount } = data;
+  if (availableVariantCount > 0) {
+    return cs.product.variantsInStock(availableVariantCount, detail.variants.length);
+  }
+  if (unknownVariantCount > 0) {
+    return cs.product.variantsUnknown;
+  }
+  if (belowPackageVariantCount > 0) {
+    return cs.product.stockStatus["below-package"];
+  }
+  return cs.product.variantsOutOfStock;
+};
+const ProductGallery = ({ data }: { data: ProductPageData }) => {
+  const { cs, product } = data;
+  return (
+    <div className="sf-product-detail__gallery">
+      <Image
+        alt={product.imageAlt}
+        className="sf-product-detail__image sf-product-detail__image--primary"
+        height={824}
+        priority
+        sizes="(max-width: 760px) 100vw, 50vw"
+        src={product.imageSrc}
+        width={1000}
+      />
+      {(product.additionalImageSrcs?.length ?? 0) > 0 ? (
+        <div className="sf-product-detail__thumbnails">
+          {product.additionalImageSrcs?.map((src, index) => (
+            <Image
+              alt={`${product.name} – ${cs.product.imageNumber(index + 2)}`}
+              className="sf-product-detail__image sf-product-detail__image--thumbnail"
+              height={244}
+              key={src}
+              loading="lazy"
+              sizes="148px"
+              src={src}
+              width={296}
+            />
+          ))}
+        </div>
+      ) : (
+        product.secondaryImageSrc !== undefined &&
+        product.secondaryImageSrc !== "" && (
+          <div className="sf-product-detail__thumbnails">
+            <Image
+              alt={cs.product.technicalDrawing(product.name)}
+              className="sf-product-detail__image sf-product-detail__image--thumbnail"
+              height={244}
+              loading="lazy"
+              sizes="148px"
+              src={product.secondaryImageSrc}
+              width={296}
+            />
+          </div>
+        )
+      )}
+    </div>
+  );
+};
+
+const ProductHeading = ({ data }: { data: ProductPageData }) => {
+  const { cs, hasMultipleVariants, product, singleVariant } = data;
+  return (
+    <header className="sf-product-detail__heading">
+      <h1 id="product-title">{product.name}</h1>
+      {product.isRecommended && (
+        <Badge severity="primary" size="md">
+          {cs.product.tags.recommended}
+        </Badge>
+      )}
+      {product.isSale && (
+        <Badge severity="discount" size="md">
+          {cs.product.tags.sale}
+        </Badge>
+      )}
+      {product.isAction && (
+        <Badge severity="discount" size="md">
+          {cs.product.tags.action}
+        </Badge>
+      )}
+      {product.isNew && (
+        <Badge severity="secondary" size="md">
+          {cs.product.tags.new}
+        </Badge>
+      )}
+      {hasMultipleVariants && (
+        <Badge className="sf-product-detail__variant-badge" severity="secondary" size="md">
+          {cs.product.moreVariants}
+        </Badge>
+      )}
+      {singleVariant && (
+        <Badge className="sf-product-detail__variant-badge" severity="secondary" size="md">
+          {cs.product.oneVariant}
+        </Badge>
+      )}
+    </header>
+  );
+};
+
+const ProductFacts = ({ data }: { data: ProductPageData }) => {
+  const {
+    cs,
+    detail,
+    hasMultipleVariants,
+    number,
+    packageQuantity,
+    product,
+    productWeight,
+    purchaseItem,
+  } = data;
+  return (
+    <dl className="sf-product-detail__facts">
+      {packageQuantity !== undefined && packageQuantity > 1 && (
+        <div>
+          <dt>{cs.product.packageQuantity}</dt>
+          <dd>
+            {number(packageQuantity)} {purchaseItem.unit}
+          </dd>
+        </div>
+      )}
+      <div>
+        <dt>{cs.product.sku}</dt>
+        <dd>{purchaseItem.sku}</dd>
+      </div>
+      {product.brand !== undefined && product.brand !== "" && (
+        <div>
+          <dt>{cs.productPage.manufacturer}</dt>
+          <dd>{product.brand}</dd>
+        </div>
+      )}
+      {!hasMultipleVariants && productWeight !== undefined && productWeight !== "" && (
+        <div>
+          <dt>{cs.productPage.weight}</dt>
+          <dd>{productWeight}</dd>
+        </div>
+      )}
+      {product.dimensionsText !== undefined && product.dimensionsText !== "" && (
+        <div>
+          <dt>{cs.productPage.dimensions}</dt>
+          <dd>{product.dimensionsText}</dd>
+        </div>
+      )}
+      <div>
+        <dt>{cs.product.measurementUnit}</dt>
+        <dd>{purchaseItem.unit}</dd>
+      </div>
+      {purchaseItem.minimumQuantity > 1 && (
+        <div>
+          <dt>{cs.product.minimumOrder}</dt>
+          <dd>
+            {hasMultipleVariants && product.quantityStep !== undefined && product.quantityStep !== 0
+              ? cs.product.minimumOrderByVariant
+              : `${number(purchaseItem.minimumQuantity)} ${purchaseItem.unit}`}
+          </dd>
+        </div>
+      )}
+      {hasMultipleVariants && (
+        <div>
+          <dt>{cs.product.variantCount}</dt>
+          <dd>{number(detail.variants.length)}</dd>
+        </div>
+      )}
+    </dl>
+  );
+};
+
+const ProductBuying = ({ data }: { data: ProductPageData }) => {
+  const {
+    BaseCustomerPrice,
+    basePriceTier,
+    cs,
+    customerPrice,
+    money,
+    number,
+    originalPriceMinor,
+    priceUnavailableReason,
+    product,
+    purchaseItem,
+    purchasePriceTiers,
+    purchaseProduct,
+    purchaseVariants,
+    singleVariant,
+  } = data;
+  return (
+    <div className="sf-product-detail__buying">
+      {purchasePriceTiers.length > 1 &&
+        (priceUnavailableReason === undefined || priceUnavailableReason === "") && (
+          <dl aria-label={cs.product.quantityPricing} className="sf-price-tiers">
+            {purchasePriceTiers.map((tier) => (
+              <div key={tier.minimumQuantity}>
+                <dt>
+                  {cs.product.from} {number(tier.minimumQuantity)} {purchaseItem.unit}
+                </dt>
+                <dd>{formatPrice(tier.priceMinor, money)}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
+
+      {priceUnavailableReason !== undefined && priceUnavailableReason !== "" ? (
+        <div className="sf-product-detail__price-unavailable" role="note">
+          <p className="sf-product-detail__price-row sf-product-detail__price-row--total">
+            <span>{cs.product.price}</span>
+            <strong>{cs.product.priceUnavailable}</strong>
+          </p>
+          <p className="sf-product-detail__price-reason">
+            {priceUnavailableReason} {cs.product.cannotBuyNow}
+          </p>
+        </div>
+      ) : (
+        <>
+          {customerPrice ? (
+            <>
+              {/* The signed-in customer's own Price Group price, next to the price everyone else pays. */}
+              <p className="sf-product-detail__price-row" data-sf-your-price="">
+                <span>{cs.product.yourPrice}</span>
+                <strong>
+                  {formatPrice(customerPrice.netMinor, money)} {cs.product.excludingVat}
+                </strong>
+              </p>
+              {customerPrice.basePriceExcludingVatMinor !== undefined && (
+                <p className="sf-product-detail__price-row" data-sf-base-price="">
+                  <span>{cs.product.basePrice}</span>
+                  <BaseCustomerPrice>
+                    {formatPrice(customerPrice.basePriceExcludingVatMinor, money)}{" "}
+                    {cs.product.excludingVat}
+                  </BaseCustomerPrice>
+                </p>
+              )}
+            </>
+          ) : (
+            basePriceTier !== undefined && (
+              <p className="sf-product-detail__price-row">
+                <span>{cs.product.priceExcludingVat}</span>
+                <strong>{formatPrice(basePriceTier.priceExcludingVatMinor, money)}</strong>
+              </p>
+            )
+          )}
+          {!customerPrice &&
+            originalPriceMinor !== undefined &&
+            originalPriceMinor > purchaseItem.priceMinor && (
+              <p className="sf-product-detail__price-row">
+                <span>{cs.product.originalPrice}</span>
+                <s>{formatPrice(originalPriceMinor, money)}</s>
+              </p>
+            )}
+          <p className="sf-product-detail__price-row sf-product-detail__price-row--total">
+            <span>{cs.product.priceIncludingVat}</span>
+            <strong>{formatPrice(purchaseItem.priceMinor, money)}</strong>
+          </p>
+        </>
+      )}
+      {purchaseItem.availabilityUnknown === true &&
+        (priceUnavailableReason === undefined || priceUnavailableReason === "") && (
+          <p className="sf-product-detail__price-reason" role="note">
+            {cs.product.availabilityCannotConfirm}
+          </p>
+        )}
+
+      <div className="sf-product-detail__purchase-row lg:items-start">
+        <ProductPurchaseForm
+          product={purchaseProduct}
+          variant={singleVariant ? purchaseVariants[0] : undefined}
+        />
+        <FavoriteButton
+          productId={product.id}
+          productName={product.name}
+          productSlug={product.slug}
+          variantId={singleVariant?.id ?? null}
+        />
+      </div>
+    </div>
+  );
+};
+
+const ProductStock = ({ data }: { data: ProductPageData }) => {
+  const {
+    availableVariantCount,
+    hasMultipleVariants,
+    invalidSingleSelection,
+    simpleStockLabel,
+    stockState,
+  } = data;
+  return hasMultipleVariants ? (
+    <p
+      className={`sf-product-detail__stock${availableVariantCount > 0 ? "" : " sf-product-detail__stock--unavailable"}`}
+    >
+      {getVariantStockLabel(data)}
+    </p>
+  ) : (
+    <>
+      <p className={`sf-product-detail__stock sf-product-detail__stock--${stockState}`}>
+        {simpleStockLabel}
+      </p>
+
+      {!invalidSingleSelection && <ProductBuying data={data} />}
+    </>
+  );
+};
+
+const ProductSummary = ({ data }: { data: ProductPageData }) => {
+  const { cs, hasMultipleVariants, product } = data;
+  return (
+    <div className="sf-product-detail__summary">
+      <ProductHeading data={data} />
+
+      <ProductFacts data={data} />
+
+      <ProductStock data={data} />
+
+      <ProductDetailActions
+        productId={product.id}
+        productName={product.name}
+        productSlug={product.slug}
+        showVariantFavorites={hasMultipleVariants}
+      />
+      <section aria-labelledby="product-delivery-title" className="sf-product-detail__delivery">
+        <h2 id="product-delivery-title">{cs.productPage.deliveryTitle}</h2>
+        <p>{cs.productPage.deliveryText}</p>
+        <ContentLink
+          appearance="ghost"
+          className="justify-self-start"
+          href="/doprava-a-platba"
+          severity="secondary"
+          size="current"
+        >
+          {cs.productPage.deliveryLink}
+        </ContentLink>
+      </section>
+    </div>
+  );
+};
+
+const ProductDescription = ({ data }: { data: ProductPageData }) => {
+  const { cs, detail, product, productDescriptionParagraphs } = data;
+  return (
+    <section aria-labelledby="description-title" className="sf-product-detail__surface">
+      <h2 id="description-title">{cs.product.details}</h2>
+      {productDescriptionParagraphs.length > 0 ? (
+        productDescriptionParagraphs.map((paragraph) => <p key={paragraph}>{paragraph}</p>)
+      ) : (
+        <p>{cs.productPage.descriptionUnavailable}</p>
+      )}
+      {detail.parameters.length > 0 && (
+        <ul className="sf-product-parameters">
+          {detail.parameters.map((parameter) => (
+            <li key={parameter.label}>
+              {parameter.label}: {parameter.value}
+              {parameter.unit && ` ${parameter.unit}`}
+            </li>
+          ))}
+        </ul>
+      )}
+      <ProductDocuments documents={product.documents ?? []} title={cs.productPage.documents} />
+    </section>
+  );
+};
+
+const ProductVariantTable = ({ data }: { data: ProductPageData }) => {
+  const {
+    cs,
+    hasMultipleVariants,
+    initialVariantSearch,
+    product,
+    purchaseProduct,
+    sharedIds,
+    sharedVariants,
+    tableVariants,
+    variantPage,
+  } = data;
+  return (
+    hasMultipleVariants && (
+      <section aria-label={cs.product.variantsTitle} id="product-variants" tabIndex={-1}>
+        {sharedIds.length > 0 && (
+          <div className="sf-shared-selection" data-shared-variant-selection>
+            <p>
+              {sharedVariants.length
+                ? cs.productPage.sharedSelection(sharedVariants.length)
+                : cs.productPage.sharedSelectionGone}
+              {sharedVariants.length > 0 &&
+                sharedVariants.length < sharedIds.length &&
+                ` ${cs.productPage.sharedSelectionPartial}`}
+            </p>
+            <ContentLink href={`/produkt/${product.slug}#product-variants`}>
+              {cs.productPage.showAllVariants}
+            </ContentLink>
+          </div>
+        )}
+        {(!sharedIds.length || sharedVariants.length > 0) && (
+          <ProductPurchaseForm
+            initialVariantSearch={initialVariantSearch}
+            key={sharedIds.join(",") || "all"}
+            product={purchaseProduct}
+            variantPage={variantPage}
+            variants={tableVariants}
+          />
+        )}
+      </section>
+    )
+  );
+};
+
+const ProductRecommendations = ({ data }: { data: ProductPageData }) => {
+  const { cs, recommendations, relatedProducts, toProductSummary } = data;
+  return (
+    recommendations.length > 0 && (
+      <section
+        aria-labelledby="product-recommendations-title"
+        className="sf-product-detail__surface sf-section sf-section--product-recommendations"
+      >
+        <h2 id="product-recommendations-title">
+          {relatedProducts.length ? cs.productPage.related : cs.catalog.recommendations}
+        </h2>
+        <ProductGrid
+          action="detail"
+          columns="related"
+          products={recommendations.map(toProductSummary)}
+        />
+      </section>
+    )
+  );
+};
+
+const ProductPrintSheet = ({ data }: { data: ProductPageData }) => {
+  const {
+    brand,
+    cs,
+    detail,
+    hasMultipleVariants,
+    money,
+    priceUnavailableReason,
+    product,
+    productDescriptionParagraphs,
+    productPath,
+    purchaseItem,
+  } = data;
+  return (
+    <section aria-hidden="true" className="sf-print-sheet">
+      <p>{cs.productPage.printHeading(brand.name)}</p>
+      <h1>{product.name}</h1>
+      <Image
+        alt={product.imageAlt}
+        height={824}
+        loading="eager"
+        sizes="(max-width: 760px) 100vw, 50vw"
+        src={product.imageSrc}
+        width={1000}
+      />
+      <p>{cs.productPage.printSku(purchaseItem.sku)}</p>
+      {product.brand !== undefined && product.brand !== "" && (
+        <p>
+          {cs.productPage.manufacturer}: {product.brand}
+        </p>
+      )}
+      {!hasMultipleVariants && (
+        <p>
+          {cs.productPage.printPrice(
+            priceUnavailableReason !== undefined && priceUnavailableReason !== ""
+              ? cs.product.priceUnavailable
+              : `${formatPrice(purchaseItem.priceMinor, money)} / ${purchaseItem.unit}`,
+          )}
+        </p>
+      )}
+      {hasMultipleVariants && <p>{cs.productPage.printVariants(detail.variants.length)}</p>}
+      {productDescriptionParagraphs.map((paragraph) => (
+        <p key={paragraph}>{paragraph}</p>
+      ))}
+      <dl>
+        {detail.parameters.map((parameter) => (
+          <div key={parameter.label}>
+            <dt>{parameter.label}</dt>
+            <dd>
+              {parameter.value} {parameter.unit}
+            </dd>
+          </div>
+        ))}
+      </dl>
+      <p>{cs.productPage.printLink(productPath)}</p>
+    </section>
+  );
+};
+
+const ProductPage = async (props: ProductPageProps) => {
+  const data = await loadProductPage(props);
+  const {
+    category,
+    categoryTrail,
+    cs,
+    detailVariant,
+    hasMultipleVariants,
+    invalidSingleSelection,
+    product,
+    productDescriptionParagraphs,
+    purchaseProduct,
+    tableVariants,
+  } = data;
   const page = (
     <StorefrontShell activeCategorySlug={category?.slug}>
       <StorefrontBreadcrumbs
@@ -267,392 +840,31 @@ export default async function ProductPage({ params, searchParams }: ProductPageP
             </ContentLink>
           </div>
         )}
-        <section className="sf-product-detail__overview" aria-labelledby="product-title">
-          <div className="sf-product-detail__gallery">
-            <Image
-              alt={product.imageAlt}
-              className="sf-product-detail__image sf-product-detail__image--primary"
-              height={824}
-              priority
-              sizes="(max-width: 760px) 100vw, 50vw"
-              src={product.imageSrc}
-              width={1000}
-            />
-            {product.additionalImageSrcs?.length ? (
-              <div className="sf-product-detail__thumbnails">
-                {product.additionalImageSrcs.map((src, index) => (
-                  <Image
-                    alt={`${product.name} – ${cs.product.imageNumber(index + 2)}`}
-                    className="sf-product-detail__image sf-product-detail__image--thumbnail"
-                    height={244}
-                    key={src}
-                    loading="lazy"
-                    sizes="148px"
-                    src={src}
-                    width={296}
-                  />
-                ))}
-              </div>
-            ) : (
-              product.secondaryImageSrc && (
-                <div className="sf-product-detail__thumbnails">
-                  <Image
-                    alt={cs.product.technicalDrawing(product.name)}
-                    className="sf-product-detail__image sf-product-detail__image--thumbnail"
-                    height={244}
-                    loading="lazy"
-                    sizes="148px"
-                    src={product.secondaryImageSrc}
-                    width={296}
-                  />
-                </div>
-              )
-            )}
-          </div>
+        <section aria-labelledby="product-title" className="sf-product-detail__overview">
+          <ProductGallery data={data} />
 
-          <div className="sf-product-detail__summary">
-            <header className="sf-product-detail__heading">
-              <h1 id="product-title">{product.name}</h1>
-              {product.isRecommended && (
-                <Badge size="md" severity="primary">
-                  {cs.product.tags.recommended}
-                </Badge>
-              )}
-              {product.isSale && (
-                <Badge size="md" severity="discount">
-                  {cs.product.tags.sale}
-                </Badge>
-              )}
-              {product.isAction && (
-                <Badge size="md" severity="discount">
-                  {cs.product.tags.action}
-                </Badge>
-              )}
-              {product.isNew && (
-                <Badge size="md" severity="secondary">
-                  {cs.product.tags.new}
-                </Badge>
-              )}
-              {hasMultipleVariants && (
-                <Badge className="sf-product-detail__variant-badge" size="md" severity="secondary">
-                  {cs.product.moreVariants}
-                </Badge>
-              )}
-              {singleVariant && (
-                <Badge className="sf-product-detail__variant-badge" size="md" severity="secondary">
-                  {cs.product.oneVariant}
-                </Badge>
-              )}
-            </header>
-
-            <dl className="sf-product-detail__facts">
-              {packageQuantity !== undefined && packageQuantity > 1 && (
-                <div>
-                  <dt>{cs.product.packageQuantity}</dt>
-                  <dd>
-                    {number(packageQuantity)} {purchaseItem.unit}
-                  </dd>
-                </div>
-              )}
-              <div>
-                <dt>{cs.product.sku}</dt>
-                <dd>{purchaseItem.sku}</dd>
-              </div>
-              {product.brand && (
-                <div>
-                  <dt>{cs.productPage.manufacturer}</dt>
-                  <dd>{product.brand}</dd>
-                </div>
-              )}
-              {!hasMultipleVariants && productWeight && (
-                <div>
-                  <dt>{cs.productPage.weight}</dt>
-                  <dd>{productWeight}</dd>
-                </div>
-              )}
-              {product.dimensionsText && (
-                <div>
-                  <dt>{cs.productPage.dimensions}</dt>
-                  <dd>{product.dimensionsText}</dd>
-                </div>
-              )}
-              <div>
-                <dt>{cs.product.measurementUnit}</dt>
-                <dd>{purchaseItem.unit}</dd>
-              </div>
-              {purchaseItem.minimumQuantity > 1 && (
-                <div>
-                  <dt>{cs.product.minimumOrder}</dt>
-                  <dd>
-                    {hasMultipleVariants && product.quantityStep
-                      ? cs.product.minimumOrderByVariant
-                      : `${number(purchaseItem.minimumQuantity)} ${purchaseItem.unit}`}
-                  </dd>
-                </div>
-              )}
-              {hasMultipleVariants && (
-                <div>
-                  <dt>{cs.product.variantCount}</dt>
-                  <dd>{number(detail.variants.length)}</dd>
-                </div>
-              )}
-            </dl>
-
-            {hasMultipleVariants ? (
-              <p
-                className={`sf-product-detail__stock${availableVariantCount > 0 ? "" : " sf-product-detail__stock--unavailable"}`}
-              >
-                {availableVariantCount > 0
-                  ? cs.product.variantsInStock(availableVariantCount, detail.variants.length)
-                  : unknownVariantCount > 0
-                    ? cs.product.variantsUnknown
-                    : belowPackageVariantCount > 0
-                      ? cs.product.stockStatus["below-package"]
-                      : cs.product.variantsOutOfStock}
-              </p>
-            ) : (
-              <>
-                <p className={`sf-product-detail__stock sf-product-detail__stock--${stockState}`}>
-                  {simpleStockLabel}
-                </p>
-
-                {!invalidSingleSelection && (
-                  <div className="sf-product-detail__buying">
-                    {purchasePriceTiers.length > 1 && !priceUnavailableReason && (
-                      <dl className="sf-price-tiers" aria-label={cs.product.quantityPricing}>
-                        {purchasePriceTiers.map((tier) => (
-                          <div key={tier.minimumQuantity}>
-                            <dt>
-                              {cs.product.from} {number(tier.minimumQuantity)} {purchaseItem.unit}
-                            </dt>
-                            <dd>{formatPrice(tier.priceMinor, money)}</dd>
-                          </div>
-                        ))}
-                      </dl>
-                    )}
-
-                    {priceUnavailableReason ? (
-                      <div className="sf-product-detail__price-unavailable" role="note">
-                        <p className="sf-product-detail__price-row sf-product-detail__price-row--total">
-                          <span>{cs.product.price}</span>
-                          <strong>{cs.product.priceUnavailable}</strong>
-                        </p>
-                        <p className="sf-product-detail__price-reason">
-                          {priceUnavailableReason} {cs.product.cannotBuyNow}
-                        </p>
-                      </div>
-                    ) : (
-                      <>
-                        {customerPrice ? (
-                          <>
-                            {/* The signed-in customer's own Price Group price, next to the price everyone else pays. */}
-                            <p className="sf-product-detail__price-row" data-sf-your-price="">
-                              <span>{cs.product.yourPrice}</span>
-                              <strong>
-                                {formatPrice(customerPrice.netMinor, money)}{" "}
-                                {cs.product.excludingVat}
-                              </strong>
-                            </p>
-                            {customerPrice.basePriceExcludingVatMinor !== undefined && (
-                              <p className="sf-product-detail__price-row" data-sf-base-price="">
-                                <span>{cs.product.basePrice}</span>
-                                <BaseCustomerPrice>
-                                  {formatPrice(customerPrice.basePriceExcludingVatMinor, money)}{" "}
-                                  {cs.product.excludingVat}
-                                </BaseCustomerPrice>
-                              </p>
-                            )}
-                          </>
-                        ) : (
-                          basePriceTier && (
-                            <p className="sf-product-detail__price-row">
-                              <span>{cs.product.priceExcludingVat}</span>
-                              <strong>
-                                {formatPrice(basePriceTier.priceExcludingVatMinor, money)}
-                              </strong>
-                            </p>
-                          )
-                        )}
-                        {!customerPrice &&
-                          originalPriceMinor !== undefined &&
-                          originalPriceMinor > purchaseItem.priceMinor && (
-                            <p className="sf-product-detail__price-row">
-                              <span>{cs.product.originalPrice}</span>
-                              <s>{formatPrice(originalPriceMinor, money)}</s>
-                            </p>
-                          )}
-                        <p className="sf-product-detail__price-row sf-product-detail__price-row--total">
-                          <span>{cs.product.priceIncludingVat}</span>
-                          <strong>{formatPrice(purchaseItem.priceMinor, money)}</strong>
-                        </p>
-                      </>
-                    )}
-                    {purchaseItem.availabilityUnknown && !priceUnavailableReason && (
-                      <p className="sf-product-detail__price-reason" role="note">
-                        {cs.product.availabilityCannotConfirm}
-                      </p>
-                    )}
-
-                    <div className="sf-product-detail__purchase-row lg:items-start">
-                      <ProductPurchaseForm
-                        product={purchaseProduct}
-                        variant={singleVariant ? purchaseVariants[0] : undefined}
-                      />
-                      <FavoriteButton
-                        productId={product.id}
-                        productName={product.name}
-                        productSlug={product.slug}
-                        variantId={singleVariant?.id ?? null}
-                      />
-                    </div>
-                  </div>
-                )}
-              </>
-            )}
-
-            <ProductDetailActions
-              productId={product.id}
-              productName={product.name}
-              productSlug={product.slug}
-              showVariantFavorites={hasMultipleVariants}
-            />
-            <section
-              className="sf-product-detail__delivery"
-              aria-labelledby="product-delivery-title"
-            >
-              <h2 id="product-delivery-title">{cs.productPage.deliveryTitle}</h2>
-              <p>{cs.productPage.deliveryText}</p>
-              <ContentLink
-                href="/doprava-a-platba"
-                appearance="ghost"
-                severity="secondary"
-                size="current"
-                className="justify-self-start"
-              >
-                {cs.productPage.deliveryLink}
-              </ContentLink>
-            </section>
-          </div>
+          <ProductSummary data={data} />
         </section>
 
-        <section className="sf-product-detail__surface" aria-labelledby="description-title">
-          <h2 id="description-title">{cs.product.details}</h2>
-          {productDescriptionParagraphs.length > 0 ? (
-            productDescriptionParagraphs.map((paragraph) => <p key={paragraph}>{paragraph}</p>)
-          ) : (
-            <p>{cs.productPage.descriptionUnavailable}</p>
-          )}
-          {detail.parameters.length > 0 && (
-            <ul className="sf-product-parameters">
-              {detail.parameters.map((parameter) => (
-                <li key={parameter.label}>
-                  {parameter.label}: {parameter.value}
-                  {parameter.unit && ` ${parameter.unit}`}
-                </li>
-              ))}
-            </ul>
-          )}
-          <ProductDocuments documents={product.documents ?? []} title={cs.productPage.documents} />
-        </section>
+        <ProductDescription data={data} />
 
-        {hasMultipleVariants && (
-          <section id="product-variants" aria-label={cs.product.variantsTitle} tabIndex={-1}>
-            {sharedIds.length > 0 && (
-              <div className="sf-shared-selection" data-shared-variant-selection>
-                <p>
-                  {sharedVariants.length
-                    ? cs.productPage.sharedSelection(sharedVariants.length)
-                    : cs.productPage.sharedSelectionGone}
-                  {sharedVariants.length > 0 &&
-                    sharedVariants.length < sharedIds.length &&
-                    ` ${cs.productPage.sharedSelectionPartial}`}
-                </p>
-                <ContentLink href={`/produkt/${product.slug}#product-variants`}>
-                  {cs.productPage.showAllVariants}
-                </ContentLink>
-              </div>
-            )}
-            {(!sharedIds.length || sharedVariants.length > 0) && (
-              <ProductPurchaseForm
-                key={sharedIds.join(",") || "all"}
-                initialVariantSearch={initialVariantSearch}
-                product={purchaseProduct}
-                variants={tableVariants}
-                variantPage={variantPage}
-              />
-            )}
-          </section>
-        )}
+        <ProductVariantTable data={data} />
 
-        {recommendations.length > 0 && (
-          <section
-            className="sf-product-detail__surface sf-section sf-section--product-recommendations"
-            aria-labelledby="product-recommendations-title"
-          >
-            <h2 id="product-recommendations-title">
-              {relatedProducts.length ? cs.productPage.related : cs.catalog.recommendations}
-            </h2>
-            <ProductGrid
-              action="detail"
-              columns="related"
-              products={recommendations.map(toProductSummary)}
-            />
-          </section>
-        )}
+        <ProductRecommendations data={data} />
       </article>
 
       {hasMultipleVariants && (
         <ProductVariantDetail
+          descriptionParagraphs={productDescriptionParagraphs}
+          detailVariant={detailVariant}
           product={purchaseProduct}
           variants={tableVariants}
-          detailVariant={detailVariant}
-          descriptionParagraphs={productDescriptionParagraphs}
         />
       )}
 
       {/* Printed by the print action only (display: none on screen); hidden from assistive technology. */}
-      <section className="sf-print-sheet" aria-hidden="true">
-        <p>{cs.productPage.printHeading(brand.name)}</p>
-        <h1>{product.name}</h1>
-        <Image
-          src={product.imageSrc}
-          alt={product.imageAlt}
-          width={1000}
-          height={824}
-          sizes="(max-width: 760px) 100vw, 50vw"
-          loading="eager"
-        />
-        <p>{cs.productPage.printSku(purchaseItem.sku)}</p>
-        {product.brand && (
-          <p>
-            {cs.productPage.manufacturer}: {product.brand}
-          </p>
-        )}
-        {!hasMultipleVariants && (
-          <p>
-            {cs.productPage.printPrice(
-              priceUnavailableReason
-                ? cs.product.priceUnavailable
-                : `${formatPrice(purchaseItem.priceMinor, money)} / ${purchaseItem.unit}`,
-            )}
-          </p>
-        )}
-        {hasMultipleVariants && <p>{cs.productPage.printVariants(detail.variants.length)}</p>}
-        {productDescriptionParagraphs.map((paragraph) => (
-          <p key={paragraph}>{paragraph}</p>
-        ))}
-        <dl>
-          {detail.parameters.map((parameter) => (
-            <div key={parameter.label}>
-              <dt>{parameter.label}</dt>
-              <dd>
-                {parameter.value} {parameter.unit}
-              </dd>
-            </div>
-          ))}
-        </dl>
-        <p>{cs.productPage.printLink(productPath)}</p>
-      </section>
+
+      <ProductPrintSheet data={data} />
     </StorefrontShell>
   );
   // The browser navigation gets only this category branch, not the whole tree. The variant table and the
@@ -662,4 +874,6 @@ export default async function ProductPage({ params, searchParams }: ProductPageP
       <ProductVariantsProvider slug={product.slug}>{page}</ProductVariantsProvider>
     </CategoryBranch>
   );
-}
+};
+
+export default ProductPage;
