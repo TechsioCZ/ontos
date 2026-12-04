@@ -1,17 +1,48 @@
+import assert from "node:assert/strict";
+import { Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST } from "@/app/api/ontos/inquiries/route";
 import { readProducts } from "@/ontos/catalog-server";
-import { parseInquirySubmission, type InquirySubmission } from "@/ontos/inquiry-model";
+import { parseInquirySubmission } from "@/ontos/inquiry-model";
+import type { InquiryActionPayload, InquirySubmission } from "@/ontos/inquiry-model";
 import { browserAt, serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
 
+const decodeGatewayRequest = Schema.decodeUnknownSync(
+  Schema.Struct({
+    audience: Schema.String,
+    legalEntityId: Schema.String,
+    query: Schema.optionalKey(Schema.Unknown),
+    readName: Schema.optionalKey(Schema.String),
+  }),
+  { onExcessProperty: "error" },
+);
+const decodeActionPayload = Schema.decodeUnknownSync(
+  Schema.Struct({
+    description: Schema.String,
+    storefrontInquiry: Schema.Struct({
+      email: Schema.String,
+      kind: Schema.Literals(["CONTACT", "PRODUCT_QUESTION", "COMPLAINT"]),
+      message: Schema.String,
+      name: Schema.String,
+      productId: Schema.optionalKey(Schema.String),
+      productName: Schema.optionalKey(Schema.String),
+      productSlug: Schema.optionalKey(Schema.String),
+      requestId: Schema.String,
+      subject: Schema.String,
+    }),
+    title: Schema.String,
+  }),
+  { onExcessProperty: "error" },
+);
+
 const inquiry = {
-  requestId: "a1234567-1234-4234-8234-123456789abc",
-  kind: "CONTACT",
-  name: "Zákazník",
   email: "customer@example.test",
-  subject: "Dostupnost materiálu",
+  kind: "CONTACT",
   message: "Prosím o ověření dostupnosti.",
+  name: "Zákazník",
+  requestId: "a1234567-1234-4234-8234-123456789abc",
+  subject: "Dostupnost materiálu",
 };
 const submissionKey = expect.stringMatching(
   new RegExp(`^sf-inquiry-${inquiry.requestId}-[\\da-f-]{36}$`, "u"),
@@ -32,37 +63,38 @@ const actionPath = `${ownerBase}/work-tasks/actions/submit-storefront-inquiry`;
 const legalEntityId = "71000000-0000-4000-8000-000000000024";
 const revision = "a".repeat(64);
 let network: Awaited<ReturnType<typeof serveHttp>>;
-let actionResponses: Array<{ status: number; body: unknown }>;
-let actionCalls: Array<[string, string, unknown, string | null]>;
-let answerAction: ((payload: unknown, key: string | null) => Response) | undefined;
+let actionResponses: { body: unknown; status: number }[];
+let actionCalls: [string, string, unknown, string | null][];
+let answerAction: ((payload: InquiryActionPayload, key: string | null) => Response) | null;
 let recordReads: unknown[];
 let catalogReads: unknown[];
 let previousUrl: string;
 let httpFailures: unknown[];
-let products: Array<{ id: string; slug: string; name: string }>;
-const refused = (status: number, code?: string) => ({ status, body: { code } });
+let products: { id: string; name: string; slug: string }[];
+const refused = (status: number, code?: string) => ({ body: { code }, status });
 
-const submitIn = async (locale: string | undefined, body: object = inquiry) => {
+const submitIn = async (locale: string | undefined, body: Schema.JsonObject = inquiry) => {
+  const headers = new Headers({ "content-type": "application/json" });
+  if (locale !== undefined) {
+    headers.set("x-akros-market-locale", locale);
+  }
   const response = await fetch(`${network.origin}/api/ontos/inquiries`, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      ...(locale === undefined ? {} : { "x-akros-market-locale": locale }),
-    },
     body: JSON.stringify(body),
+    headers,
+    method: "POST",
   });
   // The route response is the arrival signal; idle closes the count/negative assertion window.
   await network.idle();
   return response;
 };
-const submit = (body: object = inquiry) => submitIn("cs", body);
+const submit = (body: Schema.JsonObject = inquiry) => submitIn("cs", body);
 
 beforeEach(async () => {
   previousUrl = window.location.href;
   httpFailures = [];
-  actionResponses = [{ status: 200, body: accepted() }];
+  actionResponses = [{ body: accepted(), status: 200 }];
   actionCalls = [];
-  answerAction = undefined;
+  answerAction = null;
   recordReads = [];
   catalogReads = [];
   products = [];
@@ -73,9 +105,9 @@ beforeEach(async () => {
       const path = new URL(request.url).pathname;
       if (path === "/api/ontos/inquiries") {
         const context = nextRequest(request.url, {
-          method: request.method,
-          headers: request.headers,
           body: await request.text(),
+          headers: request.headers,
+          method: request.method,
         });
         try {
           return await context.run(() => POST(context.request));
@@ -84,47 +116,43 @@ beforeEach(async () => {
         }
       }
       if (path === gatewayContextPath || path === gatewayReadPath) {
-        expect(request.method).toBe("POST");
-        expect(request.headers.get("x-api-key")).toBe("inquiry-test-key");
-        const body = await request.json();
-        expect(body.legalEntityId).toBe(legalEntityId);
+        assert.equal(request.method, "POST");
+        assert.equal(request.headers.get("x-api-key"), "inquiry-test-key");
+        const body = decodeGatewayRequest(await request.json());
+        assert.equal(body.legalEntityId, legalEntityId);
+        issued += 1;
         const context = {
           apiBaseUrl: ownerBase,
           compositionRevision: revision,
-          token: `inquiry-assertion-${++issued}`,
           expiresAt: Date.now() + 60_000,
+          token: `inquiry-assertion-${issued}`,
         };
         if (path === gatewayContextPath) {
-          expect(body).toEqual({ audience: "work-tasks", legalEntityId });
+          assert.deepEqual(body, { audience: "work-tasks", legalEntityId });
           tokens.add(context.token);
           return Response.json(context);
         }
         recordReads.push(body);
         const headers = { "x-ontos-gateway-context": JSON.stringify(context) };
         if (body.audience === "commerce-market-catalog") {
-          expect(body.readName).toBe("current-market-catalog");
-          return Response.json({ markets: [], associations: [] }, { headers });
+          assert.equal(body.readName, "current-market-catalog");
+          return Response.json({ associations: [], markets: [] }, { headers });
         }
-        expect(body.audience).toBe("merchandise");
-        expect(body.readName).toBe("records");
+        assert.equal(body.audience, "merchandise");
+        assert.equal(body.readName, "records");
         catalogReads.push(body.query);
         return Response.json({ products, total: products.length }, { headers });
       }
       if (path === actionPath) {
-        expect(request.method).toBe("POST");
+        assert.equal(request.method, "POST");
         const token = request.headers.get("authorization")?.replace(/^Bearer /u, "") ?? "";
-        expect(tokens.delete(token)).toBe(true);
-        expect(request.headers.get("x-ontos-composition-revision")).toBe(revision);
+        assert.equal(tokens.delete(token), true);
+        assert.equal(request.headers.get("x-ontos-composition-revision"), revision);
         const [, vertical, , slug] = path.slice(ownerBase.length).split("/");
-        actionCalls.push([
-          vertical,
-          slug,
-          await request.json(),
-          request.headers.get("idempotency-key"),
-        ]);
-        if (answerAction !== undefined) {
-          const call = actionCalls.at(-1);
-          return answerAction(call?.[2], request.headers.get("idempotency-key"));
+        const payload = decodeActionPayload(await request.json());
+        actionCalls.push([vertical, slug, payload, request.headers.get("idempotency-key")]);
+        if (answerAction !== null) {
+          return answerAction(payload, request.headers.get("idempotency-key"));
         }
         const answer =
           actionResponses[Math.min(actionCalls.length - 1, actionResponses.length - 1)];
@@ -146,7 +174,7 @@ afterEach(async () => {
   try {
     await network.idle();
     await network.close();
-    expect(httpFailures).toEqual([]);
+    assert.deepEqual(httpFailures, []);
   } finally {
     vi.unstubAllEnvs();
     browserAt(previousUrl);
@@ -162,9 +190,9 @@ describe("persisted storefront inquiries", () => {
         "work-tasks",
         "submit-storefront-inquiry",
         {
-          title: "Kontaktní dotaz: Dostupnost materiálu",
           description: "Kontakt: Zákazník <customer@example.test>\n\nProsím o ověření dostupnosti.",
           storefrontInquiry: inquiry,
+          title: "Kontaktní dotaz: Dostupnost materiálu",
         },
         submissionKey,
       ],
@@ -177,7 +205,8 @@ describe("persisted storefront inquiries", () => {
     const response = await submit();
     expect(response.status).toBe(503);
     expect(response.headers.get("cache-control")).toBe("no-store");
-    expect((await response.json()).message).toContain(
+    const { message: responseMessage } = await response.json();
+    expect(responseMessage).toContain(
       "Kontaktní formulář je dočasně nedostupný. Dotaz nebyl odeslán.",
     );
     expect(actionCalls).toHaveLength(1);
@@ -186,20 +215,22 @@ describe("persisted storefront inquiries", () => {
     actionResponses = [refused(503)];
     const response = await submit();
     expect(response.status).toBe(503);
-    expect((await response.json()).message).toContain("nepodařilo potvrdit");
+    const { message: responseMessage } = await response.json();
+    expect(responseMessage).toContain("nepodařilo potvrdit");
     expect(actionCalls).toHaveLength(1);
   });
   it("does not resend a request id that already belongs to another submission", async () => {
     actionResponses = [refused(409, "work_lifecycle_conflict")];
     const response = await submit();
     expect(response.status).toBe(503);
-    expect((await response.json()).message).toContain("nepodařilo potvrdit");
+    const { message: responseMessage } = await response.json();
+    expect(responseMessage).toContain("nepodařilo potvrdit");
     expect(actionCalls).toHaveLength(1);
   });
   it.each(["action_already_committed", "work_revision_conflict"])(
     "does not replay %s under a new key or claim definite non-delivery",
     async (code) => {
-      actionResponses = [refused(409, code), { status: 200, body: accepted("existing-task") }];
+      actionResponses = [refused(409, code), { body: accepted("existing-task"), status: 200 }];
       const response = await submit();
       expect(response.status).toBe(503);
       const { message } = await response.json();
@@ -216,7 +247,7 @@ describe("persisted storefront inquiries", () => {
     const committedKeys = new Set<string | null>();
     const tasks = new Map<
       string,
-      { submission: InquirySubmission; receipt: ReturnType<typeof accepted> }
+      { receipt: ReturnType<typeof accepted>; submission: InquirySubmission }
     >();
     // Model the two owner boundaries separately: Action keys cannot replay a commit, but the
     // Work Tasks owner returns the existing task for the same request id and customer fields.
@@ -224,11 +255,7 @@ describe("persisted storefront inquiries", () => {
       if (committedKeys.has(key)) {
         return Response.json({ code: "action_already_committed" }, { status: 409 });
       }
-      const submission = parseInquirySubmission(
-        payload !== null && typeof payload === "object" && "storefrontInquiry" in payload
-          ? payload.storefrontInquiry
-          : null,
-      );
+      const submission = parseInquirySubmission(payload.storefrontInquiry);
       if (submission === null) {
         throw new Error("Invalid inquiry reached the owner");
       }
@@ -241,8 +268,8 @@ describe("persisted storefront inquiries", () => {
         return Response.json(existing.receipt);
       }
       tasks.set(submission.requestId, {
-        submission,
         receipt: accepted("existing-task", submission.requestId),
+        submission,
       });
       committedKeys.add(key);
       // The owner committed, but its acknowledgement was truncated before it reached AKROS.
@@ -252,7 +279,8 @@ describe("persisted storefront inquiries", () => {
     };
     const uncertain = await submit();
     expect(uncertain.status).toBe(503);
-    expect((await uncertain.json()).message).toContain("nepodařilo potvrdit");
+    const { message: uncertainMessage } = await uncertain.json();
+    expect(uncertainMessage).toContain("nepodařilo potvrdit");
     expect(actionCalls).toHaveLength(1);
     expect(tasks.size).toBe(1);
     const retried = await submit();
@@ -268,7 +296,8 @@ describe("persisted storefront inquiries", () => {
 
     const changed = await submit({ ...inquiry, message: "Jiný dotaz pod stejným ID." });
     expect(changed.status).toBe(503);
-    expect((await changed.json()).message).toContain("nepodařilo potvrdit");
+    const { message: changedMessage } = await changed.json();
+    expect(changedMessage).toContain("nepodařilo potvrdit");
     expect(actionCalls).toHaveLength(3);
     expect(tasks.size).toBe(1);
     expect(tasks.get(inquiry.requestId)?.submission).toEqual(inquiry);
@@ -279,23 +308,24 @@ describe("persisted storefront inquiries", () => {
     ["another request id", accepted("persisted-task", "b1234567-1234-4234-8234-123456789abc")],
     ["the old apply-command shape", { task: { ref: { resourceId: "persisted-task" } } }],
   ])("does not confirm an acknowledgement with %s", async (_label, result) => {
-    actionResponses = [{ status: 200, body: result }];
+    actionResponses = [{ body: result, status: 200 }];
     const response = await submit();
     expect(response.status).toBe(503);
-    expect((await response.json()).message).toContain("nepodařilo potvrdit");
+    const { message: responseMessage } = await response.json();
+    expect(responseMessage).toContain("nepodařilo potvrdit");
   });
   it("uses fresh owner product identity instead of caller labels", async () => {
     // Prime the real cache, then change the served owner data: the route must read fresh.
-    products = [{ id: "p1", slug: "stale-slug", name: "Stale product" }];
+    products = [{ id: "p1", name: "Stale product", slug: "stale-slug" }];
     const context = nextRequest(`${network.origin}/cs`, {
       headers: { "x-akros-market-locale": "cs" },
     });
     try {
-      await context.run(() => readProducts({ productIds: ["p1"], pageSize: 1 }, "card"));
+      await context.run(() => readProducts({ pageSize: 1, productIds: ["p1"] }, "card"));
     } finally {
       await context.close();
     }
-    products = [{ id: "p1", slug: "owner-slug", name: "Owner product" }];
+    products = [{ id: "p1", name: "Owner product", slug: "owner-slug" }];
     const response = await submit({
       ...inquiry,
       kind: "PRODUCT_QUESTION",
@@ -307,11 +337,11 @@ describe("persisted storefront inquiries", () => {
       view: {
         storefront: true,
         storefrontCatalog: {
-          storefrontAppId: "akros-storefront",
-          productIds: ["p1"],
-          pageSize: 1,
           fields: "card",
           includeCategories: false,
+          pageSize: 1,
+          productIds: ["p1"],
+          storefrontAppId: "akros-storefront",
         },
       },
     };
@@ -320,15 +350,14 @@ describe("persisted storefront inquiries", () => {
       view: {
         storefront: true,
         storefrontCatalog: {
-          storefrontAppId: "akros-storefront",
-          mode: "categories",
           includeCategories: false,
+          mode: "categories",
+          storefrontAppId: "akros-storefront",
         },
       },
     };
     expect(catalogReads).toEqual([revisionQuery, ownerQuery, ownerQuery]);
     expect(actionCalls[0]?.[2]).toEqual({
-      title: "Dotaz na produkt: Dostupnost materiálu",
       description:
         "Kontakt: Zákazník <customer@example.test>\nProdukt: Owner product\n\nProsím o ověření dostupnosti.",
       storefrontInquiry: {
@@ -338,17 +367,18 @@ describe("persisted storefront inquiries", () => {
         productName: "Owner product",
         productSlug: "owner-slug",
       },
+      title: "Dotaz na produkt: Dostupnost materiálu",
     });
   });
   it("refuses a task text beyond the owner's limit as invalid input instead of clipping it", async () => {
-    products = [{ id: "p1", slug: "owner-slug", name: "P".repeat(200) }];
+    products = [{ id: "p1", name: "P".repeat(200), slug: "owner-slug" }];
     const response = await submit({
       ...inquiry,
-      kind: "PRODUCT_QUESTION",
-      productId: "p1",
-      name: "N".repeat(120),
       email: `${"e".repeat(242)}@example.cz`,
+      kind: "PRODUCT_QUESTION",
       message: "m".repeat(1500),
+      name: "N".repeat(120),
+      productId: "p1",
     });
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({
@@ -376,7 +406,8 @@ describe("inquiry messages follow the market language", () => {
     actionResponses = [refused(403, "action_permission_denied")];
     const response = await submitIn(locale);
     expect(response.status).toBe(503);
-    expect((await response.json()).message).toContain(text);
+    const { message: responseMessage } = await response.json();
+    expect(responseMessage).toContain(text);
   });
   it.each([
     ["sk", "Prijatie dopytu sa nepodarilo potvrdiť."],
@@ -385,6 +416,7 @@ describe("inquiry messages follow the market language", () => {
     actionResponses = [refused(503)];
     const response = await submitIn(locale);
     expect(response.status).toBe(503);
-    expect((await response.json()).message).toContain(text);
+    const { message: responseMessage } = await response.json();
+    expect(responseMessage).toContain(text);
   });
 });
