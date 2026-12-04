@@ -14,17 +14,17 @@ const unexpectedNavigation = (): never => {
   throw new Error("Unexpected navigation");
 };
 const router = {
-  bfcacheId: "verification-landing",
   back: unexpectedNavigation,
+  bfcacheId: "verification-landing",
   forward: unexpectedNavigation,
-  refresh: unexpectedNavigation,
   hmrRefresh: unexpectedNavigation,
-  push: unexpectedNavigation,
-  replace: unexpectedNavigation,
   prefetch: unexpectedNavigation,
+  push: unexpectedNavigation,
+  refresh: unexpectedNavigation,
+  replace: unexpectedNavigation,
 };
 
-async function landing(stav?: string | string[]) {
+const landing = async (stav?: string | string[]) => {
   const request = nextRequest("http://shop.test/cs/overeni-emailu", {
     headers: { "x-akros-market-locale": "cs" },
   });
@@ -37,7 +37,7 @@ async function landing(stav?: string | string[]) {
         <PathnameContext.Provider value="/cs/overeni-emailu">
           <CatalogProvider
             snapshot={{
-              catalog: { products: [], homepageFeaturedProductIds: [] },
+              catalog: { homepageFeaturedProductIds: [], products: [] },
               categories: { categories: [] },
             }}
           >
@@ -50,7 +50,7 @@ async function landing(stav?: string | string[]) {
   } finally {
     await request.close();
   }
-}
+};
 
 it("explains successful verification in Czech and offers the real login page", async () => {
   await landing("overeno");
