@@ -4,7 +4,7 @@ import {
   GuestMaterialBasisSchema,
   GuestProjectionTupleSchema,
 } from '@app/commerce-customer-context-contracts/guest-projection-basis';
-import { DateTime, Effect, Schema } from 'effect';
+import { DateTime, Effect, Exit, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { assessGuestProjectionBasis, guestMaterialBasisKey } from '../../src/services/guest-projection-basis.ts';
 import type { GuestProjectionBasisFacts } from '../../src/services/guest-projection-basis.ts';
@@ -81,7 +81,7 @@ const decodeOutcome = Schema.decodeUnknownExit(
 );
 const decodeBasis = Schema.decodeUnknownExit(GuestMaterialBasisSchema, GUEST_PROJECTION_BASIS_PARSE_OPTIONS);
 const decodeTuple = Schema.decodeUnknownExit(GuestProjectionTupleSchema, GUEST_PROJECTION_BASIS_PARSE_OPTIONS);
-const decodeEligible = (basis: WireBasis) => decodeOutcome({ basis, outcome: eligible })._tag;
+const decodeEligible = (basis: WireBasis) => decodeOutcome({ basis, outcome: eligible });
 
 const outcomesOf = Effect.fn('GuestProjectionBasisTest.outcomesOf')(function* outcomesOf(
   cases: readonly (readonly [GuestProjectionBasisFacts, string])[],
@@ -237,9 +237,9 @@ it.effect('excludes the evaluation time, client token and default-selection evid
     const wireBasis = yield* encodeBasis(live);
     const withEvaluationTime = { ...wireBasis, evaluatedAt: '2026-11-09T18:30:00.000Z' };
     const widerRevisions = { ...wireBasis.revisions, marketOwnerRevision: 'market-revision-12' };
-    expect(decodeEligible(wireBasis)).toBe('Success');
-    expect(decodeEligible(withEvaluationTime)).toBe('Failure');
-    expect(decodeEligible({ ...wireBasis, revisions: widerRevisions })).toBe('Failure');
+    expect(Exit.isSuccess(decodeEligible(wireBasis))).toBe(true);
+    expect(Exit.isFailure(decodeEligible(withEvaluationTime))).toBe(true);
+    expect(Exit.isFailure(decodeEligible({ ...wireBasis, revisions: widerRevisions }))).toBe(true);
   }),
 );
 
@@ -249,10 +249,12 @@ it.effect('decodes an eligible basis only with an interval that carries no start
     const end = '2026-11-20T00:00:00.000Z';
 
     expect(wireBasis.interval).toStrictEqual({ validUntil: end });
-    expect(decodeEligible({ ...wireBasis, interval: {} })).toBe('Success');
+    expect(Exit.isSuccess(decodeEligible({ ...wireBasis, interval: {} }))).toBe(true);
     expect(
-      decodeOutcome({ basis: { ...wireBasis, interval: { validFrom: end, validUntil: end } }, outcome: eligible })._tag,
-    ).toBe('Failure');
+      Exit.isFailure(
+        decodeOutcome({ basis: { ...wireBasis, interval: { validFrom: end, validUntil: end } }, outcome: eligible }),
+      ),
+    ).toBe(true);
   }),
 );
 
@@ -283,8 +285,8 @@ it.effect('never answers ADMITTED: a tuple is eligible, not applicable or unavai
 
     expect(outcomes.map(({ outcome }) => outcome)).not.toContain('ADMITTED');
     expect(outcomes.at(-1)).toStrictEqual({ outcome: unavailable, retryable: true });
-    expect(decodeOutcome({ context: {}, outcome: 'ADMITTED' })._tag).toBe('Failure');
-    expect(decodeOutcome({ context: {}, outcome: notApplicable })._tag).toBe('Failure');
+    expect(Exit.isFailure(decodeOutcome({ context: {}, outcome: 'ADMITTED' }))).toBe(true);
+    expect(Exit.isFailure(decodeOutcome({ context: {}, outcome: notApplicable }))).toBe(true);
   }),
 );
 
@@ -342,11 +344,11 @@ it.effect('rejects excess fields in tuple, basis and outcome decoders', () =>
   Effect.gen(function* strictDecoding() {
     const wireBasis = yield* encodeBasis(yield* eligibleBasis(facts));
     const identifiedTuple = { ...tuple, principalId: tenantId };
-    expect(decodeTuple(tuple)._tag).toBe('Success');
-    expect(decodeTuple(identifiedTuple)._tag).toBe('Failure');
-    expect(decodeBasis(wireBasis)._tag).toBe('Success');
-    expect(decodeBasis({ ...wireBasis, tuple: identifiedTuple })._tag).toBe('Failure');
-    expect(decodeEligible({ ...wireBasis, tuple: identifiedTuple })).toBe('Failure');
+    expect(Exit.isSuccess(decodeTuple(tuple))).toBe(true);
+    expect(Exit.isFailure(decodeTuple(identifiedTuple))).toBe(true);
+    expect(Exit.isSuccess(decodeBasis(wireBasis))).toBe(true);
+    expect(Exit.isFailure(decodeBasis({ ...wireBasis, tuple: identifiedTuple }))).toBe(true);
+    expect(Exit.isFailure(decodeEligible({ ...wireBasis, tuple: identifiedTuple }))).toBe(true);
     yield* outcomesOf([[{ ...facts, tuple: identifiedTuple }, notApplicable]]);
   }),
 );
@@ -355,11 +357,22 @@ it.effect('rejects NUL in PostgreSQL-backed market identity and revisions', () =
   Effect.gen(function* storedText() {
     const wireBasis = yield* encodeBasis(yield* eligibleBasis(facts));
     const invalidText = 'a\u0000b';
-    expect(decodeTuple({ ...tuple, marketId: invalidText })._tag).toBe('Failure');
-    const invalidRevisions = ['marketAssociationId', 'marketDefinitionRevisionId', 'registryOwnerRevision'].map(
-      (field) => decodeBasis({ ...wireBasis, revisions: { ...wireBasis.revisions, [field]: invalidText } })._tag,
-    );
-    expect(invalidRevisions).toStrictEqual(['Failure', 'Failure', 'Failure']);
+    expect(Exit.isFailure(decodeTuple({ ...tuple, marketId: invalidText }))).toBe(true);
+    expect(
+      Exit.isFailure(
+        decodeBasis({ ...wireBasis, revisions: { ...wireBasis.revisions, marketAssociationId: invalidText } }),
+      ),
+    ).toBe(true);
+    expect(
+      Exit.isFailure(
+        decodeBasis({ ...wireBasis, revisions: { ...wireBasis.revisions, marketDefinitionRevisionId: invalidText } }),
+      ),
+    ).toBe(true);
+    expect(
+      Exit.isFailure(
+        decodeBasis({ ...wireBasis, revisions: { ...wireBasis.revisions, registryOwnerRevision: invalidText } }),
+      ),
+    ).toBe(true);
     yield* outcomesOf([
       [{ ...facts, market: { ...market, associationId: invalidText } }, unavailable],
       [{ ...facts, market: { ...market, marketDefinitionRevisionId: invalidText } }, unavailable],

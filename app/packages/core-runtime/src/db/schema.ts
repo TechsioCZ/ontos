@@ -21,12 +21,12 @@ import {
 } from 'drizzle-orm/pg-core';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { Schema } from 'effect';
-import type { OutboxWorkerSubscription } from '../outbox/definition.ts';
 import {
   STRUCTURED_MAX_RESOURCE_ID_BYTES,
   STRUCTURED_MAX_TITLE_BYTES,
   STRUCTURED_MAX_TITLE_KEY_BYTES,
-} from '../search/structured/model.ts';
+} from '@app/core-runtime/search/structured/model';
+import type { OutboxWorkerSubscription } from '../outbox/definition.ts';
 import type { TenantThemeDefaults } from '../themes/contract.ts';
 import { defineAccessTables } from './access-schema.ts';
 import {
