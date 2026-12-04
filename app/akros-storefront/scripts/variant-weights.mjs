@@ -1,3 +1,5 @@
+/// <reference lib="es2023.array" />
+
 /**
  * Unit weights from the AKROS source feed (`net_weight`, kg per sales unit), keyed by SKU.
  * OntOS merchandise has no variant weight yet, so the storefront reads this index (server only) to show
@@ -6,10 +8,26 @@
  */
 const weightUnits = new Set(["ks", "m"]);
 
-export function buildVariantWeights(products) {
+/**
+ * @typedef {object} WeightSource
+ * @property {number} [netWeight] Product kilograms per sales unit.
+ * @property {string} [sku] Source stock-keeping identifier.
+ * @property {number} [sourceNetWeight] Variant kilograms per sales unit.
+ * @property {string} [unit] Source sales unit.
+ */
+
+/** @param {readonly (WeightSource & { detail?: { variants?: readonly WeightSource[] } })[]} products Source products and their variants. */
+export const buildVariantWeights = (products) => {
+  /** @type {Map<string, number>} */
   const weights = new Map();
+  /** @type {Set<string>} */
   const conflicting = new Set();
-  const add = (sku, unit, kg) => {
+  /**
+   * @param {{ toString(): string } | null | undefined} sku Source stock-keeping identifier to normalize.
+   * @param {{ toString(): string } | null | undefined} unit Source sales unit to normalize.
+   * @param {number} [kg] Source kilograms per sales unit.
+   */
+  const add = (sku, unit, kg = 0) => {
     const key = String(sku ?? "")
       .trim()
       .toLowerCase();
@@ -23,7 +41,7 @@ export function buildVariantWeights(products) {
     ) {
       return;
     }
-    if (typeof kg !== "number" || !Number.isFinite(kg) || kg <= 0) {
+    if (!Number.isFinite(kg) || kg <= 0) {
       return;
     }
     if (weights.has(key) && weights.get(key) !== kg) {
@@ -44,5 +62,15 @@ export function buildVariantWeights(products) {
   for (const key of conflicting) {
     weights.delete(key);
   }
-  return Object.fromEntries([...weights].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
-}
+  return Object.fromEntries(
+    [...weights].toSorted(([a], [b]) => {
+      if (a < b) {
+        return -1;
+      }
+      if (a > b) {
+        return 1;
+      }
+      return 0;
+    }),
+  );
+};
