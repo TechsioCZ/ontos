@@ -13,6 +13,7 @@ import { AddressStep } from "@/features/checkout/address-step";
 import type { ReactNode } from "react";
 import { browserAt, serveHttp } from "../support/http";
 import { NextRouter } from "../support/router";
+
 let network: Awaited<ReturnType<typeof serveHttp>>;
 afterEach(async () => {
   cleanup();
@@ -26,7 +27,7 @@ beforeEach(async () => {
     const { pathname } = new URL(request.url);
     if (request.method === "GET" && pathname === "/api/ontos/checkout") {
       return Response.json({
-        shippingMethods: [{ id: "PPL", title: "Owner shipping", priceMinor: 12900 }],
+        shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "Owner shipping" }],
       });
     }
     if (request.method === "GET" && pathname === "/api/ontos/account") {
@@ -41,7 +42,7 @@ beforeEach(async () => {
   });
   browserAt(`${network.origin}/kosik/doprava-platba`);
 });
-async function renderStep(child: ReactNode) {
+const renderStep = async (child: ReactNode) => {
   await act(async () => {
     render(
       <CartProvider storage={null}>
@@ -51,7 +52,7 @@ async function renderStep(child: ReactNode) {
       </CartProvider>,
     );
   });
-}
+};
 it("offers only owner shipping tariffs and never fictitious pickup locations or payment methods", async () => {
   const user = userEvent.setup();
   await renderStep(
@@ -59,7 +60,7 @@ it("offers only owner shipping tariffs and never fictitious pickup locations or 
       <DeliveryPaymentStep />
     </NextRouter>,
   );
-  const radio = await screen.findByRole("radio", { name: /Owner shipping/ });
+  const radio = await screen.findByRole("radio", { name: /Owner shipping/u });
   expect(screen.getAllByRole("radio")).toHaveLength(1);
   expect(screen.queryByRole("combobox")).toBeNull();
   expect(screen.getByText("Objednávka bez online platby")).toBeTruthy();
@@ -80,7 +81,7 @@ it("shows initially empty editable addresses and blocks incomplete delivery data
       <AddressStep />
     </AppRouterContext.Provider>,
   );
-  const email = screen.getByLabelText(/E-mail/);
+  const email = screen.getByLabelText(/E-mail/u);
   expect(email).toHaveProperty("value", "");
   const initialPath = window.location.pathname;
   await user.click(screen.getByRole("button", { name: "Souhrn objednávky" }));
@@ -91,7 +92,7 @@ it("shows initially empty editable addresses and blocks incomplete delivery data
     network.requests.some((request) => new URL(request.url).pathname === "/kosik/shrnuti"),
   ).toBe(false);
   await user.type(email, "entered@example.test");
-  expect(JSON.parse(sessionStorage.getItem("sf-checkout-v2")!).draft.email).toBe(
+  expect(JSON.parse(sessionStorage.getItem("sf-checkout-v2") ?? "null").draft.email).toBe(
     "entered@example.test",
   );
 });

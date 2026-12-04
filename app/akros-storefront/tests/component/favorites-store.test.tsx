@@ -10,17 +10,17 @@ import {
 } from "@/features/products/use-variant-references";
 import { productWatchStorageKey } from "@/features/products/product-watch";
 
-function Probe() {
+const Probe = () => {
   const { favorites } = useFavorites();
   return (
     <output>{favorites.map((item) => `${item.productId}:${item.variantId}`).join(",")}</output>
   );
-}
+};
 
-function WatchProbe() {
+const WatchProbe = () => {
   const { references } = useVariantReferences(productWatchStorageKey);
   return <output aria-label="Hlídání">{references.length}</output>;
-}
+};
 afterEach(() => {
   cleanup();
   localStorage.clear();
@@ -42,7 +42,11 @@ describe("favorites browser store", () => {
     expect(localStorage.getItem(favoritesStorageKey)).toBeNull();
     act(() => saveProductFavorites("p", []));
     expect(screen.getByLabelText("Hlídání").textContent).toBe("1");
-    expect(JSON.parse(localStorage.getItem(productWatchStorageKey)!)).toHaveLength(1);
+    const storedWatch = localStorage.getItem(productWatchStorageKey);
+    if (storedWatch === null) {
+      throw new Error("Expected persisted product watch references");
+    }
+    expect(JSON.parse(storedWatch)).toHaveLength(1);
   });
   it("updates all subscribers and reloads persisted state without losing other products", () => {
     const other = { productId: "q", productSlug: "other", variantId: null };

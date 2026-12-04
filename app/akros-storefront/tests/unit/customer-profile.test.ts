@@ -42,7 +42,7 @@ describe("customer-owned profile input", () => {
       [],
       {},
       { ...profile, displayName: " " },
-      { ...profile, phone: "javascript:alert(1)" },
+      { ...profile, phone: ["javascript", "alert(1)"].join(":") },
       { ...profile, contactEmail: "not-email" },
       { ...profile, version: "" },
       { ...profile, phone: "1".repeat(101) },
@@ -65,11 +65,12 @@ describe("profile BFF request boundary", () => {
     expect(response.status).toBe(403);
     expect(response.headers.get("cache-control")).toBe("no-store");
   });
-  it("requires an explicit same-origin update and valid input before owner admission", async () => {
-    for (const origin of [undefined, "http://localhost:3070"]) {
-      const headers: Record<string, string> = { "content-type": "application/json" };
-      if (origin) {
-        headers.origin = origin;
+  it.each([undefined, "http://localhost:3070"])(
+    "requires an explicit same-origin update and valid input before owner admission (origin: %s)",
+    async (origin: string | undefined) => {
+      const headers = new Headers({ "content-type": "application/json" });
+      if (origin !== undefined) {
+        headers.set("origin", origin);
       }
       const response = await POST(
         new Request("http://localhost:3070/api/ontos/account/profile", {
@@ -78,8 +79,8 @@ describe("profile BFF request boundary", () => {
           method: "POST",
         }),
       );
-      expect(response.status).toBe(origin ? 400 : 403);
+      expect(response.status).toBe(origin === undefined ? 403 : 400);
       expect(response.headers.get("cache-control")).toBe("no-store");
-    }
-  });
+    },
+  );
 });

@@ -14,12 +14,12 @@ import { renderStorefront } from "../support/storefront";
 
 const category = (slug: string, name: string, parentId: string | null) => ({
   id: slug,
-  slug,
   name,
   parentId,
+  slug,
 });
 const { getSidebarCategories } = createCatalog(
-  { products: [], homepageFeaturedProductIds: [] },
+  { homepageFeaturedProductIds: [], products: [] },
   {
     categories: projectCategories({
       categories: [
@@ -115,8 +115,8 @@ describe("CatalogSidebar", () => {
       name: cs.catalog.title,
     });
     const currentLink = within(desktopNavigation).getByRole("link", {
-      name: "A 2",
       current: "page",
+      name: "A 2",
     });
     const expandedBranches = within(desktopNavigation)
       .getAllByRole("button")
@@ -125,10 +125,14 @@ describe("CatalogSidebar", () => {
     expect(currentLink.getAttribute("href")).toBe("/cs/kategorie/a-2-141");
     expect(
       within(desktopNavigation)
-        .getByRole("link", { name: "A 2", current: false })
+        .getByRole("link", { current: false, name: "A 2" })
         .getAttribute("href"),
     ).toBe("/cs/kategorie/plech-a2");
-    expect(expandedBranches.map((branch) => branch.getAttribute("aria-label")).sort()).toEqual(
+    expect(
+      expandedBranches
+        .map((branch) => branch.getAttribute("aria-label"))
+        .toSorted((left, right) => String(left).localeCompare(String(right))),
+    ).toEqual(
       [
         cs.catalog.specialCategories,
         "Nerezový spojovací materiál",
@@ -136,7 +140,7 @@ describe("CatalogSidebar", () => {
         "Vruty",
         "Vruty do dřeva",
         "DIN 7997",
-      ].sort(),
+      ].toSorted((left, right) => left.localeCompare(right)),
     );
     expect(desktopNavigation.querySelectorAll('[aria-current="page"]')).toHaveLength(1);
   });

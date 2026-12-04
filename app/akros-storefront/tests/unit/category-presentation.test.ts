@@ -4,14 +4,14 @@ import { categoryDescription, categoryImage } from "@/lib/category-presentation"
 import type { CatalogCategory } from "@/ontos/catalog-types";
 
 const category: CatalogCategory = {
-  id: "washers-sale",
-  parentId: "washers",
   hasChildren: false,
-  slug: "akce",
-  name: "AKCE",
-  position: 1,
-  imageSrc: "https://www.akros.cz/data/category/6622070c9b4c7.jpg",
+  id: "washers-sale",
   imageAlt: "AKCE",
+  imageSrc: "https://www.akros.cz/data/category/6622070c9b4c7.jpg",
+  name: "AKCE",
+  parentId: "washers",
+  position: 1,
+  slug: "akce",
 };
 
 describe("category presentation", () => {
@@ -31,20 +31,24 @@ describe("category presentation", () => {
 
   it("replaces the known missing AKCE image with an honest local fallback", () => {
     expect(categoryImage(category)).toEqual({
-      src: "/storefront/products/image-unavailable.svg",
       alt: "Fotografie kategorie AKCE není k dispozici",
+      src: "/storefront/products/image-unavailable.svg",
     });
   });
 
   it("preserves real category images and handles missing optional fields", () => {
     expect(categoryImage({ ...category, imageSrc: "/category.jpg" })).toEqual({
-      src: "/category.jpg",
       alt: "AKCE",
-    });
-    expect(categoryImage({ ...category, imageSrc: "/category.jpg", imageAlt: undefined })).toEqual({
       src: "/category.jpg",
-      alt: "AKCE",
     });
-    expect(categoryImage({ ...category, imageSrc: undefined })).toBeUndefined();
+    const categoryWithoutAlt = { ...category, imageSrc: "/category.jpg" };
+    delete categoryWithoutAlt.imageAlt;
+    expect(categoryImage(categoryWithoutAlt)).toEqual({
+      alt: "AKCE",
+      src: "/category.jpg",
+    });
+    const categoryWithoutImage = { ...category };
+    delete categoryWithoutImage.imageSrc;
+    expect(categoryImage(categoryWithoutImage)).toBeUndefined();
   });
 });
