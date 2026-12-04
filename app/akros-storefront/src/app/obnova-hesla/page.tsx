@@ -9,16 +9,18 @@ import { passwordResetCookieName } from "@/ontos/account";
 
 export const dynamic = "force-dynamic";
 
-export async function generateMetadata(): Promise<Metadata> {
+export const generateMetadata = async (): Promise<Metadata> => {
+  const { auth } = await getDictionary();
   return {
-    title: (await getDictionary()).auth.passwordResetTitle,
     robots: { follow: false, index: false },
+    title: auth.passwordResetTitle,
   };
-}
+};
 
-export default async function PasswordResetPage() {
-  const copy = (await getDictionary()).auth;
-  const hasLink = (await cookies()).has(passwordResetCookieName);
+const PasswordResetPage = async () => {
+  const { auth: copy } = await getDictionary();
+  const cookieStore = await cookies();
+  const hasLink = cookieStore.has(passwordResetCookieName);
   return (
     <StorefrontWideShell>
       <section className="sf-auth-page">
@@ -38,4 +40,6 @@ export default async function PasswordResetPage() {
       </section>
     </StorefrontWideShell>
   );
-}
+};
+
+export default PasswordResetPage;

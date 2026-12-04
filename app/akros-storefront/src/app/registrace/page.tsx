@@ -4,12 +4,13 @@ import { AuthPageLink, RegistrationForm } from "@/components/auth-form";
 import { StorefrontWideShell } from "@/components/storefront-shell";
 import { getDictionary } from "@/ontos/active-market";
 
-export async function generateMetadata(): Promise<Metadata> {
-  return { title: (await getDictionary()).auth.registrationTitle };
-}
+export const generateMetadata = async (): Promise<Metadata> => {
+  const { auth } = await getDictionary();
+  return { title: auth.registrationTitle };
+};
 
-export default async function RegistrationPage() {
-  const copy = (await getDictionary()).auth;
+const RegistrationPage = async () => {
+  const { auth: copy } = await getDictionary();
   const benefits = [
     copy.benefits.orders,
     copy.benefits.faster,
@@ -33,7 +34,7 @@ export default async function RegistrationPage() {
         <aside className="sf-benefit-card">
           <h2>{copy.benefitsTitle}</h2>
           <ul>
-            {benefits.map(({ title, text }) => (
+            {benefits.map(({ text, title }) => (
               <li key={title}>
                 <strong>{title}</strong>
                 <span>{text}</span>
@@ -44,4 +45,6 @@ export default async function RegistrationPage() {
       </section>
     </StorefrontWideShell>
   );
-}
+};
+
+export default RegistrationPage;

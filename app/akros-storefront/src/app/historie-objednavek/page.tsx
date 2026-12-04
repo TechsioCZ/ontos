@@ -5,15 +5,16 @@ import { AccountShell } from "@/components/account-shell";
 import { AccountOrders } from "@/features/account/account-orders";
 import { getDictionary } from "@/ontos/active-market";
 
-export async function generateMetadata(): Promise<Metadata> {
-  return { title: (await getDictionary()).account.shell.orders };
-}
+export const generateMetadata = async (): Promise<Metadata> => {
+  const { account } = await getDictionary();
+  return { title: account.shell.orders };
+};
 export const dynamic = "force-dynamic";
-export default async function OrderHistoryPage({
+const OrderHistoryPage = async ({
   searchParams,
 }: {
   searchParams: Promise<{ offset?: string }>;
-}) {
+}) => {
   const account = await requireCustomerAccount();
   const params = await searchParams;
   const parsed = Number(params.offset ?? 0);
@@ -21,7 +22,9 @@ export default async function OrderHistoryPage({
   const { orders, total } = await readCustomerOrders(account, undefined, offset);
   return (
     <AccountShell active="orders">
-      <AccountOrders orders={orders} total={total} offset={offset} />
+      <AccountOrders offset={offset} orders={orders} total={total} />
     </AccountShell>
   );
-}
+};
+
+export default OrderHistoryPage;
