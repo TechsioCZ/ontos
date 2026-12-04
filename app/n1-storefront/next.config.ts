@@ -2,8 +2,8 @@ import path from "node:path";
 import type { NextConfig } from "next";
 
 const config: NextConfig = {
-  env: { ONTOS_SOURCE_REVISION: process.env.GITHUB_SHA ?? "unknown" },
   agentRules: false,
+  env: { ONTOS_SOURCE_REVISION: process.env.GITHUB_SHA ?? "unknown" },
   experimental: {
     // Compile only the core-runtime modules N1's platform contracts use. Without this, the root and enforcement
     // barrels pull the SpiceDB/gRPC client and about 600 other server-only modules into the server build.

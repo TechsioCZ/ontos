@@ -8,7 +8,7 @@ export default defineConfig({
     alias: {
       // Route-handler tests run outside Next's server-only module substitution.
       "server-only": fileURLToPath(
-        new URL("./node_modules/next/dist/compiled/server-only/empty.js", import.meta.url),
+        new URL("node_modules/next/dist/compiled/server-only/empty.js", import.meta.url),
       ),
     },
   },

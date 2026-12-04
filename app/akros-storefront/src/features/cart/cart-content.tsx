@@ -9,7 +9,7 @@ import { CartServices } from "@/features/checkout/cart-services";
 import { useDictionary } from "@/ontos/market-context";
 import { CartWeight } from "./cart-weight";
 
-export function CartContent() {
+export const CartContent = () => {
   const cs = useDictionary();
   const { cart, ready } = useCart();
   if (!ready) {
@@ -23,8 +23,8 @@ export function CartContent() {
         <LinkButton
           as={StoreLink}
           href="/kategorie/nerezovy-spojovaci-material"
-          size="sm"
           severity="primary"
+          size="sm"
         >
           {cs.actions.backToCatalog}
         </LinkButton>
@@ -32,8 +32,8 @@ export function CartContent() {
     );
   }
   return (
-    <section className="sf-checkout-panel" aria-labelledby="cart-title">
-      <h1 id="cart-title" className="sf-checkout-section-heading">
+    <section aria-labelledby="cart-title" className="sf-checkout-panel">
+      <h1 className="sf-checkout-section-heading" id="cart-title">
         {cs.cart.itemsTitle}
       </h1>
       <CartItemsTable />
@@ -41,21 +41,21 @@ export function CartContent() {
       <CartServices />
     </section>
   );
-}
+};
 
-export function CartNavigation() {
+export const CartNavigation = () => {
   const cs = useDictionary();
   const quote = useCartQuote();
   const blocked = quote ? !quote.canContinue : false;
   return (
-    <div data-sf-cart-navigation className="sf-checkout-actions">
+    <div className="sf-checkout-actions" data-sf-cart-navigation>
       <LinkButton
         as={StoreLink}
+        className="sf-checkout-back"
+        data-sf-checkout-action
         href="/"
         severity="secondary"
         size="sm"
-        className="sf-checkout-back"
-        data-sf-checkout-action
         uppercase
       >
         {cs.cart.backToShop}
@@ -63,17 +63,17 @@ export function CartNavigation() {
       {blocked ? (
         <div className="sf-checkout-next">
           <Button
-            type="button"
+            aria-describedby="cart-continue-blocked"
+            data-sf-checkout-action
+            disabled
             severity="primary"
             size="sm"
-            data-sf-checkout-action
+            type="button"
             uppercase
-            disabled
-            aria-describedby="cart-continue-blocked"
           >
             {cs.cart.chooseDelivery}
           </Button>
-          <p id="cart-continue-blocked" className="text-xs text-(--color-fg-secondary)">
+          <p className="text-xs text-(--color-fg-secondary)" id="cart-continue-blocked">
             {quote?.blockedReason}
           </p>
         </div>
@@ -81,10 +81,10 @@ export function CartNavigation() {
         <div className="sf-checkout-next">
           <LinkButton
             as={StoreLink}
+            data-sf-checkout-action
             href="/kosik/doprava-platba"
             severity="primary"
             size="sm"
-            data-sf-checkout-action
             uppercase
           >
             {cs.cart.chooseDelivery}
@@ -93,4 +93,4 @@ export function CartNavigation() {
       )}
     </div>
   );
-}
+};
