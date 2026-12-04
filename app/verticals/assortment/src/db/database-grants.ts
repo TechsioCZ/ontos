@@ -18,6 +18,26 @@ const ordinaryWriteTables = [
   'assortment_rule_revisions',
 ] as const;
 
+/** Staged pages, positive Product proofs and seals are written once; no coverage row is updated or deleted. */
+const guestCoverageTables = [
+  {
+    reason: 'The coverage build read opens a staged build and reads its slice under sealed RLS.',
+    table: 'guest_coverage_builds',
+  },
+  {
+    reason: 'The coverage build read appends one receipt per staged page, also for a page without a positive Product.',
+    table: 'guest_coverage_pages',
+  },
+  {
+    reason: 'The coverage build read appends exact positive Product proofs; the verifier joins served members.',
+    table: 'guest_coverage_members',
+  },
+  {
+    reason: 'The coverage build read issues one immutable seal per build; the verifier reads it.',
+    table: 'guest_coverage_seals',
+  },
+] as const;
+
 export const ASSORTMENT_REQUEST_DATABASE_GRANTS: DatabaseRoleGrants = {
   acceptedFindings: [],
   routines: [
@@ -47,6 +67,11 @@ export const ASSORTMENT_REQUEST_DATABASE_GRANTS: DatabaseRoleGrants = {
     ...ordinaryWriteTables.map((table) => ({
       privileges: ['select', 'insert'] as const,
       reason: 'Reads and governed mutations use immutable owner facts under sealed RLS.',
+      table: `assortment.${table}`,
+    })),
+    ...guestCoverageTables.map(({ reason, table }) => ({
+      privileges: ['select', 'insert'] as const,
+      reason,
       table: `assortment.${table}`,
     })),
     {

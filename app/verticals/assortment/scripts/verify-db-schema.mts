@@ -10,6 +10,9 @@ import {
   ASSORTMENT_TABLES,
   ASSORTMENT_TABLE_INVENTORY,
   DECISION_SET_FENCE_SOURCE_TABLES,
+  GUEST_COVERAGE_SCOPE_PREDICATE,
+  GUEST_COVERAGE_TABLES,
+  GUEST_COVERAGE_TABLE_INVENTORY,
   c14RuleFixturePermits,
   gatewayAssertionRedemptions,
 } from '../src/database/schema.ts';
@@ -73,16 +76,108 @@ const describePermitPolicy = (expression: string | null | undefined): string => 
     .slice(0, 512);
 };
 const expectedTables = EffectArray.sort(
-  [...ASSORTMENT_TABLE_INVENTORY, redemptionTable, permitsTable].map((name) => `${ASSORTMENT_SCHEMA_NAME}.${name}`),
+  [...ASSORTMENT_TABLE_INVENTORY, ...GUEST_COVERAGE_TABLE_INVENTORY, redemptionTable, permitsTable].map(
+    (name) => `${ASSORTMENT_SCHEMA_NAME}.${name}`,
+  ),
   Order.String,
 );
 const expectedColumns = EffectArray.sort(
-  [...ASSORTMENT_TABLES, gatewayAssertionRedemptions, c14RuleFixturePermits].flatMap((table) => {
-    const config = getTableConfig(table);
-    return config.columns.map((column) => `${config.name}.${column.name}`);
-  }),
+  [...ASSORTMENT_TABLES, ...GUEST_COVERAGE_TABLES, gatewayAssertionRedemptions, c14RuleFixturePermits].flatMap(
+    (table) => {
+      const config = getTableConfig(table);
+      return config.columns.map((column) => `${config.name}.${column.name}`);
+    },
+  ),
   Order.String,
 );
+
+/** Tables with their own contract below; the policy catalog counts cover only the immutable policy tables. */
+const separatelyVerifiedTables = sql.join(
+  [redemptionTable, permitsTable, ...GUEST_COVERAGE_TABLE_INVENTORY].map((name) => sql`${name}`),
+  sql`, `,
+);
+const coverageTables = sql.join(
+  GUEST_COVERAGE_TABLE_INVENTORY.map((name) => sql`${name}`),
+  sql`, `,
+);
+const coverageChecks = [
+  'table_count',
+  'forced_rls',
+  'request_policies',
+  'no_other_policy',
+  'request_grants',
+  'request_append_only',
+  'shared_denied',
+  'no_public_grant',
+  'member_key',
+  'page_key',
+  'one_seal_per_build',
+  'previous_seal_scope',
+] as const;
+
+/**
+ * Guest coverage rows are written once: every table is under forced RLS with one select and one insert policy
+ * for the Assortment request identity, which holds exactly select and insert and never update or delete.
+ * Each policy expression must equal the tenant-and-seller conjunction as a whole: a predicate that only
+ * mentions both trust functions (for example joined by OR) is a mismatch.
+ */
+const verifyGuestCoverage = Effect.gen(function* verifyAssortmentGuestCoverage() {
+  const database = yield* AssortmentDatabase;
+  const [coverage] = yield* database.executor
+    .execute<Readonly<Record<string, boolean>>>(
+      sql`select
+        count(*) = ${GUEST_COVERAGE_TABLE_INVENTORY.length} as table_count,
+        coalesce(bool_and(relation.relrowsecurity and relation.relforcerowsecurity), false) as forced_rls,
+        coalesce(bool_and((select count(*) = 2
+            and count(*) filter (where policy.polcmd = 'r' and policy.polwithcheck is null) = 1
+            and count(*) filter (where policy.polcmd = 'a' and policy.polqual is null) = 1
+          from pg_catalog.pg_policy as policy
+          where policy.polrelid = relation.oid and policy.polpermissive
+            and policy.polroles = array['assortment_runtime'::regrole::oid]
+            and pg_catalog.regexp_replace(
+              pg_catalog.pg_get_expr(coalesce(policy.polqual, policy.polwithcheck), policy.polrelid, true),
+              '[[:space:]]+', ' ', 'g') = ${GUEST_COVERAGE_SCOPE_PREDICATE})), false) as request_policies,
+        coalesce(bool_and((select count(*) = 2 from pg_catalog.pg_policy as policy
+          where policy.polrelid = relation.oid)), false) as no_other_policy,
+        coalesce(bool_and(has_table_privilege('assortment_runtime', relation.oid, 'SELECT')
+          and has_table_privilege('assortment_runtime', relation.oid, 'INSERT')), false) as request_grants,
+        coalesce(bool_and(not has_table_privilege('assortment_runtime', relation.oid,
+            'UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+          and not has_any_column_privilege('assortment_runtime', relation.oid, 'UPDATE')), false) as request_append_only,
+        coalesce(bool_and(not has_table_privilege('ontos_runtime', relation.oid,
+            'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')), false) as shared_denied,
+        coalesce(bool_and(not exists(select from pg_catalog.aclexplode(
+            coalesce(relation.relacl, pg_catalog.acldefault('r', relation.relowner))) as acl
+          where acl.grantee = 0 or (acl.grantee = 'assortment_runtime'::regrole and acl.is_grantable))), false) as no_public_grant,
+        exists(select from pg_catalog.pg_constraint as key
+          where key.conrelid = 'assortment.guest_coverage_members'::regclass and key.contype = 'p'
+            and pg_catalog.pg_get_constraintdef(key.oid) = 'PRIMARY KEY (build_id, product_ref)') as member_key,
+        exists(select from pg_catalog.pg_constraint as key
+          where key.conrelid = 'assortment.guest_coverage_pages'::regclass and key.contype = 'p'
+            and pg_catalog.pg_get_constraintdef(key.oid) = 'PRIMARY KEY (build_id, page_ordinal)') as page_key,
+        exists(select from pg_catalog.pg_constraint as key
+          where key.conrelid = 'assortment.guest_coverage_seals'::regclass and key.contype = 'u'
+            and pg_catalog.pg_get_constraintdef(key.oid) = 'UNIQUE (build_id)') as one_seal_per_build,
+        exists(select from pg_catalog.pg_constraint as key
+          where key.conrelid = 'assortment.guest_coverage_builds'::regclass and key.contype = 'f'
+            and pg_catalog.pg_get_constraintdef(key.oid) = 'FOREIGN KEY (tenant_id, legal_entity_id, previous_set_id, previous_digest) REFERENCES assortment.guest_coverage_seals(tenant_id, legal_entity_id, set_id, digest) ON DELETE RESTRICT') as previous_seal_scope
+      from pg_catalog.pg_class as relation
+      join pg_catalog.pg_namespace as namespace on namespace.oid = relation.relnamespace
+      where namespace.nspname = ${ASSORTMENT_SCHEMA_NAME} and relation.relkind = 'r'
+        and relation.relname in (${coverageTables})`,
+      'objects',
+    )
+    .pipe(
+      Effect.mapError(() => new AssortmentVerificationError({ reason: 'Unable to verify Assortment Guest coverage' })),
+    );
+  const failed = coverageChecks.filter((check) => coverage?.[check] !== true);
+  if (failed.length !== 0) {
+    return yield* new AssortmentVerificationError({
+      reason: `Assortment Guest coverage storage or grants mismatch: ${failed.join(', ')}`,
+    });
+  }
+  return yield* Effect.void;
+});
 
 const verifyFixtureInfrastructure = Effect.gen(function* verifyAssortmentFixtureInfrastructure() {
   const database = yield* AssortmentDatabase;
@@ -255,10 +350,11 @@ const verification = Effect.gen(function* verifyAssortmentDatabase() {
   }
 
   yield* verifyFixtureInfrastructure;
+  yield* verifyGuestCoverage;
 
   const [infrastructure] = yield* database.executor
     .execute<InfrastructureRow>(
-      sql`select count(distinct relation.oid)::integer as table_count, count(distinct relation.oid) filter (where relation.relrowsecurity and relation.relforcerowsecurity)::integer as force_rls_count, (select count(*)::integer from pg_catalog.pg_policy as policy inner join pg_catalog.pg_class as governed on governed.oid = policy.polrelid inner join pg_catalog.pg_namespace as governed_namespace on governed_namespace.oid = governed.relnamespace where governed_namespace.nspname = ${ASSORTMENT_SCHEMA_NAME} and governed.relname not in (${redemptionTable}, ${permitsTable})) as policy_count, (select count(*)::integer from pg_catalog.pg_trigger as trigger_record inner join pg_catalog.pg_class as triggered on triggered.oid = trigger_record.tgrelid inner join pg_catalog.pg_namespace as trigger_namespace on trigger_namespace.oid = triggered.relnamespace where trigger_namespace.nspname = ${ASSORTMENT_SCHEMA_NAME} and trigger_record.tgname like 'assortment_%_append_only' and not trigger_record.tgisinternal) as append_only_trigger_count, (select count(*)::integer from pg_catalog.pg_class as journal inner join pg_catalog.pg_namespace as journal_namespace on journal_namespace.oid = journal.relnamespace where journal_namespace.nspname = 'drizzle' and journal.relname = '__drizzle_migrations_assortment') as journal_count, has_schema_privilege('ontos_runtime', ${ASSORTMENT_SCHEMA_NAME}, 'CREATE') as runtime_create, bool_or(has_table_privilege('ontos_runtime', format('%I.%I', namespace.nspname, relation.relname), 'SELECT')) as runtime_select, bool_or(has_table_privilege('ontos_runtime', format('%I.%I', namespace.nspname, relation.relname), 'INSERT')) as runtime_insert, bool_or(has_table_privilege('ontos_runtime', format('%I.%I', namespace.nspname, relation.relname), 'UPDATE')) as runtime_update, bool_or(has_table_privilege('ontos_runtime', format('%I.%I', namespace.nspname, relation.relname), 'DELETE')) as runtime_delete, runtime_role.rolsuper as role_super, runtime_role.rolbypassrls as role_bypass_rls from pg_catalog.pg_class as relation inner join pg_catalog.pg_namespace as namespace on namespace.oid = relation.relnamespace cross join pg_catalog.pg_roles as runtime_role where namespace.nspname = ${ASSORTMENT_SCHEMA_NAME} and relation.relkind in ('r', 'p') and relation.relname not in (${redemptionTable}, ${permitsTable}) and runtime_role.rolname = 'ontos_runtime' group by runtime_role.rolsuper, runtime_role.rolbypassrls`,
+      sql`select count(distinct relation.oid)::integer as table_count, count(distinct relation.oid) filter (where relation.relrowsecurity and relation.relforcerowsecurity)::integer as force_rls_count, (select count(*)::integer from pg_catalog.pg_policy as policy inner join pg_catalog.pg_class as governed on governed.oid = policy.polrelid inner join pg_catalog.pg_namespace as governed_namespace on governed_namespace.oid = governed.relnamespace where governed_namespace.nspname = ${ASSORTMENT_SCHEMA_NAME} and governed.relname not in (${separatelyVerifiedTables})) as policy_count, (select count(*)::integer from pg_catalog.pg_trigger as trigger_record inner join pg_catalog.pg_class as triggered on triggered.oid = trigger_record.tgrelid inner join pg_catalog.pg_namespace as trigger_namespace on trigger_namespace.oid = triggered.relnamespace where trigger_namespace.nspname = ${ASSORTMENT_SCHEMA_NAME} and trigger_record.tgname like 'assortment_%_append_only' and not trigger_record.tgisinternal) as append_only_trigger_count, (select count(*)::integer from pg_catalog.pg_class as journal inner join pg_catalog.pg_namespace as journal_namespace on journal_namespace.oid = journal.relnamespace where journal_namespace.nspname = 'drizzle' and journal.relname = '__drizzle_migrations_assortment') as journal_count, has_schema_privilege('ontos_runtime', ${ASSORTMENT_SCHEMA_NAME}, 'CREATE') as runtime_create, bool_or(has_table_privilege('ontos_runtime', format('%I.%I', namespace.nspname, relation.relname), 'SELECT')) as runtime_select, bool_or(has_table_privilege('ontos_runtime', format('%I.%I', namespace.nspname, relation.relname), 'INSERT')) as runtime_insert, bool_or(has_table_privilege('ontos_runtime', format('%I.%I', namespace.nspname, relation.relname), 'UPDATE')) as runtime_update, bool_or(has_table_privilege('ontos_runtime', format('%I.%I', namespace.nspname, relation.relname), 'DELETE')) as runtime_delete, runtime_role.rolsuper as role_super, runtime_role.rolbypassrls as role_bypass_rls from pg_catalog.pg_class as relation inner join pg_catalog.pg_namespace as namespace on namespace.oid = relation.relnamespace cross join pg_catalog.pg_roles as runtime_role where namespace.nspname = ${ASSORTMENT_SCHEMA_NAME} and relation.relkind in ('r', 'p') and relation.relname not in (${separatelyVerifiedTables}) and runtime_role.rolname = 'ontos_runtime' group by runtime_role.rolsuper, runtime_role.rolbypassrls`,
       'objects',
     )
     .pipe(

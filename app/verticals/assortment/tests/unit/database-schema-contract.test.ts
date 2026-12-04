@@ -1,13 +1,24 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Contract test reads checked-in generated SQL; expires: 2027-03-31.
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import { expect, it } from 'effect-rstest';
-import { Array as EffectArray, Order } from 'effect';
+import { Array as EffectArray, Order, Schema } from 'effect';
 import { readdirSync, readFileSync } from 'node:fs';
+import { ASSORTMENT_REQUEST_IDENTITY } from '@app/core-runtime';
+import {
+  GuestCoverageBuildIdSchema,
+  GuestCoverageBuildRequestSchema,
+  GuestCoveragePageIntervalSchema,
+} from '@app/assortment-contracts/guest-discovery-coverage';
+import { guestCoverageProofId } from '../../shared/domain/guest-coverage-set.ts';
+import { ASSORTMENT_REQUEST_DATABASE_GRANTS } from '../../src/db/database-grants.ts';
 import {
   ASSORTMENT_SCHEMA_NAME,
   ASSORTMENT_TABLE_INVENTORY,
   ASSORTMENT_TABLES,
   DECISION_SET_FENCE_SOURCE_TABLES,
+  GUEST_COVERAGE_SCOPE_PREDICATE,
+  GUEST_COVERAGE_TABLES,
+  GUEST_COVERAGE_TABLE_INVENTORY,
   admissionSetEntries,
   admissionSets,
   closedBoundaries,
@@ -16,6 +27,10 @@ import {
   decisionEvidence,
   decisionSetFences,
   gatewayAssertionRedemptions,
+  guestCoverageBuilds,
+  guestCoverageMembers,
+  guestCoveragePages,
+  guestCoverageSeals,
   ruleRevisions,
   stableRules,
 } from '../../src/database/schema.ts';
@@ -239,4 +254,335 @@ it('keeps the tenant-owned Rule lineage reusable across Selling Legal Entities',
   const migration = migrations();
   expect(migration).toContain('ADD COLUMN "selector_target_owner_module_id" text');
   expect(migration).not.toMatch(/UPDATE\s+"assortment"\."assortment_rule_revisions"/u);
+});
+
+const columnNames = (table: (typeof GUEST_COVERAGE_TABLES)[number]) =>
+  getTableConfig(table).columns.map(({ name }) => name);
+const primaryKeyOf = (table: (typeof GUEST_COVERAGE_TABLES)[number]) => {
+  const config = getTableConfig(table);
+  const composite = config.primaryKeys.map((key) => key.columns.map(({ name }) => name));
+  return composite.length > 0 ? composite : [config.columns.filter(({ primary }) => primary).map(({ name }) => name)];
+};
+const coverageMigration = () => {
+  const folder = readdirSync(migrationRoot).find((name) => name.endsWith('_guest-coverage-set'));
+  return readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
+};
+const scopedPredicate = (table: string, join: string) =>
+  `"assortment"."${table}"."tenant_id" = (select trust.current_tenant_id()) ${join} "assortment"."${table}"."legal_entity_id" = (select trust.current_legal_entity_id())`;
+const checkNames = (table: (typeof GUEST_COVERAGE_TABLES)[number]) =>
+  getTableConfig(table).checks.map(({ name }) => name);
+/** The text PostgreSQL reports for a migrated policy predicate: bare columns, upper-case keywords, aliased scalar subselects. */
+const deparsedPolicy = (predicate: string, table: string): string =>
+  predicate
+    .replaceAll(`"assortment"."${table}".`, '')
+    .replaceAll('"', '')
+    .replaceAll(/\(select trust\.(?<name>[a-z_]+)\(\)\)/gu, '(( SELECT trust.$<name>() AS $<name>))')
+    .replaceAll(' and ', ' AND ')
+    .replaceAll(' or ', ' OR ');
+
+it('stores Guest coverage as four scoped tables outside the policy catalog', () => {
+  expect(GUEST_COVERAGE_TABLES.map((table) => `${getTableConfig(table).schema}.${getTableConfig(table).name}`)).toEqual(
+    GUEST_COVERAGE_TABLE_INVENTORY.map((name) => `assortment.${name}`),
+  );
+  expect(GUEST_COVERAGE_TABLE_INVENTORY).toEqual([
+    'guest_coverage_builds',
+    'guest_coverage_pages',
+    'guest_coverage_members',
+    'guest_coverage_seals',
+  ]);
+  expect(ASSORTMENT_TABLE_INVENTORY.filter((name) => name.startsWith('guest_coverage_'))).toEqual([]);
+});
+
+it('binds every Guest coverage row to the tenant and selling Legal Entity of the request identity', () => {
+  const sql = coverageMigration();
+  for (const table of GUEST_COVERAGE_TABLES) {
+    const config = getTableConfig(table);
+    expect(config.enableRLS, `${config.name} enables RLS`).toBe(true);
+    for (const scope of ['tenant_id', 'legal_entity_id']) {
+      expect(config.columns.some(({ name, notNull }) => name === scope && notNull)).toBe(true);
+    }
+    expect(config.policies.map((policy) => policy.to)).toEqual([
+      ASSORTMENT_REQUEST_IDENTITY.role,
+      ASSORTMENT_REQUEST_IDENTITY.role,
+    ]);
+    expect(config.policies.map((policy) => policy.for)).toEqual(['select', 'insert']);
+    expect(sql).toContain(`ALTER TABLE "assortment"."${config.name}" ENABLE ROW LEVEL SECURITY`);
+    expect(sql).toContain(`ALTER TABLE "assortment"."${config.name}" FORCE ROW LEVEL SECURITY`);
+    const scoped = `"assortment"."${config.name}"."tenant_id" = (select trust.current_tenant_id()) and "assortment"."${config.name}"."legal_entity_id" = (select trust.current_legal_entity_id())`;
+    expect(sql).toContain(
+      `CREATE POLICY "${config.name}_scope_request_select" ON "assortment"."${config.name}" AS PERMISSIVE FOR SELECT TO "assortment_runtime" USING (${scoped})`,
+    );
+    expect(sql).toContain(
+      `CREATE POLICY "${config.name}_scope_request_insert" ON "assortment"."${config.name}" AS PERMISSIVE FOR INSERT TO "assortment_runtime" WITH CHECK (${scoped})`,
+    );
+    expect(sql).toContain(`REVOKE ALL ON TABLE "assortment"."${config.name}" FROM PUBLIC, ontos_runtime`);
+  }
+  expect(ASSORTMENT_REQUEST_IDENTITY.role).toBe('assortment_runtime');
+  // The live verifier compares the whole deployed predicate with this text, never a fragment of it.
+  for (const name of GUEST_COVERAGE_TABLE_INVENTORY) {
+    expect(deparsedPolicy(scopedPredicate(name, 'and'), name)).toBe(GUEST_COVERAGE_SCOPE_PREDICATE);
+    // Both trust functions in the same order, but another seller of the tenant would be admitted.
+    expect(deparsedPolicy(scopedPredicate(name, 'or'), name)).not.toBe(GUEST_COVERAGE_SCOPE_PREDICATE);
+  }
+  const verifier = readFileSync(new URL('../../scripts/verify-db-schema.mts', import.meta.url), 'utf-8');
+  expect(verifier).toMatch(/' ', 'g'\) = \$\{GUEST_COVERAGE_SCOPE_PREDICATE\}\)\), false\) as request_policies/u);
+  expect(verifier).not.toMatch(/like '%trust\./u);
+  expect(sql).not.toMatch(/FOR (?:UPDATE|DELETE|ALL)/u);
+  expect(sql).not.toMatch(/GRANT /u);
+  expect(sql).not.toContain('SECURITY DEFINER');
+});
+
+it('keys one positive Product proof per build and binds the proof to its Product and page', () => {
+  expect(primaryKeyOf(guestCoverageMembers)).toEqual([['build_id', 'product_ref']]);
+  expect(columnNames(guestCoverageMembers)).toEqual([
+    'build_id',
+    'product_ref',
+    'tenant_id',
+    'legal_entity_id',
+    'page_ordinal',
+    'coverage_ref',
+    'classification_basis',
+    'policy_epoch',
+    'slice_basis_key',
+    'valid_from',
+    'valid_until',
+    'recorded_at',
+  ]);
+  const members = getTableConfig(guestCoverageMembers);
+  expect(members.columns.every(({ name, notNull, primary }) => notNull || primary || name === 'build_id')).toBe(true);
+  expect(members.foreignKeys.map((key) => key.getName())).toEqual(['guest_coverage_members_page_fk']);
+  const sql = coverageMigration();
+  expect(sql).toContain('CONSTRAINT "guest_coverage_members_pk" PRIMARY KEY("build_id","product_ref")');
+  expect(sql).toContain(
+    'FOREIGN KEY ("tenant_id","legal_entity_id","build_id","page_ordinal") REFERENCES "assortment"."guest_coverage_pages"("tenant_id","legal_entity_id","build_id","page_ordinal") ON DELETE RESTRICT',
+  );
+  expect(sql).toContain('CONSTRAINT "guest_coverage_members_validity_ck" CHECK ("valid_until" > "valid_from")');
+});
+
+it('stores a proof only under the lowercase build and Product spelling PostgreSQL emits', () => {
+  const buildId = '0b9f6c1e-7a54-4d1b-9c3e-5f2a8d6e4b10';
+  const productId = '7d3e2a9c-1f48-4b6a-8e05-c2b1a9f4d733';
+  // The member check compares with build_id::text || ':' || product_ref::text, which is always lowercase.
+  const stored = `${buildId}:${productId}`;
+  const decodeBuildId = Schema.decodeUnknownSync(GuestCoverageBuildIdSchema);
+  expect(guestCoverageProofId(decodeBuildId(buildId), productId)).toBe(stored);
+  expect(Schema.is(GuestCoverageBuildIdSchema)('0B9F6C1E-7a54-4D1B-9c3e-5F2A8D6E4B10')).toBe(false);
+  expect(coverageMigration()).toContain(
+    `CONSTRAINT "guest_coverage_members_coverage_ref_ck" CHECK ("coverage_ref" = "build_id"::text || ':' || "product_ref"::text)`,
+  );
+});
+
+it('records an append-only receipt for every staged page, also one that proved no Product', () => {
+  expect(primaryKeyOf(guestCoveragePages)).toEqual([['build_id', 'page_ordinal']]);
+  const pages = getTableConfig(guestCoveragePages);
+  const optional = pages.columns.filter(({ notNull, primary }) => !(notNull || primary)).map(({ name }) => name);
+  // A page without a positive Product has no member row: its receipt alone carries interval, bases and digest.
+  expect(optional).toEqual(expect.arrayContaining(['after_product_id', 'through_product_id', 'changed_product_ids']));
+  expect(columnNames(guestCoveragePages)).toEqual(
+    expect.arrayContaining([
+      'catalog_basis',
+      'classification_basis',
+      'policy_epoch',
+      'slice_basis_key',
+      'valid_from',
+      'valid_until',
+      'terminal',
+      'request_digest',
+      'positives_digest',
+    ]),
+  );
+  for (const required of ['terminal', 'positives_digest', 'request_digest', 'policy_epoch', 'valid_until']) {
+    expect(pages.columns.some(({ name, notNull }) => name === required && notNull)).toBe(true);
+  }
+  expect(pages.foreignKeys.map((key) => key.getName())).toEqual(['guest_coverage_pages_build_fk']);
+  expect(pages.policies.map((policy) => policy.for)).toEqual(['select', 'insert']);
+  const sql = coverageMigration();
+  expect(sql).toContain('CONSTRAINT "guest_coverage_pages_pk" PRIMARY KEY("build_id","page_ordinal")');
+  expect(sql).toContain(
+    'CONSTRAINT "guest_coverage_pages_ordinal_ck" CHECK ("page_ordinal" between 0 and 9007199254740991)',
+  );
+});
+
+it('admits terminal empty root and AFTER receipts without a last Product', () => {
+  const admits = Schema.is(GuestCoveragePageIntervalSchema);
+  expect(admits({ kind: 'root', terminal: true })).toBe(true);
+  expect(admits({ kind: 'root', terminal: false })).toBe(false);
+  const after = { afterProductId: '7d3e2a9c-1f48-4b6a-8e05-c2b1a9f4d733', kind: 'after' };
+  expect(admits({ ...after, terminal: true })).toBe(true);
+  expect(admits({ ...after, terminal: false })).toBe(false);
+  const pages = getTableConfig(guestCoveragePages);
+  // Every endpoint and the changed Products are optional, and nothing else is.
+  expect(pages.columns.filter(({ notNull, primary }) => !(notNull || primary)).map(({ name }) => name)).toEqual([
+    'after_product_id',
+    'through_product_id',
+    'changed_product_ids',
+  ]);
+  // The whole set of row rules: a further rule on an endpoint (for example a required last Product) fails here.
+  expect(checkNames(guestCoveragePages)).toEqual([
+    'guest_coverage_pages_ordinal_ck',
+    'guest_coverage_pages_interval_ck',
+    'guest_coverage_pages_catalog_basis_ck',
+    'guest_coverage_pages_classification_basis_ck',
+    'guest_coverage_pages_policy_epoch_ck',
+    'guest_coverage_pages_slice_basis_key_ck',
+    'guest_coverage_pages_validity_ck',
+    'guest_coverage_pages_request_digest_ck',
+    'guest_coverage_pages_positives_digest_ck',
+  ]);
+  const sql = coverageMigration();
+  expect(sql.match(/CONSTRAINT "guest_coverage_pages_[a-z_]+_ck" CHECK/gu)).toHaveLength(
+    checkNames(guestCoveragePages).length,
+  );
+  expect(sql).not.toMatch(
+    /ALTER TABLE "assortment"\."guest_coverage_pages" (?:ALTER COLUMN|ADD CONSTRAINT "[a-z_]+" CHECK)/u,
+  );
+  // The one rule on the page shape, whole. Cover branch: a root page is ordinal zero; only the exhausted end
+  // (`terminal`) may have no last Product, so terminal empty roots and suffixes pass and nonterminal ones fail;
+  // pages move forward. Catch-up branch: at most 30 changed Products, none of them NULL, and no interval.
+  expect(sql).toContain(
+    'CONSTRAINT "guest_coverage_pages_interval_ck" CHECK (("changed_product_ids" is not null and cardinality("changed_product_ids") <= 30 and array_position("changed_product_ids", null) is null and "after_product_id" is null and "through_product_id" is null) or ("changed_product_ids" is null and ("page_ordinal" = 0) = ("after_product_id" is null) and (("through_product_id" is null and "terminal") or ("through_product_id" is not null and ("after_product_id" is null or "after_product_id" < "through_product_id"))))),\n',
+  );
+  // A member row needs its page receipt, never the reverse: an empty page is a receipt without members.
+  expect(pages.foreignKeys.map((key) => key.getName())).toEqual(['guest_coverage_pages_build_fk']);
+});
+
+it('issues one immutable seal per build and keeps a build row unchanged after BEGIN', () => {
+  expect(primaryKeyOf(guestCoverageSeals)).toEqual([['set_id']]);
+  expect(primaryKeyOf(guestCoverageBuilds)).toEqual([['build_id']]);
+  const seals = getTableConfig(guestCoverageSeals);
+  expect(seals.uniqueConstraints.map(({ columns }) => columns.map(({ name }) => name))).toEqual([
+    ['tenant_id', 'legal_entity_id', 'set_id'],
+    ['tenant_id', 'legal_entity_id', 'set_id', 'digest'],
+    ['build_id'],
+  ]);
+  expect(seals.columns.every(({ notNull, primary }) => notNull || primary)).toBe(true);
+  expect(columnNames(guestCoverageSeals)).toEqual(
+    expect.arrayContaining([
+      'digest',
+      'catalog_basis',
+      'classification_basis',
+      'policy_epoch',
+      'slice_basis_key',
+      'valid_from',
+      'valid_until',
+    ]),
+  );
+  expect(seals.policies.map((policy) => policy.for)).toEqual(['select', 'insert']);
+  expect(seals.foreignKeys.map((key) => key.getName())).toEqual(['guest_coverage_seals_build_fk']);
+  expect(seals.foreignKeys[0]?.reference().foreignTable).toBe(guestCoverageBuilds);
+  // No mutable staging head: a build is sealed exactly when its seal row exists.
+  expect(columnNames(guestCoverageBuilds)).not.toEqual(expect.arrayContaining(['state']));
+  expect(getTableConfig(guestCoverageBuilds).policies.map((policy) => policy.for)).toEqual(['select', 'insert']);
+  const sql = coverageMigration();
+  expect(sql).toContain(`CONSTRAINT "guest_coverage_seals_digest_ck" CHECK ("digest" ~ '^v1-[0-9a-f]{64}$')`);
+  expect(sql).toContain('CONSTRAINT "guest_coverage_seals_validity_ck" CHECK ("valid_until" > "valid_from")');
+  expect(sql).toContain(`CONSTRAINT "guest_coverage_builds_channel_ck" CHECK ("channel" = 'B2C')`);
+});
+
+it('lets a catch-up continue only an existing seal of its own tenant and selling Legal Entity', () => {
+  const sql = coverageMigration();
+  // A NULL digest would make the format test UNKNOWN, which a CHECK accepts: the digest is required first.
+  expect(sql).toContain(
+    `CONSTRAINT "guest_coverage_builds_kind_ck" CHECK (("build_kind" = 'COVER' and "previous_set_id" is null and "previous_digest" is null) or ("build_kind" = 'PATCH' and "previous_set_id" is not null and "previous_digest" is not null and "previous_digest" ~ '^v1-[0-9a-f]{64}$')),\n`,
+  );
+  // Scope columns are part of the key, so the seal of another seller or tenant is not a predecessor. The key is
+  // part of the typed schema, so a regenerated migration and every later diff carry it.
+  const [predecessor, ...otherKeys] = getTableConfig(guestCoverageBuilds).foreignKeys;
+  expect(otherKeys).toEqual([]);
+  expect(predecessor?.getName()).toBe('guest_coverage_builds_previous_seal_fk');
+  expect(predecessor?.onDelete).toBe('restrict');
+  const reference = predecessor?.reference();
+  expect(reference?.columns.map(({ name }) => name)).toEqual([
+    'tenant_id',
+    'legal_entity_id',
+    'previous_set_id',
+    'previous_digest',
+  ]);
+  expect(reference?.foreignTable).toBe(guestCoverageSeals);
+  expect(reference?.foreignColumns.map(({ name }) => name)).toEqual([
+    'tenant_id',
+    'legal_entity_id',
+    'set_id',
+    'digest',
+  ]);
+  expect(sql).toContain(
+    'ALTER TABLE "assortment"."guest_coverage_builds" ADD CONSTRAINT "guest_coverage_builds_previous_seal_fk" FOREIGN KEY ("tenant_id","legal_entity_id","previous_set_id","previous_digest") REFERENCES "assortment"."guest_coverage_seals"("tenant_id","legal_entity_id","set_id","digest") ON DELETE RESTRICT;',
+  );
+  expect(sql).toContain(
+    'CONSTRAINT "guest_coverage_seals_scope_digest_uk" UNIQUE("tenant_id","legal_entity_id","set_id","digest")',
+  );
+});
+
+it('stores every version, ordinal and count the coverage contract admits', () => {
+  const admits = Schema.is(Schema.toEncoded(GuestCoverageBuildRequestSchema));
+  const buildId = '0b9f6c1e-7a54-4d1b-9c3e-5f2a8d6e4b10';
+  const catalogBasis = 'catalog-basis-7';
+  const begin = (buildVersion: number) => ({
+    buildId,
+    buildVersion,
+    catalogBasis,
+    slice: { channel: 'B2C', languageTag: 'cs-CZ', marketId: 'cz', storefrontAppId: 'storefront-cz' },
+    step: 'BEGIN',
+  });
+  const page = (pageOrdinal: number) => ({
+    buildId,
+    catalogBasis,
+    interval: { afterProductId: '7d3e2a9c-1f48-4b6a-8e05-c2b1a9f4d733', kind: 'after', terminal: true },
+    pageOrdinal,
+    productRefs: [],
+    step: 'PAGE',
+  });
+  const seal = (pageCount: number) => ({ buildId, catalogBasis, pageCount, step: 'SEAL' });
+  // The contract admits safe integers: the largest 32-bit integer, the first value past it and the largest safe one.
+  const admitted = [2_147_483_647, 2_147_483_648, Number.MAX_SAFE_INTEGER];
+  for (const value of admitted) {
+    expect(admits(begin(value)), `version ${value}`).toBe(true);
+    expect(admits(page(value)), `ordinal ${value}`).toBe(true);
+    expect(admits(seal(value)), `page count ${value}`).toBe(true);
+  }
+  expect(admits(begin(Number.MAX_SAFE_INTEGER + 1))).toBe(false);
+  expect(admits(begin(0))).toBe(false);
+  // Storage holds exactly that range: 64-bit columns read back as numbers, bounded by the largest safe integer.
+  const numeric = [
+    getTableConfig(guestCoverageBuilds).columns.find(({ name }) => name === 'build_version'),
+    getTableConfig(guestCoveragePages).columns.find(({ name }) => name === 'page_ordinal'),
+    getTableConfig(guestCoverageMembers).columns.find(({ name }) => name === 'page_ordinal'),
+    getTableConfig(guestCoverageSeals).columns.find(({ name }) => name === 'page_count'),
+    getTableConfig(guestCoverageSeals).columns.find(({ name }) => name === 'member_count'),
+  ];
+  expect(numeric.map((column) => column?.getSQLType())).toEqual(['bigint', 'bigint', 'bigint', 'bigint', 'bigint']);
+  expect(new Set(numeric.map((column) => column?.dataType))).toEqual(new Set(['number int53']));
+  const sql = coverageMigration();
+  expect(sql).not.toMatch(/ integer/u);
+  expect(sql).toContain(
+    'CONSTRAINT "guest_coverage_builds_version_ck" CHECK ("build_version" between 1 and 9007199254740991)',
+  );
+  expect(sql).toContain(
+    'CONSTRAINT "guest_coverage_seals_page_count_ck" CHECK ("page_count" between 1 and 9007199254740991)',
+  );
+  expect(sql).toContain(
+    'CONSTRAINT "guest_coverage_seals_member_count_ck" CHECK ("member_count" between 0 and 9007199254740991)',
+  );
+  expect(Number.MAX_SAFE_INTEGER).toBe(9_007_199_254_740_991);
+});
+
+it('grants the request identity select and insert on each Guest coverage table and nothing else', () => {
+  const grants = ASSORTMENT_REQUEST_DATABASE_GRANTS.tables.filter(({ table }) =>
+    table.startsWith('assortment.guest_coverage_'),
+  );
+  expect(grants.map(({ table }) => table)).toEqual([
+    'assortment.guest_coverage_builds',
+    'assortment.guest_coverage_pages',
+    'assortment.guest_coverage_members',
+    'assortment.guest_coverage_seals',
+  ]);
+  for (const grant of grants) {
+    expect(grant.privileges, grant.table).toEqual(['select', 'insert']);
+    expect(grant.columns, grant.table).toBeUndefined();
+    expect(grant.reason.length, grant.table).toBeGreaterThan(20);
+  }
+  expect(new Set(grants.map(({ reason }) => reason)).size).toBe(grants.length);
+  expect(ASSORTMENT_REQUEST_DATABASE_GRANTS.routines.filter((routine) => routine.includes('guest_coverage'))).toEqual(
+    [],
+  );
 });

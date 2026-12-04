@@ -6,6 +6,7 @@
   "exports": {
     "./discovery-disclosure": "./src/apis/discovery-disclosure.ts",
     "./discovery-disclosure/client": "./src/api/discovery-disclosure-client.ts",
+    "./guest-discovery-coverage": "./src/guest-discovery-coverage.ts",
     "./references": "./src/references.ts"
   },
   "dependencies": {

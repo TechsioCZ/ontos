@@ -1,18 +1,137 @@
 import { DatabaseConfig, loadDatabaseConnectionPair } from '@app/core-runtime';
 import { PgClient } from '@effect/sql-pg';
-import { Effect, Layer, Schema } from 'effect';
+import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
+import { getTableConfig } from 'drizzle-orm/pg-core';
+import { Array as EffectArray, Effect, Layer, Order, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 
 import { GatewayAssertionRedemptionDatabaseLive } from '../src/auth/gateway-assertion-redemption-runtime.ts';
+import {
+  COMMERCE_SEARCH_RUNTIME_TABLE_PRIVILEGES,
+  COMMERCE_SEARCH_SCHEMA_NAME,
+  COMMERCE_SEARCH_TENANT_TABLES,
+} from '../src/database/schema.ts';
 
 class CommerceSearchSchemaInvalid extends Schema.TaggedError<CommerceSearchSchemaInvalid>()(
   'CommerceSearchSchemaInvalid',
   { reason: Schema.String },
 ) {}
 
-const verify = Effect.gen(function* verifyCommerceSearchReplayTable() {
+interface Verdict {
+  readonly valid: boolean;
+}
+
+const requireValid = (result: Verdict | undefined, reason: string) =>
+  result?.valid === true ? Effect.void : Effect.fail(new CommerceSearchSchemaInvalid({ reason }));
+
+interface PolicyRow {
+  readonly command: string;
+  readonly name: string;
+  readonly permissive: string;
+  readonly reading: string | null;
+  readonly relation: string;
+  readonly roles: string;
+  readonly writing: string | null;
+}
+
+const LINE_BREAK = '\n';
+const SQL_LITERAL_QUOTE = "'";
+const RUNTIME_ROLE = 'ontos_runtime';
+const TENANT_PREDICATE = "tenant_id = nullif(current_setting('ontos.tenant_id', true), '')::uuid";
+
+const qualified = (table: string) => `${COMMERCE_SEARCH_SCHEMA_NAME}.${table}`;
+const commaList = (values: readonly string[]) => EffectArray.sort(values, Order.String).join(',');
+const lineList = (values: readonly string[]) => EffectArray.sort(values, Order.String).join(LINE_BREAK);
+const columnNames = (columns: readonly { readonly name: string }[]) => columns.map(({ name }) => name).join(', ');
+
+/**
+ * A predicate as PostgreSQL deparses it, without its added casts, brackets and keyword case. The
+ * contents of string literals are kept exactly.
+ */
+const normalizePredicate = (predicate: string | null | undefined): string =>
+  (predicate ?? '')
+    .split(SQL_LITERAL_QUOTE)
+    .map((part, index) =>
+      index % 2 === 1
+        ? part
+        : part
+            .replaceAll('"', '')
+            .replaceAll('(', '')
+            .replaceAll(')', '')
+            .replaceAll('::text', '')
+            .replaceAll(/\s+/gu, ' ')
+            .toLowerCase(),
+    )
+    .join(SQL_LITERAL_QUOTE)
+    .trim();
+
+const policyLine = (policy: PolicyRow) =>
+  [
+    policy.relation,
+    policy.name,
+    policy.command.toUpperCase(),
+    policy.permissive,
+    policy.roles,
+    normalizePredicate(policy.reading),
+    normalizePredicate(policy.writing),
+  ].join('|');
+
+const tenantTableConfigs = COMMERCE_SEARCH_TENANT_TABLES.map((table) => getTableConfig(table));
+const tenantTableNames = tenantTableConfigs.map(({ name }) => name);
+const expectedColumns = commaList(
+  tenantTableConfigs.flatMap((config) =>
+    config.columns.map((column) => `${config.name}.${column.name}:${column.getSQLType()}:${column.notNull}`),
+  ),
+);
+/**
+ * The stored constants that let a composite foreign key pin a property of the referenced row. They
+ * are stated here, not read from the table definitions, so a lost generation expression is caught.
+ */
+const GENERATED_CONSTANTS = [
+  { column: 'validation_outcome', table: 'configuration_activations', value: 'READY' },
+  { column: 'lexicon_kind', table: 'configuration_revisions', value: 'LEXICON' },
+  { column: 'merchandising_kind', table: 'configuration_revisions', value: 'MERCHANDISING' },
+  { column: 'options_kind', table: 'configuration_revisions', value: 'OPTIONS' },
+] as const;
+/** Each constant as PostgreSQL stores it: a STORED generated column with a text literal expression. */
+const expectedGeneratedColumns = commaList(
+  GENERATED_CONSTANTS.map(({ column, table, value }) => `${table}.${column}:s:'${value}'::text`),
+);
+const expectedTables = commaList(COMMERCE_SEARCH_RUNTIME_TABLE_PRIVILEGES.map(({ table }) => table));
+/** Every policy by name, command and role; USING and WITH CHECK are compared separately. */
+const expectedPolicies = lineList(
+  tenantTableConfigs.flatMap((config) =>
+    config.policies.map((policy) =>
+      policyLine({
+        command: policy.for ?? '',
+        name: policy.name,
+        permissive: 'PERMISSIVE',
+        reading: policy.using === undefined ? null : TENANT_PREDICATE,
+        relation: config.name,
+        roles: RUNTIME_ROLE,
+        writing: policy.withCheck === undefined ? null : TENANT_PREDICATE,
+      }),
+    ),
+  ),
+);
+/** Every declared key and reference by definition, and every declared check by name. */
+const expectedConstraints = lineList(
+  tenantTableConfigs.flatMap((config) => [
+    ...config.columns.flatMap(({ name, primary }) => (primary ? [`${config.name}:PRIMARY KEY (${name})`] : [])),
+    ...config.primaryKeys.map(({ columns }) => `${config.name}:PRIMARY KEY (${columnNames(columns)})`),
+    ...config.uniqueConstraints.map(({ columns }) => `${config.name}:UNIQUE (${columnNames(columns)})`),
+    ...config.foreignKeys.map((foreignKey) => {
+      const reference = foreignKey.reference();
+      const target = `${getTableConfig(reference.foreignTable).name}(${columnNames(reference.foreignColumns)})`;
+      return `${config.name}:FOREIGN KEY (${columnNames(reference.columns)}) REFERENCES ${target} ON DELETE RESTRICT`;
+    }),
+    ...config.checks.map(({ name }) => `${config.name}:CHECK ${name}`),
+  ]),
+);
+
+const verifyReplayTable = Effect.gen(function* verifyCommerceSearchReplayTable() {
   const sql = yield* PgClient.PgClient;
-  const [result] = yield* sql<{ readonly valid: boolean }>`
+  const [result] = yield* sql<Verdict>`
     select (
       not relation.relrowsecurity and not relation.relforcerowsecurity
       and exists (
@@ -45,12 +164,249 @@ const verify = Effect.gen(function* verifyCommerceSearchReplayTable() {
     ) as valid
     from pg_class as relation where relation.oid = to_regclass('commerce_search.gateway_assertion_redemptions')
   `;
-  if (result?.valid !== true) {
-    return yield* new CommerceSearchSchemaInvalid({
-      reason: 'Commerce Search assertion replay table or grants mismatch',
-    });
-  }
-  return yield* Effect.void;
+  return yield* requireValid(result, 'Commerce Search assertion replay table or grants mismatch');
+});
+
+/** The schema holds exactly the declared tables; the tenant tables hold exactly the declared typed columns. */
+const verifyInventory = Effect.gen(function* verifyCommerceSearchInventory() {
+  const sql = yield* PgClient.PgClient;
+  const [result] = yield* sql<Verdict>`
+    select (
+      ${expectedTables} = (
+        select string_agg(relation.relname::text, ',' order by relation.relname::text collate "C")
+        from pg_class as relation join pg_namespace as namespace on namespace.oid = relation.relnamespace
+        where namespace.nspname = ${COMMERCE_SEARCH_SCHEMA_NAME} and relation.relkind in ('r', 'p')
+      )
+      and ${expectedColumns} = (
+        select string_agg(described.line, ',' order by described.line collate "C")
+        from (
+          select relation.relname::text || '.' || attribute.attname::text || ':'
+            || format_type(attribute.atttypid, attribute.atttypmod) || ':' || attribute.attnotnull::text as line
+          from pg_attribute as attribute
+            join pg_class as relation on relation.oid = attribute.attrelid
+            join pg_namespace as namespace on namespace.oid = relation.relnamespace
+          where namespace.nspname = ${COMMERCE_SEARCH_SCHEMA_NAME} and relation.relkind in ('r', 'p')
+            and relation.relname <> 'gateway_assertion_redemptions'
+            and attribute.attnum > 0 and not attribute.attisdropped
+        ) as described
+      )
+      and not has_schema_privilege('ontos_runtime', ${COMMERCE_SEARCH_SCHEMA_NAME}, 'CREATE')
+      and not exists (select from pg_roles where rolname = 'ontos_runtime' and (rolsuper or rolbypassrls))
+    ) as valid
+  `;
+  return yield* requireValid(result, 'Commerce Search table or typed column inventory mismatch');
+});
+
+/**
+ * Exactly the declared constant columns are generated, each one STORED with its exact literal: an
+ * activation can cite only a READY validation and a revision slot only a section of its own kind.
+ */
+const verifyGeneratedConstants = Effect.gen(function* verifyCommerceSearchGeneratedConstants() {
+  const sql = yield* PgClient.PgClient;
+  const [result] = yield* sql<Verdict>`
+    select (
+      ${expectedGeneratedColumns} = (
+        select string_agg(described.line, ',' order by described.line collate "C")
+        from (
+          select relation.relname::text || '.' || attribute.attname::text || ':' || attribute.attgenerated::text
+            || ':' || coalesce(pg_get_expr(generation.adbin, generation.adrelid), '') as line
+          from pg_attribute as attribute
+            join pg_class as relation on relation.oid = attribute.attrelid
+            join pg_namespace as namespace on namespace.oid = relation.relnamespace
+            left join pg_attrdef as generation
+              on generation.adrelid = attribute.attrelid and generation.adnum = attribute.attnum
+          where namespace.nspname = ${COMMERCE_SEARCH_SCHEMA_NAME} and relation.relkind in ('r', 'p')
+            and attribute.attnum > 0 and not attribute.attisdropped and attribute.attgenerated <> ''
+        ) as described
+      )
+    ) as valid
+  `;
+  return yield* requireValid(result, 'Commerce Search generated constant column mismatch');
+});
+
+/** Every tenant table decodes through its typed definition. */
+const verifyTypedReads = Effect.gen(function* verifyCommerceSearchTypedReads() {
+  const executor = yield* makeWithDefaults();
+  return yield* Effect.forEach(
+    COMMERCE_SEARCH_TENANT_TABLES,
+    (table) =>
+      executor
+        .select()
+        .from(table)
+        .limit(0)
+        .pipe(
+          Effect.mapError(
+            () =>
+              new CommerceSearchSchemaInvalid({
+                reason: `Commerce Search typed read failed on ${getTableConfig(table).name}`,
+              }),
+          ),
+        ),
+    { discard: true },
+  );
+});
+
+/** Forced RLS, the tenant key leading the primary key, and no access for PUBLIC. */
+const verifyTenantTable = Effect.fn('CommerceSearch.verifyTenantTable')(function* verifyTenantTable(table: string) {
+  const sql = yield* PgClient.PgClient;
+  const [result] = yield* sql<Verdict>`
+    select (
+      relation.relrowsecurity and relation.relforcerowsecurity
+      and exists (
+        select from pg_attribute
+        where attrelid = relation.oid and attname = 'tenant_id' and atttypid = 'uuid'::regtype and attnotnull
+      )
+      and exists (
+        select from pg_index as key join pg_attribute as lead
+          on lead.attrelid = key.indrelid and lead.attnum = key.indkey[0]
+        where key.indrelid = relation.oid and key.indisprimary and key.indisvalid and lead.attname = 'tenant_id'
+      )
+      and not exists (
+        select from aclexplode(coalesce(relation.relacl, acldefault('r', relation.relowner))) as acl
+        where acl.grantee = 0
+      )
+    ) as valid
+    from pg_class as relation where relation.oid = to_regclass(${qualified(table)})
+  `;
+  return yield* requireValid(result, `Commerce Search tenant RLS mismatch on ${table}`);
+});
+
+/**
+ * Exactly the declared policies exist in the schema. Each one is compared by table, name, command
+ * and role, and its USING and WITH CHECK expressions are each the exact tenant predicate or absent.
+ */
+const verifyTenantPolicies = Effect.gen(function* verifyCommerceSearchTenantPolicies() {
+  const sql = yield* PgClient.PgClient;
+  const policies = yield* sql<PolicyRow>`
+    select policy.tablename::text as relation, policy.policyname::text as name, policy.cmd as command,
+      policy.permissive, array_to_string(policy.roles, ',') as roles, policy.qual as reading,
+      policy.with_check as writing
+    from pg_policies as policy
+    where policy.schemaname = ${COMMERCE_SEARCH_SCHEMA_NAME}
+  `;
+  return yield* requireValid(
+    { valid: lineList(policies.map(policyLine)) === expectedPolicies },
+    'Commerce Search tenant policy name, command, role or predicate mismatch',
+  );
+});
+
+/**
+ * The runtime role holds exactly the declared privileges, directly and effectively: a privilege
+ * inherited from another role (MAINTAIN included) or granted on a column of immutable history fails
+ * the verification. PUBLIC holds nothing on the table and nothing on any of its columns.
+ */
+const verifyRuntimePrivileges = Effect.fn('CommerceSearch.verifyRuntimePrivileges')(function* verifyRuntimePrivileges(
+  table: string,
+  privileges: readonly string[],
+) {
+  const sql = yield* PgClient.PgClient;
+  const expected = commaList(privileges);
+  const [result] = yield* sql<Verdict>`
+    with privilege_sets as (
+      select
+        array['DELETE', 'INSERT', 'MAINTAIN', 'REFERENCES', 'SELECT', 'TRIGGER', 'TRUNCATE', 'UPDATE'] as table_ops,
+        array['SELECT', 'INSERT', 'UPDATE', 'REFERENCES'] as column_ops
+    )
+    select (
+      ${expected} = (
+        select string_agg(acl.privilege_type, ',' order by acl.privilege_type collate "C")
+        from aclexplode(coalesce(relation.relacl, acldefault('r', relation.relowner))) as acl
+        where acl.grantee = 'ontos_runtime'::regrole
+      )
+      and not exists (
+        select from aclexplode(coalesce(relation.relacl, acldefault('r', relation.relowner))) as acl
+        where acl.grantee = 0
+      )
+      and not exists (
+        select from pg_attribute as attribute cross join lateral aclexplode(attribute.attacl) as acl
+        where attribute.attrelid = relation.oid and attribute.attnum > 0 and not attribute.attisdropped
+          and attribute.attacl is not null and acl.grantee = 0
+      )
+      and ${expected} = (
+        select string_agg(operation, ',' order by operation collate "C")
+        from unnest(privilege_sets.table_ops) as operation
+        where has_table_privilege('ontos_runtime', relation.oid, operation)
+      )
+      and has_any_column_privilege('ontos_runtime', relation.oid, 'UPDATE') = (${expected} like '%UPDATE%')
+      and not has_any_column_privilege('ontos_runtime', relation.oid, 'REFERENCES')
+      and not exists (
+        select from unnest(privilege_sets.table_ops) as operation
+        where has_table_privilege('ontos_runtime', relation.oid, operation || ' WITH GRANT OPTION')
+      )
+      and not exists (
+        select from unnest(privilege_sets.column_ops) as operation
+        where has_any_column_privilege('ontos_runtime', relation.oid, operation || ' WITH GRANT OPTION')
+      )
+    ) as valid
+    from pg_class as relation cross join privilege_sets where relation.oid = to_regclass(${qualified(table)})
+  `;
+  return yield* requireValid(result, `Commerce Search runtime privileges mismatch on ${table}`);
+});
+
+/**
+ * Replay keys, the linear generation chain, kind-bound sections, revision-bound READY validations
+ * and tenant-bound references: every declared constraint exists, is validated and nothing else does.
+ */
+const verifyLifecycleConstraints = Effect.gen(function* verifyCommerceSearchLifecycleConstraints() {
+  const sql = yield* PgClient.PgClient;
+  const [result] = yield* sql<Verdict>`
+    with constraints as (
+      select relation.relname::text as table_name, constraint_record.conname::text as name,
+        constraint_record.contype as kind, constraint_record.convalidated as validated,
+        pg_get_constraintdef(constraint_record.oid) as definition
+      from pg_constraint as constraint_record
+        join pg_class as relation on relation.oid = constraint_record.conrelid
+        join pg_namespace as namespace on namespace.oid = relation.relnamespace
+      where namespace.nspname = ${COMMERCE_SEARCH_SCHEMA_NAME}
+        and relation.relname <> 'gateway_assertion_redemptions'
+        and constraint_record.contype in ('c', 'f', 'p', 'u')
+    ), described as (
+      select table_name || ':' || case
+        when kind = 'c' then 'CHECK ' || name
+        else replace(definition, ${`${COMMERCE_SEARCH_SCHEMA_NAME}.`}, '')
+      end as line
+      from constraints
+    )
+    select (
+      ${expectedConstraints} = (select string_agg(line, chr(10) order by line collate "C") from described)
+      and not exists (select from constraints where not validated)
+      and 'configuration_activations,configuration_revisions,configuration_validations' = (
+        select string_agg(table_name, ',' order by table_name collate "C") from constraints
+        where kind = 'u' and definition = 'UNIQUE (tenant_id, action_invocation_id)'
+      )
+      and exists (
+        select from constraints
+        where name = 'commerce_search_configuration_activations_chain_ck'
+          and definition like '%previous_generation = (generation - 1)%'
+      )
+      and exists (
+        select from constraints
+        where name = 'commerce_search_configuration_activations_source_ck'
+          and definition like '%source_generation < generation%'
+      )
+      and 2 = (
+        select count(*) from constraints
+        where name like 'commerce_search_configuration_%_target_ck'
+          and definition like '%jsonb_build_object(%' and definition like '%IS TRUE%'
+      )
+    ) as valid
+  `;
+  return yield* requireValid(result, 'Commerce Search configuration lifecycle constraints mismatch');
+});
+
+const verify = Effect.gen(function* verifyCommerceSearchSchema() {
+  yield* verifyReplayTable;
+  yield* verifyInventory;
+  yield* verifyGeneratedConstants;
+  yield* verifyTypedReads;
+  yield* Effect.forEach(tenantTableNames, verifyTenantTable, { discard: true });
+  yield* verifyTenantPolicies;
+  yield* Effect.forEach(
+    COMMERCE_SEARCH_RUNTIME_TABLE_PRIVILEGES,
+    ({ privileges, table }) => verifyRuntimePrivileges(table, privileges),
+    { discard: true },
+  );
+  return yield* verifyLifecycleConstraints;
 });
 
 const adminLive = Layer.effect(DatabaseConfig, loadDatabaseConnectionPair().pipe(Effect.map(({ admin }) => admin)));

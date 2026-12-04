@@ -71,8 +71,16 @@ import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../../shared/ultr
 import {
   CATALOG_TABLES,
   catalogRelations,
+  discoveryFieldGrantRevisions,
+  discoveryFieldGrants,
+  discoveryLocalizedLabelRevisions,
+  discoveryLocalizedLabels,
+  discoveryUnitBindingRevisions,
+  discoveryUnitBindings,
   gatewayAssertionRedemptions,
   productInventoryEpochs,
+  searchSourceEpochs,
+  searchSourceImpacts,
 } from '../../src/database/schema.ts';
 import { catalogRegistration } from '../../vertical.registration.ts';
 
@@ -318,10 +326,39 @@ const grantCatalogRuntimeAccess = Effect.fn('MediaOrdering.grantCatalogRuntimeAc
     );
     const admin = yield* makeWithDefaults({ relations: catalogRelations }).pipe(Effect.provide(context));
     const runtimeRole = sql.identifier(bootstrap.database.runtimeRole);
-    const writableTenantTables = tenantTables.filter((table) => table !== productInventoryEpochs);
+    const readOnlyTenantTables: readonly (typeof tenantTables)[number][] = [
+      productInventoryEpochs,
+      searchSourceEpochs,
+      searchSourceImpacts,
+    ];
+    const appendOnlyTenantTables: readonly (typeof tenantTables)[number][] = [
+      discoveryFieldGrantRevisions,
+      discoveryLocalizedLabelRevisions,
+      discoveryUnitBindingRevisions,
+    ];
+    const headTables: readonly (typeof tenantTables)[number][] = [
+      discoveryFieldGrants,
+      discoveryLocalizedLabels,
+      discoveryUnitBindings,
+    ];
+    const writableTenantTables = tenantTables.filter(
+      (table) =>
+        !(readOnlyTenantTables.includes(table) || appendOnlyTenantTables.includes(table) || headTables.includes(table)),
+    );
     // Same finite current-owner privileges as normal bootstrap, in this certified owned DB only.
-    // The inventory fence migration owns its read-only ACL; only its trigger may advance the epoch.
+    // The stamp migrations own their read-only ACL; only the fences may advance an epoch.
+    // Discovery owner decisions keep the migration's append-only ACL: read and append, nothing else.
     yield* admin.execute(sql`grant usage on schema catalog to ${runtimeRole}`, 'objects');
+    yield* Effect.forEach(
+      appendOnlyTenantTables,
+      (table) => admin.execute(sql`grant select,insert on table ${table} to ${runtimeRole}`, 'objects'),
+      { concurrency: 1, discard: true },
+    );
+    yield* Effect.forEach(
+      headTables,
+      (table) => admin.execute(sql`grant select,insert,update on table ${table} to ${runtimeRole}`, 'objects'),
+      { concurrency: 1, discard: true },
+    );
     yield* Effect.forEach(
       writableTenantTables,
       (table) => admin.execute(sql`grant select,insert,update,delete on table ${table} to ${runtimeRole}`, 'objects'),
@@ -336,7 +373,9 @@ const grantCatalogRuntimeAccess = Effect.fn('MediaOrdering.grantCatalogRuntimeAc
     }>`
     select count(*)::integer as tables,
       count(*) filter (where c.relrowsecurity and c.relforcerowsecurity)::integer as forced,
-      count(*) filter (where c.relname not in ('gateway_assertion_redemptions','product_inventory_epochs') and
+      count(*) filter (where c.relname not in ('gateway_assertion_redemptions','product_inventory_epochs',
+        'search_source_epochs','search_source_impacts','discovery_field_grants',
+        'discovery_localized_labels','discovery_unit_bindings') and
         has_table_privilege(${bootstrap.database.runtimeRole},c.oid,'SELECT') and
         has_table_privilege(${bootstrap.database.runtimeRole},c.oid,'INSERT') and
         has_table_privilege(${bootstrap.database.runtimeRole},c.oid,'UPDATE') and
@@ -355,10 +394,25 @@ const grantCatalogRuntimeAccess = Effect.fn('MediaOrdering.grantCatalogRuntimeAc
       'owned-catalog-after-acl',
     );
     const [inventory] = yield* client<{ valid: boolean }>`select
-      has_table_privilege(${bootstrap.database.runtimeRole},'catalog.product_inventory_epochs','SELECT')
-      and not has_table_privilege(${bootstrap.database.runtimeRole},'catalog.product_inventory_epochs',
-        'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') as valid`;
-    yield* requireCondition(inventory !== undefined && inventory.valid, 'owned-catalog-inventory-epoch-read-only');
+      (count(*) = ${readOnlyTenantTables.length} and bool_and(
+        has_table_privilege(${bootstrap.database.runtimeRole},c.oid,'SELECT')
+        and not has_table_privilege(${bootstrap.database.runtimeRole},c.oid,
+          'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'))) as valid
+      from pg_class c join pg_namespace n on n.oid=c.relnamespace
+      where n.nspname='catalog' and c.relkind='r' and c.relname in
+        ('product_inventory_epochs','search_source_epochs','search_source_impacts')`;
+    yield* requireCondition(inventory !== undefined && inventory.valid, 'owned-catalog-epochs-read-only');
+    const [decisions] = yield* client<{ valid: boolean }>`select
+      (count(*) = ${appendOnlyTenantTables.length} and bool_and(
+        has_table_privilege(${bootstrap.database.runtimeRole},c.oid,'SELECT')
+        and has_table_privilege(${bootstrap.database.runtimeRole},c.oid,'INSERT')
+        and not has_table_privilege(${bootstrap.database.runtimeRole},c.oid,
+          'UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'))) as valid
+      from pg_class c join pg_namespace n on n.oid=c.relnamespace
+      where n.nspname='catalog' and c.relkind='r' and c.relname in
+        ('discovery_field_grant_revisions','discovery_localized_label_revisions',
+          'discovery_unit_binding_revisions')`;
+    yield* requireCondition(decisions !== undefined && decisions.valid, 'owned-catalog-decisions-append-only');
     const [replay] = yield* client<{ valid: boolean }>`select
       (count(*) = 1 and bool_and(
         not c.relrowsecurity and not c.relforcerowsecurity

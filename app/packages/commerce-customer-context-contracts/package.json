@@ -5,6 +5,7 @@
   "description": "Commerce Customer Context-owned schema-only Retail profile and portal binding ResourceRef kernel.",
   "type": "module",
   "exports": {
+    "./guest-projection-basis": "./src/domain/guest-projection-basis.ts",
     "./guest-storefront-discovery-context": "./src/apis/guest-storefront-discovery-context.ts",
     "./guest-storefront-discovery-context/client": "./src/api/guest-storefront-discovery-context-client.ts",
     "./resources/retail-customer-profile": "./src/resources/retail-customer-profile.ts",

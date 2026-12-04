@@ -2,6 +2,16 @@ import type { DatabaseTableGrant } from '../../packages/core-runtime/src/db/data
 
 const promotionMutableStateReason = 'Promotion scoped mutable management state; no deletion';
 const promotionImmutableEvidenceReason = 'Promotion immutable publication, attribution and issued evidence';
+const assortmentGuestCoverageReason = 'Guest coverage evidence is reserved for the dedicated Assortment request login';
+const catalogDiscoveryDecisionReason =
+  'Catalog appends discovery authority decisions; a recorded decision is never changed or deleted';
+const catalogDiscoveryHeadReason = 'Catalog advances discovery head pointers; heads are never deleted';
+const catalogSearchSourceFenceReason = 'Only the Catalog change fence may write Search source stamps; runtime reads';
+const commerceSearchImmutableConfigurationReason =
+  'Commerce Search configuration evidence is appended once and never changed or deleted';
+
+// Only the Catalog change fence may reserve impact sequence values.
+export const SHARED_RUNTIME_REVOKED_SEQUENCES = ['catalog.search_source_impacts_impact_seq_seq'] as const;
 
 export const SHARED_RUNTIME_TABLE_GRANT_EXCEPTIONS = [
   {
@@ -38,6 +48,26 @@ export const SHARED_RUNTIME_TABLE_GRANT_EXCEPTIONS = [
     privileges: [],
     reason: 'Only the dedicated Assortment request login may redeem or prune its gateway assertions',
     table: 'assortment.gateway_assertion_redemptions',
+  },
+  {
+    privileges: [],
+    reason: assortmentGuestCoverageReason,
+    table: 'assortment.guest_coverage_builds',
+  },
+  {
+    privileges: [],
+    reason: assortmentGuestCoverageReason,
+    table: 'assortment.guest_coverage_members',
+  },
+  {
+    privileges: [],
+    reason: assortmentGuestCoverageReason,
+    table: 'assortment.guest_coverage_pages',
+  },
+  {
+    privileges: [],
+    reason: assortmentGuestCoverageReason,
+    table: 'assortment.guest_coverage_seals',
   },
   {
     privileges: ['select', 'insert', 'delete'],
@@ -138,6 +168,76 @@ export const SHARED_RUNTIME_TABLE_GRANT_EXCEPTIONS = [
     privileges: ['select'],
     reason: 'Symmy admission reads operator-managed route registrations',
     table: 'symmy_integration.job_routes',
+  },
+  {
+    privileges: ['select', 'insert'],
+    reason: catalogDiscoveryDecisionReason,
+    table: 'catalog.discovery_field_grant_revisions',
+  },
+  {
+    privileges: ['select', 'insert'],
+    reason: catalogDiscoveryDecisionReason,
+    table: 'catalog.discovery_localized_label_revisions',
+  },
+  {
+    privileges: ['select', 'insert'],
+    reason: catalogDiscoveryDecisionReason,
+    table: 'catalog.discovery_unit_binding_revisions',
+  },
+  {
+    privileges: ['select', 'insert', 'update'],
+    reason: catalogDiscoveryHeadReason,
+    table: 'catalog.discovery_field_grants',
+  },
+  {
+    privileges: ['select', 'insert', 'update'],
+    reason: catalogDiscoveryHeadReason,
+    table: 'catalog.discovery_localized_labels',
+  },
+  {
+    privileges: ['select', 'insert', 'update'],
+    reason: catalogDiscoveryHeadReason,
+    table: 'catalog.discovery_unit_bindings',
+  },
+  {
+    privileges: ['select'],
+    reason: catalogSearchSourceFenceReason,
+    table: 'catalog.search_source_epochs',
+  },
+  {
+    privileges: ['select'],
+    reason: catalogSearchSourceFenceReason,
+    table: 'catalog.search_source_impacts',
+  },
+  {
+    privileges: ['select', 'insert'],
+    reason: commerceSearchImmutableConfigurationReason,
+    table: 'commerce_search.configuration_activations',
+  },
+  {
+    privileges: ['select', 'insert', 'update'],
+    reason: 'Commerce Search advances the current configuration head pointer; heads are never deleted',
+    table: 'commerce_search.configuration_heads',
+  },
+  {
+    privileges: ['select', 'insert'],
+    reason: commerceSearchImmutableConfigurationReason,
+    table: 'commerce_search.configuration_revisions',
+  },
+  {
+    privileges: ['select', 'insert'],
+    reason: commerceSearchImmutableConfigurationReason,
+    table: 'commerce_search.configuration_sections',
+  },
+  {
+    privileges: ['select', 'insert'],
+    reason: commerceSearchImmutableConfigurationReason,
+    table: 'commerce_search.configuration_validations',
+  },
+  {
+    privileges: ['select', 'insert'],
+    reason: commerceSearchImmutableConfigurationReason,
+    table: 'commerce_search.lexicon_rule_retirements',
   },
 ] as const satisfies readonly DatabaseTableGrant[];
 

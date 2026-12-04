@@ -1,0 +1,211 @@
+import { CS_LEXICON_DATA_VERSIONS } from '@app/core-runtime/search/lexical/morphology/live';
+import { describe, expect, it } from 'effect-rstest';
+import { Effect, Result, Schema } from 'effect';
+
+import {
+  CapabilityKeySchema,
+  CapabilityStateSchema,
+  CommerceSearchCapabilities,
+  CommerceSearchCapabilitiesLive,
+  CommerceSearchCapabilityStatesSchema,
+  capabilitiesRevisionOf,
+  commerceSearchCapabilitiesLayer,
+  commerceSearchCapabilitiesRevision,
+  commerceSearchCapabilityKeys,
+  commerceSearchCapabilityStates,
+} from '../../src/capabilities/registry.ts';
+import type { CommerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
+import { validateCapabilityRequirements } from '../../src/capabilities/validation.ts';
+import type { CapabilityRequirement } from '../../src/capabilities/validation.ts';
+
+const strict = { onExcessProperty: 'error' } as const;
+const seedLexicon = { coverage: 'seed', version: '2026-11-20.0a1b2c3d' } as const;
+/** `names.capabilityKeys` of the plan, written out here so a rename in the registry is caught. */
+const canonicalKeys = [
+  'catalog.search-source',
+  'catalog.category-public',
+  'content.publication',
+  'storefront.route',
+  'pricing.listing-price',
+  'availability.listing-availability',
+  'customer.retail-discovery',
+  'customer.b2b-discovery',
+  'semantic.text-embedding',
+  'semantic.rerank',
+  'visual.image-embedding',
+  'morphology.cs',
+  'preview.guest-test-scope',
+  'cursor.keyring',
+  'representation.text',
+];
+const withAdapters: CommerceSearchCapabilityStates = {
+  ...commerceSearchCapabilityStates,
+  'catalog.search-source': { adapterRevision: 'catalog-search-source.v1', kind: 'installed' },
+  'morphology.cs': { adapterRevision: 'cs-inflection-lexicon.v1', data: seedLexicon, kind: 'installed' },
+};
+
+const contentGroup: CapabilityRequirement = {
+  capability: 'content.publication',
+  path: ['fullSearch', 'groups', 'content', 'enabled'],
+};
+const priceSort: CapabilityRequirement = {
+  capability: 'pricing.listing-price',
+  path: ['listing', 'sorts', 'PRICE_ASC'],
+};
+const productSource: CapabilityRequirement = {
+  capability: 'catalog.search-source',
+  path: ['fullSearch', 'groups', 'products', 'enabled'],
+};
+const czechMorphology: CapabilityRequirement = {
+  capability: 'morphology.cs',
+  path: ['languages', 'cs', 'morphology'],
+};
+
+const withMorphology = (adapterRevision: string, version: string): CommerceSearchCapabilityStates => ({
+  ...withAdapters,
+  'morphology.cs': { adapterRevision, data: { coverage: 'seed', version }, kind: 'installed' },
+});
+const withRerank = (adapterRevision: string): CommerceSearchCapabilityStates => ({
+  ...withAdapters,
+  'semantic.rerank': { adapterRevision, kind: 'installed' },
+});
+
+describe('capability registry', () => {
+  it('knows exactly the canonical keys', () => {
+    const decodeKey = Schema.decodeUnknownResult(CapabilityKeySchema);
+    expect(canonicalKeys).toHaveLength(15);
+    expect([...commerceSearchCapabilityKeys]).toEqual(canonicalKeys);
+    expect(Object.keys(commerceSearchCapabilityStates).toSorted()).toEqual(canonicalKeys.toSorted());
+    expect(canonicalKeys.every((key) => Result.isSuccess(decodeKey(key)))).toBe(true);
+    expect(Result.isFailure(decodeKey('catalog.search'))).toBe(true);
+  });
+
+  it('accepts only an installed adapter with a revision or not_installed', () => {
+    const decodeState = Schema.decodeUnknownResult(CapabilityStateSchema, strict);
+    expect(Result.isSuccess(decodeState({ kind: 'not_installed' }))).toBe(true);
+    expect(Result.isSuccess(decodeState(withAdapters['morphology.cs']))).toBe(true);
+    expect(Result.isFailure(decodeState({ kind: 'installed' }))).toBe(true);
+    expect(Result.isFailure(decodeState({ adapterRevision: 'x', kind: 'not_installed' }))).toBe(true);
+    expect(Result.isFailure(decodeState({ kind: 'forced_off' }))).toBe(true);
+  });
+
+  it('requires the data version and coverage of an installed morphology.cs, not of other keys', () => {
+    const decodeStates = Schema.decodeUnknownResult(CommerceSearchCapabilityStatesSchema, strict);
+    const withoutData = { adapterRevision: 'v1', kind: 'installed' };
+    expect(Result.isSuccess(decodeStates(withAdapters))).toBe(true);
+    expect(Result.isSuccess(decodeStates({ ...withAdapters, 'semantic.rerank': withoutData }))).toBe(true);
+    expect(Result.isSuccess(decodeStates({ ...withAdapters, 'morphology.cs': { kind: 'not_installed' } }))).toBe(true);
+    expect(Result.isFailure(decodeStates({ ...withAdapters, 'morphology.cs': withoutData }))).toBe(true);
+    expect(
+      Result.isFailure(
+        decodeStates({ ...withAdapters, 'morphology.cs': { ...withoutData, data: { coverage: 'seed' } } }),
+      ),
+    ).toBe(true);
+  });
+
+  it.effect('serves the static registry and its revision', () =>
+    Effect.gen(function* servesStaticRegistry() {
+      const capabilities = yield* CommerceSearchCapabilities;
+      expect(yield* capabilities.read).toEqual(commerceSearchCapabilityStates);
+      expect(capabilities.revision).toBe(commerceSearchCapabilitiesRevision);
+    }).pipe(Effect.provide(CommerceSearchCapabilitiesLive)),
+  );
+
+  it.effect('the live morphology.cs reports the data version and seed coverage of the shipped lexicon', () =>
+    Effect.gen(function* reportsMorphologyData() {
+      const capabilities = yield* CommerceSearchCapabilities;
+      const states = yield* capabilities.read;
+      const shipped = CS_LEXICON_DATA_VERSIONS.at(-1);
+      expect(shipped?.dataVersion).toMatch(/^\d{4}-\d{2}-\d{2}\.[0-9a-f]{8}$/u);
+      expect(states['morphology.cs']).toEqual({
+        adapterRevision: 'core.cs-inflection-lexicon.format-1',
+        data: { coverage: 'seed', version: shipped?.dataVersion },
+        kind: 'installed',
+      });
+      expect(validateCapabilityRequirements(states, [czechMorphology])).toEqual({ outcome: 'READY' });
+      expect(capabilities.revision).toContain(`:${shipped?.dataVersion}4:seed`);
+    }).pipe(Effect.provide(CommerceSearchCapabilitiesLive)),
+  );
+
+  it.effect('an adapter flips its key in the same layer and the revision follows', () =>
+    Effect.gen(function* servesFlippedRegistry() {
+      const capabilities = yield* CommerceSearchCapabilities;
+      expect(yield* capabilities.read).toEqual(withAdapters);
+      expect(capabilities.revision).toContain(
+        'morphology.cs=9:installed24:cs-inflection-lexicon.v119:2026-11-20.0a1b2c3d4:seed;',
+      );
+      expect(capabilities.revision).not.toBe(commerceSearchCapabilitiesRevision);
+    }).pipe(Effect.provide(commerceSearchCapabilitiesLayer(withAdapters))),
+  );
+
+  it('changes the revision when the lexicon data changes', () => {
+    const fullLexicon: CommerceSearchCapabilityStates = {
+      ...withAdapters,
+      'morphology.cs': {
+        adapterRevision: 'cs-inflection-lexicon.v1',
+        data: { coverage: 'full', version: '2027-01-15.9f8e7d6c' },
+        kind: 'installed',
+      },
+    };
+    expect(capabilitiesRevisionOf(fullLexicon)).not.toBe(capabilitiesRevisionOf(withAdapters));
+    expect(capabilitiesRevisionOf({ ...withAdapters })).toBe(capabilitiesRevisionOf(withAdapters));
+  });
+
+  it('gives different revisions to states whose joined fields would read the same', () => {
+    expect(capabilitiesRevisionOf(withMorphology('a:b', 'c'))).not.toBe(
+      capabilitiesRevisionOf(withMorphology('a', 'b:c')),
+    );
+    expect(capabilitiesRevisionOf(withMorphology('a:b', 'seed'))).not.toBe(
+      capabilitiesRevisionOf(withMorphology('a', 'b:seed')),
+    );
+    expect(capabilitiesRevisionOf(withRerank('a;visual.image-embedding=x'))).not.toBe(
+      capabilitiesRevisionOf(withRerank('a')),
+    );
+  });
+});
+
+describe('capability requirements', () => {
+  it('blocks a requirement on a not_installed capability with its code and path', () => {
+    expect(validateCapabilityRequirements(withAdapters, [contentGroup])).toEqual({
+      outcome: 'BLOCKED',
+      problems: [
+        {
+          capability: 'content.publication',
+          code: 'CAPABILITY_NOT_INSTALLED',
+          path: ['fullSearch', 'groups', 'content', 'enabled'],
+        },
+      ],
+    });
+  });
+
+  it('reports every blocked requirement in order and none for installed capabilities', () => {
+    const outcome = validateCapabilityRequirements(withAdapters, [
+      productSource,
+      priceSort,
+      czechMorphology,
+      contentGroup,
+    ]);
+    expect(outcome).toEqual({
+      outcome: 'BLOCKED',
+      problems: [
+        { capability: priceSort.capability, code: 'CAPABILITY_NOT_INSTALLED', path: priceSort.path },
+        { capability: contentGroup.capability, code: 'CAPABILITY_NOT_INSTALLED', path: contentGroup.path },
+      ],
+    });
+  });
+
+  it('is READY when every required capability is installed and when nothing is required', () => {
+    expect(validateCapabilityRequirements(withAdapters, [productSource, czechMorphology])).toEqual({
+      outcome: 'READY',
+    });
+    expect(validateCapabilityRequirements(withAdapters, [])).toEqual({ outcome: 'READY' });
+  });
+
+  it('rewrites and clamps nothing: it returns problems only and leaves its inputs as given', () => {
+    const requirements = [contentGroup, priceSort];
+    const before = structuredClone({ requirements, states: withAdapters });
+    const outcome = validateCapabilityRequirements(withAdapters, requirements);
+    expect(Object.keys(outcome).toSorted()).toEqual(['outcome', 'problems']);
+    expect({ requirements, states: withAdapters }).toEqual(before);
+  });
+});
