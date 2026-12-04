@@ -1,12 +1,11 @@
 import type { OperationOptions } from "@ontos/storefront-runtime";
 import "server-only";
+import { Option } from "effect";
+import { decodeMediaResponse } from "./media-response";
 // Images of ERP-imported Catalog products: Core Media Assets that a Catalog media assignment names, served from the
 // storefront's own origin through Catalog's governed image read (commerce.catalog.api.catalog-media-content).
 import { OntosError, readRecords } from "./gateway";
 import { ASSET_ID } from "./media-path";
-
-const MIME_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
-const UUID = ASSET_ID;
 
 export interface ErpImage {
   readonly bytes: Uint8Array<ArrayBuffer>;
@@ -21,11 +20,11 @@ export const readErpProductImage = async (
   size: "full" | "thumbnail",
   options: OperationOptions = {},
 ): Promise<ErpImage | undefined> => {
-  if (!UUID.test(productId) || !ASSET_ID.test(assetId) || !/^[\da-f-]{36}$/u.test(tenantId)) {
+  if (!ASSET_ID.test(productId) || !ASSET_ID.test(assetId) || !/^[\da-f-]{36}$/u.test(tenantId)) {
     return undefined;
   }
   try {
-    const body = (await readRecords(
+    const raw = await readRecords(
       "catalog",
       "catalog-media-content",
       {
@@ -39,12 +38,9 @@ export const readErpProductImage = async (
         rendition: size,
       },
       options,
-    )) as { contentBase64?: unknown; mimeType?: unknown };
-    if (
-      typeof body.contentBase64 !== "string" ||
-      typeof body.mimeType !== "string" ||
-      !MIME_TYPES.has(body.mimeType)
-    ) {
+    );
+    const body = Option.getOrUndefined(decodeMediaResponse(raw));
+    if (body === undefined) {
       throw new OntosError("Media response is malformed", 502, "media_malformed");
     }
     return {
