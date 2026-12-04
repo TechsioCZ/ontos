@@ -3,7 +3,7 @@
 import StoreLink from "@/components/store-link";
 import Image from "next/image";
 import { useSearchParams } from "next/navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import { Drawer } from "@techsio/ui-kit/molecules/drawer";
 import { CatalogHelpNavigation, CatalogNavigation } from "@/components/catalog-sidebar";
@@ -16,7 +16,8 @@ import { useCatalog } from "@/ontos/catalog-provider";
 import { useDictionary, useStorePathname } from "@/ontos/market-context";
 import { MarketSwitcher } from "@/ontos/market-switcher";
 
-const isElement = (value: EventTarget): value is Element => Element.prototype.isPrototypeOf(value);
+const isElement = (value: EventTarget): value is Element =>
+  Object.prototype.isPrototypeOf.call(Element.prototype, value);
 
 // Informational pages only: home stays on the logo, catalogue entries live in the catalogue navigation.
 const utilityLinks = (cs: Dictionary) => [
@@ -28,29 +29,23 @@ const utilityLinks = (cs: Dictionary) => [
   { href: "/kontakty", label: cs.header.contacts },
 ];
 
-function MobileNavigation({ pathname }: { pathname: string }) {
+const MobileNavigation = ({ pathname }: { pathname: string }) => {
   const { getSidebarCategories } = useCatalog();
   const cs = useDictionary();
   const [open, setOpen] = useState(false);
   const closeRef = useRef<HTMLButtonElement>(null);
   const activeSlug = pathname.startsWith("/kategorie/") ? pathname.split("/")[2] : undefined;
-  const categories = useMemo(
-    () => getSidebarCategories(activeSlug),
-    [activeSlug, getSidebarCategories],
-  );
+  const categories = getSidebarCategories(activeSlug);
 
   useEffect(() => {
-    if (!window.matchMedia) {
-      return;
-    }
-    const desktop = window.matchMedia("(min-width: 1024px)");
+    const desktop = "matchMedia" in window ? window.matchMedia("(min-width: 1024px)") : undefined;
     const closeOnDesktop = () => {
-      if (desktop.matches) {
+      if (desktop?.matches === true) {
         setOpen(false);
       }
     };
-    desktop.addEventListener("change", closeOnDesktop);
-    return () => desktop.removeEventListener("change", closeOnDesktop);
+    desktop?.addEventListener("change", closeOnDesktop);
+    return () => desktop?.removeEventListener("change", closeOnDesktop);
   }, []);
 
   return (
@@ -68,12 +63,12 @@ function MobileNavigation({ pathname }: { pathname: string }) {
         trapFocus
       >
         <Drawer.Trigger
+          appearance="ghost"
           aria-label={cs.header.openNavigation}
           icon="icon-[mdi--menu]"
           iconSize="lg"
-          size="sm"
-          appearance="ghost"
           severity="secondary"
+          size="sm"
         />
         <Drawer.Portal>
           <Drawer.Backdrop />
@@ -109,35 +104,35 @@ function MobileNavigation({ pathname }: { pathname: string }) {
                   <h3 className="sf-mobile-menu__section-title">{cs.header.personalNavigation}</h3>
                   <nav aria-label={cs.header.personalNavigation} className="sf-mobile-menu__links">
                     <LinkButton
+                      appearance="ghost"
                       as={StoreLink}
                       block
                       className="justify-start"
                       href="/prihlaseni"
-                      size="sm"
-                      appearance="ghost"
                       severity="secondary"
+                      size="sm"
                     >
                       {cs.header.login}
                     </LinkButton>
                     <LinkButton
+                      appearance="ghost"
                       as={StoreLink}
                       block
                       className="justify-start"
                       href="/muj-ucet"
-                      size="sm"
-                      appearance="ghost"
                       severity="secondary"
+                      size="sm"
                     >
                       {cs.header.account}
                     </LinkButton>
                     <LinkButton
+                      appearance="ghost"
                       as={StoreLink}
                       block
                       className="justify-start"
                       href="/oblibene"
-                      size="sm"
-                      appearance="ghost"
                       severity="secondary"
+                      size="sm"
                     >
                       {cs.header.favorites}
                     </LinkButton>
@@ -148,15 +143,15 @@ function MobileNavigation({ pathname }: { pathname: string }) {
                   <nav aria-label={cs.header.mobileNavigation} className="sf-mobile-menu__links">
                     {utilityLinks(cs).map((item) => (
                       <LinkButton
-                        key={item.href}
-                        as={StoreLink}
+                        appearance="ghost"
                         aria-current={pathname === item.href ? "page" : undefined}
+                        as={StoreLink}
                         block
                         className="justify-start"
                         href={item.href}
-                        size="sm"
-                        appearance="ghost"
+                        key={item.href}
                         severity="secondary"
+                        size="sm"
                       >
                         {item.label}
                       </LinkButton>
@@ -170,9 +165,9 @@ function MobileNavigation({ pathname }: { pathname: string }) {
       </Drawer>
     </div>
   );
-}
+};
 
-export function SiteHeader() {
+export const SiteHeader = () => {
   // Without the market prefix, so current-page state matches Kai's unprefixed routes.
   const pathname = useStorePathname();
   // The results page keeps its q in the box, in its loading shell too (a new q gives a fresh box).
@@ -185,17 +180,17 @@ export function SiteHeader() {
     <header className="sf-header">
       <div className="sf-header__utility-bar">
         <div className="sf-header__utility">
-          <nav className="sf-header__utility-links" aria-label={cs.header.utilityNavigation}>
+          <nav aria-label={cs.header.utilityNavigation} className="sf-header__utility-links">
             {utilityLinks(cs).map((item) => (
               <LinkButton
-                key={item.href}
-                as={StoreLink}
+                appearance="ghost"
                 aria-current={pathname === item.href ? "page" : undefined}
+                as={StoreLink}
                 className="leading-(--text-sm--line-height) underline"
                 href={item.href}
-                size="sm"
-                appearance="ghost"
+                key={item.href}
                 severity="secondary"
+                size="sm"
               >
                 {item.label}
               </LinkButton>
@@ -208,8 +203,8 @@ export function SiteHeader() {
             href="/prihlaseni"
             icon="icon-[mdi--lock]"
             iconSize="sm"
-            size="sm"
             severity="secondary"
+            size="sm"
           >
             {cs.header.login}
           </LinkButton>
@@ -219,7 +214,7 @@ export function SiteHeader() {
       <div className="sf-header__main">
         <div className="sf-header__top-row">
           <MobileNavigation key={pathname} pathname={pathname} />
-          <StoreLink className="sf-brand" href="/" aria-label={cs.footer.homeLinkLabel(brand.name)}>
+          <StoreLink aria-label={cs.footer.homeLinkLabel(brand.name)} className="sf-brand" href="/">
             {brand.logo ? (
               <Image
                 alt=""
@@ -242,24 +237,24 @@ export function SiteHeader() {
               className="sf-header__personal-navigation flex items-center"
             >
               <LinkButton
-                as={StoreLink}
+                appearance="ghost"
                 aria-label={cs.header.account}
+                as={StoreLink}
                 className="w-10"
                 href="/muj-ucet"
                 icon="icon-[mdi-light--account]"
                 iconSize="xl"
                 size="md"
-                appearance="ghost"
               />
               <LinkButton
-                as={StoreLink}
+                appearance="ghost"
                 aria-label={cs.header.favorites}
+                as={StoreLink}
                 className="w-12"
                 href="/oblibene"
                 icon="icon-[mdi-light--heart]"
                 iconSize="xl"
                 size="md"
-                appearance="ghost"
               />
             </nav>
             <MiniCart />
@@ -271,4 +266,4 @@ export function SiteHeader() {
       </div>
     </header>
   );
-}
+};
