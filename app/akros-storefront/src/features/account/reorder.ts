@@ -1,4 +1,6 @@
-import { addCartItems, type CartLine, type CartState } from "@/features/cart/cart-state";
+import { flow, Option, Schema } from "effect";
+import type { CartLine, CartState } from "@/features/cart/cart-state";
+import { addCartItems } from "@/features/cart/cart-state";
 import type { Dictionary } from "@/i18n";
 import type { ReorderResolution, ReorderSkipReason } from "@/ontos/reorder";
 
@@ -7,46 +9,51 @@ export interface ReorderResult {
   notices: string[];
 }
 
-const skipNotice = (cs: Dictionary, sku: string, reason: ReorderSkipReason) =>
-  reason === "price-unavailable"
-    ? cs.account.reorder.priceUnavailable(sku)
-    : reason === "availability-unknown"
-      ? cs.account.reorder.availabilityUnknown(sku)
-      : cs.account.reorder.notOffered(sku);
+const skipNotice = (cs: Dictionary, sku: string, reason: ReorderSkipReason) => {
+  if (reason === "price-unavailable") {
+    return cs.account.reorder.priceUnavailable(sku);
+  }
+  if (reason === "availability-unknown") {
+    return cs.account.reorder.availabilityUnknown(sku);
+  }
+  return cs.account.reorder.notOffered(sku);
+};
 
-const isReason = (value: unknown): value is ReorderSkipReason =>
-  value === "not-offered" || value === "price-unavailable" || value === "availability-unknown";
+// The response boundary historically validates these fields only. Keep the original line snapshots,
+// including their remaining cart fields, rather than stripping or newly rejecting owner metadata.
+const isReorderItem = Schema.is(
+  Schema.Struct({
+    priceMinor: Schema.Number.check(Schema.isInt()),
+    productId: Schema.String,
+    quantity: Schema.Number.check(Schema.isFinite()),
+    sku: Schema.String,
+    unit: Schema.String,
+  }),
+);
+const reorderItem = Schema.declare<CartLine>((cause): cause is CartLine => isReorderItem(cause));
+const skippedLine = Schema.declare(
+  Schema.is(
+    Schema.Struct({
+      reason: Schema.Literals(["not-offered", "price-unavailable", "availability-unknown"]),
+      sku: Schema.String,
+    }),
+  ),
+);
+const decodeReorderResolution = Schema.decodeUnknownOption(
+  Schema.Struct({
+    items: Schema.declare(Schema.is(Schema.mutable(Schema.Array(reorderItem)))),
+    skipped: Schema.declare(Schema.is(Schema.mutable(Schema.Array(skippedLine)))),
+  }),
+);
 
 /** The `/api/ontos/account/reorder` body, or null when it is not a resolution. */
-export function parseReorderResolution(value: unknown): ReorderResolution | null {
-  if (!value || typeof value !== "object") {
-    return null;
-  }
-  const { items, skipped } = value as Partial<ReorderResolution>;
-  if (!Array.isArray(items) || !Array.isArray(skipped)) {
-    return null;
-  }
-  const validItem = (item: CartLine) =>
-    !!item &&
-    typeof item.productId === "string" &&
-    typeof item.sku === "string" &&
-    typeof item.unit === "string" &&
-    Number.isFinite(item.quantity) &&
-    Number.isSafeInteger(item.priceMinor);
-  if (!items.every(validItem)) {
-    return null;
-  }
-  if (!skipped.every((entry) => entry && typeof entry.sku === "string" && isReason(entry.reason))) {
-    return null;
-  }
-  return { items, skipped };
-}
+export const parseReorderResolution = flow(decodeReorderResolution, Option.getOrNull);
 
 /**
  * Adds the resolved order lines to `cart` the way the cart provider's `reorder` action does (merging matching
  * variants, never reducing existing quantities, limited by stock and order quantities) and words the outcome.
  */
-export function prepareReorder(cart: CartState, resolution: ReorderResolution, cs: Dictionary) {
+export const prepareReorder = (cart: CartState, resolution: ReorderResolution, cs: Dictionary) => {
   const { addedLines, notices } = addCartItems(cart, resolution.items);
   return {
     items: resolution.items,
@@ -62,4 +69,4 @@ export function prepareReorder(cart: CartState, resolution: ReorderResolution, c
       ],
     } satisfies ReorderResult,
   };
-}
+};
