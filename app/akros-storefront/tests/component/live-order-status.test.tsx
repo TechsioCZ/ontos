@@ -11,26 +11,26 @@ describe("LiveOrderStatus", () => {
   it("shows the current owner status label from the BFF", async () => {
     const network = await serveHttp(() =>
       Response.json({
+        final: false,
         statusLabel: "Zpracovává se",
         updatedAt: "2026-10-20T21:40:00.000Z",
-        final: false,
       }),
     );
     try {
       browserAt(network.origin);
-      render(<LiveOrderStatus orderId={orderId} clientRequestId={clientRequestId} />);
+      render(<LiveOrderStatus clientRequestId={clientRequestId} orderId={orderId} />);
       expect(screen.getByText("Načítám aktuální stav objednávky…")).toBeDefined();
       await waitFor(() => expect(screen.getByText("Zpracovává se")).toBeDefined());
-      expect(screen.getByText(/Aktuální stav v OntOS:/)).toBeDefined();
+      expect(screen.getByText(/Aktuální stav v OntOS:/u)).toBeDefined();
       await network.idle();
-      const request = network.requests[0];
+      const [request] = network.requests;
       expect(request).toBeDefined();
-      if (!request) {
+      if (request === undefined) {
         throw new Error("The rendered status did not send an HTTP request");
       }
       expect(new URL(request.url).pathname).toBe("/api/ontos/order-status");
       expect(request.method).toBe("POST");
-      expect(await request.json()).toEqual({ orderId, clientRequestId });
+      expect(await request.json()).toEqual({ clientRequestId, orderId });
     } finally {
       cleanup();
       await network.idle();
@@ -42,14 +42,14 @@ describe("LiveOrderStatus", () => {
     const network = await serveHttp(() => Response.json({}, { status }));
     try {
       browserAt(network.origin);
-      render(<LiveOrderStatus orderId={orderId} clientRequestId={clientRequestId} />);
+      render(<LiveOrderStatus clientRequestId={clientRequestId} orderId={orderId} />);
       await waitFor(() =>
         expect(screen.getByText("Stav objednávky zatím není k dispozici.")).toBeDefined(),
       );
       cleanup();
       await network.idle();
       status = 503;
-      render(<LiveOrderStatus orderId={orderId} clientRequestId={clientRequestId} />);
+      render(<LiveOrderStatus clientRequestId={clientRequestId} orderId={orderId} />);
       await waitFor(() =>
         expect(
           screen.getByText("Aktuální stav objednávky se nepodařilo načíst. Zkusíme to znovu."),

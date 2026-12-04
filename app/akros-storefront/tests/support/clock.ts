@@ -2,27 +2,32 @@ import { setImmediate } from "node:timers/promises";
 import { vi } from "vitest";
 
 /** Advance retry delays, but yield to real HTTP between attempts. */
-export async function withRetryClock<T>(action: () => Promise<T>): Promise<T> {
+export const withRetryClock = async <T>(action: () => Promise<T>): Promise<T> => {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   try {
     let settled = false;
-    const pending = action();
-    void pending.then(
-      () => {
+    const run = async () => {
+      try {
+        return await action();
+      } finally {
         settled = true;
-      },
-      () => {
-        settled = true;
-      },
-    );
-    while (!settled) {
+      }
+    };
+    const advance = async (): Promise<void> => {
       await setImmediate();
-      if (!settled && vi.getTimerCount() > 0) {
+      if (settled) {
+        return;
+      }
+      if (vi.getTimerCount() > 0) {
         await vi.advanceTimersToNextTimerAsync();
       }
-    }
+      await advance();
+    };
+    const pending = run();
+    // Observe rejections immediately, but finish advancing before restoring real timers.
+    await Promise.all([Promise.allSettled([pending]), advance()]);
     return await pending;
   } finally {
     vi.useRealTimers();
   }
-}
+};

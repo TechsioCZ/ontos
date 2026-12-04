@@ -3,22 +3,26 @@ import { useEffect, useState } from "react";
 import { expect, it } from "vitest";
 import { browserAt, serveHttp } from "../support/http";
 
-function ClientOperation() {
+const readNextPhase = (phase: string) => fetch(`/${phase}`).then((response) => response.json());
+
+const ClientOperation = ({
+  advance,
+}: {
+  advance: (phase: string) => Promise<{ next: string }>;
+}) => {
   const [phase, setPhase] = useState("initial");
   useEffect(() => {
     if (phase === "complete") {
       return;
     }
-    void fetch(`/${phase}`)
-      .then((response) => response.json())
-      .then((body: { next: string }) => setPhase(body.next));
-  }, [phase]);
+    void advance(phase).then((body) => setPhase(body.next));
+  }, [advance, phase]);
   return <output>{phase}</output>;
-}
+};
 
 it("settles pre-connection fetches, body consumption and React follow-ups without waiting for UI timers", async () => {
   const first = Promise.withResolvers<Response>();
-  const arrived = Promise.withResolvers<void>();
+  const arrived: PromiseWithResolvers<void> = Promise.withResolvers();
   const network = await serveHttp((request) => {
     if (new URL(request.url).pathname === "/initial") {
       arrived.resolve();
@@ -29,7 +33,7 @@ it("settles pre-connection fetches, body consumption and React follow-ups withou
   browserAt(network.origin);
   const uiTimer = window.setInterval(() => {}, 60_000);
   try {
-    render(<ClientOperation />);
+    render(<ClientOperation advance={readNextPhase} />);
     // Start settlement before any request has reached the server.
     const settled = network.idle();
     await arrived.promise;

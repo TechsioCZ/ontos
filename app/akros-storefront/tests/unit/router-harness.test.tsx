@@ -4,25 +4,29 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { getCurrentAppRouterState } from "next/dist/client/components/app-router-instance";
 import { NextRouter, flightResponse } from "../support/router";
 import { browserAt, serveHttp } from "../support/http";
+import { isFunction } from "effect/Predicate";
+import { get } from "effect/Struct";
 
-function ReadRoute() {
+const ReadRoute = () => {
   const router = useRouter();
   return (
     <>
       <output>
-        {usePathname()}|{useSearchParams().get("q")}|{typeof router.push}
+        {usePathname()}|{useSearchParams().get("q")}|
+        {isFunction(get(router, "push")) ? "function" : "not a function"}
       </output>
       <button
         onClick={() => {
           router.push("/destination");
           router.refresh();
         }}
+        type="button"
       >
         Navigate
       </button>
     </>
   );
-}
+};
 afterEach(cleanup);
 it("hydrates the real Next navigation contexts", async () => {
   browserAt("http://localhost:3000/catalog?q=bolt");
@@ -37,12 +41,12 @@ it("hydrates the real Next navigation contexts", async () => {
 });
 it("sends a real Next navigation and exactly one refresh over HTTP", async () => {
   const reply = await flightResponse("arrived");
-  const refreshArrived = Promise.withResolvers<void>();
+  const refreshArrived = Promise.withResolvers<null>();
   const network = await serveHttp((request) => {
     if (
       decodeURIComponent(request.headers.get("next-router-state-tree") ?? "").includes("refetch")
     ) {
-      refreshArrived.resolve();
+      refreshArrived.resolve(null);
     }
     return reply.clone();
   });

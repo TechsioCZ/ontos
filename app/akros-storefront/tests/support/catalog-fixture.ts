@@ -2,32 +2,35 @@
 import { createCatalog } from "@/ontos/catalog-model";
 import rawCatalog from "@/catalog-import/generated/catalog.generated.json";
 import rawCategories from "@/catalog-import/generated/categories.generated.json";
+import { isStoreCurrency } from "@/lib/format";
 import type { CatalogCategory, CatalogProduct } from "@/ontos/catalog-types";
 
-type SeedProduct = Omit<CatalogProduct, "variantSummary">;
+type SeedProduct = (typeof rawCatalog.products)[number];
 
 /** The owner's `variantSummary` for a seed product (active, priced variants). */
 const withVariantSummary = (product: SeedProduct): CatalogProduct => {
+  const { currency } = product;
+  if (!isStoreCurrency(currency)) {
+    throw new Error(`Unsupported seed product currency: ${currency}`);
+  }
   const priced = product.detail.variants.filter((variant) => variant.priceMinor > 0);
   return {
     ...product,
+    currency,
     variantSummary: {
       count: priced.length,
-      minGrossPriceMinor: priced.length
-        ? Math.min(...priced.map((variant) => variant.priceMinor))
-        : null,
+      minGrossPriceMinor:
+        priced.length > 0 ? Math.min(...priced.map((variant) => variant.priceMinor)) : null,
       stockOnHand: priced.reduce((sum, variant) => sum + variant.stockCount, 0),
-      units: [...new Set(priced.map((variant) => variant.unit))].sort(),
+      units: [...new Set(priced.map((variant) => variant.unit))].toSorted(),
     },
   };
 };
 
-export const fixtureProducts = (rawCatalog.products as unknown as SeedProduct[]).map(
-  withVariantSummary,
-);
-export const fixtureCategories = rawCategories.categories as CatalogCategory[];
+export const fixtureProducts = rawCatalog.products.map(withVariantSummary);
+export const fixtureCategories: CatalogCategory[] = rawCategories.categories;
 export const fixtureCatalog = createCatalog(
-  { products: fixtureProducts, homepageFeaturedProductIds: rawCatalog.homepageFeaturedProductIds },
+  { homepageFeaturedProductIds: rawCatalog.homepageFeaturedProductIds, products: fixtureProducts },
   { categories: fixtureCategories },
 );
 
@@ -39,9 +42,9 @@ export const fixtureCategoryProducts = (slug: string): CatalogProduct[] => {
   }
   const ids = new Set([root.id]);
   for (let size = 0; size !== ids.size;) {
-    size = ids.size;
+    ({ size } = ids);
     for (const category of fixtureCategories) {
-      if (category.parentId && ids.has(category.parentId)) {
+      if (category.parentId !== null && category.parentId !== "" && ids.has(category.parentId)) {
         ids.add(category.id);
       }
     }
