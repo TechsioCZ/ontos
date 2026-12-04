@@ -1,0 +1,953 @@
+import { Result } from 'effect';
+
+import { CoreSearchProjectionInvalid } from '../projection.ts';
+import {
+  compareCoreSearchDecimal,
+  compareCoreSearchText,
+  CORE_SEARCH_TIER_MECHANISMS,
+  coreSearchStructuredCursorAfter,
+} from './contracts.ts';
+import type {
+  CoreSearchStructuredCodeMatch,
+  CoreSearchStructuredCount,
+  CoreSearchStructuredCountBucket,
+  CoreSearchStructuredCursorKeyInput,
+  CoreSearchStructuredHit,
+  CoreSearchStructuredMetricMembers,
+  CoreSearchStructuredPage,
+  CoreSearchStructuredPageBasis,
+  CoreSearchStructuredPageRequest,
+  CoreSearchStructuredSlotEvidence,
+  CoreSearchTierMechanism,
+} from './contracts.ts';
+import {
+  STRUCTURED_KEY_SEPARATOR,
+  STRUCTURED_MAX_ADJUSTMENT,
+  STRUCTURED_TIER_SCORE_STEP,
+  STRUCTURED_UNPINNED_ORDER,
+} from './model.ts';
+import type {
+  CompiledStructuredQuery,
+  LeafFormula,
+  LexemePosition,
+  LexemeVector,
+  ResolvedBound,
+  ResolvedCountRequest,
+  ResolvedFilter,
+  ResolvedOrder,
+  ResolvedRankAdjustment,
+  StructuredCompiledEdge,
+  StructuredIndexCode,
+  StructuredIndexDocument,
+  StructuredIndexMember,
+  StructuredRoleSpan,
+  StructuredScopeSnapshot,
+  WeightClass,
+} from './model.ts';
+import { evaluateTsQuery } from './tsquery.ts';
+
+/*
+ * The executable specification of a structured page read. The SQL path must return exactly what
+ * this module returns for the same snapshot and the same compiled query.
+ *
+ * A path is one member of a document (the virtual member when it has none). A path is live when
+ * it satisfies the text or code condition (every path in browse). A live path that passes every
+ * terms and range filter is a matched path. A document is a hit when it has a matched path and its
+ * product metrics satisfy every metric-range filter.
+ *
+ * Every prospective count is defined by one rule: replace the count's own filter by a hypothetical
+ * one and evaluate the real membership rule again, metrics included. The extremes of a range count
+ * lift the own filter instead: they are the values on the selected paths of that wider result.
+ */
+
+type RangeFilter = Extract<ResolvedFilter, { readonly kind: 'range' }>;
+type MetricFilter = Extract<ResolvedFilter, { readonly kind: 'metric-range' }>;
+type TermsCount = Extract<ResolvedCountRequest, { readonly kind: 'terms' }>;
+type RangeCount = Extract<ResolvedCountRequest, { readonly kind: 'range' }>;
+type MetricCount = Extract<ResolvedCountRequest, { readonly kind: 'metric-range' }>;
+type RangeCountResult = Extract<CoreSearchStructuredCount, { readonly kind: 'range' }>;
+type MetricCountResult = Extract<CoreSearchStructuredCount, { readonly kind: 'metric-range' }>;
+type RelevanceOrder = Extract<ResolvedOrder, { readonly kind: 'relevance' }>;
+type Bounds = Pick<RangeFilter, 'max' | 'min'>;
+type MutableBounds = { -readonly [Key in keyof Bounds]: Bounds[Key] };
+type MutableBucket = { -readonly [Key in keyof CoreSearchStructuredCountBucket]: CoreSearchStructuredCountBucket[Key] };
+type MutableRangeCount = { -readonly [Key in keyof RangeCountResult]: RangeCountResult[Key] };
+type MutableMetricCount = { -readonly [Key in keyof MetricCountResult]: MetricCountResult[Key] };
+type MutableHit = { -readonly [Key in keyof CoreSearchStructuredHit]: CoreSearchStructuredHit[Key] };
+type MutablePage = { -readonly [Key in keyof CoreSearchStructuredPage]: CoreSearchStructuredPage[Key] };
+type KeyComparison = (left: CoreSearchStructuredCursorKeyInput, right: CoreSearchStructuredCursorKeyInput) => number;
+
+const TERMS = 'terms';
+const TERM = 'term';
+const RANGE = 'range';
+const METRIC_RANGE = 'metric-range';
+const RELEVANCE = 'relevance';
+const METRIC = 'metric';
+const ALL_MEMBERS: CoreSearchStructuredMetricMembers = 'all';
+const CURRENT = 'current';
+const HISTORICAL = 'historical';
+const BROAD = 'broad';
+const DESC = 'desc';
+const PIN = 'pin';
+const BOOST = 'boost';
+const SYNONYM = 'synonym';
+const EXACT_TITLE: CoreSearchTierMechanism = 'exact_title';
+const HISTORICAL_CODE: CoreSearchTierMechanism = 'historical_code';
+const KIND_LEAF = 'leaf';
+const KIND_AND = 'and';
+const KIND_TRUE = 'true';
+const ITEMS_KEY = 'items';
+const LAST_TIER_POSITION = CORE_SEARCH_TIER_MECHANISMS.length - 1;
+const SCORED_CLASSES: readonly WeightClass[] = ['A', 'B', 'C'];
+const UNSCORED_CLASS: WeightClass = 'D';
+const CONTINUATION_REASON = 'Core Search continuation belongs to a changed projection generation or request';
+
+interface PathState {
+  /** A probed current code of this path (of the whole entry under broad compatibility). */
+  readonly currentCode: boolean;
+  readonly historicalCode: boolean;
+  /** Leaf i holds on the document text or on this member's text. */
+  readonly leafBits: readonly boolean[];
+  readonly live: boolean;
+  readonly member: StructuredIndexMember;
+  /** Per filter index; a metric-range filter never fails a path. */
+  readonly passes: readonly boolean[];
+  /** Best lexical level of this path; null = no text match. */
+  readonly textLevel: number | null;
+  /** Own and inherited term value keys. */
+  readonly values: ReadonlySet<string>;
+}
+interface EntryState {
+  /** The probed codes of the document. */
+  readonly codes: readonly StructuredIndexCode[];
+  readonly document: StructuredIndexDocument;
+  readonly paths: readonly PathState[];
+}
+interface ResultEntry {
+  readonly entry: EntryState;
+  readonly matched: readonly PathState[];
+}
+interface RankedEntry extends ResultEntry {
+  readonly key: CoreSearchStructuredCursorKeyInput;
+  readonly protectedTier: boolean;
+  readonly textLevel: number | null;
+  readonly tier: CoreSearchTierMechanism | undefined;
+}
+/** What a page read takes from the request itself; everything else is in the compiled query. */
+export type StructuredPageWindow = Pick<CoreSearchStructuredPageRequest, 'after' | 'include' | 'pageSize'>;
+interface MetricUse {
+  readonly members: CoreSearchStructuredMetricMembers;
+  readonly metricIndex: number;
+}
+interface Extremes {
+  readonly max?: string;
+  readonly min?: string;
+}
+
+const evaluateFormula = (formula: LeafFormula, bits: readonly boolean[]): boolean => {
+  if (formula.kind === KIND_LEAF) {
+    return bits[formula.index] ?? false;
+  }
+  if (!(ITEMS_KEY in formula)) {
+    return formula.kind === KIND_TRUE;
+  }
+  return formula.kind === KIND_AND
+    ? formula.items.every((item) => evaluateFormula(item, bits))
+    : formula.items.some((item) => evaluateFormula(item, bits));
+};
+
+const aboveMinimum = (value: string, bound: ResolvedBound | undefined): boolean => {
+  if (bound === undefined) {
+    return true;
+  }
+  const order = compareCoreSearchDecimal(value, bound.value);
+  return order > 0 || (order === 0 && bound.inclusive);
+};
+const belowMaximum = (value: string, bound: ResolvedBound | undefined): boolean => {
+  if (bound === undefined) {
+    return true;
+  }
+  const order = compareCoreSearchDecimal(value, bound.value);
+  return order < 0 || (order === 0 && bound.inclusive);
+};
+const withinBounds = (value: string, bounds: Bounds): boolean =>
+  aboveMinimum(value, bounds.min) && belowMaximum(value, bounds.max);
+
+/** Same facet and same unit only: a value is never converted between units. */
+const memberHasNumber = (member: StructuredIndexMember, facetUnit: string, bounds: Bounds): boolean =>
+  member.numbers.some((number) => number.facetUnit === facetUnit && withinBounds(number.value, bounds));
+
+const memberPasses = (member: StructuredIndexMember, values: ReadonlySet<string>, filter: ResolvedFilter): boolean => {
+  if (filter.kind === TERMS) {
+    return filter.valueKeys.some((valueKey) => values.has(valueKey));
+  }
+  return filter.kind === RANGE ? memberHasNumber(member, filter.facetUnit, filter) : true;
+};
+
+const isBrowse = (compiled: CompiledStructuredQuery): boolean =>
+  compiled.queryKey === null && compiled.codes === undefined;
+
+const pathStates = (document: StructuredIndexDocument, compiled: CompiledStructuredQuery): EntryState => {
+  const probes = new Set(compiled.codes?.probes);
+  const codes = document.codes.filter((code) => probes.has(code.value));
+  const broad = compiled.codes?.compatibility === BROAD;
+  const documentBits = compiled.leaves.map((leaf) => evaluateTsQuery(leaf, document.full));
+  const browse = isBrowse(compiled);
+  const paths = document.members.map((member): PathState => {
+    const { lexemes } = member;
+    const leafBits = compiled.leaves.map(
+      (leaf, index) => documentBits[index] === true || (lexemes !== null && evaluateTsQuery(leaf, lexemes)),
+    );
+    const level = compiled.tierFormulas.findIndex(({ formula }) => evaluateFormula(formula, leafBits));
+    const textLevel = level === -1 ? null : level;
+    const own = codes.filter((code) => broad || code.ordinal === null || code.ordinal === member.ordinal);
+    const currentCode = own.some((code) => code.state === CURRENT);
+    const historicalCode = own.some((code) => code.state === HISTORICAL);
+    const values = new Set(member.valueKeys);
+    return {
+      currentCode,
+      historicalCode,
+      leafBits,
+      live: browse || textLevel !== null || currentCode || historicalCode,
+      member,
+      passes: compiled.filters.map((filter) => memberPasses(member, values, filter)),
+      textLevel,
+      values,
+    };
+  });
+  return { codes, document, paths };
+};
+
+/** Minimum over the members; unknown (null) when the set is empty or any member is unknown. */
+const minimumMetric = (members: readonly StructuredIndexMember[], metricIndex: number): string | null => {
+  let minimum: string | null = null;
+  for (const member of members) {
+    const value = member.metrics[metricIndex] ?? null;
+    if (value === null) {
+      return null;
+    }
+    minimum = minimum === null || compareCoreSearchDecimal(value, minimum) < 0 ? value : minimum;
+  }
+  return minimum;
+};
+
+/** `all`: every member of the document; `matching`: the members of the selected paths. */
+const productMetric = (entry: EntryState, selected: readonly PathState[], use: MetricUse): string | null =>
+  minimumMetric(
+    use.members === ALL_MEMBERS ? entry.document.members : selected.map(({ member }) => member),
+    use.metricIndex,
+  );
+
+const passesExcept = (path: PathState, ignored: number | null): boolean =>
+  path.passes.every((pass, index) => pass || index === ignored);
+const passesAll = (path: PathState): boolean => passesExcept(path, null);
+
+/**
+ * The membership rule. `accept` selects the live paths of a (real or hypothetical) filter set;
+ * the entry is a member when a path is selected and every metric-range filter other than
+ * `ignoredFilter` holds for the product metric recomputed over that selection. Returns the
+ * selected paths, or undefined when the entry is not a member.
+ */
+const select = (
+  entry: EntryState,
+  filters: readonly ResolvedFilter[],
+  accept: (path: PathState) => boolean,
+  ignoredFilter: number | null,
+): readonly PathState[] | undefined => {
+  const selected = entry.paths.filter((path) => path.live && accept(path));
+  if (selected.length === 0) {
+    return undefined;
+  }
+  const metricsHold = filters.every((filter, index) => {
+    if (filter.kind !== METRIC_RANGE || index === ignoredFilter) {
+      return true;
+    }
+    const value = productMetric(entry, selected, filter);
+    return value !== null && withinBounds(value, filter);
+  });
+  return metricsHold ? selected : undefined;
+};
+
+const facetPrefix = (facet: string): string => `${facet}${STRUCTURED_KEY_SEPARATOR}`;
+
+const increment = (counts: Map<string, number>, key: string): void => {
+  counts.set(key, (counts.get(key) ?? 0) + 1);
+};
+
+/** Running minimum of one metric over a set of members: unknown once any member is unknown. */
+interface MetricFold {
+  readonly known: boolean;
+  readonly min: string | null;
+}
+type MetricFolds = readonly MetricFold[];
+const EMPTY_FOLD: MetricFold = { known: true, min: null };
+
+const lesserDecimal = (left: string | null, right: string | null): string | null => {
+  if (left === null || right === null) {
+    return left ?? right;
+  }
+  return compareCoreSearchDecimal(right, left) < 0 ? right : left;
+};
+
+/** The folds of a member set after one more member with these metric values joins it. */
+const foldMetrics = (folds: MetricFolds, values: readonly (string | null)[]): MetricFolds =>
+  folds.map((fold, index) => {
+    const value = values[index] ?? null;
+    return { known: fold.known && value !== null, min: lesserDecimal(fold.min, value) };
+  });
+
+/** Whether every matching-scope metric filter holds on the union of two folded member sets. */
+const foldsHold = (uses: readonly MetricFilter[], left: MetricFolds, right: MetricFolds): boolean =>
+  uses.every((use, index) => {
+    const first = left[index] ?? EMPTY_FOLD;
+    const second = right[index] ?? EMPTY_FOLD;
+    const min = lesserDecimal(first.min, second.min);
+    return first.known && second.known && min !== null && withinBounds(min, use);
+  });
+
+/** The metric filters over all members: their product metric does not depend on the selection. */
+const allScopeMetricsHold = (entry: EntryState, filters: readonly ResolvedFilter[]): boolean =>
+  filters.every((filter) => {
+    if (filter.kind !== METRIC_RANGE || filter.members !== ALL_MEMBERS) {
+      return true;
+    }
+    const value = minimumMetric(entry.document.members, filter.metricIndex);
+    return value !== null && withinBounds(value, filter);
+  });
+
+interface TermsPlan {
+  /** Entries in the real result that carry the value on a path passing every other filter. */
+  readonly carriedByMembers: Map<string, number>;
+  readonly filterIndex: number | null;
+  /** Entries that are members once the value joins the selection of the facet. */
+  readonly hypothetical: Map<string, number>;
+  readonly prefix: string;
+  /** Values seen on a live path passing every other filter, in snapshot order. */
+  readonly present: Set<string>;
+  readonly request: TermsCount;
+  /** The listed value keys; undefined = every value of the facet. */
+  readonly wanted: ReadonlySet<string> | undefined;
+}
+interface TermsPlans {
+  readonly all: readonly TermsPlan[];
+  readonly empty: MetricFolds;
+  /** The plans a value key counts for, resolved once per distinct key of the snapshot. */
+  readonly of: (valueKey: string) => readonly TermsPlan[];
+  /** The metric filters over matching members, whose metric each hypothetical selection recomputes. */
+  readonly uses: readonly MetricFilter[];
+}
+type PlanFolds = Map<TermsPlan, Map<string, MetricFolds>>;
+interface EntryFolds {
+  /** Over the paths of the real selection; undefined when it is empty. */
+  readonly real: MetricFolds | undefined;
+  /** Per plan and value: over the live paths that carry it and pass every filter but the plan's own. */
+  readonly values: PlanFolds;
+}
+
+/** The only filter a path fails; null when it fails none, undefined when it fails several. */
+const failedFilter = (path: PathState): number | null | undefined => {
+  let failed: number | null = null;
+  for (const [index, pass] of path.passes.entries()) {
+    if (!pass) {
+      if (failed !== null) {
+        return undefined;
+      }
+      failed = index;
+    }
+  }
+  return failed;
+};
+
+const termsPlans = (compiled: CompiledStructuredQuery, requests: readonly TermsCount[]): TermsPlans => {
+  const uses = compiled.filters.filter(
+    (filter): filter is MetricFilter => filter.kind === METRIC_RANGE && filter.members !== ALL_MEMBERS,
+  );
+  const plans = requests.map((request): TermsPlan => ({
+    carriedByMembers: new Map(),
+    filterIndex: request.filterIndex,
+    hypothetical: new Map(),
+    prefix: facetPrefix(request.facet),
+    present: new Set(),
+    request,
+    wanted: request.valueKeys === undefined ? undefined : new Set(request.valueKeys),
+  }));
+  const resolved = new Map<string, readonly TermsPlan[]>();
+  const of = (valueKey: string): readonly TermsPlan[] => {
+    const known = resolved.get(valueKey);
+    if (known !== undefined) {
+      return known;
+    }
+    const applicable = plans.filter(
+      ({ prefix, wanted }) => valueKey.startsWith(prefix) && (wanted?.has(valueKey) ?? true),
+    );
+    resolved.set(valueKey, applicable);
+    return applicable;
+  };
+  return { all: plans, empty: uses.map(() => EMPTY_FOLD), of, uses };
+};
+
+/** Joins one path to the folds of a value, for every plan the path is selectable under. */
+const foldValue = (
+  plans: TermsPlans,
+  values: PlanFolds,
+  valueKey: string,
+  failed: number | null,
+  metrics: readonly (string | null)[],
+): void => {
+  for (const plan of plans.of(valueKey)) {
+    if (failed === null || failed === plan.filterIndex) {
+      const folds = values.get(plan) ?? new Map<string, MetricFolds>();
+      folds.set(valueKey, foldMetrics(folds.get(valueKey) ?? plans.empty, metrics));
+      values.set(plan, folds);
+    }
+  }
+};
+
+/**
+ * The one traversal of the paths of an entry for every terms count: the filter failure of a path
+ * is found once and its value keys are dispatched to the counts they belong to.
+ */
+const foldEntry = (entry: EntryState, plans: TermsPlans): EntryFolds => {
+  let real: MetricFolds | undefined;
+  const values: PlanFolds = new Map();
+  for (const path of entry.paths) {
+    const failed = path.live ? failedFilter(path) : undefined;
+    if (failed !== undefined) {
+      const metrics = plans.uses.map(({ metricIndex }) => path.member.metrics[metricIndex] ?? null);
+      if (failed === null) {
+        real = foldMetrics(real ?? plans.empty, metrics);
+      }
+      for (const valueKey of path.member.valueKeys) {
+        foldValue(plans, values, valueKey, failed, metrics);
+      }
+    }
+  }
+  return { real, values };
+};
+
+/** `members` = the size of the real result, which an entry not carrying the value keeps under an own filter. */
+const termsResult = (plan: TermsPlan, members: number): CoreSearchStructuredCount => {
+  const { facet, limit, valueKeys: listed } = plan.request;
+  const kept = plan.filterIndex === null ? 0 : members;
+  const countOfValue = (valueKey: string) => ({
+    count: (plan.hypothetical.get(valueKey) ?? 0) + kept - (plan.carriedByMembers.get(valueKey) ?? 0),
+    value: valueKey.slice(plan.prefix.length),
+  });
+  const values =
+    listed === undefined
+      ? Array.from(plan.present, countOfValue)
+          .filter(({ count }) => count > 0)
+          .toSorted((left, right) => right.count - left.count || compareCoreSearchText(left.value, right.value))
+      : listed.map(countOfValue);
+  return { facet, kind: TERMS, values: values.slice(0, limit) };
+};
+
+/**
+ * Count of value v = size of the real result with v added to the selection of its facet. Every
+ * path is visited once for all requested facets together. Where an entry carries v on a live path
+ * passing every other filter, it is evaluated under that hypothetical selection (the real selection
+ * joined by those paths), its matching-scope metrics recomputed from the folded minima. Where it
+ * does not carry v there it keeps its real membership, which only an own filter can give it.
+ * Unlisted values are the ones present on such paths anywhere in the snapshot and surface only
+ * with a positive count; listed values keep the request order and may count zero. `limit` caps
+ * both. The counts are keyed by their request.
+ */
+const termsCounts = (
+  entries: readonly EntryState[],
+  compiled: CompiledStructuredQuery,
+  requests: readonly TermsCount[],
+): ReadonlyMap<ResolvedCountRequest, CoreSearchStructuredCount> => {
+  const plans = termsPlans(compiled, requests);
+  const { empty, uses } = plans;
+  let members = 0;
+  for (const entry of requests.length === 0 ? [] : entries) {
+    const { real, values } = foldEntry(entry, plans);
+    const fixed = allScopeMetricsHold(entry, compiled.filters);
+    const member = fixed && real !== undefined && foldsHold(uses, real, empty);
+    members += member ? 1 : 0;
+    for (const [plan, folded] of values) {
+      const owned = plan.filterIndex !== null;
+      // Without an own filter the hypothetical selection is the carrying paths alone.
+      const base = owned && real !== undefined ? real : empty;
+      for (const [valueKey, folds] of folded) {
+        plan.present.add(valueKey);
+        if (owned && member) {
+          increment(plan.carriedByMembers, valueKey);
+        }
+        if (fixed && foldsHold(uses, folds, base)) {
+          increment(plan.hypothetical, valueKey);
+        }
+      }
+    }
+  }
+  return new Map(plans.all.map((plan) => [plan.request, termsResult(plan, members)]));
+};
+
+/** Bucket i covers [b(i-1), b(i)); the first is unbounded below and the last unbounded above. */
+const bucketBounds = (boundaries: readonly string[]): readonly Bounds[] =>
+  Array.from({ length: boundaries.length + 1 }, (_, index) => {
+    const bounds: MutableBounds = {};
+    const from = boundaries[index - 1];
+    const to = boundaries[index];
+    if (to !== undefined) {
+      bounds.max = { inclusive: false, value: to };
+    }
+    if (from !== undefined) {
+      bounds.min = { inclusive: true, value: from };
+    }
+    return bounds;
+  });
+
+const bucketOf = (bounds: Bounds, count: number): CoreSearchStructuredCountBucket => {
+  const bucket: MutableBucket = { count };
+  if (bounds.min !== undefined) {
+    bucket.from = bounds.min.value;
+  }
+  if (bounds.max !== undefined) {
+    bucket.to = bounds.max.value;
+  }
+  return bucket;
+};
+
+const extremes = (values: readonly string[]): Extremes => {
+  const [first] = values;
+  if (first === undefined) {
+    return {};
+  }
+  let max = first;
+  let min = first;
+  for (const value of values) {
+    max = compareCoreSearchDecimal(value, max) > 0 ? value : max;
+    min = compareCoreSearchDecimal(value, min) < 0 ? value : min;
+  }
+  return { max, min };
+};
+
+/**
+ * Extremes: the own range filter is lifted, the remaining filters and the metrics are evaluated
+ * once per entry, and the values of the (facet, unit) are read from the selected paths of every
+ * entry that stays a member. Buckets are prospective counts: the own range filter is replaced by
+ * the bucket, so the metrics are recomputed over the paths that have a value in the bucket.
+ */
+const rangeCount = (
+  entries: readonly EntryState[],
+  compiled: CompiledStructuredQuery,
+  request: RangeCount,
+): CoreSearchStructuredCount => {
+  const { buckets, facet, facetUnit, filterIndex, unit } = request;
+  const lifted = (path: PathState): boolean => passesExcept(path, filterIndex);
+  /** Whether the entry is in the result once the own range filter is replaced by `bounds`. */
+  const memberOf = (entry: EntryState, bounds: Bounds): boolean =>
+    select(entry, compiled.filters, (path) => lifted(path) && memberHasNumber(path.member, facetUnit, bounds), null) !==
+    undefined;
+  const selectable = entries.flatMap((entry) =>
+    (select(entry, compiled.filters, lifted, null) ?? []).flatMap(({ member }) =>
+      member.numbers.flatMap((number) => (number.facetUnit === facetUnit ? [number.value] : [])),
+    ),
+  );
+  const count: MutableRangeCount = { facet, kind: RANGE, ...extremes(selectable), unit };
+  if (buckets !== undefined) {
+    count.buckets = bucketBounds(buckets).map((bounds) =>
+      bucketOf(bounds, entries.filter((entry) => memberOf(entry, bounds)).length),
+    );
+  }
+  return count;
+};
+
+const metricCount = (
+  entries: readonly EntryState[],
+  compiled: CompiledStructuredQuery,
+  request: MetricCount,
+): CoreSearchStructuredCount => {
+  const { buckets, filterIndex, metric } = request;
+  // The product metric of every entry that is a member once the metric's own filter is lifted.
+  const values = entries.flatMap((entry) => {
+    const selected = select(entry, compiled.filters, passesAll, filterIndex);
+    const value = selected === undefined ? null : productMetric(entry, selected, request);
+    return value === null ? [] : [value];
+  });
+  const count: MutableMetricCount = { kind: METRIC_RANGE, ...extremes(values), metric };
+  if (buckets !== undefined) {
+    count.buckets = bucketBounds(buckets).map((bounds) =>
+      bucketOf(bounds, values.filter((value) => withinBounds(value, bounds)).length),
+    );
+  }
+  return count;
+};
+
+/** The counts in request order; the terms counts share one traversal of the paths. */
+const countsOf = (
+  entries: readonly EntryState[],
+  compiled: CompiledStructuredQuery,
+): readonly CoreSearchStructuredCount[] => {
+  const terms = termsCounts(
+    entries,
+    compiled,
+    compiled.counts.flatMap((request) => (request.kind === TERMS ? [request] : [])),
+  );
+  return compiled.counts.flatMap((request): readonly CoreSearchStructuredCount[] => {
+    if (request.kind === TERMS) {
+      const count = terms.get(request);
+      return count === undefined ? [] : [count];
+    }
+    return [request.kind === RANGE ? rangeCount(entries, compiled, request) : metricCount(entries, compiled, request)];
+  });
+};
+
+/** A term selector needs the value on a matched path; adjustments never look at unmatched members. */
+const adjustmentApplies = (adjustment: ResolvedRankAdjustment, result: ResultEntry): boolean => {
+  const { resourceId } = result.entry.document;
+  if (adjustment.kind === PIN) {
+    return adjustment.resourceId === resourceId;
+  }
+  const { selector } = adjustment;
+  return selector.kind === TERM
+    ? result.matched.some(({ values }) => values.has(selector.valueKey))
+    : selector.resourceIds.includes(resourceId);
+};
+
+const rankAdjustment = (order: RelevanceOrder, result: ResultEntry): number => {
+  let sum = 0;
+  for (const adjustment of order.adjustments) {
+    if (adjustment.kind !== PIN && adjustmentApplies(adjustment, result)) {
+      sum += adjustment.kind === BOOST ? adjustment.amount : -adjustment.amount;
+    }
+  }
+  return Math.max(-STRUCTURED_MAX_ADJUSTMENT, Math.min(STRUCTURED_MAX_ADJUSTMENT, sum));
+};
+
+const pinOrder = (order: RelevanceOrder, result: ResultEntry): number => {
+  const pin = order.adjustments.find((adjustment) => adjustment.kind === PIN && adjustmentApplies(adjustment, result));
+  return pin?.kind === PIN ? pin.order : STRUCTURED_UNPINNED_ORDER;
+};
+
+/** Sum over the query slots of the weight of the best class whose score query holds on the short vector. */
+const fieldScore = (
+  order: RelevanceOrder,
+  compiled: CompiledStructuredQuery,
+  document: StructuredIndexDocument,
+  textLevel: number | null,
+): number => {
+  if (textLevel === null) {
+    return 0;
+  }
+  let total = 0;
+  for (const levels of compiled.scoreQueries) {
+    const queries = levels[textLevel] ?? [];
+    const matched = queries.findIndex((query) => evaluateTsQuery(query, document.short));
+    total += order.classWeights[SCORED_CLASSES[matched] ?? UNSCORED_CLASS];
+  }
+  return total;
+};
+
+const bestTextLevel = (matched: readonly PathState[]): number | null => {
+  let best: number | null = null;
+  for (const { textLevel } of matched) {
+    if (textLevel !== null && (best === null || textLevel < best)) {
+      best = textLevel;
+    }
+  }
+  return best;
+};
+
+/** Best of exact title, historical code and the lexical mechanism, in the order's priorities. */
+const bestTier = (
+  snapshot: StructuredScopeSnapshot,
+  compiled: CompiledStructuredQuery,
+  result: ResultEntry,
+  textLevel: number | null,
+): CoreSearchTierMechanism | undefined => {
+  const priorities = compiled.order.kind === RELEVANCE ? compiled.order.priorities : CORE_SEARCH_TIER_MECHANISMS;
+  const candidates = new Set<CoreSearchTierMechanism>();
+  if (
+    snapshot.profile.exactTitle &&
+    compiled.queryKey !== null &&
+    result.entry.document.titleKey === compiled.queryKey
+  ) {
+    candidates.add(EXACT_TITLE);
+  }
+  if (result.matched.some(({ historicalCode }) => historicalCode)) {
+    candidates.add(HISTORICAL_CODE);
+  }
+  const lexical = textLevel === null ? undefined : compiled.tierFormulas[textLevel]?.mechanism;
+  if (lexical !== undefined) {
+    candidates.add(lexical);
+  }
+  return priorities.find((mechanism) => candidates.has(mechanism));
+};
+
+const negatedScore = (score: number): string => String(score === 0 ? 0 : -score);
+
+const rank = (
+  snapshot: StructuredScopeSnapshot,
+  compiled: CompiledStructuredQuery,
+  result: ResultEntry,
+): RankedEntry => {
+  const { order } = compiled;
+  const { document } = result.entry;
+  const textLevel = bestTextLevel(result.matched);
+  const tier = isBrowse(compiled) ? undefined : bestTier(snapshot, compiled, result, textLevel);
+  const base = { ...result, textLevel, tier };
+  const tail = { k4: document.titleSort, k5: document.resourceId };
+  if (order.kind === RELEVANCE) {
+    const protectedTier = result.matched.some(({ currentCode }) => currentCode);
+    const score = fieldScore(order, compiled, document, textLevel);
+    const tierBase =
+      tier === undefined ? 0 : (LAST_TIER_POSITION - order.priorities.indexOf(tier)) * STRUCTURED_TIER_SCORE_STEP;
+    const ordinary = tierBase + score + rankAdjustment(order, result);
+    return {
+      ...base,
+      key: {
+        k1: protectedTier ? 0 : 1,
+        k2: protectedTier ? STRUCTURED_UNPINNED_ORDER : pinOrder(order, result),
+        k3: negatedScore(protectedTier ? score : ordinary),
+        ...tail,
+      },
+      protectedTier,
+    };
+  }
+  if (order.kind === METRIC) {
+    const value = productMetric(result.entry, result.matched, order);
+    return { ...base, key: { k1: value === null ? 1 : 0, k2: 0, k3: value ?? '', ...tail }, protectedTier: false };
+  }
+  return { ...base, key: { k1: 0, k2: 0, k3: document.titleKey, ...tail }, protectedTier: false };
+};
+
+const compareTail: KeyComparison = (left, right) =>
+  compareCoreSearchText(left.k4, right.k4) || compareCoreSearchText(left.k5, right.k5);
+
+const keyComparison = (order: ResolvedOrder): KeyComparison => {
+  if (order.kind === RELEVANCE) {
+    return (left, right) =>
+      left.k1 - right.k1 || left.k2 - right.k2 || Number(left.k3) - Number(right.k3) || compareTail(left, right);
+  }
+  const direction = order.direction === DESC ? -1 : 1;
+  if (order.kind === METRIC) {
+    // Unknown metrics (k1 = 1) stay last in both directions and order by title and resource only.
+    return (left, right) =>
+      left.k1 - right.k1 ||
+      (left.k1 === 0 ? direction * compareCoreSearchDecimal(left.k3, right.k3) : 0) ||
+      compareTail(left, right);
+  }
+  return (left, right) =>
+    direction * compareCoreSearchText(left.k3, right.k3) ||
+    direction * compareCoreSearchText(left.k4, right.k4) ||
+    compareCoreSearchText(left.k5, right.k5);
+};
+
+/** The vector restricted to the positions of one role; positionless lexemes belong to no role. */
+const withinSpan = (vector: LexemeVector, span: StructuredRoleSpan): LexemeVector => {
+  const restricted = new Map<string, readonly LexemePosition[]>();
+  for (const [lexeme, positions] of vector) {
+    const kept = positions.filter(({ position }) => position >= span.from && position <= span.to);
+    if (kept.length > 0) {
+      restricted.set(lexeme, kept);
+    }
+  }
+  return restricted;
+};
+
+const edgeLeafHolds = (edge: StructuredCompiledEdge, level: number, path: PathState): boolean => {
+  const leaf = edge.leaves[level] ?? null;
+  return leaf !== null && path.leafBits[leaf] === true;
+};
+
+const edgeEvidence = (
+  snapshot: StructuredScopeSnapshot,
+  compiled: CompiledStructuredQuery,
+  document: StructuredIndexDocument,
+  path: PathState,
+  edge: StructuredCompiledEdge,
+): CoreSearchStructuredSlotEvidence | undefined => {
+  const level = compiled.tierFormulas.findIndex((_, index) => edgeLeafHolds(edge, index, path));
+  const leafIndex = edge.leaves[level] ?? null;
+  const leaf = leafIndex === null ? undefined : compiled.leaves[leafIndex];
+  const mechanism = compiled.tierFormulas[level]?.mechanism;
+  if (leaf === undefined || mechanism === undefined) {
+    return undefined;
+  }
+  const { lexemes } = path.member;
+  const satisfied = new Set<string>();
+  for (const span of document.roleSpans) {
+    if (evaluateTsQuery(leaf, withinSpan(document.full, span))) {
+      satisfied.add(span.role);
+    }
+  }
+  for (const span of lexemes === null ? [] : path.member.roleSpans) {
+    if (lexemes !== null && evaluateTsQuery(leaf, withinSpan(lexemes, span))) {
+      satisfied.add(span.role);
+    }
+  }
+  const roles = snapshot.profile.roles.flatMap(({ key }) => (satisfied.has(key) ? [key] : []));
+  return edge.synonym === undefined ? { mechanism, roles } : { mechanism: SYNONYM, roles, synonym: edge.synonym };
+};
+
+/** Slot evidence on the lowest-ordinal matched path that reaches the hit's best lexical level. */
+const slotEvidence = (
+  snapshot: StructuredScopeSnapshot,
+  compiled: CompiledStructuredQuery,
+  ranked: RankedEntry,
+): readonly CoreSearchStructuredSlotEvidence[] | undefined => {
+  const level = ranked.textLevel;
+  const path = ranked.matched.find(({ textLevel }) => textLevel === level);
+  if (level === null || path === undefined) {
+    return undefined;
+  }
+  const slotCount = compiled.scoreQueries.length;
+  const usable = compiled.edges.filter((edge) => edge.end > edge.start && edgeLeafHolds(edge, level, path));
+  // Slots from which the remaining slots can be covered, found once, from the last slot backwards.
+  const coverable = new Set<number>();
+  const reaches = (slot: number): boolean => slot >= slotCount || coverable.has(slot);
+  let from = slotCount;
+  while (from > 0) {
+    from -= 1;
+    const start = from;
+    if (usable.some((edge) => edge.start === start && reaches(edge.end))) {
+      coverable.add(start);
+    }
+  }
+  const evidence: CoreSearchStructuredSlotEvidence[] = [];
+  let slot = 0;
+  while (slot < slotCount) {
+    const current = slot;
+    const edge = usable.find((candidate) => candidate.start === current && reaches(candidate.end));
+    const found = edge === undefined ? undefined : edgeEvidence(snapshot, compiled, ranked.entry.document, path, edge);
+    if (edge === undefined || found === undefined) {
+      return undefined;
+    }
+    evidence.push(...Array.from({ length: Math.min(edge.end, slotCount) - current }, () => found));
+    slot = edge.end;
+  }
+  return evidence;
+};
+
+const compareCodes = (left: StructuredIndexCode, right: StructuredIndexCode): number =>
+  compareCoreSearchText(left.kind, right.kind) ||
+  compareCoreSearchText(left.value, right.value) ||
+  compareCoreSearchText(left.state, right.state) ||
+  compareCoreSearchText(left.target, right.target);
+
+/**
+ * Probed codes of the hit in (kind, value, state, target) order: product-level ones and those of
+ * matched members; every probed code of the document under broad compatibility.
+ */
+const codeMatches = (
+  compiled: CompiledStructuredQuery,
+  ranked: RankedEntry,
+): readonly CoreSearchStructuredCodeMatch[] => {
+  const broad = compiled.codes?.compatibility === BROAD;
+  const memberKeys = new Map(ranked.entry.document.members.map(({ key, ordinal }) => [ordinal, key]));
+  const matchedOrdinals = new Set(ranked.matched.map(({ member }) => member.ordinal));
+  return ranked.entry.codes
+    .toSorted(compareCodes)
+    .flatMap(({ kind, ordinal, state, target }): readonly CoreSearchStructuredCodeMatch[] => {
+      if (ordinal === null) {
+        return [{ kind, state, target }];
+      }
+      const member = memberKeys.get(ordinal) ?? null;
+      if (!(broad || matchedOrdinals.has(ordinal))) {
+        return [];
+      }
+      return member === null ? [{ kind, state, target }] : [{ kind, member, state, target }];
+    });
+};
+
+/** The order metric under a metric order, else the metric of the first metric-range filter. */
+const hitMetric = (compiled: CompiledStructuredQuery, ranked: RankedEntry): CoreSearchStructuredHit['metric'] => {
+  const use =
+    compiled.order.kind === METRIC
+      ? compiled.order
+      : compiled.filters.find((filter): filter is MetricFilter => filter.kind === METRIC_RANGE);
+  if (use === undefined) {
+    return undefined;
+  }
+  const value = productMetric(ranked.entry, ranked.matched, use);
+  return value === null ? { key: use.metric } : { key: use.metric, value };
+};
+
+const hitOf = (
+  snapshot: StructuredScopeSnapshot,
+  compiled: CompiledStructuredQuery,
+  request: StructuredPageWindow,
+  ranked: RankedEntry,
+): CoreSearchStructuredHit => {
+  const hit: MutableHit = {
+    codeMatches: codeMatches(compiled, ranked),
+    document: ranked.entry.document.hit,
+    key: ranked.key,
+    matchedMembers: ranked.matched
+      .flatMap(({ member }) => (member.key === null ? [] : [member.key]))
+      .slice(0, request.include.matchedMembers),
+    protected: ranked.protectedTier,
+  };
+  const metric = hitMetric(compiled, ranked);
+  if (metric !== undefined) {
+    hit.metric = metric;
+  }
+  const slots = slotEvidence(snapshot, compiled, ranked);
+  if (slots !== undefined) {
+    hit.slots = slots;
+  }
+  if (ranked.tier !== undefined) {
+    hit.tier = ranked.tier;
+  }
+  return hit;
+};
+
+/** A decoded cursor continues only the page basis it was issued for. */
+const continuationFits = (
+  basis: CoreSearchStructuredPageBasis,
+  after: NonNullable<StructuredPageWindow['after']>,
+): boolean =>
+  after.activeRevision === basis.activeRevision &&
+  after.fingerprint === basis.fingerprint &&
+  after.invalidationRevision === basis.invalidationRevision &&
+  after.scopeId === basis.scopeId;
+
+/**
+ * One page of a structured read over a scope snapshot. `compiled` is the compiled form of
+ * `request`; the request itself contributes the continuation, the page size and what to include.
+ * A cursor of another basis is `CoreSearchProjectionInvalid`.
+ * Rank adjustments only reorder: membership, total and counts never depend on them.
+ */
+export const evaluateStructuredPage = (
+  snapshot: StructuredScopeSnapshot,
+  compiled: CompiledStructuredQuery,
+  request: StructuredPageWindow,
+): Result.Result<CoreSearchStructuredPage, CoreSearchProjectionInvalid> => {
+  const basis: CoreSearchStructuredPageBasis = {
+    activeRevision: snapshot.activeRevision,
+    fingerprint: compiled.fingerprint,
+    invalidationRevision: snapshot.invalidationRevision,
+    scopeId: snapshot.scopeId,
+  };
+  const { after } = request;
+  if (after !== undefined && !continuationFits(basis, after)) {
+    return Result.fail(
+      new CoreSearchProjectionInvalid({ code: 'core_search_projection_invalid', reason: CONTINUATION_REASON }),
+    );
+  }
+  const entries = snapshot.documents.map((document) => pathStates(document, compiled));
+  const compare = keyComparison(compiled.order);
+  const ranked = entries
+    .flatMap((entry): readonly RankedEntry[] => {
+      const matched = select(entry, compiled.filters, passesAll, null);
+      return matched === undefined ? [] : [rank(snapshot, compiled, { entry, matched })];
+    })
+    .toSorted((left, right) => compare(left.key, right.key));
+  const remaining = after === undefined ? ranked : ranked.filter(({ key }) => compare(key, after.key) > 0);
+  const hits = remaining.slice(0, request.pageSize);
+  const last = hits.at(-1);
+  const page: MutablePage = {
+    basis,
+    counts: countsOf(entries, compiled),
+    hits: hits.map((entry) => hitOf(snapshot, compiled, request, entry)),
+  };
+  if (last !== undefined && remaining.length > hits.length) {
+    page.next = coreSearchStructuredCursorAfter(basis, last.key);
+  }
+  if (request.include.total) {
+    page.total = ranked.length;
+  }
+  return Result.succeed(page);
+};

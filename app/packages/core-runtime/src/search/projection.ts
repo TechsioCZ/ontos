@@ -10,32 +10,63 @@ import type { OperationalScope } from '../operations/context.ts';
 import { isVerifiedOutboxWorkerHandlerContext } from '../outbox/definition.ts';
 import type { OutboxWorkerHandlerContext } from '../outbox/definition.ts';
 
-import { LexicalSlotSchema } from './lexical/contracts.ts';
+import { LexicalScopeSchema, LexicalSlotSchema } from './lexical/contracts.ts';
+import type { LexicalScope } from './lexical/contracts.ts';
 import { encodeExactLexicalSurface, prepareExactLexicalSlots } from './lexical/exact.ts';
 import type { ExactLexicalSlots } from './lexical/exact.ts';
 import { CoreSearchProjectionStore, coreSearchQueryMatchesScope } from './projection-store.ts';
 import type { CoreSearchProjectionStoreService } from './projection-store.ts';
 import type { CoreSearchQueryRuntimeService } from './query-runtime.ts';
+import {
+  CoreSearchBoundedTextSchema,
+  CoreSearchDigestSchema,
+  CoreSearchModuleIdSchema,
+  CoreSearchProjectionIdentitySchema,
+  CoreSearchProjectionUnitSchema,
+  CoreSearchResourceIdSchema,
+  CoreSearchResourceTypeSchema,
+  CoreSearchRevisionSchema,
+  CoreSearchStructuredDocumentSchema,
+  compareCoreSearchText,
+  coreSearchStableJson,
+  coreSearchStructuredDocumentViolation,
+  coreSearchStructuredProfileFingerprint,
+  isCoreSearchPostgresText,
+  CoreSearchTenantIdSchema,
+  CoreSearchStructuredProfileSchema,
+} from './structured/contracts.ts';
+import type { CoreSearchStructuredProfile } from './structured/contracts.ts';
 
+export {
+  CoreSearchModuleIdSchema,
+  CoreSearchProjectionIdentitySchema,
+  CoreSearchProjectionUnitSchema,
+} from './structured/contracts.ts';
 export { CoreSearchProjectionStore } from './projection-store.ts';
 export { CoreSearchQueryRuntime } from './query-runtime.ts';
 export type { CoreSearchProjectionStoreService } from './projection-store.ts';
 export type { CoreSearchQueryRuntimeService } from './query-runtime.ts';
 export type { CoreSearchAuthorization, CoreSearchTextField } from './visibility.ts';
 
-const boundedText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300));
+const boundedText = CoreSearchBoundedTextSchema;
 const stableKey = Schema.String.check(
   Schema.isMinLength(3),
   Schema.isMaxLength(200),
   Schema.isPattern(/^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/u),
 );
-export const CoreSearchModuleIdSchema = stableKey.pipe(Schema.brand('ModuleId'));
 const moduleId = CoreSearchModuleIdSchema;
-const resourceId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300)).pipe(Schema.brand('ResourceId'));
-const resourceType = stableKey.pipe(Schema.brand('ResourceType'));
+const resourceId = CoreSearchResourceIdSchema;
+const resourceType = CoreSearchResourceTypeSchema;
 const selectedLegalEntityId = Schema.String.check(Schema.isUUID()).pipe(Schema.brand('SelectedLegalEntityId'));
-const tenantId = Schema.String.check(Schema.isUUID()).pipe(Schema.brand('TenantId'));
-const projectionVersion = Schema.String.check(Schema.isPattern(/^[1-9]\d*$/u));
+const tenantId = CoreSearchTenantIdSchema;
+const MAX_PROJECTION_VERSION = '9223372036854775807';
+const projectionVersion = Schema.String.check(
+  Schema.isPattern(/^[1-9]\d*$/u),
+  Schema.isMaxLength(MAX_PROJECTION_VERSION.length),
+  Schema.makeFilter(
+    (version: string) => version.length < MAX_PROJECTION_VERSION.length || version <= MAX_PROJECTION_VERSION,
+  ),
+);
 type UnparsedCoreSearchInput = typeof Schema.Unknown.Type;
 
 export class CoreSearchProjectionInvalid extends Schema.TaggedError<CoreSearchProjectionInvalid>()(
@@ -78,22 +109,6 @@ const invalid = (reason: string, cause?: unknown): CoreSearchProjectionInvalid =
   });
 };
 
-const encodeJsonValue = Schema.encodeUnknownResult(Schema.fromJsonString(Schema.Any));
-
-const stableJson = (value: UnparsedCoreSearchInput): string => {
-  if (Array.isArray(value)) {
-    return `[${value.map(stableJson).join(',')}]`;
-  }
-  if (Predicate.isObject(value)) {
-    return `{${Object.entries(value)
-      .filter(([, entry]) => entry !== undefined)
-      .toSorted(([left], [right]) => Order.String(left, right))
-      .map(([key, entry]) => `${Result.getOrThrow(encodeJsonValue(key))}:${stableJson(entry)}`)
-      .join(',')}}`;
-  }
-  return Result.getOrThrow(encodeJsonValue(value));
-};
-
 /** Search mutations retain the trusted worker's owner, tenant, and executable release. */
 export const validateCoreSearchProjectionWorkerContext = (
   context: OutboxWorkerHandlerContext,
@@ -110,12 +125,6 @@ export const validateCoreSearchProjectionWorkerContext = (
     ? Effect.void
     : Effect.fail(invalid('Core Search mutation requires its verified owner worker and Application Composition'));
 
-/** Physical identity belongs to the registered writer, never to the source ResourceRef. */
-export const CoreSearchProjectionIdentitySchema = Schema.Struct({
-  projectionKey: stableKey.pipe(Schema.brand('CoreSearchProjectionKey')),
-  sliceKey: boundedText.pipe(Schema.brand('CoreSearchSliceKey')),
-  writerModuleKey: moduleId,
-});
 export type CoreSearchProjectionIdentity = typeof CoreSearchProjectionIdentitySchema.Type;
 const projectionIdentity = Schema.optionalKey(CoreSearchProjectionIdentitySchema);
 
@@ -190,6 +199,8 @@ export const CoreSearchProjectionDocumentSchema = Schema.Struct({
   searchableText: Schema.Array(boundedText).check(Schema.isMaxLength(100)),
   selectedLegalEntityId: Schema.optionalKey(selectedLegalEntityId),
   sourceRevision: Schema.optionalKey(boundedText),
+  /** Required by, and only admitted for, a registration that declares a structured profile. */
+  structured: Schema.optionalKey(CoreSearchStructuredDocumentSchema),
   subjectRef: Schema.optionalKey(CoreSearchResourceRefSchema),
   temporalFacets: Schema.optionalKey(Schema.Array(CoreSearchTemporalFacetSchema).check(Schema.isMaxLength(100))),
   temporalSearchableText,
@@ -269,7 +280,7 @@ export const coreSearchQueryFingerprint = (
   Hex.encode(
     sha256(
       utf8ToBytes(
-        stableJson({
+        coreSearchStableJson({
           authorization,
           countFacets: options?.countFacets,
           legalEntityId: scope.legalEntityId,
@@ -315,16 +326,12 @@ export type CoreSearchProjectionMutation = typeof CoreSearchProjectionMutationSc
 export const CoreSearchGenerationKeySchema = Schema.String.check(Schema.isUUID()).pipe(
   Schema.brand('CoreSearchGenerationKey'),
 );
-export const CoreSearchChangeKeySchema = boundedText.pipe(Schema.brand('CoreSearchChangeKey'));
+export const CoreSearchChangeKeySchema = boundedText
+  .check(Schema.makeFilter(isCoreSearchPostgresText))
+  .pipe(Schema.brand('CoreSearchChangeKey'));
 const generationKey = CoreSearchGenerationKeySchema;
-const nonNegativeVersion = Schema.String.check(Schema.isPattern(/^(?:0|[1-9]\d*)$/u));
-const digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
-export const CoreSearchProjectionUnitSchema = Schema.Struct({
-  moduleId,
-  projection: CoreSearchProjectionIdentitySchema,
-  resourceType,
-  tenantId,
-});
+const nonNegativeVersion = CoreSearchRevisionSchema;
+const digest = CoreSearchDigestSchema;
 export type CoreSearchProjectionUnit = typeof CoreSearchProjectionUnitSchema.Type;
 const generationUnit = {
   moduleId,
@@ -457,6 +464,24 @@ export interface CoreSearchProjectionRegistration {
     readonly moduleId: string;
     readonly resourceType: string;
   }[];
+  /**
+   * Declares the structured engine for every slice of this projection. Writer authorization stays
+   * on the registration; the index-time profile is resolved per projection unit, so slices that
+   * share a writer and a source (a Czech and an English slice) keep their own language, analyzer
+   * and field configuration. `profile` returns the trusted profile of one unit, or `undefined`
+   * for a slice the deployment does not configure (every write to it is refused). Every document
+   * must carry `structured` and reads go through `CoreSearchStructuredStore` only. The fingerprint
+   * of the resolved profile is pinned to a generation when it begins: staging, activation and
+   * every later change are refused once the resolved profile differs, so a profile change needs a
+   * new generation of that slice only. A profile must satisfy `CoreSearchStructuredProfileSchema`
+   * and the declaration cannot be combined with `requiresTitleEvidence`
+   * (`resolveCoreSearchStructuredProfile`).
+   */
+  readonly structured?: {
+    /** Owner-issued lexical scope of the slice; `undefined` means not configured. */
+    readonly lexicalScope: (unit: CoreSearchProjectionUnit) => LexicalScope | undefined;
+    readonly profile: (unit: CoreSearchProjectionUnit) => CoreSearchStructuredProfile | undefined;
+  };
   /** Owner client must verify inventory AND reconciled changes for this exact digest/scope. */
   readonly validateCoverage: (
     input: CoreSearchCoverageValidation,
@@ -498,7 +523,12 @@ export const coreSearchRegistrationAllowsRead = (
     return true;
   }
   const registration = findCoreSearchProjectionRegistration(registrations, query.projection, query);
-  return registration !== undefined && (registration.requiresTitleEvidence !== true || titleEvidencePresent);
+  // A structured projection has one read path; its unstructured rows never answer a legacy query.
+  return (
+    registration !== undefined &&
+    registration.structured === undefined &&
+    (registration.requiresTitleEvidence !== true || titleEvidencePresent)
+  );
 };
 
 export const validateCoreSearchProjectionWriter = (
@@ -530,7 +560,7 @@ export const validateCoreSearchProjectionWriter = (
 };
 
 export const coreSearchGenerationPageFingerprint = (documents: readonly CoreSearchProjectionDocument[]): string =>
-  Hex.encode(sha256(utf8ToBytes(stableJson(documents))));
+  Hex.encode(sha256(utf8ToBytes(coreSearchStableJson(documents))));
 export const coreSearchGenerationDigest = (previous: string, pageFingerprint: string): string =>
   Hex.encode(sha256(utf8ToBytes(`${previous}:${pageFingerprint}`)));
 export const CORE_SEARCH_EMPTY_GENERATION_DIGEST = Hex.encode(sha256(utf8ToBytes('')));
@@ -617,6 +647,182 @@ export const validateCoreSearchProjectionDocument = (
   return Result.succeed(true);
 };
 
+const STRUCTURED_REQUIRES_REGISTRATION =
+  'Core Search structured content requires a registration with a structured profile';
+
+type StructuredRegistration = Pick<CoreSearchProjectionRegistration, 'requiresTitleEvidence' | 'structured'>;
+
+/** The trusted profile of one projection unit and the fingerprint its generations are pinned to. */
+export interface CoreSearchStructuredBinding {
+  /** Profile fingerprint stored on the scope row. */
+  readonly fingerprint: string;
+  /** Strictly decoded with LexicalScopeSchema. */
+  readonly lexicalScope: LexicalScope;
+  /** Strictly decoded with CoreSearchStructuredProfileSchema. */
+  readonly profile: CoreSearchStructuredProfile;
+  /** Stable JSON of the lexical scope, pinned to the generation. */
+  readonly slicePin: string;
+}
+
+/**
+ * Resolves the structured profile of one projection unit: `undefined` for a registration without
+ * a structured declaration (or no registration). A registration literal is typed but never
+ * decoded, so the resolved profile is checked against the schema here. Title evidence is a legacy
+ * read requirement the structured read cannot enforce, so the two cannot be declared together. A
+ * unit the declaration has no profile for, an invalid profile or a declaration that also requires
+ * title evidence is `CoreSearchProjectionInvalid`.
+ */
+export const resolveCoreSearchStructuredProfile = (
+  registration: StructuredRegistration | undefined,
+  unit: CoreSearchProjectionUnit,
+): Result.Result<CoreSearchStructuredBinding | undefined, CoreSearchProjectionInvalid> => {
+  const declaration = registration?.structured;
+  if (declaration === undefined) {
+    return Result.succeed(declaration);
+  }
+  if (registration?.requiresTitleEvidence === true) {
+    return Result.fail(invalid('Core Search structured registration cannot require title evidence'));
+  }
+  const profile = declaration.profile(unit);
+  if (profile === undefined) {
+    return Result.fail(invalid('Core Search structured registration has no profile for this projection unit'));
+  }
+  const decodedProfile = Schema.decodeUnknownResult(CoreSearchStructuredProfileSchema, { onExcessProperty: 'error' })(
+    profile,
+  );
+  if (Result.isFailure(decodedProfile)) {
+    return Result.fail(invalid('Core Search structured registration declares an invalid profile'));
+  }
+  const lexicalScope = declaration.lexicalScope(unit);
+  if (lexicalScope === undefined) {
+    return Result.fail(invalid('Core Search structured registration has no lexical scope for this projection unit'));
+  }
+  const decodedScope = Schema.decodeUnknownResult(LexicalScopeSchema, { onExcessProperty: 'error' })(lexicalScope);
+  if (Result.isFailure(decodedScope)) {
+    return Result.fail(invalid('Core Search structured registration declares an invalid lexical scope'));
+  }
+  const lexicalTenant: string = decodedScope.success.tenantId;
+  if (lexicalTenant !== unit.tenantId) {
+    return Result.fail(invalid('Core Search structured lexical scope tenant differs from the projection unit tenant'));
+  }
+  if (decodedScope.success.actualLanguage !== decodedProfile.success.language) {
+    return Result.fail(invalid('Core Search structured lexical scope language differs from the profile language'));
+  }
+  return Result.succeed({
+    fingerprint: coreSearchStructuredProfileFingerprint(decodedProfile.success),
+    lexicalScope: decodedScope.success,
+    profile: decodedProfile.success,
+    slicePin: coreSearchStableJson(decodedScope.success),
+  });
+};
+
+/** Checks the tenant and any storefront or legal-entity restriction of the reader. */
+export const coreSearchStructuredSliceReadable = (lexicalScope: LexicalScope, scope: OperationalScope): boolean => {
+  const tenant: string = lexicalScope.tenantId;
+  if (tenant !== scope.tenantId) {
+    return false;
+  }
+  if (lexicalScope.consumer === 'commerce-search') {
+    const storefront: string = lexicalScope.storefrontId;
+    return scope.trustedStorefrontId === undefined || scope.trustedStorefrontId === storefront;
+  }
+  return lexicalScope.legalEntityId === undefined || lexicalScope.legalEntityId === scope.legalEntityId;
+};
+
+/**
+ * The structured read takes no authorization, legal entity, archive or effective-time input: the
+ * slice key is the visibility partition. A document that carries a row-visibility fact of the
+ * legacy read would be served to every reader of the slice, so it is refused.
+ */
+const carriesLegacyVisibility = (document: CoreSearchProjectionDocument): boolean =>
+  document.archived ||
+  document.assignedPrincipalId !== undefined ||
+  document.selectedLegalEntityId !== undefined ||
+  (document.aliases ?? []).length > 0 ||
+  (document.temporalFacets ?? []).length > 0 ||
+  (document.temporalSearchableText ?? []).length > 0;
+
+type ProjectionDocumentValue =
+  | string
+  | boolean
+  | number
+  | undefined
+  | readonly ProjectionDocumentValue[]
+  | {
+      readonly [key: string]: ProjectionDocumentValue;
+    };
+
+const holdsUnrepresentableText = (value: ProjectionDocumentValue): boolean => {
+  if (Predicate.isString(value)) {
+    return !isCoreSearchPostgresText(value);
+  }
+  return Predicate.isObjectOrArray(value) && Object.values(value).some(holdsUnrepresentableText);
+};
+
+const codePointLength = (text: string): number => text.match(/./gsu)?.length ?? 0;
+
+const fitsSearchIndexRowText = (document: CoreSearchProjectionDocument): boolean => {
+  // PostgreSQL btrim(title) removes only ASCII spaces; length counts Unicode code points.
+  if (!/[^ ]/u.test(document.title) || codePointLength(document.title) > 300) {
+    return false;
+  }
+  // Match the index row's bodyText in persistence.ts, including the title and separators.
+  const body = [document.title, ...document.searchableText]
+    .map((value) => value.normalize('NFKC').toLocaleLowerCase('und'))
+    .join('\n');
+  return codePointLength(body) <= 40_000;
+};
+
+/**
+ * Binds a document to the structured profile resolved for its projection unit
+ * (`resolveCoreSearchStructuredProfile`): with a binding the document requires `structured` within
+ * the profile's bounds and no legacy row-visibility fact (archived, assignee, legal entity,
+ * aliases, temporal facets or text); without one it must not carry `structured`.
+ */
+export const validateCoreSearchStructuredDocument = (
+  document: CoreSearchProjectionDocument,
+  binding?: CoreSearchStructuredBinding,
+): Result.Result<true, CoreSearchProjectionInvalid> => {
+  if (binding === undefined) {
+    return document.structured === undefined
+      ? Result.succeed(true)
+      : Result.fail(invalid(STRUCTURED_REQUIRES_REGISTRATION));
+  }
+  if (holdsUnrepresentableText(document)) {
+    return Result.fail(invalid('Core Search structured document holds text PostgreSQL cannot store'));
+  }
+  if (!fitsSearchIndexRowText(document)) {
+    return Result.fail(
+      invalid('Core Search structured document exceeds the index row text limits or has a blank title'),
+    );
+  }
+  if (document.structured === undefined) {
+    return Result.fail(invalid('Core Search structured registration requires structured content on every document'));
+  }
+  if (carriesLegacyVisibility(document)) {
+    return Result.fail(
+      invalid('Core Search structured document carries a row-visibility fact the structured read cannot enforce'),
+    );
+  }
+  const violation = coreSearchStructuredDocumentViolation(document.structured, binding.profile);
+  return violation === undefined ? Result.succeed(true) : Result.fail(invalid(violation));
+};
+
+/**
+ * A generation is pinned to the profile fingerprint resolved when it began. `pinned` is that
+ * fingerprint (`undefined` for an unstructured generation); `binding` is what the unit resolves
+ * to now. A difference means the slice's profile changed and the slice needs a new generation.
+ */
+export const validateCoreSearchStructuredPin = (
+  pinned: string | undefined,
+  binding: CoreSearchStructuredBinding | undefined,
+): Result.Result<true, CoreSearchProjectionInvalid> =>
+  pinned === binding?.fingerprint
+    ? Result.succeed(true)
+    : Result.fail(
+        invalid('Core Search structured profile differs from the one pinned to this generation; rebuild the slice'),
+      );
+
 const validateReplacement = (
   input: typeof CoreSearchProjectionReplacementSchema.Type,
 ): Result.Result<typeof CoreSearchProjectionReplacementSchema.Type, CoreSearchProjectionInvalid> => {
@@ -626,6 +832,10 @@ const validateReplacement = (
     const validity = validateCoreSearchProjectionDocument(document, input);
     if (Result.isFailure(validity)) {
       return Result.fail(validity.failure);
+    }
+    // A replacement is the owner path; structured content exists only in a registered generation.
+    if (document.structured !== undefined) {
+      return Result.fail(invalid(STRUCTURED_REQUIRES_REGISTRATION));
     }
     if (BigInt(document.projectionVersion) > rebuildVersion) {
       return Result.fail(invalid('Core Search replacement contains an inconsistent document'));
@@ -647,6 +857,11 @@ const validateMutation = (
     if (Result.isFailure(validity)) {
       return Result.fail(validity.failure);
     }
+    if (mutation.projection === undefined && mutation.document.structured !== undefined) {
+      return Result.fail(invalid(STRUCTURED_REQUIRES_REGISTRATION));
+    }
+  } else if (!isCoreSearchPostgresText(mutation.ref.resourceId)) {
+    return Result.fail(invalid('Core Search delete resource ID holds text PostgreSQL cannot store'));
   }
   return Result.succeed(mutation);
 };
@@ -682,7 +897,7 @@ export const coreSearchReplacementFingerprint = (replacement: CoreSearchProjecti
   Hex.encode(
     sha256(
       utf8ToBytes(
-        stableJson({
+        coreSearchStableJson({
           ...replacement,
           documents: replacement.documents.toSorted((left, right) =>
             Order.String(left.ref.resourceId, right.ref.resourceId),
@@ -974,18 +1189,6 @@ const matchDocument = (
       };
 };
 
-const compareCoreSearchKeys = (left: string, right: string): number => {
-  const a = Array.from(left, (character) => character.codePointAt(0) ?? 0);
-  const b = Array.from(right, (character) => character.codePointAt(0) ?? 0);
-  for (let index = 0; index < Math.min(a.length, b.length); index += 1) {
-    const order = (a[index] ?? 0) - (b[index] ?? 0);
-    if (order !== 0) {
-      return order;
-    }
-  }
-  return a.length - b.length;
-};
-
 export const decodeProjectionUnit = (input: UnparsedCoreSearchInput) =>
   Schema.decodeUnknownEffect(CoreSearchProjectionUnitSchema, { onExcessProperty: 'error' })(input).pipe(
     Effect.mapError((cause) => invalid('Core Search projection unit is invalid', cause)),
@@ -1002,6 +1205,8 @@ export const makeInMemoryCoreSearchProjectionStore = (
   const verifiedCoverage = new Set<string>();
   const invalidationKeys = new Map<string, Map<string, bigint>>();
   const activeGenerations = new Map<string, string>();
+  /** Profile fingerprint pinned to the active generation of a structured unit. */
+  const activeStructuredFingerprints = new Map<string, string>();
   interface StagedGeneration {
     readonly command: Extract<
       CoreSearchGenerationCommand,
@@ -1012,6 +1217,8 @@ export const makeInMemoryCoreSearchProjectionStore = (
     readonly documents: Map<string, CoreSearchProjectionDocument>;
     readonly lastPageFingerprint?: string;
     readonly progress: CoreSearchGenerationProgress;
+    /** Profile fingerprint resolved at begin; `undefined` for an unstructured generation. */
+    readonly structuredFingerprint: string | undefined;
   }
   const stages = Ref.makeUnsafe(new Map<string, StagedGeneration>());
   const rebuilds = new Map<
@@ -1028,6 +1235,34 @@ export const makeInMemoryCoreSearchProjectionStore = (
   ) {
     const ref = mutation.kind === 'upsert' ? mutation.document.ref : mutation.ref;
     yield* validateCoreSearchProjectionWriter(registrations, mutation.projection, ref, context);
+    const binding =
+      mutation.projection === undefined
+        ? undefined
+        : yield* Effect.fromResult(
+            resolveCoreSearchStructuredProfile(
+              findCoreSearchProjectionRegistration(registrations, mutation.projection, ref),
+              {
+                moduleId: ref.moduleId,
+                projection: mutation.projection,
+                resourceType: ref.resourceType,
+                tenantId: ref.tenantId,
+              },
+            ),
+          );
+    if (binding !== undefined) {
+      // A change lands in the active generation, which was built with the profile pinned to it.
+      yield* Effect.fromResult(
+        validateCoreSearchStructuredPin(
+          activeStructuredFingerprints.get(
+            projectionUnitKey(ref.tenantId, ref.moduleId, ref.resourceType, mutation.projection),
+          ),
+          binding,
+        ),
+      );
+    }
+    if (mutation.kind === 'upsert') {
+      yield* Effect.fromResult(validateCoreSearchStructuredDocument(mutation.document, binding));
+    }
     return yield* Effect.sync(() => {
       const version = mutation.kind === 'upsert' ? mutation.document.projectionVersion : mutation.projectionVersion;
       const unitKey = projectionUnitKey(ref.tenantId, ref.moduleId, ref.resourceType, mutation.projection);
@@ -1162,6 +1397,7 @@ export const makeInMemoryCoreSearchProjectionStore = (
       key: string,
       revision: bigint,
       existing: StagedGeneration | undefined,
+      binding: CoreSearchStructuredBinding | undefined,
     ) {
       if (
         BigInt(command.expectedActiveRevision) !== revision ||
@@ -1198,7 +1434,15 @@ export const makeInMemoryCoreSearchProjectionStore = (
         ) {
           return [false, current];
         }
-        return [true, new Map(current).set(key, { command, documents: new Map(), progress })];
+        return [
+          true,
+          new Map(current).set(key, {
+            command,
+            documents: new Map(),
+            progress,
+            structuredFingerprint: binding?.fingerprint,
+          }),
+        ];
       });
       if (!committed) {
         return yield* invalid('Core Search generation changed while its begin was validated');
@@ -1216,6 +1460,7 @@ export const makeInMemoryCoreSearchProjectionStore = (
       >,
       key: string,
       existing: StagedGeneration,
+      binding: CoreSearchStructuredBinding | undefined,
     ) {
       const fingerprint = coreSearchGenerationPageFingerprint(command.documents);
       if (command.page === existing.progress.nextPage - 1 && fingerprint === existing.lastPageFingerprint) {
@@ -1235,6 +1480,7 @@ export const makeInMemoryCoreSearchProjectionStore = (
           document: CoreSearchProjectionDocument,
         ) {
           yield* Effect.fromResult(validateCoreSearchProjectionDocument(document, command));
+          yield* Effect.fromResult(validateCoreSearchStructuredDocument(document, binding));
           if (
             documents.has(document.ref.resourceId) ||
             BigInt(document.projectionVersion) > BigInt(existing.command.rebuildVersion)
@@ -1346,6 +1592,11 @@ export const makeInMemoryCoreSearchProjectionStore = (
         revisions.set(key, revision + 1n);
         latestVersions.set(key, BigInt(existing.command.rebuildVersion));
         activeGenerations.set(key, command.generationKey);
+        if (existing.structuredFingerprint === undefined) {
+          activeStructuredFingerprints.delete(key);
+        } else {
+          activeStructuredFingerprints.set(key, existing.structuredFingerprint);
+        }
         verifiedCoverage.add(key);
         coveredInvalidationRevisions.set(key, invalidationRevisions.get(key) ?? 0n);
         return [true, new Map(current).set(key, { ...existing, progress })];
@@ -1379,8 +1630,19 @@ export const makeInMemoryCoreSearchProjectionStore = (
     const key = projectionUnitKey(command.tenantId, command.moduleId, command.resourceType, command.projection);
     const revision = revisions.get(key) ?? 0n;
     const existing = Ref.getUnsafe(stages).get(key);
+    const binding = yield* Effect.fromResult(
+      resolveCoreSearchStructuredProfile(
+        findCoreSearchProjectionRegistration(registrations, command.projection, command),
+        {
+          moduleId: command.moduleId,
+          projection: command.projection,
+          resourceType: command.resourceType,
+          tenantId: command.tenantId,
+        },
+      ),
+    );
     if (command.kind === 'begin') {
-      return yield* beginMemoryGeneration(command, key, revision, existing);
+      return yield* beginMemoryGeneration(command, key, revision, existing, binding);
     }
     if (existing === undefined || existing.command.generationKey !== command.generationKey) {
       return yield* invalid('Core Search generation does not match the staged scope');
@@ -1397,8 +1659,9 @@ export const makeInMemoryCoreSearchProjectionStore = (
     ) {
       return yield* invalid('Core Search active projection changed during generation; rebuild must be reconciled');
     }
+    yield* Effect.fromResult(validateCoreSearchStructuredPin(existing.structuredFingerprint, binding));
     return command.kind === 'stage'
-      ? yield* stageMemoryGeneration(command, key, existing)
+      ? yield* stageMemoryGeneration(command, key, existing, binding)
       : yield* activateMemoryGeneration(command, key, revision, existing, context);
   });
   const stateFor = (key: string): CoreSearchGenerationState => {
@@ -1582,18 +1845,18 @@ export const makeInMemoryCoreSearchProjectionStore = (
         (query.mode === 'browse' || matchDocument(document, matcher, matchingAt, hidden) !== undefined),
     );
     const compare = (left: CoreSearchProjectionDocument, right: CoreSearchProjectionDocument) =>
-      (titleHidden ? 0 : compareCoreSearchKeys(left.title, right.title)) ||
-      compareCoreSearchKeys(left.ref.resourceId, right.ref.resourceId);
+      (titleHidden ? 0 : compareCoreSearchText(left.title, right.title)) ||
+      compareCoreSearchText(left.ref.resourceId, right.ref.resourceId);
     const sorted = matches.toSorted(compare);
     const { after } = request;
     const eligible =
       after === undefined
         ? sorted
         : sorted.filter((document) => {
-            const titleOrder = titleHidden ? 0 : compareCoreSearchKeys(document.title, after.title);
+            const titleOrder = titleHidden ? 0 : compareCoreSearchText(document.title, after.title);
             return (
               titleOrder > 0 ||
-              (titleOrder === 0 && compareCoreSearchKeys(document.ref.resourceId, after.resourceId) > 0)
+              (titleOrder === 0 && compareCoreSearchText(document.ref.resourceId, after.resourceId) > 0)
             );
           });
     const selected = eligible.slice(0, request.pageSize);
@@ -1661,7 +1924,7 @@ const pageAuthorization = Effect.fn('CoreSearch.pageAuthorization')(function* pr
   return {
     ...authorization,
     hiddenTextFields: ['searchableText', 'temporalSearchableText'],
-    titleEvidence: evidence.toSorted((left, right) => compareCoreSearchKeys(left.resourceId, right.resourceId)),
+    titleEvidence: evidence.toSorted((left, right) => compareCoreSearchText(left.resourceId, right.resourceId)),
   };
 });
 

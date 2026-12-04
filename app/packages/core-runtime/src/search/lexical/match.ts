@@ -64,7 +64,7 @@ const analyze = Effect.fn('CoreSearch.lexical.analyze')(function* analyze(token:
   return analysis;
 });
 
-const typoBudget = (token: LexicalToken, policy: LexicalPolicy, exceptions: ReadonlySet<string>): 0 | 1 | 2 => {
+export const typoBudget = (token: LexicalToken, policy: LexicalPolicy, exceptions: ReadonlySet<string>): 0 | 1 | 2 => {
   if (!token.expandable || policy.typo.kind === 'disabled' || exceptions.has(token.normalized)) {
     return 0;
   }

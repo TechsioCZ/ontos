@@ -1,0 +1,412 @@
+import { Context } from 'effect';
+import type { Effect } from 'effect';
+
+import type { MorphologyIdentity } from '../lexical/contracts.ts';
+import type { CoreSearchProjectionHit, CoreSearchProjectionUnavailableError } from '../projection.ts';
+import type {
+  CoreSearchStructuredCodeCompatibility,
+  CoreSearchStructuredCodeState,
+  CoreSearchStructuredMetricMembers,
+  CoreSearchStructuredOrderDirection,
+  CoreSearchStructuredProfile,
+  CoreSearchTierMechanism,
+  CoreSearchWeightClass,
+  LexicalTierMechanism,
+} from './contracts.ts';
+
+/*
+ * Lexeme format. Lexemes are built by the application, never by a text-search configuration.
+ * Every namespace is one character plus a colon.
+ */
+
+/** Surface token of a document or member field, positional. */
+export const STRUCTURED_LEXEME_SURFACE = 't:';
+/** Attested morphology lexeme (base-36 lexeme id), at the position of its surface token. */
+export const STRUCTURED_LEXEME_MORPHOLOGY = 'm:';
+/** Member-level surface token inside the document vectors (one position in short, none in full). */
+export const STRUCTURED_LEXEME_MEMBER_SURFACE = 'u:';
+/** Member-level morphology lexeme inside the document vectors. */
+export const STRUCTURED_LEXEME_MEMBER_MORPHOLOGY = 'n:';
+/** Term facet value marker (base-36 key id), positionless, full vector only. */
+export const STRUCTURED_LEXEME_FACET = 'f:';
+/** Separates the base-36 scope id from the lexeme in the full vector and in the prefilter. */
+export const STRUCTURED_SCOPE_SEPARATOR = '|';
+/** Separates facet from value, and facet from unit, in dictionary keys. */
+export const STRUCTURED_KEY_SEPARATOR = '\u0000';
+
+/** Tokens whose normalized form is longer are not indexed and never match. */
+export const STRUCTURED_MAX_TOKEN_CODE_POINTS = 128;
+/** A rendered lexeme never exceeds this many bytes (PostgreSQL limit is 2046). */
+export const STRUCTURED_MAX_LEXEME_BYTES = 2046;
+/** PostgreSQL bound of the lexeme area of one tsvector (MAXSTRPOS). */
+export const STRUCTURED_MAX_VECTOR_BYTES = 1_048_575;
+/** Longest scope prefix: base 36 of the largest bigint scope id plus `|`. */
+export const STRUCTURED_MAX_SCOPE_PREFIX_BYTES = 14;
+/** Longest facet marker: `f:` plus base 36 of the largest integer key id. */
+export const STRUCTURED_MAX_FACET_MARKER_BYTES = 8;
+/** UTF-8 bound of the resource id for the name-order index. */
+export const STRUCTURED_MAX_RESOURCE_ID_BYTES = 840;
+/** UTF-8 bound of the normalized title for the name-order index. */
+export const STRUCTURED_MAX_TITLE_KEY_BYTES = 900;
+/** UTF-8 bound of the title for the name-order index. */
+export const STRUCTURED_MAX_TITLE_BYTES = 900;
+/** Each field value starts this many positions after the previous value; no phrase crosses values. */
+export const STRUCTURED_VALUE_POSITION_GAP = 2;
+/** Position budget of one document, consumed in profile role order. */
+export const STRUCTURED_MAX_DOCUMENT_POSITIONS = 12_000;
+/** Positions kept per lexeme (the lowest ones). */
+export const STRUCTURED_MAX_LEXEME_POSITIONS = 256;
+
+/** Typo vocabulary: letters only, this many code points inclusive. */
+export const STRUCTURED_TYPO_MIN_CODE_POINTS = 5;
+export const STRUCTURED_TYPO_MAX_CODE_POINTS = 32;
+/** Terms of this length or longer index and query up to two deletions; shorter ones, one. */
+export const STRUCTURED_TYPO_LONG_CODE_POINTS = 9;
+/**
+ * Typo terms kept per query token: distance ascending, frequency descending, term ascending in
+ * `compareCoreSearchText` order.
+ */
+export const STRUCTURED_TYPO_TERMS_PER_TOKEN = 6;
+
+/** Compile caps; exceeding one is `LexicalTooComplex`. */
+export const STRUCTURED_MAX_LEAVES = 128;
+export const STRUCTURED_MAX_PREFILTER_OPERANDS = 4000;
+
+/** Stage page budget; a larger page is invalid and the worker splits it. */
+export const STRUCTURED_MAX_PAGE_MEMBERS = 20_000;
+export const STRUCTURED_MAX_PAGE_CODES = 40_000;
+/** Rows one retirement transaction may delete. */
+export const STRUCTURED_MAX_RETIRE_ROWS = 10_000;
+
+/** Rank score: `(5 - tier position) * step + field score + adjustment`. */
+export const STRUCTURED_TIER_SCORE_STEP = 100_000;
+/** `k2` of a hit no pin matches. */
+export const STRUCTURED_UNPINNED_ORDER = 32_767;
+/** The summed boost and bury amounts are clamped to plus or minus this value. */
+export const STRUCTURED_MAX_ADJUSTMENT = 1_000_000;
+
+const SCOPE_RADIX = 36;
+
+/** Dictionary key of a term facet value. */
+export const structuredValueKey = (facet: string, value: string): string =>
+  `${facet}${STRUCTURED_KEY_SEPARATOR}${value}`;
+/** Dictionary key of a numeric facet in one unit. */
+export const structuredFacetUnitKey = (facet: string, unit: string): string =>
+  `${facet}${STRUCTURED_KEY_SEPARATOR}${unit}`;
+/** Base-36 text of a non-negative integer id (scope id, lexeme id, dictionary key id). */
+export const structuredId36 = (id: bigint | number | string): string => BigInt(id).toString(SCOPE_RADIX);
+/** Prefix of every lexeme of the full vector of a scope. */
+export const structuredScopePrefix = (scopeId: string): string =>
+  `${structuredId36(scopeId)}${STRUCTURED_SCOPE_SEPARATOR}`;
+
+export type WeightClass = CoreSearchWeightClass;
+/** Weight restriction of a query lexeme: the classes it may match. Absent = any class. */
+export const STRUCTURED_WEIGHT_RESTRICTIONS = ['A', 'AB', 'ABC'] as const;
+export type WeightRestriction = (typeof STRUCTURED_WEIGHT_RESTRICTIONS)[number];
+
+export interface LexemePosition {
+  readonly position: number;
+  readonly weight: WeightClass;
+}
+/**
+ * Keys in `compareCoreSearchText` order; an empty array is a positionless lexeme. Positions ascend and are
+ * unique per lexeme. Exactly what `renderTsVector` sends to PostgreSQL.
+ */
+export type LexemeVector = ReadonlyMap<string, readonly LexemePosition[]>;
+
+export interface TsQueryLexemeNode {
+  readonly kind: 'lexeme';
+  readonly prefix: boolean;
+  readonly text: string;
+  readonly weights?: WeightRestriction;
+}
+
+export type TsQueryNode =
+  | TsQueryLexemeNode
+  | { readonly items: readonly TsQueryNode[]; readonly kind: 'and' | 'or' }
+  /** Adjacent items (distance one). Each item is a lexeme, an `except`, or an `or` of those. */
+  | { readonly items: readonly TsQueryNode[]; readonly kind: 'phrase' }
+  /**
+   * `item` at a position p at which none of `excluded` occurs. Rendered `( item <0> !( e1 | e2 ) )`.
+   * Valid wherever a lexeme is, including as a phrase alternative. The engine builds it only over
+   * positional lexemes (t:, x:, m: of document and member vectors).
+   */
+  | {
+      readonly excluded: readonly [TsQueryLexemeNode, ...TsQueryLexemeNode[]];
+      readonly item: TsQueryLexemeNode;
+      readonly kind: 'except';
+    }
+  | { readonly kind: 'true' | 'false' };
+
+/** Boolean formula over leaf indexes of `CompiledStructuredQuery.leaves`. */
+export type LeafFormula =
+  | { readonly index: number; readonly kind: 'leaf' }
+  | { readonly items: readonly LeafFormula[]; readonly kind: 'and' | 'or' }
+  | { readonly kind: 'true' | 'false' };
+
+/** Synchronous attested inflection lookup used by the index builder and the query compiler. */
+export interface MorphologyLexicon {
+  readonly identity: MorphologyIdentity;
+  /** Attested lexeme ids of a folded form, ascending; empty = unknown form, no morphology match. */
+  readonly lookup: (folded: string) => readonly number[];
+}
+
+/**
+ * How the stores obtain the lexicon of a profile whose analyzer is `morphology`. `resolve` returns
+ * the lexicon whose identity equals the given one in all four parts, including an older
+ * dictionary version that is still loadable, or `undefined`. An unresolvable identity, or a
+ * missing service, makes a build or a read of that profile `CoreSearchProjectionUnavailable`; it
+ * never degrades to indexing or querying without morphology.
+ */
+export interface StructuredMorphologyLexiconResolver {
+  readonly resolve: (identity: MorphologyIdentity) => MorphologyLexicon | undefined;
+}
+export class StructuredMorphologyLexicons extends Context.Service<
+  StructuredMorphologyLexicons,
+  StructuredMorphologyLexiconResolver
+>()('@app/core-runtime/search/structured/model/StructuredMorphologyLexicons') {}
+
+/**
+ * Where the field values of one profile role sit in a positional vector: `from` to `to`
+ * inclusive. Positions are consumed in profile role order, so a role owns one contiguous span and
+ * a single-field expression matches a role exactly when it matches the vector restricted to that
+ * span. A role without indexed text has no span.
+ */
+export interface StructuredRoleSpan {
+  readonly from: number;
+  readonly role: string;
+  readonly to: number;
+}
+
+export interface StructuredIndexNumber {
+  /** `structuredFacetUnitKey(facet, unit)`. */
+  readonly facetUnit: string;
+  /** `canonicalCoreSearchDecimal` text. */
+  readonly value: string;
+}
+/** One path of a document: a real member, or the virtual member of a member-less document. */
+export interface StructuredIndexMember {
+  /** Null only for the virtual member. */
+  readonly key: string | null;
+  /** Member text only, positional, unprefixed; null when the member has no text. */
+  readonly lexemes: LexemeVector | null;
+  /**
+   * Positional by `profile.metrics`: own value, else the inherited product value, as
+   * `canonicalCoreSearchDecimal` text; null = unknown.
+   */
+  readonly metrics: readonly (string | null)[];
+  /** Own and inherited numeric facet values. */
+  readonly numbers: readonly StructuredIndexNumber[];
+  readonly ordinal: number;
+  /** `structuredValueKey` of the term values this member carries itself, sorted. */
+  readonly ownValueKeys: readonly string[];
+  /** Role spans of `lexemes`, in profile role order; empty when the member has no text. */
+  readonly roleSpans: readonly StructuredRoleSpan[];
+  /** `structuredValueKey` of own and inherited product term values, sorted. */
+  readonly valueKeys: readonly string[];
+}
+export interface StructuredIndexCode {
+  readonly kind: string;
+  /** Member ordinal; null = product-level code. */
+  readonly ordinal: number | null;
+  readonly state: CoreSearchStructuredCodeState;
+  readonly target: string;
+  readonly value: string;
+}
+export interface StructuredIndexDocument {
+  readonly codes: readonly StructuredIndexCode[];
+  /** Digest of the structured content; detects a reused version with different content. */
+  readonly fingerprint: string;
+  /** Unprefixed: all document lexemes positional, member lexemes and facet markers positionless. */
+  readonly full: LexemeVector;
+  readonly hasMemberText: boolean;
+  readonly hit: CoreSearchProjectionHit;
+  readonly members: readonly [StructuredIndexMember, ...StructuredIndexMember[]];
+  /** Positional by `profile.metrics`, `canonicalCoreSearchDecimal` text; null = unknown. */
+  readonly productMetrics: readonly (string | null)[];
+  /** `structuredValueKey` of the product-level term values, sorted. */
+  readonly productValueKeys: readonly string[];
+  readonly resourceId: string;
+  /** Role spans of the document lexemes of `full`, in profile role order. */
+  readonly roleSpans: readonly StructuredRoleSpan[];
+  /** Weight classes A to C positional, plus distinct member lexemes at one position each. */
+  readonly short: LexemeVector;
+  /**
+   * Folded token-joined title, always built: it is the first key of the name order. The profile's
+   * `exactTitle` decides only whether the `exact_title` tier is evaluated against it.
+   */
+  readonly titleKey: string;
+  /** Displayed title. */
+  readonly titleSort: string;
+  /** Distinct typo-eligible terms of the document, sorted. */
+  readonly typoTerms: readonly string[];
+}
+export interface StructuredScopeSnapshot {
+  readonly activeRevision: string;
+  /** Sorted by `resourceId` in `compareCoreSearchText` order. */
+  readonly documents: readonly StructuredIndexDocument[];
+  readonly invalidationRevision: string;
+  readonly profile: CoreSearchStructuredProfile;
+  readonly scopeId: string;
+  /** Term to document frequency; only terms with a positive frequency. */
+  readonly typoTerms: ReadonlyMap<string, number>;
+}
+
+export interface ResolvedBound {
+  readonly inclusive: boolean;
+  /** `canonicalCoreSearchDecimal` text. */
+  readonly value: string;
+}
+/**
+ * A request filter with dictionary keys instead of ids. The index of a filter in
+ * `CompiledStructuredQuery.filters` is its bit in the per-path `fails` mask.
+ */
+export type ResolvedFilter =
+  | {
+      readonly facet: string;
+      readonly kind: 'terms';
+      /** `structuredValueKey` of every selected value, in request order. */
+      readonly valueKeys: readonly string[];
+    }
+  | {
+      readonly facet: string;
+      /** `structuredFacetUnitKey(facet, unit)`. */
+      readonly facetUnit: string;
+      readonly kind: 'range';
+      readonly max?: ResolvedBound;
+      readonly min?: ResolvedBound;
+      readonly unit: string;
+    }
+  | {
+      readonly kind: 'metric-range';
+      readonly max?: ResolvedBound;
+      /** The member policy of this metric; equal on every use of the metric in the request. */
+      readonly members: CoreSearchStructuredMetricMembers;
+      readonly metric: string;
+      /** Index of the metric in `profile.metrics`. */
+      readonly metricIndex: number;
+      readonly min?: ResolvedBound;
+    };
+/**
+ * `filterIndex` is the index of the filter on the same facet, (facet, unit) or metric, whose bit a
+ * prospective count ignores; null when the target is not filtered.
+ */
+export type ResolvedCountRequest =
+  | {
+      readonly facet: string;
+      readonly filterIndex: number | null;
+      readonly kind: 'terms';
+      readonly limit: number;
+      /** `structuredValueKey` of the listed values, in request order; absent = top `limit` values. */
+      readonly valueKeys?: readonly string[];
+    }
+  | {
+      /** Strictly ascending `canonicalCoreSearchDecimal` boundaries. */
+      readonly buckets?: readonly string[];
+      readonly facet: string;
+      readonly facetUnit: string;
+      readonly filterIndex: number | null;
+      readonly kind: 'range';
+      readonly unit: string;
+    }
+  | {
+      /** Strictly ascending `canonicalCoreSearchDecimal` boundaries. */
+      readonly buckets?: readonly string[];
+      readonly filterIndex: number | null;
+      readonly kind: 'metric-range';
+      readonly members: CoreSearchStructuredMetricMembers;
+      readonly metric: string;
+      readonly metricIndex: number;
+    };
+export type ResolvedRankSelector =
+  | { readonly kind: 'resources'; readonly resourceIds: readonly string[] }
+  /**
+   * The hit carries the value on a matched member: one that satisfies the text or code condition
+   * (every member in browse) and passes every filter.
+   */
+  | { readonly kind: 'term'; readonly valueKey: string };
+export type ResolvedRankAdjustment =
+  | { readonly amount: number; readonly kind: 'boost' | 'bury'; readonly selector: ResolvedRankSelector }
+  | { readonly kind: 'pin'; readonly order: number; readonly resourceId: string };
+export type ResolvedOrder =
+  | {
+      readonly adjustments: readonly ResolvedRankAdjustment[];
+      readonly classWeights: Readonly<Record<WeightClass, number>>;
+      readonly kind: 'relevance';
+      /** All six ordinary tiers, best first. */
+      readonly priorities: readonly CoreSearchTierMechanism[];
+    }
+  | {
+      readonly direction: CoreSearchStructuredOrderDirection;
+      readonly kind: 'metric';
+      readonly members: CoreSearchStructuredMetricMembers;
+      readonly metric: string;
+      readonly metricIndex: number;
+    }
+  /** Title key and title follow `direction`; the resource id always ascends. */
+  | { readonly direction: CoreSearchStructuredOrderDirection; readonly kind: 'name' };
+
+/** Per weight restriction `A`, `AB`, `ABC`; each already includes its member-distinct alternative. */
+export type StructuredScoreQueries = readonly [TsQueryNode, TsQueryNode, TsQueryNode];
+
+/**
+ * One edge of the prepared lexical graph, kept so a hit can say what matched. `leaves[k]` is the
+ * index in `CompiledStructuredQuery.leaves` of the edge expression at lexical level k, or null
+ * where the level does not admit the edge. `synonym` is present exactly for an approved rule edge.
+ */
+export interface StructuredCompiledEdge {
+  /** Slot boundary after the last slot the edge covers. */
+  readonly end: number;
+  readonly leaves: readonly (number | null)[];
+  /** Index of the first slot the edge covers. */
+  readonly start: number;
+  readonly synonym?: { readonly ruleRef: string; readonly ruleRevision: string };
+}
+
+/** The one object both the SQL path and the pure evaluator execute. */
+export interface CompiledStructuredQuery {
+  readonly codes?: {
+    readonly compatibility: CoreSearchStructuredCodeCompatibility;
+    readonly probes: readonly string[];
+  };
+  readonly counts: readonly ResolvedCountRequest[];
+  /**
+   * Every edge of the lexical graph, in prepare order; empty without `lexical`. Slot evidence of
+   * a hit whose best lexical level is L is read on its evidence path (the lowest-ordinal matched
+   * path whose text level is L): from slot 0, take the first edge in this order that starts at
+   * the current slot, whose level-L leaf holds on the path and from whose `end` the remaining
+   * slots can still be covered at level L. For a rule edge the mechanism is `synonym`; otherwise
+   * it is `tierFormulas[j].mechanism` of the lowest level j whose leaf of that edge holds on the
+   * path. The roles are the profile roles whose span of the document vector or of that member's
+   * vector satisfies that leaf (`StructuredRoleSpan`).
+   */
+  readonly edges: readonly StructuredCompiledEdge[];
+  readonly filters: readonly ResolvedFilter[];
+  /**
+   * Cursor fingerprint of the decoded request (filters, counts and order with their metric member
+   * policies), unit, profile, binding and operational scope.
+   */
+  readonly fingerprint: string;
+  /** Distinct single-field edge expressions, unprefixed; empty without `lexical`. */
+  readonly leaves: readonly TsQueryNode[];
+  readonly order: ResolvedOrder;
+  /** Necessary condition evaluated on the full vector; undefined without `lexical`. */
+  readonly prefilter: TsQueryNode | undefined;
+  /** Folded token-joined raw query for the exact-title tier; null without `lexical`. */
+  readonly queryKey: string | null;
+  /** Indexed `[slot][level]`, levels as in `tierFormulas`; evaluated on the short vector. */
+  readonly scoreQueries: readonly (readonly StructuredScoreQueries[])[];
+  /** One entry per lexical level, best first; level k admits the mechanisms of levels up to k. */
+  readonly tierFormulas: readonly { readonly formula: LeafFormula; readonly mechanism: LexicalTierMechanism }[];
+}
+
+export interface TypoCandidate {
+  readonly documentFrequency: number;
+  readonly term: string;
+}
+/** Slice-scoped symmetric-delete lookup: every term sharing one of the delete keys. */
+export interface TypoCandidateSource {
+  readonly lookup: (
+    keys: readonly bigint[],
+  ) => Effect.Effect<readonly TypoCandidate[], CoreSearchProjectionUnavailableError>;
+}

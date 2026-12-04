@@ -38,6 +38,12 @@ import {
   searchProjectionGenerations,
   searchProjectionInvalidations,
   searchProjectionRebuilds,
+  searchStructuredCodes,
+  searchStructuredEntries,
+  searchStructuredKeys,
+  searchStructuredMembers,
+  searchStructuredScopes,
+  searchStructuredTypoTerms,
   tenantModuleStateChanges,
   tenantModuleStates,
   tenantThemeAttachments,
@@ -45,6 +51,11 @@ import {
   tenants,
   workerCheckpoints,
 } from '../src/db/schema.ts';
+import {
+  STRUCTURED_MAX_RESOURCE_ID_BYTES,
+  STRUCTURED_MAX_TITLE_BYTES,
+  STRUCTURED_MAX_TITLE_KEY_BYTES,
+} from '../src/search/structured/model.ts';
 
 class DatabaseVerificationError extends Schema.TaggedError<DatabaseVerificationError>()('DatabaseVerificationError', {
   reason: Schema.String,
@@ -114,7 +125,11 @@ const DEDICATED_IDENTITY_RLS_TABLES = [
   'data_access_events',
   'domain_events',
   'outbox_messages',
+  'search_structured_entries',
+  'search_structured_typo_terms',
 ] as const;
+
+const STRUCTURED_SEARCH_OPERATIONS = ['select', 'insert', 'update', 'delete'] as const;
 
 /** Exact policy sets per Core table that the dedicated database identities depend on. */
 const EXPECTED_CORE_POLICIES: ReadonlyMap<string, readonly ExpectedPolicy[]> = new Map(
@@ -327,6 +342,12 @@ const EXPECTED_CORE_POLICIES: ReadonlyMap<string, readonly ExpectedPolicy[]> = n
       ...sharedSearchPolicies('search_projection_rebuilds', ['select', 'insert', 'update']),
       ...workerSearchPolicies('search_projection_rebuilds'),
     ],
+    search_structured_codes: sharedSearchPolicies('search_structured_codes', STRUCTURED_SEARCH_OPERATIONS),
+    search_structured_entries: sharedSearchPolicies('search_structured_entries', STRUCTURED_SEARCH_OPERATIONS),
+    search_structured_keys: sharedSearchPolicies('search_structured_keys', STRUCTURED_SEARCH_OPERATIONS),
+    search_structured_members: sharedSearchPolicies('search_structured_members', STRUCTURED_SEARCH_OPERATIONS),
+    search_structured_scopes: sharedSearchPolicies('search_structured_scopes', STRUCTURED_SEARCH_OPERATIONS),
+    search_structured_typo_terms: sharedSearchPolicies('search_structured_typo_terms', STRUCTURED_SEARCH_OPERATIONS),
     tenant_module_states: [
       sharedRuntimeAll('tenant_module_states'),
       {
@@ -420,6 +441,10 @@ const verifySearchIsolation = Effect.gen(function* verifySearchIsolationEffect()
     'search_projection_generations',
     'search_projection_invalidations',
     'search_projection_rebuilds',
+    'search_structured_codes',
+    'search_structured_keys',
+    'search_structured_members',
+    'search_structured_scopes',
   ]) {
     const searchIsolation = yield* database.executor
       .execute<{
@@ -584,6 +609,86 @@ const verifyDurableWorkRoutine = Effect.gen(function* verifyDurableWorkRoutineEf
     return yield* new DatabaseVerificationError({
       reason:
         'Application Composition durable work tracking must only be callable by trusted administrator-owned triggers',
+    });
+  }
+  return yield* Effect.void;
+});
+
+const STRUCTURED_SEARCH_ROUTINES = [
+  'core.search_structured_candidates(uuid,bigint,tsquery)',
+  'core.search_structured_typo_lookup(uuid,bigint,bigint[])',
+] as const;
+/** Tables the definer routines read as their owner; row security there is enabled but not forced. */
+const STRUCTURED_SEARCH_DEFINER_TABLES = ['search_structured_entries', 'search_structured_typo_terms'] as const;
+/** Identities outside the routines' contract: they must not reach EXECUTE by grant or membership. */
+const STRUCTURED_SEARCH_DENIED_ROLES = [REQUEST_ROLE, WORKER_ROLE, ASSORTMENT_ROLE];
+
+const sqlTextArray = (values: readonly string[]) =>
+  sql`array[${sql.join(
+    values.map((value) => sql`${value}`),
+    sql`, `,
+  )}]::text[]`;
+
+/**
+ * The structured index reads its two GIN indexes only through tenant-checked definer routines. Each
+ * routine must be owned by the owner of both definer tables (otherwise row security applies to it
+ * and every structured query returns an empty set), the runtime must execute it without being able
+ * to become that owner, and nobody but the owner and the shared runtime may hold EXECUTE.
+ */
+const verifyStructuredSearchRoutines = Effect.gen(function* verifyStructuredSearchRoutinesEffect() {
+  const database = yield* CoreDatabase;
+  const routines = yield* database.executor
+    .execute<{ hardened: boolean; signature: string }>(
+      sql`
+        select signature,
+          coalesce(routine.prosecdef
+            and routine.provolatile = 's'
+            and routine.proconfig = array['search_path=pg_catalog, pg_temp']::text[]
+            and has_function_privilege(current_user, routine.oid, 'EXECUTE')
+            and not has_function_privilege('public', routine.oid, 'EXECUTE')
+            and not (
+              pg_has_role(current_user, routine.proowner, 'USAGE')
+              or pg_has_role(current_user, routine.proowner, 'SET')
+            )
+            and routine.proacl is not null
+            and not exists (
+              select 1
+              from aclexplode(routine.proacl) as grant_record
+              where grant_record.privilege_type = 'EXECUTE'
+                and grant_record.grantee <> routine.proowner
+                and grant_record.grantee is distinct from (
+                  select role.oid from pg_catalog.pg_roles as role where role.rolname = ${SHARED_ROLE}
+                )
+            )
+            and not exists (
+              select 1
+              from unnest(${sqlTextArray(STRUCTURED_SEARCH_DENIED_ROLES)}) as denied_role(role_name)
+              where has_function_privilege(denied_role.role_name::name, routine.oid, 'EXECUTE')
+            )
+            and (
+              select count(*)
+              from pg_catalog.pg_class as relation
+              inner join pg_catalog.pg_namespace as namespace on namespace.oid = relation.relnamespace
+              where namespace.nspname = ${CORE_SCHEMA_NAME}
+                and relation.relname = any(${sqlTextArray(STRUCTURED_SEARCH_DEFINER_TABLES)})
+                and relation.relowner = routine.proowner
+            ) = ${STRUCTURED_SEARCH_DEFINER_TABLES.length}, false) as hardened
+        from unnest(${sqlTextArray(STRUCTURED_SEARCH_ROUTINES)}) as signature
+        left join pg_catalog.pg_proc as routine on routine.oid = to_regprocedure(signature)
+      `,
+      'objects',
+    )
+    .pipe(
+      Effect.mapError(
+        () => new DatabaseVerificationError({ reason: 'Unable to verify Core structured search routines' }),
+      ),
+    );
+  const unhardened = STRUCTURED_SEARCH_ROUTINES.filter(
+    (signature) => routines.find((routine) => routine.signature === signature)?.hardened !== true,
+  );
+  if (unhardened.length > 0) {
+    return yield* new DatabaseVerificationError({
+      reason: `Core structured search routines must be stable, security definer, search-path pinned, owned by the owner of their tables, and executable by the owner and ${SHARED_ROLE} only: ${unhardened.join(', ')}`,
     });
   }
   return yield* Effect.void;
@@ -898,7 +1003,14 @@ const EXPECTED_COMPOSITE_CONSTRAINTS = [
   'core_module_state_changes_tenant_invocation_fk',
   'core_module_state_changes_tenant_principal_fk',
   'core_outbox_messages_tenant_domain_event_fk',
+  'core_search_index_entries_structured_scope_fk',
   'core_search_index_entries_tenant_legal_entity_fk',
+  'core_search_structured_codes_tenant_entry_fk',
+  'core_search_structured_entries_tenant_entry_fk',
+  'core_search_structured_entries_tenant_scope_fk',
+  'core_search_structured_keys_tenant_scope_fk',
+  'core_search_structured_members_tenant_entry_fk',
+  'core_search_structured_typo_terms_tenant_scope_fk',
   'core_tenant_theme_attachments_theme_fk',
 ].toSorted();
 
@@ -966,6 +1078,487 @@ const normalizeIndexPredicate = (predicate: string | null): string | null =>
         .replaceAll(/\s+/gu, ' ')
         .trim()
         .toLowerCase();
+
+const STRUCTURED_TENANT_PREDICATE = `tenant_id = nullif(current_setting('ontos.tenant_id', true), '')::uuid`;
+/** Scopes additionally stay closed to the shared runtime for the Party Registry writer. */
+const STRUCTURED_SCOPE_PREDICATE = `${STRUCTURED_TENANT_PREDICATE} and coalesce(nullif(writer_module_key, ''), source_module_key) <> '${PARTY_REGISTRY_REQUEST_IDENTITY.ownerModuleKey}'`;
+const STRUCTURED_SCOPES_TABLE = 'search_structured_scopes';
+const STRUCTURED_ENTRIES_TABLE = 'search_structured_entries';
+const STRUCTURED_MEMBERS_TABLE = 'search_structured_members';
+const STRUCTURED_KEYS_TABLE = 'search_structured_keys';
+const STRUCTURED_CODES_TABLE = 'search_structured_codes';
+const STRUCTURED_TYPO_TERMS_TABLE = 'search_structured_typo_terms';
+const SEARCH_INDEX_ENTRIES_TABLE = 'search_index_entries';
+const STRUCTURED_TABLE_PREDICATES: ReadonlyMap<string, string> = new Map([
+  [STRUCTURED_CODES_TABLE, STRUCTURED_TENANT_PREDICATE],
+  [STRUCTURED_ENTRIES_TABLE, STRUCTURED_TENANT_PREDICATE],
+  [STRUCTURED_KEYS_TABLE, STRUCTURED_TENANT_PREDICATE],
+  [STRUCTURED_MEMBERS_TABLE, STRUCTURED_TENANT_PREDICATE],
+  [STRUCTURED_SCOPES_TABLE, STRUCTURED_SCOPE_PREDICATE],
+  [STRUCTURED_TYPO_TERMS_TABLE, STRUCTURED_TENANT_PREDICATE],
+]);
+const TENANT_COLUMN = 'tenant_id';
+const SCOPE_COLUMN = 'scope_id';
+const ENTRY_COLUMN = 'entry_id';
+const TSVECTOR_TYPE = 'tsvector';
+const NUMERIC_ARRAY_TYPE = 'numeric[]';
+const BTREE = 'btree';
+const GIN = 'gin';
+const RESOURCE_COLUMN = 'resource_id';
+const TITLE_KEY_COLUMN = 'title_key';
+const TITLE_SORT_COLUMN = 'title_sort';
+const STRUCTURED_SCOPE_COLUMN = 'structured_scope_id';
+const SEARCH_INDEX_ENTRY_COLUMN = 'search_index_entry_id';
+const TENANT_SCOPE_COLUMNS = [TENANT_COLUMN, SCOPE_COLUMN];
+const TENANT_SCOPE_ENTRY_COLUMNS = [TENANT_COLUMN, SCOPE_COLUMN, ENTRY_COLUMN];
+/** Projection unit and generation, as both the scope and the index row carry them. */
+const UNIT_GENERATION_COLUMNS = [
+  'source_module_key',
+  'source_resource_type',
+  'writer_module_key',
+  'projection_key',
+  'slice_key',
+  'generation_key',
+];
+/** An index key with a collation other than the database default is reported with this suffix. */
+const INDEX_KEY_COLLATION_SEPARATOR = ' collate ';
+const DEFAULT_COLLATION = 'default';
+const byteOrderKey = (column: string): string => [column, 'C'].join(INDEX_KEY_COLLATION_SEPARATOR);
+const FOREIGN_KEY_CASCADE = 'c';
+const FOREIGN_KEY_NO_ACTION = 'a';
+const ORDER_KEY_CHECK = 'core_search_structured_entries_order_key_ck';
+const ORDER_KEY_CHECK_DEFINITION = `check (octet_length(${TITLE_KEY_COLUMN}) <= ${STRUCTURED_MAX_TITLE_KEY_BYTES.toString()} and octet_length(${TITLE_SORT_COLUMN}) <= ${STRUCTURED_MAX_TITLE_BYTES.toString()} and octet_length(${RESOURCE_COLUMN}) <= ${STRUCTURED_MAX_RESOURCE_ID_BYTES.toString()})`;
+
+const ROLE_SPANS_COLUMN = 'role_spans';
+const INTEGER_ARRAY_TYPE = 'integer[]';
+const STRUCTURED_COLUMNS = [
+  { column: 'lex_short', notNull: true, table: STRUCTURED_ENTRIES_TABLE, type: TSVECTOR_TYPE },
+  { column: 'lex_full', notNull: true, table: STRUCTURED_ENTRIES_TABLE, type: TSVECTOR_TYPE },
+  { column: TITLE_KEY_COLUMN, notNull: true, table: STRUCTURED_ENTRIES_TABLE, type: 'text' },
+  { column: STRUCTURED_SCOPE_COLUMN, notNull: false, table: SEARCH_INDEX_ENTRIES_TABLE, type: 'bigint' },
+  { column: 'product_metrics', notNull: true, table: STRUCTURED_ENTRIES_TABLE, type: NUMERIC_ARRAY_TYPE },
+  { column: ROLE_SPANS_COLUMN, notNull: true, table: STRUCTURED_ENTRIES_TABLE, type: INTEGER_ARRAY_TYPE },
+  { column: 'lexemes', notNull: false, table: STRUCTURED_MEMBERS_TABLE, type: TSVECTOR_TYPE },
+  { column: 'metrics', notNull: true, table: STRUCTURED_MEMBERS_TABLE, type: NUMERIC_ARRAY_TYPE },
+  { column: ROLE_SPANS_COLUMN, notNull: true, table: STRUCTURED_MEMBERS_TABLE, type: INTEGER_ARRAY_TYPE },
+  { column: 'delete_keys', notNull: true, table: STRUCTURED_TYPO_TERMS_TABLE, type: 'bigint[]' },
+] as const;
+
+const STRUCTURED_INDEXES = [
+  {
+    columns: [TENANT_COLUMN, ...UNIT_GENERATION_COLUMNS],
+    method: BTREE,
+    name: 'core_search_index_entries_generation_idx',
+    table: SEARCH_INDEX_ENTRIES_TABLE,
+    unique: false,
+  },
+  {
+    columns: [TENANT_COLUMN, SEARCH_INDEX_ENTRY_COLUMN, STRUCTURED_SCOPE_COLUMN, 'source_resource_id'],
+    method: BTREE,
+    name: 'core_search_index_entries_structured_uk',
+    table: SEARCH_INDEX_ENTRIES_TABLE,
+    unique: true,
+  },
+  {
+    columns: [...TENANT_SCOPE_COLUMNS, 'code_value'],
+    method: BTREE,
+    name: 'core_search_structured_codes_lookup_idx',
+    table: STRUCTURED_CODES_TABLE,
+    unique: false,
+  },
+  {
+    columns: ['lex_full'],
+    method: GIN,
+    name: 'core_search_structured_entries_lex_gin',
+    table: STRUCTURED_ENTRIES_TABLE,
+    unique: false,
+  },
+  {
+    columns: [
+      ...TENANT_SCOPE_COLUMNS,
+      byteOrderKey(TITLE_KEY_COLUMN),
+      byteOrderKey(TITLE_SORT_COLUMN),
+      byteOrderKey(RESOURCE_COLUMN),
+    ],
+    method: BTREE,
+    name: 'core_search_structured_entries_order_idx',
+    table: STRUCTURED_ENTRIES_TABLE,
+    unique: false,
+  },
+  {
+    columns: [...TENANT_SCOPE_COLUMNS, RESOURCE_COLUMN],
+    method: BTREE,
+    name: 'core_search_structured_entries_resource_uk',
+    table: STRUCTURED_ENTRIES_TABLE,
+    unique: true,
+  },
+  {
+    columns: TENANT_SCOPE_ENTRY_COLUMNS,
+    method: BTREE,
+    name: 'core_search_structured_entries_scope_entry_uk',
+    table: STRUCTURED_ENTRIES_TABLE,
+    unique: true,
+  },
+  {
+    columns: [...TENANT_SCOPE_COLUMNS, 'kind', 'facet_key', 'value_key', 'unit_key'],
+    method: BTREE,
+    name: 'core_search_structured_keys_uk',
+    table: STRUCTURED_KEYS_TABLE,
+    unique: true,
+  },
+  {
+    columns: TENANT_SCOPE_ENTRY_COLUMNS,
+    method: BTREE,
+    name: 'core_search_structured_members_scope_idx',
+    table: STRUCTURED_MEMBERS_TABLE,
+    unique: false,
+  },
+  {
+    columns: [...TENANT_SCOPE_COLUMNS, ...UNIT_GENERATION_COLUMNS],
+    method: BTREE,
+    name: 'core_search_structured_scopes_generation_uk',
+    table: STRUCTURED_SCOPES_TABLE,
+    unique: true,
+  },
+  {
+    columns: TENANT_SCOPE_COLUMNS,
+    method: BTREE,
+    name: 'core_search_structured_scopes_tenant_uk',
+    table: STRUCTURED_SCOPES_TABLE,
+    unique: true,
+  },
+  {
+    columns: [TENANT_COLUMN, ...UNIT_GENERATION_COLUMNS],
+    method: BTREE,
+    name: 'core_search_structured_scopes_unit_uk',
+    table: STRUCTURED_SCOPES_TABLE,
+    unique: true,
+  },
+  {
+    columns: ['delete_keys'],
+    method: GIN,
+    name: 'core_search_structured_typo_terms_gin',
+    table: STRUCTURED_TYPO_TERMS_TABLE,
+    unique: false,
+  },
+  {
+    columns: [...TENANT_SCOPE_COLUMNS, 'term'],
+    method: BTREE,
+    name: 'core_search_structured_typo_terms_uk',
+    table: STRUCTURED_TYPO_TERMS_TABLE,
+    unique: true,
+  },
+] as const;
+
+/**
+ * Every structured parent link carries the tenant, and the scope where the parent has one. An index
+ * row names its scope together with its own projection unit and generation, and a structured entry
+ * names its index row together with that scope and the resource id: a structured row can only join
+ * an index row of the generation of its scope. The scope link of the index row does not cascade, so
+ * a scope cannot be deleted under index rows that still name it.
+ */
+const STRUCTURED_FOREIGN_KEYS = [
+  {
+    columns: [TENANT_COLUMN, STRUCTURED_SCOPE_COLUMN, ...UNIT_GENERATION_COLUMNS],
+    deleteAction: FOREIGN_KEY_NO_ACTION,
+    name: 'core_search_index_entries_structured_scope_fk',
+    parent: STRUCTURED_SCOPES_TABLE,
+    parentColumns: [...TENANT_SCOPE_COLUMNS, ...UNIT_GENERATION_COLUMNS],
+    table: SEARCH_INDEX_ENTRIES_TABLE,
+  },
+  {
+    columns: TENANT_SCOPE_ENTRY_COLUMNS,
+    deleteAction: FOREIGN_KEY_CASCADE,
+    name: 'core_search_structured_codes_tenant_entry_fk',
+    parent: STRUCTURED_ENTRIES_TABLE,
+    parentColumns: TENANT_SCOPE_ENTRY_COLUMNS,
+    table: STRUCTURED_CODES_TABLE,
+  },
+  {
+    columns: [TENANT_COLUMN, ENTRY_COLUMN, SCOPE_COLUMN, RESOURCE_COLUMN],
+    deleteAction: FOREIGN_KEY_CASCADE,
+    name: 'core_search_structured_entries_tenant_entry_fk',
+    parent: SEARCH_INDEX_ENTRIES_TABLE,
+    parentColumns: [TENANT_COLUMN, SEARCH_INDEX_ENTRY_COLUMN, STRUCTURED_SCOPE_COLUMN, 'source_resource_id'],
+    table: STRUCTURED_ENTRIES_TABLE,
+  },
+  {
+    columns: TENANT_SCOPE_COLUMNS,
+    deleteAction: FOREIGN_KEY_CASCADE,
+    name: 'core_search_structured_entries_tenant_scope_fk',
+    parent: STRUCTURED_SCOPES_TABLE,
+    parentColumns: TENANT_SCOPE_COLUMNS,
+    table: STRUCTURED_ENTRIES_TABLE,
+  },
+  {
+    columns: TENANT_SCOPE_COLUMNS,
+    deleteAction: FOREIGN_KEY_CASCADE,
+    name: 'core_search_structured_keys_tenant_scope_fk',
+    parent: STRUCTURED_SCOPES_TABLE,
+    parentColumns: TENANT_SCOPE_COLUMNS,
+    table: STRUCTURED_KEYS_TABLE,
+  },
+  {
+    columns: TENANT_SCOPE_ENTRY_COLUMNS,
+    deleteAction: FOREIGN_KEY_CASCADE,
+    name: 'core_search_structured_members_tenant_entry_fk',
+    parent: STRUCTURED_ENTRIES_TABLE,
+    parentColumns: TENANT_SCOPE_ENTRY_COLUMNS,
+    table: STRUCTURED_MEMBERS_TABLE,
+  },
+  {
+    columns: TENANT_SCOPE_COLUMNS,
+    deleteAction: FOREIGN_KEY_CASCADE,
+    name: 'core_search_structured_typo_terms_tenant_scope_fk',
+    parent: STRUCTURED_SCOPES_TABLE,
+    parentColumns: TENANT_SCOPE_COLUMNS,
+    table: STRUCTURED_TYPO_TERMS_TABLE,
+  },
+] as const;
+
+const sameList = (actual: readonly string[], expected: readonly string[]): boolean =>
+  actual.length === expected.length && actual.every((value, index) => value === expected[index]);
+
+const structuredStorageFailure = (reason: string) => () => new DatabaseVerificationError({ reason });
+
+const SQL_LITERAL_QUOTE = "'";
+
+/**
+ * A predicate as PostgreSQL deparses it, without its added casts, brackets and keyword case. The
+ * contents of string literals are kept exactly: `'PARTY.REGISTRY'` is not `'party.registry'`.
+ */
+const normalizeStructuredPredicate = (predicate: string | null): string | null =>
+  predicate === null
+    ? null
+    : predicate
+        .split(SQL_LITERAL_QUOTE)
+        .map((part, index) =>
+          index % 2 === 1
+            ? part
+            : part
+                .replaceAll('"', '')
+                .replaceAll('(', '')
+                .replaceAll(')', '')
+                .replaceAll('::text', '')
+                .replaceAll(/\s+/gu, ' ')
+                .toLowerCase(),
+        )
+        .join(SQL_LITERAL_QUOTE)
+        .trim();
+
+const hasStructuredPredicate = (expression: string | null, expected: string | null): boolean =>
+  normalizeStructuredPredicate(expression) === normalizeStructuredPredicate(expected);
+
+/**
+ * Negative control: the scope predicate with upper-cased keywords and literals differs from the
+ * expected one only inside its literals (the excluded writer among them) and must not verify.
+ */
+const STRUCTURED_PREDICATE_COMPARISON_IS_EXACT =
+  hasStructuredPredicate(STRUCTURED_SCOPE_PREDICATE, STRUCTURED_SCOPE_PREDICATE) &&
+  !hasStructuredPredicate(STRUCTURED_SCOPE_PREDICATE.toUpperCase(), STRUCTURED_SCOPE_PREDICATE);
+
+/**
+ * Names alone do not prove the structured index: this checks the tenant predicate of every policy,
+ * the stored column types, the table, method, uniqueness and ordered keys of every index the engine
+ * depends on, and that every parent link is tenant-qualified and cascades.
+ */
+const verifyStructuredSearchStorage = Effect.gen(function* verifyStructuredSearchStorageEffect() {
+  const database = yield* CoreDatabase;
+  if (!STRUCTURED_PREDICATE_COMPARISON_IS_EXACT) {
+    return yield* new DatabaseVerificationError({
+      reason: 'Core structured search policy comparison must preserve the case of string literals',
+    });
+  }
+  const tables = [...STRUCTURED_TABLE_PREDICATES.keys()];
+  const policies = yield* database.executor
+    .execute<{ cmd: string; policyname: string; qual: string | null; tablename: string; with_check: string | null }>(
+      sql`
+        select policy.tablename::text as tablename, policy.policyname::text as policyname, policy.cmd,
+          policy.qual, policy.with_check
+        from pg_catalog.pg_policies as policy
+        where policy.schemaname = ${CORE_SCHEMA_NAME}
+          and policy.permissive = 'PERMISSIVE'
+          and policy.tablename = any(${sqlTextArray(tables)})
+      `,
+      'objects',
+    )
+    .pipe(Effect.mapError(structuredStorageFailure('Unable to verify Core structured search policy predicates')));
+  const openPolicies = policies.flatMap((policy) => {
+    const predicate = STRUCTURED_TABLE_PREDICATES.get(policy.tablename) ?? null;
+    const reads = policy.cmd !== SEARCH_POLICY_COMMANDS.insert;
+    const writes = policy.cmd === SEARCH_POLICY_COMMANDS.insert || policy.cmd === SEARCH_POLICY_COMMANDS.update;
+    return hasStructuredPredicate(policy.qual, reads ? predicate : null) &&
+      hasStructuredPredicate(policy.with_check, writes ? predicate : null)
+      ? []
+      : [policy.policyname];
+  });
+  if (openPolicies.length > 0 || policies.length !== tables.length * STRUCTURED_SEARCH_OPERATIONS.length) {
+    return yield* new DatabaseVerificationError({
+      reason: `Core structured search policies must check the session tenant in USING and WITH CHECK: ${openPolicies.join(', ')}`,
+    });
+  }
+
+  const columns = yield* database.executor
+    .execute<{ column_name: string; column_type: string; not_null: boolean; table_name: string }>(
+      sql`
+        select relation.relname::text as table_name, attribute.attname::text as column_name,
+          pg_catalog.format_type(attribute.atttypid, attribute.atttypmod) as column_type,
+          attribute.attnotnull as not_null
+        from pg_catalog.pg_attribute as attribute
+        inner join pg_catalog.pg_class as relation on relation.oid = attribute.attrelid
+        inner join pg_catalog.pg_namespace as namespace on namespace.oid = relation.relnamespace
+        where namespace.nspname = ${CORE_SCHEMA_NAME}
+          and relation.relname = any(${sqlTextArray([...tables, SEARCH_INDEX_ENTRIES_TABLE])})
+          and attribute.attnum > 0
+          and not attribute.attisdropped
+      `,
+      'objects',
+    )
+    .pipe(Effect.mapError(structuredStorageFailure('Unable to verify Core structured search column types')));
+  const wrongColumns = STRUCTURED_COLUMNS.filter((expected) => {
+    const actual = columns.find(
+      ({ column_name, table_name }) => table_name === expected.table && column_name === expected.column,
+    );
+    return actual === undefined || actual.column_type !== expected.type || actual.not_null !== expected.notNull;
+  });
+  if (wrongColumns.length > 0) {
+    const names = wrongColumns.map(({ column, table }) => [table, column].join('.'));
+    return yield* new DatabaseVerificationError({
+      reason: `Core structured search columns have incompatible types or nullability: ${names.join(', ')}`,
+    });
+  }
+
+  const indexes = yield* database.executor
+    .execute<{
+      column_names: string[];
+      index_name: string;
+      is_unique: boolean;
+      method: string;
+      table_name: string;
+    }>(
+      sql`
+        select index_relation.relname::text as index_name, table_relation.relname::text as table_name,
+          access_method.amname::text as method, index_record.indisunique as is_unique,
+          array(
+            select pg_catalog.pg_get_indexdef(index_record.indexrelid, index_key.ordinality::integer, false)
+              || case
+                when index_collation.collname is null or index_collation.collname = ${DEFAULT_COLLATION} then ''
+                else ${INDEX_KEY_COLLATION_SEPARATOR} || index_collation.collname::text
+              end
+            from unnest(index_record.indcollation::oid[]) with ordinality as index_key(collation_oid, ordinality)
+            left join pg_catalog.pg_collation as index_collation on index_collation.oid = index_key.collation_oid
+            where index_key.ordinality <= index_record.indnkeyatts
+            order by index_key.ordinality
+          ) as column_names
+        from pg_catalog.pg_index as index_record
+        inner join pg_catalog.pg_class as index_relation on index_relation.oid = index_record.indexrelid
+        inner join pg_catalog.pg_class as table_relation on table_relation.oid = index_record.indrelid
+        inner join pg_catalog.pg_namespace as namespace on namespace.oid = table_relation.relnamespace
+        inner join pg_catalog.pg_am as access_method on access_method.oid = index_relation.relam
+        where namespace.nspname = ${CORE_SCHEMA_NAME}
+          and index_record.indisvalid
+          and index_record.indisready
+          and index_record.indpred is null
+          and index_relation.relname = any(${sqlTextArray(STRUCTURED_INDEXES.map(({ name }) => name))})
+      `,
+      'objects',
+    )
+    .pipe(Effect.mapError(structuredStorageFailure('Unable to verify Core structured search indexes')));
+  const wrongIndexes = STRUCTURED_INDEXES.filter((expected) => {
+    const actual = indexes.find(({ index_name }) => index_name === expected.name);
+    return (
+      actual === undefined ||
+      actual.table_name !== expected.table ||
+      actual.method !== expected.method ||
+      actual.is_unique !== expected.unique ||
+      !sameList(actual.column_names, expected.columns)
+    );
+  });
+  if (wrongIndexes.length > 0) {
+    return yield* new DatabaseVerificationError({
+      reason: `Core structured search indexes are missing, invalid, or cover the wrong table or columns: ${wrongIndexes.map(({ name }) => name).join(', ')}`,
+    });
+  }
+
+  const foreignKeys = yield* database.executor
+    .execute<{
+      column_names: string[];
+      constraint_name: string;
+      delete_action: string;
+      parent_column_names: string[];
+      parent_name: string;
+      table_name: string;
+    }>(
+      sql`
+        select constraint_record.conname::text as constraint_name, table_relation.relname::text as table_name,
+          parent_relation.relname::text as parent_name, constraint_record.confdeltype::text as delete_action,
+          array(
+            select attribute.attname::text
+            from unnest(constraint_record.conkey) with ordinality as child_key(attnum, ordinality)
+            inner join pg_catalog.pg_attribute as attribute
+              on attribute.attrelid = constraint_record.conrelid and attribute.attnum = child_key.attnum
+            order by child_key.ordinality
+          ) as column_names,
+          array(
+            select attribute.attname::text
+            from unnest(constraint_record.confkey) with ordinality as parent_key(attnum, ordinality)
+            inner join pg_catalog.pg_attribute as attribute
+              on attribute.attrelid = constraint_record.confrelid and attribute.attnum = parent_key.attnum
+            order by parent_key.ordinality
+          ) as parent_column_names
+        from pg_catalog.pg_constraint as constraint_record
+        inner join pg_catalog.pg_namespace as namespace on namespace.oid = constraint_record.connamespace
+        inner join pg_catalog.pg_class as table_relation on table_relation.oid = constraint_record.conrelid
+        inner join pg_catalog.pg_class as parent_relation on parent_relation.oid = constraint_record.confrelid
+        where namespace.nspname = ${CORE_SCHEMA_NAME}
+          and parent_relation.relnamespace = namespace.oid
+          and constraint_record.contype = 'f'
+          and constraint_record.convalidated
+          and constraint_record.conname = any(${sqlTextArray(STRUCTURED_FOREIGN_KEYS.map(({ name }) => name))})
+      `,
+      'objects',
+    )
+    .pipe(Effect.mapError(structuredStorageFailure('Unable to verify Core structured search foreign keys')));
+  const wrongForeignKeys = STRUCTURED_FOREIGN_KEYS.filter((expected) => {
+    const actual = foreignKeys.find(({ constraint_name }) => constraint_name === expected.name);
+    return (
+      actual === undefined ||
+      actual.table_name !== expected.table ||
+      actual.parent_name !== expected.parent ||
+      actual.delete_action !== expected.deleteAction ||
+      !sameList(actual.column_names, expected.columns) ||
+      !sameList(actual.parent_column_names, expected.parentColumns)
+    );
+  });
+  if (wrongForeignKeys.length > 0) {
+    return yield* new DatabaseVerificationError({
+      reason: `Core structured search foreign keys must bind the tenant, scope and generation: ${wrongForeignKeys.map(({ name }) => name).join(', ')}`,
+    });
+  }
+
+  const orderKeyChecks = yield* database.executor
+    .execute<{ definition: string }>(
+      sql`
+        select pg_catalog.pg_get_constraintdef(constraint_record.oid) as definition
+        from pg_catalog.pg_constraint as constraint_record
+        inner join pg_catalog.pg_class as table_relation on table_relation.oid = constraint_record.conrelid
+        inner join pg_catalog.pg_namespace as namespace on namespace.oid = table_relation.relnamespace
+        where namespace.nspname = ${CORE_SCHEMA_NAME}
+          and table_relation.relname = ${STRUCTURED_ENTRIES_TABLE}
+          and constraint_record.contype = 'c'
+          and constraint_record.convalidated
+          and constraint_record.conname = ${ORDER_KEY_CHECK}
+      `,
+      'objects',
+    )
+    .pipe(Effect.mapError(structuredStorageFailure('Unable to verify the Core structured search order key bound')));
+  if (!orderKeyChecks.some(({ definition }) => hasStructuredPredicate(definition, ORDER_KEY_CHECK_DEFINITION))) {
+    return yield* new DatabaseVerificationError({
+      reason: `Core structured search order keys must be bounded to fit one index tuple: ${ORDER_KEY_CHECK}`,
+    });
+  }
+  return yield* Effect.void;
+});
 
 const verifyCoreConstraints = Effect.gen(function* verifyCoreConstraintsEffect() {
   const database = yield* CoreDatabase;
@@ -1144,6 +1737,8 @@ const verifyDatabase = Effect.gen(function* verifyDatabaseEffect() {
   yield* verifyApplicationCompositionAuthority(applicationCompositionDurableWork, [SHARED_ROLE]);
   yield* verifyDurableWorkRoutine;
   yield* verifySearchIsolation;
+  yield* verifyStructuredSearchRoutines;
+  yield* verifyStructuredSearchStorage;
   yield* verifyDedicatedIdentityPolicies;
   yield* verifyTrustCatalog;
   yield* verifyCoreConstraints;
@@ -1175,6 +1770,12 @@ const verifyDatabase = Effect.gen(function* verifyDatabaseEffect() {
     searchProjectionGenerations,
     searchProjectionInvalidations,
     searchProjectionRebuilds,
+    searchStructuredCodes,
+    searchStructuredEntries,
+    searchStructuredKeys,
+    searchStructuredMembers,
+    searchStructuredScopes,
+    searchStructuredTypoTerms,
     workerCheckpoints,
   ].map((table) => verifyTypedQuery(getTableName(table), () => database.executor.select().from(table).limit(0)));
 
