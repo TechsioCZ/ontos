@@ -1,8 +1,9 @@
 import type { CommunicationRequestScope } from '@app/communications-contracts/communication-request';
 import type { OperationalScope } from '@app/core-runtime';
-import { Context, Effect, Layer, Schema } from 'effect';
+import { Context, Schema } from 'effect';
+import type { Effect } from 'effect';
 
-import { SourceScopeVisibilityUnavailable } from './source-visibility-errors.ts';
+import type { SourceScopeVisibilityUnavailable } from './source-visibility-errors.ts';
 
 /**
  * Source-owner visibility of a request scope (#1409, ACC-02). Core's Current Permission decides whether the caller may read
@@ -42,17 +43,3 @@ export class SourceScopeVisibility extends Context.Service<SourceScopeVisibility
  */
 export const scopeDemandsSourceVisibility = (scope: CommunicationRequestScope) =>
   scope.profileRef !== undefined || scope.counterpartyRef !== undefined || scope.storefrontRef !== undefined;
-
-/**
- * The explicit form of a deployment in which no source owner answers: a source-scoped history is refused as not composed
- * (a non-retryable refusal, not an outage), so nothing is ever shown by default or by a missing adapter. Production
- * composes the Customer Context answer for Counterparty scopes (`counterparty-history-visibility.ts`); every other
- * source-scoped history is still refused this way by it.
- *
- * Portal Auth's published issuance-source Read does not fill the gap: it answers the state and the original endpoint of one
- * issuance for one named Auth account, never whether a staff principal may see a scope, and no Portal Auth request names a
- * profile, Counterparty or Storefront reference. Mapping it to a visibility answer would invent a fact the owner never stated.
- */
-export const unavailableSourceScopeVisibilityLayer = Layer.succeed(SourceScopeVisibility, {
-  check: () => Effect.fail(new SourceScopeVisibilityUnavailable({ reason: 'NOT_COMPOSED' })),
-});
