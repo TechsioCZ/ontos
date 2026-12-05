@@ -240,7 +240,9 @@ export const messageHistoryReadService = Effect.fn('Communications.messageHistor
    */
   const visibleToCaller = (requestScope: CommunicationRequestScope) =>
     scopeDemandsSourceVisibility(requestScope)
-      ? visibility.check({ principalId, scope: requestScope }).pipe(Effect.map((answer) => answer === 'VISIBLE'))
+      ? visibility
+          .check({ caller: scope, principalId, scope: requestScope })
+          .pipe(Effect.map((answer) => answer === 'VISIBLE'))
       : Effect.succeed(true);
 
   /** A LIST names its scope itself, so an owner outage says nothing about any stored message and is told as it is. */

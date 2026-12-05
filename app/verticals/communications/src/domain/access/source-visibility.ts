@@ -1,4 +1,5 @@
 import type { CommunicationRequestScope } from '@app/communications-contracts/communication-request';
+import type { OperationalScope } from '@app/core-runtime';
 import { Context, Effect, Layer, Schema } from 'effect';
 
 import { SourceScopeVisibilityUnavailable } from './source-visibility-errors.ts';
@@ -16,6 +17,11 @@ export const SourceVisibilitySchema = Schema.Literals(['NOT_VISIBLE', 'VISIBLE']
 export type SourceVisibility = typeof SourceVisibilitySchema.Type;
 
 export interface SourceVisibilityQuery {
+  /**
+   * The verified operation scope of the Read. An owner is asked AS this caller (their own delegated assertion), so it
+   * decides visibility for exactly this caller in exactly this Tenant and Legal Entity.
+   */
+  readonly caller: OperationalScope;
   /** The trusted acting principal of the Read. The owner decides visibility for exactly this caller. */
   readonly principalId: string;
   /** The exact scope; each source reference names its own owning module, which is the owner that answers for it. */
@@ -38,9 +44,10 @@ export const scopeDemandsSourceVisibility = (scope: CommunicationRequestScope) =
   scope.profileRef !== undefined || scope.counterpartyRef !== undefined || scope.storefrontRef !== undefined;
 
 /**
- * The only production composition today: no source owner publishes a Read that says whether a given principal may see the
- * history of a profile, a Counterparty or a Storefront, so a source-scoped history is refused as not composed (a
- * non-retryable refusal, not an outage). It is explicit so nothing is ever shown by default or by a missing adapter.
+ * The explicit form of a deployment in which no source owner answers: a source-scoped history is refused as not composed
+ * (a non-retryable refusal, not an outage), so nothing is ever shown by default or by a missing adapter. Production
+ * composes the Customer Context answer for Counterparty scopes (`counterparty-history-visibility.ts`); every other
+ * source-scoped history is still refused this way by it.
  *
  * Portal Auth's published issuance-source Read does not fill the gap: it answers the state and the original endpoint of one
  * issuance for one named Auth account, never whether a staff principal may see a scope, and no Portal Auth request names a

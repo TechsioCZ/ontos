@@ -14,6 +14,7 @@ import type {
   CounterpartyInvitationAssessmentTransport,
   CounterpartyInvitationReleaseTransport,
 } from '../integrations/counterparty-invitation-owner.ts';
+import { counterpartySourceScopeVisibilityLive } from '../integrations/counterparty-history-visibility.ts';
 import { messageHandoffRequesterLive } from '../integrations/handoff-relay.ts';
 import { portalAuthOwnerTransportLive, portalAuthReleaseTransportLive } from '../integrations/portal-auth-owner.ts';
 import type { PortalAuthOwnerTransport, PortalAuthReleaseTransport } from '../integrations/portal-auth-owner.ts';
@@ -118,9 +119,12 @@ export const communicationsWorkerOwnerPortsFrom = (providerEnvironment?: Readonl
 export const communicationsWorkerOwnerPortsLive = communicationsWorkerOwnerPortsFrom();
 
 /**
- * The owner port of the public history Reads. No source owner publishes a Read that says whether a principal may see the
- * history of a profile, a Counterparty or a Storefront (Portal Auth's issuance-source Read is not one), so the production port
- * is the explicit unavailable form: a history of a source-owned scope is refused as not composed instead of being shown on a
- * guess, and a Tenant or Legal Entity history needs no source owner.
+ * The owner port of the public history Reads (#1405 AC-09, HR-42). Customer Context publishes whether the reading person may
+ * see a Counterparty scope, the scope of a company-scoped invitation message; it is asked as that person at every Read and
+ * bounded by the same deadline as every owner check. Any other source-owned scope (a profile, a foreign Storefront) has no
+ * owner Read and stays refused as not composed instead of being shown on a guess; a Tenant or Legal Entity history needs no
+ * source owner.
  */
-export { unavailableSourceScopeVisibilityLayer as communicationsHistoryReadPortsLive } from '../domain/access/source-visibility.ts';
+export const communicationsHistoryReadPortsLive = counterpartySourceScopeVisibilityLive({
+  checkTimeout: GATE_CHECK_TIMEOUT,
+});
