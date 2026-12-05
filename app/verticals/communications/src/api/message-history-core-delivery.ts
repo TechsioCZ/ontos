@@ -7,7 +7,13 @@ import { Array as EffectArray, Effect, Option, Schema } from 'effect';
 import type { DateTime } from 'effect';
 
 import type { MessageAttention } from '../../shared/communication-history.ts';
-import { attentionWithCore, isStuckCoreDelivery, MESSAGE_INTENT_SUBJECT_TYPE } from '../history/core-delivery-facts.ts';
+import type { MessageHistoryItem } from '../../shared/message-history-read.ts';
+import {
+  attentionWithCore,
+  isStuckCoreDelivery,
+  MESSAGE_INTENT_SUBJECT_TYPE,
+  withCoreDeliveries,
+} from '../history/core-delivery-facts.ts';
 import type { ScannedPage } from '../services/message-history-scan.ts';
 
 /**
@@ -86,10 +92,22 @@ export const backlogUnavailable = () =>
 export const attentionDependsOnCore = (attention: readonly MessageAttention[] | undefined): boolean =>
   attention !== undefined && attention.some((value) => value === 'IN_PROGRESS' || value === 'NEEDS_REEVALUATION');
 
+/** What Core already answered during one list request: the intents it was asked about, and its deliveries of them. */
+export interface KnownCoreFacts {
+  readonly asked: ReadonlySet<string>;
+  readonly facts: readonly OutboxDeliveryFact[];
+}
+export const NO_KNOWN_CORE_FACTS: KnownCoreFacts = { asked: new Set(), facts: [] };
+export const withKnown = (known: KnownCoreFacts, more: KnownCoreFacts): KnownCoreFacts => ({
+  asked: new Set([...known.asked, ...more.asked]),
+  facts: [...known.facts, ...more.facts],
+});
+
 /**
  * One scanned page of the backlog with Core's word on it (#1660, #1672): Core is asked only about the page's messages still in
  * progress, and such a message whose delivery is stuck at `now` needs reevaluation, as its item will say. A page Core cannot
- * answer for fails: a backlog filtered on what Core does must not hide or misplace a message.
+ * answer for fails: a backlog filtered on what Core does must not hide or misplace a message. What Core answered comes back too,
+ * so the page's items show exactly the facts they were filtered on.
  */
 export const settleWithCore = Effect.fn('Communications.settleBacklogPageWithCore')(function* settleWithCore(
   call: DeliveryStateCall,
@@ -102,16 +120,17 @@ export const settleWithCore = Effect.fn('Communications.settleBacklogPageWithCor
       : [],
   );
   if (inProgress.length === 0) {
-    return page;
+    return { known: NO_KNOWN_CORE_FACTS, page };
   }
   const facts = yield* coreDeliveryFactsOf(call, inProgress);
   if (Option.isNone(facts)) {
     return yield* backlogUnavailable();
   }
+  const known: KnownCoreFacts = { asked: new Set(inProgress), facts: facts.value };
   const stuck = new Set(
     facts.value.flatMap((fact) => (isStuckCoreDelivery(fact, now) ? [String(fact.subjectResourceId)] : [])),
   );
-  return {
+  const settled: ScannedPage = {
     more: page.more,
     rows: page.rows.map((row) => {
       if (row.projected.kind === 'request') {
@@ -126,7 +145,29 @@ export const settleWithCore = Effect.fn('Communications.settleBacklogPageWithCor
             projected: { item: { ...item, headline: { ...item.headline, attention } }, kind: 'message' as const },
           };
     }),
-  } satisfies ScannedPage;
+  };
+  return { known, page: settled };
+});
+
+/**
+ * The page's items with Core's deliveries of their messages (#1660, #1672). Core is asked only about the intents it was not
+ * already asked about during this request, so an item shows the very facts its page was filtered on, never a second answer that
+ * could disagree with them. An item whose facts Core could not give is returned without them.
+ */
+export const decorateWithCore = Effect.fn('Communications.decorateHistoryWithCore')(function* decorateWithCore(
+  call: DeliveryStateCall,
+  items: readonly MessageHistoryItem[],
+  known: KnownCoreFacts,
+  now: DateTime.Utc,
+) {
+  const rest = items.flatMap(({ intentId }) => (known.asked.has(intentId) ? [] : [intentId]));
+  const answered = Option.match(yield* coreDeliveryFactsOf(call, rest), {
+    onNone: () => known,
+    onSome: (facts) => withKnown(known, { asked: new Set(rest), facts }),
+  });
+  return items.map((item) =>
+    answered.asked.has(item.intentId) ? withCoreDeliveries(item, answered.facts, now) : item,
+  );
 });
 
 /** A transaction Core could not run is an unavailable history, as a failed owner query is. */

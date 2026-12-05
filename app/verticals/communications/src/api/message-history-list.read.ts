@@ -5,21 +5,25 @@ import { coreOperations } from '@app/core-runtime/sdk/core';
 import type { OutboxDeliveryStateRequestSchema } from '@app/core-runtime/sdk/core';
 import { readAnswer } from '@app/core-runtime/sdk/read';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
-import { DateTime, Effect, Option } from 'effect';
+import { DateTime, Effect, Option, Ref } from 'effect';
 import {
   MessageHistoryListRequestSchema,
   MessageHistoryListResponseSchema,
 } from '../../shared/apis/message-history-list.ts';
 import type { MessageHistoryListRequest } from '../../shared/apis/message-history-list.ts';
-import { withCoreDeliveries } from '../history/core-delivery-facts.ts';
 import { messageHistoryReadService } from '../services/message-history-read.service.ts';
+import type { VisibleListScope } from '../services/message-history-read.service.ts';
 import { advanceScan, scanWithinBudget } from '../services/message-history-scan.ts';
+import type { ScanFilter, ScannedPage, Scanning } from '../services/message-history-scan.ts';
 import {
   attentionDependsOnCore,
-  coreDeliveryFactsOf,
+  decorateWithCore,
   historyUnavailable,
+  NO_KNOWN_CORE_FACTS,
   settleWithCore,
+  withKnown,
 } from './message-history-core-delivery.ts';
+import type { KnownCoreFacts } from './message-history-core-delivery.ts';
 import { mayReadField } from './message-history-support.ts';
 import type { MessageHistoryReadServices } from './message-history-support.ts';
 
@@ -45,6 +49,38 @@ type MessageHistoryListRunContext = ReadRunContext<
   NoAccessQuestions
 >;
 
+/** What one list request carries from page to page: the source owners' verdict and what Core already answered. */
+interface CarriedScan {
+  readonly known: KnownCoreFacts;
+  readonly visible?: VisibleListScope;
+}
+
+/** What one Core-settled backlog step needs of the Read that runs it. */
+interface BacklogScan<Failure> {
+  readonly carried: Ref.Ref<CarriedScan>;
+  readonly deliveryState: Parameters<typeof settleWithCore>[0];
+  readonly now: DateTime.Utc;
+  readonly scanPage: (
+    cursor: Scanning['cursor'],
+    visible: VisibleListScope | undefined,
+  ) => Effect.Effect<
+    { readonly filter: ScanFilter; readonly page: ScannedPage; readonly visible: VisibleListScope },
+    Failure
+  >;
+}
+
+/** Scans one page in its own transaction, settles it with Core, carries what it learned, then filters it. */
+const scanBacklogStep = Effect.fn('MessageHistoryListRead.scanBacklogStep')(function* scanBacklogStep<Failure>(
+  scan: BacklogScan<Failure>,
+  state: Scanning,
+) {
+  const { known, visible } = yield* Ref.get(scan.carried);
+  const scanned = yield* scan.scanPage(state.cursor, visible);
+  const settled = yield* settleWithCore(scan.deliveryState, scanned.page, scan.now);
+  yield* Ref.set(scan.carried, { known: withKnown(known, settled.known), visible: scanned.visible });
+  return advanceScan(scanned.filter, state, settled.page);
+});
+
 export const runMessageHistoryList = Effect.fn('MessageHistoryListRead.run')(function* list(
   input: MessageHistoryListRequest,
   context: MessageHistoryListRunContext,
@@ -64,25 +100,17 @@ export const runMessageHistoryList = Effect.fn('MessageHistoryListRead.run')(fun
       .pipe(Effect.catchTag('TransactionAborted', (aborted) => Effect.fail(historyUnavailable(aborted))));
   // A backlog filtered on IN_PROGRESS or NEEDS_REEVALUATION depends on what Core does with each message (#1660, #1672): every
   // scanned page is one transaction, then Core is asked about that page's messages in progress, and only then it is filtered.
+  // The source owners' verdict of the first page and what Core answered are carried to the later pages of this request.
+  const carried = yield* Ref.make<CarriedScan>({ known: NO_KNOWN_CORE_FACTS });
+  const scanPage = (cursor: Scanning['cursor'], visible: VisibleListScope | undefined) =>
+    ownerTransaction((services) => services.scanListPage(input, options, cursor, visible));
+  const backlog = { carried, deliveryState, now, scanPage };
   const page = attentionDependsOnCore(input.attention)
-    ? yield* scanWithinBudget(input.cursor, (state) =>
-        ownerTransaction((services) => services.scanListPage(input, options, state.cursor)).pipe(
-          Effect.flatMap(({ filter, page: scanned }) =>
-            settleWithCore(deliveryState, scanned, now).pipe(
-              Effect.map((settled) => advanceScan(filter, state, settled)),
-            ),
-          ),
-        ),
-      ).pipe(Effect.flatMap(Option.match({ onNone: () => Effect.fail(historyUnavailable()), onSome: Effect.succeed })))
+    ? yield* scanWithinBudget(input.cursor, (state) => scanBacklogStep(backlog, state)).pipe(
+        Effect.flatMap(Option.match({ onNone: () => Effect.fail(historyUnavailable()), onSome: Effect.succeed })),
+      )
     : yield* ownerTransaction((services) => services.list(input, options));
-  const facts = yield* coreDeliveryFactsOf(
-    deliveryState,
-    page.items.map(({ intentId }) => intentId),
-  );
-  const items = Option.match(facts, {
-    onNone: () => page.items,
-    onSome: (known) => page.items.map((item) => withCoreDeliveries(item, known, now)),
-  });
+  const items = yield* decorateWithCore(deliveryState, page.items, (yield* Ref.get(carried)).known, now);
   const withItems = { items };
   const withCursor = page.nextCursor === undefined ? withItems : { ...withItems, nextCursor: page.nextCursor };
   const withBudget = page.scanBudgetSpent === true ? { ...withCursor, scanBudgetSpent: true as const } : withCursor;
@@ -95,7 +123,7 @@ export const runMessageHistoryList = Effect.fn('MessageHistoryListRead.run')(fun
  * operation plus the source references of the request (an absent reference selects only requests without it). The permission
  * keys are PROPOSED to the product owner and enter the catalog only through the owner adoption (ADR-0030).
  *
- * Each message carries what Core's Outbox is doing with it (`coreDeliveries`), asked once for the page after the owner's own
+ * Each message carries what Core's Outbox is doing with it (`coreDeliveries`), asked once per message after the owner's own
  * transaction ended; a page filtered by `attention` is the bounded backlog, and a message stuck in Core names that as its
  * reason, its owner and its one next step. Without Core's answer the page is the same history without those facts.
  * A backlog filtered on IN_PROGRESS or NEEDS_REEVALUATION asks Core about each scanned page's messages in progress before it

@@ -496,6 +496,45 @@ describe('The public history Reads over native PostgreSQL (#1409)', () => {
   );
 
   it.live(
+    '[#1660 #1672] a source-scoped backlog that asks Core page by page asks the source owner once per request, not per page',
+    () =>
+      Effect.gen(function* oneVerdict() {
+        const { client, world } = yield* setup();
+        for (const occurrenceId of ['scoped-1', 'scoped-2', 'scoped-3']) {
+          yield* submitOne(world, { counterpartyId: 'counterparty-1', occurrenceId });
+        }
+        const reads = yield* readsOf(client, world);
+        const scope = { counterpartyRef: profileRef('counterparty-1') };
+        // three messages in progress and none stuck in Core: a page of one scans all three, each in its own transaction
+        const owner = visibilityDouble(() => 'VISIBLE');
+        const stuck = yield* reads
+          .list({ attention: ['NEEDS_REEVALUATION'], limit: 1, scope })
+          .pipe(Effect.provide(owner.layer));
+        expect(stuck.items).toEqual([]);
+        expect(stuck).not.toHaveProperty('nextCursor');
+        expect(owner.asked).toHaveLength(1);
+        // the next page of the backlog is another request: it asks the owner again, and only once
+        const waiting = yield* reads
+          .list({ attention: ['IN_PROGRESS'], limit: 1, scope })
+          .pipe(Effect.provide(owner.layer));
+        expect(waiting.items).toHaveLength(1);
+        const next = yield* reads
+          .list({ attention: ['IN_PROGRESS'], cursor: yield* cursorOf(waiting), limit: 1, scope })
+          .pipe(Effect.provide(owner.layer));
+        expect(next.items).toHaveLength(1);
+        expect(owner.asked).toHaveLength(3);
+        // a verdict is never carried into a request the owner refuses
+        const hidden = visibilityDouble(() => 'NOT_VISIBLE');
+        expect(
+          yield* failureOf(
+            reads.list({ attention: ['NEEDS_REEVALUATION'], limit: 1, scope }).pipe(Effect.provide(hidden.layer)),
+          ),
+        ).toBe('ReadHandlerNotFound');
+        expect(hidden.asked).toHaveLength(1);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live(
     '[AC-03 ACC-02] a DETAIL cannot be used to probe existence: an owner that cannot answer looks exactly like absent or foreign',
     () =>
       Effect.gen(function* detailOracle() {

@@ -105,6 +105,24 @@ export type MessageHistoryDetailRecord =
 
 const isDetailByRequest = Schema.is(MessageHistoryDetailByRequestSchema);
 
+/**
+ * The source owners' verdict that the caller sees one exact list scope, kept for the later pages of the SAME list request so the
+ * owners are asked once per request, not once per scanned page (#1660, #1672). Only this module makes one, so a verdict cannot
+ * be forged, and it holds the Tenant, the principal and the scope key it was given for, so it answers for nothing else.
+ */
+class VisibleListScope {
+  readonly #visibleFor: string;
+  constructor(visibleFor: string) {
+    this.#visibleFor = visibleFor;
+  }
+  isFor(visibleFor: string): boolean {
+    return this.#visibleFor === visibleFor;
+  }
+}
+export type { VisibleListScope };
+const visibilityKeyOf = (tenantId: string, principalId: string, key: string) => `${tenantId}/${principalId}/${key}`;
+const isVerdictFor = (verdict: VisibleListScope | undefined, visibleFor: string) => verdict?.isFor(visibleFor) === true;
+
 const requireScopeWide = (filter: ListAccessPredicate | undefined) =>
   filter === undefined || filter.groups.length === 0 ? Effect.void : Effect.fail(unsupportedRowFilter());
 
@@ -222,15 +240,18 @@ export const messageHistoryReadService = Effect.fn('Communications.messageHistor
   const listScanOf = Effect.fn('Communications.messageHistoryListScan')(function* listScanOf(
     input: MessageHistoryListRequest,
     options: ReadOptions,
+    /** The verdict an earlier page of the same list request got for this exact scope; absent on the first page. */
+    visible?: VisibleListScope,
   ) {
     yield* requireScopeWide(options.listAccess);
     const limit = input.limit ?? MESSAGE_HISTORY_MAX_PAGE_SIZE;
     const exact = exactScopeOf(scope, input.scope);
+    const key = scopeKey(exact);
+    const visibleFor = visibilityKeyOf(tenantId, principalId, key);
     // The source owners are asked before any row is read: an owner that cannot answer ends the Read, never an empty page.
-    if (!(yield* listVisibleToCaller(exact))) {
+    if (!isVerdictFor(visible, visibleFor) && !(yield* listVisibleToCaller(exact))) {
       return yield* notFound();
     }
-    const key = scopeKey(exact);
     const attention = input.attention === undefined ? undefined : new Set(input.attention);
     const requestFilters = and(
       eq(communicationRequests.scopeKey, key),
@@ -323,7 +344,7 @@ export const messageHistoryReadService = Effect.fn('Communications.messageHistor
       return { more, rows: yield* projectPage(records, key, page, options) };
     });
     const filter: ScanFilter = { attention, limit };
-    return { filter, scanRows };
+    return { filter, scanRows, visible: visible ?? new VisibleListScope(visibleFor) };
   });
 
   /** The page of the list, filtered here when the filter needs nothing but this owner's own facts. */
@@ -341,15 +362,17 @@ export const messageHistoryReadService = Effect.fn('Communications.messageHistor
   /**
    * One page of the list after `cursor`, projected and NOT filtered, with the filter its caller applies (#1660, #1672). The list
    * Read uses it when Core's facts can change a message's `attention`: it learns from Core which of the page's messages are
-   * stuck between two transactions, because no Core call runs inside one, and only then filters.
+   * stuck between two transactions, because no Core call runs inside one, and only then filters. The first page asks the
+   * source owners and answers their verdict; the later pages of the same request pass it back and ask nobody again.
    */
   const scanListPage = Effect.fn('Communications.scanMessageHistoryListPage')(function* scanListPage(
     input: MessageHistoryListRequest,
     options: ReadOptions,
     cursor: MessageHistoryCursor | undefined,
+    visible?: VisibleListScope,
   ) {
-    const { filter, scanRows } = yield* listScanOf(input, options);
-    return { filter, page: yield* scanRows(cursor) };
+    const scan = yield* listScanOf(input, options, visible);
+    return { filter: scan.filter, page: yield* scan.scanRows(cursor), visible: scan.visible };
   });
 
   /**

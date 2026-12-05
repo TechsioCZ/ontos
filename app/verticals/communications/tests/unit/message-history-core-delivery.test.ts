@@ -15,6 +15,8 @@ import type { MessageHistoryItem } from '../../shared/message-history-read.ts';
 import {
   attentionDependsOnCore,
   coreDeliveryFactsOf,
+  decorateWithCore,
+  NO_KNOWN_CORE_FACTS,
   settleWithCore,
 } from '../../src/api/message-history-core-delivery.ts';
 import {
@@ -384,7 +386,7 @@ describe('The backlog asks Core about each scanned page before it filters (#1660
           fact('DEAD', { attempts: 5, intentId: A }),
           fact('WAITING', { dueSecond: 3590, intentId: B, sinceSecond: 3590 }),
         ]);
-        const page = yield* settleWithCore(
+        const { known, page } = yield* settleWithCore(
           core.call,
           scanned([
             withIntent(inProgress, A),
@@ -401,6 +403,12 @@ describe('The backlog asks Core about each scanned page before it filters (#1660
         expect(core.asked).toEqual([
           { subjectResourceIds: [A, B], subjectResourceType: 'communications.core.message-intent' },
         ]);
+        // what Core answered is kept, so the page's items show exactly these facts
+        expect([...known.asked]).toEqual([A, B]);
+        expect(known.facts.map(({ state, subjectResourceId }) => [subjectResourceId, state])).toEqual([
+          [A, 'DEAD'],
+          [B, 'WAITING'],
+        ]);
       }),
   );
 
@@ -409,7 +417,7 @@ describe('The backlog asks Core about each scanned page before it filters (#1660
       const failed = yield* brokenConfiguration();
       const core = storedCore([]);
       const page = scanned([withIntent({ ...failed, headline: { ...failed.headline, attention: 'FAILURE' } }, C)]);
-      expect(yield* settleWithCore(core.call, page, LATE)).toBe(page);
+      expect(yield* settleWithCore(core.call, page, LATE)).toEqual({ known: NO_KNOWN_CORE_FACTS, page });
       expect(core.asked).toEqual([]);
     }),
   );
@@ -419,6 +427,43 @@ describe('The backlog asks Core about each scanned page before it filters (#1660
       const failure = yield* settleWithCore(unavailableCore, scanned([yield* unevaluated()]), LATE).pipe(Effect.flip);
       expect(failure).toBeInstanceOf(ReadHandlerUnavailable);
     }),
+  );
+
+  it.effect(
+    'the items show the facts their page was filtered on: Core is asked again only about the intents it was not asked about',
+    () =>
+      Effect.gen(function* consistent() {
+        const inProgress = yield* unevaluated();
+        const failed = yield* brokenConfiguration();
+        const failure = withIntent({ ...failed, headline: { ...failed.headline, attention: 'FAILURE' } }, C);
+        // Core's first answer: A was redriven and waits again; by the second one it died
+        const first = storedCore([fact('WAITING', { dueSecond: 3590, intentId: A, sinceSecond: 3590 })]);
+        const second = storedCore([fact('DEAD', { attempts: 5, intentId: A }), fact('COMPLETED', { intentId: C })]);
+        const { known, page } = yield* settleWithCore(first.call, scanned([withIntent(inProgress, A), failure]), LATE);
+        const items = page.rows.flatMap(({ projected }) => (projected.kind === 'message' ? [projected.item] : []));
+        const decorated = yield* decorateWithCore(second.call, items, known, LATE);
+        expect(second.asked.map(({ subjectResourceIds }) => subjectResourceIds)).toEqual([[C]]);
+        expect(
+          decorated.map((item) => [
+            item.intentId,
+            item.headline.attention,
+            item.coreDeliveries?.map(({ state }) => state),
+          ]),
+        ).toEqual([
+          [A, 'IN_PROGRESS', ['WAITING']],
+          [C, 'FAILURE', ['COMPLETED']],
+        ]);
+        // Core cannot answer the rest: those items come without Core facts, the others keep theirs
+        const partial = yield* decorateWithCore(unavailableCore, items, known, LATE);
+        expect(partial.map((item) => [item.intentId, item.coreDeliveries?.map(({ state }) => state)])).toEqual([
+          [A, ['WAITING']],
+          [C, undefined],
+        ]);
+        // nothing known: every item is asked about, once
+        const fresh = storedCore([]);
+        yield* decorateWithCore(fresh.call, items, NO_KNOWN_CORE_FACTS, LATE);
+        expect(fresh.asked.map(({ subjectResourceIds }) => subjectResourceIds)).toEqual([[A, C]]);
+      }),
   );
 
   it.effect('Core is asked about at most 50 intents per call, each intent once', () =>
