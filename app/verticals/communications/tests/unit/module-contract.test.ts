@@ -305,16 +305,16 @@ describe('Communications module contract', () => {
     expect(asked.every((requirement) => !('callers' in requirement))).toBe(true);
     expect(messageHistoryListCalls.deliveryState.requirementKey).toBe(asked[0]?.key);
     expect(messageHistoryDetailCalls.deliveryState.requirementKey).toBe(asked[1]?.key);
-    // the response only grows (optional fields, new closed values), and a generated module API Read is schema 1: both ends agree
+    // the response grew Core facts and closed values a strict decoder of schema 1 refuses: both ends say schema 2 (D7)
     for (const [read, operation] of [
       [messageHistoryListRead, messageHistoryListOperation],
       [messageHistoryDetailRead, messageHistoryDetailOperation],
     ] as const) {
-      expect(read.descriptor.schemaVersion).toBe('1');
+      expect(read.descriptor.schemaVersion).toBe('2');
       expect(operation.provider).toEqual({
         entrypointKey: read.descriptor.entrypoint.entrypointKey,
         moduleId: 'communications.core',
-        schemaVersion: '1',
+        schemaVersion: '2',
       });
     }
   });

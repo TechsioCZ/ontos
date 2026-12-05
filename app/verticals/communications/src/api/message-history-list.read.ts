@@ -132,7 +132,7 @@ export const messageHistoryListRead = defineRead(
     policies: [],
     readKey: 'communications.core.api.message-history-list',
     resultSchema: MessageHistoryListResponseSchema,
-    schemaVersion: '1',
+    schemaVersion: '2',
   },
   { run: runMessageHistoryList },
   messageHistoryReadService,

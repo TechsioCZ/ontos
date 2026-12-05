@@ -2555,6 +2555,33 @@ const hasGeneratedModuleApiEntrypointContract = (
   );
 };
 
+/**
+ * The read's `schemaVersion`: exactly one plain string literal of a positive integer without a leading zero. A generated read
+ * is `'1'`; a read whose response a strict decoder of its earlier version would refuse declares the next version on purpose,
+ * and its operation reference says the same (`check:module-contracts` holds the two together).
+ */
+const PLAIN_SCHEMA_VERSION = /^[1-9]\d{0,3}$/u;
+const hasPlainSchemaVersion = (tokens: readonly GovernedClientToken[], open: number, close: number): boolean => {
+  const positions = [
+    ...objectPropertyValuePositions(tokens, open, close, 'schemaVersion'),
+    ...directShorthandPropertyPositions(tokens, open, close, 'schemaVersion'),
+  ];
+  const [valueStart] = positions;
+  if (
+    positions.length !== 1 ||
+    valueStart === undefined ||
+    tokenKind(tokens, valueStart) !== SyntaxKind.StringLiteral
+  ) {
+    return false;
+  }
+  const version = tokenValue(tokens, valueStart);
+  return (
+    version !== undefined &&
+    PLAIN_SCHEMA_VERSION.test(version) &&
+    hasExactObjectPropertyValue(tokens, valueStart, [[SyntaxKind.StringLiteral, version]])
+  );
+};
+
 const hasGeneratedModuleApiReadDefinition = (
   tokens: readonly GovernedClientToken[],
   read: readonly [number, number],
@@ -2576,8 +2603,8 @@ const hasGeneratedModuleApiReadDefinition = (
   objectHasExactStringsOrConstAliases(tokens, read[0], read[1], {
     owningModuleKey: moduleId,
     readKey: `${moduleId}.api.${name}`,
-    schemaVersion: '1',
-  });
+  }) &&
+  hasPlainSchemaVersion(tokens, read[0], read[1]);
 
 const hasDirectCoreReadImport = (program: Program, name: string): boolean => {
   const imports = program.body.flatMap((statement) =>

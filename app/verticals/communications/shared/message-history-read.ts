@@ -82,11 +82,12 @@ export type ResponsibleCapability = typeof ResponsibleCapabilitySchema.Type;
  *
  * Versions: under schema 1 `permittedNextStep` grew from the single value `RECORD_QUALIFIED_EVIDENCE` (and
  * `responsibleCapability` from `MESSAGING_ADAPTER`) to the values below, and "a next step is present" stopped meaning "the
- * effect is unresolved": it means the message needs attention (`attention` other than NO_FAILURE). Both history Reads stay at
- * schema 1 and only grow: optional fields (`coreDeliveries`, a timeline entry's `coreDelivery`, `lastObservation.dropCause`)
- * and new closed values (the two Core delivery steps, the timeline kind `CORE_DELIVERY_STATE`, the `CORE_DELIVERY_*` and
- * `PROVIDER_SUPPRESSION_LIST` reasons). The governed boundary of a generated module API accepts only schema 1, so a strict
- * external decoder of an earlier response must tolerate new values and unknown optional fields; no in-repo reader is strict.
+ * effect is unresolved": it means the message needs attention (`attention` other than NO_FAILURE). Schema 2 (D7, #1660,
+ * #1672) is the version both history Reads and their operation references declare since their responses carry what a strict
+ * decoder of schema 1 refuses: new closed values (the two Core delivery steps, the timeline kind `CORE_DELIVERY_STATE`, the
+ * `CORE_DELIVERY_*` and `PROVIDER_SUPPRESSION_LIST` reasons) and optional fields (`coreDeliveries`, a timeline entry's
+ * `coreDelivery`, `lastObservation.dropCause`). A caller pinned to schema 1 is answered "no such operation", never a response
+ * it cannot read.
  * - RECORD_QUALIFIED_EVIDENCE: further qualified evidence about the original attempt;
  * - CURRENT_GATES_REEVALUATION: only a new evaluation of every Current gate may continue a message that is held unproven;
  * - CURRENT_RECOVERY_ELIGIBILITY: the provider provably did not take it, or the call boundary refused it; only Communications
