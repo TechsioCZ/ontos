@@ -265,7 +265,11 @@ describe('The history projection is a typed allow-list of safe metadata (#1409, 
   });
 
   it('[AC-01] the published timeline vocabulary is exactly the history domain vocabulary: neither can move alone', () => {
-    expect(TimelineEntryKindSchema.literals).toEqual(HistoryEntryKindSchema.literals);
+    // plus the one fact the Read adds from Core's delivery state, which the owner never stores (#1660, #1672)
+    expect(TimelineEntryKindSchema.literals.filter((kind) => kind !== 'CORE_DELIVERY_STATE')).toEqual(
+      HistoryEntryKindSchema.literals,
+    );
+    expect(TimelineEntryKindSchema.literals).toContain('CORE_DELIVERY_STATE');
     expect(TimelineObservationKindSchema.literals).toEqual(ObservationKindSchema.literals);
     expect(TimelineTechnicalEvidenceSchema.literals).toEqual(TechnicalEvidenceSchema.literals);
   });

@@ -28,6 +28,7 @@ import { resolveDeadOutboxDelivery } from '../../../../packages/core-runtime/src
 import { makeOutboxRepository } from '../../../../packages/core-runtime/src/outbox/repository.ts';
 import { makeOutboxRuntime } from '../../../../packages/core-runtime/src/outbox/runtime.ts';
 import { makeNativeOutboxWorkerFixture } from '../../../../packages/core-runtime/tests/support/outbox-worker-native-fixture.ts';
+import { MessageIntentIdSchema } from '../../shared/communication-intake.ts';
 import type { MessageHandoff } from '../../src/domain/handoff/message-handoff.ts';
 import { prepareMessageHandoffWorker } from '../../src/workers/prepare-message-handoff.worker.ts';
 import { relayPreparedHandoff } from './handoff-relay.ts';
@@ -166,6 +167,10 @@ export const makeCoreDeliveryWorld = Effect.fn('CoreDeliveryWorld.make')(functio
     const message = yield* database.inTenant(tenantId, (transaction) =>
       relayPreparedHandoff(transaction, tenantId, decision),
     );
+    // the subject the relay Action gives its event in production: the message intent (#1660, #1672)
+    const intentId = yield* Schema.decodeUnknownEffect(Schema.Struct({ intentId: MessageIntentIdSchema }))(
+      decision.payloadJson,
+    ).pipe(Effect.orDie);
     const [event] = yield* core.executor
       .insert(domainEvents)
       .values({
@@ -173,8 +178,8 @@ export const makeCoreDeliveryWorld = Effect.fn('CoreDeliveryWorld.make')(functio
         payloadJson: {},
         producerModuleKey: MODULE_KEY,
         subjectModuleKey: MODULE_KEY,
-        subjectResourceId: tenantId,
-        subjectResourceType: 'delivery-test',
+        subjectResourceId: intentId.intentId,
+        subjectResourceType: 'communications.core.message-intent',
         tenantId,
       })
       .returning({ id: domainEvents.domainEventId });

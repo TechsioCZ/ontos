@@ -8,6 +8,7 @@ import {
 import { ProviderBindingSchema } from '@app/communications-contracts/prepared-submission';
 import { OntosModuleIdSchema } from '@app/core-runtime/modules/manifest';
 import { LegalEntityRefSchema } from '@app/core-runtime/resources/legal-entity';
+import { OutboxDeliveryStateSchema, OutboxMessageIdSchema, OutboxWorkerKeySchema } from '@app/core-runtime/sdk/core';
 import { Schema } from 'effect';
 
 import { HistorySlotKeySchema, HistoryStatusSchema, MessageAttentionSchema } from './communication-history.ts';
@@ -79,30 +80,62 @@ export type ResponsibleCapability = typeof ResponsibleCapabilitySchema.Type;
  * The ONE next step an existing owner procedure permits on an unfinished message (#1672, #1660). It grants nothing and no value
  * names a send, a resend or a manual outcome.
  *
- * Compatibility: `permittedNextStep` was the single value `RECORD_QUALIFIED_EVIDENCE` and `responsibleCapability` the single
- * value `MESSAGING_ADAPTER`; both are widened here under the same `schemaVersion` (no repository rule makes a widened response
- * value a version change). A strict external decoder of the earlier schema must tolerate new values, and "a next step is
- * present" no longer means "the effect is unresolved": it means the message needs attention (`attention` other than NO_FAILURE).
+ * Versions: under schema 1 `permittedNextStep` grew from the single value `RECORD_QUALIFIED_EVIDENCE` (and
+ * `responsibleCapability` from `MESSAGING_ADAPTER`) to the values below, and "a next step is present" stopped meaning "the
+ * effect is unresolved": it means the message needs attention (`attention` other than NO_FAILURE). Both history Reads stay at
+ * schema 1 and only grow: optional fields (`coreDeliveries`, a timeline entry's `coreDelivery`, `lastObservation.dropCause`)
+ * and new closed values (the two Core delivery steps, the timeline kind `CORE_DELIVERY_STATE`, the `CORE_DELIVERY_*` and
+ * `PROVIDER_SUPPRESSION_LIST` reasons). The governed boundary of a generated module API accepts only schema 1, so a strict
+ * external decoder of an earlier response must tolerate new values and unknown optional fields; no in-repo reader is strict.
  * - RECORD_QUALIFIED_EVIDENCE: further qualified evidence about the original attempt;
  * - CURRENT_GATES_REEVALUATION: only a new evaluation of every Current gate may continue a message that is held unproven;
  * - CURRENT_RECOVERY_ELIGIBILITY: the provider provably did not take it, or the call boundary refused it; only Communications
  *   recovery (#1403) may allow another attempt;
  * - COMPOSE_MESSAGING_ADAPTER: this deployment composes no adapter, so no request is possible; composing one sends nothing;
  * - SOURCE_OWNER_DECIDES: final for this message; the source workflow decides what follows;
- * - REPAIR_PROVIDER_CONFIGURATION: no request was possible; repair the configuration, which by itself sends nothing. A Core
- *   delivery that ended `dead` meanwhile still needs its own operator redrive, which Communications cannot see;
- * - INSPECT_CORE_DELIVERY: no evaluation is recorded; Core owns whether its delivery waits or is dead.
+ * - REPAIR_PROVIDER_CONFIGURATION: no request was possible; repair the configuration, which by itself sends nothing. When Core's
+ *   delivery of the message is dead meanwhile, the headline also says `CORE_DELIVERY_DEAD`, and it needs its own redrive;
+ * - INSPECT_CORE_DELIVERY: no evaluation is recorded and Core's delivery state could not be read with the message;
+ * - AWAIT_CORE_DELIVERY: no evaluation is recorded yet and Core's delivery of the message waits, is deferred or runs;
+ * - REDRIVE_CORE_DELIVERY: Core's delivery of the message is dead; an operator redrives it (`coreDeliveries` names the Outbox
+ *   message and worker). A redrive asks for the evaluation again and can never send a message twice.
  */
 export const PermittedNextStepSchema = Schema.Literals([
   UNRESOLVED_PERMITTED_NEXT_STEP,
+  'AWAIT_CORE_DELIVERY',
   'CURRENT_GATES_REEVALUATION',
   'COMPOSE_MESSAGING_ADAPTER',
   'CURRENT_RECOVERY_ELIGIBILITY',
   'INSPECT_CORE_DELIVERY',
+  'REDRIVE_CORE_DELIVERY',
   'REPAIR_PROVIDER_CONFIGURATION',
   'SOURCE_OWNER_DECIDES',
 ]);
 export type PermittedNextStep = typeof PermittedNextStepSchema.Type;
+
+/**
+ * Which hop of the handoff a Core delivery of a message is: the relay that asks for the evaluation (`request-message-handoff`),
+ * the evaluation and handoff itself (`prepare-message-handoff`), or another worker of this owner.
+ */
+export const CoreDeliveryStageSchema = Schema.Literals(['HANDOFF_RELAY', 'HANDOFF_PREPARATION', 'OTHER']);
+export type CoreDeliveryStage = typeof CoreDeliveryStageSchema.Type;
+
+/**
+ * What Core's Outbox is doing with one delivery of this message (#1660, #1672), read through Core's published delivery-state
+ * Read and never stored here: state, how often it was tried, since when, and the Outbox message and worker an operator names to
+ * redrive or release it. No payload, error text or address.
+ */
+export const MessageHistoryCoreDeliverySchema = Schema.Struct({
+  attemptsCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  enqueuedAt: Schema.DateTimeUtcFromString,
+  nextAttemptAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
+  outboxMessageId: OutboxMessageIdSchema,
+  stage: CoreDeliveryStageSchema,
+  state: OutboxDeliveryStateSchema,
+  stateSince: Schema.DateTimeUtcFromString,
+  workerKey: OutboxWorkerKeySchema,
+});
+export type MessageHistoryCoreDelivery = typeof MessageHistoryCoreDeliverySchema.Type;
 
 /** Closed marker every returned template pin carries: the revision is a preview, not proof of the sent text. */
 export const TEMPLATE_PREVIEW_MARKER = 'TEMPLATE_PREVIEW_NOT_EXACT_SENT_EMAIL';
@@ -214,8 +247,10 @@ export const MessageHistoryHeadlineSchema = Schema.Struct({
   providerAccepted: Schema.Boolean,
   /**
    * Closed reasons of a suppression, of a held or stopped handoff, of an answer or bounce that left the message unfinished
-   * (a provider drop, its suppression list among them, is `DROPPED_BY_PROVIDER`), in the order they were recorded.
-   * `HANDOFF_NOT_EVALUATED` means no evaluation is recorded at all.
+   * (a provider drop is `DROPPED_BY_PROVIDER`, followed by `PROVIDER_SUPPRESSION_LIST` when the provider said its own
+   * suppression list held the address), in the order they were recorded. `HANDOFF_NOT_EVALUATED` means no evaluation is
+   * recorded at all; `CORE_DELIVERY_<STATE>` replaces it when Core's delivery of the message waits, is deferred, runs, died
+   * or was released, and `CORE_DELIVERY_DEAD` follows another reason when Core's delivery died meanwhile.
    */
   reasonCodes: Schema.Array(ClosedCodeSchema),
   /** Present together with `permittedNextStep`. */
@@ -317,6 +352,12 @@ export const MessageHistoryItemSchema = Schema.Struct({
   headline: MessageHistoryHeadlineSchema,
   intentId: MessageIntentIdSchema,
   lastEventAt: Schema.DateTimeUtcFromString,
+  /**
+   * Core's Outbox deliveries of this message, oldest first (#1660, #1672): present exactly when Core answered its delivery-state
+   * Read for this caller, so an absent list says nothing about Core. A caller without Core's delivery-state permission, or a Core
+   * that could not answer, gets the history without it.
+   */
+  coreDeliveries: Schema.optionalKey(Schema.Array(MessageHistoryCoreDeliverySchema)),
   /** Explicit Resend and Technical Retry links of this message, from either end; empty when it has none. */
   links: Schema.Array(MessageHistoryLinkSchema),
   /** Governed by its own field permission: omitted from the result when the caller may not read it, and from a list. */
@@ -339,6 +380,7 @@ export type MessageHistoryItem = typeof MessageHistoryItemSchema.Type;
 /** The kinds of fact a timeline entry can be. Kept in step with the history domain by the projection's types. */
 export const TimelineEntryKindSchema = Schema.Literals([
   'ATTEMPT_PREPARED',
+  'CORE_DELIVERY_STATE',
   'HANDOFF_STOPPED',
   'INTENT_NOT_SENT',
   'INTENT_PREPARED',
@@ -365,6 +407,17 @@ export const TimelineTechnicalEvidenceSchema = Schema.Literals([
 export const MessageHistoryTimelineEntrySchema = Schema.Struct({
   /** Absent for a fact that belongs to no attempt (the decision of the intent). */
   attemptNumber: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  /**
+   * Present exactly on a `CORE_DELIVERY_STATE` entry: Core's delivery of the message that is not completed, as Core reads it NOW
+   * (it is appended after the owner's own facts, at the time the delivery last changed). Never stored here.
+   */
+  coreDelivery: Schema.optionalKey(
+    Schema.Struct({
+      attemptsCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+      stage: CoreDeliveryStageSchema,
+      state: OutboxDeliveryStateSchema,
+    }),
+  ),
   kind: TimelineEntryKindSchema,
   /** The Explicit Resend or Technical Retry links this fact belongs to; absent when it has none. */
   links: Schema.optionalKey(Schema.Array(MessageHistoryLinkSchema)),

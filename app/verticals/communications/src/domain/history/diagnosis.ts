@@ -14,8 +14,9 @@ import { isEffectUnresolved } from './unknown-effect.ts';
  * an existing owner procedure permits. It is derived from the stored facts alone, decides no retry, recovery or Privacy
  * outcome, and nothing acts on it.
  *
- * What Core's outbox delivery of the message is doing (waiting, deferred, dead) is NOT among the facts: Core publishes no Read
- * of it, so a message without a recorded evaluation says exactly that and points at Core.
+ * What Core's outbox delivery of the message is doing (waiting, deferred, dead) is NOT among the stored facts: a message without
+ * a recorded evaluation says exactly that and points at Core. The history Reads then ask Core's published delivery-state Read
+ * and name Core's state instead (`history/core-delivery-facts.ts`, #1660, #1672).
  */
 
 export interface Diagnosis {

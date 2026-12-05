@@ -3,6 +3,7 @@
 // @ontos-module-id communications.core
 import { ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY, defineOntosModuleManifest } from '@app/core-runtime';
 import type { OntosModuleManifestInput } from '@app/core-runtime';
+import { coreOperations } from '@app/core-runtime/sdk/core';
 import { OWNER_ASKS } from './src/handoff/requirement-keys.ts';
 import {
   communicationsHandoffWorkload,
@@ -215,6 +216,22 @@ export const communicationsManifest: OntosModuleManifestInput = defineOntosModul
           moduleId: 'privacy.core',
           schemaVersion: '1',
         },
+      },
+      // Core's state of this module's own Outbox deliveries of the messages a history Read returns (#1660, #1672), run
+      // in-process with the requester's principal (no callers); Core binds Communications as the module itself.
+      {
+        condition: 'communications.core.condition.own-outbox-delivery-state',
+        entrypointKey: messageHistoryListRead.descriptor.entrypoint.entrypointKey,
+        evidence: ['communications.core.evidence.core-outbox-delivery-state'],
+        key: 'communications.core.requirement.history-list-outbox-delivery-state',
+        provider: coreOperations.outboxDeliveryState.provider,
+      },
+      {
+        condition: 'communications.core.condition.own-outbox-delivery-state',
+        entrypointKey: messageHistoryDetailRead.descriptor.entrypoint.entrypointKey,
+        evidence: ['communications.core.evidence.core-outbox-delivery-state'],
+        key: 'communications.core.requirement.history-detail-outbox-delivery-state',
+        provider: coreOperations.outboxDeliveryState.provider,
       },
       ...ownerAskRequirements,
     ],

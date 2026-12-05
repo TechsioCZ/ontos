@@ -2,7 +2,11 @@ import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
 import { Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
+import { coreOperations } from '@app/core-runtime/sdk/core';
+
 import { communicationsApiContract } from '../../shared/api.ts';
+import { messageHistoryDetailOperation } from '../../shared/apis/message-history-detail.ts';
+import { messageHistoryListOperation } from '../../shared/apis/message-history-list.ts';
 import { builtInTemplateDefaultsOperation } from '../../shared/apis/built-in-template-defaults.ts';
 import { templateRevisionListOperation } from '../../shared/apis/template-revision-list.ts';
 import { communicationOutcomeFeedOperation } from '@app/communications-contracts/communication-outcome-feed';
@@ -19,6 +23,8 @@ import { relayMessageHandoffAction } from '../../src/actions/relay-message-hando
 import { setLanguagePolicyAction } from '../../src/actions/set-language-policy.action.ts';
 import { submitCommunicationRequestAction } from '../../src/actions/submit-communication-request.action.ts';
 import { privacyOwnerCoverageRead } from '../../src/api/privacy-owner-coverage.read.ts';
+import { messageHistoryDetailCalls, messageHistoryDetailRead } from '../../src/api/message-history-detail.read.ts';
+import { messageHistoryListCalls, messageHistoryListRead } from '../../src/api/message-history-list.read.ts';
 import { OWNER_ASK_CONSUMERS, OWNER_ASKS, ownerAskRequirementKey } from '../../src/handoff/requirement-keys.ts';
 import type { OwnerAsk } from '../../src/handoff/requirement-keys.ts';
 import { workerOwnerCall } from '../../src/integrations/owner-call.ts';
@@ -235,7 +241,8 @@ describe('Communications module contract', () => {
     ]);
     // plus the two protected releases, which only the handoff worker may ask (#1632, #1405)
     const releases = ['AUTH_PROTECTED_RELEASE', 'INVITATION_RELEASE'] as const satisfies readonly OwnerAsk[];
-    expect(operations).toHaveLength(2 + asks.length * consumers.length + releases.length);
+    // plus the two Privacy owner outcome reports and Core's delivery state of each history Read (#1660, #1672)
+    expect(operations).toHaveLength(4 + asks.length * consumers.length + releases.length);
     for (const release of releases) {
       expect(ownerAskRequirementKey(OWNER_ASK_CONSUMERS.SUBMIT, release)).toBeUndefined();
       expect(ownerAskRequirementKey(OWNER_ASK_CONSUMERS.RECONCILE_EVIDENCE, release)).toBeUndefined();
@@ -277,6 +284,39 @@ describe('Communications module contract', () => {
       'commerce.customer-context.api.portal-auth-issuance-source',
       'privacy.core.api.pre-verification-eligibility',
     ]);
+  });
+
+  it('[#1660, #1672] each history Read asks Core for its own Outbox delivery state under its own requirement', () => {
+    const operations = communicationsManifest.requirements?.operations ?? [];
+    const asked = operations.filter(({ provider }) => provider.moduleId === 'core.outbox');
+    expect(asked).toEqual([
+      expect.objectContaining({
+        entrypointKey: messageHistoryListRead.descriptor.entrypoint.entrypointKey,
+        key: 'communications.core.requirement.history-list-outbox-delivery-state',
+        provider: coreOperations.outboxDeliveryState.provider,
+      }),
+      expect.objectContaining({
+        entrypointKey: messageHistoryDetailRead.descriptor.entrypoint.entrypointKey,
+        key: 'communications.core.requirement.history-detail-outbox-delivery-state',
+        provider: coreOperations.outboxDeliveryState.provider,
+      }),
+    ]);
+    // in-process Core: no callers, and the call each Read declares names exactly its own requirement
+    expect(asked.every((requirement) => !('callers' in requirement))).toBe(true);
+    expect(messageHistoryListCalls.deliveryState.requirementKey).toBe(asked[0]?.key);
+    expect(messageHistoryDetailCalls.deliveryState.requirementKey).toBe(asked[1]?.key);
+    // the response only grows (optional fields, new closed values), and a generated module API Read is schema 1: both ends agree
+    for (const [read, operation] of [
+      [messageHistoryListRead, messageHistoryListOperation],
+      [messageHistoryDetailRead, messageHistoryDetailOperation],
+    ] as const) {
+      expect(read.descriptor.schemaVersion).toBe('1');
+      expect(operation.provider).toEqual({
+        entrypointKey: read.descriptor.entrypoint.entrypointKey,
+        moduleId: 'communications.core',
+        schemaVersion: '1',
+      });
+    }
   });
 
   it('[D-2] names the requirement of the asking worker itself, never one of another entrypoint', () => {
