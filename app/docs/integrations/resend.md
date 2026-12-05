@@ -128,9 +128,11 @@ its own suppression list held the address (`email.suppressed`, or a `Permanent` 
 `dropCause: PROVIDER_SUPPRESSION_LIST` (`communications-contracts`, `message-handoff`): the headline and the
 timeline then show `PROVIDER_SUPPRESSION_LIST` after the class, and the last observation of the attempt
 carries the cause. The field is optional and added under the same contract, so a reader that does not know it
-still reads the drop. A suppression known before the send stays the stop `PROVIDER_SUPPRESSED`. One edge: a
-suppression event recorded before this change and delivered again after it now carries the cause, so it is
-recorded as an observation conflict of the same event, never as a second drop.
+still reads the drop. A suppression known before the send stays the stop `PROVIDER_SUPPRESSED`. A
+suppression event recorded before this change and delivered again after it now carries the cause; when that
+cause is the only difference, the ingest answers `DUPLICATE` and keeps the first record as it was (migration
+`observation-replay-drop-cause`). Any other difference, a stored cause the new content lacks included, is
+still an observation conflict.
 
 **The backlog list.** The list takes `attention` (one or more of the published attention values) as the
 backlog filter of its exact scope; `decidedAt` and `lastEventAt` give the age. The store narrows the rows
@@ -142,26 +144,39 @@ the end of the scope; when it spends the budget first it returns what it found, 
 type that decided `NO_MESSAGE` or left a slot unresolved) have no attention; the source outcome feed carries
 them, and a filtered list leaves them out.
 
-**Versions.** Both history Reads stay at schema `1`, the only version the governed boundary of a generated
-module API accepts. Their responses only grow: `permittedNextStep` and `responsibleCapability` grew from
-single values to closed lists, and this release adds optional fields (`coreDeliveries`, a timeline entry's
-`coreDelivery`, `lastObservation.dropCause`) and closed values (`AWAIT_CORE_DELIVERY`, `REDRIVE_CORE_DELIVERY`,
-the timeline kind `CORE_DELIVERY_STATE`, the `CORE_DELIVERY_*` and `PROVIDER_SUPPRESSION_LIST` reasons). A strict
-external decoder of an earlier response must tolerate them; no reader in this repository is strict.
+**Versions.** Both history Reads and their operation references are schema `2` (D7). Their responses carry
+what a strict decoder of schema `1` refuses: new closed values (`AWAIT_CORE_DELIVERY`, `REDRIVE_CORE_DELIVERY`,
+the timeline kind `CORE_DELIVERY_STATE`, the `CORE_DELIVERY_*` and `PROVIDER_SUPPRESSION_LIST` reasons) and
+optional fields (`coreDeliveries`, a timeline entry's `coreDelivery`, `lastObservation.dropCause`). The
+governed boundary of a generated module API accepts any plain positive version, so the bump is declared at
+both ends and published in the module contract; a caller pinned to schema `1` is answered "no such operation",
+never a response it cannot read.
 
 **Core's delivery of a message (#1660, #1672).** Both history Reads ask Core's published delivery-state
-Read (`coreOperations.outboxDeliveryState`, Core permission `core.outbox.delivery-state.read`) for the
-messages they return, after their own transaction. Core binds Communications as the calling module, so the
-answer holds only Communications' own deliveries of its own intents in the caller's Tenant: state, attempts,
-age and the Outbox message and worker, never a payload or an error text. Each item then carries
-`coreDeliveries` (the relay is `HANDOFF_RELAY`, the evaluation `HANDOFF_PREPARATION`), a message with no
-evaluation names the most urgent unfinished delivery as its reason (table above), and the detail timeline
-ends with one `CORE_DELIVERY_STATE` fact per delivery that is not completed. A filtered list is therefore
-the backlog of messages waiting in Core too. `attention` is unchanged: it is the source outcome feed's own.
-When Core does not answer completely (the caller lacks the Core permission, or Core is unavailable), the
-history comes without `coreDeliveries` and still says `INSPECT_CORE_DELIVERY`. A redrive itself stays the
-Core dead-delivery command ([Deployment](../architecture/DEPLOYMENT.md#dead-outbox-deliveries-during-a-composition-drain)),
-which runs through the administrative database identity.
+Read (`coreOperations.outboxDeliveryState`) for the messages they return, after their own transaction. That
+Core Read is no capability: it answers only the calling module's own deliveries, and the history Read's own
+permission (`communications.core.message-history.list` or `.read`) is what shows them to a person, so no
+Role adopts anything for it and nothing is granted from code. Core binds Communications as the calling
+module and runs the Read tenant-wide, so the answer holds only Communications' own deliveries of its own
+intents in the caller's Tenant: state, attempts, age and the Outbox message and worker, never a payload or an
+error text. Each item then carries `coreDeliveries` (the relay is `HANDOFF_RELAY`, the evaluation
+`HANDOFF_PREPARATION`), a message with no evaluation names the most urgent unfinished delivery as its reason
+(table above), and the detail timeline ends with one `CORE_DELIVERY_STATE` fact per delivery that is not
+completed.
+
+A delivery is stuck when it is dead or released, or still waiting, deferred or running longer than the
+handoff workers' own redelivery policy allows from the moment its message entered the Outbox
+(`maxAttempts × (maxBackoffMs + leaseDurationMs)`, 7.5 minutes with the generated defaults). A stalled one adds
+`CORE_DELIVERY_STALLED` and the step `INSPECT_CORE_DELIVERY`. A message still in progress whose delivery is
+stuck has `attention: NEEDS_REEVALUATION` in the history, so the backlog filter lists it: a filtered list
+first asks Core for this module's stuck deliveries (dead and released ones, and unfinished ones oldest first
+until the first one still inside the policy) and filters on the same value its items show. A filtered list
+that Core cannot answer that for is unavailable (503), never a backlog that hides a stuck message. The
+source outcome feed reads no Core state and keeps its own attention. When Core does not answer an
+unfiltered list or a detail, the history comes without `coreDeliveries` and still says
+`INSPECT_CORE_DELIVERY`. A redrive itself stays the Core dead-delivery command
+([Deployment](../architecture/DEPLOYMENT.md#dead-outbox-deliveries-during-a-composition-drain)), which runs
+through the administrative database identity.
 
 ## Proof and limits
 

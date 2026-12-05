@@ -895,8 +895,9 @@ delivery.
 Such a message reads as `PREPARED` / in progress. The history headline names the reason `configuration`,
 `responsibleCapability: MESSAGING_ADAPTER` and `permittedNextStep: REPAIR_PROVIDER_CONFIGURATION`, also
 once its delivery is `dead`, and only an operator redrive of a dead delivery moves it. The history adds
-`CORE_DELIVERY_DEAD` to the reasons and lists the delivery in `coreDeliveries`, read through Core's
-published delivery-state Read for a caller that holds `core.outbox.delivery-state.read` (#1660, #1672). The
+`CORE_DELIVERY_DEAD` to the reasons, lists the delivery in `coreDeliveries` and reads the message as
+`NEEDS_REEVALUATION`, read through Core's published delivery-state Read for every caller of the history
+(#1660, #1672). The
 source outcome feed shows neither and still carries no reason, so a source with a required message cannot
 see it from the feed.
 
