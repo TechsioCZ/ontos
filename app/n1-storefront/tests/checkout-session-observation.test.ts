@@ -50,6 +50,23 @@ describe("checkout session observations", () => {
     const returned = observeCheckoutSession(different, state);
     expect(returned.key).toBe(first.key);
     expect(returned.generation).toBe(first.generation + 2);
+    expect(returned.receiptGeneration).toBe(first.receiptGeneration + 2);
+  });
+
+  it("keeps an accepted order with the same verified customer during revalidation", () => {
+    const outcome = { ...admitted, customerKey: "a".repeat(64) };
+    const state = { loaded: true, outcome, pending: false };
+    const first = observeCheckoutSession(null, state);
+    const pending = observeCheckoutSession(first, { ...state, pending: true });
+    const returned = observeCheckoutSession(pending, { ...state, outcome: { ...outcome } });
+    expect(returned.receiptGeneration).toBe(first.receiptGeneration);
+    expect(returned.generation).toBe(first.generation + 2);
+
+    const changed = observeCheckoutSession(returned, {
+      ...state,
+      outcome: { ...outcome, customerKey: "b".repeat(64) },
+    });
+    expect(changed.receiptGeneration).toBe(returned.receiptGeneration + 1);
   });
 
   it("fences work across pending authentication and readiness changes", () => {

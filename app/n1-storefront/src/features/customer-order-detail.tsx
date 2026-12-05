@@ -13,7 +13,9 @@ import { ProductCard } from "@techsio/ui-kit/molecules/product-card";
 import { TotalsSummary } from "@techsio/ui-kit/molecules/totals-summary";
 import type { Dictionary } from "@/i18n";
 import type { CustomerOrder, CustomerOrdersView } from "@/ontos/customer-orders";
+import { customerOrderKey, customerOrdersHref, readOrders } from "@/ontos/customer-orders-client";
 import { usePortalAuth } from "./auth-view";
+import { useAccountRead } from "./account-reads";
 import { CustomerOrderStatus } from "./customer-orders-panel";
 import { customerOrderDate } from "./customer-order-date";
 import { formatMarketAmount } from "./price-props";
@@ -206,33 +208,63 @@ export const CustomerOrderContent = ({
   );
 };
 
+const useOrderDetail = (
+  initial: CustomerOrdersView | null,
+  locale: string,
+  orderId: string | undefined,
+) => {
+  const auth = usePortalAuth({ mode: "login" });
+  const router = useRouter();
+  const ready = initial?.state === "ready" ? initial : undefined;
+  const viewerEmail = ready?.viewerEmail ?? null;
+  const email = auth.outcome.state === "admitted" ? auth.outcome.email : null;
+  const id = orderId ?? ready?.data.orders[0]?.id ?? "";
+  const authReady = auth.loaded && !auth.pending;
+  const orderRead = useAccountRead(
+    auth.accountReads.orders,
+    customerOrderKey(locale, id),
+    id !== "" && email !== null && authReady,
+    () => readOrders(locale, { orderId: id }, email ?? ""),
+    viewerEmail === email ? ready : undefined,
+  );
+  const state =
+    orderRead.state.state === "loading" && initial?.state !== "ready"
+      ? (initial ?? orderRead.state)
+      : orderRead.state;
+  useEffect(() => {
+    if (
+      authReady &&
+      ((viewerEmail !== null && viewerEmail !== email) ||
+        (initial?.state === "anonymous" && email !== null))
+    ) {
+      router.refresh();
+    }
+  }, [authReady, email, initial?.state, router, viewerEmail]);
+  const handleReload = id === "" ? () => router.refresh() : orderRead.refresh;
+  return { auth, email, handleReload, state, viewerEmail };
+};
+
 export const CustomerOrderDetailView = ({
   dictionary: d,
   initial,
   locale,
+  orderId,
 }: {
   dictionary: Dictionary;
-  initial: CustomerOrdersView;
+  initial: CustomerOrdersView | null;
   locale: string;
+  orderId?: string;
 }) => {
-  const auth = usePortalAuth({ mode: "login" });
-  const router = useRouter();
-  const viewerEmail = initial.state === "ready" ? initial.viewerEmail : null;
-  const email = auth.outcome.state === "admitted" ? auth.outcome.email : null;
-  useEffect(() => {
-    if (
-      auth.loaded &&
-      ((viewerEmail !== null && viewerEmail !== email) ||
-        (initial.state === "anonymous" && email !== null))
-    ) {
-      router.refresh();
-    }
-  }, [auth.loaded, email, initial.state, router, viewerEmail]);
+  const { auth, email, handleReload, state, viewerEmail } = useOrderDetail(
+    initial,
+    locale,
+    orderId,
+  );
   let body;
   if (
     !auth.loaded ||
     auth.pending ||
-    (initial.state === "ready" && email !== null && email !== viewerEmail)
+    (initial?.state === "ready" && email !== null && email !== viewerEmail)
   ) {
     body = <output>{d.accountPage.loading}</output>;
   } else if (email === null) {
@@ -250,8 +282,10 @@ export const CustomerOrderDetailView = ({
         </LinkButton>
       </div>
     );
-  } else if (initial.state === "ready") {
-    const [order] = initial.data.orders;
+  } else if (state.state === "loading") {
+    body = <output>{d.accountPage.loading}</output>;
+  } else if (state.state === "ready") {
+    const [order] = state.data.orders;
     body =
       order === undefined ? (
         <p>{d.accountPage.notFound}</p>
@@ -262,16 +296,9 @@ export const CustomerOrderDetailView = ({
     body = (
       <div className="flex flex-col items-start gap-4">
         <output>
-          {initial.state === "forbidden"
-            ? d.accountPage.forbidden
-            : d.accountPage.ordersUnavailable}
+          {state.state === "forbidden" ? d.accountPage.forbidden : d.accountPage.ordersUnavailable}
         </output>
-        <Button
-          appearance="outline"
-          onClick={() => router.refresh()}
-          severity="secondary"
-          size="md"
-        >
+        <Button appearance="outline" onClick={handleReload} severity="secondary" size="md">
           {d.accountPage.reload}
         </Button>
       </div>
@@ -281,7 +308,7 @@ export const CustomerOrderDetailView = ({
     <article className="mx-auto flex w-full max-w-5xl flex-col gap-4 px-8 py-4 md:py-8">
       <div className="flex items-center gap-2">
         <Icon icon="icon-[mdi--arrow-left]" size="sm" />
-        <Link as={NextLink} href={`/${locale}/ucet?tab=orders`}>
+        <Link as={NextLink} href={customerOrdersHref(locale)} prefetch>
           {d.accountPage.backToOrders}
         </Link>
       </div>

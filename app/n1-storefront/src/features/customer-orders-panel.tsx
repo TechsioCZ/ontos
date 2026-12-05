@@ -2,9 +2,9 @@
 
 import NextImage from "next/image";
 import NextLink from "next/link";
+import { useRouter } from "next/navigation";
+import { PrefetchKind } from "next/dist/client/components/router-reducer/router-reducer-types";
 import { useEffect, useState } from "react";
-import { Effect, Exit, Fiber, Match } from "effect";
-import { HttpApiClient } from "effect/http-api";
 import { Badge } from "@techsio/ui-kit/atoms/badge";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { Icon } from "@techsio/ui-kit/atoms/icon";
@@ -14,35 +14,13 @@ import { StatusText } from "@techsio/ui-kit/atoms/status-text";
 import { Table } from "@techsio/ui-kit/organisms/table";
 import type { Dictionary } from "@/i18n";
 import type { CustomerAddressIdentity } from "@/ontos/customer-addresses-client";
-import { CustomerOrdersApi } from "@/ontos/customer-orders";
 import type { CustomerOrder, CustomerOrdersResult } from "@/ontos/customer-orders";
-import { clientRuntime } from "@/ontos/client-runtime";
+import { customerOrderKey, customerOrdersHref, readOrders } from "@/ontos/customer-orders-client";
+import { useAccountRead } from "./account-reads";
+import type { createAccountReads } from "./account-reads";
 import { formatMarketAmount } from "./price-props";
 import { customerOrderDate } from "./customer-order-date";
 
-const client = HttpApiClient.make(CustomerOrdersApi);
-interface OrdersRequest {
-  offset: number;
-}
-const readOrders = (locale: string, request: OrdersRequest) =>
-  client.pipe(
-    Effect.flatMap((api) =>
-      api.customerOrders.list({
-        query: { locale: locale === "en" ? "en" : "cs", offset: request.offset },
-      }),
-    ),
-    Effect.timeout("35 seconds"),
-  );
-type OrderPageState =
-  | { state: "loading" }
-  | { data: CustomerOrdersResult; state: "ready" }
-  | { state: "anonymous" | "forbidden" | "unavailable" };
-const readFailure = (error: Effect.Error<ReturnType<typeof readOrders>>): OrderPageState =>
-  Match.value(error).pipe(
-    Match.tag("CustomerOrdersAnonymousProblem", () => ({ state: "anonymous" as const })),
-    Match.tag("CustomerOrdersForbiddenProblem", () => ({ state: "forbidden" as const })),
-    Match.orElse(() => ({ state: "unavailable" as const })),
-  );
 export const CustomerOrderStatus = ({
   dictionary: d,
   size = "md",
@@ -99,16 +77,20 @@ const DetailLink = ({
   dictionary: d,
   locale,
   order,
+  warmOrder,
 }: {
   dictionary: Dictionary;
   locale: string;
   order: CustomerOrder;
+  warmOrder?: ((orderId: string) => void) | undefined;
 }) => (
   <LinkButton
     appearance="solid"
     as={NextLink}
     className="shrink-0 whitespace-nowrap"
     href={`/${locale}/ucet/objednavky/${encodeURIComponent(order.id)}`}
+    onFocus={() => warmOrder?.(order.id)}
+    onPointerDown={() => warmOrder?.(order.id)}
     severity="secondary"
     size="md"
   >
@@ -120,10 +102,12 @@ export const CustomerOrdersList = ({
   data,
   dictionary: d,
   locale,
+  warmOrder,
 }: {
   data: CustomerOrdersResult;
   dictionary: Dictionary;
   locale: string;
+  warmOrder?: ((orderId: string) => void) | undefined;
 }) => (
   <div className="n1-order-history flex min-w-0 flex-col gap-4">
     <div className="flex flex-col items-start gap-4 border-b border-border-secondary pb-4 md:flex-row md:items-end md:justify-between">
@@ -187,7 +171,12 @@ export const CustomerOrdersList = ({
                     {formatMarketAmount(order.totalMinor, locale, order.currency)}
                   </Table.Cell>
                   <Table.Cell className="w-px whitespace-nowrap">
-                    <DetailLink dictionary={d} locale={locale} order={order} />
+                    <DetailLink
+                      dictionary={d}
+                      locale={locale}
+                      order={order}
+                      warmOrder={warmOrder}
+                    />
                   </Table.Cell>
                 </Table.Row>
               ))}
@@ -216,7 +205,7 @@ export const CustomerOrdersList = ({
                 <p className="font-semibold">
                   {formatMarketAmount(order.totalMinor, locale, order.currency)}
                 </p>
-                <DetailLink dictionary={d} locale={locale} order={order} />
+                <DetailLink dictionary={d} locale={locale} order={order} warmOrder={warmOrder} />
               </div>
             </article>
           ))}
@@ -227,59 +216,46 @@ export const CustomerOrdersList = ({
 );
 
 export const useCustomerOrders = (
+  cache: ReturnType<typeof createAccountReads>["orders"],
   identity: CustomerAddressIdentity | null,
   locale: string,
   active: boolean,
 ) => {
-  const [selection, setSelection] = useState({ identity, locale, request: { offset: 0 } });
+  const router = useRouter();
+  const [selection, setSelection] = useState({ identity, locale, offset: 0 });
   const sameSelection = selection.identity === identity && selection.locale === locale;
   if (!sameSelection) {
-    setSelection({ identity, locale, request: { offset: 0 } });
+    setSelection({ identity, locale, offset: 0 });
   }
-  const { request } = selection;
-  const [snapshot, setSnapshot] = useState<{
-    result: OrderPageState;
-    selection: typeof selection;
-  } | null>(null);
-  const state: OrderPageState =
-    sameSelection && snapshot?.selection === selection ? snapshot.result : { state: "loading" };
-  const [requested, setRequested] = useState<typeof selection | null>(null);
-  if (identity !== null && active && sameSelection && requested !== selection) {
-    setRequested(selection);
-  }
-  const shouldRead =
-    identity !== null && sameSelection && requested === selection && state.state === "loading";
+  const offset = sameSelection ? selection.offset : 0;
+  const email = identity?.email ?? "";
+  const { refresh, state } = useAccountRead(
+    cache,
+    JSON.stringify([locale, offset]),
+    active && identity !== null,
+    () => readOrders(locale, { offset }, email),
+  );
+  const canWarmReturn = active && identity !== null;
   useEffect(() => {
-    let current = true;
-    const fiber = shouldRead
-      ? clientRuntime.runFork(
-          readOrders(locale, request).pipe(
-            Effect.match({
-              onFailure: readFailure,
-              onSuccess: (data): OrderPageState => ({ data, state: "ready" }),
-            }),
-          ),
-        )
-      : null;
-    fiber?.addObserver((exit) => {
-      if (current) {
-        setSnapshot({
-          result: Exit.isSuccess(exit) ? exit.value : { state: "unavailable" },
-          selection,
-        });
-      }
-    });
-    return () => {
-      current = false;
-      if (fiber !== null) {
-        clientRuntime.runFork(Fiber.interrupt(fiber));
-      }
-    };
-  }, [locale, request, selection, shouldRead]);
-  const { offset } = request;
-  const readPage = (newOffset: number) =>
-    setSelection((previous) => ({ ...previous, request: { offset: newOffset } }));
-  return { offset, readPage, state };
+    if (canWarmReturn) {
+      router.prefetch(customerOrdersHref(locale), { kind: PrefetchKind.FULL });
+    }
+  }, [canWarmReturn, locale, router]);
+  const readPage = (newOffset: number) => {
+    if (newOffset === offset) {
+      refresh();
+    } else {
+      setSelection({ identity, locale, offset: newOffset });
+    }
+  };
+  const warmOrder = (orderId: string) => {
+    if (identity !== null && active) {
+      cache.start(customerOrderKey(locale, orderId), () =>
+        readOrders(locale, { orderId }, identity.email),
+      );
+    }
+  };
+  return { offset, readPage, state, warmOrder };
 };
 
 export const CustomerOrdersPanel = ({
@@ -291,12 +267,17 @@ export const CustomerOrdersPanel = ({
   locale: string;
   query: ReturnType<typeof useCustomerOrders>;
 }) => {
-  const { offset, readPage, state } = query;
+  const { offset, readPage, state, warmOrder } = query;
   let body;
   if (state.state === "ready") {
     body = (
       <>
-        <CustomerOrdersList data={state.data} dictionary={d} locale={locale} />
+        <CustomerOrdersList
+          data={state.data}
+          dictionary={d}
+          locale={locale}
+          warmOrder={warmOrder}
+        />
         {(state.data.total > state.data.pageSize || offset > 0) && (
           <nav aria-label={d.accountPage.orders} className="flex flex-wrap justify-between gap-2">
             <Button

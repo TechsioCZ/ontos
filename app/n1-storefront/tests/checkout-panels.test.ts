@@ -119,7 +119,7 @@ describe("recovered checkout item presentation", () => {
     expect(html).toContain("Saved shirt");
     expect(html).toContain("Saved medium");
     expect(html).toContain("Kusů: 2");
-    expect(html).toContain("12,1\u00A0Kč");
+    expect(html).toContain("12,1\u00A0Kč / ks");
   });
   it("prefers the exact cart selection while ignoring other variant and product entries", () => {
     const entry = {

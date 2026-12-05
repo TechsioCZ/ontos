@@ -29,6 +29,7 @@ import type { StorefrontConfiguration } from "./config";
 import { readOwner } from "./gateway";
 import { readOrderedProducts } from "./ordered-product-server";
 import { storefrontRuntime } from "./runtime";
+import { createSharedRead } from "./shared-read";
 import {
   CheckoutFailure,
   mintCheckoutContext,
@@ -56,23 +57,33 @@ const configuration = () =>
     Effect.mapError(() => new CheckoutFailure({ state: "unavailable" })),
   );
 
-/** Request-local SSR options; no server revision or credential is exposed to the browser. */
+const sharedCheckoutOptions = createSharedRead<CheckoutOptions>();
+
+/** Public delivery options are shared by language. The quote and order still check current rules. */
 export const getCheckoutOptions = cache(
   async (locale: string): Promise<CheckoutOptions> =>
-    await storefrontRuntime.runPromise(
-      configuration().pipe(
-        Effect.flatMap((config) => readCheckoutContext(config, locale)),
-        Effect.match({
-          onFailure: () => ({ state: "unavailable" as const }),
-          onSuccess: (context) => ({
-            countryCodes: context.countryCodes,
-            paymentAvailable: context.paymentAvailable,
-            scope: context.scope,
-            shippingMethods: context.shippingMethods,
-            state: "ready" as const,
-          }),
-        }),
-      ),
+    await sharedCheckoutOptions(
+      locale,
+      15_000,
+      async (operation) =>
+        await storefrontRuntime.runPromise(
+          withOwnerOperation(
+            configuration().pipe(Effect.flatMap((config) => readCheckoutContext(config, locale))),
+            { operation },
+          ).pipe(
+            Effect.match({
+              onFailure: () => ({ state: "unavailable" as const }),
+              onSuccess: (context) => ({
+                countryCodes: context.countryCodes,
+                paymentAvailable: context.paymentAvailable,
+                scope: context.scope,
+                shippingMethods: context.shippingMethods,
+                state: "ready" as const,
+              }),
+            }),
+          ),
+        ),
+      { keep: (result) => result.state === "ready" },
     ),
 );
 

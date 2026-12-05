@@ -2,8 +2,7 @@
 
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import { Effect, Exit, Fiber, Schema } from "effect";
-import { HttpApiClient } from "effect/http-api";
-import { CustomerProfileApi } from "@/ontos/customer-profile";
+import { readCustomerProfile } from "@/ontos/customer-profile-client";
 import { sameCheckoutCustomer } from "./checkout-session-observation";
 import { StatusText } from "@techsio/ui-kit/atoms/status-text";
 import { FormInput } from "./form-controls";
@@ -39,11 +38,6 @@ const contactDefaults = (identity: CustomerAddressIdentity | null) => {
   const [firstName = "", ...lastName] = identity?.name.trim().split(/\s+/u) ?? [];
   return { email: identity?.email ?? "", firstName, lastName: lastName.join(" "), phone: "" };
 };
-const profileClient = HttpApiClient.make(CustomerProfileApi);
-const readCheckoutProfile = profileClient.pipe(
-  Effect.flatMap((api) => api.customerProfile.read()),
-  Effect.timeout("65 seconds"),
-);
 interface CheckoutFieldState {
   readonly contact: Record<ContactField, string>;
   readonly epoch: number;
@@ -146,6 +140,7 @@ const useCheckoutFields = (
     }
   }, [prefillVersion]);
   const { epoch, errors, postal: currentPostal, snapshot } = state;
+  const { addresses: addressReads, profile: profileReads } = auth.accountReads;
   const values = { ...currentPostal.fields, ...state.contact } satisfies Record<Field, string>;
   const currentSnapshot = snapshot?.identity === identity && snapshot?.generation === epoch;
   const selectionDisabled = disabled || readIdentity === null || !currentSnapshot;
@@ -167,10 +162,27 @@ const useCheckoutFields = (
   }, [countryCodes, selectionDisabled, epoch, identity, snapshot]);
   useEffect(() => {
     let current = true;
-    const fiber = readIdentity === null ? null : clientRuntime.runFork(readCustomerAddresses());
+    // Route re-entry may reuse a fresh read. Revalidation of a live form still requires a new read.
+    const held = epoch === 0 ? addressReads.fresh("addresses") : undefined;
+    const cached =
+      held?.state === "ready" && held.viewerEmail === readIdentity?.email ? held : undefined;
+    const fiber =
+      readIdentity === null
+        ? null
+        : clientRuntime.runFork(
+            cached === undefined ? readCustomerAddresses() : Effect.succeed(cached),
+          );
     if (fiber !== null && identity !== null) {
       fiber.addObserver((exit) => {
         if (current) {
+          const result = Exit.isSuccess(exit) ? exit.value : { state: "unavailable" as const };
+          if (
+            cached === undefined &&
+            result.state === "ready" &&
+            result.viewerEmail === identity.email
+          ) {
+            addressReads.seed("addresses", result);
+          }
           setFieldState((previous) => {
             if (previous.identity !== identity || previous.epoch !== epoch) {
               return previous;
@@ -180,7 +192,7 @@ const useCheckoutFields = (
               snapshot: {
                 generation: epoch,
                 identity,
-                result: Exit.isSuccess(exit) ? exit.value : { state: "unavailable" },
+                result,
               },
             };
           });
@@ -193,14 +205,25 @@ const useCheckoutFields = (
         clientRuntime.runFork(Fiber.interrupt(fiber));
       }
     };
-  }, [epoch, identity, readIdentity]);
+  }, [addressReads, epoch, identity, readIdentity]);
   useEffect(() => {
     let current = true;
-    const fiber = readIdentity === null ? null : clientRuntime.runFork(readCheckoutProfile);
+    const held = epoch === 0 ? profileReads.fresh("profile") : undefined;
+    const cached =
+      held?.state === "ready" && held.viewerEmail === readIdentity?.email ? held : undefined;
+    const fiber =
+      readIdentity === null
+        ? null
+        : clientRuntime.runFork(
+            cached === undefined ? readCustomerProfile(readIdentity.email) : Effect.succeed(cached),
+          );
     if (fiber !== null && readIdentity !== null) {
       fiber.addObserver((exit) => {
         if (!current || !Exit.isSuccess(exit) || exit.value.state !== "ready") {
           return;
+        }
+        if (cached === undefined) {
+          profileReads.seed("profile", exit.value);
         }
         const { profile } = exit.value;
         setFieldState((previous) => {
@@ -232,7 +255,7 @@ const useCheckoutFields = (
         clientRuntime.runFork(Fiber.interrupt(fiber));
       }
     };
-  }, [epoch, readIdentity]);
+  }, [epoch, profileReads, readIdentity]);
   // Keep the last same-customer list visible during refresh. Selection still requires
   // a fresh exact-admission snapshot, enforced by selectionDisabled and the copy boundary.
   const addressState =

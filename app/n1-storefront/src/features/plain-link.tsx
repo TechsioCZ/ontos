@@ -1,6 +1,16 @@
+import NextLink from "next/link";
+import type { LinkProps as AppRouterLinkProps } from "next/dist/client/app-dir/link";
 import { Link as KitLink } from "@techsio/ui-kit/atoms/link";
 import type { LinkProps } from "@techsio/ui-kit/atoms/link";
-import type { ElementType } from "react";
+import type { ComponentProps, ElementType } from "react";
+
+/** Next upgrades this link's shell prefetch only on pointer or touch intent. */
+const navigationIntent = {
+  unstable_dynamicOnHover: true,
+} satisfies Pick<AppRouterLinkProps, "unstable_dynamicOnHover">;
+export const CatalogLink = (props: ComponentProps<typeof NextLink>) => (
+  <NextLink {...props} {...navigationIntent} />
+);
 
 /**
  * The UI-kit Link as the N1 design uses it: it inherits the surrounding colour and size and has no underline, the way

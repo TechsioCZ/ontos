@@ -311,6 +311,7 @@ const MiniCartCheckoutAction = ({
         block
         href={`/${locale}/pokladna`}
         onClick={onContinue}
+        prefetch
         severity="secondary"
         size="md"
       >
