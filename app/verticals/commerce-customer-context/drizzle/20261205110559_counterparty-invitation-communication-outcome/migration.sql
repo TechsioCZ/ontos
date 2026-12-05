@@ -15,7 +15,8 @@ ALTER TABLE "commerce_customer_context"."counterparty_invitation_claim_proofs"
   ADD CONSTRAINT "ccc_invitation_claim_proofs_communication_outcome_ck" CHECK (
     ("communication_outcome" IS NULL AND "communication_outcome_codes" IS NULL
       AND "communication_outcome_observed_at" IS NULL)
-    OR ("communication_outcome" IN ('SENT', 'NOT_SENT', 'FAILED', 'PENDING', 'UNCERTAIN', 'NOT_SUBMITTED')
+    OR ("communication_outcome" IS NOT NULL
+      AND "communication_outcome" IN ('SENT', 'NOT_SENT', 'FAILED', 'PENDING', 'UNCERTAIN', 'NOT_SUBMITTED')
       AND "communication_outcome_observed_at" IS NOT NULL
       AND ("communication_outcome_codes" IS NULL
         OR "communication_outcome_codes" ~ '^[A-Za-z][A-Za-z0-9_]{0,79}(,[A-Za-z][A-Za-z0-9_]{0,79}){0,31}$'))
