@@ -12,7 +12,7 @@ import {
   ScopedRoutineInvocationError,
 } from '@app/core-runtime';
 import { OutboxWorkerDeferred } from '@app/core-runtime/outbox/worker';
-import { Effect, Option, Schema } from 'effect';
+import { Effect, Fiber, Option, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -26,6 +26,7 @@ import { OUTBOX_WORKER_GENERATED_DEFAULTS } from '../../src/portal-auth/communic
 import { InvitationCommunicationOutcomeGateway } from '../../src/workers/invitation-communication-outcome-gateway.ts';
 import { InvitationCommunicationOutcomeUnavailable } from '../../src/workers/invitation-communication-outcome-unavailable.ts';
 import {
+  INVITATION_OUTCOME_ASK_TIMEOUT_MS,
   INVITATION_OUTCOME_GRACE_AFTER_EXPIRY_MS,
   INVITATION_OUTCOME_LATE_STEP_MS,
   INVITATION_OUTCOME_PROMPT_PHASE_MS,
@@ -560,6 +561,31 @@ describe('the invitation outcome observer', () => {
         expect(deferredWakeOf(failure)).toBe(ISSUED_MS + INVITATION_OUTCOME_PROMPT_STEP_MS);
       }
       expect(fanout.recorded).toStrictEqual([]);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect('gives up a feed Read that never answers well within the lease, and asks again on the cadence', () =>
+    Effect.gen(function* hangs() {
+      yield* TestClock.setTime(ISSUED_MS + 60_000);
+      const fanout = fanoutDouble();
+      const fiber = yield* observe(
+        gatewayDouble(() => Effect.never),
+        fanout,
+      ).pipe(Effect.flip, Effect.forkChild);
+      // still waiting just before the bound: the ask, not the delivery, is what ends
+      yield* TestClock.adjust(INVITATION_OUTCOME_ASK_TIMEOUT_MS - 1);
+      expect(fiber.pollUnsafe()).toBeUndefined();
+      yield* TestClock.adjust(1);
+      const failure = yield* Fiber.join(fiber);
+      // a timed-out ask is an unavailable Communications: nothing recorded, the normal deferral, no charged attempt
+      expect(deferredWakeOf(failure)).toBeGreaterThanOrEqual(
+        ISSUED_MS + 60_000 + INVITATION_OUTCOME_ASK_TIMEOUT_MS + INVITATION_OUTCOME_PROMPT_STEP_MS,
+      );
+      expect(fanout.recorded).toStrictEqual([]);
+      // the bound leaves most of the lease for the record and the settlement
+      expect(INVITATION_OUTCOME_ASK_TIMEOUT_MS).toBeLessThanOrEqual(
+        observeCounterpartyInvitationCommunicationOutcomeWorker.descriptor.leaseDurationMs / 3,
+      );
     }).pipe(Effect.provide(TestClock.layer())),
   );
 

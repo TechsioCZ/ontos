@@ -529,8 +529,10 @@ observation can run long:
 | Late   | every hour (`maxDeferralMs`) | at the first final reading, at the latest 1 hour after the expiry |
 
 Only `FAILED`, `NOT_SENT`, or `SENT` with every message `DELIVERED` is final. A provider acceptance is not
-final, so a later bounce still reaches the owner. Communications' own data, decisions and history stay its
-own; the owner keeps only a closed outcome, closed codes and the observation time.
+final, so a later bounce still reaches the owner. An ask that has not answered after 10 seconds counts as an
+unavailable Communications and is asked again on the cadence: the feed client has no bound of its own, and a
+delivery that outlives its 30-second lease would be reclaimed and charged an attempt. Communications' own data,
+decisions and history stay its own; the owner keeps only a closed outcome, closed codes and the observation time.
 
 ## Provider callbacks (#1651, #1652, #1653, #1655)
 

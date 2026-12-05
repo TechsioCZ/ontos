@@ -24,6 +24,7 @@ import type { InvitationCommunicationObservation } from '../invitation-communica
 import { OUTBOX_WORKER_GENERATED_DEFAULTS } from '../portal-auth/communications/outbox-worker-defaults.ts';
 import { INVITATION_OUTCOME_WORKER_KEY } from '../portal-auth/communications/requirement-keys.ts';
 import { InvitationCommunicationOutcomeGateway } from './invitation-communication-outcome-gateway.ts';
+import { InvitationCommunicationOutcomeUnavailable } from './invitation-communication-outcome-unavailable.ts';
 
 const OWNER = 'commerce.customer-context';
 
@@ -42,6 +43,14 @@ export const INVITATION_OUTCOME_PROMPT_PHASE_MS = Duration.toMillis(Duration.min
 export const INVITATION_OUTCOME_PROMPT_STEP_MS = OUTBOX_WORKER_GENERATED_DEFAULTS.retryPolicy.maxBackoffMs;
 export const INVITATION_OUTCOME_LATE_STEP_MS = Duration.toMillis(Duration.hours(1));
 export const INVITATION_OUTCOME_GRACE_AFTER_EXPIRY_MS = Duration.toMillis(Duration.hours(1));
+
+/**
+ * How long one ask of the outcome feed may take, the Shell assertion included. Neither the governed module client nor the
+ * Shell issuance has a bound of its own, and a delivery that outlives its 30-second lease is reclaimed by Core and charged
+ * an attempt, so a few hangs could end the observation. A third of the lease leaves the rest to the record and the
+ * settlement; a timed-out ask is an unavailable Communications, asked again on the cadence.
+ */
+export const INVITATION_OUTCOME_ASK_TIMEOUT_MS = Duration.toMillis(Duration.seconds(10));
 
 export class ObserveCounterpartyInvitationCommunicationOutcomeRejected extends Schema.TaggedError<ObserveCounterpartyInvitationCommunicationOutcomeRejected>()(
   'ObserveCounterpartyInvitationCommunicationOutcomeRejected',
@@ -209,7 +218,16 @@ export const handleObserveCounterpartyInvitationCommunicationOutcome = Effect.fn
     );
   }
   const gateway = yield* InvitationCommunicationOutcomeGateway;
-  const answer = yield* gateway.ask(question.value, payload.delivery.legalEntityId, context).pipe(Effect.option);
+  const answer = yield* gateway.ask(question.value, payload.delivery.legalEntityId, context).pipe(
+    Effect.timeoutOrElse({
+      duration: INVITATION_OUTCOME_ASK_TIMEOUT_MS,
+      orElse: () =>
+        Effect.logWarning('The outcome feed did not answer in time; the invitation is observed again').pipe(
+          Effect.andThen(Effect.fail(new InvitationCommunicationOutcomeUnavailable({ reason: 'OUTCOME_UNAVAILABLE' }))),
+        ),
+    }),
+    Effect.option,
+  );
   if (Option.isSome(answer)) {
     const observation = invitationCommunicationObservationOf(answer.value);
     // a final reading ends the delivery only once it is recorded; an unrecorded one is asked again

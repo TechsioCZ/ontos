@@ -194,10 +194,13 @@ records each reading on the proof row (`communication_outcome`: `SENT` = provide
 | `INVITATION_OUTCOME_PROMPT_STEP_MS`        | 60 seconds                                 | the module's retry backoff ceiling                                 |
 | `INVITATION_OUTCOME_LATE_STEP_MS`          | 1 hour (also the worker's `maxDeferralMs`) | a late bounce or failure reaches the owner within an hour          |
 | `INVITATION_OUTCOME_GRACE_AFTER_EXPIRY_MS` | 1 hour after the invitation expiry         | the hard stop: one more late step covers a change in the last hour |
+| `INVITATION_OUTCOME_ASK_TIMEOUT_MS`        | 10 seconds per ask                         | a third of the 30-second lease; the feed client has no bound       |
 
 A final reading ends the delivery: `FAILED`, `NOT_SENT`, or `SENT` with every message `DELIVERED`. A provider acceptance
 is not final, because the message can still bounce; a bounce or drop after acceptance is `FAILED` with no reason, and is
-final because the invitation type has no recovery rule. Any other reading, an unavailable Communications, and an owner
+final because the invitation type has no recovery rule. Any other reading, an unavailable Communications (an ask that
+has not answered after `INVITATION_OUTCOME_ASK_TIMEOUT_MS` counts as one, because neither the governed module client nor
+the Shell assertion bounds the call and a delivery that outlives its lease is reclaimed and charged an attempt), and an owner
 store or company scope that cannot be reached are asked again one step later, at the hard stop at the latest; a final
 reading ends the delivery only once it is recorded. Every next ask is at least one prompt step ahead, because Core counts
 a wake time already past at settlement as a failure. At the hard stop the last reading stands. Deferrals do not spend the
