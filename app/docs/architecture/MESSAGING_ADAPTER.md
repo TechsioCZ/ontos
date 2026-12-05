@@ -894,9 +894,11 @@ delivery.
 
 Such a message reads as `PREPARED` / in progress. The history headline names the reason `configuration`,
 `responsibleCapability: MESSAGING_ADAPTER` and `permittedNextStep: REPAIR_PROVIDER_CONFIGURATION`, also
-once its delivery is `dead`, and only an operator redrive of a dead delivery moves it. Neither the
-history nor the source outcome feed shows that the delivery is dead (Core publishes no Read of it), and
-the feed still carries no reason, so a source with a required message cannot see it from the feed.
+once its delivery is `dead`, and only an operator redrive of a dead delivery moves it. The history adds
+`CORE_DELIVERY_DEAD` to the reasons and lists the delivery in `coreDeliveries`, read through Core's
+published delivery-state Read for a caller that holds `core.outbox.delivery-state.read` (#1660, #1672). The
+source outcome feed shows neither and still carries no reason, so a source with a required message cannot
+see it from the feed.
 
 **Awaiting product-owner confirmation.** Every Core delivery after such a proven non-submission starts
 a new attempt with its own protected release: up to the worker's retry budget (five deliveries) and as

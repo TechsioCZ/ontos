@@ -84,7 +84,8 @@ The history Reads show it for as long as it is true, from the stored facts:
   `INDETERMINATE`, never as `FAILED`;
 - on the detail, under `communications.core.message-history-provider-correlation.read`: per attempt the
   original provider, account, environment, safe provider reference and last observation, with the failure
-  class of a bounce or drop. No role holds this permission until its owner adopts it.
+  class of a bounce or drop and, for a drop by the provider's suppression list, its `dropCause`. No role
+  holds this permission until its owner adopts it.
 
 What an operator may do: redrive a `dead` delivery and replay the event in Resend through the mounted
 webhook route. Neither sends an unresolved message. There is no resend button and no way to mark an attempt as not accepted by hand.
@@ -102,7 +103,10 @@ present" means the message needs attention; it no longer means that the effect i
 
 | Stored facts                                         | Reason shown                                           | Next step                       |
 | ---------------------------------------------------- | ------------------------------------------------------ | ------------------------------- |
-| No evaluation recorded                               | `HANDOFF_NOT_EVALUATED`                                | `INSPECT_CORE_DELIVERY`         |
+| No evaluation recorded, Core's delivery not read     | `HANDOFF_NOT_EVALUATED`                                | `INSPECT_CORE_DELIVERY`         |
+| No evaluation recorded, Core's delivery waits/runs   | `CORE_DELIVERY_WAITING`, `_DEFERRED`, `_IN_PROGRESS`   | `AWAIT_CORE_DELIVERY`           |
+| No evaluation recorded, Core's delivery is `dead`    | `CORE_DELIVERY_DEAD`                                   | `REDRIVE_CORE_DELIVERY`         |
+| No evaluation recorded, Core's delivery released     | `CORE_DELIVERY_RELEASED`                               | `SOURCE_OWNER_DECIDES`          |
 | No request possible: broken provider configuration   | `configuration`                                        | `REPAIR_PROVIDER_CONFIGURATION` |
 | No adapter composed in this deployment               | `NO_ADAPTER_CONFIGURED`                                | `COMPOSE_MESSAGING_ADAPTER`     |
 | Refused call permit, provider refusal                | The attempt's closed reason                            | `CURRENT_RECOVERY_ELIGIBILITY`  |
@@ -110,18 +114,23 @@ present" means the message needs attention; it no longer means that the effect i
 | Stop that proved nothing                             | The stop's code                                        | `CURRENT_GATES_REEVALUATION`    |
 | Proven stop, halted recovery, message never sendable | The stop, recovery or decision code                    | `SOURCE_OWNER_DECIDES`          |
 | Permanent bounce or provider drop after acceptance   | `BOUNCED_PERMANENT` or `DROPPED_BY_PROVIDER`           | `SOURCE_OWNER_DECIDES`          |
+| Drop by the provider's suppression list after send   | `DROPPED_BY_PROVIDER`, `PROVIDER_SUPPRESSION_LIST`     | `SOURCE_OWNER_DECIDES`          |
 | Soft bounce                                          | `BOUNCED_TRANSIENT`                                    | `RECORD_QUALIFIED_EVIDENCE`     |
 | Unknown, contradicted or disputed                    | `EFFECT_UNKNOWN_RECONCILIATION_REQUIRED` if unresolved | `RECORD_QUALIFIED_EVIDENCE`     |
 
 Repairing the configuration or composing the adapter sends nothing. When Core's delivery of the message
-ended `dead` meanwhile, it still needs its own operator redrive, which the history cannot show.
+ended `dead` meanwhile, the headline adds `CORE_DELIVERY_DEAD` after the reason and keeps its step; the
+delivery still needs its own operator redrive.
 
-**Open owner decision: provider suppression after the send.** `DROPPED_BY_PROVIDER` is the published
-observation class for the provider's suppression list and for every other drop, so a suppression-list
-drop after acceptance is not told from another drop. Telling them apart needs a published observation
-field that the Messaging Adapter does not own (`communications-contracts`, `message-handoff`). Until the
-owner decides, #1672's provider-suppression criterion holds only for a suppression known before the send,
-which is the stop `PROVIDER_SUPPRESSED`.
+**Provider suppression after the send (HR-35).** A drop stays `DROPPED_BY_PROVIDER`. When Resend says that
+its own suppression list held the address (`email.suppressed`, or a `Permanent` bounce of subtype
+`Suppressed` or `OnAccountSuppressionList`), the published observation also carries
+`dropCause: PROVIDER_SUPPRESSION_LIST` (`communications-contracts`, `message-handoff`): the headline and the
+timeline then show `PROVIDER_SUPPRESSION_LIST` after the class, and the last observation of the attempt
+carries the cause. The field is optional and added under the same contract, so a reader that does not know it
+still reads the drop. A suppression known before the send stays the stop `PROVIDER_SUPPRESSED`. One edge: a
+suppression event recorded before this change and delivered again after it now carries the cause, so it is
+recorded as an observation conflict of the same event, never as a second drop.
 
 **The backlog list.** The list takes `attention` (one or more of the published attention values) as the
 backlog filter of its exact scope; `decidedAt` and `lastEventAt` give the age. The store narrows the rows
@@ -133,18 +142,26 @@ the end of the scope; when it spends the budget first it returns what it found, 
 type that decided `NO_MESSAGE` or left a slot unresolved) have no attention; the source outcome feed carries
 them, and a filtered list leaves them out.
 
-**Compatibility.** `permittedNextStep` and `responsibleCapability` were single-value fields and are now
-closed lists, under the same `schemaVersion` of the Reads: the repository has no rule that makes a widened
-response value a version change. A strict external decoder of the earlier schema must tolerate new values.
-The same holds for the headline `reasonCodes`, which now also carry the closed provider reasons
-(`rate_limited`, `configuration`, `invalid_format`) and the bounce classes.
+**Versions.** Both history Reads stay at schema `1`, the only version the governed boundary of a generated
+module API accepts. Their responses only grow: `permittedNextStep` and `responsibleCapability` grew from
+single values to closed lists, and this release adds optional fields (`coreDeliveries`, a timeline entry's
+`coreDelivery`, `lastObservation.dropCause`) and closed values (`AWAIT_CORE_DELIVERY`, `REDRIVE_CORE_DELIVERY`,
+the timeline kind `CORE_DELIVERY_STATE`, the `CORE_DELIVERY_*` and `PROVIDER_SUPPRESSION_LIST` reasons). A strict
+external decoder of an earlier response must tolerate them; no reader in this repository is strict.
 
-**Not shown: Core's delivery of a message.** Core publishes no Read of outbox delivery state to a
-MicroVertical, so a delivery that waits, is deferred or is `dead` reads the same as the facts it left
-behind. A dead relay delivery reads as `HANDOFF_NOT_EVALUATED`. Operators find dead deliveries with the
-Core dead-delivery command ([Deployment](../architecture/DEPLOYMENT.md#dead-outbox-deliveries-during-a-composition-drain)).
-It lists the dead deliveries of every Tenant through the administrative database identity and shows the last
-sanitized error, so a Tenant operator without that identity cannot use it.
+**Core's delivery of a message (#1660, #1672).** Both history Reads ask Core's published delivery-state
+Read (`coreOperations.outboxDeliveryState`, Core permission `core.outbox.delivery-state.read`) for the
+messages they return, after their own transaction. Core binds Communications as the calling module, so the
+answer holds only Communications' own deliveries of its own intents in the caller's Tenant: state, attempts,
+age and the Outbox message and worker, never a payload or an error text. Each item then carries
+`coreDeliveries` (the relay is `HANDOFF_RELAY`, the evaluation `HANDOFF_PREPARATION`), a message with no
+evaluation names the most urgent unfinished delivery as its reason (table above), and the detail timeline
+ends with one `CORE_DELIVERY_STATE` fact per delivery that is not completed. A filtered list is therefore
+the backlog of messages waiting in Core too. `attention` is unchanged: it is the source outcome feed's own.
+When Core does not answer completely (the caller lacks the Core permission, or Core is unavailable), the
+history comes without `coreDeliveries` and still says `INSPECT_CORE_DELIVERY`. A redrive itself stays the
+Core dead-delivery command ([Deployment](../architecture/DEPLOYMENT.md#dead-outbox-deliveries-during-a-composition-drain)),
+which runs through the administrative database identity.
 
 ## Proof and limits
 
