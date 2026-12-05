@@ -1888,6 +1888,14 @@ const counterpartyInvitationClaimProofs = commerceCustomerContextSchema.table.wi
     ...scopeColumns(),
     attestationReference: text('attestation_reference'),
     claimantPrincipalId: uuid('claimant_principal_id'),
+    /**
+     * What Communications last proved about this proof's Communication Request, as the owner's outcome observer read it from
+     * the published outcome feed (#1405 INV-COM-12): never a guess, absent until it was read once.
+     */
+    communicationOutcome: text('communication_outcome'),
+    /** The closed codes behind that outcome (a decision reason, a message status or recovery code), comma separated. */
+    communicationOutcomeCodes: text('communication_outcome_codes'),
+    communicationOutcomeObservedAt: timestamp('communication_outcome_observed_at', { withTimezone: true }),
     consumeActionInvocationId: uuid('consume_action_invocation_id'),
     consumedAt: timestamp('consumed_at', { withTimezone: true }),
     counterpartyResourceId: text('counterparty_resource_id').notNull(),
@@ -1947,6 +1955,10 @@ const counterpartyInvitationClaimProofs = commerceCustomerContextSchema.table.wi
       sql`${table.sealedDeliveryMaterial} is null or (${table.deliveryState} = 'STAGED' and ${table.sealedDeliveryMaterial} ~ '^v1[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]+$')`,
     ),
     check('ccc_invitation_claim_proofs_version_ck', sql`${table.proofVersion} = 'commerce-invitation-proof.v1'`),
+    check(
+      'ccc_invitation_claim_proofs_communication_outcome_ck',
+      sql`(${table.communicationOutcome} is null and ${table.communicationOutcomeCodes} is null and ${table.communicationOutcomeObservedAt} is null) or (${table.communicationOutcome} in ('SENT', 'NOT_SENT', 'FAILED', 'PENDING', 'UNCERTAIN', 'NOT_SUBMITTED') and ${table.communicationOutcomeObservedAt} is not null and (${table.communicationOutcomeCodes} is null or ${table.communicationOutcomeCodes} ~ '^[A-Za-z][A-Za-z0-9_]{0,79}(,[A-Za-z][A-Za-z0-9_]{0,79}){0,31}$'))`,
+    ),
     check(
       'ccc_invitation_claim_proofs_lifecycle_ck',
       sql`${table.lifecycle} in ('ISSUED', 'VERIFIED', 'CONSUMED', 'REVOKED', 'EXPIRED')`,

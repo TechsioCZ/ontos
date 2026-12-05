@@ -1,0 +1,132 @@
+import type { CommunicationOutcomeFeed } from '@app/communications-contracts/communication-history';
+import type { CommunicationOutcomeFeedRequest } from '@app/communications-contracts/communication-outcome-feed';
+import { CommunicationOutcomeFeedRequestSchema } from '@app/communications-contracts/communication-outcome-feed';
+import { defineScopedRoutine } from '@app/core-runtime';
+import type { ScopedRoutineInvocationError, ScopedRoutineInvoker } from '@app/core-runtime';
+import { Effect, Match, Option, Schema } from 'effect';
+
+import type { OutboxPayload } from '../../shared/outbox/commerce-customer-context-counterparty-invitation-communication-requested-v1.ts';
+import { counterpartyInvitationCommunicationRequest } from './communication-request.ts';
+
+/**
+ * What the invitation owner (#326) records about the Communication Request of ONE invitation proof (#1405 INV-COM-12,
+ * HR-12), read from the `communication-outcome-feed` Communications publishes for a registered source workflow. It is the
+ * owner's own reading of Communications' aggregate, never more than the feed proves:
+ * - SENT: every required message is at least provider-accepted (NOT delivery);
+ * - NOT_SENT: Communications decided that nothing leaves (no message, a stop, a stale source, nothing owed);
+ * - FAILED: a required message is proven not sent and its automatic recovery was evaluated and did not continue it;
+ * - PENDING: a message is still on its way, held for a new evaluation, or proven not accepted with recovery still open;
+ * - UNCERTAIN: a provider effect is unknown or its evidence needs reconciliation (reconciled, never resent);
+ * - NOT_SUBMITTED: Communications holds no request of this proof (yet).
+ * The record changes nothing of the invitation: no rollback, no new proof, no resend.
+ */
+export const InvitationCommunicationOutcomeSchema = Schema.Literals([
+  'FAILED',
+  'NOT_SENT',
+  'NOT_SUBMITTED',
+  'PENDING',
+  'SENT',
+  'UNCERTAIN',
+]);
+export type InvitationCommunicationOutcome = typeof InvitationCommunicationOutcomeSchema.Type;
+
+export interface InvitationCommunicationObservation {
+  /** The closed codes behind the outcome, at most 32, each a closed code of the feed. */
+  readonly codes: readonly string[];
+  readonly outcome: InvitationCommunicationOutcome;
+}
+
+/** An outcome no later reading of the feed is expected to change: the observer stops at it. */
+export const isSettledInvitationCommunicationOutcome = (outcome: InvitationCommunicationOutcome): boolean =>
+  outcome === 'SENT' || outcome === 'NOT_SENT' || outcome === 'FAILED';
+
+const MAX_CODES = 32;
+const decodeQuestion = Schema.decodeUnknownEffect(CommunicationOutcomeFeedRequestSchema, { onExcessProperty: 'error' });
+
+/**
+ * The feed question of one relayed proof: the same occurrence, purpose and source references as the request the source
+ * worker submitted, built by the same function, so the observer can never ask about another request.
+ */
+export const invitationCommunicationOutcomeQuestion = (
+  delivery: OutboxPayload['delivery'],
+): Effect.Effect<CommunicationOutcomeFeedRequest, Schema.SchemaError> =>
+  counterpartyInvitationCommunicationRequest(delivery).pipe(
+    Effect.flatMap(({ occurrence, purpose, scope }) => {
+      const references = { counterpartyRef: scope.counterpartyRef };
+      return decodeQuestion({
+        occurrence: { occurrenceId: occurrence.occurrenceId, revision: occurrence.revision },
+        purpose,
+        scope: scope.storefrontRef === undefined ? references : { ...references, storefrontRef: scope.storefrontRef },
+      });
+    }),
+  );
+
+const codesOf = (feed: CommunicationOutcomeFeed): readonly string[] => [
+  ...new Set([
+    ...(feed.noMessageReason === undefined ? [] : [feed.noMessageReason]),
+    ...feed.unresolvedSlots.map(({ reason }) => reason),
+    ...feed.messages.map(({ reason, status }) => reason ?? status),
+  ]),
+];
+
+/** A proven failure whose recovery is still to be evaluated (no closed recovery code yet) may continue as the same intent. */
+const failureStillOpen = (feed: CommunicationOutcomeFeed): boolean =>
+  feed.messages.some(({ reason, status }) => status === 'FAILED' && reason === undefined);
+
+const outcomeOfFeed = (feed: CommunicationOutcomeFeed): InvitationCommunicationOutcome =>
+  Match.value(feed.requiredOutcome).pipe(
+    Match.when('NO_FAILURE', () => 'SENT' as const),
+    Match.whenOr('NOT_REQUIRED', 'REQUIREDNESS_UNKNOWN', 'SOURCE_STALE', () => 'NOT_SENT' as const),
+    Match.when('FAILED', () => {
+      if (failureStillOpen(feed)) {
+        return 'PENDING' as const;
+      }
+      return feed.messages.some(({ status }) => status === 'FAILED') ? ('FAILED' as const) : ('NOT_SENT' as const);
+    }),
+    Match.when('UNKNOWN', () => 'UNCERTAIN' as const),
+    Match.whenOr('IN_PROGRESS', 'NEEDS_REEVALUATION', () => 'PENDING' as const),
+    Match.exhaustive,
+  );
+
+/** The owner's reading of one feed answer; absence is NOT_SUBMITTED, which is a fact, never an outage. */
+export const invitationCommunicationObservationOf = (
+  feed: Option.Option<CommunicationOutcomeFeed>,
+): InvitationCommunicationObservation =>
+  Option.match(feed, {
+    onNone: () => ({ codes: [], outcome: 'NOT_SUBMITTED' as const }),
+    onSome: (answer) => ({ codes: codesOf(answer).slice(0, MAX_CODES), outcome: outcomeOfFeed(answer) }),
+  });
+
+const recordOutcomeRoutine = defineScopedRoutine({
+  name: 'record_invitation_communication_outcome',
+  ownerModuleKey: 'commerce.customer-context',
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'legalEntityId', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'text' },
+    { source: 'input', type: 'text' },
+    { nullable: true, source: 'input', type: 'text' },
+  ],
+  resultSchema: Schema.Struct({ operation_outcome: Schema.Literals(['NOT_FOUND', 'RECORDED']) }),
+  routineKey: 'counterparty-invitation-proof.record-communication-outcome',
+  schema: 'commerce_customer_context',
+});
+
+/** Records one observation on the proof row of the scope's own company; a proof the scope does not hold is NOT_FOUND. */
+export const recordInvitationCommunicationOutcome = (
+  invoker: ScopedRoutineInvoker,
+  input: {
+    readonly invitationId: string;
+    readonly observation: InvitationCommunicationObservation;
+    readonly proofReference: string;
+  },
+): Effect.Effect<'NOT_FOUND' | 'RECORDED', ScopedRoutineInvocationError> =>
+  invoker
+    .invoke(recordOutcomeRoutine, [
+      input.invitationId,
+      input.proofReference,
+      input.observation.outcome,
+      input.observation.codes.length === 0 ? null : input.observation.codes.join(','),
+    ])
+    .pipe(Effect.map((rows) => rows[0]?.operation_outcome ?? 'NOT_FOUND'));

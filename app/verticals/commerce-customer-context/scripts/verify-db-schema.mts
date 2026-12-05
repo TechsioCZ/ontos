@@ -146,6 +146,7 @@ const EXPECTED_RUNTIME_ROUTINES = [
   'record_address_book_reconciliation_receipt',
   'record_customer_price_group_assignment_receipt',
   'record_guest_attribution',
+  'record_invitation_communication_outcome',
   'record_portal_enrollment_outcome',
   'record_privacy_measure_execution',
   'record_profile_reconciliation_owner_outcome',
