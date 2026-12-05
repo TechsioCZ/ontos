@@ -1,0 +1,376 @@
+import { CommunicationOutcomeFeedSchema } from '@app/communications-contracts/communication-history';
+import type { CommunicationOutcomeFeed } from '@app/communications-contracts/communication-history';
+import type { CommunicationOutcomeFeedRequest } from '@app/communications-contracts/communication-outcome-feed';
+import type {
+  OutboxWorkerHandlerContext,
+  OutboxWorkerLegalEntityScope,
+  OutboxWorkerLegalEntityScopeFanoutService,
+} from '@app/core-runtime';
+import { OutboxWorkerLegalEntityScopeFanout } from '@app/core-runtime';
+import { OutboxWorkerDeferred } from '@app/core-runtime/outbox/worker';
+import { Effect, Option, Schema } from 'effect';
+import { TestClock } from 'effect/testing';
+import { describe, expect, it } from 'effect-rstest';
+
+import type { OutboxPayload as ProofDeliveryReference } from '../../shared/outbox/commerce-customer-context-counterparty-invitation-delivery-requested-v1.ts';
+import {
+  invitationCommunicationObservationOf,
+  invitationCommunicationOutcomeQuestion,
+  isSettledInvitationCommunicationOutcome,
+} from '../../src/invitation-communications/communication-outcome.ts';
+import { counterpartyInvitationCommunicationRequest } from '../../src/invitation-communications/communication-request.ts';
+import { InvitationCommunicationOutcomeGateway } from '../../src/workers/invitation-communication-outcome-gateway.ts';
+import { InvitationCommunicationOutcomeUnavailable } from '../../src/workers/invitation-communication-outcome-unavailable.ts';
+import {
+  INVITATION_OUTCOME_OBSERVATION_STEP_MS,
+  INVITATION_OUTCOME_OBSERVATION_WINDOW_MS,
+  ObserveCounterpartyInvitationCommunicationOutcomeRejected,
+  handleObserveCounterpartyInvitationCommunicationOutcome,
+  observeCounterpartyInvitationCommunicationOutcomeWorker,
+} from '../../src/workers/observe-counterparty-invitation-communication-outcome.worker.ts';
+
+/**
+ * #1405 INV-COM-12 (HR-12): the owner's observer of what became of an invitation's Communication Request. The
+ * Communications outcome feed and the owner's company scopes are labelled doubles; the recorder routine is exercised against
+ * Postgres in the integration suite. Every value is FICTIONAL.
+ */
+
+const TENANT = '7e000000-0000-4000-8000-0000000001e1';
+const OTHER_TENANT = '7e000000-0000-4000-8000-0000000001e2';
+const LEGAL_ENTITY = '7e000000-0000-4000-8000-0000000001e3';
+const OTHER_LEGAL_ENTITY = '7e000000-0000-4000-8000-0000000001e8';
+const INVITATION = '7e000000-0000-4000-8000-0000000001e4';
+const PROOF = '7e000000-0000-4000-8000-0000000001e6';
+const COMPOSITION = 'b'.repeat(64);
+const ISSUED_AT = '2026-11-22T10:00:00.000Z';
+const EXPIRES_AT = '2026-11-29T10:00:00.000Z';
+const ISSUED_MS = Date.parse(ISSUED_AT);
+const WINDOW_END_MS = ISSUED_MS + INVITATION_OUTCOME_OBSERVATION_WINDOW_MS;
+const OUTCOME_WORKER = 'commerce.customer-context.observe-counterparty-invitation-communication-outcome';
+const REQUESTED_TOPIC = 'commerce.customer-context.counterparty-invitation-communication-requested.v1';
+
+const reference: ProofDeliveryReference = {
+  counterpartyRef: {
+    moduleId: 'party.registry',
+    resourceId: '7e000000-0000-4000-8000-0000000001e7',
+    resourceType: 'party.registry.counterparty',
+    tenantId: TENANT,
+  },
+  expiresAt: EXPIRES_AT,
+  invitationRef: {
+    moduleId: 'commerce.customer-context',
+    resourceId: INVITATION,
+    resourceType: 'commerce.customer-context.counterparty-access-invitation',
+    tenantId: TENANT,
+  },
+  issueActionInvocationId: '7e000000-0000-4000-8000-0000000001e5',
+  issuedAt: ISSUED_AT,
+  legalEntityId: LEGAL_ENTITY,
+  proofReference: PROOF,
+};
+
+const outcomeDelivery = (overrides: Partial<OutboxWorkerHandlerContext> = {}): OutboxWorkerHandlerContext => ({
+  attemptNumber: 1,
+  claimId: 'claim:invitation-outcome',
+  compositionRevision: COMPOSITION,
+  consumerModuleKey: 'commerce.customer-context',
+  deliveryId: 'delivery:invitation-outcome',
+  domainEventId: 'event:invitation-outcome',
+  messageId: 'message:invitation-outcome',
+  producerModuleKey: 'commerce.customer-context',
+  tenantId: TENANT,
+  tenantSequenceNo: 1n,
+  topic: REQUESTED_TOPIC,
+  workerKey: OUTCOME_WORKER,
+  ...overrides,
+});
+
+const feedOf = (
+  requiredOutcome: CommunicationOutcomeFeed['requiredOutcome'],
+  messages: readonly { readonly reason?: string; readonly status: string }[] = [],
+  extra: { readonly noMessageReason?: string; readonly unresolvedSlots?: readonly { reason: string }[] } = {},
+): CommunicationOutcomeFeed =>
+  Schema.decodeUnknownSync(CommunicationOutcomeFeedSchema)({
+    decisionId: '7e000000-0000-4000-8000-0000000002a1',
+    messages: messages.map((message, index) => ({
+      attention: message.status === 'FAILED' ? 'FAILURE' : 'IN_PROGRESS',
+      intentId: `7e000000-0000-4000-8000-00000000030${index}`,
+      recipientRef: {
+        moduleId: 'party.registry',
+        resourceId: '7e000000-0000-4000-8000-0000000002a2',
+        resourceType: 'party.registry.person',
+      },
+      slotKey: 'invitee',
+      ...message,
+    })),
+    noMessageReason: extra.noMessageReason,
+    partial: false,
+    requestId: '7e000000-0000-4000-8000-0000000002a3',
+    requiredOutcome,
+    sourceImpact: 'SOURCE_OWNER_DECIDES',
+    unresolvedSlots: (extra.unresolvedSlots ?? []).map(({ reason }) => ({ reason, slotKey: 'invitee' })),
+  });
+
+interface Recorded {
+  readonly legalEntityId: string;
+  readonly values: readonly unknown[];
+}
+
+/** One scope per company the worker is entitled to; a routine call is recorded with the company it ran in. */
+const fanoutDouble = (
+  legalEntityIds: readonly string[] = [LEGAL_ENTITY],
+  routineRow: 'NOT_FOUND' | 'RECORDED' = 'RECORDED',
+) => {
+  const recorded: Recorded[] = [];
+  const invokerFor = (legalEntityId: string): OutboxWorkerLegalEntityScope['routineInvoker'] => ({
+    invoke: (routine, values) => {
+      recorded.push({ legalEntityId, values });
+      return Schema.decodeUnknownEffect(routine.resultSchema)({ operation_outcome: routineRow }).pipe(
+        Effect.map((row) => [row]),
+        Effect.orDie,
+      );
+    },
+  });
+  const service: OutboxWorkerLegalEntityScopeFanoutService = {
+    forEachScope: (workerContext, observe) =>
+      Effect.forEach(
+        legalEntityIds,
+        (legalEntityId) =>
+          observe({
+            completionPublisher: {
+              publish: () => Effect.die(new Error('The outcome observer publishes no completion event')),
+            },
+            legalEntityId,
+            routineInvoker: invokerFor(legalEntityId),
+            tenantId: workerContext.tenantId,
+          }),
+        { concurrency: 1, discard: true },
+      ),
+  };
+  return { recorded, service };
+};
+
+const gatewayDouble = (
+  answer: () => Effect.Effect<
+    Option.Option<CommunicationOutcomeFeed>,
+    InvitationCommunicationOutcomeUnavailable
+  > = () => Effect.succeed(Option.none()),
+) => {
+  const asked: { legalEntityId: string; question: CommunicationOutcomeFeedRequest }[] = [];
+  return {
+    asked,
+    service: {
+      ask: (question: CommunicationOutcomeFeedRequest, legalEntityId: string) => {
+        asked.push({ legalEntityId, question });
+        return answer();
+      },
+    },
+  };
+};
+
+const observe = (
+  gateway: ReturnType<typeof gatewayDouble>,
+  fanout: ReturnType<typeof fanoutDouble>,
+  context: OutboxWorkerHandlerContext = outcomeDelivery(),
+  delivery: ProofDeliveryReference = reference,
+) =>
+  handleObserveCounterpartyInvitationCommunicationOutcome({ delivery }, context).pipe(
+    Effect.provideService(InvitationCommunicationOutcomeGateway, gateway.service),
+    Effect.provideService(OutboxWorkerLegalEntityScopeFanout, fanout.service),
+  );
+
+const deferredWakeOf = (
+  failure: ObserveCounterpartyInvitationCommunicationOutcomeRejected | OutboxWorkerDeferred,
+): number | undefined => (Schema.is(OutboxWorkerDeferred)(failure) ? failure.wakeAtMs : undefined);
+
+describe('the owner reading of the Communications outcome feed', () => {
+  it('reads each required outcome as the owner outcome it proves, and nothing more', () => {
+    const cases: readonly [CommunicationOutcomeFeed, string][] = [
+      [feedOf('NO_FAILURE', [{ status: 'PROVIDER_ACCEPTED' }]), 'SENT'],
+      [feedOf('NOT_REQUIRED', [], { noMessageReason: 'TYPE_OPTIONAL' }), 'NOT_SENT'],
+      [feedOf('REQUIREDNESS_UNKNOWN'), 'NOT_SENT'],
+      [feedOf('SOURCE_STALE'), 'NOT_SENT'],
+      [feedOf('FAILED', [{ reason: 'RECOVERY_NOT_CONTINUED', status: 'FAILED' }]), 'FAILED'],
+      [feedOf('FAILED', [{ status: 'FAILED' }]), 'PENDING'],
+      [feedOf('FAILED', [{ reason: 'SUPPRESSED_BY_PREFERENCE', status: 'SUPPRESSED' }]), 'NOT_SENT'],
+      [feedOf('UNKNOWN', [{ status: 'INDETERMINATE' }]), 'UNCERTAIN'],
+      [feedOf('IN_PROGRESS', [{ status: 'PREPARED' }]), 'PENDING'],
+      [feedOf('NEEDS_REEVALUATION', [{ status: 'HELD_UNPROVEN' }]), 'PENDING'],
+    ];
+    for (const [feed, outcome] of cases) {
+      expect(invitationCommunicationObservationOf(Option.some(feed)).outcome).toBe(outcome);
+    }
+  });
+
+  it('reads no request as NOT_SUBMITTED, a fact and never an outage', () => {
+    expect(invitationCommunicationObservationOf(Option.none())).toStrictEqual({ codes: [], outcome: 'NOT_SUBMITTED' });
+  });
+
+  it('keeps only the closed codes of the feed, once each and at most 32', () => {
+    const observation = invitationCommunicationObservationOf(
+      Option.some(
+        feedOf('FAILED', [{ reason: 'RECOVERY_NOT_CONTINUED', status: 'FAILED' }, { status: 'PROVIDER_ACCEPTED' }], {
+          unresolvedSlots: [{ reason: 'NO_ADDRESS' }, { reason: 'NO_ADDRESS' }],
+        }),
+      ),
+    );
+    expect(observation.codes).toStrictEqual(['NO_ADDRESS', 'RECOVERY_NOT_CONTINUED', 'PROVIDER_ACCEPTED']);
+    const many = feedOf('IN_PROGRESS', [], {
+      unresolvedSlots: Array.from({ length: 40 }, (_unused, index) => ({ reason: `SLOT_${index}` })),
+    });
+    expect(invitationCommunicationObservationOf(Option.some(many)).codes).toHaveLength(32);
+  });
+
+  it('settles on sent, not sent and failed only', () => {
+    expect(
+      (['SENT', 'NOT_SENT', 'FAILED', 'PENDING', 'UNCERTAIN', 'NOT_SUBMITTED'] as const).filter(
+        isSettledInvitationCommunicationOutcome,
+      ),
+    ).toStrictEqual(['SENT', 'NOT_SENT', 'FAILED']);
+  });
+
+  it.effect('asks about exactly the request the source worker submitted', () =>
+    Effect.gen(function* asks() {
+      const question = yield* invitationCommunicationOutcomeQuestion(reference);
+      const request = yield* counterpartyInvitationCommunicationRequest(reference);
+      expect(question.occurrence).toStrictEqual({
+        occurrenceId: request.occurrence.occurrenceId,
+        revision: request.occurrence.revision,
+      });
+      expect(question.occurrence.occurrenceId).toBe(PROOF);
+      expect(question.purpose).toBe(request.purpose);
+      expect(question.scope?.counterpartyRef).toStrictEqual(request.scope.counterpartyRef);
+    }),
+  );
+});
+
+describe('the invitation outcome observer', () => {
+  it.effect('records a settled outcome in the invitation company only and ends the delivery', () =>
+    Effect.gen(function* settles() {
+      yield* TestClock.setTime(ISSUED_MS + 60_000);
+      const gateway = gatewayDouble(() =>
+        Effect.succeed(Option.some(feedOf('FAILED', [{ reason: 'RECOVERY_NOT_CONTINUED', status: 'FAILED' }]))),
+      );
+      const fanout = fanoutDouble([OTHER_LEGAL_ENTITY, LEGAL_ENTITY]);
+      yield* observe(gateway, fanout);
+      expect(gateway.asked.map(({ legalEntityId }) => legalEntityId)).toStrictEqual([LEGAL_ENTITY]);
+      expect(fanout.recorded).toStrictEqual([
+        { legalEntityId: LEGAL_ENTITY, values: [INVITATION, PROOF, 'FAILED', 'RECOVERY_NOT_CONTINUED'] },
+      ]);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect('records a provider-accepted request as SENT with its codes', () =>
+    Effect.gen(function* sent() {
+      yield* TestClock.setTime(ISSUED_MS + 60_000);
+      const fanout = fanoutDouble();
+      yield* observe(
+        gatewayDouble(() => Effect.succeed(Option.some(feedOf('NO_FAILURE', [{ status: 'PROVIDER_ACCEPTED' }])))),
+        fanout,
+      );
+      expect(fanout.recorded).toStrictEqual([
+        { legalEntityId: LEGAL_ENTITY, values: [INVITATION, PROOF, 'SENT', 'PROVIDER_ACCEPTED'] },
+      ]);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect('records an unsettled outcome and asks again after one step, never past the window', () =>
+    Effect.gen(function* defers() {
+      const fanout = fanoutDouble();
+      const gateway = gatewayDouble(() => Effect.succeed(Option.none()));
+      yield* TestClock.setTime(ISSUED_MS + 60_000);
+      const early = yield* observe(gateway, fanout).pipe(Effect.flip);
+      expect(deferredWakeOf(early)).toBe(ISSUED_MS + 60_000 + INVITATION_OUTCOME_OBSERVATION_STEP_MS);
+      expect(fanout.recorded).toStrictEqual([
+        { legalEntityId: LEGAL_ENTITY, values: [INVITATION, PROOF, 'NOT_SUBMITTED', null] },
+      ]);
+
+      yield* TestClock.setTime(WINDOW_END_MS - 1000);
+      const late = yield* observe(gateway, fanout).pipe(Effect.flip);
+      expect(deferredWakeOf(late)).toBe(WINDOW_END_MS);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect('ends the delivery when the window has ended, keeping the last observation', () =>
+    Effect.gen(function* ends() {
+      yield* TestClock.setTime(WINDOW_END_MS);
+      const fanout = fanoutDouble();
+      yield* observe(
+        gatewayDouble(() => Effect.succeed(Option.some(feedOf('IN_PROGRESS', [{ status: 'PREPARED' }])))),
+        fanout,
+      );
+      expect(fanout.recorded).toStrictEqual([
+        { legalEntityId: LEGAL_ENTITY, values: [INVITATION, PROOF, 'PENDING', 'PREPARED'] },
+      ]);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect('never observes past the invitation expiry', () =>
+    Effect.gen(function* expiry() {
+      const expiresAt = new Date(ISSUED_MS + 5 * 60_000).toISOString();
+      yield* TestClock.setTime(ISSUED_MS + 4.5 * 60_000);
+      const failure = yield* observe(gatewayDouble(), fanoutDouble(), outcomeDelivery(), {
+        ...reference,
+        expiresAt,
+      }).pipe(Effect.flip);
+      expect(deferredWakeOf(failure)).toBe(ISSUED_MS + 5 * 60_000);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect('records nothing while Communications is unavailable and asks again within the window', () =>
+    Effect.gen(function* unavailable() {
+      yield* TestClock.setTime(ISSUED_MS);
+      const fanout = fanoutDouble();
+      for (const reason of ['NOT_CONFIGURED', 'OUTCOME_UNAVAILABLE'] as const) {
+        const failure = yield* observe(
+          gatewayDouble(() => Effect.fail(new InvitationCommunicationOutcomeUnavailable({ reason }))),
+          fanout,
+        ).pipe(Effect.flip);
+        expect(deferredWakeOf(failure)).toBe(ISSUED_MS + INVITATION_OUTCOME_OBSERVATION_STEP_MS);
+      }
+      expect(fanout.recorded).toStrictEqual([]);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect('refuses a delivery that is not its own, before asking anybody', () =>
+    Effect.gen(function* refuses() {
+      yield* TestClock.setTime(ISSUED_MS);
+      const contexts = [
+        outcomeDelivery({
+          workerKey: 'commerce.customer-context.submit-counterparty-invitation-communication-request',
+        }),
+        outcomeDelivery({ topic: 'commerce.customer-context.counterparty-invitation-delivery-requested.v1' }),
+        outcomeDelivery({ tenantId: OTHER_TENANT }),
+        outcomeDelivery({ consumerModuleKey: 'communications.core' }),
+      ];
+      const gateway = gatewayDouble();
+      const fanout = fanoutDouble();
+      for (const context of contexts) {
+        const failure = yield* observe(gateway, fanout, context).pipe(Effect.flip);
+        expect(Schema.is(ObserveCounterpartyInvitationCommunicationOutcomeRejected)(failure)).toBe(true);
+        expect(failure).toMatchObject({ code: 'WORKER_CONTEXT_INVALID', retryable: false });
+      }
+      expect(gateway.asked).toStrictEqual([]);
+      expect(fanout.recorded).toStrictEqual([]);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect('treats a proof its company does not hold as a warning, not a failure', () =>
+    Effect.gen(function* missing() {
+      yield* TestClock.setTime(ISSUED_MS);
+      const fanout = fanoutDouble([LEGAL_ENTITY], 'NOT_FOUND');
+      yield* observe(
+        gatewayDouble(() => Effect.succeed(Option.some(feedOf('SOURCE_STALE')))),
+        fanout,
+      );
+      expect(fanout.recorded).toHaveLength(1);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it('keeps each deferral to one step, below the release drain lease', () => {
+    const { descriptor } = observeCounterpartyInvitationCommunicationOutcomeWorker;
+    expect(descriptor.maxDeferralMs).toBe(INVITATION_OUTCOME_OBSERVATION_STEP_MS);
+    expect(descriptor.legalEntityScope).toBe('required');
+    expect(INVITATION_OUTCOME_OBSERVATION_WINDOW_MS).toBeLessThan(20 * 60_000);
+  });
+});

@@ -173,11 +173,24 @@ The module's own consumer of that message takes it to Communications (#1405):
 `request-counterparty-invitation-communication` hands the reference to the `relay-counterparty-invitation-communication`
 Action under the `ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS` key of the Tenant, and
 `submit-counterparty-invitation-communication-request` builds one Communication Request per proof from it
-(`src/invitation-communications/`) and submits it for the invitation's company. The owner keeps no record of message
-outcomes: the closed intake decision is logged, as a warning when nothing will be sent. Later stops and delivery results
-are readable in Communications' outcome feed, but this module has no reader of it for invitations yet.
+(`src/invitation-communications/`) and submits it for the invitation's company. The closed intake decision is logged, as
+a warning when nothing will be sent.
 
-**Neither worker defers a delivery.** This departs from frozen design 3.8 of #1598, which reused the Portal Auth
+**What became of the request reaches the owner by pull, for a bounded time (#1405 INV-COM-12, HR-12).** A third worker on
+the same relayed message, `observe-counterparty-invitation-communication-outcome`, asks Communications' public
+`communication-outcome-feed` Read about exactly the request of its proof, as the same registered source workload
+(`communications.core.request-source`) and for the invitation's company only. It records its reading on the proof row
+(`communication_outcome`: `SENT` = provider-accepted, never delivered; `NOT_SENT`; `FAILED`; `PENDING`; `UNCERTAIN`;
+`NOT_SUBMITTED`, with the feed's closed codes and the observation time) through the
+`record_invitation_communication_outcome` routine. A settled outcome (sent, not sent, failed) ends the delivery; any other
+reading, or an unavailable Communications, is asked again after 60 seconds, for at most 15 minutes after issue and never
+past the invitation's expiry, then the last reading stands. The record changes nothing of the invitation: no rollback, no
+new proof, no resend. The window is PROPOSED, not owner-confirmed: the relayed message carries completion debt, so the
+pending delivery holds release drains while it observes, and the window stays below their 20-minute freshness lease. A
+change after the window (a late bounce, a delivery failure hours later) does not reach the owner; that needs a push from
+Communications, which this module does not have.
+
+**Neither submitting worker defers a delivery.** This departs from frozen design 3.8 of #1598, which reused the Portal Auth
 deferral. Create and Resend publish their message with a completion consumer, a `pending` delivery blocks every release
 publication, and an operator can redrive or release only a `dead` one, so deferring until the invitation expired would
 have blocked publications for days. Neither worker has a state that surely resolves by itself: the reference exists only

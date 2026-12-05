@@ -1,6 +1,9 @@
 import { registerSystemWorkload } from '@app/core-runtime';
 
 const RELEASABLE_PROOF_CONDITION = 'commerce.customer-context.condition.releasable-invitation-proof';
+const COMMITTED_PROOF_DELIVERY_CONDITION = 'commerce.customer-context.condition.committed-invitation-proof-delivery';
+const COMMITTED_PROOF_DELIVERY_EVIDENCE =
+  'commerce.customer-context.evidence.counterparty-invitation.committed-proof-delivery';
 const COMPANY_CONTACT_EVIDENCE = 'commerce.customer-context.evidence.counterparty-invitation.company-contact';
 
 /**
@@ -48,10 +51,29 @@ export const INVITATION_SOURCE_WORKER_KEY =
   'commerce.customer-context.submit-counterparty-invitation-communication-request';
 
 export const INVITATION_SOURCE_REQUIREMENT = {
-  condition: 'commerce.customer-context.condition.committed-invitation-proof-delivery',
-  evidence: ['commerce.customer-context.evidence.counterparty-invitation.committed-proof-delivery'],
+  condition: COMMITTED_PROOF_DELIVERY_CONDITION,
+  evidence: [COMMITTED_PROOF_DELIVERY_EVIDENCE],
   key: 'commerce.customer-context.requirement.invitation-submit-communication-request',
   provider: PORTAL_AUTH_SOURCE_REQUIREMENTS.SUBMIT_REQUEST.provider,
+} as const;
+
+/**
+ * The invitation outcome observer (#1405 INV-COM-12, HR-12) asks the public Communications outcome feed what became of the
+ * request of one committed proof, under the same system workload as the source worker, in its own genuine delivery. Core binds
+ * a requirement to one consuming entrypoint, so it names its own.
+ */
+export const INVITATION_OUTCOME_WORKER_KEY =
+  'commerce.customer-context.observe-counterparty-invitation-communication-outcome';
+
+export const INVITATION_OUTCOME_REQUIREMENT = {
+  condition: COMMITTED_PROOF_DELIVERY_CONDITION,
+  evidence: [COMMITTED_PROOF_DELIVERY_EVIDENCE],
+  key: 'commerce.customer-context.requirement.invitation-communication-outcome-feed',
+  provider: {
+    entrypointKey: 'communications.core.api.communication-outcome-feed',
+    moduleId: 'communications.core',
+    schemaVersion: '1',
+  },
 } as const;
 
 /**
@@ -61,7 +83,7 @@ export const INVITATION_SOURCE_REQUIREMENT = {
  */
 export const INVITATION_BIND_REQUIREMENT = {
   condition: 'commerce.customer-context.condition.counterparty-invitation-pre-verification-subject',
-  evidence: ['commerce.customer-context.evidence.counterparty-invitation.committed-proof-delivery'],
+  evidence: [COMMITTED_PROOF_DELIVERY_EVIDENCE],
   key: 'commerce.customer-context.requirement.invitation-bind-pre-verification-subject',
   provider: PORTAL_AUTH_SOURCE_REQUIREMENTS.BIND_SUBJECT.provider,
 } as const;

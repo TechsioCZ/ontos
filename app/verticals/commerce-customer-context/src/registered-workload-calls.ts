@@ -6,6 +6,9 @@ const commerceCustomerContextSourceWrite = 'commerce.customer-context.source-wri
 const integrationSymmyExecuteSymmyJob = 'integration.symmy.execute-symmy-job';
 const portalAuthSourceWorker = 'commerce.customer-context.submit-portal-auth-communication-request';
 const invitationSourceWorker = 'commerce.customer-context.submit-counterparty-invitation-communication-request';
+const invitationOutcomeWorker = 'commerce.customer-context.observe-counterparty-invitation-communication-outcome';
+const communicationsRequestSource = 'communications.core.request-source';
+const communicationRequestSubmit = 'communications.core.communication-request.submit';
 const invitationReleaseWorkload = 'commerce.customer-context.communications-invitation-release';
 const partyRegistry = 'party-registry';
 const invitationAssessmentWorkload = 'commerce.customer-context.communications-invitation-assessment';
@@ -37,25 +40,38 @@ export const commerceCustomerContextRegisteredWorkloadCalls = [
   // Communications `registered-source-worker-admission` suite)
   {
     audience: 'communications',
-    declarationKey: 'communications.core.communication-request.submit',
+    declarationKey: communicationRequestSubmit,
     entrypointKey: 'communications.core.submit-communication-request',
     jobKey: portalAuthSourceWorker,
     legalEntityScope: 'optional',
     schemaVersion: '1',
     workerKey: portalAuthSourceWorker,
-    workloadKey: 'communications.core.request-source',
+    workloadKey: communicationsRequestSource,
   },
   // #1405: the invitation source worker submits the Communication Request of one committed invitation proof to the same public
   // Action under the same job, so `communications.core.request-source` keeps one holder
   {
     audience: 'communications',
-    declarationKey: 'communications.core.communication-request.submit',
+    declarationKey: communicationRequestSubmit,
     entrypointKey: 'communications.core.submit-communication-request',
     jobKey: portalAuthSourceWorker,
     legalEntityScope: 'optional',
     schemaVersion: '1',
     workerKey: invitationSourceWorker,
-    workloadKey: 'communications.core.request-source',
+    workloadKey: communicationsRequestSource,
+  },
+  // #1405 INV-COM-12: the invitation outcome observer asks the public Communications outcome feed what became of the request of
+  // one committed proof, inside its own genuine delivery and under the same job, so `communications.core.request-source` keeps
+  // one holder
+  {
+    audience: 'communications',
+    declarationKey: 'communications.core.communication-outcome-feed.read',
+    entrypointKey: 'communications.core.api.communication-outcome-feed',
+    jobKey: portalAuthSourceWorker,
+    legalEntityScope: 'optional',
+    schemaVersion: '1',
+    workerKey: invitationOutcomeWorker,
+    workloadKey: communicationsRequestSource,
   },
   // #1406: the same source worker first binds the pre-verification Privacy subject of the relayed issuance through the public
   // Privacy Action, inside the same delivery, so the binding exists before Communications decides the request

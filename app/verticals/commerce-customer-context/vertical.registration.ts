@@ -88,6 +88,7 @@ import { migrateCounterpartyPriceGroupAction } from './src/actions/migrate-count
 import { migrateCustomerPriceGroupAction } from './src/actions/migrate-customer-price-group.action.ts';
 import { migrateCustomerProfileIcoAction } from './src/actions/migrate-customer-profile-ico.action.ts';
 import { migrateOrganizationCustomerProfileIcoAction } from './src/actions/migrate-organization-customer-profile-ico.action.ts';
+import { observeCounterpartyInvitationCommunicationOutcomeWorker } from './src/workers/observe-counterparty-invitation-communication-outcome.worker.ts';
 import { openProfileReconciliationAction } from './src/actions/open-profile-reconciliation.action.ts';
 import { orderCommitmentApprovalEvidenceRead } from './src/api/order-commitment-approval-evidence.read.ts';
 import { organizationCustomerProfileIcoMigrationRead } from './src/api/organization-customer-profile-ico-migration.read.ts';
@@ -357,6 +358,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
   outboxWorkers: [
     executePrivacyMeasureWorker,
     // <generated-module-registration-workers>
+    observeCounterpartyInvitationCommunicationOutcomeWorker,
     reconcilePartyMergeWorker,
     requestCounterpartyInvitationCommunicationWorker,
     submitCounterpartyInvitationCommunicationRequestWorker,
