@@ -510,6 +510,28 @@ Proof, none of it provider or Shell-HTTP evidence:
 - The in-process ingest under a principal Core's real enrolment Action created, driven by signed
   callbacks over HTTP: `verticals/communications/tests/integration/provider-callback-handoff.test.ts`.
 
+### What became of an invitation's request (#1405 INV-COM-12)
+
+The invitation owner learns the outcome by pull. Communications pushes nothing to it. The
+`relay-counterparty-invitation-communication` Action commits the request message, which carries completion
+debt, and a second message, `counterparty-invitation-communication-observation-requested.v1`, which carries
+none. The owner's `observe-counterparty-invitation-communication-outcome` worker consumes the second one. It
+reads the public `communication-outcome-feed` as `communications.core.request-source` for the invitation's
+company. The Shell admits that Read only in a delivery of the observation message to that worker (evidence:
+the relay invocation, then the issuing Action and its company).
+
+Each reading is recorded on the invitation proof. A pending observation holds no release drain, so the
+observation can run long:
+
+| Phase  | Cadence                      | Ends                                                              |
+| ------ | ---------------------------- | ----------------------------------------------------------------- |
+| Prompt | every 60 s                   | 15 minutes after issue                                            |
+| Late   | every hour (`maxDeferralMs`) | at the first final reading, at the latest 1 hour after the expiry |
+
+Only `FAILED`, `NOT_SENT`, or `SENT` with every message `DELIVERED` is final. A provider acceptance is not
+final, so a later bounce still reaches the owner. Communications' own data, decisions and history stay its
+own; the owner keeps only a closed outcome, closed codes and the observation time.
+
 ## Provider callbacks (#1651, #1652, #1653, #1655)
 
 `POST /communications-api/communications/provider-notifications/resend/<routeKey>` is the public

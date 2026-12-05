@@ -176,19 +176,32 @@ Action under the `ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS` key of the Tenant
 (`src/invitation-communications/`) and submits it for the invitation's company. The closed intake decision is logged, as
 a warning when nothing will be sent.
 
-**What became of the request reaches the owner by pull, for a bounded time (#1405 INV-COM-12, HR-12).** A third worker on
-the same relayed message, `observe-counterparty-invitation-communication-outcome`, asks Communications' public
-`communication-outcome-feed` Read about exactly the request of its proof, as the same registered source workload
-(`communications.core.request-source`) and for the invitation's company only. It records its reading on the proof row
-(`communication_outcome`: `SENT` = provider-accepted, never delivered; `NOT_SENT`; `FAILED`; `PENDING`; `UNCERTAIN`;
-`NOT_SUBMITTED`, with the feed's closed codes and the observation time) through the
-`record_invitation_communication_outcome` routine. A settled outcome (sent, not sent, failed) ends the delivery; any other
-reading, or an unavailable Communications, is asked again after 60 seconds, for at most 15 minutes after issue and never
-past the invitation's expiry, then the last reading stands. The record changes nothing of the invitation: no rollback, no
-new proof, no resend. The window is PROPOSED, not owner-confirmed: the relayed message carries completion debt, so the
-pending delivery holds release drains while it observes, and the window stays below their 20-minute freshness lease. A
-change after the window (a late bounce, a delivery failure hours later) does not reach the owner; that needs a push from
-Communications, which this module does not have.
+**What became of the request reaches the owner by pull, until the invitation has expired (#1405 INV-COM-12, HR-12).**
+Beside the request, the relay Action commits a second message,
+`commerce.customer-context.counterparty-invitation-communication-observation-requested.v1`, which has no completion
+consumer, so it holds no completion debt and a pending delivery of it blocks no release publication. Its worker,
+`observe-counterparty-invitation-communication-outcome`, asks Communications' public `communication-outcome-feed` Read
+about exactly the request of its proof, as the same registered source workload (`communications.core.request-source`)
+and for the invitation's company only; the Shell admits the call only in a delivery of that observation message. It
+records each reading on the proof row (`communication_outcome`: `SENT` = provider-accepted or delivered; `NOT_SENT`;
+`FAILED`; `PENDING`; `UNCERTAIN`; `NOT_SUBMITTED`, with the feed's closed codes and the observation time) through the
+`record_invitation_communication_outcome` routine, so a later reading replaces an earlier one. The observation cadence
+(constants in `src/workers/observe-counterparty-invitation-communication-outcome.worker.ts`):
+
+| Value                                      | Final value                                | Why                                                                |
+| ------------------------------------------ | ------------------------------------------ | ------------------------------------------------------------------ |
+| `INVITATION_OUTCOME_PROMPT_PHASE_MS`       | 15 minutes after issue                     | the intake decision, a stop, the acceptance or an early failure    |
+| `INVITATION_OUTCOME_PROMPT_STEP_MS`        | 60 seconds                                 | the module's retry backoff ceiling                                 |
+| `INVITATION_OUTCOME_LATE_STEP_MS`          | 1 hour (also the worker's `maxDeferralMs`) | a late bounce or failure reaches the owner within an hour          |
+| `INVITATION_OUTCOME_GRACE_AFTER_EXPIRY_MS` | 1 hour after the invitation expiry         | the hard stop: one more late step covers a change in the last hour |
+
+A final reading ends the delivery: `FAILED`, `NOT_SENT`, or `SENT` with every message `DELIVERED`. A provider acceptance
+is not final, because the message can still bounce. Any other reading, or an unavailable Communications, is asked again
+one step later, never past the hard stop; at the hard stop the last reading stands. Deferrals do not spend the retry
+budget, so one observation asks about 15 times in the prompt phase and then once per hour of the invitation's
+remaining life plus one. The record changes nothing of the invitation: no rollback, no new proof, no resend. Tests:
+`tests/unit/counterparty-invitation-communication-outcome.test.ts` (the late bounce, the stop) and
+`scripts/integration/communications-owner-admission.test.mts` (the Shell admission).
 
 **Neither submitting worker defers a delivery.** This departs from frozen design 3.8 of #1598, which reused the Portal Auth
 deferral. Create and Resend publish their message with a completion consumer, a `pending` delivery blocks every release
