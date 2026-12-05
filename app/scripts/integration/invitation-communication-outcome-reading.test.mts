@@ -17,9 +17,8 @@ import { invitationCommunicationObservationOf } from '../../verticals/commerce-c
 import { InvitationCommunicationOutcomeGateway } from '../../verticals/commerce-customer-context/src/workers/invitation-communication-outcome-gateway.ts';
 import type { ObserveCounterpartyInvitationCommunicationOutcomeRejected } from '../../verticals/commerce-customer-context/src/workers/observe-counterparty-invitation-communication-outcome.worker.ts';
 import {
-  INVITATION_OUTCOME_LATE_STEP_MS,
-  INVITATION_OUTCOME_PROMPT_STEP_MS,
   handleObserveCounterpartyInvitationCommunicationOutcome,
+  invitationOutcomeScheduleOf,
 } from '../../verticals/commerce-customer-context/src/workers/observe-counterparty-invitation-communication-outcome.worker.ts';
 import { HistorySlotKeySchema } from '../../verticals/communications/shared/communication-history.ts';
 import {
@@ -181,6 +180,9 @@ const reference: ProofDeliveryReference = {
   proofReference: PROOF,
 };
 
+// this invitation's own steps (the base steps moved by the offset its proof fixes)
+const { lateStepMs, promptStepMs } = Option.getOrThrow(invitationOutcomeScheduleOf(reference));
+
 const delivery: OutboxWorkerHandlerContext = {
   attemptNumber: 1,
   claimId: 'claim:invitation-outcome-reading',
@@ -233,16 +235,16 @@ describe('the invitation outcome observer over what Communications really publis
       );
 
       yield* TestClock.setTime(ISSUED_MS + 60_000);
-      expect(wakeOf(yield* Effect.flip(observeOnce))).toBe(ISSUED_MS + 60_000 + INVITATION_OUTCOME_PROMPT_STEP_MS);
+      expect(wakeOf(yield* Effect.flip(observeOnce))).toBe(ISSUED_MS + 60_000 + promptStepMs);
       const threeDaysLater = ISSUED_MS + 3 * 24 * 60 * 60_000;
       yield* TestClock.setTime(threeDaysLater);
-      expect(wakeOf(yield* Effect.flip(observeOnce))).toBe(threeDaysLater + INVITATION_OUTCOME_LATE_STEP_MS);
+      expect(wakeOf(yield* Effect.flip(observeOnce))).toBe(threeDaysLater + lateStepMs);
 
       facts = {
         attempts: [ACCEPTED],
         observations: [observation('DELIVERY_FAILED', { failureClass: 'BOUNCED_PERMANENT', observed: 9 })],
       };
-      yield* TestClock.setTime(threeDaysLater + INVITATION_OUTCOME_LATE_STEP_MS);
+      yield* TestClock.setTime(threeDaysLater + lateStepMs);
       yield* observeOnce;
       expect(recorded.map((values) => values[2])).toStrictEqual(['SENT', 'SENT', 'FAILED']);
       expect(recorded.at(-1)).toStrictEqual([INVITATION, PROOF, 'FAILED', 'FAILED']);

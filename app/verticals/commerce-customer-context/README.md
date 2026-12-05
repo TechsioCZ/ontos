@@ -195,6 +195,8 @@ records each reading on the proof row (`communication_outcome`: `SENT` = provide
 | `INVITATION_OUTCOME_LATE_STEP_MS`          | 1 hour (also the worker's `maxDeferralMs`) | a late bounce or failure reaches the owner within an hour          |
 | `INVITATION_OUTCOME_GRACE_AFTER_EXPIRY_MS` | 1 hour after the invitation expiry         | the hard stop: one more late step covers a change in the last hour |
 | `INVITATION_OUTCOME_ASK_TIMEOUT_MS`        | 10 seconds per ask                         | a third of the 30-second lease; the feed client has no bound       |
+| `INVITATION_OUTCOME_PROMPT_JITTER_MS`      | up to 30 seconds added to the prompt step  | invitations issued together stop asking together                   |
+| `INVITATION_OUTCOME_LATE_JITTER_MS`        | up to 10 minutes taken from the late step  | the same, never past `maxDeferralMs`                               |
 
 A final reading ends the delivery: `FAILED`, `NOT_SENT`, or `SENT` with every message `DELIVERED`. A provider acceptance
 is not final, because the message can still bounce; a bounce or drop after acceptance is `FAILED` with no reason, and is
@@ -202,10 +204,13 @@ final because the invitation type has no recovery rule. Any other reading, an un
 has not answered after `INVITATION_OUTCOME_ASK_TIMEOUT_MS` counts as one, because neither the governed module client nor
 the Shell assertion bounds the call and a delivery that outlives its lease is reclaimed and charged an attempt), and an owner
 store or company scope that cannot be reached are asked again one step later, at the hard stop at the latest; a final
-reading ends the delivery only once it is recorded. Every next ask is at least one prompt step ahead, because Core counts
-a wake time already past at settlement as a failure. At the hard stop the last reading stands. Deferrals do not spend the
-retry budget, so outages spread over the invitation's life never end the observation early; one observation asks about
-15 times in the prompt phase and then once per hour of the invitation's remaining life plus one. A company Core never
+reading ends the delivery only once it is recorded. Each invitation's steps are moved by an offset its proof fixes
+(`invitationOutcomeScheduleOf`), because a batch would otherwise ask at the same moments for its whole life, each ask a
+transaction per company of the Tenant: the prompt step is 60 to 90 seconds and the late step 50 to 60 minutes. Every next
+ask is at least 60 seconds and at most an hour ahead, because Core counts a wake time already past at settlement as a
+failure and refuses one past `maxDeferralMs`, so it lands at most 60 seconds past the hard stop. At the hard stop the last reading stands. Deferrals do not spend the
+retry budget, so outages spread over the invitation's life never end the observation early; one observation asks 10 to
+15 times in the prompt phase and then once per late step of the invitation's remaining life plus one. A company Core never
 visits for the Tenant, or a context Core cannot verify, is refused instead. The record changes nothing of the invitation: no rollback, no new proof, no resend. Tests:
 `tests/unit/counterparty-invitation-communication-outcome.test.ts` (the late bounce, the stop) and
 `scripts/integration/communications-owner-admission.test.mts` (the Shell admission).

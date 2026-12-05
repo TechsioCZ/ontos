@@ -4,7 +4,7 @@
 // @ontos-outbox-worker-producer commerce.customer-context
 // @ontos-outbox-worker-topic commerce.customer-context.counterparty-invitation-communication-observation-requested.v1
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
-import { Clock, DateTime, Duration, Effect, Option, Predicate, Ref, Schema } from 'effect';
+import { Clock, DateTime, Duration, Effect, Hash, Option, Predicate, Ref, Schema } from 'effect';
 import { defineOutboxWorker, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { OutboxWorkerDeferred, OutboxWorkerLegalEntityScopeFanout } from '@app/core-runtime/outbox/worker';
 import type { OutboxWorkerLegalEntityScope, OutboxWorkerLegalEntityScopeError } from '@app/core-runtime/outbox/worker';
@@ -43,6 +43,14 @@ export const INVITATION_OUTCOME_PROMPT_PHASE_MS = Duration.toMillis(Duration.min
 export const INVITATION_OUTCOME_PROMPT_STEP_MS = OUTBOX_WORKER_GENERATED_DEFAULTS.retryPolicy.maxBackoffMs;
 export const INVITATION_OUTCOME_LATE_STEP_MS = Duration.toMillis(Duration.hours(1));
 export const INVITATION_OUTCOME_GRACE_AFTER_EXPIRY_MS = Duration.toMillis(Duration.hours(1));
+
+/**
+ * How far one invitation's steps sit from the base steps. Invitations issued in one batch would otherwise ask together for
+ * their whole life, each ask a transaction per company of the Tenant; a fixed offset per proof spreads them. The prompt
+ * step only grows (never below the backoff ceiling) and the late step only shrinks (never past `maxDeferralMs`).
+ */
+export const INVITATION_OUTCOME_PROMPT_JITTER_MS = Duration.toMillis(Duration.seconds(30));
+export const INVITATION_OUTCOME_LATE_JITTER_MS = Duration.toMillis(Duration.minutes(10));
 
 /**
  * How long one ask of the outcome feed may take, the Shell assertion included. Neither the governed module client nor the
@@ -86,28 +94,41 @@ const about = (payload: OutboxPayload, observation: InvitationCommunicationObser
     proofReference: payload.delivery.proofReference,
   });
 
-interface ObservationSchedule {
+export interface InvitationOutcomeSchedule {
   /** The hard stop: one grace after the invitation's own expiry. */
   readonly endMs: number;
+  /** This invitation's late step, in (`INVITATION_OUTCOME_LATE_STEP_MS` - `INVITATION_OUTCOME_LATE_JITTER_MS`, the late step]. */
+  readonly lateStepMs: number;
+  /** This invitation's prompt step, in [`INVITATION_OUTCOME_PROMPT_STEP_MS`, + `INVITATION_OUTCOME_PROMPT_JITTER_MS`). */
+  readonly promptStepMs: number;
   /** The end of the prompt phase. */
   readonly promptUntilMs: number;
 }
 
-const scheduleOf = ({ delivery }: OutboxPayload): Option.Option<ObservationSchedule> =>
+/** The invitation's observation schedule; its offset is fixed by its proof, so every delivery of it keeps the same steps. */
+export const invitationOutcomeScheduleOf = (
+  delivery: Pick<OutboxPayload['delivery'], 'expiresAt' | 'issuedAt' | 'proofReference'>,
+): Option.Option<InvitationOutcomeSchedule> =>
   Option.all([DateTime.make(delivery.issuedAt), DateTime.make(delivery.expiresAt)]).pipe(
-    Option.map(([issuedAt, expiresAt]) => ({
-      endMs: expiresAt.epochMilliseconds + INVITATION_OUTCOME_GRACE_AFTER_EXPIRY_MS,
-      promptUntilMs: issuedAt.epochMilliseconds + INVITATION_OUTCOME_PROMPT_PHASE_MS,
-    })),
+    Option.map(([issuedAt, expiresAt]) => {
+      const offset = Math.abs(Hash.string(delivery.proofReference));
+      return {
+        endMs: expiresAt.epochMilliseconds + INVITATION_OUTCOME_GRACE_AFTER_EXPIRY_MS,
+        lateStepMs: INVITATION_OUTCOME_LATE_STEP_MS - (offset % INVITATION_OUTCOME_LATE_JITTER_MS),
+        promptStepMs: INVITATION_OUTCOME_PROMPT_STEP_MS + (offset % INVITATION_OUTCOME_PROMPT_JITTER_MS),
+        promptUntilMs: issuedAt.epochMilliseconds + INVITATION_OUTCOME_PROMPT_PHASE_MS,
+      };
+    }),
   );
 
-/** The next ask: one step of the current phase later, at the hard stop at the latest, and never less than a prompt step on. */
-const nextInvitationOutcomeAskAt = (schedule: ObservationSchedule, nowMs: number): number =>
+/**
+ * The next ask: one step of the current phase later, at the hard stop at the latest, and never less than the backoff
+ * ceiling on, because Core counts a wake time already past at settlement as a failure. So a wake is always 60 s to 1 h
+ * ahead, and at most 60 s past the hard stop.
+ */
+export const nextInvitationOutcomeAskAt = (schedule: InvitationOutcomeSchedule, nowMs: number): number =>
   Math.max(
-    Math.min(
-      nowMs + (nowMs < schedule.promptUntilMs ? INVITATION_OUTCOME_PROMPT_STEP_MS : INVITATION_OUTCOME_LATE_STEP_MS),
-      schedule.endMs,
-    ),
+    Math.min(nowMs + (nowMs < schedule.promptUntilMs ? schedule.promptStepMs : schedule.lateStepMs), schedule.endMs),
     nowMs + INVITATION_OUTCOME_PROMPT_STEP_MS,
   );
 
@@ -209,7 +230,7 @@ export const handleObserveCounterpartyInvitationCommunicationOutcome = Effect.fn
   if (!deliveryMatches(payload, context)) {
     return yield* rejected('WORKER_CONTEXT_INVALID', 'Core delivery evidence does not match this invitation reference');
   }
-  const schedule = scheduleOf(payload);
+  const schedule = invitationOutcomeScheduleOf(payload.delivery);
   const question = yield* invitationCommunicationOutcomeQuestion(payload.delivery).pipe(Effect.option);
   if (Option.isNone(schedule) || Option.isNone(question)) {
     return yield* rejected(

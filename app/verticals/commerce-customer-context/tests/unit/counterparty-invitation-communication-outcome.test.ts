@@ -28,11 +28,15 @@ import { InvitationCommunicationOutcomeUnavailable } from '../../src/workers/inv
 import {
   INVITATION_OUTCOME_ASK_TIMEOUT_MS,
   INVITATION_OUTCOME_GRACE_AFTER_EXPIRY_MS,
+  INVITATION_OUTCOME_LATE_JITTER_MS,
   INVITATION_OUTCOME_LATE_STEP_MS,
+  INVITATION_OUTCOME_PROMPT_JITTER_MS,
   INVITATION_OUTCOME_PROMPT_PHASE_MS,
   INVITATION_OUTCOME_PROMPT_STEP_MS,
   ObserveCounterpartyInvitationCommunicationOutcomeRejected,
   handleObserveCounterpartyInvitationCommunicationOutcome,
+  invitationOutcomeScheduleOf,
+  nextInvitationOutcomeAskAt,
   observeCounterpartyInvitationCommunicationOutcomeWorker,
 } from '../../src/workers/observe-counterparty-invitation-communication-outcome.worker.ts';
 
@@ -78,6 +82,11 @@ const reference: ProofDeliveryReference = {
   legalEntityId: LEGAL_ENTITY,
   proofReference: PROOF,
 };
+
+// this invitation's own steps: the base steps moved by the offset its proof fixes
+const { lateStepMs: LATE_STEP_MS, promptStepMs: PROMPT_STEP_MS } = Option.getOrThrow(
+  invitationOutcomeScheduleOf(reference),
+);
 
 const outcomeDelivery = (overrides: Partial<OutboxWorkerHandlerContext> = {}): OutboxWorkerHandlerContext => ({
   attemptNumber: 1,
@@ -331,7 +340,7 @@ describe('the invitation outcome observer', () => {
         gatewayDouble(() => Effect.succeed(Option.some(feedOf('NO_FAILURE', [{ status: 'PROVIDER_ACCEPTED' }])))),
         fanout,
       ).pipe(Effect.flip);
-      expect(deferredWakeOf(failure)).toBe(ISSUED_MS + 60_000 + INVITATION_OUTCOME_PROMPT_STEP_MS);
+      expect(deferredWakeOf(failure)).toBe(ISSUED_MS + 60_000 + PROMPT_STEP_MS);
       expect(fanout.recorded).toStrictEqual([
         { legalEntityId: LEGAL_ENTITY, values: [INVITATION, PROOF, 'SENT', 'PROVIDER_ACCEPTED'] },
       ]);
@@ -358,18 +367,18 @@ describe('the invitation outcome observer', () => {
       const gateway = gatewayDouble(() => Effect.succeed(Option.none()));
       yield* TestClock.setTime(ISSUED_MS + 60_000);
       const early = yield* observe(gateway, fanout).pipe(Effect.flip);
-      expect(deferredWakeOf(early)).toBe(ISSUED_MS + 60_000 + INVITATION_OUTCOME_PROMPT_STEP_MS);
+      expect(deferredWakeOf(early)).toBe(ISSUED_MS + 60_000 + PROMPT_STEP_MS);
       expect(fanout.recorded).toStrictEqual([
         { legalEntityId: LEGAL_ENTITY, values: [INVITATION, PROOF, 'NOT_SUBMITTED', null] },
       ]);
 
       yield* TestClock.setTime(PROMPT_END_MS - 1000);
       const lastPrompt = yield* observe(gateway, fanout).pipe(Effect.flip);
-      expect(deferredWakeOf(lastPrompt)).toBe(PROMPT_END_MS - 1000 + INVITATION_OUTCOME_PROMPT_STEP_MS);
+      expect(deferredWakeOf(lastPrompt)).toBe(PROMPT_END_MS - 1000 + PROMPT_STEP_MS);
 
       yield* TestClock.setTime(PROMPT_END_MS);
       const late = yield* observe(gateway, fanout).pipe(Effect.flip);
-      expect(deferredWakeOf(late)).toBe(PROMPT_END_MS + INVITATION_OUTCOME_LATE_STEP_MS);
+      expect(deferredWakeOf(late)).toBe(PROMPT_END_MS + LATE_STEP_MS);
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
@@ -382,18 +391,16 @@ describe('the invitation outcome observer', () => {
       // accepted within the prompt phase, still accepted an hour later: each reading is recorded and asked again hourly
       yield* TestClock.setTime(ISSUED_MS + 2 * 60_000);
       expect(deferredWakeOf(yield* observe(gateway, fanout).pipe(Effect.flip))).toBe(
-        ISSUED_MS + 2 * 60_000 + INVITATION_OUTCOME_PROMPT_STEP_MS,
+        ISSUED_MS + 2 * 60_000 + PROMPT_STEP_MS,
       );
       const twoDaysLater = ISSUED_MS + 2 * 24 * 60 * 60_000;
       yield* TestClock.setTime(twoDaysLater);
-      expect(deferredWakeOf(yield* observe(gateway, fanout).pipe(Effect.flip))).toBe(
-        twoDaysLater + INVITATION_OUTCOME_LATE_STEP_MS,
-      );
+      expect(deferredWakeOf(yield* observe(gateway, fanout).pipe(Effect.flip))).toBe(twoDaysLater + LATE_STEP_MS);
 
       // the provider later proves the bounce: the owner records FAILED and the observation ends
       // as Communications publishes it: FAILED with no reason, for nothing is recovered after an acceptance
       feed = feedOf('FAILED', [{ status: 'FAILED' }]);
-      yield* TestClock.setTime(twoDaysLater + INVITATION_OUTCOME_LATE_STEP_MS);
+      yield* TestClock.setTime(twoDaysLater + LATE_STEP_MS);
       yield* observe(gateway, fanout);
       expect(fanout.recorded.map(({ values }) => values[2])).toStrictEqual(['SENT', 'SENT', 'FAILED']);
       expect(fanout.recorded.at(-1)).toStrictEqual({
@@ -487,10 +494,7 @@ describe('the invitation outcome observer', () => {
           yield* TestClock.setTime(now);
           const failure = yield* observe(gateway, fanout).pipe(Effect.flip);
           // each is a deferral on the cadence, which Core never charges to the retry budget, never a rejection
-          const step =
-            now < ISSUED_MS + INVITATION_OUTCOME_PROMPT_PHASE_MS
-              ? INVITATION_OUTCOME_PROMPT_STEP_MS
-              : INVITATION_OUTCOME_LATE_STEP_MS;
+          const step = now < ISSUED_MS + INVITATION_OUTCOME_PROMPT_PHASE_MS ? PROMPT_STEP_MS : LATE_STEP_MS;
           expect(deferredWakeOf(failure)).toBe(now + step);
           visit += 1;
         }
@@ -501,13 +505,11 @@ describe('the invitation outcome observer', () => {
         const lastOutage = ISSUED_MS + 6 * DAY_MS;
         outages.push('ROUTINE');
         yield* TestClock.setTime(lastOutage);
-        expect(deferredWakeOf(yield* observe(gateway, fanout).pipe(Effect.flip))).toBe(
-          lastOutage + INVITATION_OUTCOME_LATE_STEP_MS,
-        );
+        expect(deferredWakeOf(yield* observe(gateway, fanout).pipe(Effect.flip))).toBe(lastOutage + LATE_STEP_MS);
         visit += 1;
 
         // the store answers again: the bounce is recorded in the invitation's company and the observation ends
-        yield* TestClock.setTime(lastOutage + INVITATION_OUTCOME_LATE_STEP_MS);
+        yield* TestClock.setTime(lastOutage + LATE_STEP_MS);
         yield* observe(gateway, fanout);
         expect(fanout.recorded).toStrictEqual([
           { legalEntityId: LEGAL_ENTITY, values: [INVITATION, PROOF, 'FAILED', 'FAILED'] },
@@ -558,7 +560,7 @@ describe('the invitation outcome observer', () => {
           gatewayDouble(() => Effect.fail(new InvitationCommunicationOutcomeUnavailable({ reason }))),
           fanout,
         ).pipe(Effect.flip);
-        expect(deferredWakeOf(failure)).toBe(ISSUED_MS + INVITATION_OUTCOME_PROMPT_STEP_MS);
+        expect(deferredWakeOf(failure)).toBe(ISSUED_MS + PROMPT_STEP_MS);
       }
       expect(fanout.recorded).toStrictEqual([]);
     }).pipe(Effect.provide(TestClock.layer())),
@@ -578,9 +580,7 @@ describe('the invitation outcome observer', () => {
       yield* TestClock.adjust(1);
       const failure = yield* Fiber.join(fiber);
       // a timed-out ask is an unavailable Communications: nothing recorded, the normal deferral, no charged attempt
-      expect(deferredWakeOf(failure)).toBeGreaterThanOrEqual(
-        ISSUED_MS + 60_000 + INVITATION_OUTCOME_ASK_TIMEOUT_MS + INVITATION_OUTCOME_PROMPT_STEP_MS,
-      );
+      expect(deferredWakeOf(failure)).toBe(ISSUED_MS + 60_000 + INVITATION_OUTCOME_ASK_TIMEOUT_MS + PROMPT_STEP_MS);
       expect(fanout.recorded).toStrictEqual([]);
       // the bound leaves most of the lease for the record and the settlement
       expect(INVITATION_OUTCOME_ASK_TIMEOUT_MS).toBeLessThanOrEqual(
@@ -625,6 +625,55 @@ describe('the invitation outcome observer', () => {
       expect(fanout.recorded).toHaveLength(1);
     }).pipe(Effect.provide(TestClock.layer())),
   );
+
+  it('spreads invitations issued together, each wake 60 s to 1 h ahead and at most 60 s past the hard stop', () => {
+    // one batch: 200 invitations issued and expiring at the same moments, their proofs differing only in the last digits
+    const batch = Array.from({ length: 200 }, (_proof, index) =>
+      Option.getOrThrow(
+        invitationOutcomeScheduleOf({
+          ...reference,
+          proofReference: `7e000000-0000-4000-8000-${index.toString(16).padStart(12, '0')}`,
+        }),
+      ),
+    );
+    const asks = [
+      ISSUED_MS,
+      ISSUED_MS + 60_000,
+      PROMPT_END_MS - 1,
+      PROMPT_END_MS,
+      ISSUED_MS + 3 * DAY_MS,
+      STOP_MS - 2 * INVITATION_OUTCOME_LATE_STEP_MS,
+      STOP_MS - INVITATION_OUTCOME_LATE_STEP_MS,
+      STOP_MS - INVITATION_OUTCOME_LATE_JITTER_MS,
+      STOP_MS - 59_999,
+      STOP_MS - 1,
+    ];
+    for (const schedule of batch) {
+      for (const now of asks) {
+        const ahead = nextInvitationOutcomeAskAt(schedule, now) - now;
+        expect(ahead).toBeGreaterThanOrEqual(INVITATION_OUTCOME_PROMPT_STEP_MS);
+        // the late step is the worker's maxDeferralMs (pinned in the next test)
+        expect(ahead).toBeLessThanOrEqual(INVITATION_OUTCOME_LATE_STEP_MS);
+        expect(now + ahead).toBeLessThanOrEqual(STOP_MS + INVITATION_OUTCOME_PROMPT_STEP_MS);
+      }
+    }
+    // the steps are spread over their whole jitter, so the batch's asks drift apart from the first deferral on
+    const promptSteps = batch.map(({ promptStepMs }) => promptStepMs);
+    const lateSteps = batch.map(({ lateStepMs }) => lateStepMs);
+    expect(new Set(promptSteps).size).toBeGreaterThan(190);
+    expect(new Set(lateSteps).size).toBeGreaterThan(190);
+    expect(Math.max(...promptSteps) - Math.min(...promptSteps)).toBeGreaterThan(
+      0.9 * INVITATION_OUTCOME_PROMPT_JITTER_MS,
+    );
+    expect(Math.max(...lateSteps) - Math.min(...lateSteps)).toBeGreaterThan(0.9 * INVITATION_OUTCOME_LATE_JITTER_MS);
+    // and an invitation keeps its own steps on every delivery
+    expect(Option.getOrThrow(invitationOutcomeScheduleOf(reference))).toStrictEqual({
+      endMs: STOP_MS,
+      lateStepMs: LATE_STEP_MS,
+      promptStepMs: PROMPT_STEP_MS,
+      promptUntilMs: PROMPT_END_MS,
+    });
+  });
 
   it('keeps each deferral to one late step, within the Core deferral ceiling', () => {
     const { descriptor } = observeCounterpartyInvitationCommunicationOutcomeWorker;

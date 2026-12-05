@@ -523,10 +523,13 @@ the relay invocation, then the issuing Action and its company).
 Each reading is recorded on the invitation proof. A pending observation holds no release drain, so the
 observation can run long:
 
-| Phase  | Cadence                      | Ends                                                              |
-| ------ | ---------------------------- | ----------------------------------------------------------------- |
-| Prompt | every 60 s                   | 15 minutes after issue                                            |
-| Late   | every hour (`maxDeferralMs`) | at the first final reading, at the latest 1 hour after the expiry |
+| Phase  | Cadence                                      | Ends                                                              |
+| ------ | -------------------------------------------- | ----------------------------------------------------------------- |
+| Prompt | every 60 to 90 s                             | 15 minutes after issue                                            |
+| Late   | every 50 to 60 min (at most `maxDeferralMs`) | at the first final reading, at the latest 1 hour after the expiry |
+
+Each invitation keeps one step in each range, fixed by its proof, so a batch issued together does not ask
+together for a week. A wake is always 60 s to 1 h ahead, at most 60 s past the hard stop.
 
 Only `FAILED`, `NOT_SENT`, or `SENT` with every message `DELIVERED` is final. A provider acceptance is not
 final, so a later bounce still reaches the owner. An ask that has not answered after 10 seconds counts as an
