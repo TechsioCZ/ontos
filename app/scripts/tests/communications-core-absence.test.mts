@@ -134,6 +134,9 @@ const PUBLISHED_SUBMIT_REQUEST_CLIENT = '/submit-communication-request/client';
 const PUBLISHED_OUTCOME_FEED_CONTRACT = '/communication-outcome-feed';
 const PUBLISHED_COMMUNICATION_HISTORY_CONTRACT = '/communication-history';
 const SOURCE_WORKER_GATEWAY = `${REVIEWED_SOURCE_WORKER_DEPENDENT}/src/workers/portal-auth-communication-source-gateway.ts`;
+// the invitation outcome observer asks the outcome Read of its own request through the published feed client (#1405 HR-12)
+const PUBLISHED_OUTCOME_FEED_CLIENT = '/communication-outcome-feed/client';
+const INVITATION_OUTCOME_GATEWAY = `${REVIEWED_SOURCE_WORKER_DEPENDENT}/src/workers/invitation-communication-outcome-gateway.ts`;
 const SPECIFIER_SUBPATH = String.raw`(?<subpath>(?:\/[A-Za-z0-9_./-]*)?)`;
 const COMMUNICATIONS_SPECIFIER = /['"`]@app\/communications(?<subpath>(?:\/[A-Za-z0-9_./-]*)?)['"`]/gu;
 const COMMUNICATIONS_CONTRACTS_SPECIFIER = new RegExp(
@@ -194,7 +197,7 @@ it('limits the reviewed Privacy dependency to the published Owner Coverage contr
   ).toEqual([]);
 });
 
-it('limits the reviewed Portal Auth source worker dependency to the published request, outcome and history contracts and the submit client', () => {
+it('limits the reviewed Portal Auth source worker dependency to the published request, outcome and history contracts, the submit client and the outcome feed client', () => {
   const dependencies = declaredDependencies(REVIEWED_SOURCE_WORKER_DEPENDENT);
   expect(dependencies.has(COMMUNICATIONS_PACKAGE)).toBe(false);
   expect(importsOf(REVIEWED_SOURCE_WORKER_DEPENDENT, COMMUNICATIONS_PACKAGE)).toEqual([]);
@@ -204,6 +207,7 @@ it('limits the reviewed Portal Auth source worker dependency to the published re
       PUBLISHED_REQUEST_CONTRACT,
       PUBLISHED_SUBMIT_REQUEST_CLIENT,
       PUBLISHED_OUTCOME_FEED_CONTRACT,
+      PUBLISHED_OUTCOME_FEED_CLIENT,
       PUBLISHED_COMMUNICATION_HISTORY_CONTRACT,
     ]),
   ).toEqual([]);
@@ -216,6 +220,15 @@ it('limits the reviewed Portal Auth source worker dependency to the published re
       ),
     ),
   ).toEqual([SOURCE_WORKER_GATEWAY]);
+  // Only the invitation outcome observer's gateway names the outcome feed client.
+  expect(
+    sourceFiles(REVIEWED_SOURCE_WORKER_DEPENDENT).filter((file) =>
+      mentionsSpecifier(
+        readFileSync(path.join(appRoot, file), 'utf-8'),
+        `${COMMUNICATIONS_CONTRACTS_PACKAGE}${PUBLISHED_OUTCOME_FEED_CLIENT}`,
+      ),
+    ),
+  ).toEqual([INVITATION_OUTCOME_GATEWAY]);
 });
 
 it('still rejects any import beyond the reviewed published subpaths', () => {
@@ -553,11 +566,14 @@ const INVITATION_ROUTE_IDENTIFIERS = [
   INVITATION_ASSESSMENT_WORKLOAD,
   INVITATION_RELEASE_WORKLOAD,
   'commerce.customer-context.counterparty-invitation-communication-requested.v1',
+  'commerce.customer-context.observe-counterparty-invitation-communication-outcome',
   'commerce.customer-context.relay-counterparty-invitation-communication',
   'commerce.customer-context.submit-counterparty-invitation-communication-request',
   'commerce.customer-context.submit-portal-auth-communication-request',
   COMMUNICATIONS_APP_ID,
   COMMUNICATIONS_MODULE,
+  'communications.core.api.communication-outcome-feed',
+  'communications.core.communication-outcome-feed.read',
   'communications.core.communication-request.submit',
   'communications.core.message-handoff-requested.v1',
   'communications.core.message-intent',

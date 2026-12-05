@@ -28,6 +28,8 @@ export const INVITATION_EVIDENCE = {
   relayAction: 'commerce.customer-context.relay-counterparty-invitation-communication',
   relayedReferenceTopic: 'commerce.customer-context.counterparty-invitation-communication-requested.v1',
   sourceRunPrefix: 'job:commerce.customer-context.submit-portal-auth-communication-request:run:',
+  /** The owner's outcome observer: a second worker of the same relayed reference, which only reads the outcome feed. */
+  outcomeWorker: 'commerce.customer-context.observe-counterparty-invitation-communication-outcome',
   sourceWorker: 'commerce.customer-context.submit-counterparty-invitation-communication-request',
   submitAction: 'communications.core.submit-communication-request',
 } as const;
@@ -61,6 +63,14 @@ const sourceRoute = (target: RouteTarget): InvitationRoute => ({
   workerKey: INVITATION_EVIDENCE.sourceWorker,
 });
 
+const outcomeRoute = (target: RouteTarget): InvitationRoute => ({
+  ...target,
+  hop: 'SOURCE',
+  originalActionKey: INVITATION_EVIDENCE.relayAction,
+  sourceAppId: CUSTOMER_CONTEXT_APP,
+  workerKey: INVITATION_EVIDENCE.outcomeWorker,
+});
+
 const handoffRoute = (target: RouteTarget): InvitationRoute => ({
   ...target,
   hop: 'HANDOFF',
@@ -84,6 +94,14 @@ const INVITATION_ROUTES: readonly InvitationRoute[] = [
     entrypointKey: 'privacy.core.bind-pre-verification-subject',
     schemaVersion: VERSION,
     workloadKey: 'privacy.core.pre-verification-subject-source',
+  }),
+  // #1405 INV-COM-12: the owner asks what became of the request of the proof, for the same company the source worker asked for
+  outcomeRoute({
+    audience: 'communications',
+    declarationKey: 'communications.core.communication-outcome-feed.read',
+    entrypointKey: 'communications.core.api.communication-outcome-feed',
+    schemaVersion: VERSION,
+    workloadKey: 'communications.core.request-source',
   }),
   handoffRoute({
     audience: CUSTOMER_CONTEXT_APP,
