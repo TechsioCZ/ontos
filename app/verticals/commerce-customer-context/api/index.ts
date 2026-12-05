@@ -238,6 +238,7 @@ import { counterpartyCommerceAccessCheckReadApiLive } from './counterparty-comme
 import { counterpartyCommerceAccessDetailReadApiLive } from './counterparty-commerce-access-detail-read-server.ts';
 import { counterpartyCommerceAccessListReadApiLive } from './counterparty-commerce-access-list-read-server.ts';
 import { counterpartyInvitationAssessmentReadApiLive } from './counterparty-invitation-assessment-read-server.ts';
+import { counterpartyInvitationHistoryVisibilityReadApiLive } from './counterparty-invitation-history-visibility-read-server.ts';
 import { counterpartyInvitationReleaseReadApiLive } from './counterparty-invitation-release-read-server.ts';
 import { counterpartyOrderHistoryDetailReadApiLive } from './counterparty-order-history-detail-read-server.ts';
 import { counterpartyOrderHistoryReadApiLive } from './counterparty-order-history-read-server.ts';
@@ -1327,6 +1328,7 @@ export const makeCommerceCustomerContextApiRuntime = (
     counterpartyCommerceAccessDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     counterpartyCommerceAccessListReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     counterpartyInvitationAssessmentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    counterpartyInvitationHistoryVisibilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     counterpartyInvitationReleaseReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     counterpartyOrderHistoryDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     counterpartyOrderHistoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

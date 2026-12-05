@@ -69,6 +69,8 @@ import { counterpartyCommerceAccessGrantResourceDescriptor } from './shared/reso
 import { CounterpartyCommerceAccessListApi } from './shared/apis/counterparty-commerce-access-list.ts';
 import { CounterpartyInvitationAssessmentApi } from '@app/counterparty-invitation-contracts/counterparty-invitation-assessment';
 import { counterpartyInvitationAssessmentRead } from './src/api/counterparty-invitation-assessment.read.ts';
+import { CounterpartyInvitationHistoryVisibilityApi } from '@app/counterparty-invitation-contracts/counterparty-invitation-history-visibility';
+import { counterpartyInvitationHistoryVisibilityRead } from './src/api/counterparty-invitation-history-visibility.read.ts';
 import { CounterpartyInvitationReleaseApi } from '@app/counterparty-invitation-contracts/counterparty-invitation-release';
 import { counterpartyInvitationReleaseRead } from './src/api/counterparty-invitation-release.read.ts';
 import { CounterpartyOrderHistoryApi } from './shared/apis/counterparty-order-history.ts';
@@ -420,6 +422,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       'counterparty-commerce-access-detail': CounterpartyCommerceAccessDetailApi,
       'counterparty-commerce-access-list': CounterpartyCommerceAccessListApi,
       'counterparty-invitation-assessment': CounterpartyInvitationAssessmentApi,
+      'counterparty-invitation-history-visibility': CounterpartyInvitationHistoryVisibilityApi,
       'counterparty-invitation-release': CounterpartyInvitationReleaseApi,
       'counterparty-order-history': CounterpartyOrderHistoryApi,
       'counterparty-order-history-detail': CounterpartyOrderHistoryDetailApi,
@@ -543,6 +546,11 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         apiKey: 'counterparty-invitation-assessment',
         operationKey: 'counterpartyInvitationAssessment.execute',
         registration: counterpartyInvitationAssessmentRead,
+      },
+      {
+        apiKey: 'counterparty-invitation-history-visibility',
+        operationKey: 'counterpartyInvitationHistoryVisibility.execute',
+        registration: counterpartyInvitationHistoryVisibilityRead,
       },
       {
         apiKey: 'counterparty-invitation-release',

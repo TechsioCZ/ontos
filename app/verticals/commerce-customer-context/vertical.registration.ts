@@ -44,6 +44,7 @@ import { counterpartyCommerceAccessCheckRead } from './src/api/counterparty-comm
 import { counterpartyCommerceAccessDetailRead } from './src/api/counterparty-commerce-access-detail.read.ts';
 import { counterpartyCommerceAccessListRead } from './src/api/counterparty-commerce-access-list.read.ts';
 import { counterpartyInvitationAssessmentRead } from './src/api/counterparty-invitation-assessment.read.ts';
+import { counterpartyInvitationHistoryVisibilityRead } from './src/api/counterparty-invitation-history-visibility.read.ts';
 import { counterpartyInvitationReleaseRead } from './src/api/counterparty-invitation-release.read.ts';
 import { counterpartyOrderHistoryDetailRead } from './src/api/counterparty-order-history-detail.read.ts';
 import { counterpartyOrderHistoryRead } from './src/api/counterparty-order-history.read.ts';
@@ -252,6 +253,8 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
       'counterparty-commerce-access-list': () => import('./src/api/counterparty-commerce-access-list-client.ts'),
       'counterparty-invitation-assessment': () =>
         import('@app/counterparty-invitation-contracts/counterparty-invitation-assessment/client'),
+      'counterparty-invitation-history-visibility': () =>
+        import('@app/counterparty-invitation-contracts/counterparty-invitation-history-visibility/client'),
       'counterparty-invitation-release': () =>
         import('@app/counterparty-invitation-contracts/counterparty-invitation-release/client'),
       'counterparty-order-history': () => import('./src/api/counterparty-order-history-client.ts'),
@@ -393,6 +396,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     verifyRetailPurchasingSubjectCurrentV1Read,
     // <generated-module-registration-reads>
     counterpartyInvitationAssessmentRead,
+    counterpartyInvitationHistoryVisibilityRead,
     counterpartyInvitationReleaseRead,
     customerGroupDefinitionSourceRead,
     customerGroupDetailRead,

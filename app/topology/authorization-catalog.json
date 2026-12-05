@@ -6942,6 +6942,32 @@
         },
         {
           "accessDeclaration": {
+            "key": "commerce.customer-context.counterparty-invitation-history-visibility.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "counterparty-access",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.customer-context.api.counterparty-invitation-history-visibility",
+            "moduleKey": "commerce.customer-context",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.customer-context.counterparty-invitation-release.read",
             "kind": "read",
             "modes": [

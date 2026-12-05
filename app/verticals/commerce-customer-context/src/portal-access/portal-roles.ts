@@ -86,6 +86,7 @@ export const COUNTERPARTY_CUSTOMER_PORTAL_ROLE = defineAccessPortalRole({
     'commerce.customer-context.counterparty-commerce-access.read-detail',
     'commerce.customer-context.counterparty-commerce-access.revoke',
     'commerce.customer-context.counterparty-customer-archive.read-all',
+    'commerce.customer-context.counterparty-invitation-history-visibility.read',
     'commerce.customer-context.counterparty-order-history.read-all',
     'commerce.customer-context.counterparty-order-history.read-detail-all',
     'commerce.customer-context.counterparty-order-history.read-detail-own',

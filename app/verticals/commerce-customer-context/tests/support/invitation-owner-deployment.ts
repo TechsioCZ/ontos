@@ -294,6 +294,39 @@ export const deployedInvitationOwner = Effect.fnUntraced(function* deployedInvit
     return { body, status: response.status };
   });
 
+  /** One governed Customer Context Read, asked by the inviting administrator's own portal session. */
+  const runRead = Effect.fnUntraced(function* runRead(
+    read: 'counterparty-invitation-history-visibility',
+    payload: Schema.Json,
+  ) {
+    const assertion = yield* issueAcceptanceGatewayAssertion(
+      fixture.admin,
+      gateway,
+      CUSTOMER_CONTEXT_APP,
+      inviter,
+      undefined,
+      releaseOf(ultramodernApiMarker.buildMarker),
+    );
+    const response = yield* Effect.promise(
+      async () =>
+        await runtime.handler(
+          new Request(`http://localhost:3020/commerce-customer-context/reads/${read}`, {
+            body: JSON.stringify(payload),
+            headers: {
+              authorization: `Bearer ${assertion}`,
+              'content-type': 'application/json',
+              'x-correlation-id': `${label}-${randomUUID()}`,
+            },
+            method: 'POST',
+          }),
+        ),
+    );
+    const body = yield* Schema.decodeUnknownEffect(Schema.Json)(
+      yield* Effect.promise(async () => await response.json()),
+    );
+    return { body, status: response.status };
+  });
+
   const counterpartyRef = {
     moduleId: 'party.registry',
     resourceId: realm.counterpartyResourceId,
@@ -321,5 +354,5 @@ export const deployedInvitationOwner = Effect.fnUntraced(function* deployedInvit
     };
   });
 
-  return { counterpartyRef, createPayload, fixture, grantInviter, realm, runAction, sealSecret, seedContact };
+  return { counterpartyRef, createPayload, fixture, grantInviter, realm, runAction, runRead, sealSecret, seedContact };
 });
