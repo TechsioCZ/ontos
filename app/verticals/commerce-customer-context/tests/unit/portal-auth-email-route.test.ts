@@ -86,7 +86,10 @@ const replayOf = (options: {
       ? undeterminedEmailRouteLayer('ROUTE_NOT_DECLARED')
       : declaredEmailRouteLayer(options.current);
   const reader = Layer.succeed(CommercePortalAuthCommunicationOutcomeReader, {
-    outcomeOf: () => Effect.succeed(options.outcome),
+    outcomeOf: () =>
+      options.held
+        ? Effect.succeed(options.outcome)
+        : Effect.die('an issuance Auth never held has no request whose outcome could be asked'),
   });
   const replayLive = verificationReplayLayer.pipe(
     Layer.provide(
@@ -138,7 +141,9 @@ describe('a replay keeps the route of its operation', () => {
     ['COMMUNICATIONS', 'DIRECT', true, 'ACCEPTED', sendsNothing('NO_NEW_ISSUANCE')],
     ['COMMUNICATIONS', 'DIRECT', true, 'NOT_SUBMITTED', sendsNothing('NO_NEW_ISSUANCE')],
     ['COMMUNICATIONS', 'COMMUNICATIONS', false, 'NOT_SUBMITTED', ['ISSUE', 'RESERVED']],
-    ['COMMUNICATIONS', 'COMMUNICATIONS', false, 'UNCERTAIN', sendsNothing('NO_NEW_ISSUANCE')],
+    // #1405 E23-11: an issuance Auth never held has no request (the hold commits both), so Auth's own record decides and
+    // the outcome, whatever it would say, is not asked
+    ['COMMUNICATIONS', 'COMMUNICATIONS', false, 'UNCERTAIN', ['ISSUE', 'RESERVED']],
     // pinned DIRECT: direct while the deployment is, and never a new Communication Request
     ['DIRECT', 'DIRECT', false, 'NOT_SUBMITTED', ['ISSUE', 'NOTHING_RESERVED']],
     ['DIRECT', 'COMMUNICATIONS', false, 'NOT_SUBMITTED', sendsNothing('PREVIOUS_ROUTE_DIFFERS')],
