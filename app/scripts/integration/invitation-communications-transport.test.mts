@@ -498,7 +498,9 @@ describe('The real invitation owner and Communications, composed to the provider
           expect(yield* attemptsOf(intentId)).toHaveLength(1);
           // acceptance is a transport fact: no claim, no grant, no other proof
           expect(yield* owner.ownerCounts).toEqual(untouched);
-          // a person reader sees nothing of a company-scoped message: no visibility Read of the source is published
+          // a person reading in the Tenant context sees nothing of a message scoped to the inviting company: history scope is
+          // exact, whatever the source's visibility answer (this world answers VISIBLE); the company's own reader and the
+          // Counterparty visibility Read are shown in `scripts/integration/invitation-history-visibility.test.mts`
           const reads = yield* communications.historyReads();
           expect((yield* reads.list()).items).toEqual([]);
 
