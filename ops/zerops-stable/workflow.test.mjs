@@ -14,7 +14,7 @@ const runs = (name) => workflow.jobs[name].steps.map((step) => step.run ?? '').j
 
 test('every demo push pins its exact commit and deploys DEV without path filtering or cancellation', () => {
   assert.deepEqual(workflow.on.push, { branches: ['demo/sales-crm'] });
-  assert.equal(workflow.jobs.pin.if, "github.ref == 'refs/heads/demo/sales-crm'");
+  assert.equal(workflow.jobs.pin.if, "github.ref == 'refs/heads/demo/sales-crm' && inputs.mode != 'start' && inputs.mode != 'stop'");
   const pin = workflow.jobs.pin.steps.find((step) => step.id === 'pin');
   assert.equal(pin.env.REF, "${{ github.event_name == 'push' && github.sha || inputs.ref }}");
   assert.equal(pin.env.MODE, "${{ github.event_name == 'push' && 'deploy' || inputs.mode }}");
@@ -23,13 +23,15 @@ test('every demo push pins its exact commit and deploys DEV without path filteri
   assert.equal(workflow.concurrency['cancel-in-progress'], false);
 });
 
-test('a dispatch takes a tag or ref and one mode, and each mode runs its own jobs after the pin', () => {
+test('release dispatch modes pin a release while power controls do not build or deploy', () => {
   const { ref, mode } = workflow.on.workflow_dispatch.inputs;
   assert.equal(ref.default, 'demo/sales-crm');
-  assert.deepEqual(mode.options, ['build', 'deploy', 'verify']);
+  assert.deepEqual(mode.options, ['build', 'deploy', 'verify', 'start', 'stop']);
   assert.equal(mode.default, 'build', 'manual runs must explicitly select a live deployment');
-  assert.equal(workflow.jobs.pin.if, "github.ref == 'refs/heads/demo/sales-crm'");
-  assert.equal(workflow.jobs.build.if, "inputs.mode != 'verify'");
+  assert.equal(workflow.jobs.pin.if, "github.ref == 'refs/heads/demo/sales-crm' && inputs.mode != 'start' && inputs.mode != 'stop'");
+  assert.equal(workflow.jobs.build.if, "github.event_name == 'push' || inputs.mode == 'build' || inputs.mode == 'deploy'");
+  assert.equal(workflow.jobs.power.needs, undefined, 'power controls must not pin or depend on a release build');
+  assert.match(workflow.jobs.power.if, /workflow_dispatch.*inputs\.mode == 'start'.*inputs\.mode == 'stop'/u);
   assert.equal(workflow.jobs.deploy.if, "github.event_name == 'push' || inputs.mode == 'deploy'");
   assert.deepEqual(workflow.jobs.deploy.needs, ['pin', 'build']);
   assert.equal(workflow.jobs.verify.if, "inputs.mode == 'verify'");
@@ -127,15 +129,18 @@ const resolvedEnv = (name, kind) =>
     .env.INSTALL.replaceAll(/\$\{\{(.*?)\}\}/gu, (_, expression) => (expression.trim() === 'runner.temp' ? 'TMP' : evaluate(expression, { ...planOutputs(kind), vpnState: '' })));
 
 test('a fresh project bootstraps around the first app deploy, and a bootstrap that stopped after it resumes', () => {
+  const wake = 'Wake deployed DEV services before delivery';
+  const acceptance = ['Verify DEV runs the release', 'Apply measured DEV resource bounds',
+    'Stop the two retired DEV storefront runtimes without deleting data', 'Verify DEV after sizing and retirement'];
   const bootstrap = ['Join the DEV project VPN', 'Route the installed hostnames', 'Wait for the Shell origin to answer HTTPS',
-    'Bootstrap the project after the first app deploy', 'Install the fronts', 'Route the front hostnames', 'Verify DEV runs the release',
+    'Bootstrap the project after the first app deploy', 'Install the fronts', 'Route the front hostnames', ...acceptance,
     "Clear this runner's VPN key and configuration"];
   const live = (names) => names.filter((name) => !['Checkout the pinned commit', 'Install the app workspace', 'Download the release packages',
     'Write the sales-stable config outside the repository', 'Plan the install'].includes(name));
-  assert.deepEqual(live(ranFor('bootstrap-app')), [bootstrap[0], 'Bootstrap the project before the first app deploy', 'Install', ...bootstrap.slice(1)]);
+  assert.deepEqual(live(ranFor('bootstrap-app')), [wake, bootstrap[0], 'Bootstrap the project before the first app deploy', 'Install', ...bootstrap.slice(1)]);
   // The app already runs this release: its keys, accounts and modules are completed before any front deploys.
-  assert.deepEqual(live(ranFor('bootstrap-fronts')), bootstrap);
+  assert.deepEqual(live(ranFor('bootstrap-fronts')), [wake, ...bootstrap]);
   assert.equal(resolvedEnv('Route the installed hostnames', 'bootstrap-fronts'), 'TMP/plan.json');
   assert.equal(resolvedEnv('Route the installed hostnames', 'bootstrap-app'), 'TMP/install.json');
-  assert.deepEqual(live(ranFor('update')), ['Install', 'Route the installed hostnames', 'Verify DEV runs the release']);
+  assert.deepEqual(live(ranFor('update')), [wake, 'Install', 'Route the installed hostnames', ...acceptance]);
 });
