@@ -189,7 +189,7 @@ export interface CoreOperationRegistration {
   /**
    * True for a read whose answer is the caller's own data: Core runs it with `{ consumerModuleKey, request }`, the
    * calling operation's own owning module from the execution facts and the encoded request, so no caller can name
-   * another module.
+   * another module. Such a read is tenant-wide: Core runs it without the caller's company.
    */
   readonly bindsCaller?: true;
   readonly operation: AnyReadOperationRef;

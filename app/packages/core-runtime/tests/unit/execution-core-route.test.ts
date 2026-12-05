@@ -261,6 +261,32 @@ it.effect('binds the calling operation own module to the delivery-state read, wh
   }),
 );
 
+it.effect(
+  'runs the tenant-wide delivery-state read without the caller company and without asking the access engine',
+  () =>
+    Effect.gen(function* tenantWide() {
+      const gate = makeTestBoundAccessGate({ defaultAnswer: { outcome: 'DENIED' } });
+      const runtime = yield* makeRuntime(gate.bound);
+      const { runRead, seen } = recordingRunRead(runtime);
+      const inCompany = { ...principal, legalEntityId: legalEntityRef.resourceId };
+      const request = requestOf(coreOperations.outboxDeliveryState, {
+        subjectResourceType: 'commerce.pricing.price-result',
+      });
+      const answer = yield* coreCallRouteFor(runRead).send({
+        ...request,
+        execution: { ...request.execution, callerSource: { _tag: 'RequestPrincipal', principal: inCompany } },
+      });
+      expect(isAnswered(answer)).toBe(true);
+      expect(seen[0]?.principal).toEqual(principal);
+      // a Core read with a capability keeps the caller's company
+      yield* coreCallRouteFor(runRead).send({
+        ...requestOf(coreOperations.legalEntityDetail, { legalEntityRef }),
+        execution: { ...request.execution, callerSource: { _tag: 'RequestPrincipal', principal: inCompany } },
+      });
+      expect(seen[1]?.principal).toEqual(inCompany);
+    }),
+);
+
 it.effect('leaves every other Core operation input as the caller encoded it', () =>
   Effect.gen(function* unbound() {
     const runtime = yield* makeRuntime(allowAll());

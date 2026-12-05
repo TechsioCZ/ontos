@@ -30,6 +30,14 @@ import type { OutboxDeliveryState } from '../sdk/core-operations.ts';
  *
  * Tenant-wide by design: a delivery belongs to the Tenant, not to a company. The caller names only subjects it already
  * holds in its own scope, or reads the backlog of its own subject type.
+ *
+ * It is NOT a capability (#1660, #1672): the entrypoint is `authenticated_principal`, so it carries no access declaration,
+ * asks no engine and needs no Role to adopt anything. A module only ever reads its OWN deliveries through it, which are
+ * facts of its own work, and what may show them to a person is the module's own governed entrypoint that runs the call
+ * (Communications' history Reads: `communications.core.message-history.{list,read}`). A Core capability beside it would
+ * only make a person who may read the history see less of it. The Read is tenant-wide (`forbidden` company scope) for the
+ * same reason as the tenant theme: the in-process route runs it without the caller's company, so the legacy module target
+ * has no company to decide for.
  */
 
 /** The published request and the module Core bound to it. */
@@ -199,35 +207,31 @@ export const deliveryStatePageOf = Effect.fn('DeliveryState.page')(function* del
     : { deliveries };
 });
 
+/** The Core module that answers it, and the module its legacy target names. */
+const CORE_OUTBOX_MODULE_KEY = 'core.outbox';
+
 export const deliveryStateRead = defineRead<
   typeof DeliveryStateReadInputSchema,
   typeof OutboxDeliveryStateResponseSchema,
-  'core.outbox',
+  typeof CORE_OUTBOX_MODULE_KEY,
   DeliveryStateServices,
   ReadHandlerUnavailable,
   never
 >(
   {
-    accessDeclaration: {
-      key: 'core.outbox.delivery-state.read',
-      kind: 'read',
-      modes: ['run'],
-      placement: { group: 'delivery-state', level: 'basic' },
-      risk: 'sensitive',
-      selectors: [],
-    },
     accessKind: 'detail',
     entrypoint: defineSystemModuleEntrypoint({
       access: 'read',
-      authorization: { kind: 'protected' },
+      authorization: { kind: 'authenticated_principal' },
       entrypointKey: 'core.outbox.api.delivery-state',
-      moduleKey: 'core.outbox',
+      moduleKey: CORE_OUTBOX_MODULE_KEY,
       role: 'api',
     }),
     evidencePolicy: { captureMode: 'metadata_only', policyKey: 'core.outbox.api.delivery-state.access.v1' },
     inputSchema: DeliveryStateReadInputSchema,
-    legalEntityScope: 'optional',
-    owningModuleKey: 'core.outbox',
+    legalEntityScope: 'forbidden',
+    owningModuleKey: CORE_OUTBOX_MODULE_KEY,
+    permissionTarget: 'module',
     policies: [],
     readKey: 'core.outbox.api.delivery-state',
     resultSchema: OutboxDeliveryStateResponseSchema,
@@ -242,4 +246,5 @@ export const deliveryStateRead = defineRead<
     }),
   },
   (transaction, scope) => Effect.succeed(services(transaction, scope.tenantId)),
+  () => ({ kind: 'module', moduleId: CORE_OUTBOX_MODULE_KEY }),
 );

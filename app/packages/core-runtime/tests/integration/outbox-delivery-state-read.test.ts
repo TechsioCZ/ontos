@@ -24,11 +24,11 @@ import { openModuleEntrypointGateway } from '../support/open-module-entrypoint-g
  * The delivery-state Read on real PostgreSQL, called the way a module calls it: through Core's in-process route, which
  * binds the calling operation's own module. Deliveries are inserted as rows in each stored status, next to rows of
  * another module and another Tenant that must never be read. What is proven: the published states, attempts and age,
- * the Tenant and module boundary, the bounded backlog with its cursor, no payload or error text, and no write.
+ * the Tenant and module boundary, the bounded backlog with its cursor, no payload or error text, and no write. The access
+ * engine refuses everything in every test: the Read is no capability, the calling module's own Read is the gate.
  */
 
 const nextUuid = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
-const READ = 'core.outbox.delivery-state.read';
 const CALLER = 'communications.core';
 const OTHER_MODULE = 'party.registry';
 const SUBJECT_TYPE = 'communications.core.message-intent';
@@ -248,7 +248,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('core outbox delivery-
             subjectId: 'i-6',
           }),
         };
-        const answer = yield* harness.callAs({ [READ]: 'allowed' })(world, CALLER, {
+        const answer = yield* harness.callAs('denied')(world, CALLER, {
           subjectResourceIds: ['i-1', 'i-2', 'i-3', 'i-4', 'i-5', 'i-6'],
           subjectResourceType: SUBJECT_TYPE,
         });
@@ -297,7 +297,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('core outbox delivery-
         subjectId: 'shared',
         subjectModule: OTHER_MODULE,
       });
-      const call = harness.callAs({ [READ]: 'allowed' });
+      const call = harness.callAs('denied');
       // a request that names a module is refused before anything is read; the module is only ever Core's
       const smuggled = yield* call(world, CALLER, {
         consumerModuleKey: OTHER_MODULE,
@@ -336,7 +336,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('core outbox delivery-
         subjectId: 'b-4',
       });
       const before = yield* harness.outboxSnapshot(world.tenantId);
-      const call = harness.callAs({ [READ]: 'allowed' });
+      const call = harness.callAs('denied');
       const states = ['DEAD', 'WAITING', 'DEFERRED'] as const;
       const first = yield* answerOf(
         yield* call(world, CALLER, { limit: 2, states, subjectResourceType: SUBJECT_TYPE }),
@@ -364,13 +364,21 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('core outbox delivery-
     }).pipe(Effect.scoped),
   );
 
-  suite.effect('answers a caller without the delivery-state permission as forbidden, reading nothing', () =>
-    Effect.gen(function* denied() {
+  suite.effect('is no capability: a caller granted nothing still reads its own deliveries, and only those', () =>
+    Effect.gen(function* noCapability() {
       const harness = yield* openHarness();
       const world = yield* makeWorld(harness.admin, harness.database.executor);
-      yield* seed(harness.admin, world.tenantId, { enqueuedAgo: 60, status: 'dead', subjectId: 'd-1' });
-      const answer = yield* harness.callAs({ [READ]: 'denied' })(world, CALLER, { subjectResourceType: SUBJECT_TYPE });
-      expect(Schema.is(problemAnswer)(answer) ? answer.status : undefined).toBe(403);
+      const own = yield* seed(harness.admin, world.tenantId, { enqueuedAgo: 60, status: 'dead', subjectId: 'd-1' });
+      yield* seed(harness.admin, world.tenantId, {
+        enqueuedAgo: 60,
+        module: OTHER_MODULE,
+        status: 'dead',
+        subjectId: 'd-1',
+      });
+      const answer = yield* answerOf(
+        yield* harness.callAs('denied')(world, CALLER, { subjectResourceType: SUBJECT_TYPE }),
+      );
+      expect(answer.deliveries.map(({ outboxDeliveryId }) => outboxDeliveryId)).toEqual([own]);
     }).pipe(Effect.scoped),
   );
 });

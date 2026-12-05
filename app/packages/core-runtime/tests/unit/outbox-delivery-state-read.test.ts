@@ -50,10 +50,10 @@ it('publishes a request without a module and a fact without payload, topic data 
     moduleId: 'core.outbox',
     schemaVersion: '1',
   });
-  expect(deliveryStateRead.descriptor.accessDeclaration).toMatchObject({
-    key: 'core.outbox.delivery-state.read',
-    selectors: [],
-  });
+  // no capability: the calling module's own entrypoint is the gate, and the Read is tenant-wide (#1660, #1672)
+  expect(deliveryStateRead.descriptor).not.toHaveProperty('accessDeclaration');
+  expect(deliveryStateRead.descriptor.entrypoint.authorization).toEqual({ kind: 'authenticated_principal' });
+  expect(deliveryStateRead.descriptor.legalEntityScope).toBe('forbidden');
   expect(deliveryStateRead.descriptor.resultSchema).toBe(coreOperations.outboxDeliveryState.response);
 });
 
