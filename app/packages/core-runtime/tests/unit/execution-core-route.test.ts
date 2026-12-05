@@ -278,12 +278,25 @@ it.effect(
       });
       expect(isAnswered(answer)).toBe(true);
       expect(seen[0]?.principal).toEqual(principal);
+      // a storefront caller leaves its storefront behind with its company: a principal context never holds one alone
+      const inStorefront = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+        ...inCompany,
+        trustedStorefrontId: 'storefront-a',
+      });
+      const fromStorefront = yield* coreCallRouteFor(runRead).send({
+        ...request,
+        execution: { ...request.execution, callerSource: { _tag: 'RequestPrincipal', principal: inStorefront } },
+      });
+      expect(isAnswered(fromStorefront)).toBe(true);
+      expect(seen.at(-1)?.principal).toEqual(principal);
+      // and what it runs with is a principal context the schema accepts
+      yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)(seen.at(-1)?.principal);
       // a Core read with a capability keeps the caller's company
       yield* coreCallRouteFor(runRead).send({
         ...requestOf(coreOperations.legalEntityDetail, { legalEntityRef }),
         execution: { ...request.execution, callerSource: { _tag: 'RequestPrincipal', principal: inCompany } },
       });
-      expect(seen[1]?.principal).toEqual(inCompany);
+      expect(seen.at(-1)?.principal).toEqual(inCompany);
     }),
 );
 

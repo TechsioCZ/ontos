@@ -74,9 +74,12 @@ export const coreCallRouteFor = (runRead: CoreRunRead): CallRoute => {
       return Effect.succeed(problem(404, 'No such Core operation', 'core_operation_unknown'));
     }
     const { callerSource, facts } = request.execution;
-    // a caller-bound read is tenant-wide: it runs without the caller's company, which it does not accept
+    // a caller-bound read is tenant-wide: it runs without the caller's company, which it does not accept, and so without the
+    // caller's storefront, which a principal context holds only beside a company (`TrustedPrincipalContextSchema`)
     const principal =
-      registered.bindsCaller === true ? Struct.omit(callerSource.principal, ['legalEntityId']) : callerSource.principal;
+      registered.bindsCaller === true
+        ? Struct.omit(callerSource.principal, ['legalEntityId', 'trustedStorefrontId'])
+        : callerSource.principal;
     return runRead(
       withOptional(
         {
