@@ -15,8 +15,7 @@ import { CommunicationResourceRefSchema } from '../../packages/communications-co
 import type { OutboxPayload as ProofDeliveryReference } from '../../verticals/commerce-customer-context/shared/outbox/commerce-customer-context-counterparty-invitation-delivery-requested-v1.ts';
 import { invitationCommunicationObservationOf } from '../../verticals/commerce-customer-context/src/invitation-communications/communication-outcome.ts';
 import { InvitationCommunicationOutcomeGateway } from '../../verticals/commerce-customer-context/src/workers/invitation-communication-outcome-gateway.ts';
-import type {
-  ObserveCounterpartyInvitationCommunicationOutcomeRejected} from '../../verticals/commerce-customer-context/src/workers/observe-counterparty-invitation-communication-outcome.worker.ts';
+import type { ObserveCounterpartyInvitationCommunicationOutcomeRejected } from '../../verticals/commerce-customer-context/src/workers/observe-counterparty-invitation-communication-outcome.worker.ts';
 import {
   INVITATION_OUTCOME_LATE_STEP_MS,
   INVITATION_OUTCOME_PROMPT_STEP_MS,
