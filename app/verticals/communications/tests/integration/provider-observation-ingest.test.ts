@@ -225,6 +225,50 @@ describe('the Messaging Adapter hands a provider observation to the public Actio
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
+  it.live(
+    '[HR-35 #1672] a suppression drop recorded before the drop cause existed, delivered again with it, is a duplicate',
+    () =>
+      Effect.gen(function* preUpgradeReplay() {
+        const { intentId, target, world } = yield* submitted(answers.accepted);
+        const adapter = yield* boundary(world);
+        const details = { key: 'evt-suppressed-1', observedAt: at(10) };
+        // before the upgrade the same Resend event was recorded as any drop by the provider
+        expect(yield* adapter.issue(step22Double.bounced(target, details, 'DROPPED_BY_PROVIDER'))).toEqual({
+          outcome: 'RECORDED',
+        });
+        expect(yield* adapter.issue(step22Double.droppedBySuppressionList(target, details))).toEqual({
+          outcome: 'DUPLICATE',
+        });
+        expect(yield* conflictsOf(world, intentId)).toEqual([]);
+        // the first record stays exactly as it was recorded
+        expect((yield* observationsOf(world, intentId)).map(({ evidence }) => evidence)).toEqual([
+          { basis: 'PROVIDER_EVENT', failureClass: 'DROPPED_BY_PROVIDER', kind: 'DELIVERY_FAILED' },
+        ]);
+        // anything else that differs is still a conflict: another class, or another time
+        expect(
+          yield* adapter.issue(step22Double.droppedBySuppressionList(target, { ...details, observedAt: at(11) })),
+        ).toEqual({ outcome: 'CONFLICT' });
+        expect(yield* adapter.issue(step22Double.bounced(target, details, 'BOUNCED_PERMANENT'))).toEqual({
+          outcome: 'CONFLICT',
+        });
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('a drop recorded with its cause and delivered again without it is a conflict, never a quiet loss', () =>
+    Effect.gen(function* lostCause() {
+      const { intentId, target, world } = yield* submitted(answers.accepted);
+      const adapter = yield* boundary(world);
+      const details = { key: 'evt-suppressed-2', observedAt: at(10) };
+      expect(yield* adapter.issue(step22Double.droppedBySuppressionList(target, details))).toEqual({
+        outcome: 'RECORDED',
+      });
+      expect(yield* adapter.issue(step22Double.bounced(target, details, 'DROPPED_BY_PROVIDER'))).toEqual({
+        outcome: 'CONFLICT',
+      });
+      expect(yield* conflictsOf(world, intentId)).toHaveLength(1);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
   it.live('answers UNBOUND for a Tenant it does not belong to and records nothing', () =>
     Effect.gen(function* foreignTenant() {
       const { intentId, target, world } = yield* submitted(answers.accepted);
