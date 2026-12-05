@@ -600,10 +600,11 @@ export const providerObservations = communicationsSchema.table.withRLS(
       'communications_observations_keys_ck',
       sql`${table.observationKey} ~ ${SAFE_IDENTITY_PATTERN} and ${table.providerKey} ~ ${SAFE_IDENTITY_PATTERN} and (${table.providerRef} is null or ${table.providerRef} ~ ${SAFE_IDENTITY_PATTERN})`,
     ),
-    // the evidence is closed: only these keys, the kind it states is the row's kind, and the basis fits the kind
+    // the evidence is closed: only these keys, the kind it states is the row's kind, and the basis fits the kind; a drop cause
+    // (HR-35) belongs to a provider drop only
     check(
       'communications_observations_evidence_ck',
-      sql`jsonb_typeof(${table.evidence}) = 'object' and (${table.evidence} - array['basis', 'failureClass', 'kind']) = '{}'::jsonb and ${table.evidence} ->> 'kind' = ${table.kind} and (${table.evidence} ->> 'basis') in ('PROVIDER_EVENT', 'RECONCILIATION') and ((${table.kind} = 'DELIVERY_FAILED') = ((${table.evidence} ->> 'failureClass') is not null)) and (${table.kind} <> 'DELIVERY_FAILED' or (${table.evidence} ->> 'failureClass') in ('BOUNCED_PERMANENT', 'BOUNCED_TRANSIENT', 'DROPPED_BY_PROVIDER'))`,
+      sql`jsonb_typeof(${table.evidence}) = 'object' and (${table.evidence} - array['basis', 'dropCause', 'failureClass', 'kind']) = '{}'::jsonb and ${table.evidence} ->> 'kind' = ${table.kind} and (${table.evidence} ->> 'basis') in ('PROVIDER_EVENT', 'RECONCILIATION') and ((${table.kind} = 'DELIVERY_FAILED') = ((${table.evidence} ->> 'failureClass') is not null)) and (${table.kind} <> 'DELIVERY_FAILED' or (${table.evidence} ->> 'failureClass') in ('BOUNCED_PERMANENT', 'BOUNCED_TRANSIENT', 'DROPPED_BY_PROVIDER')) and (not (${table.evidence} ? 'dropCause') or ((${table.evidence} ->> 'failureClass') = 'DROPPED_BY_PROVIDER' and (${table.evidence} ->> 'dropCause') = 'PROVIDER_SUPPRESSION_LIST'))`,
     ),
     // a delivery claim and a failure after acceptance need a provider event; a proven non-acceptance needs a reconciliation
     check(

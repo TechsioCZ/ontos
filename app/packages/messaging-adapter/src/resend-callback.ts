@@ -221,14 +221,28 @@ type Evidence = ProviderObservationInput['evidence'];
 const failedWith = (failureClass: 'BOUNCED_PERMANENT' | 'BOUNCED_TRANSIENT' | 'DROPPED_BY_PROVIDER') =>
   Option.some<Evidence>({ basis: 'PROVIDER_EVENT', failureClass, kind: 'DELIVERY_FAILED' });
 
+/** A drop by the provider's own suppression list says so (HR-35, #1672): it is not any other drop. */
+const droppedBySuppressionList = Option.some<Evidence>({
+  basis: 'PROVIDER_EVENT',
+  dropCause: 'PROVIDER_SUPPRESSION_LIST',
+  failureClass: 'DROPPED_BY_PROVIDER',
+  kind: 'DELIVERY_FAILED',
+});
+
+/** The permanent bounce subtypes that name the provider's suppression list (the official example is `Suppressed`). */
+const SUPPRESSION_LIST_SUBTYPES: ReadonlySet<string> = new Set(['OnAccountSuppressionList', 'Suppressed']);
+
 /**
  * What a bounce proves (https://resend.com/docs/webhooks/emails/bounced, .../dashboard/emails/email-bounces). Only
- * `Permanent`/`General` is the recipient server's hard rejection of the address; a permanent bounce of any other kind,
- * the provider's own suppression list among them, is a drop that says nothing about the address elsewhere. The two pages
- * name the temporary type differently.
+ * `Permanent`/`General` is the recipient server's hard rejection of the address; a permanent bounce of any other kind is
+ * a drop that says nothing about the address elsewhere, and one by the provider's own suppression list says that too.
+ * The two pages name the temporary type differently.
  */
 const bounceEvidenceOf = (bounce: EmailEvent['data']['bounce']): Option.Option<Evidence> => {
   if (bounce?.type === 'Permanent') {
+    if (bounce.subType !== undefined && SUPPRESSION_LIST_SUBTYPES.has(bounce.subType)) {
+      return droppedBySuppressionList;
+    }
     return failedWith(bounce.subType === 'General' ? 'BOUNCED_PERMANENT' : 'DROPPED_BY_PROVIDER');
   }
   return bounce?.type === 'Transient' || bounce?.type === 'Temporary' ? failedWith('BOUNCED_TRANSIENT') : Option.none();
@@ -243,7 +257,7 @@ const evidenceOf = ({ data, type }: EmailEvent): Option.Option<Evidence> =>
     Match.when('email.sent', () => Option.some<Evidence>({ basis: 'PROVIDER_EVENT', kind: 'ACCEPTANCE_PROVEN' })),
     Match.when('email.delivered', () => Option.some<Evidence>({ basis: 'PROVIDER_EVENT', kind: 'DELIVERY_PROVEN' })),
     Match.when('email.bounced', () => bounceEvidenceOf(data.bounce)),
-    Match.when('email.suppressed', () => failedWith('DROPPED_BY_PROVIDER')),
+    Match.when('email.suppressed', () => droppedBySuppressionList),
     Match.exhaustive,
   );
 

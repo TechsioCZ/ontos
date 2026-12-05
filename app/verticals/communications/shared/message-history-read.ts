@@ -1,6 +1,7 @@
 import { CommunicationResourceRefSchema } from '@app/communications-contracts/communication-request';
 import {
   FailureClassSchema,
+  ProviderDropCauseSchema,
   ProviderKeySchema,
   ProviderRefSchema,
 } from '@app/communications-contracts/message-handoff';
@@ -295,6 +296,8 @@ const MessageHistoryProviderCorrelationSchema = Schema.Struct({
   environment: Schema.optionalKey(ProviderBindingSchema.fields.environment),
   lastObservation: Schema.optionalKey(
     Schema.Struct({
+      /** Why the provider dropped it, when its event said (HR-35, #1672); only with `DROPPED_BY_PROVIDER`. */
+      dropCause: Schema.optionalKey(ProviderDropCauseSchema),
       failureClass: Schema.optionalKey(FailureClassSchema),
       kind: TimelineObservationKindSchema,
       observedAt: Schema.DateTimeUtcFromString,

@@ -212,6 +212,8 @@ describe('the one attempt comes from the tags, inside the route Tenant (#1652)',
 });
 
 const failedWith = (failureClass: string) => ({ basis: 'PROVIDER_EVENT', failureClass, kind: 'DELIVERY_FAILED' });
+/** HR-35 (#1672): a drop by the provider's own suppression list says so, beside the drop class it still is. */
+const suppressedDrop = { ...failedWith('DROPPED_BY_PROVIDER'), dropCause: 'PROVIDER_SUPPRESSION_LIST' };
 const bounced = (bounce: Readonly<Record<string, string>>) => eventBody('email.bounced', { bounce });
 
 describe('an event says only what it proves (#1653)', () => {
@@ -219,7 +221,12 @@ describe('an event says only what it proves (#1653)', () => {
     ['email.sent', eventBody('email.sent'), { basis: 'PROVIDER_EVENT', kind: 'ACCEPTANCE_PROVEN' }],
     ['email.delivered', eventBody('email.delivered'), { basis: 'PROVIDER_EVENT', kind: 'DELIVERY_PROVEN' }],
     ['a Permanent General bounce', bounced({ subType: 'General', type: 'Permanent' }), failedWith('BOUNCED_PERMANENT')],
-    ['the official bounce example', bounced(officialBounce), failedWith('DROPPED_BY_PROVIDER')],
+    ['the official bounce example (Permanent, Suppressed)', bounced(officialBounce), suppressedDrop],
+    [
+      'a Permanent OnAccountSuppressionList bounce',
+      bounced({ subType: 'OnAccountSuppressionList', type: 'Permanent' }),
+      suppressedDrop,
+    ],
     [
       'a Permanent NoEmail bounce',
       bounced({ subType: 'NoEmail', type: 'Permanent' }),
@@ -236,7 +243,7 @@ describe('an event says only what it proves (#1653)', () => {
     [
       'the official suppressed example',
       eventBody('email.suppressed', { suppressed: officialSuppressed }),
-      failedWith('DROPPED_BY_PROVIDER'),
+      suppressedDrop,
     ],
   ] as const)('%s', ([_case, text, evidence]) =>
     observationOf(text).pipe(Effect.map((observation) => expect(observation?.evidence).toStrictEqual(evidence))),

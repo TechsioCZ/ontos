@@ -21,6 +21,7 @@ import { MessageIntentIdSchema } from '../../shared/communication-intake.ts';
 import { diagnosisOf } from '../domain/history/diagnosis.ts';
 import type { Diagnosis } from '../domain/history/diagnosis.ts';
 import { messageHeadlineOf } from '../domain/history/source-outcome.ts';
+import { latestConclusiveDelivery } from '../domain/history/timeline.ts';
 import type { HistoryEntry, IntentTimelineFacts } from '../domain/history/timeline.ts';
 import { isEffectUnresolved } from '../domain/history/unknown-effect.ts';
 import type { IntentHistoryRecord, RequestHistoryRecord } from '../services/message-history.service.ts';
@@ -56,7 +57,10 @@ const reasonCodesOf = (intent: IntentHistoryRecord, { reasonCode }: Diagnosis): 
   );
   const unresolved = isEffectUnresolved(intent.facts) ? [EFFECT_UNKNOWN_REASON_CODE] : [];
   const recovery = intent.history.summary.recovery === undefined ? [] : [intent.history.summary.recovery.code];
-  const diagnosed = reasonCode === undefined ? [] : [reasonCode];
+  // a drop names its cause after its class when the provider said it (HR-35): a suppression list is not any other drop
+  const dropCause =
+    reasonCode === 'DROPPED_BY_PROVIDER' ? latestConclusiveDelivery(intent.facts)?.dropCause : undefined;
+  const diagnosed = [reasonCode, dropCause].filter((code) => code !== undefined);
   return uniqueInOrder([...decided, ...stopped, ...diagnosed, ...unresolved, ...recovery]);
 };
 
@@ -118,6 +122,7 @@ interface CorrelationDraft {
   readonly attemptNumber: number;
   environment?: string;
   lastObservation?: {
+    dropCause?: string;
     failureClass?: string;
     readonly kind: string;
     readonly observedAt: DateTime.Utc;
@@ -267,10 +272,13 @@ const providerCorrelationOf = ({ facts, providerAttempts }: IntentHistoryRecord)
     }
     const last = lastObservationOf(observations);
     if (Option.isSome(last)) {
-      const { failureClass, kind, observedAt, recordedAt } = last.value;
+      const { dropCause, failureClass, kind, observedAt, recordedAt } = last.value;
       correlation.lastObservation = { kind, observedAt, recordedAt };
       if (failureClass !== undefined) {
         correlation.lastObservation.failureClass = failureClass;
+      }
+      if (dropCause !== undefined) {
+        correlation.lastObservation.dropCause = dropCause;
       }
     }
     if (isEffectUnresolved({ attempts: [attempt], conflicts: facts.conflicts.filter(ofAttempt), observations })) {

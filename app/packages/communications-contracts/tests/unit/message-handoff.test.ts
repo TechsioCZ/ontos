@@ -89,6 +89,32 @@ describe('the provider observation input (step 22 hands evidence to Communicatio
     }
   });
 
+  it("says when a drop after the send was the provider's own suppression list (HR-35, #1672), and only for a drop", () => {
+    const suppressed = {
+      basis: 'PROVIDER_EVENT',
+      dropCause: 'PROVIDER_SUPPRESSION_LIST',
+      failureClass: 'DROPPED_BY_PROVIDER',
+      kind: 'DELIVERY_FAILED',
+    };
+    const strict = Schema.decodeUnknownSync(ProviderObservationInputSchema, { onExcessProperty: 'error' });
+    expect(strict({ ...base, evidence: suppressed }).evidence).toEqual(suppressed);
+    // a drop of another kind keeps saying only that it is a drop
+    expect(
+      strict({
+        ...base,
+        evidence: { basis: 'PROVIDER_EVENT', failureClass: 'DROPPED_BY_PROVIDER', kind: 'DELIVERY_FAILED' },
+      }).evidence,
+    ).not.toHaveProperty('dropCause');
+    for (const evidence of [
+      { ...suppressed, failureClass: 'BOUNCED_PERMANENT' },
+      { ...suppressed, failureClass: 'BOUNCED_TRANSIENT' },
+      { ...suppressed, dropCause: 'RECIPIENT_UNSUBSCRIBED' },
+      { basis: 'PROVIDER_EVENT', dropCause: 'PROVIDER_SUPPRESSION_LIST', kind: 'DELIVERY_PROVEN' },
+    ]) {
+      expect(() => strict({ ...base, evidence })).toThrow();
+    }
+  });
+
   it('keeps a Tenant claim a claim and carries no provider payload', () => {
     const decoded = Schema.decodeUnknownSync(ProviderObservationInputSchema)({
       ...base,
