@@ -4,10 +4,10 @@
 // @ontos-outbox-worker-producer commerce.customer-context
 // @ontos-outbox-worker-topic commerce.customer-context.counterparty-invitation-communication-observation-requested.v1
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
-import { Clock, DateTime, Duration, Effect, Option, Predicate, Schema } from 'effect';
+import { Clock, DateTime, Duration, Effect, Option, Predicate, Ref, Schema } from 'effect';
 import { defineOutboxWorker, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { OutboxWorkerDeferred, OutboxWorkerLegalEntityScopeFanout } from '@app/core-runtime/outbox/worker';
-import type { OutboxWorkerLegalEntityScopeError } from '@app/core-runtime/outbox/worker';
+import type { OutboxWorkerLegalEntityScope, OutboxWorkerLegalEntityScopeError } from '@app/core-runtime/outbox/worker';
 import {
   OutboxPayloadSchema,
   outboxProducerModuleKey,
@@ -35,6 +35,8 @@ const OWNER = 'commerce.customer-context';
  * - the late phase asks every hour, so a later bounce, failure or stop still reaches the owner;
  * - the observation stops at the first final reading, and at the latest one hour after the invitation expired (the grace
  *   covers a change in the last late step); the last reading then stands.
+ * Every next ask is at least one prompt step ahead, even when that is a little past the stop: Core settles a deferral after
+ * the handler returned, and a wake time already past by then counts as a failure of the delivery.
  */
 export const INVITATION_OUTCOME_PROMPT_PHASE_MS = Duration.toMillis(Duration.minutes(15));
 export const INVITATION_OUTCOME_PROMPT_STEP_MS = OUTBOX_WORKER_GENERATED_DEFAULTS.retryPolicy.maxBackoffMs;
@@ -44,13 +46,15 @@ export const INVITATION_OUTCOME_GRACE_AFTER_EXPIRY_MS = INVITATION_OUTCOME_LATE_
 export class ObserveCounterpartyInvitationCommunicationOutcomeRejected extends Schema.TaggedError<ObserveCounterpartyInvitationCommunicationOutcomeRejected>()(
   'ObserveCounterpartyInvitationCommunicationOutcomeRejected',
   {
-    code: Schema.Literals(['OWNER_STORE_UNAVAILABLE', 'WORKER_CONTEXT_INVALID']),
+    code: Schema.Literals(['INVITATION_COMPANY_NOT_IN_SCOPE', 'OWNER_STORE_UNAVAILABLE', 'WORKER_CONTEXT_INVALID']),
     reason: Schema.String,
     retryable: Schema.Boolean,
   },
 ) {}
 
-const rejected = (code: 'OWNER_STORE_UNAVAILABLE' | 'WORKER_CONTEXT_INVALID', reason: string) =>
+type RejectionCode = ObserveCounterpartyInvitationCommunicationOutcomeRejected['code'];
+
+const rejected = (code: RejectionCode, reason: string) =>
   new ObserveCounterpartyInvitationCommunicationOutcomeRejected({
     code,
     reason,
@@ -88,11 +92,14 @@ const scheduleOf = ({ delivery }: OutboxPayload): Option.Option<ObservationSched
     })),
   );
 
-/** The next ask: one step of the current phase later, never past the hard stop. */
+/** The next ask: one step of the current phase later, at the hard stop at the latest, and never less than a prompt step on. */
 const nextInvitationOutcomeAskAt = (schedule: ObservationSchedule, nowMs: number): number =>
-  Math.min(
-    nowMs + (nowMs < schedule.promptUntilMs ? INVITATION_OUTCOME_PROMPT_STEP_MS : INVITATION_OUTCOME_LATE_STEP_MS),
-    schedule.endMs,
+  Math.max(
+    Math.min(
+      nowMs + (nowMs < schedule.promptUntilMs ? INVITATION_OUTCOME_PROMPT_STEP_MS : INVITATION_OUTCOME_LATE_STEP_MS),
+      schedule.endMs,
+    ),
+    nowMs + INVITATION_OUTCOME_PROMPT_STEP_MS,
   );
 
 const mapScopeFailure = (
@@ -105,7 +112,10 @@ const mapScopeFailure = (
       )
     : failure;
 
-/** Writes the observation on the proof row of the invitation's own company only; other companies hold nothing of it. */
+/**
+ * Writes the observation on the proof row of the invitation's own company only; other companies hold nothing of it. Core
+ * visits every company of the Tenant, so one that is never visited is not in the Tenant: that is refused, never an outage.
+ */
 const record = Effect.fn('ObserveCounterpartyInvitationCommunicationOutcomeWorker.record')(function* recordObservation(
   payload: OutboxPayload,
   context: OutboxWorkerHandlerContext,
@@ -113,32 +123,62 @@ const record = Effect.fn('ObserveCounterpartyInvitationCommunicationOutcomeWorke
 ) {
   const fanout = yield* OutboxWorkerLegalEntityScopeFanout;
   const { delivery } = payload;
-  return yield* fanout
+  const visited = yield* Ref.make(false);
+  const recordIn = (scope: OutboxWorkerLegalEntityScope) =>
+    recordInvitationCommunicationOutcome(scope.routineInvoker, {
+      invitationId: delivery.invitationRef.resourceId,
+      observation,
+      proofReference: delivery.proofReference,
+    }).pipe(
+      Effect.catchTag('ScopedRoutineInvocationError', (failure) =>
+        Effect.fail(
+          rejected('OWNER_STORE_UNAVAILABLE', `The invitation outcome could not be recorded (${failure.code})`),
+        ),
+      ),
+      Effect.flatMap((outcome) =>
+        outcome === 'RECORDED'
+          ? Effect.void
+          : Effect.logWarning('The invitation proof of an observed request is not held by its company'),
+      ),
+    );
+  yield* fanout
     .forEachScope(context, (scope) =>
       scope.legalEntityId === delivery.legalEntityId
-        ? recordInvitationCommunicationOutcome(scope.routineInvoker, {
-            invitationId: delivery.invitationRef.resourceId,
-            observation,
-            proofReference: delivery.proofReference,
-          }).pipe(
-            Effect.catchTag('ScopedRoutineInvocationError', (failure) =>
-              Effect.fail(
-                rejected(
-                  'OWNER_STORE_UNAVAILABLE',
-                  `The invitation outcome could not be recorded (${failure.code}); it is observed again`,
-                ),
-              ),
-            ),
-            Effect.flatMap((outcome) =>
-              outcome === 'RECORDED'
-                ? Effect.void
-                : Effect.logWarning('The invitation proof of an observed request is not held by its company'),
-            ),
-          )
+        ? Ref.set(visited, true).pipe(Effect.andThen(recordIn(scope)))
         : Effect.void,
     )
     .pipe(Effect.mapError(mapScopeFailure));
+  if (yield* Ref.get(visited)) {
+    return yield* Effect.void;
+  }
+  return yield* rejected(
+    'INVITATION_COMPANY_NOT_IN_SCOPE',
+    'No company scope Core opened for this Tenant is the company of the invitation',
+  );
 });
+
+/**
+ * A store or scope outage is transient: it is logged and the observation is asked again on its cadence, as a deferral Core
+ * never charges to the retry budget, so outages spread over an invitation's life cannot end the observation early. Only a
+ * context Core cannot verify, or an invitation company outside the Tenant, is a rejection.
+ */
+const recordOrDefer = (
+  payload: OutboxPayload,
+  context: OutboxWorkerHandlerContext,
+  observation: InvitationCommunicationObservation,
+) =>
+  record(payload, context, observation).pipe(
+    Effect.as(true),
+    Effect.catchIf(
+      (failure) => failure.code === 'OWNER_STORE_UNAVAILABLE',
+      (failure) =>
+        Effect.logWarning('The invitation outcome could not be recorded; it is observed again').pipe(
+          Effect.annotateLogs({ code: failure.code, reason: failure.reason }),
+          about(payload, observation),
+          Effect.as(false),
+        ),
+    ),
+  );
 
 const reportFinal = (payload: OutboxPayload, observation: InvitationCommunicationObservation) =>
   (observation.outcome === 'SENT'
@@ -151,8 +191,8 @@ const reportFinal = (payload: OutboxPayload, observation: InvitationCommunicatio
  * INV-COM-12, HR-12). Pull, in the owner's own genuine delivery: Communications publishes the outcome feed to the source
  * workflow that made the request, and only to it. Each answer is recorded, so a later change (a bounce after acceptance, a
  * failure, a stop) replaces the earlier reading; a final reading ends the delivery, any other is asked again on the cadence
- * above until the hard stop, then the last reading stands. An unavailable Communications records nothing and is asked again
- * on the same cadence. Nothing of the invitation changes: no rollback, no new proof, no resend.
+ * above until the hard stop, then the last reading stands. An unavailable Communications or owner store records nothing
+ * and is asked again on the same cadence. Nothing of the invitation changes: no rollback, no new proof, no resend.
  */
 export const handleObserveCounterpartyInvitationCommunicationOutcome = Effect.fn(
   'ObserveCounterpartyInvitationCommunicationOutcomeWorker.handle',
@@ -172,8 +212,8 @@ export const handleObserveCounterpartyInvitationCommunicationOutcome = Effect.fn
   const answer = yield* gateway.ask(question.value, payload.delivery.legalEntityId, context).pipe(Effect.option);
   if (Option.isSome(answer)) {
     const observation = invitationCommunicationObservationOf(answer.value);
-    yield* record(payload, context, observation);
-    if (observation.final) {
+    // a final reading ends the delivery only once it is recorded; an unrecorded one is asked again
+    if ((yield* recordOrDefer(payload, context, observation)) && observation.final) {
       return yield* reportFinal(payload, observation);
     }
   }

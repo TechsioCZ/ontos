@@ -196,10 +196,14 @@ records each reading on the proof row (`communication_outcome`: `SENT` = provide
 | `INVITATION_OUTCOME_GRACE_AFTER_EXPIRY_MS` | 1 hour after the invitation expiry         | the hard stop: one more late step covers a change in the last hour |
 
 A final reading ends the delivery: `FAILED`, `NOT_SENT`, or `SENT` with every message `DELIVERED`. A provider acceptance
-is not final, because the message can still bounce. Any other reading, or an unavailable Communications, is asked again
-one step later, never past the hard stop; at the hard stop the last reading stands. Deferrals do not spend the retry
-budget, so one observation asks about 15 times in the prompt phase and then once per hour of the invitation's
-remaining life plus one. The record changes nothing of the invitation: no rollback, no new proof, no resend. Tests:
+is not final, because the message can still bounce; a bounce or drop after acceptance is `FAILED` with no reason, and is
+final because the invitation type has no recovery rule. Any other reading, an unavailable Communications, and an owner
+store or company scope that cannot be reached are asked again one step later, at the hard stop at the latest; a final
+reading ends the delivery only once it is recorded. Every next ask is at least one prompt step ahead, because Core counts
+a wake time already past at settlement as a failure. At the hard stop the last reading stands. Deferrals do not spend the
+retry budget, so outages spread over the invitation's life never end the observation early; one observation asks about
+15 times in the prompt phase and then once per hour of the invitation's remaining life plus one. A company Core never
+visits for the Tenant, or a context Core cannot verify, is refused instead. The record changes nothing of the invitation: no rollback, no new proof, no resend. Tests:
 `tests/unit/counterparty-invitation-communication-outcome.test.ts` (the late bounce, the stop) and
 `scripts/integration/communications-owner-admission.test.mts` (the Shell admission).
 

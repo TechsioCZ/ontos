@@ -6,7 +6,11 @@ import type {
   OutboxWorkerLegalEntityScope,
   OutboxWorkerLegalEntityScopeFanoutService,
 } from '@app/core-runtime';
-import { OutboxWorkerLegalEntityScopeFanout } from '@app/core-runtime';
+import {
+  OutboxWorkerLegalEntityScopeError,
+  OutboxWorkerLegalEntityScopeFanout,
+  ScopedRoutineInvocationError,
+} from '@app/core-runtime';
 import { OutboxWorkerDeferred } from '@app/core-runtime/outbox/worker';
 import { Effect, Option, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
@@ -18,6 +22,7 @@ import {
   invitationCommunicationOutcomeQuestion,
 } from '../../src/invitation-communications/communication-outcome.ts';
 import { counterpartyInvitationCommunicationRequest } from '../../src/invitation-communications/communication-request.ts';
+import { OUTBOX_WORKER_GENERATED_DEFAULTS } from '../../src/portal-auth/communications/outbox-worker-defaults.ts';
 import { InvitationCommunicationOutcomeGateway } from '../../src/workers/invitation-communication-outcome-gateway.ts';
 import { InvitationCommunicationOutcomeUnavailable } from '../../src/workers/invitation-communication-outcome-unavailable.ts';
 import {
@@ -47,6 +52,7 @@ const ISSUED_AT = '2026-11-22T10:00:00.000Z';
 const EXPIRES_AT = '2026-11-29T10:00:00.000Z';
 const ISSUED_MS = Date.parse(ISSUED_AT);
 const PROMPT_END_MS = ISSUED_MS + INVITATION_OUTCOME_PROMPT_PHASE_MS;
+const DAY_MS = 24 * 60 * 60_000;
 const STOP_MS = Date.parse(EXPIRES_AT) + INVITATION_OUTCOME_GRACE_AFTER_EXPIRY_MS;
 const OUTCOME_WORKER = 'commerce.customer-context.observe-counterparty-invitation-communication-outcome';
 const OBSERVATION_TOPIC = 'commerce.customer-context.counterparty-invitation-communication-observation-requested.v1';
@@ -119,14 +125,42 @@ interface Recorded {
   readonly values: readonly unknown[];
 }
 
-/** One scope per company the worker is entitled to; a routine call is recorded with the company it ran in. */
+/** What the owner's store does on one visit: answer, fail inside the routine, or fail to open a company scope at all. */
+const StoreOutageSchema = Schema.Literals(['NONE', 'ROUTINE', 'SCOPE_INVALID', 'SCOPE_UNAVAILABLE']);
+type StoreOutage = typeof StoreOutageSchema.Type;
+
+const routineUnavailable = () =>
+  new ScopedRoutineInvocationError({
+    code: 'scoped_routine_invocation_failed',
+    constraint: Option.none(),
+    ownerModuleKey: 'commerce.customer-context',
+    postgresCode: Option.none(),
+    reason: 'FICTIONAL unavailable routine',
+    routineKey: 'record_invitation_communication_outcome',
+  });
+
+const scopeFailure = (code: 'outbox_worker_scope_context_invalid' | 'outbox_worker_scope_unavailable') =>
+  new OutboxWorkerLegalEntityScopeError({
+    code,
+    reason: 'FICTIONAL scope failure',
+    retryable: code === 'outbox_worker_scope_unavailable',
+  });
+
+/**
+ * One scope per company the worker is entitled to; a routine call is recorded with the company it ran in. `outage` is asked
+ * once per visit, so a test can script the store failing on some visits and answering on others.
+ */
 const fanoutDouble = (
   legalEntityIds: readonly string[] = [LEGAL_ENTITY],
   routineRow: 'NOT_FOUND' | 'RECORDED' = 'RECORDED',
+  outage: () => StoreOutage = () => 'NONE',
 ) => {
   const recorded: Recorded[] = [];
-  const invokerFor = (legalEntityId: string): OutboxWorkerLegalEntityScope['routineInvoker'] => ({
+  const invokerFor = (legalEntityId: string, failing: boolean): OutboxWorkerLegalEntityScope['routineInvoker'] => ({
     invoke: (routine, values) => {
+      if (failing) {
+        return Effect.fail(routineUnavailable());
+      }
       recorded.push({ legalEntityId, values });
       return Schema.decodeUnknownEffect(routine.resultSchema)({ operation_outcome: routineRow }).pipe(
         Effect.map((row) => [row]),
@@ -135,8 +169,15 @@ const fanoutDouble = (
     },
   });
   const service: OutboxWorkerLegalEntityScopeFanoutService = {
-    forEachScope: (workerContext, observe) =>
-      Effect.forEach(
+    forEachScope: (workerContext, observe) => {
+      const visit = outage();
+      if (visit === 'SCOPE_INVALID') {
+        return Effect.fail(scopeFailure('outbox_worker_scope_context_invalid'));
+      }
+      if (visit === 'SCOPE_UNAVAILABLE') {
+        return Effect.fail(scopeFailure('outbox_worker_scope_unavailable'));
+      }
+      return Effect.forEach(
         legalEntityIds,
         (legalEntityId) =>
           observe({
@@ -144,11 +185,12 @@ const fanoutDouble = (
               publish: () => Effect.die(new Error('The outcome observer publishes no completion event')),
             },
             legalEntityId,
-            routineInvoker: invokerFor(legalEntityId),
+            routineInvoker: invokerFor(legalEntityId, visit === 'ROUTINE'),
             tenantId: workerContext.tenantId,
           }),
         { concurrency: 1, discard: true },
-      ),
+      );
+    },
   };
   return { recorded, service };
 };
@@ -397,16 +439,112 @@ describe('the invitation outcome observer', () => {
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
-  it.effect('ends a short-lived invitation one grace after its expiry', () =>
+  it.effect('ends a short-lived invitation one grace after its expiry, never waking at a time already past', () =>
     Effect.gen(function* expiry() {
       const expiresMs = ISSUED_MS + 5 * 60_000;
-      const expiresAt = new Date(expiresMs).toISOString();
-      yield* TestClock.setTime(expiresMs + INVITATION_OUTCOME_GRACE_AFTER_EXPIRY_MS - 30_000);
-      const failure = yield* observe(gatewayDouble(), fanoutDouble(), outcomeDelivery(), {
-        ...reference,
-        expiresAt,
-      }).pipe(Effect.flip);
-      expect(deferredWakeOf(failure)).toBe(expiresMs + INVITATION_OUTCOME_GRACE_AFTER_EXPIRY_MS);
+      const shortLived = { ...reference, expiresAt: new Date(expiresMs).toISOString() };
+      const stopMs = expiresMs + INVITATION_OUTCOME_GRACE_AFTER_EXPIRY_MS;
+      // Core settles a deferral after the handler returns, and a wake already past by then is a charged failure: so the
+      // last ask before the stop is at least one prompt step ahead, even when that is a little past the stop
+      for (const before of [30_000, 1]) {
+        yield* TestClock.setTime(stopMs - before);
+        const failure = yield* observe(gatewayDouble(), fanoutDouble(), outcomeDelivery(), shortLived).pipe(
+          Effect.flip,
+        );
+        expect(deferredWakeOf(failure)).toBe(stopMs - before + INVITATION_OUTCOME_PROMPT_STEP_MS);
+      }
+      // the wake past the stop asks once more, records it and ends
+      yield* TestClock.setTime(stopMs - 1 + INVITATION_OUTCOME_PROMPT_STEP_MS);
+      const fanout = fanoutDouble();
+      yield* observe(gatewayDouble(), fanout, outcomeDelivery(), shortLived);
+      expect(fanout.recorded).toHaveLength(1);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect(
+    'keeps observing through more transient store and scope failures than the retry budget, until the final reading',
+    () =>
+      Effect.gen(function* spreadOutages() {
+        let feed = feedOf('NO_FAILURE', [{ status: 'PROVIDER_ACCEPTED' }]);
+        const gateway = gatewayDouble(() => Effect.succeed(Option.some(feed)));
+        // the routine fails, then the company scope cannot be opened, again and again over the invitation's week
+        const outages: StoreOutage[] = [
+          'ROUTINE',
+          'SCOPE_UNAVAILABLE',
+          'ROUTINE',
+          'SCOPE_UNAVAILABLE',
+          'ROUTINE',
+          'ROUTINE',
+        ];
+        let visit = 0;
+        const fanout = fanoutDouble([OTHER_LEGAL_ENTITY, LEGAL_ENTITY], 'RECORDED', () => outages[visit] ?? 'NONE');
+        const asks = [
+          ISSUED_MS + 60_000,
+          ...outages.slice(1).map((_outage, index) => ISSUED_MS + (index + 1) * DAY_MS),
+        ];
+        for (const now of asks) {
+          yield* TestClock.setTime(now);
+          const failure = yield* observe(gateway, fanout).pipe(Effect.flip);
+          // each is a deferral on the cadence, which Core never charges to the retry budget, never a rejection
+          const step =
+            now < ISSUED_MS + INVITATION_OUTCOME_PROMPT_PHASE_MS
+              ? INVITATION_OUTCOME_PROMPT_STEP_MS
+              : INVITATION_OUTCOME_LATE_STEP_MS;
+          expect(deferredWakeOf(failure)).toBe(now + step);
+          visit += 1;
+        }
+        expect(fanout.recorded).toStrictEqual([]);
+
+        // a final reading whose record fails is asked again, never taken as the end
+        feed = feedOf('FAILED', [{ status: 'FAILED' }]);
+        const lastOutage = ISSUED_MS + 6 * DAY_MS;
+        outages.push('ROUTINE');
+        yield* TestClock.setTime(lastOutage);
+        expect(deferredWakeOf(yield* observe(gateway, fanout).pipe(Effect.flip))).toBe(
+          lastOutage + INVITATION_OUTCOME_LATE_STEP_MS,
+        );
+        visit += 1;
+
+        // the store answers again: the bounce is recorded in the invitation's company and the observation ends
+        yield* TestClock.setTime(lastOutage + INVITATION_OUTCOME_LATE_STEP_MS);
+        yield* observe(gateway, fanout);
+        expect(fanout.recorded).toStrictEqual([
+          { legalEntityId: LEGAL_ENTITY, values: [INVITATION, PROOF, 'FAILED', 'FAILED'] },
+        ]);
+        expect(visit).toBeGreaterThan(OUTBOX_WORKER_GENERATED_DEFAULTS.retryPolicy.maxAttempts);
+      }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect('ends at the hard stop even while the store is failing, keeping the last reading', () =>
+    Effect.gen(function* stopsInOutage() {
+      yield* TestClock.setTime(STOP_MS);
+      for (const outage of ['ROUTINE', 'SCOPE_UNAVAILABLE'] as const) {
+        const fanout = fanoutDouble([LEGAL_ENTITY], 'RECORDED', () => outage);
+        yield* observe(
+          gatewayDouble(() => Effect.succeed(Option.some(feedOf('NO_FAILURE', [{ status: 'PROVIDER_ACCEPTED' }])))),
+          fanout,
+        );
+        expect(fanout.recorded).toStrictEqual([]);
+      }
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect('refuses a Core scope it cannot verify, and an invitation company it never visits', () =>
+    Effect.gen(function* refusesScope() {
+      yield* TestClock.setTime(ISSUED_MS + 60_000);
+      const answer = gatewayDouble(() =>
+        Effect.succeed(Option.some(feedOf('NO_FAILURE', [{ status: 'PROVIDER_ACCEPTED' }]))),
+      );
+      const invalid = yield* observe(
+        answer,
+        fanoutDouble([LEGAL_ENTITY], 'RECORDED', () => 'SCOPE_INVALID'),
+      ).pipe(Effect.flip);
+      expect(invalid).toMatchObject({ code: 'WORKER_CONTEXT_INVALID', retryable: false });
+      // Core visited every company of the Tenant, and none is the invitation's: nothing is recorded, and it is no outage
+      const elsewhere = fanoutDouble([OTHER_LEGAL_ENTITY]);
+      const unvisited = yield* observe(answer, elsewhere).pipe(Effect.flip);
+      expect(unvisited).toMatchObject({ code: 'INVITATION_COMPANY_NOT_IN_SCOPE', retryable: false });
+      expect(elsewhere.recorded).toStrictEqual([]);
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
