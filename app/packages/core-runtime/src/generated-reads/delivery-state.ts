@@ -29,7 +29,7 @@ import type { OutboxDeliveryState } from '../sdk/core-operations.ts';
  * exactly that reason.
  *
  * Tenant-wide by design: a delivery belongs to the Tenant, not to a company. The caller names only subjects it already
- * holds in its own scope, or reads the backlog of its own subject type.
+ * holds in its own scope, or reads the backlog of its own subject type (unbounded by any index: see `services.page`).
  *
  * It is NOT a capability (#1660, #1672): the entrypoint is `authenticated_principal`, so it carries no access declaration,
  * asks no engine and needs no Role to adopt anything. A module only ever reads its OWN deliveries through it, which are
@@ -119,7 +119,16 @@ const enqueuedAtMillis = sql<Date>`date_trunc('milliseconds', ${outboxMessages.c
 );
 
 const services = (transaction: ScopedTransactionExecutor, tenantId: string) => ({
-  /** One page of the caller's deliveries, oldest message first, with one more row than `limit` when more exist. */
+  /**
+   * One page of the caller's deliveries, oldest message first, with one more row than `limit` when more exist.
+   *
+   * Cost (#1660, #1672): with `subjectResourceIds` (at most `OUTBOX_DELIVERY_STATE_MAX_SUBJECTS`) the events are found through
+   * `core_domain_events_subject_idx` (tenant, module, type, id), and the deliveries through their message, so a page reads
+   * only the named subjects' rows. Without ids it is the backlog form: it walks every event of the subject type in the Tenant
+   * and sorts them on the truncated message time, which no index serves, so its cost grows with the Tenant's history of that
+   * type. No caller uses that form on a request path: Communications names the subjects of the page it shows. A caller that
+   * would need it there needs a supporting index first, added through the governed Core migration path.
+   */
   page: (consumerModuleKey: string, input: DeliveryStateRequest, limit: number) =>
     transaction
       .select({
