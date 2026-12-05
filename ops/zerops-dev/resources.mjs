@@ -2,8 +2,8 @@
 // Measured DEV policy, not STABLE provisioning defaults. 2026-12-05 observations:
 // storefront: 943 unique runtime samples, RSS 122–139 MiB, observed CPU below 0.05 core.
 // app: multi-process RSS samples are not a container peak; retain its 4 GiB floor and
-// 8 GiB ceiling. Two idle shared cores, four startup cores and eight burst cores avoid
-// repeating the historical single-core startup contention. Datastore memory is untouched.
+// 8 GiB ceiling. Two shared cores match this LIGHT project's effective startup setting;
+// eight burst cores retain load headroom. Datastore memory is untouched.
 import { parseArgs } from 'node:util';
 import { loadStableConfig } from '../zerops-stable/config.mjs';
 import { assertProjectServices, zeropsClientFromEnv, ZEROPS_PUBLIC_API_URL } from '../zerops-stable/maintenance.mjs';
@@ -13,7 +13,7 @@ const fixed = (value) => Object.freeze(value);
 export const DEV_SCALING = fixed({
   app: fixed({
     verticalAutoscaling: {
-      cpuMode: 'SHARED', startCpuCoreCount: 4, swapEnabled: true,
+      cpuMode: 'SHARED', startCpuCoreCount: 2, swapEnabled: true,
       minResource: { cpuCoreCount: 2, memoryGBytes: 4, diskGBytes: 10 },
       maxResource: { cpuCoreCount: 8, memoryGBytes: 8, diskGBytes: 20 },
       minFreeResource: { cpuCoreCount: 0.1, cpuCorePercent: 0, memoryGBytes: 0.5, memoryPercent: 0 },
@@ -21,10 +21,11 @@ export const DEV_SCALING = fixed({
   }),
   storefront: fixed({
     verticalAutoscaling: {
-      cpuMode: 'SHARED', startCpuCoreCount: 1, swapEnabled: true,
+      cpuMode: 'SHARED', startCpuCoreCount: 2, swapEnabled: true,
       minResource: { cpuCoreCount: 1, memoryGBytes: 0.25, diskGBytes: 1 },
       maxResource: { cpuCoreCount: 2, memoryGBytes: 1, diskGBytes: 2 },
-      minFreeResource: { cpuCoreCount: 0.1, cpuCorePercent: 0, memoryGBytes: 0.0625, memoryPercent: 0 },
+      // Custom values accept at most three decimals, unlike the provider's 0.0625 default.
+      minFreeResource: { cpuCoreCount: 0.1, cpuCorePercent: 0, memoryGBytes: 0.064, memoryPercent: 0 },
     }, horizontalAutoscaling: { minContainerCount: 1, maxContainerCount: 1 },
   }),
   // SpiceDB already has one fixed-size Docker VM; it does not use runtime autoscaling.
@@ -42,14 +43,25 @@ export const createResourceApi = ({ token, fetchImpl = fetch }) => {
       method, headers: { authorization: `Bearer ${token}`, accept: 'application/json', ...(body ? { 'content-type': 'application/json' } : {}) },
       ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(30_000),
     });
-    if (!response.ok) throw new Error(`DEV resource API failed: HTTP ${response.status}`);
-    return response.json();
+    const answer = await response.json();
+    if (!response.ok) {
+      const code = typeof answer?.error?.code === 'string' ? answer.error.code : 'unknown';
+      const fields = Array.isArray(answer?.error?.meta) ? answer.error.meta.flatMap((item) =>
+        Object.keys(item.metadata ?? {}).filter((key) => /^[\w.]+$/u.test(key))) : [];
+      throw new Error(`DEV resource API failed: HTTP ${response.status} ${code}${fields.length > 0 ? ` (${fields.join(', ')})` : ''}`);
+    }
+    return answer;
   };
   return {
     read: (id) => request('GET', `/service-stack/${encodeURIComponent(id)}`),
-    configure: (id, settings) => request('PUT', `/service-stack/${encodeURIComponent(id)}/autoscaling`, {
-      autoscalingProfileId: null, autoscalingProfileOverrides: null, customAutoscaling: settings,
-    }),
+    configure: async (id, settings) => {
+      const answer = await request('PUT', `/service-stack/${encodeURIComponent(id)}/autoscaling`, {
+        autoscalingProfileId: null, autoscalingProfileOverrides: null, customAutoscaling: settings,
+      });
+      // ConfigureAutoscaling returns ResponseProcessNil, unlike the direct process from start/stop.
+      if (answer === null || typeof answer !== 'object' || Array.isArray(answer)) throw new Error('DEV sizing returned an invalid ResponseProcessNil');
+      return answer.process ?? null;
+    },
     process: (id) => request('GET', `/process/${encodeURIComponent(id)}`),
   };
 };
@@ -63,7 +75,7 @@ export const sizeDev = async ({ config: value, apply = false, client, api, pause
     const id = config.services[name], service = await api.read(id);
     if (service.id !== id || service.projectId !== DEV_PROJECT_ID || service.name !== name) throw new Error(`DEV ${name} resource identity mismatch`);
     if (service.status !== 'ACTIVE') throw new Error(`DEV ${name} must be ACTIVE before sizing`);
-    plan.push({ name, id, desired, changed: !matches(service.currentAutoscaling, desired) });
+    plan.push({ name, id, desired, changed: !matches(service.currentAutoscaling, desired) || !matches(service.customAutoscaling, desired) });
   }
   if (apply) for (const step of plan) {
     if (step.changed) {
@@ -80,7 +92,7 @@ export const sizeDev = async ({ config: value, apply = false, client, api, pause
     }
     const after = await api.read(step.id);
     if (after.id !== step.id || after.projectId !== DEV_PROJECT_ID || after.name !== step.name ||
-        after.status !== 'ACTIVE' || !matches(after.currentAutoscaling, step.desired)) throw new Error(`DEV ${step.name} resource readback does not match the policy`);
+        after.status !== 'ACTIVE' || !matches(after.currentAutoscaling, step.desired) || !matches(after.customAutoscaling, step.desired)) throw new Error(`DEV ${step.name} resource readback does not match the policy`);
   }
   return { projectId: DEV_PROJECT_ID, applied: apply, services: plan.map(({ name, changed, desired }) => ({ name, changed, desired })) };
 };
