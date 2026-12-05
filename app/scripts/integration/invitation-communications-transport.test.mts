@@ -477,6 +477,16 @@ describe('The real invitation owner and Communications, composed to the provider
             expect(content).toContain(proof);
             // PO 1B: the company name only, never what the invitee was intended to be allowed to do
             expect(content).not.toContain(INVITATION_OWNER_FICTIONS.intendedPermission);
+            // #1405 AC-02: nor which Counterparty, invitation, company or Tenant it is; the claim page shows those only
+            // after the recipient is verified
+            for (const detail of [
+              invitation.delivery.counterpartyRef.resourceId,
+              invitation.delivery.invitationRef.resourceId,
+              invitation.delivery.legalEntityId,
+              invitation.delivery.invitationRef.tenantId,
+            ]) {
+              expect(content).not.toContain(detail);
+            }
           }
 
           // a redelivery, a rebuilt adapter and the same delivery message again add no release and no request
