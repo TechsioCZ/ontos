@@ -164,14 +164,19 @@ error text. Each item then carries `coreDeliveries` (the relay is `HANDOFF_RELAY
 (table above), and the detail timeline ends with one `CORE_DELIVERY_STATE` fact per delivery that is not
 completed.
 
-A delivery is stuck when it is dead or released, or still waiting, deferred or running longer than the
-handoff workers' own redelivery policy allows from the moment its message entered the Outbox
-(`maxAttempts × (maxBackoffMs + leaseDurationMs)`, 7.5 minutes with the generated defaults). A stalled one adds
+A delivery is stuck when it is dead or released, or when it has not moved when Core said it would, judged
+per state from what Core publishes: a waiting delivery whose `nextAttemptAt` passed more than a minute ago, or
+a running one whose attempt began (`stateSince`) more than its lease and a minute ago (30 s + 60 s with the
+generated defaults: the minute is the workers' longest backoff). A deferred delivery whose `nextAttemptAt` is
+still ahead is never stuck, and the time its message entered the Outbox counts for nothing, so a delivery an
+operator just redrove waits again with a fresh budget and is not stuck. A stalled one adds
 `CORE_DELIVERY_STALLED` and the step `INSPECT_CORE_DELIVERY`. A message still in progress whose delivery is
-stuck has `attention: NEEDS_REEVALUATION` in the history, so the backlog filter lists it: a filtered list
-first asks Core for this module's stuck deliveries (dead and released ones, and unfinished ones oldest first
-until the first one still inside the policy) and filters on the same value its items show. A filtered list
-that Core cannot answer that for is unavailable (503), never a backlog that hides a stuck message. The
+stuck has `attention: NEEDS_REEVALUATION` in the history, so the backlog filter lists it. Only a filter on
+`IN_PROGRESS` or `NEEDS_REEVALUATION` depends on that: such a list reads each scanned page in its own
+transaction, asks Core about that page's messages in progress by their ids (at most 50 per call), and only then
+filters on the same value its items show; every other filter calls Core only to decorate the page it returns.
+A page Core cannot answer for makes such a list unavailable (503), never a backlog that hides a stuck message;
+how many dead or released deliveries the Tenant holds elsewhere does not matter. The
 source outcome feed reads no Core state and keeps its own attention. When Core does not answer an
 unfiltered list or a detail, the history comes without `coreDeliveries` and still says
 `INSPECT_CORE_DELIVERY`. A redrive itself stays the Core dead-delivery command
