@@ -12,11 +12,15 @@ import { DeliveryAttemptIdSchema, MessageIntentIdSchema } from './communication-
  * - ACCEPTED: the provider took the API submission. It is NEVER delivery: the history says PROVIDER_ACCEPTED and nothing more;
  * - REJECTED: the provider explicitly refused it, so nothing was accepted (a proven non-acceptance);
  * - UNAVAILABLE: with `configuration` no request was made at all (nothing was submitted); with `provider_unavailable` the
- *   provider could not be used, which does NOT prove it did not accept the message (the effect is unknown);
+ *   provider could not be used, which does NOT prove it did not accept the message (the effect is unknown). `providerStatus`
+ *   is the provider's HTTP status when it answered one, kept as safe evidence and never as a proof either way. A
+ *   `configuration` answer that carries one contradicts itself and is recorded as an unreadable answer;
  * - INDETERMINATE: a timeout, a transport failure or an unreadable answer; the message may have been accepted, so the effect
  *   is unknown, nothing is ever resent blindly and only a reconciliation (a `ProviderObservationInput` proving acceptance or
  *   non-acceptance) ends the doubt;
- * - NOT_ATTEMPTED: no adapter exists in the deployment; nothing was submitted;
+ * - NOT_ATTEMPTED: nothing was submitted. `NO_ADAPTER_CONFIGURED`: no adapter exists in the deployment.
+ *   `CALL_NOT_AUTHORIZED`: the call boundary refused the call before any request was possible. It is a fact of that boundary
+ *   only, never of a message stopped during its preparation;
  * - MESSAGE_INVALID: our own message was malformed and the provider was NEVER asked. The adapter must state that proof
  *   (`proof: 'PROVIDER_NOT_ASKED'`); Communications never infers it from a provider answer or a worker guess, so a failure
  *   that was not proven this way stays INDETERMINATE.
@@ -52,7 +56,7 @@ export const HandoffIndeterminateSchema = Schema.Struct({
 });
 export const HandoffNotAttemptedSchema = Schema.Struct({
   kind: Schema.Literal('NOT_ATTEMPTED'),
-  reason: Schema.Literal('NO_ADAPTER_CONFIGURED'),
+  reason: Schema.Literals(['CALL_NOT_AUTHORIZED', 'NO_ADAPTER_CONFIGURED']),
 });
 export const HandoffRejectedSchema = Schema.Struct({
   kind: Schema.Literal('REJECTED'),
@@ -60,6 +64,7 @@ export const HandoffRejectedSchema = Schema.Struct({
 });
 export const HandoffUnavailableSchema = Schema.Struct({
   kind: Schema.Literal('UNAVAILABLE'),
+  providerStatus: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ maximum: 599, minimum: 100 }))),
   reason: Schema.Literals(['configuration', 'provider_unavailable']),
 });
 /** The only way a malformed message becomes a certain failure: the adapter proves it never asked the provider. */
@@ -108,6 +113,15 @@ export const FailureClassSchema = Schema.Literals(['BOUNCED_PERMANENT', 'BOUNCED
 export type FailureClass = typeof FailureClassSchema.Type;
 
 /**
+ * Why the provider dropped a message after it accepted it, when its event says (HR-35, #1672). Only a drop
+ * (`DROPPED_BY_PROVIDER`) has one, and only when the provider names it; absent, the drop is any other kind.
+ * - PROVIDER_SUPPRESSION_LIST: the provider's own suppression list held the address, so nothing reached the recipient's
+ *   server. It is a fact of the provider's account, not of the address elsewhere.
+ */
+export const ProviderDropCauseSchema = Schema.Literals(['PROVIDER_SUPPRESSION_LIST']);
+export type ProviderDropCause = typeof ProviderDropCauseSchema.Type;
+
+/**
  * The minimal evidence of an observation: what it proves and how it is known (a provider event or a reconciliation),
  * never the provider payload. The basis is part of the type: a delivery claim or a failure after acceptance can only rest on
  * a provider event, and a proven non-acceptance only on a reconciliation.
@@ -121,9 +135,17 @@ export const ObservationEvidenceSchema = Schema.Union([
   Schema.Struct({ basis: Schema.Literal('PROVIDER_EVENT'), kind: Schema.Literal('DELIVERY_PROVEN') }),
   Schema.Struct({
     basis: Schema.Literal('PROVIDER_EVENT'),
+    /** Added under the same contract: a reader that does not know it still reads the drop it is. */
+    dropCause: Schema.optionalKey(ProviderDropCauseSchema),
     failureClass: FailureClassSchema,
     kind: Schema.Literal('DELIVERY_FAILED'),
-  }),
+  }).check(
+    Schema.makeFilter(({ dropCause, failureClass }) =>
+      dropCause === undefined || failureClass === 'DROPPED_BY_PROVIDER'
+        ? undefined
+        : 'only a drop by the provider names a drop cause',
+    ),
+  ),
 ]);
 
 /**

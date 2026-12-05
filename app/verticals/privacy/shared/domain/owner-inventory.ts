@@ -1,5 +1,6 @@
 import { PrivacyIsoTimestampSchema } from './privacy-subject.ts';
 import { Schema } from 'effect';
+import { LegalEntityRefSchema } from '@app/core-runtime/resources/legal-entity';
 
 import type { PrivacyOwnerResourceRef } from './privacy-owner-resource-ref.ts';
 
@@ -70,12 +71,33 @@ const OwnerContributionSummarySchema = Schema.Struct({
   right: Text,
   unresolvedCategories: Schema.Array(Text),
 });
+const OwnerExternalDisclosureSchema = Schema.Struct({
+  attemptRef: Text,
+  certainty: Schema.Literals(['ACCEPTED', 'POSSIBLE', 'TRANSMITTED_NOT_ACCEPTED']),
+  configurationRef: Schema.optionalKey(Text),
+  dataCategoryRefs: Schema.optionalKey(Schema.Array(Text)),
+  dataKinds: Schema.Array(
+    Schema.Literals(['DOCUMENT_LINK', 'MESSAGE_CONTENT', 'PROVIDER_CORRELATION', 'RECIPIENT_ENDPOINT']),
+  ),
+  documentPinRefs: Schema.optionalKey(Schema.Array(Text)),
+  intendedUse: Schema.optionalKey(Schema.Struct({ ref: Text, version: Text })),
+  intentRef: Text,
+  legalEntityId: Schema.optionalKey(Schema.toEncoded(LegalEntityRefSchema.fields.resourceId)),
+  preparedAt: Timestamp,
+  providerRef: Schema.optionalKey(Text),
+});
+/** `holderRef` is a technical reference to a transport account, never a legal role holder (#1670). */
 const OwnerExternalCopySchema = Schema.Struct({
+  accountRef: Schema.optionalKey(Text),
+  disclosures: Schema.optionalKey(Schema.Array(OwnerExternalDisclosureSchema)),
+  environment: Schema.optionalKey(Text),
   firstObservedAt: Timestamp,
   holderRef: Text,
   lastObservedAt: Timestamp,
+  processingRelationshipRef: Schema.optionalKey(Text),
   providerSideDispositionEvidence: Schema.Literal('NOT_HELD_BY_COMMUNICATIONS'),
   relationship: Schema.Literals(['CURRENT_TRANSPORT', 'HISTORICAL_TRANSPORT', 'PRIOR_PROVIDER']),
+  unresolvedHolder: Schema.optionalKey(Schema.Boolean),
 });
 const OwnerAnswerDetailFields = {
   configuration: Schema.optionalKey(Schema.Array(OwnerConfigurationSchema)),

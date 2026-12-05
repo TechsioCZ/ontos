@@ -2,6 +2,7 @@ import { Effect, Option, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { approvedMessageTypes } from '../../src/domain/catalog/approved-registry.ts';
+import { templateContractOf } from '../../src/domain/catalog/template-contract.ts';
 import { approvedTypesDecisionLayer, CommunicationDecisionService } from '../../src/domain/catalog/decision-service.ts';
 import {
   recoveryPolicyOf,
@@ -60,24 +61,71 @@ const decideAll = (registry: Parameters<typeof decideOrThrow>[0], purposes: read
   purposes.map((purpose) => decideOrThrow(registry, fixtureRequest({ purpose }), fixtureContext([original])));
 
 describe('#1394 Rule: the catalog approves types explicitly', () => {
-  it('ships exactly the three Portal Auth types (#1406), and the approved list is a valid registry (module-load assertion for CI)', () => {
+  it('ships exactly the three Portal Auth types (#1406) and the invitation (#1405), and the approved list is a valid registry (module-load assertion for CI)', () => {
     expect(approvedMessageTypes.map(({ purpose }) => purpose)).toEqual([
       'commerce.customer-context.portal-auth.verify-email',
       'commerce.customer-context.portal-auth.reset-password',
       'commerce.customer-context.portal-auth.otp',
+      'commerce.customer-context.counterparty-access-invitation',
     ]);
     // Fails CI when a later owner activation adds an invalid type to the approved list.
     expect(Result.isSuccess(buildMessageTypeRegistry(approvedMessageTypes))).toBe(true);
   });
 
+  it('AC-01/10 (#1405): the invitation is required, never retried or resent, carries no document and may only hold the company name and the link', () => {
+    const type = approvedMessageTypes.find(
+      ({ typeId }) => typeId === 'commerce.customer-context.counterparty-access-invitation',
+    );
+    if (type === undefined) {
+      throw new Error('the invitation type is not approved');
+    }
+    expect(type.requiredness).toBe('REQUIRED');
+    expect(recoveryPolicyOf(type)).toEqual({ kind: 'NONE' });
+    expect(resendPolicyOf(type)).toBe('NOT_ALLOWED');
+    expect(type.documents).toBeUndefined();
+    // PO 1B: nothing but the owner-approved company name and the owner-rendered link, so no Permission can be rendered
+    expect(templateContractOf(type)).toEqual({
+      placeholders: [
+        { kind: 'text', name: 'inviting_company_name', ownerSupplied: true, required: true },
+        { kind: 'owner-rendered', name: 'invitation_link', required: true },
+      ],
+    });
+    // One stop per owner answer other than CURRENT: authority lost, no claim link, claimed, no company name, contact not
+    // current, contact not tied, expired, revoked and superseded (the order of INVITATION_STOPS).
+    expect(type.ineligibleSourceStates?.map(({ reason }) => reason)).toEqual([
+      'SOURCE_NO_LONGER_VALID',
+      'SOURCE_CONTENT_NOT_APPROVED',
+      'SOURCE_CONSUMED',
+      'SOURCE_CONTENT_NOT_APPROVED',
+      'SOURCE_NO_LONGER_VALID',
+      'SOURCE_NO_LONGER_VALID',
+      'SOURCE_EXPIRED',
+      'SOURCE_REVOKED',
+      'SOURCE_SUPERSEDED',
+    ]);
+    expect(
+      type.result.kind === 'MESSAGE_INTENTS' &&
+        type.result.slots.map(({ cardinality, source }) => [cardinality, source.evidenceKinds]),
+    ).toEqual([['EXACTLY_ONE', ['HISTORICAL_SNAPSHOT']]]);
+  });
+
   it('AUTH-COM-01/13: every Portal Auth type is owned by Auth alone, required, recovery NONE, resend NOT_ALLOWED and without documents', () => {
-    for (const type of approvedMessageTypes) {
+    for (const type of approvedMessageTypes.filter(({ purpose }) => purpose.includes('.portal-auth.'))) {
       expect(type.sourceOwner).toBe('commerce.customer-context');
       expect(type.requiredness).toBe('REQUIRED');
       expect(recoveryPolicyOf(type)).toEqual({ kind: 'NONE' });
       expect(resendPolicyOf(type)).toBe('NOT_ALLOWED');
       expect(type.documents).toBeUndefined();
-      expect(type.eligibleSourceStates).toEqual(['commerce.customer-context.portal-auth.issuance-current']);
+      // only Auth's Current verdict is eligible; no state name or transition of Auth is mirrored here
+      expect(type.eligibleSourceStates).toEqual(['communications.core.source-verdict.current']);
+      expect(type.ineligibleSourceStates?.map(({ reason }) => reason)).toEqual([
+        'SOURCE_CONSUMED',
+        'SOURCE_EXPIRED',
+        'SOURCE_NOT_RESUMABLE',
+        'SOURCE_REVOKED',
+        'SOURCE_SUPERSEDED',
+      ]);
+      expect(JSON.stringify(type)).not.toContain('portal-auth.issuance-');
       expect(
         type.result.kind === 'MESSAGE_INTENTS' && type.result.slots.map(({ source }) => source.evidenceKinds),
       ).toEqual([['HISTORICAL_SNAPSHOT']]);

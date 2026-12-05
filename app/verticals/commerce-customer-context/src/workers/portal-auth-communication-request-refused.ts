@@ -6,13 +6,11 @@ import { Schema } from 'effect';
  * - communication_request_invalid: the request does not match the published contract;
  * - communication_request_scope_mismatch / communication_request_source_mismatch: the claimed scope or source is not the
  *   trusted scope or the verified calling module;
- * - action_request_hash_conflict: the same idempotency key already carried another request;
  * - action_policy_denied: the Action's policy refused it.
  * The worker ends such a delivery itself; it is never retried until it dead-letters.
  */
 export const PortalAuthCommunicationRefusalCodeSchema = Schema.Literals([
   'action_policy_denied',
-  'action_request_hash_conflict',
   'communication_request_invalid',
   'communication_request_scope_mismatch',
   'communication_request_source_mismatch',

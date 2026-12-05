@@ -156,6 +156,21 @@ const categoriesById = {
     recordContentScope: 'communications.attempts-provider-observations-suppression',
     storage: [
       ownerStore('delivery_attempts', 'attempt_id', 'intent_id', 'state', 'evidence', 'prepared_at', 'finished_at'),
+      // the provider, account and keyed content digest one attempt was bound to, and its one call permit (#1656)
+      ownerStore(
+        'delivery_attempt_bindings',
+        'attempt_id',
+        'intent_id',
+        'provider_key',
+        'account_ref',
+        'environment',
+        'configuration_ref',
+        'idempotency_key',
+        'content_digest',
+        'digest_key_ref',
+        'bound_at',
+      ),
+      ownerStore('delivery_attempt_calls', 'attempt_id', 'intent_id', 'authorized_at'),
       ownerStore('intent_handoff_stops', 'intent_id', 'reasons', 'recorded_at'),
       ownerStore(
         'provider_observations',
@@ -222,7 +237,8 @@ const categoriesById = {
     storage: [ownerStore('message_intents', 'original_binding', 'endpoint_pin', 'handoff_pin')],
   },
   PROVIDER_COPY_WORKING_COPY_PROTECTION: {
-    businessStart: { column: 'recorded_at', event: 'PROVIDER_OBSERVATION_RECORDED', table: 'provider_observations' },
+    // the copy starts when the attempt was prepared: a later callback, switch or lookup never moves it (#1671)
+    businessStart: { column: 'prepared_at', event: 'DELIVERY_ATTEMPT_PREPARED', table: 'delivery_attempts' },
     copyKind: 'EXTERNAL_PROVIDER_COPY',
     excludedContent: ['PROVIDER_PAYLOAD', 'FULL_PERSONALIZED_BODY'],
     ownerCapability: COMMUNICATIONS_OWNER_CAPABILITY,
@@ -230,6 +246,8 @@ const categoriesById = {
     recordContentScope: 'communications.provider-copy-working-copy-protection',
     // only the correlation of a copy a provider holds; the copy itself is the provider's, and backups are the platform's
     storage: [
+      ownerStore('delivery_attempts', 'attempt_id', 'intent_id', 'state', 'evidence', 'prepared_at'),
+      ownerStore('delivery_attempt_bindings', 'provider_key', 'account_ref', 'environment', 'configuration_ref'),
       ownerStore('provider_observations', 'provider_key', 'provider_ref', 'observation_key'),
       ownerStore('provider_observation_conflicts', 'provider_key', 'observation_key', 'observed_at'),
     ],
@@ -589,6 +607,8 @@ export const TECHNICAL_COLUMNS: Readonly<Record<string, Readonly<Record<string, 
     },
     communication_request_conflicts: { ...TENANT, ...INVOCATION },
     communication_requests: { ...TENANT, ...INVOCATION, occurrence_revision: 'ORDERING_OR_COUNTER' },
+    delivery_attempt_bindings: { ...TENANT },
+    delivery_attempt_calls: { ...TENANT },
     delivery_attempts: { ...TENANT, attempt_number: 'ORDERING_OR_COUNTER' },
     intent_document_pins: {
       ...TENANT,

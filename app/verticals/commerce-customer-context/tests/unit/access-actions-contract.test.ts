@@ -55,7 +55,7 @@ describe('Counterparty Commerce Access Actions', () => {
         tenantId: '10000000-0000-4000-8000-000000000001',
       },
       deliveryMethod: 'VERIFIED_CONTACT_POINT' as const,
-      deliveryReference: 'contact-point-ref-1',
+      deliveryReference: '7c000000-0000-4000-8000-0000000000c1:1',
       expiresAt: '2026-09-10T10:00:00.000Z',
       intendedPermissions: ['counterparty.purchase.prepare' as const],
       reason: 'Onboard buyer',

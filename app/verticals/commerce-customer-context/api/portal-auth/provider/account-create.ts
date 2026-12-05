@@ -52,6 +52,13 @@ const replayUnavailableReason = {
     'Commerce portal account creation found the previous verification link expired before it could be sent and does not reissue it',
   PREVIOUS_ISSUANCE_STOPPED:
     'Commerce portal account creation found that no verification message will leave for the previous issuance and does not repair it',
+  PREVIOUS_OUTCOME_UNKNOWN:
+    'Commerce portal account creation does not know what happened to the earlier verification email and does not send another',
+  PREVIOUS_ROUTE_DIFFERS:
+    'Commerce portal account creation started on another e-mail route and does not send its verification on this one',
+  PREVIOUS_SUBMISSION_REFUSED:
+    'Commerce portal account creation found the earlier verification email refused by the provider and does not send another',
+  ROUTE_UNDETERMINED: 'Commerce portal account creation cannot send while the e-mail route is not determined',
 } as const satisfies Record<VerificationReplayUnavailable['reason'], string>;
 
 /** Private service input. The password must already be redacted by the owner boundary. */
@@ -89,6 +96,8 @@ const DEFINITIVE_ACCOUNT_CREATION_REJECTION_CODES = new Set<string>([
 const CommercePortalAuthAccountCreationProviderFailureFields = {
   providerCode: Schema.optionalKey(providerCode),
   providerUnavailable: Schema.Boolean,
+  /** The call was given up on while it may still be running. */
+  timedOut: Schema.optionalKey(Schema.Literal(true)),
 } as const;
 const CommercePortalAuthAccountCreationProviderFailureSchema = Schema.TaggedStruct(
   'CommercePortalAuthAccountCreationProviderFailure',
@@ -100,6 +109,10 @@ const CommercePortalAuthAccountCreationProviderFailureValue = Schema.TaggedError
 type CommercePortalAuthAccountCreationProviderFailure = InstanceType<
   typeof CommercePortalAuthAccountCreationProviderFailureValue
 >;
+
+/** Whether a provider call was given up on while it may still be running, so nothing it claimed is given back. */
+export const providerCallMayStillRun = (failure: Error): boolean =>
+  Schema.is(CommercePortalAuthAccountCreationProviderFailureSchema)(failure) && failure.timedOut === true;
 
 /**
  * Reads the stable request-side provider code from a Better Auth API error. Anything else — a
@@ -214,35 +227,43 @@ export const makeCommercePortalAuthAccountCreationGateway = Effect.fn('CommerceP
   > {
     const auth = yield* CommercePortalAuthAccountCreationProviderService;
     const accountLookup = yield* CommercePortalAuthAccountLookupService;
-    // REQUIRED, never optional (#1282): a deployment that moved the verification e-mail onto Communications installs the
-    // Communications replay rule, and one that did not installs `directVerificationReplayLayer` EXPLICITLY. A composition
-    // that installs neither does not build, so a replay can never fall open to re-issuing a link by an absent policy.
+    // REQUIRED, never optional (#1282): the one replay rule over the deployment's e-mail route and the route pinned on the
+    // operation (#1681). A composition that installs none does not build, so a replay never falls open by an absent policy.
     const verificationReplay = yield* CommercePortalAuthVerificationReplay;
-    // Shared by the initial send and the correlated-replay reissue; only the failure reason differs.
-    const sendAccountVerificationEmail = (verificationEmail: string, reason: string) =>
-      auth.api
-        .sendVerificationEmail({ body: { email: verificationEmail } })
-        .pipe(
-          Effect.mapError((cause) => withCause(new CommercePortalAuthAccountCreationUnavailable({ reason }), cause)),
-        );
+    // Shared by the initial send and a correlated replay; only the failure reason differs.
+    // Only a send that FAILED gives its claim back: an interrupted or timed-out one may still be running.
+    const sendAccountVerificationEmail = (
+      verificationEmail: string,
+      reason: string,
+      claimGivenBack: Effect.Effect<void>,
+    ) =>
+      auth.api.sendVerificationEmail({ body: { email: verificationEmail } }).pipe(
+        Effect.tapError((failure) => (providerCallMayStillRun(failure) ? Effect.void : claimGivenBack)),
+        Effect.mapError((cause) => withCause(new CommercePortalAuthAccountCreationUnavailable({ reason }), cause)),
+      );
     /**
-     * The verification send of one enrollment operation. Moved onto Communications, a replay of the SAME owner invocation
-     * names the SAME issuance: it correlates the previous issuance, its intent and its last outcome, and it sends or
-     * issues nothing on uncertainty (AUTH-COM-09). Only a replay with no previous submission issues the link, and only
-     * Auth itself ever issues a new one.
+     * The verification send of one enrollment operation. A replay of the SAME owner invocation stays on the route pinned on
+     * its account. On Communications it names the SAME issuance: it correlates the previous issuance, its intent and its
+     * last outcome, and it sends or issues nothing on uncertainty (AUTH-COM-09). On the direct route it sends nothing while
+     * an earlier message may have left (#1616). Only a replay with no previous submission issues the link, and only Auth
+     * itself ever issues a new one.
      */
     const issueVerificationEmail = (input: {
       readonly email: string;
       readonly ownerInvocationId: string;
+      readonly pinnedRoute: Parameters<typeof verificationReplay.begin>[0]['pinnedRoute'];
       readonly providerSubjectId: string;
       readonly reason: string;
       readonly replay: boolean;
+      readonly submissionRecord: Parameters<typeof verificationReplay.begin>[0]['submissionRecord'];
     }) =>
       verificationReplay
         .begin({
           ownerInvocationId: input.ownerInvocationId,
+          pinnedRoute: input.pinnedRoute,
           providerSubjectId: input.providerSubjectId,
           replay: input.replay,
+          submissionRecord: input.submissionRecord,
         })
         .pipe(
           Effect.mapError((cause) =>
@@ -254,7 +275,16 @@ export const makeCommercePortalAuthAccountCreationGateway = Effect.fn('CommerceP
             ),
           ),
           Effect.flatMap((decision) =>
-            decision === 'ISSUE' ? sendAccountVerificationEmail(input.email, input.reason) : Effect.void,
+            decision === 'ISSUE'
+              ? sendAccountVerificationEmail(
+                  input.email,
+                  input.reason,
+                  verificationReplay.releaseUnsubmitted({
+                    ownerInvocationId: input.ownerInvocationId,
+                    providerSubjectId: input.providerSubjectId,
+                  }),
+                )
+              : Effect.void,
           ),
           Effect.ensuring(verificationReplay.release({ providerSubjectId: input.providerSubjectId })),
         );
@@ -279,16 +309,24 @@ export const makeCommercePortalAuthAccountCreationGateway = Effect.fn('CommerceP
         ownerInvocationId: input.ownerInvocationId,
       });
       if (Option.isSome(correlatedSubject)) {
-        // The prior attempt's own send may never have run or may have failed after the user
-        // committed, and nothing else in this realm ever retries it. Reissuing here is what makes
-        // the retry actually able to sign in, not just able to report CREATED again; a reissue
-        // failure keeps the Attempt retryable instead of quietly completing without a usable link.
+        // The prior attempt's own send may never have run after the user committed; the replay rule sends only when that
+        // is proven. Anything else keeps the Attempt retryable instead of quietly completing without a usable link.
+        const subject = { providerSubjectId: correlatedSubject.value };
+        const { pinnedRoute, submissionRecord } = yield* Effect.all(
+          {
+            pinnedRoute: accountLookup.emailRouteOfSubject(subject),
+            submissionRecord: accountLookup.verificationRecordOfSubject(subject),
+          },
+          { concurrency: 1 },
+        );
         yield* issueVerificationEmail({
           email: normalizedEmail,
           ownerInvocationId: input.ownerInvocationId,
+          pinnedRoute,
           providerSubjectId: correlatedSubject.value,
-          reason: 'Commerce portal account creation could not reissue the verification email',
+          reason: 'Commerce portal account creation could not send the verification email',
           replay: true,
+          submissionRecord,
         });
         return { providerSubjectId: correlatedSubject.value };
       }
@@ -377,9 +415,12 @@ export const makeCommercePortalAuthAccountCreationGateway = Effect.fn('CommerceP
       yield* issueVerificationEmail({
         email: normalizedEmail,
         ownerInvocationId: input.ownerInvocationId,
+        // the first send is on the deployment's current route, which the account was just pinned to
+        pinnedRoute: Option.none(),
         providerSubjectId,
         reason: 'Commerce portal account creation could not send the verification email',
         replay: false,
+        submissionRecord: 'NEVER_SUBMITTED',
       });
       // `response.token` is deliberately never read or copied into the result.
       return { providerSubjectId };
@@ -525,7 +566,10 @@ const sendVerificationEmailForRealm =
       Effect.asVoid,
       Effect.timeoutOrElse({
         duration: Duration.millis(COMMERCE_PORTAL_AUTH_POLICY.accountCreation.providerCallTimeoutMilliseconds),
-        orElse: () => Effect.fail(providerCallFailure({ reason: 'PROVIDER_TIMEOUT' })),
+        orElse: () =>
+          Effect.fail(
+            new CommercePortalAuthAccountCreationProviderFailureValue({ providerUnavailable: true, timedOut: true }),
+          ),
       }),
     );
 

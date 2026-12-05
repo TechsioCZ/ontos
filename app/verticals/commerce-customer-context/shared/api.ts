@@ -47,6 +47,9 @@ import { CounterpartyAllOrderHistoryDetailApi } from './apis/counterparty-all-or
 import { CounterpartyCommerceAccessCheckApi } from './apis/counterparty-commerce-access-check.ts';
 import { CounterpartyCommerceAccessDetailApi } from './apis/counterparty-commerce-access-detail.ts';
 import { CounterpartyCommerceAccessListApi } from './apis/counterparty-commerce-access-list.ts';
+import { CounterpartyInvitationAssessmentApi } from '@app/counterparty-invitation-contracts/counterparty-invitation-assessment';
+import { CounterpartyInvitationHistoryVisibilityApi } from '@app/counterparty-invitation-contracts/counterparty-invitation-history-visibility';
+import { CounterpartyInvitationReleaseApi } from '@app/counterparty-invitation-contracts/counterparty-invitation-release';
 import { CounterpartyOrderHistoryApi } from './apis/counterparty-order-history.ts';
 import { CounterpartyOrderHistoryDetailApi } from './apis/counterparty-order-history-detail.ts';
 import { CreateApprovalHierarchyActionApi } from './apis/create-approval-hierarchy-action.ts';
@@ -102,6 +105,7 @@ import { PaymentTermAffectedUseAssessmentApi } from '@app/customer-payment-term-
 import { PaymentTermPolicyCurrentApi } from './apis/payment-term-policy-current.ts';
 import { PaymentTermsResolutionApi } from './apis/payment-terms-resolution.ts';
 import { PortalAuthIssuanceSourceApi } from '@app/portal-auth-contracts/portal-auth-issuance-source';
+import { PortalAuthProtectedReleaseApi } from '@app/portal-auth-contracts/portal-auth-protected-release';
 import { PreparePurchaseProposalBasisActionApi } from './apis/prepare-purchase-proposal-basis-action.ts';
 import { PricingPurchaseContextVerificationApi } from './apis/pricing-purchase-context-verification.ts';
 import { PrivacyMeasureExecutionApi } from './apis/privacy-measure-execution.ts';
@@ -115,6 +119,7 @@ import { ReactivateCustomerGroupActionApi } from './apis/reactivate-customer-gro
 import { ReactivateCustomerProfileActionApi } from './apis/reactivate-customer-profile-action.ts';
 import { RecordPortalEnrollmentOutcomeActionApi } from './apis/record-portal-enrollment-outcome-action.ts';
 import { RecoverRetailPortalProfileBindingActionApi } from './apis/recover-retail-portal-profile-binding-action.ts';
+import { RelayCounterpartyInvitationCommunicationActionApi } from './apis/relay-counterparty-invitation-communication-action.ts';
 import { RelayPortalAuthCommunicationRequestActionApi } from './apis/relay-portal-auth-communication-request-action.ts';
 import { RemoveCounterpartyPriceGroupActionApi } from './apis/remove-counterparty-price-group-action.ts';
 import { RemoveCustomerGroupActionApi } from './apis/remove-customer-group-action.ts';
@@ -233,6 +238,9 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof CounterpartyCommerceAccessCheckApi
   | typeof CounterpartyCommerceAccessDetailApi
   | typeof CounterpartyCommerceAccessListApi
+  | typeof CounterpartyInvitationAssessmentApi
+  | typeof CounterpartyInvitationHistoryVisibilityApi
+  | typeof CounterpartyInvitationReleaseApi
   | typeof CounterpartyOrderHistoryApi
   | typeof CounterpartyOrderHistoryDetailApi
   | typeof CreateApprovalHierarchyActionApi
@@ -286,6 +294,7 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof PaymentTermPolicyCurrentApi
   | typeof PaymentTermsResolutionApi
   | typeof PortalAuthIssuanceSourceApi
+  | typeof PortalAuthProtectedReleaseApi
   | typeof PreparePurchaseProposalBasisActionApi
   | typeof PricingPurchaseContextVerificationApi
   | typeof PrivacyMeasureExecutionApi
@@ -299,6 +308,7 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof ReactivateCustomerProfileActionApi
   | typeof RecordPortalEnrollmentOutcomeActionApi
   | typeof RecoverRetailPortalProfileBindingActionApi
+  | typeof RelayCounterpartyInvitationCommunicationActionApi
   | typeof RelayPortalAuthCommunicationRequestActionApi
   | typeof RemoveCounterpartyPriceGroupActionApi
   | typeof RemoveCustomerGroupActionApi
@@ -384,6 +394,9 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(CounterpartyCommerceAccessCheckApi)
   .addHttpApi(CounterpartyCommerceAccessDetailApi)
   .addHttpApi(CounterpartyCommerceAccessListApi)
+  .addHttpApi(CounterpartyInvitationAssessmentApi)
+  .addHttpApi(CounterpartyInvitationHistoryVisibilityApi)
+  .addHttpApi(CounterpartyInvitationReleaseApi)
   .addHttpApi(CounterpartyOrderHistoryApi)
   .addHttpApi(CounterpartyOrderHistoryDetailApi)
   .addHttpApi(CreateApprovalHierarchyActionApi)
@@ -439,6 +452,7 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(PaymentTermPolicyCurrentApi)
   .addHttpApi(PaymentTermsResolutionApi)
   .addHttpApi(PortalAuthIssuanceSourceApi)
+  .addHttpApi(PortalAuthProtectedReleaseApi)
   .addHttpApi(PreparePurchaseProposalBasisActionApi)
   .addHttpApi(PricingPurchaseContextVerificationApi)
   .addHttpApi(PrivacyMeasureExecutionApi)
@@ -452,6 +466,7 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(ReactivateCustomerProfileActionApi)
   .addHttpApi(RecordPortalEnrollmentOutcomeActionApi)
   .addHttpApi(RecoverRetailPortalProfileBindingActionApi)
+  .addHttpApi(RelayCounterpartyInvitationCommunicationActionApi)
   .addHttpApi(RelayPortalAuthCommunicationRequestActionApi)
   .addHttpApi(RemoveCounterpartyPriceGroupActionApi)
   .addHttpApi(RemoveCustomerGroupActionApi)

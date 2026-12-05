@@ -14,7 +14,7 @@ import {
 import { ResendEmailDeliveryConfigurationError } from './configuration-error.ts';
 import { Config, ConfigProvider, Context, Effect, Layer, Redacted, Schema } from 'effect';
 import type { Duration } from 'effect';
-import { HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http';
+import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http';
 
 /** The sole production endpoint used by the initial Resend adapter. */
 export const RESEND_EMAILS_ENDPOINT = 'https://api.resend.com/emails';
@@ -25,6 +25,12 @@ const MAX_CONTENT_LENGTH = 1_000_000;
 const MAX_EMAIL_ADDRESS_LENGTH = 320;
 const MAX_HEADER_LENGTH = 998;
 const MAX_IDEMPOTENCY_KEY_LENGTH = 256;
+
+/**
+ * `fetch` follows a redirect by itself, and a 307 or 308 posts the message a second time. One `send` is one request, so
+ * a fetch based client returns the redirect answer instead. This replaces the client's own fetch defaults for this request.
+ */
+const NO_REDIRECT_FOLLOWING: globalThis.RequestInit = { redirect: 'manual' };
 
 export interface ResendEmailDeliveryConfigValue {
   readonly apiKey: Redacted.Redacted;
@@ -185,6 +191,7 @@ interface ResendEmailPayload {
   readonly from: string;
   readonly html?: string;
   readonly subject: string;
+  readonly tags?: readonly { readonly name: string; readonly value: string }[];
   readonly text: string;
   readonly to: readonly [string];
 }
@@ -199,7 +206,10 @@ const makePayload = (
     text: Redacted.value(message.text),
     to: [message.to.trim()] as const,
   };
-  return message.html === undefined ? payload : { ...payload, html: Redacted.value(message.html) };
+  const content = message.html === undefined ? payload : { ...payload, html: Redacted.value(message.html) };
+  return message.tags === undefined
+    ? content
+    : { ...content, tags: Object.entries(message.tags).map(([name, value]) => ({ name, value })) };
 };
 
 const ResendResponseSchema = Schema.Struct({
@@ -211,11 +221,29 @@ const transportFailure = () => new EmailDeliveryAcceptanceIndeterminate({ reason
 const timedOut = () => new EmailDeliveryAcceptanceIndeterminate({ reason: 'timeout' });
 const invalidResponseFailure = () => Effect.fail(invalidResponse());
 
-const classifyRejected = (status: number): EmailDeliveryError =>
-  new EmailDeliveryRejected({
-    reason: status === 429 ? 'rate_limited' : 'provider_rejected',
-    status,
-  });
+/**
+ * The statuses Resend documents as refusals of a send (https://resend.com/docs/api-reference/errors, read 2026-11-30).
+ * Only they, with 429, prove that nothing was accepted. Every other 4xx or 5xx proves nothing: a 409 idempotency answer
+ * can exist beside an accepted original request.
+ */
+const classifyRefused = (status: number): EmailDeliveryError => {
+  switch (status) {
+    case 400:
+    case 401:
+    case 403:
+    case 404:
+    case 405:
+    case 422: {
+      return new EmailDeliveryRejected({ reason: 'provider_rejected', status });
+    }
+    case 429: {
+      return new EmailDeliveryRejected({ reason: 'rate_limited', status });
+    }
+    default: {
+      return new EmailDeliveryUnavailable({ reason: 'provider_unavailable', status });
+    }
+  }
+};
 
 const sendWithResend = (
   httpClient: HttpClient.HttpClient,
@@ -251,9 +279,13 @@ const sendWithResend = (
           Effect.map(({ id }) => ({ accepted: true as const, id })),
         );
       }
-      return response.status >= 500
-        ? Effect.fail(new EmailDeliveryUnavailable({ reason: 'provider_unavailable', status: response.status }))
-        : Effect.fail(classifyRejected(response.status));
+      // A redirect says neither that the submission was accepted nor that it was refused. An opaque one has status 0.
+      if (response.status < 400) {
+        return Effect.fail(
+          new EmailDeliveryAcceptanceIndeterminate({ reason: 'response_invalid', status: response.status }),
+        );
+      }
+      return Effect.fail(classifyRefused(response.status));
     }),
     Effect.catchTag('HttpClientError', () => Effect.fail(transportFailure())),
     Effect.timeoutOrElse({
@@ -296,14 +328,28 @@ export const ResendEmailDeliveryConfigLive = Layer.effect(
   parseConfig(ConfigProvider.fromEnv()),
 );
 
+/**
+ * The Resend transport of exactly one configuration. A deployment that holds several accounts takes one of these for each;
+ * the HTTP client stays the requirement of whoever composes it.
+ */
+export const makeResendEmailDelivery = Effect.fn('Resend.makeEmailDelivery')(function* makeResendEmailDeliveryEffect(
+  configuration: ResendEmailDeliveryConfigValue,
+): Effect.fn.Return<EmailDeliveryServiceContract, never, HttpClient.HttpClient> {
+  const httpClient = HttpClient.transformResponse(
+    yield* HttpClient.HttpClient,
+    Effect.updateContext((context: Context.Context<never>) =>
+      Context.add(context, FetchHttpClient.RequestInit, NO_REDIRECT_FOLLOWING),
+    ),
+  );
+  const service: EmailDeliveryServiceContract = {
+    send: (message) => sendWithResend(httpClient, configuration, message),
+  };
+  return service;
+});
+
 export const ResendEmailDeliveryLive = Layer.effect(
   EmailDeliveryService,
-  Effect.gen(function* makeResendEmailDeliveryEffect() {
-    const configuration = yield* ResendEmailDeliveryConfig;
-    const httpClient = yield* HttpClient.HttpClient;
-    const service: EmailDeliveryServiceContract = {
-      send: (message) => sendWithResend(httpClient, configuration, message),
-    };
-    return service;
+  Effect.gen(function* resendEmailDeliveryLive() {
+    return yield* makeResendEmailDelivery(yield* ResendEmailDeliveryConfig);
   }),
 );

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'effect-rstest';
 
+import { approvedMessageTypes } from '../../src/domain/catalog/approved-registry.ts';
 import { recoveryPolicyOf, resendPolicyOf } from '../../src/domain/catalog/message-type.ts';
 import { assessAttemptHistory, confirmContinuation } from '../../src/domain/recovery/retry-eligibility.ts';
 import type { CurrentGates } from '../../src/domain/recovery/retry-eligibility.ts';
@@ -343,5 +344,21 @@ describe('isOwnerUnavailableStop: an owner that could not be asked is the only s
     expect(
       isOwnerUnavailableStop([reason('PRIVACY_NOT_ALLOWED', true), reason('SOURCE_AUTHORITY_UNAVAILABLE', false)]),
     ).toBe(false);
+  });
+});
+
+describe('a reconciled non-acceptance never retries an approved production type that has no recovery rule (#1658)', () => {
+  it('halts every approved type of today: recovery stays NONE', () => {
+    const facts = factsOf({
+      attempts: [attempt('INDETERMINATE', { reason: 'timeout' })],
+      observations: [observation('NON_ACCEPTANCE_PROVEN', { observed: 3 })],
+    });
+    expect(approvedMessageTypes.length).toBeGreaterThan(0);
+    for (const type of approvedMessageTypes) {
+      expect(assessAttemptHistory(facts, recoveryPolicyOf(type)), type.typeId).toMatchObject({
+        code: 'NO_RECOVERY_RULE',
+        kind: 'HALT',
+      });
+    }
   });
 });

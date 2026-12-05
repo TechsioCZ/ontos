@@ -109,6 +109,7 @@ export const COUNTERPARTY_PERMISSION_CATALOG = Object.freeze({
       'commerce.customer-context.api.counterparty-commerce-access-list',
       'commerce.customer-context.api.counterparty-commerce-access-detail',
       'commerce.customer-context.api.counterparty-access-invitation-read',
+      'commerce.customer-context.api.counterparty-invitation-history-visibility',
     ],
     reasonRequired: false,
   }),

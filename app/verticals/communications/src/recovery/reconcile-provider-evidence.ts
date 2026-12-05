@@ -2,8 +2,9 @@ import type { ScopedRoutineInvoker } from '@app/core-runtime';
 import { Effect, Option, Schema } from 'effect';
 
 import type { MessageIntentIdSchema } from '../../shared/communication-intake.ts';
-import { observationIdOf } from '../domain/history/provider-observation.ts';
+import { evidencesPresence } from '../domain/history/delivery-result.ts';
 import type { ProviderObservationInput } from '../domain/history/provider-observation.ts';
+import { settlingObservationOf } from '../domain/recovery/conflict-settlement.ts';
 import { CONFLICT_RESOLUTION_REASON_CODE } from '../domain/recovery/vocabulary.ts';
 import { PREPARE_MESSAGE_HANDOFF_LEASE_MS } from '../handoff/handoff-lease.ts';
 import { processIntentHandoff, storeUnavailable } from '../handoff/process-intent-handoff.ts';
@@ -26,8 +27,8 @@ import {
  * - a proven ACCEPTANCE ends the doubt the other way: it is recorded, and the next evaluation never repeats the send;
  * - a proven NON-acceptance lets the SAME intent continue, but only through the next evaluation of the pre-handoff step, which
  *   asks every Current gate again and needs an approved recovery rule: this flow never begins an attempt;
- * - a conflict of provider evidence is settled by a RESOLUTION fact appended when a reconciliation of the same attempt arrived
- *   after it, never by removing the conflict;
+ * - a conflict of provider evidence is settled by a RESOLUTION fact appended when a later reconciliation of the same attempt
+ *   decides the disputed fact (`conflict-settlement.ts`), never by removing the conflict; otherwise it stays unresolved;
  * - an attempt that was begun and never answered (a crash between the call and its evidence) is closed as an unanswered
  *   INDETERMINATE once a reconciliation proved non-acceptance, so it can be the basis of a retry; it is never closed otherwise,
  *   and NEVER while its provider call may still be running (see `callLeaseMs`): such an attempt stays PREPARED and the outcome
@@ -35,8 +36,9 @@ import {
  *
  * Production entry: the Action `ingest-provider-observation` records the Messaging Adapter's evidence and queues a self-outbox
  * message, and the owner worker `reconcile-provider-evidence` runs `reconcileAndEvaluate` over what is then recorded (its
- * `evidence` is empty: the Action already appended it). There is no real step 22 yet: the evidence in the tests is the labelled
- * double. No callback endpoint, scheduler or queue is created here.
+ * `evidence` is empty: the Action already appended it), so what settles is decided from the STORED facts alone (#1654). Nothing
+ * here looks anything up at a provider or can submit: `reconcileProviderEvidence` has no Messaging Adapter. There is no real
+ * step 22 yet: the evidence in the tests is the labelled double. No callback endpoint, scheduler or queue is created here.
  */
 
 export interface ReconciliationInput {
@@ -62,40 +64,35 @@ export interface ReconciliationOutcome {
   readonly resolvedConflicts: number;
 }
 
-/** The observations that prove an effect: with any of them an unanswered attempt is never closed as "not accepted". */
-const PRESENCE_KINDS: ReadonlySet<string> = new Set(['ACCEPTANCE_PROVEN', 'DELIVERY_FAILED', 'DELIVERY_PROVEN']);
-
 const CloseAnswerSchema = Schema.Struct({
   outcome: Schema.Literals(['CLOSED', 'IN_FLIGHT', 'MISSING', 'NOT_PREPARED']),
 });
 
 const sumOf = (counts: readonly number[]) => counts.reduce((total, count) => total + count, 0);
 
-interface Reconciliation {
-  readonly attemptId: string;
-  readonly observationId: string;
-}
-
-/** Appends a resolution for every unresolved conflict of an attempt that a reconciliation recorded after it settles. */
+/**
+ * Appends a resolution for every unresolved conflict a stored reconciliation decides (`settlingObservationOf`). That one is
+ * offered as the basis, and `worker_resolve_observation_conflict` refuses one recorded before the conflict.
+ */
 const settleConflicts = Effect.fn('Communications.settleConflicts')(function* settle(
   invoker: ScopedRoutineInvoker,
   intentId: typeof MessageIntentIdSchema.Type,
   facts: StoredIntentFacts,
-  reconciliations: readonly Reconciliation[],
 ) {
   const settled = yield* Effect.forEach(
     facts.conflicts.filter(({ resolvedAt }) => resolvedAt === undefined),
-    (conflict) =>
-      Option.match(Option.fromNullishOr(reconciliations.find(({ attemptId }) => attemptId === conflict.attemptId)), {
-        onNone: () => Effect.succeed(0),
-        onSome: (basis) =>
-          resolveObservationConflict(invoker, {
-            basisObservationId: basis.observationId,
+    (conflict) => {
+      // the routine returns the observations in this owner's own recorded order
+      const basis = settlingObservationOf(facts, conflict);
+      return Option.isNone(basis)
+        ? Effect.succeed(0)
+        : resolveObservationConflict(invoker, {
+            basisObservationId: basis.value.observationId,
             conflictId: conflict.conflictId,
             intentId,
             reasonCode: CONFLICT_RESOLUTION_REASON_CODE,
-          }).pipe(Effect.map((outcome) => (outcome === 'RESOLVED' ? 1 : 0))),
-      }),
+          }).pipe(Effect.map((outcome) => (outcome === 'RESOLVED' ? 1 : 0)));
+    },
     { concurrency: 1 },
   );
   return sumOf(settled);
@@ -114,9 +111,8 @@ const closeUnansweredAttempts = Effect.fn('Communications.closeUnansweredAttempt
     const kinds = facts.observations.flatMap((observation) =>
       observation.attemptId === attemptId ? [observation.kind] : [],
     );
-    return (
-      state === 'PREPARED' && kinds.includes('NON_ACCEPTANCE_PROVEN') && !kinds.some((kind) => PRESENCE_KINDS.has(kind))
-    );
+    // with an observation that proves a presence an unanswered attempt is never closed as "not accepted"
+    return state === 'PREPARED' && kinds.includes('NON_ACCEPTANCE_PROVEN') && !kinds.some(evidencesPresence);
   });
   const outcomes = yield* Effect.forEach(
     proven,
@@ -149,21 +145,6 @@ export const reconcileProviderEvidence = Effect.fn('Communications.reconcileProv
         (observation) => ingestProviderObservation(invoker, observation),
         { concurrency: 1 },
       );
-      // the evidence that the owner bound to this intent and that is, or already was, recorded as a RECONCILIATION
-      const recorded = input.evidence.filter(
-        (observation, index) =>
-          observation.intentId === input.intentId &&
-          observation.evidence.basis === 'RECONCILIATION' &&
-          (answers[index] === 'RECORDED' || answers[index] === 'DUPLICATE'),
-      );
-      const reconciliations = yield* Effect.forEach(
-        recorded,
-        (observation) =>
-          observationIdOf(observation).pipe(
-            Effect.map((observationId): Reconciliation => ({ attemptId: observation.attemptId, observationId })),
-          ),
-        { concurrency: 1 },
-      );
       const rows = yield* invoker
         .invoke(workerReadIntentRoutine, [input.intentId])
         .pipe(Effect.mapError((cause) => storeUnavailable('The Message Intent could not be read', cause)));
@@ -173,7 +154,7 @@ export const reconcileProviderEvidence = Effect.fn('Communications.reconcileProv
       const { closed, resolvedConflicts } = yield* Effect.all(
         {
           closed: closeUnansweredAttempts(invoker, facts, input.callLeaseMs ?? PREPARE_MESSAGE_HANDOFF_LEASE_MS),
-          resolvedConflicts: settleConflicts(invoker, input.intentId, facts, reconciliations),
+          resolvedConflicts: settleConflicts(invoker, input.intentId, facts),
         },
         { concurrency: 1 },
       );
@@ -187,10 +168,11 @@ export const reconcileProviderEvidence = Effect.fn('Communications.reconcileProv
  * proven (the same intent continues only if its approved rule and every Current gate allow it), or still unknown (nothing is sent).
  */
 export const reconcileAndEvaluate = Effect.fn('Communications.reconcileAndEvaluate')(function* reconcileThenEvaluate(
-  input: ReconciliationInput & { readonly tenantId: string },
+  input: ReconciliationInput & { readonly handOverContinuation?: boolean | undefined; readonly tenantId: string },
   scoped: ScopedRunner,
 ) {
   const reconciliation = yield* reconcileProviderEvidence(input, scoped);
-  const processing = yield* processIntentHandoff({ intentId: input.intentId, tenantId: input.tenantId }, scoped);
+  const { handOverContinuation, intentId, tenantId } = input;
+  const processing = yield* processIntentHandoff({ handOverContinuation, intentId, tenantId }, scoped);
   return { processing, reconciliation };
 });

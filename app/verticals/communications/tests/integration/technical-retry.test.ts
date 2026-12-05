@@ -4,7 +4,6 @@ import { describe, expect, it } from 'effect-rstest';
 import { communicationRequests } from '../../src/database/schema.ts';
 import { requireRedeliveryWhenRetryDue } from '../../src/handoff/process-intent-handoff.ts';
 import { attemptIdOf } from '../../src/domain/intake/identity.ts';
-import type { ProviderEvidenceCase } from '../../src/domain/handoff/message-handoff.ts';
 import { setLanguageMode } from '../../src/services/language-policy-domain.service.ts';
 import {
   deactivateRevision,
@@ -21,6 +20,7 @@ import {
 import { ORIGINAL_ADDRESS, unusable, usable } from '../unit/support/recipient-fixtures.ts';
 import { decideOne, historyOf, intentHistoryOf } from '../support/history-world.ts';
 import { handoffDouble } from '../support/intake-fixtures.ts';
+import type { ProviderEvidenceCase } from '../support/intake-fixtures.ts';
 import { intakeWorld, templateBase } from '../support/intake-world.ts';
 import { actorWith, makeRuntimeDatabase, nativeServices } from '../support/persistence.fixture.ts';
 import { fixtureTemplateTypes } from '../support/template-fixtures.ts';
@@ -74,14 +74,14 @@ describe('Technical Retry of the same Message Intent (#1403)', () => {
         const [first, second] = handoff.calls;
         // the retry is the SAME message: the same intent, tenant, original endpoint, language and pinned template revision
         expect(second).toMatchObject({
+          channel: first?.channel,
           intentId,
-          language: first?.language,
           purpose: first?.purpose,
           recipientRef: first?.recipientRef,
           template: first?.template,
           tenantId: world.tenantId,
         });
-        expect(Redacted.value(second?.endpoint.value ?? Redacted.make(''))).toBe(ORIGINAL_ADDRESS);
+        expect(Redacted.value(second?.to ?? Redacted.make(''))).toBe(ORIGINAL_ADDRESS);
         expect(second?.attemptId).not.toBe(first?.attemptId);
         // a new attempt under the same intent, linked to the proven refusal; the first attempt is untouched
         const attempts = yield* attemptsOf(world, intentId);
@@ -283,11 +283,6 @@ describe('what triggers a Technical Retry (#1403 review)', () => {
           ['unavailable', { types: [recoverableType()] }, answers.unavailable],
           ['unclassified', { types: [recoverableType()] }, answers.refused],
           ['no rule', {}, answers.rateLimited],
-          [
-            'no request',
-            { types: [recoverableType()] },
-            () => Effect.succeed({ kind: 'UNAVAILABLE', reason: 'configuration' } as const),
-          ],
         ];
         for (const [, options, answer] of cases) {
           const world = yield* setup(options);
@@ -690,7 +685,11 @@ describe('Two workers racing a retry (#1403)', () => {
         concurrency: 2,
       });
       expect(handoff.calls).toHaveLength(2);
-      expect(outcomes.map(({ kind }) => kind).toSorted()).toEqual(['HANDED_OFF', 'SKIPPED']);
+      // the other worker skips, or finds the new attempt still PREPARED and keeps its delivery (#1656)
+      expect(outcomes.filter(({ kind }) => kind === 'HANDED_OFF')).toHaveLength(1);
+      expect(['PREPARED_CALL_UNRESOLVED', 'PREPARED_WITHOUT_PERMIT', 'SKIPPED']).toContain(
+        outcomes.find(({ kind }) => kind !== 'HANDED_OFF')?.kind,
+      );
       const attempts = yield* attemptsOf(world, intentId);
       expect(attempts.map(({ attemptNumber }) => attemptNumber)).toEqual([1, 2]);
       expect(yield* retryLinksOf(world, intentId)).toHaveLength(1);
@@ -709,7 +708,7 @@ describe('Two workers racing a retry (#1403)', () => {
         yield* crashAfterProviderCall(world, handoff, intentId);
         expect(handoff.calls).toHaveLength(2);
         expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toEqual(['REJECTED', 'PREPARED']);
-        expect(kindOf(yield* stepWith(world, handoff, intentId))).toBe('SKIPPED:RECONCILIATION_REQUIRED');
+        expect(kindOf(yield* stepWith(world, handoff, intentId))).toBe('PREPARED_CALL_UNRESOLVED');
         expect(handoff.calls).toHaveLength(2);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );

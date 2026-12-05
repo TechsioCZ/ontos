@@ -79,7 +79,8 @@ export const withCrypto = <Value, Failure>(
 ) => effect.pipe(Effect.provide(NodeCrypto.layer));
 
 /**
- * The FICTIONAL template contract of every `fixture.*` message type: two generic text placeholders and one secret slot, none required. The
+ * The FICTIONAL template contract of every `fixture.*` message type: two generic text placeholders, one secret slot and one
+ * document link slot, none required. The
  * production approved types keep their own contract, so a test of an Auth type exercises the real one.
  */
 const FIXTURE_CONTRACT: TemplateContract = {
@@ -87,6 +88,7 @@ const FIXTURE_CONTRACT: TemplateContract = {
     { kind: 'text', name: 'purpose', required: false },
     { kind: 'text', name: 'reference', omission: 'omit-paragraph', required: false },
     { kind: 'owner-rendered', name: 'one_time_code', required: false },
+    { kind: 'owner-rendered', name: 'document_link', required: false },
   ],
 };
 

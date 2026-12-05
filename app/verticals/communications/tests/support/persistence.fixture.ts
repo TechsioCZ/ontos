@@ -1,5 +1,5 @@
 import { TrustedPrincipalContextSchema, loadDatabaseConnectionPair } from '@app/core-runtime';
-import type { ScopedTransactionExecutor } from '@app/core-runtime';
+import type { DatabaseConnectionPair, ScopedTransactionExecutor } from '@app/core-runtime';
 import { makeCoreDatabase } from '@app/core-runtime/db/client';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
@@ -80,8 +80,11 @@ const scopeFor = (tenantId: string) =>
  * security and the executor the port receives are the production ones. No Core identity row is needed because the
  * template tables reference none.
  */
-export const makeRuntimeDatabase = Effect.fn('CommunicationsTest.runtimeDatabase')(function* runtimeDatabase() {
-  const connections = yield* loadDatabaseConnectionPair();
+export const makeRuntimeDatabase = Effect.fn('CommunicationsTest.runtimeDatabase')(function* runtimeDatabase(
+  /** The connections of another database of the same schema (an isolated clone); the configured one by default. */
+  other?: DatabaseConnectionPair,
+) {
+  const connections = other ?? (yield* loadDatabaseConnectionPair());
   const { executor } = yield* makeCoreDatabase(connections.runtime);
   const inTenant = <Value, Failure, Requirements>(
     tenantId: string,

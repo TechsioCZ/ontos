@@ -126,9 +126,24 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
   },
   {
     // Communications asks Privacy for Current Processing Eligibility, from its intake Action and from its pre-handoff
-    // Outbox Worker; Privacy is reached inside Zerops only.
-    apiDependencies: [zeropsOnly(PRIVACY_UNIT, 'ONTOS_PRIVACY_API_BASE_URL'), shellGateway],
-    credentialVariables: [],
+    // Outbox Worker; Privacy is reached inside Zerops only. The handoff relay of the Outbox Worker (#1618) calls the
+    // module's own relay Action, also inside Zerops only.
+    apiDependencies: [
+      zeropsOnly(COMMUNICATIONS_UNIT, 'ONTOS_COMMUNICATIONS_API_BASE_URL'),
+      zeropsOnly(PRIVACY_UNIT, 'ONTOS_PRIVACY_API_BASE_URL'),
+      shellGateway,
+    ],
+    // ONTOS_COMMUNICATIONS_HANDOFF_CREDENTIALS is the relay's `[{ tenantId, apiKey }]` JSON array;
+    // ONTOS_COMMUNICATIONS_PROVIDER_SENDERS and ONTOS_COMMUNICATIONS_CONTENT_DIGEST_KEY configure the Messaging
+    // Adapter (#1619). Without them nothing is relayed or submitted. ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS lists the
+    // provider callback routes (#1651): while nobody created it, its reference counts as unset; once it exists, every
+    // sender needs its entry there before anything is sent.
+    credentialVariables: [
+      'ONTOS_COMMUNICATIONS_CONTENT_DIGEST_KEY',
+      'ONTOS_COMMUNICATIONS_HANDOFF_CREDENTIALS',
+      'ONTOS_COMMUNICATIONS_PROVIDER_SENDERS',
+      'ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS',
+    ],
     moduleCredentialHolders: SERVICE_AND_WORKER,
     moduleCredentialVariable: moduleCredentialVariable(COMMUNICATIONS_UNIT),
     operatorValues: [],
@@ -173,7 +188,23 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
     // COMMERCE_PORTAL_AUTH_COMMUNICATION_RELAY_API_KEY is the one managed API key of the Portal Auth realm's trusted Tenant
     // for the relay workload (one key per Tenant). It is optional: without it the relay is not enabled and nothing else
     // changes; once it is set, the relay requires the Shell, own-API, Communications and Privacy bases too.
-    credentialVariables: ['COMMERCE_PORTAL_AUTH_COMMUNICATION_RELAY_API_KEY'],
+    // COMMERCE_PORTAL_AUTH_EMAIL_ROUTE is not a secret: the operator declares DIRECT or COMMUNICATIONS for the API and the
+    // worker alike (#1681). A deployment that names the relay key must declare it, or its Portal Auth e-mail is blocked.
+    // COMMERCE_INVITATION_PROOF_SEAL_KEY is the seal key of invitation proofs (#1661). Only the API uses it. Leave it unset
+    // until OD-6 is closed and the relay credential is bound; see docs/architecture/DEPLOYMENT.md.
+    // ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS is that credential, the `[{ tenantId, apiKey }]` JSON array of the
+    // delivery message's consumer (#1405). Without it each invitation reference ends dead after Core's retry budget.
+    // ONTOS_COMMERCE_INVITATION_COMPANY_NAMES and ONTOS_COMMERCE_INVITATION_CLAIM_LINK_TEMPLATES are the per-company
+    // display name and claim-link template of the invitation message; they are not secrets, there is no default, and
+    // while one is unset (or a `${...}` nothing resolved) no invitation message is released. Only the API reads them.
+    credentialVariables: [
+      'COMMERCE_INVITATION_PROOF_SEAL_KEY',
+      'COMMERCE_PORTAL_AUTH_COMMUNICATION_RELAY_API_KEY',
+      'COMMERCE_PORTAL_AUTH_EMAIL_ROUTE',
+      'ONTOS_COMMERCE_INVITATION_CLAIM_LINK_TEMPLATES',
+      'ONTOS_COMMERCE_INVITATION_COMPANY_NAMES',
+      'ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS',
+    ],
     moduleCredentialHolders: SERVICE_AND_WORKER,
     moduleCredentialVariable: moduleCredentialVariable(CUSTOMER_CONTEXT_UNIT),
     operatorValues: [],

@@ -14,27 +14,26 @@ import {
   makeSourceOwnerWorld,
   messagingAdapterDouble,
   nativeServices,
-  ProcessingScopeSchema,
-  ProcessingScopeUndeclared,
 } from '@app/communications/testing/source-owner-world';
 import type {
   CommunicationRequestEncoded,
   MessagingAdapterDouble,
-  PinnedHandoff,
   PortalAuthOwnerTransport,
+  PortalAuthReleaseTransport,
+  PreparedSubmission,
   PrivacyOwnerTransport,
   ProviderEvidenceCase,
 } from '@app/communications/testing/source-owner-world';
 import {
-  fillOwnerRenderedSlots,
+  communicationRequestWithPreVerificationPrivacy,
   makePortalAuthSource,
-  originalEndpointOf,
   PORTAL_AUTH_COMMUNICATION_SOURCE_MODULE,
   PORTAL_AUTH_EMAIL_FLOWS,
-  PORTAL_ORIGIN,
   PortalAuthCommunicationUnavailable,
   portalAuthCommunicationPurposeOf,
   portalAuthIssuanceSourceAnswer,
+  portalAuthProtectedReleaseAnswer,
+  PortalAuthProtectedReleaseResponseSchema,
   PortalAuthIssuanceRefSchema,
   PORTAL_AUTH_RESOURCE_TYPE,
   portalAuthOwnerRenderedSlotOf,
@@ -52,8 +51,7 @@ import {
   preVerificationPrivacyDatabaseLive,
 } from '@app/privacy/testing/pre-verification-binding-native';
 import type { PreVerificationPrivacyNative } from '@app/privacy/testing/pre-verification-binding-native';
-import { Struct, Deferred, Effect, Layer, Option, Predicate, Schema } from 'effect';
-import type { Redacted } from 'effect';
+import { Struct, Deferred, Effect, Layer, Option, Predicate, Redacted, Schema } from 'effect';
 import { randomUUID } from 'node:crypto';
 
 /**
@@ -71,20 +69,21 @@ import { randomUUID } from 'node:crypto';
  * The Privacy POLICY values are FICTIONAL: no Privacy purpose, controller, scope or legal basis is approved for any Auth flow.
  *
  * LABELLED DOUBLES (each stands at the edge of ANOTHER owner and proves how that edge is READ, never that it answers so):
- * - the producer's Privacy-scope declaration (`producerScope` below): production deliberately declares NONE (an open owner gate,
- *   #1396 J: the source producer declares the scope and the Privacy owner has not confirmed the values), so the positive path
- *   uses the scope the SOURCE would declare from Auth's REAL binding over REAL Privacy. A world with `evidencing: false` is
- *   Auth's composition without a transport to Privacy: no scope is declared, as in production today;
- * - the transport of Communications' Auth adapters to Auth's published Read runs the Read's REAL answer body (state, binding and
- *   mask only) in process: the generated HTTP client and the Shell delegated assertion are NOT run here;
+
+ * - the source worker's two steps run in process: Auth's REAL binding over REAL Privacy, and the REAL function that adds
+ *   Privacy's references to the request (#1752). The scope declaration of Communications is the production one. A world with
+ *   `evidencing: false` is Auth's composition without a transport to Privacy: the request carries no references and nothing
+ *   is declared;
+ * - the transports of Communications' Auth adapters to Auth's two published Reads run the Reads' REAL answer bodies in process
+ *   (the safe assessment, and the protected release carried through the published wire form): the generated HTTP client, the
+ *   Shell delegated assertion and the Read's admission of its caller are NOT run here;
  * - the trusted recipient language is production's (none established, so `cs`); a suite that needs a trusted language asks for
  *   `recipientLanguage: 'LABELLED_DOUBLE'`, because no owner publishes one (R-D12);
  * - the relay's transport to the public Action is in process: the request is decided by the REAL handler under the sealed
  *   registered-source-worker principal of `commerce.customer-context` (the carrier the production Outbox Worker obtains), with
  *   no HTTP gateway between them (the HTTP leg is proven in `production-http-authorization.test.ts`);
- * - the Messaging Adapter (step 22) resolves the original address from Auth itself (as the real adapter must: Auth's Read never
- *   discloses it), renders the pinned revision with the REAL generic renderer, asks Auth's REAL owner-slot completion for the
- *   secret slot, and then "sends" into an in-memory mailbox with a scripted provider answer. It is NOT delivery evidence;
+ * - the Messaging Adapter (step 22) "sends" the prepared submission into an in-memory mailbox with a scripted provider answer.
+ *   It is NOT delivery evidence;
  * - every Tenant revision below is clearly FICTIONAL and labelled so; a Portal Auth language the suite seeds no revision
  *   for has no text at all: only a revision an administrator activated is used (#1398, R-D1), so its message is not sent.
  */
@@ -92,7 +91,6 @@ import { randomUUID } from 'node:crypto';
 export const FICTIONAL_COPY = '[FICTIONAL TEST COPY]';
 
 const decodeRequest = Schema.decodeUnknownSync(CommunicationRequestSchema);
-const decodeScope = Schema.decodeUnknownSync(ProcessingScopeSchema);
 const decodeIssuanceRef = Schema.decodeUnknownSync(PortalAuthIssuanceRefSchema);
 
 export const flowOfPurpose = (purpose: string): PortalAuthEmailFlow | undefined =>
@@ -180,6 +178,8 @@ export const authWorld = Effect.fn('AuthCommunicationsWorld.make')(function* mak
   const types = options.types ?? approvedMessageTypes;
   const evidencing = options.evidencing !== false;
   const privacySeam = yield* Deferred.make<PreVerificationPrivacyNative>();
+  /** Set when Privacy's configuration moved on: the eligibility Read answers from the newer policies from then on. */
+  const reconfigured = { current: Option.none<PreVerificationPrivacyNative>() };
   const principalId = randomUUID();
   const tenantRef = { current: '' };
   const callAs = (callerAppId: string) => ({ callerAppId, principalId, tenantId: tenantRef.current });
@@ -194,26 +194,32 @@ export const authWorld = Effect.fn('AuthCommunicationsWorld.make')(function* mak
       (bindingRef) => privacy.withdraw(callAs('privacy'), { bindingRef, evidenceRef: 'fictional-dsr-case' }),
       { discard: true },
     );
+  /** The status the eligibility Read fails with while set: Privacy unavailable (503) or refusing its caller (403). */
+  const privacyOutage = { current: Option.none<number>() };
   // Communications' PRODUCTION Privacy gate asks Privacy's eligibility Read body as the verified calling module `communications`
   const privacyOwner: PrivacyOwnerTransport = (question) => {
     privacyAsked.push(question.request);
-    return question.kind === 'PRE_VERIFICATION'
-      ? Deferred.await(privacySeam).pipe(
-          Effect.tap((privacy) =>
-            prohibition.pending
-              ? withdrawAll(privacy).pipe(
-                  Effect.ensuring(
-                    Effect.sync(() => {
-                      prohibition.pending = false;
-                    }),
-                  ),
-                )
-              : Effect.void,
-          ),
-          Effect.flatMap((privacy) => privacy.eligibility(callAs('communications'), question.request)),
-          Effect.mapError((cause) => ({ cause, status: 503 })),
-        )
-      : Effect.fail({ status: 503 });
+    if (Option.isSome(privacyOutage.current)) {
+      return Effect.fail({ status: privacyOutage.current.value });
+    }
+    return Option.match(reconfigured.current, {
+      onNone: () => Deferred.await(privacySeam),
+      onSome: Effect.succeed,
+    }).pipe(
+      Effect.tap((privacy) =>
+        prohibition.pending
+          ? withdrawAll(privacy).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  prohibition.pending = false;
+                }),
+              ),
+            )
+          : Effect.void,
+      ),
+      Effect.flatMap((privacy) => privacy.eligibility(callAs('communications'), question.request)),
+      Effect.mapError((cause) => ({ cause, status: 503 })),
+    );
   };
   // Auth's REAL binding asks Privacy's bind Action body as the verified calling module `commerce-customer-context`
   const bindingTransport: PreVerificationPrivacyTransportService = {
@@ -242,11 +248,14 @@ export const authWorld = Effect.fn('AuthCommunicationsWorld.make')(function* mak
   });
   const { tenantId } = owner;
   tenantRef.current = tenantId;
-  const privacy = yield* makePreVerificationPrivacyNative(
+  const policiesAt = (revision: string) =>
     options.withPrivacyPolicies === false
       ? []
-      : PORTAL_AUTH_EMAIL_FLOWS.map((flow) => fictionalPolicy(tenantId, flow, options.legalBasis ?? 'CONTRACT')),
-  );
+      : PORTAL_AUTH_EMAIL_FLOWS.map((flow) => ({
+          ...fictionalPolicy(tenantId, flow, options.legalBasis ?? 'CONTRACT'),
+          revision,
+        }));
+  const privacy = yield* makePreVerificationPrivacyNative(policiesAt('fictional-r1'));
   yield* Deferred.succeed(privacySeam, privacy);
   const auth = yield* makePortalAuthSource({
     evidencing,
@@ -262,9 +271,9 @@ export const authWorld = Effect.fn('AuthCommunicationsWorld.make')(function* mak
     [];
   const outboxes: (readonly { readonly payloadJson: unknown; readonly topic: string }[])[] = [];
   const providerAnswer = {
-    current: (_message: PinnedHandoff): ProviderEvidenceCase => ({
+    current: (_message: PreparedSubmission): ProviderEvidenceCase => ({
       kind: 'ACCEPTED',
-      providerKey: 'fictional-provider',
+      providerKey: 'fixture-provider',
       providerRef: 'fictional-ref',
     }),
   };
@@ -284,83 +293,65 @@ export const authWorld = Effect.fn('AuthCommunicationsWorld.make')(function* mak
   };
 
   /**
-   * The labelled PRODUCER double: the scope the SOURCE would declare for an issuance, from Auth's REAL binding over REAL Privacy.
-   * Production declares none (#1396 J), so this is the only owner-gated port that is not production's.
+   * What the source worker submits (#1752): it binds the issuance's account first and adds Privacy's references to the
+   * request; when Privacy binds nothing the request goes on without them, as in production.
    */
-  const producerScope = {
-    declare: ({ request, type }) =>
-      Effect.gen(function* declareScope() {
-        const issuance = yield* auth.handoff
-          .issuanceOf(decodeIssuanceRef(request.occurrence.occurrenceId))
-          .pipe(Effect.mapError(() => new ProcessingScopeUndeclared({ reason: 'NO_DECLARATION' })));
-        if (Option.isNone(issuance)) {
-          return yield* new ProcessingScopeUndeclared({ reason: 'NO_DECLARATION' });
-        }
-        // the source declares the scope PRIVACY bound for this issuance: Privacy's subject and its policy's dimensions
-        const bound = yield* auth.binding
-          .bind(issuance.value)
-          .pipe(Effect.mapError(() => new ProcessingScopeUndeclared({ reason: 'NO_DECLARATION' })));
-        return decodeScope({
-          catalogPurposeRef: type.privacyPurposeRefs[0],
-          channel: 'email',
-          controllerRef: bound.scope.controllerRef,
-          dataCategoryRefs: bound.scope.dataCategoryRefs,
-          operation: bound.scope.operation,
-          processingScopeRef: bound.scope.processingScopeRef,
-          purposeRef: bound.scope.purposeRef,
-          purposeVersionId: bound.scope.purposeVersionId,
-          recipientRefs: bound.scope.recipientRefs,
-          subject: { bindingRef: bound.bindingRef, kind: 'PRIVACY_BINDING' },
-        });
-      }),
-  } satisfies Parameters<typeof owner.intakeOnProduction>[0]['producerScope'];
+  const withPrivacyReferences = Effect.fnUntraced(function* withReferences(request: CommunicationRequestEncoded) {
+    const issuance = yield* auth.handoff
+      .issuanceOf(decodeIssuanceRef(request.occurrence.occurrenceId))
+      .pipe(Effect.orElseSucceed(() => Option.none()));
+    if (Option.isNone(issuance)) {
+      return request;
+    }
+    const bound = yield* auth.binding.bind(issuance.value).pipe(Effect.option);
+    return Option.match(bound, {
+      onNone: () => request,
+      onSome: (binding) => communicationRequestWithPreVerificationPrivacy(request, binding),
+    });
+  });
 
-  const intake = owner.intakeOnProduction({ portalAuth, producerScope });
+  /** Every release Communications' PRODUCTION release adapter asked Auth for, in order. */
+  const releaseAsked: Parameters<PortalAuthReleaseTransport>[0][] = [];
+  /** Set to make the release Read of Auth unreachable, as an outage between the assessment and the release would. */
+  const releaseOutage = { current: false };
+  /** What happens in Auth between the safe assessment and the release: nothing, or what a suite makes Auth itself do. */
+  const beforeRelease = { current: Effect.void } satisfies { current: Effect.Effect<void> };
+  /** How the PRODUCTION release adapter reaches Auth's published release Read: its REAL answer body over the wire form. */
+  const portalAuthRelease: PortalAuthReleaseTransport = (question) => {
+    releaseAsked.push(question);
+    if (releaseOutage.current) {
+      return Effect.fail({ status: 503 });
+    }
+    return beforeRelease.current.pipe(
+      Effect.andThen(
+        Effect.suspend(() => portalAuthProtectedReleaseAnswer(question, { handoff: Option.some(auth.handoff) })),
+      ),
+      Effect.flatMap(Schema.encodeEffect(PortalAuthProtectedReleaseResponseSchema)),
+      Effect.flatMap(Schema.decodeUnknownEffect(PortalAuthProtectedReleaseResponseSchema)),
+      Effect.mapError(() => ({ status: 503 })),
+    );
+  };
 
-  /** The Messaging Adapter double: the original address from Auth, REAL generic rendering, REAL Auth owner-slot completion, then a scripted provider answer. */
+  const intake = owner.intakeOnProduction({ portalAuth, portalAuthRelease });
+
+  /** The Messaging Adapter double: it takes the prepared submission as it is and answers the scripted provider outcome. */
   const messageHandoff = messagingAdapterDouble((message) =>
-    Effect.gen(function* render() {
+    Effect.suspend(() => {
       const flow = flowOfPurpose(message.purpose);
       if (flow === undefined) {
-        return { kind: 'REJECTED', reason: 'provider_rejected' } as const;
+        return Effect.succeed<ProviderEvidenceCase>({ kind: 'REJECTED', reason: 'provider_rejected' });
       }
-      const issuanceRef = decodeIssuanceRef(message.endpoint.contactRef.resourceId);
-      // Auth's Read never discloses the address: the adapter resolves the ORIGINAL one from Auth itself, for this account only
-      const address = yield* originalEndpointOf(auth.handoff, {
-        issuanceRef,
-        recipientSubjectId: message.recipientRef.resourceId,
-      });
-      if (Option.isNone(address)) {
-        return { kind: 'UNAVAILABLE', reason: 'provider_unavailable' } as const;
-      }
-      const rendered = yield* owner.renderPinned(message, { allowedOrigins: [PORTAL_ORIGIN], ownerSlot: slotOf(flow) });
-      if (Option.isNone(rendered)) {
-        return { kind: 'REJECTED', reason: 'provider_rejected' } as const;
-      }
-      // the issuance reaches Auth as the contact reference of the ORIGINAL endpoint that Auth itself bound
-      const values = yield* auth.completion.complete({
-        flow,
-        issuanceRef,
-        slots: rendered.value.ownerSlots,
-      });
-      const finished = fillOwnerRenderedSlots(rendered.value, values);
       mailbox.push({
         flow,
-        html: finished.html,
+        html: message.html ?? Redacted.make(''),
         intentId: message.intentId,
-        language: message.language,
-        subject: finished.subject,
-        text: finished.text,
-        to: address.value,
+        language: message.template.language,
+        subject: Redacted.value(message.subject),
+        text: message.text,
+        to: message.to,
       });
-      return providerAnswer.current(message);
-    }).pipe(
-      // an Auth refusal at the transport edge is a provider-side unavailability: nothing was submitted
-      Effect.catchTag('OwnerSlotStop', () =>
-        Effect.succeed({ kind: 'UNAVAILABLE', reason: 'provider_unavailable' } as const),
-      ),
-      Effect.orElseSucceed(() => ({ kind: 'UNAVAILABLE', reason: 'provider_unavailable' }) as const),
-    ),
+      return Effect.succeed(providerAnswer.current(message));
+    }),
   );
 
   /** The relay's transport, in process: the REAL handler under the sealed registered-source-worker principal of the source module. */
@@ -370,8 +361,9 @@ export const authWorld = Effect.fn('AuthCommunicationsWorld.make')(function* mak
         if (unavailableSubject.current) {
           return yield* new PortalAuthCommunicationUnavailable({ operation: SUBMIT_OPERATION });
         }
+        const published = yield* withPrivacyReferences(request);
         const run = yield* intake
-          .submit(decodeRequest(request), PORTAL_AUTH_COMMUNICATION_SOURCE_MODULE)
+          .submit(decodeRequest(published), PORTAL_AUTH_COMMUNICATION_SOURCE_MODULE)
           .pipe(Effect.mapError(() => new PortalAuthCommunicationUnavailable({ operation: SUBMIT_OPERATION })));
         const { result } = run;
         const submission: PortalAuthSubmission =
@@ -404,6 +396,7 @@ export const authWorld = Effect.fn('AuthCommunicationsWorld.make')(function* mak
   return {
     attemptRows: owner.attemptRows,
     authAsked,
+    beforeRelease,
     everyStoredRow: owner.everyStoredRow,
     /** The protected handoff of the CURRENT Auth process. */
     get handoff() {
@@ -423,10 +416,21 @@ export const authWorld = Effect.fn('AuthCommunicationsWorld.make')(function* mak
     privacy,
     privacyAsked,
     privacyBindings,
+    privacyOutage,
     /** The eligibility questions Privacy was asked (decision and last stoppable handoff), as Communications built them. */
     get privacyQueries() {
       return privacyAsked.filter((request) => Predicate.hasProperty(request, 'bindingRef'));
     },
+    /** Privacy ITSELF moves every policy to a newer revision now: a stored intended-use version is no longer current. */
+    movePrivacyPoliciesTo: (revision: string) =>
+      makePreVerificationPrivacyNative(policiesAt(revision)).pipe(
+        Effect.tap((next) =>
+          Effect.sync(() => {
+            reconfigured.current = Option.some(next);
+          }),
+        ),
+        Effect.asVoid,
+      ),
     /** Privacy ITSELF withdraws every binding now (a data-subject withdrawal it records): the next eligibility answer is NOT_ALLOWED. */
     withdrawBindings: Effect.suspend(() => withdrawAll(privacy)),
     /** Privacy ITSELF withdraws the bindings before its next eligibility answer: a prohibition the owner records. */
@@ -435,6 +439,8 @@ export const authWorld = Effect.fn('AuthCommunicationsWorld.make')(function* mak
     },
     providerAnswer,
     rawDelivery: auth.rawDelivery,
+    releaseAsked,
+    releaseOutage,
     /** The Tenant's authorised user replacing one text with an own revision (prepare + activate). */
     recoveryStore: auth.recoveryStore,
     replaceTemplate: owner.replaceTemplate,

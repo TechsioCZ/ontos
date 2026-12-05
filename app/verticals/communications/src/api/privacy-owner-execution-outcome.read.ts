@@ -87,12 +87,12 @@ export const privacyOwnerExecutionOutcomeRead = defineRead(
     schemaVersion: '1',
   },
   readPrivacyOwnerExecutionOutcome,
-  (transaction, scope) => {
-    const inputs = productionPrivacyOwnerInputSource(scope);
-    return Effect.succeed({
-      receipts: OwnerExecutionReceipt.of(
-        privacyOwnerExecutionReceiptForScope(transaction, scope, inputs.coverage, inputs.execution),
-      ),
-    });
-  },
+  (transaction, scope) =>
+    productionPrivacyOwnerInputSource(scope).pipe(
+      Effect.map(({ coverage, execution }) => ({
+        receipts: OwnerExecutionReceipt.of(
+          privacyOwnerExecutionReceiptForScope(transaction, scope, coverage, execution),
+        ),
+      })),
+    ),
 );

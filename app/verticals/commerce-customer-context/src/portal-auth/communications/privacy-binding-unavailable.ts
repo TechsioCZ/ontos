@@ -5,7 +5,8 @@ import { Schema } from 'effect';
  * stops as `not-sent` with this distinct reason and nothing is invented in its place:
  * - NO_SUPPORTED_PRIVACY_PATH: this composition has no transport to Privacy's bind Action;
  * - PRIVACY_REFUSED: Privacy answered and bound nothing (no current policy, another caller, another scope);
- * - PRIVACY_UNAVAILABLE: Privacy did not answer, or answered outside its published contract.
+ * - PRIVACY_UNAVAILABLE: Privacy did not answer, answered outside its published contract, or withheld the reply of a bind it
+ *   had committed.
  */
 export class PreVerificationPrivacyBindingUnavailable extends Schema.TaggedError<PreVerificationPrivacyBindingUnavailable>()(
   'PreVerificationPrivacyBindingUnavailable',

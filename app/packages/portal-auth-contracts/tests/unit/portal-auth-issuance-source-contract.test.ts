@@ -4,28 +4,18 @@ import { describe, expect, it } from 'effect-rstest';
 import {
   PortalAuthIssuanceSourceRequestSchema,
   PortalAuthIssuanceSourceResponseSchema,
-  PortalAuthIssuanceSourceStateSchema,
   portalAuthIssuanceSourceOperation,
 } from '../../src/apis/portal-auth-issuance-source.ts';
 import {
   PORTAL_AUTH_ISSUANCE_REVISION,
-  PORTAL_AUTH_ISSUANCE_STATE,
   PortalAuthIssuanceRefSchema,
+  PortalAuthIssuanceStopReasonSchema,
 } from '../../src/portal-auth-issuance.ts';
 
 const issuanceRef = 'issuance-2026-11-19.1';
 const decodeRef = Schema.decodeUnknownSync(PortalAuthIssuanceRefSchema);
 
 describe('Portal Auth issuance source public contract', () => {
-  it('publishes the closed issuance state vocabulary the answer schema accepts', () => {
-    const states = Object.values(PORTAL_AUTH_ISSUANCE_STATE);
-    expect(states).toHaveLength(6);
-    for (const state of states) {
-      expect(Schema.decodeUnknownSync(PortalAuthIssuanceSourceStateSchema)(state)).toBe(state);
-    }
-    expect(() => Schema.decodeUnknownSync(PortalAuthIssuanceSourceStateSchema)('issuance-unknown')).toThrow();
-  });
-
   it('accepts only an opaque issuance reference, never a link-, token- or address-shaped value', () => {
     expect(decodeRef(issuanceRef)).toBe(issuanceRef);
     for (const refused of [
@@ -39,7 +29,7 @@ describe('Portal Auth issuance source public contract', () => {
     }
   });
 
-  it('decodes the request naming the issuance and, optionally, the recipient account, and nothing else', () => {
+  it('decodes the request naming the issuance and the recipient account, and nothing else', () => {
     const decode = Schema.decodeUnknownSync(PortalAuthIssuanceSourceRequestSchema, { onExcessProperty: 'error' });
     expect(decode({ issuanceRef })).toEqual({ issuanceRef });
     expect(decode({ issuanceRef, recipientSubjectId: 'subject-1' })).toEqual({
@@ -50,20 +40,27 @@ describe('Portal Auth issuance source public contract', () => {
     expect(() => decode({ issuanceRef, recipientSubjectId: '' })).toThrow();
   });
 
-  it('decodes state and binding facts only, always at the one issuance revision', () => {
+  it('answers a verdict with the binding and mask, never an address or an Auth state name', () => {
     const decode = Schema.decodeUnknownSync(PortalAuthIssuanceSourceResponseSchema, { onExcessProperty: 'error' });
     expect(decode({ kind: 'NO_FACTS' })).toEqual({ kind: 'NO_FACTS' });
+    expect(decode({ kind: 'FOREIGN_RECIPIENT' })).toEqual({ kind: 'FOREIGN_RECIPIENT' });
     const facts = {
-      issuanceRef,
+      binding: { issuanceRef, recipientSubjectId: 'subject-1' },
       kind: 'FACTS',
       latestRevision: PORTAL_AUTH_ISSUANCE_REVISION,
       originalEndpoint: { kind: 'CURRENT', mask: 'h***@example.test' },
-      state: PORTAL_AUTH_ISSUANCE_STATE.current,
+      verdict: { kind: 'CURRENT' },
     };
     expect(decode(facts)).toEqual(facts);
+    for (const reason of PortalAuthIssuanceStopReasonSchema.literals) {
+      expect(decode({ ...facts, verdict: { kind: 'STOPPED', reason } })).toMatchObject({ verdict: { reason } });
+    }
     expect(() => decode({ ...facts, latestRevision: 2 })).toThrow();
     expect(() => decode({ ...facts, address: 'holder@example.test' })).toThrow();
+    expect(() => decode({ ...facts, state: 'commerce.customer-context.portal-auth.issuance-current' })).toThrow();
+    expect(() => decode({ ...facts, verdict: { kind: 'STOPPED', reason: 'CONSUMED' } })).toThrow();
     expect(() => decode({ ...facts, originalEndpoint: { kind: 'CURRENT', mask: '' } })).toThrow();
+    expect(() => decode({ kind: 'FOREIGN_RECIPIENT', verdict: { kind: 'CURRENT' } })).toThrow();
   });
 
   it('names the published Read of Auth as the typed operation a consumer calls', () => {

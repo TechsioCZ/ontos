@@ -1,4 +1,5 @@
 import { Context, Data, Effect, Layer, Schema } from 'effect';
+import type { Redacted } from 'effect';
 
 import { CommunicationResourceRefSchema } from '../catalog/vocabulary.ts';
 import { DocumentOwnerUnavailable } from './document-owner-errors.ts';
@@ -17,7 +18,8 @@ import type { DocumentClassificationKeySchema, DocumentForm } from './document-p
  *
  * A pinned link is the exact Media Asset reference and its one Current revision, `revision = 1` (ADR-0031: one confirmed,
  * usable Media Asset has exactly one logical V1; new bytes are a NEW Asset and an explicit owner assignment). It is neither a
- * URL nor a permission: the URL, if any, is minted by the owner at open time.
+ * URL nor a permission. What a message carries for the recipient to open is the owner's own protected link, prepared for ONE
+ * attempt, held in memory only and put into the body the transport gets; the owner authorizes every open of it again.
  */
 
 /** The only business revision a Core Media V1 Asset has. */
@@ -41,10 +43,13 @@ export const ExactDocumentLinkSchema = Schema.Struct({
 export type ExactDocumentLink = typeof ExactDocumentLinkSchema.Type;
 
 export interface DocumentResolveQuery {
+  /** The Delivery Attempt being prepared: the owner prepares its link for this attempt only. */
+  readonly attemptId: string;
   readonly classification: typeof DocumentClassificationKeySchema.Type;
   /** The business document the source named; the owner alone resolves it to an Asset. */
   readonly document: CommunicationResourceRef;
   readonly form: DocumentForm;
+  readonly intentId: string;
   readonly legalEntityId?: string;
   /** The ORIGINAL recipient only: a different recipient is a new request with its own assessment (ACC-04). */
   readonly recipient: { readonly recipientRef: CommunicationResourceRef; readonly role: RecipientRole };
@@ -57,8 +62,18 @@ export interface DocumentResolveQuery {
  * domain refuses anything else instead of trusting the claim.
  */
 export type DocumentResolutionCase = Data.TaggedEnum<{
-  /** The owner approved this disclosure of this document to this recipient and names the exact Asset. */
-  Approved: { readonly asset: { readonly ref: CommunicationResourceRef; readonly revision: number } };
+  /**
+   * The owner approved this disclosure of this document to this recipient and names the exact Asset. `link` is the protected
+   * https link the recipient opens, prepared for the asked attempt; an approval of a LINK without one discloses nothing.
+   * The answer echoes the attempt and the recipient it approved and prepared for: Communications refuses any other, so a
+   * link prepared for another attempt or recipient is never put into this message.
+   */
+  Approved: {
+    readonly asset: { readonly ref: CommunicationResourceRef; readonly revision: number };
+    readonly attemptId: string;
+    readonly link?: Redacted.Redacted;
+    readonly recipientRef: CommunicationResourceRef;
+  };
   /** The owner forbids the disclosure now. */
   DisclosureForbidden: object;
   /** The Asset exists but its content is not confirmed and available (corrupt, forbidden, missing, not yet confirmed). */
@@ -67,7 +82,10 @@ export type DocumentResolutionCase = Data.TaggedEnum<{
 export const DocumentResolution = Data.taggedEnum<DocumentResolutionCase>();
 
 export interface DocumentLinkOwnerService {
-  /** The owner's Current resolution of a named document and approval of its disclosure, asked before the handoff. */
+  /**
+   * The owner's Current resolution of a named document and approval of its disclosure, asked before the handoff and once
+   * more for the same attempt as the last question of the preparation. Only the link of that last answer is sent.
+   */
   readonly resolve: (query: DocumentResolveQuery) => Effect.Effect<DocumentResolutionCase, DocumentOwnerUnavailable>;
 }
 

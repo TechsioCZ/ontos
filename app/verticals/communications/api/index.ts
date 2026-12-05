@@ -11,6 +11,7 @@ import {
   makeReadRuntimeLive as GovernedMakeReadRuntimeLive,
   makeActionRuntimeLive as GovernedMakeActionRuntimeLive,
   TenantModuleStateServiceLive as GovernedTenantModuleStateServiceLive,
+  SystemPrincipalContextResolverLive,
 } from '@app/core-runtime';
 import {
   AccessDecisionLive as GovernedAccessDecisionLive,
@@ -37,6 +38,9 @@ import {
   communicationsProductionOwnerPortsLive,
 } from '../src/composition/owner-ports.ts';
 import type { OperationContext } from '../shared/api.ts';
+import { providerWebhookApiLive } from './provider-webhook/handlers.ts';
+import { ProviderEvidenceIngestLive } from '../src/integrations/resend/resend-evidence-ingest.ts';
+
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
 import { GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.ts';
@@ -56,6 +60,7 @@ import { prepareTemplateRevisionActionApiLive } from './prepare-template-revisio
 import { privacyOwnerCoverageReadApiLive } from './privacy-owner-coverage-read-server.ts';
 import { privacyOwnerExecutionOutcomeReadApiLive } from './privacy-owner-execution-outcome-read-server.ts';
 import { recordOwnerExecutionEvidenceActionApiLive } from './record-owner-execution-evidence-action-server.ts';
+import { relayMessageHandoffActionApiLive } from './relay-message-handoff-action-server.ts';
 import { setLanguagePolicyActionApiLive } from './set-language-policy-action-server.ts';
 import { submitCommunicationRequestActionApiLive } from './submit-communication-request-action-server.ts';
 import { templateRevisionListReadApiLive } from './template-revision-list-read-server.ts';
@@ -157,8 +162,18 @@ const governedActionRuntimeLive = GovernedMakeActionRuntimeLive(
   ),
 );
 
+/** The public provider webhook: its evidence goes in-process to the ingest Action under the enrolled workload. */
+const providerWebhookLive = providerWebhookApiLive.pipe(
+  GovernedReadLayer.provide(ProviderEvidenceIngestLive),
+  GovernedReadLayer.provide(governedActionRuntimeLive),
+  GovernedReadLayer.provide(
+    SystemPrincipalContextResolverLive.pipe(GovernedReadLayer.provide(GovernedCorePersistenceLive)),
+  ),
+);
+
 export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   communicationsReadinessLayer,
+  providerWebhookLive,
   // <generated-governed-http-handler-layers>
   activateTemplateRevisionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   builtInTemplateDefaultsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -179,6 +194,7 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   privacyOwnerCoverageReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   privacyOwnerExecutionOutcomeReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   recordOwnerExecutionEvidenceActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  relayMessageHandoffActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   setLanguagePolicyActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   submitCommunicationRequestActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   templateRevisionListReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

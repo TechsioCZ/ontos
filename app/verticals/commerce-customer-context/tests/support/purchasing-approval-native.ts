@@ -36,9 +36,9 @@ import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '../../shared/portal-auth-c
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { CounterpartyRefSchema } from '../../shared/domain/access-contract.ts';
 import {
-  CounterpartyInvitationProofDelivery,
-  unavailableCounterpartyInvitationProofDelivery,
-} from '../../shared/domain/invitation-proof-delivery.ts';
+  CounterpartyInvitationProofSealer,
+  unavailableCounterpartyInvitationProofSealer,
+} from '../../shared/domain/invitation-proof-sealer.ts';
 import {
   PurchaseLimitEvaluationCurrentFactsSchema,
   PurchaseLimitEvaluationCurrentnessPort,
@@ -305,7 +305,7 @@ export const makePurchasingApprovalNativeFixture = Effect.fn('PurchasingApproval
       profileReactivationEligibilityEvaluatorFactoryLive,
       partyRegistryGuestResolverFactoryLive,
       partyRegistryRetailPartyResolverFactoryLive,
-      Layer.succeed(CounterpartyInvitationProofDelivery, unavailableCounterpartyInvitationProofDelivery()),
+      Layer.succeed(CounterpartyInvitationProofSealer, unavailableCounterpartyInvitationProofSealer()),
     ).pipe(Layer.provide(ContextAccessLive), Layer.provide(profileReconfirmationPolicyUnavailableLive));
     const overlay = commerceCustomerContextOwnerAuthorizationOverlayLive.pipe(Layer.provide(ContextAccessLive));
     const coreLayer = fixture.layer.pipe(Layer.provide(overlay));

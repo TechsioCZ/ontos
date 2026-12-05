@@ -1,15 +1,21 @@
 import { CommunicationRequestSchema } from '@app/communications-contracts/communication-request';
 import type { CommunicationRequest } from '@app/communications-contracts/communication-request';
-import { DateTime, Effect, Layer, Ref, Schema } from 'effect';
+import { ProviderKeySchema, ProviderRefSchema } from '@app/communications-contracts/message-handoff';
+import type { MessageHandoffOutcomeSchema, MessageHandoffResult } from '@app/communications-contracts/message-handoff';
+import { ProviderBindingSchema } from '@app/communications-contracts/prepared-submission';
+import type {
+  CallAuthorization,
+  MessageTransport,
+  PreparedSubmission,
+} from '@app/communications-contracts/prepared-submission';
+import { DateTime, Effect, Layer, Redacted, Ref, Schema } from 'effect';
 
 import type { TransactionalMessageType } from '../../src/domain/catalog/message-type.ts';
 import { SourceStateKeySchema } from '../../src/domain/catalog/vocabulary.ts';
 import { MessageHandoff } from '../../src/domain/handoff/message-handoff.ts';
-import type {
-  PinnedHandoff,
-  ProviderEvidence,
-  ProviderEvidenceCase,
-} from '../../src/domain/handoff/message-handoff.ts';
+import { ProtectedRelease, ProtectedReleaseAnswer } from '../../src/domain/handoff/protected-release.ts';
+import type { ProtectedReleaseCase, ProtectedReleaseRequest } from '../../src/domain/handoff/protected-release.ts';
+import type { ProtectedReleaseUnavailable } from '../../src/domain/handoff/protected-release-errors.ts';
 import { approvedCatalogLayer } from '../../src/domain/intake/message-type-catalog.ts';
 import { RecipientLanguageAuthority } from '../../src/domain/intake/recipient-language.ts';
 import { ProcessingScopeDeclaration } from '../../src/domain/intake/scope-declaration.ts';
@@ -31,7 +37,12 @@ import type { OriginalRecipientBinding } from '../../src/domain/recipient/origin
 import { FIXTURE_OPEN_STATE, FIXTURE_TENANT_ID } from '../unit/support/catalog-fixtures.ts';
 import { processingScope } from '../unit/support/privacy-fixtures.ts';
 import type { PrivacyAnswer } from '../unit/support/privacy-fixtures.ts';
-import { binding, fixtureScope, TEST_GATE_CHECK_TIMEOUT } from '../unit/support/recipient-fixtures.ts';
+import {
+  binding,
+  fixtureScope,
+  ORIGINAL_ADDRESS,
+  TEST_GATE_CHECK_TIMEOUT,
+} from '../unit/support/recipient-fixtures.ts';
 import type { OwnerAnswer } from '../unit/support/recipient-fixtures.ts';
 
 /**
@@ -152,6 +163,8 @@ export const catalogOf = (...types: readonly TransactionalMessageType[]) => appr
 export const sourceAuthorityDouble = (initial: { latestRevision?: number; state?: string } = {}) => {
   const state = {
     available: true,
+    /** False once the owner answers that it holds no such occurrence. */
+    known: true,
     latestRevision: initial.latestRevision ?? 1,
     reads: 0,
     state: initial.state ?? FIXTURE_OPEN_STATE,
@@ -160,6 +173,9 @@ export const sourceAuthorityDouble = (initial: { latestRevision?: number; state?
     read: (request) =>
       Effect.suspend(() => {
         state.reads += 1;
+        if (!state.known) {
+          return Effect.fail(new SourceOccurrenceUnavailable({ reason: 'OCCURRENCE_UNKNOWN' }));
+        }
         return state.available
           ? Effect.succeed({
               latestRevision: state.latestRevision,
@@ -222,35 +238,119 @@ export const privacyOwnerDouble = (initial: Readonly<Record<string, PrivacyAnswe
   return { answers, layer: Layer.succeed(ProcessingEligibilityGate, service), queries };
 };
 
-const acceptedAnswer = (message: PinnedHandoff): Effect.Effect<ProviderEvidenceCase> =>
+/** What a scripted provider answers for one submission; the published outcome in its encoded form. */
+export type ProviderEvidenceCase = typeof MessageHandoffOutcomeSchema.Encoded;
+
+const outcomeOf = (outcome: ProviderEvidenceCase): MessageHandoffResult['outcome'] =>
+  outcome.kind === 'ACCEPTED'
+    ? {
+        ...outcome,
+        providerKey: ProviderKeySchema.make(outcome.providerKey),
+        providerRef: ProviderRefSchema.make(outcome.providerRef),
+      }
+    : outcome;
+
+/** The published result of one outcome, bound to exactly the identities it is asked for. */
+export const handoffResultOf = (
+  { attemptId, intentId, tenantId }: CallAuthorization,
+  outcome: ProviderEvidenceCase,
+): MessageHandoffResult => ({ attemptId, intentId, outcome: outcomeOf(outcome), tenantId });
+
+/** A FICTIONAL provider binding of one attempt: references and a placeholder digest, never a real account or key. */
+export const providerBindingOf = ({ attemptId }: PreparedSubmission, providerKey = 'fixture-provider') =>
+  ProviderBindingSchema.make({
+    accountRef: 'fixture-account',
+    configurationRef: 'fixture-configuration',
+    contentDigest: 'fixture-content-digest',
+    digestKeyRef: 'fixture-digest-key',
+    environment: 'fixture',
+    idempotencyKey: `ontos-attempt-${attemptId}`,
+    providerKey: ProviderKeySchema.make(providerKey),
+  });
+
+const acceptedAnswer = (message: PreparedSubmission): Effect.Effect<ProviderEvidenceCase> =>
   Effect.succeed({
     kind: 'ACCEPTED',
     providerKey: 'fixture-provider',
     providerRef: `fixture-ref-${message.attemptId}`,
   });
 
-/**
- * TEST DOUBLE of the Messaging Adapter (step 22). It records every call it receives, so a test can prove that no second
- * external attempt was made, and answers with a scripted provider outcome. It is NOT provider evidence.
- */
-export const handoffDouble = (
-  answer: (message: PinnedHandoff) => Effect.Effect<ProviderEvidenceCase> = acceptedAnswer,
-) => {
-  const calls: PinnedHandoff[] = [];
-  const layer = Layer.succeed(MessageHandoff, {
-    handoff: (message): Effect.Effect<ProviderEvidence> => {
+type ProviderScript = (message: PreparedSubmission) => Effect.Effect<ProviderEvidenceCase>;
+
+const sameCall = (left: CallAuthorization, right: CallAuthorization) =>
+  left.tenantId === right.tenantId && left.intentId === right.intentId && left.attemptId === right.attemptId;
+
+/** The submit handle of one bound message: only exactly its own identities reach the scripted provider. */
+const submitting =
+  (message: PreparedSubmission, calls: PreparedSubmission[], answer: ProviderScript) =>
+  (authorization: CallAuthorization) =>
+    Effect.suspend(() => {
+      if (!sameCall(authorization, message)) {
+        return Effect.succeed(handoffResultOf(authorization, { kind: 'NOT_ATTEMPTED', reason: 'CALL_NOT_AUTHORIZED' }));
+      }
       calls.push(message);
-      return answer(message).pipe(
-        Effect.map((outcome) => ({
-          attemptId: message.attemptId,
-          intentId: message.intentId,
-          outcome,
-          tenantId: message.tenantId,
-        })),
-      );
-    },
+      return answer(message).pipe(Effect.map((outcome) => handoffResultOf(message, outcome)));
+    });
+
+/**
+ * TEST DOUBLE of the Messaging Adapter transport (step 22). `bound` records every prepared submission Communications bound
+ * and `calls` only those that reached the scripted provider, so a test can prove that no second external attempt was made.
+ * A call whose identities are not exactly the bound ones reaches no provider. It is NOT provider evidence.
+ */
+export const handoffDouble = (answer: ProviderScript = acceptedAnswer, providerKey?: string) => {
+  const bound: PreparedSubmission[] = [];
+  const calls: PreparedSubmission[] = [];
+  const service: MessageTransport = {
+    bind: (message) =>
+      Effect.sync(() => {
+        bound.push(message);
+        const bindingOfMessage = providerBindingOf(message, providerKey);
+        return { binding: bindingOfMessage, kind: 'BOUND', submit: submitting(message, calls, answer) };
+      }),
+  };
+  const layer = Layer.succeed(MessageHandoff, service);
+  return { bound, calls, layer };
+};
+
+/**
+ * What a faithful owner releases for a request: the very binding and recipient it was asked for, the bound contact with the
+ * fictional original address, and one fictional value for each owner slot asked. A test spreads it to make one thing wrong.
+ */
+export const faithfulReleaseOf = (request: ProtectedReleaseRequest) => {
+  const { mask: _mask, ...contact } = request.boundEndpoint;
+  const ownerValues: Extract<ProtectedReleaseCase, { readonly _tag: 'Released' }>['ownerValues'] = {};
+  return {
+    binding: request.binding,
+    endpoint: { ...contact, address: Redacted.make(ORIGINAL_ADDRESS) },
+    ownerSlots: new Map(request.ownerSlots.map((name) => [name, Redacted.make(`fictional-${name}`)] as const)),
+    ownerValues,
+    recipientRef: request.recipientRef,
+  };
+};
+
+export type ReleaseScript = (
+  request: ProtectedReleaseRequest,
+) => Effect.Effect<ProtectedReleaseCase, ProtectedReleaseUnavailable>;
+
+const releaseFaithfully: ReleaseScript = (request) =>
+  Effect.succeed(ProtectedReleaseAnswer.Released(faithfulReleaseOf(request)));
+
+/**
+ * TEST DOUBLE of the source owner's protected release: no owner publishes one to this suite. It records every request and
+ * answers faithfully until a test scripts another answer. It proves how Communications reads a release, never that an owner
+ * releases so.
+ */
+export const releaseDouble = () => {
+  const requests: ProtectedReleaseRequest[] = [];
+  const state = { answer: releaseFaithfully };
+  const layer = Layer.succeed(ProtectedRelease, {
+    release: (request) =>
+      Effect.suspend(() => {
+        requests.push(request);
+        return state.answer(request);
+      }),
   });
-  return { calls, layer };
+  return { layer, requests, state };
 };
 
 /** The trusted recipient language, switchable by a test; by default none is established, as in production today. */

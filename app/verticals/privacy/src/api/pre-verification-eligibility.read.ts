@@ -61,6 +61,12 @@ export const preVerificationEligibilityRead = defineRead(
       selectors: [],
     },
     accessKind: 'detail',
+    // Communications asks as its registered workload (a send and its intake have no delegated person); the handler admits
+    // only that module's own sealed call, so holding the key grants no person or integration anything
+    accessWorkload: {
+      reason: 'The registered Communications workload checks the Current eligibility of the message it prepares',
+      workloads: ['privacy.core.communications-pre-verification-check'],
+    },
     entrypoint: preVerificationEligibilityEntrypoint,
     evidencePolicy: {
       captureMode: 'metadata_only',

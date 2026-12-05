@@ -43,6 +43,9 @@ import { counterpartyAllOrderHistoryRead } from './src/api/counterparty-all-orde
 import { counterpartyCommerceAccessCheckRead } from './src/api/counterparty-commerce-access-check.read.ts';
 import { counterpartyCommerceAccessDetailRead } from './src/api/counterparty-commerce-access-detail.read.ts';
 import { counterpartyCommerceAccessListRead } from './src/api/counterparty-commerce-access-list.read.ts';
+import { counterpartyInvitationAssessmentRead } from './src/api/counterparty-invitation-assessment.read.ts';
+import { counterpartyInvitationHistoryVisibilityRead } from './src/api/counterparty-invitation-history-visibility.read.ts';
+import { counterpartyInvitationReleaseRead } from './src/api/counterparty-invitation-release.read.ts';
 import { counterpartyOrderHistoryDetailRead } from './src/api/counterparty-order-history-detail.read.ts';
 import { counterpartyOrderHistoryRead } from './src/api/counterparty-order-history.read.ts';
 import { createApprovalHierarchyAction } from './src/actions/create-approval-hierarchy.action.ts';
@@ -85,6 +88,7 @@ import { migrateCounterpartyPriceGroupAction } from './src/actions/migrate-count
 import { migrateCustomerPriceGroupAction } from './src/actions/migrate-customer-price-group.action.ts';
 import { migrateCustomerProfileIcoAction } from './src/actions/migrate-customer-profile-ico.action.ts';
 import { migrateOrganizationCustomerProfileIcoAction } from './src/actions/migrate-organization-customer-profile-ico.action.ts';
+import { observeCounterpartyInvitationCommunicationOutcomeWorker } from './src/workers/observe-counterparty-invitation-communication-outcome.worker.ts';
 import { openProfileReconciliationAction } from './src/actions/open-profile-reconciliation.action.ts';
 import { orderCommitmentApprovalEvidenceRead } from './src/api/order-commitment-approval-evidence.read.ts';
 import { organizationCustomerProfileIcoMigrationRead } from './src/api/organization-customer-profile-ico-migration.read.ts';
@@ -92,6 +96,7 @@ import { organizationCustomerProfileIcoRead } from './src/api/organization-custo
 import { paymentTermAffectedUseAssessmentRead } from './src/api/payment-term-affected-use-assessment.read.ts';
 import { paymentTermsResolutionRead } from './src/api/payment-terms-resolution.read.ts';
 import { portalAuthIssuanceSourceRead } from './src/api/portal-auth-issuance-source.read.ts';
+import { portalAuthProtectedReleaseRead } from './src/api/portal-auth-protected-release.read.ts';
 import { preparePurchaseProposalBasisAction } from './src/actions/prepare-purchase-proposal-basis.action.ts';
 import { pricingPurchaseContextVerificationRead } from './src/api/pricing-purchase-context-verification.read.ts';
 import { purchaseCurrencyResolutionRead } from './src/api/purchase-currency-resolution.read.ts';
@@ -102,6 +107,7 @@ import { reactivateCustomerProfileAction } from './src/actions/reactivate-custom
 import { reconcilePartyMergeWorker } from './src/workers/reconcile-party-merge.worker.ts';
 import { recordPortalEnrollmentOutcomeAction } from './src/actions/record-portal-enrollment-outcome.action.ts';
 import { recoverRetailPortalProfileBindingAction } from './src/actions/recover-retail-portal-profile-binding.action.ts';
+import { relayCounterpartyInvitationCommunicationAction } from './src/actions/relay-counterparty-invitation-communication.action.ts';
 import { relayPortalAuthCommunicationRequestAction } from './src/actions/relay-portal-auth-communication-request.action.ts';
 import { removeCounterpartyPriceGroupAction } from './src/actions/remove-counterparty-price-group.action.ts';
 import { removeCustomerGroupAction } from './src/actions/remove-customer-group.action.ts';
@@ -111,6 +117,7 @@ import { removeSavedAddressAction } from './src/actions/remove-saved-address.act
 import { repeatCounterpartyOrderAction } from './src/actions/repeat-counterparty-order.action.ts';
 import { repeatOrderPreparationRead } from './src/api/repeat-order-preparation.read.ts';
 import { repeatRetailOrderAction } from './src/actions/repeat-retail-order.action.ts';
+import { requestCounterpartyInvitationCommunicationWorker } from './src/workers/request-counterparty-invitation-communication.worker.ts';
 import { reroutePurchaseApprovalRequestAction } from './src/actions/reroute-purchase-approval-request.action.ts';
 import { resendCounterpartyAccessInvitationAction } from './src/actions/resend-counterparty-access-invitation.action.ts';
 import { reserveMarketRetirementAction } from './src/actions/reserve-market-retirement.action.ts';
@@ -135,6 +142,7 @@ import { setDefaultBillingAddressAction } from './src/actions/set-default-billin
 import { setDefaultDeliveryDestinationAction } from './src/actions/set-default-delivery-destination.action.ts';
 import { sourceProfileSubjectRead } from './src/api/source-profile-subject.read.ts';
 import { startPortalEnrollmentAction } from './src/actions/start-portal-enrollment.action.ts';
+import { submitCounterpartyInvitationCommunicationRequestWorker } from './src/workers/submit-counterparty-invitation-communication-request.worker.ts';
 import { submitPortalAuthCommunicationRequestWorker } from './src/workers/submit-portal-auth-communication-request.worker.ts';
 import { submitPurchaseApprovalRequestAction } from './src/actions/submit-purchase-approval-request.action.ts';
 import { suspendCustomerProfileAction } from './src/actions/suspend-customer-profile.action.ts';
@@ -200,6 +208,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     reactivateCustomerProfileAction,
     recordPortalEnrollmentOutcomeAction,
     recoverRetailPortalProfileBindingAction,
+    relayCounterpartyInvitationCommunicationAction,
     relayPortalAuthCommunicationRequestAction,
     removeCounterpartyPriceGroupAction,
     removeCustomerGroupAction,
@@ -243,6 +252,12 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
       'counterparty-commerce-access-check': () => import('./src/api/counterparty-commerce-access-check-client.ts'),
       'counterparty-commerce-access-detail': () => import('./src/api/counterparty-commerce-access-detail-client.ts'),
       'counterparty-commerce-access-list': () => import('./src/api/counterparty-commerce-access-list-client.ts'),
+      'counterparty-invitation-assessment': () =>
+        import('@app/counterparty-invitation-contracts/counterparty-invitation-assessment/client'),
+      'counterparty-invitation-history-visibility': () =>
+        import('@app/counterparty-invitation-contracts/counterparty-invitation-history-visibility/client'),
+      'counterparty-invitation-release': () =>
+        import('@app/counterparty-invitation-contracts/counterparty-invitation-release/client'),
       'counterparty-order-history': () => import('./src/api/counterparty-order-history-client.ts'),
       'counterparty-order-history-detail': () => import('./src/api/counterparty-order-history-detail-client.ts'),
       'customer-archive': () => import('./src/api/customer-archive-client.ts'),
@@ -294,6 +309,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
       'payment-term-policy-current': () => import('./src/api/payment-term-policy-current-client.ts'),
       'payment-terms-resolution': () => import('./src/api/payment-terms-resolution-client.ts'),
       'portal-auth-issuance-source': () => import('@app/portal-auth-contracts/portal-auth-issuance-source/client'),
+      'portal-auth-protected-release': () => import('@app/portal-auth-contracts/portal-auth-protected-release/client'),
       'pricing-purchase-context-verification': () =>
         import('./src/api/pricing-purchase-context-verification-client.ts'),
       'privacy-measure-execution': () => import('./src/api/privacy-measure-execution-client.ts'),
@@ -342,7 +358,10 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
   outboxWorkers: [
     executePrivacyMeasureWorker,
     // <generated-module-registration-workers>
+    observeCounterpartyInvitationCommunicationOutcomeWorker,
     reconcilePartyMergeWorker,
+    requestCounterpartyInvitationCommunicationWorker,
+    submitCounterpartyInvitationCommunicationRequestWorker,
     submitPortalAuthCommunicationRequestWorker,
     // </generated-module-registration-workers>
   ],
@@ -378,6 +397,9 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     savedAddressListRead,
     verifyRetailPurchasingSubjectCurrentV1Read,
     // <generated-module-registration-reads>
+    counterpartyInvitationAssessmentRead,
+    counterpartyInvitationHistoryVisibilityRead,
+    counterpartyInvitationReleaseRead,
     customerGroupDefinitionSourceRead,
     customerGroupDetailRead,
     customerGroupMembershipSourceReceiptRead,
@@ -403,6 +425,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     paymentTermAffectedUseAssessmentRead,
     paymentTermsResolutionRead,
     portalAuthIssuanceSourceRead,
+    portalAuthProtectedReleaseRead,
     pricingPurchaseContextVerificationRead,
     purchaseCurrencyResolutionRead,
     savedAddressSourceReceiptRead,

@@ -10,6 +10,8 @@ import { Brand, identity } from 'effect';
 
 // <generated-governed-http-api-imports>
 import { AresLookupApi } from './apis/ares-lookup.ts';
+import { ContactPointCounterpartyLinkApi } from './apis/contact-point-counterparty-link.ts';
+import { ContactPointOriginalEmailApi } from './apis/contact-point-original-email.ts';
 import { CounterpartiesSearchApi } from './apis/counterparties-search.ts';
 import { CounterpartyMigrationCorrelationApi } from './apis/counterparty-migration-correlation.ts';
 import { CounterpartyOrganizationIcoFactsApi } from './apis/counterparty-organization-ico-facts.ts';
@@ -113,6 +115,8 @@ export const partyRegistryApi = HttpApi.make('PartyRegistryApi')
   .addHttpApi(personEngagementMutationApi)
   // <generated-governed-http-api-additions>
   .addHttpApi(AresLookupApi)
+  .addHttpApi(ContactPointCounterpartyLinkApi)
+  .addHttpApi(ContactPointOriginalEmailApi)
   .addHttpApi(CounterpartiesSearchApi)
   .addHttpApi(CounterpartyMigrationCorrelationApi)
   .addHttpApi(CounterpartyOrganizationIcoFactsApi)

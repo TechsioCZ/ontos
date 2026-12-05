@@ -187,6 +187,17 @@ export interface CommercePortalAuthRecoveryStore {
     readonly operation: string;
     readonly providerSubjectId: string;
   }) => Effect.Effect<void, CommercePortalAuthRecoveryUnavailable>;
+  /** Notes that the provider refused one counted submission (#1616 AC3); the count itself stays. */
+  readonly recordVerificationRefusal: (input: {
+    readonly providerSubjectId: string;
+  }) => Effect.Effect<void, CommercePortalAuthRecoveryUnavailable>;
+  /**
+   * Counts one verification e-mail of the account as possibly submitted, before it is handed to the delivery (#1616). An
+   * account with no record keeps none.
+   */
+  readonly recordVerificationSubmission: (input: {
+    readonly providerSubjectId: string;
+  }) => Effect.Effect<void, CommercePortalAuthRecoveryUnavailable>;
   readonly registerEmailVerificationToken: (
     input: CommercePortalAuthEmailVerificationTokenRegistration & {
       readonly expiresAt: Date;
@@ -211,6 +222,10 @@ export interface CommercePortalAuthRecoveryStore {
     readonly email: string;
     readonly providerSubjectId: string;
   }) => Effect.Effect<boolean, CommercePortalAuthRecoveryUnavailable>;
+  /** Takes that count back; only for a hand-over the delivery proved submitted nothing. */
+  readonly withdrawVerificationSubmission: (input: {
+    readonly providerSubjectId: string;
+  }) => Effect.Effect<void, CommercePortalAuthRecoveryUnavailable>;
 }
 
 export class CommercePortalAuthRecoveryStoreService extends Context.Service<

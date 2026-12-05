@@ -17,10 +17,6 @@ import { CommercePortalAuthCommunicationRequestSubmitter } from '../../src/porta
 import type { PortalAuthSubmission } from '../../src/portal-auth/communications/communication-request-submitter.ts';
 import { PortalAuthCommunicationUnavailable } from '../../src/portal-auth/communications/communication-unavailable.ts';
 import {
-  CommercePortalAuthOwnerSlotCompletion,
-  ownerSlotCompletionLayer,
-} from '../../src/portal-auth/communications/owner-completion.ts';
-import {
   CommercePortalAuthProtectedHandoff,
   protectedHandoffLayer,
 } from '../../src/portal-auth/communications/protected-handoff.ts';
@@ -124,12 +120,11 @@ const fixture = (
     commercePortalAuthPlatformCryptoLive,
   );
   const delivery = CommercePortalAuthCommunicationsEmailLive.pipe(Layer.provide(base));
-  const completion = ownerSlotCompletionLayer.pipe(Layer.provide(handoffLayer));
   /** One relay tick over this world's outbox with the scripted intake. */
   const relay = relayCommunicationRequests(RELAY).pipe(
     Effect.provide(Layer.merge(Layer.succeed(CommercePortalAuthCommunicationStore, store.service), submitter)),
   );
-  return { base, completion, delivery, handoffLayer, relay, requests, store };
+  return { base, delivery, handoffLayer, relay, requests, store };
 };
 
 const servicesOf = (world: ReturnType<typeof fixture>) =>
@@ -147,10 +142,9 @@ describe('The Communications-routed Portal Auth e-mail callbacks (#1406)', () =>
     'each flow submits ONE secret-free request and holds the secret and the original address in the protected handoff',
     () => {
       const world = fixture();
-      const everything = Layer.mergeAll(world.delivery, world.handoffLayer, world.completion);
+      const everything = Layer.merge(world.delivery, world.handoffLayer);
       return Effect.gen(function* threeFlows() {
         const handoff = yield* CommercePortalAuthProtectedHandoff;
-        const completion = yield* CommercePortalAuthOwnerSlotCompletion;
         const raw = yield* CommercePortalAuthRawEmailDeliveryService;
         yield* runHook(
           async () =>
@@ -187,7 +181,7 @@ describe('The Communications-routed Portal Auth e-mail callbacks (#1406)', () =>
           'portal-auth.reset-password',
           'portal-auth.otp',
         ]);
-        // Auth alone can complete each slot: the link, the link, the code
+        // Auth alone holds each secret and releases it for its own slot: the link, the link, the code
         const expected = [
           ['verify-email', 'verification_link', 'https://portal.example.test/verify?token=fictional-token-v'],
           ['reset-password', 'reset_link', 'https://portal.example.test/reset/fictional-token-r'],
@@ -196,8 +190,9 @@ describe('The Communications-routed Portal Auth e-mail callbacks (#1406)', () =>
         for (const [index, [flow, slot, value]] of expected.entries()) {
           const issuanceRef = decodeRef(requests[index]?.occurrence.occurrenceId ?? '');
           expect(yield* handoff.currentness(issuanceRef)).toBe('CURRENT');
-          const completed = yield* completion.complete({ flow, issuanceRef, slots: [slot] });
-          expect(Redacted.value(completed.get(slot) ?? Redacted.make(''))).toBe(value);
+          const released = yield* handoff.release({ flow, issuanceRef, recipientSubjectId: USER.id, slot });
+          expect(Redacted.value(released.secret)).toBe(value);
+          expect(Redacted.value(released.endpoint)).toBe(USER.email);
         }
       }).pipe(Effect.provide(everything));
     },

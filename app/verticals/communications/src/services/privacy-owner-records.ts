@@ -5,11 +5,13 @@ import { communicationsContentRef } from '../../shared/privacy-owner/coverage.ts
 import type { OwnerBackupCoverage } from '../../shared/privacy-owner/coverage.ts';
 import type { FoundContentItem } from '../../shared/privacy-owner/contribution.ts';
 import type { InventoryCategoryId } from '../../shared/privacy-owner/inventory.ts';
+import type { ExternalCopyHolder } from '../../shared/privacy-owner/outcome.ts';
 import type {
   attemptRetryLinks,
   communicationDecisions,
   communicationRequestConflicts,
   communicationRequests,
+  deliveryAttemptBindings,
   deliveryAttempts,
   intentDocumentPins,
   intentHandoffStops,
@@ -20,34 +22,17 @@ import type {
   providerObservationConflicts,
   providerObservations,
 } from '../database/schema.ts';
+import { attemptsThatMayHaveLeft } from './privacy-owner-external-copies.ts';
+import { REF_KIND } from './privacy-owner-ref-kinds.ts';
 
 /**
  * Pure reading of what the owner found, for one Privacy lookup: which safe reference belongs to which inventory category,
  * and which of them concern anyone besides the requested subject. No query and no write happens here.
  */
 
-/** The stable public name of each kind of record in a content reference; private table names never reach Privacy. */
-export const REF_KIND = {
-  attempt: 'attempt',
-  conflict: 'request-conflict',
-  conflictResolution: 'provider-observation-conflict-resolution',
-  decision: 'decision',
-  documentPin: 'document-pin',
-  handoffStop: 'handoff-stop',
-  intent: 'intent',
-  observation: 'provider-observation',
-  observationConflict: 'provider-observation-conflict',
-  originalRecipient: 'original-recipient',
-  providerCorrelation: 'provider-correlation',
-  recoveryEvaluation: 'recovery-evaluation',
-  request: 'request',
-  resendLink: 'resend-link',
-  retryLink: 'retry-link',
-  templatePin: 'template-pin',
-} as const;
-
 export interface Gathered {
   readonly attempts: readonly (typeof deliveryAttempts.$inferSelect)[];
+  readonly bindings: readonly (typeof deliveryAttemptBindings.$inferSelect)[];
   readonly conflictResolutions: readonly (typeof providerObservationConflictResolutions.$inferSelect)[];
   readonly conflicts: readonly (typeof communicationRequestConflicts.$inferSelect)[];
   readonly decisions: readonly (typeof communicationDecisions.$inferSelect)[];
@@ -129,6 +114,12 @@ const historyRecords = (data: Gathered | undefined, add: AddRecord) => {
   const history = 'ATTEMPTS_PROVIDER_OBSERVATIONS_SUPPRESSION';
   for (const { attemptId, intentId } of data?.attempts ?? []) {
     add(history, REF_KIND.attempt, attemptId, { intentId });
+  }
+  // an attempt that may have reached a provider is found content of the copy part whether or not it was ever observed
+  for (const { attempt } of attemptsThatMayHaveLeft(data)) {
+    add('PROVIDER_COPY_WORKING_COPY_PROTECTION', REF_KIND.providerDisclosure, attempt.attemptId, {
+      intentId: attempt.intentId,
+    });
   }
   for (const { evaluationSeq, intentId } of data?.stops ?? []) {
     add(history, REF_KIND.handoffStop, `${intentId}:${evaluationSeq}`, { intentId });
@@ -261,8 +252,20 @@ export const NO_APPLICABLE_LOOKUP = 'NO_APPLICABLE_LOOKUP_FOR_THIS_PART';
 export const SHARED_CONTACT = 'CONTENT_OF_OTHER_RECIPIENTS_REACHED_THROUGH_A_SHARED_CONTACT_REFERENCE';
 export const BACKUP_NOT_OBSERVABLE = 'BACKUP_AND_RECOVERY_COPIES_NOT_OBSERVABLE_BY_OWNER';
 
+const EXTERNAL_EFFECT_UNKNOWN = 'EXTERNAL_PROVIDER_EFFECT_UNKNOWN';
+const EXTERNAL_HOLDER_NOT_ESTABLISHED = 'EXTERNAL_COPY_HOLDER_NOT_ESTABLISHED';
+
+/** What keeps the known external copies open: an effect nobody knows, then a holder nobody established. */
+export const externalGapOf = (holders: readonly ExternalCopyHolder[]): string | undefined => {
+  if (holders.some(({ disclosures }) => disclosures.some(({ certainty }) => certainty === 'POSSIBLE'))) {
+    return EXTERNAL_EFFECT_UNKNOWN;
+  }
+  return holders.some(({ unresolvedHolder }) => unresolvedHolder) ? EXTERNAL_HOLDER_NOT_ESTABLISHED : undefined;
+};
+
 export interface ReasonContext {
   readonly backup: OwnerBackupCoverage;
+  readonly externalGap: string | undefined;
   readonly hasPrincipalLookup: boolean;
   readonly hasResourceLookup: boolean;
   readonly sharedContact: boolean;
@@ -284,7 +287,10 @@ export const unresolvedReasonOf = (category: InventoryCategoryId, context: Reaso
   if (context.sharedContact && context.hasResourceLookup) {
     return SHARED_CONTACT;
   }
-  return hasLookup ? undefined : NO_APPLICABLE_LOOKUP;
+  if (!hasLookup) {
+    return NO_APPLICABLE_LOOKUP;
+  }
+  return category === 'PROVIDER_COPY_WORKING_COPY_PROTECTION' ? context.externalGap : undefined;
 };
 
 export const recordsOfCategory = (

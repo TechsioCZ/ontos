@@ -20,7 +20,9 @@ import { privacyOwnerExecutionOutcomeRead } from './src/api/privacy-owner-execut
 import { receivePrivacyMeasureWorker } from './src/workers/receive-privacy-measure.worker.ts';
 import { reconcileProviderEvidenceWorker } from './src/workers/reconcile-provider-evidence.worker.ts';
 import { recordOwnerExecutionEvidenceAction } from './src/actions/record-owner-execution-evidence.action.ts';
+import { relayMessageHandoffAction } from './src/actions/relay-message-handoff.action.ts';
 import { reportPrivacyOwnerOutcomeWorker } from './src/workers/report-privacy-owner-outcome.worker.ts';
+import { requestMessageHandoffWorker } from './src/workers/request-message-handoff.worker.ts';
 import { setLanguagePolicyAction } from './src/actions/set-language-policy.action.ts';
 import { submitCommunicationRequestAction } from './src/actions/submit-communication-request.action.ts';
 import { templateRevisionListRead } from './src/api/template-revision-list.read.ts';
@@ -35,6 +37,7 @@ export const communicationsRegistration = defineVerticalRuntimeRegistration({
     invalidateTemplateRevisionAction,
     prepareTemplateRevisionAction,
     recordOwnerExecutionEvidenceAction,
+    relayMessageHandoffAction,
     setLanguagePolicyAction,
     submitCommunicationRequestAction,
     // </generated-module-registration-actions>
@@ -77,6 +80,7 @@ export const communicationsRegistration = defineVerticalRuntimeRegistration({
     receivePrivacyMeasureWorker,
     reconcileProviderEvidenceWorker,
     reportPrivacyOwnerOutcomeWorker,
+    requestMessageHandoffWorker,
     // </generated-module-registration-workers>
   ],
   reads: [

@@ -7397,6 +7397,12 @@
       "description": "Provider-neutral transactional email delivery ports and the Resend adapter."
     },
     {
+      "id": "messaging-adapter",
+      "package": "@app/messaging-adapter",
+      "path": "packages/messaging-adapter",
+      "description": "Communications' Messaging Adapter: server-owned provider configuration, provider references and the submission of one prepared Delivery Attempt."
+    },
+    {
       "id": "price-group-catalog-contracts",
       "package": "@app/price-group-catalog-contracts",
       "path": "packages/price-group-catalog-contracts",
@@ -7461,6 +7467,12 @@
       "package": "@app/portal-auth-contracts",
       "path": "packages/portal-auth-contracts",
       "description": "Portal Auth-owned issuance source Read contract, generated client and issuance vocabulary that Communications imports."
+    },
+    {
+      "id": "counterparty-invitation-contracts",
+      "package": "@app/counterparty-invitation-contracts",
+      "path": "packages/counterparty-invitation-contracts",
+      "description": "Invitation-owner assessment and protected release Read contracts and generated clients that Communications consumes."
     }
   ],
   "validation": {

@@ -7,6 +7,7 @@ import { assert, describe, expect, it } from 'effect-rstest';
 
 import {
   COMMERCE_PORTAL_AUTH_POLICY,
+  PortalAuthIssuanceRefSchema,
   portalAuthCommunicationRequest,
   user,
 } from '@app/commerce-customer-context/testing/portal-auth-communications';
@@ -431,8 +432,49 @@ describe('Password reset: real Auth source -> public Action -> durable decision/
           { tenantId: world.tenantId },
         );
         const outcome = yield* world.submitter.submit(crafted);
-        expect(outcome).toMatchObject({ decision: { intents: [{ status: 'SUPPRESSED' }], kind: 'MESSAGE_INTENTS' } });
+        // Auth answers FOREIGN_RECIPIENT: a known issuance that can lead to no message for this account (#1632), never an
+        // unknown occurrence; no intent exists, so nothing can ever be released or sent for it
+        expect(outcome).toMatchObject({ decision: { kind: 'NO_MESSAGE', reason: 'SOURCE_STATE_INELIGIBLE' } });
+        expect(world.releaseAsked).toEqual([]);
         expect(other).not.toBe(subjectId);
+      }).pipe(Effect.scoped, Effect.provide(worldServices)),
+  );
+
+  it.live(
+    "[#1632 AC2 #1633 AC2] of two live reset links, a request naming one occurrence and the other's contact releases and sends nothing",
+    () =>
+      Effect.gen(function* crossedIssuances() {
+        const { realm, world } = yield* setup();
+        // neither link's own request reaches Communications yet, so both occurrences are still undecided there
+        world.unavailableSubject.current = true;
+        yield* requestReset(realm);
+        // reset links do not supersede each other: the second one is issued and both stay live in Auth
+        yield* requestReset(realm);
+        world.unavailableSubject.current = false;
+        const [first, second] = (yield* world.outboxRows).map(({ issuanceRef }) =>
+          PortalAuthIssuanceRefSchema.make(issuanceRef),
+        );
+        assert(first !== undefined && second !== undefined);
+        for (const issuanceRef of [first, second]) {
+          expect(yield* world.handoff.currentness(issuanceRef)).toBe('CURRENT');
+        }
+
+        // the first link's occurrence with the second link's contact
+        const request = yield* portalAuthCommunicationRequest(
+          Option.getOrThrow(yield* world.handoff.issuanceOf(second)),
+          { tenantId: world.tenantId },
+        );
+        const outcome = yield* world.submitter.submit({
+          ...request,
+          occurrence: { ...request.occurrence, occurrenceId: first },
+        });
+        expect(outcome).toMatchObject({ outcome: 'DECIDED', replayed: false });
+        // whatever intent the crossed request left pending is taken through the handoff: it must never reach the release
+        for (const intentId of pendingIntentsOf(world)) {
+          expect((yield* step(world, world.messageHandoff, intentId)).kind).not.toBe('HANDED_OFF');
+        }
+        expect(world.releaseAsked).toEqual([]);
+        expect(world.mailbox).toHaveLength(0);
       }).pipe(Effect.scoped, Effect.provide(worldServices)),
   );
 
@@ -538,6 +580,81 @@ describe('Password reset: real Auth source -> public Action -> durable decision/
         // issuance whose original endpoint Auth no longer offers); the generic category SOURCE_STALE is never the reason shown
         expect(codes[0]).toBe('SOURCE_NOT_RESUMABLE');
         expect(codes).not.toContain('SOURCE_STALE');
+      }).pipe(Effect.scoped, Effect.provide(worldServices)),
+  );
+
+  it.live(
+    '[#1632 #1633 addendum] Auth invalidates the link after a positive assessment: the release refuses, D21 records the owner reason and the provider is not asked',
+    () =>
+      Effect.gen(function* invalidatedBeforeRelease() {
+        for (const [state, reason] of [
+          ['CONSUMED', 'SOURCE_CONSUMED'],
+          ['REVOKED', 'SOURCE_REVOKED'],
+        ] as const) {
+          const { realm, world } = yield* setup();
+          yield* requestReset(realm);
+          const intentId = yield* onlyIntent(world);
+          // Auth's own lifecycle event lands after the gates read CURRENT and before it is asked to release
+          world.beforeRelease.current = world.handoff
+            .settle({ issuanceRef: issuanceRefOf(world), state })
+            .pipe(Effect.orDie);
+          const outcome = yield* step(world, world.messageHandoff, intentId);
+          expect(outcome.kind).not.toBe('HANDED_OFF');
+          expect(world.authAsked.length).toBeGreaterThan(0);
+          expect(world.releaseAsked).toHaveLength(1);
+          expect(world.mailbox).toHaveLength(0);
+          expect(yield* attemptsOf(world)).toHaveLength(0);
+          // Auth replaced nothing: the one issued link stays the only one
+          expect(realm.issued.reset).toHaveLength(1);
+          const [row] = (yield* (yield* historyReads(world)).list()).items;
+          expect(row?.headline.reasonCodes).toEqual([reason]);
+        }
+      }).pipe(Effect.scoped, Effect.provide(worldServices)),
+  );
+
+  it.live(
+    '[#1632 #1633] an Auth that cannot release is uncertainty, never a refusal; the next delivery asks for a NEW release and only then is the message prepared, complete',
+    () =>
+      Effect.gen(function* releaseOutageThenRecovery() {
+        const { realm, subjectId, world } = yield* setup();
+        yield* requestReset(realm);
+        const intentId = yield* onlyIntent(world);
+        world.releaseOutage.current = true;
+        // unproven, so the worker redelivers it rather than ending the message
+        expect(yield* step(world, world.messageHandoff, intentId)).toMatchObject({
+          kind: 'STOPPED',
+          reasons: [
+            { category: 'SOURCE_AUTHORITY_UNAVAILABLE', cause: 'PROTECTED_RELEASE_UNAVAILABLE', proven: false },
+          ],
+        });
+        expect(world.mailbox).toHaveLength(0);
+        expect(yield* attemptsOf(world)).toHaveLength(0);
+        const [held] = (yield* (yield* historyReads(world)).list()).items;
+        expect(held?.headline.reasonCodes).toEqual(['PROTECTED_RELEASE_UNAVAILABLE']);
+
+        world.releaseOutage.current = false;
+        expect((yield* step(world, world.messageHandoff, intentId)).kind).toBe('HANDED_OFF');
+        // nothing of the first delivery was kept: every gate and the release were asked again
+        const assessment = { issuanceRef: issuanceRefOf(world), recipientSubjectId: subjectId };
+        expect(world.authAsked).toEqual([assessment, assessment, assessment]);
+        expect(world.releaseAsked).toHaveLength(2);
+        expect(world.mailbox).toHaveLength(1);
+        const [mail] = world.mailbox;
+        // the original address, the original link, and no unfilled slot in either representation or the subject
+        expect(Redacted.value(mail?.to ?? Redacted.make(''))).toBe(realm.email);
+        const token = Option.getOrThrow(Option.fromNullishOr(realm.issued.reset[0]));
+        expect(Option.getOrUndefined(tokenFromLink(textOf(mail)))).toBe(token);
+        for (const content of [mail?.text, mail?.html]) {
+          const revealed = Redacted.value(content ?? Redacted.make(''));
+          expect(revealed).toContain(token);
+          expect(revealed).not.toContain('{{');
+        }
+        expect(mail?.subject).not.toContain('{{');
+        expect(mail?.subject).not.toContain(token);
+        // neither the address nor the link is in any stored row of Communications or Core's outbox
+        const stored = JSON.stringify(yield* world.everyStoredRow);
+        expect(stored).not.toContain(realm.email);
+        expect(stored).not.toContain(token);
       }).pipe(Effect.scoped, Effect.provide(worldServices)),
   );
 });
