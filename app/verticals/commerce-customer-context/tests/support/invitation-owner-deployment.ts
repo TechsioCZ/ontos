@@ -310,7 +310,7 @@ export const deployedInvitationOwner = Effect.fnUntraced(function* deployedInvit
     const response = yield* Effect.promise(
       async () =>
         await runtime.handler(
-          new Request(`http://localhost:3020/commerce-customer-context/reads/${read}`, {
+          new Request(`http://localhost:3020/reads/${read}`, {
             body: JSON.stringify(payload),
             headers: {
               authorization: `Bearer ${assertion}`,
