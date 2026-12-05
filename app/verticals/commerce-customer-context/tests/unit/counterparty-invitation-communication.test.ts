@@ -50,6 +50,7 @@ const EXPIRES_AT = '2026-11-29T10:00:00.000Z';
 const ISSUED_MS = Date.parse(ISSUED_AT);
 const DELIVERY_TOPIC = 'commerce.customer-context.counterparty-invitation-delivery-requested.v1';
 const REQUESTED_TOPIC = 'commerce.customer-context.counterparty-invitation-communication-requested.v1';
+const OBSERVATION_TOPIC = 'commerce.customer-context.counterparty-invitation-communication-observation-requested.v1';
 const RELAY_WORKER = 'commerce.customer-context.request-counterparty-invitation-communication';
 const SUBMIT_WORKER = 'commerce.customer-context.submit-counterparty-invitation-communication-request';
 
@@ -201,13 +202,23 @@ describe('The invitation relay Action (#1405)', () => {
     Effect.gen(function* queued() {
       const { material, result } = yield* relayAction(reference);
       expect(result).toMatchObject({ success: { outcome: 'RELAYED' } });
-      expect(material.domainEvents.map(({ eventType }) => eventType)).toStrictEqual([REQUESTED_TOPIC]);
-      expect(material.outboxMessages.map(({ message }) => message.topic)).toStrictEqual([REQUESTED_TOPIC]);
-      expect(material.outboxMessages[0]?.message.payloadJson).toStrictEqual({ delivery: reference });
-      expect(material.outboxMessages[0]?.completion).toStrictEqual({
-        consumerModuleKey: 'commerce.customer-context',
-        originalRevision: COMPOSITION,
-      });
+      expect(material.domainEvents.map(({ eventType }) => eventType)).toStrictEqual([
+        REQUESTED_TOPIC,
+        OBSERVATION_TOPIC,
+      ]);
+      expect(material.outboxMessages.map(({ message }) => message.topic)).toStrictEqual([
+        REQUESTED_TOPIC,
+        OBSERVATION_TOPIC,
+      ]);
+      expect(material.outboxMessages.map(({ message }) => message.payloadJson)).toStrictEqual([
+        { delivery: reference },
+        { delivery: reference },
+      ]);
+      // only the request carries completion debt; the outcome observer's copy may stay pending for days and holds no drain
+      expect(material.outboxMessages.map(({ completion }) => completion)).toStrictEqual([
+        { consumerModuleKey: 'commerce.customer-context', originalRevision: COMPOSITION },
+        undefined,
+      ]);
     }),
   );
 

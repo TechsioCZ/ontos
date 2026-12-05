@@ -87,6 +87,8 @@ const TOPIC = 'commerce.customer-context.portal-auth-communication-requested.v1'
 const WORKER_KEY = 'commerce.customer-context.submit-portal-auth-communication-request';
 const INVITATION_RELAY_WORKLOAD = 'commerce.customer-context.counterparty-invitation-communication-relay';
 const INVITATION_TOPIC = 'commerce.customer-context.counterparty-invitation-communication-requested.v1';
+const INVITATION_OBSERVATION_TOPIC =
+  'commerce.customer-context.counterparty-invitation-communication-observation-requested.v1';
 const INVITATION_WORKER_KEY = 'commerce.customer-context.submit-counterparty-invitation-communication-request';
 const SUBMIT_PATH = '/communications/actions/submit-communication-request';
 const BIND_PATH = '/privacy/actions/bind-pre-verification-subject';
@@ -803,7 +805,10 @@ it.live(
         const relayed = yield* world.relayInvitationAs(world.relayPrincipalId);
         expect(relayed).toMatchObject({ success: { outcome: 'RELAYED' } });
         yield* world.relayInvitationAs(world.relayPrincipalId);
-        expect(yield* world.messages).toMatchObject([
+        // the request with its completion debt, and the debt-free observation of its outcome (#1405 INV-COM-12)
+        const committed = yield* world.messages;
+        expect(committed.toSorted((left, right) => left.topic.localeCompare(right.topic))).toMatchObject([
+          { payloadJson: { delivery: world.invitation }, topic: INVITATION_OBSERVATION_TOPIC },
           { payloadJson: { delivery: world.invitation }, topic: INVITATION_TOPIC },
         ]);
 

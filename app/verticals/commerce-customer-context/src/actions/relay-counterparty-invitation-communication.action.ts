@@ -13,12 +13,19 @@ import type {
   RelayCounterpartyInvitationCommunicationPayload,
   RelayCounterpartyInvitationCommunicationResult,
 } from '../../shared/actions/relay-counterparty-invitation-communication.ts';
+import { OutboxPayloadSchema as CommunicationObservationRequestedPayloadSchema } from '../../shared/outbox/commerce-customer-context-counterparty-invitation-communication-observation-requested-v1.ts';
 import { OutboxPayloadSchema as CommunicationRequestedPayloadSchema } from '../../shared/outbox/commerce-customer-context-counterparty-invitation-communication-requested-v1.ts';
+import { createRelayCounterpartyInvitationCommunicationCommerceCustomerContextCounterpartyInvitationCommunicationObservationRequestedV1OutboxMessage as createObservationRequestedOutboxMessage } from './relay-counterparty-invitation-communication-commerce-customer-context-counterparty-invitation-communication-observation-requested-v1.outbox-message.ts';
 import { createRelayCounterpartyInvitationCommunicationCommerceCustomerContextCounterpartyInvitationCommunicationRequestedV1OutboxMessage as createRequestedOutboxMessage } from './relay-counterparty-invitation-communication-commerce-customer-context-counterparty-invitation-communication-requested-v1.outbox-message.ts';
 
 const MODULE_KEY = 'commerce.customer-context';
 const REQUESTED = 'commerce.customer-context.counterparty-invitation-communication-requested.v1' as const;
-const domainEvents = { [REQUESTED]: CommunicationRequestedPayloadSchema } as const;
+const OBSERVATION_REQUESTED =
+  'commerce.customer-context.counterparty-invitation-communication-observation-requested.v1' as const;
+const domainEvents = {
+  [OBSERVATION_REQUESTED]: CommunicationObservationRequestedPayloadSchema,
+  [REQUESTED]: CommunicationRequestedPayloadSchema,
+} as const;
 
 export class RelayCounterpartyInvitationCommunicationRefused extends Schema.TaggedError<RelayCounterpartyInvitationCommunicationRefused>()(
   'RelayCounterpartyInvitationCommunicationRefused',
@@ -33,7 +40,9 @@ export class RelayCounterpartyInvitationCommunicationRefused extends Schema.Tagg
  * request, calls this Action under the relay's managed integration credential, because the Shell issues no call to
  * Communications from the person's invitation invocation. The Action only records the reference as this module's Domain
  * Event and self-Outbox Message, so Core delivers it at least once to the module's own source worker, which alone may call
- * the public Communications Action.
+ * the public Communications Action. The request message carries completion debt for this module, as Create and Resend
+ * expect. A second message with the same reference and NO completion debt goes to the module's outcome observer (#1405
+ * INV-COM-12), which watches what became of the request until the invitation has expired without holding a release drain.
  *
  * It is tenant-scoped: an integration API key cannot select a company, so the company travels in the reference and only
  * the Tenant is compared. It reads no invitation data and calls no other owner; a reference to no committed proof leaves
@@ -63,6 +72,15 @@ export const handleRelayCounterpartyInvitationCommunication = Effect.fn(
   yield* context.addOutboxMessage(event, createRequestedOutboxMessage({ delivery }), {
     consumerModuleKey: MODULE_KEY,
   });
+  const observation = yield* context.addDomainEvent({
+    eventType: OBSERVATION_REQUESTED,
+    payloadJson: { delivery },
+    producerModuleKey: MODULE_KEY,
+    subjectModuleKey: MODULE_KEY,
+    subjectResourceId: delivery.invitationRef.resourceId,
+    subjectResourceType: delivery.invitationRef.resourceType,
+  });
+  yield* context.addOutboxMessage(observation, createObservationRequestedOutboxMessage({ delivery }));
   return { outcome: 'RELAYED' } satisfies RelayCounterpartyInvitationCommunicationResult;
 });
 
@@ -100,9 +118,14 @@ export const relayCounterpartyInvitationCommunicationAction = defineAction(
 );
 
 // <generated-outbox-message-exports>
+export { createRelayCounterpartyInvitationCommunicationCommerceCustomerContextCounterpartyInvitationCommunicationObservationRequestedV1OutboxMessage } from './relay-counterparty-invitation-communication-commerce-customer-context-counterparty-invitation-communication-observation-requested-v1.outbox-message.ts';
 export { createRelayCounterpartyInvitationCommunicationCommerceCustomerContextCounterpartyInvitationCommunicationRequestedV1OutboxMessage } from './relay-counterparty-invitation-communication-commerce-customer-context-counterparty-invitation-communication-requested-v1.outbox-message.ts';
+export { RelayCounterpartyInvitationCommunicationCommerceCustomerContextCounterpartyInvitationCommunicationObservationRequestedV1OutboxPayloadSchema } from './relay-counterparty-invitation-communication-commerce-customer-context-counterparty-invitation-communication-observation-requested-v1.outbox-message.ts';
+export { RelayCounterpartyInvitationCommunicationCommerceCustomerContextCounterpartyInvitationCommunicationObservationRequestedV1OutboxProducerModuleKey } from './relay-counterparty-invitation-communication-commerce-customer-context-counterparty-invitation-communication-observation-requested-v1.outbox-message.ts';
+export { RelayCounterpartyInvitationCommunicationCommerceCustomerContextCounterpartyInvitationCommunicationObservationRequestedV1OutboxTopic } from './relay-counterparty-invitation-communication-commerce-customer-context-counterparty-invitation-communication-observation-requested-v1.outbox-message.ts';
 export { RelayCounterpartyInvitationCommunicationCommerceCustomerContextCounterpartyInvitationCommunicationRequestedV1OutboxPayloadSchema } from './relay-counterparty-invitation-communication-commerce-customer-context-counterparty-invitation-communication-requested-v1.outbox-message.ts';
 export { RelayCounterpartyInvitationCommunicationCommerceCustomerContextCounterpartyInvitationCommunicationRequestedV1OutboxProducerModuleKey } from './relay-counterparty-invitation-communication-commerce-customer-context-counterparty-invitation-communication-requested-v1.outbox-message.ts';
 export { RelayCounterpartyInvitationCommunicationCommerceCustomerContextCounterpartyInvitationCommunicationRequestedV1OutboxTopic } from './relay-counterparty-invitation-communication-commerce-customer-context-counterparty-invitation-communication-requested-v1.outbox-message.ts';
+export type { RelayCounterpartyInvitationCommunicationCommerceCustomerContextCounterpartyInvitationCommunicationObservationRequestedV1OutboxPayload } from './relay-counterparty-invitation-communication-commerce-customer-context-counterparty-invitation-communication-observation-requested-v1.outbox-message.ts';
 export type { RelayCounterpartyInvitationCommunicationCommerceCustomerContextCounterpartyInvitationCommunicationRequestedV1OutboxPayload } from './relay-counterparty-invitation-communication-commerce-customer-context-counterparty-invitation-communication-requested-v1.outbox-message.ts';
 // </generated-outbox-message-exports>

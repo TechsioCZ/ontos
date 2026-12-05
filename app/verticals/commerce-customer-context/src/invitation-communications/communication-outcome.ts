@@ -5,7 +5,7 @@ import { defineScopedRoutine } from '@app/core-runtime';
 import type { ScopedRoutineInvocationError, ScopedRoutineInvoker } from '@app/core-runtime';
 import { Effect, Match, Option, Schema } from 'effect';
 
-import type { OutboxPayload } from '../../shared/outbox/commerce-customer-context-counterparty-invitation-communication-requested-v1.ts';
+import type { OutboxPayload } from '../../shared/outbox/commerce-customer-context-counterparty-invitation-communication-observation-requested-v1.ts';
 import { counterpartyInvitationCommunicationRequest } from './communication-request.ts';
 
 /**
@@ -33,12 +33,14 @@ export type InvitationCommunicationOutcome = typeof InvitationCommunicationOutco
 export interface InvitationCommunicationObservation {
   /** The closed codes behind the outcome, at most 32, each a closed code of the feed. */
   readonly codes: readonly string[];
+  /**
+   * True when no later reading of the feed can change the outcome, so the observer stops: FAILED (recovery evaluated and
+   * not continued), NOT_SENT (Communications decided nothing leaves), or SENT with every message DELIVERED. A message that
+   * is only provider-accepted can still bounce, so SENT alone is not final.
+   */
+  readonly final: boolean;
   readonly outcome: InvitationCommunicationOutcome;
 }
-
-/** An outcome no later reading of the feed is expected to change: the observer stops at it. */
-export const isSettledInvitationCommunicationOutcome = (outcome: InvitationCommunicationOutcome): boolean =>
-  outcome === 'SENT' || outcome === 'NOT_SENT' || outcome === 'FAILED';
 
 const MAX_CODES = 32;
 const decodeQuestion = Schema.decodeUnknownEffect(CommunicationOutcomeFeedRequestSchema, { onExcessProperty: 'error' });
@@ -88,13 +90,21 @@ const outcomeOfFeed = (feed: CommunicationOutcomeFeed): InvitationCommunicationO
     Match.exhaustive,
   );
 
+const isFinal = (feed: CommunicationOutcomeFeed, outcome: InvitationCommunicationOutcome): boolean =>
+  outcome === 'FAILED' ||
+  outcome === 'NOT_SENT' ||
+  (outcome === 'SENT' && feed.messages.length > 0 && feed.messages.every(({ status }) => status === 'DELIVERED'));
+
 /** The owner's reading of one feed answer; absence is NOT_SUBMITTED, which is a fact, never an outage. */
 export const invitationCommunicationObservationOf = (
   feed: Option.Option<CommunicationOutcomeFeed>,
 ): InvitationCommunicationObservation =>
   Option.match(feed, {
-    onNone: () => ({ codes: [], outcome: 'NOT_SUBMITTED' as const }),
-    onSome: (answer) => ({ codes: codesOf(answer).slice(0, MAX_CODES), outcome: outcomeOfFeed(answer) }),
+    onNone: () => ({ codes: [], final: false, outcome: 'NOT_SUBMITTED' as const }),
+    onSome: (answer) => {
+      const outcome = outcomeOfFeed(answer);
+      return { codes: codesOf(answer).slice(0, MAX_CODES), final: isFinal(answer, outcome), outcome };
+    },
   });
 
 const recordOutcomeRoutine = defineScopedRoutine({

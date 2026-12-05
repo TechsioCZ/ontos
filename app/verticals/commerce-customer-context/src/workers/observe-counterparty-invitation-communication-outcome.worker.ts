@@ -2,7 +2,7 @@
 // @ontos-outbox-worker-key commerce.customer-context.observe-counterparty-invitation-communication-outcome
 // @ontos-outbox-worker-owner commerce.customer-context
 // @ontos-outbox-worker-producer commerce.customer-context
-// @ontos-outbox-worker-topic commerce.customer-context.counterparty-invitation-communication-requested.v1
+// @ontos-outbox-worker-topic commerce.customer-context.counterparty-invitation-communication-observation-requested.v1
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
 import { Clock, DateTime, Duration, Effect, Option, Predicate, Schema } from 'effect';
 import { defineOutboxWorker, defineTenantModuleEntrypoint } from '@app/core-runtime';
@@ -12,13 +12,12 @@ import {
   OutboxPayloadSchema,
   outboxProducerModuleKey,
   outboxTopic,
-} from '@app/commerce-customer-context/outbox/commerce-customer-context-counterparty-invitation-communication-requested-v1';
-import type { OutboxPayload } from '@app/commerce-customer-context/outbox/commerce-customer-context-counterparty-invitation-communication-requested-v1';
+} from '@app/commerce-customer-context/outbox/commerce-customer-context-counterparty-invitation-communication-observation-requested-v1';
+import type { OutboxPayload } from '@app/commerce-customer-context/outbox/commerce-customer-context-counterparty-invitation-communication-observation-requested-v1';
 
 import {
   invitationCommunicationObservationOf,
   invitationCommunicationOutcomeQuestion,
-  isSettledInvitationCommunicationOutcome,
   recordInvitationCommunicationOutcome,
 } from '../invitation-communications/communication-outcome.ts';
 import type { InvitationCommunicationObservation } from '../invitation-communications/communication-outcome.ts';
@@ -29,13 +28,18 @@ import { InvitationCommunicationOutcomeGateway } from './invitation-communicatio
 const OWNER = 'commerce.customer-context';
 
 /**
- * How long after the proof was issued the observer keeps asking. PROPOSED, not owner-confirmed (HR-12): the relayed message
- * carries completion debt, so this delivery stays pending while it observes and a release drain waits for it; the window is
- * kept below the drain's 20-minute freshness lease. An outcome that changes later (a late bounce) does not reach the owner.
+ * The observation cadence of one invitation's Communication Request (#1405 INV-COM-12, HR-12). Its message carries no
+ * completion debt, so a pending observation holds no release drain and may last until the invitation has expired:
+ * - the prompt phase, the first 15 minutes after issue, asks every 60 seconds (the module's backoff ceiling), when the intake
+ *   decision, a stop, the provider's acceptance or an early failure is expected;
+ * - the late phase asks every hour, so a later bounce, failure or stop still reaches the owner;
+ * - the observation stops at the first final reading, and at the latest one hour after the invitation expired (the grace
+ *   covers a change in the last late step); the last reading then stands.
  */
-export const INVITATION_OUTCOME_OBSERVATION_WINDOW_MS = Duration.toMillis(Duration.minutes(15));
-/** The wait between two asks: the backoff ceiling the module's workers already use, never a number of its own. */
-export const INVITATION_OUTCOME_OBSERVATION_STEP_MS = OUTBOX_WORKER_GENERATED_DEFAULTS.retryPolicy.maxBackoffMs;
+export const INVITATION_OUTCOME_PROMPT_PHASE_MS = Duration.toMillis(Duration.minutes(15));
+export const INVITATION_OUTCOME_PROMPT_STEP_MS = OUTBOX_WORKER_GENERATED_DEFAULTS.retryPolicy.maxBackoffMs;
+export const INVITATION_OUTCOME_LATE_STEP_MS = Duration.toMillis(Duration.hours(1));
+export const INVITATION_OUTCOME_GRACE_AFTER_EXPIRY_MS = INVITATION_OUTCOME_LATE_STEP_MS;
 
 export class ObserveCounterpartyInvitationCommunicationOutcomeRejected extends Schema.TaggedError<ObserveCounterpartyInvitationCommunicationOutcomeRejected>()(
   'ObserveCounterpartyInvitationCommunicationOutcomeRejected',
@@ -69,12 +73,26 @@ const about = (payload: OutboxPayload, observation: InvitationCommunicationObser
     proofReference: payload.delivery.proofReference,
   });
 
-/** The end of the observation: the window after issue, and never past the invitation's own expiry. */
-const observationEndOf = ({ delivery }: OutboxPayload): Option.Option<number> =>
+interface ObservationSchedule {
+  /** The hard stop: one grace after the invitation's own expiry. */
+  readonly endMs: number;
+  /** The end of the prompt phase. */
+  readonly promptUntilMs: number;
+}
+
+const scheduleOf = ({ delivery }: OutboxPayload): Option.Option<ObservationSchedule> =>
   Option.all([DateTime.make(delivery.issuedAt), DateTime.make(delivery.expiresAt)]).pipe(
-    Option.map(([issuedAt, expiresAt]) =>
-      Math.min(issuedAt.epochMilliseconds + INVITATION_OUTCOME_OBSERVATION_WINDOW_MS, expiresAt.epochMilliseconds),
-    ),
+    Option.map(([issuedAt, expiresAt]) => ({
+      endMs: expiresAt.epochMilliseconds + INVITATION_OUTCOME_GRACE_AFTER_EXPIRY_MS,
+      promptUntilMs: issuedAt.epochMilliseconds + INVITATION_OUTCOME_PROMPT_PHASE_MS,
+    })),
+  );
+
+/** The next ask: one step of the current phase later, never past the hard stop. */
+const nextInvitationOutcomeAskAt = (schedule: ObservationSchedule, nowMs: number): number =>
+  Math.min(
+    nowMs + (nowMs < schedule.promptUntilMs ? INVITATION_OUTCOME_PROMPT_STEP_MS : INVITATION_OUTCOME_LATE_STEP_MS),
+    schedule.endMs,
   );
 
 const mapScopeFailure = (
@@ -122,19 +140,19 @@ const record = Effect.fn('ObserveCounterpartyInvitationCommunicationOutcomeWorke
     .pipe(Effect.mapError(mapScopeFailure));
 });
 
-const reportSettled = (payload: OutboxPayload, observation: InvitationCommunicationObservation) =>
+const reportFinal = (payload: OutboxPayload, observation: InvitationCommunicationObservation) =>
   (observation.outcome === 'SENT'
-    ? Effect.logInfo('Communications reports the invitation message provider-accepted')
+    ? Effect.logInfo('Communications reports the invitation message delivered')
     : Effect.logWarning('Communications reports that the invitation message is not sent or failed')
   ).pipe(about(payload, observation));
 
 /**
  * Observes what became of the Communication Request of one committed invitation proof and records it on the proof (#1405
  * INV-COM-12, HR-12). Pull, in the owner's own genuine delivery: Communications publishes the outcome feed to the source
- * workflow that made the request, and only to it. Each ask is recorded; a settled outcome (sent, not sent, failed) ends the
- * delivery, any other is asked again after the step until the observation window ends, then the last observation stands and
- * the delivery ends. An unavailable Communications records nothing and is asked again within the window. Nothing of the
- * invitation changes: no rollback, no new proof, no resend.
+ * workflow that made the request, and only to it. Each answer is recorded, so a later change (a bounce after acceptance, a
+ * failure, a stop) replaces the earlier reading; a final reading ends the delivery, any other is asked again on the cadence
+ * above until the hard stop, then the last reading stands. An unavailable Communications records nothing and is asked again
+ * on the same cadence. Nothing of the invitation changes: no rollback, no new proof, no resend.
  */
 export const handleObserveCounterpartyInvitationCommunicationOutcome = Effect.fn(
   'ObserveCounterpartyInvitationCommunicationOutcomeWorker.handle',
@@ -142,9 +160,9 @@ export const handleObserveCounterpartyInvitationCommunicationOutcome = Effect.fn
   if (!deliveryMatches(payload, context)) {
     return yield* rejected('WORKER_CONTEXT_INVALID', 'Core delivery evidence does not match this invitation reference');
   }
-  const end = observationEndOf(payload);
+  const schedule = scheduleOf(payload);
   const question = yield* invitationCommunicationOutcomeQuestion(payload.delivery).pipe(Effect.option);
-  if (Option.isNone(end) || Option.isNone(question)) {
+  if (Option.isNone(schedule) || Option.isNone(question)) {
     return yield* rejected(
       'WORKER_CONTEXT_INVALID',
       'The invitation reference cannot be stated as an outcome question',
@@ -155,13 +173,13 @@ export const handleObserveCounterpartyInvitationCommunicationOutcome = Effect.fn
   if (Option.isSome(answer)) {
     const observation = invitationCommunicationObservationOf(answer.value);
     yield* record(payload, context, observation);
-    if (isSettledInvitationCommunicationOutcome(observation.outcome)) {
-      return yield* reportSettled(payload, observation);
+    if (observation.final) {
+      return yield* reportFinal(payload, observation);
     }
   }
   const now = yield* Clock.currentTimeMillis;
-  if (now >= end.value) {
-    return yield* Effect.logWarning('The invitation outcome observation ended without a settled outcome').pipe(
+  if (now >= schedule.value.endMs) {
+    return yield* Effect.logWarning('The invitation outcome observation ended after the invitation expired').pipe(
       Effect.annotateLogs({
         answered: Option.isSome(answer),
         invitationId: payload.delivery.invitationRef.resourceId,
@@ -169,9 +187,7 @@ export const handleObserveCounterpartyInvitationCommunicationOutcome = Effect.fn
       }),
     );
   }
-  return yield* new OutboxWorkerDeferred({
-    wakeAtMs: Math.min(now + INVITATION_OUTCOME_OBSERVATION_STEP_MS, end.value),
-  });
+  return yield* new OutboxWorkerDeferred({ wakeAtMs: nextInvitationOutcomeAskAt(schedule.value, now) });
 });
 
 export const observeCounterpartyInvitationCommunicationOutcomeWorker = defineOutboxWorker(
@@ -186,7 +202,7 @@ export const observeCounterpartyInvitationCommunicationOutcomeWorker = defineOut
     }),
     leaseDurationMs: OUTBOX_WORKER_GENERATED_DEFAULTS.leaseDurationMs,
     legalEntityScope: 'required',
-    maxDeferralMs: INVITATION_OUTCOME_OBSERVATION_STEP_MS,
+    maxDeferralMs: INVITATION_OUTCOME_LATE_STEP_MS,
     payloadSchema: OutboxPayloadSchema,
     producerModuleKey: outboxProducerModuleKey,
     retryPolicy: OUTBOX_WORKER_GENERATED_DEFAULTS.retryPolicy,

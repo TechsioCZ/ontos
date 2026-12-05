@@ -92,11 +92,13 @@ describe('the invitation communication outcome record', () => {
             { communication_outcome: null, communication_outcome_codes: null, has_observed_at: false },
           ]);
 
-          expect(yield* record({ codes: [], outcome: 'NOT_SUBMITTED' })).toBe('RECORDED');
+          expect(yield* record({ codes: [], final: false, outcome: 'NOT_SUBMITTED' })).toBe('RECORDED');
           expect(yield* outcome).toStrictEqual([
             { communication_outcome: 'NOT_SUBMITTED', communication_outcome_codes: null, has_observed_at: true },
           ]);
-          expect(yield* record({ codes: ['RECOVERY_NOT_CONTINUED', 'NoAddress'], outcome: 'FAILED' })).toBe('RECORDED');
+          expect(
+            yield* record({ codes: ['RECOVERY_NOT_CONTINUED', 'NoAddress'], final: true, outcome: 'FAILED' }),
+          ).toBe('RECORDED');
           expect(yield* outcome).toStrictEqual([
             {
               communication_outcome: 'FAILED',
@@ -106,7 +108,7 @@ describe('the invitation communication outcome record', () => {
           ]);
 
           // another proof, another invitation, another company and another Tenant hold nothing of it and learn nothing
-          const sent = { codes: ['PROVIDER_ACCEPTED'], outcome: 'SENT' } as const;
+          const sent = { codes: ['PROVIDER_ACCEPTED'], final: false, outcome: 'SENT' } as const;
           expect(yield* record(sent, { invitationId, proofReference: randomUUID() })).toBe('NOT_FOUND');
           expect(yield* record(sent, { invitationId: randomUUID(), proofReference })).toBe('NOT_FOUND');
           expect(yield* record(sent, { invitationId, proofReference }, { ...realm, legalEntityId: randomUUID() })).toBe(

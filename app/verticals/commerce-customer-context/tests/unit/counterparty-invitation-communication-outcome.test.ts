@@ -16,14 +16,15 @@ import type { OutboxPayload as ProofDeliveryReference } from '../../shared/outbo
 import {
   invitationCommunicationObservationOf,
   invitationCommunicationOutcomeQuestion,
-  isSettledInvitationCommunicationOutcome,
 } from '../../src/invitation-communications/communication-outcome.ts';
 import { counterpartyInvitationCommunicationRequest } from '../../src/invitation-communications/communication-request.ts';
 import { InvitationCommunicationOutcomeGateway } from '../../src/workers/invitation-communication-outcome-gateway.ts';
 import { InvitationCommunicationOutcomeUnavailable } from '../../src/workers/invitation-communication-outcome-unavailable.ts';
 import {
-  INVITATION_OUTCOME_OBSERVATION_STEP_MS,
-  INVITATION_OUTCOME_OBSERVATION_WINDOW_MS,
+  INVITATION_OUTCOME_GRACE_AFTER_EXPIRY_MS,
+  INVITATION_OUTCOME_LATE_STEP_MS,
+  INVITATION_OUTCOME_PROMPT_PHASE_MS,
+  INVITATION_OUTCOME_PROMPT_STEP_MS,
   ObserveCounterpartyInvitationCommunicationOutcomeRejected,
   handleObserveCounterpartyInvitationCommunicationOutcome,
   observeCounterpartyInvitationCommunicationOutcomeWorker,
@@ -45,8 +46,10 @@ const COMPOSITION = 'b'.repeat(64);
 const ISSUED_AT = '2026-11-22T10:00:00.000Z';
 const EXPIRES_AT = '2026-11-29T10:00:00.000Z';
 const ISSUED_MS = Date.parse(ISSUED_AT);
-const WINDOW_END_MS = ISSUED_MS + INVITATION_OUTCOME_OBSERVATION_WINDOW_MS;
+const PROMPT_END_MS = ISSUED_MS + INVITATION_OUTCOME_PROMPT_PHASE_MS;
+const STOP_MS = Date.parse(EXPIRES_AT) + INVITATION_OUTCOME_GRACE_AFTER_EXPIRY_MS;
 const OUTCOME_WORKER = 'commerce.customer-context.observe-counterparty-invitation-communication-outcome';
+const OBSERVATION_TOPIC = 'commerce.customer-context.counterparty-invitation-communication-observation-requested.v1';
 const REQUESTED_TOPIC = 'commerce.customer-context.counterparty-invitation-communication-requested.v1';
 
 const reference: ProofDeliveryReference = {
@@ -80,7 +83,7 @@ const outcomeDelivery = (overrides: Partial<OutboxWorkerHandlerContext> = {}): O
   producerModuleKey: 'commerce.customer-context',
   tenantId: TENANT,
   tenantSequenceNo: 1n,
-  topic: REQUESTED_TOPIC,
+  topic: OBSERVATION_TOPIC,
   workerKey: OUTCOME_WORKER,
   ...overrides,
 });
@@ -203,7 +206,11 @@ describe('the owner reading of the Communications outcome feed', () => {
   });
 
   it('reads no request as NOT_SUBMITTED, a fact and never an outage', () => {
-    expect(invitationCommunicationObservationOf(Option.none())).toStrictEqual({ codes: [], outcome: 'NOT_SUBMITTED' });
+    expect(invitationCommunicationObservationOf(Option.none())).toStrictEqual({
+      codes: [],
+      final: false,
+      outcome: 'NOT_SUBMITTED',
+    });
   });
 
   it('keeps only the closed codes of the feed, once each and at most 32', () => {
@@ -221,12 +228,22 @@ describe('the owner reading of the Communications outcome feed', () => {
     expect(invitationCommunicationObservationOf(Option.some(many)).codes).toHaveLength(32);
   });
 
-  it('settles on sent, not sent and failed only', () => {
-    expect(
-      (['SENT', 'NOT_SENT', 'FAILED', 'PENDING', 'UNCERTAIN', 'NOT_SUBMITTED'] as const).filter(
-        isSettledInvitationCommunicationOutcome,
-      ),
-    ).toStrictEqual(['SENT', 'NOT_SENT', 'FAILED']);
+  it('is final only on a failure, a not-sent decision or a delivery of every message', () => {
+    const cases: readonly [CommunicationOutcomeFeed, boolean][] = [
+      [feedOf('FAILED', [{ reason: 'RECOVERY_NOT_CONTINUED', status: 'FAILED' }]), true],
+      [feedOf('NOT_REQUIRED', [], { noMessageReason: 'TYPE_OPTIONAL' }), true],
+      [feedOf('NO_FAILURE', [{ status: 'DELIVERED' }]), true],
+      // a provider acceptance can still bounce, so it is observed on
+      [feedOf('NO_FAILURE', [{ status: 'PROVIDER_ACCEPTED' }]), false],
+      [feedOf('NO_FAILURE', [{ status: 'DELIVERED' }, { status: 'PROVIDER_ACCEPTED' }]), false],
+      [feedOf('NO_FAILURE'), false],
+      [feedOf('FAILED', [{ status: 'FAILED' }]), false],
+      [feedOf('UNKNOWN', [{ status: 'INDETERMINATE' }]), false],
+      [feedOf('IN_PROGRESS', [{ status: 'PREPARED' }]), false],
+    ];
+    for (const [feed, final] of cases) {
+      expect(invitationCommunicationObservationOf(Option.some(feed)).final).toBe(final);
+    }
   });
 
   it.effect('asks about exactly the request the source worker submitted', () =>
@@ -260,60 +277,132 @@ describe('the invitation outcome observer', () => {
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
-  it.effect('records a provider-accepted request as SENT with its codes', () =>
+  it.effect('records a provider-accepted request as SENT and keeps observing it, for it may still bounce', () =>
     Effect.gen(function* sent() {
       yield* TestClock.setTime(ISSUED_MS + 60_000);
       const fanout = fanoutDouble();
-      yield* observe(
+      const failure = yield* observe(
         gatewayDouble(() => Effect.succeed(Option.some(feedOf('NO_FAILURE', [{ status: 'PROVIDER_ACCEPTED' }])))),
         fanout,
-      );
+      ).pipe(Effect.flip);
+      expect(deferredWakeOf(failure)).toBe(ISSUED_MS + 60_000 + INVITATION_OUTCOME_PROMPT_STEP_MS);
       expect(fanout.recorded).toStrictEqual([
         { legalEntityId: LEGAL_ENTITY, values: [INVITATION, PROOF, 'SENT', 'PROVIDER_ACCEPTED'] },
       ]);
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
-  it.effect('records an unsettled outcome and asks again after one step, never past the window', () =>
-    Effect.gen(function* defers() {
+  it.effect('records a delivered request as SENT and ends the delivery', () =>
+    Effect.gen(function* delivered() {
+      yield* TestClock.setTime(ISSUED_MS + 2 * 60 * 60_000);
+      const fanout = fanoutDouble();
+      yield* observe(
+        gatewayDouble(() => Effect.succeed(Option.some(feedOf('NO_FAILURE', [{ status: 'DELIVERED' }])))),
+        fanout,
+      );
+      expect(fanout.recorded).toStrictEqual([
+        { legalEntityId: LEGAL_ENTITY, values: [INVITATION, PROOF, 'SENT', 'DELIVERED'] },
+      ]);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect('asks every prompt step in the first 15 minutes and every late step after them', () =>
+    Effect.gen(function* cadence() {
       const fanout = fanoutDouble();
       const gateway = gatewayDouble(() => Effect.succeed(Option.none()));
       yield* TestClock.setTime(ISSUED_MS + 60_000);
       const early = yield* observe(gateway, fanout).pipe(Effect.flip);
-      expect(deferredWakeOf(early)).toBe(ISSUED_MS + 60_000 + INVITATION_OUTCOME_OBSERVATION_STEP_MS);
+      expect(deferredWakeOf(early)).toBe(ISSUED_MS + 60_000 + INVITATION_OUTCOME_PROMPT_STEP_MS);
       expect(fanout.recorded).toStrictEqual([
         { legalEntityId: LEGAL_ENTITY, values: [INVITATION, PROOF, 'NOT_SUBMITTED', null] },
       ]);
 
-      yield* TestClock.setTime(WINDOW_END_MS - 1000);
+      yield* TestClock.setTime(PROMPT_END_MS - 1000);
+      const lastPrompt = yield* observe(gateway, fanout).pipe(Effect.flip);
+      expect(deferredWakeOf(lastPrompt)).toBe(PROMPT_END_MS - 1000 + INVITATION_OUTCOME_PROMPT_STEP_MS);
+
+      yield* TestClock.setTime(PROMPT_END_MS);
       const late = yield* observe(gateway, fanout).pipe(Effect.flip);
-      expect(deferredWakeOf(late)).toBe(WINDOW_END_MS);
+      expect(deferredWakeOf(late)).toBe(PROMPT_END_MS + INVITATION_OUTCOME_LATE_STEP_MS);
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
-  it.effect('ends the delivery when the window has ended, keeping the last observation', () =>
-    Effect.gen(function* ends() {
-      yield* TestClock.setTime(WINDOW_END_MS);
+  it.effect('reaches the owner with a bounce that comes days after the provider accepted the request', () =>
+    Effect.gen(function* lateFailure() {
+      const fanout = fanoutDouble();
+      let feed = feedOf('NO_FAILURE', [{ status: 'PROVIDER_ACCEPTED' }]);
+      const gateway = gatewayDouble(() => Effect.succeed(Option.some(feed)));
+
+      // accepted within the prompt phase, still accepted an hour later: each reading is recorded and asked again hourly
+      yield* TestClock.setTime(ISSUED_MS + 2 * 60_000);
+      expect(deferredWakeOf(yield* observe(gateway, fanout).pipe(Effect.flip))).toBe(
+        ISSUED_MS + 2 * 60_000 + INVITATION_OUTCOME_PROMPT_STEP_MS,
+      );
+      const twoDaysLater = ISSUED_MS + 2 * 24 * 60 * 60_000;
+      yield* TestClock.setTime(twoDaysLater);
+      expect(deferredWakeOf(yield* observe(gateway, fanout).pipe(Effect.flip))).toBe(
+        twoDaysLater + INVITATION_OUTCOME_LATE_STEP_MS,
+      );
+
+      // the provider later proves the bounce: the owner records FAILED and the observation ends
+      feed = feedOf('FAILED', [{ reason: 'RECOVERY_NOT_CONTINUED', status: 'FAILED' }]);
+      yield* TestClock.setTime(twoDaysLater + INVITATION_OUTCOME_LATE_STEP_MS);
+      yield* observe(gateway, fanout);
+      expect(fanout.recorded.map(({ values }) => values[2])).toStrictEqual(['SENT', 'SENT', 'FAILED']);
+      expect(fanout.recorded.at(-1)).toStrictEqual({
+        legalEntityId: LEGAL_ENTITY,
+        values: [INVITATION, PROOF, 'FAILED', 'RECOVERY_NOT_CONTINUED'],
+      });
+      expect(gateway.asked).toHaveLength(3);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect('never asks past one grace after the invitation expired', () =>
+    Effect.gen(function* lastStep() {
+      yield* TestClock.setTime(STOP_MS - 10 * 60_000);
+      const failure = yield* observe(
+        gatewayDouble(() => Effect.succeed(Option.some(feedOf('NO_FAILURE', [{ status: 'PROVIDER_ACCEPTED' }])))),
+        fanoutDouble(),
+      ).pipe(Effect.flip);
+      expect(deferredWakeOf(failure)).toBe(STOP_MS);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect('stops at the hard stop, keeping the last reading, even while the request is only accepted', () =>
+    Effect.gen(function* stops() {
+      for (const now of [STOP_MS, STOP_MS + 1]) {
+        yield* TestClock.setTime(now);
+        const fanout = fanoutDouble();
+        yield* observe(
+          gatewayDouble(() => Effect.succeed(Option.some(feedOf('NO_FAILURE', [{ status: 'PROVIDER_ACCEPTED' }])))),
+          fanout,
+        );
+        expect(fanout.recorded).toStrictEqual([
+          { legalEntityId: LEGAL_ENTITY, values: [INVITATION, PROOF, 'SENT', 'PROVIDER_ACCEPTED'] },
+        ]);
+      }
+      // an unavailable Communications at the hard stop also ends the delivery, recording nothing
       const fanout = fanoutDouble();
       yield* observe(
-        gatewayDouble(() => Effect.succeed(Option.some(feedOf('IN_PROGRESS', [{ status: 'PREPARED' }])))),
+        gatewayDouble(() =>
+          Effect.fail(new InvitationCommunicationOutcomeUnavailable({ reason: 'OUTCOME_UNAVAILABLE' })),
+        ),
         fanout,
       );
-      expect(fanout.recorded).toStrictEqual([
-        { legalEntityId: LEGAL_ENTITY, values: [INVITATION, PROOF, 'PENDING', 'PREPARED'] },
-      ]);
+      expect(fanout.recorded).toStrictEqual([]);
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
-  it.effect('never observes past the invitation expiry', () =>
+  it.effect('ends a short-lived invitation one grace after its expiry', () =>
     Effect.gen(function* expiry() {
-      const expiresAt = new Date(ISSUED_MS + 5 * 60_000).toISOString();
-      yield* TestClock.setTime(ISSUED_MS + 4.5 * 60_000);
+      const expiresMs = ISSUED_MS + 5 * 60_000;
+      const expiresAt = new Date(expiresMs).toISOString();
+      yield* TestClock.setTime(expiresMs + INVITATION_OUTCOME_GRACE_AFTER_EXPIRY_MS - 30_000);
       const failure = yield* observe(gatewayDouble(), fanoutDouble(), outcomeDelivery(), {
         ...reference,
         expiresAt,
       }).pipe(Effect.flip);
-      expect(deferredWakeOf(failure)).toBe(ISSUED_MS + 5 * 60_000);
+      expect(deferredWakeOf(failure)).toBe(expiresMs + INVITATION_OUTCOME_GRACE_AFTER_EXPIRY_MS);
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
@@ -326,7 +415,7 @@ describe('the invitation outcome observer', () => {
           gatewayDouble(() => Effect.fail(new InvitationCommunicationOutcomeUnavailable({ reason }))),
           fanout,
         ).pipe(Effect.flip);
-        expect(deferredWakeOf(failure)).toBe(ISSUED_MS + INVITATION_OUTCOME_OBSERVATION_STEP_MS);
+        expect(deferredWakeOf(failure)).toBe(ISSUED_MS + INVITATION_OUTCOME_PROMPT_STEP_MS);
       }
       expect(fanout.recorded).toStrictEqual([]);
     }).pipe(Effect.provide(TestClock.layer())),
@@ -340,6 +429,8 @@ describe('the invitation outcome observer', () => {
           workerKey: 'commerce.customer-context.submit-counterparty-invitation-communication-request',
         }),
         outcomeDelivery({ topic: 'commerce.customer-context.counterparty-invitation-delivery-requested.v1' }),
+        // the request message holds completion debt; the observer never holds a delivery of it
+        outcomeDelivery({ topic: REQUESTED_TOPIC }),
         outcomeDelivery({ tenantId: OTHER_TENANT }),
         outcomeDelivery({ consumerModuleKey: 'communications.core' }),
       ];
@@ -367,10 +458,15 @@ describe('the invitation outcome observer', () => {
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
-  it('keeps each deferral to one step, below the release drain lease', () => {
+  it('keeps each deferral to one late step, within the Core deferral ceiling', () => {
     const { descriptor } = observeCounterpartyInvitationCommunicationOutcomeWorker;
-    expect(descriptor.maxDeferralMs).toBe(INVITATION_OUTCOME_OBSERVATION_STEP_MS);
+    expect(descriptor.topic).toBe(OBSERVATION_TOPIC);
+    expect(descriptor.maxDeferralMs).toBe(INVITATION_OUTCOME_LATE_STEP_MS);
+    expect(descriptor.maxDeferralMs).toBeLessThanOrEqual(90_000_000);
     expect(descriptor.legalEntityScope).toBe('required');
-    expect(INVITATION_OUTCOME_OBSERVATION_WINDOW_MS).toBeLessThan(20 * 60_000);
+    expect(INVITATION_OUTCOME_PROMPT_STEP_MS).toBe(60_000);
+    expect(INVITATION_OUTCOME_PROMPT_PHASE_MS).toBe(15 * 60_000);
+    expect(INVITATION_OUTCOME_LATE_STEP_MS).toBe(60 * 60_000);
+    expect(INVITATION_OUTCOME_GRACE_AFTER_EXPIRY_MS).toBe(60 * 60_000);
   });
 });

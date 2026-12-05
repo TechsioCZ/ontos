@@ -113,6 +113,7 @@
     "./outbox/commerce-customer-context-counterparty-access-invitation-resent-v1": "./shared/outbox/commerce-customer-context-counterparty-access-invitation-resent-v1.ts",
     "./outbox/commerce-customer-context-counterparty-access-invitation-revoked-v1": "./shared/outbox/commerce-customer-context-counterparty-access-invitation-revoked-v1.ts",
     "./outbox/commerce-customer-context-counterparty-access-revoked-v1": "./shared/outbox/commerce-customer-context-counterparty-access-revoked-v1.ts",
+    "./outbox/commerce-customer-context-counterparty-invitation-communication-observation-requested-v1": "./shared/outbox/commerce-customer-context-counterparty-invitation-communication-observation-requested-v1.ts",
     "./outbox/commerce-customer-context-counterparty-invitation-communication-requested-v1": "./shared/outbox/commerce-customer-context-counterparty-invitation-communication-requested-v1.ts",
     "./outbox/commerce-customer-context-counterparty-invitation-delivery-requested-v1": "./shared/outbox/commerce-customer-context-counterparty-invitation-delivery-requested-v1.ts",
     "./outbox/commerce-customer-context-counterparty-price-group-assigned-v1": "./shared/outbox/commerce-customer-context-counterparty-price-group-assigned-v1.ts",
