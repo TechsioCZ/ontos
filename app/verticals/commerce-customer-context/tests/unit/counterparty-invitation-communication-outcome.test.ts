@@ -193,8 +193,10 @@ describe('the owner reading of the Communications outcome feed', () => {
       [feedOf('NOT_REQUIRED', [], { noMessageReason: 'TYPE_OPTIONAL' }), 'NOT_SENT'],
       [feedOf('REQUIREDNESS_UNKNOWN'), 'NOT_SENT'],
       [feedOf('SOURCE_STALE'), 'NOT_SENT'],
-      [feedOf('FAILED', [{ reason: 'RECOVERY_NOT_CONTINUED', status: 'FAILED' }]), 'FAILED'],
-      [feedOf('FAILED', [{ status: 'FAILED' }]), 'PENDING'],
+      // a provider refusal Communications halted (the invitation type has no recovery rule)
+      [feedOf('FAILED', [{ reason: 'NO_RECOVERY_RULE', status: 'FAILED' }]), 'FAILED'],
+      // a permanent bounce after acceptance: Communications records no recovery for it, so it never carries a reason
+      [feedOf('FAILED', [{ status: 'FAILED' }]), 'FAILED'],
       [feedOf('FAILED', [{ reason: 'SUPPRESSED_BY_PREFERENCE', status: 'SUPPRESSED' }]), 'NOT_SENT'],
       [feedOf('UNKNOWN', [{ status: 'INDETERMINATE' }]), 'UNCERTAIN'],
       [feedOf('IN_PROGRESS', [{ status: 'PREPARED' }]), 'PENDING'],
@@ -216,12 +218,12 @@ describe('the owner reading of the Communications outcome feed', () => {
   it('keeps only the closed codes of the feed, once each and at most 32', () => {
     const observation = invitationCommunicationObservationOf(
       Option.some(
-        feedOf('FAILED', [{ reason: 'RECOVERY_NOT_CONTINUED', status: 'FAILED' }, { status: 'PROVIDER_ACCEPTED' }], {
+        feedOf('FAILED', [{ reason: 'NO_RECOVERY_RULE', status: 'FAILED' }, { status: 'PROVIDER_ACCEPTED' }], {
           unresolvedSlots: [{ reason: 'NO_ADDRESS' }, { reason: 'NO_ADDRESS' }],
         }),
       ),
     );
-    expect(observation.codes).toStrictEqual(['NO_ADDRESS', 'RECOVERY_NOT_CONTINUED', 'PROVIDER_ACCEPTED']);
+    expect(observation.codes).toStrictEqual(['NO_ADDRESS', 'NO_RECOVERY_RULE', 'PROVIDER_ACCEPTED']);
     const many = feedOf('IN_PROGRESS', [], {
       unresolvedSlots: Array.from({ length: 40 }, (_unused, index) => ({ reason: `SLOT_${index}` })),
     });
@@ -230,14 +232,15 @@ describe('the owner reading of the Communications outcome feed', () => {
 
   it('is final only on a failure, a not-sent decision or a delivery of every message', () => {
     const cases: readonly [CommunicationOutcomeFeed, boolean][] = [
-      [feedOf('FAILED', [{ reason: 'RECOVERY_NOT_CONTINUED', status: 'FAILED' }]), true],
+      [feedOf('FAILED', [{ reason: 'NO_RECOVERY_RULE', status: 'FAILED' }]), true],
+      // the invitation type has no recovery rule: no proven failure of its message is ever continued
+      [feedOf('FAILED', [{ status: 'FAILED' }]), true],
       [feedOf('NOT_REQUIRED', [], { noMessageReason: 'TYPE_OPTIONAL' }), true],
       [feedOf('NO_FAILURE', [{ status: 'DELIVERED' }]), true],
       // a provider acceptance can still bounce, so it is observed on
       [feedOf('NO_FAILURE', [{ status: 'PROVIDER_ACCEPTED' }]), false],
       [feedOf('NO_FAILURE', [{ status: 'DELIVERED' }, { status: 'PROVIDER_ACCEPTED' }]), false],
       [feedOf('NO_FAILURE'), false],
-      [feedOf('FAILED', [{ status: 'FAILED' }]), false],
       [feedOf('UNKNOWN', [{ status: 'INDETERMINATE' }]), false],
       [feedOf('IN_PROGRESS', [{ status: 'PREPARED' }]), false],
     ];
@@ -266,13 +269,13 @@ describe('the invitation outcome observer', () => {
     Effect.gen(function* settles() {
       yield* TestClock.setTime(ISSUED_MS + 60_000);
       const gateway = gatewayDouble(() =>
-        Effect.succeed(Option.some(feedOf('FAILED', [{ reason: 'RECOVERY_NOT_CONTINUED', status: 'FAILED' }]))),
+        Effect.succeed(Option.some(feedOf('FAILED', [{ reason: 'NO_RECOVERY_RULE', status: 'FAILED' }]))),
       );
       const fanout = fanoutDouble([OTHER_LEGAL_ENTITY, LEGAL_ENTITY]);
       yield* observe(gateway, fanout);
       expect(gateway.asked.map(({ legalEntityId }) => legalEntityId)).toStrictEqual([LEGAL_ENTITY]);
       expect(fanout.recorded).toStrictEqual([
-        { legalEntityId: LEGAL_ENTITY, values: [INVITATION, PROOF, 'FAILED', 'RECOVERY_NOT_CONTINUED'] },
+        { legalEntityId: LEGAL_ENTITY, values: [INVITATION, PROOF, 'FAILED', 'NO_RECOVERY_RULE'] },
       ]);
     }).pipe(Effect.provide(TestClock.layer())),
   );
@@ -345,13 +348,14 @@ describe('the invitation outcome observer', () => {
       );
 
       // the provider later proves the bounce: the owner records FAILED and the observation ends
-      feed = feedOf('FAILED', [{ reason: 'RECOVERY_NOT_CONTINUED', status: 'FAILED' }]);
+      // as Communications publishes it: FAILED with no reason, for nothing is recovered after an acceptance
+      feed = feedOf('FAILED', [{ status: 'FAILED' }]);
       yield* TestClock.setTime(twoDaysLater + INVITATION_OUTCOME_LATE_STEP_MS);
       yield* observe(gateway, fanout);
       expect(fanout.recorded.map(({ values }) => values[2])).toStrictEqual(['SENT', 'SENT', 'FAILED']);
       expect(fanout.recorded.at(-1)).toStrictEqual({
         legalEntityId: LEGAL_ENTITY,
-        values: [INVITATION, PROOF, 'FAILED', 'RECOVERY_NOT_CONTINUED'],
+        values: [INVITATION, PROOF, 'FAILED', 'FAILED'],
       });
       expect(gateway.asked).toHaveLength(3);
     }).pipe(Effect.provide(TestClock.layer())),

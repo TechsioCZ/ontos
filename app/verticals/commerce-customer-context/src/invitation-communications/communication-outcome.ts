@@ -14,8 +14,11 @@ import { counterpartyInvitationCommunicationRequest } from './communication-requ
  * owner's own reading of Communications' aggregate, never more than the feed proves:
  * - SENT: every required message is at least provider-accepted (NOT delivery);
  * - NOT_SENT: Communications decided that nothing leaves (no message, a stop, a stale source, nothing owed);
- * - FAILED: a required message is proven not sent and its automatic recovery was evaluated and did not continue it;
- * - PENDING: a message is still on its way, held for a new evaluation, or proven not accepted with recovery still open;
+ * - FAILED: a required message is proven not sent or not delivered: a provider refusal, or a bounce or drop after the
+ *   provider accepted it. The invitation type has no recovery rule, so Communications never continues such a message,
+ *   whether or not its recovery evaluation has recorded a code yet; a bounce after acceptance never gets one, because
+ *   nothing is recovered after an acceptance;
+ * - PENDING: a message is still waiting for its handoff, or is held for a new evaluation;
  * - UNCERTAIN: a provider effect is unknown or its evidence needs reconciliation (reconciled, never resent);
  * - NOT_SUBMITTED: Communications holds no request of this proof (yet).
  * The record changes nothing of the invitation: no rollback, no new proof, no resend.
@@ -34,9 +37,9 @@ export interface InvitationCommunicationObservation {
   /** The closed codes behind the outcome, at most 32, each a closed code of the feed. */
   readonly codes: readonly string[];
   /**
-   * True when no later reading of the feed can change the outcome, so the observer stops: FAILED (recovery evaluated and
-   * not continued), NOT_SENT (Communications decided nothing leaves), or SENT with every message DELIVERED. A message that
-   * is only provider-accepted can still bounce, so SENT alone is not final.
+   * True when no later reading of the feed can change the outcome, so the observer stops: FAILED (never continued for this
+   * type), NOT_SENT (Communications decided nothing leaves), or SENT with every message DELIVERED. A message that is only
+   * provider-accepted can still bounce, so SENT alone is not final.
    */
   readonly final: boolean;
   readonly outcome: InvitationCommunicationOutcome;
@@ -71,20 +74,15 @@ const codesOf = (feed: CommunicationOutcomeFeed): readonly string[] => [
   ]),
 ];
 
-/** A proven failure whose recovery is still to be evaluated (no closed recovery code yet) may continue as the same intent. */
-const failureStillOpen = (feed: CommunicationOutcomeFeed): boolean =>
-  feed.messages.some(({ reason, status }) => status === 'FAILED' && reason === undefined);
-
 const outcomeOfFeed = (feed: CommunicationOutcomeFeed): InvitationCommunicationOutcome =>
   Match.value(feed.requiredOutcome).pipe(
     Match.when('NO_FAILURE', () => 'SENT' as const),
     Match.whenOr('NOT_REQUIRED', 'REQUIREDNESS_UNKNOWN', 'SOURCE_STALE', () => 'NOT_SENT' as const),
-    Match.when('FAILED', () => {
-      if (failureStillOpen(feed)) {
-        return 'PENDING' as const;
-      }
-      return feed.messages.some(({ status }) => status === 'FAILED') ? ('FAILED' as const) : ('NOT_SENT' as const);
-    }),
+    // the feed publishes no fact that tells a refusal still to be evaluated from a bounce that is never recovered, and for
+    // this type neither continues: a FAILED message is the invitation's failure, a suppression or other stop is NOT_SENT
+    Match.when('FAILED', () =>
+      feed.messages.some(({ status }) => status === 'FAILED') ? ('FAILED' as const) : ('NOT_SENT' as const),
+    ),
     Match.when('UNKNOWN', () => 'UNCERTAIN' as const),
     Match.whenOr('IN_PROGRESS', 'NEEDS_REEVALUATION', () => 'PENDING' as const),
     Match.exhaustive,
