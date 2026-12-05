@@ -90,10 +90,15 @@ describe('#1394 Rule: the catalog approves types explicitly', () => {
         { kind: 'owner-rendered', name: 'invitation_link', required: true },
       ],
     });
+    // One stop per owner answer other than CURRENT: authority lost, no claim link, claimed, no company name, contact not
+    // current, contact not tied, expired, revoked and superseded (the order of INVITATION_STOPS).
     expect(type.ineligibleSourceStates?.map(({ reason }) => reason)).toEqual([
       'SOURCE_NO_LONGER_VALID',
+      'SOURCE_CONTENT_NOT_APPROVED',
       'SOURCE_CONSUMED',
       'SOURCE_CONTENT_NOT_APPROVED',
+      'SOURCE_NO_LONGER_VALID',
+      'SOURCE_NO_LONGER_VALID',
       'SOURCE_EXPIRED',
       'SOURCE_REVOKED',
       'SOURCE_SUPERSEDED',
