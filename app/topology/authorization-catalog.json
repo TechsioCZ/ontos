@@ -15640,6 +15640,37 @@
       "descriptors": [
         {
           "accessDeclaration": {
+            "key": "core.outbox.delivery-state.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "delivery-state",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "core.outbox.api.delivery-state",
+            "moduleKey": "core.outbox",
+            "role": "api",
+            "scope": "system"
+          }
+        }
+      ],
+      "moduleId": "core.outbox"
+    },
+    {
+      "descriptors": [
+        {
+          "accessDeclaration": {
             "key": "core.shell.composition.read",
             "kind": "read",
             "modes": [

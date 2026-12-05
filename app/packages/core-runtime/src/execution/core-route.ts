@@ -73,11 +73,14 @@ export const coreCallRouteFor = (runRead: CoreRunRead): CallRoute => {
     ) {
       return Effect.succeed(problem(404, 'No such Core operation', 'core_operation_unknown'));
     }
-    const { callerSource } = request.execution;
+    const { callerSource, facts } = request.execution;
     return runRead(
       withOptional(
         {
-          input: request.encodedInput,
+          input:
+            registered.bindsCaller === true
+              ? { consumerModuleKey: facts.owningModuleKey, request: request.encodedInput }
+              : request.encodedInput,
           principal: callerSource.principal,
           registration: registered.registration,
           transport: transportOf(request.execution.scope),

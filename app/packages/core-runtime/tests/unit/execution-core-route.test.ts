@@ -5,6 +5,7 @@ import { TrustedPrincipalContextSchema } from '../../src/actions/principal-conte
 import type { CallRouteRequest, CoreRunRead, RouteAnswer } from '../../src/execution/contract.ts';
 import { coreCallRouteFor, readErrorProblem } from '../../src/execution/core-route.ts';
 import { RouteAnswerSchema } from '../../src/execution/module-call-route.ts';
+import { deliveryStateRead } from '../../src/generated-reads/delivery-state.ts';
 import { legalEntityDetailRead } from '../../src/generated-reads/legal-entity-detail.ts';
 import { coreOperationRegistrations, isGenuineCoreOperation } from '../../src/modules/module-operation-execution.ts';
 import type { OperationalScope } from '../../src/operations/context.ts';
@@ -141,7 +142,13 @@ const allowAll = () => makeTestBoundAccessGate({ defaultAnswer: { outcome: 'ALLO
 it('pairs each Core operation with the genuine Core read that answers it, by the same wire schemas', () => {
   expect(coreOperationRegistrations).toEqual([
     { operation: coreOperations.legalEntityDetail, registration: legalEntityDetailRead },
+    {
+      bindsCaller: true,
+      operation: coreOperations.outboxDeliveryState,
+      registration: deliveryStateRead,
+    },
   ]);
+  expect(isGenuineCoreOperation(deliveryStateRead)).toBe(true);
   expect(isGenuineCoreOperation(legalEntityDetailRead)).toBe(true);
   const { descriptor } = legalEntityDetailRead;
   expect({
@@ -233,5 +240,32 @@ it.effect('answers 404 for an unknown Core operation without running anything', 
     };
     expect(statusOf(yield* coreCallRouteFor(runRead).send(requestOf(otherVersion, { legalEntityRef })))).toBe(404);
     expect(seen).toHaveLength(0);
+  }),
+);
+
+it.effect('binds the calling operation own module to the delivery-state read, whatever the request names', () =>
+  Effect.gen(function* bindsCaller() {
+    const runtime = yield* makeRuntime(allowAll());
+    const { runRead, seen } = recordingRunRead(runtime);
+    const request = requestOf(coreOperations.outboxDeliveryState, {
+      consumerModuleKey: 'party.registry',
+      subjectResourceType: 'commerce.pricing.price-result',
+    });
+    yield* coreCallRouteFor(runRead).send(request);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.registration).toBe(deliveryStateRead);
+    expect(seen[0]?.input).toEqual({
+      consumerModuleKey: 'commerce.pricing',
+      request: { consumerModuleKey: 'party.registry', subjectResourceType: 'commerce.pricing.price-result' },
+    });
+  }),
+);
+
+it.effect('leaves every other Core operation input as the caller encoded it', () =>
+  Effect.gen(function* unbound() {
+    const runtime = yield* makeRuntime(allowAll());
+    const { runRead, seen } = recordingRunRead(runtime);
+    yield* coreCallRouteFor(runRead).send(requestOf(coreOperations.legalEntityDetail, { legalEntityRef }));
+    expect(seen[0]?.input).toEqual({ legalEntityRef });
   }),
 );
