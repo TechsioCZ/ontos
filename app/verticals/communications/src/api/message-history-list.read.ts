@@ -2,9 +2,10 @@
 import { defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { declaredCall } from '@app/core-runtime/sdk';
 import { coreOperations } from '@app/core-runtime/sdk/core';
+import type { OutboxDeliveryStateRequestSchema } from '@app/core-runtime/sdk/core';
 import { readAnswer } from '@app/core-runtime/sdk/read';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
-import { Effect, Option } from 'effect';
+import { DateTime, Effect, Option } from 'effect';
 import {
   MessageHistoryListRequestSchema,
   MessageHistoryListResponseSchema,
@@ -12,7 +13,12 @@ import {
 import type { MessageHistoryListRequest } from '../../shared/apis/message-history-list.ts';
 import { withCoreDeliveries } from '../history/core-delivery-facts.ts';
 import { messageHistoryReadService } from '../services/message-history-read.service.ts';
-import { coreDeliveryFactsOf, historyUnavailable } from './message-history-core-delivery.ts';
+import {
+  backlogUnavailable,
+  coreDeliveryFactsOf,
+  coreStuckIntentsOf,
+  historyUnavailable,
+} from './message-history-core-delivery.ts';
 import { mayReadField } from './message-history-support.ts';
 import type { MessageHistoryReadServices } from './message-history-support.ts';
 
@@ -42,21 +48,31 @@ export const runMessageHistoryList = Effect.fn('MessageHistoryListRead.run')(fun
   input: MessageHistoryListRequest,
   context: MessageHistoryListRunContext,
 ) {
+  const now = yield* DateTime.now;
+  const deliveryState = (request: typeof OutboxDeliveryStateRequestSchema.Type) =>
+    context.call('deliveryState', request);
+  // a filtered list is the backlog: it must know which messages are stuck in Core before it filters (#1660, #1672)
+  const filtered = input.attention !== undefined;
+  const stuck = filtered ? yield* coreStuckIntentsOf(deliveryState, now) : Option.none();
+  if (filtered && Option.isNone(stuck)) {
+    return yield* backlogUnavailable();
+  }
+  const options = {
+    includeEndpointMask: mayReadField(context, 'items.recipient.endpointMask'),
+    listAccess: context.listAccess,
+  };
   const page = yield* context
     .transaction((services) =>
-      services.list(input, {
-        includeEndpointMask: mayReadField(context, 'items.recipient.endpointMask'),
-        listAccess: context.listAccess,
-      }),
+      services.list(input, Option.isSome(stuck) ? { ...options, coreStuckIntents: stuck.value } : options),
     )
     .pipe(Effect.catchTag('TransactionAborted', (aborted) => Effect.fail(historyUnavailable(aborted))));
   const facts = yield* coreDeliveryFactsOf(
-    (request) => context.call('deliveryState', request),
+    deliveryState,
     page.items.map(({ intentId }) => intentId),
   );
   const items = Option.match(facts, {
     onNone: () => page.items,
-    onSome: (known) => page.items.map((item) => withCoreDeliveries(item, known)),
+    onSome: (known) => page.items.map((item) => withCoreDeliveries(item, known, now)),
   });
   const withItems = { items };
   const withCursor = page.nextCursor === undefined ? withItems : { ...withItems, nextCursor: page.nextCursor };
@@ -73,6 +89,8 @@ export const runMessageHistoryList = Effect.fn('MessageHistoryListRead.run')(fun
  * Each message carries what Core's Outbox is doing with it (`coreDeliveries`), asked once for the page after the owner's own
  * transaction ended; a page filtered by `attention` is the bounded backlog, and a message stuck in Core names that as its
  * reason, its owner and its one next step. Without Core's answer the page is the same history without those facts.
+ * The backlog first asks Core which messages are stuck, so a message still in progress whose delivery is stuck is listed
+ * under NEEDS_REEVALUATION; a backlog Core cannot answer that for is unavailable, never one that hides them.
  */
 export const messageHistoryListRead = defineRead(
   {

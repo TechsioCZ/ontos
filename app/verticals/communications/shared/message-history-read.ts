@@ -95,7 +95,8 @@ export type ResponsibleCapability = typeof ResponsibleCapabilitySchema.Type;
  * - SOURCE_OWNER_DECIDES: final for this message; the source workflow decides what follows;
  * - REPAIR_PROVIDER_CONFIGURATION: no request was possible; repair the configuration, which by itself sends nothing. When Core's
  *   delivery of the message is dead meanwhile, the headline also says `CORE_DELIVERY_DEAD`, and it needs its own redrive;
- * - INSPECT_CORE_DELIVERY: no evaluation is recorded and Core's delivery state could not be read with the message;
+ * - INSPECT_CORE_DELIVERY: no evaluation is recorded and Core's delivery state could not be read with the message, or Core's
+ *   delivery of it is still unfinished after Core's own redelivery policy (`CORE_DELIVERY_STALLED`): Core's owner looks at why;
  * - AWAIT_CORE_DELIVERY: no evaluation is recorded yet and Core's delivery of the message waits, is deferred or runs;
  * - REDRIVE_CORE_DELIVERY: Core's delivery of the message is dead; an operator redrives it (`coreDeliveries` names the Outbox
  *   message and worker). A redrive asks for the evaluation again and can never send a message twice.
@@ -238,6 +239,11 @@ export const MessageHistoryTemplateSchema = Schema.Struct({
 
 /** What the facts PROVE about the message, and nothing stronger; the same vocabulary the source outcome feed uses. */
 export const MessageHistoryHeadlineSchema = Schema.Struct({
+  /**
+   * As the source outcome feed derives it, except that a message still IN_PROGRESS whose Core delivery is dead, released or
+   * still unfinished after Core's own redelivery policy is NEEDS_REEVALUATION here (#1660, #1672): nothing evaluates it by
+   * itself any more. The backlog filter uses the same value.
+   */
   attention: MessageAttentionSchema,
   contradictory: Schema.Boolean,
   deliveryProven: Schema.Boolean,
@@ -250,7 +256,8 @@ export const MessageHistoryHeadlineSchema = Schema.Struct({
    * (a provider drop is `DROPPED_BY_PROVIDER`, followed by `PROVIDER_SUPPRESSION_LIST` when the provider said its own
    * suppression list held the address), in the order they were recorded. `HANDOFF_NOT_EVALUATED` means no evaluation is
    * recorded at all; `CORE_DELIVERY_<STATE>` replaces it when Core's delivery of the message waits, is deferred, runs, died
-   * or was released, and `CORE_DELIVERY_DEAD` follows another reason when Core's delivery died meanwhile.
+   * or was released, followed by `CORE_DELIVERY_STALLED` when it is still unfinished after Core's own redelivery policy, and
+   * `CORE_DELIVERY_DEAD` follows another reason when Core's delivery died meanwhile.
    */
   reasonCodes: Schema.Array(ClosedCodeSchema),
   /** Present together with `permittedNextStep`. */

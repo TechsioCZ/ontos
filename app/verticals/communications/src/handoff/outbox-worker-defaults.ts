@@ -22,3 +22,13 @@ export const OUTBOX_WORKER_GENERATED_DEFAULTS = {
     multiplier: 2,
   },
 } as const;
+
+/**
+ * The longest these workers' own policy keeps one delivery unfinished: every attempt waits at most the longest backoff and runs
+ * at most one lease. It is derived here, from the numbers above, so no other file reads the redelivery policy; the message
+ * history uses it only to tell a delivery that Core's own retries no longer move (#1660, #1672). It retries, limits or
+ * schedules nothing.
+ */
+export const OUTBOX_WORKER_LONGEST_UNFINISHED_MS =
+  OUTBOX_WORKER_GENERATED_DEFAULTS.retryPolicy.maxAttempts *
+  (OUTBOX_WORKER_GENERATED_DEFAULTS.retryPolicy.maxBackoffMs + OUTBOX_WORKER_GENERATED_DEFAULTS.leaseDurationMs);

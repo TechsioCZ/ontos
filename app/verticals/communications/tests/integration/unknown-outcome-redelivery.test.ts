@@ -15,6 +15,7 @@ import { decided, intakeWorld, requestFor } from '../support/intake-world.ts';
 import { historyOf, intentIdAt } from '../support/history-world.ts';
 import { fixtureRecovery, fixtureType } from '../unit/support/catalog-fixtures.ts';
 import { attemptsOf, recoverableType, resendableType, resendLinksOf, retryLinksOf } from '../support/recovery-world.ts';
+import { compositionSnapshot } from '../support/production-composition.fixture.ts';
 import { CommunicationRequestIdSchema } from '../../shared/communication-intake.ts';
 import { UNRESOLVED_PERMITTED_NEXT_STEP } from '../../shared/message-history-read.ts';
 
@@ -247,6 +248,7 @@ describe('an unknown outcome for which no evidence ever comes (#1679)', () => {
             'communications.core.message-history-recipient-mask.read': 'allowed',
             'communications.core.message-history.read': 'allowed',
           },
+          composition: yield* compositionSnapshot(),
           tenantId: one.tenantId,
         });
         const visibility = visibilityDouble(() => 'VISIBLE');

@@ -4,7 +4,7 @@ import { declaredCall } from '@app/core-runtime/sdk';
 import { coreOperations } from '@app/core-runtime/sdk/core';
 import { readAnswer } from '@app/core-runtime/sdk/read';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
-import { Effect, Option } from 'effect';
+import { DateTime, Effect, Option } from 'effect';
 import {
   MessageHistoryDetailRequestSchema,
   MessageHistoryDetailResponseSchema,
@@ -56,7 +56,7 @@ export const runMessageHistoryDetail = Effect.fn('MessageHistoryDetailRead.run')
   if (Option.isNone(facts)) {
     return readAnswer(found, { resultCount: 1 });
   }
-  const message = withCoreDeliveries(found.message, facts.value);
+  const message = withCoreDeliveries(found.message, facts.value, yield* DateTime.now);
   return readAnswer({ message, timeline: [...found.timeline, ...coreDeliveryTimelineOf(message)] }, { resultCount: 1 });
 });
 

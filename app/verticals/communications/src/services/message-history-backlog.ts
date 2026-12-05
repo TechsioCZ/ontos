@@ -147,6 +147,8 @@ const inProgress = (p: ReturnType<typeof probes>) =>
 export const backlogCandidates = (
   transaction: ScopedTransactionExecutor,
   attention: ReadonlySet<MessageAttention> | undefined,
+  /** The intents whose delivery is stuck in Core: in progress, they need reevaluation (#1660, #1672). */
+  coreStuckIntents: ReadonlySet<string> = new Set(),
 ): SQL | undefined => {
   if (attention === undefined || attention.has('NO_FAILURE')) {
     return undefined;
@@ -157,6 +159,9 @@ export const backlogCandidates = (
     attention.has('UNKNOWN') ? unknownEffect(p) : undefined,
     attention.has('NEEDS_RECONCILIATION') ? exists(p.unresolvedConflict) : undefined,
     attention.has('NEEDS_REEVALUATION') ? needsReevaluation(p) : undefined,
+    attention.has('NEEDS_REEVALUATION') && coreStuckIntents.size > 0
+      ? inArray(messageIntents.intentId, [...coreStuckIntents])
+      : undefined,
     attention.has('IN_PROGRESS') ? inProgress(p) : undefined,
   );
 };

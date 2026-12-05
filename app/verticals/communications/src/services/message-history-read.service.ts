@@ -30,6 +30,7 @@ import {
   projectTimeline,
 } from '../history/message-history-projection.ts';
 import type { ProjectionOptions } from '../history/message-history-projection.ts';
+import { attentionWithCore } from '../history/core-delivery-facts.ts';
 import { backlogCandidates } from './message-history-backlog.ts';
 import { loadRequestHistories } from './message-history.service.ts';
 import type { IntentHistoryRecord, RequestHistoryRecord } from './message-history.service.ts';
@@ -81,6 +82,11 @@ const notFound = () =>
   new ReadHandlerNotFound({ code: 'read_handler_not_found', reason: 'The message history was not found' });
 
 export interface ReadOptions {
+  /**
+   * List only, when the list is filtered by `attention`: the intents whose delivery is stuck in Core (#1660, #1672), read
+   * before the transaction. Such a message still in progress is NEEDS_REEVALUATION, so the filter and the item agree.
+   */
+  readonly coreStuckIntents?: ReadonlySet<string> | undefined;
   /** Whether the caller may read the personal-data field group of the endpoint mask. */
   readonly includeEndpointMask: boolean;
   /** Whether the caller may read the field group of the provider correlation of each attempt (#1672). Detail only. */
@@ -195,6 +201,21 @@ interface ListScan {
   ) => Effect.Effect<{ readonly more: boolean; readonly page: readonly PageRow[] }, ReadHandlerUnavailable>;
 }
 
+/** A message stuck in Core and still in progress needs reevaluation: the same rule the Read applies with Core's facts. */
+const withCoreAttention = (
+  projected: Effect.Success<ReturnType<typeof projectPageRow>>,
+  stuck: ReadonlySet<string> | undefined,
+): Effect.Success<ReturnType<typeof projectPageRow>> => {
+  if (projected.kind === 'request' || stuck === undefined) {
+    return projected;
+  }
+  const { item } = projected;
+  const attention = attentionWithCore(item.headline.attention, stuck.has(item.intentId));
+  return attention === item.headline.attention
+    ? projected
+    : { item: { ...item, headline: { ...item.headline, attention } }, kind: 'message' };
+};
+
 /** One row of a scanned page with its safe projection. */
 interface ScannedRow {
   readonly projected: Effect.Success<ReturnType<typeof projectPageRow>>;
@@ -272,10 +293,13 @@ export const messageHistoryReadService = Effect.fn('Communications.messageHistor
     const requestIds = [...new Set(page.map(({ requestId }) => requestId))];
     // one bounded set of statements for the whole page, never one per row
     const records = yield* loadRequestHistories(transaction, tenantId, requestIds).pipe(Effect.mapError(unavailable));
+    const stuck = options.coreStuckIntents;
     const rows = yield* Effect.forEach(
       page,
       (source) =>
-        projectPageRow(records, key, source, options).pipe(Effect.map((projected) => ({ projected, source }))),
+        projectPageRow(records, key, source, options).pipe(
+          Effect.map((projected) => ({ projected: withCoreAttention(projected, stuck), source })),
+        ),
       { concurrency: 1 },
     );
     const wanted = rows.filter(
@@ -320,7 +344,7 @@ export const messageHistoryReadService = Effect.fn('Communications.messageHistor
       input.purpose === undefined ? undefined : eq(communicationRequests.purpose, input.purpose),
       input.occurrenceId === undefined ? undefined : eq(communicationRequests.occurrenceId, input.occurrenceId),
     );
-    const candidates = backlogCandidates(transaction, attention);
+    const candidates = backlogCandidates(transaction, attention, options.coreStuckIntents);
     /** One page of candidate rows after `cursor`, newest first: at most `limit` rows and whether more exist. */
     const scanPage = Effect.fn('Communications.scanMessageHistoryPage')(function* scan(
       cursor: MessageHistoryCursor | undefined,

@@ -47,6 +47,7 @@ import {
 import { privacyAllowed, privacyIndeterminate, privacyNotAllowed } from '../unit/support/privacy-fixtures.ts';
 import { makeRuntimeDatabase, nativeServices } from '../support/persistence.fixture.ts';
 import { step22Double } from '../support/step22-observation-double.ts';
+import { compositionSnapshot } from '../support/production-composition.fixture.ts';
 
 /**
  * [#1409] The public history Reads through Core's REAL Read lifecycle over REAL owner SQL on native PostgreSQL as the runtime
@@ -133,8 +134,13 @@ const submitOne = Effect.fn('HistoryAccessTest.submitOne')(function* submitSingl
   });
 });
 
+/** The Reads as deployed: under the active composition, so their call to Core's delivery state resolves (#1660, #1672). */
 const readsOf = (client: Client, world: World, options: Partial<AccessReadOptions> = {}) =>
-  accessReads(client, { access: allowed, tenantId: world.tenantId, ...options });
+  compositionSnapshot().pipe(
+    Effect.flatMap((composition) =>
+      accessReads(client, { access: allowed, composition, tenantId: world.tenantId, ...options }),
+    ),
+  );
 
 /** The tag of the typed failure of a Read: what the caller is told, never what the store holds. */
 const failureOf = <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
@@ -216,8 +222,9 @@ describe('The public history Reads over native PostgreSQL (#1409)', () => {
           expect(text).not.toMatch(ADDRESS_LIKE);
           expect(text).not.toMatch(/"(?:body|subject|html|text|content|payload|url|link)"/u);
         }
-        // one row per Read and one per its call to Core's delivery state (#1660, #1672), which Core records as call evidence
-        expect(reads.harness.snapshot().evidenceWrites).toBe(4);
+        // per history Read: its own row, the call evidence of its call to Core's delivery state, and the row of Core's own Read
+        // that answered it (#1660, #1672)
+        expect(reads.harness.snapshot().evidenceWrites).toBe(6);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
@@ -430,7 +437,12 @@ describe('The public history Reads over native PostgreSQL (#1409)', () => {
         // the source is only a reference: no Order, Counterparty, Party or document field exists in the result
         expect(item?.source.scope.counterpartyRef).toMatchObject({ resourceId: 'counterparty-1' });
         // `documents` and `links` are the references the message carries (#1409): Media Asset and approved link references, never a URL or bytes
+        // and what Core's Outbox does with the message (#1660, #1672): Core answered with no grant of its own, in a selected
+        // company, and holds no delivery of this one
+        expect(item?.coreDeliveries).toEqual([]);
+        expect(detail.message.coreDeliveries).toEqual([]);
         const allowedKeys = new Set([
+          'coreDeliveries',
           'decidedAt',
           'documents',
           'headline',
@@ -667,10 +679,10 @@ describe('A page of the history is loaded with a bounded number of statements (#
       expect((yield* many.list().pipe(Effect.provide(visibility.layer))).items).toHaveLength(5);
       // the page query, the three statements of requests, decisions and intents and one per append-only child table (eight,
       // with the recovery evaluations and the conflict resolutions of #1403, two more for the provider observations and the
-      // no-message decisions of #1402, and the attempt bindings of #1672): the same for one message and for five, which is the
-      // N+1 guard
+      // no-message decisions of #1402, the attempt bindings of #1672, and Core's one page query of the delivery state of the
+      // page's messages, #1660): the same for one message and for five, which is the N+1 guard
       expect(many.ownerStatements()).toBe(one.ownerStatements());
-      expect(many.ownerStatements()).toBeLessThanOrEqual(15);
+      expect(many.ownerStatements()).toBeLessThanOrEqual(16);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 });
