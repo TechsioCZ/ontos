@@ -31,9 +31,12 @@ import { VerificationReplayUnavailable } from './verification-replay-unavailable
  * under a fixed namespace, so a replay of the same invocation names the SAME issuance and therefore the same Communication
  * Request, intent and last outcome. It is never sent directly:
  *
- * - NOT_SUBMITTED: Communications has NO request for the issuance (any ADMITTED request is never NOT_SUBMITTED, whatever the
- *   caller saw: a timeout does not un-admit it) and Auth holds no issuance for it, so nothing was ever sent; the same
- *   issuance is issued, if the deployment is still on `COMMUNICATIONS`. A held issuance has a committed request in the
+ * - Auth holds no issuance of the operation: its own record proves that no request was ever committed (the issuance and its
+ *   request commit together, and no issuance row is deleted), so nothing was ever sent and the same issuance is issued, if
+ *   the deployment is still on `COMMUNICATIONS`, without asking Communications (#1405 E23-11: a request-time replay has no
+ *   source authority to ask the outcome Read, and needs none here);
+ * - NOT_SUBMITTED: Communications has NO request for a held issuance (any ADMITTED request is never NOT_SUBMITTED, whatever
+ *   the caller saw: a timeout does not un-admit it). A held issuance has a committed request in the
  *   Auth-local outbox: owed, not NOT_SUBMITTED, while it is usable. A held issuance that EXPIRED while Communications still
  *   holds no request for it can never be sent any more (the relay closes its row EXPIRED unsubmitted, and Communications
  *   stops any handoff past the request's `validUntil`), so the replay stops truthfully instead of claiming a message is owed;
@@ -42,7 +45,10 @@ import { VerificationReplayUnavailable } from './verification-replay-unavailable
  *   recovery rule of the SAME intent; the replay sends nothing and issues nothing (an uncertain effect is reconciled, a
  *   proven non-acceptance continues the same intent, never a new link);
  * - STOPPED: Communications decided no message leaves; the replay does not repair it by issuing another one;
- * - the outcome cannot be established: nothing is sent either.
+ * - the outcome of a HELD issuance cannot be established: nothing is sent either. This is where the API process stays
+ *   fail-closed: only the source workflow, inside its own Outbox delivery, may ask the outcome Read, so the replay answers
+ *   `OUTCOME_UNAVAILABLE` and the Attempt stays retryable. Every outcome of a held issuance means "no new issuance" anyway
+ *   (owed, existing, continuing, stopped or expired), so the only thing lost is which of those it is, never a message.
  *
  * Only Auth itself issues a new issuance (a user-initiated resend through the provider), never a replay. The enrollment
  * continuation asks this same rule before it sends, and sends only on `ISSUE`. A user's own request for a new e-mail is
@@ -210,14 +216,20 @@ export const makeVerificationReplay = Effect.fn('CommercePortalAuthVerificationR
           }
           return yield* issueOn(route, operation);
         }
+        if (Option.isNone(held)) {
+          // Auth's own stored record is the source authority here: the issuance and its Communication Request commit together
+          // (`hold`) and no issuance row is ever deleted, so an operation whose deterministic issuance Auth does not hold never
+          // recorded a request, and Communications cannot hold one for it. Nothing was submitted; the outcome Read is not asked
+          // (a request-time replay has no source authority to ask it). Issuing names the SAME deterministic issuance, so even a
+          // request Communications did hold would be the same occurrence, never a second message; the account claim keeps
+          // two passes from both sending.
+          return route === 'COMMUNICATIONS' ? yield* issueOn(route, operation) : yield* routeDiffers();
+        }
         const outcome = yield* outcomes.outcomeOf({ flow: VERIFY_EMAIL, issuanceRef });
         if (outcome === 'NOT_SUBMITTED') {
           // A held issuance was committed together with its request in the Auth-local outbox, so its request exists and the relay
           // submits it (or already has, with a lost answer that `NOT_SUBMITTED` cannot yet show). That is a request owed to the
           // previous issuance, never proof that nothing was submitted.
-          if (Option.isNone(held)) {
-            return route === 'COMMUNICATIONS' ? yield* issueOn(route, operation) : yield* routeDiffers();
-          }
           const now = yield* DateTime.now;
           if (!DateTime.isGreaterThan(held.value.expiresAt, now)) {
             // never submitted and no longer usable: nothing is owed and nothing can be sent for it any more
