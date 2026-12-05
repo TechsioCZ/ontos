@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
+import { configuredWorkloads } from './config.mjs';
 import { ZEROPS_PUBLIC_API_URL } from './maintenance.mjs';
 import { DEFAULT_DEMO_REF, DEFAULT_REMOTE, configFileDigest, inspectDeployableRelease } from './release.mjs';
 
@@ -32,7 +33,7 @@ export const readJson = (path, what) => {
 export async function readActiveVersions(config, { token, fetchImpl = fetch, apiUrl = ZEROPS_PUBLIC_API_URL }) {
   if (typeof token !== 'string' || token === '') fail('ZEROPS_TOKEN is required');
   const versions = {};
-  for (const name of DEPLOYED_WORKLOADS) {
+  for (const name of configuredWorkloads(config)) {
     const id = config.services[name];
     const response = await fetchImpl(`${apiUrl}/service-stack/${encodeURIComponent(id)}`, {
       headers: { accept: 'application/json', authorization: `Bearer ${token}` },
@@ -58,18 +59,11 @@ export async function readActiveVersions(config, { token, fetchImpl = fetch, api
  */
 export function installKind(versions, commit) {
   if (versions.app === null) return 'bootstrap-app';
-  const fronts = DEPLOYED_WORKLOADS.filter((name) => name !== 'app');
+  const fronts = Object.keys(versions).filter((name) => name !== 'app');
   // Fronts that never deployed need the keys after-app stores, whatever the app runs; the fronts install takes the app too.
   if (fronts.every((name) => versions[name] === null)) return 'bootstrap-fronts';
   return 'update';
 }
-
-/** The workloads an install of each kind deploys. */
-export const INSTALLED_WORKLOADS = Object.freeze({
-  'bootstrap-app': Object.freeze(['app']),
-  'bootstrap-fronts': DEPLOYED_WORKLOADS,
-  update: DEPLOYED_WORKLOADS,
-});
 
 /** How old verification evidence may be when the project reopens: one weekend (Saturday tests, Sunday reopen). */
 export const REOPEN_EVIDENCE_MAX_AGE_HOURS = 48;
@@ -134,7 +128,7 @@ export async function assertReopenEvidence(
     fail(`the evidence finished ${evidence.finishedAt}; reopening needs evidence from the last ${REOPEN_EVIDENCE_MAX_AGE_HOURS} hours`);
   }
   const versions = await readActiveVersions(config, { token, fetchImpl });
-  const stale = DEPLOYED_WORKLOADS.filter((name) => versions[name] !== release.commit);
+  const stale = configuredWorkloads(config).filter((name) => versions[name] !== release.commit);
   if (stale.length > 0) fail(`not every workload runs ${release.commit}: ${stale.map((name) => `${name}=${versions[name]}`).join(', ')}`);
   return { tag: release.tag, commit: release.commit, checks };
 }

@@ -1,6 +1,8 @@
 import { getShellSnapshot } from "@/ontos/catalog-server";
 import { CatalogProvider } from "@/ontos/catalog-provider";
 import localFont from "next/font/local";
+import { getRequestTheme } from "@/theme-preview/request";
+import { ThemePreviewSelector } from "@/theme-preview/selector";
 import { Suspense } from "react";
 import type { ReactNode } from "react";
 
@@ -46,6 +48,13 @@ export { generateMetadata } from "./storefront-metadata";
 
 export const dynamic = "force-dynamic";
 const RootLayout = async ({ children }: Readonly<{ children: ReactNode }>) => {
+  const previewTheme = await getRequestTheme();
+  const themeSelector =
+    previewTheme === undefined ? null : (
+      <Suspense fallback={null}>
+        <ThemePreviewSelector theme={previewTheme} />
+      </Suspense>
+    );
   const resolution = await getMarketResolution();
   const brand = getBrand();
   if (resolution.kind !== "live")
@@ -55,9 +64,11 @@ const RootLayout = async ({ children }: Readonly<{ children: ReactNode }>) => {
       <html
         className={`${inter.variable} light`}
         data-scroll-behavior="smooth"
+        data-theme={previewTheme}
         lang={dictionaryLanguage(resolution.locale)}
       >
         <body>
+          {themeSelector}
           <MarketGatePage
             brandName={brand.name}
             dictionary={dictionaryFor(resolution.locale)}
@@ -71,8 +82,14 @@ const RootLayout = async ({ children }: Readonly<{ children: ReactNode }>) => {
   const snapshot = await getShellSnapshot();
   const market = toClientMarket(resolution);
   return (
-    <html className={`${inter.variable} light`} data-scroll-behavior="smooth" lang={market.locale}>
+    <html
+      className={`${inter.variable} light`}
+      data-scroll-behavior="smooth"
+      data-theme={previewTheme}
+      lang={market.locale}
+    >
       <body>
+        {themeSelector}
         <BrandProvider brand={toClientBrand(brand, market.locale)}>
           <MarketProvider market={market}>
             <CatalogProvider snapshot={snapshot}>

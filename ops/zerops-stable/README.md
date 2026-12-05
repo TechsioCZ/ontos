@@ -3,21 +3,18 @@
 The live role reversal is complete and API-verified: **OntOS - STABLE** is project `t1ljmn3DRDafgi8AuPvhdQ` at `https://ontos-stage.web-revolution.cz`; preserve its current runtime. **OntOS - DEV** is project `TMULOfPyTFWAKabzFcvANQ` at `https://ontos.web-revolution.cz`.
 See [Environment roles](ENVIRONMENT-ROLES.md) for the delivery decision and activation checks. This directory, `sales-stable` secrets and release tags retain legacy names; they do not identify the preserved stable project.
 
-## Delivery transition — activation not yet verified
+## DEV delivery
 
-- DEV must deploy automatically on every `demo/sales-crm` push. The pending, untracked `zerops-dev.yml` reuses the existing DEV config and secrets in GitHub environment `sales-stable`.
-- The user explicitly authorizes removing the demo branch update freeze now. Agents handle merges; no new candidate/promotion orchestration is required. Authorization is not proof the freeze has been removed.
-- `zerops-stage.yml` must become dispatch-only delivery for preserved STABLE, without its historical demo push trigger.
-- Retire or clearly relabel the old `zerops-stable.yml` manual dispatch: it targets DEV despite its name. Do not use it as the preserved stable release path.
-
-Do not claim activation until the effective workflow settings and a push deployment into DEV are verified, including pushed SHA, public responses and unchanged STABLE revision/services. No separate release machine or fixed-IP runner is needed.
+`zerops-dev.yml` deploys `demo/sales-crm` pushes using the existing `sales-stable` GitHub environment. Automatic delivery was verified by [run 47308251036](https://github.com/TechsioCZ/ontos/actions/runs/47308251036) at `787a33591be99495008710ebad13f93388dc05cb`, before the single-storefront consolidation.
+The branch allows updates while retaining deletion/non-fast-forward protection. Preserved STABLE has no push-triggered delivery: `zerops-stage.yml` is dispatch-only and disabled in GitHub; legacy entrypoints are disabled or guarded.
+These deployment checks prove release identity and availability, not authenticated account rights or external integration journeys.
 
 ## Existing DEV release machinery
 
-The pending dev workflow uses immutable `sales-stable/YYYY-MM-DD[-N]` tags from `demo/sales-crm`; existing tags never move. Its push path selects deployment automatically. Its manual interface accepts `ref` and `mode=build|deploy|verify`; `verify` requires an existing release tag and checks versions/public addresses without installing. These describe the local implementation, not evidence of activation.
+The DEV workflow uses immutable `sales-stable/YYYY-MM-DD[-N]` tags from `demo/sales-crm`; existing tags never move. Its push path selects deployment automatically. Its manual interface accepts `ref` and `mode=build|deploy|verify|start|stop`; `verify` requires an existing release tag and checks versions/public addresses without installing. Power controls neither build releases nor bootstrap accounts.
 
 The first deployment initializes database roles and SpiceDB over the project VPN on the hosted runner.
-It installs the app, routes its public address, creates the configured accounts and storefront identities, and then installs the three fronts.
+It installs the app, routes its public address, creates the configured accounts and storefront identities, and then installs only the configured fronts. DEV has one storefront; the full STABLE topology remains supported separately.
 The bootstrap helper activates the configured tenant modules and gives each storefront its registration, a Czech market, the association and the market settings.
 Only the tenants listed in the bootstrap bundle's `salesData` get synthetic products.
 Updates install the app first, followed by the fronts. App startup runs the native migrations.
@@ -26,6 +23,29 @@ There is no weekday restriction, maintenance-approval requirement, or mandatory 
 A failed install stops that workflow. Read the failed step before rerunning.
 Already completed pushes remain installed. A failed new build does not by itself remove the last serving Zerops version.
 A successful HTTP/version check proves availability and release identity, not checkout, email delivery, or ERP synchronization.
+
+## DEV footprint and on-demand operation
+
+The reduced DEV config has exactly `app`, `storefront`, `spicedb` and `db18`. The common AKROS storefront archive is built once; DEV does not build or deploy the separate N1 app. After successful deployment, the known old DEV `shop` and `n1` runtimes are stopped, not deleted. Their disks, tenants, accounts and configuration are preserved.
+
+The retained storefront at `https://ontos-akros.web-revolution.cz` uses its existing source, legal entity and managed principal. `STOREFRONT_THEME_PREVIEW_ENABLED="true"` enables server-rendered `?theme=akros|business|n1` selection and a session-local selector. These are the UI kit's real light token themes on the same storefront composition; N1's separate layout is not reproduced. Theme choice does not select a different tenant, catalog or cart.
+
+All four explicit origin values remain auth/build identity metadata because the Shell requires them. Deployment targets, builds, routes and live probes derive from configured services, not that origin list.
+
+The DEV resource policy is `../zerops-dev/resources.mjs`: shared CPU, one runtime replica, measured storefront bounds, and retained app/datastore memory headroom. It validates ownership before any mutation and reads the resulting settings back. This policy does not change canonical STABLE provisioning YAML.
+
+Explicit power operations share the deployment queue (`cancel-in-progress: false`):
+
+```sh
+# Stop the application runtimes; keep database and authorization available.
+gh workflow run zerops-dev.yml --repo TechsioCZ/ontos --ref demo/sales-crm -f mode=stop
+# Optional full DEV service shutdown; data and configuration are retained.
+gh workflow run zerops-dev.yml --repo TechsioCZ/ontos --ref demo/sales-crm -f mode=stop -f include_datastores=true
+# Wake dependencies first, then the app and retained storefront.
+gh workflow run zerops-dev.yml --repo TechsioCZ/ontos --ref demo/sales-crm -f mode=start
+```
+
+A push deliberately wakes stopped DEV services before delivery. No arbitrary nightly shutdown is installed. Power operations do not change STABLE, Cloudflare gates, secrets or accounts. Stopping compute is not a zero-cost guarantee: retained storage and applicable project subscriptions remain billable. GitHub may replace pending runs; this concurrency group is not FIFO.
 
 ## Configured project and accounts
 
@@ -36,8 +56,8 @@ These are its configured addresses and accounts; check a verified deployment run
 | -------------------- | ------------------------------------- | ---------------------------------------------------------------- |
 | Staff Shell          | https://ontos.web-revolution.cz       | `admin@ontos.web-revolution.cz`, `sales@ontos.web-revolution.cz` |
 | Akros storefront     | https://ontos-akros.web-revolution.cz | `akros@ontos.web-revolution.cz` in the staff Shell               |
-| ŠroubShop storefront | https://ontos-shop.web-revolution.cz  | ŠroubShop staff accounts above                                   |
-| N1 storefront        | https://ontos-n1.web-revolution.cz    | `n1@ontos.web-revolution.cz` in the staff Shell                  |
+| Retired ŠroubShop DEV deployment | https://ontos-shop.web-revolution.cz | Existing identity/account data retained; no standalone DEV runtime |
+| Retired N1 DEV deployment | https://ontos-n1.web-revolution.cz | `n1@ontos.web-revolution.cz` staff identity retained; no standalone DEV runtime |
 
 The customer-owner accounts above are administrative accounts, not seeded storefront shoppers.
 Company registration numbers are setup placeholders: `STABLE-SROUBSHOP`, `STABLE-AKROS`, and `STABLE-N1`.

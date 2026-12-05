@@ -13,7 +13,7 @@ on:
         required: true
         default: demo/sales-crm
       mode:
-        description: build, deploy, or verify the live project
+        description: Build/deploy/verify a release, or explicitly start/stop DEV (a push wakes DEV)
         type: choice
         required: true
         default: build
@@ -21,6 +21,13 @@ on:
           - build
           - deploy
           - verify
+          - start
+          - stop
+      include_datastores:
+        description: Also stop DEV database and authorization services (stop only; preserves data)
+        type: boolean
+        required: false
+        default: false
 permissions:
   contents: read
 # One DEV delivery at a time, across push and dispatch; never interrupt an active install.
@@ -29,9 +36,42 @@ concurrency:
   group: zerops-dev-delivery
   cancel-in-progress: false
 jobs:
+  power:
+    name: Explicit DEV power control
+    if: github.ref == 'refs/heads/demo/sales-crm' && github.event_name == 'workflow_dispatch' && (inputs.mode == 'start' || inputs.mode == 'stop')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    environment:
+      name: sales-stable
+      deployment: false
+    steps:
+      - name: Checkout the requested DEV control revision
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 26.13.1
+      - name: Start or stop only the allowlisted DEV services
+        env:
+          ACTION: ${{ inputs.mode }}
+          INCLUDE_DATASTORES: ${{ inputs.include_datastores }}
+          STABLE_CONFIG_JSON: ${{ secrets.STABLE_CONFIG_JSON }}
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          umask 077
+          config="$RUNNER_TEMP/dev-config.json"
+          printf '%s\n' "$STABLE_CONFIG_JSON" >"$config"
+          args=("$ACTION" --config "$config")
+          if [[ "$ACTION" == stop && "$INCLUDE_DATASTORES" == true ]]; then args+=(--include-datastores); fi
+          node ops/zerops-dev/lifecycle.mjs "${args[@]}" >"$RUNNER_TEMP/dev-power.json"
+          jq -r '"### DEV \(.action)\n", (.services | to_entries[] | "- \(.key): \(.value)")' "$RUNNER_TEMP/dev-power.json" >>"$GITHUB_STEP_SUMMARY"
   pin:
     name: Pin the release tag
-    if: github.ref == 'refs/heads/demo/sales-crm'
+    if: github.ref == 'refs/heads/demo/sales-crm' && inputs.mode != 'start' && inputs.mode != 'stop'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     # Pushing a new annotated sales-stable tag.
@@ -107,7 +147,7 @@ jobs:
   build:
     name: Build the release packages
     needs: pin
-    if: inputs.mode != 'verify'
+    if: github.event_name == 'push' || inputs.mode == 'build' || inputs.mode == 'deploy'
     runs-on: ubuntu-24.04
     # The whole app on one runner; the unit cache below keeps every unit whose inputs did not change.
     timeout-minutes: 240
@@ -126,7 +166,10 @@ jobs:
         with:
           install-args: --trust-lockfile
       - name: Test deployment target isolation and release tooling
-        run: node --test --test-concurrency=1 'ops/zerops-stable/*.test.mjs'
+        run: node --test --test-concurrency=1 'ops/zerops-stable/*.test.mjs' 'ops/zerops-dev/*.test.mjs'
+      - name: Test real storefront theme selection and server rendering
+        working-directory: app/akros-storefront
+        run: pnpm exec vitest run tests/unit/theme-preview.test.ts tests/unit/theme-preview-css.test.ts tests/unit/theme-preview-proxy.test.ts tests/unit/theme-preview-layout.test.tsx
       # build-app.sh keeps a unit whose build digest is unchanged from UNIT_CACHE_DIR (default app/.zerops/unit-cache,
       # ignored by Git); a kept unit keeps the source revision it was built from, an ancestor of this commit.
       - name: Restore the stable unit builds
@@ -157,6 +200,7 @@ jobs:
               shop: "https://ontos-shop.web-revolution.cz",
               n1: "https://ontos-n1.web-revolution.cz"
             }' "$config" >/dev/null
+          node ops/zerops-dev/lifecycle.mjs inspect --config "$config"
           echo "STABLE_CONFIG=$config" >>"$GITHUB_ENV"
       - name: Build the release packages
         env:
@@ -258,7 +302,12 @@ jobs:
               n1: "https://ontos-n1.web-revolution.cz"
             }' "$config" >/dev/null
           project="$(jq -er .projectId "$config")"
+          node ops/zerops-dev/lifecycle.mjs inspect --config "$config"
           printf 'STABLE_CONFIG=%s\nZEROPS_PROJECT_ID=%s\nARTIFACTS=%s\n' "$config" "$project" "$RUNNER_TEMP/sales-stable/release" >>"$GITHUB_ENV"
+      - name: Wake deployed DEV services before delivery
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: node ops/zerops-dev/lifecycle.mjs wake --config "$STABLE_CONFIG"
       # Read-only: proves the project and the artifacts, and reads what this install deploys from the live versions.
       # bootstrap: bootstrap-app (fresh project) or bootstrap-fronts (the app runs this release, no front ever did).
       - name: Plan the install
@@ -330,6 +379,7 @@ jobs:
             . as $install | $config[0] as $c
             | (["app", "shell", 3000], ["storefront", "storefront", 3070], ["shop", "shop", 3070], ["n1", "n1", 3071])
             | . as [$service, $origin, $port]
+            | select($c.services[$service] != null)
             | select($install.versions[$service] != null or ($install.pushed | index($service)) != null)
             | ($c.origins[$origin] | sub("^https://"; "") | sub("[:/].*$"; "")), $c.services[$service], ($port | tostring)' "$INSTALL")
           bash app/scripts/zerops/route-stage-domains.sh "${routes[@]}"
@@ -377,7 +427,7 @@ jobs:
       - name: Verify DEV runs the release
         env:
           ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
-        run: |
+        run: &verify-dev |
           set -euo pipefail
           for attempt in $(seq 1 20); do
             if node ops/zerops-stable/deploy.mjs verify --config "$STABLE_CONFIG" --tag "$TAG" >"$RUNNER_TEMP/verify.json"; then
@@ -388,6 +438,18 @@ jobs:
             sleep 30
           done
           exit 1
+      - name: Apply measured DEV resource bounds
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: node ops/zerops-dev/resources.mjs --config "$STABLE_CONFIG" --apply >"$RUNNER_TEMP/dev-resources.json"
+      - name: Stop the two retired DEV storefront runtimes without deleting data
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: node ops/zerops-dev/lifecycle.mjs retire --config "$STABLE_CONFIG"
+      - name: Verify DEV after sizing and retirement
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: *verify-dev
       - name: Clear this runner's VPN key and configuration
         if: always() && steps.vpn.outputs.state-directory != ''
         env:
@@ -451,5 +513,6 @@ jobs:
               shop: "https://ontos-shop.web-revolution.cz",
               n1: "https://ontos-n1.web-revolution.cz"
             }' "$config" >/dev/null
+          node ops/zerops-dev/lifecycle.mjs inspect --config "$config"
           node ops/zerops-stable/deploy.mjs verify --config "$config" --tag "$TAG" >"$RUNNER_TEMP/verify.json"
           jq -r '"### Live: \(.tag) \(.commit)\n", (.origins | to_entries[] | "- \(.key): HTTP \(.value)")' "$RUNNER_TEMP/verify.json" >>"$GITHUB_STEP_SUMMARY"

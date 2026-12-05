@@ -13,6 +13,16 @@ export class StableConfigError extends Error {
 export const STABLE_SERVICES = ['app', 'storefront', 'shop', 'n1', 'spicedb', 'db18'];
 /** Public origins: the Shell, the AKROS storefront, the pseudonymous shop and the N1 e-shop. */
 export const STABLE_ORIGINS = ['shell', 'storefront', 'shop', 'n1'];
+const REQUIRED_SERVICES = ['app', 'storefront', 'spicedb', 'db18'];
+const WORKLOAD_ORIGINS = Object.freeze({ app: 'shell', storefront: 'storefront', shop: 'shop', n1: 'n1' });
+
+/** Request-serving workloads in deployment order, from the validated service topology. */
+export const configuredWorkloads = (config) => Object.keys(WORKLOAD_ORIGINS).filter((name) => Object.hasOwn(config.services, name));
+/** Live probes target deployed services, not every retained public/auth identity origin. */
+export const configuredOrigins = (config) => Object.fromEntries(configuredWorkloads(config).map((name) => {
+  const origin = WORKLOAD_ORIGINS[name];
+  return [origin, config.origins[origin]];
+}));
 
 const UUID = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/iu;
 const ZEROPS_ID = /^[\w-]{16,64}$/u;
@@ -124,7 +134,13 @@ export const STABLE_VARIABLES = {
       ONTOS_PRIVACY_SOURCE_SYNC_PROCESSING_ENABLED: (value, path) => text(value, path, /^(?:true|false)$/u, 'true or false'),
     },
   },
-  storefront: storefrontVariables,
+  storefront: {
+    ...storefrontVariables,
+    optional: {
+      ...storefrontVariables.optional,
+      STOREFRONT_THEME_PREVIEW_ENABLED: (value, path) => text(value, path, /^(?:true|false)$/u, 'true or false'),
+    },
+  },
   shop: storefrontVariables,
   n1: {
     required: {
@@ -169,13 +185,18 @@ export const validateStableConfig = (value) => {
   const demoProjectId = text(config.demoProjectId, 'demoProjectId', ZEROPS_ID, 'a Zerops project id');
   if (projectId === demoProjectId) fail('projectId', 'must be a new project, not the demo project');
 
+  // DEV has one real storefront; STABLE also has the shop and N1. Partial/extra topologies are not ignored.
+  const serviceKeys = isObject(config.services) && ['shop', 'n1'].some((key) => Object.hasOwn(config.services, key))
+    ? STABLE_SERVICES
+    : REQUIRED_SERVICES;
   const services = {};
-  for (const [key, id] of Object.entries(exactKeys(config.services, 'services', STABLE_SERVICES))) {
+  for (const [key, id] of Object.entries(exactKeys(config.services, 'services', serviceKeys))) {
     services[key] = text(id, `services.${key}`, ZEROPS_ID, 'a Zerops service id');
     if (id === projectId || id === demoProjectId) fail(`services.${key}`, 'must be a service id, not a project id');
   }
   distinct(Object.entries(services), 'services');
 
+  // Public/auth identity metadata remains explicit even when a front has no deployed service.
   const origins = {};
   for (const [key, value] of Object.entries(exactKeys(config.origins, 'origins', STABLE_ORIGINS))) {
     origins[key] = origin(value, `origins.${key}`);
@@ -183,11 +204,12 @@ export const validateStableConfig = (value) => {
   distinct(Object.entries(origins).map(([key, value]) => [key, new URL(value).hostname]), 'origins');
 
   const variables = {};
-  for (const [setup, entries] of Object.entries(exactKeys(config.variables, 'variables', Object.keys(STABLE_VARIABLES)))) {
+  const setupKeys = Object.keys(STABLE_VARIABLES).filter((setup) => Object.hasOwn(services, setup));
+  for (const [setup, entries] of Object.entries(exactKeys(config.variables, 'variables', setupKeys))) {
     variables[setup] = setupVariables(entries, `variables.${setup}`, STABLE_VARIABLES[setup]);
   }
   for (const key of ['STOREFRONT_BRAND', 'ONTOS_STOREFRONT_APP_ID', 'ONTOS_STOREFRONT_LEGAL_ENTITY_ID']) {
-    if (variables.storefront[key] === variables.shop[key]) fail(`variables.shop.${key}`, 'must differ from the storefront');
+    if (variables.shop && variables.storefront[key] === variables.shop[key]) fail(`variables.shop.${key}`, 'must differ from the storefront');
   }
 
   return deepFreeze({ schemaVersion: 1, projectId, demoProjectId, services, origins, variables });

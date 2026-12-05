@@ -58,6 +58,26 @@ test('enter closes the gate, then stops the workloads; datastores stay up; a rer
   assert.deepEqual([...zeropsWrites(fake), ...cloudflareWrites(fake)], []);
 });
 
+test('reduced service topology gates, stops, starts and reopens only app/storefront', async () => {
+  const config = fixtureConfig();
+  delete config.services.shop;
+  delete config.services.n1;
+  const fake = createFakeGate(config);
+  assert.deepEqual(Object.keys(await assertProjectServices(config, { client: fake.zerops.client })), ['app', 'storefront', 'spicedb', 'db18']);
+  const entered = await enterMaintenance(config, fake.gate);
+  assert.equal(entered.state, 'maintenance');
+  assert.deepEqual(Object.keys(entered.workloads), ['storefront', 'app']);
+  assert.deepEqual(Object.keys(entered.datastores), ['spicedb', 'db18']);
+  fake.zerops.state.calls.length = 0;
+  const started = await startGated(config, fake.gate);
+  assert.equal(started.state, 'gated');
+  assert.deepEqual(zeropsWrites(fake), [
+    `PUT /service-stack/${config.services.app}/start`,
+    `PUT /service-stack/${config.services.storefront}/start`,
+  ]);
+  assert.equal((await leaveMaintenance(config, { ...fake.gate, evidence: {}, assertReopenEvidence: accepted })).state, 'open');
+});
+
 test('enter stops nothing when the gate cannot hold', async () => {
   const fake = createFakeGate();
   fake.edgeApi.state.records.get('akros.example.com')[0].proxied = false;

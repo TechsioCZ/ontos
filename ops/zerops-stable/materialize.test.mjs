@@ -122,6 +122,38 @@ test('a stage value the config states explicitly is kept', () => {
   assert.equal(n1.run.envVariables.STOREFRONT_IMAGE_HOSTS, config.variables.n1.STOREFRONT_IMAGE_HOSTS);
 });
 
+test('DEV materializes only configured setups, preserving its AKROS catalog and explicit auth origins', () => {
+  const config = example();
+  for (const name of ['shop', 'n1']) {
+    delete config.services[name];
+    delete config.variables[name];
+  }
+  config.variables.storefront.STOREFRONT_THEME_PREVIEW_ENABLED = 'true';
+  const { combined, setups } = materializeStableZerops(canonicalText, config);
+  assert.deepEqual(setups.map(({ setup }) => setup), ['app', 'storefront', 'spicedb']);
+  const generated = setupsOf(combined);
+  for (const [key, value] of Object.entries(config.variables.storefront)) {
+    assert.equal(generated.storefront.run.envVariables[key], value);
+  }
+  const full = setupsOf(materializeStableZerops(canonicalText, example()).combined);
+  assert.deepEqual(generated.app, full.app, 'explicit identity metadata is not inferred from deployed fronts');
+  for (const key of ['STOREFRONT_BRAND', 'ONTOS_STOREFRONT_APP_ID', 'ONTOS_STOREFRONT_LEGAL_ENTITY_ID', 'ONTOS_STOREFRONT_ERP_OFFERS']) {
+    assert.equal(generated.storefront.run.envVariables[key], full.storefront.run.envVariables[key]);
+  }
+  for (const host of stageHosts) assert.ok(!combined.includes(host), host);
+  failsWith(() => materializeStableSetup(canonicalText, config, 'shop'), /not configured/u);
+  failsWith(() => materializeStableSetup(canonicalText, config, 'n1'), /not configured/u);
+  const reference = withCanonical((source) => { source.app.run.envVariables.EXTRA = '${shop_hostname}'; });
+  failsWith(() => materializeStableZerops(reference, config), /references service "shop"/u);
+});
+
+test('theme preview is config-owned and does not leak from canonical source when omitted', () => {
+  const input = withCanonical((source) => { source.storefront.run.envVariables.STOREFRONT_THEME_PREVIEW_ENABLED = 'true'; });
+  const { storefront, shop } = setupsOf(materializeStableZerops(input, example()).combined);
+  assert.equal(storefront.run.envVariables.STOREFRONT_THEME_PREVIEW_ENABLED, undefined);
+  assert.equal(shop.run.envVariables.STOREFRONT_THEME_PREVIEW_ENABLED, 'true', 'shop retains canonical source behavior');
+});
+
 test('refuses a stage origin', () => {
   const config = example();
   config.origins.shop = canonical.app.run.envVariables.ONTOS_SHOP_STOREFRONT_ORIGIN;

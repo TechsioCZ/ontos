@@ -18,8 +18,8 @@ const origins = {
 
 test('every demo branch push installs dev, without paths or candidate promotion machinery', () => {
   assert.deepEqual(workflow.on.push, { branches: ['demo/sales-crm'] });
-  assert.equal(workflow.jobs.pin.if, "github.ref == 'refs/heads/demo/sales-crm'");
-  assert.equal(workflow.jobs.build.if, "inputs.mode != 'verify'");
+  assert.equal(workflow.jobs.pin.if, "github.ref == 'refs/heads/demo/sales-crm' && inputs.mode != 'start' && inputs.mode != 'stop'");
+  assert.equal(workflow.jobs.build.if, "github.event_name == 'push' || inputs.mode == 'build' || inputs.mode == 'deploy'");
   assert.equal(workflow.jobs.deploy.if, "github.event_name == 'push' || inputs.mode == 'deploy'");
   assert.equal(workflow.jobs.verify.if, "inputs.mode == 'verify'");
   assert.deepEqual(workflow.jobs.deploy.needs, ['pin', 'build']);
@@ -99,6 +99,32 @@ test('pin fails closed for a mismatching tag, unpublished tag, or non-SHA push r
     assert.notEqual(result.status, 0, JSON.stringify(overrides));
     assert.doesNotMatch(result.output, /^sha=/mu);
   }
+});
+
+test('power controls share the delivery queue and never build, deploy or reseed accounts', () => {
+  const job = workflow.jobs.power;
+  assert.match(job.if, /workflow_dispatch/u);
+  assert.match(job.if, /refs\/heads\/demo\/sales-crm/u);
+  assert.equal(job.environment.name, 'sales-stable');
+  assert.deepEqual(workflow.on.workflow_dispatch.inputs.mode.options, ['build', 'deploy', 'verify', 'start', 'stop']);
+  assert.equal(workflow.on.workflow_dispatch.inputs.include_datastores.default, false);
+  const script = job.steps.find((step) => step.env?.ACTION).run;
+  assert.match(script, /ops\/zerops-dev\/lifecycle\.mjs/u);
+  assert.match(script, /\$ACTION.*stop.*INCLUDE_DATASTORES.*true/u);
+  assert.doesNotMatch(JSON.stringify(job), /gha-bootstrap|deploy\.mjs|release\.mjs|route-stage|cloudflare/iu);
+});
+
+test('delivery wakes DEV, guards the reduced topology and retires old runtimes only after verification', () => {
+  const steps = workflow.jobs.deploy.steps;
+  const wake = steps.findIndex((step) => step.name === 'Wake deployed DEV services before delivery');
+  const plan = steps.findIndex((step) => step.id === 'plan');
+  const verify = steps.findIndex((step) => step.name === 'Verify DEV runs the release');
+  const retire = steps.findIndex((step) => step.run?.includes('lifecycle.mjs retire'));
+  assert.ok(wake >= 0 && wake < plan);
+  assert.ok(retire > verify);
+  assert.ok(steps.find((step) => step.run?.includes('mapfile -t routes')).run.includes('select($c.services[$service] != null)'));
+  for (const name of ['build', 'deploy', 'verify']) assert.ok(workflow.jobs[name].steps.some((step) => step.run?.includes('lifecycle.mjs inspect')), name);
+  assert.ok(workflow.jobs.build.steps.some((step) => step.run?.includes("'ops/zerops-dev/*.test.mjs'")));
 });
 
 test('all config consumers allow only the DEV project and exact DEV origins before operations', () => {

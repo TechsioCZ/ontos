@@ -1,5 +1,11 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
+import {
+  resolveThemeChoice,
+  themePreviewEnabled,
+  THEME_COOKIE,
+  THEME_HEADER,
+} from "@/theme-preview/config";
 import { hasCredentialQuery } from "@/ontos/credential-url";
 import { requestOrigin } from "@/ontos/http";
 import { storefrontMarketKind } from "@/ontos/market";
@@ -20,6 +26,7 @@ const passThrough = (pathname: string, locale: string | undefined) =>
   (locale === undefined && /^\/[^/]*\.[A-Za-z0-9]+$/u.test(pathname));
 
 const ITEM_PATH = /^\/(?:produkt|kategorie)\/[^/]+\/?$/u;
+const CACHE_CONTROL = "cache-control";
 
 /** A document request for a product or category the market does not sell (soft navigations skip). */
 const missingItem = async (rest: string, headers: Headers, signal: AbortSignal) => {
@@ -66,12 +73,23 @@ export const proxy = async (request: NextRequest) => {
       new URL(`/${locale ?? DEFAULT_MARKET_LOCALE}/prihlaseni`, requestOrigin(request)),
       303,
     );
-    response.headers.set("cache-control", "no-store");
+    response.headers.set(CACHE_CONTROL, "no-store");
     response.headers.set("referrer-policy", "no-referrer");
     return response;
   }
   if (passThrough(pathname, locale)) {
     return NextResponse.next();
+  }
+  const themeChoice = resolveThemeChoice(
+    themePreviewEnabled(),
+    request.nextUrl.searchParams,
+    request.cookies.get(THEME_COOKIE)?.value,
+  );
+  if (themeChoice.kind === "invalid") {
+    const response = new NextResponse("Unknown or ambiguous DEV preview theme.", { status: 400 });
+    response.headers.set(CACHE_CONTROL, "private, no-store");
+    response.cookies.delete(THEME_COOKIE);
+    return response;
   }
   if (locale === undefined) {
     return NextResponse.redirect(
@@ -95,11 +113,28 @@ export const proxy = async (request: NextRequest) => {
     target.pathname = kind === "not-active" ? UNAVAILABLE_MARKET_PATH : rest;
   }
   const headers = new Headers(request.headers);
+  // Never trust a browser-supplied preview header, including when preview is disabled.
+  headers.delete(THEME_HEADER);
+  if (themeChoice.kind === "selected") {
+    headers.set(THEME_HEADER, themeChoice.theme);
+  }
   headers.set(MARKET_LOCALE_HEADER, locale);
   headers.set(STORE_PATH_HEADER, rest);
   // The loading shell streams a 200 before the page can call notFound(): decide existence first for documents.
   if (kind === "live" && (await missingItem(rest, headers, request.signal))) {
     target.pathname = UNKNOWN_MARKET_PATH;
   }
-  return NextResponse.rewrite(target, { request: { headers } });
+  const response = NextResponse.rewrite(target, { request: { headers } });
+  if (themeChoice.kind === "selected") {
+    response.headers.set(CACHE_CONTROL, "private, no-store");
+    if (themeChoice.remember) {
+      response.cookies.set(THEME_COOKIE, themeChoice.theme, {
+        httpOnly: true,
+        path: "/",
+        sameSite: "lax",
+        secure: requestOrigin(request).startsWith("https://"),
+      });
+    }
+  }
+  return response;
 };

@@ -50,11 +50,10 @@ import {
   STOREFRONT_KEY_VARIABLES,
   storefrontServiceVariables,
 } from './bootstrap.mjs';
-import { loadStableConfig } from './config.mjs';
+import { configuredWorkloads, loadStableConfig } from './config.mjs';
 import {
   APP_ROOT,
   initialize,
-  LATER_WORKLOADS,
   liveDependencies,
   NEVER_DEPLOYED,
   parseAdminUrl,
@@ -110,6 +109,11 @@ export const parseBootstrapBundle = (text, { catalog, config }) => {
     fail(`STABLE_BOOTSTRAP_JSON secrets: ${error.message}`);
   }
   const spec = parseBootstrapSpec(value.spec, catalog);
+  const fronts = configuredWorkloads(config).filter((name) => name !== 'app').sort();
+  const specFronts = spec.tenants.flatMap(({ storefronts }) => storefronts.map(({ service }) => service)).sort();
+  if (JSON.stringify(specFronts) !== JSON.stringify(fronts)) {
+    fail('STABLE_BOOTSTRAP_JSON spec storefront services must exactly match the configured topology');
+  }
   const accounts = value.accounts;
   if (!isRecord(accounts) || accounts.schemaVersion !== 2 || !Array.isArray(accounts.tenants)) {
     fail('STABLE_BOOTSTRAP_JSON accounts must be the schemaVersion 2 accounts file');
@@ -172,7 +176,7 @@ export const beforeApp = async ({ apply, bundle, config, deps, log, smtpPassword
   const services = await deps.assertServices(config);
   const stored = await deps.applySecrets({ apply, bundle: secrets, config });
   for (const { action, key, service } of stored.changes) log(`secret ${service}.${key}: ${action}`);
-  const deployed = LATER_WORKLOADS.filter((name) => services[name].status !== NEVER_DEPLOYED);
+  const deployed = configuredWorkloads(config).filter((name) => services[name].status !== NEVER_DEPLOYED);
   if (deployed.length > 0) {
     log(`initialize skipped: ${deployed.join(', ')} already deployed (first install only)`);
     return { initialized: false, secrets: stored.changes };
@@ -648,6 +652,8 @@ export const waitForShell = async (origin, { fetchImpl = fetch, timeoutMs = 15 *
 export const afterApp = async ({ apply, bundle, config, deps, log }) => {
   const services = await deps.assertServices(config);
   if (services.app.status !== 'ACTIVE') fail(`app is ${services.app.status}; deploy the app before after-app`);
+  const deployed = configuredWorkloads(config).filter((name) => name !== 'app' && services[name].status !== NEVER_DEPLOYED);
+  if (deployed.length > 0) fail(`after-app is the first install only; ${deployed.join(', ')} already deployed`);
   log('accounts: native bootstrap on the app container');
   deps.remote(accountsScript(bundle.accounts, apply));
   if (!apply) {
@@ -723,7 +729,7 @@ export const afterApp = async ({ apply, bundle, config, deps, log }) => {
     sales[slug] = deps.salesData(salesDataInput({ apply: true, bundle, config, slug })).pending;
     log(`sales setup ${slug}: ${sales[slug].length === 0 ? 'already complete' : sales[slug].join('; ')}`);
   }
-  log('next: deploy storefront, shop and n1; their keys are stored');
+  log(`next: deploy ${configuredWorkloads(config).filter((name) => name !== 'app').join(', ')}; their keys are stored`);
   return { applied: true, sales };
 };
 

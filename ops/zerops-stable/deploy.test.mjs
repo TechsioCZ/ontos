@@ -8,9 +8,9 @@ import { fileURLToPath } from 'node:url';
 import { after, test } from 'node:test';
 
 import { loadStableConfig } from './config.mjs';
-import { assertReopenEvidence, installKind } from './deploy-evidence.mjs';
+import { assertReopenEvidence, installKind, readActiveVersions } from './deploy-evidence.mjs';
 import { createFakeZerops } from './maintenance-fixture.mjs';
-import { executeInstall, main, materializeRelease, planInstall, stageArtifacts, verifyArtifacts, verifyDeployment } from './deploy.mjs';
+import { executeInstall, main, materializeRelease, planInstall, stageArtifacts, storefrontBuilds, verifyArtifacts, verifyDeployment } from './deploy.mjs';
 import { configFileDigest, inspectRelease } from './release.mjs';
 
 const roots = [];
@@ -38,7 +38,7 @@ test('the live app versions decide what an install deploys', () => {
 });
 
 /** A published candidate whose app/zerops.yaml is the real canonical file, with built outputs faked. */
-async function release() {
+async function release({ reduced = false } = {}) {
   const root = temp('stable-deploy-');
   const origin = join(root, 'origin.git');
   const repo = join(root, 'repo');
@@ -59,12 +59,20 @@ async function release() {
   run(repo, 'tag', '--annotate', '--message', 'candidate', tag, 'HEAD');
   run(repo, 'push', '--quiet', 'origin', `refs/tags/${tag}`);
   const configPath = join(root, 'stable.config.json');
-  copyFileSync(fileURLToPath(new URL('example.config.json', import.meta.url)), configPath);
+  const value = JSON.parse(readFileSync(new URL('example.config.json', import.meta.url), 'utf8'));
+  if (reduced) {
+    value.projectId = 'TMULOfPyTFWAKabzFcvANQ';
+    for (const name of ['shop', 'n1']) {
+      delete value.services[name];
+      delete value.variables[name];
+    }
+  }
+  writeFileSync(configPath, JSON.stringify(value));
   const config = await loadStableConfig(configPath);
   const inspected = inspectRelease({ cwd: repo, tag });
   const yaml = materializeRelease(repo, inspected.commit, config);
   const storefronts = join(root, 'storefront-push');
-  for (const [kind, pkg] of [['storefront', 'akros-storefront'], ['n1', 'n1-storefront']]) {
+  for (const [pkg, kind] of storefrontBuilds(config)) {
     const archive = randomBytes(64);
     mkdirSync(join(storefronts, kind, 'app'), { recursive: true });
     writeFileSync(join(storefronts, kind, 'app/.zerops-storefront.tar.gz'), archive);
@@ -96,7 +104,9 @@ function stable(config, activeVersions, { statuses = {}, failApp = false, origin
   const zerops = createFakeZerops(config);
   for (const [name, status] of Object.entries(statuses)) zerops.byName(name).status = status;
   const calls = [];
+  const reads = [];
   const fetchImpl = async (url) => {
+    reads.push(url);
     const name = Object.keys(config.services).find((key) => url.endsWith(`/${config.services[key]}`));
     if (!name) return origins(url);
     const service = zerops.byName(name);
@@ -106,7 +116,7 @@ function stable(config, activeVersions, { statuses = {}, failApp = false, origin
     calls.push(`push ${step.service}`);
     if (step.service === 'app' && failApp) throw new Error('app build failed');
   };
-  return { zerops, client: zerops.client, fetchImpl, push, calls };
+  return { zerops, client: zerops.client, fetchImpl, push, calls, reads };
 }
 
 const none = { app: null, storefront: null, shop: null, n1: null };
@@ -132,6 +142,78 @@ test('the first install deploys the app alone, then front bootstrap and updates 
   const update = await plan(r, stable(r.config, { app: old, storefront: old, shop: old, n1: old }));
   assert.equal(update.kind, 'update');
   assert.deepEqual(steps(update), ['app:app', 'storefront:storefront', 'shop:shop', 'n1:n1']);
+});
+
+test('DEV stages one common AKROS build, installs only app/storefront, and probes only deployed origins', async () => {
+  const r = await release({ reduced: true });
+  assert.deepEqual(storefrontBuilds(r.config), [['akros-storefront', 'storefront']]);
+  const expected = { release: r.release, configDigest: r.configDigest, projectId: r.config.projectId, yaml: r.yaml };
+  const { manifest } = verifyArtifacts(r.artifacts, expected);
+  assert.deepEqual(Object.keys(manifest.services), ['app', 'storefront']);
+  assert.deepEqual(Object.keys(manifest.files).sort(), [
+    'app.tar', 'storefront/app/.zerops-storefront.json', 'storefront/app/.zerops-storefront.tar.gz', 'storefront/app/zerops.yaml', 'zerops.yaml',
+  ]);
+  const never = { app: null, storefront: null };
+  assert.deepEqual(steps(await plan(r, stable(r.config, never))), ['app:app']);
+  const fronts = await plan(r, stable(r.config, { ...never, app: r.release.commit }));
+  assert.equal(fronts.kind, 'bootstrap-fronts');
+  assert.deepEqual(steps(fronts), ['app:app', 'storefront:storefront']);
+  const existing = stable(r.config, { app: 'e'.repeat(40), storefront: 'e'.repeat(40) });
+  const update = await plan(r, existing);
+  assert.equal(update.kind, 'update', 'removing shop/N1 does not bootstrap or reseed an existing app/storefront');
+  assert.deepEqual(steps(update), ['app:app', 'storefront:storefront']);
+  assert.deepEqual(update.projectHosts, [new URL(r.config.origins.shell).hostname, new URL(r.config.origins.storefront).hostname]);
+  assert.deepEqual((await executeInstall(update, { push: existing.push })).pushed, ['app', 'storefront']);
+  const all = { app: r.release.commit, storefront: r.release.commit };
+  const live = stable(r.config, all);
+  const checked = await verifyDeployment({ repoRoot: r.repo, configPath: r.configPath, tag: r.tag, token: 't', client: live.client, fetchImpl: live.fetchImpl });
+  assert.deepEqual(checked.versions, all);
+  assert.deepEqual(checked.origins, { shell: 200, storefront: 200 });
+  assert.deepEqual(live.reads.slice(-2), [r.config.origins.shell, r.config.origins.storefront]);
+  assert.equal(live.reads.length, 4, 'only two service reads and two public probes');
+});
+
+test('STABLE still builds AKROS once for storefront/shop plus its separate N1 build', async () => {
+  const r = await release();
+  assert.deepEqual(storefrontBuilds(r.config), [['akros-storefront', 'storefront'], ['n1-storefront', 'n1']]);
+  assert.equal(readFileSync(join(r.artifacts, 'storefront/app/.zerops-storefront.tar.gz'), 'hex'), readFileSync(join(r.artifacts, 'shop/app/.zerops-storefront.tar.gz'), 'hex'));
+});
+
+test('artifact topology and archive identity cannot be changed even with a rewritten manifest', async () => {
+  const r = await release({ reduced: true });
+  const expected = { release: r.release, configDigest: r.configDigest, projectId: r.config.projectId, yaml: r.yaml };
+  const file = join(r.artifacts, 'manifest.json');
+  const manifest = JSON.parse(readFileSync(file, 'utf8'));
+  writeFileSync(file, JSON.stringify({ ...manifest, services: { ...manifest.services, n1: { setup: 'n1', path: 'n1' } } }));
+  assert.throws(() => verifyArtifacts(r.artifacts, expected), /services differ from the configured topology/u);
+  const archiveManifest = 'storefront/app/.zerops-storefront.json';
+  const built = JSON.parse(readFileSync(join(r.artifacts, archiveManifest), 'utf8'));
+  writeFileSync(join(r.artifacts, archiveManifest), JSON.stringify({ ...built, sourceRevision: 'f'.repeat(40) }));
+  manifest.files[archiveManifest] = sha256(readFileSync(join(r.artifacts, archiveManifest)));
+  writeFileSync(file, JSON.stringify(manifest));
+  assert.throws(() => verifyArtifacts(r.artifacts, expected), /storefront archive is akros-storefront\/storefront/u);
+  writeFileSync(join(r.artifacts, archiveManifest), JSON.stringify(built));
+  manifest.files[archiveManifest] = sha256(readFileSync(join(r.artifacts, archiveManifest)));
+  writeFileSync(join(r.artifacts, 'extra.tar'), 'unconfigured');
+  manifest.files['extra.tar'] = sha256('unconfigured');
+  writeFileSync(file, JSON.stringify(manifest));
+  assert.throws(() => verifyArtifacts(r.artifacts, expected), /files differ from the configured topology/u);
+});
+
+test('active version reads use the configured services and public API appVersionName identity', async () => {
+  const r = await release({ reduced: true });
+  const reads = [];
+  const versions = await readActiveVersions(r.config, {
+    token: 't',
+    fetchImpl: async (url) => {
+      reads.push(url);
+      const service = Object.keys(r.config.services).find((name) => url.endsWith(`/${r.config.services[name]}`));
+      assert.ok(['app', 'storefront'].includes(service));
+      return { ok: true, json: async () => ({ id: r.config.services[service], projectId: r.config.projectId, activeAppVersion: {}, userData: [{ key: 'appVersionName', content: r.release.commit }] }) };
+    },
+  });
+  assert.deepEqual(versions, { app: r.release.commit, storefront: r.release.commit });
+  assert.equal(reads.length, 2);
 });
 
 test('an install refuses a service of the demo or another project, and artifacts of another config', async () => {
