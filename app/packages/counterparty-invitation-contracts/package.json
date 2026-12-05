@@ -2,13 +2,15 @@
   "name": "@app/counterparty-invitation-contracts",
   "version": "0.1.0",
   "private": true,
-  "description": "Invitation-owner public contracts of the Counterparty invitation assessment and protected release Reads that Communications consumes.",
+  "description": "Invitation-owner public contracts of the Counterparty invitation assessment, protected release and history visibility Reads that Communications consumes.",
   "type": "module",
   "exports": {
     "./counterparty-invitation": "./src/counterparty-invitation.ts",
     "./counterparty-invitation-communication": "./src/counterparty-invitation-communication.ts",
     "./counterparty-invitation-assessment": "./src/apis/counterparty-invitation-assessment.ts",
     "./counterparty-invitation-assessment/client": "./src/api/counterparty-invitation-assessment-client.ts",
+    "./counterparty-invitation-history-visibility": "./src/apis/counterparty-invitation-history-visibility.ts",
+    "./counterparty-invitation-history-visibility/client": "./src/api/counterparty-invitation-history-visibility-client.ts",
     "./counterparty-invitation-release": "./src/apis/counterparty-invitation-release.ts",
     "./counterparty-invitation-release/client": "./src/api/counterparty-invitation-release-client.ts"
   },
@@ -30,6 +32,7 @@
     "appId": "commerce-customer-context",
     "moduleApis": [
       "counterparty-invitation-assessment",
+      "counterparty-invitation-history-visibility",
       "counterparty-invitation-release"
     ],
     "moduleId": "commerce.customer-context",

@@ -18,10 +18,12 @@ export const CounterpartyInvitationIssueInvocationIdSchema = Schema.String.check
 export const CounterpartyInvitationProofReferenceSchema = identityText.pipe(
   Schema.brand('CounterpartyInvitationProofReference'),
 );
-const CounterpartyInvitationCounterpartyIdSchema = identityText.pipe(
+export const CounterpartyInvitationCounterpartyIdSchema = identityText.pipe(
   Schema.brand('CounterpartyInvitationCounterpartyId'),
 );
-const CounterpartyInvitationStorefrontIdSchema = identityText.pipe(Schema.brand('CounterpartyInvitationStorefrontId'));
+export const CounterpartyInvitationStorefrontIdSchema = identityText.pipe(
+  Schema.brand('CounterpartyInvitationStorefrontId'),
+);
 
 /**
  * The exact invitation operation a question is about. The Tenant and Legal Entity are never in it: they are the verified

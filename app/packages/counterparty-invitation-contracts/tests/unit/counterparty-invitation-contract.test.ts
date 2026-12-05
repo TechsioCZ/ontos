@@ -6,6 +6,10 @@ import {
   CounterpartyInvitationAssessmentResponseSchema,
 } from '../../src/apis/counterparty-invitation-assessment.ts';
 import {
+  CounterpartyInvitationHistoryVisibilityRequestSchema,
+  CounterpartyInvitationHistoryVisibilityResponseSchema,
+} from '../../src/apis/counterparty-invitation-history-visibility.ts';
+import {
   CounterpartyInvitationReleaseRequestSchema,
   CounterpartyInvitationReleaseResponseSchema,
 } from '../../src/apis/counterparty-invitation-release.ts';
@@ -87,4 +91,28 @@ it('releases only complete values, redacted in memory', () => {
     expect(Result.isFailure(releaseOf({ ...released, [key]: unusable }))).toBe(true);
   }
   expect(Result.isFailure(releaseOf({ ...released, intendedPermissions: [] }))).toBe(true);
+});
+
+const visibilityRequestOf = Schema.decodeUnknownResult(CounterpartyInvitationHistoryVisibilityRequestSchema, strict);
+const visibilityOf = Schema.decodeUnknownResult(CounterpartyInvitationHistoryVisibilityResponseSchema, strict);
+
+it('asks about the visibility of one Counterparty scope for the calling person only, never naming another person', () => {
+  expect(Result.isSuccess(visibilityRequestOf({ counterpartyId: 'counterparty-one' }))).toBe(true);
+  expect(
+    Result.isSuccess(visibilityRequestOf({ counterpartyId: 'counterparty-one', storefrontId: 'storefront-one' })),
+  ).toBe(true);
+  // the caller is the verified principal of the Read, and the Tenant and company its verified scope
+  for (const extra of ['principalId', 'tenantId', 'legalEntityId', 'invitationId', 'profileId']) {
+    expect(Result.isFailure(visibilityRequestOf({ counterpartyId: 'counterparty-one', [extra]: 'x' }))).toBe(true);
+  }
+  expect(Result.isFailure(visibilityRequestOf({}))).toBe(true);
+  expect(Result.isFailure(visibilityRequestOf({ counterpartyId: '' }))).toBe(true);
+  expect(Result.isFailure(visibilityRequestOf({ counterpartyId: 'counterparty-one', storefrontId: '' }))).toBe(true);
+});
+
+it('answers visible or not visible and nothing that could carry a fact about the Counterparty', () => {
+  expect(Result.isSuccess(visibilityOf({ visibility: 'VISIBLE' }))).toBe(true);
+  expect(Result.isSuccess(visibilityOf({ visibility: 'NOT_VISIBLE' }))).toBe(true);
+  expect(Result.isFailure(visibilityOf({ visibility: 'UNKNOWN' }))).toBe(true);
+  expect(Result.isFailure(visibilityOf({ grants: [], visibility: 'VISIBLE' }))).toBe(true);
 });
