@@ -13,11 +13,12 @@ import {
 import type { MessageHistoryListRequest } from '../../shared/apis/message-history-list.ts';
 import { withCoreDeliveries } from '../history/core-delivery-facts.ts';
 import { messageHistoryReadService } from '../services/message-history-read.service.ts';
+import { advanceScan, scanWithinBudget } from '../services/message-history-scan.ts';
 import {
-  backlogUnavailable,
+  attentionDependsOnCore,
   coreDeliveryFactsOf,
-  coreStuckIntentsOf,
   historyUnavailable,
+  settleWithCore,
 } from './message-history-core-delivery.ts';
 import { mayReadField } from './message-history-support.ts';
 import type { MessageHistoryReadServices } from './message-history-support.ts';
@@ -51,21 +52,29 @@ export const runMessageHistoryList = Effect.fn('MessageHistoryListRead.run')(fun
   const now = yield* DateTime.now;
   const deliveryState = (request: typeof OutboxDeliveryStateRequestSchema.Type) =>
     context.call('deliveryState', request);
-  // a filtered list is the backlog: it must know which messages are stuck in Core before it filters (#1660, #1672)
-  const filtered = input.attention !== undefined;
-  const stuck = filtered ? yield* coreStuckIntentsOf(deliveryState, now) : Option.none();
-  if (filtered && Option.isNone(stuck)) {
-    return yield* backlogUnavailable();
-  }
   const options = {
     includeEndpointMask: mayReadField(context, 'items.recipient.endpointMask'),
     listAccess: context.listAccess,
   };
-  const page = yield* context
-    .transaction((services) =>
-      services.list(input, Option.isSome(stuck) ? { ...options, coreStuckIntents: stuck.value } : options),
-    )
-    .pipe(Effect.catchTag('TransactionAborted', (aborted) => Effect.fail(historyUnavailable(aborted))));
+  const ownerTransaction = <Value, Failure>(
+    run: (services: MessageHistoryReadServices) => Effect.Effect<Value, Failure>,
+  ) =>
+    context
+      .transaction(run)
+      .pipe(Effect.catchTag('TransactionAborted', (aborted) => Effect.fail(historyUnavailable(aborted))));
+  // A backlog filtered on IN_PROGRESS or NEEDS_REEVALUATION depends on what Core does with each message (#1660, #1672): every
+  // scanned page is one transaction, then Core is asked about that page's messages in progress, and only then it is filtered.
+  const page = attentionDependsOnCore(input.attention)
+    ? yield* scanWithinBudget(input.cursor, (state) =>
+        ownerTransaction((services) => services.scanListPage(input, options, state.cursor)).pipe(
+          Effect.flatMap(({ filter, page: scanned }) =>
+            settleWithCore(deliveryState, scanned, now).pipe(
+              Effect.map((settled) => advanceScan(filter, state, settled)),
+            ),
+          ),
+        ),
+      ).pipe(Effect.flatMap(Option.match({ onNone: () => Effect.fail(historyUnavailable()), onSome: Effect.succeed })))
+    : yield* ownerTransaction((services) => services.list(input, options));
   const facts = yield* coreDeliveryFactsOf(
     deliveryState,
     page.items.map(({ intentId }) => intentId),
@@ -89,8 +98,9 @@ export const runMessageHistoryList = Effect.fn('MessageHistoryListRead.run')(fun
  * Each message carries what Core's Outbox is doing with it (`coreDeliveries`), asked once for the page after the owner's own
  * transaction ended; a page filtered by `attention` is the bounded backlog, and a message stuck in Core names that as its
  * reason, its owner and its one next step. Without Core's answer the page is the same history without those facts.
- * The backlog first asks Core which messages are stuck, so a message still in progress whose delivery is stuck is listed
- * under NEEDS_REEVALUATION; a backlog Core cannot answer that for is unavailable, never one that hides them.
+ * A backlog filtered on IN_PROGRESS or NEEDS_REEVALUATION asks Core about each scanned page's messages in progress before it
+ * filters, so one whose delivery is stuck is listed under NEEDS_REEVALUATION; a page Core cannot answer that for makes the
+ * backlog unavailable, never one that hides them. Every other filter never calls Core before it answers.
  */
 export const messageHistoryListRead = defineRead(
   {

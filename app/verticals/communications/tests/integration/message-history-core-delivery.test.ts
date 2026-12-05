@@ -1,6 +1,9 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
+import { eq, sql } from 'drizzle-orm';
 import { DateTime, Effect, Layer, Redacted } from 'effect';
+
+import { domainEvents, outboxDeliveries, outboxMessages } from '../../../../packages/core-runtime/src/db/schema.ts';
 import { describe, expect, it } from 'effect-rstest';
 
 import { accessReads, visibilityDouble } from '../support/access-reads.ts';
@@ -46,7 +49,52 @@ const deadDelivery = Effect.fn('HistoryCoreDelivery.dead')(function* deadDeliver
   expect(yield* core.delivery(outboxMessageId)).toEqual([{ attemptsCount: MAX_DELIVERIES, status: 'dead' }]);
   expect(handoff.calls).toEqual([]);
   const client = yield* PgClient.makeClient({ url: Redacted.make(core.connections.runtime.connectionString) });
-  return { client, composition: yield* compositionSnapshot(), intentId, outboxMessageId, tenantId };
+  return { client, composition: yield* compositionSnapshot(), core, intentId, outboxMessageId, tenantId };
+});
+
+/** How many dead deliveries of other messages the Tenant holds: more than ten of Core's full answer pages. */
+const OTHER_DEAD_DELIVERIES = 1001;
+
+/** Dead deliveries of other messages of the same Tenant, stored as Core stores them: the backlog a busy Tenant carries. */
+const otherDeadDeliveries = Effect.fn('HistoryCoreDelivery.otherDead')(function* otherDeadDeliveries(
+  core: Effect.Success<ReturnType<typeof deadDelivery>>['core'],
+  tenantId: string,
+) {
+  const events = yield* core.admin.executor
+    .insert(domainEvents)
+    .values(
+      Array.from({ length: OTHER_DEAD_DELIVERIES }, () => ({
+        eventType: 'communications.core.message-intent-prepared.v1',
+        payloadJson: {},
+        producerModuleKey: 'communications.core',
+        subjectModuleKey: 'communications.core',
+        subjectResourceId: sql`gen_random_uuid()::text`,
+        subjectResourceType: 'communications.core.message-intent',
+        tenantId,
+      })),
+    )
+    .returning({ id: domainEvents.domainEventId });
+  const messages = yield* core.admin.executor
+    .insert(outboxMessages)
+    .values(
+      events.map(({ id }) => ({
+        domainEventId: id,
+        payloadJson: {},
+        producerModuleKey: 'communications.core',
+        tenantId,
+        topic: 'communications.core.message-intent-prepared.v1',
+      })),
+    )
+    .returning({ id: outboxMessages.outboxMessageId });
+  yield* core.admin.executor.insert(outboxDeliveries).values(
+    messages.map(({ id }) => ({
+      attemptsCount: MAX_DELIVERIES,
+      consumerModuleKey: 'communications.core',
+      outboxMessageId: id,
+      status: 'dead',
+      workerKey: PREPARE_WORKER,
+    })),
+  );
 });
 
 const failureOf = <A, E extends { readonly _tag: string }, R>(effect: Effect.Effect<A, E, R>) =>
@@ -101,6 +149,60 @@ describe('A delivery that died in Core in the message history (#1660, #1672)', (
         }
       }).pipe(Effect.scoped, Effect.provide(coreDeliveryServices)),
     { timeout: 120_000 },
+  );
+
+  it.live(
+    'a redriven delivery whose message entered the Outbox long ago is waiting again: in progress, not stuck',
+    () =>
+      Effect.gen(function* redriven() {
+        const { client, composition, core, intentId, outboxMessageId, tenantId } = yield* deadDelivery();
+        // the message entered the Outbox two hours ago; a redrive keeps that time and starts a fresh attempt budget
+        yield* core.admin.executor
+          .update(outboxMessages)
+          .set({ createdAt: sql`now() - interval '2 hours'` })
+          .where(eq(outboxMessages.outboxMessageId, outboxMessageId));
+        yield* core.redrive(tenantId, outboxMessageId);
+        const reads = yield* accessReads(client, { access: HISTORY, composition, tenantId });
+        const visibility = visibilityDouble(() => 'VISIBLE');
+        const waiting = yield* reads.list({ attention: ['IN_PROGRESS'] }).pipe(Effect.provide(visibility.layer));
+        expect(waiting.items.map((item) => item.intentId)).toEqual([intentId]);
+        expect(waiting.items[0]?.headline).toMatchObject({
+          attention: 'IN_PROGRESS',
+          permittedNextStep: 'AWAIT_CORE_DELIVERY',
+          reasonCodes: ['CORE_DELIVERY_WAITING'],
+          responsibleCapability: 'CORE_DELIVERY',
+        });
+        expect(waiting.items[0]?.coreDeliveries).toEqual([
+          expect.objectContaining({ attemptsCount: 0, outboxMessageId, state: 'WAITING' }),
+        ]);
+        const stuck = yield* reads.list({ attention: ['NEEDS_REEVALUATION'] }).pipe(Effect.provide(visibility.layer));
+        expect(stuck.items).toEqual([]);
+      }).pipe(Effect.scoped, Effect.provide(coreDeliveryServices)),
+    { timeout: 120_000 },
+  );
+
+  it.live(
+    'a Tenant with more than 1000 dead deliveries still has a backlog: Core is asked only about the scanned messages',
+    () =>
+      Effect.gen(function* busyTenant() {
+        const { client, composition, core, intentId, tenantId } = yield* deadDelivery();
+        yield* otherDeadDeliveries(core, tenantId);
+        const reads = yield* accessReads(client, { access: HISTORY, composition, tenantId });
+        const visibility = visibilityDouble(() => 'VISIBLE');
+        for (const attention of [['NEEDS_REEVALUATION'], ['IN_PROGRESS', 'NEEDS_REEVALUATION'], UNFINISHED] as const) {
+          const backlog = yield* reads.list({ attention }).pipe(Effect.provide(visibility.layer));
+          expect(backlog.items.map((item) => [item.intentId, item.headline.attention])).toEqual([
+            [intentId, 'NEEDS_REEVALUATION'],
+          ]);
+        }
+        expect(
+          (yield* reads.list({ attention: ['IN_PROGRESS'] }).pipe(Effect.provide(visibility.layer))).items,
+        ).toEqual([]);
+        expect((yield* reads.list({ attention: ['FAILURE'] }).pipe(Effect.provide(visibility.layer))).items).toEqual(
+          [],
+        );
+      }).pipe(Effect.scoped, Effect.provide(coreDeliveryServices)),
+    { timeout: 180_000 },
   );
 
   it.live(

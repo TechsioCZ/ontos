@@ -142,13 +142,12 @@ const inProgress = (p: ReturnType<typeof probes>) =>
 
 /**
  * The rows that can carry one of the asked `attention` values; none (no narrowing) when NO_FAILURE is asked, because a message
- * that is accepted and delivered is most of every history.
+ * that is accepted and delivered is most of every history. A message in progress is also a candidate of NEEDS_REEVALUATION:
+ * its delivery may be stuck in Core (#1660, #1672), which only the list Read learns, page by page, before it filters.
  */
 export const backlogCandidates = (
   transaction: ScopedTransactionExecutor,
   attention: ReadonlySet<MessageAttention> | undefined,
-  /** The intents whose delivery is stuck in Core: in progress, they need reevaluation (#1660, #1672). */
-  coreStuckIntents: ReadonlySet<string> = new Set(),
 ): SQL | undefined => {
   if (attention === undefined || attention.has('NO_FAILURE')) {
     return undefined;
@@ -159,9 +158,6 @@ export const backlogCandidates = (
     attention.has('UNKNOWN') ? unknownEffect(p) : undefined,
     attention.has('NEEDS_RECONCILIATION') ? exists(p.unresolvedConflict) : undefined,
     attention.has('NEEDS_REEVALUATION') ? needsReevaluation(p) : undefined,
-    attention.has('NEEDS_REEVALUATION') && coreStuckIntents.size > 0
-      ? inArray(messageIntents.intentId, [...coreStuckIntents])
-      : undefined,
-    attention.has('IN_PROGRESS') ? inProgress(p) : undefined,
+    attention.has('IN_PROGRESS') || attention.has('NEEDS_REEVALUATION') ? inProgress(p) : undefined,
   );
 };

@@ -5,9 +5,7 @@ import type { ListAccessPredicate } from '@app/core-runtime/access/decision/list
 import { and, desc, eq, or, sql } from 'drizzle-orm';
 import { Array as EffectArray, DateTime, Effect, Option, Order, Schema } from 'effect';
 
-import type { MessageAttention } from '../../shared/communication-history.ts';
-import { CommunicationRequestIdSchema, MessageIntentIdSchema } from '../../shared/communication-intake.ts';
-import { MESSAGE_HISTORY_MAX_PAGE_SIZE, MESSAGE_HISTORY_MAX_SCAN_PAGES } from '../../shared/message-history-read.ts';
+import { MESSAGE_HISTORY_MAX_PAGE_SIZE } from '../../shared/message-history-read.ts';
 import type {
   MessageHistoryCursor,
   MessageHistoryItem,
@@ -30,10 +28,11 @@ import {
   projectTimeline,
 } from '../history/message-history-projection.ts';
 import type { ProjectionOptions } from '../history/message-history-projection.ts';
-import { attentionWithCore } from '../history/core-delivery-facts.ts';
 import { backlogCandidates } from './message-history-backlog.ts';
 import { loadRequestHistories } from './message-history.service.ts';
 import type { IntentHistoryRecord, RequestHistoryRecord } from './message-history.service.ts';
+import { advanceScan, scanWithinBudget } from './message-history-scan.ts';
+import type { PageRow, ProjectedRow, ScanFilter, ScannedPage } from './message-history-scan.ts';
 import { postgresTemplateRevisionPort } from './template-revision.service.ts';
 import { describeTemplateUse } from './template-revision-domain.service.ts';
 
@@ -82,11 +81,6 @@ const notFound = () =>
   new ReadHandlerNotFound({ code: 'read_handler_not_found', reason: 'The message history was not found' });
 
 export interface ReadOptions {
-  /**
-   * List only, when the list is filtered by `attention`: the intents whose delivery is stuck in Core (#1660, #1672), read
-   * before the transaction. Such a message still in progress is NEEDS_REEVALUATION, so the filter and the item agree.
-   */
-  readonly coreStuckIntents?: ReadonlySet<string> | undefined;
   /** Whether the caller may read the personal-data field group of the endpoint mask. */
   readonly includeEndpointMask: boolean;
   /** Whether the caller may read the field group of the provider correlation of each attempt (#1672). Detail only. */
@@ -103,15 +97,6 @@ export interface ReadOptions {
    * and filters them afterwards).
    */
   readonly listAccess?: ListAccessPredicate | undefined;
-}
-
-export interface MessageHistoryPage {
-  readonly items: readonly MessageHistoryItem[];
-  readonly nextCursor?: MessageHistoryCursor;
-  /** The request-level rows of the page: no-message decisions and unresolved slots. */
-  readonly requests: readonly MessageHistoryRequestItem[];
-  /** True when a filtered Read ended because its scan budget was spent, not because the page was full. */
-  readonly scanBudgetSpent?: true;
 }
 
 export type MessageHistoryDetailRecord =
@@ -141,24 +126,11 @@ const requestLevelDecision = or(
   sql`case when jsonb_typeof(${communicationDecisions.unresolvedSlots}) = 'array' then jsonb_array_length(${communicationDecisions.unresolvedSlots}) else 0 end > 0`,
 );
 
-/** One row of the merged page: a message (by its intent) or a request-level decision (by its request), newest first. */
-interface PageRow {
-  readonly at: DateTime.Utc;
-  readonly id: string;
-  readonly kind: 'intent' | 'request';
-  readonly requestId: string;
-}
-
 /** Newest first, then by identity: the keyset order of both tables, so the merge of the two lists is the order of one. */
 const newestFirst = Order.combine(
   Order.mapInput(Order.flip(Order.Number), (row: PageRow) => DateTime.toEpochMillis(row.at)),
   Order.mapInput(Order.flip(Order.String), (row: PageRow) => row.id),
 );
-
-const cursorOf = ({ at, id, kind }: PageRow): MessageHistoryCursor =>
-  kind === 'intent'
-    ? { createdAt: at, intentId: MessageIntentIdSchema.make(id) }
-    : { createdAt: at, requestId: CommunicationRequestIdSchema.make(id) };
 
 const projectItem = (request: RequestHistoryRecord, intent: IntentHistoryRecord, options: ProjectionOptions) =>
   projectMessageHistoryItem(request, intent, options).pipe(Effect.mapError(unavailable));
@@ -172,7 +144,7 @@ const projectPageRow = Effect.fnUntraced(function* projectRow(
   key: string,
   row: PageRow,
   options: ReadOptions,
-) {
+): Effect.fn.Return<ProjectedRow, ReadHandlerUnavailable> {
   const request = records.get(row.requestId);
   if (request === undefined || scopeKey(request.request.scope) !== key) {
     return yield* unavailable();
@@ -190,59 +162,18 @@ const projectPageRow = Effect.fnUntraced(function* projectRow(
   return { item: yield* projectItem(request, intent, options), kind: 'message' } as const;
 });
 
-/** What one scan step of the list needs of the Read that runs it. */
-interface ListScan {
-  readonly attention: ReadonlySet<MessageAttention> | undefined;
-  readonly key: string;
-  readonly limit: number;
-  readonly options: ReadOptions;
-  readonly scanPage: (
-    cursor: MessageHistoryCursor | undefined,
-  ) => Effect.Effect<{ readonly more: boolean; readonly page: readonly PageRow[] }, ReadHandlerUnavailable>;
-}
-
-/** A message stuck in Core and still in progress needs reevaluation: the same rule the Read applies with Core's facts. */
-const withCoreAttention = (
-  projected: Effect.Success<ReturnType<typeof projectPageRow>>,
-  stuck: ReadonlySet<string> | undefined,
-): Effect.Success<ReturnType<typeof projectPageRow>> => {
-  if (projected.kind === 'request' || stuck === undefined) {
-    return projected;
-  }
-  const { item } = projected;
-  const attention = attentionWithCore(item.headline.attention, stuck.has(item.intentId));
-  return attention === item.headline.attention
-    ? projected
-    : { item: { ...item, headline: { ...item.headline, attention } }, kind: 'message' };
-};
-
-/** One row of a scanned page with its safe projection. */
-interface ScannedRow {
-  readonly projected: Effect.Success<ReturnType<typeof projectPageRow>>;
-  readonly source: PageRow;
-}
-interface Scanning {
-  readonly cursor: MessageHistoryCursor | undefined;
-  /** The rows found so far, at most `limit`. */
-  readonly held: readonly ScannedRow[];
-  readonly kind: 'SCANNING';
-  /** The pages scanned so far. */
-  readonly scanned: number;
-}
-type ScanState = Scanning | { readonly kind: 'ANSWERED'; readonly page: MessageHistoryPage };
-
-const answered = (
-  kept: readonly ScannedRow[],
-  rest: { readonly nextCursor?: MessageHistoryCursor; readonly scanBudgetSpent?: true },
+/** Every row of a scanned page with its safe projection, in page order. */
+const projectPage = (
+  records: ReadonlyMap<string, RequestHistoryRecord>,
+  key: string,
+  page: readonly PageRow[],
+  options: ReadOptions,
 ) =>
-  ({
-    kind: 'ANSWERED',
-    page: {
-      items: kept.flatMap(({ projected }) => (projected.kind === 'message' ? [projected.item] : [])),
-      requests: kept.flatMap(({ projected }) => (projected.kind === 'request' ? [projected.item] : [])),
-      ...rest,
-    },
-  }) satisfies ScanState;
+  Effect.forEach(
+    page,
+    (source) => projectPageRow(records, key, source, options).pipe(Effect.map((projected) => ({ projected, source }))),
+    { concurrency: 1 },
+  );
 
 /**
  * The read service of one Core Read transaction. The source-owner visibility port is captured once at construction, so a
@@ -284,48 +215,11 @@ export const messageHistoryReadService = Effect.fn('Communications.messageHistor
       Effect.catchTag('SourceScopeVisibilityUnavailable', () => Effect.succeed(false)),
     );
 
-  /** Scans one page after the cursor of `state`: the rows that match are held, and the step answers when the page is complete. */
-  const scanOnce = Effect.fn('Communications.scanMessageHistoryStep')(function* scanNext(
-    { attention, key, limit, options, scanPage }: ListScan,
-    state: Scanning,
-  ) {
-    const { more, page } = yield* scanPage(state.cursor);
-    const requestIds = [...new Set(page.map(({ requestId }) => requestId))];
-    // one bounded set of statements for the whole page, never one per row
-    const records = yield* loadRequestHistories(transaction, tenantId, requestIds).pipe(Effect.mapError(unavailable));
-    const stuck = options.coreStuckIntents;
-    const rows = yield* Effect.forEach(
-      page,
-      (source) =>
-        projectPageRow(records, key, source, options).pipe(
-          Effect.map((projected) => ({ projected: withCoreAttention(projected, stuck), source })),
-        ),
-      { concurrency: 1 },
-    );
-    const wanted = rows.filter(
-      ({ projected }) =>
-        projected.kind === 'request' || attention === undefined || attention.has(projected.item.headline.attention),
-    );
-    const kept = [...state.held, ...wanted.slice(0, limit - state.held.length)];
-    const last = page.at(-1);
-    const lastKept = kept.at(-1);
-    if (state.held.length + wanted.length > limit && lastKept !== undefined) {
-      // more matches were found than fit: the next page resumes right after the last row that was returned
-      return answered(kept, { nextCursor: cursorOf(lastKept.source) });
-    }
-    if (!more || last === undefined) {
-      return answered(kept, {});
-    }
-    if (kept.length >= limit) {
-      return answered(kept, { nextCursor: cursorOf(last) });
-    }
-    if (state.scanned + 1 >= MESSAGE_HISTORY_MAX_SCAN_PAGES) {
-      return answered(kept, { nextCursor: cursorOf(last), scanBudgetSpent: true });
-    }
-    return { cursor: cursorOf(last), held: kept, kind: 'SCANNING', scanned: state.scanned + 1 } satisfies Scanning;
-  });
-
-  const list = Effect.fn('Communications.listMessageHistory')(function* listPage(
+  /**
+   * The scan of one list request: the checks every transaction of a list makes before any row is read, the filter its pages
+   * answer under, and the step that reads one page of candidate rows after a cursor, projected but not yet filtered.
+   */
+  const listScanOf = Effect.fn('Communications.messageHistoryListScan')(function* listScanOf(
     input: MessageHistoryListRequest,
     options: ReadOptions,
   ) {
@@ -344,7 +238,7 @@ export const messageHistoryReadService = Effect.fn('Communications.messageHistor
       input.purpose === undefined ? undefined : eq(communicationRequests.purpose, input.purpose),
       input.occurrenceId === undefined ? undefined : eq(communicationRequests.occurrenceId, input.occurrenceId),
     );
-    const candidates = backlogCandidates(transaction, attention, options.coreStuckIntents);
+    const candidates = backlogCandidates(transaction, attention);
     /** One page of candidate rows after `cursor`, newest first: at most `limit` rows and whether more exist. */
     const scanPage = Effect.fn('Communications.scanMessageHistoryPage')(function* scan(
       cursor: MessageHistoryCursor | undefined,
@@ -419,18 +313,43 @@ export const messageHistoryReadService = Effect.fn('Communications.messageHistor
       return { more: merged.length > limit, page: merged.slice(0, limit) };
     });
 
-    // A filtered Read scans up to `MESSAGE_HISTORY_MAX_SCAN_PAGES` pages until it holds `limit` rows. It never answers an empty
-    // page with a cursor unless that budget ended, and then it says so. An unfiltered Read keeps every row, so it is one page.
-    // a fold over at most the budgeted pages: a step after the answer keeps it, and the last allowed step always answers
-    const final = yield* Effect.reduce(
-      EffectArray.range(1, MESSAGE_HISTORY_MAX_SCAN_PAGES),
-      (): ScanState => ({ cursor: input.cursor, held: [], kind: 'SCANNING', scanned: 0 }),
-      (state) =>
-        state.kind === 'ANSWERED'
-          ? Effect.succeed(state)
-          : scanOnce({ attention, key, limit, options, scanPage }, state),
-    ).pipe(Effect.mapError(unavailable));
-    return final.kind === 'ANSWERED' ? final.page : yield* unavailable();
+    /** One page of candidate rows after `cursor` with their safe projection: one bounded set of statements, never one per row. */
+    const scanRows = Effect.fn('Communications.scanMessageHistoryStep')(function* scanRows(
+      cursor: MessageHistoryCursor | undefined,
+    ): Effect.fn.Return<ScannedPage, ReadHandlerUnavailable> {
+      const { more, page } = yield* scanPage(cursor);
+      const requestIds = [...new Set(page.map(({ requestId }) => requestId))];
+      const records = yield* loadRequestHistories(transaction, tenantId, requestIds).pipe(Effect.mapError(unavailable));
+      return { more, rows: yield* projectPage(records, key, page, options) };
+    });
+    const filter: ScanFilter = { attention, limit };
+    return { filter, scanRows };
+  });
+
+  /** The page of the list, filtered here when the filter needs nothing but this owner's own facts. */
+  const list = Effect.fn('Communications.listMessageHistory')(function* listPage(
+    input: MessageHistoryListRequest,
+    options: ReadOptions,
+  ) {
+    const { filter, scanRows } = yield* listScanOf(input, options);
+    const page = yield* scanWithinBudget(input.cursor, (state) =>
+      scanRows(state.cursor).pipe(Effect.map((scanned) => advanceScan(filter, state, scanned))),
+    );
+    return Option.isSome(page) ? page.value : yield* unavailable();
+  });
+
+  /**
+   * One page of the list after `cursor`, projected and NOT filtered, with the filter its caller applies (#1660, #1672). The list
+   * Read uses it when Core's facts can change a message's `attention`: it learns from Core which of the page's messages are
+   * stuck between two transactions, because no Core call runs inside one, and only then filters.
+   */
+  const scanListPage = Effect.fn('Communications.scanMessageHistoryListPage')(function* scanListPage(
+    input: MessageHistoryListRequest,
+    options: ReadOptions,
+    cursor: MessageHistoryCursor | undefined,
+  ) {
+    const { filter, scanRows } = yield* listScanOf(input, options);
+    return { filter, page: yield* scanRows(cursor) };
   });
 
   /**
@@ -504,5 +423,5 @@ export const messageHistoryReadService = Effect.fn('Communications.messageHistor
     } satisfies MessageHistoryDetailRecord;
   });
 
-  return { detail, list };
+  return { detail, list, scanListPage };
 });

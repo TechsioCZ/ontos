@@ -1,3 +1,4 @@
+import { ReadHandlerUnavailable } from '@app/core-runtime';
 import type { CallOutcome } from '@app/core-runtime/sdk';
 import { OutboxDeliveryFactSchema, OutboxDeliveryStateCursorSchema } from '@app/core-runtime/sdk/core';
 import type {
@@ -8,15 +9,23 @@ import type {
 import { DateTime, Duration, Effect, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
+import { MessageIntentIdSchema } from '../../shared/communication-intake.ts';
 import { MessageHistoryItemSchema, MessageHistoryTimelineEntrySchema } from '../../shared/message-history-read.ts';
-import { coreStuckIntentsOf } from '../../src/api/message-history-core-delivery.ts';
-import { OUTBOX_WORKER_GENERATED_DEFAULTS } from '../../src/handoff/outbox-worker-defaults.ts';
+import type { MessageHistoryItem } from '../../shared/message-history-read.ts';
 import {
-  CORE_DELIVERY_STALLED_AFTER,
+  attentionDependsOnCore,
+  coreDeliveryFactsOf,
+  settleWithCore,
+} from '../../src/api/message-history-core-delivery.ts';
+import {
+  CORE_DELIVERY_DUE_SLACK,
+  CORE_DELIVERY_RUNNING_LIMIT,
   coreDeliveryTimelineOf,
+  isStuckCoreDelivery,
   withCoreDeliveries,
 } from '../../src/history/core-delivery-facts.ts';
 import { projectMessageHistoryItem } from '../../src/history/message-history-projection.ts';
+import type { ScannedPage } from '../../src/services/message-history-scan.ts';
 import { intentRecord, requestRecord } from './support/access-fixtures.ts';
 import { INTENT_ID, attempt, factsOf, observation } from './support/history-fixtures.ts';
 
@@ -34,28 +43,35 @@ const decodeEntry = Schema.decodeUnknownSync(MessageHistoryTimelineEntrySchema);
 const RELAY = 'communications.core.request-message-handoff';
 const PREPARE = 'communications.core.prepare-message-handoff';
 const OTHER_INTENT = '22222222-2222-4222-8222-222222222222';
-/** Four minutes after the facts were enqueued: within what Core's own retry policy keeps a delivery unfinished. */
-const SOON = DateTime.makeUnsafe('2026-11-19T12:04:00.000Z');
-/** An hour later: past it, so a delivery still unfinished is stuck in Core. */
-const LATE = DateTime.makeUnsafe('2026-11-19T13:00:00.000Z');
+const NOON = DateTime.makeUnsafe('2026-11-19T12:00:00.000Z');
+/** The instant `seconds` after noon, as Core publishes it. */
+const after = (seconds: number) => DateTime.addDuration(NOON, Duration.seconds(seconds));
+/** 12:04: a minute before the fixtures' next attempt is due, and within the lease of an attempt begun at 12:03. */
+const SOON = after(240);
+/** 13:00: long past both, so a delivery that still has not moved is stuck in Core. */
+const LATE = after(3600);
 
 const fact = (
   state: OutboxDeliveryFact['state'],
   options: {
     readonly attempts?: number;
-    /** The minute after 12:00 the message entered the Outbox; 0 by default. */
-    readonly enqueuedMinute?: number;
+    /** When Core next runs a waiting or deferred delivery, in seconds after noon; 12:05 by default. */
+    readonly dueSecond?: number;
+    /** When the message entered the Outbox, in seconds after noon; noon by default. */
+    readonly enqueuedSecond?: number;
     readonly intentId?: string;
+    /** When the delivery entered its state, in seconds after noon; 12:03 by default. */
+    readonly sinceSecond?: number;
     readonly worker?: string;
   } = {},
 ): OutboxDeliveryFact => {
   const fields = {
     attemptsCount: options.attempts ?? 0,
-    enqueuedAt: `2026-11-19T12:${String(options.enqueuedMinute ?? 0).padStart(2, '0')}:00.000Z`,
+    enqueuedAt: DateTime.formatIso(after(options.enqueuedSecond ?? 0)),
     outboxDeliveryId: '33333333-3333-4333-8333-333333333333',
     outboxMessageId: '44444444-4444-4444-8444-444444444444',
     state,
-    stateSince: '2026-11-19T12:03:00.000Z',
+    stateSince: DateTime.formatIso(after(options.sinceSecond ?? 180)),
     subjectResourceId: options.intentId ?? INTENT_ID,
     topic: 'communications.core.message-intent-prepared.v1',
     workerKey: options.worker ?? RELAY,
@@ -63,7 +79,7 @@ const fact = (
   // Core names the next attempt of a waiting or deferred delivery only
   const decode = Schema.decodeUnknownSync(OutboxDeliveryFactSchema);
   if (state === 'WAITING' || state === 'DEFERRED') {
-    return decode({ ...fields, nextAttemptAt: '2026-11-19T12:05:00.000Z' });
+    return decode({ ...fields, nextAttemptAt: DateTime.formatIso(after(options.dueSecond ?? 300)) });
   }
   return decode(fields);
 };
@@ -129,11 +145,12 @@ describe('Core delivery facts in the message history (#1660, #1672)', () => {
   );
 
   it.effect(
-    "a delivery still unfinished after Core's own retries is stuck: Core inspects it and it needs attention",
+    'a delivery that has not moved when Core said it would is stuck: Core inspects it and it needs attention',
     () =>
       Effect.gen(function* stalled() {
         const before = yield* unevaluated();
-        for (const state of ['WAITING', 'DEFERRED', 'IN_PROGRESS'] as const) {
+        // due at 12:05 and still waiting, or begun at 12:03 and still running, at 13:00
+        for (const state of ['WAITING', 'IN_PROGRESS'] as const) {
           expect(shown(withCoreDeliveries(before, [fact(state)], LATE))).toEqual({
             attention: 'NEEDS_REEVALUATION',
             capability: 'CORE_DELIVERY',
@@ -141,12 +158,52 @@ describe('Core delivery facts in the message history (#1660, #1672)', () => {
             reasons: [`CORE_DELIVERY_${state}`, 'CORE_DELIVERY_STALLED'],
           });
         }
-        // the bound is what the handoff workers' own retry policy allows, from the moment the message entered the Outbox
-        expect(Duration.toMillis(CORE_DELIVERY_STALLED_AFTER)).toBe(
-          OUTBOX_WORKER_GENERATED_DEFAULTS.retryPolicy.maxAttempts *
-            (OUTBOX_WORKER_GENERATED_DEFAULTS.retryPolicy.maxBackoffMs +
-              OUTBOX_WORKER_GENERATED_DEFAULTS.leaseDurationMs),
-        );
+        // deferred to 14:00: Core will run it then, however long ago its message entered the Outbox
+        expect(shown(withCoreDeliveries(before, [fact('DEFERRED', { dueSecond: 7200 })], LATE))).toEqual({
+          attention: 'IN_PROGRESS',
+          capability: 'CORE_DELIVERY',
+          nextStep: 'AWAIT_CORE_DELIVERY',
+          reasons: ['CORE_DELIVERY_DEFERRED'],
+        });
+      }),
+  );
+
+  it('stuck is judged per state: a due delivery after one minute of slack, a running one after its 30 s lease and that slack', () => {
+    // the generated defaults of the handoff workers: the longest backoff (60 s) and the lease (30 s)
+    expect(Duration.toMillis(CORE_DELIVERY_DUE_SLACK)).toBe(60_000);
+    expect(Duration.toMillis(CORE_DELIVERY_RUNNING_LIMIT)).toBe(90_000);
+    const justPast = (seconds: number) => DateTime.addDuration(after(seconds), Duration.millis(1));
+    // due at 12:05
+    expect(isStuckCoreDelivery(fact('WAITING'), after(360))).toBe(false);
+    expect(isStuckCoreDelivery(fact('WAITING'), justPast(360))).toBe(true);
+    // begun at 12:03
+    expect(isStuckCoreDelivery(fact('IN_PROGRESS'), after(270))).toBe(false);
+    expect(isStuckCoreDelivery(fact('IN_PROGRESS'), justPast(270))).toBe(true);
+    // deferred: never while its next attempt is ahead
+    expect(isStuckCoreDelivery(fact('DEFERRED', { dueSecond: 86_400 }), LATE)).toBe(false);
+    for (const state of ['DEAD', 'RELEASED'] as const) {
+      expect(isStuckCoreDelivery(fact(state), SOON)).toBe(true);
+    }
+    expect(isStuckCoreDelivery(fact('COMPLETED'), LATE)).toBe(false);
+  });
+
+  it.effect(
+    'a redriven delivery is waiting again with a fresh attempt budget: its old message time does not make it stuck',
+    () =>
+      Effect.gen(function* redriven() {
+        const before = yield* unevaluated();
+        // the message entered the Outbox at noon; the operator redrove its dead delivery at 12:59:50
+        const waiting = fact('WAITING', { dueSecond: 3590, enqueuedSecond: 0, sinceSecond: 3590 });
+        const running = fact('IN_PROGRESS', { attempts: 1, enqueuedSecond: 0, sinceSecond: 3570 });
+        for (const delivery of [waiting, running]) {
+          expect(isStuckCoreDelivery(delivery, LATE)).toBe(false);
+          expect(shown(withCoreDeliveries(before, [delivery], LATE))).toEqual({
+            attention: 'IN_PROGRESS',
+            capability: 'CORE_DELIVERY',
+            nextStep: 'AWAIT_CORE_DELIVERY',
+            reasons: [`CORE_DELIVERY_${delivery.state}`],
+          });
+        }
       }),
   );
 
@@ -254,63 +311,141 @@ type DeliveryStateAnswer = CallOutcome<typeof OutboxDeliveryStateResponseSchema.
 const A = '55555555-5555-4555-8555-555555555551';
 const B = '55555555-5555-4555-8555-555555555552';
 const C = '55555555-5555-4555-8555-555555555553';
+const CORE_PAGE = 100;
 const CURSOR = Schema.decodeUnknownSync(OutboxDeliveryStateCursorSchema)({
   enqueuedAt: '2026-11-19T12:00:00.000Z',
   outboxDeliveryId: '33333333-3333-4333-8333-333333333333',
 });
+const intentNumbered = (index: number) => `66666666-6666-4666-8666-${String(index).padStart(12, '0')}`;
 
-/** A scripted Core: the answers for the final and the unfinished states, page by page, and every request it was asked. */
-const scriptedCore = (final: readonly DeliveryStateAnswer[], unfinished: readonly DeliveryStateAnswer[]) => {
+/**
+ * A Core that holds `facts` and answers as the published Read does: only the named subjects in the named states, a page at a
+ * time. Every request it was asked is kept.
+ */
+const storedCore = (facts: readonly OutboxDeliveryFact[]) => {
   const asked: DeliveryStateRequest[] = [];
   const call = (request: DeliveryStateRequest) => {
     asked.push(request);
-    const pages = request.states?.includes('DEAD') === true ? final : unfinished;
-    const page = asked.filter(({ states }) => states?.includes('DEAD') === request.states?.includes('DEAD')).length - 1;
-    return Effect.succeed(pages[page] ?? { _tag: 'Unavailable' as const, reason: 'no such page', retryable: false });
+    const subjects = request.subjectResourceIds?.map(String);
+    const matching = facts.filter(
+      (delivery) =>
+        (subjects === undefined || subjects.includes(String(delivery.subjectResourceId))) &&
+        (request.states === undefined || request.states.includes(delivery.state)),
+    );
+    const start = request.cursor === undefined ? 0 : CORE_PAGE;
+    const page = matching.slice(start, start + CORE_PAGE);
+    const answer: DeliveryStateAnswer = {
+      _tag: 'Ok',
+      value: matching.length > start + CORE_PAGE ? { deliveries: page, nextCursor: CURSOR } : { deliveries: page },
+    };
+    return Effect.succeed(answer);
   };
   return { asked, call };
 };
-const ok = (deliveries: readonly OutboxDeliveryFact[], more = false): DeliveryStateAnswer => ({
-  _tag: 'Ok',
-  value: more ? { deliveries, nextCursor: CURSOR } : { deliveries },
-});
+const unavailableCore = () =>
+  Effect.succeed<DeliveryStateAnswer>({ _tag: 'Unavailable', reason: 'down', retryable: true });
 
-describe('The backlog asks Core which messages are stuck before it filters (#1660, #1672)', () => {
+const withIntent = (item: MessageHistoryItem, intentId: string): MessageHistoryItem => ({
+  ...item,
+  intentId: MessageIntentIdSchema.make(intentId),
+});
+const scanned = (items: readonly MessageHistoryItem[]): ScannedPage => ({
+  more: false,
+  rows: items.map((item) => ({
+    projected: { item, kind: 'message' },
+    source: { at: NOON, id: item.intentId, kind: 'intent', requestId: '77777777-7777-4777-8777-777777777777' },
+  })),
+});
+const attentionOf = (page: ScannedPage) =>
+  page.rows.flatMap(({ projected }) =>
+    projected.kind === 'message' ? [[projected.item.intentId, projected.item.headline.attention]] : [],
+  );
+
+describe('The backlog asks Core about each scanned page before it filters (#1660, #1672)', () => {
+  it('only a filter on IN_PROGRESS or NEEDS_REEVALUATION depends on Core', () => {
+    expect(attentionDependsOnCore(['IN_PROGRESS'])).toBe(true);
+    expect(attentionDependsOnCore(['FAILURE', 'NEEDS_REEVALUATION'])).toBe(true);
+    expect(attentionDependsOnCore(['FAILURE', 'UNKNOWN', 'NEEDS_RECONCILIATION', 'NO_FAILURE'])).toBe(false);
+    expect(attentionDependsOnCore([])).toBe(false);
+  });
+
   it.effect(
-    "every dead or released delivery, and the unfinished ones only until the first still within Core's retries",
+    "only the page's messages in progress are asked about, by id, and the stuck one needs reevaluation, past 1000 dead deliveries",
     () =>
-      Effect.gen(function* stuckIntents() {
-        const core = scriptedCore(
-          [ok([fact('DEAD', { intentId: A })])],
-          [
-            ok([fact('WAITING', { intentId: B })], true),
-            ok([fact('DEFERRED', { enqueuedMinute: 58, intentId: C })], true),
-          ],
+      Effect.gen(function* settled() {
+        const inProgress = yield* unevaluated();
+        const failed = yield* brokenConfiguration();
+        // 1100 dead deliveries of other messages: more than ten of Core's full pages
+        const others = Array.from({ length: 1100 }, (_, index) =>
+          fact('DEAD', { attempts: 5, intentId: intentNumbered(index) }),
         );
-        const stuck = yield* coreStuckIntentsOf(core.call, LATE);
-        expect(stuck).toEqual(Option.some(new Set([A, B])));
-        // Core answers oldest first: the page that reached a young delivery is the last one asked for
-        expect(core.asked.map(({ cursor, states }) => [states, cursor === undefined])).toEqual([
-          [['DEAD', 'RELEASED'], true],
-          [['WAITING', 'DEFERRED', 'IN_PROGRESS'], true],
-          [['WAITING', 'DEFERRED', 'IN_PROGRESS'], false],
+        const core = storedCore([
+          ...others,
+          fact('DEAD', { attempts: 5, intentId: A }),
+          fact('WAITING', { dueSecond: 3590, intentId: B, sinceSecond: 3590 }),
         ]);
-        expect(
-          core.asked.every((request) => request.subjectResourceType === 'communications.core.message-intent'),
-        ).toBe(true);
+        const page = yield* settleWithCore(
+          core.call,
+          scanned([
+            withIntent(inProgress, A),
+            withIntent(inProgress, B),
+            withIntent({ ...failed, headline: { ...failed.headline, attention: 'FAILURE' } }, C),
+          ]),
+          LATE,
+        );
+        expect(attentionOf(page)).toEqual([
+          [A, 'NEEDS_REEVALUATION'],
+          [B, 'IN_PROGRESS'],
+          [C, 'FAILURE'],
+        ]);
+        expect(core.asked).toEqual([
+          { subjectResourceIds: [A, B], subjectResourceType: 'communications.core.message-intent' },
+        ]);
       }),
   );
 
-  it.effect('a backlog Core did not answer whole is no answer: never a partial list of stuck messages', () =>
+  it.effect('a page with no message in progress never calls Core', () =>
+    Effect.gen(function* untouched() {
+      const failed = yield* brokenConfiguration();
+      const core = storedCore([]);
+      const page = scanned([withIntent({ ...failed, headline: { ...failed.headline, attention: 'FAILURE' } }, C)]);
+      expect(yield* settleWithCore(core.call, page, LATE)).toBe(page);
+      expect(core.asked).toEqual([]);
+    }),
+  );
+
+  it.effect('a page Core cannot answer for makes the backlog unavailable, never one that hides a stuck message', () =>
+    Effect.gen(function* unanswered() {
+      const failure = yield* settleWithCore(unavailableCore, scanned([yield* unevaluated()]), LATE).pipe(Effect.flip);
+      expect(failure).toBeInstanceOf(ReadHandlerUnavailable);
+    }),
+  );
+
+  it.effect('Core is asked about at most 50 intents per call, each intent once', () =>
+    Effect.gen(function* chunks() {
+      const intents = Array.from({ length: 120 }, (_, index) => intentNumbered(index));
+      const core = storedCore(intents.map((intentId) => fact('COMPLETED', { attempts: 1, intentId })));
+      const facts = yield* coreDeliveryFactsOf(core.call, [...intents, ...intents.slice(0, 10)]);
+      expect(facts.pipe(Option.map((known) => known.length))).toEqual(Option.some(120));
+      expect(core.asked.map(({ subjectResourceIds }) => subjectResourceIds?.length)).toEqual([50, 50, 20]);
+      expect(yield* coreDeliveryFactsOf(core.call, [])).toEqual(Option.some([]));
+      expect(core.asked).toHaveLength(3);
+    }),
+  );
+
+  it.effect('an answer Core could not give whole is no answer: never a partial picture of a message', () =>
     Effect.gen(function* incomplete() {
-      const refused = scriptedCore([{ _tag: 'Forbidden', reason: 'no' }], [ok([])]);
-      expect(yield* coreStuckIntentsOf(refused.call, LATE)).toEqual(Option.none());
-      const endless = scriptedCore(
-        [ok([])],
-        Array.from({ length: 20 }, () => ok([fact('WAITING', { intentId: B })], true)),
-      );
-      expect(yield* coreStuckIntentsOf(endless.call, LATE)).toEqual(Option.none());
-      expect(endless.asked.filter(({ states }) => states?.includes('WAITING') === true)).toHaveLength(10);
+      expect(yield* coreDeliveryFactsOf(unavailableCore, [A])).toEqual(Option.none());
+      // more pages than one page of intents can have
+      const endless = (request: DeliveryStateRequest) =>
+        Effect.succeed<DeliveryStateAnswer>({
+          _tag: 'Ok',
+          value: {
+            deliveries: [fact('WAITING', { intentId: String(request.subjectResourceIds?.[0] ?? A) })],
+            nextCursor: CURSOR,
+          },
+        });
+      expect(yield* coreDeliveryFactsOf(endless, [A])).toEqual(Option.none());
     }),
   );
 });

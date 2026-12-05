@@ -1,5 +1,5 @@
 import type { OutboxDeliveryFact, OutboxDeliveryState } from '@app/core-runtime/sdk/core';
-import { DateTime, Duration } from 'effect';
+import { DateTime, Duration, Match } from 'effect';
 
 import type {
   CoreDeliveryStage,
@@ -9,7 +9,7 @@ import type {
   PermittedNextStep,
   ResponsibleCapability,
 } from '../../shared/message-history-read.ts';
-import { OUTBOX_WORKER_LONGEST_UNFINISHED_MS } from '../handoff/outbox-worker-defaults.ts';
+import { OUTBOX_WORKER_DUE_SLACK_MS, OUTBOX_WORKER_RUNNING_LIMIT_MS } from '../handoff/outbox-worker-defaults.ts';
 
 /**
  * Core's Outbox facts of a message in its history (#1660, #1672). Core publishes the state of this module's own deliveries
@@ -22,9 +22,9 @@ import { OUTBOX_WORKER_LONGEST_UNFINISHED_MS } from '../handoff/outbox-worker-de
  *
  * A message still IN_PROGRESS whose delivery is stuck in Core needs attention: its `attention` becomes NEEDS_REEVALUATION
  * (stopped without an evaluation: something must evaluate it again), so the backlog filter lists it. Stuck is a delivery that
- * died, that an operator released, or that is still unfinished after Core's own redelivery policy of the handoff workers
- * (`CORE_DELIVERY_STALLED_AFTER`). Only the history says so: the source outcome feed reads no Core state and keeps its
- * attention, because a source owner neither redrives nor releases a Core delivery.
+ * died, that an operator released, or that has not moved when Core's own policy says it should have (`isStalledCoreDelivery`).
+ * Only the history says so: the source outcome feed reads no Core state and keeps its attention, because a source owner
+ * neither redrives nor releases a Core delivery.
  */
 
 export const HANDOFF_RELAY_WORKER = 'communications.core.request-message-handoff';
@@ -67,26 +67,39 @@ export const coreDeliveryReasonOf = (state: OutboxDeliveryState) => `CORE_DELIVE
 const STALLED_REASON = 'CORE_DELIVERY_STALLED';
 const STUCK_ATTENTION = 'NEEDS_REEVALUATION';
 
-/**
- * How long Core's own policy keeps a delivery of the handoff workers unfinished (`OUTBOX_WORKER_LONGEST_UNFINISHED_MS`). A
- * delivery still waiting, deferred or running this long after its message entered the Outbox is not being moved by that
- * policy any more: the Outbox runner is not taking it, and Core's owner looks at why.
- */
-export const CORE_DELIVERY_STALLED_AFTER = Duration.millis(OUTBOX_WORKER_LONGEST_UNFINISHED_MS);
+/** How long a due delivery may wait for the Outbox runner before it is stalled (`OUTBOX_WORKER_DUE_SLACK_MS`). */
+export const CORE_DELIVERY_DUE_SLACK = Duration.millis(OUTBOX_WORKER_DUE_SLACK_MS);
+/** How long one running attempt may hold its delivery before it is stalled: its lease, then the same slack. */
+export const CORE_DELIVERY_RUNNING_LIMIT = Duration.millis(OUTBOX_WORKER_RUNNING_LIMIT_MS);
 
 const FINAL_STATES: ReadonlySet<OutboxDeliveryState> = new Set(['DEAD', 'RELEASED']);
-const UNFINISHED_STATES: ReadonlySet<OutboxDeliveryState> = new Set(['DEFERRED', 'IN_PROGRESS', 'WAITING']);
 
-/** Unfinished past what Core's own retries allow, measured from when the message entered the Outbox. */
-const stalled = (delivery: Pick<MessageHistoryCoreDelivery, 'enqueuedAt' | 'state'>, now: DateTime.Utc) =>
-  UNFINISHED_STATES.has(delivery.state) &&
-  DateTime.isGreaterThan(now, DateTime.addDuration(delivery.enqueuedAt, CORE_DELIVERY_STALLED_AFTER));
+type JudgedDelivery = Pick<MessageHistoryCoreDelivery, 'nextAttemptAt' | 'state' | 'stateSince'>;
+
+const isLaterThan = (now: DateTime.Utc, since: DateTime.Utc, bound: Duration.Duration) =>
+  DateTime.isGreaterThan(now, DateTime.addDuration(since, bound));
+
+/**
+ * Unfinished, but not moved when Core's own policy says it should have been, judged per state from what Core publishes and
+ * never from when the message entered the Outbox, which a redrive does not change:
+ *
+ * - WAITING (or DEFERRED whose time Core has not yet seen pass): its `nextAttemptAt` passed more than the slack ago, and the
+ *   runner still has not taken it. A deferred delivery whose `nextAttemptAt` is still ahead is never stalled.
+ * - IN_PROGRESS: its attempt began (`stateSince`) more than its lease and the slack ago, and it has not finished or been retaken.
+ */
+export const isStalledCoreDelivery = (delivery: JudgedDelivery, now: DateTime.Utc): boolean =>
+  Match.value(delivery.state).pipe(
+    Match.when(Match.is('WAITING', 'DEFERRED'), () =>
+      isLaterThan(now, delivery.nextAttemptAt ?? delivery.stateSince, CORE_DELIVERY_DUE_SLACK),
+    ),
+    Match.when('IN_PROGRESS', () => isLaterThan(now, delivery.stateSince, CORE_DELIVERY_RUNNING_LIMIT)),
+    Match.when(Match.is('COMPLETED', 'DEAD', 'RELEASED'), () => false),
+    Match.exhaustive,
+  );
 
 /** A delivery that will not bring the message's evaluation by itself: dead, released, or stalled. */
-export const isStuckCoreDelivery = (
-  delivery: Pick<MessageHistoryCoreDelivery, 'enqueuedAt' | 'state'>,
-  now: DateTime.Utc,
-): boolean => FINAL_STATES.has(delivery.state) || stalled(delivery, now);
+export const isStuckCoreDelivery = (delivery: JudgedDelivery, now: DateTime.Utc): boolean =>
+  FINAL_STATES.has(delivery.state) || isStalledCoreDelivery(delivery, now);
 
 /** The attention of a message once Core's facts are known: an in-progress message stuck in Core needs reevaluation. */
 export const attentionWithCore = (
@@ -160,7 +173,7 @@ export const withCoreDeliveries = (
   if (headline.permittedNextStep === 'INSPECT_CORE_DELIVERY') {
     const known = headline.reasonCodes.filter((code) => code !== HANDOFF_NOT_EVALUATED);
     // an unfinished delivery past Core's own retries is not waited for: Core's owner inspects why it does not run
-    const isStalled = stalled(worst, now);
+    const isStalled = isStalledCoreDelivery(worst, now);
     return {
       ...item,
       coreDeliveries,

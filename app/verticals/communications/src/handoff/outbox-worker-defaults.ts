@@ -24,11 +24,13 @@ export const OUTBOX_WORKER_GENERATED_DEFAULTS = {
 } as const;
 
 /**
- * The longest these workers' own policy keeps one delivery unfinished: every attempt waits at most the longest backoff and runs
- * at most one lease. It is derived here, from the numbers above, so no other file reads the redelivery policy; the message
- * history uses it only to tell a delivery that Core's own retries no longer move (#1660, #1672). It retries, limits or
- * schedules nothing.
+ * How late a due delivery of these workers may be before the message history calls it stuck (#1660, #1672): the longest wait
+ * their own redelivery policy ever imposes between two attempts. A delivery that is due (or whose lease ended) this long ago
+ * and still has not moved is not being moved by that policy any more. It is derived here, from the numbers above, so no other
+ * file reads the redelivery policy; it retries, limits or schedules nothing.
  */
-export const OUTBOX_WORKER_LONGEST_UNFINISHED_MS =
-  OUTBOX_WORKER_GENERATED_DEFAULTS.retryPolicy.maxAttempts *
-  (OUTBOX_WORKER_GENERATED_DEFAULTS.retryPolicy.maxBackoffMs + OUTBOX_WORKER_GENERATED_DEFAULTS.leaseDurationMs);
+export const OUTBOX_WORKER_DUE_SLACK_MS = OUTBOX_WORKER_GENERATED_DEFAULTS.retryPolicy.maxBackoffMs;
+
+/** How long one running attempt may hold its delivery before the history calls it stuck: its lease, then the same slack. */
+export const OUTBOX_WORKER_RUNNING_LIMIT_MS =
+  OUTBOX_WORKER_GENERATED_DEFAULTS.leaseDurationMs + OUTBOX_WORKER_DUE_SLACK_MS;
