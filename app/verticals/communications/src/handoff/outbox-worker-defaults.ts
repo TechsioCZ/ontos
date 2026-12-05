@@ -28,6 +28,11 @@ export const OUTBOX_WORKER_GENERATED_DEFAULTS = {
  * their own redelivery policy ever imposes between two attempts. A delivery that is due (or whose lease ended) this long ago
  * and still has not moved is not being moved by that policy any more. It is derived here, from the numbers above, so no other
  * file reads the redelivery policy; it retries, limits or schedules nothing.
+ *
+ * It assumes the worker host polls well within it. The host's poll interval (`OUTBOX_WORKER_POLL_INTERVAL_MS`, default 1 s, up
+ * to 1 h) is configuration of Core's worker host process that this module's request service cannot read, so it is not added
+ * here: a host polling less often than once a minute shows a delivery that merely waits for the next poll as stalled
+ * (`docs/integrations/resend.md`, `DEPLOYMENT.md`).
  */
 export const OUTBOX_WORKER_DUE_SLACK_MS = OUTBOX_WORKER_GENERATED_DEFAULTS.retryPolicy.maxBackoffMs;
 

@@ -169,7 +169,11 @@ per state from what Core publishes: a waiting delivery whose `nextAttemptAt` pas
 a running one whose attempt began (`stateSince`) more than its lease and a minute ago (30 s + 60 s with the
 generated defaults: the minute is the workers' longest backoff). A deferred delivery whose `nextAttemptAt` is
 still ahead is never stuck, and the time its message entered the Outbox counts for nothing, so a delivery an
-operator just redrove waits again with a fresh budget and is not stuck. A stalled one adds
+operator just redrove waits again with a fresh budget and is not stuck. The minute assumes the Outbox worker
+host polls well within it: its poll interval (`OUTBOX_WORKER_POLL_INTERVAL_MS`, default 1 second, up to an
+hour) is configuration of the worker host, which the history Read does not see. With a host that polls less
+often than once a minute, a delivery that is only waiting for the next poll, or whose lease ended and is only
+waiting to be taken again, shows as stalled and its message under `NEEDS_REEVALUATION` until that poll. A stalled one adds
 `CORE_DELIVERY_STALLED` and the step `INSPECT_CORE_DELIVERY`. A message still in progress whose delivery is
 stuck has `attention: NEEDS_REEVALUATION` in the history, so the backlog filter lists it. Only a filter on
 `IN_PROGRESS` or `NEEDS_REEVALUATION` depends on that: such a list reads each scanned page in its own
