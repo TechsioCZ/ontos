@@ -27,6 +27,8 @@ export const INVITATION_EVIDENCE = {
   ],
   relayAction: 'commerce.customer-context.relay-counterparty-invitation-communication',
   relayedReferenceTopic: 'commerce.customer-context.counterparty-invitation-communication-requested.v1',
+  /** The same relayed reference, published without completion debt for the outcome observer alone. */
+  observationTopic: 'commerce.customer-context.counterparty-invitation-communication-observation-requested.v1',
   sourceRunPrefix: 'job:commerce.customer-context.submit-portal-auth-communication-request:run:',
   /** The owner's outcome observer: a second worker of the same relayed reference, which only reads the outcome feed. */
   outcomeWorker: 'commerce.customer-context.observe-counterparty-invitation-communication-outcome',

@@ -121,6 +121,8 @@ import {
 import {
   INVITATION_BIND_REQUIREMENT,
   INVITATION_ORIGINAL_ADDRESS_REQUIREMENTS,
+  INVITATION_OUTCOME_REQUIREMENT,
+  INVITATION_OUTCOME_WORKER_KEY,
   INVITATION_SOURCE_REQUIREMENT,
   INVITATION_SOURCE_WORKER_KEY,
   PORTAL_AUTH_SOURCE_REQUIREMENTS,
@@ -1219,6 +1221,9 @@ const INTENT_PREPARED_TOPIC = 'communications.core.message-intent-prepared.v1';
 const HANDOFF_REQUESTED_TOPIC = 'communications.core.message-handoff-requested.v1';
 const DELIVERY_REQUESTED_TOPIC = 'commerce.customer-context.counterparty-invitation-delivery-requested.v1';
 const COMMUNICATION_REQUESTED_TOPIC = 'commerce.customer-context.counterparty-invitation-communication-requested.v1';
+const OBSERVATION_REQUESTED_TOPIC =
+  'commerce.customer-context.counterparty-invitation-communication-observation-requested.v1';
+const OUTCOME_FEED_DECLARATION = 'communications.core.communication-outcome-feed.read';
 const CREATE_INVITATION_ACTION = 'commerce.customer-context.create-counterparty-access-invitation';
 
 const recordingInto = (into: Tracer.NativeSpan[]) =>
@@ -1916,6 +1921,82 @@ describe('The company invitation chain (#1405, owner decision OD-5 option B)', (
           expect(traced).not.toContain(secret);
           expect(ownerTraced).not.toContain(secret);
           expect(logged.join('\n')).not.toContain(secret);
+        }
+        return yield* Effect.void;
+      }).pipe(Effect.scoped, Effect.provide(platform)),
+    600_000,
+  );
+
+  it.live(
+    '#1405 INV-COM-12: the outcome observer reads the outcome feed for the invitation company only, in its own observation delivery',
+    () =>
+      Effect.gen(function* outcomeObserver() {
+        const c = yield* invitationChain;
+        const { w } = c;
+        const company = w.legalEntityId;
+        /** The relay Action's debt-free observation message of one reference, claimed by the outcome observer. */
+        const observationOf = (relayed: Schema.Json, topic: string = OBSERVATION_REQUESTED_TOPIC) =>
+          Effect.gen(function* observationDelivery() {
+            const relay = yield* w.invocation(w.invitationRelay, INVITATION_RELAY_ACTION);
+            const message = yield* w.record({
+              origin: relay,
+              payload: { delivery: relayed },
+              subject: c.subject,
+              topic,
+            });
+            return yield* w.deliver(message, CUSTOMER_CONTEXT_APP, INVITATION_OUTCOME_WORKER_KEY);
+          }).pipe(Effect.provide(w.admin));
+        const outcomeAsk = (
+          delivery: Effect.Success<ReturnType<typeof observationOf>>,
+          extra: Record<string, string> = {},
+        ) => ({
+          ...w.workerSubject(delivery, OUTCOME_FEED_DECLARATION, INVITATION_OUTCOME_REQUIREMENT.key),
+          legalEntityId: company,
+          ...extra,
+        });
+
+        const observed = yield* observationOf(c.delivery);
+        const asked = yield* w.issue(CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, outcomeAsk(observed));
+        const asker = yield* w.received(COMMUNICATIONS_APP, asked.token);
+        expect([companyOf(asker), asker.principalId]).toEqual([company, w.sourceSystem]);
+
+        yield* refusedByShell(
+          'another company',
+          w.issue(CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, outcomeAsk(observed, { legalEntityId: c.otherCompany })),
+        );
+        yield* refusedByShell(
+          'the outcome observer submitting a request',
+          w.issue(CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, {
+            ...w.workerSubject(observed, SUBMIT_DECLARATION, INVITATION_OUTCOME_REQUIREMENT.key),
+            legalEntityId: company,
+          }),
+        );
+        // the request message holds completion debt and belongs to the source worker: a delivery of it to the observer
+        // proves nothing, and neither does the source worker's own delivery
+        yield* refusedByShell(
+          'the request message delivered to the observer',
+          w.issue(
+            CUSTOMER_CONTEXT_APP,
+            COMMUNICATIONS_APP,
+            outcomeAsk(yield* observationOf(c.delivery, COMMUNICATION_REQUESTED_TOPIC)),
+          ),
+        );
+        yield* refusedByShell(
+          'the source worker reading the outcome feed',
+          w.issue(CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, outcomeAsk(c.source)),
+        );
+        // a relayed reference is only a claim: the company Core recorded on the issuing Action decides
+        const forged = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json))(c.delivery);
+        for (const [why, relayed, named] of [
+          ['an observation claiming another company', { ...forged, legalEntityId: c.otherCompany }, c.otherCompany],
+          ['an observation naming another proof', { ...forged, proofReference: randomUUID() }, company],
+          ['an observation naming an unknown issue', { ...forged, issueActionInvocationId: randomUUID() }, company],
+        ] as const) {
+          const claimed = yield* observationOf(relayed);
+          yield* refusedByShell(
+            why,
+            w.issue(CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, outcomeAsk(claimed, { legalEntityId: named })),
+          );
         }
         return yield* Effect.void;
       }).pipe(Effect.scoped, Effect.provide(platform)),

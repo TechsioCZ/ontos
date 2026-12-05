@@ -565,6 +565,7 @@ const REQUEST_SOURCE_WORKLOAD = 'communications.core.request-source';
 const INVITATION_ROUTE_IDENTIFIERS = [
   INVITATION_ASSESSMENT_WORKLOAD,
   INVITATION_RELEASE_WORKLOAD,
+  'commerce.customer-context.counterparty-invitation-communication-observation-requested.v1',
   'commerce.customer-context.counterparty-invitation-communication-requested.v1',
   'commerce.customer-context.observe-counterparty-invitation-communication-outcome',
   'commerce.customer-context.relay-counterparty-invitation-communication',

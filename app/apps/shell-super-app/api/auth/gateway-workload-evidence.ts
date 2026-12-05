@@ -112,9 +112,10 @@ const referenceRowsSchema = Schema.Array(Schema.Struct({ reference: Schema.NonEm
 const isDeliveryId = Schema.is(Schema.String.check(Schema.isUUID()));
 
 /**
- * A source worker's (or the owner's outcome observer's) delivery of one relayed proof reference, traced to the
- * company-scoped Action that issued exactly that proof: its own record names the company, and its own committed delivery
- * message names the same invitation, proof, Counterparty, Storefront and instants as the relayed reference.
+ * A source worker's delivery of one relayed proof reference (or the owner's outcome observer's delivery of its own,
+ * debt-free copy, each worker only on its own topic), traced to the company-scoped Action that issued exactly that
+ * proof: its own record names the company, and its own committed delivery message names the same invitation, proof,
+ * Counterparty, Storefront and instants as the relayed reference.
  */
 const invitationIssuedForCompany = (tenantId: string, legalEntityId: string, deliveryId: string) => sql`
   select issued.action_invocation_id::text as "reference"
@@ -136,10 +137,10 @@ const invitationIssuedForCompany = (tenantId: string, legalEntityId: string, del
     and im.producer_module_key = ${INVITATION_EVIDENCE.customerContext}
     and im.topic = ${INVITATION_EVIDENCE.deliveryRequestedTopic}
   where d.outbox_delivery_id = ${deliveryId}::uuid
-    and d.worker_key in (${INVITATION_EVIDENCE.sourceWorker}, ${INVITATION_EVIDENCE.outcomeWorker})
+    and ((d.worker_key = ${INVITATION_EVIDENCE.sourceWorker} and m.topic = ${INVITATION_EVIDENCE.relayedReferenceTopic})
+      or (d.worker_key = ${INVITATION_EVIDENCE.outcomeWorker} and m.topic = ${INVITATION_EVIDENCE.observationTopic}))
     and d.consumer_module_key = ${INVITATION_EVIDENCE.customerContext}
     and m.producer_module_key = ${INVITATION_EVIDENCE.customerContext}
-    and m.topic = ${INVITATION_EVIDENCE.relayedReferenceTopic}
     and m.payload_json #>> '{delivery,legalEntityId}' = ${legalEntityId}
     and im.payload_json ->> 'legalEntityId' = ${legalEntityId}
     and im.payload_json ->> 'proofReference' = m.payload_json #>> '{delivery,proofReference}'
