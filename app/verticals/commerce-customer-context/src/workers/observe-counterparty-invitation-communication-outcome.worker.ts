@@ -41,7 +41,7 @@ const OWNER = 'commerce.customer-context';
 export const INVITATION_OUTCOME_PROMPT_PHASE_MS = Duration.toMillis(Duration.minutes(15));
 export const INVITATION_OUTCOME_PROMPT_STEP_MS = OUTBOX_WORKER_GENERATED_DEFAULTS.retryPolicy.maxBackoffMs;
 export const INVITATION_OUTCOME_LATE_STEP_MS = Duration.toMillis(Duration.hours(1));
-export const INVITATION_OUTCOME_GRACE_AFTER_EXPIRY_MS = INVITATION_OUTCOME_LATE_STEP_MS;
+export const INVITATION_OUTCOME_GRACE_AFTER_EXPIRY_MS = Duration.toMillis(Duration.hours(1));
 
 export class ObserveCounterpartyInvitationCommunicationOutcomeRejected extends Schema.TaggedError<ObserveCounterpartyInvitationCommunicationOutcomeRejected>()(
   'ObserveCounterpartyInvitationCommunicationOutcomeRejected',
