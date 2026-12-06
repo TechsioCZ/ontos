@@ -445,8 +445,9 @@ const serve = Effect.scoped(
         }
         if (productionGate) {
           const identity = yield* Context.get(resolver, PrincipalResolver).resolveBetterAuthApiKey(key.value);
+          // An integration, or a storefront client, which is a service Principal.
           if (
-            identity.principalKind !== 'integration' ||
+            (identity.principalKind !== 'integration' && identity.principalKind !== 'service') ||
             identity.principalId !== target.value.principalId ||
             identity.tenantId !== target.value.tenantId
           ) {

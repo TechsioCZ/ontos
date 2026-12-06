@@ -3,18 +3,25 @@
  *
  * Real, each as itself: the built Content server (`.output`), the built Privacy server and the built Storefront
  * Registry server, each in its own process; the Shell's production runtime in a process of its own (the Core Media proof's fixture), which authenticates the API key
- * of the person and of the storefront client, issues every assertion, delegates to Content's own module credential and
- * serves Core Media's routes and current-asset read; PostgreSQL (a clone of the migrated schema, with the deployment
- * roles and RLS); SpiceDB; an S3-compatible object store EMULATOR (MinIO, not a real provider); and Core's Outbox
- * runtime.
+ * of the person, issues the access token of the storefront client, issues every assertion, delegates to Content's own
+ * module credential and to that of the Commerce Storefront API edge, and serves Core Media's routes and current-asset
+ * read; PostgreSQL (a clone of the migrated schema, with the deployment roles and RLS); SpiceDB; an S3-compatible
+ * object store EMULATOR (MinIO, not a real provider); and Core's Outbox runtime.
  *
  * The person's own API keys come from the Shell's self-service route in their signed-in session. A browser session's
  * assertion names the selected company, which Tenant-level operations refuse, so it is not the carrier here.
  *
+ * The storefront client never reaches Content with its own API key: that key is accepted by the Shell's token
+ * endpoint alone. The client therefore reads as a storefront backend does through the Commerce Storefront API edge:
+ * its key obtains an access token from the Shell, and the edge's module credential exchanges that token for a
+ * delegated assertion for Content. The edge itself is NOT run: it has no route to Content yet, so this suite performs
+ * the same Shell exchange as the edge's own gateway, with the edge's real module credential and binding.
+ *
  * Fixtures, not a claim: the Tenants, Principals, sign-in bindings, module credentials, grants and module states are
- * seeded as an installation would; Storefront registrations are written through the Registry's own database routines,
- * because it serves no Action route; the Application Composition is sealed from the published deployment documents; and
- * the one Outbox consumer is a reference consumer of this suite. Nothing stands in for another owner's answer.
+ * seeded as an installation would; Storefront registrations and the binding of the storefront client are written
+ * through the Registry's own database routines, because it serves no Action route; the Application Composition is
+ * sealed from the published deployment documents; and the one Outbox consumer is a reference consumer of this suite.
+ * Nothing stands in for another owner's answer.
  */
 import { randomUUID } from 'node:crypto';
 
@@ -32,7 +39,10 @@ import {
 } from '@app/core-runtime/testing/module-contract';
 import { grantTestTenantRoleAccess, liveFixtureSpiceDb } from '@app/core-runtime/testing/tenant-access';
 import { issueGatewayContext } from '@app/shared-contracts';
-import { issueApiKeyGatewayContext } from '@app/shared-contracts/server/gateway-context-api-key';
+import {
+  issueApiKeyGatewayContext,
+  issueDelegatedGatewayContext,
+} from '@app/shared-contracts/server/gateway-context-api-key';
 import { makeApiKeyGatewayNativeFixture } from '@app/shell-super-app/testing/api-key-gateway-native';
 import { PgClient } from '@effect/sql-pg';
 import { Config, Context, DateTime, Duration, Effect, FileSystem, Layer, Redacted, Ref, Schema } from 'effect';
@@ -61,12 +71,18 @@ import {
   publishedContract,
   startCompiledOwner,
 } from './content-acceptance-processes.spec.mts';
+import { StorefrontRelayRefused } from './content-acceptance-relay.spec.mts';
 import { c14AppRoot, nativePortList } from './symmy-c14-product-runtime.mts';
 
 const contentModule = 'commerce.content';
 const privacyModule = 'privacy.core';
 const storefrontModule = 'commerce.storefront-registry';
+const edgeModule = 'commerce.storefront-api';
 const STOREFRONT_WORKLOAD = 'commerce.storefront-client';
+/** The workload with which the client reads its own binding at the Registry before it has a token. */
+const STOREFRONT_LOOKUP_WORKLOAD = 'commerce.storefront-registry.storefront-client';
+/** The Storefront the client is bound to; no case registers or reads it as a context. */
+const CLIENT_STOREFRONT_APP = 'd23-storefront-client';
 /** When the Storefront fixtures were written and from when they apply: long before any run. */
 const STOREFRONT_SINCE = '2026-01-01T00:00:00.000Z';
 /** What the one staff person may do: Content, an API key of their own, reserving a file and one Privacy Action. */
@@ -78,9 +94,13 @@ export const EDITOR_CAPABILITIES = [
   'privacy.core.notice-version.create',
 ] as const;
 
-/** The module credentials of the composition: the Shell fixture's own relay source, and Content, which calls Core. */
+/**
+ * The module credentials of the composition: the Shell fixture's own relay source, Content, which calls Core, and the
+ * Commerce Storefront API edge, which relays the storefront client.
+ */
 const RELAY_SOURCE_APP = 'commerce-customer-context';
 const CONTENT_APP = 'content';
+const EDGE_APP = 'commerce-storefront-api';
 
 /** The deployments the composition names beside Content: Privacy and the owners its manifest requires operations of. */
 const privacyDeployments = [
@@ -153,6 +173,8 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
 
   const contract = yield* publishedContract('content');
   const registryContract = yield* publishedContract('storefront-registry');
+  // The edge is a module of the composition and a source of delegated assertions; it is not started.
+  const edgeContract = yield* publishedContract(EDGE_APP);
   // Content reaches the Registry only at the address the composition names, so a case can cut that way.
   const storefrontRelay = yield* cuttableRelay(registryPort);
   const privacyContracts = yield* Effect.forEach(privacyDeployments, publishedContract, { concurrency: 5 });
@@ -173,7 +195,7 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
     runtimeDocument,
   );
   const sealed = yield* makePublishedApplicationCompositionSnapshotFixture({
-    contractInputs: [contract, registryContract, ...privacyContracts, consumerContract],
+    contractInputs: [contract, registryContract, edgeContract, ...privacyContracts, consumerContract],
     publishedShellRuntime: { document: runtimeDocument, receiverDeployment: shellRuntime.deployment },
     validityMs: Duration.toMillis(Duration.minutes(30)),
   });
@@ -203,7 +225,7 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
   const adminUrl = Redacted.make(database.connections.admin.connectionString);
   const admin = yield* PgClient.make({ url: adminUrl });
   const shell = yield* makeApiKeyGatewayNativeFixture({
-    additionalRelaySources: [{ sourceAppId: CONTENT_APP }],
+    additionalRelaySources: [{ sourceAppId: CONTENT_APP }, { sourceAppId: EDGE_APP }],
     ownedDatabase: database,
     productionGate: true,
     relaySource: { sourceAppId: RELAY_SOURCE_APP },
@@ -233,6 +255,7 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
       privacyModule,
       referenceConsumerModule,
       storefrontModule,
+      edgeModule,
       'core.identity',
       'core.media',
     ]) {
@@ -264,7 +287,8 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
   // The person signs in while the first Tenant is the only one they belong to.
   const editor = yield* seedPrincipal(tenantId, 'human');
   const editorBindingId = yield* bindProvider(editor, 'user', shell.providerUserId);
-  const storefront = yield* seedPrincipal(tenantId, 'integration');
+  // A storefront client is a service Principal: the token endpoint refuses any other kind.
+  const storefront = yield* seedPrincipal(tenantId, 'service');
   const storefrontKey = yield* shell.issueFixtureProviderKey({ ...storefront, issuerPrincipalId: editor.principalId });
   yield* bindProvider(storefront, 'api_key', storefrontKey.providerKeyId);
   yield* storefrontKey.acknowledgeBinding;
@@ -283,11 +307,19 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
   const relayKey = yield* shell.issueFixtureRelaySourceProviderKey(relayPrincipal);
   yield* bindProvider(relayPrincipal, 'api_key', relayKey.providerKeyId);
   yield* relayKey.acknowledgeBinding;
-  const [contentUser] = shell.additionalRelaySourceProviderUsers;
-  const contentPrincipal = yield* moduleSource(contentUser?.providerUserId);
-  const contentKey = yield* shell.issueFixtureModuleProviderKey({ ...contentPrincipal, sourceAppId: CONTENT_APP });
-  yield* bindProvider(contentPrincipal, 'api_key', contentKey.providerKeyId);
-  yield* contentKey.acknowledgeBinding;
+  const moduleCredential = Effect.fn('ContentAcceptance.moduleCredential')(function* moduleCredential(
+    sourceAppId: typeof CONTENT_APP | typeof EDGE_APP,
+  ) {
+    const user = shell.additionalRelaySourceProviderUsers.find((candidate) => candidate.sourceAppId === sourceAppId);
+    const principal = yield* moduleSource(user?.providerUserId);
+    const key = yield* shell.issueFixtureModuleProviderKey({ ...principal, sourceAppId });
+    yield* bindProvider(principal, 'api_key', key.providerKeyId);
+    yield* key.acknowledgeBinding;
+    return key;
+  });
+  const contentKey = yield* moduleCredential(CONTENT_APP);
+  // The edge's own module credential: the only one the Shell accepts to exchange a storefront access token.
+  const edgeKey = yield* moduleCredential(EDGE_APP);
   const session = yield* shell.fixtureHumanSession();
   const outsider = yield* seedPrincipal(outsideTenantId, 'human');
   yield* bindProvider(outsider, 'user', shell.providerUserId);
@@ -325,8 +357,12 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
     yield* Layer.build(AccessWorkloadBindingStoreLive.pipe(Layer.provide(Layer.succeed(CoreDatabase, core)))),
     AccessWorkloadBindingStore,
   );
-  /** Binds the storefront client to its workload, as an operator who registers the client does. */
+  /**
+   * Binds the storefront client to its workloads, as an operator who registers the client does: the workload that makes
+   * it a client, and the one with which it reads its own binding at the Registry.
+   */
   const registerStorefrontClient = Effect.gen(function* registerStorefront() {
+    const createdAt = yield* DateTime.nowAsDate;
     yield* workloadBindings.registerBindings(
       {
         authBindingId: editorBindingId,
@@ -337,16 +373,14 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
         tenantId,
       },
       {
-        bindings: [
-          {
-            bindingId: AccessWorkloadBindingIdSchema.make(randomUUID()),
-            createdAt: yield* DateTime.nowAsDate,
-            incarnation: AccessWorkloadBindingIdSchema.make(randomUUID()),
-            principalId: PrincipalIdSchema.make(storefront.principalId),
-            tenantId: TenantIdSchema.make(tenantId),
-            workloadKey: WorkloadKeySchema.make(STOREFRONT_WORKLOAD),
-          },
-        ],
+        bindings: [STOREFRONT_WORKLOAD, STOREFRONT_LOOKUP_WORKLOAD].map((workloadKey) => ({
+          bindingId: AccessWorkloadBindingIdSchema.make(randomUUID()),
+          createdAt,
+          incarnation: AccessWorkloadBindingIdSchema.make(randomUUID()),
+          principalId: PrincipalIdSchema.make(storefront.principalId),
+          tenantId: TenantIdSchema.make(tenantId),
+          workloadKey: WorkloadKeySchema.make(workloadKey),
+        })),
       },
     );
   });
@@ -468,19 +502,81 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
   const outsiderKey = yield* personalKey;
   yield* switchTenant(tenantId);
 
-  const keys = { editor: editorKey, outsider: outsiderKey, storefront: storefrontKey.secret } as const;
-  const assertionOf = (actor: Actor, application: Application, company?: string) => {
+  const keys = { editor: editorKey, outsider: outsiderKey } as const;
+
+  /**
+   * The access token of the storefront client, from the Shell's token endpoint with the client's own key: the one place
+   * that key is accepted. A fresh token for every read, so a client that is revoked in between obtains none.
+   */
+  const storefrontAccessToken = Effect.gen(function* storefrontAccessToken() {
+    const basic = Buffer.from(`${storefront.principalId}:${Redacted.value(storefrontKey.secret)}`).toString('base64');
+    const response = yield* client
+      .post(`${shellApi}/auth/oauth2/token`, {
+        body: HttpBody.text('grant_type=client_credentials', 'application/x-www-form-urlencoded'),
+        headers: { authorization: `Basic ${basic}`, 'x-forwarded-for': '203.0.113.7' },
+      })
+      .pipe(Effect.timeout('30 seconds'));
+    const text = yield* response.text;
+    if (response.status === 400 || response.status === 401) {
+      return yield* new StorefrontRelayRefused({ stage: 'token', status: response.status });
+    }
+    if (response.status !== 200) {
+      return yield* new ContentAcceptanceUnavailable({ reason: `The token endpoint answered ${response.status}` });
+    }
+    const issued = yield* Schema.decodeUnknownEffect(
+      Schema.fromJsonString(Schema.Struct({ access_token: Schema.String })),
+    )(text);
+    return issued.access_token;
+  });
+  /**
+   * What the Commerce Storefront API edge does for one owner call of the storefront client: the access token is the
+   * subject, the edge's own module credential the caller, and the Shell issues the assertion for the owner. A request
+   * for one company asks the Shell to keep the token's Legal Entity; otherwise the credential names the Tenant alone,
+   * as the Tenant-context reads need.
+   */
+  const relayedAssertion = Effect.fn('ContentAcceptance.relayedAssertion')(function* relayedAssertion(
+    application: Application,
+    company: string | undefined,
+  ) {
+    const sourceAssertion = yield* storefrontAccessToken;
+    return yield* issueDelegatedGatewayContext(
+      {
+        audience: application,
+        compositionRevision,
+        exchangeId: randomUUID(),
+        legalEntityScope: company === undefined ? 'tenant' : 'subject',
+        subject: { _tag: 'Assertion', sourceAssertion },
+      },
+      { apiKey: edgeKey.secret, baseUrl: new URL(shellApi), requestCorrelation: `d23-acceptance-${randomUUID()}` },
+    ).pipe(
+      Effect.catchTags({
+        GatewayAuthenticationRequiredProblem: ({ status }) =>
+          Effect.fail(new StorefrontRelayRefused({ stage: 'delegation', status })),
+        GatewayForbiddenProblem: ({ status }) =>
+          Effect.fail(new StorefrontRelayRefused({ stage: 'delegation', status })),
+      }),
+    );
+  });
+  const assertionOf = Effect.fn('ContentAcceptance.assertionOf')(function* assertionOf(
+    actor: Actor,
+    application: Application,
+    company?: string,
+  ) {
+    if (actor === 'storefront') {
+      return yield* relayedAssertion(application, company);
+    }
     const request = { audience: application, compositionRevision };
     const scoped = company === undefined ? request : { ...request, legalEntityId: company };
     if (actor === 'browser') {
-      return cookieHeader.pipe(Effect.flatMap((cookie) => issueGatewayContext(scoped, { baseUrl: shellApi, cookie })));
+      const cookie = yield* cookieHeader;
+      return yield* issueGatewayContext(scoped, { baseUrl: shellApi, cookie });
     }
-    return issueApiKeyGatewayContext(scoped, {
+    return yield* issueApiKeyGatewayContext(scoped, {
       apiKey: keys[actor],
       baseUrl: new URL(shellApi),
       requestCorrelation: `d23-acceptance-${randomUUID()}`,
     });
-  };
+  });
 
   const artifacts = yield* Config.String('CONTENT_ACCEPTANCE_EVIDENCE_DIR').pipe(
     Config.withDefault(`${c14AppRoot}/test-results/content-acceptance`),
@@ -516,7 +612,19 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
     options: CallOptions,
   ) {
     const company = options.company ?? (options.legalEntity === true ? legalEntityId : undefined);
-    const gateway = yield* assertionOf(actor, application, company);
+    const refusedExchange = (refusal: StorefrontRelayRefused) => {
+      // No owner was reached. The read is refused, as the owner refuses a client it does not admit.
+      const refusedBody = { refusedAt: refusal.stage, shellStatus: refusal.status };
+      return { body: refusedBody, status: 403, text: JSON.stringify(refusedBody) } satisfies Exchange;
+    };
+    const relayed = yield* assertionOf(actor, application, company).pipe(
+      Effect.map((issued) => ({ token: issued.token })),
+      Effect.catchTag('StorefrontRelayRefused', (refusal) => Effect.succeed(refusedExchange(refusal))),
+    );
+    if (!('token' in relayed)) {
+      return relayed;
+    }
+    const gateway = relayed;
     const headers = {
       authorization: `Bearer ${gateway.token}`,
       'x-correlation-id': `d23-acceptance-${randomUUID()}`,
@@ -686,6 +794,24 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
   const setStorefrontModule = (state: 'active' | 'suspended') =>
     admin`update core.tenant_module_states set state = ${state}
       where tenant_id = ${tenantId} and module_key = ${storefrontModule}`.pipe(Effect.asVoid);
+
+  // The Registry binds the storefront client to one Storefront and its selling company, as its binding Action does; the
+  // token endpoint asks that binding, as the client, for every token it issues.
+  yield* storefronts.register(CLIENT_STOREFRONT_APP, { allowedChannels: ['B2C'], lifecycle: 'ACTIVE' });
+  const bindingPayload = yield* encodeJson({
+    actionInvocationId: randomUUID(),
+    clientPrincipalId: storefront.principalId,
+    principalId: editor.principalId,
+    reason: 'D23 acceptance fixture',
+    recordedAt: STOREFRONT_SINCE,
+    sellingLegalEntityIds: [legalEntityId],
+    storefrontAppId: CLIENT_STOREFRONT_APP,
+  });
+  const [binding] = yield* inRegistryTenant(admin<{ tag: string }>`select payload->>'_tag' as tag
+    from storefront_registry.register_storefront_client_binding(${tenantId}, ${bindingPayload}::jsonb)`);
+  if (binding?.tag !== 'created') {
+    return yield* new ContentAcceptanceUnavailable({ reason: `Storefront client binding answered ${binding?.tag}` });
+  }
 
   return {
     addCompany,

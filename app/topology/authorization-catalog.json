@@ -6913,6 +6913,15 @@
             "moduleKey": "commerce.content",
             "role": "api",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-storefront-api"
+            ],
+            "subject": "identity",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
           }
         },
         {
@@ -6939,6 +6948,15 @@
             "moduleKey": "commerce.content",
             "role": "api",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-storefront-api"
+            ],
+            "subject": "identity",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
           }
         },
         {
@@ -6965,6 +6983,15 @@
             "moduleKey": "commerce.content",
             "role": "api",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-storefront-api"
+            ],
+            "subject": "identity",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
           }
         },
         {

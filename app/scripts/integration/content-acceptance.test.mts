@@ -810,7 +810,7 @@ it.layer(world, { excludeTestServices: true, timeout: 600_000 })('D23 Content co
             : { outcome: 'NO_SELECTION' };
         expect(yield* inChannel('B2C')).toMatchObject(winning);
 
-        // The storefront client reads the Tenant context only: its credential names no channel.
+        // The storefront client reads the Tenant context only: the relayed credential names the Tenant alone.
         expect((yield* j.askPublished({ context: { channel: 'B2B' }, language: 'cs', use: { useKey } })).status).toBe(
           403,
         );
@@ -1478,7 +1478,7 @@ it.layer(world, { excludeTestServices: true, timeout: 600_000 })('D23 Content co
         ).toEqual([]);
         const page = yield* j.publishedVariant('SERVICE_PAGE', textPage('Doprava a platba', 'Doručujeme po celé ČR.'));
         yield* j.select(page, { useKey: 'c410-delivery' });
-        // The read takes no session or cart: the storefront client's own key is its whole context.
+        // The read takes no session or cart: the relayed storefront client's token is its whole context.
         const response = yield* j.askPublished({ context: {}, language: 'cs', use: { useKey: 'c410-delivery' } });
         expect(response.status, response.text).toBe(200);
         expect(response.body).toMatchObject({ outcome: 'PUBLISHED', title: 'Doprava a platba' });

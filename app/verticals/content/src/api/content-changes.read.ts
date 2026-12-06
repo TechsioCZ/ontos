@@ -104,6 +104,13 @@ const runContentChanges = Effect.fn('ContentChangesRead.run')(function* run(
 
 export const contentChangesRead = defineRead(
   {
+    accessActor: {
+      callers: ['commerce-storefront-api'],
+      reason:
+        'The Commerce Storefront API edge relays the read by the storefront client of which published copies changed. The delegated credential names the Tenant alone, with no Legal Entity; the client is admitted by its workload binding, not by the rights of a person.',
+      subject: 'identity',
+      subjectWorkloads: [STOREFRONT_CLIENT_WORKLOAD],
+    },
     accessDeclaration: {
       key: 'commerce.content.published-changes.read',
       kind: 'read',
@@ -113,10 +120,6 @@ export const contentChangesRead = defineRead(
       selectors: [],
     },
     accessKind: 'list',
-    accessWorkload: {
-      reason: 'The storefront client learns which of its published copies to read again',
-      workloads: [STOREFRONT_CLIENT_WORKLOAD],
-    },
     calls: contentChangesCalls,
     domainErrorSchema: ReadPolicyDenied,
     entrypoint: contentChangesEntrypoint,

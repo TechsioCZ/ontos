@@ -127,7 +127,7 @@ const cli = Command.make(
           objectStore: `S3-compatible EMULATOR, not Cloudflare R2 and no real provider: ${yield* Config.String(
             'ONTOS_CI_MINIO_IMAGE',
           ).pipe(Config.withDefault('unrecorded'))}`,
-          real: 'Built Content, Privacy and Storefront Registry servers; the Shell’s production runtime, bundled into its test fixture process (not the deployed Shell artifact), issuing every assertion, delegating to Content’s module credential and serving Core Media’s upload, download and current-asset routes; PostgreSQL; SpiceDB; Core’s Outbox worker entry.',
+          real: 'Built Content, Privacy and Storefront Registry servers; the Shell’s production runtime, bundled into its test fixture process (not the deployed Shell artifact), issuing every assertion (the storefront client’s through the Commerce Storefront API edge relay, performed by the suite because no edge route to Content exists), delegating to Content’s module credential and serving Core Media’s upload, download and current-asset routes; PostgreSQL; SpiceDB; Core’s Outbox worker entry.',
           requiredRun: 'No case skips: one the run cannot execute fails.',
         },
         generatedAt: DateTime.formatIso(yield* DateTime.now),
