@@ -1,5 +1,8 @@
+import { fileURLToPath } from 'node:url';
+
 import type { PgClient } from '@effect/sql-pg';
-import { Context, Effect, FileSystem, Order } from 'effect';
+import { readMigrationFiles } from 'drizzle-orm/migrator';
+import { Context, Effect } from 'effect';
 
 import { TRUST_ROUTINES } from '../../../src/db/database-identity-manifest.ts';
 
@@ -17,30 +20,14 @@ import { TRUST_ROUTINES } from '../../../src/db/database-identity-manifest.ts';
 /** The login roles the committed migrations' policies and the runtime connection name. */
 const RUNTIME_ROLES = ['ontos_runtime', 'party_registry_runtime', 'party_registry_worker'] as const;
 
-const migrationDirectories = new URL('../../../drizzle/', import.meta.url);
+const coreMigrationDirectory = new URL('../../../drizzle/', import.meta.url);
 
-/** Every migration in committed order, split into the statements Drizzle's breakpoint markers delimit. */
-export const scenarioMigrations: Effect.Effect<readonly string[], never, FileSystem.FileSystem> = Effect.gen(
-  function* readMigrations() {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const directories = yield* fileSystem.readDirectory(migrationDirectories.pathname);
-    const statements: string[] = [];
-    for (const directory of directories.toSorted(Order.String)) {
-      const path = `${migrationDirectories.pathname}${directory}/migration.sql`;
-      const exists = yield* fileSystem.exists(path);
-      if (!exists) {
-        continue;
-      }
-      const contents = yield* fileSystem.readFileString(path);
-      for (const statement of contents.split('--> statement-breakpoint')) {
-        if (statement.trim().length > 0) {
-          statements.push(statement);
-        }
-      }
-    }
-    return statements;
-  },
-).pipe(Effect.orDie);
+export const readFixtureMigrationStatements = (directory: URL) =>
+  Effect.sync(() =>
+    readMigrationFiles({ migrationsFolder: fileURLToPath(directory) })
+      .flatMap(({ sql }) => sql)
+      .filter((statement) => statement.trim().length > 0),
+  );
 
 /** One connection string pointed at another database of the same server. */
 export const replacedDatabase = (connectionString: string, database: string): string => {
@@ -90,7 +77,7 @@ export const cloneDatabase = (admin: PgClient.PgClient, source: string, database
 export const createTemplateDatabase = (admin: PgClient.PgClient) =>
   Effect.gen(function* createTemplateDatabaseEffect() {
     yield* createRoles(admin);
-    yield* run(admin, yield* scenarioMigrations);
+    yield* run(admin, yield* readFixtureMigrationStatements(coreMigrationDirectory));
     yield* run(admin, [
       'grant usage on schema core to ontos_runtime',
       'grant select, insert, update, delete on all tables in schema core to ontos_runtime',
