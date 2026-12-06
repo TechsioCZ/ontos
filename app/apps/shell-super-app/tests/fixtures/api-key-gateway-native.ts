@@ -235,7 +235,7 @@ export const ShellNativeGatewayDiagnosticSchema = Schema.Struct({
 });
 export const ShellNativeGatewayDiagnosticsCommandSchema = Schema.TaggedStruct(gatewayDiagnosticsTag, {});
 export const ShellNativeGatewayDiagnosticsResponseSchema = Schema.TaggedStruct(gatewayDiagnosticsTag, {
-  outcomes: Schema.Array(ShellNativeGatewayDiagnosticSchema).check(Schema.isMaxLength(32)),
+  outcomes: Schema.Array(ShellNativeGatewayDiagnosticSchema).check(Schema.isMaxLength(2048)),
 });
 export const ShellNativeIssuerCauseTagSchema = Schema.Literals([
   'InstalledModuleCatalogUnavailableError',
