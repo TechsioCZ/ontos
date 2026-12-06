@@ -182,7 +182,7 @@ const answersAsCoreMediaStands = Effect.fnUntraced(function* answersAsCoreMediaS
   page,
   photo,
 }: MediaPageWorld) {
-  const { gatewayDiagnosticTotal, gatewayDiagnostics } = yield* ContentAcceptanceWorld;
+  const { gatewayDiagnostics, gatewayDiagnosticTotal } = yield* ContentAcceptanceWorld;
   const delegatedBefore = yield* gatewayDiagnosticTotal();
   const answer = yield* answeredMedia(page);
   expect(answer).toMatchObject({ contentId: page.contentId, revisionId: page.revisionId });
