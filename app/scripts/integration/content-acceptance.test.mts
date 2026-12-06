@@ -182,8 +182,8 @@ const answersAsCoreMediaStands = Effect.fnUntraced(function* answersAsCoreMediaS
   page,
   photo,
 }: MediaPageWorld) {
-  const { gatewayDiagnostics } = yield* ContentAcceptanceWorld;
-  const delegatedBefore = (yield* gatewayDiagnostics()).length;
+  const { gatewayDiagnosticTotal, gatewayDiagnostics } = yield* ContentAcceptanceWorld;
+  const delegatedBefore = yield* gatewayDiagnosticTotal();
   const answer = yield* answeredMedia(page);
   expect(answer).toMatchObject({ contentId: page.contentId, revisionId: page.revisionId });
   const onPage = { revisionId: page.revisionId, variantId: page.variantId };
@@ -200,7 +200,8 @@ const answersAsCoreMediaStands = Effect.fnUntraced(function* answersAsCoreMediaS
   ]);
   expect(memberNames(answer).filter((name) => /url|href|download|size|digest|filename/iu.test(name))).toEqual([]);
   // Content fetched its own delegated credential from the Shell for this very call.
-  expect((yield* gatewayDiagnostics()).slice(delegatedBefore)).toEqual([{ problem: 'success', status: 200 }]);
+  expect((yield* gatewayDiagnosticTotal()) - delegatedBefore).toBe(1);
+  expect((yield* gatewayDiagnostics()).slice(-1)).toEqual([{ problem: 'success', status: 200 }]);
   // Only Core Media's own state changes: the same publication now answers AVAILABLE.
   yield* manual.store;
   expect(yield* mediaStates(page)).toEqual(mediaStated('AVAILABLE', 'AVAILABLE', 'ABSENT'));
