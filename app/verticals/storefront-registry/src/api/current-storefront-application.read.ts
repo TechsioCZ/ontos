@@ -167,9 +167,15 @@ export const handleCurrentStorefrontApplication = Effect.fn('CurrentStorefrontAp
 export const currentStorefrontApplicationRead = defineRead(
   {
     accessActor: {
-      callers: ['assortment', 'commerce-market-catalog', 'commerce-customer-context', 'commerce-storefront-api'],
+      callers: [
+        'assortment',
+        'commerce-market-catalog',
+        'commerce-customer-context',
+        'commerce-storefront-api',
+        'content',
+      ],
       reason:
-        "Assortment, Market, customer and Storefront API edge modules check the Current storefront application for a verified requester's channel.",
+        "Assortment, Market, customer, Storefront API edge and Content modules check the Current storefront application for a verified requester's channel.",
       subject: 'identity',
       subjectWorkloads: ['commerce.storefront-client'],
     },

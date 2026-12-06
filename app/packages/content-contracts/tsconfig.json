@@ -1,0 +1,36 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "declaration": true,
+    "declarationMap": false,
+    "emitDeclarationOnly": true,
+    "incremental": true,
+    "noEmit": false,
+    "outDir": "../../node_modules/.cache/tsgo/declarations/packages__content-contracts",
+    "tsBuildInfoFile": "../../node_modules/.cache/tsgo/packages__content-contracts.tsbuildinfo",
+    "types": [
+      "node"
+    ]
+  },
+  "include": [
+    "src",
+    "tests",
+    "package.json",
+    "*.config.ts"
+  ],
+  "references": [
+    {
+      "path": "../catalog-selection-contracts"
+    },
+    {
+      "path": "../core-runtime"
+    },
+    {
+      "path": "../shared-contracts"
+    },
+    {
+      "path": "../storefront-registry-contracts"
+    }
+  ]
+}
