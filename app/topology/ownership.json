@@ -830,6 +830,42 @@
           ]
         }
       }
+    },
+    {
+      "id": "content-contracts",
+      "package": "@app/content-contracts",
+      "path": "packages/content-contracts",
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/verticals/content.md",
+        "adrRef": "docs/super-app-rfc-adr/verticals.md#content",
+        "blastRadius": {
+          "tier": "tier-1-shared-contract",
+          "references": [
+            "docs/super-app-rfc-adr/blast-radius.md#content"
+          ]
+        }
+      }
+    },
+    {
+      "id": "content",
+      "package": "@app/content",
+      "path": "verticals/content",
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/verticals/content.md",
+        "adrRef": "docs/super-app-rfc-adr/verticals.md#content",
+        "blastRadius": {
+          "tier": "tier-2-vertical",
+          "references": [
+            "docs/super-app-rfc-adr/blast-radius.md#content"
+          ]
+        }
+      }
     }
   ]
 }

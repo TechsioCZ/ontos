@@ -247,6 +247,7 @@ it.effect(
         'payment',
         'promotion',
         'communications',
+        'content',
       ]);
       // Controller metadata is asserted at its actual source inventory, rather than its former inline location.
       expect(
@@ -265,6 +266,7 @@ it.effect(
         'commerce_order',
         'communications',
         'contacts',
+        'content',
         'core',
         'inventory',
         'party',

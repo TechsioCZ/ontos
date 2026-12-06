@@ -1,0 +1,31 @@
+{
+  "deliveryUnit": {
+    "appId": "content",
+    "deployProfile": "cloudflare-ssr-mf-effect-v1",
+    "kind": "microvertical-delivery-unit",
+    "packageName": "@app/content",
+    "schemaVersion": 1,
+    "sourceRevision": "workspace",
+    "unitId": "app/content",
+    "version": "0.1.0",
+    "buildMarker": "34d793dbb9daac82",
+    "build": "34d793dbb9daac82"
+  },
+  "kind": "ultramodern-build-artifact",
+  "schemaVersion": 2,
+  "surfaces": {
+    "api": {
+      "appId": "content",
+      "deployProfile": "cloudflare-ssr-mf-effect-v1",
+      "kind": "microvertical-delivery-unit",
+      "packageName": "@app/content",
+      "schemaVersion": 1,
+      "sourceRevision": "workspace",
+      "unitId": "app/content",
+      "version": "0.1.0",
+      "buildMarker": "34d793dbb9daac82",
+      "build": "34d793dbb9daac82",
+      "surface": "api"
+    }
+  }
+}

@@ -110,6 +110,9 @@
       "path": "packages/communications-contracts"
     },
     {
+      "path": "packages/content-contracts"
+    },
+    {
       "path": "packages/privacy-contracts"
     },
     {
@@ -129,6 +132,9 @@
     },
     {
       "path": "verticals/commerce-storefront-api"
+    },
+    {
+      "path": "verticals/content"
     }
   ]
 }

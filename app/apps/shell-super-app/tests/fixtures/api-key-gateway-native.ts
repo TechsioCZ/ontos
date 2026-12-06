@@ -112,6 +112,7 @@ export const ShellNativeModuleAppIdSchema = Schema.Literals([
   'pricing',
   'price-group-catalog',
   'catalog',
+  'content',
   marketAppId,
 ]);
 export const ShellNativeAdditionalRelaySourceSchema = Schema.Struct({
