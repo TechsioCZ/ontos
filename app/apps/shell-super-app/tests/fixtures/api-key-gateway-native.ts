@@ -235,7 +235,9 @@ export const ShellNativeGatewayDiagnosticSchema = Schema.Struct({
 });
 export const ShellNativeGatewayDiagnosticsCommandSchema = Schema.TaggedStruct(gatewayDiagnosticsTag, {});
 export const ShellNativeGatewayDiagnosticsResponseSchema = Schema.TaggedStruct(gatewayDiagnosticsTag, {
-  outcomes: Schema.Array(ShellNativeGatewayDiagnosticSchema).check(Schema.isMaxLength(2048)),
+  outcomes: Schema.Array(ShellNativeGatewayDiagnosticSchema).check(Schema.isMaxLength(32)),
+  /** Every delegation outcome since the Shell started; the window above keeps only the last 32. */
+  total: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
 });
 export const ShellNativeIssuerCauseTagSchema = Schema.Literals([
   'InstalledModuleCatalogUnavailableError',
@@ -1015,6 +1017,19 @@ export const makeApiKeyGatewayNativeFixture = Effect.fn('ApiKeyGatewayNativeFixt
           ? response.outcomes
           : yield* unavailable();
       }),
+      /** How many delegation outcomes the Shell has recorded in all, which a full window cannot show. */
+      gatewayDiagnosticTotal: Effect.fn('ApiKeyGatewayNativeFixture.gatewayDiagnosticTotal')(
+        function* gatewayDiagnosticTotal() {
+          yield* ensureOpen;
+          if (options.productionGate !== true) {
+            return yield* unavailable();
+          }
+          const response = yield* exchange({ _tag: gatewayDiagnosticsTag });
+          return Schema.is(ShellNativeGatewayDiagnosticsResponseSchema)(response) && response.total !== undefined
+            ? response.total
+            : yield* unavailable();
+        },
+      ),
       issueAndBind: Effect.fn('ApiKeyGatewayNativeFixture.issueAndBind')(function* issueAndBind(
         principal: TrustedPrincipalContext,
       ) {

@@ -825,6 +825,7 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
     editor,
     editorRoles,
     engineRelay,
+    gatewayDiagnosticTotal: shell.gatewayDiagnosticTotal,
     gatewayDiagnostics: shell.gatewayDiagnostics,
     gatewayRelay,
     legalEntityId,
