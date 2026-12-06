@@ -14,6 +14,8 @@ import {
   variantLocalizedFactRevisions,
   variantLocalizedFacts,
 } from '../database/schema.ts';
+import { queriedCatalogRows, wholeRow } from './catalog-rows.ts';
+import type { CatalogRows } from './catalog-rows.ts';
 import { LocalizedFactsPersistenceUnavailable } from './localized-product-facts-persistence.ts';
 
 type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
@@ -167,6 +169,7 @@ const decode = (
 export const localizedFactsReadsForScope = (
   transaction: ScopedTransaction,
   scope: OperationalScope,
+  catalogRows: CatalogRows = queriedCatalogRows,
 ): LocalizedFactsReads => {
   const { tenantId } = scope;
   const owner = Effect.fn('LocalizedFactsReads.owner')(function* owner(
@@ -176,13 +179,15 @@ export const localizedFactsReadsForScope = (
     if (!validProduct(productRef, tenantId) || (variantRef !== undefined && !validVariant(variantRef, tenantId))) {
       return yield* unavailable();
     }
-    const rows =
+    const owners =
       variantRef === undefined
-        ? yield* transaction
-            .select({ id: products.productId })
-            .from(products)
-            .where(and(eq(products.tenantId, tenantId), eq(products.productId, productRef.resourceId)))
-            .limit(2)
+        ? yield* catalogRows
+            .read(
+              'products',
+              { productId: productRef.resourceId, tenantId },
+              (condition) => transaction.select({ id: products.productId }).from(products).where(condition).limit(2),
+              (row) => ({ id: row.productId }),
+            )
             .pipe(Effect.mapError(unavailable))
         : yield* transaction
             .select({ id: productVariants.variantId })
@@ -196,10 +201,10 @@ export const localizedFactsReadsForScope = (
             )
             .limit(2)
             .pipe(Effect.mapError(unavailable));
-    if (rows.length > 1) {
+    if (owners.length > 1) {
       return yield* unavailable();
     }
-    return rows.length === 1;
+    return owners.length === 1;
   });
   const productRevision: LocalizedFactsReads['productRevision'] = Effect.fn('LocalizedFactsReads.productRevision')(
     function* productRevision(ref, locale, revision) {
@@ -209,28 +214,23 @@ export const localizedFactsReadsForScope = (
       if (!(yield* owner(ref))) {
         return Option.none();
       }
-      const rows = yield* transaction
-        .select()
-        .from(productLocalizedFactRevisions)
-        .where(
-          and(
-            eq(productLocalizedFactRevisions.tenantId, tenantId),
-            eq(productLocalizedFactRevisions.productId, ref.resourceId),
-            eq(productLocalizedFactRevisions.locale, locale),
-            eq(productLocalizedFactRevisions.revision, revision),
-          ),
+      const revisions = yield* catalogRows
+        .read(
+          'productLocalizedFactRevisions',
+          { locale, productId: ref.resourceId, revision, tenantId },
+          (condition) => transaction.select().from(productLocalizedFactRevisions).where(condition).limit(2),
+          wholeRow,
         )
-        .limit(2)
         .pipe(Effect.mapError(unavailable));
-      if (rows.length > 1) {
+      if (revisions.length > 1) {
         return yield* unavailable();
       }
-      return rows[0] === undefined
+      return revisions[0] === undefined
         ? Option.none()
         : Option.some(
             yield* Effect.try({
               catch: unavailable,
-              try: () => decode(rows[0], tenantId, ref.resourceId, null, locale),
+              try: () => decode(revisions[0], tenantId, ref.resourceId, null, locale),
             }),
           );
     },
@@ -322,29 +322,25 @@ export const localizedFactsReadsForScope = (
       if (!(yield* owner(ref))) {
         return { kind: 'MISSING_TRANSLATION', locale, revision: 0 };
       }
-      const rows = yield* transaction
-        .select()
-        .from(productLocalizedFacts)
-        .where(
-          and(
-            eq(productLocalizedFacts.tenantId, tenantId),
-            eq(productLocalizedFacts.productId, ref.resourceId),
-            eq(productLocalizedFacts.locale, locale),
-          ),
+      const facts = yield* catalogRows
+        .read(
+          'productLocalizedFacts',
+          { locale, productId: ref.resourceId, tenantId },
+          (condition) => transaction.select().from(productLocalizedFacts).where(condition).limit(2),
+          wholeRow,
         )
-        .limit(2)
         .pipe(Effect.mapError(unavailable));
-      if (rows.length > 1) {
+      if (facts.length > 1) {
         return yield* unavailable();
       }
       const current = yield* Effect.try({
         catch: unavailable,
-        try: () => decode(rows[0], tenantId, ref.resourceId, null, locale),
+        try: () => decode(facts[0], tenantId, ref.resourceId, null, locale),
       });
-      if (rows[0] === undefined) {
+      if (facts[0] === undefined) {
         return current;
       }
-      const historical = yield* productRevision(ref, locale, rows[0].currentRevision);
+      const historical = yield* productRevision(ref, locale, facts[0].currentRevision);
       if (
         Option.isNone(historical) ||
         historical.value.kind !== current.kind ||

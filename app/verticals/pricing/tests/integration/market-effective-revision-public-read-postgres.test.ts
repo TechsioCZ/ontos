@@ -38,10 +38,14 @@ const epoch = DateTime.toEpochMillis;
 const at = (millis: number) => DateTime.makeUnsafe(millis);
 const text = (millis: number) => DateTime.formatIso(at(millis));
 
+const UTC_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u;
+
 /** The exact customer-safe wire shape of a resolved price: nothing beyond the published pre-Tax values. */
 const money = (amount: number) => ({ amount: String(amount), currencyCode: 'CZK' });
 const customerResolved = (occurrenceId: string, amount: number) => ({
   candidate: { occurrenceIds: [occurrenceId] },
+  // The instant Pricing decided on: the final evidence validation, always an exact UTC millisecond instant.
+  evaluatedAt: expect.stringMatching(UTC_INSTANT),
   outcome: 'PRICE_RESOLVED',
   projectionVersion: CUSTOMER_PROJECTION,
   result: {

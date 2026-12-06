@@ -435,7 +435,13 @@ const actualObservationLayer = Effect.gen(function* readActualObservationLayer()
   const source = yield* Effect.tryPromise(() => readFile(new URL('../../api/index.ts', import.meta.url), 'utf-8'));
   const start = source.indexOf('const runtimeObservabilityLive =');
   const end = source.indexOf('const tenantModuleStateServiceLive', start);
-  const moduleSource = `import { Layer, Logger, References, Tracer } from ${JSON.stringify(pathToFileURL(createRequire(new URL('../../package.json', import.meta.url)).resolve('effect')).href)};\n${source.slice(start, end)}\nexport default runtimeObservabilityLive;`;
+  const ownerRequire = createRequire(new URL('../../package.json', import.meta.url));
+  const moduleUrl = (specifier: string) => JSON.stringify(pathToFileURL(ownerRequire.resolve(specifier)).href);
+  const imports = [
+    `import { Layer, Logger, References, Tracer } from ${moduleUrl('effect')};`,
+    `import { redactingRuntimeLoggers } from ${moduleUrl('@app/core-runtime/observability/runtime-loggers')};`,
+  ];
+  const moduleSource = `${imports.join('\n')}\n${source.slice(start, end)}\nexport default runtimeObservabilityLive;`;
   const loaded: { readonly default: Layer.Layer<Tracer.Tracer> } = yield* Effect.promise(
     async () => await import(`data:text/javascript,${encodeURIComponent(moduleSource)}`),
   );

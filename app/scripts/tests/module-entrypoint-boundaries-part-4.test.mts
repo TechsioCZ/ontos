@@ -401,7 +401,7 @@ for (const [binding, disconnected] of [
   );
 }
 
-it.effect('accepts exactly the three issuer classifications regardless of declaration order', () =>
+it.effect('accepts exactly the four issuer classifications regardless of declaration order', () =>
   validateGatewayIssuerEntrypoints(EffectArray.reverse(gatewayContextAuthorizationEntrypoints)),
 );
 

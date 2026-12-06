@@ -30,6 +30,7 @@ import {
   privacyDispatchAuthorityPolicy,
   privacyDispatchOperationContract,
 } from '@app/shared-contracts';
+import type { STOREFRONT_ACCESS_TOKEN_USE, SupportedGatewayContextClaims } from '@app/shared-contracts';
 import {
   Clock,
   Config,
@@ -314,6 +315,7 @@ interface VerifiedGatewayPrincipal {
   readonly actor?: VerifiedGatewayActor | undefined;
   /** The verified token itself; it becomes the scope assertion only after redemption succeeds. */
   readonly assertion: Redacted.Redacted;
+  readonly assertionVersion: SupportedGatewayContextClaims['ver'];
   readonly compositionRevision: string;
   readonly expiresAtEpochSeconds: number;
   readonly issuer: string;
@@ -322,7 +324,23 @@ interface VerifiedGatewayPrincipal {
   readonly principal: TrustedPrincipalContext;
   readonly privacyDispatch?: RegisteredGatewayPrivacyDispatch | undefined;
   readonly routeScope?: RegisteredGatewayRouteScope | undefined;
+  /** Set only for a storefront access token, which is never an ordinary assertion. */
+  readonly tokenUse?: typeof STOREFRONT_ACCESS_TOKEN_USE | undefined;
   readonly workload?: RegisteredGatewayWorkload | undefined;
+}
+
+/**
+ * What a signed, unredeemed assertion states. Nothing here is trusted provenance: Core accepts the
+ * principal only from `verifyAndRedeem`.
+ */
+export interface GatewayAssertionClaimsVerification {
+  readonly actor: VerifiedGatewayActor | undefined;
+  readonly assertionVersion: SupportedGatewayContextClaims['ver'];
+  /** The signed and currently admitted release; a delegated exchange of this assertion must name it. */
+  readonly compositionRevision: string;
+  readonly principal: TrustedPrincipalContext;
+  readonly tokenUse: typeof STOREFRONT_ACCESS_TOKEN_USE | undefined;
+  readonly workload: RegisteredGatewayWorkload | undefined;
 }
 
 const ReceivingGatewayDeploymentSchema = Schema.Struct({
@@ -564,6 +582,7 @@ const verifyAuthenticatedToken = Effect.fn('GatewayPrincipalVerifier.verifyAuthe
     let routeScope: RegisteredGatewayRouteScope | undefined;
     let organizationGovernanceRead: RegisteredGatewayOrganizationGovernanceRead | undefined;
     let privacyDispatch: RegisteredGatewayPrivacyDispatch | undefined;
+    let tokenUse: typeof STOREFRONT_ACCESS_TOKEN_USE | undefined;
     let principalFromClaims: TrustedPrincipalContext;
     if (claims.ver === GATEWAY_ASSERTION_VERSION) {
       // Mapping occurs only after jwtVerify and claim decoding.  The mapping
@@ -593,7 +612,7 @@ const verifyAuthenticatedToken = Effect.fn('GatewayPrincipalVerifier.verifyAuthe
         return yield* Effect.fail(invalidError());
       }
       principalFromClaims = claims.principal;
-      ({ routeScope } = claims);
+      ({ routeScope, tokenUse } = claims);
     } else if (claims.ver === WORKLOAD_GATEWAY_ASSERTION_VERSION) {
       const sourceDeployment = approvedDeploymentOf(claims.workload.sourceAppId);
       if (!signedSourceBuildIsApproved(sourceDeployment, claims.workload.sourceBuildMarker)) {
@@ -664,6 +683,7 @@ const verifyAuthenticatedToken = Effect.fn('GatewayPrincipalVerifier.verifyAuthe
     return {
       actor,
       assertion: Redacted.make(token),
+      assertionVersion: claims.ver,
       compositionRevision: claims.compositionRevision,
       expiresAtEpochSeconds: claims.exp,
       issuer: claims.iss,
@@ -672,10 +692,26 @@ const verifyAuthenticatedToken = Effect.fn('GatewayPrincipalVerifier.verifyAuthe
       principal: principalFromClaims,
       privacyDispatch,
       routeScope,
+      tokenUse,
       workload,
     };
   },
 );
+
+/**
+ * A storefront access token identifies a channel client for repeated use at the Commerce Storefront API edge, which
+ * reads it through `verifyAssertionClaims`. It is never an ordinary, redeemable assertion.
+ */
+const refuseStorefrontAccessToken = (
+  verified: VerifiedGatewayPrincipal,
+): Effect.Effect<VerifiedGatewayPrincipal, ActionPrincipalError> =>
+  verified.tokenUse === undefined
+    ? Effect.succeed(verified)
+    : Effect.fail(
+        ActionPrincipalScopeErrorSchema.make({
+          reason: 'A storefront access token is not an assertion for this operation',
+        }),
+      );
 
 export const bindGatewayPrincipalVerifier = <const Audience extends string>(
   expectedAudience: Audience,
@@ -737,7 +773,46 @@ export const bindGatewayPrincipalVerifier = <const Audience extends string>(
     ActionPrincipalError,
     GatewayPrincipalVerifierConfiguration | ActiveApplicationCompositionService
   > {
-    return verifyPrincipal(authorization, options).pipe(Effect.map(({ principal }) => principal));
+    return verifyPrincipal(authorization, options).pipe(
+      Effect.flatMap(refuseStorefrontAccessToken),
+      Effect.map(({ principal }) => principal),
+    );
+  }
+
+  /**
+   * The checks of `verify`, also stating the assertion version and its actor, workload and token-use claims, so a
+   * consumer can require one exact assertion shape. It never redeems the assertion.
+   */
+  function verifyAssertionClaims(
+    authorization: Redacted.Redacted<string | undefined>,
+    options: GatewayPrincipalVerificationEnvironmentOptions,
+  ): Effect.Effect<GatewayAssertionClaimsVerification, ActionPrincipalError, ActiveApplicationCompositionService>;
+  function verifyAssertionClaims(
+    authorization: Redacted.Redacted<string | undefined>,
+    options?: GatewayPrincipalVerificationOptions,
+  ): Effect.Effect<
+    GatewayAssertionClaimsVerification,
+    ActionPrincipalError,
+    GatewayPrincipalVerifierConfiguration | ActiveApplicationCompositionService
+  >;
+  function verifyAssertionClaims(
+    authorization: Redacted.Redacted<string | undefined>,
+    options: GatewayPrincipalVerificationOptions = {},
+  ): Effect.Effect<
+    GatewayAssertionClaimsVerification,
+    ActionPrincipalError,
+    GatewayPrincipalVerifierConfiguration | ActiveApplicationCompositionService
+  > {
+    return verifyPrincipal(authorization, options).pipe(
+      Effect.map(({ actor, assertionVersion, compositionRevision, principal, tokenUse, workload }) => ({
+        actor,
+        assertionVersion,
+        compositionRevision,
+        principal,
+        tokenUse,
+        workload,
+      })),
+    );
   }
 
   function verifyAndRedeem(
@@ -761,6 +836,7 @@ export const bindGatewayPrincipalVerifier = <const Audience extends string>(
     GatewayPrincipalVerifierConfiguration | ActiveApplicationCompositionService
   > {
     return verifyPrincipal(authorization, options).pipe(
+      Effect.flatMap(refuseStorefrontAccessToken),
       Effect.tap(({ expiresAtEpochSeconds, issuer, jti }) =>
         options.redemption
           .consume({
@@ -805,5 +881,6 @@ export const bindGatewayPrincipalVerifier = <const Audience extends string>(
     expectedAudience,
     verify,
     verifyAndRedeem,
+    verifyAssertionClaims,
   } as const;
 };

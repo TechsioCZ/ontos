@@ -236,7 +236,7 @@ const toLifecycle = (value: string): ProductLifecycle => {
   return 'DRAFT';
 };
 
-const toVariant = (row: typeof productVariants.$inferSelect): ProductVariant => ({
+export const toVariant = (row: typeof productVariants.$inferSelect): ProductVariant => ({
   lifecycle:
     row.lifecycleState === 'ACTIVE' || row.lifecycleState === 'RETIRED' ? row.lifecycleState : 'WORK_IN_PROGRESS',
   productRef: productRef(row.tenantId, row.productId),
@@ -298,7 +298,7 @@ const readProductSelectionEvidence = Effect.fn('CatalogPersistence.readProductSe
   },
 );
 
-const getProductRow = (transaction: ScopedTransaction, tenantId: string, productId: string) =>
+export const getProductRow = (transaction: ScopedTransaction, tenantId: string, productId: string) =>
   transaction
     .select()
     .from(products)
@@ -306,7 +306,7 @@ const getProductRow = (transaction: ScopedTransaction, tenantId: string, product
     .limit(1)
     .pipe(Effect.mapError(unavailable));
 
-const getVariants = (transaction: ScopedTransaction, tenantId: string, productId: string) =>
+export const getVariants = (transaction: ScopedTransaction, tenantId: string, productId: string) =>
   transaction
     .select()
     .from(productVariants)
@@ -314,7 +314,7 @@ const getVariants = (transaction: ScopedTransaction, tenantId: string, productId
     .orderBy(asc(productVariants.createdAt))
     .pipe(Effect.mapError(unavailable));
 
-const getLocalizedNames = (transaction: ScopedTransaction, tenantId: string, productId: string) =>
+export const getLocalizedNames = (transaction: ScopedTransaction, tenantId: string, productId: string) =>
   transaction
     .select({ name: productLocalizedFacts.name, state: productLocalizedFacts.state })
     .from(productLocalizedFacts)

@@ -1,0 +1,20 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "declaration": true,
+    "declarationMap": false,
+    "emitDeclarationOnly": true,
+    "incremental": true,
+    "noEmit": false,
+    "outDir": "../../node_modules/.cache/tsgo/declarations/packages__availability-contracts",
+    "tsBuildInfoFile": "../../node_modules/.cache/tsgo/packages__availability-contracts.tsbuildinfo",
+    "types": ["node"]
+  },
+  "include": ["src", "tests", "*.config.ts"],
+  "references": [
+    { "path": "../catalog-selection-contracts" },
+    { "path": "../core-runtime" },
+    { "path": "../shared-contracts" }
+  ]
+}

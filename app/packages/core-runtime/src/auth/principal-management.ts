@@ -367,25 +367,13 @@ export interface BindApiKeyInput {
   readonly managed: boolean;
   readonly principalId: string;
   readonly providerSubjectId: string;
+  /**
+   * The binding this one rotates out. It is closed by the same write set that installs the replacement, so the
+   * replaced secret never outlives the moment the new one exists in Core.
+   */
+  readonly replaces?: { readonly authBindingId: string; readonly reason: string };
   readonly tenantId: string;
 }
-
-const bindApiKeyFor = (persistence: PrincipalManagementPersistence) =>
-  Effect.fn('PrincipalManagement.bindApiKey')(function* bindKey(input: BindApiKeyInput) {
-    const target = yield* persistence.loadPrincipal(input.tenantId, input.principalId);
-    const allowedKinds: readonly PrincipalKind[] = input.managed ? ['service', 'integration'] : ['human'];
-    if (Option.isNone(target) || target.value.status !== 'active' || !allowedKinds.includes(target.value.kind)) {
-      return yield* invalid('The API key target is not eligible');
-    }
-    const created = yield* persistence.insertApiKeyBinding(input);
-    if (Option.isNone(created)) {
-      return yield* conflict('The API key is already bound');
-    }
-    return {
-      authBindingId: created.value.authBindingId,
-      status: 'active' as const,
-    };
-  });
 
 export interface SetApiKeyBindingStatusInput {
   readonly authBindingId: string;
@@ -473,6 +461,39 @@ const setApiKeyBindingStatusFor = (persistence: PrincipalManagementPersistence) 
     return {
       previousStatus: input.expectedStatus,
       status: updated.value.status,
+    };
+  });
+
+const bindApiKeyFor = (persistence: PrincipalManagementPersistence) =>
+  Effect.fn('PrincipalManagement.bindApiKey')(function* bindKey(input: BindApiKeyInput) {
+    const target = yield* persistence.loadPrincipal(input.tenantId, input.principalId);
+    const allowedKinds: readonly PrincipalKind[] = input.managed ? ['service', 'integration'] : ['human'];
+    if (Option.isNone(target) || target.value.status !== 'active' || !allowedKinds.includes(target.value.kind)) {
+      return yield* invalid('The API key target is not eligible');
+    }
+    const created = yield* persistence.insertApiKeyBinding(input);
+    if (Option.isNone(created)) {
+      return yield* conflict('The API key is already bound');
+    }
+    if (input.replaces !== undefined) {
+      const revocation: SetApiKeyBindingStatusInput = {
+        authBindingId: input.replaces.authBindingId,
+        expectedStatus: 'active',
+        managed: input.managed,
+        newStatus: 'revoked',
+        principalId: input.principalId,
+        reason: input.replaces.reason,
+        tenantId: input.tenantId,
+      };
+      yield* setApiKeyBindingStatusFor(persistence)(
+        input.createdByInvocationId === undefined
+          ? revocation
+          : { ...revocation, transitionRef: input.createdByInvocationId },
+      );
+    }
+    return {
+      authBindingId: created.value.authBindingId,
+      status: 'active' as const,
     };
   });
 

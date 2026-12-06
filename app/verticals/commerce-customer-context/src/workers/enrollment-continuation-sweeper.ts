@@ -1,6 +1,8 @@
 import { Clock, DateTime, Duration, Effect, Layer, Option, Ref, Schedule } from 'effect';
+import type { Cause } from 'effect';
 
 import type { DueEnrollmentAttempt, DueEnrollmentAttemptCursor } from '../enrollment/attempts/attempt-persistence.ts';
+import type { CommerceEnrollmentAttemptError } from '../enrollment/attempts/errors.ts';
 import { CommerceEnrollmentContinuation } from '../enrollment/continuation/enrollment-continuation.ts';
 import type {
   CommerceEnrollmentContinuationResult,
@@ -137,7 +139,7 @@ interface SweeperState {
 interface DurableListing {
   readonly attempts: readonly DueEnrollmentAttempt[];
   /** Why the journal could not be read, when it could not; `none` when it was read. */
-  readonly unreadable: Option.Option<string>;
+  readonly unreadable: Option.Option<Cause.Cause<CommerceEnrollmentAttemptError>>;
 }
 
 const registryKey = (attempt: ReadEnrollmentAttemptInput): string =>
@@ -200,10 +202,12 @@ const advanceEntry = (
   trackedAdvance(state, inner, entry).pipe(
     Effect.matchCauseEffect({
       onFailure: (cause) =>
-        Effect.annotateLogs(Effect.logWarning('The Commerce enrollment sweeper could not advance this Attempt'), {
-          portalEnrollmentAttemptId: entry.attempt.portalEnrollmentAttemptId,
-          reason: String(cause),
-        }).pipe(Effect.as(true)),
+        Effect.annotateLogs(
+          Effect.logWarning('The Commerce enrollment sweeper could not advance this Attempt', cause),
+          {
+            portalEnrollmentAttemptId: entry.attempt.portalEnrollmentAttemptId,
+          },
+        ).pipe(Effect.as(true)),
       onSuccess: () => Effect.succeed(true),
     }),
   );
@@ -225,9 +229,8 @@ const claimedAdvance = (
   inner.claimSweep({ ...entry.attempt, ...revision, claimTtlMillis, maxSweeps: SWEEP_BUDGET }).pipe(
     Effect.matchCauseEffect({
       onFailure: (cause) =>
-        Effect.annotateLogs(Effect.logWarning('The Commerce enrollment sweeper could not claim this sweep'), {
+        Effect.annotateLogs(Effect.logWarning('The Commerce enrollment sweeper could not claim this sweep', cause), {
           portalEnrollmentAttemptId: entry.attempt.portalEnrollmentAttemptId,
-          reason: String(cause),
         }).pipe(Effect.as(false)),
       onSuccess: Option.match({
         onNone: () => Effect.succeed(false),
@@ -275,7 +278,7 @@ const listDuePage = (
 ): Effect.Effect<DurableListing> =>
   inner.listDue({ after, limit: pageLimit, maxSweeps: SWEEP_BUDGET, staleAfterMillis }).pipe(
     Effect.matchCauseEffect({
-      onFailure: (cause) => Effect.succeed<DurableListing>({ attempts: [], unreadable: Option.some(String(cause)) }),
+      onFailure: (cause) => Effect.succeed<DurableListing>({ attempts: [], unreadable: Option.some(cause) }),
       onSuccess: (attempts) => Effect.succeed<DurableListing>({ attempts, unreadable: Option.none() }),
     }),
   );
@@ -397,8 +400,11 @@ const sweepOnce = Effect.fn('CommerceEnrollmentContinuationSweeper.sweep')(funct
   const durable = yield* durableDue({ inner: pass, pageLimit, staleAfterMillis });
   if (Option.isSome(durable.unreadable)) {
     yield* Effect.annotateLogs(
-      Effect.logWarning('The Commerce enrollment sweeper could not read the durable Attempt journal'),
-      { listed: durable.attempts.length, reason: durable.unreadable.value },
+      Effect.logWarning(
+        'The Commerce enrollment sweeper could not read the durable Attempt journal',
+        durable.unreadable.value,
+      ),
+      { listed: durable.attempts.length },
     );
   }
   const due = dueEntries(registry, durable.attempts, now, staleAfterMillis);

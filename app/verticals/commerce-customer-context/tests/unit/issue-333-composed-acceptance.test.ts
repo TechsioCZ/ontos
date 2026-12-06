@@ -236,7 +236,7 @@ it.effect('proves #333 Current Currency and Payment Term owner ports independent
     const currency = yield* currencyPort.resolveCurrent({
       context: {
         contextRevision: 'commerce.cart.context:czech-launch-v1',
-        purchasingContext: { ...purchasingContext, cartId: 'czech-launch-cart', tenantId: fixtureScope.tenantId },
+        purchasingContext: { ...purchasingContext, tenantId: fixtureScope.tenantId },
       },
       observedAt: effectiveAt,
       subject: {

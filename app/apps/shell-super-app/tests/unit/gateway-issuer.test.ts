@@ -8,6 +8,7 @@ import {
   GatewayActorClaimSchema,
   GatewayContextClaimsSchema,
   GatewayContextV2ClaimsSchema,
+  STOREFRONT_ACCESS_TOKEN_USE,
 } from '@app/shared-contracts';
 
 import { GatewayScopeGrantUnavailableError, makeActiveApplicationCompositionLayer } from '@app/core-runtime';
@@ -30,6 +31,7 @@ import {
   GatewayIssuerError,
   issueGatewayContextAssertion,
   issueRouteScopedGatewayContextAssertion,
+  issueStorefrontAccessTokenAssertion,
   issueSymmyGatewayContextAssertion,
   makeGatewayIssuerLayer,
   ShellCryptoLive,
@@ -1188,5 +1190,92 @@ it.effect('signs an exact route scope only through its private issuance wrapper'
     );
     expect(verified.payload['routeScope']).toEqual(routeScope);
     expect(verified.payload['ver']).toBe(EXTERNAL_GATEWAY_ASSERTION_VERSION);
+  }),
+);
+
+const storefrontPrincipal = {
+  authBindingId: principal.authBindingId,
+  authContextRef: 'better-auth-api-key:storefront-key',
+  authenticationNamespaceId: 'ontos.staff.better-auth.v1',
+  authMethod: 'api_key' as const,
+  legalEntityId: principal.legalEntityId,
+  principalId: principal.principalId,
+  tenantId: principal.tenantId,
+  trustedStorefrontId: 'storefront-a',
+};
+
+const storefrontIssuerLayer = (configuration: GatewayIssuerConfigValue) =>
+  makeGatewayIssuerLayer(
+    dependencies(configuration, {
+      loadAdmission: Effect.succeed({
+        audiences: new Map([['commerce-storefront-api', 'edge-build']]),
+        revision: compositionRevision,
+      }),
+    }),
+  ).pipe(Layer.provide(scopeGrantRegistrarLayer()));
+
+it.effect('refuses the storefront edge audience on every issuance path except the token endpoint', () =>
+  Effect.gen(function* refusesEdgeAudience() {
+    const { configuration } = yield* makeConfiguration();
+    const request = { audience: 'commerce-storefront-api', compositionRevision, principal: storefrontPrincipal };
+    const delegatedActor = yield* Schema.decodeUnknownEffect(GatewayActorClaimSchema)({
+      appId: 'commerce-storefront-api',
+      buildMarker: 'edge-build',
+      principalId: '40000000-0000-4000-8000-000000000009',
+    });
+    const attempts = [
+      issueGatewayContextAssertion(request),
+      issueGatewayContextAssertion({ ...request, principal }),
+      issueGatewayContextAssertion({
+        ...request,
+        actor: delegatedActor,
+        sourceValidity: { expiresAt: 1_700_000_150, issuedAt: 1_699_999_850 },
+      }),
+    ];
+    for (const attempt of attempts) {
+      const failure = yield* attempt.pipe(Effect.flip, Effect.provide(storefrontIssuerLayer(configuration)));
+      expect(failure.code).toBe('gateway_audience_invalid');
+    }
+  }),
+);
+
+it.effect('issues the storefront access token only for a complete API-key storefront identity', () =>
+  Effect.gen(function* issuesAccessToken() {
+    const { configuration } = yield* makeConfiguration();
+    const issued = yield* issueStorefrontAccessTokenAssertion({
+      compositionRevision,
+      principal: storefrontPrincipal,
+    }).pipe(Effect.provide(storefrontIssuerLayer(configuration)));
+    const claims = Schema.decodeUnknownSync(GatewayContextV2ClaimsSchema)(decodeJwt(issued.token));
+    expect(claims.aud).toBe('commerce-storefront-api');
+    expect(claims.tokenUse).toBe(STOREFRONT_ACCESS_TOKEN_USE);
+    expect(claims.principal).toEqual(storefrontPrincipal);
+    expect(claims.exp - claims.iat).toBe(300);
+    expect(claims.targetBuildMarker).toBe('edge-build');
+
+    const { legalEntityId: _company, trustedStorefrontId: _storefront, ...tenantOnly } = storefrontPrincipal;
+    for (const incomplete of [
+      tenantOnly,
+      { ...storefrontPrincipal, authMethod: 'session' as const },
+      { ...tenantOnly, legalEntityId: storefrontPrincipal.legalEntityId },
+    ]) {
+      const outcome = yield* issueStorefrontAccessTokenAssertion({ compositionRevision, principal: incomplete }).pipe(
+        Effect.exit,
+        Effect.provide(storefrontIssuerLayer(configuration)),
+      );
+      expect(Exit.isFailure(outcome)).toBe(true);
+    }
+
+    // An ordinary assertion never carries the claim.
+    const ordinary = yield* issueGatewayContextAssertion({
+      audience: 'property-registry',
+      compositionRevision,
+      principal: storefrontPrincipal,
+    }).pipe(
+      Effect.provide(
+        makeGatewayIssuerLayer(dependencies(configuration)).pipe(Layer.provide(scopeGrantRegistrarLayer())),
+      ),
+    );
+    expect(decodeJwt(ordinary.token)).not.toHaveProperty('tokenUse');
   }),
 );

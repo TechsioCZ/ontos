@@ -1,0 +1,484 @@
+import { appendFileSync } from 'node:fs';
+import { NodeCrypto, NodeServices } from '@effect/platform-node';
+import { Effect, Fiber, Layer } from 'effect';
+import { expect, it } from 'effect-rstest';
+
+import { assortmentPolicyOf, seedCatalogProducts } from '../support/commerce-storefront-products.ts';
+import { templateDatabaseLayer, withAccessAdminCase } from '../support/access-admin-real-gate-fixture.ts';
+import { edge, makeWorld, productRequests, send, signIn, uuid } from '../support/commerce-storefront-world.ts';
+import type { World } from '../support/commerce-storefront-world.ts';
+
+import { makeCommerceExternalIdentityDeployment } from '../../api/auth/commerce-external-identity-deployment.ts';
+import { makeAuthDatabase } from '../../api/auth/db/client.ts';
+import { makeGatewayIssuerLayer } from '../../api/auth/gateway-issuer.ts';
+import { makeShellAuthenticationApiRuntime } from '../../api/index.ts';
+import { makeInstalledModuleCatalogLoader } from '../../api/modules/installed-module-catalog.ts';
+import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
+import { makeAuthenticationServiceDouble } from '../support/impersonation-service-doubles.ts';
+import { shellAuthenticationApiContract } from '../../shared/browser-api.ts';
+
+/*
+ * RD-10 measurement harness (lane L11b, 2026-12-02). Drives the composed Storefront API (the real edge, owners and the
+ * production Shell token endpoint, one private case database) at increasing concurrency and writes one JSON line per
+ * measured cell to $LIMITS_OUT. Laptop measurements of relative cost: not production capacity, not an SLA.
+ *
+ * Cells: anonymous Product list (typical and scan-heavy catalogue), Product detail, one write route (an address add
+ * with an Idempotency-Key), the token endpoint, plus the cheap `context.read` as an anchor; per cell the client-side
+ * latency, the owner calls the Shell relayed (fan-out and per-owner latency), PostgreSQL lock waiters sampled every
+ * 25 ms, and a concurrent staff-side write on a Catalog Variant (latency, and the Product reads that gave way).
+ */
+
+const outFile = process.env['LIMITS_OUT'] ?? '/dev/null';
+const record = (cell: Record<string, unknown>) => {
+  appendFileSync(outFile, `${JSON.stringify(cell)}\n`);
+};
+
+const now = Effect.sync(() => performance.now());
+const percentile = (sorted: readonly number[], p: number) =>
+  sorted.length === 0 ? null : (sorted[Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1)] ?? null);
+const summarize = (values: readonly number[]) => {
+  const sorted = values.toSorted((a, b) => a - b);
+  const round = (value: number | null) => (value === null ? null : Math.round(value * 10) / 10);
+  return {
+    max: round(sorted.at(-1) ?? null),
+    mean: round(sorted.length === 0 ? null : sorted.reduce((a, b) => a + b, 0) / sorted.length),
+    n: sorted.length,
+    p50: round(percentile(sorted, 50)),
+    p95: round(percentile(sorted, 95)),
+    p99: round(percentile(sorted, 99)),
+  };
+};
+
+interface OwnerCall {
+  readonly millis: number;
+  readonly owner: string;
+}
+const ownerOf = (pathname: string) => {
+  const match = /\/module-api\/([^/]+)/u.exec(pathname);
+  if (match !== null) {
+    return match[1] ?? 'module-api';
+  }
+  return `shell:${pathname.split('/').slice(-2).join('/')}`;
+};
+
+interface Sampler {
+  maxActive: number;
+  maxConnections: number;
+  maxLockWaiters: number;
+  samples: number;
+  samplesWithLockWait: number;
+}
+
+const sampleLocks = (world: World, sampler: Sampler) =>
+  Effect.forever(
+    world.accessCase.admin
+      .unsafe<{ readonly active: number; readonly lock_waiters: number; readonly total: number }>(
+        `select count(*) filter (where wait_event_type = 'Lock')::int as lock_waiters,
+                count(*) filter (where state = 'active')::int as active, count(*)::int as total
+         from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()`,
+      )
+      .pipe(
+        Effect.tap(([row]) =>
+          Effect.sync(() => {
+            sampler.samples += 1;
+            sampler.maxActive = Math.max(sampler.maxActive, row?.active ?? 0);
+            sampler.maxConnections = Math.max(sampler.maxConnections, row?.total ?? 0);
+            sampler.maxLockWaiters = Math.max(sampler.maxLockWaiters, row?.lock_waiters ?? 0);
+            sampler.samplesWithLockWait += (row?.lock_waiters ?? 0) > 0 ? 1 : 0;
+          }),
+        ),
+        Effect.andThen(Effect.sleep('25 millis')),
+        Effect.orDie,
+      ),
+  );
+
+interface StaffWrite {
+  /** How long the writer keeps the Variant row it updated before it commits. */
+  readonly holdMillis: number;
+  readonly variantId: string;
+}
+
+/** A staff-side Catalog write: a transaction that updates one Variant row, holds it, and commits. */
+const staffWrites = (world: World, write: StaffWrite, latencies: number[]) =>
+  Effect.forever(
+    Effect.gen(function* oneWrite() {
+      const started = yield* now;
+      yield* world.accessCase.admin
+        .withTransaction(
+          world.accessCase.admin
+            .unsafe(`update catalog.product_variants set updated_at = now() where variant_id = '${write.variantId}'`)
+            .pipe(Effect.andThen(Effect.sleep(`${write.holdMillis} millis`))),
+        )
+        .pipe(Effect.orDie);
+      latencies.push((yield* now) - started - write.holdMillis);
+      yield* Effect.sleep('40 millis');
+    }),
+  );
+
+/** A fresh storefront token and customer session per cell: a token lives only a few minutes. */
+interface Auth {
+  readonly bearer: string;
+  readonly cookie: string;
+}
+
+interface Cell {
+  /** Whether the cell signs a customer in (the portal rate-limits sign-ins, so only the cells that need one do). */
+  readonly customer?: boolean;
+  readonly concurrency: number;
+  readonly label: string;
+  readonly request: (index: number, auth: Auth) => Effect.Effect<{ readonly status: number; readonly text: string }>;
+  readonly staff?: StaffWrite;
+  readonly total: number;
+}
+
+let signedInCookie: string | undefined;
+const customerCookie = Effect.fn(function* customerCookie(world: World) {
+  signedInCookie ??= yield* signIn(world);
+  return signedInCookie;
+});
+
+/** A closed loop: `concurrency` workers issue `total` requests, each only after its previous answer. */
+const measureCell = Effect.fn(function* measureCell(world: World, calls: OwnerCall[], cell: Cell) {
+  calls.length = 0;
+  const auth: Auth = {
+    bearer: yield* world.accessToken(world.storefront),
+    cookie: cell.customer === true ? yield* customerCookie(world) : '',
+  };
+  const sampler: Sampler = { maxActive: 0, maxConnections: 0, maxLockWaiters: 0, samples: 0, samplesWithLockWait: 0 };
+  const staffLatencies: number[] = [];
+  const sampling = yield* Effect.forkChild(sampleLocks(world, sampler));
+  const staff =
+    cell.staff === undefined ? undefined : yield* Effect.forkChild(staffWrites(world, cell.staff, staffLatencies));
+  const started = yield* now;
+  const latencies: number[] = [];
+  const statuses = new Map<string, number>();
+  yield* Effect.forEach(
+    Array.from({ length: cell.total }, (_, index) => index),
+    (index) =>
+      Effect.gen(function* one() {
+        const begun = yield* now;
+        const answer = yield* cell.request(index, auth);
+        latencies.push((yield* now) - begun);
+        const code =
+          answer.status === 200
+            ? '200'
+            : `${answer.status} ${/"code":"([A-Z_]+)"/u.exec(answer.text)?.[1] ?? ''}`.trim();
+        statuses.set(code, (statuses.get(code) ?? 0) + 1);
+      }),
+    { concurrency: cell.concurrency },
+  );
+  const elapsed = (yield* now) - started;
+  yield* Fiber.interrupt(sampling);
+  if (staff !== undefined) {
+    yield* Fiber.interrupt(staff);
+  }
+  const perOwner: Record<string, ReturnType<typeof summarize>> = {};
+  for (const owner of new Set(calls.map((call) => call.owner))) {
+    perOwner[owner] = summarize(calls.filter((call) => call.owner === owner).map((call) => call.millis));
+  }
+  const result = {
+    cell: cell.label,
+    concurrency: cell.concurrency,
+    elapsedMillis: Math.round(elapsed),
+    latency: summarize(latencies),
+    locks: sampler,
+    ownerCallsPerRequest: Math.round((calls.length / cell.total) * 10) / 10,
+    perOwner,
+    staffWriteLatency: staff === undefined ? undefined : summarize(staffLatencies),
+    staffHoldMillis: cell.staff?.holdMillis,
+    statuses: Object.fromEntries(statuses),
+    throughputPerSecond: Math.round((cell.total / elapsed) * 10000) / 10,
+    total: cell.total,
+  };
+  record(result);
+  return result;
+});
+
+const want = (group: string) =>
+  (process.env['LIMITS_GROUPS'] ?? 'all').split(',').some((g) => g === 'all' || g === group);
+const TOKEN_LEVELS = [1, 4, 16, 64];
+const LEVELS = [1, 2, 4, 8, 16, 32, 64];
+
+const world = (accessCase: Parameters<typeof makeWorld>[0], options: Parameters<typeof makeWorld>[2]) =>
+  makeWorld(
+    accessCase,
+    {
+      makeAuthDatabase,
+      makeAuthenticationServiceDouble,
+      makeCommerceExternalIdentityDeployment,
+      makeCompositionSnapshot,
+      makeGatewayIssuerLayer,
+      makeInstalledModuleCatalogLoader,
+      makeShellAuthenticationApiRuntime,
+    },
+    options,
+  );
+
+/** Every call the Shell relays, with how long the owner took. */
+const traced =
+  (calls: OwnerCall[]): Parameters<World['intercept']>[0] =>
+  (request, forward) =>
+    Effect.gen(function* timeCall() {
+      const started = yield* now;
+      const answer = yield* forward;
+      calls.push({ millis: (yield* now) - started, owner: ownerOf(request.pathname) });
+      return answer;
+    });
+
+const tokenRequest = (w: World, index: number, source: string) =>
+  send(`${w.shellOrigin}${shellAuthenticationApiContract.apiPrefix}/auth/oauth2/token`, {
+    body: 'grant_type=client_credentials',
+    headers: {
+      authorization: `Basic ${Buffer.from(`${w.storefront.principalId}:${w.storefront.secret}`).toString('base64')}`,
+      'content-type': 'application/x-www-form-urlencoded',
+      'x-forwarded-for': source === 'varied' ? `198.51.100.${(index % 250) + 1}` : '203.0.113.7',
+    },
+    method: 'POST',
+  });
+
+interface Shop {
+  readonly firstVariantId: string;
+  readonly hiddenVariantId: string;
+  readonly visibleVariantId: string;
+  readonly productIds: readonly string[];
+  readonly visibleDetailId: string;
+}
+
+/** `total` Catalog-ready Products; with `hidden` > 0 the first `hidden` of them (id order) are DENYed by Assortment. */
+const seedShop = Effect.fn(function* seedShop(w: World, input: { readonly hidden: number; readonly total: number }) {
+  const bind = yield* assortmentPolicyOf(w.accessCase, {
+    legalEntityId: w.companyA,
+    marketId: w.marketId,
+    storefrontApplicationId: w.applicationId,
+    tenantId: w.tenantA,
+  });
+  const seeded = yield* seedCatalogProducts(w.accessCase, { count: input.total, tenantId: w.tenantA });
+  yield* bind({ effect: 'ALLOW' });
+  for (const { productId } of seeded.slice(0, input.hidden)) {
+    yield* bind({ effect: 'DENY', selector: { productId } });
+  }
+  const visible = seeded.slice(input.hidden);
+  const [variant] = yield* w.accessCase.admin
+    .unsafe<{ readonly variant_id: string }>(
+      `select variant_id from catalog.product_variants where tenant_id = '${w.tenantA}' limit 1`,
+    )
+    .pipe(Effect.orDie);
+  const variantOf = (productId: string | undefined) =>
+    w.accessCase.admin
+      .unsafe<{ readonly variant_id: string }>(
+        `select variant_id from catalog.product_variants where product_id = '${productId ?? ''}' limit 1`,
+      )
+      .pipe(
+        Effect.map(([row]) => row?.variant_id ?? ''),
+        Effect.orDie,
+      );
+  return {
+    hiddenVariantId: yield* variantOf(seeded[0]?.productId),
+    visibleVariantId: yield* variantOf(visible[0]?.productId),
+    firstVariantId: variant?.variant_id ?? '',
+    productIds: seeded.map(({ productId }) => productId),
+    visibleDetailId: visible[0]?.productId ?? '',
+  } satisfies Shop;
+});
+
+const postalAddress = { addressLine1: 'Dlouhá 1', city: 'Praha', countryCode: 'CZ', postalCode: '11000' };
+
+const productsOf = (w: World, auth: Auth) => productRequests(w, auth.bearer);
+
+it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '3000 seconds' })(
+  'RD-10 limits measurement',
+  (suite) => {
+    suite.effect(
+      'raw owner cost: limits raised so that nothing is refused',
+      () =>
+        withAccessAdminCase((accessCase) =>
+          Effect.scoped(
+            Effect.gen(function* rawCost() {
+              const w = yield* world(accessCase, {
+                routeDeadlineMillis: 120_000,
+                unitEnvironment: (unit, environment) =>
+                  unit === edge
+                    ? {
+                        ...environment,
+                        ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT: '1000',
+                        ONTOS_STOREFRONT_REQUEST_RATE_PER_CLIENT: '{"requests":1000000,"windowSeconds":1}',
+                      }
+                    : environment,
+              });
+              const calls: OwnerCall[] = [];
+              yield* w.intercept(traced(calls));
+              const profile = `retail-profiles/${w.customer.profileId}`;
+
+              // Typical shop: 40 Products, 30 hidden by Assortment, 10 visible. The first page needs a scan.
+              const shop = yield* seedShop(w, { hidden: 30, total: 40 });
+              const list = (index: number, auth: Auth) =>
+                productsOf(w, auth).list(index % 2 === 0 ? 'locale=en' : 'locale=en&limit=5');
+              const detail = (_index: number, auth: Auth) => productsOf(w, auth).detail(shop.visibleDetailId);
+              const probeAuth: Auth = { bearer: yield* w.accessToken(w.storefront), cookie: '' };
+              const probe = yield* list(0, probeAuth);
+              record({ bytes: probe.text.length, cell: 'probe-list', status: probe.status });
+              record({ cell: 'probe-detail', status: (yield* detail(0, probeAuth)).status });
+
+              if (want('list')) {
+                for (const concurrency of LEVELS) {
+                  yield* measureCell(w, calls, {
+                    concurrency,
+                    label: 'products.list/typical',
+                    request: list,
+                    total: Math.max(40, concurrency * 6),
+                  });
+                }
+              }
+              if (want('detail')) {
+                for (const concurrency of LEVELS) {
+                  yield* measureCell(w, calls, {
+                    concurrency,
+                    label: 'products.detail',
+                    request: detail,
+                    total: Math.max(40, concurrency * 6),
+                  });
+                }
+              }
+              if (want('context')) {
+                for (const concurrency of LEVELS) {
+                  yield* measureCell(w, calls, {
+                    concurrency,
+                    label: 'context.read',
+                    request: (_index, auth) => w.context(auth.bearer),
+                    total: Math.max(40, concurrency * 6),
+                  });
+                }
+              }
+              if (want('address')) {
+                for (const concurrency of LEVELS) {
+                  yield* measureCell(w, calls, {
+                    concurrency,
+                    customer: true,
+                    label: 'address.add (Idempotency-Key)',
+                    request: (index, auth) =>
+                      w.storefrontCall({
+                        bearer: auth.bearer,
+                        body: {
+                          label: `Adresa ${concurrency}-${index}`,
+                          postalAddress: {
+                            ...postalAddress,
+                            addressLine1: `Dlouhá ${concurrency}-${index}-${globalThis.crypto.randomUUID()}`,
+                          },
+                          purposes: ['BILLING', 'DELIVERY'],
+                        },
+                        cookie: auth.cookie,
+                        idempotencyKey: `limits-${concurrency}-${index}-${globalThis.crypto.randomUUID()}`,
+                        path: `${profile}/addresses`,
+                      }),
+                    total: Math.max(30, concurrency * 4),
+                  });
+                }
+              }
+              if (want('token')) {
+                for (const concurrency of TOKEN_LEVELS) {
+                  yield* measureCell(w, calls, {
+                    concurrency,
+                    label: 'token endpoint (varied source)',
+                    request: (index) => tokenRequest(w, index, 'varied'),
+                    total: Math.max(40, concurrency * 6),
+                  });
+                }
+              }
+              if (want('staff')) {
+                // Staff-side Variant writes against a running list: latency of the write, and the reads that gave way.
+                yield* measureCell(w, calls, {
+                  concurrency: 1,
+                  label: 'staff Variant write alone (no list)',
+                  request: () => Effect.succeed({ status: 200, text: '' }).pipe(Effect.delay('20 millis')),
+                  staff: { holdMillis: 0, variantId: shop.firstVariantId },
+                  total: 100,
+                });
+                for (const concurrency of [8, 32]) {
+                  for (const [kind, variantId] of [
+                    ['a Variant of a visible Product', shop.visibleVariantId],
+                    ['a Variant of a hidden Product', shop.hiddenVariantId],
+                  ] as const) {
+                    for (const holdMillis of [0, 150, 1000]) {
+                      yield* measureCell(w, calls, {
+                        concurrency,
+                        label: `products.list/typical + staff write on ${kind}, hold ${holdMillis} ms`,
+                        request: list,
+                        staff: { holdMillis, variantId },
+                        total: Math.max(60, concurrency * 4),
+                      });
+                    }
+                  }
+                }
+              }
+              if (want('heavy')) {
+                // Scan-heavy shop: 120 Products, 110 hidden, so the first page crosses ~110 hidden candidates.
+                const heavy = yield* seedShop(w, { hidden: 110, total: 120 });
+                record({ cell: 'heavy-shop-products', total: heavy.productIds.length });
+                const heavyList = (_index: number, auth: Auth) => productsOf(w, auth).list('locale=en');
+                for (const concurrency of [1, 2, 4, 8, 16, 32]) {
+                  yield* measureCell(w, calls, {
+                    concurrency,
+                    label: 'products.list/scan-heavy',
+                    request: heavyList,
+                    total: Math.max(20, concurrency * 4),
+                  });
+                }
+                for (const holdMillis of [0, 150, 1000]) {
+                  yield* measureCell(w, calls, {
+                    concurrency: 8,
+                    label: `products.list/scan-heavy + staff Variant write hold ${holdMillis} ms`,
+                    request: heavyList,
+                    staff: { holdMillis, variantId: heavy.visibleVariantId },
+                    total: 40,
+                  });
+                }
+              }
+              expect(uuid).toBeDefined();
+            }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
+          ),
+        ),
+      3_000_000,
+    );
+
+    suite.effect(
+      'shipped limits: in-flight 32 and 300 requests per 5 s per client, and the token window',
+      () =>
+        withAccessAdminCase((accessCase) =>
+          Effect.scoped(
+            Effect.gen(function* shippedLimits() {
+              const w = yield* world(accessCase, {});
+              const calls: OwnerCall[] = [];
+              const shop = yield* seedShop(w, { hidden: 30, total: 40 });
+              expect(shop.productIds.length).toBe(40);
+              const list = (_index: number, auth: Auth) => productsOf(w, auth).list('locale=en');
+              for (const concurrency of [16, 32, 33, 48, 64]) {
+                yield* measureCell(w, calls, {
+                  concurrency,
+                  label: 'shipped in-flight 32: products.list',
+                  request: list,
+                  total: concurrency * 3,
+                });
+              }
+              // The rate: 300 per 5 s refilled evenly, driven by the cheap read at a rate above it.
+              for (const concurrency of [8, 24]) {
+                yield* measureCell(w, calls, {
+                  concurrency,
+                  label: 'shipped rate 300/5 s: context.read',
+                  request: (_index, auth) => w.context(auth.bearer),
+                  total: 800,
+                });
+              }
+              // The token endpoint with one source: the world's token limits (1000 per source per 600 s).
+              yield* measureCell(w, calls, {
+                concurrency: 16,
+                label: 'token endpoint (one source, world limits 1000/600 s)',
+                request: (index) => tokenRequest(w, index, 'one'),
+                total: 1100,
+              });
+            }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
+          ),
+        ),
+      3_000_000,
+    );
+  },
+);

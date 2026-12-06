@@ -4,6 +4,7 @@ import { Match, Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 import { PricingCurrencyCodeSchema, PricingCurrencySubjectSchema } from './current-supported-currencies.ts';
+import { PricingInstantSchema } from '../domain/currency-support.ts';
 import {
   PricingDecisionSchema,
   PricingNonNegativeDecimalSchema,
@@ -93,6 +94,11 @@ const CurrentPricingDecisionResponseBase = {
 
 export const CurrentPricingDecisionPriceResolvedResponseSchema = Schema.Struct({
   ...CurrentPricingDecisionResponseBase,
+  /**
+   * The instant Pricing finished validating the evidence of this decision, stated by Pricing itself. Additive and
+   * optional: an answer from an owner that does not state it carries none, and no consumer may invent one.
+   */
+  evaluatedAt: Schema.optionalKey(PricingInstantSchema),
   outcome: Schema.Literal('PRICE_RESOLVED'),
   result: CurrentPricingDecisionResolvedResultSchema,
   retryable: Schema.Literal(false),
@@ -162,12 +168,13 @@ const projectedCandidate = (
 /** Total projection: adding an internal field requires an explicit schema-version change. */
 export const projectCurrentPricingDecisionResponse = (
   source: CurrentPricingDecisionProjectionSource,
+  decidedAt?: typeof PricingInstantSchema.Type,
 ): CurrentPricingDecisionResponse => {
   if ('pricingNetCommercialTotal' in source) {
-    return {
+    const resolved = {
       candidate: { occurrenceIds: source.lines.map(({ occurrenceId }) => occurrenceId) },
-      outcome: 'PRICE_RESOLVED',
-      projectionVersion: 'CURRENT_PRICING_DECISION_CUSTOMER_V1',
+      outcome: 'PRICE_RESOLVED' as const,
+      projectionVersion: 'CURRENT_PRICING_DECISION_CUSTOMER_V1' as const,
       result: {
         currencyCode: source.currencyCode,
         lines: source.lines.map(({ occurrenceId, publishedLineValue }) => ({
@@ -176,10 +183,11 @@ export const projectCurrentPricingDecisionResponse = (
         })),
         monetaryBoundary: source.monetaryBoundary,
         total: source.pricingNetCommercialTotal,
-        totalMethod: 'EXACT_SUM_OF_ROUNDED_LINES',
+        totalMethod: 'EXACT_SUM_OF_ROUNDED_LINES' as const,
       },
-      retryable: false,
+      retryable: false as const,
     };
+    return decidedAt === undefined ? resolved : { ...resolved, evaluatedAt: decidedAt };
   }
   const base = {
     candidate: projectedCandidate(source),

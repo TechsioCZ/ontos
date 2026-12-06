@@ -1,0 +1,297 @@
+# Commerce Storefront API for storefront backends
+
+What a storefront backend (D25) needs to call the edge. Mechanics and their limits are owned by
+[Commerce Storefront API](./COMMERCE_STOREFRONT_API.md); this page does not repeat them.
+
+## Contract
+
+| Part                                                                          | Source in `packages/commerce-storefront-api-contracts`                                                        |
+| ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| Routes: purpose, actor, Channel, permission, owner operations, fields, errors | [`src/route-inventory.ts`](../../packages/commerce-storefront-api-contracts/src/route-inventory.ts)           |
+| Request and response schemas                                                  | one HttpApi module per route group in `src/`                                                                  |
+| Error and notice codes, `messageKey`, cs-CZ text, status, recovery            | [`src/error-catalogue.ts`](../../packages/commerce-storefront-api-contracts/src/error-catalogue.ts)           |
+| Request, success and refusal examples of every route, and the token exchange  | [`examples/storefront-v1.json`](../../packages/commerce-storefront-api-contracts/examples/storefront-v1.json) |
+
+The route inventory is the authorization matrix: `actors`, `channels`, `permission`,
+`ownerOperations` and `responseFields` (the safe fields) of each route. Unit tests compare the
+inventory with the mounted routes and the examples with the schemas, the inventory and the catalogue.
+The examples are fictional and are not evidence that a route works in a deployment.
+
+## Calling
+
+1. Call from the storefront backend only. A browser never receives the client secret or an access
+   token.
+2. Get an access token from Shell ([token endpoint](./COMMERCE_STOREFRONT_API.md#token-endpoint)).
+   It names one Selling Legal Entity and lasts 300 s.
+3. Call `/commerce-storefront-api-api/storefront/v1/...` with `Authorization: Bearer <token>` and
+   `Ontos-Channel`. Customer routes also need `Ontos-Customer-Session`
+   ([session handoff](./COMMERCE_STOREFRONT_API.md#session-handoff)); public routes refuse it.
+4. A change also needs `Idempotency-Key`, a JSON body and `Content-Length`. Keep the key for the same
+   intent.
+5. `x-correlation-id` and `traceparent` are optional. Quote the answered `x-correlation-id` when
+   reporting a request.
+
+## Versions and compatibility
+
+The path carries the major version (`/storefront/v1`). The route inventory has `version` and the
+error catalogue `STOREFRONT_ERROR_CATALOGUE_VERSION`. A change to a published route changes its
+inventory entry in the same change. A change must not break the meaning a client already relies on;
+an incompatible change needs a new path version, decided on its own (#1413).
+
+The released request and response fields of every route are committed as a
+[baseline](../../packages/commerce-storefront-api-contracts/baseline/storefront-v1.json). The
+`contract-baseline` unit test of the edge fails when a field is removed, renamed, retyped, made required in a
+request or made optional in a response, and when a request enumeration loses a value or a response enumeration
+gains one. Adding an optional request field or any response field passes. A deliberate change is a reviewed
+step: decide that it is compatible or needs a new path version, regenerate the baseline with
+`UPDATE_STOREFRONT_CONTRACT=true pnpm exec rstest --project unit tests/unit/contract-baseline.test.ts` in
+`verticals/commerce-storefront-api`, and review the diff of the baseline file with the change. Catalogue entries marked
+`proposed` still await product-owner approval of their wording. There is no Medusa-compatible route
+or format (#1415).
+
+## What is published
+
+| Customer function                                       | State                                                        |
+| ------------------------------------------------------- | ------------------------------------------------------------ |
+| Business context (Seller, Channel, Market)              | Published                                                    |
+| Product list and detail                                 | Published for anonymous `B2C` visitors only                  |
+| Product browsing of a signed-in customer                | Not published; visibility for it is undecided                |
+| Display price (before Tax, no Quotation)                | Routes published, `B2C` only; owner gate #895 open; no `B2B` |
+| Guest Quotation                                         | Not published                                                |
+| Availability                                            | On Product detail, on request; production is `INDETERMINATE` |
+| Content and media                                       | Not published; no owner contract is consumed (#1460, #1462)  |
+| The signed-in customer's subjects (`/me`)               | Published                                                    |
+| Retail profile and saved addresses                      | Published, including the seven address changes               |
+| Retail Consent                                          | Not published; blocked on the Privacy owner Action (#332)    |
+| Payment terms                                           | Read published for `B2C` and `B2B`                           |
+| Counterparty profile, address book and access           | Published, including access grant and revocation             |
+| What happened to an unconfirmed change                  | Published for every published change                         |
+| Counterparty invitations: create, resend, revoke, claim | Not published; blocked on delivery (#326, #1405)             |
+| Cart, Checkout, Order, Approval, history, Search        | Not part of this API version; later roadmap steps            |
+
+Published does not mean released. Publication decision (AD-11): all routes stay mounted; per-Tenant
+module activation (inactive by default) is the publication gate; approved by the user on 2026-12-02
+(chat); owner acceptance of #325/#327/#328/#332/#895 remains a separate gate that no test here closes.
+
+## Availability of each route
+
+Every route is called at the mount prefix plus its path: `/commerce-storefront-api-api/storefront/v1/...`.
+The state is stated by the route inventory, not here: `Available` routes have no open owner issue;
+`Blocked on owner` routes are mounted and tested but wait on the open issue named in the table, and a
+storefront must not treat them as accepted. An available route may still answer a notice for an optional
+component that waits on an owner (Product price, availability). A test path names the composed test
+and the #1427 acceptance rows it asserts; the last entry of each route is its negative test. Operations
+without a route are listed with their state and the same gates.
+
+<!-- storefront-route-tables:start (generated from route-inventory.ts) -->
+
+| Route                                              | Call                                                                                                                                   | Channels | State            | Waits on                               | Composed tests (acceptance rows)                                                                                                                                                                                                     |
+| -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | -------- | ---------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `context.read`                                     | GET `/commerce-storefront-api-api/storefront/v1/context`                                                                               | B2C, B2B | Available        | none                                   | `commerce-storefront-api-context.test.ts` (ID-09); `commerce-storefront-identity.test.ts` (ID-02, ID-03); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                      |
+| `products.list`                                    | GET `/commerce-storefront-api-api/storefront/v1/products`                                                                              | B2C      | Available        | none                                   | `commerce-storefront-api-context.test.ts` (ID-05, RD-01, RD-02); `commerce-storefront-identity.test.ts` (ID-02); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                               |
+| `products.detail`                                  | GET `/commerce-storefront-api-api/storefront/v1/products/:productId`                                                                   | B2C      | Available        | none (availability: #874; price: #895) | `commerce-storefront-api-context.test.ts` (ID-05, RD-01, RD-02); `commerce-storefront-availability.test.ts` (RD-05); `commerce-storefront-price.test.ts` (ID-06, RD-04); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)       |
+| `me.read`                                          | GET `/commerce-storefront-api-api/storefront/v1/me`                                                                                    | B2C, B2B | Blocked on owner | #325, #328                             | `commerce-storefront-api-context.test.ts` (ID-04, RD-06); `commerce-storefront-counterparty.test.ts` (ID-08); `commerce-storefront-permission-context.test.ts` (ID-07); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08) |
+| `retail-profile.read`                              | GET `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId`                                                            | B2C      | Blocked on owner | #325, #327, #332                       | `commerce-storefront-api-context.test.ts` (RD-06); `commerce-storefront-diagnostics.test.ts` (RD-06); `commerce-storefront-permission-context.test.ts` (ID-07); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)         |
+| `retail-profile.address.list`                      | GET `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/addresses`                                                  | B2C      | Blocked on owner | #325, #327, #332                       | `commerce-storefront-api-context.test.ts` (RD-06); `commerce-storefront-diagnostics.test.ts` (RD-06); `commerce-storefront-permission-context.test.ts` (ID-07); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)         |
+| `retail-profile.address.read`                      | GET `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/addresses/:addressId`                                       | B2C      | Blocked on owner | #325, #327, #332                       | `commerce-storefront-api-context.test.ts` (RD-06); `commerce-storefront-diagnostics.test.ts` (RD-06); `commerce-storefront-permission-context.test.ts` (ID-07); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)         |
+| `retail-profile.address-defaults.read`             | GET `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/address-defaults`                                           | B2C      | Blocked on owner | #325, #327, #332                       | `commerce-storefront-api-context.test.ts` (RD-06); `commerce-storefront-diagnostics.test.ts` (RD-06); `commerce-storefront-permission-context.test.ts` (ID-07); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)         |
+| `retail-address-book.add`                          | POST `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/addresses`                                                 | B2C      | Blocked on owner | #325, #327, #332                       | `commerce-storefront-actions.test.ts` (ACT-01, ACT-04, ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                         |
+| `retail-address-book.update`                       | PUT `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/addresses/:addressId`                                       | B2C      | Blocked on owner | #325, #327, #332                       | `commerce-storefront-actions.test.ts` (ACT-01, ACT-04, ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                         |
+| `retail-address-book.remove`                       | POST `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/addresses/:addressId/removal`                              | B2C      | Blocked on owner | #325, #327, #332                       | `commerce-storefront-actions.test.ts` (ACT-01, ACT-04, ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                         |
+| `retail-address-book.set-default-billing`          | PUT `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/address-defaults/billing`                                   | B2C      | Blocked on owner | #325, #327, #332                       | `commerce-storefront-actions.test.ts` (ACT-01, ACT-04, ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                         |
+| `retail-address-book.set-default-delivery`         | PUT `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/address-defaults/delivery`                                  | B2C      | Blocked on owner | #325, #327, #332                       | `commerce-storefront-actions.test.ts` (ACT-01, ACT-04, ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                         |
+| `retail-address-book.clear-default-billing`        | POST `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/address-defaults/billing/removal`                          | B2C      | Blocked on owner | #325, #327, #332                       | `commerce-storefront-actions.test.ts` (ACT-01, ACT-04, ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                         |
+| `retail-address-book.clear-default-delivery`       | POST `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/address-defaults/delivery/removal`                         | B2C      | Blocked on owner | #325, #327, #332                       | `commerce-storefront-actions.test.ts` (ACT-01, ACT-04, ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                         |
+| `counterparty-profile.read`                        | GET `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId`                                    | B2B      | Blocked on owner | #327, #328                             | `commerce-storefront-counterparty.test.ts` (ID-08, RD-06); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                              |
+| `counterparty-profile.address.list`                | GET `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/addresses`                          | B2B      | Blocked on owner | #327, #328                             | `commerce-storefront-counterparty.test.ts` (ID-08, RD-06); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                              |
+| `counterparty-profile.address.read`                | GET `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/addresses/:addressId`               | B2B      | Blocked on owner | #327, #328                             | `commerce-storefront-counterparty.test.ts` (ID-08, RD-06); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                              |
+| `counterparty-profile.address-defaults.read`       | GET `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/address-defaults`                   | B2B      | Blocked on owner | #327, #328                             | `commerce-storefront-counterparty.test.ts` (ID-08, RD-06); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                              |
+| `counterparty-address-book.add`                    | POST `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/addresses`                         | B2B      | Blocked on owner | #327, #328                             | `commerce-storefront-counterparty.test.ts` (ACT-01, ACT-04); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                            |
+| `counterparty-address-book.update`                 | PUT `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/addresses/:addressId`               | B2B      | Blocked on owner | #327, #328                             | `commerce-storefront-counterparty.test.ts` (ACT-01, ACT-04); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                            |
+| `counterparty-address-book.remove`                 | POST `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/addresses/:addressId/removal`      | B2B      | Blocked on owner | #327, #328                             | `commerce-storefront-counterparty.test.ts` (ACT-01, ACT-04); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                            |
+| `counterparty-address-book.set-default-billing`    | PUT `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/address-defaults/billing`           | B2B      | Blocked on owner | #327, #328                             | `commerce-storefront-counterparty.test.ts` (ACT-01, ACT-04); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                            |
+| `counterparty-address-book.set-default-delivery`   | PUT `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/address-defaults/delivery`          | B2B      | Blocked on owner | #327, #328                             | `commerce-storefront-counterparty.test.ts` (ACT-01, ACT-04); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                            |
+| `counterparty-address-book.clear-default-billing`  | POST `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/address-defaults/billing/removal`  | B2B      | Blocked on owner | #327, #328                             | `commerce-storefront-counterparty.test.ts` (ACT-01, ACT-04); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                            |
+| `counterparty-address-book.clear-default-delivery` | POST `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/address-defaults/delivery/removal` | B2B      | Blocked on owner | #327, #328                             | `commerce-storefront-counterparty.test.ts` (ACT-01, ACT-04); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                            |
+| `counterparty-access.list`                         | GET `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/access`                                                 | B2B      | Blocked on owner | #328                                   | `commerce-storefront-counterparty.test.ts` (ID-08, RD-06); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                              |
+| `counterparty-access-change.grant`                 | POST `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/access`                                                | B2B      | Blocked on owner | #328                                   | `commerce-storefront-counterparty.test.ts` (ACT-03, ACT-04); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                            |
+| `counterparty-access-change.revoke`                | POST `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/access/:grantId/removal`                               | B2B      | Blocked on owner | #328                                   | `commerce-storefront-counterparty.test.ts` (ACT-03, ACT-04); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                            |
+| `retail-payment-terms.read`                        | GET `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/payment-terms`                                              | B2C      | Blocked on owner | #325, #327, #332                       | `commerce-storefront-payment-terms.test.ts` (RD-06); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                                    |
+| `retail-product-price.read`                        | GET `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/products/:productId/price`                                  | B2C      | Blocked on owner | #325, #332, #895                       | `commerce-storefront-price.test.ts` (ID-06, RD-04); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                                     |
+| `counterparty-payment-terms.read`                  | GET `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/payment-terms`                      | B2B      | Blocked on owner | #327, #328                             | `commerce-storefront-payment-terms.test.ts` (RD-06); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                                    |
+| `retail-change-resolution.resolve`                 | POST `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/change-resolutions`                                        | B2C      | Blocked on owner | #325, #332                             | `commerce-storefront-actions.test.ts` (ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                                         |
+| `counterparty-change-resolution.profile`           | POST `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/change-resolutions`                | B2B      | Blocked on owner | #327, #328                             | `commerce-storefront-counterparty.test.ts` (ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                                    |
+| `counterparty-change-resolution.access`            | POST `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/access/change-resolutions`                             | B2B      | Blocked on owner | #328                                   | `commerce-storefront-counterparty.test.ts` (ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                                    |
+
+| Not published                    | State            | Waits on     | Why                                                                                                       |
+| -------------------------------- | ---------------- | ------------ | --------------------------------------------------------------------------------------------------------- |
+| `counterparty-invitation.create` | Blocked on owner | #326, #1405  | The Counterparty invitation owner contract is a draft; the only way to add a new person is not delivered. |
+| `counterparty-invitation.resend` | Blocked on owner | #326, #1405  | As the invitation create.                                                                                 |
+| `counterparty-invitation.revoke` | Blocked on owner | #326, #1405  | As the invitation create.                                                                                 |
+| `counterparty-invitation.claim`  | Blocked on owner | #326, #1405  | As the invitation create.                                                                                 |
+| `retail-consent.list`            | Blocked on owner | #332         | The Privacy owner’s Consent Self-Service Action is not delivered; the copy built in this API was removed. |
+| `retail-consent.change`          | Blocked on owner | #332         | As the consent list; consent withdrawal and granting both wait for the owner’s Action.                    |
+| `product-content.read`           | Deferred         | #1460, #1462 | No Content read contract is consumed; Product answers carry no content or media.                          |
+| `signed-in-products.read`        | Deferred         | none         | Product visibility for a signed-in or B2B customer is undecided; only the anonymous B2C read exists.      |
+| `b2b-product-price.read`         | Deferred         | #895         | No B2B price is published; a customer with an assigned price group has no amount.                         |
+| `guest-quotation.read`           | Deferred         | none         | No Guest Quotation or standalone price route exists in this API version.                                  |
+
+<!-- storefront-route-tables:end -->
+
+To change a state, an owner gate or a test path, edit the inventory and regenerate this table with
+`UPDATE_STOREFRONT_CONTRACT=true pnpm exec rstest --project unit tests/unit/route-inventory.test.ts` in
+`verticals/commerce-storefront-api`, then format the document with `pnpm exec oxfmt`.
+
+## Context of each route
+
+Tenant, Storefront Application and Selling Legal Entity always come from the access token, and the
+Channel from `Ontos-Channel`; Storefront Registry confirms the application and Channel on every
+request. Every owner decides from its Current facts at the time of the request. A client identifier
+is a selector the owner checks, never proof.
+
+| Routes                                                   | Acting person      | Subject and Market selectors                | Deciding owners                                |
+| -------------------------------------------------------- | ------------------ | ------------------------------------------- | ---------------------------------------------- |
+| `context.read`                                           | None (Guest)       | optional `marketId`, `sellingLegalEntityId` | Customer Context, Market Catalog               |
+| `products.list`, `products.detail`                       | None (Guest)       | optional `marketId`; `locale`; `productId`  | Assortment (with Market Catalog), Catalog      |
+| `products.detail` availability                           | None (Guest)       | optional `variantId`, `quantity`, `unitId`  | Availability (with Inventory)                  |
+| `products.detail` price                                  | None (Guest)       | the same                                    | Customer Context, Catalog, Pricing             |
+| `retail-product-price.read`                              | Customer Principal | `profileId`, `productId`, the same          | Assortment, Catalog, Customer Context, Pricing |
+| `me.read`                                                | Customer Principal | none                                        | Customer Context                               |
+| `retail-profile.*`, `retail-address-book.*`              | Customer Principal | `profileId`, `addressId`                    | Customer Context                               |
+| `counterparty-*` except payment terms                    | Customer Principal | `counterpartyId`, `profileId` or `grantId`  | Customer Context                               |
+| `retail-payment-terms.*`, `counterparty-payment-terms.*` | Customer Principal | `profileId`, `counterpartyId`               | Customer Context, then Payment Term Catalog    |
+
+A Market is chosen only on the context and Product routes. No route takes a Cart, Order or Guest
+session reference.
+
+## Errors and recovery
+
+A refusal is RFC 9457 Problem Details with `code`, `messageKey`, `correlationId`, `severity` and,
+only when the same request may be repeated, `retryable: true`. Localize by `messageKey`. Never derive
+the meaning from the status alone. `recovery` is stated by the
+[catalogue](../../packages/commerce-storefront-api-contracts/src/error-catalogue.ts) per code, not by
+the response:
+
+| `recovery`                       | Next step of the storefront backend                                                |
+| -------------------------------- | ---------------------------------------------------------------------------------- |
+| `CORRECT_REQUEST`                | Fix the request.                                                                   |
+| `REDUCE_REQUEST`                 | Send a smaller request.                                                            |
+| `REFRESH_APPLICATION_CREDENTIAL` | Get a new access token. Do not ask the customer to sign in.                        |
+| `SIGN_IN`                        | Have the customer sign in again.                                                   |
+| `SELECT_CONTEXT`                 | Select another Market.                                                             |
+| `RETRY_READ`                     | Repeat the same request; a change keeps its `Idempotency-Key`.                     |
+| `RETRY_AFTER_DELAY`              | Wait (`Retry-After` where answered); repeat only when the answer says `retryable`. |
+| `FOLLOW_OWNER_RECOVERY`          | Repeat only with `retryable: true`, with the same `Idempotency-Key`.               |
+| `REFRESH_GOVERNED_READS`         | Read the Current state before any new change.                                      |
+| `RESOLVE_COMMIT`                 | The commit is unknown. Resolve the change; never send it again as a new intent.    |
+| `OWNER_RECONCILIATION`           | An operator or owner must resolve it; show the message.                            |
+| `NONE`                           | Do not repeat.                                                                     |
+
+To resolve a change, `POST` the same change with its `Idempotency-Key` to the profile's or
+Counterparty's `change-resolutions`
+([resolving an uncertain change](./COMMERCE_STOREFRONT_API.md#resolving-an-uncertain-change)). Send it
+again only after `OPEN`, unchanged and with the same key. After `COMMITTED`, `REJECTED` or 404, read
+the Current state instead; 404 does not prove that nothing happened.
+
+A partial notice accompanies a successful answer
+only; the ones published routes answer are `PRODUCT_TRANSLATION_MISSING`, for a requested
+[availability](./COMMERCE_STOREFRONT_API.md#availability-on-product-detail)
+`AVAILABILITY_INDETERMINATE` and `PRODUCT_NOT_AVAILABLE`, and for a requested
+[price](./COMMERCE_STOREFRONT_API.md#price) the `PRICE_*` codes. Show `INDETERMINATE` as unknown,
+never as sold out, and a missing price as no price, never as zero. Content and invitation codes are in
+the catalogue for operations that are not published.
+
+Product detail and the Retail price answer carry `provenance`: which owner operation supplied the Product
+facts, the visibility, a stated availability and a stated price. A component that was not verified has no
+entry; do not read an absent entry as a failure of the answer.
+
+To ask availability or a price, take `variantId` and its `unitId` from the Variants of the Product
+detail and send them with an exact `quantity`.
+
+## Caching
+
+The edge shares no cache and offers none: every answer of a published route is
+`Cache-Control: no-store`. Browser and CDN caching are not offered.
+
+| Data                                                                                          | Kept by the edge                                                                                      | Ends                                                         |
+| --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| Token, session, Permission and module-state decisions; Product, customer and other owner data | Not kept; asked on every request, outbound calls use `no-store`                                       | with the request                                             |
+| Active Application Composition snapshot                                                       | One value per instance, to check the token's release                                                  | 30 s at most, never past its validity; failures are not kept |
+| Public token verification keys                                                                | Imported once per instance from deployment configuration                                              | with the instance                                            |
+| Product list cursor                                                                           | Not kept: the client holds it, sealed to its exact request context, with a position and a Market only | 30 minutes                                                   |
+
+A withdrawn grant, suspended application or revoked credential therefore applies to the next request.
+One exception comes from idempotency, not from a cache: repeating the key of an already committed
+change can still answer its original reply, and changes nothing. Owners' own caching is theirs. A storefront that keeps an answer holds an observation, not a
+Permission, a visibility decision or a price.
+
+## Diagnostic records
+
+| Record                                                                                                          | Written by           | Holds                                                                                                                                                                                                                                        |
+| --------------------------------------------------------------------------------------------------------------- | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Log `Commerce storefront request`                                                                               | Edge, per request    | route key, Tenant, Storefront Application, client Principal, Channel, actor kind, outcome code and class, notice codes, status, latency, owners called, failed owner and its capability, Composition revision, correlation id, invocation id |
+| Logs `A governed Read was served`, `A governed Read did not succeed`                                            | Core, per owner Read | read key, correlation id, failure tags and codes                                                                                                                                                                                             |
+| Logs `Commerce storefront client limit reached`, `Unexpected Commerce storefront defect`                        | Edge                 | correlation and trace identifiers; for a defect the route key and reason classes                                                                                                                                                             |
+| Logs of a refused or failed change ([design](./COMMERCE_STOREFRONT_API.md#correlation-and-redaction))           | Core and the owner   | identifiers, failure tags and codes                                                                                                                                                                                                          |
+| Data Access Events, Action Invocations, Audit Events ([Data access](./DATA_ACCESS.md), [Actions](./ACTIONS.md)) | Core                 | governed evidence of owner Reads and Actions under each owner's evidence policy                                                                                                                                                              |
+| Assortment Decision Evidence of a Product detail                                                                | Assortment           | the visibility decision facts                                                                                                                                                                                                                |
+| Audit Event of `pnpm storefront:client`                                                                         | Core                 | operator Principal, reason, database login, binding identifiers                                                                                                                                                                              |
+
+**Rates.** The request record is the only operational measure. Its outcome class (`success`,
+`partial`, `accepted`, `rejected`, `limit`, `owner_unavailable`, `commit_unconfirmed`, `defect`),
+route key and Composition revision allow refusals, limit failures, owner outages and partial answers
+to be counted per published operation and release in the deployment's logs. The request record holds no
+customer identifier. `ownersCalled` lists every owner the request asked, in order; `failedOwner` names the owner whose
+answer ended a failed request (its delegation audience, such as `catalog` or `assortment`), and `ownerCapability`
+adds that owner's declared capability where the route declares exactly one for it. A defect, a refusal the edge decides
+itself and a success name no failed owner. The platform exports no metrics and this repository has no rate view or
+alert over them.
+
+**BLOCKED on the platform owner (#1426 AC-07, AC-08, OBS-07; #1427 SEC-03).** Neither this tree nor `main` has a
+platform Metric or diagnostic-access facility: no `Metric` instrument is created anywhere and no Permission governs
+reading operational records. OntOS does not build a monitoring product for this API. The platform owner has to provide
+(1) a metric export that counts, per route key and Composition revision, each outcome class of the request record and
+the request-rate and in-flight limit refusals, with no customer identifier as a label; (2) a diagnostic-access
+Permission, declared in the authorization catalogue, that a lookup of these records by correlation id must check and
+that refuses an unauthorised caller; (3) the retention rule of the records below; (4) for any tracer a deployment
+configures, the redaction of the platform's server span, which takes the request URL path (`url.path`, `url.full`) when
+it ends and so would carry Retail profile and Counterparty identifiers: this edge cannot change it from inside a route,
+and no tracer or exporter is configured in this repository, so it is not scanned. Until then the rate view, the
+unauthorised-lookup rejection and the retention rule have no code to prove.
+
+**Access.** No Storefront or edge route returns any of these, and knowing a correlation or invocation
+identifier grants no lookup. A storefront or its customer quotes the identifier to the operator. Logs
+are read only by whoever the deployment gives log access, and database evidence only through its
+database and owner controls; OntOS adds no Permission or screen for either. Failures of an unexpected
+kind are logged without what they state ([Errors](./ERRORS.md)).
+
+**Retention inventory.** This API defines and enforces no retention period and deletes nothing. No
+Retention Rule, legal hold or disposition in this repository covers the records below, and none is
+inferred ([Privacy language](../../../docs/contexts/privacy/CONTEXT.md#retention-and-disposition)).
+They remain Privacy's (#509) and have to be decided before production use. "Kept today" states
+behaviour, not an approved period.
+
+| Record                                               | Identifies a person by                                                                                                          | Kept today                                                                 |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| Process logs of the edge, Shell, Core and the owners | client Principal, Tenant, correlation, trace and invocation identifiers                                                         | as long as the deployment's log store keeps them; the repository sets none |
+| Platform request log of the edge                     | URL paths of requests outside the storefront routes only; storefront routes are logged by their route key in the request record | as long as the deployment's log store keeps it; the repository sets none   |
+| Action Invocations and Audit Events                  | acting Principal (the customer or the client) and Tenant                                                                        | never deleted; a saved reply answers a repeated change key for seven days  |
+| Data Access Events                                   | acting Principal and Tenant                                                                                                     | never deleted; one row for each admitted owner Read                        |
+| Assortment Decision Evidence                         | no person: company, anonymous browse context, Product and decision facts                                                        | append-only, never deleted                                                 |
+| Audit Event of `pnpm storefront:client`              | operator Principal, database login                                                                                              | never deleted                                                              |
+
+## Limits
+
+Body size, deadline and owner attempts per route, the request rate and requests in flight per client
+and the token endpoint limits are deployment configuration
+([runbook](../../../docs/runbooks/commerce-storefront-client-credentials.md)). Their meaning is in
+[Limits](./COMMERCE_STOREFRONT_API.md#limits). Product pages hold at most 50 Products. The rate and in-flight
+limits count one Storefront Application of one Tenant on one edge instance: all its visitors share one allowance, and a revoked but unexpired
+token still spends it. Either answers 429 `REQUEST_LIMIT_EXCEEDED`: wait the
+`Retry-After` seconds, then the request, a change with its same `Idempotency-Key`, can be sent again.
+
+## Not covered by this API
+
+Guest Checkout without registration or Commerce Portal login remains a Launch requirement for later
+steps (#341). The edge creates, accepts and forwards no Guest session or evidence today. Browser
+sessions, cookies and customer screens belong to the storefront (D25).

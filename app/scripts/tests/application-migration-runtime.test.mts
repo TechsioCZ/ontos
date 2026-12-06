@@ -229,6 +229,7 @@ it.effect(
         'party-registry-contacts',
         'party-registry',
         'payment-term-catalog',
+        'availability',
         'price-group-catalog',
         'assortment',
         'commerce-customer-context',
@@ -256,6 +257,7 @@ it.effect(
       ).toEqual([
         'assortment',
         'auth',
+        'availability',
         'catalog',
         'commerce_cart',
         'commerce_customer_context',

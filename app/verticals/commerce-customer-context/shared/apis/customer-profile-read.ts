@@ -2,23 +2,39 @@
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
-import { CommerceCustomerProfileSubjectSchema, ProfileReadProvenanceSchema } from '../domain/profile-contracts.ts';
+import {
+  BoundRetailProfileSubjectSchema,
+  CommerceCustomerProfileSubjectSchema,
+  ProfileReadProvenanceSchema,
+} from '../domain/profile-contracts.ts';
 import { CommerceCustomerProfileRefSchema, CommerceCustomerProfileSchema } from '../domain/profile-decisions.ts';
 import { ProfileReconciliationCaseRefSchema } from '../resources/profile-reconciliation-case.ts';
 
-export const CustomerProfileReadRequestSchema = Schema.Struct({
+const subjectTenantId = (
+  subject: typeof CommerceCustomerProfileSubjectSchema.Type | typeof BoundRetailProfileSubjectSchema.Type,
+): string => {
+  if (subject.kind === 'COUNTERPARTY') {
+    return subject.counterpartyRef.tenantId;
+  }
+  return subject.partyRef === undefined ? subject.sellingLegalEntityRef.tenantId : subject.partyRef.tenantId;
+};
+
+/** The exact subject and profile other reads and changes of one profile's facts name, always with the Party. */
+export const exactCustomerProfileFields = {
   authorizationSubject: CommerceCustomerProfileSubjectSchema,
   profileRef: CommerceCustomerProfileRefSchema,
+};
+
+export const CustomerProfileReadRequestSchema = Schema.Struct({
+  ...exactCustomerProfileFields,
+  /** This read alone also admits the Party-free form of the caller's own bound Retail profile (#1422). */
+  authorizationSubject: Schema.Union([CommerceCustomerProfileSubjectSchema, BoundRetailProfileSubjectSchema]),
 }).check(
-  Schema.makeFilter(({ authorizationSubject, profileRef }) => {
-    const subjectTenantId =
-      authorizationSubject.kind === 'RETAIL'
-        ? authorizationSubject.partyRef.tenantId
-        : authorizationSubject.counterpartyRef.tenantId;
-    return authorizationSubject.kind === profileRef.kind && subjectTenantId === profileRef.tenantId
+  Schema.makeFilter(({ authorizationSubject, profileRef }) =>
+    authorizationSubject.kind === profileRef.kind && subjectTenantId(authorizationSubject) === profileRef.tenantId
       ? undefined
-      : 'The authorization subject must match the requested profile kind and Tenant';
-  }),
+      : 'The authorization subject must match the requested profile kind and Tenant',
+  ),
 );
 export type CustomerProfileReadRequest = typeof CustomerProfileReadRequestSchema.Type;
 
@@ -29,24 +45,53 @@ const CustomerProfileReadSectionSchema = Schema.Literals([
   'COMMERCE_SETTINGS',
 ]);
 
-const CustomerProfileAvailableSchema = Schema.TaggedStruct('PROFILE_AVAILABLE', {
+const availabilityFields = {
   completeness: Schema.Literals(['FULL', 'PARTIAL']),
+  unavailableSections: Schema.Array(CustomerProfileReadSectionSchema),
+};
+
+const CustomerProfileAvailableSchema = Schema.TaggedStruct('PROFILE_AVAILABLE', {
+  ...availabilityFields,
   profile: CommerceCustomerProfileSchema,
   provenance: Schema.Array(ProfileReadProvenanceSchema),
-  unavailableSections: Schema.Array(CustomerProfileReadSectionSchema),
 });
+
+const CustomerProfileReconciliationRequiredSchema = Schema.TaggedStruct('PROFILE_RECONCILIATION_REQUIRED', {
+  profileRef: CommerceCustomerProfileRefSchema,
+  provenance: Schema.Array(ProfileReadProvenanceSchema),
+  reconciliationCaseRef: Schema.OptionFromNullOr(ProfileReconciliationCaseRefSchema),
+  targetSubject: CommerceCustomerProfileSubjectSchema,
+});
+
+/** What the owner holds about a profile, before it is answered to a caller. */
+export const DurableCustomerProfileReadSchema = Schema.Union([
+  CustomerProfileAvailableSchema,
+  CustomerProfileReconciliationRequiredSchema,
+]);
+export type DurableCustomerProfileRead = typeof DurableCustomerProfileReadSchema.Type;
+
+/**
+ * The answers to a Party-free request (#1422): the caller stated no Party, so no Party reference and no evidence that
+ * names one is answered.
+ */
+const BoundRetailProfileAvailableSchema = Schema.TaggedStruct('BOUND_PROFILE_AVAILABLE', {
+  ...availabilityFields,
+  profile: Schema.Struct({
+    revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+    state: Schema.Literals(['ACTIVE', 'SUSPENDED', 'ARCHIVED']),
+  }),
+});
+
+const isAvailable = Schema.is(Schema.Union([CustomerProfileAvailableSchema, BoundRetailProfileAvailableSchema]));
 
 export const CustomerProfileReadResponseSchema = Schema.Union([
   CustomerProfileAvailableSchema,
-  Schema.TaggedStruct('PROFILE_RECONCILIATION_REQUIRED', {
-    profileRef: CommerceCustomerProfileRefSchema,
-    provenance: Schema.Array(ProfileReadProvenanceSchema),
-    reconciliationCaseRef: Schema.OptionFromNullOr(ProfileReconciliationCaseRefSchema),
-    targetSubject: CommerceCustomerProfileSubjectSchema,
-  }),
+  BoundRetailProfileAvailableSchema,
+  CustomerProfileReconciliationRequiredSchema,
+  Schema.TaggedStruct('BOUND_PROFILE_RECONCILIATION_REQUIRED', {}),
 ]).check(
   Schema.makeFilter((response) =>
-    Schema.is(CustomerProfileAvailableSchema)(response) &&
+    isAvailable(response) &&
     ((response.completeness === 'FULL' && response.unavailableSections.length > 0) ||
       (response.completeness === 'PARTIAL' && response.unavailableSections.length === 0))
       ? 'Profile completeness must agree with unavailable sections'

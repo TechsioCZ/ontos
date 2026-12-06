@@ -2552,11 +2552,11 @@ const catalogScopeScenario = Effect.fn('TemporalNative.catalogScope')(function* 
   const absentProfile = { ...retail, resourceId: yield* nextId };
   yield* subjects.resource(absentProfile);
   const absent = yield* Effect.flip(publicResolution(native, absentProfile, start, retailSubject));
-  // The existing owner authorization overlay cannot establish authority over an absent profile;
-  // it maps that lookup failure to unavailable before the generated Read handler is entered.
-  expect(yield* Schema.decodeUnknownEffect(CustomerPriceGroupResolutionUnavailableProblemSchema)(absent)).toMatchObject(
-    { status: 503 },
-  );
+  // The owner authorization overlay cannot establish authority over an absent profile: the Retail Permission
+  // fact is missing, and a missing fact denies before the generated Read handler is entered.
+  expect(yield* Schema.decodeUnknownEffect(CustomerPriceGroupResolutionForbiddenProblemSchema)(absent)).toMatchObject({
+    status: 403,
+  });
   const secondary = native.fixture.secondaryLegalEntity;
   if (secondary === undefined) {
     return yield* fail('real-secondary-sle');
@@ -2767,7 +2767,7 @@ const bootstrapByteBudgetScenario = Effect.fn('TemporalNative.bootstrapByteBudge
     const bootstrapByteLength = new TextEncoder().encode(`${bootstrapLine}\n`).byteLength;
     yield* Effect.logInfo('Actual owned PriceGroup bootstrap byte count', { byteLength: bootstrapByteLength });
     expect(bootstrapByteLength).toBeGreaterThan(131_072);
-    expect(bootstrapByteLength).toBeLessThan(262_144);
+    expect(bootstrapByteLength).toBeLessThan(524_288);
     const readySchema = Schema.Struct({
       buildMarker: Schema.Literal(catalog.marker.buildMarker),
       compositionRevision: Schema.Literal(native.snapshot.composition.revision),
@@ -2775,7 +2775,7 @@ const bootstrapByteBudgetScenario = Effect.fn('TemporalNative.bootstrapByteBudge
       type: Schema.Literal('BOOTED'),
       version: Schema.Literal('ontos.price-group-current.fixture.v1'),
     });
-    for (const wireByteLength of [262_144, 262_145]) {
+    for (const wireByteLength of [524_288, 524_289]) {
       yield* Effect.scoped(
         Effect.gen(function* checkActualReceiverBoundary() {
           const channel = yield* openPriceGroupTemporalChannel(readySchema);
@@ -2796,7 +2796,7 @@ const bootstrapByteBudgetScenario = Effect.fn('TemporalNative.bootstrapByteBudge
           // channel.send appends the one newline included in the receiver's cumulative byte budget.
           const paddedLine = `${' '.repeat(wireByteLength - bootstrapByteLength)}${bootstrapLine}`;
           expect(new TextEncoder().encode(`${paddedLine}\n`).byteLength).toBe(wireByteLength);
-          if (wireByteLength === 262_144) {
+          if (wireByteLength === 524_288) {
             yield* channel.send(paddedLine);
             const ready = yield* channel.next;
             expect(ready.compositionRevision).toBe(native.snapshot.composition.revision);

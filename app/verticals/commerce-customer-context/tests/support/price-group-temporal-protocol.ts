@@ -385,7 +385,7 @@ export const priceGroupTemporalLines = (pull: Effect.Success<ReturnType<typeof S
       Effect.suspend(() => {
         for (const byte of bytes) {
           pending = byte === 10 ? 0 : pending + 1;
-          if (pending > 262_144) {
+          if (pending > 524_288) {
             return Effect.fail(failure('private-frame-limit'));
           }
         }
@@ -457,7 +457,7 @@ export const openPriceGroupTemporalChannel = <Response, Encoded>(responseSchema:
       send: (encodedFrame: string) =>
         Effect.gen(function* sendPrivateFrame() {
           yield* requireCondition(
-            !encodedFrame.includes('\n') && new TextEncoder().encode(encodedFrame).byteLength <= 262_144,
+            !encodedFrame.includes('\n') && new TextEncoder().encode(encodedFrame).byteLength <= 524_288,
             'private-frame-invalid',
           );
           const output = yield* Effect.raceFirst(Deferred.await(writer), Deferred.await(failed));

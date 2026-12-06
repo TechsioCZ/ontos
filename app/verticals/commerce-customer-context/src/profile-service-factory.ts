@@ -507,8 +507,8 @@ export const profileServicesForVerifiedScope = (transaction: ProfileScopedRoutin
   profileServicesFor(transaction, scope);
 
 /**
- * The profile services of a Retail Portal binding Action: a binding and the bound person's portal access
- * commit in the Action's one transaction, so the binding services carry Core's portal writes over it.
+ * The profile services of an Action that changes a Retail Portal binding: the binding and the bound person's
+ * portal access commit in the Action's one transaction, so these services carry Core's portal writes over it.
  */
 export const retailPortalBindingServicesForVerifiedScope = (
   transaction: ProfileScopedRoutineInvoker & AccessPortalTransaction,

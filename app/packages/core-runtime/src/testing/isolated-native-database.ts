@@ -184,6 +184,7 @@ type IsolatedNativeDatabaseInput = (
       readonly mode: 'empty';
       readonly purpose:
         | 'implementation-1118-symmy-job-admission'
+        | 'implementation-1417-storefront-client-binding'
         | 'stabilization-1287-core-operation-fence'
         | 'stabilization-1229-payment-entitlement'
         | 'stabilization-1234-outbox-clock'
@@ -199,6 +200,7 @@ type IsolatedNativeDatabaseInput = (
         | 'stabilization-1248-price-group-effective-period'
         | 'stabilization-1281-party-legacy'
         | 'party-verification-removal'
+        | 'github-325-portal-permission-backfill'
         | typeof exactDeadlinePurpose;
     }
 ) & {
@@ -286,6 +288,7 @@ const supportsPurpose = (input: IsolatedNativeDatabaseInput) =>
     : input.mode === 'empty' &&
       [
         'implementation-1118-symmy-job-admission',
+        'implementation-1417-storefront-client-binding',
         'stabilization-1287-core-operation-fence',
         'stabilization-1229-payment-entitlement',
         'stabilization-1234-outbox-clock',
@@ -301,6 +304,7 @@ const supportsPurpose = (input: IsolatedNativeDatabaseInput) =>
         'stabilization-1248-price-group-effective-period',
         'stabilization-1281-party-legacy',
         'party-verification-removal',
+        'github-325-portal-permission-backfill',
         exactDeadlinePurpose,
       ].includes(input.purpose);
 

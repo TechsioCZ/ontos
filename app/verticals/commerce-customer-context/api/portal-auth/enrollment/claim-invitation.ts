@@ -1,4 +1,4 @@
-import { Cause, DateTime, Effect, Option, Redacted, Schema } from 'effect';
+import { DateTime, Effect, Option, Redacted, Schema } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 import { CommerceAuthSha256 } from '../../../src/portal-auth/sha256.ts';
 import type { HttpServerRequest } from 'effect/http';
@@ -9,7 +9,7 @@ import { AccessPortalAdmissions } from '@app/core-runtime/access/portal/runtime'
 import { bindGovernedActionHttp } from '@app/core-runtime/http/action-runner';
 import type { ActionRuntime, OperationalScope, PrincipalEligibility } from '@app/core-runtime';
 
-import { authenticateOperationPrincipal } from '../../auth/action-principal.ts';
+import { authenticateDirectOperationPrincipal } from '../../auth/action-principal.ts';
 import { claimCounterpartyAccessInvitationAction } from '../../../src/actions/claim-counterparty-access-invitation.action.ts';
 import type {
   ClaimCounterpartyAccessInvitationResultSchema,
@@ -480,7 +480,7 @@ export const commercePortalAuthEnrollmentClaimInvitation = Effect.fn(
   // Ahead of every durable phase on purpose: the claim Action requires this key, and discovering it
   // missing after the secret was redeemed would journal a request defect as a refused invitation.
   const claimIdempotencyKey = yield* requiredIdempotencyKey(idempotencyKey);
-  const principal = yield* authenticateOperationPrincipal(Redacted.make(request.headers['authorization']), {
+  const principal = yield* authenticateDirectOperationPrincipal(Redacted.make(request.headers['authorization']), {
     authentication: () => commercePortalAuthEnrollmentAuthenticationProblem,
     unavailable: () => commercePortalAuthEnrollmentUnavailableProblem(),
   });
@@ -733,10 +733,10 @@ export const commercePortalAuthEnrollmentClaimInvitation = Effect.fn(
   yield* continuation.advance({ portalEnrollmentAttemptId, tenantId }).pipe(
     Effect.matchCauseEffect({
       onFailure: (cause) =>
-        Effect.annotateLogs(Effect.logWarning('The Commerce enrollment continuation did not advance this Attempt'), {
-          cause: Cause.pretty(cause),
-          portalEnrollmentAttemptId: String(portalEnrollmentAttemptId),
-        }),
+        Effect.annotateLogs(
+          Effect.logWarning('The Commerce enrollment continuation did not advance this Attempt', cause),
+          { portalEnrollmentAttemptId: String(portalEnrollmentAttemptId) },
+        ),
       onSuccess: () => Effect.void,
     }),
     Effect.forkDetach,

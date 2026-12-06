@@ -1,3 +1,6 @@
+import { sha256 } from '@noble/hashes/sha2.js';
+import { utf8ToBytes } from '@noble/hashes/utils.js';
+import { Hex } from 'effect/encoding';
 import { executePricingCurrentMarketEvidenceWithAuthorization } from '@app/commerce-market-catalog/api/pricing-current-market-evidence-client';
 import {
   PricingCurrentMarketEvidenceRequestSchema,
@@ -1318,6 +1321,13 @@ const marketGatewayUnavailable = (reason: string, cause?: unknown) =>
 const customerContextGatewayUnavailable = (reason: string, cause?: unknown) =>
   ownerGatewayUnavailable('commerce.customer-context', reason, cause);
 
+/**
+ * The correlation an owner read carries is at most 200 characters; a candidate reference is longer, so the owners are
+ * told a digest of it that still names the candidate.
+ */
+const ownerCorrelationOf = (candidateRef: string): string =>
+  `pricing-fence:${Hex.encode(sha256(utf8ToBytes(candidateRef))).slice(0, 48)}`;
+
 const catalogGatewayUnavailable = (reason: string, cause?: unknown) =>
   ownerGatewayUnavailable('commerce.catalog', reason, cause);
 
@@ -1424,12 +1434,12 @@ export const makePricingCurrentDecisionMarketOwnerFinalFenceGateway = (dependenc
         audience: 'commerce-market-catalog',
         compositionRevision,
         legalEntityScope: 'subject',
-        requestCorrelation: candidateRef,
+        requestCorrelation: ownerCorrelationOf(candidateRef),
         scope,
       })
       .pipe(Effect.mapError((cause) => marketGatewayUnavailable('Market owner credential is unavailable', cause)));
     const raw = yield* dependencies
-      .execute(request, credential, candidateRef, { baseUrl, compositionRevision })
+      .execute(request, credential, ownerCorrelationOf(candidateRef), { baseUrl, compositionRevision })
       .pipe(Effect.mapError((cause) => marketGatewayUnavailable('Market owner replay is unavailable', cause)));
     const response = yield* Schema.decodeUnknownEffect(PricingCurrentMarketEvidenceResponseSchema)(raw).pipe(
       Effect.mapError((cause) => marketGatewayUnavailable('Market owner replay response is unverifiable', cause)),
@@ -1672,7 +1682,7 @@ export const makePricingCurrentDecisionCustomerContextOwnerFinalFenceGateway = (
           audience: 'commerce-customer-context',
           compositionRevision,
           legalEntityScope: 'subject',
-          requestCorrelation: candidateRef,
+          requestCorrelation: ownerCorrelationOf(candidateRef),
           scope,
         })
         .pipe(
@@ -1681,7 +1691,7 @@ export const makePricingCurrentDecisionCustomerContextOwnerFinalFenceGateway = (
           ),
         );
       const raw = yield* dependencies
-        .execute(request, credential, candidateRef, { baseUrl, compositionRevision })
+        .execute(request, credential, ownerCorrelationOf(candidateRef), { baseUrl, compositionRevision })
         .pipe(
           Effect.mapError((cause) =>
             customerContextGatewayUnavailable('Customer Price Group owner replay is unavailable', cause),
@@ -1740,7 +1750,7 @@ export const makePricingCurrentDecisionCustomerContextOwnerFinalFenceGateway = (
         audience: 'commerce-customer-context',
         compositionRevision,
         legalEntityScope: 'subject',
-        requestCorrelation: candidateRef,
+        requestCorrelation: ownerCorrelationOf(candidateRef),
         scope,
       })
       .pipe(
@@ -1759,7 +1769,7 @@ export const makePricingCurrentDecisionCustomerContextOwnerFinalFenceGateway = (
     const raw = yield* (dependencies.executePurchaseContext ?? executeAuthorizedPurchaseContext)(
       replayRequest,
       credential,
-      candidateRef,
+      ownerCorrelationOf(candidateRef),
       { baseUrl, compositionRevision },
     ).pipe(
       Effect.mapError((cause) =>
@@ -2048,7 +2058,7 @@ export const makePricingCurrentDecisionCatalogOwnerFinalFenceGateway = (dependen
         audience: 'catalog',
         compositionRevision,
         legalEntityScope: 'subject',
-        requestCorrelation: candidateRef,
+        requestCorrelation: ownerCorrelationOf(candidateRef),
         scope,
       })
       .pipe(Effect.mapError((cause) => catalogGatewayUnavailable('Catalog owner credential is unavailable', cause)));
@@ -2069,7 +2079,7 @@ export const makePricingCurrentDecisionCatalogOwnerFinalFenceGateway = (dependen
     const material = source.verificationMaterial;
     if (material.kind === 'CATALOG_LINE_AUTHORITY') {
       const raw = yield* dependencies
-        .quantity(material.compatibilityRequest, connection.credential, candidateRef, {
+        .quantity(material.compatibilityRequest, connection.credential, ownerCorrelationOf(candidateRef), {
           baseUrl: connection.baseUrl,
           compositionRevision,
         })
@@ -2098,7 +2108,7 @@ export const makePricingCurrentDecisionCatalogOwnerFinalFenceGateway = (dependen
     }
     if (material.kind === 'CATALOG_EQUIVALENCE_AUTHORITY') {
       const raw = yield* dependencies
-        .equivalence(material.request, connection.credential, candidateRef, {
+        .equivalence(material.request, connection.credential, ownerCorrelationOf(candidateRef), {
           baseUrl: connection.baseUrl,
           compositionRevision,
         })

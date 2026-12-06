@@ -121,6 +121,42 @@ it.effect('fails the portal-auth routes closed with the retryable unavailable pr
   ),
 );
 
+const verificationRequest = {
+  audience: 'commerce-customer-context',
+  authenticationNamespaceId: 'ontos.commerce.portal.better-auth.v1',
+  nonce: '33333333-3333-4333-8333-333333333333',
+  operation: 'commerce-portal-authentication.verify-external-authentication.v1',
+  operationRef: '44444444-4444-4444-8444-444444444444',
+  providerSubjectId: 'subject-1',
+  sessionRef: 'better-auth-session:ontos.commerce.portal.better-auth.v1:session-1',
+  subjectType: 'user',
+  tenantId: '22222222-2222-4222-8222-222222222222',
+};
+
+it.effect('mounts the private provider verification route, closed without a granted workload', () =>
+  Effect.scoped(
+    Effect.gen(function* mountedVerification() {
+      const runtime = yield* unconfiguredRuntime;
+      const verify = (headers: Readonly<Record<string, string>>) =>
+        send(
+          runtime,
+          new Request(`${ORIGIN}/portal-auth/internal/verify`, {
+            body: JSON.stringify(verificationRequest),
+            headers: { 'content-type': 'application/json', ...headers },
+            method: 'POST',
+          }),
+        );
+
+      const anonymous = yield* verify({});
+      expect(anonymous.status).toBe(401);
+      expect(anonymous.headers.get('content-type')).toContain('application/problem+json');
+      // No workload is granted by default, so even a presented credential verifies nothing.
+      const ungranted = yield* verify({ authorization: 'Bearer not-a-granted-workload' });
+      expect(ungranted.status).toBe(403);
+    }),
+  ),
+);
+
 it.effect('answers the issuance-source Read typed unavailable and builds no realm configuration', () =>
   Effect.scoped(
     Effect.gen(function* issuanceStateWithoutRealm() {

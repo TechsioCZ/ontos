@@ -28,9 +28,10 @@ import {
 } from '../../src/external-identity-client.ts';
 import { GatewayContextResponseSchema, GatewayReloadRequiredProblemSchema } from '../../src/gateway-context.ts';
 import { HttpApiBuilder, HttpRouter, HttpServer } from '@modern-js/bff-effect/effect-edge';
-import { Context, Effect, Layer, Redacted, Schema } from 'effect';
+import { Cause, Context, Effect, Layer, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
+import { inspect } from 'node:util';
 
 const baseUrl = 'https://fixture.ontos.test/shell-super-app-api';
 const shellApiPrefix = '/shell-super-app-api';
@@ -122,12 +123,14 @@ const resolveResult = decode(ResolveExternalSubjectResultSchema, {
   principalId: reserveResult.principalId,
   tenantId: '30000000-0000-4000-8000-000000000001',
 });
+const rawSessionCredential = 'commerce-portal.session_token=client-held-session-credential';
 const gatewayRequest = decode(ExternalGatewayContextRequestSchema, {
   audience: 'commerce-customer-context',
   authenticationNamespaceId: resolveRequest.authenticationNamespaceId,
   authenticationRef: 'commerce-admission-reference-5',
   compositionRevision: 'a'.repeat(64),
   providerSubjectId: resolveRequest.providerSubjectId,
+  sessionCredential: Redacted.make(rawSessionCredential),
   subjectType: resolveRequest.subjectType,
 });
 const gatewayResult = decode(GatewayContextResponseSchema, {
@@ -253,6 +256,7 @@ it.live('uses the real neutral HTTP fixture for all six typed operations', () =>
       authenticationRef: gatewayRequest.authenticationRef,
       compositionRevision: gatewayRequest.compositionRevision,
       providerSubjectId: gatewayRequest.providerSubjectId,
+      sessionCredential: rawSessionCredential,
       subjectType: gatewayRequest.subjectType,
     });
 
@@ -337,7 +341,10 @@ it.live('preserves a stale-composition reload failure without retrying external 
     expect(requests).toHaveLength(1);
     expect(requests[0]?.headers.get('x-api-key')).toBe('dedicated-external-identity-key');
     expect(requests[0]?.headers.get('authorization')).toBeNull();
-    expect(yield* Effect.promise(() => requests[0]?.json() ?? Promise.resolve())).toEqual(gatewayRequest);
+    expect(yield* Effect.promise(() => requests[0]?.json() ?? Promise.resolve())).toEqual({
+      ...gatewayRequest,
+      sessionCredential: rawSessionCredential,
+    });
   }),
 );
 
@@ -497,6 +504,41 @@ it('keeps the six route inputs schema-backed and rejects a raw subject without a
     }),
   ).toThrow();
 });
+
+it('requires the session credential for a gateway context and never renders it', () => {
+  const { sessionCredential, ...referenceOnly } = gatewayRequest;
+  expect(() => Schema.decodeSync(ExternalGatewayContextRequestSchema)(gatewayRequest)).not.toThrow();
+  expect(() => Schema.decodeUnknownSync(ExternalGatewayContextRequestSchema)(referenceOnly)).toThrow();
+  expect(Redacted.isRedacted(sessionCredential)).toBe(true);
+  expect(inspect(gatewayRequest, { depth: 8 })).not.toContain(rawSessionCredential);
+});
+
+it.effect('rejects an unusable session credential on the wire without echoing it', () =>
+  Effect.gen(function* unusableSessionCredential() {
+    const wire = Schema.toCodecJson(ExternalGatewayContextRequestSchema);
+    const { sessionCredential: _sessionCredential, ...referenceOnly } = gatewayRequest;
+    for (const sessionCredential of ['', 'secret-with\r\nheader-break', `secret-${'x'.repeat(4096)}`]) {
+      const failure = yield* Schema.decodeUnknownEffect(wire)({ ...referenceOnly, sessionCredential }).pipe(
+        Effect.flip,
+      );
+      expect(inspect(failure.message)).toContain('sessionCredential');
+      expect(failure.message).not.toContain('secret');
+    }
+  }),
+);
+
+const refusingFetch: typeof globalThis.fetch = () => Promise.resolve(new Response('', { status: 500 }));
+
+it.live('keeps the session credential out of a failed gateway-context call', () =>
+  Effect.gen(function* failedGatewayContextCall() {
+    const failure = yield* issueExternalGatewayContext(gatewayRequest, { apiKey, baseUrl, requestCorrelation }).pipe(
+      Effect.provideService(FetchHttpClient.Fetch, refusingFetch),
+      Effect.flip,
+    );
+    expect(inspect(failure, { depth: 8 })).not.toContain(rawSessionCredential);
+    expect(Cause.pretty(Cause.fail(failure))).not.toContain(rawSessionCredential);
+  }),
+);
 
 it('rejects external identity operations without a valid pinned composition', () => {
   const cases = [

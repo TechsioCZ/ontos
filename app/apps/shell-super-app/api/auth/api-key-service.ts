@@ -1,12 +1,15 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+
 import { apiKey } from '@better-auth/api-key';
 import { betterAuth } from 'better-auth';
 import { isAPIError } from 'better-auth/api';
 import { and, asc, eq, lte, sql } from 'drizzle-orm';
-import { Brand, Clock, Context, DateTime, Duration, Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { Brand, Clock, Context, DateTime, Duration, Effect, flow, Layer, Option, Redacted, Schema } from 'effect';
 
 import { AuthConfig } from './config.ts';
 import { AuthDatabase } from './db/client.ts';
 import { apikey } from './db/schema.ts';
+import type { BetterAuthDatabaseAdapter } from './db/types.ts';
 
 const withOptionalProperty = <Base extends object, Key extends PropertyKey, Value, Trailing extends object>(
   base: Base,
@@ -146,6 +149,53 @@ const mapProviderError = <Failure>(error: Failure): ApiKeyProviderError => {
   return unavailable(error);
 };
 const API_KEY_EXTERNAL_IO_TIMEOUT = Duration.seconds(10);
+const apiKeyExternalTimeout = Effect.timeoutOrElse({
+  duration: API_KEY_EXTERNAL_IO_TIMEOUT,
+  orElse: () => Effect.fail(unavailable('The API key provider operation timed out')),
+});
+
+interface StoreObservation {
+  failure?: Schema.Schema.Type<typeof ApiKeyProviderUnavailableErrorSchema>;
+}
+
+const recordStoreFailure =
+  (observed: StoreObservation | undefined) =>
+  (failure: NonNullable<StoreObservation['failure']>): Effect.Effect<void> =>
+    Effect.sync(() => {
+      if (observed !== undefined) {
+        observed.failure = failure;
+      }
+    });
+
+/**
+ * Better Auth's `verifyApiKey` answers a failed store call with the same `INVALID_API_KEY` body as an unknown key and
+ * only logs the cause. The failure is therefore observed at the adapter, separately for each verification.
+ */
+const observeStoreFailures = (database: BetterAuthDatabaseAdapter, run: typeof Effect.runPromise) => {
+  const observation = new AsyncLocalStorage<StoreObservation>();
+  const observed = <Query, Result>(operation: (query: Query) => PromiseLike<Result>) =>
+    flow(
+      (query: Query) =>
+        Effect.tryPromise({ catch: unavailable, try: () => operation(query) }).pipe(
+          apiKeyExternalTimeout,
+          Effect.tapError(recordStoreFailure(observation.getStore())),
+        ),
+      run,
+    );
+  // These are every operation a verification of a database-stored key performs.
+  const adapter: BetterAuthDatabaseAdapter = (options) => {
+    const inner = database(options);
+    // Built apart from the spread so each operation keeps its own generic row type.
+    const watched = {
+      delete: observed(inner.delete),
+      findOne: observed(inner.findOne),
+      incrementOne: observed(inner.incrementOne),
+      update: observed(inner.update),
+    };
+    return { ...inner, ...watched };
+  };
+  return { adapter, observation };
+};
 const PENDING_BINDING_LEASE = Duration.minutes(5);
 const PENDING_CLEANUP_BATCH_SIZE = 100;
 const IssuerPrincipalIdSchema = Schema.String.pipe(Schema.brand('ApiKeyIssuerPrincipalId'));
@@ -229,18 +279,40 @@ const toSafe = (value: {
   start: value.start,
 });
 
-const apiKeyExternalTimeout = Effect.timeoutOrElse({
-  duration: API_KEY_EXTERNAL_IO_TIMEOUT,
-  orElse: () => Effect.fail(unavailable('The API key provider operation timed out')),
-});
+const verificationOutcome = (
+  result: {
+    readonly error: null | { readonly code: string };
+    readonly key: null | { readonly id: string };
+    readonly valid: boolean;
+  },
+  observed: StoreObservation,
+): Effect.Effect<VerifiedApiKey, ApiKeyProviderError> => {
+  if (result.valid && result.key !== null) {
+    return Effect.succeed({ providerKeyId: result.key.id });
+  }
+  if (observed.failure !== undefined) {
+    return Effect.fail(observed.failure);
+  }
+  if (result.error?.code.includes('RATE') === true) {
+    return Effect.fail(
+      new ApiKeyRateLimitedError({
+        code: 'api_key_rate_limited',
+        reason: 'The API key rate limit was exceeded',
+        retryAfterSeconds: 60,
+      }),
+    );
+  }
+  return Effect.fail(invalid());
+};
 
 export const makeApiKeyService = Effect.fn('ApiKeyService.make')(function* makeService() {
   const configuration = yield* AuthConfig;
   const { adapter: databaseAdapter, executor: database } = yield* AuthDatabase;
+  const store = observeStoreFailures(databaseAdapter, Effect.runPromiseWith(yield* Effect.context()));
   const auth = betterAuth({
     advanced: { useSecureCookies: configuration.secureCookies },
     baseURL: configuration.baseUrl,
-    database: databaseAdapter,
+    database: store.adapter,
     logger: { disabled: true },
     plugins: [
       apiKey({
@@ -380,27 +452,18 @@ export const makeApiKeyService = Effect.fn('ApiKeyService.make')(function* makeS
         ),
       ),
     verify: (rawKey) =>
-      Effect.tryPromise({
-        catch: mapProviderError,
-        try: auth.api.verifyApiKey.bind(auth.api, { body: { key: rawKey } }),
-      }).pipe(
-        apiKeyExternalTimeout,
-        Effect.flatMap((result): Effect.Effect<VerifiedApiKey, ApiKeyProviderError> => {
-          if (result.valid && result.key !== null) {
-            return Effect.succeed({ providerKeyId: result.key.id });
-          }
-          if (result.error?.code.includes('RATE') === true) {
-            return Effect.fail(
-              new ApiKeyRateLimitedError({
-                code: 'api_key_rate_limited',
-                reason: 'The API key rate limit was exceeded',
-                retryAfterSeconds: 60,
-              }),
-            );
-          }
-          return Effect.fail(invalid());
-        }),
-      ),
+      Effect.suspend(() => {
+        const observed: StoreObservation = {};
+        const verification = auth.api.verifyApiKey.bind(auth.api, { body: { key: rawKey } });
+        return Effect.tryPromise({
+          catch: mapProviderError,
+          try: (): PromiseLike<Awaited<ReturnType<typeof verification>>> =>
+            store.observation.run(observed, verification),
+        }).pipe(
+          apiKeyExternalTimeout,
+          Effect.flatMap((result) => verificationOutcome(result, observed)),
+        );
+      }),
   };
   return Object.freeze(service);
 });

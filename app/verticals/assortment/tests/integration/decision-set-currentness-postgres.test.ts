@@ -65,7 +65,7 @@ const scope = {
 const productRef = {
   moduleId: 'commerce.catalog',
   resourceId: randomUUID(),
-  resourceType: 'catalog.product',
+  resourceType: 'commerce.catalog.product',
   tenantId,
 } as const;
 const profileRef = {
@@ -76,7 +76,7 @@ const profileRef = {
 } as const;
 const channelRef = {
   moduleId: 'commerce.channel',
-  resourceId: 'decision-set-channel',
+  resourceId: 'B2C',
   resourceType: 'commerce.channel.channel',
   tenantId,
 } as const;
@@ -347,7 +347,7 @@ const retirementPreservesAudienceApplicability = Effect.fn('AssortmentDecisionSe
       resourceType,
       tenantId: scenarioTenantId,
     });
-    const scenarioProduct = scenarioRef('commerce.catalog', 'catalog.product', randomUUID());
+    const scenarioProduct = scenarioRef('commerce.catalog', 'commerce.catalog.product', randomUUID());
     const scenarioProfile = scenarioRef(
       'commerce.customer-context',
       'commerce.customer-context.retail-customer-profile',
@@ -358,7 +358,7 @@ const retirementPreservesAudienceApplicability = Effect.fn('AssortmentDecisionSe
       'commerce.customer-context.customer-group',
       randomUUID(),
     );
-    const scenarioChannel = scenarioRef('commerce.channel', 'commerce.channel.channel', randomUUID());
+    const scenarioChannel = scenarioRef('commerce.channel', 'commerce.channel.channel', 'B2C');
     const scenarioSeller = scenarioRef('party.registry', 'party.registry.legal-entity', scenarioLegalEntityId);
     const scenarioCommercialScope = { channelRef: scenarioChannel, sellingLegalEntityRef: scenarioSeller };
     const scenarioSubject = {
@@ -500,16 +500,6 @@ const retirementPreservesAudienceApplicability = Effect.fn('AssortmentDecisionSe
     );
     const resolve = (set: Effect.Success<ReturnType<typeof readAt>>) => {
       const setQuery = set.query;
-      // This test translates only the Assortment owner's equivalent v1 predicate vocabulary.
-      // Candidates, fact proofs, exact query scope and the actual PostgreSQL set proof are retained.
-      const completeness = {
-        ...set.completeness,
-        evidence: {
-          ...set.completeness.evidence,
-          predicate: 'all current Candidate-producing bindings and immutable revisions for this exact decision',
-          scope: 'commerce.assortment.ordinary-candidates',
-        },
-      };
       const membershipProof = {
         evidenceRef: scenarioRef(
           'commerce.customer-context',
@@ -547,7 +537,7 @@ const retirementPreservesAudienceApplicability = Effect.fn('AssortmentDecisionSe
       return resolveAssortmentOrdinary(
         Schema.decodeUnknownSync(Schema.toType(AssortmentOrdinaryResolutionInputSchema))({
           candidates: set.candidates,
-          completeness,
+          completeness: set.completeness,
           decisionPurpose: setQuery.decisionPurpose,
           factCurrentness: set.factCurrentness,
           memberships,

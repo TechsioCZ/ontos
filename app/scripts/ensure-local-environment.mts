@@ -7,6 +7,7 @@ import {
   localModuleValues,
   localPublicClientValues,
   localSpiceDbValues,
+  localStorefrontValues,
 } from './local-environment-values.mts';
 import { LocalSpicedbTlsLive, ensureLocalSpicedbTls } from './local-spicedb-tls.mts';
 
@@ -21,6 +22,7 @@ const TopologySchema = Schema.fromJsonString(
 const LocalOverlaySchema = Schema.fromJsonString(
   Schema.Struct({
     apis: Schema.Struct({
+      'commerce-customer-context': Schema.String,
       'party-registry': Schema.String,
       'price-group-catalog': Schema.String,
     }),
@@ -28,6 +30,7 @@ const LocalOverlaySchema = Schema.fromJsonString(
   }),
 );
 const PublicClientTopologySchema = Schema.Struct({
+  commerceCustomerContextApiBaseUrl: Schema.String,
   partyRegistryApiBaseUrl: Schema.String,
   priceGroupCatalogApiBaseUrl: Schema.String,
   shellId: ShellIdSchema,
@@ -77,6 +80,7 @@ const main = Effect.gen(function* ensureLocalEnvironment() {
   const lines = original.replaceAll('\r\n', '\n').split('\n');
   const shellId = topology.shell.id;
   const publicClientTopology = yield* Schema.decodeUnknownEffect(PublicClientTopologySchema)({
+    commerceCustomerContextApiBaseUrl: overlay.apis['commerce-customer-context'],
     partyRegistryApiBaseUrl: overlay.apis['party-registry'],
     priceGroupCatalogApiBaseUrl: overlay.apis['price-group-catalog'],
     shellId,
@@ -87,6 +91,7 @@ const main = Effect.gen(function* ensureLocalEnvironment() {
       // Only missing identity URLs are returned, so the replacement below never rewrites one.
       ...(yield* localDatabaseIdentityValues(lines)),
       ...localModuleValues(lines),
+      ...localStorefrontValues(lines),
       ...localPublicClientValues(lines, publicClientTopology),
       ...localSpiceDbValues(
         lines,

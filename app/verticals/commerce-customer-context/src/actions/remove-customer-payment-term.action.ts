@@ -41,19 +41,21 @@ type DomainEvents = Readonly<{
   'commerce.customer-context.customer-payment-term-removed.v1': typeof CustomerPaymentTermRemovedEventSchema;
 }>;
 
-export interface RemoveCustomerPaymentTermServices {
+export interface RemoveCustomerPaymentTermServices<
+  Payload extends RemoveCustomerPaymentTermPayload = RemoveCustomerPaymentTermPayload,
+> {
   /** The implementation must atomically verify profileRef belongs to counterpartyRef before mutation. */
   readonly remove: (
-    payload: RemoveCustomerPaymentTermPayload,
-    context: ActionHandlerContext<DomainEvents, RemoveCustomerPaymentTermServices>,
+    payload: Payload,
+    context: ActionHandlerContext<DomainEvents, RemoveCustomerPaymentTermServices<Payload>>,
   ) => Effect.Effect<RemoveCustomerPaymentTermResult, CustomerPaymentTermsActionRejected>;
 }
 
 export const handleRemoveCustomerPaymentTerm = Effect.fn(
   'RemoveCustomerPaymentTermAction.handleRemoveCustomerPaymentTerm',
-)(function* remove(
-  payload: RemoveCustomerPaymentTermPayload,
-  context: ActionHandlerContext<DomainEvents, RemoveCustomerPaymentTermServices>,
+)(function* remove<Payload extends RemoveCustomerPaymentTermPayload>(
+  payload: Payload,
+  context: ActionHandlerContext<DomainEvents, RemoveCustomerPaymentTermServices<Payload>>,
 ) {
   if (
     payload.counterpartyRef.tenantId !== context.scope.tenantId ||

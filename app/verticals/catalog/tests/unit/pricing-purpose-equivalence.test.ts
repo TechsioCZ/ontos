@@ -614,8 +614,9 @@ describe('Catalog Pricing-purpose equivalence read', () => {
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
-  it.effect('remains unverifiable when exact Current selections have no finite validity boundary', () =>
-    Effect.gen(function* requiresFiniteValidity() {
+  it.effect('bounds a Current selection with no scheduled end by a lease on a five-minute grid', () =>
+    Effect.gen(function* leasesBoundarylessSelections() {
+      const lease = '2026-09-28T12:10:00.000Z';
       const boundaryless = handoff({ finiteValidity: false });
       const result = yield* resolvePricingPurposeEquivalence(
         request(selection, [{ handoff: boundaryless, occurrenceId: 'line-1' }]),
@@ -623,27 +624,25 @@ describe('Catalog Pricing-purpose equivalence read', () => {
       );
 
       expect(result).toMatchObject({
-        currentness: { effectiveAt, observedAt: effectiveAt, status: 'UNVERIFIABLE' },
-        outcome: 'CATALOG_EQUIVALENCE_UNVERIFIABLE',
-        reason: 'Catalog cannot prove a finite Current interval for every exact selection',
+        currentness: { effectiveAt, observedAt: effectiveAt, status: 'CURRENT', validThrough: lease },
+        evidence: { status: 'CONFIRMED', validThrough: lease },
       });
       expectSchemaValid(result);
 
+      // A scheduled end later than the lease never extends it.
       const finite = handoff();
       const mixed = yield* resolvePricingPurposeEquivalence(
         request(selection, [{ handoff: boundaryless, occurrenceId: 'line-1' }]),
         preparedInOrder(finite, boundaryless),
       );
       expect(mixed).toMatchObject({
-        currentness: { effectiveAt, observedAt: effectiveAt, status: 'UNVERIFIABLE' },
-        outcome: 'CATALOG_EQUIVALENCE_UNVERIFIABLE',
-        reason: 'Catalog cannot prove a finite Current interval for every exact selection',
+        currentness: { effectiveAt, observedAt: effectiveAt, status: 'CURRENT', validThrough: lease },
       });
       expectSchemaValid(mixed);
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
-  it.effect('fails closed before comparing meanings when boundaryless selections are not equivalent', () =>
+  it.effect('still compares meanings of selections with no scheduled end and refuses them when not equivalent', () =>
     Effect.gen(function* rejectsBoundarylessNonEquivalence() {
       const anchor = handoff({ equivalentSelectionKey: 'catalog-meaning:anchor', finiteValidity: false });
       const member = handoff({
@@ -657,9 +656,8 @@ describe('Catalog Pricing-purpose equivalence read', () => {
       );
 
       expect(result).toMatchObject({
-        currentness: { effectiveAt, observedAt: effectiveAt, status: 'UNVERIFIABLE' },
-        outcome: 'CATALOG_EQUIVALENCE_UNVERIFIABLE',
-        reason: 'Catalog cannot prove a finite Current interval for every exact selection',
+        currentness: { effectiveAt, observedAt: effectiveAt, status: 'CURRENT' },
+        outcome: 'CATALOG_EQUIVALENCE_NON_EQUIVALENT',
       });
       expectSchemaValid(result);
     }).pipe(Effect.provide(NodeCrypto.layer)),

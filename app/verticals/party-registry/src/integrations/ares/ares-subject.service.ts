@@ -269,7 +269,7 @@ const requestSubject = (
   const url = new URL(encodeURIComponent(ico), ARES_SUBJECT_BASE_URL);
   const request = HttpClientRequest.get(url, { acceptJson: true });
   return httpClient.execute(request).pipe(
-    Effect.tapCause((cause) => Effect.logError('ARES subject request failed', Cause.pretty(cause))),
+    Effect.tapCause((cause) => Effect.logError('ARES subject request failed', cause)),
     Effect.mapError(unavailable),
     Effect.flatMap((response) =>
       response.status === 200

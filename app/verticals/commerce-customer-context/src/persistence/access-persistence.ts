@@ -8,7 +8,12 @@ import type {
   ScopedRoutineParameter,
 } from '@app/core-runtime';
 import { accessPortalWritesForTransaction } from '@app/core-runtime/access/portal';
-import type { AccessPortalError, AccessPortalTransaction, AccessPortalWrites } from '@app/core-runtime/access/portal';
+import type {
+  AccessPortalError,
+  AccessPortalGrantInput,
+  AccessPortalTransaction,
+  AccessPortalWrites,
+} from '@app/core-runtime/access/portal';
 import { Effect, Option, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { CommerceAuthSha256 } from '../portal-auth/sha256.ts';
@@ -45,7 +50,9 @@ import type {
 } from '../../shared/domain/invitation-contract.ts';
 import { CounterpartyPermissionCodeSchema } from '../../shared/domain/permission-catalog.ts';
 import { counterpartyInvitationClaimServicesForTransaction } from './invitation-claim-authority-persistence.ts';
+import { PRICING_CUSTOMER_PORTAL_ROLE } from '@app/pricing-contracts/portal-roles';
 import { COUNTERPARTY_CUSTOMER_PORTAL_ROLE, COUNTERPARTY_INVITEE_PORTAL_ROLE } from '../portal-access/portal-roles.ts';
+import { grantOwnerRole } from '../portal-access/retail-binding-portal-access.ts';
 import {
   counterpartyAccessGrantSource,
   counterpartyInvitationRedemptionSource,
@@ -774,27 +781,46 @@ const verifyOrPersistClaimRejection = (
     },
   );
 
-/** The grantee holds the Counterparty portal role while this grant row is ACTIVE (one source per row). */
+const counterpartyGrantAccess = (
+  dependencies: CounterpartyAccessPersistenceContext,
+  row: AccessGrantRow,
+  role: AccessPortalGrantInput['role'],
+): AccessPortalGrantInput => ({
+  legalEntityId: dependencies.scope.legalEntityId,
+  principalId: row.principal_id,
+  role,
+  source: counterpartyAccessGrantSource(row.grant_id),
+});
+
+/**
+ * The grantee holds the Counterparty portal role, and Pricing's customer role where a release carries it (ADR-0036),
+ * while this grant row is ACTIVE (one source per row).
+ */
 const followActiveGrant = (dependencies: CounterpartyAccessPersistenceContext, row: AccessGrantRow) =>
   dependencies.portalAccess
-    .grant({
-      legalEntityId: dependencies.scope.legalEntityId,
-      principalId: row.principal_id,
-      role: COUNTERPARTY_CUSTOMER_PORTAL_ROLE,
-      source: counterpartyAccessGrantSource(row.grant_id),
-    })
-    .pipe(Effect.mapError(portalAccessUnavailable), Effect.asVoid);
+    .grant(counterpartyGrantAccess(dependencies, row, COUNTERPARTY_CUSTOMER_PORTAL_ROLE))
+    .pipe(
+      Effect.andThen(
+        grantOwnerRole(
+          dependencies.portalAccess,
+          counterpartyGrantAccess(dependencies, row, PRICING_CUSTOMER_PORTAL_ROLE),
+        ),
+      ),
+      Effect.mapError(portalAccessUnavailable),
+      Effect.asVoid,
+    );
 
-/** A REVOKED grant row ends exactly the portal assignment it stood for. */
+/** A REVOKED grant row ends exactly the portal assignments it stood for. */
 const followRevokedGrant = (dependencies: CounterpartyAccessPersistenceContext, row: AccessGrantRow) =>
   dependencies.portalAccess
-    .revoke({
-      legalEntityId: dependencies.scope.legalEntityId,
-      principalId: row.principal_id,
-      role: COUNTERPARTY_CUSTOMER_PORTAL_ROLE,
-      source: counterpartyAccessGrantSource(row.grant_id),
-    })
-    .pipe(Effect.mapError(portalAccessUnavailable), Effect.asVoid);
+    .revoke(counterpartyGrantAccess(dependencies, row, PRICING_CUSTOMER_PORTAL_ROLE))
+    .pipe(
+      Effect.andThen(
+        dependencies.portalAccess.revoke(counterpartyGrantAccess(dependencies, row, COUNTERPARTY_CUSTOMER_PORTAL_ROLE)),
+      ),
+      Effect.mapError(portalAccessUnavailable),
+      Effect.asVoid,
+    );
 
 const grantAccess = (
   dependencies: CounterpartyAccessPersistenceContext,
@@ -849,6 +875,24 @@ const grantAccess = (
   });
 };
 
+/**
+ * The revoke routine can only fail for a grant that is none of the Counterparty's, which would answer as an
+ * unavailable owner. Grants are never deleted, so such a name is refused for good first, unknown or foreign alike.
+ */
+const requireCounterpartyGrant = Effect.fn('AccessPersistence.requireCounterpartyGrant')(function* requireGrant(
+  dependencies: CounterpartyAccessPersistenceContext,
+  counterpartyRef: CounterpartyRef,
+  grantId: string,
+): Effect.fn.Return<void, CounterpartyAccessDomainError> {
+  const rows = yield* dependencies.transaction
+    .invoke(listAccessGrantsRoutine, [counterpartyRef.resourceId, null])
+    .pipe(Effect.mapError(accessUnavailable));
+  if (!rows.some((row) => row.grant_id === grantId.toLowerCase())) {
+    return yield* violation('counterparty_scope_mismatch', 'The Counterparty access grant is unavailable in scope');
+  }
+  return yield* Effect.void;
+});
+
 const revokeAccess = (
   dependencies: CounterpartyAccessPersistenceContext,
   input: RevokeCounterpartyAccessInput,
@@ -867,6 +911,9 @@ const revokeAccess = (
     );
   }
   return Effect.gen(function* persistAccessRevoke() {
+    if (input.grantRef !== undefined) {
+      yield* requireCounterpartyGrant(dependencies, input.counterpartyRef, input.grantRef.resourceId);
+    }
     const rows = yield* dependencies.transaction
       .invoke(revokeAccessRoutine, [
         input.counterpartyRef.resourceId,

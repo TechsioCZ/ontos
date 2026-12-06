@@ -1,0 +1,3 @@
+ALTER TABLE "assortment"."assortment_decision_evidence" ADD COLUMN "material_fingerprint" text;--> statement-breakpoint
+ALTER TABLE "assortment"."assortment_decision_evidence" ADD CONSTRAINT "assortment_decision_evidence_material_uk" UNIQUE("tenant_id","legal_entity_id","material_fingerprint");--> statement-breakpoint
+ALTER TABLE "assortment"."assortment_decision_evidence" ADD CONSTRAINT "assortment_decision_evidence_material_ck" CHECK ("material_fingerprint" ~ '^[0-9a-f]{64}$');

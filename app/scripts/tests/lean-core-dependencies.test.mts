@@ -707,15 +707,9 @@ it.live('admits only the exact Privacy profile-authority client composition pair
       (directory) => Effect.promise(() => rm(directory, { force: true, recursive: true })),
     );
     const importers = [
-      'verticals/privacy/src/integrations/commerce-customer-context/commerce-customer-context-consent-withdrawal.service.ts',
-      'verticals/privacy/src/integrations/commerce-customer-context/commerce-customer-context-notice-subject-authority.service.ts',
+      'verticals/privacy/src/integrations/commerce-customer-context/commerce-customer-context-consent-binding.ts',
     ];
-    const operations = [
-      'customer-profile-read',
-      'retail-access-decision',
-      'retail-portal-profile-binding-read',
-      'retail-principal-resolution',
-    ];
+    const operations = ['retail-consent-binding'];
     const exports = Object.fromEntries(
       operations.map((operation) => [`./api/${operation}/client`, `./src/api/${operation}-client.ts`]),
     );
@@ -749,7 +743,7 @@ it.live('admits only the exact Privacy profile-authority client composition pair
         JSON.stringify({
           exports: {
             ...exports,
-            './api/customer-profile-read/client-private': commercePrivateFixtureExport,
+            './api/retail-consent-binding/client-private': commercePrivateFixtureExport,
           },
         }),
       ),
@@ -759,12 +753,12 @@ it.live('admits only the exact Privacy profile-authority client composition pair
       yield* Effect.tryPromise(() =>
         writeFile(
           path.join(root, importer),
-          `import { execute } from '@app/commerce-customer-context/api/customer-profile-read/client-private';\nimport { privateOperation } from '${privatePath}';\n`,
+          `import { execute } from '@app/commerce-customer-context/api/retail-consent-binding/client-private';\nimport { privateOperation } from '${privatePath}';\n`,
         ),
       );
     }
     const invalid = yield* checkLeanCoreDependencies(root, filesOnDisk).pipe(Effect.provide(NodeServices.layer));
-    expect(invalid).toHaveLength(12);
+    expect(invalid).toHaveLength(3);
     for (const importer of importers) {
       expect(invalid.filter((violation) => violation.file === importer).map(({ line }) => line)).toEqual([1, 2]);
       for (const index of operations.keys()) {

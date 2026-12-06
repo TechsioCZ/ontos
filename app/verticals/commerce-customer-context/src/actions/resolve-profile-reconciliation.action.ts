@@ -400,8 +400,12 @@ const reconcileOwnerOutcomes = Effect.fn('ResolveProfileReconciliationAction.rec
       payload.caseRef,
       `profile-reconciliation-case:${payload.caseRef.resourceId}:${payload.expectedEventVersion}`,
     );
+    // An explicit Address Book decision is recorded against the case revision it saw, so that owner is verified
+    // before any other receipt of this attempt moves it.
     return yield* Effect.reduce(
-      payload.ownerOutcomes,
+      payload.ownerOutcomes.toSorted(
+        (left, right) => Number(right.owner === 'ADDRESS_BOOK') - Number(left.owner === 'ADDRESS_BOOK'),
+      ),
       () => initialOwnerProgress(existingProgress),
       (state, desiredOutcome) => processOwnerOutcome(state, desiredOutcome, payload, context),
     );
