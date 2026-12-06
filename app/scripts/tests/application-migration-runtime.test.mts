@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import path from 'node:path';
+
 import { NodeServices } from '@effect/platform-node';
 import { Reactivity } from 'effect/reactivity';
 import { Array as EffectArray, ConfigProvider, Effect, FileSystem, Order } from 'effect';
@@ -9,6 +12,7 @@ import {
   migrationRuntimeIdentityIds,
   pendingMigrationRuntimeIdentityIds,
   loadApplicationMigrationInventory,
+  readApplicationMigrationFiles,
 } from '../application-migration-inventory.mts';
 import type { ApplicationMigrationPlan } from '../application-migration-plan.mts';
 import type { ApplicationMigrationStream } from '../application-migration-inventory.mts';
@@ -97,41 +101,53 @@ it.effect('prepares none without any database credentials or optional owner conf
   }),
 );
 
-it.effect('only pending migrations bootstrap roles named by executable PostgreSQL clauses', () =>
+it.effect('inventories the original hash and roles across native Drizzle breakpoints', () =>
   Effect.gen(function* nativeRoleBootstrap() {
-    const ids = yield* migrationRuntimeIdentityIds(
-      [
-        'CREATE TABLE "audit TO !" (id integer)',
-        statementBreakpoint,
-        'GRANT SELECT ON TABLE "audit TO !" TO party_registry_worker;',
-        'ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO party_registry_runtime;',
-        'GRANT shell_gateway_issuer TO analyst;',
-      ].join('\n'),
-      first.name,
-    );
-    const withRequirement = {
-      ...stream,
-      migrationRuntimeIdentityRequirements: [{ identityIds: ids, migrationName: first.name }],
-    };
-    expect(pendingMigrationRuntimeIdentityIds(withRequirement, [first])).toEqual([
-      'shared_runtime',
-      'shell_gateway_issuer',
-      'party_registry_request',
-      'party_registry_worker',
+    const fs = yield* FileSystem.FileSystem;
+    const folder = yield* fs.makeTempDirectoryScoped();
+    const migration = path.join(folder, first.name);
+    yield* fs.makeDirectory(migration);
+    const sql = [
+      'CREATE TABLE "audit TO !" (id integer)',
+      statementBreakpoint,
+      'GRANT SELECT ON TABLE "audit TO !" TO party_registry_worker;',
+      'ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO party_registry_runtime;',
+      'GRANT shell_gateway_issuer TO analyst;',
+    ].join('\n');
+    yield* fs.writeFileString(path.join(migration, 'migration.sql'), sql);
+    expect(yield* readApplicationMigrationFiles(folder)).toEqual([
+      {
+        hash: createHash('sha256').update(sql).digest('hex'),
+        name: first.name,
+        runtimeIdentityIds: ['shell_gateway_issuer', 'party_registry_request', 'party_registry_worker'],
+      },
     ]);
-    expect(pendingMigrationRuntimeIdentityIds(withRequirement, [second])).toEqual(['shared_runtime']);
-    const failure = yield* migrationRuntimeIdentityIds('GRANT SELECT ON', first.name).pipe(Effect.flip);
-    expect(failure.reason).toContain(first.name);
-  }),
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect('rejects a migration folder without migration.sql', () =>
+  Effect.gen(function* incompleteMigrationFolder() {
+    const fs = yield* FileSystem.FileSystem;
+    const folder = yield* fs.makeTempDirectoryScoped();
+    const migration = path.join(folder, first.name);
+    yield* fs.makeDirectory(migration);
+    const failure = yield* readApplicationMigrationFiles(folder).pipe(Effect.flip);
+    expect(failure.reason).toBe(`Missing migration.sql: ${migration}`);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 it.effect('ignores empty and comment-only fragments including a trailing Drizzle breakpoint', () =>
   Effect.gen(function* emptyBreakpointFragments() {
-    const sql = [' \n', '-- comment\n/* outer /* nested */ end */', 'GRANT analyst TO party_registry_worker;', ''].join(
-      statementBreakpoint,
+    const fragments = [
+      ' \n',
+      '-- comment\n/* outer /* nested */ end */',
+      'GRANT analyst TO party_registry_worker;',
+      '',
+    ];
+    expect(yield* migrationRuntimeIdentityIds(fragments, first.name)).toEqual(['party_registry_worker']);
+    const failure = yield* migrationRuntimeIdentityIds([...fragments.slice(0, -1), '/* unclosed'], first.name).pipe(
+      Effect.flip,
     );
-    expect(yield* migrationRuntimeIdentityIds(sql, first.name)).toEqual(['party_registry_worker']);
-    const failure = yield* migrationRuntimeIdentityIds(`${sql}/* unclosed`, first.name).pipe(Effect.flip);
     expect(failure.reason).toContain('(fragment 4)');
   }),
 );
@@ -165,7 +181,7 @@ for (const [sql, expected] of [
 ] as const) {
   it.effect(`inventories role operands of ${sql}`, () =>
     Effect.gen(function* nativeRoleOperands() {
-      expect(yield* migrationRuntimeIdentityIds(sql, first.name)).toEqual(expected);
+      expect(yield* migrationRuntimeIdentityIds([sql], first.name)).toEqual(expected);
     }),
   );
 }
