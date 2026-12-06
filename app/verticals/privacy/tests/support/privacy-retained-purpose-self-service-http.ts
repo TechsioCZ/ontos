@@ -13,7 +13,10 @@ import {
   issueExternalGatewayContext,
   readPrincipalBinding,
 } from '@app/shared-contracts/server/external-identity-client';
-import { ExternalGatewayContextRequestSchema } from '@app/shared-contracts/external-identity';
+import {
+  ExternalGatewayContextRequestSchema,
+  ExternalSessionCredentialSchema,
+} from '@app/shared-contracts/external-identity';
 import { ConsentSelfServiceAuthorizationError } from '../../shared/domain/privacy-consent-self-service.ts';
 
 const uuid = Schema.String.check(Schema.isUUID());
@@ -41,6 +44,7 @@ export const RetainedConsentAccountTransportSchema = Schema.Struct({
   partyOrigin: localOrigin,
   principalId: uuid.pipe(Schema.brand('PrincipalId')),
   providerSubjectId: Schema.String.check(Schema.isMinLength(1)).pipe(Schema.brand('ProviderSubjectId')),
+  sessionCredential: ExternalSessionCredentialSchema,
   sessionRef: Schema.String.check(Schema.isMinLength(1)),
   tenantId: uuid.pipe(Schema.brand('TenantId')),
 });
@@ -197,6 +201,7 @@ export const retainedOwnerCredential = (account: RetainedConsentAccountTransport
       compositionRevision: account.compositionRevision,
       legalEntityId: account.legalEntityId,
       providerSubjectId: account.providerSubjectId,
+      sessionCredential: account.sessionCredential,
       subjectType: 'user',
     }).pipe(Effect.mapError(actualAuthorityUnavailable));
     const issued = yield* issueExternalGatewayContext(request, {

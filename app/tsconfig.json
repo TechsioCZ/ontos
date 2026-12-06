@@ -11,6 +11,9 @@
       "path": "packages/better-auth-effect-drizzle"
     },
     {
+      "path": "packages/commerce-storefront-api-contracts"
+    },
+    {
       "path": "packages/customer-payment-term-contracts"
     },
     {
@@ -74,6 +77,18 @@
       "path": "./verticals/projects"
     },
     {
+      "path": "packages/availability-contracts"
+    },
+    {
+      "path": "packages/assortment-storefront-contracts"
+    },
+    {
+      "path": "packages/catalog-customer-product-contracts"
+    },
+    {
+      "path": "packages/commerce-customer-context-contracts"
+    },
+    {
       "path": "packages/catalog-selection-contracts"
     },
     {
@@ -111,6 +126,9 @@
     },
     {
       "path": "verticals/communications"
+    },
+    {
+      "path": "verticals/commerce-storefront-api"
     }
   ]
 }

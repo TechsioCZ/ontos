@@ -213,9 +213,10 @@ describe('Payment Term mutation contracts', () => {
       expect(read.descriptor.accessDeclaration).toMatchObject({ key, kind: 'read', selectors: [] });
     }
     expect(currentPaymentTermsRead.descriptor.accessActor).toEqual({
-      callers: ['commerce-customer-context', 'commerce-order'],
+      callers: ['commerce-customer-context', 'commerce-order', 'commerce-storefront-api'],
       reason: expect.any(String),
       subject: 'identity',
+      subjectWorkloads: ['commerce.storefront-client'],
     });
   });
 

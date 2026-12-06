@@ -18,6 +18,8 @@ import { CommercePortalAuthStepUpHttpProviderUnavailableLive } from './provider/
 import { CommercePortalAuthSessionLifecycle } from './session/lifecycle-service.ts';
 import { CommercePortalAuthProviderUnavailable, CommercePortalAuthSessionUnavailable } from './session/errors.ts';
 import { CommercePortalAuthService } from './session/http.ts';
+import { CommercePortalAuthVerificationCallerUnavailable } from './provider/verification-caller-unavailable.ts';
+import { CommercePortalAuthVerificationService } from './provider/verification.ts';
 
 /**
  * The Commerce portal realm is optional, and `assembleEffectBffRuntime` requires a handler Layer
@@ -166,7 +168,13 @@ const unavailableAccountCreation: CommercePortalAuthAccountCreationService['Serv
   )('create-account'),
 };
 
-/** Exactly the tags the five portal-auth groups read, with no provider, database or transport. */
+/** Without a realm no session can be verified, which is unavailable rather than a rejected session. */
+const unavailableVerification: CommercePortalAuthVerificationService['Service'] = {
+  verifyExternalAuthentication: () =>
+    Effect.fail(new CommercePortalAuthVerificationCallerUnavailable({ reason: UNAVAILABLE_REASON })),
+};
+
+/** Exactly the tags the portal-auth groups read, with no provider, database or transport. */
 export type CommercePortalAuthHandlerServices =
   | CommercePortalAuthAccountCreationService
   | CommercePortalAuthConfig
@@ -176,6 +184,7 @@ export type CommercePortalAuthHandlerServices =
   | CommercePortalAuthService
   | CommercePortalAuthSessionLifecycle
   | CommercePortalAuthStepUpService
+  | CommercePortalAuthVerificationService
   | Layer.Success<typeof CommercePortalAuthStepUpHttpProviderUnavailableLive>;
 
 export const commercePortalAuthRealmUnavailableLive = (
@@ -190,5 +199,6 @@ export const commercePortalAuthRealmUnavailableLive = (
     Layer.succeed(CommercePortalAuthService, { api: unavailableProviderApi }),
     Layer.succeed(CommercePortalAuthSessionLifecycle, unavailableSessionLifecycle),
     Layer.succeed(CommercePortalAuthStepUpService, unavailableStepUpService),
+    Layer.succeed(CommercePortalAuthVerificationService, unavailableVerification),
     CommercePortalAuthStepUpHttpProviderUnavailableLive,
   );

@@ -32,6 +32,7 @@
     "./resources/applicability-binding": "./shared/resources/applicability-binding.ts",
     "./resources/closed-assortment-boundary": "./shared/resources/closed-assortment-boundary.ts",
     "./resources/decision-set-proof": "./shared/resources/decision-set-proof.ts",
+    "./resources/guest-browse-context": "./shared/resources/guest-browse-context.ts",
     "./resources/rule-revision": "./shared/resources/rule-revision.ts",
     "./resources/stable-rule": "./shared/resources/stable-rule.ts",
     "./Route": "./src/federation-entry.tsx"
@@ -54,6 +55,7 @@
     "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json"
   },
   "dependencies": {
+    "@app/assortment-storefront-contracts": "workspace:*",
     "@app/catalog": "workspace:*",
     "@app/commerce-customer-context": "workspace:*",
     "@app/commerce-market-catalog": "workspace:*",

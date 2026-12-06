@@ -1,3 +1,4 @@
+/* eslint-disable oxc/no-barrel-file, sonarjs/no-wildcard-import -- The published client entrypoint aggregates generated governed Action clients; expires: 2027-03-31. */
 import { Effect, makeEffectHttpApiClient } from '@modern-js/bff-effect/effect-client';
 import type {
   HttpClientError,
@@ -16,6 +17,10 @@ import type { OperationContext, StorefrontRegistryReadiness } from '../../shared
 
 // oxlint-disable-next-line effect-native/no-scattered-browser-effect-run -- This generated public compatibility surface remains until the vertical adds a centralized browser runtime.
 export { Effect, runEffectRequest } from '@modern-js/bff-effect/effect-client';
+// <generated-action-http-client-exports>
+export * from './register-storefront-client-binding-action-client.ts';
+export * from './revoke-storefront-client-binding-action-client.ts';
+// </generated-action-http-client-exports>
 
 type StorefrontRegistryApiGroups =
   typeof storefrontRegistryApi extends HttpApi.HttpApi<infer _ApiId, infer Groups> ? Groups : never;

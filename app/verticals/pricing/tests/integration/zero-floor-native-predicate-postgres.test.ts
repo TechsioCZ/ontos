@@ -1031,7 +1031,8 @@ it.live(
             Option.getOrUndefined,
           ),
         ).toBe('25P02');
-        expect(logLevels).toEqual([]);
+        // Core records the failed owner routine once, at Warn; nothing else is logged for the aborted Read.
+        expect(logLevels).toEqual(['Warn']);
         expect(yield* fixture.evidenceCount()).toBe(before + 1);
         const [rolledBack] = provisionalReads;
         if (rolledBack === undefined) {

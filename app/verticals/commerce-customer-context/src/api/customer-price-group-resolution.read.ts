@@ -43,6 +43,12 @@ import {
   customerPriceGroupProfileValidationForTransaction,
 } from '../persistence/price-group-persistence.ts';
 import type { PriceGroupRoutineInvoker } from '../persistence/price-group-persistence.ts';
+import {
+  COUNTERPARTY_PRICE_PERMISSION,
+  isRelayedShopCustomer,
+  purchasingContextRightsForTransaction,
+} from '../services/storefront-purchasing-context.service.ts';
+import type { PurchasingContextRightsServices } from '../services/storefront-purchasing-context.service.ts';
 import { validateCustomerPriceGroupReadProfile } from './customer-price-group-assignment-read.read.ts';
 import { customerPriceGroupOwnerFacts } from './customer-price-group-read-permission.ts';
 
@@ -52,6 +58,8 @@ const CUSTOMER_CONTEXT_MODULE_ID = 'commerce.customer-context' as const;
 export interface CustomerPriceGroupResolutionServices {
   readonly now: Effect.Effect<PriceGroupInstant>;
   readonly profileValidation: CustomerPriceGroupProfileValidationPort;
+  /** Present exactly for a relayed shop customer: whether the profile asked about is the customer's own. */
+  readonly relayedCustomerRights?: PurchasingContextRightsServices;
   readonly store: CustomerPriceGroupAssignmentStorePort;
 }
 
@@ -157,6 +165,48 @@ const loadCustomerPriceGroupSnapshot = Effect.fn('CustomerPriceGroupResolutionRe
 );
 type CustomerPriceGroupSnapshot = Effect.Success<ReturnType<typeof loadCustomerPriceGroupSnapshot>>;
 
+const ownProfileIds = (rights: PurchasingContextRightsServices, kind: 'COUNTERPARTY' | 'RETAIL') =>
+  kind === 'RETAIL'
+    ? rights.retail
+        .readSubjects()
+        .pipe(
+          Effect.map((subjects): readonly string[] =>
+            subjects._tag === 'SUBJECTS_AVAILABLE'
+              ? subjects.retailProfiles.flatMap(({ profileRef, state }) =>
+                  state === 'ACTIVE' ? [profileRef.resourceId] : [],
+                )
+              : [],
+          ),
+        )
+    : rights.counterparty
+        .readSubjects()
+        .pipe(
+          Effect.map((subjects): readonly string[] =>
+            subjects._tag === 'COUNTERPARTY_SUBJECTS_AVAILABLE'
+              ? subjects.counterparties.flatMap(({ permissions, profileRef }) =>
+                  permissions.includes(COUNTERPARTY_PRICE_PERMISSION) ? [profileRef.resourceId] : [],
+                )
+              : [],
+          ),
+        );
+
+/**
+ * The Read asks no Permission of a delegated requester, so a shop customer relayed by Pricing (ADR-0035) is answered
+ * about their own profile alone, and about a company only with the Permission a direct caller of this Read needs.
+ */
+const requireOwnProfile = (
+  { profile }: CustomerPriceGroupResolutionRequest,
+  { relayedCustomerRights }: CustomerPriceGroupResolutionServices,
+) =>
+  relayedCustomerRights === undefined
+    ? Effect.void
+    : ownProfileIds(relayedCustomerRights, profile.kind).pipe(
+        Effect.mapError(unavailable),
+        Effect.flatMap((profileIds) =>
+          profileIds.includes(profile.resourceId) ? Effect.void : Effect.fail(notFound()),
+        ),
+      );
+
 /** The public answer about one snapshot: its resolution and the evidence that binds both to the owner's set. */
 const customerPriceGroupResolutionResponse = (
   profile: CustomerPriceGroupResolutionRequest['profile'],
@@ -237,7 +287,9 @@ export const resolveCustomerPriceGroup = Effect.fn('CustomerPriceGroupResolution
   tenantId: string,
   steps: CustomerPriceGroupResolutionSteps,
 ) {
-  const snapshot = yield* steps.transaction((services) => loadCustomerPriceGroupSnapshot(input, tenantId, services));
+  const snapshot = yield* steps.transaction((services) =>
+    requireOwnProfile(input, services).pipe(Effect.andThen(loadCustomerPriceGroupSnapshot(input, tenantId, services))),
+  );
   const result = yield* resolveCustomerPriceGroupAt(
     input.profile,
     snapshot.assignments,
@@ -287,11 +339,16 @@ export const customerPriceGroupResolutionServicesForTransaction = (
     );
   }
   const trustedScope = { ...scope, legalEntityId };
-  return Effect.succeed({
+  const services = {
     now: DateTime.now.pipe(Effect.map(DateTime.formatIso)),
     profileValidation: customerPriceGroupProfileValidationForTransaction(transaction, trustedScope),
     store: customerPriceGroupAssignmentStoreForTransaction(transaction, trustedScope),
-  });
+  };
+  return Effect.succeed(
+    isRelayedShopCustomer(scope)
+      ? { ...services, relayedCustomerRights: purchasingContextRightsForTransaction(transaction, scope) }
+      : services,
+  );
 };
 
 export const customerPriceGroupResolutionRead = defineRead(

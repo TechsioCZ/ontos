@@ -5,6 +5,7 @@ import {
   PrincipalIdSchema,
   TenantIdSchema,
 } from '@app/core-runtime/auth/external-identity-contracts';
+import { commerceCustomerContextApiContract } from '../../../shared/api.ts';
 import { COMMERCE_PORTAL_AUTH_VERIFY_OPERATION } from '../../../shared/portal-auth-verification.ts';
 
 const boundedReference = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500));
@@ -20,7 +21,8 @@ const CommercePortalAuthVerificationWorkloadGrantSchema = Schema.Struct({
 
 export const CommercePortalAuthVerificationWorkloadGrantsSchema = Schema.Struct({
   grants: Schema.Array(CommercePortalAuthVerificationWorkloadGrantSchema),
-  providerEndpointAudience: boundedReference,
+  // The route verifies workload assertions against this value, so it may name only the owner itself.
+  providerEndpointAudience: Schema.Literal(commerceCustomerContextApiContract.ownerId),
 });
 
 export type CommercePortalAuthVerificationWorkloadGrant = typeof CommercePortalAuthVerificationWorkloadGrantSchema.Type;

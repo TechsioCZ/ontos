@@ -63,8 +63,9 @@ describe('Catalog governed Quantity preparation', () => {
       // v2: the declaration is the only authority identity; a scope-wide read carries no selectors (O62).
       expect(quantityPreparationRead.descriptor.accessDeclaration?.selectors).toEqual([]);
       expect(quantityPreparationRead.descriptor.accessActor).toMatchObject({
-        callers: ['commerce-cart', 'commerce-customer-context'],
+        callers: ['commerce-cart', 'commerce-customer-context', 'commerce-storefront-api'],
         subject: 'identity',
+        subjectWorkloads: ['commerce.storefront-client'],
       });
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );

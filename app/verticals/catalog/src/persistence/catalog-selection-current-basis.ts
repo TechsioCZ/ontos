@@ -1,5 +1,4 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
-import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
@@ -23,6 +22,8 @@ import {
   products,
   setCompositions,
 } from '../database/schema.ts';
+import { queriedCatalogRows, wholeRow } from './catalog-rows.ts';
+import type { CatalogRows } from './catalog-rows.ts';
 import { CatalogPersistenceUnavailable } from './errors.ts';
 import { catalogSelectionPackageUnitBasisForScope } from './catalog-selection-package-unit-basis.ts';
 import { effectiveAttributeValueReadsForScope } from './effective-attribute-value-reads.ts';
@@ -72,7 +73,8 @@ const validDependentRef = (
   resourceType: string,
 ): boolean => ref.moduleId === catalogModuleId && ref.resourceType === resourceType && ref.tenantId === tenantId;
 
-const requestProblem = (
+/** Why the rules refuse a request before they read anything for it, or `null`. */
+export const requestProblem = (
   selection: CatalogSelection,
   purpose: string,
   tenantId: string,
@@ -360,6 +362,7 @@ const readOneConfigurationChoice = Effect.fn('CatalogSelectionCurrentBasis.readO
     choice: ConfigurationChoice,
     assessment: CurrentConfigurationAssessment,
     definitionRevision: number,
+    catalogRows: CatalogRows,
   ) {
     const basis: CatalogSelectionCurrentFacts['basis'][number][] = [];
     const recorded = assessment.choiceRevisions.find((item) => item.choiceKey === choice.choiceKey);
@@ -395,7 +398,7 @@ const readOneConfigurationChoice = Effect.fn('CatalogSelectionCurrentBasis.readO
           status: 'INDETERMINATE' as const,
         };
       }
-      const reads = yield* effectiveAttributeValueReadsForScope(transaction, scope);
+      const reads = yield* effectiveAttributeValueReadsForScope(transaction, scope, catalogRows);
       const definition = yield* reads
         .readDefinitionCurrent({
           moduleId: catalogModuleId,
@@ -429,6 +432,7 @@ const readConfigurationChoiceProof = Effect.fn('CatalogSelectionCurrentBasis.rea
     scope: OperationalScope,
     selection: CatalogSelection,
     at: Date,
+    catalogRows: CatalogRows,
   ) {
     const basis: CatalogSelectionCurrentFacts['basis'][number][] = [];
     const { configuration } = selection;
@@ -481,7 +485,15 @@ const readConfigurationChoiceProof = Effect.fn('CatalogSelectionCurrentBasis.rea
     }
     const proofs = yield* Effect.forEach(
       configuration.choices,
-      (choice) => readOneConfigurationChoice(transaction, scope, choice, assessment, configuration.definition.revision),
+      (choice) =>
+        readOneConfigurationChoice(
+          transaction,
+          scope,
+          choice,
+          assessment,
+          configuration.definition.revision,
+          catalogRows,
+        ),
       { concurrency: 1 },
     );
     for (const proof of proofs) {
@@ -511,6 +523,7 @@ const readSelectedConfiguration = Effect.fn('CatalogSelectionCurrentBasis.readSe
     scope: OperationalScope,
     selection: CatalogSelection,
     at: Date,
+    catalogRows: CatalogRows,
   ) {
     const basis: CatalogSelectionCurrentFacts['basis'][number][] = [];
     if (selection.configuration === undefined) {
@@ -559,7 +572,7 @@ const readSelectedConfiguration = Effect.fn('CatalogSelectionCurrentBasis.readSe
         revision,
       },
     });
-    const choices = yield* readConfigurationChoiceProof(transaction, scope, selection, at);
+    const choices = yield* readConfigurationChoiceProof(transaction, scope, selection, at, catalogRows);
     basis.push(...choices.basis);
     if (choices.reason !== null) {
       return { basis, reason: choices.reason, status: choices.status };
@@ -580,17 +593,23 @@ const checkUnselectedSet = Effect.fn('CatalogSelectionCurrentBasis.checkUnselect
   transaction: ScopedTransaction,
   scope: OperationalScope,
   selection: CatalogSelection,
+  catalogRows: CatalogRows,
 ) {
   if (selection.setComposition !== undefined) {
     return null;
   }
-  const current = yield* transaction
-    .select({ compositionId: setCompositions.compositionId })
-    .from(setCompositions)
-    .where(
-      and(eq(setCompositions.tenantId, scope.tenantId), eq(setCompositions.productId, selection.productRef.resourceId)),
+  const current = yield* catalogRows
+    .read(
+      'setCompositions',
+      { productId: selection.productRef.resourceId, tenantId: scope.tenantId },
+      (condition) =>
+        transaction
+          .select({ compositionId: setCompositions.compositionId })
+          .from(setCompositions)
+          .where(condition)
+          .limit(1),
+      wholeRow,
     )
-    .limit(1)
     .pipe(Effect.orElseSucceed(() => null));
   if (current === null) {
     return { reason: 'Set ownership source is unavailable', status: 'INDETERMINATE' as const };
@@ -607,13 +626,14 @@ const readSelectedDependencies = Effect.fn('CatalogSelectionCurrentBasis.readSel
     scope: OperationalScope,
     selection: CatalogSelection,
     at: Date,
+    catalogRows: CatalogRows,
   ) {
     const basis: CatalogSelectionCurrentFacts['basis'][number][] = [];
-    const missingSet = yield* checkUnselectedSet(transaction, scope, selection);
+    const missingSet = yield* checkUnselectedSet(transaction, scope, selection, catalogRows);
     if (missingSet !== null) {
       return { basis, ...missingSet };
     }
-    const configuration = yield* readSelectedConfiguration(transaction, scope, selection, at);
+    const configuration = yield* readSelectedConfiguration(transaction, scope, selection, at, catalogRows);
     basis.push(...configuration.basis);
     if (configuration.reason !== null) {
       return { basis, reason: configuration.reason, status: configuration.status };
@@ -677,16 +697,19 @@ const readCategoryBasis = Effect.fn('CatalogSelectionCurrentBasis.readCategoryBa
   transaction: ScopedTransaction,
   scope: OperationalScope,
   productId: string,
+  catalogRows: CatalogRows,
 ) {
   const { tenantId } = scope;
   const basis: CatalogSelectionCurrentFacts['basis'][number][] = [];
   const incomplete = { basis, complete: false as const };
-  const hierarchyRows = yield* transaction
-    .select()
-    .from(productCategoryHierarchyRevisions)
-    .where(eq(productCategoryHierarchyRevisions.tenantId, tenantId))
-    .for('share')
-    .limit(1)
+  const hierarchyRows = yield* catalogRows
+    .read(
+      'productCategoryHierarchyRevisions',
+      { tenantId },
+      (condition) =>
+        transaction.select().from(productCategoryHierarchyRevisions).where(condition).for('share').limit(1),
+      wholeRow,
+    )
     .pipe(Effect.orElseSucceed(() => null));
   const hierarchy = hierarchyRows?.[0];
   if (hierarchy === undefined) {
@@ -694,18 +717,24 @@ const readCategoryBasis = Effect.fn('CatalogSelectionCurrentBasis.readCategoryBa
   }
   const reads = yield* Effect.all(
     [
-      transaction
-        .select()
-        .from(productCategoryAssignments)
-        .where(
-          and(eq(productCategoryAssignments.tenantId, tenantId), eq(productCategoryAssignments.productId, productId)),
-        )
-        .orderBy(productCategoryAssignments.categoryId),
-      transaction
-        .select()
-        .from(productCategories)
-        .where(eq(productCategories.tenantId, tenantId))
-        .orderBy(productCategories.categoryId),
+      catalogRows.read(
+        'productCategoryAssignments',
+        { productId, tenantId },
+        (condition) =>
+          transaction
+            .select()
+            .from(productCategoryAssignments)
+            .where(condition)
+            .orderBy(productCategoryAssignments.categoryId),
+        wholeRow,
+      ),
+      catalogRows.read(
+        'productCategories',
+        { tenantId },
+        (condition) =>
+          transaction.select().from(productCategories).where(condition).orderBy(productCategories.categoryId),
+        wholeRow,
+      ),
     ],
     { concurrency: 1 },
   ).pipe(Effect.orElseSucceed(() => null));
@@ -764,9 +793,10 @@ const readPurposeCategoryBasis = Effect.fn('CatalogSelectionCurrentBasis.readPur
     scope: OperationalScope,
     productId: string,
     purpose: string,
+    catalogRows: CatalogRows,
   ) {
     return catalogSelectionPurposeRequiresCategory(purpose)
-      ? yield* readCategoryBasis(transaction, scope, productId)
+      ? yield* readCategoryBasis(transaction, scope, productId, catalogRows)
       : { basis: [], complete: true as const };
   },
 );
@@ -780,15 +810,19 @@ const readIndirectDependencies = Effect.fn('CatalogSelectionCurrentBasis.readInd
     productRevision: number,
     variantRevision: number,
     purpose: string,
+    catalogRows: CatalogRows,
   ) {
     const basis: CatalogSelectionCurrentFacts['basis'][number][] = [];
     const unknown = (reason: string) => ({ basis, reason, status: 'INDETERMINATE' as const });
-    const closure = yield* productSelectionTypeValueAxisBasisForScope(transaction, scope).read(selection, now);
+    const closure = yield* productSelectionTypeValueAxisBasisForScope(transaction, scope, catalogRows).read(
+      selection,
+      now,
+    );
     basis.push(...closure.basis);
     if (closure.reason !== null) {
       return { basis, reason: closure.reason, status: closure.status };
     }
-    const packageBasis = yield* catalogSelectionPackageUnitBasisForScope(transaction, scope)
+    const packageBasis = yield* catalogSelectionPackageUnitBasisForScope(transaction, scope, catalogRows)
       .read(selection, DateTime.toDateUtc(now))
       .pipe(Effect.orElseSucceed(() => null));
     if (packageBasis === null) {
@@ -804,7 +838,13 @@ const readIndirectDependencies = Effect.fn('CatalogSelectionCurrentBasis.readInd
     if (packageProblem !== null) {
       return unknown(packageProblem);
     }
-    const category = yield* readPurposeCategoryBasis(transaction, scope, selection.productRef.resourceId, purpose);
+    const category = yield* readPurposeCategoryBasis(
+      transaction,
+      scope,
+      selection.productRef.resourceId,
+      purpose,
+      catalogRows,
+    );
     basis.push(...category.basis);
     // Assignment revision is a row counter, not the Product Resource revision.
     // Do not publish it as a ResourceRef basis until Catalog defines that identity.
@@ -996,13 +1036,18 @@ const withScheduledConfigurationBoundary = (
  * Core supplies one tenant-scoped transaction. An OBSERVED result is a complete
  * point-in-time Catalog candidate, not an Order acceptance or validity lease.
  */
-export const catalogSelectionCurrentBasisForScope = (transaction: ScopedTransaction, scope: OperationalScope) => ({
+export const catalogSelectionCurrentBasisForScope = (
+  transaction: ScopedTransaction,
+  scope: OperationalScope,
+  catalogRows: CatalogRows = queriedCatalogRows,
+) => ({
   read: Effect.fn('CatalogSelectionCurrentBasis.read')(function* read(input: {
     readonly purpose: string;
     readonly selection: CatalogSelection;
   }) {
     const { purpose, selection } = input;
-    const now = yield* DateTime.now;
+    // Loaded rows date from when they were asked for, never from the later evaluation of them.
+    const now = catalogRows.observedAt ?? (yield* DateTime.now);
     const assessedAt = DateTime.formatIso(now);
     const basis: CatalogSelectionCurrentFacts['basis'][number][] = [];
     const result = (status: 'INDETERMINATE' | 'INVALID', reason: string): CatalogSelectionCurrentFacts => ({
@@ -1019,11 +1064,18 @@ export const catalogSelectionCurrentBasisForScope = (transaction: ScopedTransact
       return result(precheck.status, precheck.reason);
     }
 
-    const [product] = yield* transaction
-      .select({ lifecycleState: products.lifecycleState, revision: products.currentRevision })
-      .from(products)
-      .where(and(eq(products.tenantId, scope.tenantId), eq(products.productId, selection.productRef.resourceId)))
-      .limit(1)
+    const [product] = yield* catalogRows
+      .read(
+        'products',
+        { productId: selection.productRef.resourceId, tenantId: scope.tenantId },
+        (condition) =>
+          transaction
+            .select({ lifecycleState: products.lifecycleState, revision: products.currentRevision })
+            .from(products)
+            .where(condition)
+            .limit(1),
+        (row) => ({ lifecycleState: row.lifecycleState, revision: row.currentRevision }),
+      )
       .pipe(Effect.mapError(unavailable));
     if (
       product === undefined ||
@@ -1044,20 +1096,22 @@ export const catalogSelectionCurrentBasisForScope = (transaction: ScopedTransact
       },
     });
 
-    const [variant] = yield* transaction
-      .select({
-        lifecycleState: productVariants.lifecycleState,
-        productId: productVariants.productId,
-        revision: productVariants.currentRevision,
-      })
-      .from(productVariants)
-      .where(
-        and(
-          eq(productVariants.tenantId, scope.tenantId),
-          eq(productVariants.variantId, selection.variantRef.resourceId),
-        ),
+    const [variant] = yield* catalogRows
+      .read(
+        'productVariants',
+        { tenantId: scope.tenantId, variantId: selection.variantRef.resourceId },
+        (condition) =>
+          transaction
+            .select({
+              lifecycleState: productVariants.lifecycleState,
+              productId: productVariants.productId,
+              revision: productVariants.currentRevision,
+            })
+            .from(productVariants)
+            .where(condition)
+            .limit(1),
+        (row) => ({ lifecycleState: row.lifecycleState, productId: row.productId, revision: row.currentRevision }),
       )
-      .limit(1)
       .pipe(Effect.mapError(unavailable));
     if (
       variant === undefined ||
@@ -1086,7 +1140,13 @@ export const catalogSelectionCurrentBasisForScope = (transaction: ScopedTransact
     if (product.lifecycleState !== 'ACTIVE' || variant.lifecycleState !== 'ACTIVE') {
       return result('INVALID', 'Selected Product or Variant is not active');
     }
-    const dependent = yield* readSelectedDependencies(transaction, scope, selection, DateTime.toDateUtc(now));
+    const dependent = yield* readSelectedDependencies(
+      transaction,
+      scope,
+      selection,
+      DateTime.toDateUtc(now),
+      catalogRows,
+    );
     basis.push(...dependent.basis);
     if (dependent.reason !== null) {
       return result(dependent.status, dependent.reason);
@@ -1099,6 +1159,7 @@ export const catalogSelectionCurrentBasisForScope = (transaction: ScopedTransact
       product.revision,
       variant.revision,
       purpose,
+      catalogRows,
     );
     for (const fact of indirect.basis) {
       if (!basis.some((existing) => sameCatalogSelectionBasis(existing, fact))) {

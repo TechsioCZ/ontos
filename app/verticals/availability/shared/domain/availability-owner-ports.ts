@@ -1,7 +1,6 @@
 import { Schema } from 'effect';
 
-/** Evidence health is not a fourth business outcome, nor a proven negative promise. */
-export const AvailabilityDecisionOutcomeSchema = Schema.Literals(['AVAILABLE', 'UNAVAILABLE', 'INDETERMINATE']);
+export { AvailabilityDecisionOutcomeSchema } from '@app/availability-contracts/current-availability-values';
 
 const AvailabilityEvidenceOwnerSchema = Schema.Literals([
   'CATALOG',

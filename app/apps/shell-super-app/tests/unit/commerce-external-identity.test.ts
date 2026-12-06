@@ -24,6 +24,7 @@ import { CommercePortalAuthVerificationWorkloadAssertion } from '@app/commerce-c
 import type { CommercePortalAuthVerificationClient } from '@app/commerce-customer-context/portal-auth/verification/client';
 import { Clock, DateTime, Effect, Layer, Redacted, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
+import { inspect } from 'node:util';
 
 import {
   CommerceExternalIdentityConfigurationSchema,
@@ -110,6 +111,8 @@ const workloadPrincipal = decode(TrustedPrincipalContextSchema, {
   tenantId,
 });
 
+const rawSessionCredential = 'commerce-portal.session_token=shell-relayed-credential';
+
 const makeContext = (overrides: Partial<ExternalIdentityHttpWorkloadContextValue> = {}) => ({
   authenticationRef: sessionRef,
   binding: {
@@ -121,6 +124,7 @@ const makeContext = (overrides: Partial<ExternalIdentityHttpWorkloadContextValue
   operation: 'gateway-context' as const,
   principal: workloadPrincipal,
   providerSubjectId,
+  sessionCredential: Redacted.make(rawSessionCredential),
   targetAudience: gatewayAudience,
   targetAuthenticationNamespaceId: namespaceId,
   ...overrides,
@@ -145,8 +149,8 @@ const makeProviderRequest = (audience = providerEndpointAudience): CommercePorta
     tenantId,
   });
 
-const makeAllowedResult = (request: CommercePortalAuthVerificationRequest): VerifyExternalAuthenticationResult =>
-  decode(VerifyExternalAuthenticationResultSchema, {
+const makeAllowedResult = (request: CommercePortalAuthVerificationRequest): VerifyExternalAuthenticationResult => {
+  const allowed = {
     authenticatedAt: now,
     authenticationNamespaceId: request.authenticationNamespaceId,
     emailVerified: true,
@@ -157,7 +161,13 @@ const makeAllowedResult = (request: CommercePortalAuthVerificationRequest): Veri
     sessionRef: request.sessionRef,
     subjectType: request.subjectType,
     tenantId: request.tenantId,
-  });
+  } as const;
+  // The Commerce owner attests possession only when it was handed a credential to prove.
+  return decode(
+    VerifyExternalAuthenticationResultSchema,
+    request.sessionCredential === undefined ? allowed : { ...allowed, sessionPossessionVerified: true },
+  );
+};
 
 it.effect('registers Commerce audiences from the explicit provider and gateway grants', () =>
   Effect.sync(() => {
@@ -423,6 +433,74 @@ it.effect('sends the Commerce receiving audience while preserving a downstream g
       tenantId,
     });
     expect(observation).toMatchObject({ audience: gatewayAudience, bindingRevision: 7 });
+    expect(Redacted.value(calls[0]?.sessionCredential ?? Redacted.make(''))).toBe(rawSessionCredential);
+    expect(inspect(observation, { depth: 8 })).not.toContain('shell-relayed-credential');
+  }),
+);
+
+const gatewayAdmissionRequest: AuthenticationAdmissionRequest = {
+  audience: gatewayAudience,
+  authBindingId,
+  authContextRef: sessionRef,
+  authenticationNamespaceId: namespaceId,
+  nonce: '20000000-0000-4000-8000-000000000005',
+  operationRef: 'commerce-operation-05',
+  principalId: boundPrincipalId,
+  subjectType: 'user',
+  tenantId,
+};
+
+const observeGatewayContext = (
+  answer: (request: CommercePortalAuthVerificationRequest) => VerifyExternalAuthenticationResult,
+  context: ExternalIdentityHttpWorkloadContextValue = makeContext(),
+  calls: CommercePortalAuthVerificationRequest[] = [],
+) =>
+  makeCommerceAdmissionObservationService(
+    {
+      verify: (request) => {
+        calls.push(request);
+        return Effect.succeed(answer(request));
+      },
+    },
+    configuration,
+  )
+    .observeAuthentication(gatewayAdmissionRequest)
+    .pipe(Effect.provideService(ExternalIdentityHttpWorkloadContext, context), Effect.flip);
+
+it.effect('refuses a gateway context without a session credential before calling Commerce', () =>
+  Effect.gen(function* referenceOnlyObservation() {
+    const calls: CommercePortalAuthVerificationRequest[] = [];
+    const { sessionCredential: _sessionCredential, ...referenceOnly } = makeContext();
+    const failure = yield* observeGatewayContext(makeAllowedResult, referenceOnly, calls);
+
+    expect(failure.code).toBe('identity_forbidden');
+    expect(calls).toEqual([]);
+  }),
+);
+
+it.effect('fails closed when Commerce allows a gateway context without attesting possession', () =>
+  Effect.gen(function* unattestedObservation() {
+    const failure = yield* observeGatewayContext((request) => {
+      const { sessionCredential: _sessionCredential, ...referenceOnly } = request;
+      return makeAllowedResult(referenceOnly);
+    });
+
+    expect(failure.code).toBe('identity_unavailable');
+  }),
+);
+
+it.effect('keeps a rejected session distinct from an unavailable Commerce verifier', () =>
+  Effect.gen(function* distinctProviderOutcomes() {
+    const codes: string[] = [];
+    for (const outcome of ['REJECTED', 'UNAVAILABLE'] as const) {
+      const failure = yield* observeGatewayContext((request) =>
+        decode(VerifyExternalAuthenticationResultSchema, { nonce: request.nonce, observedAt: now, outcome }),
+      );
+      codes.push(failure.code);
+      expect(inspect(failure, { depth: 8 })).not.toContain('shell-relayed-credential');
+    }
+
+    expect(codes).toEqual(['identity_forbidden', 'identity_unavailable']);
   }),
 );
 
@@ -502,5 +580,48 @@ it.effect('routes the production deployment client to the Commerce API prefix', 
       'https://commerce.example.test/commerce-customer-context-api/portal-auth/internal/verify',
     ]);
     expect(outboundAssertions).toEqual(['Bearer commerce-workload-token']);
+  }),
+);
+
+/*
+ * `delegation-revalidate` is the operator's opt-in for Shell's own question about a customer session. No HTTP request
+ * may reach it, and it must widen nothing else the deployment grants.
+ */
+const revalidationConfiguration = decode(CommerceExternalIdentityConfigurationSchema, {
+  ...rawConfiguration,
+  grants: [
+    ...rawConfiguration.grants,
+    {
+      operation: 'delegation-revalidate',
+      receivingAudience: providerEndpointAudience,
+      targetAudience: 'privacy-destination',
+      targetAuthenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
+      tenantId,
+      workloadAuthenticationNamespaceId: workloadNamespaceId,
+      workloadPrincipalId,
+    },
+  ],
+});
+
+it.effect('adds no Shell receiving audience for a delegation revalidation grant', () =>
+  Effect.sync(() => {
+    expect(makeCommerceAuthenticationNamespaceRegistration(revalidationConfiguration).allowedAudiences).toEqual([
+      providerEndpointAudience,
+      gatewayAudience,
+    ]);
+  }),
+);
+
+it.effect('admits nobody through the external identity admission under the revalidation operation', () =>
+  Effect.gen(function* revalidationIsNoAdmission() {
+    const calls: CommercePortalAuthVerificationRequest[] = [];
+    const failure = yield* observeGatewayContext(
+      makeAllowedResult,
+      makeContext({ operation: 'delegation-revalidate' }),
+      calls,
+    );
+
+    expect(failure.code).toBe('identity_invalid');
+    expect(calls).toEqual([]);
   }),
 );

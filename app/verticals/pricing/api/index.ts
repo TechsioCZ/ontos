@@ -1,5 +1,6 @@
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import { pricingRegistration } from '../vertical.registration.ts';
+import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import { ActiveApplicationCompositionConfigLive } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
@@ -103,7 +104,7 @@ const pricingReadinessLayer = HttpApiBuilder.group(pricingApi, 'foundation', (ha
 );
 
 const runtimeObservabilityLive = Layer.mergeAll(
-  Logger.layer([Logger.defaultLogger, Logger.tracerLogger]),
+  Logger.layer(redactingRuntimeLoggers),
   Layer.effect(Tracer.Tracer, Tracer.Tracer),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
 );
@@ -179,6 +180,11 @@ const pricingGatewayAssertionRedemptionDatabaseLive = GatewayAssertionRedemption
   Layer.provide(DatabaseConfigLive),
 );
 
+// Without it the current decision Read cannot ask Customer Context about its subject and answers unavailable.
+const currentPricingDecisionCustomerContextIssuerLive = pricingFinalizationCustomerContextGatewayIssuerLive.pipe(
+  Layer.provide(nodeCryptoLayer),
+);
+
 export const governedReadApiHandlersLive = Layer.mergeAll(
   pricingReadinessLayer,
   // <generated-governed-http-handler-layers>
@@ -193,6 +199,7 @@ export const governedReadApiHandlersLive = Layer.mergeAll(
     Layer.provide(currentPricingDecisionEvaluationFactoryLive),
     Layer.provide(pricingOrdinaryCurrentPublicationLive),
     Layer.provide(pricingCurrentDecisionOwnerFinalFenceGatewaysLive),
+    Layer.provide(currentPricingDecisionCustomerContextIssuerLive),
   ),
   currentSupportedCurrenciesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   defineCommercialFeeActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),

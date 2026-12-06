@@ -89,7 +89,7 @@ const demand = (condition: boolean, reason: string) =>
 const catalogModuleKey = 'commerce.catalog' as const;
 const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 
-const produceCatalogSelection = Effect.fn('RetiredSibling.produceSelection')(function* produceSelection(
+export const produceCatalogSelection = Effect.fn('RetiredSibling.produceSelection')(function* produceSelection(
   transaction: ScopedTransactionExecutor,
   scope: OperationalScope,
   principalId: string,

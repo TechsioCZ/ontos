@@ -105,6 +105,7 @@ export const COMMERCE_CUSTOMER_CONTEXT_TABLE_INVENTORY = [
   'retail_customer_profiles',
   'retail_portal_profile_binding_history',
   'retail_portal_profile_bindings',
+  'retail_portal_permission_grant_transitions',
   'saved_addresses',
   'market_bootstrap_policy_revisions',
 ] as const;
@@ -615,6 +616,10 @@ export const retailPortalProfileBindings = commerceCustomerContextSchema.table.w
     uniqueIndex('ccc_portal_bindings_current_profile_principal_uk')
       .on(table.tenantId, table.legalEntityId, table.retailCustomerProfileId, table.principalId)
       .where(sql`${table.lifecycle} = 'ACTIVE'`),
+    // One Principal's own ACTIVE bindings in a company, before any profile is known (`GET /storefront/v1/me`).
+    index('ccc_portal_bindings_principal_active_idx')
+      .on(table.tenantId, table.legalEntityId, table.principalId)
+      .where(sql`${table.lifecycle} = 'ACTIVE'`),
     foreignKey({
       columns: [table.tenantId, table.legalEntityId, table.retailCustomerProfileId],
       foreignColumns: [
@@ -683,6 +688,67 @@ export const retailPortalProfileBindingHistory = commerceCustomerContextSchema.t
     trimmed('ccc_portal_binding_history_evidence_ck', table.enrollmentEvidenceRef),
     optionalTrimmed('ccc_portal_binding_history_reason_ck', table.reason),
     ...scopedPolicies('ccc_portal_binding_history_scope', table),
+  ],
+);
+
+/**
+ * Retail Portal Permission Grants (#325) as their own append-only history: one row per transition of one atomic
+ * code through one activation of a binding (`binding_revision`). The latest revision is the current fact. A binding
+ * transition rewrites nothing here, and a recovered binding is a new activation that holds nothing.
+ */
+export const retailPortalPermissionGrantTransitions = commerceCustomerContextSchema.table.withRLS(
+  'retail_portal_permission_grant_transitions',
+  {
+    retailPortalPermissionGrantTransitionId: uuid('retail_portal_permission_grant_transition_id')
+      .defaultRandom()
+      .primaryKey(),
+    ...scopeColumns(),
+    authority: text('authority').notNull(),
+    bindingRevision: integer('binding_revision').notNull(),
+    catalogRevision: text('catalog_revision').notNull(),
+    effectiveAt: timestamp('effective_at', { withTimezone: true }).notNull(),
+    permissionCode: text('permission_code').notNull(),
+    retailPortalProfileBindingId: uuid('retail_portal_profile_binding_id').notNull(),
+    revision: integer('revision').notNull(),
+    transition: text('transition').notNull(),
+    ...operationAttribution(),
+  },
+  (table) => [
+    scopeIdentity('ccc_portal_permission_grants_scope_id_uk', table, table.retailPortalPermissionGrantTransitionId),
+    unique('ccc_portal_permission_grants_revision_uk').on(
+      table.tenantId,
+      table.legalEntityId,
+      table.retailPortalProfileBindingId,
+      table.bindingRevision,
+      table.permissionCode,
+      table.revision,
+    ),
+    foreignKey({
+      columns: [table.tenantId, table.legalEntityId, table.retailPortalProfileBindingId],
+      foreignColumns: [
+        retailPortalProfileBindings.tenantId,
+        retailPortalProfileBindings.legalEntityId,
+        retailPortalProfileBindings.retailPortalProfileBindingId,
+      ],
+      name: 'ccc_portal_permission_grants_binding_fk',
+    }).onDelete('restrict'),
+    positiveRevision('ccc_portal_permission_grants_revision_ck', table.revision),
+    positiveRevision('ccc_portal_permission_grants_binding_revision_ck', table.bindingRevision),
+    check(
+      'ccc_portal_permission_grants_code_ck',
+      sql`${table.permissionCode} in ('retail.profile.read', 'retail.settings.payment_term_preference.manage', 'retail.address_book.use', 'retail.address_book.manage', 'retail.history.read', 'retail.repeat_order', 'retail.aftercare.read', 'retail.claim.create', 'retail.consent.manage', 'retail.notifications.manage')`,
+    ),
+    check(
+      'ccc_portal_permission_grants_transition_ck',
+      sql`${table.transition} = 'GRANTED' or (${table.transition} = 'REVOKED' and ${table.authority} = 'ADMINISTRATION')`,
+    ),
+    check(
+      'ccc_portal_permission_grants_authority_ck',
+      sql`${table.authority} in ('ENROLLMENT_BIND', 'ADMINISTRATION', 'MIGRATED_BASELINE')`,
+    ),
+    trimmed('ccc_portal_permission_grants_catalog_ck', table.catalogRevision),
+    optionalTrimmed('ccc_portal_permission_grants_reason_ck', table.reason),
+    ...scopedPolicies('ccc_portal_permission_grants_scope', table),
   ],
 );
 
@@ -3361,6 +3427,7 @@ const commerceCustomerContextDatabaseSchema = {
   purchaseProposalBases,
   purchaseProposalRevisions,
   retailCustomerProfiles,
+  retailPortalPermissionGrantTransitions,
   retailPortalProfileBindingHistory,
   retailPortalProfileBindings,
   savedAddresses,
@@ -3437,6 +3504,7 @@ export const COMMERCE_CUSTOMER_CONTEXT_TABLES = [
   retailCustomerProfiles,
   retailPortalProfileBindingHistory,
   retailPortalProfileBindings,
+  retailPortalPermissionGrantTransitions,
   savedAddresses,
   marketBootstrapPolicyRevisions,
 ] as const;

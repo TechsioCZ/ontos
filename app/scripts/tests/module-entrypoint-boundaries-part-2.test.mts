@@ -1229,24 +1229,34 @@ it.live(
     const contractFile = 'apps/shell-super-app/shared/api.ts';
     const gatewayFile = GATEWAY_CONTRACT_FILE;
     const source = yield* Effect.promise(() => readFile(new URL(`../../${contractFile}`, import.meta.url), 'utf-8'));
+    // The token endpoint is an issuer only together with the boundary that limits it.
+    const unbounded = source.replace('.middleware(StorefrontClientTokenBoundary)', '');
+    expect(unbounded).not.toBe(source);
     const gatewaySource = yield* Effect.promise(() =>
       readFile(new URL(`../../${gatewayFile}`, import.meta.url), 'utf-8'),
     );
     yield* write(root, contractFile, source);
     yield* write(root, gatewayFile, gatewaySource);
     yield* checkModuleEntrypointBoundaries(root);
-    yield* write(root, contractFile, source.replace('.add(GatewayContextApiGroup)', '.add(UnrelatedApiGroup)'));
-    yield* Effect.matchCause(checkModuleEntrypointBoundaries(root), {
-      onFailure: (cause) => expect(String(Cause.squash(cause))).toMatch(/mounted gateway contract/u),
-      onSuccess: () => {
-        throw new Error(EXPECTED_EFFECT_FAILURE);
-      },
-    });
+    for (const tampered of [source.replace('.add(GatewayContextApiGroup)', '.add(UnrelatedApiGroup)'), unbounded]) {
+      yield* write(root, contractFile, tampered);
+      yield* Effect.matchCause(checkModuleEntrypointBoundaries(root), {
+        onFailure: (cause) => expect(String(Cause.squash(cause))).toMatch(/mounted gateway contract/u),
+        onSuccess: () => {
+          throw new Error(EXPECTED_EFFECT_FAILURE);
+        },
+      });
+    }
     yield* write(root, contractFile, source);
   }),
 );
 
-for (const handler of ['issueGatewayContext', 'issueApiKeyGatewayContext', 'issueDelegatedGatewayContext'] as const) {
+for (const handler of [
+  'issueGatewayContext',
+  'issueApiKeyGatewayContext',
+  'issueDelegatedGatewayContext',
+  'issueStorefrontClientToken',
+] as const) {
   it.live(`requires the mounted issuer handler rather than an identifier: ${handler}`, () =>
     Effect.gen(function* missingIssuerHandler() {
       const root = yield* makeFixture();
@@ -1260,7 +1270,7 @@ for (const handler of ['issueGatewayContext', 'issueApiKeyGatewayContext', 'issu
         `${modifiedRuntime}\nexport const ${handler} = true;\nexport const unusedText = ".handle('${handler}', unused)";\n// .handle('${handler}', unused)`,
       );
       yield* Effect.matchCause(checkModuleEntrypointBoundaries(root), {
-        onFailure: (cause) => expect(String(Cause.squash(cause))).toMatch(/all three classified capability issuers/u),
+        onFailure: (cause) => expect(String(Cause.squash(cause))).toMatch(/all four classified capability issuers/u),
         onSuccess: () => {
           throw new Error(EXPECTED_EFFECT_FAILURE);
         },

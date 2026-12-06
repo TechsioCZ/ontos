@@ -286,6 +286,7 @@ it.live(
         'party-registry-contacts',
         'party-registry',
         'payment-term-catalog',
+        'availability',
         retainedCatalogOwner,
         'assortment',
         'commerce-customer-context',

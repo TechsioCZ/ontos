@@ -423,6 +423,17 @@ export const scopedRoutineInvokerFromTransaction = (
               'The scoped database routine returned an invalid result',
             ),
       ),
+      // Owners answer a failed routine as their own unavailability, so its metadata is recorded where it is still
+      // known. No argument, row or statement is part of it.
+      Effect.tapError(({ code, constraint, ownerModuleKey, postgresCode, routineKey }) =>
+        Effect.logWarning('An owner routine invocation failed', {
+          code,
+          constraint: Option.getOrUndefined(constraint),
+          ownerModuleKey,
+          postgresCode: Option.getOrUndefined(postgresCode),
+          routineKey,
+        }),
+      ),
       Effect.withSpan('ScopedTransactionExecutor.invoke', {
         attributes: {
           ownerModuleKey: routine.ownerModuleKey,

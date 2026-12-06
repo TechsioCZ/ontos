@@ -64,6 +64,7 @@ export const moduleCredentialVariable = (unitId: string): string =>
   `${GATEWAY_MODULE_API_KEY_VARIABLE}_${unitId.replaceAll('-', '_').toUpperCase()}`;
 
 const ASSORTMENT_UNIT = 'assortment';
+const AVAILABILITY_UNIT = 'availability';
 const CART_UNIT = 'commerce-cart';
 const CUSTOMER_CONTEXT_UNIT = 'commerce-customer-context';
 const ORDER_UNIT = 'commerce-order';
@@ -71,6 +72,7 @@ const PRICING_UNIT = 'pricing';
 const MARKET_CATALOG_UNIT = 'commerce-market-catalog';
 const CATALOG_UNIT = 'catalog';
 const COMMUNICATIONS_UNIT = 'communications';
+const STOREFRONT_API_UNIT = 'commerce-storefront-api';
 const PAYMENT_UNIT = 'payment';
 const PARTY_REGISTRY_UNIT = 'party-registry';
 const PRIVACY_UNIT = 'privacy';
@@ -109,6 +111,16 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
     unitId: ASSORTMENT_UNIT,
   },
   {
+    // Availability relays the verified requester to Inventory's published reads. The setting names the one
+    // Inventory Customer Configuration of each Tenant; a Tenant without it gets no stock conclusion.
+    apiDependencies: [shellGateway],
+    credentialVariables: [],
+    moduleCredentialHolders: SERVICE_AND_WORKER,
+    moduleCredentialVariable: moduleCredentialVariable(AVAILABILITY_UNIT),
+    operatorValues: [reference('ONTOS_AVAILABILITY_CUSTOMER_CONFIGURATIONS')],
+    unitId: AVAILABILITY_UNIT,
+  },
+  {
     apiDependencies: [byUrl(CATALOG_UNIT, 'ONTOS_CATALOG_API_BASE_URL'), customerContextApi, shellGateway],
     credentialVariables: [],
     moduleCredentialHolders: SERVICE_AND_WORKER,
@@ -123,6 +135,18 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
     moduleCredentialVariable: moduleCredentialVariable(CATALOG_UNIT),
     operatorValues: [],
     unitId: CATALOG_UNIT,
+  },
+  {
+    // The Storefront API edge delegates every owner read through the Shell as the storefront workload. Its route
+    // limits are required configuration without an unlimited default. It asks the Commerce Portal realm, at this
+    // pinned base, which customer session a presented cookie proves. The cursor key seals the anonymous Product
+    // list's cursor (32 random bytes in base64); without it that list answers unavailable.
+    apiDependencies: [customerContextApi, shellGateway],
+    credentialVariables: ['ONTOS_STOREFRONT_CURSOR_KEY'],
+    moduleCredentialHolders: SERVICE_AND_WORKER,
+    moduleCredentialVariable: moduleCredentialVariable(STOREFRONT_API_UNIT),
+    operatorValues: [reference('ONTOS_STOREFRONT_ROUTE_LIMITS')],
+    unitId: STOREFRONT_API_UNIT,
   },
   {
     // Communications asks Privacy for Current Processing Eligibility, from its intake Action and from its pre-handoff
@@ -173,10 +197,14 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
     // COMMERCE_PORTAL_AUTH_COMMUNICATION_RELAY_API_KEY is the one managed API key of the Portal Auth realm's trusted Tenant
     // for the relay workload (one key per Tenant). It is optional: without it the relay is not enabled and nothing else
     // changes; once it is set, the relay requires the Shell, own-API, Communications and Privacy bases too.
-    credentialVariables: ['COMMERCE_PORTAL_AUTH_COMMUNICATION_RELAY_API_KEY'],
+    // ONTOS_PURCHASING_CONTEXT_KEY (32 random bytes in base64) authenticates display purchasing context references
+    // (ADR-0036); without it none is issued or verified.
+    credentialVariables: ['COMMERCE_PORTAL_AUTH_COMMUNICATION_RELAY_API_KEY', 'ONTOS_PURCHASING_CONTEXT_KEY'],
     moduleCredentialHolders: SERVICE_AND_WORKER,
     moduleCredentialVariable: moduleCredentialVariable(CUSTOMER_CONTEXT_UNIT),
-    operatorValues: [],
+    // Which workload may ask the Portal Auth realm about a customer session, per Tenant. Without it the
+    // verification route grants nobody.
+    operatorValues: [reference('COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS')],
     unitId: CUSTOMER_CONTEXT_UNIT,
   },
   {

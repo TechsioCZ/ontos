@@ -28,6 +28,9 @@
       "path": "../../packages/shared-contracts"
     },
     {
+      "path": "../../packages/catalog-customer-product-contracts"
+    },
+    {
       "path": "../../packages/catalog-selection-contracts"
     },
     {

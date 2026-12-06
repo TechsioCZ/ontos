@@ -85,6 +85,7 @@ import {
   gatewayAssertionRedemptionPgClient,
 } from '../../api/auth/gateway-assertion-redemption.ts';
 import { CommercePortalAuthConfigLive } from '../../api/portal-auth/provider/config.ts';
+import { CommercePortalAuthSessionPossessionLive } from '../../api/portal-auth/provider/session-possession.ts';
 import { commercePortalAuthVerificationApiLive } from '../../api/portal-auth/verification-http/server.ts';
 import { commercePortalAuthVerificationWorkloadAuthorizationLive } from '../../api/portal-auth/verification-http/workload-authorization.ts';
 import {
@@ -379,6 +380,8 @@ const replySchema = Schema.Union([
   Schema.TaggedStruct('enrolled', {
     attemptId: EnrollmentAttemptIdSchema,
     providerSubjectId: CommercePortalAuthProviderSubjectIdSchema,
+    // The sign-in cookie the account holds: the possession proof an external gateway context requires.
+    sessionCredential: Schema.RedactedFromValue(Schema.String),
     sessionRef: CommerceSessionReferenceSchema,
   }),
   Schema.TaggedStruct('signed-out', {}),
@@ -1015,7 +1018,11 @@ const serve = Effect.scoped(
     const ownerTransactions = CommerceEnrollmentOwnerTransactionRunnerLive.pipe(
       Layer.provide(ActionAuthorizationPreflightDatabaseLive.pipe(Layer.provide(core))),
     );
+    const configuredRealm = commercePortalAuthRealmLive.pipe(
+      Layer.provideMerge(Layer.mergeAll(CommercePortalAuthConfigLive, ResendEmailDeliveryConfigLive)),
+    );
     const provider = commercePortalAuthVerificationProviderLive.pipe(
+      Layer.provide(CommercePortalAuthSessionPossessionLive.pipe(Layer.provide(configuredRealm))),
       Layer.provide(
         Layer.mergeAll(
           CommercePortalAuthSessionReaderLive.pipe(Layer.provide(CommercePortalAuthDatabaseLive)),
@@ -1067,9 +1074,6 @@ const serve = Effect.scoped(
     const serverParty = Layer.succeed(
       PartyRegistryRetailPartyResolverFactory,
       Context.get(serverPartyContext, PartyRegistryRetailPartyResolverFactory),
-    );
-    const configuredRealm = commercePortalAuthRealmLive.pipe(
-      Layer.provideMerge(Layer.mergeAll(CommercePortalAuthConfigLive, ResendEmailDeliveryConfigLive)),
     );
     const configuredRuntime = makeCommerceCustomerContextApiRuntime(
       productionReadRuntimeLive.pipe(Layer.merge(serverParty)),
@@ -1370,6 +1374,7 @@ const serve = Effect.scoped(
             _tag: 'enrolled',
             attemptId: started.attempt.portalEnrollmentAttemptId,
             providerSubjectId: session.session.providerSubjectId,
+            sessionCredential: cookie,
             sessionRef: session.session.sessionRef,
           });
         }).pipe(
