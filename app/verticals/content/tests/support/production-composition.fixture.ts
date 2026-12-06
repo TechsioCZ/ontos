@@ -30,6 +30,13 @@ class AdministratorCore extends Context.Service<AdministratorCore, TestDatabaseF
   '@app/content/tests/support/AdministratorCore',
 ) {}
 
+/**
+ * The Commerce Storefront API edge, the one module that relays the storefront client into the published reads. Its
+ * deployment is in the composition so that a delegated assertion naming it as the caller verifies.
+ */
+export const STOREFRONT_EDGE = 'commerce-storefront-api';
+export const STOREFRONT_EDGE_BUILD = 'content-production-http-relay';
+
 const ContractDocumentSchema = Schema.fromJsonString(OntosModuleDeploymentContractSchema);
 const digest = (value: string) => hash('sha256', value, 'hex');
 
@@ -39,7 +46,7 @@ const digest = (value: string) => hash('sha256', value, 'hex');
  * generator stamps a release marker on a clean tree, so the approved release is pinned to the runtime's own.
  */
 const publishOnce = Effect.fnUntraced(function* publishOnce() {
-  const base = yield* makeApplicationCompositionSnapshotFixture([]);
+  const base = yield* makeApplicationCompositionSnapshotFixture([STOREFRONT_EDGE], STOREFRONT_EDGE_BUILD);
   const filesystem = yield* FileSystem.FileSystem;
   const generated = yield* Schema.decodeUnknownEffect(ContractDocumentSchema)(
     yield* filesystem.readFileString(

@@ -22,13 +22,13 @@ What Content (D23, #1448) hands to the Commerce Storefront API (D24), Storefront
 
 **Which client to call.** Only the `execute<Name>WithAuthorization` functions, with `Bearer <assertion>` obtained by the caller's own API key, as [Content](CONTENT.md#calling-content) describes. The functions without that suffix use a browser session's assertion, which Content refuses ([D23-G51](CONTENT_GAPS.md)). The composed run calls all 19 authorised clients (8 Actions and 11 reads) against the built server. Action payload and result schemas are in `verticals/content/shared/action-contracts.ts`, which is not an exported subpath: a consumer derives the types from the client functions.
 
-**No module caller is admitted** ([D23-G53](CONTENT_GAPS.md)). No Content read declares `accessActor` and no Action admits a module, so Core refuses a call made under a module's own identity. A D24 service can read only with the storefront client's own credential (Tenant context) or as a staff Principal. Relaying under a module identity needs a Content change and a policy decision, made when the consumer exists.
+**The storefront client is relayed by the edge** ([D23-G53](CONTENT_GAPS.md)). The three published reads declare `accessActor` for the caller `commerce-storefront-api` and the subject workload `commerce.storefront-client`; no Action admits a module. The client's own API key is accepted only by the Shell token endpoint, so the edge takes the client's token, delegates a gateway assertion for audience `content` under its own module credential and calls Content with it. **No edge route to Content exists yet**: the edge owner adds it. Other modules are not admitted.
 
 ## Permissions
 
 The capability, risk and grant target of every Action and read are the tables in [Content](CONTENT.md#operations). Three rules matter to a consumer.
 
-- The storefront client is the `commerce.storefront-client` workload. It needs an active workload binding and its own API key, needs no grant, and is answered for the Tenant context only ([D23-G16](CONTENT_GAPS.md), accepted 2026-12-02).
+- The storefront client is the `commerce.storefront-client` workload. It needs an active workload binding and its own API key (accepted by the token endpoint only; the edge relays it), needs no grant, and is answered for the Tenant context only ([D23-G16](CONTENT_GAPS.md), accepted 2026-12-02).
 - `published-wording` and `content-media-current` are not open to the storefront client or a module. The media read is for a person and needs that person's own `core.media.asset-current.read`, otherwise every placement answers `FORBIDDEN`.
 - Existing environments do not receive new capabilities ([D23-G09, G34](CONTENT_GAPS.md)); a fresh database does.
 
@@ -77,7 +77,7 @@ Content filters nothing and never reads prose to find products. Products are dec
 | Item                                                                                                       | State                                                                                                                                                                    |
 | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Published read, set and change feed for the Tenant context under the storefront client                     | Done (composed cases C4-01, C4-04, C4-10)                                                                                                                                |
-| Channel and Storefront contexts for the storefront client                                                  | Blocked: the client is refused them with `403` before the owner is asked ([D23-G16](CONTENT_GAPS.md)); acceptance is `BLOCKED_UPSTREAM`, not `PASS`                      |
+| Channel and Storefront contexts for the storefront client                                                  | Blocked: the relayed client is refused them with `403` before the owner is asked ([D23-G16](CONTENT_GAPS.md)); acceptance is `BLOCKED_UPSTREAM`, not `PASS`              |
 | Storefront targets, and Storefront contexts for staff, with the owner's boundary in the completeness proof | Done (composed case C4-03s). A Storefront must be registered, and no deployed way to register one exists ([D23-G55](CONTENT_GAPS.md))                                    |
 | Product bindings per block, table row, collection item, test and question                                  | Done (composed case C4-06)                                                                                                                                               |
 | Bindings per table column, title, SEO entry, attribution and top-level `subject`                           | Done at module level (`production-http-collections.test.ts`, `production-http-seo.test.ts`, `production-http-marketing.test.ts`); the composed case does not assert them |
@@ -101,13 +101,13 @@ Also for D25: the SEO texts of placed named blocks do not reach the page and Con
 
 ## D26 Commerce Search
 
-| Item                                                                                   | State                                                                                  |
-| -------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| Bootstrap, change feed and the four change signals with stable ids and positions       | Done (composed case C4-04: one delivery of each topic through the Outbox worker entry) |
-| Indexable text: `published-content` per use and language; the set lists determinations | Done                                                                                   |
-| Visibility in search results                                                           | Missing: Search and Assortment; Content grants none                                    |
-| Which uses to index                                                                    | Missing: D26 decides; Content has no index flag                                        |
-| A Search workload admitted to Content reads                                            | Missing: only `commerce.storefront-client` and staff are admitted                      |
+| Item                                                                                   | State                                                                                   |
+| -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| Bootstrap, change feed and the four change signals with stable ids and positions       | Done (composed case C4-04: one delivery of each topic through the Outbox worker entry)  |
+| Indexable text: `published-content` per use and language; the set lists determinations | Done                                                                                    |
+| Visibility in search results                                                           | Missing: Search and Assortment; Content grants none                                     |
+| Which uses to index                                                                    | Missing: D26 decides; Content has no index flag                                         |
+| A Search workload admitted to Content reads                                            | Missing: only `commerce.storefront-client` (relayed by the edge) and staff are admitted |
 
 Index only what a read confirmed. A `PUBLISHED` set entry does not promise that the published read can answer it: a page whose placed block grew after it was published, above the 4 MiB bound, is refused with 422 ([D23-G31, G38](CONTENT_GAPS.md)); publishing a page that is already too large is refused with 422 when it is published.
 
@@ -165,4 +165,4 @@ A repeat of a committed Action by a caller who has lost the permission answers `
 | [D23-G51](CONTENT_GAPS.md)      | a Shell browser session cannot operate Content                                           | `HITL_PO`, accepted as built 2026-12-02 |
 | [D23-G31, G38](CONTENT_GAPS.md) | a block that grows after pages placing it were published can make them unreadable        | `DEV_DECISION`, accepted                |
 | [D23-G52](CONTENT_GAPS.md)      | refused reads state no reason code                                                       | `DEV_DECISION`, stated in the contract  |
-| [D23-G53, G55](CONTENT_GAPS.md) | no module caller; no way to register a Storefront in a deployed environment              | `OWNER_HANDOFF`, open                   |
+| [D23-G53, G55](CONTENT_GAPS.md) | no edge route to Content; no way to register a Storefront in a deployed environment      | `OWNER_HANDOFF`, open                   |

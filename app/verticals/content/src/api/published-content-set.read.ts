@@ -235,6 +235,13 @@ const runPublishedContentSet = Effect.fn('PublishedContentSetRead.run')(function
 
 export const publishedContentSetRead = defineRead(
   {
+    accessActor: {
+      callers: ['commerce-storefront-api'],
+      reason:
+        'The Commerce Storefront API edge relays the rebuild of the copy of the Tenant published Content that the storefront client holds. The delegated credential names the Tenant alone, with no Legal Entity; the client is admitted by its workload binding, not by the rights of a person.',
+      subject: 'identity',
+      subjectWorkloads: [STOREFRONT_CLIENT_WORKLOAD],
+    },
     accessDeclaration: {
       key: 'commerce.content.published-set.read',
       kind: 'read',
@@ -244,10 +251,6 @@ export const publishedContentSetRead = defineRead(
       selectors: [],
     },
     accessKind: 'list',
-    accessWorkload: {
-      reason: 'The storefront client rebuilds its copy of the Tenant published Content',
-      workloads: [STOREFRONT_CLIENT_WORKLOAD],
-    },
     calls: publishedContentSetCalls,
     domainErrorSchema: ReadPolicyDenied,
     entrypoint: publishedContentSetEntrypoint,

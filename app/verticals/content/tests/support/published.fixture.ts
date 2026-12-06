@@ -14,7 +14,7 @@ import {
   PublishRevisionResultSchema,
   SaveRevisionResultSchema,
 } from '../../shared/action-contracts.ts';
-import { acceptedBody, mountContent } from './production-http.fixture.ts';
+import { acceptedBody, mountContent, relayedClient } from './production-http.fixture.ts';
 import type { ContentTenant } from './production-http.fixture.ts';
 import { CONTENT_CAPABILITIES, grantContentCapabilities } from './roles.fixture.ts';
 
@@ -54,17 +54,18 @@ const reference = (tenantId: string, resourceType: string, resourceId: string) =
 
 /**
  * One Tenant over the production HTTP assembly, with real SpiceDB decisions and native PostgreSQL: an editor holding
- * every Content capability, and a storefront client that holds nothing but Core's workload binding. Everything is
- * written through the public Actions.
+ * every Content capability, and a storefront client that holds nothing but Core's workload binding and reads through
+ * the Storefront API edge's delegated credential. Everything is written through the public Actions.
  */
 export const publishedTenant = Effect.fnUntraced(function* publishedTenant(
   makeRuntime: Parameters<typeof mountContent>[0],
 ) {
   const content = yield* mountContent(makeRuntime);
   const { administrator, fixture, makeWorkload, post, read } = content;
-  const { manager: editor, reader: storefront, tenantId } = fixture;
+  const { manager: editor, reader, tenantId } = fixture;
   yield* grantContentCapabilities(fixture, [{ capabilityKeys: CONTENT_CAPABILITIES, principalId: editor.principalId }]);
-  yield* makeWorkload(storefront, 'commerce.storefront-client');
+  yield* makeWorkload(reader, 'commerce.storefront-client');
+  const storefront = relayedClient(reader);
 
   const newVariant = Effect.fnUntraced(function* newVariant(kind: ContentKind, options: VariantOptions = {}) {
     const { language = 'cs', scope = { kind: 'TENANT' }, subject } = options;

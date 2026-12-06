@@ -16,7 +16,7 @@ import {
   SaveRevisionResultSchema,
 } from '../../shared/action-contracts.ts';
 import { publishedPage, staffOperations } from '../support/content-http.fixture.ts';
-import { acceptedBody, mountContent, nativeServices } from '../support/production-http.fixture.ts';
+import { acceptedBody, mountContent, nativeServices, relayedClient } from '../support/production-http.fixture.ts';
 import type { ContentResponse, ContentTenant } from '../support/production-http.fixture.ts';
 import { CONTENT_CAPABILITIES, grantContentCapabilities, insertRestrictedRole } from '../support/roles.fixture.ts';
 
@@ -496,7 +496,7 @@ describe('Content permissions over the production HTTP assembly', () => {
   );
 
   it.live(
-    '1459-R1 admits the storefront client to the published reads only, whatever it is granted',
+    '1459-R1 admits the storefront client, relayed by the Storefront API edge, to the published reads only, whatever it is granted',
     () =>
       Effect.gen(function* workload() {
         const content = yield* mountContent(makeContentApiRuntime);
@@ -508,16 +508,19 @@ describe('Content permissions over the production HTTP assembly', () => {
         ]);
         const page = yield* publishedPage(content, manager);
         const operations = staffOperations(content, page);
-        const statuses = Effect.forEach(operations, ({ run }) => run(reader).pipe(Effect.map(statusOf)), {
-          concurrency: 1,
-        });
+        const statuses = (caller: ContentTenant['reader']) =>
+          Effect.forEach(operations, ({ run }) => run(caller).pipe(Effect.map(statusOf)), { concurrency: 1 });
 
         // As a person, these grants open every operation.
-        expect(yield* statuses).toEqual(operations.map(({ admitted }) => admitted));
+        expect(yield* statuses(reader)).toEqual(operations.map(({ admitted }) => admitted));
         // The storefront client holds Core's binding and keeps the same role: the staff operations still admit people
-        // only, and the published reads admit it by its binding.
+        // only, and the published reads admit it by its binding, but only when the edge relays it. Its own call is
+        // refused everywhere: the client's own key never reaches an owner.
         yield* makeWorkload(reader, 'commerce.storefront-client');
-        expect(yield* statuses).toEqual(operations.map(({ machine }) => (machine === true ? 200 : 403)));
+        expect(yield* statuses(reader)).toEqual(operations.map(() => 403));
+        expect(yield* statuses(relayedClient(reader))).toEqual(
+          operations.map(({ machine }) => (machine === true ? 200 : 403)),
+        );
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     300_000,
   );

@@ -2,7 +2,11 @@ import { loadDatabaseConnectionPair } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
-import { EXTERNAL_GATEWAY_ASSERTION_VERSION, GATEWAY_ASSERTION_TTL_SECONDS } from '@app/shared-contracts';
+import {
+  DELEGATED_GATEWAY_ASSERTION_VERSION,
+  EXTERNAL_GATEWAY_ASSERTION_VERSION,
+  GATEWAY_ASSERTION_TTL_SECONDS,
+} from '@app/shared-contracts';
 import { NodeCrypto, NodeHttpServer, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { ConfigProvider, Context, DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
@@ -23,7 +27,7 @@ import { WorkloadKeySchema } from '../../../../packages/core-runtime/src/authori
 import { loadSpiceDbConfig } from '../../../../packages/core-runtime/src/permissions/config.ts';
 import type { makeContentApiRuntime } from '../../api/index.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
-import { publishComposition } from './production-composition.fixture.ts';
+import { STOREFRONT_EDGE, STOREFRONT_EDGE_BUILD, publishComposition } from './production-composition.fixture.ts';
 
 const ORIGIN = 'http://content.production-http.test';
 const ISSUER = 'https://shell.content-production-http.test';
@@ -39,8 +43,19 @@ export interface Principal {
   /** The company the assertion selects; absent for none, as every Content operation but the media read requires. */
   readonly legalEntityId?: string;
   readonly principalId: string;
+  /**
+   * The module that relays this principal, as Shell names it in the `act` claim of a delegated assertion: the
+   * principal is then the subject of a module call, never the caller. Absent for a call of its own.
+   */
+  readonly relayedBy?: string;
   readonly tenantId: string;
 }
+
+/** The storefront client as a storefront backend meets it: relayed by the edge, never calling with its own key. */
+export const relayedClient = <Client extends object>(client: Client): Client & Pick<Principal, 'relayedBy'> => ({
+  ...client,
+  relayedBy: STOREFRONT_EDGE,
+});
 
 const serveComposition = Effect.fnUntraced(function* serveComposition(document: string) {
   const server = Context.get(yield* Layer.build(NodeHttpServer.layerTest), HttpServer.HttpServer);
@@ -114,7 +129,7 @@ const mount = Effect.fnUntraced(function* mount(makeRuntime: typeof makeContentA
     idempotencyKey: string | null,
   ) {
     const issuedAt = Math.floor((yield* DateTime.nowAsDate).getTime() / 1000);
-    const { authBindingId, authContextRef, authMethod, legalEntityId, principalId, tenantId } = principal;
+    const { authBindingId, authContextRef, authMethod, legalEntityId, principalId, relayedBy, tenantId } = principal;
     const asserted = {
       authBindingId,
       authContextRef,
@@ -135,7 +150,12 @@ const mount = Effect.fnUntraced(function* mount(makeRuntime: typeof makeContentA
         principal: legalEntityId === undefined ? asserted : { ...asserted, legalEntityId },
         sub: principalId,
         targetBuildMarker: ultramodernApiMarker.buildMarker,
-        ver: EXTERNAL_GATEWAY_ASSERTION_VERSION,
+        ...(relayedBy === undefined
+          ? { ver: EXTERNAL_GATEWAY_ASSERTION_VERSION }
+          : {
+              act: { appId: relayedBy, buildMarker: STOREFRONT_EDGE_BUILD, principalId: randomUUID() },
+              ver: DELEGATED_GATEWAY_ASSERTION_VERSION,
+            }),
       },
     ]
       .map((part) => base64url(encodeJson(part)))

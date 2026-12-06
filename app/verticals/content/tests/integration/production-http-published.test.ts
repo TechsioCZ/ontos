@@ -9,7 +9,7 @@ import {
   words,
 } from '../../../../packages/content-contracts/tests/support/document.fixture.ts';
 import { makeContentApiRuntime } from '../../api/index.ts';
-import { nativeServices } from '../support/production-http.fixture.ts';
+import { nativeServices, relayedClient } from '../support/production-http.fixture.ts';
 import type { ContentResponse } from '../support/production-http.fixture.ts';
 import { asJson, publishedTenant } from '../support/published.fixture.ts';
 import type { PublishedTenant } from '../support/published.fixture.ts';
@@ -338,7 +338,7 @@ describe('the published read over the production HTTP assembly', () => {
         yield* select(page);
         const foreign = yield* anotherTenant;
         yield* makeWorkload(foreign.reader, 'commerce.storefront-client');
-        const theirs = <Input>(name: string, input: Input) => read(foreign.reader, name, asJson(input));
+        const theirs = <Input>(name: string, input: Input) => read(relayedClient(foreign.reader), name, asJson(input));
         const foreignRef = (resourceId: string) => ({
           ...content.contentRef(resourceId),
           tenantId: foreign.tenantId,

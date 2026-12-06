@@ -12,7 +12,7 @@ import {
   PublishRevisionResultSchema,
   SaveRevisionResultSchema,
 } from '../../shared/action-contracts.ts';
-import { acceptedBody, mountContent, nativeServices } from '../support/production-http.fixture.ts';
+import { acceptedBody, mountContent, nativeServices, relayedClient } from '../support/production-http.fixture.ts';
 import type { ContentResponse, ContentTenant } from '../support/production-http.fixture.ts';
 import { CONTENT_CAPABILITIES, grantContentCapabilities, insertRestrictedRole } from '../support/roles.fixture.ts';
 import { tablesHolding } from '../support/stored-text.fixture.ts';
@@ -468,7 +468,7 @@ describe('the published wording over the production HTTP assembly', () => {
           variantId: page.variantId,
         });
         expect(selected.status, selected.text).toBe(200);
-        const opened = yield* read(storefront, 'published-content', {
+        const opened = yield* read(relayedClient(storefront), 'published-content', {
           context: {},
           language: 'cs',
           use: { useKey: 'privacy' },

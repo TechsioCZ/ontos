@@ -112,6 +112,7 @@ export const ShellNativeModuleAppIdSchema = Schema.Literals([
   'pricing',
   'price-group-catalog',
   'catalog',
+  'commerce-storefront-api',
   'content',
   marketAppId,
 ]);
@@ -853,6 +854,15 @@ export const makeApiKeyGatewayNativeFixture = Effect.fn('ApiKeyGatewayNativeFixt
         Math.min(MAX_DISPATCH_DEADLINE_SECONDS, options.requestDeadlineSeconds ?? 20),
       ),
       ONTOS_SHELL_NATIVE_SOCKET: privateChannel.socketPath,
+      // The token endpoint of a storefront client answers unavailable without limits. These are far above any suite.
+      ONTOS_STOREFRONT_TOKEN_LIMITS: JSON.stringify({
+        failedAttemptsPerSource: 1000,
+        forwardedForHops: 1,
+        maxBodyBytes: 4096,
+        requestsPerSource: 1_000_000,
+        requestsTotal: 10_000_000,
+        windowSeconds: 3600,
+      }),
     };
     const issuerConnectionString =
       options.productionGate === true

@@ -152,28 +152,33 @@ describe('Content media read declaration', () => {
 });
 
 describe('Content public read declarations', () => {
-  it('protects each public read, never anonymously, and admits the storefront client and no other workload', () => {
+  it('protects each public read, never anonymously, and admits only the storefront client the Storefront API edge relays', () => {
     expect(
       PUBLIC_READS.map(([{ descriptor }]) => {
         const { key, selectors } = descriptor.accessDeclaration ?? {};
+        const { callers, subject, subjectWorkloads } = descriptor.accessActor ?? {};
         return {
           authorization: descriptor.entrypoint.authorization.kind,
+          // The client's own key is accepted by the token endpoint alone, so no workload reaches a read directly.
+          declaresDirectWorkload: descriptor.accessWorkload !== undefined,
           key,
           legalEntityScope: descriptor.legalEntityScope,
-          // No module may relay a caller into them.
-          relayed: descriptor.accessActor !== undefined,
+          relayedBy: callers,
+          relayedSubject: subject,
+          relayedWorkloads: subjectWorkloads,
           selectors,
-          workloads: descriptor.accessWorkload?.workloads,
         };
       }),
     ).toEqual(
       PUBLIC_READS.map(([, key]) => ({
         authorization: 'protected',
+        declaresDirectWorkload: false,
         key,
         legalEntityScope: 'forbidden',
-        relayed: false,
+        relayedBy: ['commerce-storefront-api'],
+        relayedSubject: 'identity',
+        relayedWorkloads: ['commerce.storefront-client'],
         selectors: [],
-        workloads: ['commerce.storefront-client'],
       })),
     );
   });
