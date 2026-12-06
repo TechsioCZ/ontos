@@ -413,7 +413,9 @@ const serve = Effect.scoped(
                   Effect.catch(() => Effect.succeed('unclassified' as const)),
                 );
             const outcome = { problem: yield* problem, status: response.status };
-            yield* Ref.update(gatewayOutcomes, (previous) => [...previous, outcome].slice(-32));
+            // A composed suite counts the outcomes of one call by the length before it, so the window must outlast
+            // every delegation the suite makes before that call, including each relayed storefront read.
+            yield* Ref.update(gatewayOutcomes, (previous) => [...previous, outcome].slice(-2048));
           }
           return HttpServerResponse.fromWeb(response);
         }),
