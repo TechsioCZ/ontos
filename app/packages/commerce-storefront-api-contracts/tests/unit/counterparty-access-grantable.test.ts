@@ -1,10 +1,7 @@
 import { describe, expect, it } from 'effect-rstest';
 import { Schema } from 'effect';
 
-import {
-  StorefrontCounterpartyAccessChangeGrantRequestSchema,
-  StorefrontCounterpartyAccessChangeRevokeRequestSchema,
-} from '../../src/counterparty-access-change.ts';
+import { StorefrontCounterpartyAccessChangeGrantRequestSchema } from '../../src/counterparty-access-change.ts';
 import {
   StorefrontCounterpartyAccessGrantSchema,
   StorefrontCounterpartyPermissionSchema,
@@ -38,10 +35,9 @@ describe('Counterparty access change permissions', () => {
     }
   });
 
-  it('still names and revokes any grant that exists, whatever its permission', () => {
+  it('still names any grant that exists, whatever its permission, so it can be read and revoked', () => {
     for (const permission of undeliveredPermissions) {
       expect(Schema.is(StorefrontCounterpartyPermissionSchema)(permission)).toBe(true);
-      expect(Schema.is(StorefrontCounterpartyAccessChangeRevokeRequestSchema)(statement(permission))).toBe(true);
       expect(
         Schema.is(StorefrontCounterpartyAccessGrantSchema)({
           grantId: principalId,

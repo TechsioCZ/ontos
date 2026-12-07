@@ -1,20 +1,20 @@
-import type { StorefrontCounterpartyAccessChangeRequest } from '@app/commerce-storefront-api-contracts/counterparty-access-change';
+import type { StorefrontCounterpartyAccessGrant } from '@app/commerce-storefront-api-contracts/counterparty-access-grant';
 
 import { CHANGE_REASON } from './address-book-changes.ts';
 import { accessGrantRef, counterpartyRef, ownerPermissionScope } from './counterparty-projection.ts';
 import type { CounterpartyChannelScope } from './counterparty-projection.ts';
 
 /*
- * The owner payload of a Counterparty access change: a pure function of the public request and the verified context,
- * so a change and a later question about it state the same content.
+ * The owner payload of a Counterparty access change: a pure function of what the grant states and the verified
+ * context, so a change and the lookup of its record state the same content.
  */
+
+/** Whose access, which permission and how far it reaches: what a grant states, and a revocation repeats. */
+type GrantStatement = Pick<StorefrontCounterpartyAccessGrant, 'permission' | 'principalId' | 'scope'>;
 
 export interface GrantChange {
   readonly params: { readonly counterpartyId: string };
-  readonly payload: StorefrontCounterpartyAccessChangeRequest;
-}
-export interface RevokeChange extends GrantChange {
-  readonly params: { readonly counterpartyId: string; readonly grantId: string };
+  readonly payload: GrantStatement;
 }
 
 export const grantAccessPayload = ({ params, payload }: GrantChange, scope: CounterpartyChannelScope) => ({
@@ -25,7 +25,12 @@ export const grantAccessPayload = ({ params, payload }: GrantChange, scope: Coun
   scope: ownerPermissionScope(scope, payload.scope),
 });
 
-export const revokeAccessPayload = (change: RevokeChange, scope: CounterpartyChannelScope) => ({
-  ...grantAccessPayload(change, scope),
-  grantRef: accessGrantRef(scope, change.params.grantId),
+/** A revocation states the named grant as its owner recorded it. */
+export const revokeAccessPayload = (
+  counterpartyId: string,
+  grant: StorefrontCounterpartyAccessGrant,
+  scope: CounterpartyChannelScope,
+) => ({
+  ...grantAccessPayload({ params: { counterpartyId }, payload: grant }, scope),
+  grantRef: accessGrantRef(scope, grant.grantId),
 });

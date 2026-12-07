@@ -3,6 +3,7 @@ import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
 
 import { commerceStorefrontApiApi } from '../../shared/api.ts';
 import { addressBookChanges } from './address-book-changes.ts';
+import { storefrontLocation } from './change-semantics.ts';
 import { customerAction, storefrontChannelBoundaryLive } from './channel-gateway.ts';
 import { counterpartyAddressBookProfile } from './counterparty-projection.ts';
 
@@ -15,7 +16,9 @@ export const counterpartyAddressBookChannelEntrypoint = defineTenantModuleEntryp
 });
 
 /** The shared address book of the Counterparty the path names; the owner requires the customer's own access to it. */
-const changes = addressBookChanges(counterpartyAddressBookProfile);
+const changes = addressBookChanges(counterpartyAddressBookProfile, ({ counterpartyId, profileId }, addressId) =>
+  storefrontLocation(`/storefront/v1/counterparties/${counterpartyId}/profiles/${profileId}/addresses/${addressId}`),
+);
 
 export const counterpartyAddressBookChannelIngressLive = HttpApiBuilder.group(
   commerceStorefrontApiApi,

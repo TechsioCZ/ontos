@@ -21,23 +21,18 @@ import { StorefrontNoticesSchema } from './notices.ts';
 import { StorefrontPriceSchema } from './price.ts';
 import { StorefrontPriceProvenanceSchema } from './provenance.ts';
 import { storefrontProblemSchemas } from './problems.ts';
-import { storefrontPurchaseSelectors } from './products.ts';
+import { StorefrontProductVariantPurchaseQuerySchema, storefrontPurchaseSelectors } from './products.ts';
 import { StorefrontSelectorSchema } from './retail-address.ts';
 
-const { locale, marketId, productId, quantity, unitId, variantId } = storefrontPurchaseSelectors;
+const { productId, variantId } = storefrontPurchaseSelectors;
 
 const StorefrontRetailProductPriceReadParamsSchema = Schema.Struct({
   productId,
   profileId: StorefrontSelectorSchema,
-});
-/** The exact purchase asked about, with the Product detail's own selectors; an undeclared one is refused. */
-export const StorefrontRetailProductPriceReadQuerySchema = Schema.Struct({
-  locale,
-  marketId: Schema.optionalKey(marketId),
-  quantity,
-  unitId,
   variantId,
 });
+/** The exact purchase asked about, with the anonymous price's own selectors; an undeclared one is refused. */
+export const StorefrontRetailProductPriceReadQuerySchema = StorefrontProductVariantPurchaseQuerySchema;
 export type StorefrontRetailProductPriceReadQuery = typeof StorefrontRetailProductPriceReadQuerySchema.Type;
 
 /**
@@ -59,12 +54,16 @@ export type StorefrontRetailProductPriceReadResponse = typeof StorefrontRetailPr
 export const RetailProductPriceChannelApi = HttpApi.make('RetailProductPriceChannelApi').add(
   HttpApiGroup.make('retail-product-price')
     .add(
-      HttpApiEndpoint.get('read', '/storefront/v1/retail-profiles/:profileId/products/:productId/price', {
-        error: storefrontProblemSchemas,
-        params: StorefrontRetailProductPriceReadParamsSchema,
-        query: StorefrontRetailProductPriceReadQuerySchema,
-        success: StorefrontRetailProductPriceReadResponseSchema,
-      }).annotateMerge(
+      HttpApiEndpoint.get(
+        'read',
+        '/storefront/v1/retail-profiles/:profileId/products/:productId/variants/:variantId/price',
+        {
+          error: storefrontProblemSchemas,
+          params: StorefrontRetailProductPriceReadParamsSchema,
+          query: StorefrontRetailProductPriceReadQuerySchema,
+          success: StorefrontRetailProductPriceReadResponseSchema,
+        },
+      ).annotateMerge(
         storefrontEndpoint(
           customerRead({
             audience: retail,
@@ -90,7 +89,7 @@ export const RetailProductPriceChannelApi = HttpApi.make('RetailProductPriceChan
             positive: [composed('price', 'ID-06', 'RD-04')],
             profile: false,
             purpose:
-              'The signed-in Retail customer’s own display price of one exact purchase, only for a Product the public visibility context shows. A customer with an assigned price group has no amount, never a general price. No B2B price is published.',
+              'The signed-in Retail customer’s own display price of one exact purchase of a Variant, only for a Product the public visibility context shows. A customer with an assigned price group has no amount, never a general price. No B2B price is published.',
           }),
         ),
       ),

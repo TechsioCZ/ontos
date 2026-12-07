@@ -1,9 +1,6 @@
 import { savedAddressActionClient } from '@app/commerce-customer-context-contracts/retail-customer/client';
 import { makeStorefrontProblem } from '@app/commerce-storefront-api-contracts';
-import type {
-  StorefrontChangeChannelContext,
-  StorefrontCustomerChannelContext,
-} from '@app/commerce-storefront-api-contracts/channel-request';
+import type { StorefrontChangeChannelContext } from '@app/commerce-storefront-api-contracts/channel-request';
 import { Context, Effect, Layer, Redacted, Ref, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { FetchHttpClient, Headers } from 'effect/http';
@@ -22,8 +19,8 @@ import {
 import { admitChannelRequestHeaders } from '../../api/ingress/channel-admission.ts';
 import { ChannelRequestState, channelOutboundTransport } from '../../api/ingress/channel-gateway.ts';
 import type { ChannelRequestRecord, OwnerTrail } from '../../api/ingress/channel-telemetry.ts';
-import { answerAccess, answerProfile } from '../../api/ingress/counterparty-change-resolution-ingress.ts';
-import { answerResolve } from '../../api/ingress/retail-change-resolution-ingress.ts';
+import { answerRevoke } from '../../api/ingress/counterparty-access-change-ingress.ts';
+import { clearRetailBillingDefault } from '../../api/ingress/retail-address-book-changes.ts';
 import { retailOwnerRequest } from '../../api/ingress/retail-owner.ts';
 import { retailAddressBookProfile } from '../../api/ingress/retail-projection.ts';
 import type { AddressBookScope } from '../../api/ingress/retail-projection.ts';
@@ -44,102 +41,7 @@ const invocationId = '66666666-6666-4666-8666-666666666666';
 const principalId = '77777777-7777-4777-8777-777777777777';
 const idempotencyKey = 'storefront intent #1';
 
-interface OwnerCall {
-  readonly authorization: string | null;
-  readonly body: unknown;
-  readonly url: string;
-}
-
-const channelOf = (audiences: string[]): StorefrontCustomerChannelContext => ({
-  channel: 'B2C',
-  correlationId: 'support-42',
-  customer: {
-    delegate: (audience: string) =>
-      Effect.sync(() => {
-        audiences.push(audience);
-        return {
-          apiBaseUrl: new URL(`https://owner.example.test/${audience}-api`),
-          authorization: Redacted.make('Bearer customer-assertion'),
-          compositionRevision: 'revision-1',
-        };
-      }),
-  },
-  delegate: () => Effect.die('A change is asked about as the customer, never as the storefront workload'),
-  refuse: (cause) => makeStorefrontProblem(cause, 'support-42').pipe(Effect.flatMap((problem) => Effect.fail(problem))),
-  sellingLegalEntityId: company,
-  startedAtMillis: 0,
-  storefrontAppId: 'shop-cz',
-  tenantId,
-});
-
 const decodeSentBody = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
-
-/** Runs one question against a scripted owner and records everything that reached it. */
-const run = <Answer, Failure, Requirements>(
-  question: (channel: StorefrontCustomerChannelContext) => Effect.Effect<Answer, Failure, Requirements>,
-  owner: () => Response,
-) =>
-  Effect.gen(function* runQuestion() {
-    const calls: OwnerCall[] = [];
-    const audiences: string[] = [];
-    const fetch: typeof globalThis.fetch = async (input, init) => {
-      const outbound = new Request(input, init);
-      calls.push({
-        authorization: outbound.headers.get('authorization'),
-        body: decodeSentBody(await outbound.text()),
-        url: outbound.url,
-      });
-      return owner();
-    };
-    const result = yield* question(channelOf(audiences)).pipe(
-      Effect.match({ onFailure: (problem) => ({ problem }), onSuccess: (answer) => ({ answer }) }),
-      Effect.provideContext(channelOutboundTransport),
-      Effect.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)),
-    );
-    return { audiences, calls, result };
-  });
-
-const stated = (state: 'COMMITTED' | 'OPEN' | 'REJECTED') => () =>
-  Response.json(state === 'REJECTED' ? { state } : { invocationId, state });
-
-const ownerProblem = (tag: string, status: number) => () =>
-  Response.json(
-    { _tag: tag, detail: 'refused', status, title: 'refused', type: 'https://ontos.dev/problems/owner' },
-    { headers: { 'content-type': 'application/problem+json' }, status },
-  );
-
-const customerContextRead = 'https://owner.example.test/commerce-customer-context-api/reads/customer-change-commit';
-
-const clearDefault = { operation: 'clear-default-billing', request: { expectedDefaultsRevision: 1 } } as const;
-
-const retailAddress = (channel: StorefrontCustomerChannelContext) =>
-  answerResolve({ params: { profileId }, payload: { change: clearDefault, idempotencyKey } }, channel);
-const counterpartyAddress = (channel: StorefrontCustomerChannelContext) =>
-  answerProfile({ params: { counterpartyId, profileId }, payload: { change: clearDefault, idempotencyKey } }, channel);
-const counterpartyRevoke = (channel: StorefrontCustomerChannelContext) =>
-  answerAccess(
-    {
-      params: { counterpartyId },
-      payload: {
-        change: {
-          grantId,
-          operation: 'revoke',
-          request: { permission: 'counterparty.profile.read', principalId, scope: 'COUNTERPARTY' },
-        },
-        idempotencyKey,
-      },
-    },
-    channel,
-  );
-
-/** The one question the owner was asked, with the content it computes the recorded request hash from. */
-const sentTo = (url: string, action: string) => [
-  expect.objectContaining({
-    authorization: 'Bearer customer-assertion',
-    body: { change: expect.objectContaining({ action }), idempotencyKey },
-    url,
-  }),
-];
 
 const ownerBase = 'https://owner.example.test/commerce-customer-context-api';
 const lookupUrl = `${ownerBase}/reads/customer-change-commit`;
@@ -180,10 +82,7 @@ const profileOf = (scope: AddressBookScope, params: { readonly profileId: string
 
 /** Clears the Retail billing default: the payload of the lookup and of the Action come from the same function. */
 const clearBillingDefault = (channel: StorefrontChangeChannelContext) => {
-  const payload = addressBookPayloads(profileOf).defaultClearance(
-    { params: { profileId }, payload: { expectedDefaultsRevision: 1 } },
-    channel,
-  );
+  const payload = addressBookPayloads(profileOf).defaultClearance({ params: { profileId }, revision: 1 }, channel);
   return repeatOrForwardChange(channel, {
     lookup: { action: 'clear-default-billing-address', payload },
     send: (owner) =>
@@ -195,10 +94,7 @@ const clearBillingDefault = (channel: StorefrontChangeChannelContext) => {
 
 /** The same change through the owner Action's own idempotency, with no lookup first. */
 const clearBillingDefaultAtOwner = (channel: StorefrontChangeChannelContext) => {
-  const payload = addressBookPayloads(profileOf).defaultClearance(
-    { params: { profileId }, payload: { expectedDefaultsRevision: 1 } },
-    channel,
-  );
+  const payload = addressBookPayloads(profileOf).defaultClearance({ params: { profileId }, revision: 1 }, channel);
   return forwardOwnerIdempotentChange(
     channel,
     retailOwnerRequest(channel).pipe(
@@ -212,8 +108,24 @@ const cleared = { defaults: { revision: 2 }, outcome: 'CLEARED' };
 
 interface ScriptedOwner {
   readonly action?: () => Response;
+  readonly list?: () => Response;
   readonly lookup?: () => Response;
 }
+
+const listUrl = `${ownerBase}/reads/counterparty-commerce-access-list`;
+
+const answerOf = (owner: ScriptedOwner, url: string) => {
+  if (url === lookupUrl) {
+    return owner.lookup;
+  }
+  return url === listUrl ? owner.list : owner.action;
+};
+const markOf = (url: string) => {
+  if (url === lookupUrl) {
+    return 'asked';
+  }
+  return url === listUrl ? 'listed' : 'sent';
+};
 
 /** Runs one change against a scripted owner; records the calls, the request state the boundary would answer from. */
 const repeat = <Answer, Failure>(
@@ -223,12 +135,14 @@ const repeat = <Answer, Failure>(
 ) =>
   Effect.gen(function* runRepeat() {
     const calls: string[] = [];
+    const bodies: unknown[] = [];
     const marks: string[] = [];
-    const fetch: typeof globalThis.fetch = async (input) => {
-      const { url } = new Request(input);
-      calls.push(url);
-      marks.push(url === lookupUrl ? 'asked' : 'sent');
-      const answer = url === lookupUrl ? owner.lookup : owner.action;
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const outbound = new Request(input, init);
+      calls.push(outbound.url);
+      bodies.push(decodeSentBody(await outbound.text()));
+      marks.push(markOf(outbound.url));
+      const answer = answerOf(owner, outbound.url);
       return answer === undefined ? new Response('unexpected', { status: 599 }) : answer();
     };
     const replayed = yield* Ref.make(false);
@@ -249,6 +163,7 @@ const repeat = <Answer, Failure>(
       Effect.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)),
     );
     return {
+      bodies,
       calls,
       marks,
       replayed: yield* Ref.get(replayed),
@@ -506,84 +421,105 @@ describe('If-Match and ETag', () => {
   );
 });
 
-/** The change-resolutions routes stay until srest-03 replaces them with the repeat above. */
-describe('uncertain change resolution (change-resolutions routes)', () => {
-  for (const { action, audience, name, problemPrefix, question, url } of [
-    {
-      action: 'clear-default-billing-address',
-      audience: 'commerce-customer-context',
-      name: 'a Retail address change',
-      problemPrefix: 'CustomerChangeCommit',
-      question: retailAddress,
-      url: customerContextRead,
-    },
-    {
-      action: 'clear-default-billing-address',
-      audience: 'commerce-customer-context',
-      name: 'a Counterparty address change',
-      problemPrefix: 'CustomerChangeCommit',
-      question: counterpartyAddress,
-      url: customerContextRead,
-    },
-    {
-      action: 'revoke-counterparty-commerce-access',
-      audience: 'commerce-customer-context',
-      name: 'a Counterparty access change',
-      problemPrefix: 'CustomerChangeCommit',
-      question: counterpartyRevoke,
-      url: customerContextRead,
-    },
-  ]) {
-    it.effect(`asks the owner of ${name} once, as the customer, and allows a repeat only while open`, () =>
-      Effect.gen(function* asksTheOwner() {
-        for (const state of ['COMMITTED', 'OPEN', 'REJECTED'] as const) {
-          const { audiences, calls, result } = yield* run(question, stated(state));
+const clearBilling = (channel: StorefrontChangeChannelContext) =>
+  clearRetailBillingDefault({ params: { profileId } }, channel);
 
-          expect(audiences).toStrictEqual([audience]);
-          expect(calls).toStrictEqual(sentTo(url, action));
-          expect(result).toStrictEqual({
-            answer: {
-              ...(state !== 'REJECTED' && { invocationId }),
-              retryCommand: state === 'OPEN',
-              state,
-            },
-          });
-        }
-      }),
-    );
+describe('the reshaped change routes', () => {
+  it.effect('refuses a removal without If-Match as 428 before any owner is asked', () =>
+    Effect.gen(function* withoutIfMatch() {
+      const outcome = yield* repeat(clearBilling, { action: () => Response.json(cleared), lookup: unrecorded });
+      expect(outcome.result).toStrictEqual({
+        problem: expect.objectContaining({ code: 'ACTION_REVISION_REQUIRED', status: 428 }),
+      });
+      expect(outcome.calls).toStrictEqual([]);
+    }),
+  );
 
-    it.effect(`never states ${name} the owner could not answer as open`, () =>
-      Effect.gen(function* ownerRefuses() {
-        for (const [owner, code] of [
-          [ownerProblem(`${problemPrefix}NotFoundProblem`, 404), 'CUSTOMER_DATA_NOT_FOUND'],
-          [ownerProblem(`${problemPrefix}ForbiddenProblem`, 403), 'PROFILE_ACCESS_DENIED'],
-          [ownerProblem(`${problemPrefix}UnavailableProblem`, 503), 'CUSTOMER_DATA_UNAVAILABLE'],
-          [() => new Response('gateway', { status: 502 }), 'CUSTOMER_DATA_UNAVAILABLE'],
-        ] as const) {
-          const { result } = yield* run(question, owner);
+  it.effect('sends a removal at the If-Match revision, asks first, and answers 204 also for one already done', () =>
+    Effect.gen(function* removal() {
+      const removedAnswer = yield* answerRemoved;
+      for (const answered of ['CLEARED', 'ALREADY_CLEAR']) {
+        const outcome = yield* repeat(
+          clearBilling,
+          { action: () => Response.json({ defaults: { revision: 3 }, outcome: answered }), lookup: unrecorded },
+          2,
+        );
+        expect(outcome.result).toStrictEqual({ answer: removedAnswer });
+        expect(outcome.calls).toStrictEqual([lookupUrl, actionUrl]);
+        expect(outcome.bodies[0]).toMatchObject({
+          change: { action: 'clear-default-billing-address', payload: { expectedDefaultsRevision: 2 } },
+          idempotencyKey,
+        });
+        expect(outcome.bodies[1]).toMatchObject({ expectedDefaultsRevision: 2 });
+      }
+    }),
+  );
 
-          expect(result).toStrictEqual({ problem: expect.objectContaining({ code }) });
-        }
-      }),
-    );
-  }
+  const grant = {
+    grantRef: { resourceId: grantId },
+    permission: 'counterparty.profile.read',
+    recipient: { principalId },
+    scope: { kind: 'counterparty' },
+    state: 'ACTIVE',
+  };
+  const revokeUrl = `${ownerBase}/commerce-customer-context/actions/revoke-counterparty-commerce-access`;
+  const revoke = (channel: StorefrontChangeChannelContext) =>
+    answerRevoke({ params: { counterpartyId, grantId } }, { ...channel, channel: 'B2B' });
+  const revoked = (outcome: string) => () => Response.json({ grant: { ...grant, state: 'REVOKED' }, outcome });
 
-  it.effect('states a Counterparty access change with the exact Counterparty, recipient and grant', () =>
-    Effect.gen(function* statesTheGrant() {
-      const { calls } = yield* run(counterpartyRevoke, stated('OPEN'));
-
-      expect(calls[0]?.body).toStrictEqual({
-        change: {
-          action: 'revoke-counterparty-commerce-access',
-          payload: expect.objectContaining({
-            counterpartyRef: expect.objectContaining({ resourceId: counterpartyId, tenantId }),
-            grantRef: expect.objectContaining({ resourceId: grantId, tenantId }),
-            permission: 'counterparty.profile.read',
-            recipient: { principalId, tenantId },
-          }),
-        },
+  it.effect('states a revocation exactly as the owner lists the grant, and asks about that statement first', () =>
+    Effect.gen(function* revocation() {
+      const removedAnswer = yield* answerRemoved;
+      const outcome = yield* repeat(revoke, {
+        action: revoked('REVOKED'),
+        list: () => Response.json({ grants: [grant] }),
+        lookup: unrecorded,
+      });
+      expect(outcome.result).toStrictEqual({ answer: removedAnswer });
+      expect(outcome.calls).toStrictEqual([listUrl, lookupUrl, revokeUrl]);
+      const stated = {
+        counterpartyRef: expect.objectContaining({ resourceId: counterpartyId, tenantId }),
+        grantRef: expect.objectContaining({ resourceId: grantId, tenantId }),
+        permission: 'counterparty.profile.read',
+        recipient: { principalId, tenantId },
+        scope: { kind: 'counterparty' },
+      };
+      expect(outcome.bodies[1]).toStrictEqual({
+        change: { action: 'revoke-counterparty-commerce-access', payload: expect.objectContaining(stated) },
         idempotencyKey,
       });
+      expect(outcome.bodies[2]).toStrictEqual(expect.objectContaining(stated));
+    }),
+  );
+
+  it.effect('answers the revocation outcomes that withdrew nothing as their typed refusals', () =>
+    Effect.gen(function* refusals() {
+      const removedAnswer = yield* answerRemoved;
+      for (const [answered, expected] of [
+        ['ALREADY_REVOKED', undefined],
+        ['LAST_ADMIN_PROTECTED', { code: 'ACTION_PERMISSION_DENIED', status: 403 }],
+        ['SCOPE_MISMATCH', { code: 'CUSTOMER_DATA_NOT_FOUND', status: 404 }],
+      ] as const) {
+        const outcome = yield* repeat(revoke, {
+          action: revoked(answered),
+          list: () => Response.json({ grants: [grant] }),
+          lookup: unrecorded,
+        });
+        expect(outcome.result).toStrictEqual(
+          expected === undefined ? { answer: removedAnswer } : { problem: expect.objectContaining(expected) },
+        );
+      }
+    }),
+  );
+
+  it.effect('answers a grant the storefront does not list as not found, and sends nothing', () =>
+    Effect.gen(function* unlisted() {
+      const outcome = yield* repeat(revoke, { list: () => Response.json({ grants: [] }) });
+      expect(outcome.result).toStrictEqual({
+        problem: expect.objectContaining({ code: 'CUSTOMER_DATA_NOT_FOUND', status: 404 }),
+      });
+      expect(outcome.calls).toStrictEqual([listUrl]);
+      expect(outcome.marks).not.toContain('forwarding');
     }),
   );
 });

@@ -19,7 +19,7 @@ export type StorefrontCounterpartyAccessListResponse = typeof StorefrontCounterp
 export const CounterpartyAccessChannelApi = HttpApi.make('CounterpartyAccessChannelApi').add(
   HttpApiGroup.make('counterparty-access')
     .add(
-      HttpApiEndpoint.get('list', '/storefront/v1/counterparties/:counterpartyId/access', {
+      HttpApiEndpoint.get('list', '/storefront/v1/counterparties/:counterpartyId/access-grants', {
         error: storefrontProblemSchemas,
         params: StorefrontCounterpartyAccessListParamsSchema,
         success: StorefrontCounterpartyAccessListResponseSchema,

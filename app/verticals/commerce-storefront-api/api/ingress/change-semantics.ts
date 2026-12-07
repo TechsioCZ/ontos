@@ -1,14 +1,15 @@
 import type { StorefrontProblem } from '@app/commerce-storefront-api-contracts';
 import type { CustomerChangeLookup } from '@app/commerce-customer-context-contracts/customer-change-commits';
+import { customerChangeCommitClient } from '@app/commerce-customer-context-contracts/retail-customer/client';
 import type { RetailCustomerClientRequest } from '@app/commerce-customer-context-contracts/retail-customer/client';
 import type { StorefrontChangeChannelContext } from '@app/commerce-storefront-api-contracts/channel-request';
 import type { StorefrontRevision } from '@app/commerce-storefront-api-contracts/request-headers';
-import { Effect } from 'effect';
+import { Effect, Predicate } from 'effect';
 import { HttpApiSchema } from 'effect/http-api';
 
-import { customerChangeRecord } from './change-resolution-owner.ts';
-import { forwardCustomerChange, markIdempotentReplay } from './channel-gateway.ts';
-import { mapOwnerChangeFailure, restChangeCause } from './owner-outcome-mapping.ts';
+import { commerceStorefrontApiApiContract } from '../../shared/api.ts';
+import { callStorefrontOwner, forwardCustomerChange, markIdempotentReplay } from './channel-gateway.ts';
+import { mapChangeRecordFailure, mapOwnerChangeFailure, restChangeCause } from './owner-outcome-mapping.ts';
 import type { ChangeRecord } from './owner-outcome-mapping.ts';
 import { retailOwnerRequest } from './retail-owner.ts';
 
@@ -27,7 +28,39 @@ import { retailOwnerRequest } from './retail-owner.ts';
  * - The same key with another body is `422` ACTION_IDEMPOTENCY_CONFLICT: the lookup finds nothing for that content and
  *   the owner Action refuses the key's other content without running it.
  * - A record the owner could not answer is refused; the change is never forwarded on an unknown record (ACT-05).
+ *
+ * Which mechanism answers a repeated change:
+ * - The nine saved address and Counterparty access Actions: Customer Context's `customer-change-commit` Read, asked
+ *   before the Action (`repeatOrForwardChange`).
+ * - Counterparty invitations (create, revoke, resend, claim) and the Retail payment-term preference (Customer Context)
+ *   and consent self-service (Privacy): no lookup covers them, so the owner Action's own idempotency answers the
+ *   repeat (`forwardOwnerIdempotentChange`).
  */
+
+/** The owner's not-found: nothing is recorded for this key and content, so the change may be sent. */
+const isUnrecorded = <Failure>(failure: Failure) => Predicate.isTagged(failure, 'CustomerChangeCommitNotFoundProblem');
+
+/**
+ * What Customer Context recorded for this change under the storefront's key, asked as the customer before the change
+ * is sent. The lookup states the change exactly as it is sent, so the owner compares the content it recorded. One read,
+ * no Action, no retry; a record the owner could not answer is refused, never taken for an unrecorded change.
+ */
+const customerChangeRecord = Effect.fn('ChangeSemantics.record')(function* recordOfCustomerChange(
+  channel: StorefrontChangeChannelContext,
+  lookup: CustomerChangeLookup,
+) {
+  const owner = yield* retailOwnerRequest(channel);
+  const payload = { change: lookup, idempotencyKey: channel.change.idempotencyKey };
+  return yield* callStorefrontOwner(
+    channel,
+    customerChangeCommitClient(owner).pipe(
+      Effect.flatMap((client) => client.customerChangeCommit.execute({ payload })),
+      Effect.map(({ state }): ChangeRecord => state),
+      Effect.catchIf(isUnrecorded, () => Effect.succeed<ChangeRecord>('UNRECORDED')),
+    ),
+    mapChangeRecordFailure,
+  );
+});
 
 /** The owner's answer to a change, and whether it answers an earlier send of it. */
 export interface ChangeAnswer<Value> {
@@ -97,6 +130,10 @@ export const answerVersionedRead = <Body>(body: Body, revision: StorefrontRevisi
   HttpApiSchema.withHeaders({ body, headers: { etag: revision } });
 
 const revisionHeader = (revision: StorefrontRevision | undefined) => (revision === undefined ? {} : { etag: revision });
+
+/** Where the storefront reads a created resource: its Storefront API path under the mount prefix it calls the API at. */
+export const storefrontLocation = (path: `/storefront/v1/${string}`) =>
+  `${commerceStorefrontApiApiContract.apiPrefix}${path}`;
 
 /** A `201` create: `Location` of the created resource and, where the owner answered one, its first revision. */
 export const answerCreated = <Body>(

@@ -8,19 +8,16 @@ import { storefrontProblemSchemas } from './problems.ts';
 import {
   StorefrontRetailAddressBookAddRequestSchema,
   StorefrontRetailAddressBookAddResponseSchema,
-  StorefrontRetailAddressBookClearDefaultBillingRequestSchema,
-  StorefrontRetailAddressBookClearDefaultBillingResponseSchema,
-  StorefrontRetailAddressBookClearDefaultDeliveryRequestSchema,
-  StorefrontRetailAddressBookClearDefaultDeliveryResponseSchema,
-  StorefrontRetailAddressBookRemoveRequestSchema,
-  StorefrontRetailAddressBookRemoveResponseSchema,
-  StorefrontRetailAddressBookSetDefaultBillingRequestSchema,
-  StorefrontRetailAddressBookSetDefaultBillingResponseSchema,
-  StorefrontRetailAddressBookSetDefaultDeliveryRequestSchema,
-  StorefrontRetailAddressBookSetDefaultDeliveryResponseSchema,
+  StorefrontRetailAddressBookSetDefaultRequestSchema,
+  StorefrontRetailAddressBookSetDefaultResponseSchema,
   StorefrontRetailAddressBookUpdateRequestSchema,
   StorefrontRetailAddressBookUpdateResponseSchema,
 } from './retail-address-book.ts';
+import {
+  StorefrontRemovedSuccessSchema,
+  storefrontChangedSuccess,
+  storefrontCreatedSuccess,
+} from './request-headers.ts';
 import { StorefrontSelectorSchema } from './retail-address.ts';
 
 const profileParams = Schema.Struct({ counterpartyId: StorefrontSelectorSchema, profileId: StorefrontSelectorSchema });
@@ -41,27 +38,29 @@ export const CounterpartyAddressBookChannelApi = HttpApi.make('CounterpartyAddre
         error: storefrontProblemSchemas,
         params: profileParams,
         payload: StorefrontRetailAddressBookAddRequestSchema,
-        success: StorefrontRetailAddressBookAddResponseSchema,
+        success: storefrontCreatedSuccess(StorefrontRetailAddressBookAddResponseSchema),
       }).annotateMerge(
         storefrontEndpoint(
           addressChange({
             accessKey: 'saved-address.add',
             action: 'add-saved-address',
             audience: counterparty,
-            purpose: 'Adds a postal address to a Counterparty’s shared saved addresses.',
+            purpose:
+              'Adds a postal address to a Counterparty’s shared saved addresses. An equal saved address is answered instead of a new one.',
+            versioned: false,
           }),
         ),
       ),
     )
     .add(
-      HttpApiEndpoint.put(
+      HttpApiEndpoint.patch(
         'update',
         '/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/addresses/:addressId',
         {
           error: storefrontProblemSchemas,
           params: addressParams,
           payload: StorefrontRetailAddressBookUpdateRequestSchema,
-          success: StorefrontRetailAddressBookUpdateResponseSchema,
+          success: storefrontChangedSuccess(StorefrontRetailAddressBookUpdateResponseSchema),
         },
       ).annotateMerge(
         storefrontEndpoint(
@@ -69,20 +68,20 @@ export const CounterpartyAddressBookChannelApi = HttpApi.make('CounterpartyAddre
             accessKey: 'saved-address.update',
             action: 'update-saved-address',
             audience: counterparty,
-            purpose: 'Changes one shared saved address against the revision the customer read.',
+            purpose: 'Changes the stated members of one shared saved address, at the revision named in If-Match.',
+            versioned: true,
           }),
         ),
       ),
     )
     .add(
-      HttpApiEndpoint.post(
+      HttpApiEndpoint.delete(
         'remove',
-        '/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/addresses/:addressId/removal',
+        '/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/addresses/:addressId',
         {
           error: storefrontProblemSchemas,
           params: addressParams,
-          payload: StorefrontRetailAddressBookRemoveRequestSchema,
-          success: StorefrontRetailAddressBookRemoveResponseSchema,
+          success: StorefrontRemovedSuccessSchema,
         },
       ).annotateMerge(
         storefrontEndpoint(
@@ -90,7 +89,9 @@ export const CounterpartyAddressBookChannelApi = HttpApi.make('CounterpartyAddre
             accessKey: 'saved-address.remove',
             action: 'remove-saved-address',
             audience: counterparty,
-            purpose: 'Removes one shared saved address; past orders keep their own snapshot.',
+            purpose:
+              'Removes one shared saved address at the revision named in If-Match; past orders keep their own snapshot. An address already removed answers the same.',
+            versioned: true,
           }),
         ),
       ),
@@ -98,12 +99,12 @@ export const CounterpartyAddressBookChannelApi = HttpApi.make('CounterpartyAddre
     .add(
       HttpApiEndpoint.put(
         'set-default-billing',
-        '/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/address-defaults/billing',
+        '/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/default-addresses/billing',
         {
           error: storefrontProblemSchemas,
           params: profileParams,
-          payload: StorefrontRetailAddressBookSetDefaultBillingRequestSchema,
-          success: StorefrontRetailAddressBookSetDefaultBillingResponseSchema,
+          payload: StorefrontRetailAddressBookSetDefaultRequestSchema,
+          success: storefrontChangedSuccess(StorefrontRetailAddressBookSetDefaultResponseSchema),
         },
       ).annotateMerge(
         storefrontEndpoint(
@@ -111,41 +112,20 @@ export const CounterpartyAddressBookChannelApi = HttpApi.make('CounterpartyAddre
             accessKey: 'billing-address.set-default',
             action: 'set-default-billing-address',
             audience: counterparty,
-            purpose: 'Selects the default billing address of a Counterparty.',
+            purpose: 'Sets the default billing address of a Counterparty, at the defaults revision named in If-Match.',
+            versioned: true,
           }),
         ),
       ),
     )
     .add(
-      HttpApiEndpoint.put(
-        'set-default-delivery',
-        '/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/address-defaults/delivery',
-        {
-          error: storefrontProblemSchemas,
-          params: profileParams,
-          payload: StorefrontRetailAddressBookSetDefaultDeliveryRequestSchema,
-          success: StorefrontRetailAddressBookSetDefaultDeliveryResponseSchema,
-        },
-      ).annotateMerge(
-        storefrontEndpoint(
-          addressChange({
-            accessKey: 'delivery-destination.set-default',
-            action: 'set-default-delivery-destination',
-            audience: counterparty,
-            purpose: 'Selects the default delivery address of a Counterparty.',
-          }),
-        ),
-      ),
-    )
-    .add(
-      HttpApiEndpoint.post(
+      HttpApiEndpoint.delete(
         'clear-default-billing',
-        '/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/address-defaults/billing/removal',
+        '/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/default-addresses/billing',
         {
           error: storefrontProblemSchemas,
           params: profileParams,
-          payload: StorefrontRetailAddressBookClearDefaultBillingRequestSchema,
-          success: StorefrontRetailAddressBookClearDefaultBillingResponseSchema,
+          success: StorefrontRemovedSuccessSchema,
         },
       ).annotateMerge(
         storefrontEndpoint(
@@ -153,20 +133,43 @@ export const CounterpartyAddressBookChannelApi = HttpApi.make('CounterpartyAddre
             accessKey: 'billing-address.clear-default',
             action: 'clear-default-billing-address',
             audience: counterparty,
-            purpose: 'Clears the default billing address of a Counterparty.',
+            purpose:
+              'Clears the default billing address of a Counterparty, at the defaults revision named in If-Match. A default already clear answers the same.',
+            versioned: true,
           }),
         ),
       ),
     )
     .add(
-      HttpApiEndpoint.post(
-        'clear-default-delivery',
-        '/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/address-defaults/delivery/removal',
+      HttpApiEndpoint.put(
+        'set-default-delivery',
+        '/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/default-addresses/delivery',
         {
           error: storefrontProblemSchemas,
           params: profileParams,
-          payload: StorefrontRetailAddressBookClearDefaultDeliveryRequestSchema,
-          success: StorefrontRetailAddressBookClearDefaultDeliveryResponseSchema,
+          payload: StorefrontRetailAddressBookSetDefaultRequestSchema,
+          success: storefrontChangedSuccess(StorefrontRetailAddressBookSetDefaultResponseSchema),
+        },
+      ).annotateMerge(
+        storefrontEndpoint(
+          addressChange({
+            accessKey: 'delivery-destination.set-default',
+            action: 'set-default-delivery-destination',
+            audience: counterparty,
+            purpose: 'Sets the default delivery address of a Counterparty, at the defaults revision named in If-Match.',
+            versioned: true,
+          }),
+        ),
+      ),
+    )
+    .add(
+      HttpApiEndpoint.delete(
+        'clear-default-delivery',
+        '/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/default-addresses/delivery',
+        {
+          error: storefrontProblemSchemas,
+          params: profileParams,
+          success: StorefrontRemovedSuccessSchema,
         },
       ).annotateMerge(
         storefrontEndpoint(
@@ -174,7 +177,9 @@ export const CounterpartyAddressBookChannelApi = HttpApi.make('CounterpartyAddre
             accessKey: 'delivery-destination.clear-default',
             action: 'clear-default-delivery-destination',
             audience: counterparty,
-            purpose: 'Clears the default delivery address of a Counterparty.',
+            purpose:
+              'Clears the default delivery address of a Counterparty, at the defaults revision named in If-Match. A default already clear answers the same.',
+            versioned: true,
           }),
         ),
       ),

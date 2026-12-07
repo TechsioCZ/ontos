@@ -3,6 +3,7 @@ import { describe, expect, it } from 'effect-rstest';
 
 import {
   STOREFRONT_OWNER_CAPABILITIES,
+  StorefrontAvailabilityProvenanceSchema,
   StorefrontPriceProvenanceSchema,
   StorefrontProductProvenanceSchema,
 } from '../../src/provenance.ts';
@@ -15,16 +16,14 @@ const operationsOf = (operationId: string) =>
 
 describe('Answer provenance', () => {
   it('names only owner operations the route itself calls', () => {
-    const { priceQuantity, ...productOwners } = STOREFRONT_OWNER_CAPABILITIES;
-    for (const routeKey of ['products.detail', 'retail-product-price.read']) {
-      const operations = operationsOf(routeKey);
-      expect(operations).toContain(priceQuantity);
-      expect(operations).toContain(productOwners.price);
-      expect(operations).toContain(productOwners.visibility);
+    const { availability, price, priceQuantity, product, visibility } = STOREFRONT_OWNER_CAPABILITIES;
+    for (const routeKey of ['products.price', 'retail-product-price.read']) {
+      expect(operationsOf(routeKey)).toEqual(expect.arrayContaining([price, priceQuantity, visibility]));
     }
-    expect(operationsOf('products.detail')).toEqual(
-      expect.arrayContaining([productOwners.availability, productOwners.product]),
-    );
+    expect(operationsOf('products.availability')).toEqual(expect.arrayContaining([availability, visibility]));
+    expect(operationsOf('products.detail')).toEqual(expect.arrayContaining([product, visibility]));
+    expect(operationsOf('products.detail')).not.toEqual(expect.arrayContaining([availability]));
+    expect(operationsOf('products.detail')).not.toEqual(expect.arrayContaining([price]));
   });
 
   it('requires the owners of the facts every Product answer states, and no other owner', () => {
@@ -34,11 +33,16 @@ describe('Answer provenance', () => {
     };
     const accepts = Schema.is(StorefrontProductProvenanceSchema);
     expect(accepts(base)).toBe(true);
-    expect(accepts({ ...base, availability: STOREFRONT_OWNER_CAPABILITIES.availability })).toBe(true);
-    expect(accepts({ ...base, price: STOREFRONT_OWNER_CAPABILITIES.priceQuantity })).toBe(true);
     expect(accepts({ product: base.product })).toBe(false);
-    expect(accepts({ ...base, price: STOREFRONT_OWNER_CAPABILITIES.availability })).toBe(false);
     expect(accepts({ ...base, product: 'commerce.pricing.api.current-pricing-decision' })).toBe(false);
+  });
+
+  it('names the visibility owner and, only when one concluded it, the owner of the availability', () => {
+    const accepts = Schema.is(StorefrontAvailabilityProvenanceSchema);
+    const { visibility } = STOREFRONT_OWNER_CAPABILITIES;
+    expect(accepts({ visibility })).toBe(true);
+    expect(accepts({ availability: STOREFRONT_OWNER_CAPABILITIES.availability, visibility })).toBe(true);
+    expect(accepts({ availability: STOREFRONT_OWNER_CAPABILITIES.price, visibility })).toBe(false);
   });
 
   it('names the visibility owner and, only when one stated it, the owner of the price', () => {

@@ -101,8 +101,9 @@ describe('Commerce Storefront Problem Details', () => {
       );
       expect(unconfirmed).toMatchObject({
         invocationId: 'invocation-1',
-        resolution: 'RESOLVE_COMMIT',
-        retryCommand: false,
+        resolution: 'RETRY_READ',
+        retryable: true,
+        retryCommand: true,
         status: 503,
       });
     }),

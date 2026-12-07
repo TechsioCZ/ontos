@@ -7,13 +7,11 @@ import { ContextChannelApi } from '@app/commerce-storefront-api-contracts/contex
 import { CounterpartyAccessChangeChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-access-change';
 import { CounterpartyAccessChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-access';
 import { CounterpartyAddressBookChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-address-book';
-import { CounterpartyChangeResolutionChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-change-resolution';
 import { CounterpartyPaymentTermsChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-payment-terms';
 import { CounterpartyProfileChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-profile';
 import { MeChannelApi } from '@app/commerce-storefront-api-contracts/me';
 import { ProductsChannelApi } from '@app/commerce-storefront-api-contracts/products';
 import { RetailAddressBookChannelApi } from '@app/commerce-storefront-api-contracts/retail-address-book';
-import { RetailChangeResolutionChannelApi } from '@app/commerce-storefront-api-contracts/retail-change-resolution';
 import { RetailPaymentTermsChannelApi } from '@app/commerce-storefront-api-contracts/retail-payment-terms';
 import { RetailProductPriceChannelApi } from '@app/commerce-storefront-api-contracts/retail-product-price';
 import { RetailProfileChannelApi } from '@app/commerce-storefront-api-contracts/retail-profile';
@@ -44,13 +42,11 @@ export const commerceStorefrontApiManifest = defineOntosModuleManifest({
       'counterparty-access': CounterpartyAccessChannelApi,
       'counterparty-access-change': CounterpartyAccessChangeChannelApi,
       'counterparty-address-book': CounterpartyAddressBookChannelApi,
-      'counterparty-change-resolution': CounterpartyChangeResolutionChannelApi,
       'counterparty-payment-terms': CounterpartyPaymentTermsChannelApi,
       'counterparty-profile': CounterpartyProfileChannelApi,
       me: MeChannelApi,
       products: ProductsChannelApi,
       'retail-address-book': RetailAddressBookChannelApi,
-      'retail-change-resolution': RetailChangeResolutionChannelApi,
       'retail-payment-terms': RetailPaymentTermsChannelApi,
       'retail-product-price': RetailProductPriceChannelApi,
       'retail-profile': RetailProfileChannelApi,

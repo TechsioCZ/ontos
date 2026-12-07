@@ -18,7 +18,6 @@ export const StorefrontRecoverySchema = Schema.Literals([
   'REDUCE_REQUEST',
   'REFRESH_APPLICATION_CREDENTIAL',
   'REFRESH_GOVERNED_READS',
-  'RESOLVE_COMMIT',
   'RETRY_AFTER_DELAY',
   'RETRY_READ',
   'SELECT_CONTEXT',
@@ -74,8 +73,8 @@ export const storefrontProblemCatalogue = {
   ACTION_COMMIT_UNCONFIRMED: problem({
     csCZ: 'Výsledek změny se nepodařilo potvrdit. Ověřte stav původního požadavku.',
     messageKey: 'storefront.action.commitUnconfirmed',
-    recovery: 'RESOLVE_COMMIT',
-    retry: 'no',
+    recovery: 'RETRY_READ',
+    retry: 'yes',
     statuses: [503],
   }),
   /** `422` is the REST answer to the same key with another body; `409` is kept for the routes srest-03 reshapes. */

@@ -70,13 +70,13 @@ const answerRead = Effect.fn('RetailProductPriceIngress.read')(function* readRet
     params,
     query,
   }: {
-    readonly params: { readonly productId: string; readonly profileId: string };
+    readonly params: { readonly productId: string; readonly profileId: string; readonly variantId: string };
     readonly query: StorefrontRetailProductPriceReadQuery;
   },
   channel: StorefrontCustomerChannelContext,
 ) {
-  const { productId, profileId } = params;
-  const { quantity, unitId, variantId } = query;
+  const { productId, profileId, variantId } = params;
+  const { quantity, unitId } = query;
   const visible = yield* readVisibleProduct(channel, { ...query, productId });
   if (!visible.product.variants.some((variant) => variant.variantId === variantId)) {
     return yield* channel.refuse({ code: 'REQUEST_INVALID' });

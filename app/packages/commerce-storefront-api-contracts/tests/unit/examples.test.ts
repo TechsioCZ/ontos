@@ -4,6 +4,7 @@ import {
   StorefrontClientTokenResponseSchema,
 } from '@app/shared-contracts/storefront-client-token';
 import { Effect, Schema } from 'effect';
+import { HttpApiSchema, OpenApi } from 'effect/http-api';
 import { describe, expect, it } from 'effect-rstest';
 
 import published from '../../examples/storefront-v1.json' with { type: 'json' };
@@ -14,6 +15,7 @@ import {
   StorefrontReadRequestHeadersSchema,
   storefrontProblemCatalogue,
 } from '../../src/index.ts';
+import { StorefrontVersionedChangeRequestHeadersSchema } from '../../src/request-headers.ts';
 import { StorefrontApi } from '../../src/storefront-api.ts';
 
 /*
@@ -24,6 +26,34 @@ import { StorefrontApi } from '../../src/storefront-api.ts';
 const { endpoints: definition } = readStorefrontEndpoints(StorefrontApi);
 const inventory = new Map(definition.map((endpoint) => [endpoint.operationId, endpoint]));
 
+/** The success status each operation documents, as the derived OpenAPI states it. */
+const methods = ['delete', 'get', 'patch', 'post', 'put'] as const;
+const successStatus = new Map(
+  Object.values(OpenApi.fromApi(StorefrontApi).paths).flatMap((item) =>
+    methods.flatMap((method) => {
+      const operation = item[method];
+      return operation === undefined
+        ? []
+        : [
+            [
+              operation.operationId,
+              Object.keys(operation.responses)
+                .map(Number)
+                .find((status) => status < 400),
+            ] as const,
+          ];
+    }),
+  ),
+);
+
+/** A change of a versioned resource names the revision it applies to in `If-Match`; a read sends no key. */
+const requestHeadersOf = (versioned: boolean, sendsKey: boolean) => {
+  if (versioned) {
+    return StorefrontVersionedChangeRequestHeadersSchema;
+  }
+  return sendsKey ? StorefrontActionRequestHeadersSchema : StorefrontReadRequestHeadersSchema;
+};
+
 const values = Schema.Record(Schema.String, Schema.Json);
 const Exchange = Schema.Struct({
   request: Schema.Struct({
@@ -33,7 +63,11 @@ const Exchange = Schema.Struct({
     path: Schema.String,
     query: Schema.optionalKey(values),
   }),
-  response: Schema.Struct({ body: values, status: Schema.Int }),
+  response: Schema.Struct({
+    body: Schema.optionalKey(values),
+    headers: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+    status: Schema.Int,
+  }),
 });
 const Examples = Schema.Struct({
   description: Schema.String,
@@ -86,7 +120,8 @@ const checkRequest = Effect.fnUntraced(function* checkRequest(routeKey: string, 
   const { headers } = request;
   // A change of an owner Action carries the storefront's idempotency key; a read, Reads only, does not.
   const sendsKey = endpoint.annotations.ownerOperations.some((operation) => !operation.includes('.api.'));
-  yield* exactly(sendsKey ? StorefrontActionRequestHeadersSchema : StorefrontReadRequestHeadersSchema, headers);
+  const versioned = endpoint.annotations.errorCodes.includes('ACTION_REVISION_REQUIRED');
+  yield* exactly(requestHeadersOf(versioned, sendsKey), headers);
   const channels: readonly string[] = endpoint.annotations.audience.channels;
   if (request.query !== undefined) {
     expect(schemas.query).toBeDefined();
@@ -102,9 +137,33 @@ const checkRequest = Effect.fnUntraced(function* checkRequest(routeKey: string, 
   return channels.includes(headers['ontos-channel'] ?? '');
 });
 
+/**
+ * A success answers the declared status with the declared body, and the declared headers (`ETag`, `Location`,
+ * `Idempotent-Replayed`) where the route has them; a `204` has no body.
+ */
+const checkSuccess = Effect.fnUntraced(function* checkSuccess(
+  routeKey: string,
+  declared: Schema.Top,
+  response: typeof Exchange.Type.response,
+) {
+  expect(response.status).toBe(successStatus.get(routeKey));
+  if (!HttpApiSchema.isWithHeaders(declared)) {
+    expect(response.headers).toBeUndefined();
+    yield* exactly(declared, response.body ?? null);
+    return;
+  }
+  const { headers, schema } = declared;
+  yield* exactly(headers, response.headers ?? {});
+  if (HttpApiSchema.isNoContent(schema.ast)) {
+    expect(response.body).toBeUndefined();
+    return;
+  }
+  yield* exactly(schema, response.body ?? null);
+});
+
 /** A refusal is a declared problem of the route that says exactly what the catalogue says for its code. */
 const checkRefusal = Effect.fnUntraced(function* checkRefusal(routeKey: string, { response }: typeof Exchange.Type) {
-  const problem = yield* Schema.decodeUnknownEffect(StorefrontProblemSchema)(response.body, {
+  const problem = yield* Schema.decodeUnknownEffect(StorefrontProblemSchema)(response.body ?? null, {
     onExcessProperty: 'error',
   });
   const entry = storefrontProblemCatalogue[problem.code];
@@ -134,8 +193,8 @@ describe('Commerce Storefront published examples', () => {
 
   it.effect.each(routes)('%s: requests, answers and refusals follow the contract', ([routeKey, route]) =>
     Effect.gen(function* oneRoute() {
-      const successes = route.exchanges.filter(({ response }) => response.status === 200);
-      const refusals = route.exchanges.filter(({ response }) => response.status !== 200);
+      const successes = route.exchanges.filter(({ response }) => response.status < 400);
+      const refusals = route.exchanges.filter(({ response }) => response.status >= 400);
       expect(refusals.length).toBeGreaterThan(0);
       // A route no Tenant can complete yet shows no success.
       expect(successes.length > 0).toBe(route.availability === 'PUBLISHED');
@@ -143,14 +202,14 @@ describe('Commerce Storefront published examples', () => {
 
       for (const exchange of route.exchanges) {
         const admitted = yield* checkRequest(routeKey, exchange);
-        const channelRefused = exchange.response.body['code'] === 'STOREFRONT_CHANNEL_FORBIDDEN';
+        const channelRefused = exchange.response.body?.['code'] === 'STOREFRONT_CHANNEL_FORBIDDEN';
         expect(admitted).toBe(!channelRefused);
       }
       const [success] = inventory.get(routeKey)?.schemas.successes ?? [];
-      for (const exchange of successes) {
-        expect(success).toBeDefined();
+      expect(success).toBeDefined();
+      for (const { response } of successes) {
         if (success !== undefined) {
-          yield* exactly(success, exchange.response.body);
+          yield* checkSuccess(routeKey, success, response);
         }
       }
       for (const exchange of refusals) {

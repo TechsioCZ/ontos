@@ -225,77 +225,39 @@
               "x-correlation-id": "example-correlation-1"
             },
             "query": {
-              "locale": "sk-SK",
-              "variantId": "22222222-2222-4222-8222-222222222222",
-              "quantity": "2",
-              "unitId": "33333333-3333-4333-8333-333333333333"
+              "locale": "sk-SK"
             }
           },
           "response": {
-            "status": 200,
+            "status": 404,
             "body": {
-              "availability": {
-                "authority": "INFORMATIONAL_ONLY",
-                "outcome": "INDETERMINATE",
-                "quantity": "2",
-                "reservationProof": "NOT_PROVIDED",
-                "unitId": "33333333-3333-4333-8333-333333333333",
-                "variantId": "22222222-2222-4222-8222-222222222222"
-              },
-              "channel": "B2C",
-              "locale": "sk-SK",
-              "name": "Stolička",
-              "notices": [
-                {
-                  "code": "AVAILABILITY_INDETERMINATE",
-                  "component": "availability",
-                  "messageKey": "storefront.availability.indeterminate",
-                  "retryable": true,
-                  "severity": "warning"
-                },
-                {
-                  "code": "PRICE_TEMPORARILY_UNAVAILABLE",
-                  "component": "price",
-                  "messageKey": "storefront.price.temporarilyUnavailable",
-                  "retryable": true,
-                  "severity": "warning"
-                }
-              ],
-              "productId": "11111111-1111-4111-8111-111111111111",
-              "provenance": {
-                "product": "commerce.catalog.api.customer-product-detail",
-                "visibility": "commerce.assortment.api.storefront-product-visibility"
-              },
-              "variants": [
-                {
-                  "variantId": "22222222-2222-4222-8222-222222222222",
-                  "name": "Velká",
-                  "unitId": "33333333-3333-4333-8333-333333333333",
-                  "unitLabel": "ks"
-                }
-              ],
-              "visibilityContext": "PUBLIC",
-              "price": {
-                "authority": "DISPLAY_ONLY",
-                "quantity": "2",
-                "unitId": "33333333-3333-4333-8333-333333333333",
-                "variantId": "22222222-2222-4222-8222-222222222222",
-                "outcome": "INDETERMINATE"
-              }
+              "_tag": "StorefrontNotFoundProblem",
+              "detail": "Produkt není dostupný.",
+              "status": 404,
+              "title": "product not found or visible",
+              "type": "https://ontos.dev/problems/commerce-storefront/product-not-found-or-visible",
+              "code": "PRODUCT_NOT_FOUND_OR_VISIBLE",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.product.notFoundOrVisible",
+              "severity": "error"
             }
           }
-        },
+        }
+      ]
+    },
+    "products.availability": {
+      "availability": "PUBLISHED",
+      "exchanges": [
         {
           "request": {
             "method": "GET",
-            "path": "/storefront/v1/products/11111111-1111-4111-8111-111111111111",
+            "path": "/storefront/v1/products/11111111-1111-4111-8111-111111111111/variants/22222222-2222-4222-8222-222222222222/availability",
             "headers": {
               "ontos-channel": "B2C",
               "x-correlation-id": "example-correlation-1"
             },
             "query": {
               "locale": "sk-SK",
-              "variantId": "22222222-2222-4222-8222-222222222222",
               "quantity": "2",
               "unitId": "33333333-3333-4333-8333-333333333333"
             }
@@ -303,17 +265,7 @@
           "response": {
             "status": 200,
             "body": {
-              "availability": {
-                "authority": "INFORMATIONAL_ONLY",
-                "outcome": "INDETERMINATE",
-                "quantity": "2",
-                "reservationProof": "NOT_PROVIDED",
-                "unitId": "33333333-3333-4333-8333-333333333333",
-                "variantId": "22222222-2222-4222-8222-222222222222"
-              },
               "channel": "B2C",
-              "locale": "sk-SK",
-              "name": "Stolička",
               "notices": [
                 {
                   "code": "AVAILABILITY_INDETERMINATE",
@@ -323,21 +275,75 @@
                   "severity": "warning"
                 }
               ],
+              "availability": {
+                "authority": "INFORMATIONAL_ONLY",
+                "outcome": "INDETERMINATE",
+                "quantity": "2",
+                "reservationProof": "NOT_PROVIDED",
+                "unitId": "33333333-3333-4333-8333-333333333333",
+                "variantId": "22222222-2222-4222-8222-222222222222"
+              },
               "productId": "11111111-1111-4111-8111-111111111111",
               "provenance": {
-                "price": "commerce.pricing.api.current-pricing-decision",
-                "product": "commerce.catalog.api.customer-product-detail",
                 "visibility": "commerce.assortment.api.storefront-product-visibility"
               },
-              "variants": [
-                {
-                  "variantId": "22222222-2222-4222-8222-222222222222",
-                  "name": "Velká",
-                  "unitId": "33333333-3333-4333-8333-333333333333",
-                  "unitLabel": "ks"
-                }
-              ],
-              "visibilityContext": "PUBLIC",
+              "visibilityContext": "PUBLIC"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/products/11111111-1111-4111-8111-111111111111/variants/22222222-2222-4222-8222-222222222222/availability",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "locale": "sk-SK",
+              "quantity": "2",
+              "unitId": "33333333-3333-4333-8333-333333333333"
+            }
+          },
+          "response": {
+            "status": 404,
+            "body": {
+              "_tag": "StorefrontNotFoundProblem",
+              "detail": "Produkt není dostupný.",
+              "status": 404,
+              "title": "product not found or visible",
+              "type": "https://ontos.dev/problems/commerce-storefront/product-not-found-or-visible",
+              "code": "PRODUCT_NOT_FOUND_OR_VISIBLE",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.product.notFoundOrVisible",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "products.price": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/products/11111111-1111-4111-8111-111111111111/variants/22222222-2222-4222-8222-222222222222/price",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "locale": "sk-SK",
+              "quantity": "2",
+              "unitId": "33333333-3333-4333-8333-333333333333"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "channel": "B2C",
+              "notices": [],
               "price": {
                 "authority": "DISPLAY_ONLY",
                 "quantity": "2",
@@ -348,20 +354,70 @@
                 "evaluatedAt": "2026-01-15T10:00:00.000Z",
                 "outcome": "PRICED",
                 "taxBasis": "PRE_TAX"
-              }
+              },
+              "productId": "11111111-1111-4111-8111-111111111111",
+              "provenance": {
+                "price": "commerce.pricing.api.current-pricing-decision",
+                "visibility": "commerce.assortment.api.storefront-product-visibility"
+              },
+              "visibilityContext": "PUBLIC"
             }
           }
         },
         {
           "request": {
             "method": "GET",
-            "path": "/storefront/v1/products/11111111-1111-4111-8111-111111111111",
+            "path": "/storefront/v1/products/11111111-1111-4111-8111-111111111111/variants/22222222-2222-4222-8222-222222222222/price",
             "headers": {
               "ontos-channel": "B2C",
               "x-correlation-id": "example-correlation-1"
             },
             "query": {
-              "locale": "cs-CZ"
+              "locale": "sk-SK",
+              "quantity": "2",
+              "unitId": "33333333-3333-4333-8333-333333333333"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "channel": "B2C",
+              "notices": [
+                {
+                  "code": "PRICE_TEMPORARILY_UNAVAILABLE",
+                  "component": "price",
+                  "messageKey": "storefront.price.temporarilyUnavailable",
+                  "retryable": true,
+                  "severity": "warning"
+                }
+              ],
+              "price": {
+                "authority": "DISPLAY_ONLY",
+                "quantity": "2",
+                "unitId": "33333333-3333-4333-8333-333333333333",
+                "variantId": "22222222-2222-4222-8222-222222222222",
+                "outcome": "INDETERMINATE"
+              },
+              "productId": "11111111-1111-4111-8111-111111111111",
+              "provenance": {
+                "visibility": "commerce.assortment.api.storefront-product-visibility"
+              },
+              "visibilityContext": "PUBLIC"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/products/11111111-1111-4111-8111-111111111111/variants/22222222-2222-4222-8222-222222222222/price",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "locale": "sk-SK",
+              "quantity": "2",
+              "unitId": "33333333-3333-4333-8333-333333333333"
             }
           },
           "response": {
@@ -477,6 +533,9 @@
               "revision": 1,
               "state": "ACTIVE",
               "unavailableSections": []
+            },
+            "headers": {
+              "etag": "\"1\""
             }
           }
         },
@@ -599,6 +658,9 @@
                 "revision": 1,
                 "source": "COMMERCE"
               }
+            },
+            "headers": {
+              "etag": "\"1\""
             }
           }
         },
@@ -634,7 +696,7 @@
         {
           "request": {
             "method": "GET",
-            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/default-addresses",
             "headers": {
               "ontos-channel": "B2C",
               "x-correlation-id": "example-correlation-1"
@@ -647,13 +709,16 @@
                 "billingAddressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
                 "revision": 1
               }
+            },
+            "headers": {
+              "etag": "\"1\""
             }
           }
         },
         {
           "request": {
             "method": "GET",
-            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/default-addresses",
             "headers": {
               "ontos-channel": "B2C",
               "x-correlation-id": "example-correlation-1"
@@ -704,7 +769,7 @@
             }
           },
           "response": {
-            "status": 200,
+            "status": 201,
             "body": {
               "address": {
                 "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
@@ -723,6 +788,10 @@
                 "source": "COMMERCE"
               },
               "outcome": "ADDED"
+            },
+            "headers": {
+              "etag": "\"1\"",
+              "location": "/commerce-storefront-api-api/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/addresses/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
             }
           }
         },
@@ -771,15 +840,15 @@
       "exchanges": [
         {
           "request": {
-            "method": "PUT",
+            "method": "PATCH",
             "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/addresses/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
             "headers": {
               "ontos-channel": "B2C",
               "x-correlation-id": "example-correlation-1",
-              "idempotency-key": "example-intent-1"
+              "idempotency-key": "example-intent-1",
+              "if-match": "\"1\""
             },
             "body": {
-              "expectedRevision": 1,
               "label": "Example office"
             }
           },
@@ -804,20 +873,23 @@
               },
               "clearedDefaults": [],
               "outcome": "UPDATED"
+            },
+            "headers": {
+              "etag": "\"2\""
             }
           }
         },
         {
           "request": {
-            "method": "PUT",
+            "method": "PATCH",
             "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/addresses/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
             "headers": {
               "ontos-channel": "B2C",
               "x-correlation-id": "example-correlation-1",
-              "idempotency-key": "example-intent-1"
+              "idempotency-key": "example-intent-1",
+              "if-match": "\"1\""
             },
             "body": {
-              "expectedRevision": 1,
               "label": "Example office"
             }
           },
@@ -843,54 +915,29 @@
       "exchanges": [
         {
           "request": {
-            "method": "POST",
-            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/addresses/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/removal",
+            "method": "DELETE",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/addresses/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
             "headers": {
               "ontos-channel": "B2C",
               "x-correlation-id": "example-correlation-1",
-              "idempotency-key": "example-intent-1"
-            },
-            "body": {
-              "expectedRevision": 1
+              "idempotency-key": "example-intent-1",
+              "if-match": "\"1\""
             }
           },
           "response": {
-            "status": 200,
-            "body": {
-              "address": {
-                "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-                "label": "Example office",
-                "postalAddress": {
-                  "addressLine1": "Example Street 1",
-                  "city": "Exampleville",
-                  "countryCode": "CZ",
-                  "postalCode": "000 00"
-                },
-                "purposes": [
-                  "BILLING",
-                  "DELIVERY"
-                ],
-                "revision": 2,
-                "source": "COMMERCE"
-              },
-              "clearedDefaults": [
-                "BILLING"
-              ],
-              "outcome": "REMOVED"
-            }
+            "status": 204,
+            "headers": {}
           }
         },
         {
           "request": {
-            "method": "POST",
-            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/addresses/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/removal",
+            "method": "DELETE",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/addresses/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
             "headers": {
               "ontos-channel": "B2C",
               "x-correlation-id": "example-correlation-1",
-              "idempotency-key": "example-intent-1"
-            },
-            "body": {
-              "expectedRevision": 1
+              "idempotency-key": "example-intent-1",
+              "if-match": "\"1\""
             }
           },
           "response": {
@@ -906,8 +953,9 @@
               "messageKey": "storefront.action.commitUnconfirmed",
               "severity": "error",
               "invocationId": "example-invocation-1",
-              "resolution": "RESOLVE_COMMIT",
-              "retryCommand": false
+              "resolution": "RETRY_READ",
+              "retryCommand": true,
+              "retryable": true
             }
           }
         }
@@ -919,15 +967,15 @@
         {
           "request": {
             "method": "PUT",
-            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults/billing",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/default-addresses/billing",
             "headers": {
               "ontos-channel": "B2C",
               "x-correlation-id": "example-correlation-1",
-              "idempotency-key": "example-intent-1"
+              "idempotency-key": "example-intent-1",
+              "if-match": "\"0\""
             },
             "body": {
-              "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-              "expectedDefaultsRevision": 0
+              "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
             }
           },
           "response": {
@@ -938,21 +986,24 @@
                 "revision": 1
               },
               "outcome": "SET"
+            },
+            "headers": {
+              "etag": "\"1\""
             }
           }
         },
         {
           "request": {
             "method": "PUT",
-            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults/billing",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/default-addresses/billing",
             "headers": {
               "ontos-channel": "B2C",
               "x-correlation-id": "example-correlation-1",
-              "idempotency-key": "example-intent-1"
+              "idempotency-key": "example-intent-1",
+              "if-match": "\"0\""
             },
             "body": {
-              "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-              "expectedDefaultsRevision": 0
+              "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
             }
           },
           "response": {
@@ -981,15 +1032,15 @@
         {
           "request": {
             "method": "PUT",
-            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults/delivery",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/default-addresses/delivery",
             "headers": {
               "ontos-channel": "B2C",
               "x-correlation-id": "example-correlation-1",
-              "idempotency-key": "example-intent-1"
+              "idempotency-key": "example-intent-1",
+              "if-match": "\"0\""
             },
             "body": {
-              "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-              "expectedDefaultsRevision": 0
+              "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
             }
           },
           "response": {
@@ -1000,21 +1051,24 @@
                 "revision": 1
               },
               "outcome": "SET"
+            },
+            "headers": {
+              "etag": "\"1\""
             }
           }
         },
         {
           "request": {
             "method": "PUT",
-            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults/delivery",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/default-addresses/delivery",
             "headers": {
               "ontos-channel": "B2C",
               "x-correlation-id": "example-correlation-1",
-              "idempotency-key": "example-intent-1"
+              "idempotency-key": "example-intent-1",
+              "if-match": "\"0\""
             },
             "body": {
-              "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-              "expectedDefaultsRevision": 0
+              "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
             }
           },
           "response": {
@@ -1039,38 +1093,29 @@
       "exchanges": [
         {
           "request": {
-            "method": "POST",
-            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults/billing/removal",
+            "method": "DELETE",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/default-addresses/billing",
             "headers": {
               "ontos-channel": "B2C",
               "x-correlation-id": "example-correlation-1",
-              "idempotency-key": "example-intent-1"
-            },
-            "body": {
-              "expectedDefaultsRevision": 1
+              "idempotency-key": "example-intent-1",
+              "if-match": "\"1\""
             }
           },
           "response": {
-            "status": 200,
-            "body": {
-              "defaults": {
-                "revision": 2
-              },
-              "outcome": "CLEARED"
-            }
+            "status": 204,
+            "headers": {}
           }
         },
         {
           "request": {
-            "method": "POST",
-            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults/billing/removal",
+            "method": "DELETE",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/default-addresses/billing",
             "headers": {
               "ontos-channel": "B2C",
               "x-correlation-id": "example-correlation-1",
-              "idempotency-key": "example-intent-1"
-            },
-            "body": {
-              "expectedDefaultsRevision": 1
+              "idempotency-key": "example-intent-1",
+              "if-match": "\"1\""
             }
           },
           "response": {
@@ -1095,38 +1140,29 @@
       "exchanges": [
         {
           "request": {
-            "method": "POST",
-            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults/delivery/removal",
+            "method": "DELETE",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/default-addresses/delivery",
             "headers": {
               "ontos-channel": "B2C",
               "x-correlation-id": "example-correlation-1",
-              "idempotency-key": "example-intent-1"
-            },
-            "body": {
-              "expectedDefaultsRevision": 1
+              "idempotency-key": "example-intent-1",
+              "if-match": "\"1\""
             }
           },
           "response": {
-            "status": 200,
-            "body": {
-              "defaults": {
-                "revision": 2
-              },
-              "outcome": "CLEARED"
-            }
+            "status": 204,
+            "headers": {}
           }
         },
         {
           "request": {
-            "method": "POST",
-            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults/delivery/removal",
+            "method": "DELETE",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/default-addresses/delivery",
             "headers": {
               "ontos-channel": "B2C",
               "x-correlation-id": "example-correlation-1",
-              "idempotency-key": "example-intent-1"
-            },
-            "body": {
-              "expectedDefaultsRevision": 1
+              "idempotency-key": "example-intent-1",
+              "if-match": "\"1\""
             }
           },
           "response": {
@@ -1168,6 +1204,9 @@
               "state": "ACTIVE",
               "unavailableSections": [],
               "counterpartyId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+            },
+            "headers": {
+              "etag": "\"1\""
             }
           }
         },
@@ -1290,6 +1329,9 @@
                 "revision": 1,
                 "source": "COMMERCE"
               }
+            },
+            "headers": {
+              "etag": "\"1\""
             }
           }
         },
@@ -1325,7 +1367,7 @@
         {
           "request": {
             "method": "GET",
-            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/default-addresses",
             "headers": {
               "ontos-channel": "B2B",
               "x-correlation-id": "example-correlation-1"
@@ -1338,13 +1380,16 @@
                 "billingAddressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
                 "revision": 1
               }
+            },
+            "headers": {
+              "etag": "\"1\""
             }
           }
         },
         {
           "request": {
             "method": "GET",
-            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/default-addresses",
             "headers": {
               "ontos-channel": "B2B",
               "x-correlation-id": "example-correlation-1"
@@ -1394,7 +1439,7 @@
             }
           },
           "response": {
-            "status": 200,
+            "status": 201,
             "body": {
               "address": {
                 "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
@@ -1413,6 +1458,10 @@
                 "source": "COMMERCE"
               },
               "outcome": "ADDED"
+            },
+            "headers": {
+              "etag": "\"1\"",
+              "location": "/commerce-storefront-api-api/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/addresses/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
             }
           }
         },
@@ -1461,15 +1510,15 @@
       "exchanges": [
         {
           "request": {
-            "method": "PUT",
+            "method": "PATCH",
             "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/addresses/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
             "headers": {
               "ontos-channel": "B2B",
               "x-correlation-id": "example-correlation-1",
-              "idempotency-key": "example-intent-1"
+              "idempotency-key": "example-intent-1",
+              "if-match": "\"1\""
             },
             "body": {
-              "expectedRevision": 1,
               "label": "Example office"
             }
           },
@@ -1494,20 +1543,23 @@
               },
               "clearedDefaults": [],
               "outcome": "UPDATED"
+            },
+            "headers": {
+              "etag": "\"2\""
             }
           }
         },
         {
           "request": {
-            "method": "PUT",
+            "method": "PATCH",
             "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/addresses/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
             "headers": {
               "ontos-channel": "B2B",
               "x-correlation-id": "example-correlation-1",
-              "idempotency-key": "example-intent-1"
+              "idempotency-key": "example-intent-1",
+              "if-match": "\"1\""
             },
             "body": {
-              "expectedRevision": 1,
               "label": "Example office"
             }
           },
@@ -1533,54 +1585,29 @@
       "exchanges": [
         {
           "request": {
-            "method": "POST",
-            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/addresses/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/removal",
+            "method": "DELETE",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/addresses/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
             "headers": {
               "ontos-channel": "B2B",
               "x-correlation-id": "example-correlation-1",
-              "idempotency-key": "example-intent-1"
-            },
-            "body": {
-              "expectedRevision": 1
+              "idempotency-key": "example-intent-1",
+              "if-match": "\"1\""
             }
           },
           "response": {
-            "status": 200,
-            "body": {
-              "address": {
-                "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-                "label": "Example office",
-                "postalAddress": {
-                  "addressLine1": "Example Street 1",
-                  "city": "Exampleville",
-                  "countryCode": "CZ",
-                  "postalCode": "000 00"
-                },
-                "purposes": [
-                  "BILLING",
-                  "DELIVERY"
-                ],
-                "revision": 2,
-                "source": "COMMERCE"
-              },
-              "clearedDefaults": [
-                "BILLING"
-              ],
-              "outcome": "REMOVED"
-            }
+            "status": 204,
+            "headers": {}
           }
         },
         {
           "request": {
-            "method": "POST",
-            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/addresses/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/removal",
+            "method": "DELETE",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/addresses/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
             "headers": {
               "ontos-channel": "B2B",
               "x-correlation-id": "example-correlation-1",
-              "idempotency-key": "example-intent-1"
-            },
-            "body": {
-              "expectedRevision": 1
+              "idempotency-key": "example-intent-1",
+              "if-match": "\"1\""
             }
           },
           "response": {
@@ -1606,15 +1633,15 @@
         {
           "request": {
             "method": "PUT",
-            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults/billing",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/default-addresses/billing",
             "headers": {
               "ontos-channel": "B2B",
               "x-correlation-id": "example-correlation-1",
-              "idempotency-key": "example-intent-1"
+              "idempotency-key": "example-intent-1",
+              "if-match": "\"0\""
             },
             "body": {
-              "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-              "expectedDefaultsRevision": 0
+              "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
             }
           },
           "response": {
@@ -1625,21 +1652,24 @@
                 "revision": 1
               },
               "outcome": "SET"
+            },
+            "headers": {
+              "etag": "\"1\""
             }
           }
         },
         {
           "request": {
             "method": "PUT",
-            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults/billing",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/default-addresses/billing",
             "headers": {
               "ontos-channel": "B2B",
               "x-correlation-id": "example-correlation-1",
-              "idempotency-key": "example-intent-1"
+              "idempotency-key": "example-intent-1",
+              "if-match": "\"0\""
             },
             "body": {
-              "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-              "expectedDefaultsRevision": 0
+              "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
             }
           },
           "response": {
@@ -1665,15 +1695,15 @@
         {
           "request": {
             "method": "PUT",
-            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults/delivery",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/default-addresses/delivery",
             "headers": {
               "ontos-channel": "B2B",
               "x-correlation-id": "example-correlation-1",
-              "idempotency-key": "example-intent-1"
+              "idempotency-key": "example-intent-1",
+              "if-match": "\"0\""
             },
             "body": {
-              "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-              "expectedDefaultsRevision": 0
+              "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
             }
           },
           "response": {
@@ -1684,21 +1714,24 @@
                 "revision": 1
               },
               "outcome": "SET"
+            },
+            "headers": {
+              "etag": "\"1\""
             }
           }
         },
         {
           "request": {
             "method": "PUT",
-            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults/delivery",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/default-addresses/delivery",
             "headers": {
               "ontos-channel": "B2B",
               "x-correlation-id": "example-correlation-1",
-              "idempotency-key": "example-intent-1"
+              "idempotency-key": "example-intent-1",
+              "if-match": "\"0\""
             },
             "body": {
-              "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-              "expectedDefaultsRevision": 0
+              "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
             }
           },
           "response": {
@@ -1723,38 +1756,29 @@
       "exchanges": [
         {
           "request": {
-            "method": "POST",
-            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults/billing/removal",
+            "method": "DELETE",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/default-addresses/billing",
             "headers": {
               "ontos-channel": "B2B",
               "x-correlation-id": "example-correlation-1",
-              "idempotency-key": "example-intent-1"
-            },
-            "body": {
-              "expectedDefaultsRevision": 1
+              "idempotency-key": "example-intent-1",
+              "if-match": "\"1\""
             }
           },
           "response": {
-            "status": 200,
-            "body": {
-              "defaults": {
-                "revision": 2
-              },
-              "outcome": "CLEARED"
-            }
+            "status": 204,
+            "headers": {}
           }
         },
         {
           "request": {
-            "method": "POST",
-            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults/billing/removal",
+            "method": "DELETE",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/default-addresses/billing",
             "headers": {
               "ontos-channel": "B2B",
               "x-correlation-id": "example-correlation-1",
-              "idempotency-key": "example-intent-1"
-            },
-            "body": {
-              "expectedDefaultsRevision": 1
+              "idempotency-key": "example-intent-1",
+              "if-match": "\"1\""
             }
           },
           "response": {
@@ -1779,38 +1803,29 @@
       "exchanges": [
         {
           "request": {
-            "method": "POST",
-            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults/delivery/removal",
+            "method": "DELETE",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/default-addresses/delivery",
             "headers": {
               "ontos-channel": "B2B",
               "x-correlation-id": "example-correlation-1",
-              "idempotency-key": "example-intent-1"
-            },
-            "body": {
-              "expectedDefaultsRevision": 1
+              "idempotency-key": "example-intent-1",
+              "if-match": "\"1\""
             }
           },
           "response": {
-            "status": 200,
-            "body": {
-              "defaults": {
-                "revision": 2
-              },
-              "outcome": "CLEARED"
-            }
+            "status": 204,
+            "headers": {}
           }
         },
         {
           "request": {
-            "method": "POST",
-            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults/delivery/removal",
+            "method": "DELETE",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/default-addresses/delivery",
             "headers": {
               "ontos-channel": "B2B",
               "x-correlation-id": "example-correlation-1",
-              "idempotency-key": "example-intent-1"
-            },
-            "body": {
-              "expectedDefaultsRevision": 1
+              "idempotency-key": "example-intent-1",
+              "if-match": "\"1\""
             }
           },
           "response": {
@@ -1836,7 +1851,7 @@
         {
           "request": {
             "method": "GET",
-            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/access",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/access-grants",
             "headers": {
               "ontos-channel": "B2B",
               "x-correlation-id": "example-correlation-1"
@@ -1860,7 +1875,7 @@
         {
           "request": {
             "method": "GET",
-            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/access",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/access-grants",
             "headers": {
               "ontos-channel": "B2B",
               "x-correlation-id": "example-correlation-1"
@@ -1889,7 +1904,7 @@
         {
           "request": {
             "method": "POST",
-            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/access",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/access-grants",
             "headers": {
               "ontos-channel": "B2B",
               "x-correlation-id": "example-correlation-1",
@@ -1902,7 +1917,7 @@
             }
           },
           "response": {
-            "status": 200,
+            "status": 201,
             "body": {
               "grant": {
                 "grantId": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
@@ -1912,13 +1927,16 @@
                 "state": "ACTIVE"
               },
               "outcome": "APPLIED"
+            },
+            "headers": {
+              "location": "/commerce-storefront-api-api/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/access-grants/dddddddd-dddd-4ddd-8ddd-dddddddddddd"
             }
           }
         },
         {
           "request": {
             "method": "POST",
-            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/access",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/access-grants",
             "headers": {
               "ontos-channel": "B2B",
               "x-correlation-id": "example-correlation-1",
@@ -1953,68 +1971,52 @@
       "exchanges": [
         {
           "request": {
-            "method": "POST",
-            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/access/dddddddd-dddd-4ddd-8ddd-dddddddddddd/removal",
+            "method": "DELETE",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/access-grants/dddddddd-dddd-4ddd-8ddd-dddddddddddd",
             "headers": {
               "ontos-channel": "B2B",
               "x-correlation-id": "example-correlation-1",
               "idempotency-key": "example-intent-1"
-            },
-            "body": {
-              "permission": "counterparty.address_book.use",
-              "principalId": "99999999-9999-4999-8999-999999999999",
-              "scope": "STOREFRONT"
             }
           },
           "response": {
-            "status": 200,
+            "status": 204,
+            "headers": {}
+          }
+        },
+        {
+          "request": {
+            "method": "DELETE",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/access-grants/dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            }
+          },
+          "response": {
+            "status": 404,
             "body": {
-              "grant": {
-                "grantId": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
-                "permission": "counterparty.address_book.use",
-                "principalId": "99999999-9999-4999-8999-999999999999",
-                "scope": "STOREFRONT",
-                "state": "REVOKED"
-              },
-              "outcome": "REVOKED"
+              "_tag": "StorefrontNotFoundProblem",
+              "detail": "Požadované údaje nebyly nalezeny.",
+              "status": 404,
+              "title": "customer data not found",
+              "type": "https://ontos.dev/problems/commerce-storefront/customer-data-not-found",
+              "code": "CUSTOMER_DATA_NOT_FOUND",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.customer.notFound",
+              "severity": "error"
             }
           }
         },
         {
           "request": {
-            "method": "POST",
-            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/access/dddddddd-dddd-4ddd-8ddd-dddddddddddd/removal",
+            "method": "DELETE",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/access-grants/dddddddd-dddd-4ddd-8ddd-dddddddddddd",
             "headers": {
               "ontos-channel": "B2B",
               "x-correlation-id": "example-correlation-1",
               "idempotency-key": "example-intent-1"
-            },
-            "body": {
-              "permission": "counterparty.address_book.use",
-              "principalId": "99999999-9999-4999-8999-999999999999",
-              "scope": "STOREFRONT"
-            }
-          },
-          "response": {
-            "status": 200,
-            "body": {
-              "outcome": "SCOPE_MISMATCH"
-            }
-          }
-        },
-        {
-          "request": {
-            "method": "POST",
-            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/access/dddddddd-dddd-4ddd-8ddd-dddddddddddd/removal",
-            "headers": {
-              "ontos-channel": "B2B",
-              "x-correlation-id": "example-correlation-1",
-              "idempotency-key": "example-intent-1"
-            },
-            "body": {
-              "permission": "counterparty.address_book.use",
-              "principalId": "99999999-9999-4999-8999-999999999999",
-              "scope": "STOREFRONT"
             }
           },
           "response": {
@@ -2087,14 +2089,13 @@
         {
           "request": {
             "method": "GET",
-            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/products/11111111-1111-4111-8111-111111111111/price",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/products/11111111-1111-4111-8111-111111111111/variants/22222222-2222-4222-8222-222222222222/price",
             "headers": {
               "ontos-channel": "B2C",
               "x-correlation-id": "example-correlation-1"
             },
             "query": {
               "locale": "sk-SK",
-              "variantId": "22222222-2222-4222-8222-222222222222",
               "quantity": "2",
               "unitId": "33333333-3333-4333-8333-333333333333"
             }
@@ -2128,14 +2129,13 @@
         {
           "request": {
             "method": "GET",
-            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/products/11111111-1111-4111-8111-111111111111/price",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/products/11111111-1111-4111-8111-111111111111/variants/22222222-2222-4222-8222-222222222222/price",
             "headers": {
               "ontos-channel": "B2C",
               "x-correlation-id": "example-correlation-1"
             },
             "query": {
               "locale": "sk-SK",
-              "variantId": "22222222-2222-4222-8222-222222222222",
               "quantity": "2",
               "unitId": "33333333-3333-4333-8333-333333333333"
             }
@@ -2172,14 +2172,13 @@
         {
           "request": {
             "method": "GET",
-            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/products/11111111-1111-4111-8111-111111111111/price",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/products/11111111-1111-4111-8111-111111111111/variants/22222222-2222-4222-8222-222222222222/price",
             "headers": {
               "ontos-channel": "B2C",
               "x-correlation-id": "example-correlation-1"
             },
             "query": {
               "locale": "sk-SK",
-              "variantId": "22222222-2222-4222-8222-222222222222",
               "quantity": "2",
               "unitId": "33333333-3333-4333-8333-333333333333"
             }
@@ -2217,14 +2216,13 @@
         {
           "request": {
             "method": "GET",
-            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/products/11111111-1111-4111-8111-111111111111/price",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/products/11111111-1111-4111-8111-111111111111/variants/22222222-2222-4222-8222-222222222222/price",
             "headers": {
               "ontos-channel": "B2C",
               "x-correlation-id": "example-correlation-1"
             },
             "query": {
               "locale": "sk-SK",
-              "variantId": "22222222-2222-4222-8222-222222222222",
               "quantity": "2",
               "unitId": "33333333-3333-4333-8333-333333333333"
             }
@@ -2248,14 +2246,13 @@
         {
           "request": {
             "method": "GET",
-            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/products/11111111-1111-4111-8111-111111111111/price",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/products/11111111-1111-4111-8111-111111111111/variants/22222222-2222-4222-8222-222222222222/price",
             "headers": {
               "ontos-channel": "B2C",
               "x-correlation-id": "example-correlation-1"
             },
             "query": {
               "locale": "sk-SK",
-              "variantId": "22222222-2222-4222-8222-222222222222",
               "quantity": "2",
               "unitId": "33333333-3333-4333-8333-333333333333"
             }
@@ -2333,288 +2330,6 @@
               "code": "OWNER_SERVICE_TIMEOUT",
               "correlationId": "example-correlation-1",
               "messageKey": "storefront.owner.timeout",
-              "severity": "error"
-            }
-          }
-        }
-      ]
-    },
-    "retail-change-resolution.resolve": {
-      "availability": "PUBLISHED",
-      "exchanges": [
-        {
-          "request": {
-            "method": "POST",
-            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/change-resolutions",
-            "headers": {
-              "ontos-channel": "B2C",
-              "x-correlation-id": "example-correlation-1"
-            },
-            "body": {
-              "change": {
-                "operation": "clear-default-billing",
-                "request": {
-                  "expectedDefaultsRevision": 1
-                }
-              },
-              "idempotencyKey": "example-intent-1"
-            }
-          },
-          "response": {
-            "status": 200,
-            "body": {
-              "invocationId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
-              "retryCommand": false,
-              "state": "COMMITTED"
-            }
-          }
-        },
-        {
-          "request": {
-            "method": "POST",
-            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/change-resolutions",
-            "headers": {
-              "ontos-channel": "B2C",
-              "x-correlation-id": "example-correlation-1"
-            },
-            "body": {
-              "change": {
-                "operation": "clear-default-billing",
-                "request": {
-                  "expectedDefaultsRevision": 1
-                }
-              },
-              "idempotencyKey": "example-intent-1"
-            }
-          },
-          "response": {
-            "status": 200,
-            "body": {
-              "invocationId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
-              "retryCommand": true,
-              "state": "OPEN"
-            }
-          }
-        },
-        {
-          "request": {
-            "method": "POST",
-            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/change-resolutions",
-            "headers": {
-              "ontos-channel": "B2C",
-              "x-correlation-id": "example-correlation-1"
-            },
-            "body": {
-              "change": {
-                "operation": "clear-default-billing",
-                "request": {
-                  "expectedDefaultsRevision": 1
-                }
-              },
-              "idempotencyKey": "example-intent-1"
-            }
-          },
-          "response": {
-            "status": 404,
-            "body": {
-              "_tag": "StorefrontNotFoundProblem",
-              "detail": "Požadované údaje nebyly nalezeny.",
-              "status": 404,
-              "title": "customer data not found",
-              "type": "https://ontos.dev/problems/commerce-storefront/customer-data-not-found",
-              "code": "CUSTOMER_DATA_NOT_FOUND",
-              "correlationId": "example-correlation-1",
-              "messageKey": "storefront.customer.notFound",
-              "severity": "error"
-            }
-          }
-        }
-      ]
-    },
-    "counterparty-change-resolution.profile": {
-      "availability": "PUBLISHED",
-      "exchanges": [
-        {
-          "request": {
-            "method": "POST",
-            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/change-resolutions",
-            "headers": {
-              "ontos-channel": "B2B",
-              "x-correlation-id": "example-correlation-1"
-            },
-            "body": {
-              "change": {
-                "operation": "clear-default-billing",
-                "request": {
-                  "expectedDefaultsRevision": 1
-                }
-              },
-              "idempotencyKey": "example-intent-1"
-            }
-          },
-          "response": {
-            "status": 200,
-            "body": {
-              "invocationId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
-              "retryCommand": false,
-              "state": "COMMITTED"
-            }
-          }
-        },
-        {
-          "request": {
-            "method": "POST",
-            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/change-resolutions",
-            "headers": {
-              "ontos-channel": "B2B",
-              "x-correlation-id": "example-correlation-1"
-            },
-            "body": {
-              "change": {
-                "operation": "clear-default-billing",
-                "request": {
-                  "expectedDefaultsRevision": 1
-                }
-              },
-              "idempotencyKey": "example-intent-1"
-            }
-          },
-          "response": {
-            "status": 200,
-            "body": {
-              "invocationId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
-              "retryCommand": true,
-              "state": "OPEN"
-            }
-          }
-        },
-        {
-          "request": {
-            "method": "POST",
-            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/change-resolutions",
-            "headers": {
-              "ontos-channel": "B2B",
-              "x-correlation-id": "example-correlation-1"
-            },
-            "body": {
-              "change": {
-                "operation": "clear-default-billing",
-                "request": {
-                  "expectedDefaultsRevision": 1
-                }
-              },
-              "idempotencyKey": "example-intent-1"
-            }
-          },
-          "response": {
-            "status": 404,
-            "body": {
-              "_tag": "StorefrontNotFoundProblem",
-              "detail": "Požadované údaje nebyly nalezeny.",
-              "status": 404,
-              "title": "customer data not found",
-              "type": "https://ontos.dev/problems/commerce-storefront/customer-data-not-found",
-              "code": "CUSTOMER_DATA_NOT_FOUND",
-              "correlationId": "example-correlation-1",
-              "messageKey": "storefront.customer.notFound",
-              "severity": "error"
-            }
-          }
-        }
-      ]
-    },
-    "counterparty-change-resolution.access": {
-      "availability": "PUBLISHED",
-      "exchanges": [
-        {
-          "request": {
-            "method": "POST",
-            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/access/change-resolutions",
-            "headers": {
-              "ontos-channel": "B2B",
-              "x-correlation-id": "example-correlation-1"
-            },
-            "body": {
-              "change": {
-                "operation": "grant",
-                "request": {
-                  "permission": "counterparty.profile.read",
-                  "principalId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
-                  "scope": "COUNTERPARTY"
-                }
-              },
-              "idempotencyKey": "example-intent-1"
-            }
-          },
-          "response": {
-            "status": 200,
-            "body": {
-              "invocationId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
-              "retryCommand": false,
-              "state": "COMMITTED"
-            }
-          }
-        },
-        {
-          "request": {
-            "method": "POST",
-            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/access/change-resolutions",
-            "headers": {
-              "ontos-channel": "B2B",
-              "x-correlation-id": "example-correlation-1"
-            },
-            "body": {
-              "change": {
-                "operation": "grant",
-                "request": {
-                  "permission": "counterparty.profile.read",
-                  "principalId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
-                  "scope": "COUNTERPARTY"
-                }
-              },
-              "idempotencyKey": "example-intent-1"
-            }
-          },
-          "response": {
-            "status": 200,
-            "body": {
-              "invocationId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
-              "retryCommand": true,
-              "state": "OPEN"
-            }
-          }
-        },
-        {
-          "request": {
-            "method": "POST",
-            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/access/change-resolutions",
-            "headers": {
-              "ontos-channel": "B2B",
-              "x-correlation-id": "example-correlation-1"
-            },
-            "body": {
-              "change": {
-                "operation": "grant",
-                "request": {
-                  "permission": "counterparty.profile.read",
-                  "principalId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
-                  "scope": "COUNTERPARTY"
-                }
-              },
-              "idempotencyKey": "example-intent-1"
-            }
-          },
-          "response": {
-            "status": 404,
-            "body": {
-              "_tag": "StorefrontNotFoundProblem",
-              "detail": "Požadované údaje nebyly nalezeny.",
-              "status": 404,
-              "title": "customer data not found",
-              "type": "https://ontos.dev/problems/commerce-storefront/customer-data-not-found",
-              "code": "CUSTOMER_DATA_NOT_FOUND",
-              "correlationId": "example-correlation-1",
-              "messageKey": "storefront.customer.notFound",
               "severity": "error"
             }
           }

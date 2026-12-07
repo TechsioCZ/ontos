@@ -5,6 +5,7 @@ import { storefrontEndpoint } from './annotations.ts';
 import { CUSTOMER_CONTEXT, profileRead, retail } from './endpoint-facts.ts';
 import { StorefrontChannelBoundary } from './channel-boundary.ts';
 import { storefrontProblemSchemas } from './problems.ts';
+import { storefrontVersionedReadSuccess } from './request-headers.ts';
 import {
   StorefrontAddressDefaultsSchema,
   StorefrontAddressSchema,
@@ -46,7 +47,7 @@ export const RetailProfileChannelApi = HttpApi.make('RetailProfileChannelApi').a
       HttpApiEndpoint.get('read', '/storefront/v1/retail-profiles/:profileId', {
         error: storefrontProblemSchemas,
         params: profileParams,
-        success: StorefrontRetailProfileReadResponseSchema,
+        success: storefrontVersionedReadSuccess(StorefrontRetailProfileReadResponseSchema),
       }).annotateMerge(
         storefrontEndpoint(
           profileRead({
@@ -78,7 +79,7 @@ export const RetailProfileChannelApi = HttpApi.make('RetailProfileChannelApi').a
       HttpApiEndpoint.get('address.read', '/storefront/v1/retail-profiles/:profileId/addresses/:addressId', {
         error: storefrontProblemSchemas,
         params: addressParams,
-        success: StorefrontRetailProfileAddressReadResponseSchema,
+        success: storefrontVersionedReadSuccess(StorefrontRetailProfileAddressReadResponseSchema),
       }).annotateMerge(
         storefrontEndpoint(
           profileRead({
@@ -91,10 +92,10 @@ export const RetailProfileChannelApi = HttpApi.make('RetailProfileChannelApi').a
       ),
     )
     .add(
-      HttpApiEndpoint.get('address-defaults.read', '/storefront/v1/retail-profiles/:profileId/address-defaults', {
+      HttpApiEndpoint.get('address-defaults.read', '/storefront/v1/retail-profiles/:profileId/default-addresses', {
         error: storefrontProblemSchemas,
         params: profileParams,
-        success: StorefrontRetailProfileAddressDefaultsReadResponseSchema,
+        success: storefrontVersionedReadSuccess(StorefrontRetailProfileAddressDefaultsReadResponseSchema),
       }).annotateMerge(
         storefrontEndpoint(
           profileRead({
