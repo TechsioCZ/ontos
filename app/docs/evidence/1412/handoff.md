@@ -1,31 +1,35 @@
 # D24 downstream handoff
 
-The route list is the [route inventory](../../../packages/commerce-storefront-api-contracts/src/route-inventory.ts)
-of the tree this pull request (#1826) carries: 35 published routes. Test revisions are those of the
-[acceptance evidence](acceptance.md), and what ran on the final tree is stated by its
-[run output](run-output/2026-12-02.md). Development input only: no route is accepted, deployed or ready
-for production exposure.
+The route list is the [Storefront API definition](../../../packages/commerce-storefront-api-contracts/src/storefront-api.ts)
+and the OpenAPI document generated from it,
+[`openapi/storefront-v1.json`](../../../packages/commerce-storefront-api-contracts/openapi/storefront-v1.json), served by
+the edge at `/storefront/v1/openapi.json`: 41 published operations since the REST rework of 7 December 2026
+([ADR-0037](../../../../docs/adr/0037-storefront-api-is-rest-defined-by-effect-httpapi.md)). Before the rework the list
+was a route inventory of 35 routes. Test revisions are those of the [acceptance evidence](acceptance.md), and what ran
+on the final tree of the rework is stated by its [run output](run-output/2026-12-07.md). Development input only: no
+route is accepted, deployed or ready for production exposure.
 
 ## Published routes
 
-The record of method, path, actor, Channel, permission, owner operations, request and response fields
-and public errors is the
-[route inventory](../../../packages/commerce-storefront-api-contracts/src/route-inventory.ts), with
-contract-checked
-[request, answer and error examples](../../../packages/commerce-storefront-api-contracts/examples/storefront-v1.json)
-for each route. It holds `GET /storefront/v1/context`, the anonymous `GET /storefront/v1/products` and
-`/products/{productId}` (availability and display price on request) and `GET /storefront/v1/me`; for a signed-in
-Retail customer profile and saved address reads and changes, the display price read and the payment term read;
-for a signed-in B2B representative Counterparty profile, shared address book, access list, grant and
-revocation, and the payment term read; and the three `change-resolutions` routes that answer what became of an
-uncertain change. The inventory states, per route, whether it is available or waits on an owner issue, and
-which composed tests prove it. No payment term preference change and no Consent route is published (#332).
-The [consumer reference](../../architecture/COMMERCE_STOREFRONT_API_CONSUMER.md) states the context
-and owners of each route, caching, diagnostic records, access, retention and limits. Mechanics:
-[Commerce Storefront API](../../architecture/COMMERCE_STOREFRONT_API.md); decision:
-[ADR-0034](../../../../docs/adr/0034-commerce-storefront-api-edge.md).
-[Route declarations](../../../verticals/commerce-storefront-api/api/ingress/channel-routes.ts) that
-are absent from the inventory are not mounted.
+Each operation of the OpenAPI document states its method, path, actor, Channel, permission, owner operations, request
+and response schemas, public errors and examples; its operation id is the route key that limits, records and
+configuration name. The document holds `GET /storefront/v1/context`; the anonymous `GET /storefront/v1/products`,
+`/products/{productId}`, and a Variant's display price and availability under
+`/products/{productId}/variants/{variantId}/price` and `.../availability`; the anonymous `B2C` Content reads (a text
+by use key, a Product's and a Variant's text, the list of uses and the change feed); and `GET /storefront/v1/me`. For a
+signed-in Retail customer it holds profile and saved address reads and changes, the display price read, the payment
+term read and the payment term preference clear. For a signed-in B2B representative it holds the Counterparty
+profile, shared address book, access list, grant and revocation, the payment term read and an invitation revoke.
+
+The rework removed the three `change-resolutions` routes: a client that lost an answer repeats the change with the
+same `Idempotency-Key`
+([design](../../architecture/COMMERCE_STOREFRONT_API.md#repeating-a-change)). Six designed operations are not
+published, and nothing serves them: invitation create, its deliveries, invitation acceptance, the payment term
+preference change, and the Consent read and change (#326, #1405, #332). The
+[consumer reference](../../architecture/COMMERCE_STOREFRONT_API_CONSUMER.md) states the context and owners of each
+route, caching, diagnostic records, access, retention and limits, and what each unpublished operation waits on.
+Mechanics: [Commerce Storefront API](../../architecture/COMMERCE_STOREFRONT_API.md); decisions:
+[ADR-0034](../../../../docs/adr/0034-commerce-storefront-api-edge.md) and ADR-0037.
 
 ## For D25 (storefront backend, #896)
 
@@ -38,9 +42,9 @@ are absent from the inventory are not mounted.
   a presented session and answer as they answer none, so no header needs stripping. Sign-in and sign-out go to the Commerce Portal Auth realm, not the edge.
 - Browse Products without any customer session
   ([design](../../architecture/COMMERCE_STOREFRONT_API.md#anonymous-product-list-and-detail)): `B2C`
-  only, `locale` required, no content; a detail answers its display price (ADR-0036) and availability when asked
-  ([design](../../architecture/COMMERCE_STOREFRONT_API.md#availability-on-product-detail)), in
-  production as `INDETERMINATE`. The list states no total. `limit` is
+  only, `locale` required. A Variant's display price (ADR-0036) and its availability are their own reads
+  ([design](../../architecture/COMMERCE_STOREFRONT_API.md#availability-of-a-variant)); availability is
+  `INDETERMINATE` in production. The list states no total. `limit` is
   the most Products a page lists. A page is full, or the proven last one without `nextCursor`; when the
   request's scan budget ends first the whole request is a retryable 503 `PRODUCT_DATA_UNAVAILABLE`
   with no Product and no cursor. A
@@ -53,7 +57,14 @@ are absent from the inventory are not mounted.
   [design](../../architecture/COMMERCE_STOREFRONT_API.md#signed-in-customers-profiles). A customer
   without portal access in the company receives `PROFILE_ACCESS_DENIED`, not an empty list.
 - Send `Idempotency-Key` on every change and keep it for the same intent. The edge never retries a
-  change. On `RESOLVE_COMMIT`, read Current state before doing anything else.
+  change. Without an answer, send the same request again with the same key: a recorded change answers again with
+  `Idempotent-Replayed: true`, and `ACTION_COMMIT_UNCONFIRMED` (`RETRY_READ`) means repeat it or read Current state.
+- Send `If-Match` with the `ETag` of the resource on every versioned change (`PATCH`, `PUT`, and the `DELETE` of a
+  saved address, a default address, an invitation or the preference). Without it the answer is 428
+  `ACTION_REVISION_REQUIRED`; with a stale one it is 412 `ACTION_REVISION_CONFLICT`.
+- Read Content anonymously, with `language` on a text read. A block, row or other unit that names a Product or
+  Variant the storefront does not show is left out; a text whose title names one is not answered at all
+  ([design](../../architecture/COMMERCE_STOREFRONT_API.md#content)).
 - Localize by `messageKey`; follow `recovery`; never derive meaning from the status alone.
 - Send every change as well-formed JSON with a declared `Content-Length`. The served edge does not
   read a body without one. A malformed body is 400 `REQUEST_INVALID`.
@@ -82,8 +93,8 @@ the user.
 | Signed-in customer browsing            | Customer-specific visibility is undecided; public routes ignore a session                                                       | PO, Assortment          |
 | Guest Quotation                        | Quotation use of a price is not published on the storefront                                                                     | not D24                 |
 | Availability                           | Production Catalog selection meaning and Assortment `PURCHASE` eligibility, so the answer is `INDETERMINATE`                    | #874 and its owners     |
-| Content and media                      | Published owner contract is not consumed                                                                                        | #1460/#1462             |
-| Invitations                            | Lifecycle and real delivery                                                                                                     | #326, #1405             |
+| Content and media                      | Content reads are published since 7 December 2026; no media is served                                                           | #1460/#1462             |
+| Invitations                            | Only revoke is published; create, deliveries and acceptance wait on the lifecycle and real delivery                             | #326, #1405             |
 | Reconciliation completion              | `APPROVAL` and `CONNECTOR_CORRELATION` evidence                                                                                 | Their owners, #327      |
 | Production exposure of customer routes | #325, #327, #328, #332 (and #326 for invitations) accepted and closed per #253                                                  | Owner issues, PO        |
 
@@ -95,15 +106,15 @@ Pricing's (`d24/customer-delegation`) and staff visibility administration (`d24/
 items were **not** moved, because a published route or a repository check depends on them. The user's answer
 stands until they decide again; each row says plainly what depends on the item.
 
-| Item                                                                                                                            | Why it stays                                                                                                                                                                                                                                                    |
-| ------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| #874 Availability: the `availability` owner, its migration and reads, five Inventory Reads, `availability-contracts` (AD-10)    | The Product detail's `availability` field calls it, and the module-entrypoint check expects it. Without it the field has no owner to ask. Row RD-05 stays BLOCKED on #874 either way: only `INDETERMINATE` is observable in production.                         |
-| #327 reconciliation completion: four new Actions and the Customer Context migration `profile-reconciliation-completion` (AD-10) | The migration mixes persistence and routine changes (it redefines about twenty existing routines that live Retail and Counterparty routes also use), so it cannot be lifted out without rewriting them. The four new Actions are called by nothing in the edge. |
-| The Catalog selection-assessment engine rewrite (AD-8)                                                                          | The anonymous Product list and the display price are proven on the set-based assessment; the one-row-at-a-time engine did not meet the list's measured cost. An equivalence suite and four named behaviours pin it.                                             |
-| The Core commit lookup, `ActionCommitLookup` (AD-9)                                                                             | It backs the `RESOLVE_COMMIT` recovery and the three published `change-resolutions` routes. Without it a client that lost an answer cannot learn what became of its change.                                                                                     |
-| The permanent token-only status of a Principal that ever held the storefront workload (AD-9)                                    | It stops the generic API-key ingress, which the Symmy API uses, from accepting a storefront client's key. Moving it out would let that key act as an ordinary API key again.                                                                                    |
-| The channel-ingress generator and its repository boundary rule (AD-9)                                                           | The `api:check:ontos` boundary and the module-entrypoint check judge the edge by it: a public route not made by the generator fails the boundary. Without it the edge does not pass the check.                                                                  |
-| The staff Consent withdrawal and Notice acknowledgement rewiring in Privacy, from #325 (AD-6)                                   | Both now read the Retail Binding through Customer Context's `retail-consent-binding` read, and their tests were rewritten for it. Reverting them means restoring the earlier authority code and tests outside D24 and removing that read.                       |
+| Item                                                                                                                            | Why it stays                                                                                                                                                                                                                                                                |
+| ------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| #874 Availability: the `availability` owner, its migration and reads, five Inventory Reads, `availability-contracts` (AD-10)    | The Product detail's `availability` field calls it, and the module-entrypoint check expects it. Without it the field has no owner to ask. Row RD-05 stays BLOCKED on #874 either way: only `INDETERMINATE` is observable in production.                                     |
+| #327 reconciliation completion: four new Actions and the Customer Context migration `profile-reconciliation-completion` (AD-10) | The migration mixes persistence and routine changes (it redefines about twenty existing routines that live Retail and Counterparty routes also use), so it cannot be lifted out without rewriting them. The four new Actions are called by nothing in the edge.             |
+| The Catalog selection-assessment engine rewrite (AD-8)                                                                          | The anonymous Product list and the display price are proven on the set-based assessment; the one-row-at-a-time engine did not meet the list's measured cost. An equivalence suite and four named behaviours pin it.                                                         |
+| The Core commit lookup, `ActionCommitLookup` (AD-9)                                                                             | It backs Customer Context's `customer-change-commit` Read, which the edge asks before it repeats a change (since 7 December 2026; until then it backed `RESOLVE_COMMIT` and three `change-resolutions` routes). Without it the edge cannot tell a repeat from a new change. |
+| The permanent token-only status of a Principal that ever held the storefront workload (AD-9)                                    | It stops the generic API-key ingress, which the Symmy API uses, from accepting a storefront client's key. Moving it out would let that key act as an ordinary API key again.                                                                                                |
+| The channel-ingress generator and its repository boundary rule (AD-9)                                                           | Replaced on 7 December 2026 by the Storefront API definition (ADR-0037); the generator is gone. The boundary rule stays (`scripts/channel-ingress-boundary.mts`): a public route not declared by the definition fails it.                                                   |
+| The staff Consent withdrawal and Notice acknowledgement rewiring in Privacy, from #325 (AD-6)                                   | Both now read the Retail Binding through Customer Context's `retail-consent-binding` read, and their tests were rewritten for it. Reverting them means restoring the earlier authority code and tests outside D24 and removing that read.                                   |
 
 None of these is a Product Owner decision. Each can be peeled later with the dependency stated to its owner.
 
@@ -129,16 +140,18 @@ and [Deployment](../../architecture/DEPLOYMENT.md). An operator must, before fir
    credential and binding: Assortment calls three owners while it answers.
 4. Set on Shell `ONTOS_STOREFRONT_TOKEN_LIMITS` (clients are Storefront Registry records, enrolled with
    `pnpm storefront:client`); on the edge
-   `ONTOS_STOREFRONT_ROUTE_LIMITS`, with an entry for **every declared** route, mounted or not, and
-   the new secret `ONTOS_STOREFRONT_CURSOR_KEY`. New route keys (`products.list`, `products.detail`)
-   must be in the value before or with the release: a route without its key answers 503
-   `STOREFRONT_CONFIGURATION_UNAVAILABLE`, and no other route is affected. `products.list`
-   needs `maxOwnerAttempts` of at least 49, and its deadline also bounds its candidate scan
+   `ONTOS_STOREFRONT_ROUTE_LIMITS`, with an entry for **every published** route key, and the new secret
+   `ONTOS_STOREFRONT_CURSOR_KEY`. A route without its key answers 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE`, and no
+   other route is affected. The REST rework adds `products.price` (`maxOwnerAttempts` at least 6),
+   `products.availability` (at least 5), `contents.read`, `contents.list` and `contents.changes` (at least 4),
+   `contents.product-read` and `contents.variant-read` (at least 6), `counterparty-invitation.revoke` (at least 2)
+   and `retail-payment-term-preference.clear` (at least 3), and drops the three `change-resolution` keys.
+   `products.list` needs at least 49, and its deadline also bounds its candidate scan
    ([runbook](../../../../docs/runbooks/commerce-storefront-client-credentials.md#deployment-configuration-commerce-storefront-api-edge)).
-   The uncertain change routes add `retail-change-resolution.resolve`,
-   `counterparty-change-resolution.profile` and `counterparty-change-resolution.access`
-   (`maxOwnerAttempts` at least 2). A Tenant that already has the Retail or Counterparty portal role adopts their change lookup capability into it
-   ([runbook](../../../../docs/runbooks/commerce-storefront-client-credentials.md#uncertain-change-resolution)).
+   A Tenant that already has the Retail or Counterparty portal role adopts the change lookup capability into it
+   ([runbook](../../../../docs/runbooks/commerce-storefront-client-credentials.md#repeated-changes)). Content routes
+   need Content installed and active
+   ([runbook](../../../../docs/runbooks/commerce-storefront-client-credentials.md#content-routes)).
 5. For customer routes also set the Commerce Portal realm (`COMMERCE_PORTAL_AUTH_*`),
    `COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS` and `ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT`.
    `zerops.yaml` supplies neither the realm values nor the external identity deployment.
@@ -260,7 +273,8 @@ Wording and error contract:
    `change-resolutions` routes are published (`retail-change-resolution.resolve`,
    `counterparty-change-resolution.profile`, `counterparty-change-resolution.access`). They look a change up by
    its `Idempotency-Key` and the same content, not by `invocationId` as #1423 describes; whether that is acceptable
-   is not answered.**
+   is not answered. On 7 December 2026 the REST rework (ADR-0037) removed the three routes: a client repeats the change
+   with the same key instead, so the question no longer applies.**
 8. A foreign and an unknown profile answer alike with 403 (`PROFILE_ACCESS_DENIED` on reads,
    `ACTION_PERMISSION_DENIED` on changes), not 404. Accept? **Answered by the requester, 2 December 2026: accepted.**
 
