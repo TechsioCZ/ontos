@@ -1,6 +1,7 @@
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Layer, Option, Redacted, Ref, Schema } from 'effect';
+import { Effect, Fiber, Layer, Option, Ref, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
+import { TestClock } from 'effect/testing';
 
 import { CommunicationOutcome } from '../../src/domain/catalog/decision.ts';
 import { IntentStopReasonSchema, SourceUnresolvedReasonSchema } from '../../src/domain/catalog/vocabulary.ts';
@@ -24,8 +25,17 @@ import { makeInMemoryResendPort } from '../support/in-memory-resend-port.ts';
 import { makeInMemoryTemplatePort } from '../support/in-memory-template-port.ts';
 import { baseIdentity, makeInMemoryLanguagePolicyPort, seedLanguages } from '../support/language-fixtures.ts';
 import { fixtureType } from './support/catalog-fixtures.ts';
-import { privacyAllowed } from './support/privacy-fixtures.ts';
-import { usable } from './support/recipient-fixtures.ts';
+import {
+  privacyAllowed,
+  privacyDying,
+  privacyHanging,
+  privacyIndeterminate,
+  privacyNotAllowed,
+  privacyThrowing,
+  privacyUnavailable,
+} from './support/privacy-fixtures.ts';
+import type { PrivacyAnswer } from './support/privacy-fixtures.ts';
+import { TEST_GATE_CHECK_TIMEOUT, usable } from './support/recipient-fixtures.ts';
 import { feedOfDecision } from './support/required-feed.ts';
 
 /**
@@ -38,6 +48,8 @@ const RECIPIENT = 'customer-1';
 
 interface Setup {
   readonly languages?: readonly ('cs' | 'en')[];
+  /** What the Privacy owner does with each recipient's question; evidenced ALLOWED by default. */
+  readonly privacyAnswer?: PrivacyAnswer;
   /** The trusted recipient language of the recipient authority; none is established by default. */
   readonly recipientLanguage?: RecipientLanguageContext;
   readonly recipients?: readonly string[];
@@ -60,7 +72,9 @@ const run = (setup: Setup = {}) =>
     const language = recipientLanguageDouble();
     yield* Ref.set(language.ref, setup.recipientLanguage ?? { kind: 'not-established' as const });
     const owner = recipientOwnerDouble(Object.fromEntries(recipients.map((id) => [`contact-${id}`, usable()])));
-    const privacy = privacyOwnerDouble(Object.fromEntries(recipients.map((id) => [id, privacyAllowed])));
+    const privacy = privacyOwnerDouble(
+      Object.fromEntries(recipients.map((id) => [id, setup.privacyAnswer ?? privacyAllowed])),
+    );
     const scope = scopeDeclarationDouble();
     scope.state.declared = setup.scopeDeclared ?? true;
     const decide = decideRequest(
@@ -148,6 +162,41 @@ describe('A source owner that states nothing is a durable not-sent outcome (#140
   );
 });
 
+describe('A Privacy question that fails at intake is a retryable failure and decides nothing (D22, #1396, #1401)', () => {
+  it.effect.each([
+    ['the Privacy owner is unavailable', privacyUnavailable('OWNER_UNAVAILABLE')],
+    ['the caller is refused the question (missing workload binding)', privacyUnavailable('AUTHORIZATION_DENIED')],
+    ['the adapter dies', privacyDying],
+    ['the adapter throws', privacyThrowing],
+  ] as const)('%s', ([_case, privacyAnswer]) =>
+    Effect.gen(function* failed() {
+      const failure = yield* Effect.flip(run({ privacyAnswer }));
+      expect(failure).toMatchObject({ code: 'communication_decision_unavailable' });
+    }),
+  );
+
+  it.effect('the Privacy owner does not answer within its deadline', () =>
+    Effect.gen(function* timedOut() {
+      const fiber = yield* Effect.forkChild(Effect.flip(run({ privacyAnswer: privacyHanging })));
+      yield* TestClock.adjust(TEST_GATE_CHECK_TIMEOUT);
+      expect(yield* Fiber.join(fiber)).toMatchObject({ code: 'communication_decision_unavailable' });
+    }),
+  );
+
+  // what Privacy ANSWERS, or a question that could never be asked, is decided as before
+  it.effect.each([
+    ['a proven prohibition', privacyNotAllowed(), 'PRIVACY_NOT_ALLOWED'],
+    ['an answer without a decision', privacyIndeterminate, 'PRIVACY_INDETERMINATE'],
+    ['a context that names no question', privacyUnavailable('CONTEXT_AMBIGUOUS'), 'PRIVACY_CONTEXT_AMBIGUOUS'],
+  ] as const)('%s still stops the message with its own reason', ([_case, privacyAnswer, reason]) =>
+    Effect.gen(function* decidedAsBefore() {
+      const { plan } = yield* run({ privacyAnswer });
+      expect(reasonOf(plan)).toBe(reason);
+      expect(plan.intents[0]?.status).toBe('SUPPRESSED');
+    }),
+  );
+});
+
 describe('An owner-required language is never silently replaced by Czech (#1399 L-02)', () => {
   it.effect('with no declaration both languages are permitted and the default stays Czech', () =>
     Effect.gen(function* none() {
@@ -209,7 +258,6 @@ describe('Every stored reason is of the closed stop vocabulary (#1401)', () => {
                 contactRef: query.contact.contactRef,
                 contactRevision: 1,
                 mask: 'p***',
-                value: Redacted.make('+420000000000'),
               },
             }),
           ),

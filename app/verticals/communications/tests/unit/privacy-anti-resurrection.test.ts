@@ -6,6 +6,7 @@ import type {
 import { NodeCrypto } from '@effect/platform-node';
 import { Effect, Layer, Match } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
+import { FetchHttpClient } from 'effect/http';
 
 import {
   CommunicationsAntiResurrectionProtections,
@@ -199,7 +200,11 @@ describe('The production composition and the anti-resurrection guard', () => {
     it.effect(`provides the fail-closed protection store to the ${name} composition`, () =>
       Effect.gen(function* body() {
         const failure = yield* Effect.flip(
-          guardAgainstResurrection(attempt()).pipe(Effect.provide(composition), Effect.provide(NodeCrypto.layer)),
+          guardAgainstResurrection(attempt()).pipe(
+            Effect.provide(composition),
+            Effect.provide(NodeCrypto.layer),
+            Effect.provide(FetchHttpClient.layer),
+          ),
         );
         expect(failure).toBeInstanceOf(ProtectionLookupUnavailable);
       }),

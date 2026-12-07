@@ -726,7 +726,7 @@ describe('Truthful message history on native PostgreSQL (#1402)', () => {
         yield* step(world, handoff, first.intentId);
         yield* step(world, handoff, second.intentId);
         // both profiles really share ONE e-mail address
-        expect(new Set(handoff.calls.map((call) => Redacted.value(call.endpoint.value))).size).toBe(1);
+        expect(new Set(handoff.calls.map((call) => Redacted.value(call.to))).size).toBe(1);
         const firstAttempt = yield* attemptAt(world, first.intentId);
         const secondAttempt = yield* attemptAt(world, second.intentId);
         const observedAt = yield* minutesFromNow(5);
@@ -805,14 +805,16 @@ describe('Truthful message history on native PostgreSQL (#1402)', () => {
           providerRef: 'another-reference',
         });
         expect(yield* ingest(accepted.world, otherReference)).toBe('PROVIDER_MISMATCH');
-        // an attempt without a provider identity of its own is bound by the FIRST observation, and only that provider may follow
+        // an attempt without a provider identity of its own still has the binding stored before its call: only that provider
         const unknown = yield* submitted(indeterminate);
         const unknownTarget = targetOf(unknown.world, unknown.intentId, unknown.attemptId);
-        const first = step22Double.acceptanceProven(unknownTarget, {
-          key: 'q-1',
+        const foreign = step22Double.acceptanceProven(unknownTarget, {
+          key: 'q-0',
           observedAt,
           providerKey: 'provider-a',
         });
+        expect(yield* ingest(unknown.world, foreign)).toBe('PROVIDER_MISMATCH');
+        const first = step22Double.acceptanceProven(unknownTarget, { key: 'q-1', observedAt });
         const second = step22Double.bounced(unknownTarget, { key: 'q-2', observedAt, providerKey: 'provider-b' });
         expect(yield* ingest(unknown.world, first)).toBe('RECORDED');
         expect(yield* ingest(unknown.world, second)).toBe('PROVIDER_MISMATCH');

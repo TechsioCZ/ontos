@@ -4,7 +4,7 @@
  * field groups and evidence apply exactly as for any other caller. No credential is used and no caller
  * kind is selected.
  */
-import { Effect, Match, Schema } from 'effect';
+import { Effect, Match, Schema, Struct } from 'effect';
 
 import { withOptional } from '../access/decision/optional.ts';
 import { coreOperationRegistrations } from '../modules/module-operation-execution.ts';
@@ -73,12 +73,21 @@ export const coreCallRouteFor = (runRead: CoreRunRead): CallRoute => {
     ) {
       return Effect.succeed(problem(404, 'No such Core operation', 'core_operation_unknown'));
     }
-    const { callerSource } = request.execution;
+    const { callerSource, facts } = request.execution;
+    // a caller-bound read is tenant-wide: it runs without the caller's company, which it does not accept, and so without the
+    // caller's storefront, which a principal context holds only beside a company (`TrustedPrincipalContextSchema`)
+    const principal =
+      registered.bindsCaller === true
+        ? Struct.omit(callerSource.principal, ['legalEntityId', 'trustedStorefrontId'])
+        : callerSource.principal;
     return runRead(
       withOptional(
         {
-          input: request.encodedInput,
-          principal: callerSource.principal,
+          input:
+            registered.bindsCaller === true
+              ? { consumerModuleKey: facts.owningModuleKey, request: request.encodedInput }
+              : request.encodedInput,
+          principal,
           registration: registered.registration,
           transport: transportOf(request.execution.scope),
         },

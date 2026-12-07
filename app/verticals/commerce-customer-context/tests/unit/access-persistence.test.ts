@@ -172,12 +172,14 @@ const dependenciesWith = (
   proofLifecycle: {
     issueAndStageDelivery: () =>
       Effect.succeed({
+        issuedAt: '2026-09-09T09:00:00.000Z',
         proofReference: 'safe-proof-reference',
         proofVersion: 'commerce-invitation-proof.v1',
         state: 'DELIVERY_STAGED',
       }),
     rotateAndStageDelivery: () =>
       Effect.succeed({
+        issuedAt: '2026-09-09T09:00:00.000Z',
         proofReference: 'safe-proof-reference',
         proofVersion: 'commerce-invitation-proof.v1',
         state: 'DELIVERY_STAGED',
@@ -624,6 +626,7 @@ it.effect('stages proof delivery only for material invitation create and resend 
               Effect.sync(() => {
                 lifecycleOperations.push(`issue:${invitationRef.resourceId}`);
                 return {
+                  issuedAt: '2026-09-09T09:00:00.000Z',
                   proofReference: 'safe-proof-reference',
                   proofVersion: 'commerce-invitation-proof.v1' as const,
                   state: 'DELIVERY_STAGED' as const,
@@ -633,6 +636,7 @@ it.effect('stages proof delivery only for material invitation create and resend 
               Effect.sync(() => {
                 lifecycleOperations.push(`rotate:${invitationRef.resourceId}`);
                 return {
+                  issuedAt: '2026-09-09T09:00:00.000Z',
                   proofReference: 'safe-proof-reference',
                   proofVersion: 'commerce-invitation-proof.v1' as const,
                   state: 'DELIVERY_STAGED' as const,

@@ -80,6 +80,7 @@ import { CommercePortalAuthDatabaseLive } from '../src/portal-auth/persistence/p
 import { CommercePortalAuthAuditLive } from '../src/portal-auth/audit/audit.ts';
 import { CommercePortalAuthAccountLookupLive } from '../src/portal-auth/persistence/portal-auth-account-lookup.ts';
 import { CommercePortalAuthAccountCreationReconciliationLive } from '../src/portal-auth/persistence/portal-auth-account-creation-reconciliation.ts';
+import { CommercePortalAuthVerificationSendStoreLive } from '../src/portal-auth/persistence/portal-auth-verification-send-store.ts';
 import {
   CommerceEnrollmentContinuationLive,
   commerceEnrollmentContinuationUnavailableLive,
@@ -105,20 +106,30 @@ import {
   commercePortalAuthCommunicationsEmailRouteLive,
   commercePortalAuthCommunicationsIssuanceStateLive,
   commercePortalAuthDirectEmailRouteLive,
-  commercePortalAuthDirectIssuanceStateLive,
   commercePortalAuthIssuedFactsLive,
+  commercePortalAuthNoRealmIssuanceStateLive,
+  routeGuardedEmailDeliveryLive,
 } from './portal-auth/provider/email-routes.ts';
 import { CommercePortalAuthOtpChallengeKeyReaderLive } from './portal-auth/provider/otp-challenge-key.ts';
 import { communicationOutcomeReaderLayer } from '../src/portal-auth/communications/communication-outcome-feed-reader.ts';
 import { communicationOutcomeTransportUnavailableLayer } from '../src/portal-auth/communications/communication-outcome-transport-unavailable.ts';
-import { portalAuthEmailRoute } from '../src/portal-auth/communications/email-route.ts';
+import {
+  declaredEmailRouteLayer,
+  directUnlessRequestedEmailRouteLayer,
+  PORTAL_AUTH_EMAIL_ROUTE_VARIABLE,
+  portalAuthEmailRouteDeclaration,
+  undeterminedEmailRouteLayer,
+} from '../src/portal-auth/communications/email-route.ts';
 import { CommercePortalAuthProtectedValueSealerLive } from '../src/portal-auth/communications/protected-value.ts';
 import { configuredTrustedScopeLayer } from '../src/portal-auth/communications/trusted-scope.ts';
 import { CommercePortalAuthCommunicationStoreLive } from '../src/portal-auth/persistence/portal-auth-communication-store.ts';
 import type { CommercePortalAuthRawEmailDeliveryService } from './portal-auth/provider/raw-email-delivery-service.ts';
 import type { CommercePortalAuthProtectedHandoff } from '../src/portal-auth/communications/protected-handoff.ts';
 import type { CommercePortalAuthVerificationReplay } from '../src/portal-auth/communications/verification-replay.ts';
-import type { PortalAuthEmailRoute } from '../src/portal-auth/communications/email-route.ts';
+import type {
+  CommercePortalAuthEmailRoute,
+  PortalAuthEmailRouteDeclaration,
+} from '../src/portal-auth/communications/email-route.ts';
 import { portalAuthMfaApiLive } from './portal-auth/provider/mfa/http.ts';
 import { CommercePortalAuthMfaProviderLive } from './portal-auth/provider/mfa/better-auth-provider.ts';
 import { CommercePortalAuthMfaServiceLive } from './portal-auth/provider/mfa/service.ts';
@@ -148,6 +159,7 @@ import {
   CommercePortalAuthRecoveryRateLimitLive,
 } from './portal-auth/provider/recovery/provider-service.ts';
 import { CommercePortalAuthRecoveryServiceLive } from './portal-auth/provider/recovery/service.ts';
+import { CommercePortalAuthVerificationResendServiceLive } from './portal-auth/provider/recovery/verification-resend.ts';
 import { CommercePortalAuthSessionReaderLive } from '../src/portal-auth/persistence/portal-auth-session-reader.ts';
 import { portalAuthStepUpApiLive } from './portal-auth/provider/step-up/http.ts';
 import { CommercePortalAuthStepUpHttpProviderUnavailableLive } from './portal-auth/provider/step-up/http-provider-unavailable.ts';
@@ -235,6 +247,9 @@ import { counterpartyAllOrderHistoryReadApiLive } from './counterparty-all-order
 import { counterpartyCommerceAccessCheckReadApiLive } from './counterparty-commerce-access-check-read-server.ts';
 import { counterpartyCommerceAccessDetailReadApiLive } from './counterparty-commerce-access-detail-read-server.ts';
 import { counterpartyCommerceAccessListReadApiLive } from './counterparty-commerce-access-list-read-server.ts';
+import { counterpartyInvitationAssessmentReadApiLive } from './counterparty-invitation-assessment-read-server.ts';
+import { counterpartyInvitationHistoryVisibilityReadApiLive } from './counterparty-invitation-history-visibility-read-server.ts';
+import { counterpartyInvitationReleaseReadApiLive } from './counterparty-invitation-release-read-server.ts';
 import { counterpartyOrderHistoryDetailReadApiLive } from './counterparty-order-history-detail-read-server.ts';
 import { counterpartyOrderHistoryReadApiLive } from './counterparty-order-history-read-server.ts';
 import { createApprovalHierarchyActionApiLive } from './create-approval-hierarchy-action-server.ts';
@@ -296,6 +311,7 @@ import { paymentTermPolicyCurrentReadApiLive } from './payment-term-policy-curre
 import { paymentTermsResolutionReadApiLive } from './payment-terms-resolution-read-server.ts';
 import { portalAccessSubjectsReadApiLive } from './portal-access-subjects-read-server.ts';
 import { portalAuthIssuanceSourceReadApiLive } from './portal-auth-issuance-source-read-server.ts';
+import { portalAuthProtectedReleaseReadApiLive } from './portal-auth-protected-release-read-server.ts';
 import { portalCounterpartySubjectsReadApiLive } from './portal-counterparty-subjects-read-server.ts';
 import { preparePurchaseProposalBasisActionApiLive } from './prepare-purchase-proposal-basis-action-server.ts';
 import { pricingPurchaseContextVerificationReadApiLive } from './pricing-purchase-context-verification-read-server.ts';
@@ -312,6 +328,7 @@ import { reactivateCustomerProfileActionApiLive } from './reactivate-customer-pr
 import { recordAddressBookReconciliationDecisionActionApiLive } from './record-address-book-reconciliation-decision-action-server.ts';
 import { recordPortalEnrollmentOutcomeActionApiLive } from './record-portal-enrollment-outcome-action-server.ts';
 import { recoverRetailPortalProfileBindingActionApiLive } from './recover-retail-portal-profile-binding-action-server.ts';
+import { relayCounterpartyInvitationCommunicationActionApiLive } from './relay-counterparty-invitation-communication-action-server.ts';
 import { relayPortalAuthCommunicationRequestActionApiLive } from './relay-portal-auth-communication-request-action-server.ts';
 import { removeCounterpartyPriceGroupActionApiLive } from './remove-counterparty-price-group-action-server.ts';
 import { removeCustomerGroupActionApiLive } from './remove-customer-group-action-server.ts';
@@ -467,63 +484,112 @@ const commercePortalAuthRecoveryStoreLive = CommercePortalAuthRecoveryStoreLive.
 const commercePortalAuthCommunicationStoreLive = CommercePortalAuthCommunicationStoreLive.pipe(
   Layer.provide(CommercePortalAuthDatabaseLive),
 );
-/** The protected handoff of a Communications-routed deployment, built once: the delivery and the issuance-source Read share it. */
+/** The protected handoff of a realm, built once per consumer: the delivery, the replay rule and the issuance-source Read. */
 const commercePortalAuthProtectedHandoffLive = commercePortalAuthCommunicationsIssuanceStateLive.pipe(
   Layer.provide(Layer.merge(commercePortalAuthCommunicationStoreLive, CommercePortalAuthProtectedValueSealerLive)),
 );
 /**
- * What the Communications-routed delivery and replay rule need beside the handoff: the realm's trusted Tenant, the one-time-code
- * challenge key reader, what Auth itself stored about an issuance, and the reader of what Communications proves about a message.
- * The reader's transport is the typed unavailable form in the API process (see `communication-outcome-transport-unavailable.ts`).
+ * What the enrollment replay rule reads on EVERY route (#1681): Auth's own issuance state and the reader of what
+ * Communications proves about a message. The reader's transport is the typed unavailable form in the API process (see
+ * `communication-outcome-transport-unavailable.ts`).
  */
-const commercePortalAuthCommunicationsPartsLive = Layer.mergeAll(
+const commercePortalAuthVerificationSendStoreLive = CommercePortalAuthVerificationSendStoreLive.pipe(
+  Layer.provide(CommercePortalAuthDatabaseLive),
+);
+const commercePortalAuthReplayPartsLive = Layer.mergeAll(
   commercePortalAuthProtectedHandoffLive,
-  configuredTrustedScopeLayer,
-  CommercePortalAuthOtpChallengeKeyReaderLive,
-  commercePortalAuthIssuedFactsLive,
+  commercePortalAuthVerificationSendStoreLive,
   communicationOutcomeReaderLayer.pipe(Layer.provide(communicationOutcomeTransportUnavailableLayer)),
 );
 /**
- * Where the three Portal Auth e-mails go is ONE deployment decision (#1406, R-D13), read from the same configuration the worker
- * host reads to relay what this composition commits (`portalAuthEmailRoute`): the unchanged English direct sender by default, or
- * the Communications-routed delivery when the deployment opted in. Each route is a complete, explicit set of the delivery and the
- * enrollment replay rule (`portal-auth/provider/email-routes.ts`); the realm below builds on whichever is selected and builds on
- * neither if none is, so a replay never falls open to re-issuing a link by an absent rule (#1282).
+ * What the Communications-routed delivery needs beside the replay rule's parts: the realm's trusted Tenant, the one-time-code
+ * challenge key reader and what Auth itself stored about an issuance.
  */
-export const commercePortalAuthCommunicationsRouteLive = commercePortalAuthCommunicationsEmailRouteLive.pipe(
-  Layer.provide(commercePortalAuthCommunicationsPartsLive),
+const commercePortalAuthCommunicationsPartsLive = Layer.mergeAll(
+  commercePortalAuthReplayPartsLive,
+  configuredTrustedScopeLayer,
+  CommercePortalAuthOtpChallengeKeyReaderLive,
+  commercePortalAuthIssuedFactsLive,
 );
-const selectEmailRouteLive = (
-  route: PortalAuthEmailRoute,
-): Layer.Layer<
-  CommercePortalAuthRawEmailDeliveryService | CommercePortalAuthVerificationReplay,
-  Layer.Error<typeof commercePortalAuthCommunicationsRouteLive>,
-  | Layer.Services<typeof commercePortalAuthDirectEmailRouteLive>
-  | Layer.Services<typeof commercePortalAuthCommunicationsRouteLive>
-> => (route === 'COMMUNICATIONS' ? commercePortalAuthCommunicationsRouteLive : commercePortalAuthDirectEmailRouteLive);
-const commercePortalAuthEmailRouteLive = Layer.unwrap(portalAuthEmailRoute.pipe(Effect.map(selectEmailRouteLive)));
 /**
- * The issuance state the issuance-source Read answers from, selected by the same route: a Communications-routed deployment answers
- * from Auth's own protected handoff, a direct one holds no issuance and answers typed unavailable. The realm's configuration, its
- * database and the crypto are supplied to the Communications branch ONLY: `Layer.provide` builds what it provides whether or not
- * the provided layer reads it, so a provider stacked over the selection would turn a host with no realm into a 500 on every route.
+ * Where the three Portal Auth e-mails go is the ONE route the deployment declares (#1406, R-D13, #1681), the same
+ * declaration the worker host reads (`portalAuthEmailRouteDeclaration`). Each composition below is a complete, explicit set
+ * of the delivery, the enrollment replay rule and the route they ask (`portal-auth/provider/email-routes.ts`); the realm
+ * builds on whichever is selected and builds on neither if none is, so a replay never falls open by an absent rule (#1282).
  */
-const commercePortalAuthCommunicationsIssuanceRealmLive = commercePortalAuthProtectedHandoffLive.pipe(
+const commercePortalAuthCommunicationsRouteLive = commercePortalAuthCommunicationsEmailRouteLive.pipe(
+  Layer.provide(commercePortalAuthCommunicationsPartsLive),
+  Layer.provideMerge(declaredEmailRouteLayer('COMMUNICATIONS')),
+);
+const commercePortalAuthDirectRouteLive = commercePortalAuthDirectEmailRouteLive.pipe(
+  Layer.provide(commercePortalAuthReplayPartsLive),
+  Layer.provideMerge(declaredEmailRouteLayer('DIRECT')),
+);
+/** The route of a deployment that declares none and names no relay credential: asked of Auth's outbox before each send. */
+const commercePortalAuthUndeclaredRouteLive = directUnlessRequestedEmailRouteLayer.pipe(
+  Layer.provide(Layer.merge(commercePortalAuthCommunicationStoreLive, configuredTrustedScopeLayer)),
+);
+/** The direct sender and the replay rule behind a route that is asked before each send. */
+const commercePortalAuthGuardedDirectRouteLive = commercePortalAuthDirectEmailRouteLive.pipe(
+  Layer.provide(routeGuardedEmailDeliveryLive),
+  Layer.provide(commercePortalAuthReplayPartsLive),
+);
+/** A deployment whose route cannot be told: nothing is sent and no enrollment is replayed. Said once, naming no value. */
+const blockedEmailRoute = (reason: 'ROUTE_INVALID' | 'ROUTE_NOT_DECLARED') =>
+  commercePortalAuthGuardedDirectRouteLive.pipe(
+    Layer.provideMerge(
+      Layer.merge(
+        undeterminedEmailRouteLayer(reason),
+        Layer.effectDiscard(
+          Effect.annotateLogs(Effect.logError('Portal Auth e-mail is blocked: the route is not determined'), {
+            reason,
+            variable: PORTAL_AUTH_EMAIL_ROUTE_VARIABLE,
+          }),
+        ),
+      ),
+    ),
+  );
+export const commercePortalAuthEmailRouteOf = (
+  declaration: PortalAuthEmailRouteDeclaration,
+): Layer.Layer<
+  CommercePortalAuthEmailRoute | CommercePortalAuthRawEmailDeliveryService | CommercePortalAuthVerificationReplay,
+  Layer.Error<typeof commercePortalAuthCommunicationsRouteLive>,
+  | Layer.Services<typeof commercePortalAuthDirectRouteLive>
+  | Layer.Services<typeof commercePortalAuthCommunicationsRouteLive>
+> => {
+  if (declaration === 'COMMUNICATIONS') {
+    return commercePortalAuthCommunicationsRouteLive;
+  }
+  if (declaration === 'DIRECT') {
+    return commercePortalAuthDirectRouteLive;
+  }
+  return declaration === 'DIRECT_UNLESS_REQUESTED'
+    ? commercePortalAuthGuardedDirectRouteLive.pipe(Layer.provideMerge(commercePortalAuthUndeclaredRouteLive))
+    : blockedEmailRoute(declaration);
+};
+const commercePortalAuthEmailRouteLive = Layer.unwrap(
+  portalAuthEmailRouteDeclaration.pipe(Effect.map(commercePortalAuthEmailRouteOf)),
+);
+/**
+ * The issuance state the issuance-source and protected-release Reads answer from. A realm answers from Auth's own protected
+ * handoff on EVERY route, so work committed on Communications stays readable after a switch; a host with no realm holds no
+ * issuance and answers typed unavailable. The realm's configuration, its database and the crypto are supplied to the realm
+ * branch ONLY: `Layer.provide` builds what it provides whether or not the provided layer reads it, so a provider stacked over
+ * the selection would turn a host with no realm into a 500 on every route.
+ */
+const commercePortalAuthIssuanceRealmLive = commercePortalAuthProtectedHandoffLive.pipe(
   Layer.provide(commercePortalAuthRecoveryStoreLive),
   Layer.provide(CommercePortalAuthConfigLive),
   Layer.provide(commercePortalAuthPlatformCryptoLive),
 );
 const selectIssuanceStateLive = (
-  route: PortalAuthEmailRoute,
-): Layer.Layer<
-  CommercePortalAuthProtectedHandoff,
-  Layer.Error<typeof commercePortalAuthCommunicationsIssuanceRealmLive>
-> =>
-  route === 'COMMUNICATIONS'
-    ? commercePortalAuthCommunicationsIssuanceRealmLive
-    : commercePortalAuthDirectIssuanceStateLive;
-export const commercePortalAuthIssuanceStateLive = Layer.unwrap(
-  portalAuthEmailRoute.pipe(Effect.map(selectIssuanceStateLive)),
+  realmConfigured: boolean,
+): Layer.Layer<CommercePortalAuthProtectedHandoff, Layer.Error<typeof commercePortalAuthIssuanceRealmLive>> =>
+  realmConfigured ? commercePortalAuthIssuanceRealmLive : commercePortalAuthNoRealmIssuanceStateLive;
+export const commercePortalAuthIssuanceStateLive = Layer.merge(
+  Layer.unwrap(portalAuthRealmConfigured.pipe(Effect.map(selectIssuanceStateLive))),
+  // the owner Reads answer only in the realm's own Tenant; reading it needs no realm configuration
+  configuredTrustedScopeLayer,
 );
 const commercePortalAuthEmailDeliveryLive = CommercePortalAuthEmailDeliveryLive.pipe(
   Layer.provideMerge(commercePortalAuthEmailRouteLive),
@@ -559,6 +625,7 @@ const commercePortalAuthRealmPortsLive = Layer.mergeAll(
   CommercePortalAuthMfaStepUpCodeVerifierLive,
   CommercePortalAuthRecoveryProviderLive,
   CommercePortalAuthRecoveryRateLimitLive,
+  commercePortalAuthVerificationSendStoreLive,
   // The recovery service reads this authority, so it is published one tier beneath it, beside the
   // owner store it is built from rather than alongside its own consumer.
   CommercePortalAuthRecoveryReconciliationServiceLive,
@@ -571,6 +638,7 @@ const commercePortalAuthRealmServicesLive = Layer.mergeAll(
   CommercePortalAuthMfaServiceLive,
   CommercePortalAuthRecoveryServiceLive,
   CommercePortalAuthStepUpLive,
+  CommercePortalAuthVerificationResendServiceLive,
 ).pipe(Layer.provideMerge(commercePortalAuthLifecycleLive));
 
 const actionAuthorizationPreflightDatabaseWithCoreLive = ActionAuthorizationPreflightDatabaseLive.pipe(
@@ -594,6 +662,8 @@ const commercePortalAuthAccountCreationReconciliationRealmLive =
         CommercePortalAuthAccountCreationProviderLive.pipe(Layer.provide(commercePortalAuthProviderRealmLive)),
       ),
     ),
+    // the replay rule of the realm's own route, and the account directory the pin and the send record are read from
+    Layer.provide(Layer.merge(commercePortalAuthAccountLookupRealmLive, commercePortalAuthProviderRealmLive)),
     Layer.provide(Layer.mergeAll(CommercePortalAuthConfigLive, ResendEmailDeliveryConfigLive)),
   );
 /**
@@ -993,9 +1063,11 @@ const commercePortalAuthAccountDirectoryUnavailable = () =>
     }),
   );
 const commercePortalAuthAccountLookupUnavailableLive = Layer.succeed(CommercePortalAuthAccountLookupService, {
+  emailRouteOfSubject: commercePortalAuthAccountDirectoryUnavailable,
   existsByEmail: commercePortalAuthAccountDirectoryUnavailable,
   existsByProviderSubject: commercePortalAuthAccountDirectoryUnavailable,
   subjectForOwnerInvocation: commercePortalAuthAccountDirectoryUnavailable,
+  verificationRecordOfSubject: commercePortalAuthAccountDirectoryUnavailable,
 });
 const deploymentEnrollmentAccountLookupLive = Layer.unwrap(
   portalAuthRealmConfigured.pipe(
@@ -1124,7 +1196,7 @@ const commerceCustomerContextReadRuntime = readRuntimeCoreLive.pipe(
   Layer.provideMerge(Layer.mergeAll(ContextAccessLive, commercePortalAuthPlatformCryptoLive)),
 );
 const configuredProductionExternalPortsLive = commerceCustomerContextProductionExternalPortsLive.pipe(
-  Layer.provide(activeApplicationCompositionLive),
+  Layer.provide(Layer.mergeAll(activeApplicationCompositionLive, commercePortalAuthPlatformCryptoLive)),
 );
 export const commerceCustomerContextInvitationClaimPreflightLive = invitationClaimPreflightWithOwnerServicesLive.pipe(
   Layer.provide(configuredProductionExternalPortsLive),
@@ -1163,8 +1235,8 @@ export const commerceCustomerContextActionRuntimeAwaitingOwnerPreparation =
   );
 const productionReadRuntimeLive = commerceCustomerContextReadRuntime.pipe(
   Layer.provideMerge(configuredProductionExternalPortsLive),
-  // the issuance-source Read answers from Auth's own protected handoff when the deployment routes its e-mails through
-  // Communications, and typed unavailable when it does not (#1406)
+  // the issuance-source and protected-release Reads answer from Auth's own protected handoff when the deployment routes its
+  // e-mails through Communications, and typed unavailable when it does not (#1406)
   Layer.provideMerge(commercePortalAuthIssuanceStateLive),
   Layer.provideMerge(productionActionCommitLookupLive),
 );
@@ -1312,6 +1384,9 @@ export const makeCommerceCustomerContextApiRuntime = (
     counterpartyCommerceAccessCheckReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     counterpartyCommerceAccessDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     counterpartyCommerceAccessListReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    counterpartyInvitationAssessmentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    counterpartyInvitationHistoryVisibilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    counterpartyInvitationReleaseReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     counterpartyOrderHistoryDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     counterpartyOrderHistoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     createApprovalHierarchyActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
@@ -1373,6 +1448,7 @@ export const makeCommerceCustomerContextApiRuntime = (
     paymentTermsResolutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     portalAccessSubjectsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     portalAuthIssuanceSourceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    portalAuthProtectedReleaseReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     portalCounterpartySubjectsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     preparePurchaseProposalBasisActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     pricingPurchaseContextVerificationReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -1389,6 +1465,7 @@ export const makeCommerceCustomerContextApiRuntime = (
     recordAddressBookReconciliationDecisionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     recordPortalEnrollmentOutcomeActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     recoverRetailPortalProfileBindingActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    relayCounterpartyInvitationCommunicationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     relayPortalAuthCommunicationRequestActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     removeCounterpartyPriceGroupActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     removeCustomerGroupActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),

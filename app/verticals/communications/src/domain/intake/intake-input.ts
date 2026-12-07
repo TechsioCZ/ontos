@@ -40,7 +40,9 @@ export const decodeIntakeInput = Effect.fn('Communications.decodeIntakeInput')(f
     IntakeParts,
     strict,
   )({
-    bindings: encoded.originalRecipients,
+    // the recipient binding is who and where; the source's Privacy references are not part of it and are read by the
+    // scope declaration from the request itself
+    bindings: encoded.originalRecipients.map(({ privacy: _privacy, ...binding }) => binding),
     decisionRequest: {
       // `validUntil` is the source's stated expiry: it lives on the stored request and the handoff gate, not in the decision's identity
       occurrence: { occurrenceId: encoded.occurrence.occurrenceId, revision: encoded.occurrence.revision },

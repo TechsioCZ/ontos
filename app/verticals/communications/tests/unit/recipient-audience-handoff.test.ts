@@ -175,7 +175,7 @@ describe('#1395 Rule: the original recipient is re-checked before the last stopp
           Effect.provide(gate.layer),
         );
 
-        expect(verdictSummaries(verdicts)).toEqual([{ address: ORIGINAL_ADDRESS, kind: 'Proceed' }]);
+        expect(verdictSummaries(verdicts)).toEqual([{ contact: 'contact-a', kind: 'Proceed' }]);
         expect(gate.queries.map(({ contact }) => contact.contactRef.resourceId)).toEqual(['contact-a']);
       }),
   );
@@ -324,7 +324,7 @@ describe('#1395 Rule: an indivisible group at handoff holds together and never u
 
       expect(verdictSummaries(verdicts)).toEqual([
         { kind: 'AlreadyHandedOff', reconciliationRequired: false },
-        { address: 'b@example.test', kind: 'Proceed' },
+        { contact: 'contact-b', kind: 'Proceed' },
       ]);
     }),
   );

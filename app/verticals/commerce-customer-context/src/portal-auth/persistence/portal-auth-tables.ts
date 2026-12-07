@@ -38,6 +38,12 @@ export const user = commercePortalAuthSchema.table(
     banReason: text('ban_reason'),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     email: text('email').notNull().unique(),
+    /**
+     * The e-mail route (`DIRECT` or `COMMUNICATIONS`) the enrollment operation that created this account started on (#1681),
+     * written by the same hook and insert as `enrollmentOwnerInvocationId`. A replay of that operation never changes route.
+     * NULL for every other account and for accounts created before the pin.
+     */
+    emailRoute: text('email_route'),
     emailVerified: boolean('email_verified').default(false).notNull(),
     /**
      * Which governed owner invocation created this account, written by the realm's own
@@ -56,6 +62,19 @@ export const user = commercePortalAuthSchema.table(
     name: text('name').notNull(),
     twoFactorEnabled: boolean('two_factor_enabled').default(false),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+    /**
+     * How many verification e-mails of this account may have left (#1616): counted before each hand-over to the delivery and
+     * taken back only when the delivery proves nothing was submitted. Zero proves that none ever left. NULL, the value of
+     * accounts outside enrollment and from before this record, proves nothing.
+     */
+    verificationPossibleSubmissions: integer('verification_possible_submissions'),
+    /** How many of those possible submissions the provider answered with a refusal (#1616 AC3). */
+    verificationRefusedSubmissions: integer('verification_refused_submissions').default(0).notNull(),
+    /**
+     * Whether the one automatic verification send of the enrollment is taken (#1616): set by a conditional write before
+     * the send, given back only after a send that submitted nothing. A process that stops while holding it leaves it set.
+     */
+    verificationSendClaimed: boolean('verification_send_claimed').default(false).notNull(),
   },
   (table) => [
     // One governed invocation may create at most one account. The index is partial because every

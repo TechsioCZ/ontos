@@ -1,5 +1,5 @@
 import { PrivacyIsoTimestampSchema } from './privacy-subject.ts';
-import { Schema } from 'effect';
+import { Effect, Schema } from 'effect';
 
 const Ref = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(300));
 const Timestamp = PrivacyIsoTimestampSchema;
@@ -72,37 +72,130 @@ const terminalExecution = new Set<ExternalObligationStatus>(['ACHIEVED', 'BUSINE
 const deliveryComplete = (status: ExternalDeliveryStatus): boolean =>
   status === 'NOT_REQUIRED' || status === 'ACKNOWLEDGED';
 
-class ExternalObligationInvariantError extends Schema.TaggedError<ExternalObligationInvariantError>()(
+/** A write that can never succeed as it stands: a refusal of its content, not an unavailable ledger. */
+export class ExternalObligationInvariantError extends Schema.TaggedError<ExternalObligationInvariantError>()(
   'ExternalObligationInvariantError',
   { reason: Schema.String },
 ) {}
+
+/** Statuses that state an effect happened, in whole or in part: a claim, an acknowledgement or a receipt is none. */
+const statesAnEffect = new Set<ExternalObligationStatus>(['ACHIEVED', 'PARTIAL']);
+
+/**
+ * The evidence references that can be about an effect. Those an obligation names itself by (its approval, subject,
+ * scope, holder and provenance) existed before any effect, so they may be carried but never count.
+ */
+const effectRefsOf = (obligation: ExternalObligation): readonly string[] => {
+  const ownRefs = new Set<string | null>([
+    obligation.measureId,
+    obligation.obligationId,
+    obligation.processingRelationshipRef,
+    obligation.roleHolder.holderRef,
+    obligation.sourceDecisionRef,
+    obligation.subjectRef,
+    ...obligation.affectedScopeRefs,
+    ...obligation.provenanceRefs,
+  ]);
+  return obligation.evidenceRefs.filter((ref) => !ownRefs.has(ref));
+};
+
+const invariantIssueOf = (input: ExternalObligation): string | undefined => {
+  if (input.affectedScopeRefs.length === 0) {
+    return 'External obligation requires an affected scope';
+  }
+  if (input.provenanceRefs.length === 0) {
+    return 'External obligation requires provenance';
+  }
+  if (input.roleHolder.holderKnown !== (input.roleHolder.holderRef !== null)) {
+    return 'Role-holder identity must be explicit';
+  }
+  if (!input.roleHolder.holderKnown && input.roleHolder.unknownReason === null) {
+    return 'Unknown role holder requires a reason';
+  }
+  if (input.roleHolder.holderKnown && input.roleHolder.unknownReason !== null) {
+    return 'Known role holder cannot carry unknown reason';
+  }
+  return statesAnEffect.has(input.executionStatus) && effectRefsOf(input).length === 0
+    ? 'An achieved or partial execution result requires evidence of the effect'
+    : undefined;
+};
 
 /**
  * Builds the external obligation ledger from already proven processing
  * relationships. Provider transport and mapping stay with the owning adapter.
  */
-export const createExternalObligation = (input: ExternalObligation): ExternalObligation => {
-  if (input.affectedScopeRefs.length === 0) {
-    throw new ExternalObligationInvariantError({ reason: 'External obligation requires an affected scope' });
+export const createExternalObligation = (
+  input: ExternalObligation,
+): Effect.Effect<ExternalObligation, ExternalObligationInvariantError> => {
+  const reason = invariantIssueOf(input);
+  return reason === undefined
+    ? Effect.succeed({
+        ...input,
+        affectedScopeRefs: [...new Set(input.affectedScopeRefs)],
+        evidenceRefs: [...new Set(input.evidenceRefs)],
+        provenanceRefs: [...new Set(input.provenanceRefs)],
+      })
+    : Effect.fail(new ExternalObligationInvariantError({ reason }));
+};
+
+const roleHolderEquivalent = Schema.toEquivalence(ExternalRoleHolderSchema);
+
+/** What an obligation IS, as opposed to how far it got: none of it changes across revisions. */
+const IDENTITY_FIELDS = [
+  'createdAt',
+  'measureId',
+  'obligationId',
+  'processingRelationshipRef',
+  'requiredResult',
+  'sourceDecisionRef',
+  'sourceDecisionRevision',
+  'subjectRef',
+  'tenantId',
+] as const;
+
+const sameScope = (left: readonly string[], right: readonly string[]): boolean => {
+  const expected = new Set(left);
+  const actual = new Set(right);
+  return expected.size === actual.size && [...expected].every((ref) => actual.has(ref));
+};
+
+/** Whether `next` states an effect, or more of it, than `current` did. */
+const statesMoreEffect = (current: ExternalObligationStatus, next: ExternalObligationStatus): boolean =>
+  statesAnEffect.has(next) && current !== next && current !== 'ACHIEVED';
+
+const revisionIssueOf = (current: ExternalObligation, next: ExternalObligation): string | undefined => {
+  if (
+    !IDENTITY_FIELDS.every((field) => current[field] === next[field]) ||
+    !roleHolderEquivalent(current.roleHolder, next.roleHolder) ||
+    !sameScope(current.affectedScopeRefs, next.affectedScopeRefs)
+  ) {
+    return 'A revision cannot change the identity of an External Obligation';
   }
-  if (input.provenanceRefs.length === 0) {
-    throw new ExternalObligationInvariantError({ reason: 'External obligation requires provenance' });
+  const nextEvidence = new Set(next.evidenceRefs);
+  if (!current.evidenceRefs.every((ref) => nextEvidence.has(ref))) {
+    return 'A revision keeps every earlier evidence reference';
   }
-  if (input.roleHolder.holderKnown !== (input.roleHolder.holderRef !== null)) {
-    throw new ExternalObligationInvariantError({ reason: 'Role-holder identity must be explicit' });
-  }
-  if (!input.roleHolder.holderKnown && input.roleHolder.unknownReason === null) {
-    throw new ExternalObligationInvariantError({ reason: 'Unknown role holder requires a reason' });
-  }
-  if (input.roleHolder.holderKnown && input.roleHolder.unknownReason !== null) {
-    throw new ExternalObligationInvariantError({ reason: 'Known role holder cannot carry unknown reason' });
-  }
-  return {
-    ...input,
-    affectedScopeRefs: [...new Set(input.affectedScopeRefs)],
-    evidenceRefs: [...new Set(input.evidenceRefs)],
-    provenanceRefs: [...new Set(input.provenanceRefs)],
-  };
+  // what was already held may be the acknowledgement of the request, or may have proven only a part
+  const held = new Set([...current.evidenceRefs, ...current.provenanceRefs]);
+  return statesMoreEffect(current.executionStatus, next.executionStatus) &&
+    effectRefsOf(next).every((ref) => held.has(ref))
+    ? 'A newly stated effect requires evidence the obligation did not already hold'
+    : undefined;
+};
+
+/**
+ * A later revision of the SAME obligation (#1677): statuses, provenance and reason may move and evidence only grows; the
+ * measure, subject, role holder, affected scope, processing relationship, source decision and revision and the required
+ * result never change. A result for another measure, scope or revision is another obligation and completes nothing here.
+ */
+export const reviseExternalObligation = (
+  current: ExternalObligation,
+  next: ExternalObligation,
+): Effect.Effect<ExternalObligation, ExternalObligationInvariantError> => {
+  const reason = revisionIssueOf(current, next);
+  return reason === undefined
+    ? createExternalObligation(next)
+    : Effect.fail(new ExternalObligationInvariantError({ reason }));
 };
 
 /** Notification/forwarding receipts never promote execution to a completed outcome. */

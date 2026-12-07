@@ -8,6 +8,7 @@ import { assetCurrentRead } from '../generated-reads/asset-current.ts';
 import { assetByteSourceRead } from '../generated-reads/asset-byte-source.ts';
 import { assetDownloadRead } from '../generated-reads/asset-download.ts';
 import { assetMetadataRead } from '../generated-reads/asset-metadata.ts';
+import { deliveryStateRead } from '../generated-reads/delivery-state.ts';
 import { legalEntityDetailRead } from '../generated-reads/legal-entity-detail.ts';
 import { tenantThemeRead } from '../generated-reads/tenant-theme.ts';
 import { SHELL_HOST_APP_ID, coreOperations } from '../sdk/core-operations.ts';
@@ -185,6 +186,12 @@ const readActiveExecutionLease = Effect.fn('ModuleOperation.readActiveLease')(fu
 
 /** One Core operation a module may `call`: its public reference and the governed Core read that answers it. */
 export interface CoreOperationRegistration {
+  /**
+   * True for a read whose answer is the caller's own data: Core runs it with `{ consumerModuleKey, request }`, the
+   * calling operation's own owning module from the execution facts and the encoded request, so no caller can name
+   * another module. Such a read is tenant-wide: Core runs it without the caller's company.
+   */
+  readonly bindsCaller?: true;
   readonly operation: AnyReadOperationRef;
   readonly registration: AnyReadRegistration;
 }
@@ -195,6 +202,11 @@ export interface CoreOperationRegistration {
  */
 export const coreOperationRegistrations: readonly CoreOperationRegistration[] = Object.freeze([
   Object.freeze({ operation: coreOperations.legalEntityDetail, registration: legalEntityDetailRead }),
+  Object.freeze({
+    bindsCaller: true,
+    operation: coreOperations.outboxDeliveryState,
+    registration: deliveryStateRead,
+  }),
 ]);
 
 /**
@@ -319,6 +331,7 @@ const coreReads = Object.freeze([
   selfApiKeyBindingsRead,
   managedPrincipalsRead,
   legalEntityDetailRead,
+  deliveryStateRead,
   assetMetadataRead,
   assetByteSourceRead,
   tenantThemeRead,

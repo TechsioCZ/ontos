@@ -53,6 +53,9 @@
       "path": "packages/email-delivery"
     },
     {
+      "path": "packages/messaging-adapter"
+    },
+    {
       "path": "packages/price-group-catalog-contracts"
     },
     {
@@ -117,6 +120,9 @@
     },
     {
       "path": "packages/portal-auth-contracts"
+    },
+    {
+      "path": "packages/counterparty-invitation-contracts"
     },
     {
       "path": "verticals/commerce-order"

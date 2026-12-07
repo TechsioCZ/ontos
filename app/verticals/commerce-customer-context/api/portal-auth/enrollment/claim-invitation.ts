@@ -63,7 +63,7 @@ import {
 import { counterpartyInvitationClaimRedemptionForTransaction } from '../../../src/persistence/invitation-claim-authority-persistence.ts';
 import { COUNTERPARTY_INVITEE_PORTAL_ROLE } from '../../../src/portal-access/portal-roles.ts';
 import { counterpartyInvitationRedemptionSource } from '../../../src/portal-access/portal-sources.ts';
-import type { CounterpartyInvitationProofDelivery } from '../../../shared/domain/access-port.ts';
+import type { CounterpartyInvitationProofSealer } from '../../../shared/domain/access-port.ts';
 import { CounterpartyAccessContractViolation } from '../../../shared/domain/access-error.ts';
 import type { CounterpartyAccessDomainError } from '../../../shared/domain/access-error.ts';
 import {
@@ -594,7 +594,7 @@ export const commercePortalAuthEnrollmentClaimInvitation = Effect.fn(
   const claimActionServices = yield* Effect.context<
     | AccessPortalProjection
     | ActionRuntime
-    | CounterpartyInvitationProofDelivery
+    | CounterpartyInvitationProofSealer
     | SecureRandom.SecureRandom
     | CommerceAuthSha256
     | PrincipalEligibility

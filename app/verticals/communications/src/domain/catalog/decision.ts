@@ -10,7 +10,7 @@ import {
   PRIVACY_STOP_OF_FACT,
   ResendRefusalSchema,
   resourceRefKey,
-  SourceStopReasonSchema,
+  DeclaredSourceStopReasonSchema,
   SourceUnresolvedReasonSchema,
 } from './vocabulary.ts';
 import type {
@@ -60,7 +60,7 @@ export const NoMessageReasonSchema = Schema.Union([
     'APPROVED_NO_MESSAGE',
     'RECIPIENT_AUTHORITY_MISSING',
   ]),
-  SourceStopReasonSchema,
+  DeclaredSourceStopReasonSchema,
   SourceUnresolvedReasonSchema,
   ResendRefusalSchema,
 ]);
@@ -74,7 +74,7 @@ type SourceModuleId = CommunicationDecisionRequest['source']['moduleKey'];
  */
 export const StaleSourceReasonSchema = Schema.Union([
   Schema.Literals(['SOURCE_REVISION_NOT_CURRENT', 'SOURCE_STATE_INELIGIBLE']),
-  SourceStopReasonSchema,
+  DeclaredSourceStopReasonSchema,
 ]);
 export type StaleSourceReason = typeof StaleSourceReasonSchema.Type;
 export const isStaleSourceReason = Schema.is(StaleSourceReasonSchema);

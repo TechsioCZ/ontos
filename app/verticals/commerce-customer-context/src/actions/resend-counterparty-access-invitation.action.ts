@@ -5,6 +5,7 @@ import type { ActionHandlerContext } from '@app/core-runtime';
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { reconcileAccessPortalAfterAttempt } from '@app/core-runtime/access/portal';
 import { Effect } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import {
   ResendCounterpartyAccessInvitationPayloadSchema,
   ResendCounterpartyAccessInvitationResultSchema,
@@ -18,6 +19,12 @@ import {
 import type { CounterpartyAccessPortService } from '../../shared/domain/access-port.ts';
 import { counterpartyAccessServicesForTransaction } from '../access-services.ts';
 import {
+  inviterManagesCounterpartyOver,
+  invitationContactAccessForScope,
+} from '../integrations/invitation-contact-access.ts';
+import type { RequireReadableInvitationContact } from '../integrations/invitation-contact-access.ts';
+import { RESEND_INVITATION_CONTACT_REQUIREMENTS } from '../portal-auth/communications/requirement-keys.ts';
+import {
   accessManagementOwnerFacts,
   auditEvidence,
   deniedAccessAuditEvidence,
@@ -26,15 +33,23 @@ import {
   requireAccessLegalEntity,
 } from './access-action-support.ts';
 import {
+  INVITATION_DELIVERY_COMPLETION,
+  invitationDeliveryRequestedPayload,
+  validateInvitationDelivery,
+} from './invitation-action-support.ts';
+import {
   ResendCounterpartyAccessInvitationCommerceCustomerContextCounterpartyAccessInvitationResentV1OutboxPayloadSchema as AccessInvitationResentEventSchema,
   createResendCounterpartyAccessInvitationCommerceCustomerContextCounterpartyAccessInvitationResentV1OutboxMessage as createInvitationResentOutboxMessage,
 } from './resend-counterparty-access-invitation.commerce-customer-context-counterparty-access-invitation-resent-v1.outbox-message.ts';
+
+import { createResendCounterpartyAccessInvitationCommerceCustomerContextCounterpartyInvitationDeliveryRequestedV1OutboxMessage as createDeliveryRequestedOutboxMessage } from './resend-counterparty-access-invitation-commerce-customer-context-counterparty-invitation-delivery-requested-v1.outbox-message.ts';
 
 const domainEvents = {
   'commerce.customer-context.counterparty-access-invitation-resent.v1': AccessInvitationResentEventSchema,
 } as const;
 
 interface Services {
+  readonly requireReadableContact: RequireReadableInvitationContact;
   readonly resend: CounterpartyAccessPortService['resendInvitation'];
 }
 
@@ -64,6 +79,15 @@ const handle = Effect.fn('ResendCounterpartyAccessInvitation.handle')(function* 
     scope: payload.scope,
   });
   const { invitation } = result;
+  // the binding is the stored one, known only now; refusing it here rolls the new proof back with everything else
+  if (result.outcome === 'RESENT') {
+    yield* context.services.requireReadableContact({
+      contactPoint: yield* validateInvitationDelivery(invitation),
+      counterpartyRef: invitation.counterpartyRef,
+      inviter: actor,
+      scope: invitation.scope,
+    });
+  }
   yield* recordAccessRead(context, invitation.counterpartyRef, 'counterparty-access-invitation-resend');
   yield* context.recordAuditEvidence(
     auditEvidence({
@@ -96,8 +120,23 @@ const handle = Effect.fn('ResendCounterpartyAccessInvitation.handle')(function* 
       subjectResourceType: invitation.invitationRef.resourceType,
     });
     yield* context.addOutboxMessage(event, createInvitationResentOutboxMessage(eventPayload));
+    // Commits with the invitation and the sealed proof; a rollback leaves no work that could release it (#1661).
+    if (result.deliveryRequest !== undefined) {
+      yield* context.addOutboxMessage(
+        event,
+        createDeliveryRequestedOutboxMessage(
+          invitationDeliveryRequestedPayload({
+            deliveryRequest: result.deliveryRequest,
+            invitation,
+            issueActionInvocationId: context.actionInvocationId,
+            legalEntityId,
+          }),
+        ),
+        INVITATION_DELIVERY_COMPLETION,
+      );
+    }
   }
-  return result;
+  return { invitation, outcome: result.outcome };
 });
 
 export const resendCounterpartyAccessInvitationAction = defineAction(
@@ -148,11 +187,30 @@ export const resendCounterpartyAccessInvitationAction = defineAction(
     schemaVersion: '1',
   },
   handle,
-  (transaction, scope) =>
-    counterpartyAccessServicesForTransaction(transaction, scope).pipe(
-      Effect.map((port) => ({ resend: port.resendInvitation })),
-    ),
+  Effect.fn('ResendCounterpartyAccessInvitationAction.resendCounterpartyAccessInvitationAction')(
+    function* resendInvitationServices(transaction, scope) {
+      const crypto = yield* SecureRandom.SecureRandom;
+      const port = yield* counterpartyAccessServicesForTransaction(transaction, scope);
+      return {
+        requireReadableContact: invitationContactAccessForScope(
+          scope,
+          crypto,
+          RESEND_INVITATION_CONTACT_REQUIREMENTS,
+          inviterManagesCounterpartyOver(port.check),
+        ),
+        resend: port.resendInvitation,
+      };
+    },
+  ),
   undefined,
   // The resend ended the invitee access its earlier proof admitted; the engine follows once it committed.
   reconcileAccessPortalAfterAttempt(),
 );
+
+// <generated-outbox-message-exports>
+export { createResendCounterpartyAccessInvitationCommerceCustomerContextCounterpartyInvitationDeliveryRequestedV1OutboxMessage } from './resend-counterparty-access-invitation-commerce-customer-context-counterparty-invitation-delivery-requested-v1.outbox-message.ts';
+export { ResendCounterpartyAccessInvitationCommerceCustomerContextCounterpartyInvitationDeliveryRequestedV1OutboxPayloadSchema } from './resend-counterparty-access-invitation-commerce-customer-context-counterparty-invitation-delivery-requested-v1.outbox-message.ts';
+export { ResendCounterpartyAccessInvitationCommerceCustomerContextCounterpartyInvitationDeliveryRequestedV1OutboxProducerModuleKey } from './resend-counterparty-access-invitation-commerce-customer-context-counterparty-invitation-delivery-requested-v1.outbox-message.ts';
+export { ResendCounterpartyAccessInvitationCommerceCustomerContextCounterpartyInvitationDeliveryRequestedV1OutboxTopic } from './resend-counterparty-access-invitation-commerce-customer-context-counterparty-invitation-delivery-requested-v1.outbox-message.ts';
+export type { ResendCounterpartyAccessInvitationCommerceCustomerContextCounterpartyInvitationDeliveryRequestedV1OutboxPayload } from './resend-counterparty-access-invitation-commerce-customer-context-counterparty-invitation-delivery-requested-v1.outbox-message.ts';
+// </generated-outbox-message-exports>

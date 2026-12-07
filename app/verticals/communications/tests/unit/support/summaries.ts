@@ -1,4 +1,4 @@
-import { Option, Redacted } from 'effect';
+import { Option } from 'effect';
 
 import { CommunicationOutcome, RecipientDecision } from '../../../src/domain/catalog/decision.ts';
 import type { CommunicationDecision, MessageIntentCandidate } from '../../../src/domain/catalog/decision.ts';
@@ -63,26 +63,23 @@ export const assessmentSummary = (assessment: RecipientAssessmentCase) =>
     }),
   });
 
-/**
- * The usable endpoint values of the allowed assessments, revealed only here in tests to prove which endpoint was kept.
- * Production code never unwraps it outside the handoff adapter.
- */
-export const revealedAddresses = (evaluated: readonly EvaluatedRecipient[]) =>
+/** The contacts of the allowed assessments, to prove which endpoint was bound; a gate holds no address. */
+export const boundContacts = (evaluated: readonly EvaluatedRecipient[]) =>
   evaluated.flatMap(({ assessment }) =>
     RecipientAssessment.$match(assessment, {
-      RecipientAllowed: ({ endpoint }) => [Redacted.value(endpoint.value)],
+      RecipientAllowed: ({ endpoint }) => [endpoint.contactRef.resourceId],
       RecipientNotAllowed: () => [],
       RecipientUnresolved: () => [],
       SourceUnavailable: () => [],
     }),
   );
 
-/** Plain, tag-free view of one handoff verdict. A proceeding verdict reveals which endpoint it would hand off to. */
+/** Plain, tag-free view of one handoff verdict. A proceeding verdict names the contact it would hand off to. */
 export const verdictSummary = (verdict: HandoffVerdictCase) =>
   HandoffVerdict.$match(verdict, {
     AlreadyHandedOff: ({ reconciliationRequired }) => ({ kind: 'AlreadyHandedOff' as const, reconciliationRequired }),
     GroupStopped: ({ evidence }) => ({ kind: 'GroupStopped' as const, reason: evidence.reason }),
-    Proceed: ({ endpoint }) => ({ address: Redacted.value(endpoint.value), kind: 'Proceed' as const }),
+    Proceed: ({ endpoint }) => ({ contact: endpoint.contactRef.resourceId, kind: 'Proceed' as const }),
     RuleChanged: () => ({ kind: 'RuleChanged' as const }),
     Stopped: ({ assessment }) => ({ assessment: assessmentSummary(assessment), kind: 'Stopped' as const }),
   });

@@ -38,7 +38,13 @@ const CORE_WORKER_DEFINITIONS = [
   'src/workers/receive-privacy-measure.worker.ts',
   'src/workers/reconcile-provider-evidence.worker.ts',
   'src/workers/report-privacy-owner-outcome.worker.ts',
+  // the handoff relay (#1618): it asks for an intent's first evaluation and recovers nothing
+  'src/workers/request-message-handoff.worker.ts',
 ];
+const DEFERRING_WORKERS = new Set([
+  'src/workers/prepare-message-handoff.worker.ts',
+  'src/workers/reconcile-provider-evidence.worker.ts',
+]);
 /** The Codesmith Outbox Worker generator's template: the authority for "generated defaults". */
 const GENERATOR_TEMPLATE = path.join(root, '..', '..', 'scripts', 'scaffolding', 'outbox-worker', 'scaffold.mts');
 
@@ -139,7 +145,10 @@ describe('no invented recovery numbers (#1403)', () => {
         /leaseDurationMs:\s*(?:PREPARE_MESSAGE_HANDOFF_LEASE_MS|OUTBOX_WORKER_GENERATED_DEFAULTS\.leaseDurationMs),/u,
       );
       expect(code, worker).toMatch(/retryPolicy:\s*OUTBOX_WORKER_GENERATED_DEFAULTS\.retryPolicy,/u);
-      expect(code, worker).not.toMatch(/\bmaxDeferralMs\b/u);
+      // only the two workers that run the handoff step wait, and only until the call window of that very lease passed (#1656)
+      expect(code.match(/\bmaxDeferralMs\b[^,]*/gu) ?? [], worker).toEqual(
+        DEFERRING_WORKERS.has(worker) ? ['maxDeferralMs: PREPARE_MESSAGE_HANDOFF_LEASE_MS'] : [],
+      );
     }
     // the handoff lease the step bounds its provider call by is that same number, never a second one
     expect(codeOf(path.join(root, 'src/handoff/handoff-lease.ts'))).toMatch(
@@ -155,7 +164,7 @@ describe('no invented recovery numbers (#1403)', () => {
     expect(readers).toEqual(CORE_WORKER_DEFINITIONS);
   });
 
-  it('introduces no queue, worker or schedule of its own for recovery: the existing pre-handoff step and the Privacy handoff record step', () => {
+  it('introduces no queue, worker or schedule of its own for recovery: only the reviewed workers define one', () => {
     const workers = scanned.filter((file) => /defineOutboxWorker\(/u.test(codeOf(file))).map(relativeOf);
     expect(workers).toEqual(CORE_WORKER_DEFINITIONS);
   });

@@ -1,6 +1,11 @@
 import { DateTime, Effect } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
+import type { MessageHandoff } from '../../src/domain/handoff/message-handoff.ts';
+import type {
+  reconcileAndEvaluate,
+  reconcileProviderEvidence,
+} from '../../src/recovery/reconcile-provider-evidence.ts';
 import { fixtureType } from '../unit/support/catalog-fixtures.ts';
 import { privacyAllowed, privacyNotAllowed } from '../unit/support/privacy-fixtures.ts';
 import { decideOne, historyOf, ingest, intentHistoryOf, targetOf } from '../support/history-world.ts';
@@ -289,5 +294,70 @@ describe('Reconciliation of an uncertain provider effect (#1403)', () => {
         });
         expect(secondHandoff.calls).toHaveLength(2);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+});
+
+/** Whether a program can reach the Messaging Adapter at all: it cannot submit anything it does not require. */
+type CanSubmit<Program extends (...args: never[]) => object> = [
+  Extract<Effect.Services<ReturnType<Program>>, MessageHandoff>,
+] extends [never]
+  ? false
+  : true;
+
+/**
+ * [#1657, #1659] Obtaining and recording evidence is never a submission, and nothing a provider failed to say is proof. The
+ * answers are the labelled double's; they stand for the ambiguous results of a provider (a 409, a 5xx, a lost or unreadable
+ * answer, a timeout) and for an exhausted rate limit or quota. No lookup of any provider exists.
+ */
+describe('Nothing but qualified evidence ends the doubt (#1657, #1659)', () => {
+  it('reconciliation cannot submit: its type requires no Messaging Adapter, unlike the evaluation that follows it', () => {
+    const lookup: CanSubmit<typeof reconcileProviderEvidence> = false;
+    // the control: the same check sees the adapter where the evaluation of the intent does require it
+    const evaluation: CanSubmit<typeof reconcileAndEvaluate> = true;
+    expect([lookup, evaluation]).toEqual([false, true]);
+  });
+
+  const ambiguous = [
+    [
+      'a 409 of an idempotency conflict or a request in progress',
+      { kind: 'UNAVAILABLE', providerStatus: 409, reason: 'provider_unavailable' },
+    ],
+    [
+      'a provider error after a possible effect',
+      { kind: 'UNAVAILABLE', providerStatus: 500, reason: 'provider_unavailable' },
+    ],
+    ['a missing or unreadable receipt', { kind: 'INDETERMINATE', reason: 'response_invalid' }],
+    ['a lost answer', { kind: 'INDETERMINATE', reason: 'transport' }],
+    ['a timeout', { kind: 'INDETERMINATE', reason: 'timeout' }],
+  ] as const;
+
+  for (const [name, answer] of ambiguous) {
+    it.live(`${name} authorizes no further submission, with an approved recovery rule and after the call window`, () =>
+      Effect.gen(function* noSecondSend() {
+        const { handoff, intentId, requestId, world } = yield* unknownEffect([recoverableType()], () =>
+          Effect.succeed(answer),
+        );
+        // the window has passed and no evidence exists: nothing is closed, nothing is derived, nothing is sent
+        expect(yield* reconcileOnly(world, intentId, [])).toMatchObject({ closedAttempts: 0, resolvedConflicts: 0 });
+        for (let delivery = 0; delivery < 2; delivery += 1) {
+          expect(kindOf((yield* reconcileThenStep(world, handoff, intentId, [])).processing)).toBe(
+            'SKIPPED:RECONCILIATION_REQUIRED',
+          );
+        }
+        expect(handoff.calls).toHaveLength(1);
+        expect((yield* intentHistoryOf(world, requestId)).history.summary.status).toBe('INDETERMINATE');
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    );
+  }
+
+  it.live('a 429 of a rate limit or an exhausted quota sends nothing more without an approved recovery rule', () =>
+    Effect.gen(function* throttled() {
+      const { handoff, intentId, world } = yield* unknownEffect([fixtureType()], answers.rateLimited);
+      for (let delivery = 0; delivery < 2; delivery += 1) {
+        yield* reconcileThenStep(world, handoff, intentId, []);
+      }
+      expect(handoff.calls).toHaveLength(1);
+      expect(yield* recoveriesOf(world, intentId)).toMatchObject([{ code: 'NO_RECOVERY_RULE', outcome: 'HALTED' }]);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 });

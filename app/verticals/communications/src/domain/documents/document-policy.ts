@@ -1,6 +1,7 @@
 import { OntosModuleIdSchema } from '@app/core-runtime/modules/manifest';
 import { Schema } from 'effect';
 
+import { TemplatePlaceholderNameSchema } from '../../../shared/template-revision.ts';
 import { ApprovedRuleKeySchema } from '../catalog/vocabulary.ts';
 
 /**
@@ -13,6 +14,9 @@ import { ApprovedRuleKeySchema } from '../catalog/vocabulary.ts';
  * - ATTACHMENT is an IRREVERSIBLE disclosure (the bytes leave with the message and cannot be recalled by any permission
  *   change). It exists only with an explicit approval of that exact type, carried as the key of the approved rule; the
  *   absence of the approval is the only default.
+ * A link travels only in the body slot the policy names (`linkSlot`): an owner-rendered placeholder the document owner
+ * fills for each attempt. A type that names none carries no link (`DOCUMENT_FORM_UNSUPPORTED`).
+ *
  * The classification is the document owner's own approved key, never a vocabulary invented here, and the recipient scope has
  * one value: the document goes only to the ORIGINAL recipient of the message (ACC-04); a further disclosure is a new request.
  */
@@ -46,6 +50,8 @@ export const DocumentPolicySchema = Schema.Struct({
   /** The module that owns the document and answers for its disclosure and its open: the real source or document owner. */
   documentOwner: OntosModuleIdSchema,
   link: Schema.Literals(['ALLOWED', 'NOT_ALLOWED']),
+  /** The owner-rendered placeholder of the type's template contract the link fills. */
+  linkSlot: Schema.optionalKey(TemplatePlaceholderNameSchema),
   recipientScope: PolicyRecipientScopeSchema,
 }).check(
   Schema.makeFilter((policy) =>

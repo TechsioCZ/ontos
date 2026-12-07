@@ -1,22 +1,27 @@
-import { Context, Effect, Layer } from 'effect';
+import { CommunicationRecipientPrivacySchema } from '@app/communications-contracts/communication-request';
+import type { CommunicationRequest } from '@app/communications-contracts/communication-request';
+import { Context, Effect, Layer, Schema } from 'effect';
 
 import type { CommunicationDecisionRequest } from '../catalog/decision-request.ts';
 import type { TransactionalMessageType } from '../catalog/message-type.ts';
 import type { AudienceSlotKey } from '../catalog/vocabulary.ts';
+import { PrivacyBindingRefSchema } from '../privacy/processing-scope.ts';
 import type { ProcessingScope } from '../privacy/processing-scope.ts';
 import type { OriginalRecipientBinding } from '../recipient/original-binding.ts';
 import { ProcessingScopeUndeclared } from './scope-declaration-errors.ts';
 
 /**
- * Where the exact Privacy Processing Scope of ONE message to ONE original recipient comes from. A source producer
- * declares it (Controller, purpose version, Processing Activity, subject locator); Communications never derives a
- * Controller, a purpose or a legal basis and never widens a scope. The scope is declared once at the decision, stored
- * with the intent and asked again, unchanged, before the last stoppable handoff.
+ * What ONE message to ONE original recipient declares to Privacy (#1396, #1752). The source producer names the versioned
+ * Privacy intended use and the subject locator it was given; Communications adds only facts of its own message (original
+ * recipient, channel, catalog purpose) and never derives a Controller, a purpose or a legal basis. The declaration is made
+ * once at the decision, stored with the intent and asked again, unchanged, before the last stoppable handoff.
  */
 export interface ProcessingScopeDeclarationInput {
   readonly binding: OriginalRecipientBinding;
   readonly request: CommunicationDecisionRequest;
   readonly slotKey: AudienceSlotKey;
+  /** The recipients exactly as the source published them: where its Privacy references are. */
+  readonly sourceRecipients: CommunicationRequest['originalRecipients'];
   readonly type: TransactionalMessageType;
 }
 
@@ -31,13 +36,45 @@ export class ProcessingScopeDeclaration extends Context.Service<
   ProcessingScopeDeclarationService
 >()('@app/communications/domain/intake/scope-declaration/ProcessingScopeDeclaration') {}
 
+/** Every Communications message type is an e-mail, and a message never changes the channel it was decided for. */
+const MESSAGE_CHANNEL = 'email';
+
+const samePrivacy = Schema.toEquivalence(CommunicationRecipientPrivacySchema);
+
+const sameRecipient = (
+  published: CommunicationRequest['originalRecipients'][number],
+  binding: OriginalRecipientBinding,
+) =>
+  published.role === binding.role &&
+  published.recipientRef.moduleId === binding.recipientRef.moduleId &&
+  published.recipientRef.resourceType === binding.recipientRef.resourceType &&
+  published.recipientRef.resourceId === binding.recipientRef.resourceId;
+
 /**
- * The only production composition today. The scope is SOURCE-SUPPLIED (#1396 J: every involved source producer declares its exact
- * Privacy Subject, Controller, Purpose, Activity and material scope; Communications declares none and a type catalog entry never
- * could, as it would have to invent the Privacy owner's values). No approved Communication Request field carries it yet, and the
- * Privacy owner has not confirmed the purpose and operation names, so a recipient has no scope, Privacy is never asked about a
- * guess, and the message is stopped as an unresolved Privacy context (R-D9: any PROPOSED name stays marked).
+ * The production declaration: exactly what the source published about this recipient. Nothing is declared, and so Privacy
+ * is never asked about a guess and the message stops as an unresolved Privacy context, when the source published no
+ * Privacy references, published different ones for the same recipient and role, or when the approved type does not name
+ * exactly one Privacy purpose.
  */
-export const undeclaredProcessingScopeLayer = Layer.succeed(ProcessingScopeDeclaration, {
-  declare: () => Effect.fail(new ProcessingScopeUndeclared({ reason: 'NO_DECLARATION' })),
+export const sourceDeclaredProcessingScopeLayer = Layer.succeed(ProcessingScopeDeclaration, {
+  declare: ({ binding, sourceRecipients, type }) => {
+    const published = sourceRecipients.filter((recipient) => sameRecipient(recipient, binding));
+    const privacy = published[0]?.privacy;
+    const [catalogPurposeRef, ...otherPurposes] = type.privacyPurposeRefs;
+    if (
+      privacy === undefined ||
+      catalogPurposeRef === undefined ||
+      otherPurposes.length > 0 ||
+      !published.every((other) => other.privacy !== undefined && samePrivacy(other.privacy, privacy))
+    ) {
+      return Effect.fail(new ProcessingScopeUndeclared({ reason: 'NO_DECLARATION' }));
+    }
+    return Effect.succeed({
+      catalogPurposeRef,
+      channel: MESSAGE_CHANNEL,
+      intendedUse: privacy.intendedUse,
+      recipient: binding.recipientRef,
+      subject: { bindingRef: PrivacyBindingRefSchema.make(privacy.subject.bindingRef), kind: privacy.subject.kind },
+    });
+  },
 });

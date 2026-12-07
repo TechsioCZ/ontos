@@ -19,6 +19,7 @@ import { assignDsrResolverAction } from './src/actions/assign-dsr-resolver.actio
 import { assignLegalBasisAction } from './src/actions/assign-legal-basis.action.ts';
 import { assignPrivacyResponsibilityAction } from './src/actions/assign-privacy-responsibility.action.ts';
 import { bindPreVerificationSubjectAction } from './src/actions/bind-pre-verification-subject.action.ts';
+import { BindPreVerificationSubjectActionApi } from './shared/apis/bind-pre-verification-subject-action.ts';
 import { consentSelfServiceAction } from './src/actions/consent-self-service.action.ts';
 import { createDsrCaseAction } from './src/actions/create-dsr-case.action.ts';
 import { createNoticeVersionAction } from './src/actions/create-notice-version.action.ts';
@@ -173,6 +174,7 @@ export const privacyRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       // <generated-module-manifest-apis>
       'admit-source-processing-subject-action': AdmitSourceProcessingSubjectActionApi,
       'applicability-decisions': ApplicabilityDecisionsApi,
+      'bind-pre-verification-subject-action': BindPreVerificationSubjectActionApi,
       'current-consent': CurrentConsentApi,
       'dsr-cases': DsrCasesApi,
       'legal-basis-assignments': LegalBasisAssignmentsApi,
@@ -201,6 +203,11 @@ export const privacyRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         apiKey: 'admit-source-processing-subject-action',
         operationKey: 'admitSourceProcessingSubjectAction.execute',
         registration: admitSourceProcessingSubjectAction,
+      },
+      {
+        apiKey: 'bind-pre-verification-subject-action',
+        operationKey: 'bindPreVerificationSubjectAction.execute',
+        registration: bindPreVerificationSubjectAction,
       },
       {
         apiKey: 'measure-execution-eligibility',

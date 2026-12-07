@@ -63,6 +63,14 @@ export const step22Double = {
   /** A bounce or a drop after the provider accepted the submission. */
   bounced: (target: ObservationTarget, details: ObservationDetails, failureClass: FailureClass = 'BOUNCED_PERMANENT') =>
     withEvidence(target, details, { basis: 'PROVIDER_EVENT', failureClass, kind: 'DELIVERY_FAILED' }),
+  /** A drop after the send by the provider's own suppression list, as the provider names it (HR-35, #1672). */
+  droppedBySuppressionList: (target: ObservationTarget, details: ObservationDetails) =>
+    withEvidence(target, details, {
+      basis: 'PROVIDER_EVENT',
+      dropCause: 'PROVIDER_SUPPRESSION_LIST',
+      failureClass: 'DROPPED_BY_PROVIDER',
+      kind: 'DELIVERY_FAILED',
+    }),
   /** CONDITIONAL on a real step 22 delivery proof capability: delivery of THIS message, evidenced by a provider event. */
   delivered: (target: ObservationTarget, details: ObservationDetails) =>
     withEvidence(target, details, { basis: 'PROVIDER_EVENT', kind: 'DELIVERY_PROVEN' }),

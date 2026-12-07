@@ -2,11 +2,13 @@ import { OntosModuleIdSchema } from '@app/core-runtime/modules/manifest';
 import { Array as EffectArray, Data, DateTime, Effect, Option, Order, Schema } from 'effect';
 
 import {
+  EFFECT_UNKNOWN_REASON_CODE,
   EndpointMaskSchema,
   HistoryChannelSchema,
   MessageHistoryItemSchema,
   MessageHistoryRequestItemSchema,
   MessageHistoryTimelineEntrySchema,
+  RECONCILIATION_CAPABILITY,
   TEMPLATE_PREVIEW_MARKER,
 } from '../../shared/message-history-read.ts';
 import type {
@@ -16,8 +18,12 @@ import type {
 } from '../../shared/message-history-read.ts';
 import type { TemplateScope, TemplateUseAudit } from '../../shared/template-revision.ts';
 import { MessageIntentIdSchema } from '../../shared/communication-intake.ts';
+import { diagnosisOf } from '../domain/history/diagnosis.ts';
+import type { Diagnosis } from '../domain/history/diagnosis.ts';
 import { messageHeadlineOf } from '../domain/history/source-outcome.ts';
-import type { HistoryEntry } from '../domain/history/timeline.ts';
+import { latestConclusiveDelivery } from '../domain/history/timeline.ts';
+import type { HistoryEntry, IntentTimelineFacts } from '../domain/history/timeline.ts';
+import { isEffectUnresolved } from '../domain/history/unknown-effect.ts';
 import type { IntentHistoryRecord, RequestHistoryRecord } from '../services/message-history.service.ts';
 
 /**
@@ -38,16 +44,24 @@ const isClosedCode = (code: string) => CLOSED_CODE.test(code);
 
 const uniqueInOrder = (codes: readonly string[]) => EffectArray.dedupe(codes.filter(isClosedCode));
 
-/** The closed reasons in the order they were recorded; the concrete reason recovery left (#1403) is the last one. */
-const reasonCodesOf = (intent: IntentHistoryRecord): readonly string[] => {
+/**
+ * The closed reasons in the order they were recorded, then why the latest answer or bounce left the message unfinished (#1672)
+ * and the derived one of an unresolved effect (#1660); the concrete reason recovery left (#1403) is the last one.
+ */
+const reasonCodesOf = (intent: IntentHistoryRecord, { reasonCode }: Diagnosis): readonly string[] => {
   const decided = intent.decisionReason === undefined ? [] : [intent.decisionReason];
   const stopped = intent.history.entries.flatMap((entry) =>
     entry.kind === 'INTENT_SUPPRESSED' || entry.kind === 'INTENT_NOT_SENT' || entry.kind === 'HANDOFF_STOPPED'
       ? entry.reasonCodes
       : [],
   );
+  const unresolved = isEffectUnresolved(intent.facts) ? [EFFECT_UNKNOWN_REASON_CODE] : [];
   const recovery = intent.history.summary.recovery === undefined ? [] : [intent.history.summary.recovery.code];
-  return uniqueInOrder([...decided, ...stopped, ...recovery]);
+  // a drop names its cause after its class when the provider said it (HR-35): a suppression list is not any other drop
+  const dropCause =
+    reasonCode === 'DROPPED_BY_PROVIDER' ? latestConclusiveDelivery(intent.facts)?.dropCause : undefined;
+  const diagnosed = [reasonCode, dropCause].filter((code) => code !== undefined);
+  return uniqueInOrder([...decided, ...stopped, ...diagnosed, ...unresolved, ...recovery]);
 };
 
 const byRecordedAt = Order.mapInput(Order.Number, (entry: HistoryEntry) => entry.recordedAt.epochMilliseconds);
@@ -64,6 +78,8 @@ const lastEventAtOf = (intent: IntentHistoryRecord): DateTime.Utc =>
 export interface ProjectionOptions {
   /** Whether the caller may read the personal-data field group of the mask. */
   readonly includeEndpointMask: boolean;
+  /** Whether the caller may read the field group of the provider correlation (#1672); detail only. */
+  readonly includeProviderCorrelation?: boolean | undefined;
   /** The audit of the template the message used, only when the caller may read its own field group (#1398 AC-02). */
   readonly templateUse?: TemplateUseAudit | undefined;
 }
@@ -95,9 +111,27 @@ interface HeadlineDraft {
   readonly contradictory: boolean;
   readonly deliveryProven: boolean;
   readonly needsReconciliation: boolean;
+  permittedNextStep?: string;
   readonly providerAccepted: boolean;
   readonly reasonCodes: readonly string[];
+  responsibleCapability?: string;
   readonly status: string;
+}
+interface CorrelationDraft {
+  accountRef?: string;
+  readonly attemptNumber: number;
+  environment?: string;
+  lastObservation?: {
+    dropCause?: string;
+    failureClass?: string;
+    readonly kind: string;
+    readonly observedAt: DateTime.Utc;
+    readonly recordedAt: DateTime.Utc;
+  };
+  providerKey?: string;
+  providerRef?: string;
+  responsibleCapability?: string;
+  unresolvedReason?: string;
 }
 interface SourceDraft {
   readonly moduleId: string;
@@ -127,6 +161,7 @@ interface ItemDraft {
   readonly intentId: string;
   readonly lastEventAt: DateTime.Utc;
   readonly links: readonly MessageHistoryLink[];
+  providerCorrelation?: readonly CorrelationDraft[];
   readonly recipient: RecipientDraft;
   readonly requestId: string;
   readonly slotKey: string;
@@ -206,6 +241,52 @@ const templateOf = ({ language, template }: IntentHistoryRecord) =>
   language === undefined || template === undefined
     ? Option.none<TemplateDraft>()
     : Option.some(pinOf(language, template));
+
+/** The latest observation of one attempt by this owner's own recorded order, never the provider's clock. */
+const lastObservationOf = (observations: IntentTimelineFacts['observations']) =>
+  EffectArray.last(
+    EffectArray.sort(
+      observations,
+      Order.mapInput(Order.Number, ({ recordedSeq }: IntentTimelineFacts['observations'][number]) => recordedSeq),
+    ),
+  );
+
+/** The provider correlation of every attempt, field by field, with what is still unresolved about that attempt. */
+const providerCorrelationOf = ({ facts, providerAttempts }: IntentHistoryRecord): readonly CorrelationDraft[] =>
+  facts.attempts.map((attempt) => {
+    const ofAttempt = ({ attemptId }: { readonly attemptId: string }) => attemptId === attempt.attemptId;
+    const observations = facts.observations.filter(ofAttempt);
+    const provider = providerAttempts.find(ofAttempt);
+    const correlation: CorrelationDraft = { attemptNumber: attempt.attemptNumber };
+    if (provider?.accountRef !== undefined) {
+      correlation.accountRef = provider.accountRef;
+    }
+    if (provider?.environment !== undefined) {
+      correlation.environment = provider.environment;
+    }
+    if (provider?.providerKey !== undefined) {
+      correlation.providerKey = provider.providerKey;
+    }
+    if (provider?.providerRef !== undefined) {
+      correlation.providerRef = provider.providerRef;
+    }
+    const last = lastObservationOf(observations);
+    if (Option.isSome(last)) {
+      const { dropCause, failureClass, kind, observedAt, recordedAt } = last.value;
+      correlation.lastObservation = { kind, observedAt, recordedAt };
+      if (failureClass !== undefined) {
+        correlation.lastObservation.failureClass = failureClass;
+      }
+      if (dropCause !== undefined) {
+        correlation.lastObservation.dropCause = dropCause;
+      }
+    }
+    if (isEffectUnresolved({ attempts: [attempt], conflicts: facts.conflicts.filter(ofAttempt), observations })) {
+      correlation.responsibleCapability = RECONCILIATION_CAPABILITY;
+      correlation.unresolvedReason = EFFECT_UNKNOWN_REASON_CODE;
+    }
+    return correlation;
+  });
 
 const decodeItem = Schema.decodeUnknownEffect(Schema.toType(MessageHistoryItemSchema));
 const decodeRequestItem = Schema.decodeUnknownEffect(Schema.toType(MessageHistoryRequestItemSchema));
@@ -301,6 +382,7 @@ export const projectMessageHistoryItem = Effect.fn('Communications.projectMessag
   options: ProjectionOptions,
 ) {
   const { summary } = intent.history;
+  const diagnosis = diagnosisOf(intent.facts, summary, intent.decisionReason);
   const item: ItemDraft = {
     decidedAt: intent.decidedAt,
     documents: intent.documents,
@@ -311,7 +393,7 @@ export const projectMessageHistoryItem = Effect.fn('Communications.projectMessag
       deliveryProven: summary.deliveryProven,
       needsReconciliation: summary.needsReconciliation,
       providerAccepted: summary.providerAccepted,
-      reasonCodes: reasonCodesOf(intent),
+      reasonCodes: reasonCodesOf(intent, diagnosis),
       status: summary.status,
     },
     intentId: intent.intentId,
@@ -329,6 +411,13 @@ export const projectMessageHistoryItem = Effect.fn('Communications.projectMessag
   }
   if (options.templateUse !== undefined) {
     item.templateUse = templateUseOf(options.templateUse);
+  }
+  if (options.includeProviderCorrelation === true) {
+    item.providerCorrelation = providerCorrelationOf(intent);
+  }
+  if (diagnosis.action !== undefined) {
+    item.headline.responsibleCapability = diagnosis.action.capability;
+    item.headline.permittedNextStep = diagnosis.action.nextStep;
   }
   return yield* decodeItem(item);
 });

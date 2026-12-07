@@ -4,6 +4,7 @@ import { Console, Effect, Layer, Option, Schema } from 'effect';
 import { Command, Flag } from 'effect/cli';
 
 import { PrepareTemplateRevisionPayloadSchema, TemplateScopeSchema } from '../shared/template-revision.ts';
+import { invitationCopyReview } from '../src/domain/catalog/invitation-copy-draft.ts';
 import { portalAuthCopyPreparePayloads, portalAuthCopyReview } from '../src/domain/catalog/portal-auth-copy-draft.ts';
 
 /**
@@ -52,6 +53,8 @@ const review = Effect.fn('PortalAuthCopyReview.run')(function* run(
     );
   }
   yield* Console.log(yield* portalAuthCopyReview());
+  // the invitation seed copy (#1405) with its preview of invented values; its prepare payloads are the operator's own
+  yield* Console.log(`\n${invitationCopyReview()}`);
   if (Option.isSome(scope) && Option.isSome(reason)) {
     yield* Console.log(`\n# prepare-template-revision payloads\n\n${yield* payloadsOf(scope.value, reason.value)}`);
   }

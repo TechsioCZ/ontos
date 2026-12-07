@@ -20,6 +20,8 @@ import {
 } from './auth/gateway-assertion-redemption.ts';
 // <generated-governed-http-handler-imports>
 import { aresLookupReadApiLive } from './ares-lookup-read-server.ts';
+import { contactPointCounterpartyLinkReadApiLive } from './contact-point-counterparty-link-read-server.ts';
+import { contactPointOriginalEmailReadApiLive } from './contact-point-original-email-read-server.ts';
 import { counterpartiesReadApiLive } from './counterparties-search-server.ts';
 import { counterpartyMigrationCorrelationReadApiLive } from './counterparty-migration-correlation-read-server.ts';
 import { counterpartyOrganizationIcoFactsReadApiLive } from './counterparty-organization-ico-facts-read-server.ts';
@@ -155,6 +157,8 @@ export const makePartyRegistryApiRuntime: (...args: PartyRegistryApiRuntimeArgum
     engagementProfileApiHandlersLive.pipe(Layer.provide(governedActionRuntimeLive)),
     // <generated-governed-http-handler-layers>
     aresLookupReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive), Layer.provide(aresSubjectService)),
+    contactPointCounterpartyLinkReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    contactPointOriginalEmailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     counterpartiesReadApiLive.pipe(
       GovernedReadLayer.provide(governedReadRuntimeLive),
       Layer.provide(searchProjectionGateway),

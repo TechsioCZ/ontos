@@ -86,6 +86,8 @@ export const issueAcceptanceGatewayAssertion = Effect.fnUntraced(function* issue
   audience: string,
   principal: AcceptanceGatewayPrincipal,
   actor?: AcceptanceGatewayActor,
+  /** The release and receiving build, when the receiver is not this module's own enrollment composition. */
+  release?: { readonly compositionRevision: string; readonly targetBuildMarker: string },
 ) {
   const epochRows = yield* executor.execute<EpochRow>(
     sql`select floor(extract(epoch from statement_timestamp()))::bigint::text as epoch`,
@@ -96,22 +98,25 @@ export const issueAcceptanceGatewayAssertion = Effect.fnUntraced(function* issue
     return yield* Effect.die('The acceptance gateway could not read the deployment clock');
   }
   const issuedAt = Math.trunc(Number(epochRow.epoch));
-  const snapshot = yield* enrollmentApplicationCompositionSnapshot;
+  const { compositionRevision, targetBuildMarker } = release ?? {
+    compositionRevision: (yield* enrollmentApplicationCompositionSnapshot).composition.revision,
+    targetBuildMarker: ultramodernApiMarker.buildMarker,
+  };
   return yield* Effect.promise(
     async () =>
       await new SignJWT(
         actor === undefined
           ? {
-              compositionRevision: snapshot.composition.revision,
+              compositionRevision,
               principal,
-              targetBuildMarker: ultramodernApiMarker.buildMarker,
+              targetBuildMarker,
               ver: EXTERNAL_GATEWAY_ASSERTION_VERSION,
             }
           : {
               act: actor,
-              compositionRevision: snapshot.composition.revision,
+              compositionRevision,
               principal,
-              targetBuildMarker: ultramodernApiMarker.buildMarker,
+              targetBuildMarker,
               ver: DELEGATED_GATEWAY_ASSERTION_VERSION,
             },
       )

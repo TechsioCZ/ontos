@@ -17,3 +17,4 @@ export { CommercePortalAuthRecoveryService, makeCommercePortalAuthRecoveryServic
 export { CommercePortalAuthRecoveryStoreService } from './store-service.ts';
 export type { CommercePortalAuthRecoveryLedgerBinding, CommercePortalAuthRecoveryStore } from './store-service.ts';
 export { CommercePortalAuthRecoveryUnavailable } from './unavailable.ts';
+export { makeCommercePortalAuthVerificationResend } from './verification-resend.ts';

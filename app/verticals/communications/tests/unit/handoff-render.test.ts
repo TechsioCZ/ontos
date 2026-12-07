@@ -64,6 +64,23 @@ describe('The pinned revision is rendered against its type contract at the last 
     ).toEqual({ code: 'required_owner_slot_missing', placeholders: ['reset_link'] });
   });
 
+  it('stops a revision that neither declares nor uses the secret slot its type requires (#1633)', () => {
+    expect(
+      failureOf(
+        renderPinnedRevision({
+          contract: resetContract(),
+          language: 'cs',
+          revision: {
+            body: '[FICTIONAL TEST COPY] no link at all',
+            optionalPlaceholders: [],
+            requiredPlaceholders: [],
+            subject: '[FICTIONAL TEST COPY] subject',
+          },
+        }),
+      ),
+    ).toEqual({ code: 'required_owner_slot_missing', placeholders: ['reset_link'] });
+  });
+
   it('stops a revision with a secret slot in the subject, which no owner step completes', () => {
     expect(
       failureOf(

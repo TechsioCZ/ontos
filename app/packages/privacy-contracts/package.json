@@ -8,6 +8,7 @@
     "./domain/anti-resurrection": "./src/domain/anti-resurrection.ts",
     "./domain/party-reference": "./src/domain/party-reference.ts",
     "./domain/pre-verification-binding-ref": "./src/domain/pre-verification-binding-ref.ts",
+    "./domain/privacy-intended-use-ref": "./src/domain/privacy-intended-use-ref.ts",
     "./domain/privacy-eligibility-evidence": "./src/domain/privacy-eligibility-evidence.ts",
     "./domain/privacy-measure-handoff": "./src/domain/privacy-measure-handoff.ts",
     "./domain/privacy-owner-scope": "./src/domain/privacy-owner-scope.ts",

@@ -3,7 +3,13 @@
 // @ontos-module-id communications.core
 import { ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY, defineOntosModuleManifest } from '@app/core-runtime';
 import type { OntosModuleManifestInput } from '@app/core-runtime';
-import { OWNER_ASK_CONSUMERS, OWNER_ASKS } from './src/handoff/requirement-keys.ts';
+import { coreOperations } from '@app/core-runtime/sdk/core';
+import { OWNER_ASKS } from './src/handoff/requirement-keys.ts';
+import {
+  communicationsHandoffWorkload,
+  communicationsMessagingAdapterWorkload,
+  communicationsRegisteredWorkloadCalls,
+} from './src/registered-workload-calls.ts';
 // <generated-module-manifest-imports>
 import { activateTemplateRevisionAction } from './src/actions/activate-template-revision.action.ts';
 import { BuiltInTemplateDefaultsApi } from './shared/apis/built-in-template-defaults.ts';
@@ -25,26 +31,23 @@ import { privacyOwnerCoverageRead } from './src/api/privacy-owner-coverage.read.
 import { PrivacyOwnerExecutionOutcomeApi } from '@app/communications-contracts/privacy-owner-execution-outcome';
 import { privacyOwnerExecutionOutcomeRead } from './src/api/privacy-owner-execution-outcome.read.ts';
 import { recordOwnerExecutionEvidenceAction } from './src/actions/record-owner-execution-evidence.action.ts';
+import { relayMessageHandoffAction } from './src/actions/relay-message-handoff.action.ts';
 import { setLanguagePolicyAction } from './src/actions/set-language-policy.action.ts';
 import { submitCommunicationRequestAction } from './src/actions/submit-communication-request.action.ts';
+import { SubmitCommunicationRequestActionApi } from './shared/apis/submit-communication-request-action.ts';
 import { TemplateRevisionListApi } from './shared/apis/template-revision-list.ts';
 import { templateRevisionListRead } from './src/api/template-revision-list.read.ts';
 // </generated-module-manifest-imports>
 
 /**
  * ONE operation requirement per (consuming entrypoint, owner Read) the intake Action and the two pre-handoff workers ask Now:
- * Core binds a requirement to exactly one consuming entrypoint. The keys, conditions and evidence meanings are the ones the
- * adapters send (`src/handoff/requirement-keys.ts`); the provider operations are the owners' published Reads. The condition and
- * evidence names are PROPOSED (R-D9): no owner has confirmed them.
+ * Core binds a requirement to exactly one consuming entrypoint. Which entrypoint may ask what, and the keys, conditions and
+ * evidence meanings the adapters send, are stated in `src/handoff/requirement-keys.ts` (the protected release is the handoff
+ * worker's alone); the provider operations are the owners' published Reads. The condition and evidence names are PROPOSED
+ * (R-D9): no owner has confirmed them.
  */
 const ownerAskRequirements = Object.values(OWNER_ASKS).flatMap(({ condition, evidence, keys, provider }) =>
-  Object.values(OWNER_ASK_CONSUMERS).map((entrypointKey) => ({
-    condition,
-    entrypointKey,
-    evidence,
-    key: keys[entrypointKey],
-    provider,
-  })),
+  Object.entries(keys).map(([entrypointKey, key]) => ({ condition, entrypointKey, evidence, key, provider })),
 );
 
 export const communicationsManifest: OntosModuleManifestInput = defineOntosModuleManifest({
@@ -61,7 +64,11 @@ export const communicationsManifest: OntosModuleManifestInput = defineOntosModul
     implementedAs: 'ultramodern_microvertical',
     kind: 'business_module',
   },
-  originatorActions: ['privacy.core.dispatch-privacy-measure'],
+  originatorActions: [
+    // The pre-handoff delivery acts for the invocation of the handoff relay that asked for it (#1618).
+    relayMessageHandoffAction.descriptor.actionKey,
+    'privacy.core.dispatch-privacy-measure',
+  ],
   publicSurface: {
     actions: [
       // <generated-module-manifest-actions>
@@ -71,6 +78,7 @@ export const communicationsManifest: OntosModuleManifestInput = defineOntosModul
       invalidateTemplateRevisionAction,
       prepareTemplateRevisionAction,
       recordOwnerExecutionEvidenceAction,
+      relayMessageHandoffAction,
       setLanguagePolicyAction,
       submitCommunicationRequestAction,
       // </generated-module-manifest-actions>
@@ -84,6 +92,7 @@ export const communicationsManifest: OntosModuleManifestInput = defineOntosModul
       'message-history-list': MessageHistoryListApi,
       'privacy-owner-coverage': PrivacyOwnerCoverageApi,
       'privacy-owner-execution-outcome': PrivacyOwnerExecutionOutcomeApi,
+      'submit-communication-request-action': SubmitCommunicationRequestActionApi,
       'template-revision-list': TemplateRevisionListApi,
       // </generated-module-manifest-apis>
     },
@@ -124,6 +133,11 @@ export const communicationsManifest: OntosModuleManifestInput = defineOntosModul
         apiKey: 'privacy-owner-execution-outcome',
         operationKey: 'privacyOwnerExecutionOutcome.execute',
         registration: privacyOwnerExecutionOutcomeRead,
+      },
+      {
+        apiKey: 'submit-communication-request-action',
+        operationKey: 'submitCommunicationRequestAction.execute',
+        registration: submitCommunicationRequestAction,
       },
       {
         apiKey: 'template-revision-list',
@@ -170,6 +184,7 @@ export const communicationsManifest: OntosModuleManifestInput = defineOntosModul
       timelines: [],
     },
   },
+  registeredWorkloadCalls: communicationsRegisteredWorkloadCalls,
   requirements: {
     coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],
     intrinsic: [],
@@ -202,8 +217,25 @@ export const communicationsManifest: OntosModuleManifestInput = defineOntosModul
           schemaVersion: '1',
         },
       },
+      // Core's state of this module's own Outbox deliveries of the messages a history Read returns (#1660, #1672), run
+      // in-process with the requester's principal (no callers); Core binds Communications as the module itself.
+      {
+        condition: 'communications.core.condition.own-outbox-delivery-state',
+        entrypointKey: messageHistoryListRead.descriptor.entrypoint.entrypointKey,
+        evidence: ['communications.core.evidence.core-outbox-delivery-state'],
+        key: 'communications.core.requirement.history-list-outbox-delivery-state',
+        provider: coreOperations.outboxDeliveryState.provider,
+      },
+      {
+        condition: 'communications.core.condition.own-outbox-delivery-state',
+        entrypointKey: messageHistoryDetailRead.descriptor.entrypoint.entrypointKey,
+        evidence: ['communications.core.evidence.core-outbox-delivery-state'],
+        key: 'communications.core.requirement.history-detail-outbox-delivery-state',
+        provider: coreOperations.outboxDeliveryState.provider,
+      },
       ...ownerAskRequirements,
     ],
     schemaVersion: '1',
   },
+  systemWorkloads: [communicationsHandoffWorkload, communicationsMessagingAdapterWorkload],
 });

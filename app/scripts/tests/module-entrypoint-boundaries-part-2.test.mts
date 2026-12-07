@@ -192,7 +192,7 @@ it.live(
         ),
         validRead.replace("owningModuleKey: 'inventory.stock'", "owningModuleKey: 'attacker.module'"),
         validRead.replace("readKey: 'inventory.stock.api.stock-list'", "readKey: 'attacker.read'"),
-        validRead.replace(SCHEMA_VERSION_ONE, "schemaVersion: '2'"),
+        validRead.replace(SCHEMA_VERSION_ONE, "schemaVersion: '0'"),
       ],
       /module APIs require an approved Codesmith generator/u,
     );

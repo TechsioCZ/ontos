@@ -12,10 +12,10 @@ import {
   CounterpartyAccessContractViolation,
   CounterpartyAccessUnavailable,
   CounterpartyInvitationClaimAuthority,
-  CounterpartyInvitationProofDelivery,
+  CounterpartyInvitationProofSealer,
   CounterpartyInvitationProofLifecycle,
   unavailableCounterpartyInvitationClaimAuthority,
-  unavailableCounterpartyInvitationProofDelivery,
+  unavailableCounterpartyInvitationProofSealer,
   unavailableCounterpartyInvitationProofLifecycle,
 } from '../../shared/domain/access-port.ts';
 import {
@@ -116,9 +116,9 @@ const unusedInvitationClaimAuthorityLayer = Layer.succeed(
   CounterpartyInvitationClaimAuthority,
   unavailableCounterpartyInvitationClaimAuthority('not used by the injected Read test service'),
 );
-const unusedInvitationProofDeliveryLayer = Layer.succeed(
-  CounterpartyInvitationProofDelivery,
-  unavailableCounterpartyInvitationProofDelivery('not used by the injected Read test service'),
+const unusedInvitationProofSealerLayer = Layer.succeed(
+  CounterpartyInvitationProofSealer,
+  unavailableCounterpartyInvitationProofSealer('not used by the injected Read test service'),
 );
 const unusedInvitationProofLifecycleLayer = Layer.succeed(
   CounterpartyInvitationProofLifecycle,
@@ -129,7 +129,7 @@ const unusedAccessDependencies = Layer.mergeAll(
   unusedContextAccessLayer,
   unusedPrincipalEligibilityLayer,
   unusedInvitationClaimAuthorityLayer,
-  unusedInvitationProofDeliveryLayer,
+  unusedInvitationProofSealerLayer,
   unusedInvitationProofLifecycleLayer,
   testCryptoLayer,
   commerceAuthSha256Live,
