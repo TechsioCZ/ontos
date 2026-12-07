@@ -106,17 +106,20 @@ export const paymentTermCatalog = 'payment-term-catalog';
 export const inventory = 'inventory';
 export const availability = 'availability';
 export const pricing = 'pricing';
+export const content = 'content';
 export const owners = [registry, customerContext, marketCatalog, catalog, assortment, edge] as const;
 export type Unit =
   | (typeof owners)[number]
   | typeof availability
   | typeof inventory
+  | typeof content
   | typeof paymentTermCatalog
   | typeof pricing;
 const prefixes = {
   [assortment]: '/assortment-api',
   [availability]: '/availability-api',
   [catalog]: '/catalog-api',
+  [content]: '/content-api',
   [customerContext]: '/commerce-customer-context-api',
   [edge]: '/commerce-storefront-api-api',
   [inventory]: '/inventory-api',
@@ -258,6 +261,8 @@ export interface WorldOptions {
    */
   readonly additionalStorefronts?: readonly ConfiguredStorefront[];
   readonly availability?: AvailabilityOption;
+  /** Content as a real process, which the edge asks as the storefront workload for the Tenant context. */
+  readonly content?: boolean;
   /** Payment Term Catalog as a real process, which the edge asks as the storefront workload. */
   readonly paymentTerms?: boolean;
   readonly pricing?: PricingOption;
@@ -327,6 +332,34 @@ const withPaymentTerms = (setup: ReturnType<typeof delegationSetupOf>, options: 
     units: withCatalog,
   };
 };
+
+/** The same setup with Content installed. */
+const withContent = (
+  setup: ReturnType<typeof withPaymentTerms>,
+  options: WorldOptions,
+): ReturnType<typeof withPaymentTerms> =>
+  options.content === true
+    ? {
+        ...setup,
+        installedApps: [...setup.installedApps, content],
+        moduleKeys: [...setup.moduleKeys, 'commerce.content'],
+        units: [...setup.units, content],
+      }
+    : setup;
+
+/** Content's own migrations and the runtime role's grants, when a suite runs Content. */
+const prepareContent = Effect.fn(function* prepareContent(accessCase: AccessAdminCase, options: WorldOptions) {
+  if (options.content !== true) {
+    return yield* Effect.void;
+  }
+  const sql = sqlOf(accessCase);
+  yield* applyMigrations(accessCase, `${c14AppRoot}/verticals/${content}/drizzle`);
+  yield* sql('grant usage on schema content to ontos_runtime');
+  yield* sql('grant select, insert, update, delete on all tables in schema content to ontos_runtime');
+  yield* sql('grant usage, select on all sequences in schema content to ontos_runtime');
+  yield* sql('grant execute on all functions in schema content to ontos_runtime');
+  return yield* Effect.void;
+});
 
 /** Pricing calls other owners, so a world that runs it binds its module credential. */
 const pricingCallers = <Key>(options: WorldOptions, key: Key): readonly Key[] =>
@@ -708,11 +741,16 @@ export const makeWorld = Effect.fn(function* makeWorld(
   // A service Principal that exists only so the Shell can ask Commerce about a customer session.
   const revalidator = yield* principal(tenantA, 'module');
   const pricingModule = yield* principal(tenantA, 'module');
-  const delegation = withPricing(withPaymentTerms(delegationSetupOf(), worldOptions), worldOptions, {
-    revalidator,
-    storefrontPrincipalId: storefront.principalId,
-  });
+  const delegation = withPricing(
+    withContent(withPaymentTerms(delegationSetupOf(), worldOptions), worldOptions),
+    worldOptions,
+    {
+      revalidator,
+      storefrontPrincipalId: storefront.principalId,
+    },
+  );
   yield* preparePricing(accessCase, worldOptions);
+  yield* prepareContent(accessCase, worldOptions);
   const stock = yield* prepareStockOwners(accessCase, worldOptions, yield* principal(tenantA, 'module'));
   for (const tenant of [tenantA, tenantB]) {
     for (const moduleKey of [...delegation.moduleKeys, ...stock.moduleKeys]) {
