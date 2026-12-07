@@ -16,6 +16,8 @@
     "./context": "./src/context.ts",
     "./annotations": "./src/annotations.ts",
     "./storefront-api": "./src/storefront-api.ts",
+    "./openapi": "./src/openapi.ts",
+    "./openapi/storefront-v1.json": "./openapi/storefront-v1.json",
     "./route-inventory": "./src/route-inventory.ts",
     "./route-inventory-tables": "./src/route-inventory-tables.ts",
     "./contract-baseline": "./src/contract-baseline.ts",
