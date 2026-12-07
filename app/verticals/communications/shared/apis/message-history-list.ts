@@ -16,7 +16,7 @@ export const messageHistoryListOperation = moduleOperation({
   provider: {
     entrypointKey: 'communications.core.api.message-history-list',
     moduleId: 'communications.core',
-    schemaVersion: '1',
+    schemaVersion: '2',
   },
   request: MessageHistoryListRequestSchema,
   response: MessageHistoryListResponseSchema,

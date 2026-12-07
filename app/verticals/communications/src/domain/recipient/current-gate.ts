@@ -9,7 +9,7 @@ import type {
   RecipientRole,
 } from '../catalog/vocabulary.ts';
 import { RecipientAuthorityUnavailable } from './current-gate-errors.ts';
-import type { OriginalContactBinding, ProtectedEndpoint, RecipientScope } from './original-binding.ts';
+import type { BoundEndpoint, OriginalContactBinding, RecipientScope } from './original-binding.ts';
 import type { GateUnusableReason } from './recipient-assessment.ts';
 
 /**
@@ -29,12 +29,12 @@ export interface RecipientGateQuery {
 }
 
 /**
- * What the owners reported about the original recipient now: usable with its protected endpoint, or unusable for one
+ * What the owners reported about the original recipient now: usable with its bound endpoint, or unusable for one
  * current reason. There is no variant for "use another contact"; a corrected contact is a new owner request.
  */
 export type RecipientGateVerdictCase = Data.TaggedEnum<{
   Unusable: { readonly reason: GateUnusableReason };
-  Usable: { readonly endpoint: ProtectedEndpoint };
+  Usable: { readonly endpoint: BoundEndpoint };
 }>;
 export const RecipientGateVerdict = Data.taggedEnum<RecipientGateVerdictCase>();
 

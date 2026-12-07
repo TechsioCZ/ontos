@@ -70,6 +70,8 @@ const CUSTOMER_CONTEXT_REACH = [
   'packages/payment-term-catalog-contracts',
   // the Portal Auth issuance source Read is published through its own contracts package
   'packages/portal-auth-contracts',
+  // the Counterparty invitation assessment and release Reads are published through their own contracts package
+  'packages/counterparty-invitation-contracts',
   'packages/catalog-selection-contracts',
   // customer-price-group-resolution calls the Catalog's operation reference from this package.
   'packages/price-group-catalog-contracts',

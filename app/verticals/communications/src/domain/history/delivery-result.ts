@@ -94,6 +94,9 @@ const PRESENCE_KINDS: ReadonlySet<ObservationKind> = new Set([
   'DELIVERY_PROVEN',
 ]);
 
+/** Whether an observation proves the provider had the submission: an acceptance, a delivery, or a failure after one. */
+export const evidencesPresence = (kind: ObservationKind) => PRESENCE_KINDS.has(kind);
+
 /**
  * The effect of one attempt after its LATER observations. Evidence only ever adds: an unknown effect becomes known, and
  * evidence that disagrees with the answer or with another observation is reported as CONTRADICTORY, never resolved by

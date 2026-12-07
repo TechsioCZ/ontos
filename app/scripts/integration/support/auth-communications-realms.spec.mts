@@ -30,10 +30,14 @@ interface IssuedTokens {
   readonly verification: string[];
 }
 
-/** One real Postgres realm of the world's Auth: ledger, provider and the Communications-routed delivery. */
+/**
+ * One real Postgres realm of the world's Auth: ledger, provider and the Communications-routed delivery. `route` is what its
+ * enrollment accounts are pinned to (#1681); `DIRECT` only for a case about a deployment without Communications.
+ */
 export const makePostgresRealm = Effect.fn('AuthCommunicationsRealm.postgres')(function* makeRealm(
   world: AuthWorld,
   caseName: string,
+  route: 'COMMUNICATIONS' | 'DIRECT' = 'COMMUNICATIONS',
 ) {
   // the provider's callback data as the account owner's inbox would see it: only tests read it, to play that owner
   const issued: IssuedTokens = { otp: [], reset: [], verification: [] };
@@ -54,8 +58,9 @@ export const makePostgresRealm = Effect.fn('AuthCommunicationsRealm.postgres')(f
       return world.rawDelivery.sendVerificationEmail(data);
     },
   };
+  const host = { delivery: tappedDelivery, ledgerProbe: world.ledgerProbe, recoveryStore: world.recoveryStore };
   const realm = yield* makePortalAuthPostgresRealm(
-    { delivery: tappedDelivery, ledgerProbe: world.ledgerProbe, recoveryStore: world.recoveryStore },
+    { ...host, emailRoute: { current: Effect.succeed(route) } },
     caseName,
   );
   return { ...realm, issued, relay: world.relay };

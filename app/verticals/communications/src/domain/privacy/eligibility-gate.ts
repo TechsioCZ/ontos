@@ -1,12 +1,12 @@
+import { PrivacyIntendedUseRefSchema } from '@app/privacy-contracts/domain/privacy-intended-use-ref';
 import { Context, Data, Effect, Layer, Schema } from 'effect';
 import type { Duration } from 'effect';
 
 import type { CommunicationDecisionRequest } from '../catalog/decision-request.ts';
-import { PrivacyPurposeKeySchema } from '../catalog/vocabulary.ts';
+import { CommunicationResourceRefSchema } from '../catalog/vocabulary.ts';
 import type { CommunicationResourceRef, MessageTypeId, RecipientRole } from '../catalog/vocabulary.ts';
-import { EndpointChannelSchema } from '../recipient/original-binding.ts';
 import { ProcessingEligibilityUnavailable } from './eligibility-errors.ts';
-import { PrivacyPurposeVersionIdSchema, PrivacyScopeIdSchema, SubjectLocatorSchema } from './processing-scope.ts';
+import { PrivacyPurposeVersionIdSchema, PrivacyScopeIdSchema } from './processing-scope.ts';
 import type { ProcessingScope } from './processing-scope.ts';
 
 export type { UnavailableReason } from './eligibility-errors.ts';
@@ -23,18 +23,27 @@ export type { UnavailableReason } from './eligibility-errors.ts';
  * - provider uncertainty, which is not asked here (step 22, reconciliation).
  */
 
-/** The marker of a scope dimension the owner did not echo: it is declared by the adapter and not proven by Privacy. */
-export const DECLARED_NOT_ECHOED = 'DECLARED_NOT_ECHOED' as const;
-
 /** Safe references to the facts behind an owner decision; never a payload, a secret or a consent history copy. */
 const EligibilityEvidenceSchema = Schema.Struct({
   authoritativeReferences: Schema.Array(
     Schema.Struct({ kind: Schema.String, reference: Schema.String, revision: Schema.String }),
   ),
   /**
-   * The scope Privacy ITSELF reported it evaluated: controller, activity, processing scope, purpose and its version, data
-   * and recipient dimensions and its own opaque subject. Only these are echoed by the owner, so only these prove that the
-   * decision was for the use that was asked about; a decision for another use is recognized and never applied.
+   * What Privacy ECHOES of the question it evaluated: the intended-use reference and the dynamic facts as it received
+   * them. Only a decision whose echo is exactly the question asked is applied.
+   */
+  echo: Schema.Struct({
+    bindingRef: Schema.String,
+    channel: Schema.String,
+    dataCategoryRefs: Schema.optionalKey(Schema.Array(Schema.String)),
+    intendedUse: PrivacyIntendedUseRefSchema,
+    recipient: CommunicationResourceRefSchema,
+    sourcePurposeRef: Schema.String,
+  }),
+  /**
+   * The exact scope Privacy RESOLVED and evaluated: controller, activity, processing scope, purpose and its version, data
+   * and recipient dimensions and its own opaque subject. It is Privacy's own, retained as evidence; the source never
+   * declared these, so only its subject and the declared data categories are compared with the question.
    */
   evaluatedScope: Schema.Struct({
     controllerRef: Schema.String,
@@ -45,18 +54,6 @@ const EligibilityEvidenceSchema = Schema.Struct({
     purposeRef: Schema.String,
     purposeVersionId: PrivacyPurposeVersionIdSchema,
     recipientRefs: Schema.Array(Schema.String),
-  }),
-  /**
-   * What the adapter DECLARES it asked about, NOT echoed by Privacy: Privacy's published request and scope carry no
-   * channel, no catalog purpose key and no locator of the subject (it resolves its own subject from the located record).
-   * They are the adapter's own request binding, only as trustworthy as the adapter (see the trust boundary on the gate),
-   * so an ALLOWED proves nothing about them and they are never presented as owner-verified evidence.
-   */
-  declaredScope: Schema.Struct({
-    basis: Schema.Literal(DECLARED_NOT_ECHOED),
-    catalogPurposeRef: PrivacyPurposeKeySchema,
-    channel: EndpointChannelSchema,
-    subject: SubjectLocatorSchema,
   }),
   policyRevisions: Schema.Array(Schema.Struct({ policyRef: Schema.String, revision: Schema.String })),
   /** Owner explanation codes, for example the blocking fact; never interpreted as legal advice. */
@@ -71,12 +68,12 @@ export type EligibilityEvidence = typeof EligibilityEvidenceSchema.Type;
  * - CONTEXT_NOT_SUPPORTED: Privacy has no exact current context for this use (for example an Auth occurrence it cannot
  *   represent before the address is verified); nothing was evaluated, so nothing is allowed and nothing is forbidden;
  * - CONTEXT_AMBIGUOUS: Privacy found more than one exact context for this use, so it evaluated none of them;
- * - PURPOSE_NOT_CURRENT: the purpose of the Privacy context is absent, retired or its version is no longer the one asked;
+ * - PURPOSE_NOT_CURRENT: the named intended use is not Privacy's current one: unknown, or another version is configured;
  * - PROTECTED_MATERIAL: Privacy refuses the material as protected but supplied no evaluation evidence, so it is not
  *   reported as a Privacy prohibition (that needs the owner's own evidence);
  * - EVIDENCE_MISSING: a denial arrived without the owner evidence that a proven prohibition requires;
- * - EVIDENCE_SCOPE_MISMATCH: the owner decision (its echoed scope) or the adapter's declared binding (channel, catalog
- *   purpose, subject locator) is for another use than the one asked about, so it is not applied;
+ * - EVIDENCE_SCOPE_MISMATCH: what Privacy echoes or the subject it resolved is not the question asked (intended use,
+ *   recipient, channel, purpose, data categories, subject), so the decision is not applied;
  * - EVIDENCE_INCONSISTENT: the decision contradicts its own evidence.
  */
 const IndeterminateCauseSchema = Schema.Literals([

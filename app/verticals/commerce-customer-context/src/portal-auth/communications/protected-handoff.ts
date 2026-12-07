@@ -23,7 +23,8 @@ import { storedRequestOf } from './request.ts';
  * the slot while Auth's Current lifecycle says the issuance is usable, and all of them stop once it is not. It is never a token
  * ledger: Auth's own recovery ledger stays the authority on the issuance (the ledger probe below), the sealed value only lives
  * until the issuance expires, is spent, superseded or decided not to be sent, and is then cleared. The single way out is
- * `revealSecret`, which answers only for the exact issuance, only for its own owner-rendered slot and only while Current.
+ * `release`, which answers only for the exact issuance of the named account and flow, only for that flow's own owner-rendered
+ * slot and only while Current: the original address and the secret together, from one reading of the lifecycle.
  * Nothing is ever reproduced or reissued here; an issuance whose value is gone or does not open is a truthful stop.
  *
  * D1: `hold` writes the issuance and its Communication Request into the Auth-local outbox in ONE Auth transaction, so the
@@ -49,14 +50,29 @@ export interface IssuanceReservation {
   readonly issuanceRef: PortalAuthIssuanceRef;
 }
 
+/** What Auth reads of one issuance at once: its safe facts, its Current state and, only while Current, its original address. */
+export interface IssuanceAssessment {
+  readonly endpoint: Option.Option<Redacted.Redacted>;
+  /** Absent when Auth holds no such issuance at all. */
+  readonly issuance: Option.Option<PortalAuthIssuance>;
+  readonly state: IssuanceCurrentness;
+}
+
+/** What Auth releases of one Current issuance: never kept, logged or stored by the caller. */
+export interface ReleasedIssuance {
+  readonly endpoint: Redacted.Redacted;
+  readonly issuance: PortalAuthIssuance;
+  readonly secret: Redacted.Redacted;
+}
+
 export interface ProtectedHandoffService {
+  /** The safe facts, state and original address of the issuance from ONE reading of Auth's lifecycle. */
+  readonly assess: (
+    issuanceRef: PortalAuthIssuanceRef,
+  ) => Effect.Effect<IssuanceAssessment, PortalAuthIssuanceStateUnavailable>;
   readonly currentness: (
     issuanceRef: PortalAuthIssuanceRef,
   ) => Effect.Effect<IssuanceCurrentness, PortalAuthIssuanceStateUnavailable>;
-  /** Where the completed slot of this issuance's message goes: the ORIGINAL address, only while the issuance is Current. */
-  readonly endpointOf: (
-    issuanceRef: PortalAuthIssuanceRef,
-  ) => Effect.Effect<Option.Option<Redacted.Redacted>, PortalAuthIssuanceStateUnavailable>;
   /** Clears the protected side of the issuance: nothing can complete its slot any more. */
   readonly forget: (issuanceRef: PortalAuthIssuanceRef) => Effect.Effect<void, PortalAuthIssuanceStateUnavailable>;
   /**
@@ -75,17 +91,21 @@ export interface ProtectedHandoffService {
   readonly issuanceOf: (
     issuanceRef: PortalAuthIssuanceRef,
   ) => Effect.Effect<Option.Option<PortalAuthIssuance>, PortalAuthIssuanceStateUnavailable>;
+  /**
+   * The ORIGINAL address and the secret of the flow's own slot, only to the account and flow the issuance was made for and only
+   * while it is Current. Never reproduced, never reissued, never extended: it changes nothing of the issuance.
+   */
+  readonly release: (input: {
+    readonly flow: PortalAuthEmailFlow;
+    readonly issuanceRef: PortalAuthIssuanceRef;
+    readonly recipientSubjectId: string;
+    readonly slot: string;
+  }) => Effect.Effect<ReleasedIssuance, OwnerSlotStop | PortalAuthIssuanceStateUnavailable>;
   readonly reserve: (input: {
     readonly flow: PortalAuthEmailFlow;
     readonly providerSubjectId: string;
     readonly reservation: IssuanceReservation;
   }) => Effect.Effect<void>;
-  /** The secret of the exact owner-rendered slot, only while the issuance is Current. Never reproduced, never reissued. */
-  readonly revealSecret: (input: {
-    readonly flow: PortalAuthEmailFlow;
-    readonly issuanceRef: PortalAuthIssuanceRef;
-    readonly slot: string;
-  }) => Effect.Effect<Redacted.Redacted, OwnerSlotStop | PortalAuthIssuanceStateUnavailable>;
   /** Auth's own lifecycle event: the issuance was spent or revoked. */
   readonly settle: (input: {
     readonly issuanceRef: PortalAuthIssuanceRef;
@@ -108,6 +128,13 @@ const RECORD_OPERATION = 'issuance-record';
 
 const issuanceOfStored = (stored: StoredIssuance) => stored.issuance;
 const endpointOfHeld = (held: HeldIssuance) => held.endpoint;
+
+/** One reading of a stored issuance: its safe facts, its Current state and its protected side only while Current. */
+interface IssuanceReading {
+  readonly held: Option.Option<HeldIssuance>;
+  readonly issuance: Option.Option<PortalAuthIssuance>;
+  readonly state: IssuanceCurrentness;
+}
 const heldWith =
   (issuance: PortalAuthIssuance) =>
   (value: Pick<HeldIssuance, 'endpoint' | 'ledgerToken' | 'secret'>): HeldIssuance => ({ ...value, issuance });
@@ -134,27 +161,26 @@ const makeProtectedHandoff = Effect.fn('CommercePortalAuthProtectedHandoff.make'
   /** The usable held issuance, or the state that stops it. */
   const usable = Effect.fn('CommercePortalAuthProtectedHandoff.usable')(function* usableIssuance(
     issuanceRef: PortalAuthIssuanceRef,
-  ): Effect.fn.Return<
-    { readonly held: Option.Option<HeldIssuance>; readonly state: IssuanceCurrentness },
-    PortalAuthIssuanceStateUnavailable
-  > {
+  ): Effect.fn.Return<IssuanceReading, PortalAuthIssuanceStateUnavailable> {
     const stored = yield* store.find(issuanceRef);
     if (Option.isNone(stored)) {
-      return { held: Option.none(), state: 'NOT_RESUMABLE' };
+      return { held: Option.none(), issuance: Option.none(), state: 'NOT_RESUMABLE' };
     }
+    const issuance = Option.some(stored.value.issuance);
+    const stopped = (state: IssuanceCurrentness): IssuanceReading => ({ held: Option.none(), issuance, state });
     if (Option.isSome(stored.value.settled)) {
-      return { held: Option.none(), state: stored.value.settled.value };
+      return stopped(stored.value.settled.value);
     }
     const now = yield* DateTime.now;
     if (!DateTime.isGreaterThan(stored.value.issuance.expiresAt, now)) {
-      return { held: Option.none(), state: 'EXPIRED' };
+      return stopped('EXPIRED');
     }
     const held = yield* heldOfStored(stored.value);
     if (Option.isNone(held)) {
-      return { held, state: 'NOT_RESUMABLE' };
+      return stopped('NOT_RESUMABLE');
     }
     const state = yield* ledgerProbe(held.value);
-    return { held: state === 'CURRENT' ? held : Option.none(), state };
+    return state === 'CURRENT' ? { held, issuance, state } : stopped(state);
   });
 
   const currentness = (issuanceRef: PortalAuthIssuanceRef) =>
@@ -190,36 +216,50 @@ const makeProtectedHandoff = Effect.fn('CommercePortalAuthProtectedHandoff.make'
     });
   });
 
-  const revealSecret = Effect.fn('CommercePortalAuthProtectedHandoff.revealSecret')(function* reveal(input: {
+  const assess = (issuanceRef: PortalAuthIssuanceRef) =>
+    usable(issuanceRef).pipe(
+      Effect.map(({ held, issuance, state }): IssuanceAssessment => ({
+        endpoint: held.pipe(Option.map(endpointOfHeld)),
+        issuance,
+        state,
+      })),
+    );
+
+  const release = Effect.fn('CommercePortalAuthProtectedHandoff.release')(function* releaseIssuance(input: {
     readonly flow: PortalAuthEmailFlow;
     readonly issuanceRef: PortalAuthIssuanceRef;
+    readonly recipientSubjectId: string;
     readonly slot: string;
-  }) {
+  }): Effect.fn.Return<ReleasedIssuance, OwnerSlotStop | PortalAuthIssuanceStateUnavailable> {
     if (portalAuthOwnerRenderedSlotOf(input.flow) !== input.slot) {
       return yield* new OwnerSlotStop({ reason: 'SLOT_NOT_DECLARED' });
     }
-    const { held, state } = yield* usable(input.issuanceRef);
+    const { held, issuance, state } = yield* usable(input.issuanceRef);
+    // whose issuance it is comes first: nothing about another account's or flow's issuance is told, not even its state
+    if (Option.exists(issuance, ({ providerSubjectId }) => providerSubjectId !== input.recipientSubjectId)) {
+      return yield* new OwnerSlotStop({ reason: 'FOREIGN_RECIPIENT' });
+    }
+    if (Option.exists(issuance, ({ flow }) => flow !== input.flow)) {
+      return yield* new OwnerSlotStop({ reason: 'SLOT_NOT_DECLARED' });
+    }
     if (state !== 'CURRENT') {
       return yield* new OwnerSlotStop({ reason: state });
     }
-    if (Option.isNone(held) || held.value.issuance.flow !== input.flow) {
+    if (Option.isNone(held)) {
       return yield* new OwnerSlotStop({ reason: 'NOT_RESUMABLE' });
     }
-    return held.value.secret;
+    return { endpoint: held.value.endpoint, issuance: held.value.issuance, secret: held.value.secret };
   });
 
-  const endpointOf = (issuanceRef: PortalAuthIssuanceRef) =>
-    usable(issuanceRef).pipe(Effect.map(({ held }) => held.pipe(Option.map(endpointOfHeld))));
-
   return {
+    assess,
     currentness,
-    endpointOf,
     forget: store.forget,
     hold,
     issuanceOf: (issuanceRef) => Effect.map(store.find(issuanceRef), Option.map(issuanceOfStored)),
+    release,
     reserve: ({ flow, providerSubjectId, reservation }) =>
       Ref.update(reservations, (all) => all.pipe(HashMap.set(reservationKey(flow, providerSubjectId), reservation))),
-    revealSecret,
     settle: store.settle,
     takeReservation: (flow, providerSubjectId) =>
       Ref.modify(reservations, (all) => {

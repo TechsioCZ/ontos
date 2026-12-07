@@ -26,3 +26,5 @@ build/
 **/.ontos-contract-*/
 **/src/modern-tanstack/
 **/.tsgo.*.resolved.json
+# TypeScript incremental state
+*.tsbuildinfo

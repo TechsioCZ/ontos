@@ -7,9 +7,12 @@ import {
   PortalAuthIssuanceSourceResponseSchema,
 } from '@app/portal-auth-contracts/portal-auth-issuance-source';
 import type { PortalAuthIssuanceSourceResponse } from '@app/portal-auth-contracts/portal-auth-issuance-source';
+import { admitCommunicationsReader } from '../portal-auth/communications/communications-reader.ts';
 import { issuanceSourceAnswerOf } from '../portal-auth/communications/owner-facts.ts';
 import { CommercePortalAuthProtectedHandoff } from '../portal-auth/communications/protected-handoff.ts';
 import type { ProtectedHandoffService } from '../portal-auth/communications/protected-handoff.ts';
+import { CommercePortalAuthTrustedScope } from '../portal-auth/communications/trusted-scope.ts';
+import type { PortalAuthTrustedScopeService } from '../portal-auth/communications/trusted-scope.ts';
 
 const portalAuthIssuanceSourceEntrypoint = defineTenantModuleEntrypoint({
   access: 'read',
@@ -25,7 +28,7 @@ const portalAuthIssuanceSourceEntrypoint = defineTenantModuleEntrypoint({
  * answered on a guess and nothing is disclosed.
  */
 export interface PortalAuthIssuanceSourceServices {
-  readonly handoff: Option.Option<Pick<ProtectedHandoffService, 'currentness' | 'endpointOf' | 'issuanceOf'>>;
+  readonly handoff: Option.Option<Pick<ProtectedHandoffService, 'assess'>>;
 }
 
 const unavailable = (cause?: unknown) => {
@@ -40,9 +43,10 @@ const unavailable = (cause?: unknown) => {
 };
 
 /**
- * Auth's answer for the issuance a Communication Request names, at the decision and again at the last stoppable handoff
- * (#1394 BR-05, #1395 BR-03). The state is Auth's own lifecycle (`issuanceSourceStateOf`); the original endpoint is Current only
- * for the account the issuance was made for. The answer is state, binding and mask only: never the address, token, code or link.
+ * Auth's SAFE assessment of the issuance a Communication Request names, at the decision and again before every handoff
+ * (#1394 BR-05, #1395 BR-03, #1632). The verdict is Auth's judgement of its own lifecycle (`issuanceSourceVerdictOf`); the
+ * original endpoint is Current only for the account the issuance was made for. The answer is verdict, binding and mask only:
+ * never the address, token, code or link, which only the protected release of one attempt gives.
  */
 export const portalAuthIssuanceSourceAnswer = (
   input: typeof PortalAuthIssuanceSourceRequestSchema.Type,
@@ -54,16 +58,10 @@ export const portalAuthIssuanceSourceAnswer = (
       issuanceSourceAnswerOf(handoff, input).pipe(Effect.mapError((failure) => unavailable(failure))),
   });
 
+const portalAuthIssuanceSourceReader = { workloadKey: 'commerce.customer-context.communications-source-assessment' };
+
 export const portalAuthIssuanceSourceRead = defineRead(
   {
-    accessActor: {
-      callers: ['communications'],
-      reason:
-        'Communications asks Portal Auth for the Current state and original endpoint binding of the issuance a Communication Request names',
-      subject: 'identity',
-      // PROPOSED (R-D9): the registered workload the Portal Auth source worker's delivery runs as when it submits the request
-      subjectWorkloads: ['communications.core.request-source'],
-    },
     accessDeclaration: {
       key: 'commerce.customer-context.portal-auth-issuance-source.read',
       kind: 'read',
@@ -73,6 +71,11 @@ export const portalAuthIssuanceSourceRead = defineRead(
       selectors: [],
     },
     accessKind: 'detail',
+    accessWorkload: {
+      reason:
+        'Communications asks Portal Auth for its verdict and original endpoint binding of the issuance a Communication Request names',
+      workloads: ['commerce.customer-context.communications-source-assessment'],
+    },
     entrypoint: portalAuthIssuanceSourceEntrypoint,
     evidencePolicy: {
       captureMode: 'metadata_only',
@@ -86,12 +89,22 @@ export const portalAuthIssuanceSourceRead = defineRead(
     resultSchema: PortalAuthIssuanceSourceResponseSchema,
     schemaVersion: '1',
   },
-  (input, context: ReadHandlerContext<PortalAuthIssuanceSourceServices>) =>
-    portalAuthIssuanceSourceAnswer(input, context.services).pipe(
+  (
+    input,
+    context: ReadHandlerContext<
+      PortalAuthIssuanceSourceServices & { readonly trustedScope: Option.Option<PortalAuthTrustedScopeService> }
+    >,
+  ) =>
+    admitCommunicationsReader(context.scope, portalAuthIssuanceSourceReader, context.services.trustedScope).pipe(
+      Effect.andThen(() => portalAuthIssuanceSourceAnswer(input, context.services)),
       Effect.map((result) => ({ evidence: { resultCount: result.kind === 'FACTS' ? 1 : 0 }, result })),
     ),
   () =>
-    Effect.serviceOption(CommercePortalAuthProtectedHandoff).pipe(
-      Effect.map((handoff): PortalAuthIssuanceSourceServices => ({ handoff })),
+    Effect.all(
+      {
+        handoff: Effect.serviceOption(CommercePortalAuthProtectedHandoff),
+        trustedScope: Effect.serviceOption(CommercePortalAuthTrustedScope),
+      },
+      { concurrency: 2 },
     ),
 );

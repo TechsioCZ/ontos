@@ -4,10 +4,7 @@ import type { AccessPortalTransaction } from '@app/core-runtime/access/portal';
 import { Effect } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 import type { CommerceAuthSha256 } from './portal-auth/sha256.ts';
-import type {
-  CounterpartyAccessPortService,
-  CounterpartyInvitationProofDelivery,
-} from '../shared/domain/access-port.ts';
+import type { CounterpartyAccessPortService, CounterpartyInvitationProofSealer } from '../shared/domain/access-port.ts';
 import { counterpartyAccessPortForScopedTransaction } from './persistence/access-persistence.ts';
 import type { CounterpartyAccessScopedRoutineInvoker } from './persistence/access-persistence.ts';
 
@@ -17,7 +14,7 @@ export const counterpartyAccessServicesForTransaction = (
 ): Effect.Effect<
   CounterpartyAccessPortService,
   OperationContextUnavailable,
-  CounterpartyInvitationProofDelivery | CommerceAuthSha256 | SecureRandom.SecureRandom | PrincipalEligibility
+  CounterpartyInvitationProofSealer | CommerceAuthSha256 | SecureRandom.SecureRandom | PrincipalEligibility
 > => {
   if (scope.legalEntityId === undefined) {
     return Effect.fail(

@@ -10,6 +10,7 @@ import { COMMERCE_PORTAL_AUTH_POLICY } from './provider/config.ts';
 import { CommercePortalAuthRecoveryRateLimitService } from './rate-limit-service.ts';
 import { CommercePortalAuthRecoveryProviderFailure } from './provider/recovery/provider-failure.ts';
 import { CommercePortalAuthRecoveryService } from './provider/recovery/service.ts';
+import { CommercePortalAuthVerificationResendService } from './provider/recovery/verification-resend.ts';
 import { CommercePortalAuthRecoveryUnavailable } from './provider/recovery/unavailable.ts';
 import { CommercePortalAuthMfaService, commercePortalAuthMfaProviderUnavailable } from './provider/mfa/service.ts';
 import { CommercePortalAuthStepUpService } from './provider/step-up/step-up-service.ts';
@@ -114,6 +115,10 @@ const unavailableRecoveryService: CommercePortalAuthRecoveryService['Service'] =
   verifyEmail: recoveryRefusal('verify-email'),
 };
 
+const unavailableVerificationResend: CommercePortalAuthVerificationResendService['Service'] = {
+  request: recoveryRefusal('send-verification-email'),
+};
+
 const stepUpRefusal = unavailableService(stepUpUnavailable);
 const unavailableStepUpService: CommercePortalAuthStepUpService['Service'] = {
   issue: stepUpRefusal('issue'),
@@ -185,6 +190,7 @@ export type CommercePortalAuthHandlerServices =
   | CommercePortalAuthSessionLifecycle
   | CommercePortalAuthStepUpService
   | CommercePortalAuthVerificationService
+  | CommercePortalAuthVerificationResendService
   | Layer.Success<typeof CommercePortalAuthStepUpHttpProviderUnavailableLive>;
 
 export const commercePortalAuthRealmUnavailableLive = (
@@ -200,5 +206,6 @@ export const commercePortalAuthRealmUnavailableLive = (
     Layer.succeed(CommercePortalAuthSessionLifecycle, unavailableSessionLifecycle),
     Layer.succeed(CommercePortalAuthStepUpService, unavailableStepUpService),
     Layer.succeed(CommercePortalAuthVerificationService, unavailableVerification),
+    Layer.succeed(CommercePortalAuthVerificationResendService, unavailableVerificationResend),
     CommercePortalAuthStepUpHttpProviderUnavailableLive,
   );

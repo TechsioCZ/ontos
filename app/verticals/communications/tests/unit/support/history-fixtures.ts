@@ -8,7 +8,12 @@ import type {
   RecoveryFacts,
   StopFacts,
 } from '../../../src/domain/history/timeline.ts';
-import type { AttemptState, FailureClass, ObservationKind } from '../../../src/domain/history/vocabulary.ts';
+import type {
+  AttemptState,
+  FailureClass,
+  ObservationKind,
+  ProviderDropCause,
+} from '../../../src/domain/history/vocabulary.ts';
 
 /**
  * Fictional facts of the history. Every id, time and reason is invented; nothing here is provider evidence. A minute offset is
@@ -43,6 +48,7 @@ export const attempt = (state: AttemptState, options: AttemptOptions = {}): Atte
 
 interface ObservationOptions {
   readonly attemptId?: string;
+  readonly dropCause?: ProviderDropCause;
   readonly failureClass?: FailureClass;
   readonly observed: number;
   readonly recorded?: number;
@@ -54,6 +60,7 @@ export const observation = (kind: ObservationKind, options: ObservationOptions):
   sequence += 1;
   return {
     attemptId: options.attemptId ?? ATTEMPT_1,
+    dropCause: options.dropCause,
     failureClass: options.failureClass,
     kind,
     observationId: `00000000-0000-4000-8000-${String(sequence).padStart(12, '0')}`,

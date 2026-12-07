@@ -141,6 +141,14 @@ const allowedMigrationStatements: readonly Allowance[] = [
       'the same single finishing write of a PREPARED attempt, re-declared so the proven MESSAGE_INVALID state can be written; it removes no personal data and the append-only trigger refuses any later change',
     text: /update "communications"\."delivery_attempts" set/iu,
   },
+  {
+    file: 'drizzle/20261130104504_enforce-attempt-binding-and-call-permit/migration.sql',
+    kind: /^raw SQL UPDATE$/u,
+    occurrences: 2,
+    reason:
+      'the same two finishing writes of a PREPARED attempt (the answer, and the unanswered close), re-declared under the one lock order; they remove no personal data and the append-only trigger refuses any later change',
+    text: /update "communications"\."delivery_attempts"\s+set/iu,
+  },
 ];
 
 describe('No automatic destructive mechanism (#1410 AC-05 AC-12, PRIV-COM-05/06/16, E)', () => {
@@ -193,12 +201,13 @@ describe('No automatic destructive mechanism (#1410 AC-05 AC-12, PRIV-COM-05/06/
     ).toEqual([]);
   });
 
-  it('registers exactly four workers, the pre-handoff worker, the Privacy handoff recorder, the reconciliation worker and the outcome reporter: no expiry, retention, cleanup or disposition worker exists', () => {
+  it('registers exactly five workers, the pre-handoff worker, the Privacy handoff recorder, the reconciliation worker, the outcome reporter and the handoff relay: no expiry, retention, cleanup or disposition worker exists', () => {
     expect(outboxWorkers.map((worker) => worker.descriptor.workerKey)).toEqual([
       'communications.core.prepare-message-handoff',
       'communications.core.receive-privacy-measure',
       'communications.core.reconcile-provider-evidence',
       'communications.core.report-privacy-owner-outcome',
+      'communications.core.request-message-handoff',
     ]);
   });
 

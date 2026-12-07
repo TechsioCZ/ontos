@@ -2,7 +2,7 @@ import { Data, Schema } from 'effect';
 import type { DateTime } from 'effect';
 
 import type { MessageIntentIdentity, StaleSourceReason } from '../catalog/decision.ts';
-import type { ProtectedEndpoint } from '../recipient/original-binding.ts';
+import type { BoundEndpoint } from '../recipient/original-binding.ts';
 import type { HandoffVerdictCase } from '../recipient/recheck-before-handoff.ts';
 import { HandoffVerdict } from '../recipient/recheck-before-handoff.ts';
 import { RecipientAssessment } from '../recipient/recipient-assessment.ts';
@@ -110,7 +110,7 @@ export type MessageHandoffDecisionCase = Data.TaggedEnum<{
   AlreadyHandedOff: { readonly identity: MessageIntentIdentity; readonly later: readonly SuppressionReason[] };
   /** May be prepared for step 22 now. This claims no provider acceptance and no delivery. */
   Proceed: {
-    readonly endpoint: ProtectedEndpoint;
+    readonly endpoint: BoundEndpoint;
     readonly evidence: MessageEvidence;
     readonly identity: MessageIntentIdentity;
   };

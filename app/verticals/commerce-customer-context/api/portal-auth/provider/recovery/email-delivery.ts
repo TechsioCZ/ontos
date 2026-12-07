@@ -1,3 +1,8 @@
+import {
+  EmailDeliveryInvalidMessage,
+  EmailDeliveryRejected,
+  EmailDeliveryUnavailable,
+} from '@app/email-delivery/server';
 import { DateTime, Duration, Effect, Layer, Redacted, Schema } from 'effect';
 
 import { withCause } from '../../problems-support.ts';
@@ -27,6 +32,14 @@ const unavailable = (operation: string, cause: unknown): CommercePortalAuthRecov
     }),
     cause,
   );
+
+/**
+ * A delivery failure that proves no provider was asked (#1616). A refusal is recorded as one; every other failure leaves
+ * the submission unknown.
+ */
+const provesNothingSubmitted = (cause: unknown): boolean =>
+  Schema.is(EmailDeliveryInvalidMessage)(cause) ||
+  (Schema.is(EmailDeliveryUnavailable)(cause) && cause.reason === 'configuration');
 
 const expirationFrom = (now: Date): Date =>
   DateTime.toDate(
@@ -71,10 +84,28 @@ export const makeCommercePortalAuthEmailDelivery = Effect.fn('CommercePortalAuth
       if (!registered) {
         return yield* unavailable('verification-email-registration', 'VERIFICATION_BINDING_REJECTED');
       }
+      const account = { providerSubjectId: metadata.providerSubjectId };
+      // counted before the hand-over, so a process that stops anywhere after this leaves the submission unknown
+      yield* store.recordVerificationSubmission(account);
       return yield* Effect.tryPromise({
-        catch: (cause) => unavailable('verification-email-delivery', cause),
+        catch: (cause) => ({
+          failure: unavailable('verification-email-delivery', cause),
+          nothingSubmitted: provesNothingSubmitted(cause),
+          refused: Schema.is(EmailDeliveryRejected)(cause),
+        }),
         try: raw.sendVerificationEmail.bind(raw, data),
       }).pipe(
+        Effect.catch(
+          Effect.fnUntraced(function* recordWhatTheAnswerProves({ failure, nothingSubmitted, refused }) {
+            if (nothingSubmitted) {
+              yield* store.withdrawVerificationSubmission(account);
+            }
+            if (refused) {
+              yield* store.recordVerificationRefusal(account);
+            }
+            return yield* failure;
+          }),
+        ),
         Effect.timeoutOrElse({
           duration: Duration.millis(COMMERCE_PORTAL_AUTH_POLICY.accountCreation.providerCallTimeoutMilliseconds),
           orElse: () => Effect.fail(unavailable('verification-email-delivery-timeout', 'PROVIDER_TIMEOUT')),

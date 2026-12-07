@@ -521,3 +521,37 @@ it.effect('decides a replay on the same facts without taking the grant lock', ()
     expect(calls.some((key) => key.includes('lock'))).toBe(false);
   }),
 );
+
+it.effect(
+  'lets a person see the history of exactly the Counterparty scope they may read the access of (#1405 AC-09)',
+  () =>
+    Effect.gen(function* historyVisibility() {
+      const overlay = makeCommerceCustomerContextOwnerAuthorizationOverlay();
+      const visibility = 'commerce.customer-context.api.counterparty-invitation-history-visibility';
+      const rows =
+        (permissionCode: string, storefrontResourceId: string | null = null) =>
+        (routineKey: string, values: readonly unknown[]) =>
+          routineKey === 'counterparty-access.lock-grant-authority' && values[0] === counterpartyId
+            ? [{ ...ownerRow('ACTIVE', storefrontResourceId), permission_code: permissionCode }]
+            : [];
+      const decide = (grant: ReturnType<typeof rows>, facts: Readonly<Record<string, string>>) =>
+        overlay.authorize(transactionWith(grant), factInput(visibility, facts));
+
+      // the exact owner permission, for the Counterparty and each of its Storefronts
+      expect(yield* decide(rows('counterparty.access.read'), { counterpartyId })).toBe('allowed');
+      expect(yield* decide(rows('counterparty.access.read'), { counterpartyId, storefrontId: 'storefront-one' })).toBe(
+        'allowed',
+      );
+      // managing access, or any other Counterparty Permission, is not reading it
+      for (const other of ['counterparty.access.manage', 'counterparty.profile.read', 'counterparty.purchase.submit']) {
+        expect(yield* decide(rows(other), { counterpartyId })).toBe('denied');
+      }
+      // no tie: another Counterparty
+      expect(yield* decide(rows('counterparty.access.read'), { counterpartyId: 'counterparty-two' })).toBe('denied');
+      // a Storefront grant is that Storefront only
+      const storefrontGrant = rows('counterparty.access.read', 'storefront-one');
+      expect(yield* decide(storefrontGrant, { counterpartyId, storefrontId: 'storefront-one' })).toBe('allowed');
+      expect(yield* decide(storefrontGrant, { counterpartyId, storefrontId: 'storefront-two' })).toBe('denied');
+      expect(yield* decide(storefrontGrant, { counterpartyId })).toBe('denied');
+    }),
+);

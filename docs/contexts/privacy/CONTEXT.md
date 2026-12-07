@@ -97,6 +97,8 @@ sensitive reads and measures wait for their required assurance.
 
 **Privacy Subject Binding** — Privacy-owned reference used as a supported locator for resolving a subject context. It does not independently prove a verified identity, a Permission, or Current Processing Eligibility. It is distinct from a Canonical Intended-use Reference. _Avoid_: unqualified Privacy Binding when the intended meaning is a subject locator or an intended-use reference.
 
+**Pre-verification Subject Binding** — A Privacy Subject Binding of a subject its source owner has not verified: a Portal Auth account before its address is confirmed, or the recipient of one Counterparty invitation. A withdrawal, objection or restriction applies to that bound reference alone. For an invitee it applies to one invitation: its Resends keep it, and a new invitation of the same person does not inherit an earlier objection.
+
 **Requester** — Person or supported request context submitting a privacy request or choice, including
 a DSR. It is not automatically the Data Subject, Representative, or Principal executing the protected
 system Action. Knowledge of a Contact Point does not establish authority.

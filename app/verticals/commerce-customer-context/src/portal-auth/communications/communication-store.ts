@@ -74,6 +74,10 @@ export interface PortalAuthCommunicationStoreService {
   readonly forget: (issuanceRef: PortalAuthIssuanceRef) => Effect.Effect<void, PortalAuthIssuanceStateUnavailable>;
   /** Clears every protected value whose issuance has expired; answers how many were cleared. */
   readonly forgetExpired: (now: DateTime.Utc) => Effect.Effect<number, PortalAuthCommunicationUnavailable>;
+  /** Whether Auth's outbox ever recorded a request of the Tenant, in whatever state; of any Tenant when none is named. */
+  readonly holdsRequest: (
+    tenantId: Option.Option<string>,
+  ) => Effect.Effect<boolean, PortalAuthCommunicationUnavailable>;
   /**
    * ONE Auth transaction: the issuance with its sealed value, its Communication Request in the Auth-local outbox and, when the
    * flow replaces earlier issuances, the SUPERSEDED settlement of every earlier unsettled issuance of the same flow and subject

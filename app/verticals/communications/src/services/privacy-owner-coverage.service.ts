@@ -3,7 +3,7 @@ import { computeCanonicalValueHash } from '@app/core-runtime/access/enforcement'
 import { and, eq, inArray, or, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
-import { Context, DateTime, Effect, Match, Option, Schema } from 'effect';
+import { Context, DateTime, Effect, Match, Option } from 'effect';
 
 import type {
   CommunicationsOwnerLookup,
@@ -30,6 +30,7 @@ import type {
   SuppliedPrivacyReferences,
 } from '../../shared/privacy-owner/inventory.ts';
 import { externalCopyInventoryOf } from '../../shared/privacy-owner/outcome.ts';
+import type { ExternalProcessingRelationship } from '../../shared/privacy-owner/outcome.ts';
 import { evaluateCommunicationsRetention } from '../../shared/privacy-owner/retention-evaluation.ts';
 import type { BusinessStartObservation, PrivacyEvaluatedDue } from '../../shared/privacy-owner/retention-evaluation.ts';
 import {
@@ -37,6 +38,7 @@ import {
   communicationDecisions,
   communicationRequestConflicts,
   communicationRequests,
+  deliveryAttemptBindings,
   deliveryAttempts,
   intentDocumentPins,
   intentHandoffStops,
@@ -52,19 +54,20 @@ import {
   templateTypes,
   tenantLanguageModeVersions,
 } from '../database/schema.ts';
-import { ProviderKeySchema } from '../domain/history/vocabulary.ts';
 import { safeCauseOf } from '../domain/intake/safe-cause.ts';
 import { PrivacyOwnerCoverageUnavailable } from './privacy-owner-coverage-unavailable.ts';
 import {
   contributionItemsOf,
+  externalGapOf,
   foreignIntentIdsOf,
   ownRecordsOf,
   recordsOf,
   recordsOfCategory,
-  REF_KIND,
   unresolvedReasonOf,
 } from './privacy-owner-records.ts';
 import type { Gathered, ResourceReference } from './privacy-owner-records.ts';
+import { attemptRowMayHaveLeft, externalCopyFactsOf } from './privacy-owner-external-copies.ts';
+import { REF_KIND } from './privacy-owner-ref-kinds.ts';
 
 const unavailable = (cause: unknown) =>
   Object.defineProperty(new PrivacyOwnerCoverageUnavailable({ reason: 'The owner records are unavailable' }), 'cause', {
@@ -120,6 +123,8 @@ export interface PrivacyOwnerCoverageOptions {
    */
   readonly currentTransportProviderKey?: string;
   readonly eligibility: SuppliedRightEligibility;
+  /** The Processing Relationships their owners supplied for provider accounts; none leaves every holder unresolved. */
+  readonly externalRelationships?: readonly ExternalProcessingRelationship[];
   /** The Privacy references supplied so far. Every input is an open gate until the named owner supplies it. */
   readonly supplied: SuppliedPrivacyReferences;
 }
@@ -157,6 +162,7 @@ const gatherByIntents = Effect.fn('CommunicationsPrivacyCoverage.gatherByIntents
   if (intentIds.length === 0) {
     return {
       attempts: [],
+      bindings: [],
       conflictResolutions: [],
       documentPins: [],
       observationConflicts: [],
@@ -174,6 +180,10 @@ const gatherByIntents = Effect.fn('CommunicationsPrivacyCoverage.gatherByIntents
         .select()
         .from(deliveryAttempts)
         .where(and(eq(deliveryAttempts.tenantId, tenantId), inArray(deliveryAttempts.intentId, ids))),
+      bindings: transaction
+        .select()
+        .from(deliveryAttemptBindings)
+        .where(and(eq(deliveryAttemptBindings.tenantId, tenantId), inArray(deliveryAttemptBindings.intentId, ids))),
       conflictResolutions: transaction
         .select()
         .from(providerObservationConflictResolutions)
@@ -460,26 +470,6 @@ const observationOf = (
     : { ...base, coverageStatus: 'PARTIAL', unresolvedReason };
 };
 
-const AcceptedEvidenceSchema = Schema.Struct({ kind: Schema.Literal('ACCEPTED'), providerKey: ProviderKeySchema });
-const readAcceptedEvidence = Schema.decodeUnknownOption(AcceptedEvidenceSchema);
-
-/** Providers that sent us an observation of a message. */
-const providerObservationFacts = (observations: Gathered['observations']) =>
-  observations.map(({ providerKey, recordedAt }) => ({ observedAtMillis: recordedAt.getTime(), providerKey }));
-
-/**
- * Providers that were HANDED a message, from the handoff evidence of the attempt itself: a provider that accepted the
- * submission holds a copy whether or not it ever reported back. A provider that never accepted is not a holder, and an
- * attempt whose outcome was INDETERMINATE names no provider at all, so it cannot be listed here.
- */
-const handedOverProviderFacts = (attempts: Gathered['attempts']) =>
-  attempts.flatMap(({ evidence, finishedAt, preparedAt }) =>
-    Option.match(readAcceptedEvidence(evidence), {
-      onNone: () => [],
-      onSome: ({ providerKey }) => [{ observedAtMillis: (finishedAt ?? preparedAt).getTime(), providerKey }],
-    }),
-  );
-
 const startsOf = (
   category: InventoryCategoryId,
   kind: string,
@@ -507,16 +497,32 @@ export const privacyOwnerCoverageForScope = (
       const rows = yield* Effect.all(
         {
           attempts: transaction
-            .select({ at: deliveryAttempts.preparedAt, id: deliveryAttempts.attemptId })
+            .select({
+              at: deliveryAttempts.preparedAt,
+              evidence: deliveryAttempts.evidence,
+              id: deliveryAttempts.attemptId,
+              state: deliveryAttempts.state,
+            })
             .from(deliveryAttempts)
             .where(eq(deliveryAttempts.tenantId, tenantId)),
           intents: transaction
             .select({ at: messageIntents.createdAt, id: messageIntents.intentId })
             .from(messageIntents)
             .where(eq(messageIntents.tenantId, tenantId)),
+          // a copy's retention starts at the attempt that handed it over, never at a later callback about it
           observations: transaction
-            .select({ at: providerObservations.recordedAt, id: providerObservations.observationId })
+            .select({
+              at: deliveryAttempts.preparedAt,
+              id: providerObservations.observationId,
+            })
             .from(providerObservations)
+            .innerJoin(
+              deliveryAttempts,
+              and(
+                eq(deliveryAttempts.tenantId, providerObservations.tenantId),
+                eq(deliveryAttempts.attemptId, providerObservations.attemptId),
+              ),
+            )
             .where(eq(providerObservations.tenantId, tenantId)),
           // a pin's retention starts at the message it belongs to: the ORIGINAL business event, never the later pin time
           pins: transaction
@@ -551,6 +557,11 @@ export const privacyOwnerCoverageForScope = (
           rows.pins.map(({ at, intentId, position }) => ({ at, id: `${intentId}:${position}` })),
         ),
         ...startsOf('ATTEMPTS_PROVIDER_OBSERVATIONS_SUPPRESSION', REF_KIND.attempt, rows.attempts),
+        ...startsOf(
+          'PROVIDER_COPY_WORKING_COPY_PROTECTION',
+          REF_KIND.providerDisclosure,
+          rows.attempts.filter((attempt) => attemptRowMayHaveLeft(attempt)),
+        ),
         ...startsOf('PROVIDER_COPY_WORKING_COPY_PROTECTION', REF_KIND.providerCorrelation, rows.observations),
       ];
     }).pipe(Effect.mapError(unavailable));
@@ -591,11 +602,18 @@ export const privacyOwnerCoverageForScope = (
       const records = recordsOf(data, attribution);
       // what is FOUND for this subject is only the subject's own: another recipient's records stay out of the reference list
       const ownRecords = ownRecordsOf(data, records, subjects);
+      const foreignIntents = foreignIntentIdsOf(data, subjects);
+      const externalCopies = externalCopyInventoryOf(
+        externalCopyFactsOf(data, foreignIntents),
+        options.currentTransportProviderKey,
+        options.externalRelationships,
+      );
       const reasonContext = {
         backup: options.backup,
+        externalGap: externalGapOf(externalCopies),
         hasPrincipalLookup: principals.length > 0,
         hasResourceLookup: resources.length > 0,
-        sharedContact: foreignIntentIdsOf(data, subjects).size > 0,
+        sharedContact: foreignIntents.size > 0,
       };
       const retention =
         request.retentionEvaluation === undefined
@@ -640,10 +658,7 @@ export const privacyOwnerCoverageForScope = (
         }),
         contribution,
         coverage: coverageResult,
-        externalCopies: externalCopyInventoryOf(
-          [...providerObservationFacts(data?.observations ?? []), ...handedOverProviderFacts(data?.attempts ?? [])],
-          options.currentTransportProviderKey,
-        ),
+        externalCopies,
         ownerCapability: COMMUNICATIONS_OWNER_CAPABILITY,
         ownerMutationBoundary: 'NO_AUTOMATIC_OR_DESTRUCTIVE_OWNER_OPERATION',
       } satisfies PrivacyOwnerCoverageResponse;

@@ -12,6 +12,10 @@ import { reconcilePartyMergePersistenceForTransaction } from '../persistence/pro
 import { ReconcilePartyMergePersistence } from '../workers/reconcile-party-merge.worker.ts';
 import type { PrivacyMeasureOwnerGateway } from '../workers/privacy-measure-owner-gateway.ts';
 import { PrivacyMeasureOwnerGatewayLive } from '../workers/privacy-measure-owner-gateway.ts';
+import type { InvitationCommunicationOutcomeGateway } from '../workers/invitation-communication-outcome-gateway.ts';
+import { InvitationCommunicationOutcomeGatewayLive } from '../workers/invitation-communication-outcome-gateway.ts';
+import type { InvitationCommunicationRelay } from '../invitation-communications/relay-transport.ts';
+import { InvitationCommunicationRelayLive } from '../invitation-communications/relay-transport.ts';
 import type { PortalAuthCommunicationSourceGateway } from '../workers/portal-auth-communication-source-gateway.ts';
 import { PortalAuthCommunicationSourceGatewayLive } from '../workers/portal-auth-communication-source-gateway.ts';
 import type { PortalAuthPreVerificationPrivacyGateway } from '../workers/portal-auth-pre-verification-privacy-gateway.ts';
@@ -26,6 +30,8 @@ const outboxWorkerHandlerLayer = Layer.mergeAll(
   Layer.succeed(ReconcilePartyMergePersistence, reconcilePartyMergePersistenceForTransaction()),
 );
 type OutboxWorkerOwnerServices =
+  | InvitationCommunicationOutcomeGateway
+  | InvitationCommunicationRelay
   | OutboxRuntime
   | OutboxWorkerLegalEntityScopeFanout
   | PortalAuthCommunicationSourceGateway
@@ -43,6 +49,8 @@ export const outboxWorkerLayer: Layer.Layer<
 > = Layer.mergeAll(
   OutboxWorkerInfrastructureLive,
   PrivacyMeasureOwnerGatewayLive,
+  InvitationCommunicationOutcomeGatewayLive,
+  InvitationCommunicationRelayLive,
   PortalAuthCommunicationSourceGatewayLive,
   PortalAuthPreVerificationPrivacyGatewayLive,
   outboxWorkerHandlerLayer,

@@ -8,7 +8,7 @@ import { PreVerificationPrivacyBindingUnavailable } from './privacy-binding-unav
  * the commit to call a protected Action under, exactly as for the Communication Request itself, so production binds over the
  * same path as the request: the Auth-local outbox, the relay and the module's source worker, whose registered-workload
  * transport is `workers/portal-auth-pre-verification-privacy-gateway.ts`. A transport answers with Privacy's response as
- * received, or fails with `PRIVACY_REFUSED` (Privacy's published refusal) or `PRIVACY_UNAVAILABLE` (no answer).
+ * received, or fails with `PRIVACY_REFUSED` (Privacy's published refusal) or `PRIVACY_UNAVAILABLE` (no binding to read now).
  */
 export interface PreVerificationPrivacyTransportService {
   readonly bind: (

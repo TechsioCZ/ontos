@@ -62,6 +62,9 @@
       "path": "../../packages/portal-auth-contracts"
     },
     {
+      "path": "../../packages/counterparty-invitation-contracts"
+    },
+    {
       "path": "../../packages/pricing-contracts"
     },
     {

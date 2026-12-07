@@ -25,6 +25,7 @@ const subjectFields = (kind: 'COUNTERPARTY' | 'RETAIL', clientStorefrontId: stri
   const profile = { counterpartyRef, kind, profileRef, resourceId: probeProfileId };
   return {
     authorizationSubject,
+    counterpartyId: probeCounterpartyId,
     counterpartyRef,
     hierarchy: { selector: { counterpartyRef, storefrontId: clientStorefrontId } },
     profile,

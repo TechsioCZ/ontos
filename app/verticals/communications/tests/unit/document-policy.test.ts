@@ -4,11 +4,7 @@ import { describe, expect, it } from 'effect-rstest';
 import { MessageTypeIdSchema, RecipientRoleSchema } from '../../src/domain/catalog/vocabulary.ts';
 import { buildMessageTypeRegistry } from '../../src/domain/catalog/registry.ts';
 import { assessDocumentDisclosure, DocumentDisclosure } from '../../src/domain/documents/disclosure.ts';
-import type {
-  DocumentDisclosureCase,
-  DocumentDisclosureQuery,
-  DocumentGates,
-} from '../../src/domain/documents/disclosure.ts';
+import type { DocumentDisclosureCase, DocumentDisclosureQuery } from '../../src/domain/documents/disclosure.ts';
 import { unavailableDocumentLinkOwnerLayer } from '../../src/domain/documents/document-owner.ts';
 import {
   DocumentClassificationKeySchema,
@@ -47,14 +43,15 @@ const TENANT = '11111111-1111-4111-8111-111111111111';
 const query = (
   policy: DocumentPolicy | undefined,
   form: DocumentForm,
-  gates: Partial<DocumentGates> = {},
   overrides: Partial<Pick<DocumentDisclosureQuery, 'classification' | 'document' | 'recipientScope'>> = {},
 ): DocumentDisclosureQuery => ({
+  attemptId: 'fixture-attempt-1',
   classification: linkOnly.classification,
   document: documentRef('doc-1'),
   form,
+  intentId: 'fixture-intent-1',
+  linkSlot: 'document_link',
   policy,
-  readGates: Effect.succeed({ privacy: 'ALLOWED', recipient: 'CURRENT', ...gates }),
   recipient: { recipientRef, role: RecipientRoleSchema.make('original-recipient') },
   recipientScope: 'ORIGINAL_RECIPIENT',
   tenantId: TENANT,
@@ -77,16 +74,13 @@ const linkOf = (outcome: DocumentDisclosureCase) =>
 
 const assessWith = (
   policy: DocumentPolicy | undefined,
-  gates: Partial<DocumentGates>,
   configure: (owner: ReturnType<typeof documentOwnerDouble>) => void = () => {},
 ) =>
   Effect.gen(function* run() {
     const owner = documentOwnerDouble();
     owner.assign('doc-1', assetRef('asset-A'));
     configure(owner);
-    const outcome = yield* assessDocumentDisclosure(query(policy, 'ATTACHMENT', gates)).pipe(
-      Effect.provide(owner.layer),
-    );
+    const outcome = yield* assessDocumentDisclosure(query(policy, 'ATTACHMENT')).pipe(Effect.provide(owner.layer));
     return { asked: owner.asked.length, outcome: summaryOf(outcome) };
   });
 
@@ -194,25 +188,25 @@ describe('A document link is typed, resolved by its owner to the exact Asset V1 
 
 describe('An attachment is an irreversible disclosure and needs every approval (#1409, ACC-07, AC-06)', () => {
   it.effect(
-    '[S11 S12 S13] discloses only with the type approval, the owner approval, the Current recipient and Current Privacy',
+    '[S11 S12 S13] discloses only with the type approval and the owner approval; the Current gates belong to the step',
     () =>
       Effect.gen(function* approvalMatrix() {
-        const approved = yield* assessWith(withAttachment, {});
+        const approved = yield* assessWith(withAttachment);
         expect(approved).toMatchObject({
           asked: 1,
           outcome: { form: 'ATTACHMENT', link: { revision: 1 }, outcome: 'DISCLOSE' },
         });
         // [S12] the type approved only a link, or nothing: the attachment is stopped and nothing is asked of the owner
-        expect(yield* assessWith(linkOnly, {})).toEqual({
+        expect(yield* assessWith(linkOnly)).toEqual({
           asked: 0,
           outcome: { outcome: 'STOP', proven: true, reason: 'ATTACHMENT_NOT_APPROVED_FOR_TYPE' },
         });
-        expect(yield* assessWith(noPolicy, {})).toEqual({
+        expect(yield* assessWith(noPolicy)).toEqual({
           asked: 0,
           outcome: { outcome: 'STOP', proven: true, reason: 'ATTACHMENT_NOT_APPROVED_FOR_TYPE' },
         });
         // [S13] the owner forbade the disclosure before the handoff
-        const forbidden = yield* assessWith(withAttachment, {}, (owner) => {
+        const forbidden = yield* assessWith(withAttachment, (owner) => {
           owner.assign('doc-1', assetRef('asset-A'), { disclosure: 'FORBIDDEN' });
         });
         expect(forbidden).toEqual({
@@ -220,21 +214,6 @@ describe('An attachment is an irreversible disclosure and needs every approval (
           outcome: { outcome: 'STOP', proven: true, reason: 'DOCUMENT_OWNER_FORBIDDEN' },
         });
       }),
-  );
-
-  it.effect('stops on every Current gate before the owner is asked: a proven fact is final, an unknown one holds', () =>
-    Effect.gen(function* gates() {
-      const cases = [
-        [{ privacy: 'NOT_ALLOWED' }, 'DOCUMENT_PRIVACY_NOT_ALLOWED', true],
-        [{ privacy: 'INDETERMINATE' }, 'DOCUMENT_PRIVACY_INDETERMINATE', false],
-        [{ recipient: 'NOT_CURRENT' }, 'DOCUMENT_RECIPIENT_NOT_CURRENT', true],
-        [{ recipient: 'UNKNOWN' }, 'DOCUMENT_RECIPIENT_UNKNOWN', false],
-      ] as const;
-      const results = yield* Effect.forEach(cases, ([gate]) => assessWith(withAttachment, gate), { concurrency: 1 });
-      expect(results).toEqual(
-        cases.map(([, reason, proven]) => ({ asked: 0, outcome: { outcome: 'STOP', proven, reason } })),
-      );
-    }),
   );
 
   it.effect('[ACC-09] a retry asks every Current gate again and can never ride on an earlier approval', () =>
@@ -254,57 +233,43 @@ describe('An attachment is an irreversible disclosure and needs every approval (
   );
 
   it.effect(
-    '[ACC-07 ACC-09] a gate that turns not clear while the owner was being asked stops the attachment: the gates are read again after the owner call',
+    '[#1666] a link travels only through the body slot the policy names: without one it is a proven stop and no owner is asked',
     () =>
-      Effect.gen(function* turnsDuringOwnerCall() {
-        const cases = [
-          [{ privacy: 'NOT_ALLOWED' }, 'DOCUMENT_PRIVACY_NOT_ALLOWED', true],
-          [{ privacy: 'INDETERMINATE' }, 'DOCUMENT_PRIVACY_INDETERMINATE', false],
-          [{ recipient: 'NOT_CURRENT' }, 'DOCUMENT_RECIPIENT_NOT_CURRENT', true],
-          [{ recipient: 'UNKNOWN' }, 'DOCUMENT_RECIPIENT_UNKNOWN', false],
-        ] as const;
-        const results = yield* Effect.forEach(
-          cases,
-          ([change]) =>
-            Effect.gen(function* one() {
-              const owner = documentOwnerDouble();
-              owner.assign('doc-1', assetRef('asset-A'));
-              let gates: DocumentGates = { privacy: 'ALLOWED', recipient: 'CURRENT' };
-              // the gates were clear when the owner was asked; they change right after its approval, before the handoff
-              owner.afterNextResolve(
-                Effect.sync(() => {
-                  gates = { ...gates, ...change };
-                }),
-              );
-              const outcome = yield* assessDocumentDisclosure({
-                ...query(withAttachment, 'ATTACHMENT'),
-                readGates: Effect.sync(() => gates),
-              }).pipe(Effect.provide(owner.layer));
-              return { asked: owner.asked.length, outcome: summaryOf(outcome) };
-            }),
-          { concurrency: 1 },
-        );
-        // the owner WAS asked (it approved), and the approval alone disclosed nothing
-        expect(results).toEqual(
-          cases.map(([, reason, proven]) => ({ asked: 1, outcome: { outcome: 'STOP', proven, reason } })),
-        );
+      Effect.gen(function* noSlot() {
+        const owner = documentOwnerDouble();
+        owner.assign('doc-1', assetRef('asset-A'));
+        const { linkSlot: _none, ...withoutSlot } = query(linkOnly, 'LINK');
+        const outcome = yield* assessDocumentDisclosure(withoutSlot).pipe(Effect.provide(owner.layer));
+        expect(summaryOf(outcome)).toEqual({ outcome: 'STOP', proven: true, reason: 'DOCUMENT_FORM_UNSUPPORTED' });
+        expect(owner.asked).toEqual([]);
       }),
   );
 
-  it.effect('a link is reversible and re-authorized by its owner at every open, so it reads no Current gate', () =>
-    Effect.gen(function* linkReadsNoGate() {
-      const owner = documentOwnerDouble();
-      owner.assign('doc-1', assetRef('asset-A'));
-      let reads = 0;
-      const outcome = yield* assessDocumentDisclosure({
-        ...query(linkOnly, 'LINK'),
-        readGates: Effect.sync(() => {
-          reads += 1;
-          return { privacy: 'NOT_ALLOWED', recipient: 'NOT_CURRENT' } satisfies DocumentGates;
-        }),
-      }).pipe(Effect.provide(owner.layer));
-      expect(summaryOf(outcome).outcome).toBe('DISCLOSE');
-      expect(reads).toBe(0);
+  it.effect('[#1666] an approval without one usable https link discloses nothing and holds the document', () =>
+    Effect.gen(function* unusableLink() {
+      const links = [
+        'NONE',
+        { raw: '' },
+        { raw: 'mailto:someone@documents.invalid' },
+        { raw: 'https://documents.invalid/a and https://documents.invalid/b' },
+        { raw: 'https://documents.invalid/<a>' },
+        { raw: 'documents.invalid/relative' },
+      ] as const;
+      const outcomes = yield* Effect.forEach(
+        links,
+        (link) =>
+          Effect.gen(function* one() {
+            const owner = documentOwnerDouble();
+            owner.assign('doc-1', assetRef('asset-A'), { link });
+            return summaryOf(
+              yield* assessDocumentDisclosure(query(linkOnly, 'LINK')).pipe(Effect.provide(owner.layer)),
+            );
+          }),
+        { concurrency: 1 },
+      );
+      expect(outcomes).toEqual(
+        links.map(() => ({ outcome: 'STOP', proven: false, reason: 'DOCUMENT_OWNER_UNAVAILABLE' })),
+      );
     }),
   );
 
@@ -344,7 +309,7 @@ const stopOf = (
     const owner = documentOwnerDouble();
     owner.assign('doc-1', assetRef('asset-A'));
     configure(owner);
-    const outcome = yield* assessDocumentDisclosure(query(withAttachment, form, {}, overrides)).pipe(
+    const outcome = yield* assessDocumentDisclosure(query(withAttachment, form, overrides)).pipe(
       Effect.provide(owner.layer),
     );
     return { asked: owner.asked.length, outcome: summaryOf(outcome) };

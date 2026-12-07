@@ -7702,6 +7702,84 @@
         },
         {
           "accessDeclaration": {
+            "key": "commerce.customer-context.counterparty-invitation-assessment.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "counterparty-invitation-assessment",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.customer-context.api.counterparty-invitation-assessment",
+            "moduleKey": "commerce.customer-context",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "commerce.customer-context.counterparty-invitation-history-visibility.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "counterparty-access",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.customer-context.api.counterparty-invitation-history-visibility",
+            "moduleKey": "commerce.customer-context",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "commerce.customer-context.counterparty-invitation-release.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "counterparty-invitation-release",
+              "level": "manage"
+            },
+            "risk": "critical",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.customer-context.api.counterparty-invitation-release",
+            "moduleKey": "commerce.customer-context",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.customer-context.counterparty-order-history.read-all",
             "kind": "read",
             "modes": [
@@ -9995,15 +10073,32 @@
             "moduleKey": "commerce.customer-context",
             "role": "api",
             "scope": "tenant"
-          },
-          "actor": {
-            "callers": [
-              "communications"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "commerce.customer-context.portal-auth-protected-release.read",
+            "kind": "read",
+            "modes": [
+              "run"
             ],
-            "subject": "identity",
-            "subjectWorkloads": [
-              "communications.core.request-source"
-            ]
+            "placement": {
+              "group": "portal-auth-protected-release",
+              "level": "manage"
+            },
+            "risk": "critical",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.customer-context.api.portal-auth-protected-release",
+            "moduleKey": "commerce.customer-context",
+            "role": "api",
+            "scope": "tenant"
           }
         },
         {
@@ -15829,6 +15924,23 @@
           },
           "accessFieldGroups": [
             {
+              "fieldClass": "provider_correlation",
+              "fields": [
+                "message.providerCorrelation"
+              ],
+              "key": "communications.core.message-history-provider-correlation.read",
+              "kind": "field_read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "message-history",
+                "level": "extended"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            {
               "fieldClass": "personal_data",
               "fields": [
                 "message.recipient.endpointMask"
@@ -17136,6 +17248,68 @@
               "kind": "protected"
             },
             "entrypointKey": "party.registry.api.ares-lookup",
+            "moduleKey": "party.registry",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "party.registry.contact-point-counterparty-link.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "contact-data",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "party.registry.api.contact-point-counterparty-link",
+            "moduleKey": "party.registry",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-customer-context"
+            ],
+            "subject": "identity"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "party.registry.contact-point-original-email.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "contact-data",
+              "level": "manage"
+            },
+            "risk": "critical",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "party.registry.api.contact-point-original-email",
             "moduleKey": "party.registry",
             "role": "api",
             "scope": "tenant"

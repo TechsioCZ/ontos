@@ -14,7 +14,7 @@ import {
 } from '../../src/integrations/privacy-eligibility-gate.ts';
 import type { PrivacyOwnerTransport } from '../../src/integrations/privacy-eligibility-gate.ts';
 import { fixtureRequest } from './support/catalog-fixtures.ts';
-import { processingScope } from './support/privacy-fixtures.ts';
+import { FIXTURE_RESOLVED_SCOPE, processingScope } from './support/privacy-fixtures.ts';
 import { binding, TEST_GATE_CHECK_TIMEOUT } from './support/recipient-fixtures.ts';
 
 /**
@@ -50,21 +50,23 @@ const ownerCall = actionOwnerCall({
   correlationId: 'fixture:pre-verification-gate',
 });
 
+/** What Privacy echoes of the question about the bound scope. */
+const echo = {
+  facts: {
+    bindingRef: BINDING,
+    channel: boundScope.channel,
+    recipientRef: boundScope.recipient,
+    sourcePurposeRef: boundScope.catalogPurposeRef,
+  },
+  intendedUse: boundScope.intendedUse,
+};
+
 /** Privacy's evidence ON THE WIRE for the bound scope, with its own subject reference set to `subjectRef`. */
 const evidenceFor = (outcome: 'ALLOWED' | 'INDETERMINATE' | 'NOT_ALLOWED', subjectRef = BINDING) => ({
   authoritativeReferences: [{ kind: 'fixture.binding', reference: subjectRef, revision: '1' }],
-  evaluatedScope: {
-    controllerRef: boundScope.controllerRef,
-    dataCategoryRefs: boundScope.dataCategoryRefs,
-    operation: boundScope.operation,
-    processingScopeRef: boundScope.processingScopeRef,
-    purposeRef: boundScope.purposeRef,
-    purposeVersionId: boundScope.purposeVersionId,
-    recipientRefs: boundScope.recipientRefs,
-    subjectRef: { resourceId: subjectRef },
-  },
+  evaluatedScope: { ...FIXTURE_RESOLVED_SCOPE, subjectRef: { resourceId: subjectRef } },
   outcome,
-  policyRevisions: [{ policyRef: 'fixture:policy', revision: '1' }],
+  policyRevisions: [{ policyRef: boundScope.intendedUse.ref, revision: boundScope.intendedUse.version }],
   reasonCodes: [`fixture_${outcome.toLowerCase()}`],
   trustedDecisionTime: '2026-11-19T10:00:00.000Z',
 });
@@ -92,25 +94,25 @@ const failingWith =
 const verdictFor = (answer: OwnerAnswer) => checkWith(answering(answer)).pipe(underOwnerCall(ownerCall));
 
 describe('#1406 D.8 the question asked for a subject Privacy bound before verification', () => {
-  it.effect('asks the pre-verification Read by binding, catalog purpose and activity, and nothing else', () =>
+  it.effect('asks the pre-verification Read by binding, intended use and the message facts, and nothing else', () =>
     Effect.gen(function* asked() {
-      const question = yield* privacyQuestionOf(queryOf(boundScope));
-      expect(question.kind).toBe('PRE_VERIFICATION');
+      const question = yield* privacyQuestionOf(queryOf(boundScope), BINDING);
       expect(question.declarationKey).toBe('privacy.core.pre-verification-eligibility.read');
       expect(question.request).toEqual({
         bindingRef: BINDING,
+        channel: 'email',
         consumerModuleId: 'communications.core',
-        operation: 'FIXTURE_SEND_MESSAGE',
+        intendedUse: boundScope.intendedUse,
+        recipientRef: boundScope.recipient,
         sourcePurposeRef: boundScope.catalogPurposeRef,
       });
     }),
   );
 
-  it.effect('keeps every other locator on the source-processing Read', () =>
-    Effect.gen(function* source() {
-      const question = yield* privacyQuestionOf(queryOf(processingScope('customer-1')));
-      expect(question.kind).toBe('SOURCE_PROCESSING');
-      expect(question.declarationKey).toBe('privacy.core.source-processing-eligibility.read');
+  it.effect('refuses a binding reference that is not Privacy own identity shape: nothing is asked', () =>
+    Effect.gen(function* swapped() {
+      const refused = yield* Effect.flip(privacyQuestionOf(queryOf(boundScope), boundScope.intendedUse.ref));
+      expect(refused.reason).toBe('CONTEXT_AMBIGUOUS');
     }),
   );
 });
@@ -118,10 +120,15 @@ describe('#1406 D.8 the question asked for a subject Privacy bound before verifi
 describe('#1406 D.8 the answer for a bound subject keeps three outcomes and every failure apart', () => {
   it.effect('reads ALLOWED, NOT_ALLOWED and INDETERMINATE only from the owner evidence', () =>
     Effect.gen(function* outcomes() {
-      const allowed = yield* verdictFor({ evaluatedAt: AT, evidence: evidenceFor('ALLOWED'), outcome: 'ALLOWED' });
+      const allowed = yield* verdictFor({
+        ...echo,
+        evaluatedAt: AT,
+        evidence: evidenceFor('ALLOWED'),
+        outcome: 'ALLOWED',
+      });
       expect(ProcessingEligibilityVerdict.$is('Allowed')(allowed)).toBe(true);
       const notAllowed = yield* verdictFor({
-        eligibility: { evidence: evidenceFor('NOT_ALLOWED'), outcome: 'NOT_ALLOWED' },
+        eligibility: { ...echo, evidence: evidenceFor('NOT_ALLOWED'), outcome: 'NOT_ALLOWED' },
         evaluatedAt: AT,
         outcome: 'DENIED',
         reason: 'PROCESSING_NOT_ALLOWED',
@@ -130,7 +137,7 @@ describe('#1406 D.8 the answer for a bound subject keeps three outcomes and ever
         'EVALUATED_PROHIBITION',
       );
       const indeterminate = yield* verdictFor({
-        eligibility: { evidence: evidenceFor('INDETERMINATE'), outcome: 'INDETERMINATE' },
+        eligibility: { ...echo, evidence: evidenceFor('INDETERMINATE'), outcome: 'INDETERMINATE' },
         evaluatedAt: AT,
         outcome: 'DENIED',
         reason: 'PROCESSING_NOT_ALLOWED',
@@ -180,6 +187,7 @@ describe('#1406 D.8 the answer for a bound subject keeps three outcomes and ever
           privacyProcessingEligibilityGateOver(
             { checkTimeout: TEST_GATE_CHECK_TIMEOUT },
             answering({
+              ...echo,
               evaluatedAt: AT,
               evidence: evidenceFor('ALLOWED', '30000000-0000-4000-8000-0000000000ff'),
               outcome: 'ALLOWED',

@@ -61,6 +61,105 @@ export const LegalEntityDetailResponseSchema = Schema.Struct({
   status: Schema.Literals(['active', 'suspended', 'archived']),
 });
 
+/**
+ * What Core's Outbox is doing with one delivery, in the published vocabulary of the delivery-state Read:
+ * - WAITING: due now and not yet claimed by its worker;
+ * - DEFERRED: waiting for a later retry or for the wake its worker asked for (`nextAttemptAt`);
+ * - IN_PROGRESS: claimed by its worker;
+ * - DEAD: its retries are spent; only an operator redrive or release moves it;
+ * - COMPLETED: its worker finished it;
+ * - RELEASED: an operator released it without running it again.
+ */
+export const OutboxDeliveryStateSchema = Schema.Literals([
+  'WAITING',
+  'DEFERRED',
+  'IN_PROGRESS',
+  'DEAD',
+  'COMPLETED',
+  'RELEASED',
+]);
+export type OutboxDeliveryState = typeof OutboxDeliveryStateSchema.Type;
+
+/** The most subjects one delivery-state Read names, and the most deliveries one page answers. */
+export const OUTBOX_DELIVERY_STATE_MAX_SUBJECTS = 50;
+export const OUTBOX_DELIVERY_STATE_MAX_PAGE_SIZE = 100;
+
+const OutboxSubjectResourceTypeSchema = Schema.String.check(
+  Schema.isMaxLength(160),
+  Schema.isPattern(/^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+$/u),
+);
+/** The caller's own identity of one subject, as its domain event names it. */
+export const OutboxSubjectResourceIdSchema = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(200),
+  Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/u),
+).pipe(Schema.brand('OutboxSubjectResourceId'));
+export const OutboxDeliveryIdSchema = Schema.String.check(Schema.isUUID()).pipe(Schema.brand('OutboxDeliveryId'));
+export const OutboxMessageIdSchema = Schema.String.check(Schema.isUUID()).pipe(Schema.brand('OutboxMessageId'));
+export const OutboxWorkerKeySchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)).pipe(
+  Schema.brand('OutboxWorkerKey'),
+);
+
+/** Where the next page of a delivery-state Read starts: after this delivery, in the order the Read answers. */
+export const OutboxDeliveryStateCursorSchema = Schema.Struct({
+  enqueuedAt: Schema.DateTimeUtcFromString,
+  outboxDeliveryId: OutboxDeliveryIdSchema,
+});
+
+/**
+ * The delivery-state Read (#1660, #1672): the calling module's OWN Outbox deliveries of its OWN subjects of one
+ * resource type, in the caller's Tenant. Name the subjects to read their deliveries, or leave them out to read the
+ * bounded backlog of that type; `states` narrows either. The module is never part of the request: Core binds the
+ * calling module (see `coreOperations.outboxDeliveryState`).
+ */
+export const OutboxDeliveryStateRequestSchema = Schema.Struct({
+  cursor: Schema.optionalKey(OutboxDeliveryStateCursorSchema),
+  limit: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ maximum: OUTBOX_DELIVERY_STATE_MAX_PAGE_SIZE, minimum: 1 })),
+  ),
+  states: Schema.optionalKey(
+    Schema.Array(OutboxDeliveryStateSchema).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(OutboxDeliveryStateSchema.literals.length),
+    ),
+  ),
+  subjectResourceIds: Schema.optionalKey(
+    Schema.Array(OutboxSubjectResourceIdSchema).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(OUTBOX_DELIVERY_STATE_MAX_SUBJECTS),
+    ),
+  ),
+  subjectResourceType: OutboxSubjectResourceTypeSchema,
+});
+
+/**
+ * One delivery, as facts only: which subject and which of the caller's workers, the state, how often it was tried and
+ * since when. Never the payload, never the topic's data and never an error text.
+ */
+export const OutboxDeliveryFactSchema = Schema.Struct({
+  attemptsCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  /** When the message was put in the Outbox: the age of the delivery. */
+  enqueuedAt: Schema.DateTimeUtcFromString,
+  /** When a WAITING or DEFERRED delivery may next be claimed. */
+  nextAttemptAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
+  /** The message and worker an operator names to redrive or release a DEAD delivery. */
+  outboxDeliveryId: OutboxDeliveryIdSchema,
+  outboxMessageId: OutboxMessageIdSchema,
+  state: OutboxDeliveryStateSchema,
+  /** When the delivery last changed. */
+  stateSince: Schema.DateTimeUtcFromString,
+  subjectResourceId: OutboxSubjectResourceIdSchema,
+  topic: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  workerKey: OutboxWorkerKeySchema,
+});
+export type OutboxDeliveryFact = typeof OutboxDeliveryFactSchema.Type;
+
+/** Oldest first; `nextCursor` is present exactly when more deliveries match. */
+export const OutboxDeliveryStateResponseSchema = Schema.Struct({
+  deliveries: Schema.Array(OutboxDeliveryFactSchema),
+  nextCursor: Schema.optionalKey(OutboxDeliveryStateCursorSchema),
+});
+
 export const coreOperations = Object.freeze({
   /** Current V1 of Media Assets for a consumer's assignments (#1443): one entry per requested owner-qualified ref. */
   assetCurrent: shellHostedOperation({
@@ -73,6 +172,15 @@ export const coreOperations = Object.freeze({
     provider: { entrypointKey: 'core.identity.api.legal-entity-detail', moduleId: 'core.identity', schemaVersion: '1' },
     request: LegalEntityDetailRequestSchema,
     response: LegalEntityDetailResponseSchema,
+  }),
+  /**
+   * The state of the calling module's own Outbox deliveries (#1660, #1672). Core answers it in-process only and binds
+   * the module of the calling operation itself, so a module reads nothing of another module or Tenant.
+   */
+  outboxDeliveryState: coreOperation({
+    provider: { entrypointKey: 'core.outbox.api.delivery-state', moduleId: 'core.outbox', schemaVersion: '1' },
+    request: OutboxDeliveryStateRequestSchema,
+    response: OutboxDeliveryStateResponseSchema,
   }),
 });
 

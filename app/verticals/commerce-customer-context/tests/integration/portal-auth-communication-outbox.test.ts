@@ -402,15 +402,14 @@ describe('The Portal Auth communication outbox on PostgreSQL (#1406 D1, D2)', ()
           const second = yield* openProcess();
           yield* hold(first.handoff, heldOf(prefix, 'x1'));
           yield* hold(first.handoff, heldOf(prefix, 'x2'));
-          const revealed = yield* second.handoff.revealSecret({
+          const released = yield* second.handoff.release({
             flow: 'verify-email',
             issuanceRef: decodeRef(`${prefix}x1`),
+            recipientSubjectId: heldOf(prefix, 'x1').issuance.providerSubjectId,
             slot: 'verification_link',
           });
-          expect(Redacted.value(revealed)).toBe(secretOf(`${prefix}x1`));
-          expect(Redacted.value(Option.getOrThrow(yield* second.handoff.endpointOf(decodeRef(`${prefix}x1`))))).toBe(
-            ADDRESS,
-          );
+          expect(Redacted.value(released.secret)).toBe(secretOf(`${prefix}x1`));
+          expect(Redacted.value(released.endpoint)).toBe(ADDRESS);
           yield* second.handoff.settle({ issuanceRef: decodeRef(`${prefix}x1`), state: 'CONSUMED' });
           expect(yield* first.handoff.currentness(decodeRef(`${prefix}x1`))).toBe('CONSUMED');
           const settled = (yield* issuanceRowsOf(first.database, prefix)).find(

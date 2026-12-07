@@ -198,6 +198,22 @@ export const makeCommercePortalAuthCommunicationStore = (
         Effect.mapError(stateUnavailable),
       );
 
+  const holdsRequest: PortalAuthCommunicationStoreService['holdsRequest'] = (tenantId) =>
+    database
+      .select({ issuanceRef: communicationRequestOutbox.issuanceRef })
+      .from(communicationRequestOutbox)
+      .where(
+        Option.match(tenantId, {
+          onNone: () => sql`true`,
+          onSome: (tenant) => eq(communicationRequestOutbox.tenantId, tenant),
+        }),
+      )
+      .limit(1)
+      .pipe(
+        Effect.map((rows) => rows.length > 0),
+        Effect.mapError(outboxUnavailable('request-presence')),
+      );
+
   const settle = (issuanceRef: PortalAuthIssuanceRef, state: IssuanceSettlement) =>
     DateTime.nowAsDate.pipe(
       Effect.flatMap((now) =>
@@ -364,6 +380,7 @@ export const makeCommercePortalAuthCommunicationStore = (
     find,
     forget,
     forgetExpired,
+    holdsRequest,
     record,
     recordDecision,
     release,
