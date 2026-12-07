@@ -1,8 +1,13 @@
 ---
-status: accepted
+status: partially superseded
+superseded_by: ADR-0037
 ---
 
 # ADR-0034: Commerce Storefront API is a stateless channel ingress
+
+Status: Partially superseded by [ADR-0037](0037-storefront-api-is-rest-defined-by-effect-httpapi.md): its
+rule that a dedicated channel-ingress generator is the only way to add a public route. Routes are defined only
+in Effect HttpApi as standard REST; the rest of this ADR stays current.
 
 Accepted on 2 December 2026 by the user as Product Owner (source: chat instruction in the implementing
 session; nothing is posted on GitHub) for [D24 / #1412](https://github.com/TechsioCZ/ontos/issues/1412) and
