@@ -1,19 +1,31 @@
 import type { CustomerChangeLookup } from '@app/commerce-customer-context-contracts/customer-change-commits';
 import { customerChangeCommitClient } from '@app/commerce-customer-context-contracts/retail-customer/client';
 import type { AddressBookProfileView } from '@app/commerce-customer-context-contracts/retail-address-book';
-import type { StorefrontCustomerChannelContext } from '@app/commerce-storefront-api-contracts/channel-request';
+import type {
+  StorefrontChangeChannelContext,
+  StorefrontCustomerChannelContext,
+} from '@app/commerce-storefront-api-contracts/channel-request';
 import type { StorefrontChangeResolutionResponse } from '@app/commerce-storefront-api-contracts/change-resolution';
 import type { StorefrontCounterpartyChangeResolutionProfileRequest } from '@app/commerce-storefront-api-contracts/counterparty-change-resolution';
-import { Effect, Match } from 'effect';
+import { Effect, Match, Predicate } from 'effect';
 
 import { addressBookPayloads } from './address-book-changes.ts';
-import { callCustomerOwner } from './channel-gateway.ts';
+import { callCustomerOwner, callStorefrontOwner } from './channel-gateway.ts';
+import { mapChangeRecordFailure } from './owner-outcome-mapping.ts';
+import type { ChangeRecord } from './owner-outcome-mapping.ts';
 import { retailOwnerRequest } from './retail-owner.ts';
 import type { AddressBookScope } from './retail-projection.ts';
 
 /*
  * Asking a change's owner what happened to it (#1423). The owner payload is built by the same pure function as the
  * change itself, so the owner computes the hash it recorded. One read, no Action, no retry.
+ *
+ * Which mechanism answers a repeated change (ADR-0037 decision 4):
+ * - The nine saved address and Counterparty access Actions: Customer Context's `customer-change-commit` Read, asked
+ *   before the Action (`customerChangeRecord`, then `repeatOrForwardChange` in change-semantics.ts).
+ * - Counterparty invitations (create, revoke, resend, claim) and the Retail payment-term preference (Customer Context)
+ *   and consent self-service (Privacy): no lookup covers them, so the owner Action's own idempotency answers the
+ *   repeat (`forwardOwnerIdempotentChange` in change-semantics.ts).
  */
 
 type AddressChange = StorefrontCounterpartyChangeResolutionProfileRequest['change'];
@@ -86,4 +98,28 @@ export const askCustomerContext = Effect.fn('ChangeResolution.customerContext')(
     ),
   );
   return answer(commit);
+});
+
+/** The owner's not-found: nothing is recorded for this key and content, so the change may be sent. */
+const isUnrecorded = <Failure>(failure: Failure) => Predicate.isTagged(failure, 'CustomerChangeCommitNotFoundProblem');
+
+/**
+ * What Customer Context recorded for this change under the storefront's key, asked as the customer before the change
+ * is sent. A record the owner could not answer is refused, never taken for an unrecorded change.
+ */
+export const customerChangeRecord = Effect.fn('ChangeResolution.record')(function* recordOfCustomerChange(
+  channel: StorefrontChangeChannelContext,
+  lookup: CustomerChangeLookup,
+) {
+  const owner = yield* retailOwnerRequest(channel);
+  const payload = { change: lookup, idempotencyKey: channel.change.idempotencyKey };
+  return yield* callStorefrontOwner(
+    channel,
+    customerChangeCommitClient(owner).pipe(
+      Effect.flatMap((client) => client.customerChangeCommit.execute({ payload })),
+      Effect.map(({ state }): ChangeRecord => state),
+      Effect.catchIf(isUnrecorded, () => Effect.succeed<ChangeRecord>('UNRECORDED')),
+    ),
+    mapChangeRecordFailure,
+  );
 });

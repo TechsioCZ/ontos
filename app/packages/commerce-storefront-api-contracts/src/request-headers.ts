@@ -1,4 +1,5 @@
-import { Schema } from 'effect';
+import { Schema, SchemaTransformation } from 'effect';
+import { HttpApiSchema } from 'effect/http-api';
 
 /**
  * Request headers a storefront backend sends. Authorization and the customer session are secrets
@@ -8,8 +9,21 @@ export const storefrontHeaderNames = {
   channel: 'ontos-channel',
   correlationId: 'x-correlation-id',
   idempotencyKey: 'idempotency-key',
+  ifMatch: 'if-match',
   traceparent: 'traceparent',
 } as const;
+
+/** The response headers of a change (ADR-0037 decisions 2 and 4). */
+export const storefrontResponseHeaderNames = {
+  entityTag: 'etag',
+  idempotentReplayed: 'idempotent-replayed',
+  location: 'location',
+  retryAfter: 'retry-after',
+} as const;
+
+/** The methods that change something. Each carries an Idempotency-Key; none of the others may. */
+export const storefrontChangeMethods = ['DELETE', 'PATCH', 'POST', 'PUT'] as const;
+export type StorefrontChangeMethod = (typeof storefrontChangeMethods)[number];
 
 /** A selector the application is checked against; it grants nothing. */
 export const StorefrontChannelSchema = Schema.Literals(['B2C', 'B2B']);
@@ -53,3 +67,95 @@ export const StorefrontActionRequestHeadersSchema = Schema.Struct({
   'idempotency-key': StorefrontIdempotencyKeySchema,
 });
 export type StorefrontActionRequestHeaders = typeof StorefrontActionRequestHeadersSchema.Type;
+
+/**
+ * An owner's revision of one resource, as the owner counts it. Some owners start at 0 (address defaults), so 0 is a
+ * revision too.
+ */
+export const StorefrontRevisionSchema = Schema.Int.check(
+  Schema.isBetween({ maximum: Number.MAX_SAFE_INTEGER, minimum: 0 }),
+);
+export type StorefrontRevision = typeof StorefrontRevisionSchema.Type;
+
+const entityTagText = Schema.String.check(Schema.isPattern(/^"(?:0|[1-9]\d{0,15})"$/u));
+
+/**
+ * `ETag` and `If-Match`: exactly one strong entity tag holding the owner's revision in quotes, for example `"3"`. A weak
+ * tag, a list and `*` say nothing about one revision and are refused, so a change never applies to an unseen state.
+ */
+export const StorefrontEntityTagSchema = entityTagText.pipe(
+  Schema.decodeTo(
+    StorefrontRevisionSchema,
+    SchemaTransformation.transform({
+      decode: (tag) => Number(tag.slice(1, -1)),
+      encode: (revision) => `"${revision}"`,
+    }),
+  ),
+);
+
+/** `Idempotent-Replayed`: present only on the answer to a repeat of a change the owner had already recorded. */
+export const StorefrontIdempotentReplayedSchema = Schema.Literal('true');
+
+/** `Retry-After` in whole seconds, as the edge answers it. */
+export const StorefrontRetryAfterSchema = Schema.NumberFromString.check(
+  Schema.isInt(),
+  Schema.isBetween({ maximum: 86_400, minimum: 1 }),
+);
+
+/** The request headers of a change of a versioned resource. `If-Match` stays optional here: its absence is a `428`. */
+export const StorefrontVersionedChangeRequestHeadersSchema = Schema.Struct({
+  ...readHeaderFields,
+  'idempotency-key': StorefrontIdempotencyKeySchema,
+  'if-match': Schema.optionalKey(StorefrontEntityTagSchema),
+});
+export type StorefrontVersionedChangeRequestHeaders = typeof StorefrontVersionedChangeRequestHeadersSchema.Type;
+
+const replayed = { 'idempotent-replayed': Schema.optionalKey(StorefrontIdempotentReplayedSchema) };
+
+/** The response headers of a read of a versioned resource. */
+export const StorefrontReadResponseHeadersSchema = Schema.Struct({ etag: StorefrontEntityTagSchema });
+
+/** The response headers of a `200` change (PATCH, PUT): the resource's new revision where it has one. */
+export const StorefrontChangedResponseHeadersSchema = Schema.Struct({
+  ...replayed,
+  etag: Schema.optionalKey(StorefrontEntityTagSchema),
+});
+
+/** `Location`: the path at which the storefront reads the created resource; never another host. */
+export const StorefrontLocationSchema = Schema.String.check(
+  Schema.isMaxLength(2048),
+  Schema.isPattern(/^\/(?!\/)[\w~.%/:@!$&'()*+,;=-]*$/u),
+);
+
+/** The response headers of a `201` create: where the created resource is read, and its first revision. */
+export const StorefrontCreatedResponseHeadersSchema = Schema.Struct({
+  ...replayed,
+  etag: Schema.optionalKey(StorefrontEntityTagSchema),
+  location: StorefrontLocationSchema,
+});
+
+/** The response headers of a `204` removal, which has no body. */
+export const StorefrontRemovedResponseHeadersSchema = Schema.Struct(replayed);
+
+/** The `409` of a change whose earlier send is still running: when to repeat it. */
+export const StorefrontChangeInProgressResponseHeadersSchema = Schema.Struct({
+  'retry-after': StorefrontRetryAfterSchema,
+});
+
+/** A read of a versioned resource: its body, and its revision as `ETag` for the `If-Match` of a later change. */
+export const storefrontVersionedReadSuccess = <Body extends Schema.Top>(body: Body) =>
+  HttpApiSchema.WithHeaders(body, StorefrontReadResponseHeadersSchema);
+
+/** A `201` create: the created resource, `Location` and, where it has one, its first revision. */
+export const storefrontCreatedSuccess = <Body extends Schema.Top>(body: Body) =>
+  HttpApiSchema.WithHeaders(body.pipe(HttpApiSchema.status(201)), StorefrontCreatedResponseHeadersSchema);
+
+/** A `200` PATCH or PUT: the changed resource and, where it has one, its new revision. */
+export const storefrontChangedSuccess = <Body extends Schema.Top>(body: Body) =>
+  HttpApiSchema.WithHeaders(body, StorefrontChangedResponseHeadersSchema);
+
+/** A `204` DELETE. An item that was already removed answers the same, so a repeat never reads as a failure. */
+export const StorefrontRemovedSuccessSchema = HttpApiSchema.WithHeaders(
+  HttpApiSchema.NoContent,
+  StorefrontRemovedResponseHeadersSchema,
+);

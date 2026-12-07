@@ -69,6 +69,12 @@ export const StorefrontConflictProblemSchema = makeProblemDetailsSchema(
     'PROFILE_RECONCILIATION_REQUIRED',
   ]),
 );
+/** The same change under the same key is still running at its owner: repeat it after `Retry-After`. */
+export const StorefrontChangeInProgressProblemSchema = makeRetryableProblemDetailsSchema(
+  'StorefrontChangeInProgressProblem',
+  409,
+  extensions(['ACTION_CHANGE_IN_PROGRESS']),
+);
 export const StorefrontActionAlreadyCommittedProblemSchema = makeProblemDetailsSchema(
   'StorefrontActionAlreadyCommittedProblem',
   409,
@@ -79,16 +85,36 @@ export const StorefrontActionAlreadyCommittedProblemSchema = makeProblemDetailsS
     retryCommand: Schema.Literal(false),
   },
 );
-/** The shared helpers do not offer 413, so this one member is declared from their parts. */
-export const StorefrontRequestTooLargeProblemSchema = Schema.TaggedStruct('StorefrontRequestTooLargeProblem', {
-  ...problemDetailsFields,
-  ...extensions(['REQUEST_TOO_LARGE']),
-  status: Schema.Literal(413),
-}).pipe(HttpApiSchema.asJson({ contentType: problemDetailsContentType }), HttpApiSchema.status(413));
+/** The shared helpers do not offer 412 and 413, so these members are declared from their parts. */
+const ownProblemSchema = <
+  const Tag extends string,
+  const Status extends 412 | 413,
+  Fields extends Schema.Struct.Fields,
+>(
+  tag: Tag,
+  status: Status,
+  fields: Fields,
+) =>
+  Schema.TaggedStruct(tag, { ...problemDetailsFields, ...fields, status: Schema.Literal(status) }).pipe(
+    HttpApiSchema.asJson({ contentType: problemDetailsContentType }),
+    HttpApiSchema.status(status),
+  );
+/** The `If-Match` revision is no longer the owner's current one; nothing was changed. */
+export const StorefrontPreconditionFailedProblemSchema = ownProblemSchema(
+  'StorefrontPreconditionFailedProblem',
+  412,
+  extensions(['ACTION_REVISION_CONFLICT']),
+);
+export const StorefrontRequestTooLargeProblemSchema = ownProblemSchema(
+  'StorefrontRequestTooLargeProblem',
+  413,
+  extensions(['REQUEST_TOO_LARGE']),
+);
 export const StorefrontIneligibleProblemSchema = makeProblemDetailsSchema(
   'StorefrontIneligibleProblem',
   422,
   extensions([
+    'ACTION_IDEMPOTENCY_CONFLICT',
     'ACTION_INVALID_INPUT',
     'CONSENT_UPDATE_REJECTED',
     'INVITATION_EXPIRED',
@@ -99,7 +125,7 @@ export const StorefrontIneligibleProblemSchema = makeProblemDetailsSchema(
 export const StorefrontPreconditionProblemSchema = makeProblemDetailsSchema(
   'StorefrontPreconditionProblem',
   428,
-  extensions(['ACTION_IDEMPOTENCY_KEY_REQUIRED']),
+  extensions(['ACTION_IDEMPOTENCY_KEY_REQUIRED', 'ACTION_REVISION_REQUIRED']),
 );
 export const StorefrontRateLimitedProblemSchema = makeProblemDetailsSchema(
   'StorefrontRateLimitedProblem',
@@ -162,7 +188,9 @@ export const storefrontProblemSchemas = [
   StorefrontForbiddenProblemSchema,
   StorefrontNotFoundProblemSchema,
   StorefrontConflictProblemSchema,
+  StorefrontChangeInProgressProblemSchema,
   StorefrontActionAlreadyCommittedProblemSchema,
+  StorefrontPreconditionFailedProblemSchema,
   StorefrontRequestTooLargeProblemSchema,
   StorefrontIneligibleProblemSchema,
   StorefrontPreconditionProblemSchema,
@@ -200,6 +228,9 @@ export type StorefrontProblemCause =
   | { readonly code: Exclude<StorefrontProblemCode, VariableProblemCode> }
   | { readonly code: 'ACTION_ALREADY_COMMITTED'; readonly invocationId: string }
   | { readonly code: 'ACTION_COMMIT_UNCONFIRMED'; readonly invocationId?: string }
+  /** The REST answers of a change; without `status` these codes keep their first (`409`) answer. */
+  | { readonly code: 'ACTION_IDEMPOTENCY_CONFLICT'; readonly status: 409 | 422 }
+  | { readonly code: 'ACTION_REVISION_CONFLICT'; readonly status: 409 | 412 }
   | { readonly code: 'ACTION_INVALID_INPUT'; readonly status: 400 | 422 }
   | { readonly code: 'ACTION_RATE_LIMITED'; readonly retryable: boolean }
   | { readonly code: 'ACTION_SERVICE_UNAVAILABLE'; readonly retryable: boolean; readonly status: 503 | 504 };
@@ -210,6 +241,7 @@ const tagByStatus = new Map<number, string>([
   [403, 'StorefrontForbiddenProblem'],
   [404, 'StorefrontNotFoundProblem'],
   [409, 'StorefrontConflictProblem'],
+  [412, 'StorefrontPreconditionFailedProblem'],
   [413, 'StorefrontRequestTooLargeProblem'],
   [422, 'StorefrontIneligibleProblem'],
   [428, 'StorefrontPreconditionProblem'],
@@ -229,6 +261,9 @@ const tagFor = (code: StorefrontProblemCode, status: number, retryable: boolean)
   }
   if (code === 'ACTION_COMMIT_UNCONFIRMED') {
     return 'StorefrontActionCommitUnconfirmedProblem';
+  }
+  if (code === 'ACTION_CHANGE_IN_PROGRESS') {
+    return 'StorefrontChangeInProgressProblem';
   }
   const repeatable = retryableTagByStatus.get(status);
   if (repeatable === undefined) {

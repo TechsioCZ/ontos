@@ -121,6 +121,19 @@ describe('Commerce Storefront public error catalogue', () => {
       retry: 'yes',
       statuses: [503],
     });
+    // ADR-0037: the REST answers of a change; the earlier 409s stay for the routes not reshaped yet.
+    expect(rule('ACTION_IDEMPOTENCY_CONFLICT')).toEqual({ recovery: 'NONE', retry: 'no', statuses: [409, 422] });
+    expect(rule('ACTION_REVISION_CONFLICT')).toMatchObject({ retry: 'no', statuses: [409, 412] });
+    expect(rule('ACTION_REVISION_REQUIRED')).toEqual({
+      recovery: 'REFRESH_GOVERNED_READS',
+      retry: 'no',
+      statuses: [428],
+    });
+    expect(rule('ACTION_CHANGE_IN_PROGRESS')).toEqual({
+      recovery: 'RETRY_AFTER_DELAY',
+      retry: 'yes',
+      statuses: [409],
+    });
     expect(storefrontNoticeCatalogue.PRICE_NOT_APPLICABLE).toMatchObject({
       recovery: 'NONE',
       retryable: false,

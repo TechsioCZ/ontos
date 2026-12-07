@@ -14,12 +14,14 @@ import {
   mapAvailabilityDecision,
   mapCatalogProductDetailFailure,
   mapCatalogProductPageFailure,
+  mapChangeRecordFailure,
   mapOwnerActionProblem,
   mapOwnerChangeFailure,
   mapOwnerDeadline,
   mapOwnerReadFailure,
   mapPricingOutcome,
   productVisibilityRefusals,
+  restChangeCause,
 } from '../../api/ingress/owner-outcome-mapping.ts';
 
 describe('Pricing outcome mapping', () => {
@@ -458,4 +460,58 @@ describe('Owner Retry-After through the generated owner clients', () => {
       });
     }),
   );
+});
+
+/** A change record refused by its owner with this status. */
+const answered = (status: number, facts: Readonly<Record<string, number | boolean>> = {}) =>
+  mapChangeRecordFailure({ _tag: 'CustomerChangeCommitProblem', status, ...facts });
+
+describe('REST change answers (ADR-0037)', () => {
+  const conflict = { code: 'ACTION_REVISION_CONFLICT' } as const;
+
+  it('answers another body under a used key as 422 whatever the owner record', () => {
+    for (const record of ['COMMITTED', 'REJECTED', 'UNRECORDED'] as const) {
+      expect(restChangeCause({ code: 'ACTION_IDEMPOTENCY_CONFLICT' }, { record, versioned: false })).toEqual({
+        code: 'ACTION_IDEMPOTENCY_CONFLICT',
+        status: 422,
+      });
+    }
+  });
+
+  it('answers a stale If-Match as 412, but keeps 409 without one and for a restated refusal', () => {
+    expect(restChangeCause(conflict, { record: 'UNRECORDED', versioned: true })).toEqual({ ...conflict, status: 412 });
+    expect(restChangeCause(conflict, { record: 'COMMITTED', versioned: true })).toEqual({ ...conflict, status: 412 });
+    expect(restChangeCause(conflict, { record: 'UNRECORDED', versioned: false })).toEqual(conflict);
+    expect(restChangeCause(conflict, { record: 'REJECTED', versioned: true })).toEqual(conflict);
+  });
+
+  it('keeps every other refusal and its stated delay', () => {
+    const delayed = { code: 'ACTION_SERVICE_UNAVAILABLE', retryable: true, retryAfterSeconds: 3, status: 503 } as const;
+    expect(restChangeCause(delayed, { record: 'UNRECORDED', versioned: true })).toEqual(delayed);
+  });
+
+  it('never reads an unanswered change record as unrecorded', () => {
+    expect(answered(400)).toEqual({ code: 'ACTION_INVALID_INPUT', status: 400 });
+    expect(answered(401)).toEqual({ code: 'ACTION_SERVICE_UNAVAILABLE', retryable: false, status: 503 });
+    expect(answered(403)).toEqual({ code: 'ACTION_PERMISSION_DENIED' });
+    expect(answered(429, { retryAfterSeconds: 4 })).toEqual({
+      code: 'ACTION_RATE_LIMITED',
+      retryable: true,
+      retryAfterSeconds: 4,
+    });
+    expect(answered(503, { retryAfterSeconds: 2 })).toEqual({
+      code: 'ACTION_SERVICE_UNAVAILABLE',
+      retryable: true,
+      retryAfterSeconds: 2,
+      status: 503,
+    });
+    for (const status of [404, 409, 422, 500]) {
+      expect(answered(status)).toEqual({ code: 'ACTION_SERVICE_UNAVAILABLE', retryable: false, status: 503 });
+    }
+    expect(mapChangeRecordFailure(new Error('socket hang up'))).toEqual({
+      code: 'ACTION_SERVICE_UNAVAILABLE',
+      retryable: true,
+      status: 503,
+    });
+  });
 });
