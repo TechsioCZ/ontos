@@ -122,16 +122,31 @@ const seedShopper = Effect.fn(function* seedShopper(world: World, ledger: Ledger
     remember(ledger, name, value);
   }
   const base = `retail-profiles/${profile.profileId}`;
-  const change = (path: string, body: Schema.JsonObject, idempotencyKey: string, trace: Trace = {}, method = 'POST') =>
+  const change = (
+    path: string,
+    body: Schema.JsonObject,
+    idempotencyKey: string,
+    trace: Trace = {},
+    revision?: { readonly ifMatch: string; readonly method: 'PATCH' },
+  ) =>
     world
-      .storefrontCall({ bearer, body, cookie, idempotencyKey, method, path: `${base}/${path}`, ...trace })
+      .storefrontCall({
+        bearer,
+        body,
+        cookie,
+        idempotencyKey,
+        ifMatch: revision?.ifMatch,
+        method: revision?.method ?? 'POST',
+        path: `${base}/${path}`,
+        ...trace,
+      })
       .pipe(Effect.map((answer) => seen(ledger, answer)));
   const read = (path = '', trace: Trace = {}) =>
     world
       .storefrontCall({ bearer, cookie, path: `${base}${path}`, ...trace })
       .pipe(Effect.map((answer) => seen(ledger, answer)));
   const added = yield* change('addresses', { label, postalAddress: postal, purposes: ['DELIVERY'] }, `seed-${marker}`);
-  yield* expectStatus(world, added, 200);
+  yield* expectStatus(world, added, 201);
   const { addressId } = Schema.decodeUnknownSync(AddedSchema)(added.text).address;
   return { account, addressId, bearer, change, cookie, label, marker, postal, profile, read };
 });
@@ -224,9 +239,10 @@ const makesFollowedRequests = Effect.fn(function* makesFollowedRequests(
       },
       shopper.change('addresses', addressBody(shopper, '-b'), `change-${shopper.marker}`, traceOf(change)),
     ),
-    200,
+    201,
   );
-  expect(propagated.filter(([pathname]) => isOwnerCall(pathname))).toHaveLength(2);
+  // Storefront Registry, Customer Context's record of the key, and the Action itself.
+  expect(propagated.filter(([pathname]) => isOwnerCall(pathname))).toHaveLength(3);
   expect(propagated.map(([, correlationId]) => correlationId)).toStrictEqual(
     propagated.map(() => change.correlationId),
   );
@@ -238,12 +254,12 @@ const makesFollowedRequests = Effect.fn(function* makesFollowedRequests(
     world,
     yield* shopper.change(
       `addresses/${shopper.addressId}`,
-      { expectedRevision: 7, label: `${shopper.label}-stale` },
+      { label: `${shopper.label}-stale` },
       `stale-${shopper.marker}`,
       traceOf(rejected),
-      'PUT',
+      { ifMatch: '"7"', method: 'PATCH' },
     ),
-    { code: 'ACTION_REVISION_CONFLICT', correlationId: rejected.correlationId, status: 409 },
+    { code: 'ACTION_REVISION_CONFLICT', correlationId: rejected.correlationId, status: 412 },
   );
   const lost = addressBody(shopper, '-c');
   const lostAnswer = yield* during(
@@ -259,11 +275,10 @@ const makesFollowedRequests = Effect.fn(function* makesFollowedRequests(
     correlationId: unconfirmed.correlationId,
     status: 503,
   });
-  yield* expectStatus(
-    world,
-    yield* shopper.change('addresses', lost, `lost-${shopper.marker}`, traceOf(recovered)),
-    200,
-  );
+  // The storefront repeats the same request with the same key: the owner answers the commit it made.
+  const repeated = yield* shopper.change('addresses', lost, `lost-${shopper.marker}`, traceOf(recovered));
+  yield* expectStatus(world, repeated, 201);
+  expect(repeated.headers.get('idempotent-replayed')).toBe('true');
   yield* expectCatalogued(
     world,
     seen(
@@ -312,7 +327,7 @@ const keepsCustomerDataToItsOwner = Effect.fn(function* keepsCustomerData(
     world
       .storefrontCall({ bearer: shopper.bearer, cookie: shopper.cookie, path })
       .pipe(Effect.map((answer) => seen(ledger, answer)));
-  for (const suffix of [`/addresses/${neighbour.addressId}`, '/address-defaults']) {
+  for (const suffix of [`/addresses/${neighbour.addressId}`, '/default-addresses']) {
     const foreign = yield* asShopper(`retail-profiles/${neighbour.profile.profileId}${suffix}`);
     const absent = yield* asShopper(`retail-profiles/${unknown}${suffix}`);
     yield* expectCatalogued(world, foreign, { code: 'PROFILE_ACCESS_DENIED', status: 403 });
@@ -324,7 +339,7 @@ const keepsCustomerDataToItsOwner = Effect.fn(function* keepsCustomerData(
   yield* expectCatalogued(world, borrowed, { code: 'CUSTOMER_DATA_NOT_FOUND', status: 404 });
   expect((yield* shopper.read(`/addresses/${unknown}`)).text).toBe(borrowed.text);
 
-  const reads = ['', '/addresses', `/addresses/${shopper.addressId}`, '/address-defaults'];
+  const reads = ['', '/addresses', `/addresses/${shopper.addressId}`, '/default-addresses'];
   for (const suffix of reads) {
     const served = yield* shopper.read(suffix);
     yield* expectStatus(world, served, 200);
@@ -468,7 +483,7 @@ const boundsEveryRequest = Effect.fn(function* boundsEveryRequest(
     ['products.list', productRequests(world, shopper.bearer).list()],
   ] as const) {
     const { answer, calls, edgeAttempts } = yield* callsOf(world, request);
-    yield* expectStatus(world, answer, 200);
+    yield* expectStatus(world, answer, routeKey === 'retail-address-book.add' ? 201 : 200);
     expect(edgeAttempts.length, routeKey).toBeGreaterThan(0);
     expect(edgeAttempts.length, routeKey).toBeLessThanOrEqual(limits[routeKey]?.maxOwnerAttempts ?? 0);
     fanOut[routeKey] = [edgeAttempts.length, calls.filter((pathname) => isOwnerCall(pathname)).length];
@@ -477,7 +492,7 @@ const boundsEveryRequest = Effect.fn(function* boundsEveryRequest(
   expect(fanOut).toStrictEqual({
     'context.read': [2, 4],
     'products.list': [4, 10],
-    'retail-address-book.add': [2, 2],
+    'retail-address-book.add': [3, 3],
     'retail-profile.read': [2, 2],
   });
 
@@ -487,7 +502,7 @@ const boundsEveryRequest = Effect.fn(function* boundsEveryRequest(
     world,
     (call, forward) =>
       isOwnerCall(call.pathname, customerContext) ? Deferred.await(gate).pipe(Effect.andThen(forward)) : forward,
-    shopper.read('/address-defaults'),
+    shopper.read('/default-addresses'),
   );
   yield* Deferred.succeed(gate, true);
   yield* expectCatalogued(world, timedOut, { code: 'OWNER_SERVICE_TIMEOUT', status: 504 });
@@ -539,7 +554,7 @@ const boundsEveryRequest = Effect.fn(function* boundsEveryRequest(
   }
   // Nothing of the refused change was forwarded, so the same key now commits it once.
   expect(yield* savedAddresses(world, shopper)).toBe(addresses);
-  yield* expectStatus(world, yield* shopper.change('addresses', limited, `limit-${shopper.marker}`), 200);
+  yield* expectStatus(world, yield* shopper.change('addresses', limited, `limit-${shopper.marker}`), 201);
   expect(yield* savedAddresses(world, shopper)).toBe(addresses + 1);
 });
 
@@ -707,7 +722,7 @@ const findsEveryFollowedRequest = Effect.fn(function* findsFollowed(
     ...scope,
     outcomeCode: 'SUCCESS',
     routeKey: 'retail-address-book.add',
-    status: '200',
+    status: '201',
   });
   expect(record(followed.rejected)).toMatchObject({
     ...scope,
@@ -715,7 +730,7 @@ const findsEveryFollowedRequest = Effect.fn(function* findsFollowed(
     outcomeClass: 'rejected',
     outcomeCode: 'ACTION_REVISION_CONFLICT',
     ownerCapability: 'commerce.customer-context.update-saved-address',
-    status: '409',
+    status: '412',
   });
   expect(record(followed.unconfirmed)).toMatchObject({
     ...scope,
@@ -723,7 +738,7 @@ const findsEveryFollowedRequest = Effect.fn(function* findsFollowed(
     outcomeCode: 'ACTION_COMMIT_UNCONFIRMED',
     status: '503',
   });
-  expect(record(followed.recovered)).toMatchObject({ ...scope, outcomeCode: 'SUCCESS', status: '200' });
+  expect(record(followed.recovered)).toMatchObject({ ...scope, outcomeCode: 'SUCCESS', status: '201' });
   expect(record(followed.refused)).toMatchObject({
     ...scope,
     outcomeClass: 'rejected',
@@ -747,7 +762,7 @@ const findsEveryFollowedRequest = Effect.fn(function* findsFollowed(
   const conflicted = yield* invocations(followed.rejected);
   expect(conflicted).toHaveLength(1);
   expect(conflicted[0]?.status).not.toBe('succeeded');
-  // The unconfirmed change is found committed under its own correlation id; its recovery added no invocation.
+  // The unconfirmed change is found committed under its own correlation id; its repeat added no invocation.
   expect(yield* invocations(followed.unconfirmed)).toMatchObject([{ status: 'succeeded' }]);
   expect(yield* invocations(followed.recovered)).toStrictEqual([]);
 });

@@ -31,9 +31,10 @@ import { makeAuthenticationServiceDouble } from '../support/impersonation-servic
  * The refusals of every published route on the composed Commerce Storefront API (#1414; #1423 AC-1, AC-2; #1427
  * E2E-01). The route inventory is the list under test, so a published route without its refusals fails here. Each
  * route refuses a caller without a storefront token, a Channel it does not serve, the wrong kind of customer session
- * and, for a change, a missing idempotency key. Each route of a signed-in customer that names a subject also refuses
+ * and, for a change, a missing idempotency key and, for a change of a versioned resource, a missing `If-Match`. Each route of a signed-in customer that names a subject also refuses
  * a Current customer who holds nothing on that subject: another customer's existing Retail profile, and another
- * representative's existing Counterparty, purchasing profile, saved address and access grant. No refusal changes a row
+ * representative's existing Counterparty, purchasing profile, saved address and access grant, and an invitation id
+ * of that Counterparty. No refusal changes a row
  * of Customer Context or Privacy, publishes an event or completes an Action.
  */
 
@@ -52,39 +53,27 @@ type Route = (typeof publishedRoutes)[number];
 
 const postalAddress = { addressLine1: 'Dlouhá 1', city: 'Praha', countryCode: 'CZ', postalCode: '11000' };
 
-/** A well-formed body of each change, so that nothing but the stated reason can refuse it. */
-const bodyOf = (routeKey: string, { addressId, id, principalId }: Targets) => {
+/** A well-formed body of each change that has one, so that nothing but the stated reason can refuse it. */
+const bodyOf = (routeKey: string, { addressId, principalId }: Targets) => {
   const addressBook = new Map<string, Schema.JsonObject>([
     ['add', { postalAddress, purposes: ['DELIVERY'] }],
-    ['clear-default-billing', { expectedDefaultsRevision: 0 }],
-    ['clear-default-delivery', { expectedDefaultsRevision: 0 }],
-    ['remove', { expectedRevision: 1 }],
-    ['set-default-billing', { addressId, expectedDefaultsRevision: 0 }],
-    ['set-default-delivery', { addressId, expectedDefaultsRevision: 0 }],
-    ['update', { expectedRevision: 1, label: 'Doma' }],
+    ['set-default-billing', { addressId }],
+    ['set-default-delivery', { addressId }],
+    ['update', { label: 'Doma' }],
   ]);
   const [group = '', change = ''] = routeKey.split('.');
   if (group === 'retail-address-book' || group === 'counterparty-address-book') {
     return addressBook.get(change);
   }
   const access = { permission: 'counterparty.profile.read', principalId, scope: 'COUNTERPARTY' };
-  // A lookup of an uncertain change states the change again, with the key it was sent under.
-  const lookup = (operation: string, request: Schema.JsonObject) => ({
-    change: { operation, request },
-    idempotencyKey: id,
-  });
-  return new Map<string, Schema.JsonObject>([
-    ['counterparty-access-change.grant', access],
-    ['counterparty-access-change.revoke', access],
-    ['counterparty-change-resolution.access', lookup('grant', access)],
-    ['counterparty-change-resolution.profile', lookup('clear-default-billing', { expectedDefaultsRevision: 0 })],
-    ['retail-change-resolution.resolve', lookup('clear-default-billing', { expectedDefaultsRevision: 0 })],
-  ]).get(routeKey);
+  return new Map<string, Schema.JsonObject>([['counterparty-access-change.grant', access]]).get(routeKey);
 };
 
 const isSigned = (route: Route) => route.signed;
-const isLookup = (route: Route) => route.path.endsWith('/change-resolutions');
-const isChange = (route: Route) => route.method !== 'GET' && !isLookup(route);
+const isChange = (route: Route) => route.method !== 'GET';
+/** A change of a versioned resource states the revision it applies to in `If-Match`. */
+const isVersioned = (route: Route) => route.errorCodes.includes('ACTION_REVISION_REQUIRED');
+const carriesBody = (route: Route) => ['PATCH', 'POST', 'PUT'].includes(route.method);
 const isCounterpartyOnly = (route: Route) => route.channels.every((channel) => channel === 'B2B');
 
 /** Existing records the signed-in customer holds nothing on. */
@@ -113,12 +102,21 @@ const pathOf = (route: Route, targets: Targets) => {
     .replace(':addressId', targets.addressId)
     .replace(':counterpartyId', targets.counterpartyId)
     .replace(':grantId', targets.grantId)
-    .replace(':productId', targets.id);
-  if (route.path.endsWith('/price')) {
-    // The exact purchase, stated together, of a price no customer holds anything on.
-    return `${path}?locale=en&quantity=2&unitId=${targets.id}&variantId=${targets.id}`;
-  }
-  return route.path.startsWith('/storefront/v1/products') ? `${path}?locale=en` : path;
+    .replace(':invitationId', targets.id)
+    .replace(':productId', targets.id)
+    .replace(':variantId', targets.id)
+    .replace(':useKey', 'about-us');
+  const queries: readonly (readonly [matches: boolean, query: string])[] = [
+    // The exact purchase, stated together, of a price or availability no customer holds anything on.
+    [/\/(?:price|availability)$/u.test(route.path), `locale=en&quantity=2&unitId=${targets.id}`],
+    [route.path.endsWith('/content-changes'), 'after=0'],
+    [route.path.endsWith('/contents'), ''],
+    [route.path.includes('/contents/'), 'language=cs'],
+    [route.path.startsWith('/storefront/v1/products'), 'locale=en'],
+    [route.path.includes('/invitations/'), 'scope=COUNTERPARTY'],
+  ];
+  const [, query = ''] = queries.find(([matches]) => matches) ?? [];
+  return query === '' ? path : `${path}?${query}`;
 };
 
 /** What an attempt changes of a request that is otherwise correct; `null` sends none. */
@@ -129,6 +127,7 @@ interface Attempt {
   /** A correlation id of the request's own, for a proof that follows it into the logs. */
   readonly correlationId?: string;
   readonly idempotencyKey?: null;
+  readonly ifMatch?: null;
 }
 
 interface Caller {
@@ -167,9 +166,12 @@ const refused = Effect.fn(function* refused(
   if (isChange(route) && attempt.idempotencyKey !== null) {
     call.idempotencyKey = yield* uuid;
   }
+  if (isVersioned(route) && attempt.ifMatch !== null) {
+    call.ifMatch = '"1"';
+  }
   const body = bodyOf(route.routeKey, targets);
-  expect(body === undefined, `${route.routeKey} has a body exactly when it changes or looks one up`).toBe(
-    !isChange(route) && !isLookup(route),
+  expect(body === undefined, `${route.routeKey} has a body exactly when its method carries one`).toBe(
+    !carriesBody(route),
   );
   if (body !== undefined) {
     call.body = body;
@@ -210,21 +212,29 @@ const refusesAtTheBoundary = Effect.fn(function* refusesAtTheBoundary(caller: Ca
     const expected = { code: 'ACTION_IDEMPOTENCY_KEY_REQUIRED', status: 428 };
     yield* refused(caller, route, expected, { idempotencyKey: null });
   }
+  if (isVersioned(route)) {
+    yield* refused(caller, route, { code: 'ACTION_REVISION_REQUIRED', status: 428 }, { ifMatch: null });
+  }
 });
 
+/**
+ * What a change answers a Current customer who holds nothing on the named subject, where the route reads the owner
+ * before it changes anything: the read's refusal.
+ */
+const foreignChangeRefusals = new Map<string, { readonly code: string; readonly status: number }>([
+  ['counterparty-access-change.revoke', { code: 'PROFILE_ACCESS_DENIED', status: 403 }],
+]);
+
 /** The owner's refusal of a Current customer who holds nothing on the named subject. */
-const refusesTheForeignSubject = (caller: Caller, route: Route, correlationId: string) => {
-  // A lookup of an uncertain change answers like not found for anything that is not the caller's own.
-  if (isLookup(route)) {
-    return refused(caller, route, { code: 'CUSTOMER_DATA_NOT_FOUND', status: 404 }, { correlationId });
-  }
-  return refused(
+const refusesTheForeignSubject = (caller: Caller, route: Route, correlationId: string) =>
+  refused(
     caller,
     route,
-    { code: isChange(route) ? 'ACTION_PERMISSION_DENIED' : 'PROFILE_ACCESS_DENIED', status: 403 },
+    isChange(route)
+      ? (foreignChangeRefusals.get(route.routeKey) ?? { code: 'ACTION_PERMISSION_DENIED', status: 403 })
+      : { code: 'PROFILE_ACCESS_DENIED', status: 403 },
     { correlationId },
   );
-};
 
 const TableSchema = Schema.Struct({ name: Schema.String });
 
@@ -282,7 +292,7 @@ const seedForeignCounterparty = Effect.fn(function* seedForeignCounterparty(worl
     method: 'POST',
     path: `counterparties/${profile.counterpartyId}/profiles/${profile.profileId}/addresses`,
   });
-  expect(added.status, added.text).toBe(200);
+  expect(added.status, added.text).toBe(201);
   const { address } = yield* Schema.decodeUnknownEffect(AddedSchema)(added.text);
   const [grant] = yield* accessCase.admin
     .unsafe(
@@ -329,13 +339,14 @@ const refusesEveryPublishedRoute = Effect.fn(function* refusesEveryPublishedRout
   for (const route of publishedRoutes) {
     yield* refusesAtTheBoundary(caller, route);
   }
-  // `me` names no subject, and Product browsing has none of a customer's.
+  // `me` names no subject, and Product browsing and Content reading have none of a customer's.
   // The display price names its Profile too; its foreign-Profile refusal needs Catalog, Assortment and Pricing, so the
   // price composed test states it.
   const subjectRoutes = publishedRoutes.filter(
     (route) => isSigned(route) && route.path.includes(':') && !route.path.endsWith('/price'),
   );
-  expect(subjectRoutes).toHaveLength(publishedRoutes.length - 5);
+  // context, me, Product list, detail, price and availability, five Content reads, and the Retail price.
+  expect(subjectRoutes).toHaveLength(publishedRoutes.length - 12);
   // SEC-03: each of these requests is found again from its correlation id in the edge's and the owners' records.
   const followed: { readonly correlationId: string; readonly routeKey: string }[] = [];
   for (const route of subjectRoutes) {

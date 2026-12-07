@@ -278,8 +278,38 @@ const readsCounterpartyTerms = Effect.fn(function* readsCounterpartyTerms(
 });
 
 /**
- * Retail: the bound profile reads its own terms, which no owner operation can fill yet. Another profile of the company
- * is refused.
+ * Clearing the Retail preference: Customer Context is read first as the customer, so a profile without a preference is
+ * already cleared and answers `204` without any change. The clear states the revision it applies to, and another
+ * profile of the company is refused by the owner's read.
+ */
+const clearsNoRetailPreference = Effect.fn(function* clearsNoRetailPreference(
+  world: World,
+  session: { readonly bearer: string; readonly cookie: string },
+) {
+  const clear = Effect.fn(function* clear(profileId: string, ifMatch?: string) {
+    const path = `retail-profiles/${profileId}/payment-term-preference`;
+    const idempotencyKey = yield* uuid;
+    const revision = ifMatch === undefined ? {} : { ifMatch };
+    return yield* world.storefrontCall({ ...session, ...revision, idempotencyKey, method: 'DELETE', path });
+  });
+  yield* expectProblem(world, yield* clear(world.customer.profileId), 428, 'ACTION_REVISION_REQUIRED');
+  const cleared = yield* clear(world.customer.profileId, '"1"');
+  expect(cleared.status, cleared.text).toBe(204);
+  expect(cleared.text).toBe('');
+  expect(cleared.headers.get('idempotent-replayed')).toBeNull();
+  yield* expectProblem(world, yield* clear(world.otherProfile.profileId, '"1"'), 403, 'ACTION_PERMISSION_DENIED');
+  const after = yield* world.storefrontCall({
+    ...session,
+    path: `retail-profiles/${world.customer.profileId}/payment-terms`,
+  });
+  expect(
+    yield* decoded(world, after, Schema.fromJsonString(StorefrontRetailPaymentTermsReadResponseSchema)),
+  ).toStrictEqual({ profileId: world.customer.profileId, revision: 1, terms: [] });
+});
+
+/**
+ * Retail: the bound profile reads its own terms, which no owner operation can fill yet, and clears the preference it
+ * does not hold. Another profile of the company is refused.
  */
 const readsRetailTerms = Effect.fn(function* readsRetailTerms(world: World) {
   const bearer = yield* world.accessToken(world.storefront);
@@ -299,6 +329,7 @@ const readsRetailTerms = Effect.fn(function* readsRetailTerms(world: World) {
     403,
     'PROFILE_ACCESS_DENIED',
   );
+  yield* clearsNoRetailPreference(world, { bearer, cookie });
 });
 
 it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 seconds' })(

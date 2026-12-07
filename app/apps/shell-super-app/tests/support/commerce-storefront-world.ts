@@ -1093,7 +1093,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
   /** One storefront-backend call about the signed-in customer, exactly as a storefront sends it. */
   const storefrontCall = (call: {
     readonly bearer: string;
-    readonly body?: Schema.JsonObject;
+    readonly body?: Schema.JsonObject | undefined;
     readonly channel?: 'B2B';
     readonly cookie?: string;
     /** The storefront's own correlation id and trace context, for a proof that follows one request. */
@@ -1101,6 +1101,8 @@ export const makeWorld = Effect.fn(function* makeWorld(
     /** A cookie of the visitor's own technical session at the storefront; the edge knows no such session. */
     readonly guestCookie?: string;
     readonly idempotencyKey?: string;
+    /** The revision a change of a versioned resource applies to: the `ETag` of the storefront's last read of it. */
+    readonly ifMatch?: string | undefined;
     readonly method?: string;
     readonly path: string;
     readonly traceparent?: string;
@@ -1118,6 +1120,9 @@ export const makeWorld = Effect.fn(function* makeWorld(
     }
     if (call.idempotencyKey !== undefined) {
       headers.set('idempotency-key', call.idempotencyKey);
+    }
+    if (call.ifMatch !== undefined) {
+      headers.set('if-match', call.ifMatch);
     }
     if (call.guestCookie !== undefined) {
       headers.set('cookie', call.guestCookie);
@@ -1214,11 +1219,19 @@ export const expectProblem = Effect.fn(function* expectProblem(
 });
 
 /** One anonymous Product request: the storefront's own token and no customer account, cookie or session. */
+const variant = (productId: string, variantId: string) => `products/${productId}/variants/${variantId}`;
+
 export const productRequests = (world: World, bearer: string) => {
   const get = (path: string) => world.storefrontCall({ bearer, path });
   return {
+    /** The informational availability of one Variant, for the quantity and Unit the query states. */
+    availability: (productId: string, variantId: string, query: string) =>
+      get(`${variant(productId, variantId)}/availability?${query}`),
     detail: (productId: string, query = 'locale=en') => get(`products/${productId}?${query}`),
     list: (query = 'locale=en') => get(`products?${query}`),
+    /** The display price of one Variant, for the quantity and Unit the query states. */
+    price: (productId: string, variantId: string, query: string) =>
+      get(`${variant(productId, variantId)}/price?${query}`),
   };
 };
 
