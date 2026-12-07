@@ -118,8 +118,11 @@ Each owner retains its canonical facts and business effects. The edge owns no du
 The approved native Commerce Storefront API excludes this facade. Its public contract and
 versioning apply to native OntOS operations.
 
-**Commerce Operations** — Purpose-built staff application for permissioned Commerce workflows and
-Assisted Support over public module contracts. It is not Shell/Core or a fact owner.
+**Commerce Operations** — Commerce-specific staff capabilities presented in the existing OntOS
+Admin over public owner contracts. They retain the existing staff authentication and authorization
+boundary, remain distinct from Shell/Core platform responsibilities and **Storefront Applications**,
+and own neither canonical business facts nor a second administration system.
+_Avoid_: separate Commerce Operations application or MicroVertical, central Commerce workflow owner.
 
 **Commerce Portal Account** — Commerce-governed authentication account represented by one stable
 Commerce Portal Account Subject in the dedicated Commerce Authentication Namespace. It is not
@@ -189,6 +192,84 @@ Content Withdrawal, missing translation, denied visibility or an owner outage.
 has a safely usable address for the requested Storefront, actual language and disclosure context.
 Each Content language representation requires its own explicit Content Variant Selection for the
 same page use, without automatic substitution by language or scope.
+
+## Channel Publication
+
+**Channel Publication** — Commerce capability that derives and issues public machine-readable
+representations for an approved **Publication Context** using the authoritative facts and public-use
+decisions of their owners. It owns the derived output and its issuance, not **Catalog**, **Content
+Publication**, **Assortment**, **Pricing**, **Tax**, **Availability** or **Canonical Storefront URL**.
+_Avoid_: source publication, another source of commercial truth, recipient as Commerce Channel.
+
+**Publication Target** — Stable identity of one derived output for one **Tenant**, purpose,
+**Publication Recipient** and approved **Publication Context**; materially different recipient or
+context means a different target, while an ordinary configuration change preserves its identity.
+One sitemap target covers one approved public **Storefront Application** site scope and its eligible
+actual languages; a language or part within that scope is not another target.
+
+**Publication Recipient** — Intended external consumer or class of consumers of a **Publication
+Target**, whose supported meaning constrains its representation. It is distinct from a B2C or B2B
+**Channel**, and neither registration nor a successful retrieval proves acceptance of an output.
+_Avoid_: Channel for a feed provider, recipient account as disclosure authority.
+
+**Publication Context** — Exact public representation scope of a **Publication Target** within one
+**Tenant**: a product feed has one actual language and one explicit **Storefront Application**,
+Channel, **Commerce Market**, **Selling Legal Entity**, currency, purpose and public audience, while
+a sitemap covers the approved public site scope with independently eligible language representations.
+It is neither a **Commerce Purchasing Context** nor authority to read or disclose facts; Storefront
+presentation scope never becomes a **Pricing Commercial Scope** monetary selector.
+_Avoid_: Public Publication Context as a separate concept, worker identity as public audience.
+
+**Publication Configuration** — Governed settings of a **Publication Target** that determine its
+format, mappings, exclusions, compatible recipient registration scope and permitted update behavior
+within its approved **Publication Context**. A change has distinguishable meaning for later
+generation and never rewrites an earlier **Publication Revision** or grants **Publication Eligibility**.
+
+**Publication Item** — One derived entry in a **Publication Target**, representing an exact public page or
+offered **Catalog Selection** with its relevant **Quantity** and **Unit**.
+Its identity survives temporary ineligibility without granting **Publication Eligibility** and is
+distinct from source Resource identity and the recipient's identifier or registration key, whose
+mapping must preserve the same offer meaning under that recipient's rules.
+_Avoid_: Product, SKU, GTIN or target-local ID as an automatic recipient item key.
+
+**Publication Eligibility** — Current suitability of a **Publication Item** or **Publication
+Target** for the exact representation, established from all facts, public-use decisions and
+completeness evidence required by its owners and recipient.
+It is a derived decision, not a second **Assortment** decision, an authorization grant or evidence
+that missing source results mean confirmed absence.
+
+**Publication Generation Attempt** — One attempt to construct an output for an exact **Publication
+Target** and **Publication Configuration**. Its success or failure is distinguishable from the
+existence, actual issuance and recipient acknowledgement of a **Publication Revision**.
+_Avoid_: generation success as published or received.
+
+**Publication Revision** — Completed, immutable derived representation for one **Publication
+Target** and relevant **Publication Configuration**, with distinguishable source evidence and
+context; a sitemap index and all its parts belong to the same revision.
+It is not a new source fact, a continuing public-use grant or a requirement to retain historical
+output bytes.
+
+**Published Revision** — The **Publication Revision** actually being issued for a **Publication
+Target** under its still-valid intent, **Publication Eligibility** and required owner evidence.
+A completed revision, retrieval, remote import and **Recipient Acknowledgement** are separate facts.
+_Avoid_: Published Publication Revision, generated revision as proof of current issuance.
+
+**Publication Withdrawal** — Authorized end of issuance of a **Publication Target**, which pending
+generation, retry or recovery cannot undo without a new authorized intent and Current owner evidence.
+It is distinct from an individual item's loss of **Publication Eligibility**, a temporary outage,
+**Content Withdrawal**, **Storefront URL Retirement** or physical data disposition.
+_Avoid_: withdrawal as guaranteed deletion of a recipient's copy.
+
+**Publication Reconciliation** — Re-establishment of agreement between a derived publication and
+the Current authoritative facts, eligibility and complete relevant scope of its owners.
+It changes no source facts and cannot treat an incomplete read, an old output or silence from a
+change source as proof of completeness or continuing public use.
+
+**Recipient Acknowledgement** — Actual evidence from a **Publication Recipient** confirming the
+identified stage of receipt or acceptance of a particular **Publication Revision**, only where its
+delivery contract supplies that evidence.
+Issuance or a recorded retrieval alone proves neither remote import, indexing nor removal.
+_Avoid_: successful generation or HTTP retrieval as confirmed import.
 
 ## Commerce Search
 
