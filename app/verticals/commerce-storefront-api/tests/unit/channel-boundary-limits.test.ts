@@ -1278,7 +1278,7 @@ describe('Commerce Storefront telemetry surface', () => {
           [counterpartyId, 'Counterparty id'],
         ]);
         const headers = { 'ontos-customer-session': customerSession, 'x-api-key': apiKey };
-        for (const path of [`/retail-profiles/${profileId}`, `/counterparties/${counterpartyId}/access`]) {
+        for (const path of [`/retail-profiles/${profileId}`, `/counterparties/${counterpartyId}/access-grants`]) {
           // The answer is whatever the unreachable owners allow; the telemetry of every outcome is what is scanned.
           expect((yield* observed.send(path, headers)).status, path).toBeGreaterThanOrEqual(400);
         }

@@ -36,9 +36,11 @@ describe('Commerce Storefront route table', () => {
       const { channels, ownerCalls } = channelRoutes[routeKey];
       expect(channels.length).toBeGreaterThan(0);
       expect(ownerCalls[0]).toBe('commerce.storefront-registry.api.current-storefront-application');
-      // The routes about an exact purchase also ask for its purchasing context, availability or price.
-      const exactPurchase = routeKey === 'products.detail' || routeKey === 'retail-product-price.read';
-      expect(ownerCalls.length).toBeLessThanOrEqual(exactPurchase ? 7 : 4);
+      // The routes about an exact purchase also ask for its purchasing context, availability or price; a revocation
+      // states the grant from the owner's list before the record lookup and the Action.
+      const exactPurchase = ['products.availability', 'products.price', 'retail-product-price.read'].includes(routeKey);
+      const listedChange = routeKey === 'counterparty-access-change.revoke';
+      expect(ownerCalls.length).toBeLessThanOrEqual(exactPurchase ? 7 : 4 + Number(listedChange));
     }
   });
 

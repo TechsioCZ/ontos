@@ -176,15 +176,19 @@ export const StorefrontActionUnavailableProblemSchema = problemSchema(
   503,
   extensions(['ACTION_SERVICE_UNAVAILABLE']),
 );
-/** The change may or may not have happened. `invocationId` is absent when the owner never answered. */
-export const StorefrontActionCommitUnconfirmedProblemSchema = problemSchema(
+/**
+ * The change may or may not have happened. The same request, with the same Idempotency-Key, is repeated: the edge asks
+ * the owner first, so the repeat answers the first outcome or sends the change at most once (ADR-0037, decision 4).
+ * `invocationId` is absent when the owner never answered.
+ */
+export const StorefrontActionCommitUnconfirmedProblemSchema = retryableProblemSchema(
   'StorefrontActionCommitUnconfirmedProblem',
   503,
   {
     ...extensions(['ACTION_COMMIT_UNCONFIRMED']),
     invocationId: Schema.optionalKey(invocationId),
-    resolution: Schema.Literal('RESOLVE_COMMIT'),
-    retryCommand: Schema.Literal(false),
+    resolution: Schema.Literal('RETRY_READ'),
+    retryCommand: Schema.Literal(true),
   },
 );
 export const StorefrontTimeoutProblemSchema = retryableProblemSchema(
@@ -292,7 +296,7 @@ const actionRecovery = (cause: StorefrontProblemCause) => {
   if (cause.code !== 'ACTION_COMMIT_UNCONFIRMED') {
     return {};
   }
-  const unconfirmed = { resolution: 'RESOLVE_COMMIT', retryCommand: false };
+  const unconfirmed = { resolution: 'RETRY_READ', retryCommand: true };
   return cause.invocationId === undefined ? unconfirmed : { ...unconfirmed, invocationId: cause.invocationId };
 };
 

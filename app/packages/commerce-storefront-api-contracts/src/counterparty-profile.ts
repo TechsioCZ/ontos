@@ -5,6 +5,7 @@ import { storefrontEndpoint } from './annotations.ts';
 import { counterparty, CUSTOMER_CONTEXT, profileRead } from './endpoint-facts.ts';
 import { StorefrontChannelBoundary } from './channel-boundary.ts';
 import { storefrontProblemSchemas } from './problems.ts';
+import { storefrontVersionedReadSuccess } from './request-headers.ts';
 import {
   StorefrontAddressDefaultsSchema,
   StorefrontAddressSchema,
@@ -55,7 +56,7 @@ export const CounterpartyProfileChannelApi = HttpApi.make('CounterpartyProfileCh
       HttpApiEndpoint.get('read', '/storefront/v1/counterparties/:counterpartyId/profiles/:profileId', {
         error: storefrontProblemSchemas,
         params: profileParams,
-        success: StorefrontCounterpartyProfileReadResponseSchema,
+        success: storefrontVersionedReadSuccess(StorefrontCounterpartyProfileReadResponseSchema),
       }).annotateMerge(
         storefrontEndpoint(
           profileRead({
@@ -94,7 +95,7 @@ export const CounterpartyProfileChannelApi = HttpApi.make('CounterpartyProfileCh
         {
           error: storefrontProblemSchemas,
           params: addressParams,
-          success: StorefrontCounterpartyProfileAddressReadResponseSchema,
+          success: storefrontVersionedReadSuccess(StorefrontCounterpartyProfileAddressReadResponseSchema),
         },
       ).annotateMerge(
         storefrontEndpoint(
@@ -110,11 +111,11 @@ export const CounterpartyProfileChannelApi = HttpApi.make('CounterpartyProfileCh
     .add(
       HttpApiEndpoint.get(
         'address-defaults.read',
-        '/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/address-defaults',
+        '/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/default-addresses',
         {
           error: storefrontProblemSchemas,
           params: profileParams,
-          success: StorefrontCounterpartyProfileAddressDefaultsReadResponseSchema,
+          success: storefrontVersionedReadSuccess(StorefrontCounterpartyProfileAddressDefaultsReadResponseSchema),
         },
       ).annotateMerge(
         storefrontEndpoint(

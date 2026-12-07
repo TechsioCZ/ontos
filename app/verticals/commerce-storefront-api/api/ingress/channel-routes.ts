@@ -26,20 +26,30 @@ const both = ['B2C', 'B2B'] as const;
 const retailOnly = ['B2C'] as const;
 const counterpartyOnly = ['B2B'] as const;
 
-/** A route whose owner checks the stated profile or Counterparty itself needs no subject read first. */
-const ownerCheckedRoute = <
-  const Channels extends ChannelRouteDeclaration['channels'],
-  const Form extends 'customerAction' | 'customerRead',
->(
+/** A read whose owner checks the stated profile or Counterparty itself needs no subject read first. */
+const ownerCheckedRead = <const Channels extends ChannelRouteDeclaration['channels']>(
   channels: Channels,
-  form: Form,
   capability: string,
-) => ({ channels, form, ownerCalls: [currentApplication, capability] as const });
-const retailProfileRead = (capability: string) => ownerCheckedRoute(retailOnly, 'customerRead', capability);
-const retailChange = (slug: string) => ownerCheckedRoute(retailOnly, 'customerAction', `${customerContext}.${slug}`);
-const counterpartyRead = (capability: string) => ownerCheckedRoute(counterpartyOnly, 'customerRead', capability);
-const counterpartyChange = (slug: string) =>
-  ownerCheckedRoute(counterpartyOnly, 'customerAction', `${customerContext}.${slug}`);
+) => ({ channels, form: 'customerRead' as const, ownerCalls: [currentApplication, capability] as const });
+const retailProfileRead = (capability: string) => ownerCheckedRead(retailOnly, capability);
+const counterpartyRead = (capability: string) => ownerCheckedRead(counterpartyOnly, capability);
+
+/*
+ * A change answers a repeat from its owner's record (ADR-0037, decision 4): Customer Context's record of the change
+ * under the storefront's key is asked before the owner Action, as the customer. `reads` state the change first.
+ */
+const customerChangeCommit = `${customerContext}.api.customer-change-commit`;
+const recordedChange = <const Channels extends ChannelRouteDeclaration['channels']>(
+  channels: Channels,
+  slug: string,
+  reads: readonly string[] = [],
+) => ({
+  channels,
+  form: 'customerAction' as const,
+  ownerCalls: [currentApplication, ...reads, customerChangeCommit, `${customerContext}.${slug}`] as const,
+});
+const retailChange = (slug: string) => recordedChange(retailOnly, slug);
+const counterpartyChange = (slug: string, reads?: readonly string[]) => recordedChange(counterpartyOnly, slug, reads);
 
 const profileRead = `${customerContext}.api.customer-profile-read`;
 const addressList = `${customerContext}.api.saved-address-list`;
@@ -47,6 +57,7 @@ const addressDetail = `${customerContext}.api.saved-address-detail`;
 const addressDefaults = `${customerContext}.api.saved-address-defaults`;
 const paymentTermEntitlements = `${customerContext}.api.customer-payment-term-entitlement-read`;
 const currentPaymentTerms = 'payment.term-catalog.api.current-payment-terms';
+const accessList = `${customerContext}.api.counterparty-commerce-access-list`;
 
 /**
  * The signed-in customer's current payment terms: Customer Context answers which terms the stated profile holds, as the
@@ -57,13 +68,6 @@ const paymentTermsRead = <const Channels extends ChannelRouteDeclaration['channe
   form: 'customerRead' as const,
   ownerCalls: [currentApplication, paymentTermEntitlements, currentPaymentTerms] as const,
 });
-
-/*
- * What happened to a change the customer already sent (#1423): the change's owner reads its own record of exactly that
- * change for that customer. Nothing is dispatched, and one request asks one owner.
- */
-const customerChangeCommit = `${customerContext}.api.customer-change-commit`;
-const counterpartyChangeResolution = counterpartyRead(customerChangeCommit);
 
 const catalogProductPage = 'commerce.catalog.api.customer-product-page';
 const catalogProductDetail = 'commerce.catalog.api.customer-product-detail';
@@ -97,8 +101,9 @@ export const channelRoutes = {
     ownerCalls: [currentApplication, `${customerContext}.api.market-bootstrap-resolution`],
   },
   'counterparty-access-change.grant': counterpartyChange('grant-counterparty-commerce-access'),
-  'counterparty-access-change.revoke': counterpartyChange('revoke-counterparty-commerce-access'),
-  'counterparty-access.list': counterpartyRead(`${customerContext}.api.counterparty-commerce-access-list`),
+  /** A revocation states the named grant as Customer Context lists it in this storefront. */
+  'counterparty-access-change.revoke': counterpartyChange('revoke-counterparty-commerce-access', [accessList]),
+  'counterparty-access.list': counterpartyRead(accessList),
   'counterparty-address-book.add': counterpartyChange('add-saved-address'),
   'counterparty-address-book.clear-default-billing': counterpartyChange('clear-default-billing-address'),
   'counterparty-address-book.clear-default-delivery': counterpartyChange('clear-default-delivery-destination'),
@@ -106,8 +111,6 @@ export const channelRoutes = {
   'counterparty-address-book.set-default-billing': counterpartyChange('set-default-billing-address'),
   'counterparty-address-book.set-default-delivery': counterpartyChange('set-default-delivery-destination'),
   'counterparty-address-book.update': counterpartyChange('update-saved-address'),
-  'counterparty-change-resolution.access': counterpartyChangeResolution,
-  'counterparty-change-resolution.profile': counterpartyChangeResolution,
   'counterparty-payment-terms.read': paymentTermsRead(counterpartyOnly),
   'counterparty-profile.address-defaults.read': counterpartyRead(addressDefaults),
   'counterparty-profile.address.list': counterpartyRead(addressList),
@@ -121,12 +124,11 @@ export const channelRoutes = {
     ownerCalls: [currentApplication, portalSubjects, portalCounterpartySubjects],
   },
   /**
-   * Retail only: anonymous Assortment visibility is decided for B2C (#701). Assortment answers before Catalog.
-   * Availability and the display price (ADR-0036) are asked last, only when the storefront asks about an exact
-   * purchase, for the one purchasing context Customer Context issues then; a failure of any of them never fails the
-   * Product.
+   * Retail only: anonymous Assortment visibility is decided for B2C (#701). Assortment answers before Catalog, and the
+   * price and the availability of a Variant are asked only of a Product that is shown, for a Variant it lists, in the
+   * one purchasing context Customer Context issues for the Market Assortment decided.
    */
-  'products.detail': {
+  'products.availability': {
     channels: retailOnly,
     form: 'publicRead',
     ownerCalls: [
@@ -135,9 +137,12 @@ export const channelRoutes = {
       catalogProductDetail,
       storefrontPurchasingContext,
       currentAvailability,
-      quantityPreparation,
-      currentPricingDecision,
     ],
+  },
+  'products.detail': {
+    channels: retailOnly,
+    form: 'publicRead',
+    ownerCalls: [currentApplication, productVisibility, catalogProductDetail],
   },
   /**
    * Catalog pages of candidates, of which Assortment names the disclosable ones and Catalog then summarizes those it
@@ -149,6 +154,19 @@ export const channelRoutes = {
     ownerAttempts: 1 + PRODUCT_SCAN_PAGE_BUDGET * productScanPageCalls,
     ownerCalls: [currentApplication, catalogProductPage, productListing],
   },
+  /** The display price (ADR-0036); a price no owner verified in time is unverified, never a failure of the route. */
+  'products.price': {
+    channels: retailOnly,
+    form: 'publicRead',
+    ownerCalls: [
+      currentApplication,
+      productVisibility,
+      catalogProductDetail,
+      storefrontPurchasingContext,
+      quantityPreparation,
+      currentPricingDecision,
+    ],
+  },
   'retail-address-book.add': retailChange('add-saved-address'),
   'retail-address-book.clear-default-billing': retailChange('clear-default-billing-address'),
   'retail-address-book.clear-default-delivery': retailChange('clear-default-delivery-destination'),
@@ -156,12 +174,6 @@ export const channelRoutes = {
   'retail-address-book.set-default-billing': retailChange('set-default-billing-address'),
   'retail-address-book.set-default-delivery': retailChange('set-default-delivery-destination'),
   'retail-address-book.update': retailChange('update-saved-address'),
-  'retail-change-resolution.resolve': {
-    channels: retailOnly,
-    form: 'customerRead',
-    ownerAttempts: 2,
-    ownerCalls: [currentApplication, customerChangeCommit],
-  },
   'retail-payment-terms.read': paymentTermsRead(retailOnly),
   /**
    * A signed-in Retail customer's display price (ADR-0036), only for a Product the public visibility already shows.

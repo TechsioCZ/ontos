@@ -1,4 +1,5 @@
 import { addressBookChanges } from './address-book-changes.ts';
+import { storefrontLocation } from './change-semantics.ts';
 import { retailAddressBookProfile } from './retail-projection.ts';
 import type { AddressBookScope } from './retail-projection.ts';
 
@@ -11,6 +12,9 @@ export const {
   setDefaultBilling: setRetailBillingDefault,
   setDefaultDelivery: setRetailDeliveryDefault,
   update: updateRetailAddress,
-} = addressBookChanges((scope: AddressBookScope, { profileId }: { readonly profileId: string }) =>
-  retailAddressBookProfile(scope, profileId),
+} = addressBookChanges(
+  (scope: AddressBookScope, { profileId }: { readonly profileId: string }) =>
+    retailAddressBookProfile(scope, profileId),
+  ({ profileId }, addressId) =>
+    storefrontLocation(`/storefront/v1/retail-profiles/${profileId}/addresses/${addressId}`),
 );

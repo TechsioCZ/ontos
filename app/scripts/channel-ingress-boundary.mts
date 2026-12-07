@@ -171,12 +171,6 @@ const definedEndpoints = (source: string): readonly DefinedEndpoint[] => {
 };
 
 const CHANGE_METHODS = new Set(['DELETE', 'PATCH', 'POST', 'PUT']);
-/**
- * Temporary: the change-resolutions lookups are POST reads of the customer's own change record. They are removed by
- * the REST reshape (ADR-0037, decision 4; lane srest-03), and this exception with them.
- */
-const isChangeResolutionLookup = ({ method, path }: DefinedEndpoint) =>
-  method === 'POST' && path.endsWith('/change-resolutions');
 
 const contractViolations = (unit: ChannelUnit, group: string): readonly string[] => {
   const file = `packages/${unit.appId}-contracts/src/${group}.ts`;
@@ -197,7 +191,6 @@ const contractViolations = (unit: ChannelUnit, group: string): readonly string[]
     }
     if (
       CHANGE_METHODS.has(endpoint.method) &&
-      !isChangeResolutionLookup(endpoint) &&
       declaredAccessOf(unit.source(`api/ingress/${group}-ingress.ts`)) !== 'write'
     ) {
       violations.push(`${label} is a change, so api/ingress/${group}-ingress.ts must declare a write entrypoint`);

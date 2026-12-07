@@ -12,7 +12,6 @@
     "./request-headers": "./src/request-headers.ts",
     "./channel-boundary": "./src/channel-boundary.ts",
     "./channel-request": "./src/channel-request.ts",
-    "./change-resolution": "./src/change-resolution.ts",
     "./context": "./src/context.ts",
     "./annotations": "./src/annotations.ts",
     "./storefront-api": "./src/storefront-api.ts",
@@ -36,9 +35,7 @@
     "./retail-payment-terms": "./src/retail-payment-terms.ts",
     "./counterparty-payment-terms": "./src/counterparty-payment-terms.ts",
     "./examples/storefront-v1.json": "./examples/storefront-v1.json",
-    "./retail-product-price": "./src/retail-product-price.ts",
-    "./counterparty-change-resolution": "./src/counterparty-change-resolution.ts",
-    "./retail-change-resolution": "./src/retail-change-resolution.ts"
+    "./retail-product-price": "./src/retail-product-price.ts"
   },
   "scripts": {
     "test:unit": "rstest --project unit",

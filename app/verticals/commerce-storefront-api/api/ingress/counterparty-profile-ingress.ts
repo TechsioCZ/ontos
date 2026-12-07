@@ -6,6 +6,7 @@ import { Effect, Result } from 'effect';
 
 import { commerceStorefrontApiApi } from '../../shared/api.ts';
 import { addressBookReads } from './address-book-reads.ts';
+import { answerVersionedRead } from './change-semantics.ts';
 import { callCustomerOwner, customerRead, storefrontChannelBoundaryLive } from './channel-gateway.ts';
 import {
   counterpartyAddressBookProfile,
@@ -42,7 +43,8 @@ const answerRead = Effect.fn('CounterpartyProfileIngress.profile')(function* rea
     ),
   );
   const answer = projectCounterpartyProfile(params, view);
-  return Result.isFailure(answer) ? yield* channel.refuse(answer.failure) : answer.success;
+  const profile = Result.isFailure(answer) ? yield* channel.refuse(answer.failure) : answer.success;
+  return answerVersionedRead(profile, profile.revision);
 });
 
 const addresses = addressBookReads(counterpartyAddressBookProfile);

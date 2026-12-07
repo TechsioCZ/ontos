@@ -57,7 +57,10 @@ export const anonymousProductCodes = [
   'STOREFRONT_NOT_PERMITTED',
 ] as const satisfies readonly StorefrontProblemCode[];
 
-/** Every saved address change is one owner Action, so all of them can answer the same refusals. */
+/**
+ * Every saved address change is one owner Action after Customer Context's record of it, so all of them can answer the
+ * same refusals; a change of a versioned resource also refuses a missing `If-Match`.
+ */
 const addressChangeCodes = [
   ...customerBoundaryCodes,
   'ACTION_ALREADY_COMMITTED',
@@ -68,6 +71,7 @@ const addressChangeCodes = [
   'ACTION_IDEMPOTENCY_KEY_REQUIRED',
   'ACTION_INVALID_INPUT',
   'ACTION_PERMISSION_DENIED',
+  'ACTION_RATE_LIMITED',
   'ACTION_REVISION_CONFLICT',
   'ACTION_SERVICE_UNAVAILABLE',
   'CUSTOMER_DATA_NOT_FOUND',
@@ -143,7 +147,7 @@ const retailProfileTests = [
 ];
 const retailChangeTests = [composed('actions', 'ACT-01', 'ACT-04', 'ACT-05')];
 const counterpartyReadTests = [counterpartyTest('ID-08', PROFILE_READ_ROW)];
-const counterpartyChangeTests = [counterpartyTest('ACT-01', 'ACT-04')];
+const counterpartyChangeTests = [counterpartyTest('ACT-01', 'ACT-04', 'ACT-05')];
 
 /** Retail customers act on `B2C` only and Counterparty representatives on `B2B` only. */
 export const retail = { actors: ['retail'], channels: ['B2C'] } as const satisfies StorefrontAudienceFacts;
@@ -233,20 +237,35 @@ export const paymentTermsRead = (entry: Omit<CustomerEndpoint, 'positive'>) =>
     profile: true,
   });
 
-/** One change of the signed-in customer, forwarded once with the storefront's idempotency key. */
+/**
+ * Customer Context's record of a change sent under the storefront's Idempotency-Key, asked before the change: a repeat
+ * of a recorded change is answered from it (ADR-0037, decision 4).
+ */
+export const CUSTOMER_CHANGE_COMMIT = `${CUSTOMER_CONTEXT}.api.customer-change-commit`;
+
+/**
+ * One change of the signed-in customer, forwarded once with the storefront's idempotency key after Customer Context
+ * answered that it holds no record of it under that key; `reads` are the owner reads that state the change first.
+ */
 const customerChange = (
   entry: CustomerEndpoint & {
     /** The owner's Action key without the module prefix. */
     readonly action: string;
     readonly errorCodes: readonly StorefrontProblemCode[];
     readonly profile: boolean;
+    readonly reads?: readonly string[];
   },
 ): StorefrontEndpointFacts => ({
   acceptance: { negative: refusals(true), positive: entry.positive },
   audience: entry.audience,
   errorCodes: entry.errorCodes,
   ownerIssues: gatesOf(entry.audience, entry.profile),
-  ownerOperations: [CURRENT_APPLICATION, `${CUSTOMER_CONTEXT}.${entry.action}`],
+  ownerOperations: [
+    CURRENT_APPLICATION,
+    ...(entry.reads ?? []),
+    CUSTOMER_CHANGE_COMMIT,
+    `${CUSTOMER_CONTEXT}.${entry.action}`,
+  ],
   permission: entry.permission,
   purpose: entry.purpose,
   waitingComponents: [],
@@ -259,10 +278,12 @@ export const addressChange = (entry: {
   readonly action: string;
   readonly audience: CustomerAudience;
   readonly purpose: string;
+  /** Whether the change names the revision it changes in `If-Match`: every change but an addition. */
+  readonly versioned: boolean;
 }) =>
   customerChange({
     ...entry,
-    errorCodes: addressChangeCodes,
+    errorCodes: entry.versioned ? [...addressChangeCodes, 'ACTION_REVISION_REQUIRED'] : addressChangeCodes,
     permission:
       entry.audience === retail
         ? `${CUSTOMER_CONTEXT}.${entry.accessKey}; Retail grant retail.address_book.manage on the bound profile`
@@ -271,36 +292,27 @@ export const addressChange = (entry: {
     profile: true,
   });
 
-/** One change of a Counterparty’s access grants. */
+/**
+ * One change of a Counterparty’s access grants. `reads` are the owner reads that state the change before it is sent,
+ * and `errorCodes` the refusals they and the owner's outcomes add.
+ */
 export const counterpartyAccessChange = (entry: {
   readonly action: string;
+  readonly errorCodes?: readonly StorefrontProblemCode[];
   readonly permission: string;
   readonly purpose: string;
+  readonly reads?: readonly string[];
 }) =>
   customerChange({
     ...entry,
     audience: counterparty,
-    errorCodes: accessChangeCodes,
-    positive: [counterpartyTest('ACT-03', 'ACT-04')],
+    errorCodes: [...accessChangeCodes, ...(entry.errorCodes ?? [])],
+    positive: [counterpartyTest('ACT-03', 'ACT-04', 'ACT-05')],
     profile: false,
   });
 
-/** What happened to a change already sent; the owner alone finds it, and nothing is sent to an Action. */
-export const changeResolution = (entry: {
-  readonly audience: CustomerAudience;
-  readonly positive: readonly StorefrontAcceptanceTest[];
-  readonly profile: boolean;
-}) =>
-  customerRead({
-    ...entry,
-    ownerOperations: [`${CUSTOMER_CONTEXT}.api.customer-change-commit`],
-    permission:
-      'the portal role’s change lookup capability (commerce.customer-context.customer-change-commit.read); the signed-in customer’s own invocation only (same Tenant, company, Principal, Action and content), also after the change’s own Permission was revoked',
-    purpose:
-      'States whether a change sent under an Idempotency-Key is committed, still open or rejected. The caller states the change again; anything else under that key answers like not found. Only an open change may be sent again.',
-  });
-
-export const waitingProductComponents = [
-  { component: 'availability', ownerIssues: [INVENTORY_AVAILABILITY_INTEGRATION] },
-  { component: 'price', ownerIssues: [PRICING_STOREFRONT_API_ADOPTION] },
-] as const satisfies readonly StorefrontWaitingComponent[];
+/** The optional answers about a Product that still wait on an owner, and answer a notice meanwhile. */
+export const waitingProductComponents = {
+  availability: { component: 'availability', ownerIssues: [INVENTORY_AVAILABILITY_INTEGRATION] },
+  price: { component: 'price', ownerIssues: [PRICING_STOREFRONT_API_ADOPTION] },
+} as const satisfies Record<StorefrontWaitingComponent['component'], StorefrontWaitingComponent>;

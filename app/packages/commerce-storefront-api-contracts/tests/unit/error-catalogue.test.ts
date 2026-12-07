@@ -105,7 +105,7 @@ describe('Commerce Storefront public error catalogue', () => {
       retry: 'no',
       statuses: [409],
     });
-    expect(rule('ACTION_COMMIT_UNCONFIRMED')).toEqual({ recovery: 'RESOLVE_COMMIT', retry: 'no', statuses: [503] });
+    expect(rule('ACTION_COMMIT_UNCONFIRMED')).toEqual({ recovery: 'RETRY_READ', retry: 'yes', statuses: [503] });
     expect(rule('ACTION_INVALID_INPUT').statuses).toEqual([400, 422]);
     expect(rule('ACTION_SERVICE_UNAVAILABLE')).toMatchObject({ retry: 'owner', statuses: [503, 504] });
     expect(rule('STOREFRONT_AUTHENTICATION_FAILED')).toMatchObject({
