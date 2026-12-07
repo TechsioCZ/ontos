@@ -3,7 +3,8 @@ import { Effect, Layer, Schema } from 'effect';
 import type { Types } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { storefrontRouteInventory } from '../../../../packages/commerce-storefront-api-contracts/src/route-inventory.ts';
+import { readStorefrontEndpoints } from '../../../../packages/commerce-storefront-api-contracts/src/annotations.ts';
+import { StorefrontApi } from '../../../../packages/commerce-storefront-api-contracts/src/storefront-api.ts';
 import { makeCommerceExternalIdentityDeployment } from '../../api/auth/commerce-external-identity-deployment.ts';
 import { makeAuthDatabase } from '../../api/auth/db/client.ts';
 import { makeGatewayIssuerLayer } from '../../api/auth/gateway-issuer.ts';
@@ -36,7 +37,18 @@ import { makeAuthenticationServiceDouble } from '../support/impersonation-servic
  * of Customer Context or Privacy, publishes an event or completes an Action.
  */
 
-type Route = (typeof storefrontRouteInventory.routes)[number];
+/** Every published endpoint as this suite calls it, from the Storefront API definition. */
+const publishedRoutes = readStorefrontEndpoints(StorefrontApi).endpoints.map(
+  ({ annotations, method, operationId, path }) => ({
+    channels: annotations.audience.channels,
+    errorCodes: annotations.errorCodes,
+    method,
+    path,
+    routeKey: operationId,
+    signed: !annotations.audience.actors.includes('guest'),
+  }),
+);
+type Route = (typeof publishedRoutes)[number];
 
 const postalAddress = { addressLine1: 'Dlouhá 1', city: 'Praha', countryCode: 'CZ', postalCode: '11000' };
 
@@ -70,7 +82,7 @@ const bodyOf = (routeKey: string, { addressId, id, principalId }: Targets) => {
   ]).get(routeKey);
 };
 
-const isSigned = (route: Route) => route.requestHeaders.some((header) => header === 'ontos-customer-session');
+const isSigned = (route: Route) => route.signed;
 const isLookup = (route: Route) => route.path.endsWith('/change-resolutions');
 const isChange = (route: Route) => route.method !== 'GET' && !isLookup(route);
 const isCounterpartyOnly = (route: Route) => route.channels.every((channel) => channel === 'B2B');
@@ -314,16 +326,16 @@ const refusesEveryPublishedRoute = Effect.fn(function* refusesEveryPublishedRout
     world,
   };
   const before = yield* businessFacts(world);
-  for (const route of storefrontRouteInventory.routes) {
+  for (const route of publishedRoutes) {
     yield* refusesAtTheBoundary(caller, route);
   }
   // `me` names no subject, and Product browsing has none of a customer's.
   // The display price names its Profile too; its foreign-Profile refusal needs Catalog, Assortment and Pricing, so the
   // price composed test states it.
-  const subjectRoutes = storefrontRouteInventory.routes.filter(
+  const subjectRoutes = publishedRoutes.filter(
     (route) => isSigned(route) && route.path.includes(':') && !route.path.endsWith('/price'),
   );
-  expect(subjectRoutes).toHaveLength(storefrontRouteInventory.routes.length - 5);
+  expect(subjectRoutes).toHaveLength(publishedRoutes.length - 5);
   // SEC-03: each of these requests is found again from its correlation id in the edge's and the owners' records.
   const followed: { readonly correlationId: string; readonly routeKey: string }[] = [];
   for (const route of subjectRoutes) {

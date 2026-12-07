@@ -1,5 +1,6 @@
 // @rstest-environment node
-import { storefrontRouteInventory } from '@app/commerce-storefront-api-contracts/route-inventory';
+import { readStorefrontEndpoints } from '@app/commerce-storefront-api-contracts/annotations';
+import { StorefrontApi } from '@app/commerce-storefront-api-contracts/storefront-api';
 import { expect, it } from 'effect-rstest';
 
 import { CHANGE_BODY_CEILING_BYTES } from '../../api/ingress/channel-routes.ts';
@@ -60,7 +61,7 @@ const expectDropped = (
 const change = `${prefix}/storefront/v1/retail-profiles/p/addresses`;
 
 it('keeps only a bounded JSON change of a published change path, unread', () => {
-  const changes = storefrontRouteInventory.routes.filter(({ method }) => method !== 'GET');
+  const changes = readStorefrontEndpoints(StorefrontApi).endpoints.filter(({ method }) => method !== 'GET');
   expect(changes.map(({ method }) => method)).toContain('PUT');
   for (const { method, path } of changes) {
     const { observed, request } = endlessRequest(`${prefix}${path.replaceAll(/:[A-Za-z]+/gu, 'one-id')}`, method, {

@@ -9,7 +9,8 @@ import {
   StorefrontCounterpartyInvitationSchema,
 } from '../../src/counterparty-invitation.ts';
 import { StorefrontProductContentSchema } from '../../src/product-content.ts';
-import { storefrontRouteInventory } from '../../src/route-inventory.ts';
+import { readStorefrontEndpoints } from '../../src/annotations.ts';
+import { StorefrontApi } from '../../src/storefront-api.ts';
 
 const id = '3f2c1b4a-0d5e-4f6a-8b7c-9d0e1f2a3b4c';
 const invitation = {
@@ -47,7 +48,7 @@ describe('owner contract drafts (D22 invitations, D23 content)', () => {
     expect(claim.toSorted()).toStrictEqual(['claimProof', 'expectedRevision']);
   });
 
-  it('declares four change operations and stays out of the published route inventory', () => {
+  it('declares four change operations and stays out of the Storefront API definition', () => {
     const paths = Object.values(CounterpartyInvitationChannelApi.groups['counterparty-invitation'].endpoints).map(
       ({ method, path }) => `${method} ${path}`,
     );
@@ -55,7 +56,9 @@ describe('owner contract drafts (D22 invitations, D23 content)', () => {
     expect(
       paths.every((path) => path.startsWith('POST /storefront/v1/counterparties/:counterpartyId/invitations')),
     ).toBe(true);
-    expect(storefrontRouteInventory.routes.some(({ path }) => path.includes('/invitations'))).toBe(false);
+    expect(readStorefrontEndpoints(StorefrontApi).endpoints.some(({ path }) => path.includes('/invitations'))).toBe(
+      false,
+    );
   });
 
   it('states published content with a media reference that is no download right', () => {
