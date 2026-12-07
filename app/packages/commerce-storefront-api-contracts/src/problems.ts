@@ -81,7 +81,12 @@ export const StorefrontForbiddenProblemSchema = problemSchema(
 export const StorefrontNotFoundProblemSchema = problemSchema(
   'StorefrontNotFoundProblem',
   404,
-  extensions(['CUSTOMER_DATA_NOT_FOUND', 'PRODUCT_NOT_FOUND_OR_VISIBLE']),
+  extensions([
+    'CONTENT_LANGUAGE_MISSING',
+    'CONTENT_NOT_FOUND',
+    'CUSTOMER_DATA_NOT_FOUND',
+    'PRODUCT_NOT_FOUND_OR_VISIBLE',
+  ]),
 );
 export const StorefrontConflictProblemSchema = problemSchema(
   'StorefrontConflictProblem',
@@ -89,6 +94,7 @@ export const StorefrontConflictProblemSchema = problemSchema(
   extensions([
     'ACTION_IDEMPOTENCY_CONFLICT',
     'ACTION_REVISION_CONFLICT',
+    'CONTENT_CHANGES_RESTART_REQUIRED',
     'MARKET_SELECTION_REQUIRED',
     'PROFILE_RECONCILIATION_REQUIRED',
   ]),
@@ -166,6 +172,7 @@ export const StorefrontUnavailableProblemSchema = retryableProblemSchema(
     'ACTION_SERVICE_UNAVAILABLE',
     'ASSORTMENT_VERIFICATION_UNAVAILABLE',
     'AUTHORIZATION_UNAVAILABLE',
+    'CONTENT_UNAVAILABLE',
     'CUSTOMER_DATA_UNAVAILABLE',
     'PRODUCT_DATA_UNAVAILABLE',
     'STOREFRONT_CONFIGURATION_UNAVAILABLE',
