@@ -298,9 +298,10 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
                 failedOwner: 'commerce-customer-context',
                 outcomeClass: 'defect',
                 outcomeCode: 'INTERNAL_ERROR',
-                ownerCapability: 'commerce.customer-context.update-saved-address',
                 status: '500',
               });
+              // The change also reads Customer Context's record of it, so the record names the owner, not a capability.
+              expect(edgeChange).not.toHaveProperty('ownerCapability');
               keepsSecretsOutOfLogs(ledger, logs, [edge]);
             }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
           ),
