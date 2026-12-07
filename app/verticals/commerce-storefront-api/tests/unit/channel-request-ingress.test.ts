@@ -5,6 +5,7 @@ import { expect, it } from 'effect-rstest';
 
 import { CHANGE_BODY_CEILING_BYTES } from '../../api/ingress/channel-routes.ts';
 import serverConfig, {
+  CHANGE_BODY_METHODS,
   MAX_CHANGE_BODY_BYTES,
   requestBodyGuard,
   withoutRequestBody,
@@ -60,8 +61,14 @@ const expectDropped = (
 
 const change = `${prefix}/storefront/v1/retail-profiles/p/addresses`;
 
+it('keeps a JSON body for a create, a set or a partial change, and never for a read or a removal', () => {
+  expect([...CHANGE_BODY_METHODS].toSorted()).toEqual(['PATCH', 'POST', 'PUT']);
+});
+
 it('keeps only a bounded JSON change of a published change path, unread', () => {
-  const changes = readStorefrontEndpoints(StorefrontApi).endpoints.filter(({ method }) => method !== 'GET');
+  const changes = readStorefrontEndpoints(StorefrontApi).endpoints.filter(({ method }) =>
+    CHANGE_BODY_METHODS.has(method),
+  );
   expect(changes.map(({ method }) => method)).toContain('PUT');
   for (const { method, path } of changes) {
     const { observed, request } = endlessRequest(`${prefix}${path.replaceAll(/:[A-Za-z]+/gu, 'one-id')}`, method, {
@@ -79,6 +86,10 @@ it('keeps only a bounded JSON change of a published change path, unread', () => 
 it('drops every other request body unread and keeps the rest of the request', () => {
   for (const method of ['PATCH', 'DELETE', 'OPTIONS']) {
     expectDropped(endlessRequest(change, method));
+  }
+  // A removal states no body, even on a path that publishes one.
+  for (const { path } of readStorefrontEndpoints(StorefrontApi).endpoints.filter(({ method }) => method === 'DELETE')) {
+    expectDropped(endlessRequest(`${prefix}${path.replaceAll(/:[A-Za-z]+/gu, 'one-id')}`, 'DELETE'));
   }
   expectDropped(endlessRequest(`${prefix}/_data/batch`, 'POST'));
   // Only a published change path with its published method: not a read, an unknown or longer path, or another mount.
