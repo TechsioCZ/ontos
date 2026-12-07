@@ -93,7 +93,7 @@
     },
     "counterparty-access-change.grant": {
       "method": "POST",
-      "path": "/storefront/v1/counterparties/{counterpartyId}/access",
+      "path": "/storefront/v1/counterparties/{counterpartyId}/access-grants",
       "request": {
         "body": {
           "enum": [],
@@ -141,22 +141,22 @@
         }
       },
       "response": {
-        "200": {
+        "201": {
           "enum": [],
           "required": true,
           "type": "object"
         },
-        "200.grant": {
+        "201.grant": {
           "enum": [],
           "required": true,
           "type": "object"
         },
-        "200.grant.grantId": {
+        "201.grant.grantId": {
           "enum": [],
           "required": true,
           "type": "string"
         },
-        "200.grant.permission": {
+        "201.grant.permission": {
           "enum": [
             "counterparty.access.manage",
             "counterparty.access.read",
@@ -177,12 +177,12 @@
           "required": true,
           "type": "string"
         },
-        "200.grant.principalId": {
+        "201.grant.principalId": {
           "enum": [],
           "required": true,
           "type": "string"
         },
-        "200.grant.scope": {
+        "201.grant.scope": {
           "enum": [
             "COUNTERPARTY",
             "STOREFRONT"
@@ -190,7 +190,7 @@
           "required": true,
           "type": "string"
         },
-        "200.grant.state": {
+        "201.grant.state": {
           "enum": [
             "ACTIVE",
             "REVOKED"
@@ -198,7 +198,7 @@
           "required": true,
           "type": "string"
         },
-        "200.outcome": {
+        "201.outcome": {
           "enum": [
             "ALREADY_ACTIVE",
             "APPLIED",
@@ -210,48 +210,9 @@
       }
     },
     "counterparty-access-change.revoke": {
-      "method": "POST",
-      "path": "/storefront/v1/counterparties/{counterpartyId}/access/{grantId}/removal",
+      "method": "DELETE",
+      "path": "/storefront/v1/counterparties/{counterpartyId}/access-grants/{grantId}",
       "request": {
-        "body": {
-          "enum": [],
-          "required": true,
-          "type": "object"
-        },
-        "body.permission": {
-          "enum": [
-            "counterparty.access.manage",
-            "counterparty.access.read",
-            "counterparty.address_book.manage",
-            "counterparty.address_book.use",
-            "counterparty.approval.decide",
-            "counterparty.approval.request.manage",
-            "counterparty.approval_hierarchy.manage",
-            "counterparty.history.read_all",
-            "counterparty.history.read_own",
-            "counterparty.profile.read",
-            "counterparty.purchase.prepare",
-            "counterparty.purchase.submit",
-            "counterparty.purchase_limit.manage",
-            "counterparty.settings.payment_terms.manage",
-            "counterparty.settings.price_group.manage"
-          ],
-          "required": true,
-          "type": "string"
-        },
-        "body.principalId": {
-          "enum": [],
-          "required": true,
-          "type": "string"
-        },
-        "body.scope": {
-          "enum": [
-            "COUNTERPARTY",
-            "STOREFRONT"
-          ],
-          "required": true,
-          "type": "string"
-        },
         "path.counterpartyId": {
           "enum": [],
           "required": true,
@@ -263,79 +224,11 @@
           "type": "string"
         }
       },
-      "response": {
-        "200": {
-          "enum": [],
-          "required": true,
-          "type": "object"
-        },
-        "200.grant": {
-          "enum": [],
-          "required": false,
-          "type": "object"
-        },
-        "200.grant.grantId": {
-          "enum": [],
-          "required": true,
-          "type": "string"
-        },
-        "200.grant.permission": {
-          "enum": [
-            "counterparty.access.manage",
-            "counterparty.access.read",
-            "counterparty.address_book.manage",
-            "counterparty.address_book.use",
-            "counterparty.approval.decide",
-            "counterparty.approval.request.manage",
-            "counterparty.approval_hierarchy.manage",
-            "counterparty.history.read_all",
-            "counterparty.history.read_own",
-            "counterparty.profile.read",
-            "counterparty.purchase.prepare",
-            "counterparty.purchase.submit",
-            "counterparty.purchase_limit.manage",
-            "counterparty.settings.payment_terms.manage",
-            "counterparty.settings.price_group.manage"
-          ],
-          "required": true,
-          "type": "string"
-        },
-        "200.grant.principalId": {
-          "enum": [],
-          "required": true,
-          "type": "string"
-        },
-        "200.grant.scope": {
-          "enum": [
-            "COUNTERPARTY",
-            "STOREFRONT"
-          ],
-          "required": true,
-          "type": "string"
-        },
-        "200.grant.state": {
-          "enum": [
-            "ACTIVE",
-            "REVOKED"
-          ],
-          "required": true,
-          "type": "string"
-        },
-        "200.outcome": {
-          "enum": [
-            "ALREADY_REVOKED",
-            "LAST_ADMIN_PROTECTED",
-            "REVOKED",
-            "SCOPE_MISMATCH"
-          ],
-          "required": true,
-          "type": "string"
-        }
-      }
+      "response": {}
     },
     "counterparty-access.list": {
       "method": "GET",
-      "path": "/storefront/v1/counterparties/{counterpartyId}/access",
+      "path": "/storefront/v1/counterparties/{counterpartyId}/access-grants",
       "request": {
         "path.counterpartyId": {
           "enum": [],
@@ -482,67 +375,67 @@
         }
       },
       "response": {
-        "200": {
+        "201": {
           "enum": [],
           "required": true,
           "type": "object"
         },
-        "200.address": {
+        "201.address": {
           "enum": [],
           "required": true,
           "type": "object"
         },
-        "200.address.addressId": {
+        "201.address.addressId": {
           "enum": [],
           "required": true,
           "type": "string"
         },
-        "200.address.label": {
+        "201.address.label": {
           "enum": [],
           "required": false,
           "type": "string"
         },
-        "200.address.postalAddress": {
+        "201.address.postalAddress": {
           "enum": [],
           "required": false,
           "type": "object"
         },
-        "200.address.postalAddress.addressLine1": {
+        "201.address.postalAddress.addressLine1": {
           "enum": [],
           "required": true,
           "type": "string"
         },
-        "200.address.postalAddress.addressLine2": {
+        "201.address.postalAddress.addressLine2": {
           "enum": [],
           "required": false,
           "type": "string"
         },
-        "200.address.postalAddress.city": {
+        "201.address.postalAddress.city": {
           "enum": [],
           "required": true,
           "type": "string"
         },
-        "200.address.postalAddress.countryCode": {
+        "201.address.postalAddress.countryCode": {
           "enum": [],
           "required": true,
           "type": "string"
         },
-        "200.address.postalAddress.postalCode": {
+        "201.address.postalAddress.postalCode": {
           "enum": [],
           "required": true,
           "type": "string"
         },
-        "200.address.postalAddress.region": {
+        "201.address.postalAddress.region": {
           "enum": [],
           "required": false,
           "type": "string"
         },
-        "200.address.purposes": {
+        "201.address.purposes": {
           "enum": [],
           "required": true,
           "type": "array"
         },
-        "200.address.purposes[]": {
+        "201.address.purposes[]": {
           "enum": [
             "BILLING",
             "DELIVERY"
@@ -550,12 +443,12 @@
           "required": true,
           "type": "string"
         },
-        "200.address.revision": {
+        "201.address.revision": {
           "enum": [],
           "required": true,
           "type": "integer"
         },
-        "200.address.source": {
+        "201.address.source": {
           "enum": [
             "COMMERCE",
             "PARTY"
@@ -563,7 +456,7 @@
           "required": true,
           "type": "string"
         },
-        "200.outcome": {
+        "201.outcome": {
           "enum": [
             "ADDED",
             "REUSED"
@@ -574,19 +467,9 @@
       }
     },
     "counterparty-address-book.clear-default-billing": {
-      "method": "POST",
-      "path": "/storefront/v1/counterparties/{counterpartyId}/profiles/{profileId}/address-defaults/billing/removal",
+      "method": "DELETE",
+      "path": "/storefront/v1/counterparties/{counterpartyId}/profiles/{profileId}/default-addresses/billing",
       "request": {
-        "body": {
-          "enum": [],
-          "required": true,
-          "type": "object"
-        },
-        "body.expectedDefaultsRevision": {
-          "enum": [],
-          "required": true,
-          "type": "integer"
-        },
         "path.counterpartyId": {
           "enum": [],
           "required": true,
@@ -598,56 +481,12 @@
           "type": "string"
         }
       },
-      "response": {
-        "200": {
-          "enum": [],
-          "required": true,
-          "type": "object"
-        },
-        "200.defaults": {
-          "enum": [],
-          "required": true,
-          "type": "object"
-        },
-        "200.defaults.billingAddressId": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "200.defaults.deliveryAddressId": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "200.defaults.revision": {
-          "enum": [],
-          "required": true,
-          "type": "integer"
-        },
-        "200.outcome": {
-          "enum": [
-            "ALREADY_CLEAR",
-            "CLEARED"
-          ],
-          "required": true,
-          "type": "string"
-        }
-      }
+      "response": {}
     },
     "counterparty-address-book.clear-default-delivery": {
-      "method": "POST",
-      "path": "/storefront/v1/counterparties/{counterpartyId}/profiles/{profileId}/address-defaults/delivery/removal",
+      "method": "DELETE",
+      "path": "/storefront/v1/counterparties/{counterpartyId}/profiles/{profileId}/default-addresses/delivery",
       "request": {
-        "body": {
-          "enum": [],
-          "required": true,
-          "type": "object"
-        },
-        "body.expectedDefaultsRevision": {
-          "enum": [],
-          "required": true,
-          "type": "integer"
-        },
         "path.counterpartyId": {
           "enum": [],
           "required": true,
@@ -659,56 +498,12 @@
           "type": "string"
         }
       },
-      "response": {
-        "200": {
-          "enum": [],
-          "required": true,
-          "type": "object"
-        },
-        "200.defaults": {
-          "enum": [],
-          "required": true,
-          "type": "object"
-        },
-        "200.defaults.billingAddressId": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "200.defaults.deliveryAddressId": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "200.defaults.revision": {
-          "enum": [],
-          "required": true,
-          "type": "integer"
-        },
-        "200.outcome": {
-          "enum": [
-            "ALREADY_CLEAR",
-            "CLEARED"
-          ],
-          "required": true,
-          "type": "string"
-        }
-      }
+      "response": {}
     },
     "counterparty-address-book.remove": {
-      "method": "POST",
-      "path": "/storefront/v1/counterparties/{counterpartyId}/profiles/{profileId}/addresses/{addressId}/removal",
+      "method": "DELETE",
+      "path": "/storefront/v1/counterparties/{counterpartyId}/profiles/{profileId}/addresses/{addressId}",
       "request": {
-        "body": {
-          "enum": [],
-          "required": true,
-          "type": "object"
-        },
-        "body.expectedRevision": {
-          "enum": [],
-          "required": true,
-          "type": "integer"
-        },
         "path.addressId": {
           "enum": [],
           "required": true,
@@ -725,114 +520,11 @@
           "type": "string"
         }
       },
-      "response": {
-        "200": {
-          "enum": [],
-          "required": true,
-          "type": "object"
-        },
-        "200.address": {
-          "enum": [],
-          "required": true,
-          "type": "object"
-        },
-        "200.address.addressId": {
-          "enum": [],
-          "required": true,
-          "type": "string"
-        },
-        "200.address.label": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "200.address.postalAddress": {
-          "enum": [],
-          "required": false,
-          "type": "object"
-        },
-        "200.address.postalAddress.addressLine1": {
-          "enum": [],
-          "required": true,
-          "type": "string"
-        },
-        "200.address.postalAddress.addressLine2": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "200.address.postalAddress.city": {
-          "enum": [],
-          "required": true,
-          "type": "string"
-        },
-        "200.address.postalAddress.countryCode": {
-          "enum": [],
-          "required": true,
-          "type": "string"
-        },
-        "200.address.postalAddress.postalCode": {
-          "enum": [],
-          "required": true,
-          "type": "string"
-        },
-        "200.address.postalAddress.region": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "200.address.purposes": {
-          "enum": [],
-          "required": true,
-          "type": "array"
-        },
-        "200.address.purposes[]": {
-          "enum": [
-            "BILLING",
-            "DELIVERY"
-          ],
-          "required": true,
-          "type": "string"
-        },
-        "200.address.revision": {
-          "enum": [],
-          "required": true,
-          "type": "integer"
-        },
-        "200.address.source": {
-          "enum": [
-            "COMMERCE",
-            "PARTY"
-          ],
-          "required": true,
-          "type": "string"
-        },
-        "200.clearedDefaults": {
-          "enum": [],
-          "required": true,
-          "type": "array"
-        },
-        "200.clearedDefaults[]": {
-          "enum": [
-            "BILLING",
-            "DELIVERY"
-          ],
-          "required": true,
-          "type": "string"
-        },
-        "200.outcome": {
-          "enum": [
-            "ALREADY_REMOVED",
-            "REMOVED"
-          ],
-          "required": true,
-          "type": "string"
-        }
-      }
+      "response": {}
     },
     "counterparty-address-book.set-default-billing": {
       "method": "PUT",
-      "path": "/storefront/v1/counterparties/{counterpartyId}/profiles/{profileId}/address-defaults/billing",
+      "path": "/storefront/v1/counterparties/{counterpartyId}/profiles/{profileId}/default-addresses/billing",
       "request": {
         "body": {
           "enum": [],
@@ -843,11 +535,6 @@
           "enum": [],
           "required": true,
           "type": "string"
-        },
-        "body.expectedDefaultsRevision": {
-          "enum": [],
-          "required": true,
-          "type": "integer"
         },
         "path.counterpartyId": {
           "enum": [],
@@ -898,7 +585,7 @@
     },
     "counterparty-address-book.set-default-delivery": {
       "method": "PUT",
-      "path": "/storefront/v1/counterparties/{counterpartyId}/profiles/{profileId}/address-defaults/delivery",
+      "path": "/storefront/v1/counterparties/{counterpartyId}/profiles/{profileId}/default-addresses/delivery",
       "request": {
         "body": {
           "enum": [],
@@ -909,11 +596,6 @@
           "enum": [],
           "required": true,
           "type": "string"
-        },
-        "body.expectedDefaultsRevision": {
-          "enum": [],
-          "required": true,
-          "type": "integer"
         },
         "path.counterpartyId": {
           "enum": [],
@@ -963,18 +645,13 @@
       }
     },
     "counterparty-address-book.update": {
-      "method": "PUT",
+      "method": "PATCH",
       "path": "/storefront/v1/counterparties/{counterpartyId}/profiles/{profileId}/addresses/{addressId}",
       "request": {
         "body": {
           "enum": [],
           "required": true,
           "type": "object"
-        },
-        "body.expectedRevision": {
-          "enum": [],
-          "required": true,
-          "type": "integer"
         },
         "body.label": {
           "enum": [],
@@ -1150,258 +827,6 @@
         }
       }
     },
-    "counterparty-change-resolution.access": {
-      "method": "POST",
-      "path": "/storefront/v1/counterparties/{counterpartyId}/access/change-resolutions",
-      "request": {
-        "body": {
-          "enum": [],
-          "required": true,
-          "type": "object"
-        },
-        "body.change": {
-          "enum": [],
-          "required": true,
-          "type": "object"
-        },
-        "body.change.grantId": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "body.change.operation": {
-          "enum": [
-            "grant",
-            "revoke"
-          ],
-          "required": true,
-          "type": "string"
-        },
-        "body.change.request": {
-          "enum": [],
-          "required": true,
-          "type": "object"
-        },
-        "body.change.request.permission": {
-          "enum": [
-            "counterparty.access.manage",
-            "counterparty.access.read",
-            "counterparty.address_book.manage",
-            "counterparty.address_book.use",
-            "counterparty.approval.decide",
-            "counterparty.approval.request.manage",
-            "counterparty.approval_hierarchy.manage",
-            "counterparty.history.read_all",
-            "counterparty.history.read_own",
-            "counterparty.profile.read",
-            "counterparty.purchase.prepare",
-            "counterparty.purchase.submit",
-            "counterparty.purchase_limit.manage",
-            "counterparty.settings.payment_terms.manage",
-            "counterparty.settings.price_group.manage"
-          ],
-          "required": true,
-          "type": "string"
-        },
-        "body.change.request.principalId": {
-          "enum": [],
-          "required": true,
-          "type": "string"
-        },
-        "body.change.request.scope": {
-          "enum": [
-            "COUNTERPARTY",
-            "STOREFRONT"
-          ],
-          "required": true,
-          "type": "string"
-        },
-        "body.idempotencyKey": {
-          "enum": [],
-          "required": true,
-          "type": "string"
-        },
-        "path.counterpartyId": {
-          "enum": [],
-          "required": true,
-          "type": "string"
-        }
-      },
-      "response": {
-        "200": {
-          "enum": [],
-          "required": true,
-          "type": "object"
-        },
-        "200.invocationId": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "200.retryCommand": {
-          "enum": [],
-          "required": true,
-          "type": "boolean"
-        },
-        "200.state": {
-          "enum": [
-            "COMMITTED",
-            "OPEN",
-            "REJECTED"
-          ],
-          "required": true,
-          "type": "string"
-        }
-      }
-    },
-    "counterparty-change-resolution.profile": {
-      "method": "POST",
-      "path": "/storefront/v1/counterparties/{counterpartyId}/profiles/{profileId}/change-resolutions",
-      "request": {
-        "body": {
-          "enum": [],
-          "required": true,
-          "type": "object"
-        },
-        "body.change": {
-          "enum": [],
-          "required": true,
-          "type": "object"
-        },
-        "body.change.addressId": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "body.change.operation": {
-          "enum": [
-            "add",
-            "clear-default-billing",
-            "clear-default-delivery",
-            "remove",
-            "set-default-billing",
-            "set-default-delivery",
-            "update"
-          ],
-          "required": true,
-          "type": "string"
-        },
-        "body.change.request": {
-          "enum": [],
-          "required": true,
-          "type": "object"
-        },
-        "body.change.request.addressId": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "body.change.request.expectedDefaultsRevision": {
-          "enum": [],
-          "required": false,
-          "type": "integer"
-        },
-        "body.change.request.expectedRevision": {
-          "enum": [],
-          "required": false,
-          "type": "integer"
-        },
-        "body.change.request.label": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "body.change.request.postalAddress": {
-          "enum": [],
-          "required": false,
-          "type": "object"
-        },
-        "body.change.request.postalAddress.addressLine1": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "body.change.request.postalAddress.addressLine2": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "body.change.request.postalAddress.city": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "body.change.request.postalAddress.countryCode": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "body.change.request.postalAddress.postalCode": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "body.change.request.postalAddress.region": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "body.change.request.purposes": {
-          "enum": [],
-          "required": false,
-          "type": "array"
-        },
-        "body.change.request.purposes[]": {
-          "enum": [
-            "BILLING",
-            "DELIVERY"
-          ],
-          "required": false,
-          "type": "string"
-        },
-        "body.idempotencyKey": {
-          "enum": [],
-          "required": true,
-          "type": "string"
-        },
-        "path.counterpartyId": {
-          "enum": [],
-          "required": true,
-          "type": "string"
-        },
-        "path.profileId": {
-          "enum": [],
-          "required": true,
-          "type": "string"
-        }
-      },
-      "response": {
-        "200": {
-          "enum": [],
-          "required": true,
-          "type": "object"
-        },
-        "200.invocationId": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "200.retryCommand": {
-          "enum": [],
-          "required": true,
-          "type": "boolean"
-        },
-        "200.state": {
-          "enum": [
-            "COMMITTED",
-            "OPEN",
-            "REJECTED"
-          ],
-          "required": true,
-          "type": "string"
-        }
-      }
-    },
     "counterparty-payment-terms.read": {
       "method": "GET",
       "path": "/storefront/v1/counterparties/{counterpartyId}/profiles/{profileId}/payment-terms",
@@ -1513,7 +938,7 @@
     },
     "counterparty-profile.address-defaults.read": {
       "method": "GET",
-      "path": "/storefront/v1/counterparties/{counterpartyId}/profiles/{profileId}/address-defaults",
+      "path": "/storefront/v1/counterparties/{counterpartyId}/profiles/{profileId}/default-addresses",
       "request": {
         "path.counterpartyId": {
           "enum": [],
@@ -1923,11 +1348,16 @@
         }
       }
     },
-    "products.detail": {
+    "products.availability": {
       "method": "GET",
-      "path": "/storefront/v1/products/{productId}",
+      "path": "/storefront/v1/products/{productId}/variants/{variantId}/availability",
       "request": {
         "path.productId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "path.variantId": {
           "enum": [],
           "required": true,
           "type": "string"
@@ -1944,17 +1374,12 @@
         },
         "query.quantity": {
           "enum": [],
-          "required": false,
+          "required": true,
           "type": "string"
         },
         "query.unitId": {
           "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "query.variantId": {
-          "enum": [],
-          "required": false,
+          "required": true,
           "type": "string"
         }
       },
@@ -1966,7 +1391,7 @@
         },
         "200.availability": {
           "enum": [],
-          "required": false,
+          "required": true,
           "type": "object"
         },
         "200.availability.authority": {
@@ -2011,6 +1436,141 @@
           "enum": [],
           "required": true,
           "type": "string"
+        },
+        "200.channel": {
+          "enum": [
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.notices": {
+          "enum": [],
+          "required": true,
+          "type": "array"
+        },
+        "200.notices[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.notices[].code": {
+          "enum": [
+            "AVAILABILITY_INDETERMINATE",
+            "INVITATION_DELIVERY_UNCONFIRMED",
+            "OPTIONAL_CONTENT_UNAVAILABLE",
+            "PRICE_CONFIGURATION_ERROR",
+            "PRICE_CONTEXT_CONFLICT",
+            "PRICE_NOT_APPLICABLE",
+            "PRICE_STALE",
+            "PRICE_TEMPORARILY_UNAVAILABLE",
+            "PRODUCT_NOT_AVAILABLE",
+            "PRODUCT_TRANSLATION_MISSING"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.notices[].component": {
+          "enum": [
+            "availability",
+            "content",
+            "invitation",
+            "price",
+            "translation"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.notices[].messageKey": {
+          "enum": [
+            "storefront.availability.indeterminate",
+            "storefront.availability.notAvailable",
+            "storefront.content.unavailable",
+            "storefront.invitation.deliveryUnconfirmed",
+            "storefront.price.configurationError",
+            "storefront.price.contextConflict",
+            "storefront.price.notApplicable",
+            "storefront.price.stale",
+            "storefront.price.temporarilyUnavailable",
+            "storefront.product.translationMissing"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.notices[].retryable": {
+          "enum": [
+            "false",
+            "true"
+          ],
+          "required": true,
+          "type": "boolean"
+        },
+        "200.notices[].severity": {
+          "enum": [
+            "info",
+            "warning"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.productId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.provenance": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.provenance.availability": {
+          "enum": [
+            "commerce.availability.api.current-availability"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.provenance.visibility": {
+          "enum": [
+            "commerce.assortment.api.storefront-product-visibility"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.visibilityContext": {
+          "enum": [
+            "PUBLIC"
+          ],
+          "required": true,
+          "type": "string"
+        }
+      }
+    },
+    "products.detail": {
+      "method": "GET",
+      "path": "/storefront/v1/products/{productId}",
+      "request": {
+        "path.productId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "query.locale": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "query.marketId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
         },
         "200.channel": {
           "enum": [
@@ -2103,67 +1663,6 @@
           "required": true,
           "type": "string"
         },
-        "200.price": {
-          "enum": [],
-          "required": false,
-          "type": "object"
-        },
-        "200.price.amount": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "200.price.authority": {
-          "enum": [
-            "DISPLAY_ONLY"
-          ],
-          "required": true,
-          "type": "string"
-        },
-        "200.price.currencyCode": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "200.price.evaluatedAt": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "200.price.outcome": {
-          "enum": [
-            "CONFIGURATION_ERROR",
-            "CONFLICT",
-            "INDETERMINATE",
-            "NO_PRICE",
-            "PRICED",
-            "STALE"
-          ],
-          "required": true,
-          "type": "string"
-        },
-        "200.price.quantity": {
-          "enum": [],
-          "required": true,
-          "type": "string"
-        },
-        "200.price.taxBasis": {
-          "enum": [
-            "PRE_TAX"
-          ],
-          "required": false,
-          "type": "string"
-        },
-        "200.price.unitId": {
-          "enum": [],
-          "required": true,
-          "type": "string"
-        },
-        "200.price.variantId": {
-          "enum": [],
-          "required": true,
-          "type": "string"
-        },
         "200.productId": {
           "enum": [],
           "required": true,
@@ -2173,21 +1672,6 @@
           "enum": [],
           "required": true,
           "type": "object"
-        },
-        "200.provenance.availability": {
-          "enum": [
-            "commerce.availability.api.current-availability"
-          ],
-          "required": false,
-          "type": "string"
-        },
-        "200.provenance.price": {
-          "enum": [
-            "commerce.catalog.api.quantity-preparation",
-            "commerce.pricing.api.current-pricing-decision"
-          ],
-          "required": false,
-          "type": "string"
         },
         "200.provenance.product": {
           "enum": [
@@ -2400,6 +1884,218 @@
         }
       }
     },
+    "products.price": {
+      "method": "GET",
+      "path": "/storefront/v1/products/{productId}/variants/{variantId}/price",
+      "request": {
+        "path.productId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "path.variantId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "query.locale": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "query.marketId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "query.quantity": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "query.unitId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.channel": {
+          "enum": [
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.notices": {
+          "enum": [],
+          "required": true,
+          "type": "array"
+        },
+        "200.notices[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.notices[].code": {
+          "enum": [
+            "AVAILABILITY_INDETERMINATE",
+            "INVITATION_DELIVERY_UNCONFIRMED",
+            "OPTIONAL_CONTENT_UNAVAILABLE",
+            "PRICE_CONFIGURATION_ERROR",
+            "PRICE_CONTEXT_CONFLICT",
+            "PRICE_NOT_APPLICABLE",
+            "PRICE_STALE",
+            "PRICE_TEMPORARILY_UNAVAILABLE",
+            "PRODUCT_NOT_AVAILABLE",
+            "PRODUCT_TRANSLATION_MISSING"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.notices[].component": {
+          "enum": [
+            "availability",
+            "content",
+            "invitation",
+            "price",
+            "translation"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.notices[].messageKey": {
+          "enum": [
+            "storefront.availability.indeterminate",
+            "storefront.availability.notAvailable",
+            "storefront.content.unavailable",
+            "storefront.invitation.deliveryUnconfirmed",
+            "storefront.price.configurationError",
+            "storefront.price.contextConflict",
+            "storefront.price.notApplicable",
+            "storefront.price.stale",
+            "storefront.price.temporarilyUnavailable",
+            "storefront.product.translationMissing"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.notices[].retryable": {
+          "enum": [
+            "false",
+            "true"
+          ],
+          "required": true,
+          "type": "boolean"
+        },
+        "200.notices[].severity": {
+          "enum": [
+            "info",
+            "warning"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.price": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.price.amount": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.price.authority": {
+          "enum": [
+            "DISPLAY_ONLY"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.price.currencyCode": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.price.evaluatedAt": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.price.outcome": {
+          "enum": [
+            "CONFIGURATION_ERROR",
+            "CONFLICT",
+            "INDETERMINATE",
+            "NO_PRICE",
+            "PRICED",
+            "STALE"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.price.quantity": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.price.taxBasis": {
+          "enum": [
+            "PRE_TAX"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.price.unitId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.price.variantId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.productId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.provenance": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.provenance.price": {
+          "enum": [
+            "commerce.catalog.api.quantity-preparation",
+            "commerce.pricing.api.current-pricing-decision"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.provenance.visibility": {
+          "enum": [
+            "commerce.assortment.api.storefront-product-visibility"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.visibilityContext": {
+          "enum": [
+            "PUBLIC"
+          ],
+          "required": true,
+          "type": "string"
+        }
+      }
+    },
     "retail-address-book.add": {
       "method": "POST",
       "path": "/storefront/v1/retail-profiles/{profileId}/addresses",
@@ -2469,67 +2165,67 @@
         }
       },
       "response": {
-        "200": {
+        "201": {
           "enum": [],
           "required": true,
           "type": "object"
         },
-        "200.address": {
+        "201.address": {
           "enum": [],
           "required": true,
           "type": "object"
         },
-        "200.address.addressId": {
+        "201.address.addressId": {
           "enum": [],
           "required": true,
           "type": "string"
         },
-        "200.address.label": {
+        "201.address.label": {
           "enum": [],
           "required": false,
           "type": "string"
         },
-        "200.address.postalAddress": {
+        "201.address.postalAddress": {
           "enum": [],
           "required": false,
           "type": "object"
         },
-        "200.address.postalAddress.addressLine1": {
+        "201.address.postalAddress.addressLine1": {
           "enum": [],
           "required": true,
           "type": "string"
         },
-        "200.address.postalAddress.addressLine2": {
+        "201.address.postalAddress.addressLine2": {
           "enum": [],
           "required": false,
           "type": "string"
         },
-        "200.address.postalAddress.city": {
+        "201.address.postalAddress.city": {
           "enum": [],
           "required": true,
           "type": "string"
         },
-        "200.address.postalAddress.countryCode": {
+        "201.address.postalAddress.countryCode": {
           "enum": [],
           "required": true,
           "type": "string"
         },
-        "200.address.postalAddress.postalCode": {
+        "201.address.postalAddress.postalCode": {
           "enum": [],
           "required": true,
           "type": "string"
         },
-        "200.address.postalAddress.region": {
+        "201.address.postalAddress.region": {
           "enum": [],
           "required": false,
           "type": "string"
         },
-        "200.address.purposes": {
+        "201.address.purposes": {
           "enum": [],
           "required": true,
           "type": "array"
         },
-        "200.address.purposes[]": {
+        "201.address.purposes[]": {
           "enum": [
             "BILLING",
             "DELIVERY"
@@ -2537,12 +2233,12 @@
           "required": true,
           "type": "string"
         },
-        "200.address.revision": {
+        "201.address.revision": {
           "enum": [],
           "required": true,
           "type": "integer"
         },
-        "200.address.source": {
+        "201.address.source": {
           "enum": [
             "COMMERCE",
             "PARTY"
@@ -2550,7 +2246,7 @@
           "required": true,
           "type": "string"
         },
-        "200.outcome": {
+        "201.outcome": {
           "enum": [
             "ADDED",
             "REUSED"
@@ -2561,131 +2257,33 @@
       }
     },
     "retail-address-book.clear-default-billing": {
-      "method": "POST",
-      "path": "/storefront/v1/retail-profiles/{profileId}/address-defaults/billing/removal",
+      "method": "DELETE",
+      "path": "/storefront/v1/retail-profiles/{profileId}/default-addresses/billing",
       "request": {
-        "body": {
-          "enum": [],
-          "required": true,
-          "type": "object"
-        },
-        "body.expectedDefaultsRevision": {
-          "enum": [],
-          "required": true,
-          "type": "integer"
-        },
         "path.profileId": {
           "enum": [],
           "required": true,
           "type": "string"
         }
       },
-      "response": {
-        "200": {
-          "enum": [],
-          "required": true,
-          "type": "object"
-        },
-        "200.defaults": {
-          "enum": [],
-          "required": true,
-          "type": "object"
-        },
-        "200.defaults.billingAddressId": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "200.defaults.deliveryAddressId": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "200.defaults.revision": {
-          "enum": [],
-          "required": true,
-          "type": "integer"
-        },
-        "200.outcome": {
-          "enum": [
-            "ALREADY_CLEAR",
-            "CLEARED"
-          ],
-          "required": true,
-          "type": "string"
-        }
-      }
+      "response": {}
     },
     "retail-address-book.clear-default-delivery": {
-      "method": "POST",
-      "path": "/storefront/v1/retail-profiles/{profileId}/address-defaults/delivery/removal",
+      "method": "DELETE",
+      "path": "/storefront/v1/retail-profiles/{profileId}/default-addresses/delivery",
       "request": {
-        "body": {
-          "enum": [],
-          "required": true,
-          "type": "object"
-        },
-        "body.expectedDefaultsRevision": {
-          "enum": [],
-          "required": true,
-          "type": "integer"
-        },
         "path.profileId": {
           "enum": [],
           "required": true,
           "type": "string"
         }
       },
-      "response": {
-        "200": {
-          "enum": [],
-          "required": true,
-          "type": "object"
-        },
-        "200.defaults": {
-          "enum": [],
-          "required": true,
-          "type": "object"
-        },
-        "200.defaults.billingAddressId": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "200.defaults.deliveryAddressId": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "200.defaults.revision": {
-          "enum": [],
-          "required": true,
-          "type": "integer"
-        },
-        "200.outcome": {
-          "enum": [
-            "ALREADY_CLEAR",
-            "CLEARED"
-          ],
-          "required": true,
-          "type": "string"
-        }
-      }
+      "response": {}
     },
     "retail-address-book.remove": {
-      "method": "POST",
-      "path": "/storefront/v1/retail-profiles/{profileId}/addresses/{addressId}/removal",
+      "method": "DELETE",
+      "path": "/storefront/v1/retail-profiles/{profileId}/addresses/{addressId}",
       "request": {
-        "body": {
-          "enum": [],
-          "required": true,
-          "type": "object"
-        },
-        "body.expectedRevision": {
-          "enum": [],
-          "required": true,
-          "type": "integer"
-        },
         "path.addressId": {
           "enum": [],
           "required": true,
@@ -2697,114 +2295,11 @@
           "type": "string"
         }
       },
-      "response": {
-        "200": {
-          "enum": [],
-          "required": true,
-          "type": "object"
-        },
-        "200.address": {
-          "enum": [],
-          "required": true,
-          "type": "object"
-        },
-        "200.address.addressId": {
-          "enum": [],
-          "required": true,
-          "type": "string"
-        },
-        "200.address.label": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "200.address.postalAddress": {
-          "enum": [],
-          "required": false,
-          "type": "object"
-        },
-        "200.address.postalAddress.addressLine1": {
-          "enum": [],
-          "required": true,
-          "type": "string"
-        },
-        "200.address.postalAddress.addressLine2": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "200.address.postalAddress.city": {
-          "enum": [],
-          "required": true,
-          "type": "string"
-        },
-        "200.address.postalAddress.countryCode": {
-          "enum": [],
-          "required": true,
-          "type": "string"
-        },
-        "200.address.postalAddress.postalCode": {
-          "enum": [],
-          "required": true,
-          "type": "string"
-        },
-        "200.address.postalAddress.region": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "200.address.purposes": {
-          "enum": [],
-          "required": true,
-          "type": "array"
-        },
-        "200.address.purposes[]": {
-          "enum": [
-            "BILLING",
-            "DELIVERY"
-          ],
-          "required": true,
-          "type": "string"
-        },
-        "200.address.revision": {
-          "enum": [],
-          "required": true,
-          "type": "integer"
-        },
-        "200.address.source": {
-          "enum": [
-            "COMMERCE",
-            "PARTY"
-          ],
-          "required": true,
-          "type": "string"
-        },
-        "200.clearedDefaults": {
-          "enum": [],
-          "required": true,
-          "type": "array"
-        },
-        "200.clearedDefaults[]": {
-          "enum": [
-            "BILLING",
-            "DELIVERY"
-          ],
-          "required": true,
-          "type": "string"
-        },
-        "200.outcome": {
-          "enum": [
-            "ALREADY_REMOVED",
-            "REMOVED"
-          ],
-          "required": true,
-          "type": "string"
-        }
-      }
+      "response": {}
     },
     "retail-address-book.set-default-billing": {
       "method": "PUT",
-      "path": "/storefront/v1/retail-profiles/{profileId}/address-defaults/billing",
+      "path": "/storefront/v1/retail-profiles/{profileId}/default-addresses/billing",
       "request": {
         "body": {
           "enum": [],
@@ -2815,11 +2310,6 @@
           "enum": [],
           "required": true,
           "type": "string"
-        },
-        "body.expectedDefaultsRevision": {
-          "enum": [],
-          "required": true,
-          "type": "integer"
         },
         "path.profileId": {
           "enum": [],
@@ -2865,7 +2355,7 @@
     },
     "retail-address-book.set-default-delivery": {
       "method": "PUT",
-      "path": "/storefront/v1/retail-profiles/{profileId}/address-defaults/delivery",
+      "path": "/storefront/v1/retail-profiles/{profileId}/default-addresses/delivery",
       "request": {
         "body": {
           "enum": [],
@@ -2876,11 +2366,6 @@
           "enum": [],
           "required": true,
           "type": "string"
-        },
-        "body.expectedDefaultsRevision": {
-          "enum": [],
-          "required": true,
-          "type": "integer"
         },
         "path.profileId": {
           "enum": [],
@@ -2925,18 +2410,13 @@
       }
     },
     "retail-address-book.update": {
-      "method": "PUT",
+      "method": "PATCH",
       "path": "/storefront/v1/retail-profiles/{profileId}/addresses/{addressId}",
       "request": {
         "body": {
           "enum": [],
           "required": true,
           "type": "object"
-        },
-        "body.expectedRevision": {
-          "enum": [],
-          "required": true,
-          "type": "integer"
         },
         "body.label": {
           "enum": [],
@@ -3107,149 +2587,6 @@
         }
       }
     },
-    "retail-change-resolution.resolve": {
-      "method": "POST",
-      "path": "/storefront/v1/retail-profiles/{profileId}/change-resolutions",
-      "request": {
-        "body": {
-          "enum": [],
-          "required": true,
-          "type": "object"
-        },
-        "body.change": {
-          "enum": [],
-          "required": true,
-          "type": "object"
-        },
-        "body.change.addressId": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "body.change.operation": {
-          "enum": [
-            "add",
-            "clear-default-billing",
-            "clear-default-delivery",
-            "remove",
-            "set-default-billing",
-            "set-default-delivery",
-            "update"
-          ],
-          "required": true,
-          "type": "string"
-        },
-        "body.change.request": {
-          "enum": [],
-          "required": true,
-          "type": "object"
-        },
-        "body.change.request.addressId": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "body.change.request.expectedDefaultsRevision": {
-          "enum": [],
-          "required": false,
-          "type": "integer"
-        },
-        "body.change.request.expectedRevision": {
-          "enum": [],
-          "required": false,
-          "type": "integer"
-        },
-        "body.change.request.label": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "body.change.request.postalAddress": {
-          "enum": [],
-          "required": false,
-          "type": "object"
-        },
-        "body.change.request.postalAddress.addressLine1": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "body.change.request.postalAddress.addressLine2": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "body.change.request.postalAddress.city": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "body.change.request.postalAddress.countryCode": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "body.change.request.postalAddress.postalCode": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "body.change.request.postalAddress.region": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "body.change.request.purposes": {
-          "enum": [],
-          "required": false,
-          "type": "array"
-        },
-        "body.change.request.purposes[]": {
-          "enum": [
-            "BILLING",
-            "DELIVERY"
-          ],
-          "required": false,
-          "type": "string"
-        },
-        "body.idempotencyKey": {
-          "enum": [],
-          "required": true,
-          "type": "string"
-        },
-        "path.profileId": {
-          "enum": [],
-          "required": true,
-          "type": "string"
-        }
-      },
-      "response": {
-        "200": {
-          "enum": [],
-          "required": true,
-          "type": "object"
-        },
-        "200.invocationId": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "200.retryCommand": {
-          "enum": [],
-          "required": true,
-          "type": "boolean"
-        },
-        "200.state": {
-          "enum": [
-            "COMMITTED",
-            "OPEN",
-            "REJECTED"
-          ],
-          "required": true,
-          "type": "string"
-        }
-      }
-    },
     "retail-payment-terms.read": {
       "method": "GET",
       "path": "/storefront/v1/retail-profiles/{profileId}/payment-terms",
@@ -3351,7 +2688,7 @@
     },
     "retail-product-price.read": {
       "method": "GET",
-      "path": "/storefront/v1/retail-profiles/{profileId}/products/{productId}/price",
+      "path": "/storefront/v1/retail-profiles/{profileId}/products/{productId}/variants/{variantId}/price",
       "request": {
         "path.productId": {
           "enum": [],
@@ -3359,6 +2696,11 @@
           "type": "string"
         },
         "path.profileId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "path.variantId": {
           "enum": [],
           "required": true,
           "type": "string"
@@ -3379,11 +2721,6 @@
           "type": "string"
         },
         "query.unitId": {
-          "enum": [],
-          "required": true,
-          "type": "string"
-        },
-        "query.variantId": {
           "enum": [],
           "required": true,
           "type": "string"
@@ -3573,7 +2910,7 @@
     },
     "retail-profile.address-defaults.read": {
       "method": "GET",
-      "path": "/storefront/v1/retail-profiles/{profileId}/address-defaults",
+      "path": "/storefront/v1/retail-profiles/{profileId}/default-addresses",
       "request": {
         "path.profileId": {
           "enum": [],
