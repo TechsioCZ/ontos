@@ -104,6 +104,8 @@ export class ChannelRequestState extends Context.Service<
   {
     readonly answered: Ref.Ref<Outcome>;
     readonly owners: Ref.Ref<OwnerTrail>;
+    /** Whether this request repeats a change its owner had already recorded: `Idempotent-Replayed`. */
+    readonly replayed?: Ref.Ref<boolean>;
     /** The delay an owner's typed problem stated, for the refusal to state in its turn. */
     readonly retryAfter?: Ref.Ref<number | null>;
   }
@@ -137,6 +139,19 @@ export const refuseOwnerFailure = (channel: Pick<StorefrontChannelRequestContext
     ),
     Effect.andThen(channel.refuse(cause)),
   );
+
+/**
+ * Marks the answer of a repeat of a change its owner had already recorded, success or refusal alike: the boundary
+ * answers it with `Idempotent-Replayed: true`, so the storefront learns that this request changed nothing more.
+ */
+export const markIdempotentReplay = Effect.serviceOption(ChannelRequestState).pipe(
+  Effect.flatMap(
+    Option.match({
+      onNone: () => Effect.void,
+      onSome: ({ replayed }) => (replayed === undefined ? Effect.void : Ref.set(replayed, true)),
+    }),
+  ),
+);
 
 const noteAnswer = <Answer>(answer: Answer) =>
   Effect.serviceOption(ChannelRequestState).pipe(
@@ -454,11 +469,12 @@ export const callCustomerOwner = Effect.fnUntraced(function* callCustomer<Value,
 export const forwardCustomerChange = Effect.fnUntraced(function* forwardChange<Value, Failure, Requirements>(
   channel: Pick<StorefrontChangeChannelContext, 'change' | 'refuse'>,
   call: Effect.Effect<Value, Failure, Requirements>,
+  causeOf: (failure: Failure) => OwnerCause = mapOwnerChangeFailure,
 ) {
   yield* channel.change.forwarding;
   return yield* call.pipe(
     Effect.provideContext(channelOutboundTransport),
-    Effect.catch((error) => refuseOwnerFailure(channel, mapOwnerChangeFailure(error))),
+    Effect.catch((error) => refuseOwnerFailure(channel, causeOf(error))),
   );
 });
 
@@ -508,6 +524,25 @@ const challengeOf = (problem: StorefrontProblem): string =>
 const addResponseHeader = (name: string, value: string) =>
   HttpEffect.appendPreResponseHandler((_request, response) =>
     Effect.succeed(HttpServerResponse.setHeader(response, name, value)),
+  );
+
+/**
+ * A refusal the storefront may repeat after a delay the edge states itself, for an answer no owner timed: `Retry-After`
+ * is answered with it like with an owner's own delay.
+ */
+export const refuseAfterDelay = (
+  channel: Pick<StorefrontChannelRequestContext, 'refuse'>,
+  cause: StorefrontProblemCause,
+  retryAfterSeconds: number,
+) =>
+  Effect.serviceOption(ChannelRequestState).pipe(
+    Effect.flatMap(
+      Option.match({
+        onNone: () => Effect.void,
+        onSome: ({ retryAfter }) => (retryAfter === undefined ? Effect.void : Ref.set(retryAfter, retryAfterSeconds)),
+      }),
+    ),
+    Effect.andThen(channel.refuse(cause)),
   );
 
 const isStorefrontProblem = Schema.is(StorefrontProblemSchema);
@@ -560,13 +595,14 @@ type CustomerContext = Pick<StorefrontChannelRequestContext, 'change' | 'custome
  */
 const admitCustomer = Effect.fn('ChannelGateway.admitCustomer')(function* admitCustomerSession(
   input: DelegationInput & {
+    readonly expectedRevision: number | undefined;
     readonly idempotencyKey: string | undefined;
     readonly presented: string | undefined;
     readonly routeKey: ChannelRouteKey;
     readonly sent: Ref.Ref<boolean>;
   },
 ) {
-  const { idempotencyKey, presented, refuse, routeKey, sent } = input;
+  const { expectedRevision, idempotencyKey, presented, refuse, routeKey, sent } = input;
   const { correlationId } = yield* ChannelRequestIdentity;
   const change = channelRoutes[routeKey].form === 'customerAction';
   if (presented === undefined) {
@@ -580,7 +616,9 @@ const admitCustomer = Effect.fn('ChannelGateway.admitCustomer')(function* admitC
   if (idempotencyKey === undefined) {
     return { customer } satisfies CustomerContext;
   }
-  const customerChange: StorefrontCustomerChange = { forwarding: Ref.set(sent, true), idempotencyKey };
+  const forwarding = Ref.set(sent, true);
+  const customerChange: StorefrontCustomerChange =
+    expectedRevision === undefined ? { forwarding, idempotencyKey } : { expectedRevision, forwarding, idempotencyKey };
   return { change: customerChange, customer } satisfies CustomerContext;
 });
 
@@ -621,6 +659,14 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
   const retryAfter = yield* Ref.make<number | null>(null);
   const answered = yield* Ref.make<Outcome>({ outcomeCode: 'SUCCESS', status: 200 });
   const owners = yield* Ref.make<OwnerTrail>({ called: [] });
+  const replayed = yield* Ref.make(false);
+  yield* HttpEffect.appendPreResponseHandler((_request, response) =>
+    Ref.get(replayed).pipe(
+      Effect.map((repeat) =>
+        repeat ? HttpServerResponse.setHeader(response, 'idempotent-replayed', 'true') : response,
+      ),
+    ),
+  );
 
   const admitted = Effect.gen(function* admitAndAnswer() {
     if (routeKey === undefined) {
@@ -640,7 +686,8 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
     /** What costs more than verifying the token, so it runs in a slot of the verified application. */
     const serve = Effect.fnUntraced(function* serveClient(token: VerifiedToken) {
       yield* requireModuleState(entrypoint, token.tenantId, fail);
-      const { channel, idempotencyKey } = yield* admitChannelRequestHeaders(routeKey, request.headers);
+      const admittedHeaders = yield* admitChannelRequestHeaders(routeKey, request.headers);
+      const { channel } = admittedHeaders;
       yield* Ref.update(facts, (current) => ({ ...current, channel }));
       const claimAttempt = yield* makeAttemptBudget(limits.maxOwnerAttempts, fail);
       const delegation = { claimAttempt, owners, refuse: fail, retryAfter, token };
@@ -662,7 +709,8 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
           ? {}
           : yield* admitCustomer({
               ...delegation,
-              idempotencyKey,
+              expectedRevision: 'expectedRevision' in admittedHeaders ? admittedHeaders.expectedRevision : undefined,
+              idempotencyKey: 'idempotencyKey' in admittedHeaders ? admittedHeaders.idempotencyKey : undefined,
               presented: request.headers['ontos-customer-session'],
               routeKey,
               sent,
@@ -731,7 +779,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
   });
 
   return yield* admitted.pipe(
-    Effect.provideContext(Context.make(ChannelRequestState, { answered, owners, retryAfter })),
+    Effect.provideContext(Context.make(ChannelRequestState, { answered, owners, replayed, retryAfter })),
     sanitizeChannelDefect(routeKey ?? 'unmatched'),
     Effect.tap(() => Ref.get(answered).pipe(Effect.flatMap(recorded))),
     Effect.tapError((failure) =>

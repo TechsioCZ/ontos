@@ -37,7 +37,13 @@ import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 
 import { makeCommerceStorefrontApiApiRuntime } from '../../api/index.ts';
 import { ChannelClientSlotsLive } from '../../api/ingress/channel-concurrency.ts';
-import { callStorefrontOwner, publicRead, storefrontChannelBoundaryLive } from '../../api/ingress/channel-gateway.ts';
+import {
+  callStorefrontOwner,
+  markIdempotentReplay,
+  publicRead,
+  refuseAfterDelay,
+  storefrontChannelBoundaryLive,
+} from '../../api/ingress/channel-gateway.ts';
 import {
   CHANGE_BODY_CEILING_BYTES,
   channelRouteOwnerAttempts,
@@ -394,6 +400,7 @@ const makeEdge = Effect.fnUntraced(function* makeEdge({
       const received = await response;
       return {
         cacheControl: received.headers.get('cache-control'),
+        replayed: received.headers.get('idempotent-replayed'),
         retryAfter: received.headers.get('retry-after'),
         status: received.status,
         text: await received.text(),
@@ -895,6 +902,35 @@ describe('Commerce Storefront public reads and the customer session', () => {
       expect(edge.owners.calls.map(([pathname]) => pathname).filter((pathname) => pathname.includes('portal'))).toEqual(
         [],
       );
+    }),
+  );
+});
+
+describe('Commerce Storefront change repeats', () => {
+  it.effect('marks the success and the refusal of a repeat of a recorded change as replayed, and nothing else', () =>
+    Effect.gen(function* replayed() {
+      const outcomes: Handle[] = [
+        (channel) => markIdempotentReplay.pipe(Effect.andThen(channel.refuse({ code: 'ACTION_PERMISSION_DENIED' }))),
+        () => markIdempotentReplay.pipe(Effect.as('repeated')),
+        () => Effect.succeed('first'),
+      ];
+      const edge = yield* makeEdge({ handle: (channel) => (outcomes.pop() ?? (() => Effect.die('unused')))(channel) });
+      expect(yield* edge.get(shopA)).toMatchObject({ replayed: null, status: 200, text: '"first"' });
+      expect(yield* edge.get(shopA)).toMatchObject({ replayed: 'true', status: 200, text: '"repeated"' });
+      const refused = yield* edge.get(shopA);
+      expect(refused).toMatchObject({ replayed: 'true', status: 403 });
+      expect(refused.text).toContain('ACTION_PERMISSION_DENIED');
+    }),
+  );
+
+  it.effect('answers a change still running as the retryable 409 with the delay the edge states', () =>
+    Effect.gen(function* inProgress() {
+      const edge = yield* makeEdge({
+        handle: (channel) => refuseAfterDelay(channel, { code: 'ACTION_CHANGE_IN_PROGRESS' }, 2),
+      });
+      const response = yield* edge.get(shopA);
+      expect(response).toMatchObject({ replayed: null, retryAfter: '2', status: 409 });
+      expect(JSON.parse(response.text)).toMatchObject({ code: 'ACTION_CHANGE_IN_PROGRESS', retryable: true });
     }),
   );
 });
