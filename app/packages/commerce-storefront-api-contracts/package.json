@@ -14,6 +14,8 @@
     "./channel-request": "./src/channel-request.ts",
     "./change-resolution": "./src/change-resolution.ts",
     "./context": "./src/context.ts",
+    "./annotations": "./src/annotations.ts",
+    "./storefront-api": "./src/storefront-api.ts",
     "./route-inventory": "./src/route-inventory.ts",
     "./route-inventory-tables": "./src/route-inventory-tables.ts",
     "./contract-baseline": "./src/contract-baseline.ts",
