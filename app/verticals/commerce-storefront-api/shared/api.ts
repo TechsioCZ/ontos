@@ -15,6 +15,7 @@ import { ContentsChannelApi } from '@app/commerce-storefront-api-contracts/conte
 import { CounterpartyInvitationChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-invitation';
 import { RetailPaymentTermPreferenceChannelApi } from '@app/commerce-storefront-api-contracts/retail-payment-term-preference';
 // </generated-governed-http-api-imports>
+import { StorefrontDocumentationApi } from '@app/commerce-storefront-api-contracts/openapi';
 
 import { identity } from 'effect';
 
@@ -61,6 +62,8 @@ export const commerceStorefrontApiApi = HttpApi.make('CommerceStorefrontApiApi')
   .addHttpApi(CounterpartyInvitationChannelApi)
   .addHttpApi(RetailPaymentTermPreferenceChannelApi)
   // </generated-governed-http-api-additions>
+  // The public routes of the Storefront API's OpenAPI document and Swagger documentation, excluded from the document.
+  .addHttpApi(StorefrontDocumentationApi)
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })
   .pipe(identity);
 

@@ -1,7 +1,7 @@
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import { storefrontEndpoint } from './annotations.ts';
+import { storefrontEndpoints } from './annotations.ts';
 import { counterpartyAccessChange, CUSTOMER_CONTEXT } from './endpoint-facts.ts';
 import { StorefrontChannelBoundary } from './channel-boundary.ts';
 import {
@@ -42,42 +42,40 @@ export const StorefrontCounterpartyAccessChangeGrantResponseSchema = Schema.Stru
 export type StorefrontCounterpartyAccessChangeGrantResponse =
   typeof StorefrontCounterpartyAccessChangeGrantResponseSchema.Type;
 
+const counterpartyAccessChangeEndpoints = [
+  HttpApiEndpoint.post('grant', '/storefront/v1/counterparties/:counterpartyId/access-grants', {
+    error: storefrontProblemSchemas,
+    params: StorefrontCounterpartyAccessChangeGrantParamsSchema,
+    payload: StorefrontCounterpartyAccessChangeGrantRequestSchema,
+    success: storefrontCreatedSuccess(StorefrontCounterpartyAccessChangeGrantResponseSchema),
+  }),
+  HttpApiEndpoint.delete('revoke', '/storefront/v1/counterparties/:counterpartyId/access-grants/:grantId', {
+    error: storefrontProblemSchemas,
+    params: StorefrontCounterpartyAccessChangeRevokeParamsSchema,
+    success: StorefrontRemovedSuccessSchema,
+  }),
+] as const;
+
 export const CounterpartyAccessChangeChannelApi = HttpApi.make('CounterpartyAccessChangeChannelApi').add(
   HttpApiGroup.make('counterparty-access-change')
-    .add(
-      HttpApiEndpoint.post('grant', '/storefront/v1/counterparties/:counterpartyId/access-grants', {
-        error: storefrontProblemSchemas,
-        params: StorefrontCounterpartyAccessChangeGrantParamsSchema,
-        payload: StorefrontCounterpartyAccessChangeGrantRequestSchema,
-        success: storefrontCreatedSuccess(StorefrontCounterpartyAccessChangeGrantResponseSchema),
-      }).annotateMerge(
-        storefrontEndpoint(
-          counterpartyAccessChange({
-            action: 'grant-counterparty-commerce-access',
-            permission: `${CUSTOMER_CONTEXT}.counterparty-commerce-access.grant; Counterparty permission counterparty.access.manage for the Counterparty in the stated scope; only customer-delegable permissions`,
-            purpose:
-              'Grants one permission of the Counterparty to a Principal, Counterparty-wide or for this storefront. A grant already active is answered as it is.',
-          }),
-        ),
-      ),
-    )
-    .add(
-      HttpApiEndpoint.delete('revoke', '/storefront/v1/counterparties/:counterpartyId/access-grants/:grantId', {
-        error: storefrontProblemSchemas,
-        params: StorefrontCounterpartyAccessChangeRevokeParamsSchema,
-        success: StorefrontRemovedSuccessSchema,
-      }).annotateMerge(
-        storefrontEndpoint(
-          counterpartyAccessChange({
-            action: 'revoke-counterparty-commerce-access',
-            errorCodes: ['CUSTOMER_DATA_NOT_FOUND'],
-            permission: `${CUSTOMER_CONTEXT}.counterparty-commerce-access.list and ${CUSTOMER_CONTEXT}.counterparty-commerce-access.revoke; Counterparty permissions counterparty.access.read and counterparty.access.manage for the Counterparty in the grant’s scope; only customer-delegable permissions`,
-            purpose:
-              'Revokes one grant the Counterparty holds in this storefront. A grant already revoked answers the same. The last access administrator of a Counterparty is protected: revoking that grant is refused as ACTION_PERMISSION_DENIED. A grant this storefront does not list is CUSTOMER_DATA_NOT_FOUND.',
-            reads: [`${CUSTOMER_CONTEXT}.api.counterparty-commerce-access-list`],
-          }),
-        ),
-      ),
-    )
-    .middleware(StorefrontChannelBoundary),
+    .add(...counterpartyAccessChangeEndpoints)
+    .middleware(StorefrontChannelBoundary)
+    .annotateMerge(
+      storefrontEndpoints(counterpartyAccessChangeEndpoints, {
+        grant: counterpartyAccessChange({
+          action: 'grant-counterparty-commerce-access',
+          permission: `${CUSTOMER_CONTEXT}.counterparty-commerce-access.grant; Counterparty permission counterparty.access.manage for the Counterparty in the stated scope; only customer-delegable permissions`,
+          purpose:
+            'Grants one permission of the Counterparty to a Principal, Counterparty-wide or for this storefront. A grant already active is answered as it is.',
+        }),
+        revoke: counterpartyAccessChange({
+          action: 'revoke-counterparty-commerce-access',
+          errorCodes: ['CUSTOMER_DATA_NOT_FOUND'],
+          permission: `${CUSTOMER_CONTEXT}.counterparty-commerce-access.list and ${CUSTOMER_CONTEXT}.counterparty-commerce-access.revoke; Counterparty permissions counterparty.access.read and counterparty.access.manage for the Counterparty in the grant’s scope; only customer-delegable permissions`,
+          purpose:
+            'Revokes one grant the Counterparty holds in this storefront. A grant already revoked answers the same. The last access administrator of a Counterparty is protected: revoking that grant is refused as ACTION_PERMISSION_DENIED. A grant this storefront does not list is CUSTOMER_DATA_NOT_FOUND.',
+          reads: [`${CUSTOMER_CONTEXT}.api.counterparty-commerce-access-list`],
+        }),
+      }),
+    ),
 );

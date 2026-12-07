@@ -1,15 +1,14 @@
-import { Context, Option, Schema } from 'effect';
-import { constVoid } from 'effect/Function';
+import { Context, Option, Record, Schema } from 'effect';
 import { HttpApi, OpenApi } from 'effect/http-api';
-import type { HttpApiGroup } from 'effect/http-api';
+import type { HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 import type { StorefrontProblemCode } from './error-catalogue.ts';
 import type { StorefrontChannel } from './request-headers.ts';
 
 /*
- * The facts of a Storefront API endpoint that HTTP has no place for (ADR-0037, decision 1), as typed annotations on
- * the HttpApi endpoint itself. The OpenAPI document carries them as `x-ontos-*` extensions; the consumer route
- * tables, the compatibility baseline and the boundary check read them back with `readStorefrontEndpoints`.
+ * The facts of a Storefront API endpoint that HTTP has no place for (ADR-0037, decision 1), as a typed annotation of
+ * its HttpApi group keyed by endpoint name. The OpenAPI document carries them as each operation's `x-ontos-*`
+ * extensions; the consumer route tables and the compatibility baseline read them back with `readStorefrontEndpoints`.
  */
 
 /** Who calls an endpoint: an anonymous visitor of the storefront, a Retail customer or a Counterparty representative. */
@@ -55,7 +54,7 @@ export interface StorefrontAvailabilityFacts {
   readonly waitingComponents: readonly StorefrontWaitingComponent[];
 }
 
-/** The facts of one endpoint that HTTP has no place for, as one typed annotation of the endpoint. */
+/** The facts of one endpoint that HTTP has no place for, as its group's annotation states them. */
 export interface StorefrontEndpointAnnotationFacts {
   /** The composed tests that prove the endpoint and the #1427 rows they assert. */
   readonly acceptance: StorefrontAcceptanceFacts;
@@ -70,10 +69,19 @@ export interface StorefrontEndpointAnnotationFacts {
   readonly permission: string;
 }
 
-export class StorefrontEndpointAnnotation extends Context.Service<
-  StorefrontEndpointAnnotation,
-  StorefrontEndpointAnnotationFacts
->()('@app/commerce-storefront-api-contracts/annotations/StorefrontEndpointAnnotation') {}
+/** The annotations every Storefront API endpoint must carry: its facts, and its purpose as the OpenAPI description. */
+export interface StorefrontEndpointAnnotations extends StorefrontEndpointAnnotationFacts {
+  readonly purpose: string;
+}
+
+/**
+ * The annotations of every endpoint of one group, keyed by endpoint name. They are a group annotation because the
+ * platform's API baseline accepts an endpoint only as a plain `HttpApiEndpoint.<method>(...)` declaration.
+ */
+export class StorefrontEndpointsAnnotation extends Context.Service<
+  StorefrontEndpointsAnnotation,
+  Readonly<Record<string, StorefrontEndpointAnnotations>>
+>()('@app/commerce-storefront-api-contracts/annotations/StorefrontEndpointsAnnotation') {}
 
 /** What the author of an endpoint states; the availability state follows from the owner issues. */
 export interface StorefrontEndpointFacts {
@@ -91,41 +99,58 @@ export interface StorefrontEndpointFacts {
 
 const byNumber = (left: number, right: number) => left - right;
 
-/**
- * Every annotation of one Storefront API endpoint, for `HttpApiEndpoint.annotateMerge`. The same facts become the
- * endpoint's OpenAPI description and its `x-ontos-*` extensions, so nothing is stated twice.
- */
-export const storefrontEndpoint = (facts: StorefrontEndpointFacts) => {
-  const availability: StorefrontAvailabilityFacts = {
+const endpointAnnotations = (facts: StorefrontEndpointFacts): StorefrontEndpointAnnotations => ({
+  acceptance: facts.acceptance,
+  audience: facts.audience,
+  availability: {
     ownerIssues: [...new Set(facts.ownerIssues)].toSorted(byNumber),
     state: facts.ownerIssues.length === 0 ? 'available' : 'blocked-on-owner',
     waitingComponents: facts.waitingComponents,
-  };
-  const errorCodes = [...new Set(facts.errorCodes)].toSorted();
-  return Context.make(StorefrontEndpointAnnotation, {
-    acceptance: facts.acceptance,
-    audience: facts.audience,
-    availability,
-    errorCodes,
-    ownerOperations: facts.ownerOperations,
-    permission: facts.permission,
-  }).pipe(
-    Context.add(OpenApi.Description, facts.purpose),
+  },
+  errorCodes: [...new Set(facts.errorCodes)].toSorted(),
+  ownerOperations: facts.ownerOperations,
+  permission: facts.permission,
+  purpose: facts.purpose,
+});
+
+/** The facts of a group's endpoints, one entry per endpoint name: a missing or an extra name is a type error. */
+export type StorefrontGroupFacts<Endpoints extends readonly HttpApiEndpoint.Constraint[]> = Readonly<
+  Record<HttpApiEndpoint.Identifier<Endpoints[number]>, StorefrontEndpointFacts>
+>;
+
+/**
+ * The group annotation of a Storefront API group, for `HttpApiGroup.annotateMerge`: the facts of each endpoint the
+ * group adds from `endpoints`, by name. The OpenAPI document states them as each operation's description and
+ * `x-ontos-*` extensions (`storefrontOpenApiAnnotations`), so nothing is stated twice.
+ */
+export const storefrontEndpoints = <const Endpoints extends readonly HttpApiEndpoint.Constraint[]>(
+  endpoints: Endpoints,
+  facts: StorefrontGroupFacts<Endpoints>,
+) => {
+  const byName: Readonly<Record<string, StorefrontEndpointFacts>> = facts;
+  return Context.make(
+    StorefrontEndpointsAnnotation,
+    Object.fromEntries(
+      endpoints.flatMap(({ identifier }) => {
+        const stated = byName[identifier];
+        return stated === undefined ? [] : [[identifier, endpointAnnotations(stated)] as const];
+      }),
+    ),
+  );
+};
+
+/** The OpenAPI annotations of one Storefront API endpoint: its purpose as the description, its facts as extensions. */
+export const storefrontOpenApiAnnotations = ({ purpose, ...facts }: StorefrontEndpointAnnotations) =>
+  Context.make(OpenApi.Description, purpose).pipe(
     Context.add(OpenApi.Override, {
       'x-ontos-acceptance': facts.acceptance,
       'x-ontos-audience': facts.audience,
-      'x-ontos-availability': availability,
-      'x-ontos-error-codes': errorCodes,
+      'x-ontos-availability': facts.availability,
+      'x-ontos-error-codes': facts.errorCodes,
       'x-ontos-owner-operations': facts.ownerOperations,
       'x-ontos-permission': facts.permission,
     }),
   );
-};
-
-/** The annotations every Storefront API endpoint must carry: its facts, and its purpose as the OpenAPI description. */
-export interface StorefrontEndpointAnnotations extends StorefrontEndpointAnnotationFacts {
-  readonly purpose: string;
-}
 
 /** One endpoint of the Storefront API as its definition states it. */
 export interface StorefrontEndpoint {
@@ -149,11 +174,14 @@ export interface StorefrontEndpoint {
   readonly version: number;
 }
 
-/** What a gap misses: the facts annotation, the purpose, a Storefront API method or a versioned path. */
-const StorefrontEndpointGapKindSchema = Schema.Literals(['facts', 'method', 'path', 'purpose']);
+/**
+ * What a gap misses: the facts of the endpoint, its purpose, a Storefront API method or a versioned path; or, as
+ * `endpoint`, the endpoint itself, when a group states facts for a name it does not add.
+ */
+const StorefrontEndpointGapKindSchema = Schema.Literals(['endpoint', 'facts', 'method', 'path', 'purpose']);
 type StorefrontEndpointGapKind = typeof StorefrontEndpointGapKindSchema.Type;
 
-/** A Storefront API endpoint the definition does not fully state. */
+/** A Storefront API endpoint the definition does not fully state; an `endpoint` gap has no method or path. */
 export interface StorefrontEndpointGap {
   readonly method: string;
   readonly missing: readonly StorefrontEndpointGapKind[];
@@ -171,12 +199,25 @@ export interface StorefrontDefinition {
 const STOREFRONT_PATH = '/storefront/';
 const versionedPath = /^\/storefront\/v(?<version>[1-9]\d*)\//u;
 
+/**
+ * Whether an endpoint is an operation of the Storefront API: under its path, in a group the OpenAPI document does not
+ * exclude. The edge's documentation routes share the path and are excluded from the document they serve.
+ */
+export const isStorefrontOperation = ({
+  endpoint,
+  group,
+}: {
+  readonly endpoint: HttpApiEndpoint.Top;
+  readonly group: HttpApiGroup.Top;
+}): boolean => endpoint.path.startsWith(STOREFRONT_PATH) && !Context.get(group.annotations, OpenApi.Exclude);
+
 const byOperation = (left: { readonly operationId: string }, right: { readonly operationId: string }) =>
   left.operationId.localeCompare(right.operationId);
 
 /**
  * Lists every Storefront API endpoint of an HttpApi with its method, path, schemas and annotations. An endpoint that
- * lacks an annotation, has no versioned `/storefront/v<n>/` path or uses another method is reported as a gap instead.
+ * its group states no facts for, with an empty purpose, no versioned `/storefront/v<n>/` path or another method is
+ * reported as a gap instead, and so are facts a group states for an endpoint it does not add.
  */
 export const readStorefrontEndpoints = <Id extends string, Groups extends HttpApiGroup.Constraint>(
   api: HttpApi.HttpApi<Id, Groups>,
@@ -186,27 +227,28 @@ export const readStorefrontEndpoints = <Id extends string, Groups extends HttpAp
   HttpApi.reflect(api, {
     onEndpoint: ({ endpoint, errors, group, successes }) => {
       const operationId = `${group.identifier}.${endpoint.identifier}`;
-      const facts = Context.getOption(endpoint.annotations, StorefrontEndpointAnnotation);
-      const purpose = Context.getOption(endpoint.annotations, OpenApi.Description);
+      const annotations = Context.getOption(group.annotations, StorefrontEndpointsAnnotation).pipe(
+        Option.flatMap((byName) => Record.get(byName, endpoint.identifier)),
+      );
       const version = versionedPath.exec(endpoint.path)?.groups?.['version'];
       const { method } = endpoint;
       if (
         version === undefined ||
         !isStorefrontEndpointMethod(method) ||
-        Option.isNone(facts) ||
-        Option.isNone(purpose)
+        Option.isNone(annotations) ||
+        annotations.value.purpose === ''
       ) {
         const missing: readonly StorefrontEndpointGapKind[] = [
           ...(version === undefined ? (['path'] as const) : []),
           ...(isStorefrontEndpointMethod(method) ? [] : (['method'] as const)),
-          ...(Option.isNone(facts) ? (['facts'] as const) : []),
-          ...(Option.isNone(purpose) ? (['purpose'] as const) : []),
+          ...(Option.isNone(annotations) ? (['facts'] as const) : []),
+          ...(Option.isSome(annotations) && annotations.value.purpose === '' ? (['purpose'] as const) : []),
         ];
         gaps.push({ method, missing, operationId, path: endpoint.path });
         return;
       }
       endpoints.push({
-        annotations: { ...facts.value, purpose: purpose.value },
+        annotations: annotations.value,
         group: group.identifier,
         method,
         name: endpoint.identifier,
@@ -223,8 +265,15 @@ export const readStorefrontEndpoints = <Id extends string, Groups extends HttpAp
         version: Number(version),
       });
     },
-    onGroup: constVoid,
-    predicate: ({ endpoint }) => endpoint.path.startsWith(STOREFRONT_PATH),
+    onGroup: ({ group }) => {
+      const stated = Context.getOption(group.annotations, StorefrontEndpointsAnnotation);
+      for (const name of Option.isSome(stated) ? Object.keys(stated.value) : []) {
+        if (!Object.hasOwn(group.endpoints, name)) {
+          gaps.push({ method: '', missing: ['endpoint'], operationId: `${group.identifier}.${name}`, path: '' });
+        }
+      }
+    },
+    predicate: isStorefrontOperation,
   });
   return { endpoints: endpoints.toSorted(byOperation), gaps: gaps.toSorted(byOperation) };
 };

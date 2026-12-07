@@ -90,14 +90,22 @@ group file per route group in the same package. It is the only statement of the 
 parameters, request and success schemas and declared problems. The edge (`shared/api.ts`) mounts the same
 groups beside its readiness route, and its unit tests hold the two equal.
 
-What HTTP has no place for is a typed annotation of each endpoint, `storefrontEndpoint` in `annotations.ts`, with
-its vocabulary in `endpoint-facts.ts`: actors and Channels, the Permission and owner operations, the error codes,
-the availability state and the owner issues it waits on, and the composed tests that prove it. The route key is the
-OpenAPI `operationId`, `<group>.<endpoint>`. `readStorefrontEndpoints` reads the annotations back for the consumer
-route tables, the compatibility baseline (`baseline/storefront-v1.json`) and the boundary check. The OpenAPI 3.1
-document is generated from the definition and committed as `openapi/storefront-v1.json`; the edge serves it at
-`/storefront/v1/openapi.json` and a Swagger UI at `/storefront/v1/docs`, both under the mount prefix and both
-public. Edge unit tests fail when the committed document, baseline or consumer tables differ from the definition;
+What HTTP has no place for is typed, with its vocabulary in `endpoint-facts.ts`: actors and Channels, the
+Permission and owner operations, the error codes, the availability state and the owner issues it waits on, and the
+composed tests that prove it. Each group declares its endpoints as one `const <group>Endpoints = [...] as const`,
+adds them with `.add(...<group>Endpoints)` and states their facts in one group annotation,
+`.annotateMerge(storefrontEndpoints(<group>Endpoints, { <endpoint>: facts, ... }))` from `annotations.ts`; a
+missing or extra endpoint name is a type error. The facts sit on the group because the platform's API baseline
+(`pnpm api:check`) accepts an endpoint only as a plain `HttpApiEndpoint.<method>(...)` declaration. The route key
+is the OpenAPI `operationId`, `<group>.<endpoint>`. `readStorefrontEndpoints` reads the facts back for the consumer
+route tables and the compatibility baseline (`baseline/storefront-v1.json`), and reports an endpoint without facts
+or facts of no endpoint as a gap. The OpenAPI 3.1 document is generated from the definition, each operation with
+its purpose as description and its facts as `x-ontos-*` extensions, and committed as `openapi/storefront-v1.json`.
+The edge serves it at `/storefront/v1/openapi.json` and a Swagger UI, rendered by Effect's `HttpApiSwagger`, at
+`/storefront/v1/docs`, both under the mount prefix and both public. The two routes are the
+`StorefrontDocumentationApi` group of `openapi.ts`, which the document excludes; the edge's handlers answer them
+from `storefrontDocumentationLive`, which builds the document and a private Swagger router once per runtime. Edge
+unit tests fail when the committed document, baseline or consumer tables differ from the definition;
 `UPDATE_STOREFRONT_CONTRACT=true` regenerates them.
 
 The ingress is its own governed seam (`scripts/channel-ingress-boundary.mts`, run by the module-entrypoint and

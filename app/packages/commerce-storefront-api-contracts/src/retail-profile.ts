@@ -1,7 +1,7 @@
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import { storefrontEndpoint } from './annotations.ts';
+import { storefrontEndpoints } from './annotations.ts';
 import { CUSTOMER_CONTEXT, profileRead, retail } from './endpoint-facts.ts';
 import { StorefrontChannelBoundary } from './channel-boundary.ts';
 import { storefrontProblemSchemas } from './problems.ts';
@@ -41,71 +41,59 @@ export const StorefrontRetailProfileAddressDefaultsReadResponseSchema = Schema.S
 export type StorefrontRetailProfileAddressDefaultsReadResponse =
   typeof StorefrontRetailProfileAddressDefaultsReadResponseSchema.Type;
 
+const retailProfileEndpoints = [
+  HttpApiEndpoint.get('read', '/storefront/v1/retail-profiles/:profileId', {
+    error: storefrontProblemSchemas,
+    params: profileParams,
+    success: storefrontVersionedReadSuccess(StorefrontRetailProfileReadResponseSchema),
+  }),
+  HttpApiEndpoint.get('address.list', '/storefront/v1/retail-profiles/:profileId/addresses', {
+    error: storefrontProblemSchemas,
+    params: profileParams,
+    success: StorefrontRetailProfileAddressListResponseSchema,
+  }),
+  HttpApiEndpoint.get('address.read', '/storefront/v1/retail-profiles/:profileId/addresses/:addressId', {
+    error: storefrontProblemSchemas,
+    params: addressParams,
+    success: storefrontVersionedReadSuccess(StorefrontRetailProfileAddressReadResponseSchema),
+  }),
+  HttpApiEndpoint.get('address-defaults.read', '/storefront/v1/retail-profiles/:profileId/default-addresses', {
+    error: storefrontProblemSchemas,
+    params: profileParams,
+    success: storefrontVersionedReadSuccess(StorefrontRetailProfileAddressDefaultsReadResponseSchema),
+  }),
+] as const;
+
 export const RetailProfileChannelApi = HttpApi.make('RetailProfileChannelApi').add(
   HttpApiGroup.make('retail-profile')
-    .add(
-      HttpApiEndpoint.get('read', '/storefront/v1/retail-profiles/:profileId', {
-        error: storefrontProblemSchemas,
-        params: profileParams,
-        success: storefrontVersionedReadSuccess(StorefrontRetailProfileReadResponseSchema),
-      }).annotateMerge(
-        storefrontEndpoint(
-          profileRead({
-            audience: retail,
-            permission: `${CUSTOMER_CONTEXT}.customer-profile.read; Retail grant retail.profile.read on the bound profile`,
-            purpose: 'The state of the signed-in customer’s own Retail profile. No Party fact is published.',
-            read: 'customer-profile-read',
-          }),
-        ),
-      ),
-    )
-    .add(
-      HttpApiEndpoint.get('address.list', '/storefront/v1/retail-profiles/:profileId/addresses', {
-        error: storefrontProblemSchemas,
-        params: profileParams,
-        success: StorefrontRetailProfileAddressListResponseSchema,
-      }).annotateMerge(
-        storefrontEndpoint(
-          profileRead({
-            audience: retail,
-            permission: `${CUSTOMER_CONTEXT}.saved-address.list and ${CUSTOMER_CONTEXT}.saved-address-list.personal.read; Retail grant retail.address_book.use on the bound profile`,
-            purpose: 'The saved addresses of the signed-in customer’s own Retail profile.',
-            read: 'saved-address-list',
-          }),
-        ),
-      ),
-    )
-    .add(
-      HttpApiEndpoint.get('address.read', '/storefront/v1/retail-profiles/:profileId/addresses/:addressId', {
-        error: storefrontProblemSchemas,
-        params: addressParams,
-        success: storefrontVersionedReadSuccess(StorefrontRetailProfileAddressReadResponseSchema),
-      }).annotateMerge(
-        storefrontEndpoint(
-          profileRead({
-            audience: retail,
-            permission: `${CUSTOMER_CONTEXT}.saved-address.read and ${CUSTOMER_CONTEXT}.saved-address-detail.personal.read; Retail grant retail.address_book.use on the bound profile`,
-            purpose: 'One saved address of the signed-in customer’s own Retail profile.',
-            read: 'saved-address-detail',
-          }),
-        ),
-      ),
-    )
-    .add(
-      HttpApiEndpoint.get('address-defaults.read', '/storefront/v1/retail-profiles/:profileId/default-addresses', {
-        error: storefrontProblemSchemas,
-        params: profileParams,
-        success: storefrontVersionedReadSuccess(StorefrontRetailProfileAddressDefaultsReadResponseSchema),
-      }).annotateMerge(
-        storefrontEndpoint(
-          profileRead({
-            audience: retail,
-            permission: `${CUSTOMER_CONTEXT}.saved-address.defaults-read; Retail grant retail.address_book.use on the bound profile`,
-            purpose: 'The default billing and delivery address of the signed-in customer’s own Retail profile.',
-            read: 'saved-address-defaults',
-          }),
-        ),
-      ),
-    )
-    .middleware(StorefrontChannelBoundary),
+    .add(...retailProfileEndpoints)
+    .middleware(StorefrontChannelBoundary)
+    .annotateMerge(
+      storefrontEndpoints(retailProfileEndpoints, {
+        'address-defaults.read': profileRead({
+          audience: retail,
+          permission: `${CUSTOMER_CONTEXT}.saved-address.defaults-read; Retail grant retail.address_book.use on the bound profile`,
+          purpose: 'The default billing and delivery address of the signed-in customer’s own Retail profile.',
+          read: 'saved-address-defaults',
+        }),
+        'address.list': profileRead({
+          audience: retail,
+          permission: `${CUSTOMER_CONTEXT}.saved-address.list and ${CUSTOMER_CONTEXT}.saved-address-list.personal.read; Retail grant retail.address_book.use on the bound profile`,
+          purpose: 'The saved addresses of the signed-in customer’s own Retail profile.',
+          read: 'saved-address-list',
+        }),
+        'address.read': profileRead({
+          audience: retail,
+          permission: `${CUSTOMER_CONTEXT}.saved-address.read and ${CUSTOMER_CONTEXT}.saved-address-detail.personal.read; Retail grant retail.address_book.use on the bound profile`,
+          purpose: 'One saved address of the signed-in customer’s own Retail profile.',
+          read: 'saved-address-detail',
+        }),
+        read: profileRead({
+          audience: retail,
+          permission: `${CUSTOMER_CONTEXT}.customer-profile.read; Retail grant retail.profile.read on the bound profile`,
+          purpose: 'The state of the signed-in customer’s own Retail profile. No Party fact is published.',
+          read: 'customer-profile-read',
+        }),
+      }),
+    ),
 );

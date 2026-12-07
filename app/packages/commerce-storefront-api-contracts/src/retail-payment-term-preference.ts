@@ -6,7 +6,7 @@
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import { storefrontEndpoint } from './annotations.ts';
+import { storefrontEndpoints } from './annotations.ts';
 import { StorefrontChannelBoundary } from './channel-boundary.ts';
 import { composed, CUSTOMER_CONTEXT, retail, retailGates } from './endpoint-facts.ts';
 import type { StorefrontProblemCode } from './error-catalogue.ts';
@@ -49,15 +49,21 @@ const clearCodes = [
   'STOREFRONT_NOT_PERMITTED',
 ] as const satisfies readonly StorefrontProblemCode[];
 
+const retailPaymentTermPreferenceEndpoints = [
+  HttpApiEndpoint.delete('clear', '/storefront/v1/retail-profiles/:profileId/payment-term-preference', {
+    error: storefrontProblemSchemas,
+    params: StorefrontRetailPaymentTermPreferenceParamsSchema,
+    success: StorefrontRemovedSuccessSchema,
+  }),
+] as const;
+
 export const RetailPaymentTermPreferenceChannelApi = HttpApi.make('RetailPaymentTermPreferenceChannelApi').add(
   HttpApiGroup.make('retail-payment-term-preference')
-    .add(
-      HttpApiEndpoint.delete('clear', '/storefront/v1/retail-profiles/:profileId/payment-term-preference', {
-        error: storefrontProblemSchemas,
-        params: StorefrontRetailPaymentTermPreferenceParamsSchema,
-        success: StorefrontRemovedSuccessSchema,
-      }).annotateMerge(
-        storefrontEndpoint({
+    .add(...retailPaymentTermPreferenceEndpoints)
+    .middleware(StorefrontChannelBoundary)
+    .annotateMerge(
+      storefrontEndpoints(retailPaymentTermPreferenceEndpoints, {
+        clear: {
           acceptance: {
             negative: [composed('refusals', 'ID-03', 'ID-04', 'RD-08')],
             positive: [composed('payment-terms', 'ACT-01')],
@@ -74,8 +80,7 @@ export const RetailPaymentTermPreferenceChannelApi = HttpApi.make('RetailPayment
           purpose:
             'Clears the payment term preference of the signed-in customer’s own profile, against the payment terms revision in `If-Match` (the `ETag` of the payment terms read). A profile without a preference answers the same `204`.',
           waitingComponents: [],
-        }),
-      ),
-    )
-    .middleware(StorefrontChannelBoundary),
+        },
+      }),
+    ),
 );

@@ -1,7 +1,7 @@
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import { storefrontEndpoint } from './annotations.ts';
+import { storefrontEndpoints } from './annotations.ts';
 import { addressChange, retail } from './endpoint-facts.ts';
 import { StorefrontChannelBoundary } from './channel-boundary.ts';
 import { storefrontProblemSchemas } from './problems.ts';
@@ -76,150 +76,115 @@ export const StorefrontRetailAddressBookSetDefaultResponseSchema = Schema.Struct
 export type StorefrontRetailAddressBookSetDefaultResponse =
   typeof StorefrontRetailAddressBookSetDefaultResponseSchema.Type;
 
+const retailAddressBookEndpoints = [
+  HttpApiEndpoint.post('add', '/storefront/v1/retail-profiles/:profileId/addresses', {
+    error: storefrontProblemSchemas,
+    params: profileParams,
+    payload: StorefrontRetailAddressBookAddRequestSchema,
+    success: storefrontCreatedSuccess(StorefrontRetailAddressBookAddResponseSchema),
+  }),
+  HttpApiEndpoint.patch('update', '/storefront/v1/retail-profiles/:profileId/addresses/:addressId', {
+    error: storefrontProblemSchemas,
+    params: addressParams,
+    payload: StorefrontRetailAddressBookUpdateRequestSchema,
+    success: storefrontChangedSuccess(StorefrontRetailAddressBookUpdateResponseSchema),
+  }),
+  HttpApiEndpoint.delete('remove', '/storefront/v1/retail-profiles/:profileId/addresses/:addressId', {
+    error: storefrontProblemSchemas,
+    params: addressParams,
+    success: StorefrontRemovedSuccessSchema,
+  }),
+  HttpApiEndpoint.put('set-default-billing', '/storefront/v1/retail-profiles/:profileId/default-addresses/billing', {
+    error: storefrontProblemSchemas,
+    params: profileParams,
+    payload: StorefrontRetailAddressBookSetDefaultRequestSchema,
+    success: storefrontChangedSuccess(StorefrontRetailAddressBookSetDefaultResponseSchema),
+  }),
+  HttpApiEndpoint.delete(
+    'clear-default-billing',
+    '/storefront/v1/retail-profiles/:profileId/default-addresses/billing',
+    {
+      error: storefrontProblemSchemas,
+      params: profileParams,
+      success: StorefrontRemovedSuccessSchema,
+    },
+  ),
+  HttpApiEndpoint.put('set-default-delivery', '/storefront/v1/retail-profiles/:profileId/default-addresses/delivery', {
+    error: storefrontProblemSchemas,
+    params: profileParams,
+    payload: StorefrontRetailAddressBookSetDefaultRequestSchema,
+    success: storefrontChangedSuccess(StorefrontRetailAddressBookSetDefaultResponseSchema),
+  }),
+  HttpApiEndpoint.delete(
+    'clear-default-delivery',
+    '/storefront/v1/retail-profiles/:profileId/default-addresses/delivery',
+    {
+      error: storefrontProblemSchemas,
+      params: profileParams,
+      success: StorefrontRemovedSuccessSchema,
+    },
+  ),
+] as const;
+
 export const RetailAddressBookChannelApi = HttpApi.make('RetailAddressBookChannelApi').add(
   HttpApiGroup.make('retail-address-book')
-    .add(
-      HttpApiEndpoint.post('add', '/storefront/v1/retail-profiles/:profileId/addresses', {
-        error: storefrontProblemSchemas,
-        params: profileParams,
-        payload: StorefrontRetailAddressBookAddRequestSchema,
-        success: storefrontCreatedSuccess(StorefrontRetailAddressBookAddResponseSchema),
-      }).annotateMerge(
-        storefrontEndpoint(
-          addressChange({
-            accessKey: 'saved-address.add',
-            action: 'add-saved-address',
-            audience: retail,
-            purpose:
-              'Adds a postal address to the signed-in customer’s own saved addresses. An equal saved address is answered instead of a new one.',
-            versioned: false,
-          }),
-        ),
-      ),
-    )
-    .add(
-      HttpApiEndpoint.patch('update', '/storefront/v1/retail-profiles/:profileId/addresses/:addressId', {
-        error: storefrontProblemSchemas,
-        params: addressParams,
-        payload: StorefrontRetailAddressBookUpdateRequestSchema,
-        success: storefrontChangedSuccess(StorefrontRetailAddressBookUpdateResponseSchema),
-      }).annotateMerge(
-        storefrontEndpoint(
-          addressChange({
-            accessKey: 'saved-address.update',
-            action: 'update-saved-address',
-            audience: retail,
-            purpose: 'Changes the stated members of one saved address, at the revision named in If-Match.',
-            versioned: true,
-          }),
-        ),
-      ),
-    )
-    .add(
-      HttpApiEndpoint.delete('remove', '/storefront/v1/retail-profiles/:profileId/addresses/:addressId', {
-        error: storefrontProblemSchemas,
-        params: addressParams,
-        success: StorefrontRemovedSuccessSchema,
-      }).annotateMerge(
-        storefrontEndpoint(
-          addressChange({
-            accessKey: 'saved-address.remove',
-            action: 'remove-saved-address',
-            audience: retail,
-            purpose:
-              'Removes one saved address at the revision named in If-Match; past orders keep their own snapshot. An address already removed answers the same.',
-            versioned: true,
-          }),
-        ),
-      ),
-    )
-    .add(
-      HttpApiEndpoint.put(
-        'set-default-billing',
-        '/storefront/v1/retail-profiles/:profileId/default-addresses/billing',
-        {
-          error: storefrontProblemSchemas,
-          params: profileParams,
-          payload: StorefrontRetailAddressBookSetDefaultRequestSchema,
-          success: storefrontChangedSuccess(StorefrontRetailAddressBookSetDefaultResponseSchema),
-        },
-      ).annotateMerge(
-        storefrontEndpoint(
-          addressChange({
-            accessKey: 'billing-address.set-default',
-            action: 'set-default-billing-address',
-            audience: retail,
-            purpose: 'Sets the default billing address, at the defaults revision named in If-Match.',
-            versioned: true,
-          }),
-        ),
-      ),
-    )
-    .add(
-      HttpApiEndpoint.delete(
-        'clear-default-billing',
-        '/storefront/v1/retail-profiles/:profileId/default-addresses/billing',
-        {
-          error: storefrontProblemSchemas,
-          params: profileParams,
-          success: StorefrontRemovedSuccessSchema,
-        },
-      ).annotateMerge(
-        storefrontEndpoint(
-          addressChange({
-            accessKey: 'billing-address.clear-default',
-            action: 'clear-default-billing-address',
-            audience: retail,
-            purpose:
-              'Clears the default billing address, at the defaults revision named in If-Match. A default already clear answers the same.',
-            versioned: true,
-          }),
-        ),
-      ),
-    )
-    .add(
-      HttpApiEndpoint.put(
-        'set-default-delivery',
-        '/storefront/v1/retail-profiles/:profileId/default-addresses/delivery',
-        {
-          error: storefrontProblemSchemas,
-          params: profileParams,
-          payload: StorefrontRetailAddressBookSetDefaultRequestSchema,
-          success: storefrontChangedSuccess(StorefrontRetailAddressBookSetDefaultResponseSchema),
-        },
-      ).annotateMerge(
-        storefrontEndpoint(
-          addressChange({
-            accessKey: 'delivery-destination.set-default',
-            action: 'set-default-delivery-destination',
-            audience: retail,
-            purpose: 'Sets the default delivery address, at the defaults revision named in If-Match.',
-            versioned: true,
-          }),
-        ),
-      ),
-    )
-    .add(
-      HttpApiEndpoint.delete(
-        'clear-default-delivery',
-        '/storefront/v1/retail-profiles/:profileId/default-addresses/delivery',
-        {
-          error: storefrontProblemSchemas,
-          params: profileParams,
-          success: StorefrontRemovedSuccessSchema,
-        },
-      ).annotateMerge(
-        storefrontEndpoint(
-          addressChange({
-            accessKey: 'delivery-destination.clear-default',
-            action: 'clear-default-delivery-destination',
-            audience: retail,
-            purpose:
-              'Clears the default delivery address, at the defaults revision named in If-Match. A default already clear answers the same.',
-            versioned: true,
-          }),
-        ),
-      ),
-    )
-    .middleware(StorefrontChannelBoundary),
+    .add(...retailAddressBookEndpoints)
+    .middleware(StorefrontChannelBoundary)
+    .annotateMerge(
+      storefrontEndpoints(retailAddressBookEndpoints, {
+        add: addressChange({
+          accessKey: 'saved-address.add',
+          action: 'add-saved-address',
+          audience: retail,
+          purpose:
+            'Adds a postal address to the signed-in customer’s own saved addresses. An equal saved address is answered instead of a new one.',
+          versioned: false,
+        }),
+        'clear-default-billing': addressChange({
+          accessKey: 'billing-address.clear-default',
+          action: 'clear-default-billing-address',
+          audience: retail,
+          purpose:
+            'Clears the default billing address, at the defaults revision named in If-Match. A default already clear answers the same.',
+          versioned: true,
+        }),
+        'clear-default-delivery': addressChange({
+          accessKey: 'delivery-destination.clear-default',
+          action: 'clear-default-delivery-destination',
+          audience: retail,
+          purpose:
+            'Clears the default delivery address, at the defaults revision named in If-Match. A default already clear answers the same.',
+          versioned: true,
+        }),
+        remove: addressChange({
+          accessKey: 'saved-address.remove',
+          action: 'remove-saved-address',
+          audience: retail,
+          purpose:
+            'Removes one saved address at the revision named in If-Match; past orders keep their own snapshot. An address already removed answers the same.',
+          versioned: true,
+        }),
+        'set-default-billing': addressChange({
+          accessKey: 'billing-address.set-default',
+          action: 'set-default-billing-address',
+          audience: retail,
+          purpose: 'Sets the default billing address, at the defaults revision named in If-Match.',
+          versioned: true,
+        }),
+        'set-default-delivery': addressChange({
+          accessKey: 'delivery-destination.set-default',
+          action: 'set-default-delivery-destination',
+          audience: retail,
+          purpose: 'Sets the default delivery address, at the defaults revision named in If-Match.',
+          versioned: true,
+        }),
+        update: addressChange({
+          accessKey: 'saved-address.update',
+          action: 'update-saved-address',
+          audience: retail,
+          purpose: 'Changes the stated members of one saved address, at the revision named in If-Match.',
+          versioned: true,
+        }),
+      }),
+    ),
 );

@@ -1,7 +1,7 @@
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import { storefrontEndpoint } from './annotations.ts';
+import { storefrontEndpoints } from './annotations.ts';
 import {
   anonymousProductCodes,
   anonymousVisitor,
@@ -191,95 +191,83 @@ export const StorefrontProductVariantPriceResponseSchema = Schema.Struct({
 });
 export type StorefrontProductVariantPriceResponse = typeof StorefrontProductVariantPriceResponseSchema.Type;
 
+const productsEndpoints = [
+  HttpApiEndpoint.get('list', '/storefront/v1/products', {
+    error: storefrontProblemSchemas,
+    query: StorefrontProductsListQuerySchema,
+    success: StorefrontProductsListResponseSchema,
+  }),
+  HttpApiEndpoint.get('detail', '/storefront/v1/products/:productId', {
+    error: storefrontProblemSchemas,
+    params: StorefrontProductsDetailParamsSchema,
+    query: StorefrontProductsDetailQuerySchema,
+    success: StorefrontProductsDetailResponseSchema,
+  }),
+  HttpApiEndpoint.get('price', '/storefront/v1/products/:productId/variants/:variantId/price', {
+    error: storefrontProblemSchemas,
+    params: StorefrontProductVariantParamsSchema,
+    query: StorefrontProductVariantPurchaseQuerySchema,
+    success: StorefrontProductVariantPriceResponseSchema,
+  }),
+  HttpApiEndpoint.get('availability', '/storefront/v1/products/:productId/variants/:variantId/availability', {
+    error: storefrontProblemSchemas,
+    params: StorefrontProductVariantParamsSchema,
+    query: StorefrontProductVariantPurchaseQuerySchema,
+    success: StorefrontProductVariantAvailabilityResponseSchema,
+  }),
+] as const;
+
 export const ProductsChannelApi = HttpApi.make('ProductsChannelApi').add(
   HttpApiGroup.make('products')
-    .add(
-      HttpApiEndpoint.get('list', '/storefront/v1/products', {
-        error: storefrontProblemSchemas,
-        query: StorefrontProductsListQuerySchema,
-        success: StorefrontProductsListResponseSchema,
-      }).annotateMerge(
-        storefrontEndpoint(
-          publicRead({
-            audience: anonymousVisitor,
-            errorCodes: anonymousProductCodes,
-            ownerOperations: [CATALOG_PRODUCT_PAGE, PRODUCT_LISTING],
-            positive: [apiContextTest('ID-05', 'RD-01', 'RD-02'), composed('identity', 'ID-02')],
-            purpose:
-              'The Products of one page that an anonymous visitor of the storefront may see. Never a complete or counted set. A page is full or the last one; when the bounded candidate scan of a request ends before either is proven, the whole request is the declared retryable error PRODUCT_DATA_UNAVAILABLE, without Products or a cursor.',
-          }),
-        ),
-      ),
-    )
-    .add(
-      HttpApiEndpoint.get('detail', '/storefront/v1/products/:productId', {
-        error: storefrontProblemSchemas,
-        params: StorefrontProductsDetailParamsSchema,
-        query: StorefrontProductsDetailQuerySchema,
-        success: StorefrontProductsDetailResponseSchema,
-      }).annotateMerge(
-        storefrontEndpoint(
-          publicRead({
-            audience: anonymousVisitor,
-            errorCodes: [...anonymousProductCodes, 'PRODUCT_NOT_FOUND_OR_VISIBLE'],
-            ownerOperations: [PRODUCT_VISIBILITY, CATALOG_PRODUCT_DETAIL],
-            positive: [apiContextTest('ID-05', 'RD-01', 'RD-02')],
-            purpose:
-              'One Product an anonymous visitor of the storefront may see, with its recorded Variants. A hidden and an absent Product answer the same refusal.',
-          }),
-        ),
-      ),
-    )
-    .add(
-      HttpApiEndpoint.get('price', '/storefront/v1/products/:productId/variants/:variantId/price', {
-        error: storefrontProblemSchemas,
-        params: StorefrontProductVariantParamsSchema,
-        query: StorefrontProductVariantPurchaseQuerySchema,
-        success: StorefrontProductVariantPriceResponseSchema,
-      }).annotateMerge(
-        storefrontEndpoint(
-          publicRead({
-            audience: anonymousVisitor,
-            errorCodes: [...anonymousProductCodes, 'PRODUCT_NOT_FOUND_OR_VISIBLE'],
-            ownerOperations: [
-              PRODUCT_VISIBILITY,
-              CATALOG_PRODUCT_DETAIL,
-              STOREFRONT_PURCHASING_CONTEXT,
-              QUANTITY_PREPARATION,
-              PRICING_DECISION,
-            ],
-            positive: [composed('price', 'ID-06', 'RD-04')],
-            purpose:
-              'The display price of one exact purchase of a Variant of a Product an anonymous visitor may see. A price no owner could verify has no amount and answers a notice; a Variant the Product does not list is an invalid request.',
-            waitingComponents: [waitingProductComponents.price],
-          }),
-        ),
-      ),
-    )
-    .add(
-      HttpApiEndpoint.get('availability', '/storefront/v1/products/:productId/variants/:variantId/availability', {
-        error: storefrontProblemSchemas,
-        params: StorefrontProductVariantParamsSchema,
-        query: StorefrontProductVariantPurchaseQuerySchema,
-        success: StorefrontProductVariantAvailabilityResponseSchema,
-      }).annotateMerge(
-        storefrontEndpoint(
-          publicRead({
-            audience: anonymousVisitor,
-            errorCodes: [...anonymousProductCodes, 'PRODUCT_NOT_FOUND_OR_VISIBLE'],
-            ownerOperations: [
-              PRODUCT_VISIBILITY,
-              CATALOG_PRODUCT_DETAIL,
-              STOREFRONT_PURCHASING_CONTEXT,
-              CURRENT_AVAILABILITY,
-            ],
-            positive: [composed('availability', 'RD-05')],
-            purpose:
-              'The informational availability of one exact purchase of a Variant of a Product an anonymous visitor may see. It reserves nothing; an availability no owner could verify is INDETERMINATE with a notice, never a negative. A Variant the Product does not list is an invalid request.',
-            waitingComponents: [waitingProductComponents.availability],
-          }),
-        ),
-      ),
-    )
-    .middleware(StorefrontChannelBoundary),
+    .add(...productsEndpoints)
+    .middleware(StorefrontChannelBoundary)
+    .annotateMerge(
+      storefrontEndpoints(productsEndpoints, {
+        availability: publicRead({
+          audience: anonymousVisitor,
+          errorCodes: [...anonymousProductCodes, 'PRODUCT_NOT_FOUND_OR_VISIBLE'],
+          ownerOperations: [
+            PRODUCT_VISIBILITY,
+            CATALOG_PRODUCT_DETAIL,
+            STOREFRONT_PURCHASING_CONTEXT,
+            CURRENT_AVAILABILITY,
+          ],
+          positive: [composed('availability', 'RD-05')],
+          purpose:
+            'The informational availability of one exact purchase of a Variant of a Product an anonymous visitor may see. It reserves nothing; an availability no owner could verify is INDETERMINATE with a notice, never a negative. A Variant the Product does not list is an invalid request.',
+          waitingComponents: [waitingProductComponents.availability],
+        }),
+        detail: publicRead({
+          audience: anonymousVisitor,
+          errorCodes: [...anonymousProductCodes, 'PRODUCT_NOT_FOUND_OR_VISIBLE'],
+          ownerOperations: [PRODUCT_VISIBILITY, CATALOG_PRODUCT_DETAIL],
+          positive: [apiContextTest('ID-05', 'RD-01', 'RD-02')],
+          purpose:
+            'One Product an anonymous visitor of the storefront may see, with its recorded Variants. A hidden and an absent Product answer the same refusal.',
+        }),
+        list: publicRead({
+          audience: anonymousVisitor,
+          errorCodes: anonymousProductCodes,
+          ownerOperations: [CATALOG_PRODUCT_PAGE, PRODUCT_LISTING],
+          positive: [apiContextTest('ID-05', 'RD-01', 'RD-02'), composed('identity', 'ID-02')],
+          purpose:
+            'The Products of one page that an anonymous visitor of the storefront may see. Never a complete or counted set. A page is full or the last one; when the bounded candidate scan of a request ends before either is proven, the whole request is the declared retryable error PRODUCT_DATA_UNAVAILABLE, without Products or a cursor.',
+        }),
+        price: publicRead({
+          audience: anonymousVisitor,
+          errorCodes: [...anonymousProductCodes, 'PRODUCT_NOT_FOUND_OR_VISIBLE'],
+          ownerOperations: [
+            PRODUCT_VISIBILITY,
+            CATALOG_PRODUCT_DETAIL,
+            STOREFRONT_PURCHASING_CONTEXT,
+            QUANTITY_PREPARATION,
+            PRICING_DECISION,
+          ],
+          positive: [composed('price', 'ID-06', 'RD-04')],
+          purpose:
+            'The display price of one exact purchase of a Variant of a Product an anonymous visitor may see. A price no owner could verify has no amount and answers a notice; a Variant the Product does not list is an invalid request.',
+          waitingComponents: [waitingProductComponents.price],
+        }),
+      }),
+    ),
 );
