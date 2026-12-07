@@ -41,7 +41,6 @@ import {
   callStorefrontOwner,
   markIdempotentReplay,
   publicRead,
-  refuseAfterDelay,
   storefrontChannelBoundaryLive,
 } from '../../api/ingress/channel-gateway.ts';
 import {
@@ -920,17 +919,6 @@ describe('Commerce Storefront change repeats', () => {
       const refused = yield* edge.get(shopA);
       expect(refused).toMatchObject({ replayed: 'true', status: 403 });
       expect(refused.text).toContain('ACTION_PERMISSION_DENIED');
-    }),
-  );
-
-  it.effect('answers a change still running as the retryable 409 with the delay the edge states', () =>
-    Effect.gen(function* inProgress() {
-      const edge = yield* makeEdge({
-        handle: (channel) => refuseAfterDelay(channel, { code: 'ACTION_CHANGE_IN_PROGRESS' }, 2),
-      });
-      const response = yield* edge.get(shopA);
-      expect(response).toMatchObject({ replayed: null, retryAfter: '2', status: 409 });
-      expect(JSON.parse(response.text)).toMatchObject({ code: 'ACTION_CHANGE_IN_PROGRESS', retryable: true });
     }),
   );
 });

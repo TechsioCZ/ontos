@@ -71,13 +71,6 @@ export const storefrontProblemCatalogue = {
     retry: 'no',
     statuses: [401],
   }),
-  ACTION_CHANGE_IN_PROGRESS: proposed({
-    csCZ: 'Změna se ještě zpracovává. Zkuste to prosím za chvíli.',
-    messageKey: 'storefront.action.inProgress',
-    recovery: 'RETRY_AFTER_DELAY',
-    retry: 'yes',
-    statuses: [409],
-  }),
   ACTION_COMMIT_UNCONFIRMED: problem({
     csCZ: 'Výsledek změny se nepodařilo potvrdit. Ověřte stav původního požadavku.',
     messageKey: 'storefront.action.commitUnconfirmed',

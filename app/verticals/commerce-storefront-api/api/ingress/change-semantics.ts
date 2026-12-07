@@ -7,7 +7,7 @@ import { Effect } from 'effect';
 import { HttpApiSchema } from 'effect/http-api';
 
 import { customerChangeRecord } from './change-resolution-owner.ts';
-import { forwardCustomerChange, markIdempotentReplay, refuseAfterDelay } from './channel-gateway.ts';
+import { forwardCustomerChange, markIdempotentReplay } from './channel-gateway.ts';
 import { mapOwnerChangeFailure, restChangeCause } from './owner-outcome-mapping.ts';
 import type { ChangeRecord } from './owner-outcome-mapping.ts';
 import { retailOwnerRequest } from './retail-owner.ts';
@@ -22,14 +22,12 @@ import { retailOwnerRequest } from './retail-owner.ts';
  *   owner answers it: Core binds the repeat to the recorded invocation by key and content and answers its saved reply
  *   or recorded refusal without running the Action again; a reply older than Core keeps answers
  *   ACTION_ALREADY_COMMITTED.
- * - A change still running answers `409` ACTION_CHANGE_IN_PROGRESS with `Retry-After`.
+ * - A change the owner holds open (no commit recorded yet) is forwarded again under the same key, as Core allows: a
+ *   first send still running holds the owner's invocation lock, so the repeat waits for it and answers its saved reply.
  * - The same key with another body is `422` ACTION_IDEMPOTENCY_CONFLICT: the lookup finds nothing for that content and
  *   the owner Action refuses the key's other content without running it.
  * - A record the owner could not answer is refused; the change is never forwarded on an unknown record (ACT-05).
  */
-
-/** How long a storefront waits before it repeats a change still running at its owner. */
-export const CHANGE_IN_PROGRESS_RETRY_AFTER_SECONDS = 1;
 
 /** The owner's answer to a change, and whether it answers an earlier send of it. */
 export interface ChangeAnswer<Value> {
@@ -60,14 +58,7 @@ export const repeatOrForwardChange = Effect.fnUntraced(function* repeatOrForward
   },
 ) {
   const record = yield* customerChangeRecord(channel, change.lookup);
-  if (record === 'OPEN') {
-    return yield* refuseAfterDelay(
-      channel,
-      { code: 'ACTION_CHANGE_IN_PROGRESS' },
-      CHANGE_IN_PROGRESS_RETRY_AFTER_SECONDS,
-    );
-  }
-  const replayed = record !== 'UNRECORDED';
+  const replayed = record === 'COMMITTED' || record === 'REJECTED';
   if (replayed) {
     yield* markIdempotentReplay;
   }
@@ -82,7 +73,7 @@ export const repeatOrForwardChange = Effect.fnUntraced(function* repeatOrForward
  * answers a repeat itself: the same key and content is its saved reply (or ACTION_ALREADY_COMMITTED once that is gone),
  * other content `422`, and a commit it cannot settle ACTION_COMMIT_UNCONFIRMED. Nothing tells the edge that an answer
  * is a repeat, so it never carries `Idempotent-Replayed`; a repeat while the first send still runs waits on the owner's
- * invocation lock instead of answering `409`.
+ * invocation lock.
  */
 export const forwardOwnerIdempotentChange = <Value, Failure, Requirements>(
   channel: StorefrontChangeChannelContext,

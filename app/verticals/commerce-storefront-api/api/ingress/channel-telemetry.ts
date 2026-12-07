@@ -26,7 +26,6 @@ const outcomeClasses = {
   ACTION_ALREADY_COMMITTED: 'rejected',
   ACTION_APPROVAL_REQUIRED: 'rejected',
   ACTION_AUTHENTICATION_REQUIRED: 'rejected',
-  ACTION_CHANGE_IN_PROGRESS: 'limit',
   ACTION_COMMIT_UNCONFIRMED: 'commit_unconfirmed',
   ACTION_IDEMPOTENCY_CONFLICT: 'rejected',
   ACTION_IDEMPOTENCY_KEY_REQUIRED: 'rejected',

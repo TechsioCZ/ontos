@@ -129,11 +129,6 @@ describe('Commerce Storefront public error catalogue', () => {
       retry: 'no',
       statuses: [428],
     });
-    expect(rule('ACTION_CHANGE_IN_PROGRESS')).toEqual({
-      recovery: 'RETRY_AFTER_DELAY',
-      retry: 'yes',
-      statuses: [409],
-    });
     expect(storefrontNoticeCatalogue.PRICE_NOT_APPLICABLE).toMatchObject({
       recovery: 'NONE',
       retryable: false,

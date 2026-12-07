@@ -44,9 +44,10 @@ platform's internal transport and were never meant for a storefront.
    in its own header on customer routes only.
 4. **Retry is a repeat.** Every change carries `Idempotency-Key`. A storefront that did not get an answer repeats
    the same request with the same key. The edge first asks the owner whether that change is recorded: a recorded
-   change answers its original outcome (`Idempotent-Replayed: true`), one still running answers `409` with
-   `Retry-After`, the same key with another body `422`, and only a change the owner never recorded is sent, once.
-   The `change-resolutions` routes are removed.
+   change answers its original outcome (`Idempotent-Replayed: true`) and the same key with another body `422`. A
+   change the owner never recorded, or holds open with no commit yet, is sent under the same key; the owner's
+   idempotency runs it at most once, and a repeat that meets a first send still running waits for it. The
+   `change-resolutions` routes are removed.
 5. **Only the outside connection changes.** The storefront reaches only the token endpoint and `/storefront/v1`;
    its credential is refused by Shell's gateway issuance and by every owner. The edge keeps calling owners with a
    Shell-issued assertion per call. The internal endpoints of D22 Communications, D23 Content and every other

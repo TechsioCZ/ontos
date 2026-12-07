@@ -120,11 +120,6 @@ describe('Commerce Storefront Problem Details', () => {
         status: 428,
         tag: 'StorefrontPreconditionProblem',
       });
-      expect(yield* answerOf({ code: 'ACTION_CHANGE_IN_PROGRESS' })).toEqual({
-        retryable: true,
-        status: 409,
-        tag: 'StorefrontChangeInProgressProblem',
-      });
       expect(yield* answerOf({ code: 'ACTION_IDEMPOTENCY_CONFLICT', status: 422 })).toEqual({
         retryable: null,
         status: 422,

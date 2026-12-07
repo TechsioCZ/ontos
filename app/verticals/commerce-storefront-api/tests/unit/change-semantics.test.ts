@@ -11,7 +11,6 @@ import { HttpApiSchema } from 'effect/http-api';
 
 import { addressBookPayloads } from '../../api/ingress/address-book-changes.ts';
 import {
-  CHANGE_IN_PROGRESS_RETRY_AFTER_SECONDS,
   answerChanged,
   answerCreated,
   answerRemoved,
@@ -331,15 +330,16 @@ describe('a repeated change answered from its owner record', () => {
     }),
   );
 
-  it.effect('answers a change still running as 409 with Retry-After and sends nothing', () =>
-    Effect.gen(function* stillRunning() {
-      const outcome = yield* repeat(clearBillingDefault, { lookup: recorded('OPEN') });
-      expect(outcome.result).toStrictEqual({
-        problem: expect.objectContaining({ code: 'ACTION_CHANGE_IN_PROGRESS', retryable: true, status: 409 }),
+  it.effect('forwards a change the owner holds open again under the same key, as Core allows', () =>
+    Effect.gen(function* openRepeat() {
+      const outcome = yield* repeat(clearBillingDefault, {
+        action: () => Response.json(cleared),
+        lookup: recorded('OPEN'),
       });
-      expect(outcome.calls).toStrictEqual([lookupUrl]);
-      expect(outcome.marks).not.toContain('forwarding');
-      expect(outcome.retryAfter).toBe(CHANGE_IN_PROGRESS_RETRY_AFTER_SECONDS);
+      expect(outcome.result).toStrictEqual({ answer: { replayed: false, value: cleared } });
+      expect(outcome.calls).toStrictEqual([lookupUrl, actionUrl]);
+      expect(outcome.marks).toContain('forwarding');
+      expect(outcome.retryAfter).toBeNull();
       expect(outcome.replayed).toBe(false);
     }),
   );

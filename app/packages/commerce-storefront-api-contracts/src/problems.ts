@@ -69,12 +69,6 @@ export const StorefrontConflictProblemSchema = makeProblemDetailsSchema(
     'PROFILE_RECONCILIATION_REQUIRED',
   ]),
 );
-/** The same change under the same key is still running at its owner: repeat it after `Retry-After`. */
-export const StorefrontChangeInProgressProblemSchema = makeRetryableProblemDetailsSchema(
-  'StorefrontChangeInProgressProblem',
-  409,
-  extensions(['ACTION_CHANGE_IN_PROGRESS']),
-);
 export const StorefrontActionAlreadyCommittedProblemSchema = makeProblemDetailsSchema(
   'StorefrontActionAlreadyCommittedProblem',
   409,
@@ -188,7 +182,6 @@ export const storefrontProblemSchemas = [
   StorefrontForbiddenProblemSchema,
   StorefrontNotFoundProblemSchema,
   StorefrontConflictProblemSchema,
-  StorefrontChangeInProgressProblemSchema,
   StorefrontActionAlreadyCommittedProblemSchema,
   StorefrontPreconditionFailedProblemSchema,
   StorefrontRequestTooLargeProblemSchema,
@@ -261,9 +254,6 @@ const tagFor = (code: StorefrontProblemCode, status: number, retryable: boolean)
   }
   if (code === 'ACTION_COMMIT_UNCONFIRMED') {
     return 'StorefrontActionCommitUnconfirmedProblem';
-  }
-  if (code === 'ACTION_CHANGE_IN_PROGRESS') {
-    return 'StorefrontChangeInProgressProblem';
   }
   const repeatable = retryableTagByStatus.get(status);
   if (repeatable === undefined) {

@@ -137,11 +137,6 @@ export const StorefrontCreatedResponseHeadersSchema = Schema.Struct({
 /** The response headers of a `204` removal, which has no body. */
 export const StorefrontRemovedResponseHeadersSchema = Schema.Struct(replayed);
 
-/** The `409` of a change whose earlier send is still running: when to repeat it. */
-export const StorefrontChangeInProgressResponseHeadersSchema = Schema.Struct({
-  'retry-after': StorefrontRetryAfterSchema,
-});
-
 /** A read of a versioned resource: its body, and its revision as `ETag` for the `If-Match` of a later change. */
 export const storefrontVersionedReadSuccess = <Body extends Schema.Top>(body: Body) =>
   HttpApiSchema.WithHeaders(body, StorefrontReadResponseHeadersSchema);

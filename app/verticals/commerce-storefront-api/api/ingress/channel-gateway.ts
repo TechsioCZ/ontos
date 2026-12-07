@@ -526,25 +526,6 @@ const addResponseHeader = (name: string, value: string) =>
     Effect.succeed(HttpServerResponse.setHeader(response, name, value)),
   );
 
-/**
- * A refusal the storefront may repeat after a delay the edge states itself, for an answer no owner timed: `Retry-After`
- * is answered with it like with an owner's own delay.
- */
-export const refuseAfterDelay = (
-  channel: Pick<StorefrontChannelRequestContext, 'refuse'>,
-  cause: StorefrontProblemCause,
-  retryAfterSeconds: number,
-) =>
-  Effect.serviceOption(ChannelRequestState).pipe(
-    Effect.flatMap(
-      Option.match({
-        onNone: () => Effect.void,
-        onSome: ({ retryAfter }) => (retryAfter === undefined ? Effect.void : Ref.set(retryAfter, retryAfterSeconds)),
-      }),
-    ),
-    Effect.andThen(channel.refuse(cause)),
-  );
-
 const isStorefrontProblem = Schema.is(StorefrontProblemSchema);
 
 const outcomeOf = (problem: StorefrontProblem): Outcome => {
