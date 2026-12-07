@@ -1,0 +1,497 @@
+import { ClearRetailPaymentTermPreferenceViewRequestSchema } from '@app/commerce-customer-context-contracts/retail-payment-term-preference';
+import { RevokeCounterpartyAccessInvitationViewRequestSchema } from '@app/commerce-customer-context-contracts/counterparty-access-invitations';
+import { makeStorefrontProblem } from '@app/commerce-storefront-api-contracts';
+import type {
+  StorefrontChangeChannelContext,
+  StorefrontChannelRequestContext,
+} from '@app/commerce-storefront-api-contracts/channel-request';
+import { StorefrontContentSchema } from '@app/commerce-storefront-api-contracts/product-content';
+import { PublishedContentSetCursorSchema } from '@app/content-contracts/published-content-set';
+import { PublishedContentSchema } from '@app/content-contracts/published-projection';
+import { Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { Aead, SecureRandom } from 'effect/crypto';
+import { describe, expect, it } from 'effect-rstest';
+import { FetchHttpClient } from 'effect/http';
+
+import { answerRemoved } from '../../api/ingress/change-semantics.ts';
+import { channelOutboundTransport } from '../../api/ingress/channel-gateway.ts';
+import { ContentCursorRefused, openContentCursor, sealContentCursor } from '../../api/ingress/content-cursor.ts';
+import type { ContentCursorBinding } from '../../api/ingress/content-cursor.ts';
+import { contentOutcomeRefusals, mapContentReadFailure } from '../../api/ingress/content-outcome-mapping.ts';
+import { namedCatalog, projectContent } from '../../api/ingress/content-withholding.ts';
+import type { ShownCatalog } from '../../api/ingress/content-withholding.ts';
+import { answerChanges, answerRead, answerVariantRead } from '../../api/ingress/contents-ingress.ts';
+import { answerRevoke, revokeInvitationPayload } from '../../api/ingress/counterparty-invitation-ingress.ts';
+import { answerClear, clearPreferencePayload } from '../../api/ingress/retail-payment-term-preference-ingress.ts';
+
+/*
+ * The Content routes answer only what the storefront's public visibility shows, and the two change routes forward one
+ * owner Action against the revision in `If-Match`. Each is run against scripted owners: what reached them and what the
+ * storefront was answered.
+ */
+
+const tenantId = '11111111-1111-4111-8111-111111111111';
+const company = '22222222-2222-4222-8222-222222222222';
+const shownProduct = '33333333-3333-4333-8333-333333333333';
+const hiddenProduct = '44444444-4444-4444-8444-444444444444';
+const variantId = '55555555-5555-4555-8555-555555555555';
+const contentId = '66666666-6666-4666-8666-666666666666';
+const counterpartyId = '77777777-7777-4777-8777-777777777777';
+const invitationId = '88888888-8888-4888-8888-888888888888';
+const profileId = '99999999-9999-4999-8999-999999999999';
+
+const catalog = (resourceType: 'product' | 'variant', resourceId: string) => ({
+  moduleId: 'commerce.catalog',
+  resourceId,
+  resourceType: `commerce.catalog.${resourceType}`,
+  tenantId,
+});
+const contentRef = (resourceType: string) => ({
+  moduleId: 'commerce.content',
+  resourceId: contentId,
+  resourceType: `commerce.content.${resourceType}`,
+  tenantId,
+});
+const paragraph = (blockId: string, subjects: readonly object[] = []) => ({
+  blockId,
+  spans: [{ text: `Text ${blockId}`, type: 'text' }],
+  subjects,
+  type: 'paragraph',
+});
+
+/** One published text: a free block, a block about each Product, a table with a row and a column of each. */
+interface TextOverrides {
+  readonly subject?: object;
+  readonly titleSubjects?: readonly object[];
+  readonly use?: object;
+}
+
+const publishedOf = (overrides: TextOverrides = {}) => ({
+  blocks: [
+    paragraph('free'),
+    paragraph('about-shown', [catalog('product', shownProduct)]),
+    paragraph('about-hidden', [catalog('product', hiddenProduct)]),
+    {
+      blockId: 'compare',
+      columns: [
+        { header: 'Shown', key: 'shown', subject: catalog('product', shownProduct), subjects: [] },
+        { header: 'Hidden', key: 'hidden', subject: catalog('product', hiddenProduct), subjects: [] },
+      ],
+      rows: [
+        {
+          cells: { hidden: [{ text: 'b', type: 'text' }], shown: [{ text: 'a', type: 'text' }] },
+          label: 'Weight',
+          rowId: 'weight',
+          subjects: [],
+        },
+        {
+          cells: { shown: [{ text: 'c', type: 'text' }] },
+          label: 'Hidden row',
+          rowId: 'hidden-row',
+          subject: catalog('product', hiddenProduct),
+          subjects: [],
+        },
+      ],
+      subjects: [],
+      type: 'comparisonTable',
+    },
+    {
+      alt: 'Graf',
+      assetRef: { moduleId: 'core.media', resourceId: contentId, resourceType: 'core.media.asset', tenantId },
+      blockId: 'chart',
+      dataBlockId: 'about-hidden',
+      subjects: [],
+      type: 'mediaPlacement',
+    },
+  ],
+  catalogVerification: 'NOT_VERIFIED_BY_CONTENT',
+  changePosition: 42,
+  contentRef: contentRef('content'),
+  dependencies: {
+    assetRefs: [],
+    blockVariantIds: [],
+    hostKeys: [],
+    linkedTargets: [
+      { contentId, subjectKey: `commerce.catalog.product|${hiddenProduct}`, useKey: 'product-description' },
+      { contentId, subjectKey: '', useKey: 'about-us' },
+    ],
+  },
+  kind: 'PAGE',
+  language: 'cs-CZ',
+  matchedTarget: { kind: 'TENANT' },
+  outcome: 'PUBLISHED',
+  revisionRef: contentRef('content-revision'),
+  scope: { kind: 'TENANT' },
+  title: 'O nás',
+  titleSubjects: [],
+  use: { useKey: 'about-us' },
+  variantRef: contentRef('content-variant'),
+  ...overrides,
+});
+
+const decodePublished = (text: ReturnType<typeof publishedOf>) =>
+  Schema.decodeUnknownEffect(PublishedContentSchema)(text);
+
+const onlyShown: ShownCatalog = { product: (id) => id === shownProduct, variant: () => false };
+
+describe('Content withholding', () => {
+  it.effect('names every Catalog Product and Variant inside a text, also by a stored subject key', () =>
+    Effect.gen(function* named() {
+      const content = yield* decodePublished(publishedOf());
+      const { productIds, variantIds } = namedCatalog(content);
+      expect([...productIds].toSorted()).toStrictEqual([shownProduct, hiddenProduct].toSorted());
+      expect([...variantIds]).toStrictEqual([]);
+    }),
+  );
+
+  it.effect('withholds each unit about a hidden Product whole, and says nothing of it', () =>
+    Effect.gen(function* withheld() {
+      const content = yield* decodePublished(publishedOf());
+      const projected = Option.getOrThrow(projectContent(content, onlyShown));
+      expect(projected.blocks.map(({ blockId }) => blockId)).toStrictEqual(['free', 'about-shown', 'compare']);
+      expect(projected.blocks.at(2)).toMatchObject({
+        columns: [{ key: 'shown' }],
+        rows: [{ cells: { shown: [{ text: 'a', type: 'text' }] }, rowId: 'weight' }],
+      });
+      expect(JSON.stringify(projected)).not.toContain(hiddenProduct);
+      expect(projected.dependencies.linkedTargets.map(({ useKey }) => useKey)).toStrictEqual(['about-us']);
+      expect(Schema.is(StorefrontContentSchema)(projected)).toBe(true);
+      expect(projected).toMatchObject({ contentId, revisionId: contentId, useKey: 'about-us', variantId: contentId });
+      expect(Object.keys(projected)).not.toContain('scope');
+      expect(Object.keys(projected)).not.toContain('contentRef');
+    }),
+  );
+
+  it.effect('answers no text whose title unit names a hidden Product, and a Variant only of the route Product', () =>
+    Effect.gen(function* titleUnit() {
+      const aboutHidden = yield* decodePublished(publishedOf({ titleSubjects: [catalog('product', hiddenProduct)] }));
+      expect(Option.isNone(projectContent(aboutHidden, onlyShown))).toBe(true);
+      const variantText = yield* decodePublished(publishedOf({ subject: catalog('variant', variantId) }));
+      expect(Option.isNone(projectContent(variantText, onlyShown))).toBe(true);
+      const ofProduct: ShownCatalog = { ...onlyShown, variant: (id) => id === variantId };
+      expect(Option.getOrThrow(projectContent(variantText, ofProduct)).subject).toStrictEqual({ variantId });
+    }),
+  );
+});
+
+const statusOf = (status: number) => ({ status });
+
+describe('Content outcomes', () => {
+  it('maps every owner refusal to one public answer, and nothing unknown to an empty selection', () => {
+    expect(mapContentReadFailure('published')(statusOf(403))).toStrictEqual({ code: 'STOREFRONT_NOT_PERMITTED' });
+    expect(mapContentReadFailure('published')(statusOf(422))).toStrictEqual({ code: 'CONTENT_NOT_FOUND' });
+    expect(mapContentReadFailure('published')(statusOf(503))).toStrictEqual({ code: 'CONTENT_UNAVAILABLE' });
+    expect(mapContentReadFailure('published')({ retryAfterSeconds: 4.2, status: 503 })).toStrictEqual({
+      code: 'CONTENT_UNAVAILABLE',
+      retryAfterSeconds: 5,
+    });
+    expect(mapContentReadFailure('changes')(statusOf(409))).toStrictEqual({ code: 'CONTENT_CHANGES_RESTART_REQUIRED' });
+    expect(mapContentReadFailure('set')(statusOf(422))).toStrictEqual({ code: 'REQUEST_INVALID' });
+    expect(mapContentReadFailure('set')(new Error('transport'))).toStrictEqual({ code: 'CONTENT_UNAVAILABLE' });
+    expect(contentOutcomeRefusals.LANGUAGE_MISSING).toStrictEqual({ code: 'CONTENT_LANGUAGE_MISSING' });
+    expect(contentOutcomeRefusals.SELECTED_WITHDRAWN).toStrictEqual({ code: 'CONTENT_NOT_FOUND' });
+    expect(contentOutcomeRefusals.NO_SELECTION).toStrictEqual({ code: 'CONTENT_NOT_FOUND' });
+  });
+});
+
+describe('Content discovery cursor', () => {
+  const binding: ContentCursorBinding = {
+    language: 'cs-CZ',
+    marketSelector: null,
+    sellingLegalEntityId: company,
+    storefrontAppId: 'shop-cz',
+    tenantId,
+    useKey: null,
+  };
+  const position = Schema.decodeUnknownSync(PublishedContentSetCursorSchema)({
+    changePosition: 42,
+    language: 'cs-CZ',
+    predicateRef: 'all',
+    subjectKey: `commerce.catalog.product|${hiddenProduct}`,
+    useKey: 'product-description',
+  });
+
+  it.effect('leaves the edge sealed and opens only for the storefront and filters it was answered for', () =>
+    Effect.gen(function* cursor() {
+      const key = yield* Aead.key(Aead.aes256Gcm, new Uint8Array(32).fill(7));
+      const sealed = yield* sealContentCursor(key, binding, position);
+      expect(sealed).not.toContain(hiddenProduct);
+      expect(yield* openContentCursor(key, binding, sealed)).toStrictEqual(position);
+      const foreign = yield* openContentCursor(key, { ...binding, storefrontAppId: 'shop-sk' }, sealed).pipe(
+        Effect.flip,
+      );
+      expect(foreign).toBeInstanceOf(ContentCursorRefused);
+      const edited = yield* openContentCursor(key, binding, `${sealed.slice(0, -2)}AA`).pipe(Effect.flip);
+      expect(edited).toBeInstanceOf(ContentCursorRefused);
+    }).pipe(Effect.provide(Aead.layerWebCrypto.pipe(Layer.provideMerge(SecureRandom.layerWebCrypto)))),
+  );
+});
+
+interface OwnerCall {
+  readonly body: unknown;
+  readonly url: string;
+}
+
+const decodeSentBody = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+
+const delegation = (audience: string) => ({
+  apiBaseUrl: new URL(`https://owner.example.test/${audience}-api`),
+  authorization: Redacted.make('Bearer assertion'),
+  compositionRevision: 'revision-1',
+});
+
+const changeOf = (expectedRevision?: number): StorefrontChangeChannelContext['change'] => {
+  const sent = { forwarding: Effect.void, idempotencyKey: 'storefront intent #1' };
+  return expectedRevision === undefined ? sent : { ...sent, expectedRevision };
+};
+
+const channelOf = (expectedRevision?: number): StorefrontChangeChannelContext => ({
+  change: changeOf(expectedRevision),
+  channel: 'B2C',
+  correlationId: 'support-42',
+  customer: { delegate: (audience) => Effect.succeed(delegation(audience)) },
+  delegate: (audience) => Effect.succeed(delegation(audience)),
+  refuse: (cause) => makeStorefrontProblem(cause, 'support-42').pipe(Effect.flatMap((problem) => Effect.fail(problem))),
+  sellingLegalEntityId: company,
+  startedAtMillis: 0,
+  storefrontAppId: 'shop-cz',
+  tenantId,
+});
+
+/** Runs one route against owners scripted by path and records every question that reached them. */
+const run = <Answer, Failure, Requirements>(
+  route: (channel: StorefrontChangeChannelContext) => Effect.Effect<Answer, Failure, Requirements>,
+  owners: Readonly<Record<string, () => Response>>,
+  expectedRevision?: number,
+) =>
+  Effect.gen(function* runRoute() {
+    const calls: OwnerCall[] = [];
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const outbound = new Request(input, init);
+      const text = await outbound.text();
+      calls.push({ body: text === '' ? undefined : decodeSentBody(text), url: outbound.url });
+      const owner = Object.entries(owners).find(([path]) => outbound.url.endsWith(path))?.[1];
+      return owner === undefined ? new Response(null, { status: 599 }) : owner();
+    };
+    const result = yield* route(channelOf(expectedRevision)).pipe(
+      Effect.match({
+        onFailure: (problem) => ({ problem }),
+        onSuccess: (answer) => ({ answer }),
+      }),
+      Effect.provideContext(channelOutboundTransport),
+      Effect.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)),
+    );
+    return { calls, result };
+  });
+
+const ownerProblem = (tag: string, status: number, code?: string) => () => {
+  const problem = { _tag: tag, detail: 'refused', status, title: 'refused', type: 'https://ontos.dev/problems/owner' };
+  return Response.json(code === undefined ? problem : { ...problem, code }, {
+    headers: { 'content-type': 'application/problem+json' },
+    status,
+  });
+};
+
+const publishedRead = '/content-api/reads/published-content';
+const productListing = '/assortment-api/reads/storefront-product-listing';
+const read = (channel: StorefrontChannelRequestContext) =>
+  answerRead({ params: { useKey: 'about-us' }, query: { language: 'cs-CZ' } }, channel);
+
+const variantRead = (routeVariantId: string) => (channel: StorefrontChannelRequestContext) =>
+  answerVariantRead(
+    {
+      params: { productId: shownProduct, useKey: 'variant-description', variantId: routeVariantId },
+      query: { language: 'cs-CZ' },
+    },
+    channel,
+  );
+
+describe('Content routes', () => {
+  it.effect('reads the Tenant context only and withholds what Assortment does not disclose', () =>
+    Effect.gen(function* readText() {
+      const { calls, result } = yield* run(read, {
+        [productListing]: () =>
+          Response.json({
+            channel: 'B2C',
+            disclosableProductIds: [shownProduct],
+            marketId: tenantId,
+            outcome: 'EVALUATED',
+          }),
+        [publishedRead]: () => Response.json(publishedOf()),
+      });
+      expect(calls.map(({ url }) => new URL(url).pathname)).toStrictEqual([publishedRead, productListing]);
+      expect(calls[0]?.body).toStrictEqual({ context: {}, language: 'cs-CZ', use: { useKey: 'about-us' } });
+      expect(calls[1]?.body).toStrictEqual({ productIds: expect.arrayContaining([shownProduct, hiddenProduct]) });
+      expect('answer' in result && JSON.stringify(result.answer)).not.toContain(hiddenProduct);
+    }),
+  );
+
+  it.effect('answers a missing language and an outage as their own problems, never another text', () =>
+    Effect.gen(function* refusals() {
+      const missing = yield* run(read, {
+        [publishedRead]: () => Response.json({ changePosition: 4, outcome: 'LANGUAGE_MISSING' }),
+      });
+      expect(missing.result).toMatchObject({ problem: { code: 'CONTENT_LANGUAGE_MISSING', status: 404 } });
+      const withdrawn = yield* run(read, {
+        [publishedRead]: () =>
+          Response.json({
+            changePosition: 4,
+            contentRef: contentRef('content'),
+            outcome: 'SELECTED_WITHDRAWN',
+            variantRef: contentRef('content-variant'),
+          }),
+      });
+      expect(withdrawn.result).toMatchObject({ problem: { code: 'CONTENT_NOT_FOUND', status: 404 } });
+      const outage = yield* run(read, { [publishedRead]: ownerProblem('PublishedContentUnavailableProblem', 503) });
+      expect(outage.result).toMatchObject({ problem: { code: 'CONTENT_UNAVAILABLE', status: 503 } });
+    }),
+  );
+
+  it.effect('reads a Variant use only for a Variant Catalog names for the shown Product', () =>
+    Effect.gen(function* variant() {
+      const owners = {
+        '/assortment-api/reads/storefront-product-visibility': () =>
+          Response.json({ channel: 'B2C', marketId: tenantId, outcome: 'DISCLOSABLE' }),
+        '/catalog-api/reads/customer-product-detail': () =>
+          Response.json({
+            locale: 'cs-CZ',
+            name: 'Židle',
+            productId: shownProduct,
+            translationStatus: 'PRESENT',
+            variants: [{ variantId }],
+          }),
+        [productListing]: () =>
+          Response.json({ channel: 'B2C', disclosableProductIds: [], marketId: tenantId, outcome: 'EVALUATED' }),
+        [publishedRead]: () =>
+          Response.json(
+            publishedOf({
+              subject: catalog('variant', variantId),
+              use: { subject: catalog('variant', variantId), useKey: 'variant-description' },
+            }),
+          ),
+      };
+      const unknown = yield* run(variantRead(contentId), owners);
+      expect(unknown.calls.some(({ url }) => url.includes('/content-api/'))).toBe(false);
+      expect(unknown.result).toMatchObject({ problem: { code: 'PRODUCT_NOT_FOUND_OR_VISIBLE', status: 404 } });
+      const named = yield* run(variantRead(variantId), owners);
+      expect(named.calls.find(({ url }) => url.endsWith(publishedRead))?.body).toMatchObject({
+        context: {},
+        use: { subject: catalog('variant', variantId), useKey: 'variant-description' },
+      });
+      expect(named.result).toMatchObject({ answer: { subject: { variantId } } });
+      expect(JSON.stringify(named.result)).not.toContain(hiddenProduct);
+    }),
+  );
+
+  it.effect('tells a storefront ahead of every change to start again', () =>
+    Effect.gen(function* restart() {
+      const { result } = yield* run((channel) => answerChanges({ query: { after: 9000 } }, channel), {
+        '/content-api/reads/content-changes': ownerProblem('ContentChangesPolicyConflictProblem', 409),
+      });
+      expect(result).toMatchObject({ problem: { code: 'CONTENT_CHANGES_RESTART_REQUIRED', status: 409 } });
+    }),
+  );
+});
+
+const revokeAction = '/commerce-customer-context/actions/revoke-counterparty-access-invitation';
+const revoke = (channel: StorefrontChangeChannelContext) =>
+  answerRevoke({ params: { counterpartyId, invitationId }, query: { scope: 'STOREFRONT' } }, channel);
+
+describe('Counterparty invitation revoke', () => {
+  it('states only references from the token and the path, which the owner view accepts', () => {
+    const payload = revokeInvitationPayload(channelOf(3), { counterpartyId, invitationId }, { scope: 'STOREFRONT' }, 3);
+    expect(Schema.is(RevokeCounterpartyAccessInvitationViewRequestSchema)(payload)).toBe(true);
+    expect(payload).toMatchObject({ expectedRevision: 3, scope: { kind: 'storefront', storefrontKey: 'shop-cz' } });
+  });
+
+  it.effect('refuses a revoke without If-Match before the owner is asked', () =>
+    Effect.gen(function* withoutRevision() {
+      const { calls, result } = yield* run(revoke, {});
+      expect(calls).toStrictEqual([]);
+      expect(result).toMatchObject({ problem: { code: 'ACTION_REVISION_REQUIRED', status: 428 } });
+    }),
+  );
+
+  it.effect('forwards one revoke and answers 204, also for an invitation already revoked', () =>
+    Effect.gen(function* revoked() {
+      for (const outcome of ['REVOKED', 'ALREADY_REVOKED']) {
+        const { calls, result } = yield* run(
+          revoke,
+          { [revokeAction]: () => Response.json({ invitation: { revision: 4, state: 'REVOKED' }, outcome }) },
+          3,
+        );
+        expect(calls).toHaveLength(1);
+        expect(calls[0]?.body).toMatchObject({ expectedRevision: 3, reason: 'storefront-customer-request' });
+        expect(result).toStrictEqual({ answer: yield* answerRemoved });
+      }
+    }),
+  );
+
+  it.effect('answers a stale If-Match as 412', () =>
+    Effect.gen(function* stale() {
+      const { result } = yield* run(
+        revoke,
+        {
+          [revokeAction]: ownerProblem(
+            'RevokeCounterpartyAccessInvitationActionConflictProblem',
+            409,
+            'invitation_revision_conflict',
+          ),
+        },
+        3,
+      );
+      expect(result).toMatchObject({ problem: { code: 'ACTION_REVISION_CONFLICT', status: 412 } });
+    }),
+  );
+});
+
+const entitlementRead = '/commerce-customer-context-api/reads/customer-payment-term-entitlement-read';
+const clear = (channel: StorefrontChangeChannelContext) => answerClear({ params: { profileId } }, channel);
+const termsOf = (revision: number, preference: boolean) => () => {
+  const terms = { _tag: 'CUSTOMER_PAYMENT_TERMS', currentEntitlements: [], state: { revision } };
+  const currentPreference = { effectiveFrom: '2026-01-01T00:00:00.000Z', paymentTermRef: { resourceId: contentId } };
+  return Response.json(preference ? { ...terms, currentPreference } : terms);
+};
+
+describe('Retail payment term preference clear', () => {
+  it('states a CLEAR_PREFERENCE the owner view accepts', () => {
+    const payload = clearPreferencePayload(channelOf(2), { profileId }, 2, '2026-12-07T10:00:00.000Z');
+    expect(Schema.is(ClearRetailPaymentTermPreferenceViewRequestSchema)(payload)).toBe(true);
+  });
+
+  it.effect('answers 204 without a change when no preference is held, also on a repeat', () =>
+    Effect.gen(function* alreadyClear() {
+      const { calls, result } = yield* run(clear, { [entitlementRead]: termsOf(3, false) }, 2);
+      expect(calls.map(({ url }) => new URL(url).pathname)).toStrictEqual([entitlementRead]);
+      expect(result).toStrictEqual({ answer: yield* answerRemoved });
+    }),
+  );
+
+  it.effect('refuses a revision other than If-Match as 412 without forwarding', () =>
+    Effect.gen(function* stale() {
+      const { calls, result } = yield* run(clear, { [entitlementRead]: termsOf(3, true) }, 2);
+      expect(calls).toHaveLength(1);
+      expect(result).toMatchObject({ problem: { code: 'ACTION_REVISION_CONFLICT', status: 412 } });
+    }),
+  );
+
+  it.effect('forwards one clear against the read revision and answers 204', () =>
+    Effect.gen(function* cleared() {
+      const { calls, result } = yield* run(
+        clear,
+        {
+          '/actions/change-retail-payment-term-preference': () =>
+            Response.json({ changed: true, state: { revision: 4 } }),
+          [entitlementRead]: termsOf(3, true),
+        },
+        3,
+      );
+      expect(calls.map(({ url }) => url)).toStrictEqual([
+        expect.stringMatching(/reads\/customer-payment-term-entitlement-read$/u),
+        expect.stringMatching(/actions\/change-retail-payment-term-preference$/u),
+      ]);
+      expect(calls[1]?.body).toMatchObject({ change: { _tag: 'CLEAR_PREFERENCE' }, expectedRevision: 3 });
+      expect(result).toStrictEqual({ answer: yield* answerRemoved });
+    }),
+  );
+});

@@ -14,17 +14,20 @@ export const commerceStorefrontApiRegistration = defineVerticalRuntimeRegistrati
   entrypoints: {
     api: {
       // <generated-module-registration-apis>
+      contents: () => import('./api/ingress/contents-ingress.ts'),
       context: () => import('./api/ingress/context-ingress.ts'),
       'counterparty-access': () => import('./api/ingress/counterparty-access-ingress.ts'),
       'counterparty-access-change': () => import('./api/ingress/counterparty-access-change-ingress.ts'),
       'counterparty-address-book': () => import('./api/ingress/counterparty-address-book-ingress.ts'),
       'counterparty-change-resolution': () => import('./api/ingress/counterparty-change-resolution-ingress.ts'),
+      'counterparty-invitation': () => import('./api/ingress/counterparty-invitation-ingress.ts'),
       'counterparty-payment-terms': () => import('./api/ingress/counterparty-payment-terms-ingress.ts'),
       'counterparty-profile': () => import('./api/ingress/counterparty-profile-ingress.ts'),
       me: () => import('./api/ingress/me-ingress.ts'),
       products: () => import('./api/ingress/products-ingress.ts'),
       'retail-address-book': () => import('./api/ingress/retail-address-book-ingress.ts'),
       'retail-change-resolution': () => import('./api/ingress/retail-change-resolution-ingress.ts'),
+      'retail-payment-term-preference': () => import('./api/ingress/retail-payment-term-preference-ingress.ts'),
       'retail-payment-terms': () => import('./api/ingress/retail-payment-terms-ingress.ts'),
       'retail-product-price': () => import('./api/ingress/retail-product-price-ingress.ts'),
       'retail-profile': () => import('./api/ingress/retail-profile-ingress.ts'),

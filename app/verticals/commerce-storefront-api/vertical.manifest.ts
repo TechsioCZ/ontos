@@ -17,6 +17,9 @@ import { RetailChangeResolutionChannelApi } from '@app/commerce-storefront-api-c
 import { RetailPaymentTermsChannelApi } from '@app/commerce-storefront-api-contracts/retail-payment-terms';
 import { RetailProductPriceChannelApi } from '@app/commerce-storefront-api-contracts/retail-product-price';
 import { RetailProfileChannelApi } from '@app/commerce-storefront-api-contracts/retail-profile';
+import { ContentsChannelApi } from '@app/commerce-storefront-api-contracts/contents';
+import { CounterpartyInvitationChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-invitation';
+import { RetailPaymentTermPreferenceChannelApi } from '@app/commerce-storefront-api-contracts/retail-payment-term-preference';
 // </generated-module-manifest-imports>
 
 export const commerceStorefrontApiManifest = defineOntosModuleManifest({
@@ -40,17 +43,20 @@ export const commerceStorefrontApiManifest = defineOntosModuleManifest({
     ],
     api: {
       // <generated-module-manifest-apis>
+      contents: ContentsChannelApi,
       context: ContextChannelApi,
       'counterparty-access': CounterpartyAccessChannelApi,
       'counterparty-access-change': CounterpartyAccessChangeChannelApi,
       'counterparty-address-book': CounterpartyAddressBookChannelApi,
       'counterparty-change-resolution': CounterpartyChangeResolutionChannelApi,
+      'counterparty-invitation': CounterpartyInvitationChannelApi,
       'counterparty-payment-terms': CounterpartyPaymentTermsChannelApi,
       'counterparty-profile': CounterpartyProfileChannelApi,
       me: MeChannelApi,
       products: ProductsChannelApi,
       'retail-address-book': RetailAddressBookChannelApi,
       'retail-change-resolution': RetailChangeResolutionChannelApi,
+      'retail-payment-term-preference': RetailPaymentTermPreferenceChannelApi,
       'retail-payment-terms': RetailPaymentTermsChannelApi,
       'retail-product-price': RetailProductPriceChannelApi,
       'retail-profile': RetailProfileChannelApi,

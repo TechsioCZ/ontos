@@ -89,6 +89,32 @@ export const PRODUCT_SUMMARY_BATCH_SIZE = 25;
 /** One candidate page costs its Catalog and Assortment calls and, at most, one summary call per step of candidates. */
 const productScanPageCalls = 2 + Math.ceil(PRODUCT_SCAN_PAGE_SIZE / PRODUCT_SUMMARY_STEP);
 
+const publishedContent = 'commerce.content.api.published-content';
+const publishedContentSet = 'commerce.content.api.published-content-set';
+const contentChanges = 'commerce.content.api.content-changes';
+/** The most Products one Assortment listing decides, which is how a Content answer's named Products are asked. */
+export const CONTENT_VISIBILITY_BATCH_SIZE = 50;
+/** The most listings one Content request asks; a named Product beyond them is not shown. */
+export const CONTENT_VISIBILITY_BATCH_BUDGET = 2;
+
+/**
+ * One Content read of the storefront, for the Tenant context only (D23-G16), then Assortment for the Products it names.
+ * A read about a Product first asks Assortment and Catalog about that Product.
+ */
+const contentRead = (ownerCalls: readonly [string, ...string[]]) => ({
+  channels: retailOnly,
+  form: 'publicRead' as const,
+  ownerAttempts: ownerCalls.length - 1 + CONTENT_VISIBILITY_BATCH_BUDGET,
+  ownerCalls,
+});
+const subjectContentRead = contentRead([
+  currentApplication,
+  productVisibility,
+  catalogProductDetail,
+  publishedContent,
+  productListing,
+]);
+
 /** The routes the design marks publishable; blocked and deferred operations have no entry. */
 export const channelRoutes = {
   'context.read': {
@@ -167,6 +193,11 @@ export const channelRoutes = {
    * A signed-in Retail customer's display price (ADR-0036), only for a Product the public visibility already shows.
    * Customer Context issues the customer's own context and Pricing is asked as the customer.
    */
+  'contents.changes': contentRead([currentApplication, contentChanges, productListing]),
+  'contents.list': contentRead([currentApplication, publishedContentSet, productListing]),
+  'contents.product-read': subjectContentRead,
+  'contents.read': contentRead([currentApplication, publishedContent, productListing]),
+  'contents.variant-read': subjectContentRead,
   'retail-product-price.read': {
     channels: retailOnly,
     form: 'customerRead',
@@ -184,6 +215,21 @@ export const channelRoutes = {
   'retail-profile.address.list': retailProfileRead(addressList),
   'retail-profile.address.read': retailProfileRead(addressDetail),
   'retail-profile.read': retailProfileRead(profileRead),
+  /** Customer Context answers a repeat itself; no change lookup covers invitations. */
+  'counterparty-invitation.revoke': counterpartyChange('revoke-counterparty-access-invitation'),
+  /**
+   * The revision in `If-Match` is the payment terms revision: Customer Context's read says whether a preference is
+   * held at all, so a repeat after a committed clear answers `204` too, and only then is the change forwarded.
+   */
+  'retail-payment-term-preference.clear': {
+    channels: retailOnly,
+    form: 'customerAction',
+    ownerCalls: [
+      currentApplication,
+      paymentTermEntitlements,
+      `${customerContext}.change-retail-payment-term-preference`,
+    ],
+  },
 } as const satisfies Record<string, ChannelRouteDeclaration>;
 
 export type ChannelRouteKey = keyof typeof channelRoutes;

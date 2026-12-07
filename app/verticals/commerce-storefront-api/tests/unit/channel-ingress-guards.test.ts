@@ -19,6 +19,19 @@ import type { ChannelRouteKey } from '../../api/ingress/channel-routes.ts';
 
 const routeKeys = Struct.keys(channelRoutes);
 
+/** How many owner calls a route may make, including the storefront registration read. */
+const maximumOwnerCalls = (routeKey: string): number => {
+  // The routes about an exact purchase also ask for its purchasing context, availability or price.
+  if (routeKey === 'products.detail' || routeKey === 'retail-product-price.read') {
+    return 7;
+  }
+  // Content about a Product asks Assortment and Catalog about it first, and Assortment about the Products it names.
+  if (routeKey === 'contents.product-read' || routeKey === 'contents.variant-read') {
+    return 5;
+  }
+  return 4;
+};
+
 const rejection = <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
   effect.pipe(
     Effect.flip,
@@ -36,16 +49,14 @@ describe('Commerce Storefront route table', () => {
       const { channels, ownerCalls } = channelRoutes[routeKey];
       expect(channels.length).toBeGreaterThan(0);
       expect(ownerCalls[0]).toBe('commerce.storefront-registry.api.current-storefront-application');
-      // The routes about an exact purchase also ask for its purchasing context, availability or price.
-      const exactPurchase = routeKey === 'products.detail' || routeKey === 'retail-product-price.read';
-      expect(ownerCalls.length).toBeLessThanOrEqual(exactPurchase ? 7 : 4);
+      expect(ownerCalls.length).toBeLessThanOrEqual(maximumOwnerCalls(routeKey));
     }
   });
 
-  it('keeps Retail profile and anonymous Product routes B2C only and Counterparty routes B2B only', () => {
+  it('keeps Retail profile and anonymous Product and Content routes B2C only and Counterparty routes B2B only', () => {
     for (const routeKey of routeKeys) {
       const { channels, form } = channelRoutes[routeKey];
-      if (routeKey.startsWith('retail-') || routeKey.startsWith('products.')) {
+      if (routeKey.startsWith('retail-') || routeKey.startsWith('products.') || routeKey.startsWith('contents.')) {
         expect(channels).toEqual(['B2C']);
       } else if (routeKey.startsWith('counterparty')) {
         expect(channels).toEqual(['B2B']);

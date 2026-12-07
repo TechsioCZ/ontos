@@ -13,6 +13,9 @@ import { RetailChangeResolutionChannelApi } from '@app/commerce-storefront-api-c
 import { RetailPaymentTermsChannelApi } from '@app/commerce-storefront-api-contracts/retail-payment-terms';
 import { RetailProductPriceChannelApi } from '@app/commerce-storefront-api-contracts/retail-product-price';
 import { RetailProfileChannelApi } from '@app/commerce-storefront-api-contracts/retail-profile';
+import { ContentsChannelApi } from '@app/commerce-storefront-api-contracts/contents';
+import { CounterpartyInvitationChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-invitation';
+import { RetailPaymentTermPreferenceChannelApi } from '@app/commerce-storefront-api-contracts/retail-payment-term-preference';
 // </generated-governed-http-api-imports>
 
 import { identity } from 'effect';
@@ -58,6 +61,9 @@ export const commerceStorefrontApiApi = HttpApi.make('CommerceStorefrontApiApi')
   .addHttpApi(RetailPaymentTermsChannelApi)
   .addHttpApi(RetailProductPriceChannelApi)
   .addHttpApi(RetailProfileChannelApi)
+  .addHttpApi(ContentsChannelApi)
+  .addHttpApi(CounterpartyInvitationChannelApi)
+  .addHttpApi(RetailPaymentTermPreferenceChannelApi)
   // </generated-governed-http-api-additions>
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })
   .pipe(identity);
