@@ -611,8 +611,14 @@ const deadlineCause = Effect.fnUntraced(function* deadlineCause(routeKey: Channe
 
 const customerActorKind = { B2B: 'b2b', B2C: 'retail' } as const;
 
-/** The status of a success as the definition answers it: a POST creates (`201`), a DELETE answers `204` with no body. */
-const successStatusOf = (method: string) => {
+/**
+ * The status of a success as the definition answers it: a read `200`; a change `201` when it creates (POST), `204`
+ * with no body when it removes (DELETE), otherwise `200`.
+ */
+const successStatusOf = (routeKey: ChannelRouteKey | undefined, method: string) => {
+  if (routeKey === undefined || channelRoutes[routeKey].form !== 'customerAction') {
+    return 200;
+  }
   if (method === 'POST') {
     return 201;
   }
@@ -770,7 +776,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
     sanitizeChannelDefect(routeKey ?? 'unmatched'),
     Effect.tap(() =>
       Ref.get(answered).pipe(
-        Effect.flatMap((outcome) => recorded({ ...outcome, status: successStatusOf(request.method) })),
+        Effect.flatMap((outcome) => recorded({ ...outcome, status: successStatusOf(routeKey, request.method) })),
       ),
     ),
     Effect.tapError((failure) =>
