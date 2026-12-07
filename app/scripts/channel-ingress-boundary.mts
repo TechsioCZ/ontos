@@ -2,7 +2,8 @@
  * The governed seam of a channel edge (ADR-0034, ADR-0037). A public route exists only as an endpoint of the HttpApi
  * definition in the unit's contract package: a versioned `/storefront/v<n>/` path, behind the channel boundary, with
  * its facts stated by its group's `storefrontEndpoints` annotation. Each group is handled in one of the gateway
- * adapter's forms behind the channel boundary, and mounted by the HTTP composition, the manifest and the registration. A change method
+ * adapter's forms behind the channel boundary, and mounted by the HTTP composition, the manifest and the registration.
+ * The one other group is the public documentation of the definition, served from the contract package's generator. A change method
  * (POST, PUT, PATCH, DELETE) is published only by a `write` entrypoint. The runtime serves no batch endpoint, and the
  * pinned server guard keeps a body only for a published change. The unit holds no data and runs no Core Action or Read.
  */
@@ -36,14 +37,19 @@ const routeAddition = /\.\s*add(?:HttpApi)?\s*(?:<[^()]*>\s*)?\(/u;
 const foundationRoute =
   /HttpApi\.make\(\s*'[A-Za-z]+'\s*\)\.add\(\s*HttpApiGroup\.make\(\s*'foundation'\s*\)\.add\(\s*HttpApiEndpoint\.get\(\s*'readiness'/u;
 const batchingDisabled =
-  /\bdefineEffectBff\(\{\s*api: (?<api>\w+),\s*dataPlatform: \{ batch: \{ enabled: false \} \},\s*(?:interceptRequest: leaveJsonBodyToHttpApi,\s*)?layer: (?:Layer\.mergeAll\(\s*)?HttpApiBuilder\.layer\(\k<api>\)/u;
-/** The Storefront API documentation, generated from the mounted API by the contract package, is the one other layer. */
-const documentationLayer = /\bstorefrontDocumentationLayer\(\s*(?<api>\w+)\s*,\s*(?<contract>\w+)\.apiPrefix\s*\),?/gu;
+  /\bdefineEffectBff\(\{\s*api: (?<api>\w+),\s*dataPlatform: \{ batch: \{ enabled: false \} \},\s*(?:interceptRequest: leaveJsonBodyToHttpApi,\s*)?layer: HttpApiBuilder\.layer\(\k<api>\)/u;
+/** The Storefront API documentation, generated from the mounted API by the contract package, at the unit's prefix. */
+const documentationLive = /\bstorefrontDocumentationLive\(\s*(?<api>\w+)\s*,\s*(?<contract>\w+)\.apiPrefix\s*\),?/gu;
+const DOCUMENTATION_API = 'StorefrontDocumentationApi';
+/** The documentation group answers its two routes with the contract package's generated answers, and nothing else. */
+const documentationHandlers =
+  /HttpApiBuilder\.group\((?<api>\w+),'storefront-documentation',\(handlers\)=>handlers\.handle\('openapi',\(\)=>storefrontOpenApiResponse\)\.handle\('docs',\(\)=>storefrontSwaggerResponse\),?\)/gu;
 
 const effectImport = /\bimport \{(?<names>[^{}]*)\} from 'effect';/gu;
 const importClause = /\bimport \{[^{}]*\} from\b/gu;
 
 const withoutComments = (source: string): string => source.replaceAll(/\/\*[\s\S]*?\*\/|(?<!:)\/\/[^\n]*/gu, '');
+const condensed = (source: string): string => source.replaceAll(/\s+/gu, '');
 
 interface ChannelUnit {
   readonly appId: string;
@@ -225,13 +231,14 @@ const contractViolations = (unit: ChannelUnit, group: string): readonly string[]
 const compositionViolations = (unit: ChannelUnit, groups: readonly string[]): readonly string[] => {
   const violations: string[] = [];
   const sharedApi = withoutComments(unit.source(SHARED_API));
+  const added = [...sharedApi.matchAll(/\.addHttpApi\((?<api>[^()]*)\)/gu)].map(({ groups: match }) =>
+    (match?.['api'] ?? '').trim(),
+  );
   const additions = EffectArray.sort(
-    [...sharedApi.matchAll(/\.addHttpApi\((?<api>[^()]*)\)/gu)].flatMap(({ groups: match }) => {
-      const api = (match?.['api'] ?? '').trim();
-      return api === `${toCamelCase(unit.appId)}FoundationApi` ? [] : [api];
-    }),
+    added.filter((api) => api !== `${toCamelCase(unit.appId)}FoundationApi` && api !== DOCUMENTATION_API),
     Order.String,
   );
+  const documented = added.includes(DOCUMENTATION_API);
   const expected = EffectArray.sort(
     groups.map((group) => `${toPascalCase(group)}ChannelApi`),
     Order.String,
@@ -242,24 +249,37 @@ const compositionViolations = (unit: ChannelUnit, groups: readonly string[]): re
       'u',
     ).test(sharedApi),
   );
+  const documentationImported = new RegExp(
+    String.raw`import \{ ${DOCUMENTATION_API} \} from '@app/${unit.appId}-contracts/openapi';`,
+    'u',
+  ).test(sharedApi);
   if (
     additions.join(',') !== expected.join(',') ||
     !imported ||
+    added.filter((api) => api === DOCUMENTATION_API).length > 1 ||
+    documented !== documentationImported ||
     occurrences(sharedApi, /HttpApiEndpoint\./gu) !== 1 ||
     !/HttpApiEndpoint\.get\(\s*'readiness'/u.test(sharedApi)
   ) {
-    violations.push('shared/api.ts may add only readiness and the channel groups of this unit');
+    violations.push(
+      "shared/api.ts may add only readiness, the channel groups of this unit and its contract package's documentation",
+    );
   }
   const runtime = withoutComments(unit.source(RUNTIME_ENTRY));
+  const documentationGroups = [...condensed(runtime).matchAll(documentationHandlers)];
   if (
-    occurrences(runtime, /HttpApiBuilder\.group\(/gu) !== 1 ||
+    occurrences(runtime, /HttpApiBuilder\.group\(/gu) !== 1 + documentationGroups.length ||
+    documentationGroups.length !== (documented ? 1 : 0) ||
+    documentationGroups.some(({ groups: match }) => match?.['api'] !== `${toCamelCase(unit.appId)}Api`) ||
     !groups.every((group) => new RegExp(String.raw`^\s*${toCamelCase(group)}ChannelIngressLive,`, 'mu').test(runtime))
   ) {
-    violations.push('api/index.ts must mount exactly readiness and every channel ingress');
+    violations.push(
+      'api/index.ts must mount exactly readiness, every channel ingress and the documentation its API adds',
+    );
   }
-  const documentation = [...runtime.matchAll(documentationLayer)];
+  const documentation = [...runtime.matchAll(documentationLive)];
   if (
-    documentation.length > 1 ||
+    documentation.length !== (documented ? 1 : 0) ||
     documentation.some(
       ({ groups: match }) =>
         match?.['api'] !== `${toCamelCase(unit.appId)}Api` ||
@@ -318,8 +338,6 @@ const bypassViolations = (file: string, code: string, groups: readonly string[])
     ? [`${file} takes the whole of @app/core-runtime; import the names it uses`]
     : []),
 ];
-
-const condensed = (source: string): string => source.replaceAll(/\s+/gu, '');
 
 /** A request hook runs before admission, so the only one allowed is the pinned JSON body seam, declared and used once. */
 const interceptsOtherwise = (runtime: string): boolean =>

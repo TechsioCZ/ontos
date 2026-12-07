@@ -1,7 +1,9 @@
-import { Context, Layer, Option, Record } from 'effect';
+import { Context, Effect, Layer, Option, Record } from 'effect';
+import type { Scope } from 'effect';
 import { constVoid } from 'effect/Function';
+import type { HttpServerRequest } from 'effect/http';
 import { HttpRouter, HttpServerResponse } from 'effect/http';
-import { HttpApi, HttpApiGroup, HttpApiSwagger, OpenApi } from 'effect/http-api';
+import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSwagger, OpenApi } from 'effect/http-api';
 
 import { StorefrontEndpointsAnnotation, isStorefrontOperation, storefrontOpenApiAnnotations } from './annotations.ts';
 
@@ -11,11 +13,19 @@ import { StorefrontEndpointsAnnotation, isStorefrontOperation, storefrontOpenApi
  * routes are left out, and the server is the mount prefix every path is called under.
  */
 
+const openApiEndpoint = HttpApiEndpoint.get('openapi', '/storefront/v1/openapi.json');
+const docsEndpoint = HttpApiEndpoint.get('docs', '/storefront/v1/docs');
+
 /** Where the edge serves the document and the documentation, relative to its mount prefix. */
-export const storefrontDocumentationPaths = {
-  docs: '/storefront/v1/docs',
-  openApi: '/storefront/v1/openapi.json',
-} as const;
+export const storefrontDocumentationPaths = { docs: docsEndpoint.path, openApi: openApiEndpoint.path } as const;
+
+/**
+ * The routes of the document and the documentation, which the edge mounts beside the Storefront API. Both are public,
+ * and the document they serve excludes them: they are not operations of the Storefront API.
+ */
+export const StorefrontDocumentationApi = HttpApi.make('StorefrontDocumentationApi').add(
+  HttpApiGroup.make('storefront-documentation').add(openApiEndpoint, docsEndpoint).annotate(OpenApi.Exclude, true),
+);
 
 type OpenApiDocument = ReturnType<typeof OpenApi.fromApi>;
 
@@ -76,16 +86,65 @@ export const storefrontOpenApiDocument = <Id extends string, Groups extends Http
   mountPrefix: string,
 ): OpenApiDocument => OpenApi.fromApi(documented(api, mountPrefix));
 
-/** Serves the OpenAPI document and the Swagger documentation of the Storefront API; both are public. */
-export const storefrontDocumentationLayer = <Id extends string, Groups extends HttpApiGroup.Constraint>(
+/** The answers of the documentation routes, built once per runtime. */
+export class StorefrontDocumentation extends Context.Service<
+  StorefrontDocumentation,
+  {
+    readonly openApi: HttpServerResponse.HttpServerResponse;
+    readonly swagger: Effect.Effect<
+      HttpServerResponse.HttpServerResponse,
+      never,
+      HttpServerRequest.HttpServerRequest | Scope.Scope
+    >;
+  }
+>()('@app/commerce-storefront-api-contracts/openapi/StorefrontDocumentation') {}
+
+/**
+ * A router of its own holding only the Swagger page of a documented API. The edge's router already holds the
+ * documentation route, so the page's layer is built with this router in place of it.
+ */
+const swaggerRouterLive = <Id extends string, Groups extends HttpApiGroup.Constraint>(
+  documentedApi: HttpApi.HttpApi<Id, Groups>,
+) =>
+  Layer.effect(
+    HttpRouter.HttpRouter,
+    Effect.gen(function* swaggerRouter() {
+      const router = yield* HttpRouter.make;
+      yield* Layer.build(HttpApiSwagger.layer(documentedApi, { path: storefrontDocumentationPaths.docs })).pipe(
+        Effect.updateService(HttpRouter.HttpRouter, () => router),
+      );
+      return router;
+    }),
+  );
+
+/**
+ * The document and the Swagger documentation of a mounted API at its mount prefix, both made once. Effect's
+ * `HttpApiSwagger` renders the page from the documented API.
+ */
+export const storefrontDocumentationLive = <Id extends string, Groups extends HttpApiGroup.Constraint>(
   api: HttpApi.HttpApi<Id, Groups>,
   mountPrefix: string,
 ) =>
-  Layer.mergeAll(
-    HttpRouter.add(
-      'GET',
-      storefrontDocumentationPaths.openApi,
-      HttpServerResponse.jsonUnsafe(storefrontOpenApiDocument(api, mountPrefix)),
-    ),
-    HttpApiSwagger.layer(documented(api, mountPrefix), { path: storefrontDocumentationPaths.docs }),
+  Layer.effect(
+    StorefrontDocumentation,
+    Effect.gen(function* storefrontDocumentation() {
+      const documentedApi = documented(api, mountPrefix);
+      const swagger = yield* HttpRouter.toHttpEffect(swaggerRouterLive(documentedApi));
+      return {
+        openApi: HttpServerResponse.jsonUnsafe(OpenApi.fromApi(documentedApi)),
+        swagger: Effect.orDie(swagger),
+      };
+    }),
   );
+
+/** The answer of the OpenAPI document route. */
+export const storefrontOpenApiResponse = Effect.gen(function* storefrontOpenApiResponse() {
+  const { openApi } = yield* StorefrontDocumentation;
+  return openApi;
+});
+
+/** The answer of the Swagger documentation route. */
+export const storefrontSwaggerResponse = Effect.gen(function* storefrontSwaggerResponse() {
+  const { swagger } = yield* StorefrontDocumentation;
+  return yield* Effect.scoped(swagger);
+});

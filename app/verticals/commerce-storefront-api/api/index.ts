@@ -11,7 +11,11 @@ import { ultramodernApiMarker } from '../shared/ultramodern-build.ts';
 
 import { Layer, References, Tracer, Logger } from 'effect';
 
-import { storefrontDocumentationLayer } from '@app/commerce-storefront-api-contracts/openapi';
+import {
+  storefrontDocumentationLive,
+  storefrontOpenApiResponse,
+  storefrontSwaggerResponse,
+} from '@app/commerce-storefront-api-contracts/openapi';
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import {
   CorePersistenceLive,
@@ -104,8 +108,17 @@ const commerceStorefrontApiReadinessLayer = HttpApiBuilder.group(commerceStorefr
   ),
 );
 
+/** The Storefront API's OpenAPI document and Swagger documentation, generated from the mounted API; public. */
+const storefrontDocumentationHandlersLive = HttpApiBuilder.group(
+  commerceStorefrontApiApi,
+  'storefront-documentation',
+  (handlers) =>
+    handlers.handle('openapi', () => storefrontOpenApiResponse).handle('docs', () => storefrontSwaggerResponse),
+);
+
 const apiHandlersLive = Layer.mergeAll(
   commerceStorefrontApiReadinessLayer,
+  storefrontDocumentationHandlersLive,
   // <generated-governed-http-handler-layers>
   contextChannelIngressLive,
   counterpartyAccessChangeChannelIngressLive,
@@ -168,24 +181,21 @@ export const makeCommerceStorefrontApiApiRuntime = (
     // The framework's batch alias would run up to 16 route calls under one outer Authorization.
     dataPlatform: { batch: { enabled: false } },
     interceptRequest: leaveJsonBodyToHttpApi,
-    layer: Layer.mergeAll(
-      HttpApiBuilder.layer(commerceStorefrontApiApi).pipe(
-        Layer.provide(
-          apiHandlersLive.pipe(
-            Layer.provide(
-              Layer.mergeAll(
-                runtimeObservabilityLive,
-                RequestSchemaProblemLive,
-                channelGatewayDependencies,
-                ChannelClientSlotsLive,
-              ),
+    layer: HttpApiBuilder.layer(commerceStorefrontApiApi).pipe(
+      Layer.provide(
+        apiHandlersLive.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              runtimeObservabilityLive,
+              RequestSchemaProblemLive,
+              channelGatewayDependencies,
+              ChannelClientSlotsLive,
+              storefrontDocumentationLive(commerceStorefrontApiApi, commerceStorefrontApiApiContract.apiPrefix),
             ),
-            Layer.orDie,
           ),
+          Layer.orDie,
         ),
       ),
-      // The Storefront API's OpenAPI document and Swagger documentation, generated from the mounted API; public.
-      storefrontDocumentationLayer(commerceStorefrontApiApi, commerceStorefrontApiApiContract.apiPrefix),
     ),
   });
 const apiRuntime = makeCommerceStorefrontApiApiRuntime();
