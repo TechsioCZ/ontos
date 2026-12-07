@@ -1,3 +1,4 @@
+import type { VerifyGuestDiscoveryCoverageRequest } from '@app/assortment-contracts/verify-guest-discovery-coverage';
 import type { GuestStorefrontDiscoveryContext } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import { ReadHandlerUnavailable, ReadPermissionDenied } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
@@ -22,6 +23,21 @@ export interface DiscoveryContextServices {
 
 export type DiscoveryRunContext<Services extends DiscoveryContextServices = DiscoveryContextServices> =
   GuestAdmissionContext & { readonly transaction: TransactionCapability<Services> };
+
+export const admitDiscoveryGuest = Effect.fn('CommerceSearch.admitDiscoveryGuest')(
+  (
+    languageTag: string,
+    context: GuestAdmissionContext,
+    requestedMarketId?: NonNullable<VerifyGuestDiscoveryCoverageRequest['requestedMarketId']>,
+  ) =>
+    admitStorefrontGuest(languageTag, context, requestedMarketId).pipe(
+      Effect.mapError((failure) =>
+        Schema.is(ReadHandlerUnavailable)(failure)
+          ? new QueryUnavailable({ code: 'commerce_search_unavailable', retryable: true })
+          : failure,
+      ),
+    ),
+);
 
 export const readDiscoveryContext = Effect.fn('CommerceSearch.readDiscoveryContext')(function* readDiscoveryContext(
   guest: GuestStorefrontDiscoveryContext,
@@ -55,14 +71,9 @@ export const withDiscoveryContext = Effect.fn('CommerceSearch.withDiscoveryConte
         readonly kind: 'read';
         readonly run: (discovery: DiscoveryContext, services: Services) => Effect.Effect<A, E, R>;
       },
+  requestedMarketId?: NonNullable<VerifyGuestDiscoveryCoverageRequest['requestedMarketId']>,
 ) {
-  const guest = yield* admitStorefrontGuest(languageTag, context).pipe(
-    Effect.mapError((failure) =>
-      Schema.is(ReadHandlerUnavailable)(failure)
-        ? new QueryUnavailable({ code: 'commerce_search_unavailable', retryable: true })
-        : failure,
-    ),
-  );
+  const guest = yield* admitDiscoveryGuest(languageTag, context, requestedMarketId);
   const work = select(guest);
   if (work.kind === 'empty') {
     return work.result;
@@ -87,9 +98,15 @@ export const withDiscoveryContext = Effect.fn('CommerceSearch.withDiscoveryConte
 });
 
 export const establishDiscoveryContext = Effect.fn('CommerceSearch.establishDiscoveryContext')(
-  (languageTag: string, context: DiscoveryRunContext) =>
-    withDiscoveryContext<DiscoveryContextServices, DiscoveryContext, never, never, never>(languageTag, context, () => ({
-      kind: 'read',
-      run: (discovery) => Effect.succeed(discovery),
-    })),
+  (
+    languageTag: string,
+    context: DiscoveryRunContext,
+    requestedMarketId?: NonNullable<VerifyGuestDiscoveryCoverageRequest['requestedMarketId']>,
+  ) =>
+    withDiscoveryContext<DiscoveryContextServices, DiscoveryContext, never, never, never>(
+      languageTag,
+      context,
+      () => ({ kind: 'read', run: (discovery) => Effect.succeed(discovery) }),
+      requestedMarketId,
+    ),
 );

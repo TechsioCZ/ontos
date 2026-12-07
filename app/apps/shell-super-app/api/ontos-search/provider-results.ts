@@ -110,12 +110,8 @@ const counterpartyBelongsToContext = (
   result.legalEntity.tenantId === context.tenantId &&
   result.legalEntity.legalEntityId === context.legalEntityId;
 
-/**
- * O25 surface check of an owner-reported row: its identity and every nested identity it carries stay inside
- * this provider's surface, the caller's Tenant and the selected Legal Entity. The owner filters its own rows;
- * the nested Party is the owner's own report.
- */
-export const reportedResultBelongsToProvider = (
+/** Release only identities on the declared provider surface and the caller's scope. */
+export const resultBelongsToProvider = (
   context: OperationalScope,
   provider: SearchProvider,
   result: ShellSearchResult,
@@ -133,17 +129,12 @@ export const reportedResultBelongsToProvider = (
   if (result.kind !== 'counterparty') {
     return true;
   }
-  return counterpartyBelongsToContext(context, result) && collisionBelongsToProvider(context, provider, result);
+  return (
+    counterpartyBelongsToContext(context, result) &&
+    Schema.is(PartyRefSchema)(result.party.ref) &&
+    collisionBelongsToProvider(context, provider, result)
+  );
 };
-
-/** A governed row passes the O25 surface check and its nested Party is the published Party Registry identity. */
-export const resultBelongsToProvider = (
-  context: OperationalScope,
-  provider: SearchProvider,
-  result: ShellSearchResult,
-): boolean =>
-  reportedResultBelongsToProvider(context, provider, result) &&
-  (result.kind !== 'counterparty' || Schema.is(PartyRefSchema)(result.party.ref));
 
 /** A row whose governed name is not visible sorts after every named row. */
 const compareSearchTitles = (left: string | undefined, right: string | undefined): number => {

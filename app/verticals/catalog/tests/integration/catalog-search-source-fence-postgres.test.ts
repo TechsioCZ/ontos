@@ -613,6 +613,28 @@ it.live(
     }).pipe(Effect.provide(services)),
 );
 
+it.live('rejects a covering index in place of the three-key epoch index', () =>
+  Effect.gen(function* verifyEpochIndex() {
+    const { admin } = yield* setup();
+    const index = 'catalog_search_source_impacts_epoch_idx';
+    yield* verifyDiscoverySourceFence(admin);
+    const failure = yield* Effect.flip(
+      admin.withTransaction(
+        Effect.gen(function* replaceEpochIndex() {
+          yield* admin.unsafe(`drop index catalog.${index}`);
+          yield* admin.unsafe(
+            `create index ${index} on catalog.search_source_impacts (tenant_id) include (epoch, impact_seq)`,
+          );
+          yield* verifyDiscoverySourceFence(admin);
+          return yield* Effect.die('The verifier accepted included columns as epoch index keys');
+        }),
+      ),
+    );
+    expect(failure).toMatchObject({ reason: 'Catalog discovery source impact epoch index mismatch' });
+    yield* verifyDiscoverySourceFence(admin);
+  }).pipe(Effect.provide(services)),
+);
+
 it.live('fences already referenced localized revisions and actual category membership moves', () =>
   Effect.gen(function* localizedAndCategory() {
     const { a, admin, b, runtime, tenant } = yield* setup();
@@ -804,6 +826,111 @@ it.live('fences every Product that any revision of the written SKU code names', 
         product_id: product,
       })),
     );
+  }).pipe(Effect.provide(services)),
+);
+
+const expectedSkuImpacts = (epoch: string, products: readonly string[]) =>
+  products.toSorted().map((product) => ({ epoch, family: 'SKU', impact_kind: 'PRODUCT', product_id: product }));
+
+it.live('settles concurrent SKU history against the preceding committed code history', () =>
+  Effect.gen(function* concurrentSkuHistory() {
+    const { a, admin, b, connectAdmin, runtime, tenant } = yield* setup();
+    const head = yield* uuid;
+    const other = yield* uuid;
+    yield* addProduct(admin, tenant, b);
+    yield* addProduct(admin, tenant, head);
+    yield* addProduct(admin, tenant, other);
+    const first = yield* seedVariantHead(admin, tenant, a);
+    const second = yield* seedVariantHead(admin, tenant, b);
+    const original = yield* seedVariantHead(admin, tenant, head);
+    const unrelated = yield* seedVariantHead(admin, tenant, other);
+    const code = 'SKU-CONCURRENT';
+    yield* reserveSku(admin, tenant, code, head, original.variant);
+    yield* reviseSku(
+      admin,
+      { code, kind: 'ASSIGN', number: 1, product: head, state: 'CURRENT', variant: original.variant },
+      tenant,
+    );
+    yield* reserveSku(admin, tenant, 'SKU-UNRELATED', other, unrelated.variant);
+
+    const before = yield* basis(runtime, tenant).pipe(Effect.flatMap(Effect.fromNullishOr), Effect.orDie);
+    const writerOne = yield* connectAdmin();
+    const writerTwo = yield* connectAdmin();
+    const onePid = yield* backendPid(writerOne);
+    const twoPid = yield* backendPid(writerTwo);
+    const revisionWriter = Effect.fn('CatalogSearchSourceFence.revisionWriter')(function* revisionWriter(
+      client: PgClient.PgClient,
+      revision: Parameters<typeof reviseSku>[1],
+      written: Deferred.Deferred<true>,
+      commit: Deferred.Deferred<true>,
+    ) {
+      yield* client.withTransaction(
+        Effect.gen(function* appendRevision() {
+          yield* client.unsafe('set transaction isolation level read committed');
+          yield* client.unsafe("set local statement_timeout = '10s'");
+          yield* reviseSku(client, revision, tenant);
+          yield* Deferred.succeed(written, true);
+          yield* Deferred.await(commit);
+        }),
+      );
+    });
+    const writtenOne = yield* Deferred.make<true>();
+    const writtenTwo = yield* Deferred.make<true>();
+    const commitOne = yield* Deferred.make<true>();
+    const commitTwo = yield* Deferred.make<true>();
+    const one = yield* revisionWriter(
+      writerOne,
+      { code, kind: 'CORRECT', number: 2, product: a, state: 'CURRENT', variant: first.variant },
+      writtenOne,
+      commitOne,
+    ).pipe(Effect.forkScoped);
+    yield* Deferred.await(writtenOne).pipe(Effect.timeout('5 seconds'));
+    const two = yield* revisionWriter(
+      writerTwo,
+      { code, kind: 'CORRECT', number: 3, product: b, state: 'CURRENT', variant: second.variant },
+      writtenTwo,
+      commitTwo,
+    ).pipe(Effect.forkScoped);
+    // Distinct revisions never contend on the revision PK. Writer one is holding only its
+    // revision and the unchanged code head, with tenant epoch settlement still deferred.
+    const blocker = admin.unsafe<{ blocked: boolean }>('select $1::int = any(pg_blocking_pids($2::int)) as blocked', [
+      onePid,
+      twoPid,
+    ]);
+    const blocked = yield* Effect.findFirst(Array.from({ length: 2048 }), () =>
+      blocker.pipe(Effect.map(([row]) => row?.blocked === true)),
+    );
+    expect(Option.isSome(blocked)).toBe(true);
+    yield* Deferred.succeed(commitOne, true);
+    yield* Fiber.join(one);
+    yield* Deferred.await(writtenTwo).pipe(Effect.timeout('5 seconds'));
+
+    const impactsAfter = (epoch: string) =>
+      admin.unsafe<{ epoch: string; family: string; impact_kind: string; position: string; product_id: string }>(
+        `select epoch::text, family, impact_kind, impact_seq::text as position, product_id
+        from catalog.search_source_impacts where tenant_id=$1 and (epoch > $2 or epoch is null) order by product_id`,
+        [tenant, epoch],
+      );
+    const committed = { epoch: (BigInt(before.epoch) + 1n).toString(), incarnation: before.incarnation };
+    expect(yield* basis(runtime, tenant)).toEqual(committed);
+    const firstImpacts = yield* impactsAfter(before.epoch);
+    const withoutPosition = (row: (typeof firstImpacts)[number]) => ({
+      epoch: row.epoch,
+      family: row.family,
+      impact_kind: row.impact_kind,
+      product_id: row.product_id,
+    });
+    expect(firstImpacts.map(withoutPosition)).toEqual(expectedSkuImpacts(committed.epoch, [head, a]));
+
+    yield* Deferred.succeed(commitTwo, true);
+    yield* Fiber.join(two);
+    const settled = { epoch: (BigInt(committed.epoch) + 1n).toString(), incarnation: committed.incarnation };
+    expect(yield* basis(runtime, tenant)).toEqual(settled);
+    const secondImpacts = yield* impactsAfter(committed.epoch);
+    expect(secondImpacts.map(withoutPosition)).toEqual(expectedSkuImpacts(settled.epoch, [head, a, b]));
+    expect(
+      secondImpacts.every((row) => firstImpacts.every((prior) => BigInt(row.position) > BigInt(prior.position))),
+    ).toBe(true);
   }).pipe(Effect.provide(services)),
 );
 

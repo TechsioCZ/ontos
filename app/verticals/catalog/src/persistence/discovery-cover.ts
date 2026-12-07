@@ -1,5 +1,4 @@
 import {
-  CatalogSearchBasisSchema,
   CatalogSearchProductIdSchema,
   catalogSearchBasisBelongsToTenant,
   sameCatalogSearchBasis,
@@ -16,6 +15,7 @@ import type { SQL } from 'drizzle-orm';
 import { Effect, Option, Schema } from 'effect';
 
 import { productInventoryEpochs, products, searchSourceImpacts } from '../database/schema.ts';
+import { catalogSearchBasisColumns, decodeCatalogSearchBasisRow } from './catalog-search-currentness.ts';
 import type { CatalogSearchBasisExecutor } from './catalog-search-currentness.ts';
 
 const strict = { onExcessProperty: 'error' } as const;
@@ -31,25 +31,12 @@ class DiscoveryOwnerEvidenceUnavailable extends Schema.TaggedError<DiscoveryOwne
 
 const ownerEvidenceUnavailable = (cause: unknown) => new DiscoveryOwnerEvidenceUnavailable({ cause });
 
-/**
- * The owner basis columns of `readCatalogSearchBasis`, read at the statement's own untruncated
- * clock (`read_instant.at`, evaluated once), so the verdict and the basis share one snapshot.
- */
-const basisColumns = (tenantId: string) => ({
-  incarnation: sql<string>`basis.incarnation::text`,
-  inventoryEpoch: sql<string>`coalesce(${productInventoryEpochs.epoch}, 0)::text`,
-  nextBoundary: sql<
-    string | null
-  >`to_char("catalog"."search_source_next_boundary"(${tenantId}::uuid, read_instant.at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
-  sourceEpoch: sql<string>`basis.epoch::text`,
-});
-
 const basisSource = sql`"catalog"."search_source_basis"() as basis cross join (select clock_timestamp() as at) as read_instant`;
 
 /** The ONE verdict statement: the owner basis of the scoped Tenant plus the verdict columns. */
 const readVerdictRow = (executor: CatalogSearchBasisExecutor, tenantId: string, fields: Record<string, SQL>) =>
   executor
-    .select({ ...basisColumns(tenantId), ...fields })
+    .select({ ...catalogSearchBasisColumns(tenantId, sql`read_instant.at`), ...fields })
     .from(basisSource)
     .leftJoin(productInventoryEpochs, eq(productInventoryEpochs.tenantId, tenantId))
     .pipe(
@@ -67,32 +54,6 @@ const ownerBasisRow = {
   inventoryEpoch: Schema.String,
   nextBoundary: Schema.OptionFromNullOr(Schema.String),
   sourceEpoch: Schema.String,
-};
-
-interface OwnerBasisRow {
-  readonly incarnation: string;
-  readonly inventoryEpoch: string;
-  readonly nextBoundary: Option.Option<string>;
-  readonly sourceEpoch: string;
-}
-
-/** The owner's current basis as `readCatalogSearchBasis` spells it, for the expected locale. */
-const ownerBasis = (
-  { incarnation, inventoryEpoch, nextBoundary, sourceEpoch }: OwnerBasisRow,
-  expected: CatalogSearchBasis,
-) => {
-  const unbounded = {
-    incarnation,
-    inventoryEpoch,
-    locale: expected.locale,
-    schemaVersion: '1',
-    sourceEpoch,
-    tenantId: expected.tenantId,
-  };
-  return Schema.decodeUnknownEffect(CatalogSearchBasisSchema)(
-    Option.match(nextBoundary, { onNone: () => unbounded, onSome: (edge) => ({ ...unbounded, nextBoundary: edge }) }),
-    strict,
-  ).pipe(Effect.mapError(ownerEvidenceUnavailable));
 };
 
 const CoverRowSchema = Schema.Struct({ ...ownerBasisRow, behind: Schema.Boolean, listed: Schema.Boolean });
@@ -130,17 +91,25 @@ export const verifyDiscoveryCover = (
     where p.tenant_id = ${tenantId}::uuid${edge === undefined ? sql`` : sql` and p.product_id > ${edge}::uuid`}
   )`;
   return Effect.gen(function* cover() {
-    const row = yield* readVerdictRow(executor, tenantId, { behind, listed }).pipe(
+    const {
+      behind: hasMore,
+      listed: exactListing,
+      nextBoundary,
+      ...stamps
+    } = yield* readVerdictRow(executor, tenantId, { behind, listed }).pipe(
       Effect.flatMap((raw) =>
         Schema.decodeUnknownEffect(CoverRowSchema)(raw, strict).pipe(Effect.mapError(ownerEvidenceUnavailable)),
       ),
     );
-    const owner = yield* ownerBasis(row, basis);
+    const owner = yield* decodeCatalogSearchBasisRow(
+      { ...stamps, nextBoundary: Option.getOrNull(nextBoundary) },
+      basis,
+    ).pipe(Effect.mapError(ownerEvidenceUnavailable));
     if (!sameCatalogSearchBasis(owner, basis)) {
       return stale;
     }
     const answer: DiscoveryClassificationsResponse =
-      row.listed && row.behind !== terminal ? { _tag: 'COVERED' } : { _tag: 'NOT_COVERED' };
+      exactListing && hasMore !== terminal ? { _tag: 'COVERED' } : { _tag: 'NOT_COVERED' };
     return answer;
   }).pipe(Effect.catchTag('DiscoveryOwnerEvidenceUnavailable', () => Effect.succeed(unavailable)));
 };
@@ -183,7 +152,7 @@ export const readDiscoveryImpacted = (
   const crossed =
     previousBasis.nextBoundary === undefined
       ? sql<boolean>`false`
-      : sql<boolean>`${previousBasis.nextBoundary}::timestamptz <= read_instant.at`;
+      : sql<boolean>`${previousBasis.nextBoundary}::text collate "C" <= to_char(read_instant.at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
   const productIds = sql<readonly string[]>`array(
     select distinct i.product_id from ${searchSourceImpacts} i
     where ${range} and i.impact_kind = 'PRODUCT'
@@ -193,26 +162,35 @@ export const readDiscoveryImpacted = (
     select 1 from ${searchSourceImpacts} i where ${range} and i.impact_kind = 'SHARED_FAMILY'
   )`;
   return Effect.gen(function* impacted() {
-    const row = yield* readVerdictRow(executor, tenantId, { crossed, productIds, shared }).pipe(
+    const {
+      crossed: edgeCrossed,
+      nextBoundary,
+      productIds: changedIds,
+      shared: hasSharedImpact,
+      ...stamps
+    } = yield* readVerdictRow(executor, tenantId, { crossed, productIds, shared }).pipe(
       Effect.flatMap((raw) =>
         Schema.decodeUnknownEffect(ImpactedRowSchema)(raw, strict).pipe(Effect.mapError(ownerEvidenceUnavailable)),
       ),
     );
-    const owner = yield* ownerBasis(row, basis);
+    const owner = yield* decodeCatalogSearchBasisRow(
+      { ...stamps, nextBoundary: Option.getOrNull(nextBoundary) },
+      basis,
+    ).pipe(Effect.mapError(ownerEvidenceUnavailable));
     if (!sameCatalogSearchBasis(owner, basis)) {
       return stale;
     }
     if (
       breaksRange(previousBasis, basis) ||
-      row.crossed ||
-      row.shared ||
-      row.productIds.length > DISCOVERY_IMPACTED_PRODUCT_LIMIT
+      edgeCrossed ||
+      hasSharedImpact ||
+      changedIds.length > DISCOVERY_IMPACTED_PRODUCT_LIMIT
     ) {
       return rebuild;
     }
     const answer: DiscoveryClassificationsResponse = {
       _tag: 'IMPACTED',
-      productRefs: row.productIds.map((resourceId) => ({
+      productRefs: changedIds.map((resourceId) => ({
         moduleId: 'commerce.catalog',
         resourceId,
         resourceType: 'commerce.catalog.product',

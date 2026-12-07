@@ -1,6 +1,9 @@
 import { defineScopedRoutine } from '@app/core-runtime';
 import type { ScopedRoutineInvoker, ScopedRoutineParameter } from '@app/core-runtime';
-import { compareCoreSearchText } from '@app/core-runtime/search/structured/contracts';
+import {
+  compareCoreSearchText,
+  CoreSearchStructuredProfileSchema,
+} from '@app/core-runtime/search/structured/contracts';
 import { StorefrontApplicationIdSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import { Effect, Option, Schema } from 'effect';
 
@@ -54,10 +57,10 @@ export const configurationLaneRoutines = {
   inventory: routine(
     'configuration_lane_inventory',
     [],
-    'slice_id uuid, storefront_app_id text, language_tag text, slice_state text, serving_lane_id uuid, lane_id uuid, profile_fingerprint text, lane_state text, attribute_role_bindings jsonb',
+    'slice_id uuid, storefront_app_id text, language_tag text, slice_state text, serving_lane_id uuid, lane_id uuid, profile_fingerprint text, lane_state text, attribute_role_bindings jsonb, metric_layout jsonb',
     `
     SELECT s.slice_id, s.storefront_app_id, s.language_tag, s.state, s.serving_lane_id,
-           l.lane_id, l.profile_fingerprint, l.state, l.attribute_role_bindings
+           l.lane_id, l.profile_fingerprint, l.state, l.attribute_role_bindings, s.planned_from -> 'metricLayout'
     FROM ${SCHEMA}.discovery_slices s
     LEFT JOIN ${SCHEMA}.slice_lanes l
       ON l.tenant_id = s.tenant_id AND l.slice_id = s.slice_id AND l.state <> 'RETIRED'
@@ -141,12 +144,27 @@ const define = <
 
 const AttributeRoleBindingsSchema = Schema.Record(Schema.String, Schema.String);
 const LiveLaneStateSchema = Schema.Literals(['REQUESTED', 'VERIFIED', 'SERVING']);
+export const SliceMetricLayoutSchema = Schema.Struct({
+  metricBindings: Schema.Struct({
+    availability: Schema.optionalKey(Schema.String),
+    price: Schema.optionalKey(Schema.String),
+  }),
+  metrics: CoreSearchStructuredProfileSchema.fields.metrics,
+}).check(
+  Schema.makeFilter(({ metricBindings, metrics }) => {
+    const keys = new Set(metrics);
+    return Object.values(metricBindings).every((key) => keys.has(key));
+  }),
+);
+export type SliceMetricLayout = typeof SliceMetricLayoutSchema.Type;
+
 /** One inventory row; the lane columns are absent together for a slice without a live lane. */
 export const ConfigurationLaneInventoryRowSchema = Schema.Struct({
   attribute_role_bindings: Schema.OptionFromNullOr(AttributeRoleBindingsSchema),
   lane_id: Schema.OptionFromNullOr(ReadinessLaneIdSchema),
   lane_state: Schema.OptionFromNullOr(LiveLaneStateSchema),
   language_tag: SearchLanguageTagSchema,
+  metric_layout: SliceMetricLayoutSchema,
   profile_fingerprint: Schema.OptionFromNullOr(Schema.String),
   serving_lane_id: Schema.OptionFromNullOr(ReadinessLaneIdSchema),
   slice_id: ReadinessSliceIdSchema,
@@ -157,10 +175,13 @@ export type ConfigurationLaneInventoryRow = typeof ConfigurationLaneInventoryRow
 const decodeInventory = Schema.decodeUnknownEffect(Schema.Array(ConfigurationLaneInventoryRowSchema), {
   onExcessProperty: 'error',
 });
+const InventoryWireRowSchema = Schema.toEncoded(
+  ConfigurationLaneInventoryRowSchema.mapFields((fields) => ({ ...fields, metric_layout: Schema.Json })),
+);
 const AppliedSchema = Schema.Struct({ applied: Schema.Literal(true) });
 
 const definitions = {
-  inventory: define(configurationLaneRoutines.inventory, Schema.toEncoded(ConfigurationLaneInventoryRowSchema)),
+  inventory: define(configurationLaneRoutines.inventory, InventoryWireRowSchema),
   promote: define(configurationLaneRoutines.promote, AppliedSchema),
   request: define(configurationLaneRoutines.request, AppliedSchema),
 };
@@ -201,6 +222,7 @@ export interface ConfigurationLane {
 export interface ConfigurationLaneSlice {
   readonly lanes: readonly ConfigurationLane[];
   readonly languageTag: ConfigurationLaneInventoryRow['language_tag'];
+  readonly metricLayout: SliceMetricLayout;
   readonly servingLaneId: ConfigurationLaneInventoryRow['serving_lane_id'];
   readonly sliceId: ConfigurationLaneInventoryRow['slice_id'];
   readonly state: ConfigurationLaneInventoryRow['slice_state'];
@@ -232,6 +254,7 @@ export const configurationLaneSlices = (
               .flatMap(laneOf)
               .toSorted((left, right) => compareCoreSearchText(left.laneId, right.laneId)),
             languageTag: first.language_tag,
+            metricLayout: first.metric_layout,
             servingLaneId: first.serving_lane_id,
             sliceId,
             state: first.slice_state,

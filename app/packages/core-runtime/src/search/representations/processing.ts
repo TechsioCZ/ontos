@@ -1,4 +1,4 @@
-import { Clock, Effect, Exit, Option, Schema } from 'effect';
+import { Clock, Duration, Effect, Exit, Option, Schema } from 'effect';
 
 import { representationScopeKey, sameRepresentationSource } from './contracts.ts';
 import type { RepresentationIdentity } from './contracts.ts';
@@ -34,25 +34,28 @@ const runAttempt = Effect.fn('Representations.runAttempt')(function* runAttempt<
   const { admitted, identity, limits, observation, observe, reader, store } = input;
   const source = { basis: identity.source, scope: identity.scope };
   const abandon = store.abandon(identity, attempt);
-  const startedAt = yield* Clock.currentTimeMillis;
+  const deadline = (yield* Clock.monotonicTimeNanos) + BigInt(limits.maxElapsedMs) * 1_000_000n;
   const outcome = yield* extractDeterministicText({ identity, limits, observation, reader, source: admitted });
-  const remaining = limits.maxElapsedMs - ((yield* Clock.currentTimeMillis) - startedAt);
+  const remaining = deadline - (yield* Clock.monotonicTimeNanos);
+  const authorityUnready = 'authority_unready';
   const stalled = outcome.kind === 'failed' && outcome.reason === 'read_deadline';
   // An immediate fresh response can settle an already-failed byte deadline, never publish late text.
   const latest =
-    remaining > 0 || stalled ? yield* observe().pipe(Effect.timeoutOption(Math.max(0, remaining))) : Option.none();
+    remaining > 0n || stalled
+      ? yield* observe().pipe(Effect.timeoutOption(remaining > 0n ? Duration.nanos(remaining) : Duration.zero))
+      : Option.none();
   if (Option.isNone(latest)) {
     yield* abandon;
     return {
       kind: 'abandoned',
-      reason: stalled ? outcome.reason : 'authority_unready',
+      reason: stalled ? outcome.reason : authorityUnready,
     } as const;
   }
   const fresh = latest.value;
   const verified = yield* store.observe(source, attempt.sourceFence, fresh);
   if (verified.source.fence !== attempt.sourceFence || verified.source.admission.kind !== 'current') {
     // Publication rejects the exact old token; extracted text never enters the rejection path.
-    return yield* store.publish(identity, attempt, fresh, { kind: 'unready', reason: 'authority_unready' });
+    return yield* store.publish(identity, attempt, fresh, { kind: 'unready', reason: authorityUnready });
   }
   if (verified.kind !== 'updated') {
     yield* abandon;
@@ -61,6 +64,10 @@ const runAttempt = Effect.fn('Representations.runAttempt')(function* runAttempt<
   if (outcome.kind === 'failed' && (outcome.reason === 'integrity_failed' || outcome.reason === 'source_mismatch')) {
     yield* abandon;
     return { kind: 'abandoned', reason: outcome.reason } as const;
+  }
+  if (outcome.kind === 'extracted' && (yield* Clock.monotonicTimeNanos) >= deadline) {
+    yield* abandon;
+    return { kind: 'abandoned', reason: authorityUnready } as const;
   }
   const result = yield* store.publish(identity, attempt, fresh, outcome);
   return result.kind === 'settled' && outcome.kind !== 'extracted'

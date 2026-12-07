@@ -1233,8 +1233,19 @@ it('installs the ledger epoch index and exactly the rendered discovery fence in 
   expect(fences).toHaveLength(1);
   const [fence] = fences;
   // Generated statements in generated order and spelling, then the rendered fence.
-  expect(readFileSync(new URL(`${fence}/migration.sql`, MIGRATION_ROOT), 'utf-8')).toBe(
+  const installed = readFileSync(new URL(`${fence}/migration.sql`, MIGRATION_ROOT), 'utf-8');
+  const rendered = catalogDiscoveryFenceMigrationSql();
+  expect(installed).toBe(
     'CREATE INDEX "catalog_search_source_impacts_epoch_idx" ON "catalog"."search_source_impacts" ("tenant_id","epoch","impact_seq");--> statement-breakpoint\n' +
-      `${EPOCH_CHECK_REPLACEMENT}\n--> statement-breakpoint\n${catalogDiscoveryFenceMigrationSql()}\n`,
+      `${EPOCH_CHECK_REPLACEMENT}\n--> statement-breakpoint\n${rendered}\n`,
   );
+  const statements = rendered.split('\n--> statement-breakpoint\n');
+  for (const table of ['commercial_sku_assignment_revisions', 'commercial_gtin_assignment_revisions']) {
+    const relation = `ON "catalog"."${table}"`;
+    const trigger = statements.find(
+      (statement) => statement.startsWith('CREATE TRIGGER') && statement.includes(`AFTER INSERT ${relation}`),
+    );
+    expect(trigger).toBeDefined();
+    expect(installed).toContain(trigger ?? 'Missing rendered history trigger');
+  }
 });

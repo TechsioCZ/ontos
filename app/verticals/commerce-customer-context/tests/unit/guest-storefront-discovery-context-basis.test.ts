@@ -27,6 +27,8 @@ const languageTag = 'cs-CZ';
 const start = '2030-06-01T00:00:00.000Z';
 const marketBoundary = DateTime.makeUnsafe('2030-09-01T00:00:00.000Z');
 const registryBoundary = DateTime.makeUnsafe('2030-08-01T00:00:00.000Z');
+const oauthBoundary = DateTime.makeUnsafe('2030-07-15T00:00:00.000Z');
+const earlierOauthBoundary = DateTime.subtract(oauthBoundary, { days: 1 });
 const policyBoundary = DateTime.makeUnsafe('2030-07-01T00:00:00.000Z');
 const registryRevision = 'storefront-application:retail-web:r1:g1';
 const admitted = 'ADMITTED';
@@ -83,54 +85,70 @@ const completeness = (ownerRevision: string, observedAt: DateTime.Utc) =>
 interface MarketSnapshot {
   readonly completenessEvidence: OwnerVerifiableSetCompletenessEvidence;
   readonly evaluatedAt: DateTime.Utc;
+  readonly guestPredicateCoveredToObservation?: boolean;
   readonly nextApplicabilityBoundary: DateTime.Utc;
 }
 
-const marketSnapshot = (evaluatedAt: DateTime.Utc): MarketSnapshot => ({
+const predicateRef = (effectiveAt: DateTime.Utc, seller = sellerId) =>
+  `market-eligibility:v1:${tenantId}:${storefrontAppId}:${channel}:${DateTime.formatIso(effectiveAt)}:${seller}:guest-or-unrestricted:none:none`;
+
+const marketSnapshot = (effectiveAt: DateTime.Utc, evaluatedAt: DateTime.Utc): MarketSnapshot => ({
   completenessEvidence: {
     ...completeness('market-snapshot-r1', evaluatedAt),
     nextApplicabilityBoundary: marketBoundary,
-    scope: { kind: 'EXACT_PREDICATE', predicateRef: 'market-eligibility:retail-web:B2C:seller' },
+    scope: { kind: 'EXACT_PREDICATE', predicateRef: predicateRef(effectiveAt) },
   },
   evaluatedAt,
+  guestPredicateCoveredToObservation: true,
   nextApplicabilityBoundary: marketBoundary,
 });
 
 const fixture = ({
+  eligibleSnapshot = marketSnapshot,
+  oauthExpiry,
+  recheckExpiry = oauthExpiry,
   registryExpiry,
   resolveSnapshot = marketSnapshot,
 }: {
-  readonly registryExpiry?: DateTime.Utc;
-  readonly resolveSnapshot?: (evaluatedAt: DateTime.Utc) => MarketSnapshot;
+  readonly eligibleSnapshot?: typeof marketSnapshot;
+  readonly oauthExpiry?: DateTime.Utc | undefined;
+  readonly recheckExpiry?: DateTime.Utc | undefined;
+  readonly registryExpiry?: DateTime.Utc | undefined;
+  readonly resolveSnapshot?: typeof marketSnapshot;
 } = {}) => {
   let current = first;
   let policyReads = 0;
+  let registryRead = 0;
   const selectDefault = (tuple: typeof first) => {
     current = tuple;
   };
   const standIn = makeExecutionStandIn(guestStorefrontDiscoveryContextCalls, {
     answers: {
-      currentStorefront: (input) =>
-        Effect.succeed({
+      currentStorefront: (input) => {
+        const expiry = registryRead % 2 === 0 ? oauthExpiry : recheckExpiry;
+        registryRead += 1;
+        const fact = {
+          ...input,
+          allowedChannels: [channel] as const,
+          effectiveInterval:
+            registryExpiry === undefined
+              ? { effectiveFrom: start }
+              : { effectiveFrom: start, effectiveTo: DateTime.formatIso(registryExpiry) },
+          lifecycle: 'ACTIVE' as const,
+          observedAt: input.effectiveAt,
+          outcome: 'CURRENT' as const,
+          ownerRevision: registryRevision,
+        };
+        return Effect.succeed({
           _tag: 'Ok',
-          value: {
-            ...input,
-            allowedChannels: [channel],
-            effectiveInterval:
-              registryExpiry === undefined
-                ? { effectiveFrom: start }
-                : { effectiveFrom: start, effectiveTo: DateTime.formatIso(registryExpiry) },
-            lifecycle: 'ACTIVE',
-            observedAt: input.effectiveAt,
-            outcome: 'CURRENT',
-            ownerRevision: registryRevision,
-          },
-        }),
+          value: expiry === undefined ? fact : { ...fact, nextApplicabilityBoundary: DateTime.formatIso(expiry) },
+        });
+      },
       eligibleTuples: ({ effectiveAt }) =>
         Effect.succeed({
           _tag: 'Ok',
           value: {
-            ...marketSnapshot(effectiveAt),
+            ...eligibleSnapshot(effectiveAt, effectiveAt),
             effectiveAt,
             outcome: 'ELIGIBLE_MARKET_TUPLES',
             tuples: [first, replacement],
@@ -145,7 +163,7 @@ const fixture = ({
         const resolution = {
           associationRevision: selectedTuple.associationRevision,
           // The two calls can observe at different instants for the same requested effectiveAt.
-          ...resolveSnapshot(DateTime.add(effectiveAt, { milliseconds: 1 })),
+          ...resolveSnapshot(effectiveAt, DateTime.add(effectiveAt, { milliseconds: 1 })),
           effectiveAt,
           marketDefinitionRevisionRef: selectedTuple.marketDefinitionRevisionRef,
           outcome: 'MARKET_RESOLVED',
@@ -244,9 +262,9 @@ const requireAdmission = Effect.fn('GuestBasisTest.requireAdmission')(function* 
   return { ...decoded.context, materialBasis: decoded.context.materialBasis };
 });
 
-const compareLiveAndBuild = (registryExpiry?: DateTime.Utc) =>
+const compareLiveAndBuild = (registryExpiry?: DateTime.Utc, oauthExpiry?: DateTime.Utc, recheckExpiry?: DateTime.Utc) =>
   Effect.gen(function* compareAdmissions() {
-    const { context, policyReads } = fixture(registryExpiry === undefined ? {} : { registryExpiry });
+    const { context, policyReads } = fixture({ oauthExpiry, recheckExpiry, registryExpiry });
     yield* TestClock.setTime(DateTime.toEpochMillis(firstAt));
     const initial = yield* requireAdmission(explicit, context);
     const tuple = {
@@ -291,6 +309,13 @@ const compareLiveAndBuild = (registryExpiry?: DateTime.Utc) =>
     expect(later.materialBasis).toEqual(initial.materialBasis);
     expect(later.guestEvidence.evidenceRef.resourceId).not.toBe(initial.guestEvidence.evidenceRef.resourceId);
     expect(policyReads()).toBe(0);
+    if (recheckExpiry !== undefined) {
+      expect(initial.nextApplicabilityBoundary).toEqual(recheckExpiry);
+      expect(later.nextApplicabilityBoundary).toEqual(recheckExpiry);
+      yield* TestClock.setTime(DateTime.toEpochMillis(recheckExpiry));
+      const { result } = yield* runGuestStorefrontDiscoveryContext(explicit, context);
+      expect(result).toStrictEqual({ outcome: 'DENIED' });
+    }
   });
 
 it.effect('returns the build evaluator basis while keeping evidence specific to each admission', () =>
@@ -299,6 +324,10 @@ it.effect('returns the build evaluator basis while keeping evidence specific to 
 
 it.effect('caps the live and build basis at the Registry effective end when it precedes the Market end', () =>
   compareLiveAndBuild(registryBoundary),
+);
+
+it.effect('caps admission at the shorter OAuth recheck end without changing the build basis', () =>
+  compareLiveAndBuild(registryBoundary, oauthBoundary, earlierOauthBoundary),
 );
 
 it.effect('re-resolves the default policy per request and keeps policy expiry outside the material key', () =>
@@ -319,9 +348,16 @@ it.effect('re-resolves the default policy per request and keeps policy expiry ou
   }),
 );
 
-const expectMarketUnavailable = (change: (snapshot: MarketSnapshot) => MarketSnapshot) =>
+const expectMarketUnavailable = (
+  change: (snapshot: MarketSnapshot) => MarketSnapshot,
+  leg: 'eligible' | 'resolved' | 'both' = 'resolved',
+) =>
   Effect.gen(function* rejectMarketSnapshot() {
-    const { context } = fixture({ resolveSnapshot: (at) => change(marketSnapshot(at)) });
+    const changed: typeof marketSnapshot = (effectiveAt, observedAt) => change(marketSnapshot(effectiveAt, observedAt));
+    const { context } = fixture({
+      eligibleSnapshot: leg === 'resolved' ? marketSnapshot : changed,
+      resolveSnapshot: leg === 'eligible' ? marketSnapshot : changed,
+    });
     yield* TestClock.setTime(DateTime.toEpochMillis(firstAt));
     const { result } = yield* runGuestStorefrontDiscoveryContext(explicit, context);
     expect(result).toStrictEqual({ outcome: 'UNAVAILABLE', retryable: true });
@@ -359,14 +395,30 @@ it.effect('rejects a broader Market stamp even with the same predicate reference
   })),
 );
 
-it.effect('rejects exact Market stamps with different predicate references', () =>
-  expectMarketUnavailable((snapshot) => ({
+const changePredicate =
+  (ref: string) =>
+  (snapshot: MarketSnapshot): MarketSnapshot => ({
     ...snapshot,
     completenessEvidence: {
       ...snapshot.completenessEvidence,
-      scope: { kind: 'EXACT_PREDICATE', predicateRef: 'market-eligibility:retail-web:B2C:other-seller' },
+      scope: { kind: 'EXACT_PREDICATE', predicateRef: ref },
     },
-  })),
+  });
+
+it.effect.each(['eligible', 'resolved'] as const)('rejects false Guest coverage on the %s leg', (leg) =>
+  expectMarketUnavailable((snapshot) => ({ ...snapshot, guestPredicateCoveredToObservation: false }), leg),
+);
+
+it.effect.each(['eligible', 'resolved'] as const)('rejects absent Guest coverage on the %s leg', (leg) =>
+  expectMarketUnavailable(({ guestPredicateCoveredToObservation: _coverage, ...snapshot }) => snapshot, leg),
+);
+
+it.effect.each(['eligible', 'resolved', 'both'] as const)('rejects a wrong seller predicate on %s', (leg) =>
+  expectMarketUnavailable(changePredicate(predicateRef(firstAt, principalId)), leg),
+);
+
+it.effect('rejects two matching predicates for the wrong effective instant', () =>
+  expectMarketUnavailable(changePredicate(predicateRef(secondAt)), 'both'),
 );
 
 it.effect('rejects a Market observation that contradicts its own evaluation instant', () =>

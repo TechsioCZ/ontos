@@ -187,8 +187,16 @@ const governedPrincipalImport =
 const governedRedemptionImport =
   "import { GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.ts';";
 const governedRedemptionDatabaseImport =
-  "import { GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive, GatewayAssertionRedemptionDatabaseLive } from './auth/gateway-assertion-redemption.ts';";
-const normalizeSupportImport = (candidate: string) => candidate.replaceAll(/\s+/gu, ' ').replaceAll(/,\s*\}/gu, ' }');
+  "import { GatewayAssertionRedemptionDatabaseLive, GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.ts';";
+const normalizeSupportImport = (candidate: string) =>
+  candidate.replaceAll(/\s+/gu, ' ').replace(/^import \{(?<bindings>[^}]*)\}/u, (_match, bindings: string) => {
+    const sorted = bindings
+      .split(',')
+      .map((binding) => binding.trim())
+      .filter(Boolean)
+      .toSorted();
+    return `import { ${sorted.join(', ')} }`;
+  });
 const supportedGovernedImports = new Set([
   governedPrincipalImport,
   governedRedemptionImport,

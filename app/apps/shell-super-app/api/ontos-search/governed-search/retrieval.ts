@@ -45,7 +45,6 @@ import {
   compareSearchResults,
   decodeOwnerCandidates,
   decodeProviderResults,
-  reportedResultBelongsToProvider,
   resultBelongsToProvider,
 } from '../provider-results.ts';
 import type { OwnerCandidate } from '../provider-results.ts';
@@ -334,7 +333,7 @@ const bindReportedProvider = (
       return yield* unavailable();
     }
     // O25: the owner filters its own rows; a row outside this provider's surface or Tenant is dropped.
-    rows = decoded.filter((row) => reportedResultBelongsToProvider(context, provider, row));
+    rows = decoded.filter((row) => resultBelongsToProvider(context, provider, row));
     return {
       appliedPredicateIds: request.predicates.flatMap(({ id, key }) =>
         descriptor.requestFilters?.some((filter) => filter === key) === true ? [id] : [],

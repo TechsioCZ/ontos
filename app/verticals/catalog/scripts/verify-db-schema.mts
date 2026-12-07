@@ -144,7 +144,7 @@ export const verifyDiscoverySourceFence = Effect.fn('verifyDiscoverySourceFence'
         ?.split('$function$')[1] ?? null,
   );
   const [sourceFence] = yield* client
-    .unsafe<{ valid: boolean }>(
+    .unsafe<{ index_valid: boolean; valid: boolean }>(
       `with expected_triggers(relation, trigger_name, routine, event_mask, deferred) as (values
       ${sourceTriggers
         .map(
@@ -180,7 +180,17 @@ export const verifyDiscoverySourceFence = Effect.fn('verifyDiscoverySourceFence'
           and not exists (select 1 from aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
             where a.grantee<>p.proowner and not (
               e.runtime_execute and a.grantee='ontos_runtime'::regrole
-                and a.privilege_type='EXECUTE' and not a.is_grantable)))) as valid`,
+                and a.privilege_type='EXECUTE' and not a.is_grantable)))) as valid,
+      exists(select 1 from pg_index i join pg_class c on c.oid=i.indexrelid
+        join pg_am am on am.oid=c.relam
+        where i.indrelid='catalog.search_source_impacts'::regclass
+          and c.relname='catalog_search_source_impacts_epoch_idx'
+          and am.amname='btree' and i.indnkeyatts=3 and i.indnatts=3
+          and i.indisvalid and not i.indisunique and i.indpred is null and i.indexprs is null
+          and (select array_agg(a.attname::text order by key.ordinality)
+            from unnest(i.indkey::int2[]) with ordinality as key(attnum, ordinality)
+            join pg_attribute a on a.attrelid=i.indrelid and a.attnum=key.attnum)
+            = array['tenant_id','epoch','impact_seq']::text[]) as index_valid`,
       bodies,
     )
     .pipe(
@@ -192,6 +202,9 @@ export const verifyDiscoverySourceFence = Effect.fn('verifyDiscoverySourceFence'
     yield* new CatalogSchemaVerificationError({
       reason: 'Catalog discovery change fence triggers, definer configuration or execution grants mismatch',
     });
+  }
+  if (sourceFence?.index_valid !== true) {
+    yield* new CatalogSchemaVerificationError({ reason: 'Catalog discovery source impact epoch index mismatch' });
   }
 });
 
@@ -399,14 +412,6 @@ const verification = Effect.gen(function* verifyCatalogDatabase() {
         where i.indrelid='catalog.search_source_impacts'::regclass and i.indisvalid and not i.indisprimary)
         = array['catalog_search_source_impacts_epoch_idx','catalog_search_source_impacts_pending_idx',
           'catalog_search_source_impacts_statement_idx']::text[]
-      and exists(select 1 from pg_index i join pg_class c on c.oid=i.indexrelid
-        where i.indrelid='catalog.search_source_impacts'::regclass
-          and c.relname='catalog_search_source_impacts_epoch_idx'
-          and i.indisvalid and not i.indisunique and i.indpred is null and i.indexprs is null
-          and (select array_agg(a.attname::text order by key.ordinality)
-            from unnest(i.indkey::int2[]) with ordinality as key(attnum, ordinality)
-            join pg_attribute a on a.attrelid=i.indrelid and a.attnum=key.attnum)
-            = array['tenant_id','epoch','impact_seq']::text[])
       and (select a.attidentity='a' and a.atttypid='bigint'::regtype from pg_attribute a
         where a.attrelid='catalog.search_source_impacts'::regclass and a.attname='impact_seq')
       and (select a.attnotnull and not a.atthasdef and a.atttypid='bigint'::regtype from pg_attribute a

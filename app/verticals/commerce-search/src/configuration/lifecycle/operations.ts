@@ -1,6 +1,7 @@
 import type { ActionServiceFactory, ScopedRoutineInvoker } from '@app/core-runtime';
 import { CoreSearchTenantIdSchema } from '@app/core-runtime/search/structured/contracts';
 import { Array as Arr, DateTime, Effect, Option, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
 import {
   ValidateSearchConfigurationResultSchema,
@@ -14,6 +15,7 @@ import {
   ValidationProblemCodeSchema,
   ValidationWarningCodeSchema,
 } from '../../../shared/configuration/validation-codes.ts';
+import { CommerceSearchCapabilities } from '../../capabilities/registry.ts';
 import type { CommerceSearchCapabilityStates } from '../../capabilities/registry.ts';
 import type { LexiconBoundsSchema } from '../lexicon/validate.ts';
 import { makeConfigurationRepository } from '../persistence/configuration-persistence.ts';
@@ -21,6 +23,7 @@ import type { RecordValidationInput } from '../persistence/configuration-persist
 import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../policy/defaults.ts';
 import { activateConfiguration } from './activate.ts';
 import type { ActivateConfigurationInput, CandidateAssessment, ConfigurationCandidate } from './activate.ts';
+import { collectConfigurationAssessmentInputs } from './assessment-inputs.ts';
 import { assessConfigurationReadiness } from './assessment.ts';
 import type { AssessConfigurationReadinessInput } from './assessment.ts';
 import { ReadinessBasisSchema } from './contracts.ts';
@@ -37,14 +40,14 @@ const parseOptions = { onExcessProperty: 'error' } as const;
 type ScopeEvidence = AssessConfigurationReadinessInput['scopes'][number];
 type SliceEvidence = ScopeEvidence['slices'][number];
 
-/** Owner facts of one (Storefront, language) scope, gathered by the caller before the transaction. */
+/** Owner facts of one (Storefront, language) scope, gathered by the caller from the locked inventory. */
 export interface ConfigurationScopeFacts {
   readonly analyzer: ScopeEvidence['analyzer'];
   /** Absent means the Catalog uses are not granted; it is never synthesized. */
   readonly catalog?: NonNullable<ScopeEvidence['catalog']>;
   readonly morphologyIdentity?: NonNullable<ScopeEvidence['morphologyIdentity']>;
   readonly profileAnalyzer: ScopeEvidence['profileAnalyzer'];
-  readonly sliceLayout: (sliceId: string) => Pick<SliceEvidence, 'metricBindings' | 'metrics'>;
+  readonly sliceLayout: (sliceId: string) => Pick<SliceEvidence, 'metricBindings' | 'metrics'> | undefined;
 }
 
 /** Values only: calling them performs no I/O, so no remote call runs inside the configuration transaction. */
@@ -126,17 +129,23 @@ const retirementRevision = (rows: readonly { readonly recordedAt: Date }[]) => {
 
 const scopeKey = ({ languageTag, storefrontAppId }: ConfigurationLaneSlice) => `${storefrontAppId} ${languageTag}`;
 
-const sliceEvidence =
-  (sliceLayout: ConfigurationScopeFacts['sliceLayout']) =>
-  ({ lanes, servingLaneId, sliceId, state }: ConfigurationLaneSlice): SliceEvidence => ({
-    ...sliceLayout(sliceId),
-    currentLanes: lanes.flatMap(({ state: laneState, ...lane }) =>
-      laneState === 'REQUESTED' ? [] : [{ ...lane, state: laneState }],
-    ),
-    servingLaneId: Option.getOrNull(servingLaneId),
-    sliceId,
-    state,
-  });
+const sliceEvidence = (
+  sliceLayout: ConfigurationScopeFacts['sliceLayout'],
+  { lanes, servingLaneId, sliceId, state }: ConfigurationLaneSlice,
+) => {
+  const layout = sliceLayout(sliceId);
+  return layout === undefined
+    ? Effect.fail(unavailable('Missing layout for a configuration slice'))
+    : Effect.succeed({
+        ...layout,
+        currentLanes: lanes.flatMap(({ state: laneState, ...lane }) =>
+          laneState === 'REQUESTED' ? [] : [{ ...lane, state: laneState }],
+        ),
+        servingLaneId: Option.getOrNull(servingLaneId),
+        sliceId,
+        state,
+      } satisfies SliceEvidence);
+};
 
 const layerRules = (sections: ConfigurationCommandSections, target: ConfigurationTarget) =>
   sections.merchandising.layers.find((layer) => optionsLayerKey(layer) === optionsLayerKey(target))?.rules ?? [];
@@ -160,15 +169,17 @@ const scopeEvidence = (
         return Effect.fail(unavailable('Missing owner facts for a configuration scope'));
       }
       const { sliceLayout, ...owner } = facts.value;
-      return Effect.succeed({
-        ...owner,
-        merchandisingRules: [
-          ...layerRules(sections, { kind: 'TENANT' }),
-          ...layerRules(sections, { kind: STOREFRONT, storefrontAppId: first.storefrontAppId }),
-        ],
-        scope: { languageTag: first.languageTag, storefrontAppId: first.storefrontAppId },
-        slices: scopeSlices.map(sliceEvidence(sliceLayout)),
-      } satisfies ScopeEvidence);
+      return Effect.gen(function* materializeScopeEvidence() {
+        return {
+          ...owner,
+          merchandisingRules: [
+            ...layerRules(sections, { kind: 'TENANT' }),
+            ...layerRules(sections, { kind: STOREFRONT, storefrontAppId: first.storefrontAppId }),
+          ],
+          scope: { languageTag: first.languageTag, storefrontAppId: first.storefrontAppId },
+          slices: yield* Effect.forEach(scopeSlices, (slice) => sliceEvidence(sliceLayout, slice), { concurrency: 1 }),
+        } satisfies ScopeEvidence;
+      });
     },
     { concurrency: 1 },
   );
@@ -177,10 +188,14 @@ const scopeEvidence = (
  * Assess one candidate over the Tenant's share-locked lane inventory and the recorded retirements.
  * Shared by validation and by the re-assessment inside activation; it requests no lane itself.
  */
-const assessCandidate = Effect.fn('CommerceSearch.assessConfigurationCandidate')(function* assessCandidate(
+type AssessmentInputSource<R> = (
+  inventory: readonly ConfigurationLaneSlice[],
+) => Effect.Effect<ConfigurationAssessmentInputs, ConfigurationPersistenceUnavailable, R>;
+
+const assessCandidate = Effect.fn('CommerceSearch.assessConfigurationCandidate')(function* assessCandidate<R>(
   { records, routines, tenantId }: ConfigurationCommandContext,
   { revision, sections, target }: ConfigurationCandidate,
-  inputs: ConfigurationAssessmentInputs,
+  collect: AssessmentInputSource<R>,
 ) {
   if (revision.businessDefaultsVersion !== BUSINESS_DEFAULTS_VERSION) {
     return yield* invalid('Unsupported business defaults version');
@@ -189,6 +204,7 @@ const assessCandidate = Effect.fn('CommerceSearch.assessConfigurationCandidate')
   const inventory = configurationLaneSlices(
     yield* readConfigurationLaneInventory(routines).pipe(Effect.mapError(unavailable)),
   );
+  const inputs = yield* collect(inventory);
   const assessment = yield* assessConfigurationReadiness({
     capabilities: inputs.capabilities,
     lexiconBounds: inputs.lexiconBounds,
@@ -202,20 +218,26 @@ const assessCandidate = Effect.fn('CommerceSearch.assessConfigurationCandidate')
   });
   const { basis, laneRequests, outcome, problems, targetRetirementIds, warnings } = assessment;
   const verdict = yield* decodeVerdict({ outcome, problems, warnings }).pipe(Effect.mapError(unavailable));
-  return { basis, inventory, laneRequests, targetRetirementIds, verdict } satisfies CandidateAssessment;
+  return {
+    allocateLaneId: inputs.allocateLaneId,
+    assessment: { basis, inventory, laneRequests, targetRetirementIds, verdict } satisfies CandidateAssessment,
+  };
 });
 
-const recordAssessment = Effect.fn('CommerceSearch.assessValidationCandidate')(function* recordAssessment(
+const recordAssessment = Effect.fn('CommerceSearch.assessValidationCandidate')(function* recordAssessment<R>(
   context: ConfigurationCommandContext,
   candidate: ConfigurationCandidate,
-  inputs: ConfigurationAssessmentInputs,
+  collect: AssessmentInputSource<R>,
 ) {
   yield* verifyEligibility(context.records, candidate);
-  const { basis, laneRequests, verdict } = yield* assessCandidate(context, candidate, inputs);
+  const {
+    allocateLaneId,
+    assessment: { basis, laneRequests, verdict },
+  } = yield* assessCandidate(context, candidate, collect);
   yield* Effect.forEach(
     laneRequests,
     (request) =>
-      inputs.allocateLaneId.pipe(
+      allocateLaneId.pipe(
         Effect.flatMap((laneId) => requestConfigurationLane(context.routines, { ...request, laneId })),
         Effect.mapError(unavailable),
       ),
@@ -224,16 +246,16 @@ const recordAssessment = Effect.fn('CommerceSearch.assessValidationCandidate')(f
   return { ...verdict, basis };
 });
 
-const validateCandidate = Effect.fn('CommerceSearch.validateConfigurationRevision')(function* validateCandidate(
+const validateCandidate = Effect.fn('CommerceSearch.validateConfigurationRevision')(function* validateCandidate<R>(
   context: ConfigurationCommandContext,
   input: RecordValidationInput,
-  inputs: ConfigurationAssessmentInputs,
+  collect: AssessmentInputSource<R>,
 ) {
   const { records } = context;
   const recorded = yield* records.recordValidation(input, (revision, target) =>
     records
       .loadSections(revision.revisionId)
-      .pipe(Effect.flatMap((sections) => recordAssessment(context, { revision, sections, target }, inputs))),
+      .pipe(Effect.flatMap((sections) => recordAssessment(context, { revision, sections, target }, collect))),
   );
   const { observedGeneration, outcome, problems, revisionId, validationId, warnings } = recorded;
   return yield* decodeResult({ observedGeneration, outcome, problems, revisionId, validationId, warnings }).pipe(
@@ -250,7 +272,7 @@ export const validateRevision = (
   context: ConfigurationCommandContext,
   input: RecordValidationInput,
   inputs: ConfigurationAssessmentInputs,
-) => validateCandidate(context, input, inputs);
+) => validateCandidate(context, input, () => Effect.succeed(inputs));
 
 type AssessmentFailure = Effect.Error<ReturnType<typeof assessCandidate>>;
 
@@ -260,16 +282,67 @@ export interface ConfigurationCommands {
     input: ActivateConfigurationInput,
     inputs: ConfigurationAssessmentInputs,
   ) => ReturnType<typeof activateConfiguration<AssessmentFailure>>;
+  readonly activateWithLocalAssessment: (
+    input: ActivateConfigurationInput,
+  ) => Effect.Effect<
+    Effect.Success<ReturnType<typeof activateConfiguration<AssessmentFailure>>>,
+    Effect.Error<ReturnType<typeof activateConfiguration<AssessmentFailure>>>,
+    CommerceSearchCapabilities | SecureRandom.SecureRandom
+  >;
   readonly saveSectionDraft: (input: SaveSectionDraftInput) => ReturnType<typeof saveSectionDraft>;
   readonly validateRevision: (
     input: RecordValidationInput,
     inputs: ConfigurationAssessmentInputs,
   ) => ReturnType<typeof validateRevision>;
+  readonly validateWithLocalAssessment: (
+    input: RecordValidationInput,
+  ) => Effect.Effect<
+    Effect.Success<ReturnType<typeof validateRevision>>,
+    Effect.Error<ReturnType<typeof validateRevision>>,
+    CommerceSearchCapabilities | SecureRandom.SecureRandom
+  >;
 }
+
+export const configurationCommandsForContext = (context: ConfigurationCommandContext): ConfigurationCommands => {
+  const { records, routines, tenantId } = context;
+  const activate = (input: ActivateConfigurationInput, collect: AssessmentInputSource<never>) =>
+    activateConfiguration(
+      {
+        assess: (candidate) =>
+          assessCandidate(context, candidate, collect).pipe(Effect.map(({ assessment }) => assessment)),
+        records,
+        routines,
+      },
+      input,
+    );
+  return {
+    activateConfiguration: (input, inputs) => activate(input, () => Effect.succeed(inputs)),
+    activateWithLocalAssessment: Effect.fn('CommerceSearch.activateWithLocalAssessment')(
+      function* activateWithLocalAssessment(input) {
+        const registry = yield* CommerceSearchCapabilities;
+        const random = yield* SecureRandom.SecureRandom;
+        return yield* activate(input, (inventory) =>
+          collectConfigurationAssessmentInputs(tenantId, inventory, registry, random.uuidV4()),
+        );
+      },
+    ),
+    saveSectionDraft: (input) => saveSectionDraft(records, input),
+    validateRevision: (input, inputs) => validateRevision(context, input, inputs),
+    validateWithLocalAssessment: Effect.fn('CommerceSearch.validateWithLocalAssessment')(
+      function* validateWithLocalAssessment(input) {
+        const registry = yield* CommerceSearchCapabilities;
+        const random = yield* SecureRandom.SecureRandom;
+        return yield* validateCandidate(context, input, (inventory) =>
+          collectConfigurationAssessmentInputs(tenantId, inventory, registry, random.uuidV4()),
+        );
+      },
+    ),
+  };
+};
 
 /**
  * The Action service factory of the configuration commands: the repository is bound to the production
- * codecs over the Action's own Tenant-wide transaction; owner facts are supplied per command as values.
+ * codecs over the Action's own Tenant-wide transaction; assessment is deferred until a new invocation.
  */
 export const makeConfigurationCommands: ActionServiceFactory<ConfigurationCommands> = (transaction, scope) =>
   Effect.sync(() => {
@@ -282,13 +355,5 @@ export const makeConfigurationCommands: ActionServiceFactory<ConfigurationComman
       routines: transaction,
       tenantId: transaction.scope.tenantId,
     };
-    return {
-      activateConfiguration: (input, inputs) =>
-        activateConfiguration(
-          { assess: (candidate) => assessCandidate(context, candidate, inputs), records, routines: transaction },
-          input,
-        ),
-      saveSectionDraft: (input) => saveSectionDraft(records, input),
-      validateRevision: (input, inputs) => validateRevision(context, input, inputs),
-    };
+    return configurationCommandsForContext(context);
   });

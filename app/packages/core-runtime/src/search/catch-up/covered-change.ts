@@ -3,15 +3,16 @@ import { DateTime, Effect, Option } from 'effect';
 import { searchProjectionInvalidations, searchProjectionRebuilds } from '../../db/schema.ts';
 import type { CoreTransaction } from '../../db/types.ts';
 import type { OutboxWorkerHandlerContext } from '../../outbox/definition.ts';
+import { freezePersistenceCoverageEvidence, projectionUnitOf } from '../persistence.ts';
 import type { CoreSearchCatchUpPersistence } from '../persistence.ts';
-import { findCoreSearchProjectionRegistration, validateCoreSearchProjectionDocument } from '../projection.ts';
-import { coreSearchStableDigest, isCoreSearchPostgresText } from '../structured/contracts.ts';
+import { findCoreSearchProjectionRegistration } from '../projection.ts';
+import { coreSearchStableDigest } from '../structured/contracts.ts';
 import type { CoreSearchCoveredChange } from './contracts.ts';
 
 const validatePersistedVersion = Effect.fn('CoreSearchCatchUp.validatePersistedVersion')(
   function* validatePersistedVersion(
     { invalid }: CoreSearchCatchUpPersistence,
-    mutation: CoreSearchCoveredChange['mutation'],
+    mutation: CoreSearchCoveredChange['mutations'][number],
     technicalVersion: bigint,
     current: Effect.Success<ReturnType<CoreSearchCatchUpPersistence['currentRow']>>,
   ) {
@@ -32,13 +33,13 @@ const validatePersistedVersion = Effect.fn('CoreSearchCatchUp.validatePersistedV
 
 type CurrentRow = Effect.Success<ReturnType<CoreSearchCatchUpPersistence['currentRow']>>;
 interface UnchangedUpsert {
-  readonly document: Extract<CoreSearchCoveredChange['mutation'], { readonly kind: 'upsert' }>['document'];
+  readonly document: Extract<CoreSearchCoveredChange['mutations'][number], { readonly kind: 'upsert' }>['document'];
   readonly row: Option.Option.Value<CurrentRow>;
 }
 
 /** An upsert at the version of its current, live row: it writes nothing, so it needs no lexicon. */
 const unchangedUpsert = (
-  mutation: CoreSearchCoveredChange['mutation'],
+  mutation: CoreSearchCoveredChange['mutations'][number],
   technicalVersion: bigint,
   current: CurrentRow,
 ): Option.Option<UnchangedUpsert> =>
@@ -68,72 +69,86 @@ export const applyCoveredChangeTransaction = (persistence: CoreSearchCatchUpPers
     input: CoreSearchCoveredChange,
     context: OutboxWorkerHandlerContext,
   ) {
-    const { changeKey, expectedActiveRevision, expectedInvalidationRevision, mutation } = input;
-    const ref = mutation.kind === 'upsert' ? mutation.document.ref : mutation.ref;
-    const { projection } = mutation;
-    const { moduleId, resourceType, tenantId } = ref;
-    const unit = { moduleId, projection, resourceType, tenantId };
+    const { changeKey, expectedActiveRevision, expectedInvalidationRevision, mutations } = input;
+    const [mutation] = mutations;
+    const primary = mutation.kind === 'upsert' ? mutation.document.ref : mutation.ref;
+    const unit = projectionUnitOf({ ...primary, projection: mutation.projection });
+    const { moduleId, projection, resourceType, tenantId } = unit;
+    const fingerprint = coreSearchStableDigest(input);
     const { invalid, unavailable } = persistence;
     yield* persistence.installTenantScope(transaction, tenantId);
     yield* persistence.lockProjectionUnit(transaction, tenantId, moduleId, resourceType, projection);
-    const read = persistence.currentRebuild(transaction, unit);
-    const existing = yield* read;
-    // Avoid even attempting an insert on replay. A missing unit is initialized under the same lock.
-    const rebuild = Option.isSome(existing)
-      ? existing
-      : yield* persistence.ensureProjectionUnit(transaction, unit).pipe(Effect.andThen(read));
-    if (Option.isNone(rebuild)) {
-      return yield* unavailable();
-    }
-    const active = rebuild.value;
-    const fingerprint = coreSearchStableDigest(input);
-    const [prior] = yield* transaction
+    const [receipt] = yield* transaction
       .select({ fingerprint: searchProjectionInvalidations.coveredFingerprint })
       .from(searchProjectionInvalidations)
       .where(and(persistence.invalidationPredicate(unit), eq(searchProjectionInvalidations.changeKey, changeKey)))
       .pipe(Effect.mapError(unavailable));
-    if (prior !== undefined) {
-      return prior.fingerprint === fingerprint
-        ? yield* persistence.generationState(active)
-        : yield* invalid('Core Search covered change key was reused with a different payload');
+    if (receipt !== undefined && receipt.fingerprint !== fingerprint) {
+      return yield* invalid('Core Search covered change key was reused with a different payload');
     }
-    const version = mutation.kind === 'upsert' ? mutation.document.projectionVersion : mutation.projectionVersion;
+    const read = persistence.currentRebuild(transaction, unit);
+    const existing = yield* read;
+    const rebuild =
+      Option.isSome(existing) || receipt !== undefined
+        ? existing
+        : yield* persistence.ensureProjectionUnit(transaction, unit).pipe(Effect.andThen(read));
+    if (Option.isNone(rebuild)) {
+      return yield* unavailable();
+    }
+    const active = rebuild.value;
+    if (receipt !== undefined) {
+      return yield* persistence.generationState(active);
+    }
     if (
       active.activeRevision.toString() !== expectedActiveRevision ||
       active.invalidationRevision.toString() !== expectedInvalidationRevision ||
-      active.coveredInvalidationRevision.toString() !== expectedInvalidationRevision ||
-      (input.expectedProjectionVersion !== undefined && input.expectedProjectionVersion !== version)
+      active.coveredInvalidationRevision.toString() !== expectedInvalidationRevision
     ) {
       return yield* invalid('Core Search covered change differs from its active, invalidation, or observation fence');
     }
-    const validateMutation = Effect.gen(function* validateCoveredMutation() {
-      if (mutation.kind === 'upsert') {
-        return yield* Effect.asVoid(Effect.fromResult(validateCoreSearchProjectionDocument(mutation.document, ref)));
-      }
-      if (!isCoreSearchPostgresText(ref.resourceId)) {
-        return yield* invalid('Core Search delete resource ID holds text PostgreSQL cannot store');
-      }
-      return yield* Effect.void;
-    });
-    yield* validateMutation;
-    const technicalVersion = BigInt(version);
-    if (technicalVersion <= active.rebuildVersion) {
-      return yield* invalid('Core Search registered change has a stale technical projection version');
-    }
-    const location = persistence.projectionLocation(projection, active.activeGenerationKey);
-    const [pinned, current] = yield* Effect.all(
-      [
-        persistence.structuredChangeOf(transaction, mutation, rebuild, location.generationKey),
-        persistence.currentRow(transaction, ref, location),
-      ],
-      { concurrency: 1 },
-    );
-    yield* validatePersistedVersion(persistence, mutation, technicalVersion, current);
     const updatedAt = DateTime.toDateUtc(yield* DateTime.now);
-    const unchanged = unchangedUpsert(mutation, technicalVersion, current);
-    const advanced = Option.isSome(unchanged)
-      ? yield* verifyUnchangedUpsert(persistence, unchanged.value, Option.isSome(pinned))
-      : yield* persistence.persistMutation(transaction, mutation, updatedAt, location, pinned);
+    const location = persistence.projectionLocation(projection, active.activeGenerationKey);
+    const progress = yield* Effect.reduce(
+      mutations,
+      () => ({ advanced: false, latestProjectionVersion: active.latestProjectionVersion }),
+      Effect.fn('CoreSearchCatchUp.applyCoveredMember')(function* applyCoveredMember(
+        prior: { readonly advanced: boolean; readonly latestProjectionVersion: bigint },
+        member: CoreSearchCoveredChange['mutations'][number],
+      ) {
+        const { resourceId } = member.kind === 'upsert' ? member.document.ref : member.ref;
+        const ref = { moduleId, resourceId, resourceType, tenantId };
+        const scoped =
+          member.kind === 'upsert'
+            ? { ...member, document: { ...member.document, ref }, projection }
+            : { ...member, projection, ref };
+        const technicalVersion = BigInt(
+          member.kind === 'upsert' ? member.document.projectionVersion : member.projectionVersion,
+        );
+        if (technicalVersion <= active.rebuildVersion) {
+          return yield* invalid('Core Search registered change has a stale technical projection version');
+        }
+        const [pinned, current] = yield* Effect.all(
+          [
+            persistence.structuredChangeOf(transaction, scoped, rebuild, location.generationKey),
+            persistence.currentRow(transaction, ref, location),
+          ],
+          { concurrency: 1 },
+        );
+        yield* validatePersistedVersion(persistence, member, technicalVersion, current);
+        const unchanged = unchangedUpsert(member, technicalVersion, current);
+        const advanced = Option.isSome(unchanged)
+          ? yield* verifyUnchangedUpsert(persistence, unchanged.value, Option.isSome(pinned))
+          : yield* persistence.persistMutation(transaction, scoped, updatedAt, location, pinned);
+        return {
+          advanced: prior.advanced || advanced,
+          latestProjectionVersion:
+            advanced && technicalVersion > prior.latestProjectionVersion
+              ? technicalVersion
+              : prior.latestProjectionVersion,
+        };
+      }),
+    );
+    const { advanced, latestProjectionVersion } = progress;
     const invalidationRevision = active.invalidationRevision + 1n;
     const activeRevision = active.activeRevision + (advanced ? 1n : 0n);
     yield* transaction
@@ -157,9 +172,9 @@ export const applyCoveredChangeTransaction = (persistence: CoreSearchCatchUpPers
     }
     const documentCount = yield* persistence.checkpointDocumentCount(transaction, unit, active);
     yield* registration.validateCoverage(
-      {
+      freezePersistenceCoverageEvidence({
         ...unit,
-        coverage: input.coverage,
+        coverage: structuredClone(input.coverage),
         documentCount,
         expectedActiveRevision: activeRevision.toString(),
         expectedDigest: active.fingerprint,
@@ -167,7 +182,7 @@ export const applyCoveredChangeTransaction = (persistence: CoreSearchCatchUpPers
         generationKey: active.activeGenerationKey,
         kind: 'checkpoint',
         rebuildVersion: active.rebuildVersion.toString(),
-      },
+      }),
       context,
     );
     const next = {
@@ -175,10 +190,7 @@ export const applyCoveredChangeTransaction = (persistence: CoreSearchCatchUpPers
       coverageVerified: true,
       coveredInvalidationRevision: invalidationRevision,
       invalidationRevision,
-      latestProjectionVersion:
-        advanced && technicalVersion > active.latestProjectionVersion
-          ? technicalVersion
-          : active.latestProjectionVersion,
+      latestProjectionVersion,
       updatedAt,
     };
     yield* transaction

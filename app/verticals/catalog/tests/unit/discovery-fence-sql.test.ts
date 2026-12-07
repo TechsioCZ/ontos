@@ -448,7 +448,7 @@ const codeTargets = (table: string, head: string, key: string) => `CROSS JOIN LA
       WHERE ${sameCode('head', key)}
     ) AS named ("product_id")`;
 
-it('resolves the other targets of a code revision through the code key', () => {
+it('serializes revision-only code writers before resolving all targets of a code key', () => {
   for (const [table, head, key, family] of CODE_HISTORIES) {
     expect(dependencyOf(table), table).toMatchObject({
       boundaryColumns: ['effective_at'],
@@ -461,14 +461,16 @@ it('resolves the other targets of a code revision through the code key', () => {
       [deleted, ['old_rows']],
       [updated, ['old_rows', 'new_rows']],
     ] as const) {
-      // The head is share-locked first, like any child lineage, so the history read is the one at commit.
+      // A separate statement reads history after acquiring conflicting locks on all touched heads.
       expect(branch, table).toContain(
         `PERFORM 1 FROM "catalog"."${head}" AS head\n  WHERE ${transitions
           .map(
             (transition) =>
               `EXISTS (SELECT 1 FROM ${transition} AS src WHERE src."tenant_id" = head."tenant_id" AND src."${key}" = head."${key}")`,
           )
-          .join('\n    OR ')}\n  ORDER BY head."tenant_id", head."${key}"\n  FOR SHARE OF head;`,
+          .join(
+            '\n    OR ',
+          )}\n  ORDER BY head."tenant_id", head."${key}"\n  FOR NO KEY UPDATE OF head;\n  INSERT INTO "catalog"."search_source_impacts"`,
       );
       for (const transition of transitions) {
         expect(branch, table).toContain(
@@ -556,16 +558,14 @@ it('keeps the head of a touched child row from moving to another Product before 
     expect(deleted, table).toContain(lockOf(['old_rows']));
     expect(updated, table).toContain(lockOf(['old_rows', 'new_rows']));
   }
-  // Every head-resolved family locks; no weaker lock mode that a non-key update could pass.
-  const locking = CATALOG_DISCOVERY_FENCE_DEPENDENCIES.filter((dependency) =>
-    functionOf(dependency.table).includes('FOR SHARE OF head'),
-  ).map((dependency) => dependency.parent.kind);
-  expect(locking).toEqual(
-    CATALOG_DISCOVERY_FENCE_DEPENDENCIES.filter(
-      (dependency) => dependency.parent.kind === 'PARENT_HEAD' || dependency.parent.kind === 'CODE_HISTORY',
-    ).map((dependency) => dependency.parent.kind),
-  );
-  expect(locking.length).toBeGreaterThan(0);
+  // Only ordinary parent lookups take share locks; only code history takes the conflicting mode.
+  for (const dependency of CATALOG_DISCOVERY_FENCE_DEPENDENCIES) {
+    const body = functionOf(dependency.table);
+    expect(body.includes('FOR SHARE OF head'), dependency.table).toBe(dependency.parent.kind === 'PARENT_HEAD');
+    expect(body.includes('FOR NO KEY UPDATE OF head'), dependency.table).toBe(
+      dependency.parent.kind === 'CODE_HISTORY',
+    );
+  }
   expect(statements.join('\n')).not.toContain('FOR KEY SHARE');
   // The moved head itself names the Product it left and the one it joined.
   const sets = branchesOf('attribute_value_sets').updated;

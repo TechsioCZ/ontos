@@ -60,19 +60,26 @@ export type RelationshipReadOperation = OperationRef<
 >;
 export type RelationshipCalls = Readonly<Record<string, DeclaredCall<RelationshipReadOperation>>>;
 
-export interface RelationshipRegistration {
+export type RelationshipRegistration = Readonly<{
   readonly callName: string;
   readonly consumers: readonly ('ontos-search' | 'commerce-search')[];
-  readonly declaration: DeclaredCall<RelationshipReadOperation>;
   readonly direction: 'forward' | 'reverse';
   readonly purposes: readonly string[];
   readonly relation: string;
   readonly sourceType: string;
   readonly targetType: string;
-}
+}> &
+  (
+    | Readonly<{ declaration: DeclaredCall<RelationshipReadOperation>; kind: 'routed' }>
+    | Readonly<{
+        kind: 'local';
+        ownerModuleId: OwnerRelationship['ownerModuleId'];
+        read: (request: RelationshipReadRequest) => Effect.Effect<RelationshipReadResponse>;
+      }>
+  );
 
 export interface RelationshipContext {
-  readonly call: CallCapability<RelationshipCalls>;
+  readonly call?: CallCapability<RelationshipCalls>;
   readonly consumer: 'ontos-search' | 'commerce-search';
   readonly consumerScope: string;
   readonly purpose: string;

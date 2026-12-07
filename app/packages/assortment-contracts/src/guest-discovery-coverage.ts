@@ -213,7 +213,7 @@ export const GuestCoverageBuildRequestSchema = Schema.Union([
     slice: GuestCoverageSliceSchema,
     step: status,
   }),
-]);
+]).annotate({ parseOptions: GUEST_COVERAGE_PARSE_OPTIONS });
 export type GuestCoverageBuildRequest = typeof GuestCoverageBuildRequestSchema.Type;
 
 /**

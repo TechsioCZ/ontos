@@ -1,8 +1,8 @@
 import type { GuestStorefrontDiscoveryContext } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, ne, sql } from 'drizzle-orm';
 import type { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
-import { DateTime, Effect, Option, Redacted } from 'effect';
+import { DateTime, Effect, Option, Redacted, Schema } from 'effect';
 import { configurationHeads, discoverySlices, sliceLanes } from '../database/schema.ts';
 import { logProductSearchFailure } from '../services/guest-admission.ts';
 import { QueryUnavailable } from './outcome.ts';
@@ -14,14 +14,29 @@ interface DirectoryEntry {
   readonly sliceState: string;
 }
 
-export type ServingLane = Omit<LaneRow, 'validFrom' | 'validUntil'> & {
+export type ServingLane = Omit<
+  LaneRow,
+  'coreActiveRevision' | 'coreInvalidationRevision' | 'releaseDeadline' | 'validFrom' | 'validUntil'
+> & {
+  readonly coreActiveRevision: string;
+  readonly coreInvalidationRevision: string;
+  readonly releaseDeadline: DateTime.Utc | null;
   readonly validFrom: DateTime.Utc;
   readonly validUntil: DateTime.Utc;
 };
 
+const serving = 'SERVING';
+const retired = 'RETIRED';
+export type BoundLaneState = typeof serving | 'VERIFIED';
+interface LaneSelection {
+  readonly expectedState: BoundLaneState;
+  readonly laneId: string;
+}
+
 export interface SliceDirectory {
   readonly lookup: (
     guest: GuestStorefrontDiscoveryContext,
+    selection?: LaneSelection,
   ) => Effect.Effect<Option.Option<DirectoryEntry>, EffectDrizzleQueryError>;
 }
 
@@ -39,7 +54,7 @@ export const queryUnavailable = (
 };
 
 export const makeSliceDirectory = (tx: Pick<ScopedTransactionExecutor, 'scope' | 'select'>): SliceDirectory => ({
-  lookup: (guest) => {
+  lookup: (guest, selection) => {
     if (tx.scope.tenantId !== guest.tenantId || tx.scope.legalEntityId !== guest.sellingLegalEntityId) {
       return Effect.succeed(Option.none());
     }
@@ -57,7 +72,9 @@ export const makeSliceDirectory = (tx: Pick<ScopedTransactionExecutor, 'scope' |
           and(
             eq(sliceLanes.tenantId, discoverySlices.tenantId),
             eq(sliceLanes.sliceId, discoverySlices.sliceId),
-            eq(sliceLanes.laneId, discoverySlices.servingLaneId),
+            selection === undefined ? undefined : eq(sliceLanes.laneId, selection.laneId),
+            selection?.expectedState === 'VERIFIED' ? undefined : eq(sliceLanes.laneId, discoverySlices.servingLaneId),
+            ne(discoverySlices.state, retired),
           ),
         )
         .leftJoin(configurationHeads, eq(configurationHeads.tenantId, discoverySlices.tenantId))
@@ -78,26 +95,85 @@ export const makeSliceDirectory = (tx: Pick<ScopedTransactionExecutor, 'scope' |
   },
 });
 
-export const readServingLane = Effect.fn('CommerceSearch.readServingLane')(function* readServingLane(
+const decodeInterval = Schema.decodeUnknownOption(
+  Schema.Struct({
+    releaseDeadline: Schema.OptionFromNullOr(Schema.DateTimeUtcFromDate),
+    validFrom: Schema.DateTimeUtcFromDate,
+    validUntil: Schema.DateTimeUtcFromDate,
+  }),
+);
+
+const readLane = Effect.fn('CommerceSearch.readLane')(function* readLane(
   guest: GuestStorefrontDiscoveryContext,
   directory: SliceDirectory,
   scope: OperationalScope,
   now: DateTime.Utc,
+  selection?: LaneSelection,
 ) {
   const entry = yield* directory
-    .lookup(guest)
+    .lookup(guest, selection)
     .pipe(Effect.catch((error) => queryUnavailable(scope, 'QueryProjectionUnavailable', error)));
   if (Option.isNone(entry)) {
     return yield* queryUnavailable(scope, 'SliceMissing');
   }
   const { configurationGeneration, lane, sliceState } = entry.value;
-  if (sliceState === 'RETIRED' || lane?.state !== 'SERVING' || lane.validFrom === null || lane.validUntil === null) {
-    return yield* queryUnavailable(scope, 'LaneNotServing');
+  const notServing = 'LaneNotServing';
+  if (
+    sliceState === retired ||
+    lane === null ||
+    lane.tenantId !== guest.tenantId ||
+    lane.state !== (selection?.expectedState ?? serving) ||
+    (selection !== undefined && lane.laneId !== selection.laneId)
+  ) {
+    return yield* queryUnavailable(scope, notServing);
   }
-  const validFrom = DateTime.makeUnsafe(lane.validFrom);
-  const validUntil = DateTime.makeUnsafe(lane.validUntil);
-  if (DateTime.Order(now, validFrom) < 0 || DateTime.Order(now, validUntil) >= 0) {
+  const { coreActiveRevision, coreInvalidationRevision } = lane;
+  if (
+    !Schema.is(Schema.BigInt)(coreActiveRevision) ||
+    coreActiveRevision < 0n ||
+    !Schema.is(Schema.BigInt)(coreInvalidationRevision) ||
+    coreInvalidationRevision < 0n
+  ) {
+    return yield* queryUnavailable(scope, notServing);
+  }
+  const interval = decodeInterval(lane);
+  if (Option.isNone(interval)) {
+    return yield* queryUnavailable(scope, notServing);
+  }
+  const { validFrom, validUntil } = interval.value;
+  const releaseDeadline = Option.getOrNull(interval.value.releaseDeadline);
+  if (
+    DateTime.Order(now, validFrom) < 0 ||
+    DateTime.Order(now, validUntil) >= 0 ||
+    (releaseDeadline !== null && DateTime.Order(now, releaseDeadline) >= 0)
+  ) {
     return yield* queryUnavailable(scope, 'LaneExpired');
   }
-  return { configurationGeneration, lane: { ...lane, validFrom, validUntil } satisfies ServingLane };
+  return {
+    configurationGeneration,
+    lane: {
+      ...lane,
+      coreActiveRevision: coreActiveRevision.toString(),
+      coreInvalidationRevision: coreInvalidationRevision.toString(),
+      releaseDeadline,
+      validFrom,
+      validUntil,
+    } satisfies ServingLane,
+  };
 });
+
+export const readServingLane = (
+  guest: GuestStorefrontDiscoveryContext,
+  directory: SliceDirectory,
+  scope: OperationalScope,
+  now: DateTime.Utc,
+) => readLane(guest, directory, scope, now);
+
+export const readBoundLane = (
+  guest: GuestStorefrontDiscoveryContext,
+  directory: SliceDirectory,
+  scope: OperationalScope,
+  now: DateTime.Utc,
+  laneId: string,
+  expectedState: BoundLaneState,
+) => readLane(guest, directory, scope, now, { expectedState, laneId });

@@ -86,16 +86,17 @@ export type GuestBuildRepositoryFor<Transaction> = (
 ) => Effect.Effect<Effect.Success<ReturnType<RepositoryFactory>>, StoreFailure>;
 
 /**
- * Neither the policy boundary nor the Customer Context basis names an end: the proof then holds until an owner
- * stamp moves, which every live verification checks. The store and the wire both carry this instant.
+ * Exclusive wire and storage cap when neither the policy snapshot nor Customer Context supplies an end.
+ * Live verification still checks the owner stamps.
  */
 const OPEN_END = DateTime.makeUnsafe('9999-12-31T23:59:59.999Z');
 
-const earliest = (ends: readonly (DateTime.Utc | undefined)[]): DateTime.Utc =>
-  ends
-    .flatMap((end) => (end === undefined ? [] : [end]))
-    .toSorted((left, right) => DateTime.toEpochMillis(left) - DateTime.toEpochMillis(right))
-    .at(0) ?? OPEN_END;
+const earliest = (policyEnd: DateTime.Utc | undefined, sliceEnd: DateTime.Utc | undefined): DateTime.Utc => {
+  if (policyEnd === undefined) {
+    return sliceEnd ?? OPEN_END;
+  }
+  return sliceEnd === undefined || DateTime.isLessThan(policyEnd, sliceEnd) ? policyEnd : sliceEnd;
+};
 
 const sameEnd = (left: DateTime.Utc | undefined, right: DateTime.Utc | undefined): boolean =>
   left === undefined || right === undefined ? left === right : DateTime.Equivalence(left, right);
@@ -192,6 +193,7 @@ const sliceBases = Effect.fn('GuestCoverageEvaluator.sliceBases')(function* slic
 type SliceBases = Effect.Success<ReturnType<typeof sliceBases>>;
 
 interface Environment {
+  readonly isCatalogBasis: (stamp: string) => boolean;
   readonly operationAt: DateTime.Utc;
   readonly owners: GuestBuildOwnerCalls;
   /** One local transaction whose coverage repository is the one of exactly that transaction. */
@@ -278,14 +280,29 @@ const classifyPart = Effect.fn('GuestCoverageEvaluator.classifyPart')(function* 
   return part;
 });
 
-/** The basis of a part without any observation is carried from the store; a root page has none to carry. */
-const partClassificationBasis = (part: ClassifiedPart, carried: Option.Option<string>) =>
-  Option.orElse(part.classificationBasis, () => carried).pipe(
-    Option.match({
-      onNone: () => Effect.fail(reject(CLASSIFICATION_UNAVAILABLE)),
-      onSome: (classificationBasis) => Effect.succeed(classificationBasis),
-    }),
-  );
+const readClassificationFence = Effect.fn('GuestCoverageEvaluator.readClassificationFence')(
+  function* readClassificationFence(env: Environment) {
+    const answer = yield* env.owners.observeFence();
+    return yield* Match.valueTags(answer, {
+      FENCE_OBSERVED: ({ classificationBasis }) => Effect.succeed(classificationBasis),
+      UNAVAILABLE: () => Effect.fail(reject(CLASSIFICATION_UNAVAILABLE)),
+    });
+  },
+);
+
+/** A stored stamp constrains continuity but cannot attest a part without observations. */
+const partClassificationBasis = Effect.fn('GuestCoverageEvaluator.partClassificationBasis')(
+  function* partClassificationBasis(env: Environment, part: ClassifiedPart, previousBasis?: string) {
+    if (Option.isSome(part.classificationBasis)) {
+      return part.classificationBasis.value;
+    }
+    const classificationBasis = yield* readClassificationFence(env);
+    if (previousBasis !== undefined && classificationBasis !== previousBasis) {
+      return yield* reject(BASIS_CHANGED);
+    }
+    return classificationBasis;
+  },
+);
 
 interface StagedPart {
   readonly buildId: GuestCoverageBuildBasis['buildId'];
@@ -316,6 +333,10 @@ const recheckOwnerStamps = Effect.fn('GuestCoverageEvaluator.recheckOwnerStamps'
     return yield* reject(BASIS_CHANGED);
   }
   if (input.part.observations.length === 0) {
+    const classificationBasis = yield* readClassificationFence(env);
+    if (classificationBasis !== input.classificationBasis) {
+      return yield* reject(BASIS_CHANGED);
+    }
     return yield* Effect.void;
   }
   const verdict = yield* env.owners.verify(input.part.observations);
@@ -378,7 +399,7 @@ const evaluateAndStage = Effect.fn('GuestCoverageEvaluator.evaluateAndStage')(fu
     ],
     { concurrency: 1 },
   );
-  const validUntil = earliest([batch.validUntil, bases.sliceEnd]);
+  const validUntil = earliest(batch.validUntil, bases.sliceEnd);
   if (!DateTime.isLessThan(env.operationAt, validUntil)) {
     return yield* reject(BASIS_CHANGED);
   }
@@ -462,14 +483,14 @@ const page = Effect.fn('GuestCoverageEvaluator.page')(function* page(env: Enviro
   const [bases, part] = yield* Effect.all([eligibleBases(env, slice), classifyPart(env, request.productRefs)], {
     concurrency: 1,
   });
-  const carried = request.pageOrdinal === 0 ? Option.none() : Option.fromUndefinedOr(latest?.classificationBasis);
+  const previousBasis = request.pageOrdinal === 0 ? undefined : latest?.classificationBasis;
   const included = yield* evaluateAndStage(
     env,
     bases,
     {
       buildId: request.buildId,
       catalogBasis: request.catalogBasis,
-      classificationBasis: yield* partClassificationBasis(part, carried),
+      classificationBasis: yield* partClassificationBasis(env, part, previousBasis),
       ordinal: request.pageOrdinal,
       part,
       slice,
@@ -504,12 +525,31 @@ const impactedSet = Effect.fn('GuestCoverageEvaluator.impactedSet')(function* im
 });
 
 /** IMPACTED names the complete changed set between the stored previous seal and the target basis. */
+const sameSlice = (build: CoverageBuildRow, slice: GuestCoverageSlice) =>
+  build.channel === slice.channel &&
+  build.languageTag === slice.languageTag &&
+  build.marketId === slice.marketId &&
+  build.storefrontAppId === slice.storefrontAppId;
+
+type StoredSeal = NonNullable<Effect.Success<ReturnType<typeof readGuestCoverageSeal>>>;
+
+const matchesSeal = (stored: StoredSeal, identity: Request<'STATUS'>['seal']) =>
+  stored.build.buildId === stored.seal.buildId &&
+  stored.seal.setId === identity.setId &&
+  stored.seal.digest === identity.digest;
+
 const patch = Effect.fn('GuestCoverageEvaluator.patch')(function* patch(env: Environment, request: Request<'PATCH'>) {
   const previous = yield* env.store(() => readGuestCoverageSeal(request.previous, []));
   if (previous === undefined) {
     return yield* reject(BUILD_UNKNOWN);
   }
   const previousCatalogBasis = previous.seal.catalogBasis;
+  if (!matchesSeal(previous, request.previous) || !env.isCatalogBasis(previousCatalogBasis)) {
+    return yield* reject(BUILD_INCONSISTENT);
+  }
+  if (!sameSlice(previous.build, request.slice)) {
+    return yield* reject(BUILD_UNKNOWN);
+  }
   const [bases, changed, part] = yield* Effect.all(
     [
       eligibleBases(env, request.slice),
@@ -525,7 +565,7 @@ const patch = Effect.fn('GuestCoverageEvaluator.patch')(function* patch(env: Env
     {
       buildId: request.patchId,
       catalogBasis: request.catalogBasis,
-      classificationBasis: yield* partClassificationBasis(part, Option.some(previous.seal.classificationBasis)),
+      classificationBasis: yield* partClassificationBasis(env, part, previous.seal.classificationBasis),
       ordinal: request.partOrdinal,
       part,
       slice: request.slice,
@@ -561,7 +601,7 @@ const sealUnderFence = Effect.fn('GuestCoverageEvaluator.sealUnderFence')(functi
   if (latest === undefined) {
     return yield* reject('COVER_INCOMPLETE');
   }
-  const validUntil = earliest([validity.validUntil, bases.sliceEnd]);
+  const validUntil = earliest(validity.validUntil, bases.sliceEnd);
   if (!DateTime.isLessThan(env.operationAt, validUntil)) {
     return yield* reject(BASIS_CHANGED);
   }
@@ -588,29 +628,17 @@ const seal = Effect.fn('GuestCoverageEvaluator.seal')(function* seal(env: Enviro
   return yield* respond({ outcome: SEALED, seal: published, step: request.step });
 });
 
-const sameSlice = (build: CoverageBuildRow, slice: GuestCoverageSlice) =>
-  build.channel === slice.channel &&
-  build.languageTag === slice.languageTag &&
-  build.marketId === slice.marketId &&
-  build.storefrontAppId === slice.storefrontAppId;
-
-const statusPolicyEpoch = (transaction: DecisionSetReadTransaction, bases: Option.Option<SliceBases>) =>
-  Option.match(bases, {
-    onNone: () => Effect.succeed(Option.none<string>()),
-    onSome: ({ context }) =>
-      readGuestPolicyValidity(transaction, context).pipe(Effect.map(({ policyEpoch }) => Option.some(policyEpoch))),
-  });
-
 const readStatus = Effect.fn('GuestCoverageEvaluator.readStatus')(function* readStatus(
-  transaction: DecisionSetReadTransaction,
+  env: Environment,
   request: Request<'STATUS'>,
-  bases: Option.Option<SliceBases>,
 ) {
-  const [stored, policy] = yield* Effect.all(
-    [readGuestCoverageSeal(request.seal, []), statusPolicyEpoch(transaction, bases)],
-    { concurrency: 1 },
-  );
-  return { policy, stored };
+  const stored = yield* readGuestCoverageSeal(request.seal, []);
+  return stored !== undefined &&
+    matchesSeal(stored, request.seal) &&
+    sameSlice(stored.build, request.slice) &&
+    env.isCatalogBasis(stored.seal.catalogBasis)
+    ? stored.seal
+    : undefined;
 });
 
 const statusBases = (env: Environment, slice: GuestCoverageSlice) =>
@@ -628,17 +656,32 @@ const status = Effect.fn('GuestCoverageEvaluator.status')(function* status(
   env: Environment,
   request: Request<'STATUS'>,
 ) {
-  const bases = yield* statusBases(env, request.slice);
-  const { policy, stored } = yield* env.store((transaction) => readStatus(transaction, request, bases));
-  if (stored === undefined || !sameSlice(stored.build, request.slice)) {
+  const initial = yield* env.store(() => readStatus(env, request));
+  if (initial === undefined) {
     return UNVERIFIABLE;
   }
-  const record = stored.seal;
+  const bases = yield* statusBases(env, request.slice);
+  const checked = yield* env.store(
+    Effect.fnUntraced(function* checkStatus(transaction: DecisionSetReadTransaction) {
+      const record = yield* readStatus(env, request);
+      if (record === undefined || record.buildId !== initial.buildId) {
+        return Option.none();
+      }
+      const policy = Option.isSome(bases)
+        ? yield* readGuestPolicyValidity(transaction, bases.value.context)
+        : undefined;
+      return Option.some({ policy, record });
+    }),
+  );
+  if (Option.isNone(checked)) {
+    return UNVERIFIABLE;
+  }
+  const { policy, record } = checked.value;
   const current =
     Option.isSome(bases) &&
-    Option.isSome(policy) &&
+    policy !== undefined &&
     record.sliceBasisKey === bases.value.sliceBasisKey &&
-    record.policyEpoch === policy.value &&
+    record.policyEpoch === policy.policyEpoch &&
     isCoverageIntervalCurrent(
       { validFrom: DateTime.fromDateUnsafe(record.validFrom), validUntil: DateTime.fromDateUnsafe(record.validUntil) },
       env.operationAt,
@@ -676,6 +719,7 @@ export const resolveGuestBuildCoverageWith = Effect.fn('GuestCoverageEvaluator.r
   repositoryFor: GuestBuildRepositoryFor<Transaction>,
 ) {
   const env: Environment = {
+    isCatalogBasis: (stamp) => isGuestBuildCatalogBasis(scope, stamp),
     operationAt: yield* DateTime.now,
     owners,
     store: (work) =>
@@ -704,7 +748,7 @@ export const resolveGuestBuildCoverageWith = Effect.fn('GuestCoverageEvaluator.r
     return statusAnswer;
   }
   const { step } = input;
-  if (!isGuestBuildCatalogBasis(scope, input.catalogBasis)) {
+  if (!env.isCatalogBasis(input.catalogBasis)) {
     const refused: GuestCoverageBuildResponse = { outcome: 'REJECTED', reason: BUILD_INCONSISTENT, step };
     return refused;
   }

@@ -1,5 +1,6 @@
 import { OwnerVerifiableSetCompletenessEvidenceSchema } from '@app/shared-contracts';
-import { DateTime, Match, Schema } from 'effect';
+import { DateTime, Match, Schema, SchemaParser } from 'effect';
+import { constTrue, constUndefined } from 'effect/Function';
 
 import { ProductCategoryRefSchema } from '../resources/product-category.ts';
 import {
@@ -22,14 +23,63 @@ import {
   catalogSearchCanonicalUuid,
 } from './catalog-search-member.ts';
 
+/** Validate either original representation before the structural codec can project away keys. */
+export const strictClassificationCodec = <S extends Schema.Codec<unknown, unknown>>(schema: S) => {
+  const encoded = Schema.toEncoded(schema);
+  const wire = Schema.declareConstructor<S['Encoded']>()(
+    [],
+    () => {
+      const parse = SchemaParser.decodeUnknownEffect(encoded, CATALOG_SEARCH_PARSE_OPTIONS);
+      return (input) => parse(input);
+    },
+    { toCodecJson: constUndefined },
+  ).check(
+    // The declaration owns validation; publish the structure it delegates to, including nested fields.
+    Schema.makeFilter(constTrue, {
+      representation: { id: 'catalog/strict-classification-wire', payload: null, schemas: [encoded.ast] },
+      toJsonSchema: ({ schemas: [structure] }) => structure ?? { not: {} },
+    }),
+  );
+  const value = Schema.declareConstructor<S['Type']>()([], () => {
+    const parse = SchemaParser.decodeUnknownEffect(Schema.toType(schema), CATALOG_SEARCH_PARSE_OPTIONS);
+    return (input) => parse(input);
+  });
+  return wire.pipe(Schema.decodeTo(schema), Schema.decodeTo(value));
+};
+
 const categoryRef = Schema.Struct({
   ...ProductCategoryRefSchema.fields,
   resourceId: ProductCategoryRefSchema.fields.resourceId.check(catalogSearchCanonicalUuid),
   tenantId: ProductCategoryRefSchema.fields.tenantId.check(catalogSearchCanonicalUuid),
 });
 const revision = Schema.Int.check(Schema.isBetween({ maximum: 2_147_483_647, minimum: 0 }));
+export const DiscoveryClassificationRevisionSchema = Schema.Struct({ assignments: revision, hierarchy: revision });
+
+export const formatDiscoveryClassificationBasis = ({
+  assignments,
+  hierarchy,
+}: typeof DiscoveryClassificationRevisionSchema.Type): string => `assignments:${assignments};hierarchy:${hierarchy}`;
+
+const classificationBasisPattern =
+  /^assignments:(?<assignments>0|[1-9]\d{0,9});hierarchy:(?<hierarchy>0|[1-9]\d{0,9})$/u;
+export const DiscoveryClassificationBasisSchema = Schema.String.check(
+  Schema.makeFilter((value) => {
+    const match = classificationBasisPattern.exec(value);
+    if (match === null) {
+      return 'Expected a canonical Catalog classification revision pair';
+    }
+    const pair = { assignments: Number(match.groups?.['assignments']), hierarchy: Number(match.groups?.['hierarchy']) };
+    return (
+      (Schema.is(DiscoveryClassificationRevisionSchema)(pair) && formatDiscoveryClassificationBasis(pair) === value) ||
+      'Expected a canonical Catalog classification revision pair within the PostgreSQL integer range'
+    );
+  }),
+);
+
 const instant = Schema.DateTimeUtcFromString;
 const observeTag = 'OBSERVE';
+const observeFenceTag = 'OBSERVE_FENCE';
+const fenceObservedTag = 'FENCE_OBSERVED';
 const observedTag = 'OBSERVED';
 const currentTag = 'CURRENT';
 const verifyTag = 'VERIFY';
@@ -50,7 +100,7 @@ export const DiscoveryClassificationFactsSchema = Schema.Struct({
     }),
   ),
   directCategories: catalogSearchBounded(categoryRef),
-  revision: Schema.Struct({ assignments: revision, hierarchy: revision }),
+  revision: DiscoveryClassificationRevisionSchema,
 });
 
 const hasAcyclicAncestors = (ancestors: typeof DiscoveryClassificationFactsSchema.Type.ancestors): boolean => {
@@ -102,8 +152,7 @@ export const DiscoveryClassificationObservationSchema = Schema.Struct({
       (completeness.scope.predicateRef === predicateRef &&
         (completeness.scope.kind !== 'SAFELY_BROADER_SCOPE' ||
           completeness.scope.declaredScopeRef === `tenant-category-classification:${tenantId}`) &&
-        completeness.ownerRevision ===
-          `assignments:${facts.revision.assignments};hierarchy:${facts.revision.hierarchy}` &&
+        completeness.ownerRevision === formatDiscoveryClassificationBasis(facts.revision) &&
         DateTime.toEpochMillis(completeness.observedAt) === DateTime.toEpochMillis(observedAt) &&
         (directIds.size === 0 || facts.revision.assignments > 0) &&
         directIds.size === facts.directCategories.length &&
@@ -234,20 +283,24 @@ export const DiscoveryClassificationsRequestSchema = Schema.Union([
   Schema.TaggedStruct(verifyTag, { observations }),
   DiscoveryCoverRequestSchema,
   DiscoveryImpactedRequestSchema,
+  strictClassificationCodec(Schema.TaggedStruct(observeFenceTag, {})),
 ]).annotate({ parseOptions: CATALOG_SEARCH_PARSE_OPTIONS });
 export type DiscoveryClassificationsRequest = typeof DiscoveryClassificationsRequestSchema.Type;
 
-/** Every answer other than OBSERVED and IMPACTED is a verdict without a field. */
+/** Fence observations expose only the current owner revision pair. */
 export const DiscoveryClassificationsResponseSchema = Schema.Union([
-  Schema.TaggedStruct(observedTag, { observations: observedAnswers }),
-  Schema.TaggedStruct(currentTag, {}),
-  Schema.TaggedStruct(staleTag, {}),
-  Schema.TaggedStruct(coveredTag, {}),
-  Schema.TaggedStruct(notCoveredTag, {}),
-  Schema.TaggedStruct(impactedTag, { productRefs: impactedRefs }),
-  Schema.TaggedStruct(rebuildTag, {}),
-  CatalogSearchUnavailableSchema,
-]).annotate({ parseOptions: CATALOG_SEARCH_PARSE_OPTIONS });
+  strictClassificationCodec(Schema.TaggedStruct(observedTag, { observations: observedAnswers })),
+  strictClassificationCodec(Schema.TaggedStruct(currentTag, {})),
+  strictClassificationCodec(Schema.TaggedStruct(staleTag, {})),
+  strictClassificationCodec(Schema.TaggedStruct(coveredTag, {})),
+  strictClassificationCodec(Schema.TaggedStruct(notCoveredTag, {})),
+  strictClassificationCodec(Schema.TaggedStruct(impactedTag, { productRefs: impactedRefs })),
+  strictClassificationCodec(Schema.TaggedStruct(rebuildTag, {})),
+  strictClassificationCodec(CatalogSearchUnavailableSchema),
+  strictClassificationCodec(
+    Schema.TaggedStruct(fenceObservedTag, { classificationBasis: DiscoveryClassificationBasisSchema }),
+  ),
+]);
 export type DiscoveryClassificationsResponse = typeof DiscoveryClassificationsResponseSchema.Type;
 
 /** VERIFY rechecks current owner facts for the observations' shared effective instant.
@@ -285,10 +338,25 @@ export const discoveryClassificationsMatchRequest = (
         Match.orElse(() => false),
       ),
     ),
-    Match.tag(impactedTag, ({ basis }) =>
+    Match.tag(impactedTag, ({ basis, previousBasis }) =>
       Match.value(response).pipe(
-        Match.tag(impactedTag, ({ productRefs }) => productRefs.every((ref) => ref.tenantId === basis.tenantId)),
+        Match.tag(
+          impactedTag,
+          ({ productRefs }) =>
+            previousBasis.tenantId === basis.tenantId &&
+            previousBasis.locale === basis.locale &&
+            previousBasis.incarnation === basis.incarnation &&
+            BigInt(previousBasis.sourceEpoch) <= BigInt(basis.sourceEpoch) &&
+            BigInt(previousBasis.inventoryEpoch) <= BigInt(basis.inventoryEpoch) &&
+            productRefs.every((ref) => ref.tenantId === basis.tenantId),
+        ),
         Match.tag(rebuildTag, staleTag, unavailableTag, () => true),
+        Match.orElse(() => false),
+      ),
+    ),
+    Match.tag(observeFenceTag, () =>
+      Match.value(response).pipe(
+        Match.tag(fenceObservedTag, unavailableTag, () => true),
         Match.orElse(() => false),
       ),
     ),

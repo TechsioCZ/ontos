@@ -143,6 +143,10 @@ export const GuestBuildImpactAnswerSchema = Schema.Union([
 export type GuestBuildImpactAnswer = typeof GuestBuildImpactAnswerSchema.Type;
 
 export type GuestBuildObserveAnswer = Extract<DiscoveryClassificationsResponse, { _tag: 'OBSERVED' | 'UNAVAILABLE' }>;
+export type GuestBuildFenceAnswer = Extract<
+  DiscoveryClassificationsResponse,
+  { _tag: 'FENCE_OBSERVED' | 'UNAVAILABLE' }
+>;
 export type GuestBuildVerifyAnswer = Extract<
   DiscoveryClassificationsResponse,
   { _tag: 'CURRENT' | 'STALE' | 'UNAVAILABLE' }
@@ -168,6 +172,7 @@ export interface GuestBuildOwnerCalls {
     effectiveAt: DateTime.Utc,
     productRefs: ProductRefs,
   ) => Effect.Effect<GuestBuildObserveAnswer, GuestBuildOwnerUnavailable>;
+  readonly observeFence: () => Effect.Effect<GuestBuildFenceAnswer, GuestBuildOwnerUnavailable>;
   readonly sliceBasis: (slice: GuestCoverageSlice) => Effect.Effect<GuestBuildSliceAnswer, GuestBuildOwnerUnavailable>;
   readonly verify: (
     observations: readonly DiscoveryClassificationObservation[],
@@ -380,6 +385,14 @@ export const guestBuildOwnerCalls = (
     );
   });
 
+  const observeFence = Effect.fn('GuestBuildOwnerCalls.observeFence')(function* observeFence() {
+    const answer = yield* classifications({ _tag: 'OBSERVE_FENCE' });
+    return Match.value(answer).pipe(
+      Match.tag('FENCE_OBSERVED', (observed): GuestBuildFenceAnswer => observed),
+      Match.orElse((): GuestBuildFenceAnswer => UNAVAILABLE_ANSWER),
+    );
+  });
+
   const verify = Effect.fn('GuestBuildOwnerCalls.verify')(function* verify(
     observations: readonly DiscoveryClassificationObservation[],
   ) {
@@ -390,5 +403,5 @@ export const guestBuildOwnerCalls = (
     );
   });
 
-  return { coverPage, impacted, observe, sliceBasis, verify };
+  return { coverPage, impacted, observe, observeFence, sliceBasis, verify };
 };

@@ -69,6 +69,7 @@ import { replaceApplicabilityBindingActionApiLive } from './replace-applicabilit
 import { replaceClosedAssortmentBoundaryActionApiLive } from './replace-closed-assortment-boundary-action-server.ts';
 import { retireRuleActionApiLive } from './retire-rule-action-server.ts';
 import { sealGuestDiscoveryCoverageReadApiLive } from './seal-guest-discovery-coverage-read-server.ts';
+import { verifyGuestDiscoveryCoverageReadApiLive } from './verify-guest-discovery-coverage-read-server.ts';
 import { visibilityReadApiLive } from './visibility-read-server.ts';
 // </generated-governed-http-handler-imports>
 
@@ -259,6 +260,7 @@ export const makeAssortmentApiRuntime = (...args: AssortmentApiRuntimeArguments)
     replaceClosedAssortmentBoundaryActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     retireRuleActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     sealGuestDiscoveryCoverageReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    verifyGuestDiscoveryCoverageReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     visibilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     // </generated-governed-http-handler-layers>
   ).pipe(Layer.provide(Layer.mergeAll(actionPrincipalVerifierLive, gatewayAssertionRedemption)));

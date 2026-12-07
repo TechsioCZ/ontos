@@ -1,10 +1,19 @@
 import { CatalogSearchBasisSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
-import { scopedRoutineInvokerFromTransaction } from '@app/core-runtime';
+import { ScopedRoutineInvocationError, scopedRoutineInvokerFromTransaction } from '@app/core-runtime';
+import { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { Effect, Schema } from 'effect';
+import { DateTime, Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { COMMERCE_SEARCH_ROUTINE_SQL, runRoutines } from '../../src/projection/run/routines.sql.ts';
+import {
+  CLAIM_SLICE_RUN_REPLACEMENT_SQL,
+  COMMERCE_SEARCH_ROUTINE_SQL,
+  PROMOTE_LANE_REPLACEMENT_SQL,
+  RECOVER_SELLER_SQL,
+  SEAL_LANE_TRANSITION_SQL,
+  SELLER_CONFIGURATION_FENCE_SQL,
+  runRoutines,
+} from '../../src/projection/run/routines.sql.ts';
 import {
   claimRunnerLease,
   makeRunState,
@@ -26,19 +35,21 @@ const duration = 300_000;
 const binding = { 'a.123456789abc': '10000000-0000-4000-8000-000000000001' };
 const boundJson = (value: Readonly<Record<string, string>>) => expect.objectContaining({ oid: 3802, value });
 
-const recording = () => {
+const recording = (rows: readonly object[] = []) => {
   const dialect = new PgDialect();
   const statements: ReturnType<PgDialect['sqlToQuery']>[] = [];
   const scoped = (seller: string) =>
     scopedRoutineInvokerFromTransaction(
       (statement) => {
         statements.push(dialect.sqlToQuery(statement));
-        return Effect.succeed([]);
+        return Effect.succeed(rows);
       },
       { legalEntityId: seller, tenantId },
     );
   return { scoped, statements };
 };
+
+const recoveryStateFor = (rows: readonly object[]) => makeRunState(recording(rows).scoped(legalEntityId), { runnerId });
 
 const functionSql = (name: string) =>
   COMMERCE_SEARCH_ROUTINE_SQL.split(`CREATE FUNCTION commerce_search.${name}(`)[1]?.split('REVOKE ALL')[0];
@@ -61,6 +72,7 @@ describe('projection run state', () => {
         runId,
         runnerId,
       };
+      const deadlineIso = '2026-12-01T00:00:02.000Z';
       const seal = {
         ...conflictingScope,
         analyzerIdentity: 'analyzer',
@@ -78,11 +90,14 @@ describe('projection run state', () => {
           { onExcessProperty: 'error' },
         ),
         classificationBasis: 'classification-2',
+        coreActiveRevision: '0',
+        coreInvalidationRevision: '9223372036854775807',
         coverageDigest: 'digest',
         coverageSetId: sliceB,
-        expectedSealRevision: '0',
+        expectedSealRevision: '1',
         laneId,
         policyEpoch: 'policy-41',
+        releaseDeadline: DateTime.makeUnsafe(deadlineIso),
         runnerId,
         sliceBasisKey: 'basis',
         validFrom: '2026-12-01T00:00:00Z',
@@ -90,12 +105,18 @@ describe('projection run state', () => {
       };
       const lease = { ...conflictingScope, leaseDurationMs: duration, runnerId };
       const slice = { ...conflictingScope, sliceId: sliceA };
-      const lane = { ...conflictingScope, attributeRoleBindings: binding, laneId };
+      const lane = {
+        ...conflictingScope,
+        attributeRoleBindings: binding,
+        expectedConfigurationGeneration: 7,
+        expectedProfileFingerprint: 'profile',
+        laneId,
+      };
       const plan = {
         ...slice,
         languageTag: 'cs-CZ',
         marketId: 'Český-trh:Retail',
-        plannedFrom: { basis: 'eligible' },
+        plannedFrom: { basis: 'eligible', metricLayout: { metricBindings: {}, metrics: [] } },
         storefrontAppId: 'cz-shop',
       };
       const claim = { ...lane, ...lease, generationKey: sliceB, rebuildVersion: '17', runId };
@@ -121,6 +142,13 @@ describe('projection run state', () => {
         state.sealLane({ ...seal, expectedSealRevision: '0x1' }),
         state.sealLane({ ...seal, expectedSealRevision: '9223372036854775808' }),
       ]);
+      const rejectedCoreRevisions = yield* Effect.all(
+        ['-1', '01', '9223372036854775808'].flatMap((invalid) => [
+          state.sealLane({ ...seal, coreActiveRevision: invalid }),
+          state.sealLane({ ...seal, coreInvalidationRevision: invalid }),
+        ]),
+      );
+      expect(rejectedCoreRevisions).toEqual([[], [], [], [], [], []]);
       const names = [
         runRoutines.claimRunnerLease,
         runRoutines.nextSliceVersion,
@@ -155,8 +183,11 @@ describe('projection run state', () => {
           runnerId,
           seal.expectedSealRevision,
           boundJson(binding),
+          seal.coreActiveRevision,
+          seal.coreInvalidationRevision,
+          deadlineIso,
         ],
-        [tenantId, legalEntityId, laneId, boundJson(binding)],
+        [tenantId, legalEntityId, laneId, boundJson(binding), 7, 'profile'],
         [
           tenantId,
           legalEntityId,
@@ -170,6 +201,14 @@ describe('projection run state', () => {
         [tenantId, legalEntityId, sliceA, laneId, 'profile', boundJson(binding)],
         [tenantId, legalEntityId, laneId, runId, sliceB, '17', runnerId, duration],
         [tenantId, legalEntityId, runId, runnerId, 'ACTIVATED'],
+      ]);
+      yield* state.sealLane({ ...seal, expectedSealRevision: '0', releaseDeadline: null });
+      const originalSealParams = statements[3]?.params ?? [];
+      expect(statements.at(-1)?.params).toEqual([
+        ...originalSealParams.slice(0, 13),
+        '0',
+        ...originalSealParams.slice(14, 17),
+        null,
       ]);
       for (const { parameters } of Object.values(runRoutines)) {
         expect(parameters.map(({ source }) => source)).toEqual([
@@ -203,15 +242,103 @@ describe('projection run state', () => {
     }),
   );
 
+  it.effect('binds recovery to verified scope and the construction-time runner', () =>
+    Effect.gen(function* verifyRecoveryBindings() {
+      const recoveryEpoch = '9007199254740993';
+      const requestId = 'aaaaaaaa-0000-4000-8000-000000000001';
+      const { scoped, statements } = recording([{ recovery_epoch: recoveryEpoch }]);
+      const invoker = scoped(legalEntityId);
+      const state = makeRunState(invoker, { runnerId });
+      const request = { legalEntityId: otherSeller, requestId, runnerId: 'ignored', tenantId: sliceB };
+      expect(yield* state.recoverSeller(request)).toBe(recoveryEpoch);
+      yield* Effect.flip(makeRunState(invoker).recoverSeller(request));
+      yield* Effect.flip(state.recoverSeller({ requestId: requestId.toUpperCase() }));
+      yield* Effect.flip(state.recoverSeller({ requestId: runnerId }));
+      expect(statements.map(({ params }) => params)).toEqual([[tenantId, legalEntityId, runnerId, requestId]]);
+      expect(statements[0]?.sql).toContain('"commerce_search"."commerce_search_recover_seller"');
+    }),
+  );
+
+  it.effect('never acknowledges recovery without exactly one positive canonical bigint receipt', () =>
+    Effect.gen(function* verifyRecoveryReceipts() {
+      const request = { requestId: runId };
+      const row = { recovery_epoch: '9223372036854775807' };
+      expect(yield* recoveryStateFor([row]).recoverSeller(request)).toBe(row.recovery_epoch);
+      const invalid = [
+        [],
+        [row, row],
+        ...['0', '-1', '+1', '01', '9223372036854775808', 1, null].map((epoch) => [{ recovery_epoch: epoch }]),
+      ];
+      yield* Effect.all(invalid.map((rows) => Effect.flip(recoveryStateFor(rows).recoverSeller(request))));
+    }),
+  );
+
+  it.effect('propagates a failed scoped recovery invocation', () =>
+    Effect.gen(function* verifyFailedRecovery() {
+      const invoker = scopedRoutineInvokerFromTransaction(
+        () =>
+          Effect.fail(new EffectDrizzleQueryError({ cause: new Error('transaction failed'), params: [], query: '' })),
+        { legalEntityId, tenantId },
+      );
+      const failure = yield* Effect.flip(makeRunState(invoker, { runnerId }).recoverSeller({ requestId: runId }));
+      expect(Schema.is(ScopedRoutineInvocationError)(failure) && failure.code).toBe('scoped_routine_invocation_failed');
+    }),
+  );
+
+  it('checks the live recovery lease before replay and again after locking the seller parents and children', () => {
+    const recovery = sqlFor('recoverSeller');
+    expect(recovery).toMatch(
+      /FOR UPDATE OF runner;[\s\S]*runner\.lease_owner = \$3 AND runner\.lease_expires_at > clock_timestamp\(\)[\s\S]*RETURN QUERY\s+SELECT entry\.receipt->>'recoveryEpoch'[\s\S]*'RECOVER_FENCE_RECEIPT' AND entry\.receipt->>'requestId' = \$4::text;\s+IF FOUND THEN RETURN; END IF;[\s\S]*FOR UPDATE OF h;[\s\S]*ORDER BY s\.slice_id FOR UPDATE OF s;[\s\S]*FOR UPDATE OF l;[\s\S]*FOR UPDATE OF r;[\s\S]*WITH fenced AS \([\s\S]*runner\.lease_owner = \$3 AND runner\.lease_expires_at > clock_timestamp\(\)/u,
+    );
+    expect(recovery).toContain('requested = runner.requested || jsonb_build_array');
+    // A BUILDING parent with a restored pointer must lose the pointer but keep its state.
+    expect(recovery).toMatch(
+      /SET serving_lane_id = NULL, state = CASE WHEN s\.state = 'ACTIVE' THEN 'PLANNED' ELSE s\.state END\s+FROM fenced WHERE s\.tenant_id = \$1 AND s\.selling_legal_entity_id = \$2 AND s\.state <> 'RETIRED' AND s\.serving_lane_id IS NOT NULL\s*\)/u,
+    );
+    expect(recovery).toMatch(
+      /UPDATE commerce_search\.slice_lanes l SET state = 'RETIRED'\s+FROM fenced WHERE l\.tenant_id = \$1 AND EXISTS \(\s+SELECT 1 FROM commerce_search\.discovery_slices s\s+WHERE s\.tenant_id = \$1 AND s\.selling_legal_entity_id = \$2 AND s\.slice_id = l\.slice_id\s*\) AND \(\s+l\.state IN \('SERVING', 'VERIFIED'\) OR \(l\.state = 'REQUESTED' AND EXISTS \(\s+SELECT 1 FROM commerce_search\.slice_runs r\s+WHERE r\.tenant_id = l\.tenant_id AND r\.lane_id = l\.lane_id\s*\)\)\s*\)\s*\), abandoned AS/u,
+    );
+    expect(recovery).toMatch(
+      /UPDATE commerce_search\.slice_runs r SET status = 'ABANDONED'[\s\S]*?FROM fenced WHERE r\.tenant_id = \$1 AND EXISTS \([\s\S]*?s\.selling_legal_entity_id = \$2 AND s\.slice_id = l\.slice_id[\s\S]*?l\.lane_id = r\.lane_id[\s\S]*?r\.status = 'RUNNING'/u,
+    );
+    expect(recovery).not.toMatch(/planned_from|version_counter|slice_run_pages|core_active_revision/u);
+  });
+
+  it('renders only the new recovery routine with its exact ABI and runtime grant', () => {
+    const name = `commerce_search.${runRoutines.recoverSeller.name}`;
+    const signature = `${name}(uuid, uuid, text, uuid)`;
+    expect(RECOVER_SELLER_SQL).toBe(
+      [
+        `CREATE FUNCTION ${name}(${sqlFor('recoverSeller')?.split('--> statement-breakpoint')[0]?.trimEnd()}`,
+        `REVOKE ALL ON FUNCTION ${signature} FROM PUBLIC;`,
+        `GRANT EXECUTE ON FUNCTION ${signature} TO ontos_runtime;`,
+      ].join('\n--> statement-breakpoint\n'),
+    );
+    expect(RECOVER_SELLER_SQL).toContain(`${signature}\nRETURNS TABLE (recovery_epoch text)`);
+  });
+
   it('starts the slice-run lease duration after waiting for the parent or conflicting run', () => {
     const claim = sqlFor('claimSliceRun');
-    // Even if the parent wait exceeds the duration, the insert samples the clock after the wait.
+    // A missing runner or parent short-circuits; a vanished RUNNING row falls through to the insert.
     expect(claim).toMatch(
-      /FOR UPDATE OF s;[\s\S]*RETURN QUERY\s+INSERT INTO commerce_search\.slice_runs[\s\S]*clock_timestamp\(\) \+ \$8 \* interval '1 millisecond'\s+FROM commerce_search\.slice_lanes/u,
+      /WHERE runner\.tenant_id = \$1 AND runner\.selling_legal_entity_id = \$2\s+FOR UPDATE OF runner;\s+IF NOT FOUND THEN RETURN; END IF;\s+PERFORM 1 FROM commerce_search\.discovery_slices/u,
+    );
+    expect(claim).toContain('lease_expires_at, recovery_epoch)');
+    expect(claim).toMatch(
+      /FOR UPDATE OF s;\s+IF NOT FOUND THEN RETURN; END IF;\s+PERFORM 1 FROM commerce_search\.slice_runs r\s+WHERE r\.tenant_id = \$1 AND EXISTS \([\s\S]*?s\.tenant_id = \$1 AND s\.selling_legal_entity_id = \$2[\s\S]*?AND l\.lane_id = r\.lane_id\s+\) AND r\.lane_id = \$3 AND r\.status = 'RUNNING'\s+FOR UPDATE OF r;\s+RETURN QUERY\s+INSERT INTO commerce_search\.slice_runs[^;]*?clock_timestamp\(\) \+ \$8 \* interval '1 millisecond', runner\.recovery_epoch\s+FROM commerce_search\.slice_lanes/u,
     );
     // PostgreSQL evaluates the conflict predicate and update after locking the conflicting row.
     expect(claim).toMatch(
-      /DO UPDATE\s+SET lease_owner = EXCLUDED\.lease_owner, lease_expires_at = clock_timestamp\(\) \+ \$8 \* interval '1 millisecond'\s+WHERE r\.lease_owner = EXCLUDED\.lease_owner OR r\.lease_expires_at <= clock_timestamp\(\)\s+RETURNING r\.run_id/u,
+      /DO UPDATE\s+SET lease_owner = EXCLUDED\.lease_owner, lease_expires_at = clock_timestamp\(\) \+ \$8 \* interval '1 millisecond'\s+WHERE r\.recovery_epoch = EXCLUDED\.recovery_epoch\s+AND \(r\.lease_owner = EXCLUDED\.lease_owner OR r\.lease_expires_at <= clock_timestamp\(\)\)\s+RETURNING r\.run_id/u,
+    );
+  });
+
+  it('renders only the slice-run claim replacement without rewriting its ACL', () => {
+    const { name } = runRoutines.claimSliceRun;
+    const definition = sqlFor('claimSliceRun')?.split('--> statement-breakpoint')[0]?.trimEnd();
+    expect(CLAIM_SLICE_RUN_REPLACEMENT_SQL).toBe(`CREATE OR REPLACE FUNCTION commerce_search.${name}(${definition}`);
+    expect(CLAIM_SLICE_RUN_REPLACEMENT_SQL).toContain(
+      `${name}(uuid, uuid, uuid, uuid, uuid, bigint, text, integer)\nRETURNS TABLE ("runId" uuid)`,
     );
   });
 
@@ -237,6 +364,67 @@ describe('projection run state', () => {
     }
   });
 
+  it('locks the tenant configuration head after admission and before seller membership or publication', () => {
+    for (const operation of ['upsertSlicePlan', 'retireSlice'] as const) {
+      expect(sqlFor(operation)).toMatch(
+        /END IF;\s+INSERT INTO commerce_search\.configuration_heads \(tenant_id\) VALUES \(\$1\)\s+ON CONFLICT \(tenant_id\) DO NOTHING;\s+PERFORM 1 FROM commerce_search\.configuration_heads h WHERE h\.tenant_id = \$1 FOR UPDATE OF h;[\s\S]*RETURN QUERY/u,
+      );
+    }
+  });
+
+  it('guards scope and rejects SQL NULL before initializing the head, then fences seller promotion', () => {
+    const promotion = sqlFor('promoteLane');
+    expect(promotion).toMatch(
+      /USING ERRCODE = '42501';\s+END IF;\s+IF \$4 IS NULL THEN RETURN; END IF;\s+PERFORM 1 FROM commerce_search\.projection_runners runner\s+WHERE runner\.tenant_id = \$1 AND runner\.selling_legal_entity_id = \$2\s+FOR UPDATE OF runner;\s+IF NOT FOUND THEN RETURN; END IF;\s+INSERT INTO commerce_search\.configuration_heads/u,
+    );
+    expect(promotion).toMatch(
+      /FOR UPDATE OF runner;\s+IF NOT FOUND THEN RETURN; END IF;\s+INSERT INTO commerce_search\.configuration_heads \(tenant_id\) VALUES \(\$1\)\s+ON CONFLICT \(tenant_id\) DO NOTHING;\s+PERFORM 1 FROM commerce_search\.configuration_heads h WHERE h\.tenant_id = \$1 FOR UPDATE OF h;\s+IF NOT FOUND THEN RETURN; END IF;\s+IF NOT EXISTS \(\s+SELECT 1 FROM commerce_search\.configuration_heads h WHERE h\.tenant_id = \$1 AND h\.active_generation = \$5\s+\) THEN RETURN; END IF;\s+PERFORM 1 FROM commerce_search\.discovery_slices s[^;]*FOR UPDATE OF s;\s+IF NOT FOUND THEN RETURN; END IF;\s+PERFORM 1 FROM commerce_search\.slice_runs r[^;]*FOR UPDATE OF r;\s+RETURN QUERY\s+WITH target AS MATERIALIZED/u,
+    );
+    expect(promotion).toContain('l.profile_fingerprint = $6');
+    expect(promotion).toContain(
+      'r.tenant_id = l.tenant_id AND r.lane_id = l.lane_id AND r.recovery_epoch = runner.recovery_epoch',
+    );
+    expect(promotion).toContain("AND r.status IN ('RUNNING', 'ACTIVATED')");
+    const { name } = runRoutines.promoteLane;
+    const definition = promotion?.split('--> statement-breakpoint')[0]?.trimEnd();
+    expect(PROMOTE_LANE_REPLACEMENT_SQL).toBe(`CREATE OR REPLACE FUNCTION commerce_search.${name}(${definition}`);
+  });
+
+  it('renders only the seller fence delta and drops the stale promotion signature', () => {
+    expect(SELLER_CONFIGURATION_FENCE_SQL).toContain(
+      'DROP FUNCTION commerce_search.commerce_search_promote_lane(uuid, uuid, uuid, jsonb);',
+    );
+    expect(SELLER_CONFIGURATION_FENCE_SQL).not.toContain('recovery_epoch');
+    const installed = [
+      ...SELLER_CONFIGURATION_FENCE_SQL.matchAll(/CREATE(?: OR REPLACE)? FUNCTION commerce_search\.(?<name>\w+)\(/gu),
+    ].map(([, name]) => name);
+    expect(installed).toEqual([
+      runRoutines.promoteLane.name,
+      runRoutines.retireSlice.name,
+      runRoutines.upsertSlicePlan.name,
+    ]);
+    expect(SELLER_CONFIGURATION_FENCE_SQL).toContain(
+      'GRANT EXECUTE ON FUNCTION commerce_search.commerce_search_promote_lane(uuid, uuid, uuid, jsonb, integer, text) TO ontos_runtime;',
+    );
+  });
+
+  it.effect('refuses enrollment when the bound metric is missing from the owner layout', () =>
+    Effect.gen(function* invalidMetricLayout() {
+      const { scoped, statements } = recording();
+      const result = yield* Effect.flip(
+        makeRunState(scoped(legalEntityId)).upsertSlicePlan({
+          languageTag: 'cs-CZ',
+          marketId: 'Český-trh:Retail',
+          plannedFrom: { basis: 'eligible', metricLayout: { metricBindings: { price: 'price' }, metrics: [] } },
+          sliceId: sliceA,
+          storefrontAppId: 'cz-shop',
+        }),
+      );
+      expect(Schema.isSchemaError(result)).toBe(true);
+      expect(statements).toEqual([]);
+    }),
+  );
+
   it('re-enrolls a retired slice without replacing its identity or advancing its version', () => {
     expect(sqlFor('upsertSlicePlan')).toMatch(
       /^uuid, uuid, uuid, text, text, text, jsonb\)[\s\S]*DO UPDATE SET state = CASE WHEN s\.state = 'RETIRED' THEN 'PLANNED' ELSE s\.state END,\s+retired_at = NULL, planned_from = EXCLUDED\.planned_from, updated_at = statement_timestamp\(\)\s+WHERE s\.tenant_id = \$1 AND s\.selling_legal_entity_id = \$2\s+RETURNING s\.slice_id/u,
@@ -254,14 +442,18 @@ describe('projection run state', () => {
       yield* state.upsertSlicePlan({
         languageTag: 'cs-CZ',
         marketId: 'Český-trh:Retail',
-        plannedFrom: { basis: 'eligible' },
+        plannedFrom: { basis: 'eligible', metricLayout: { metricBindings: {}, metrics: [] } },
         sliceId: sliceB,
         storefrontAppId: 'cz-shop',
       });
       yield* state.requestLane({ ...request, laneId: freshLane });
-      const rejected = yield* state.promoteLane({ attributeRoleBindings: binding, laneId });
+      yield* state.promoteLane({
+        attributeRoleBindings: binding,
+        expectedConfigurationGeneration: 7,
+        expectedProfileFingerprint: 'profile',
+        laneId,
+      });
       yield* state.requestLane({ ...request, attributeRoleBindings: {} });
-      expect(rejected).toEqual([]);
       expect(statements[0]?.params).toEqual([
         tenantId,
         legalEntityId,
@@ -278,7 +470,7 @@ describe('projection run state', () => {
         request.profileFingerprint,
         boundJson(binding),
       ]);
-      expect(statements[4]?.params).toEqual([tenantId, legalEntityId, laneId, boundJson(binding)]);
+      expect(statements[4]?.params).toEqual([tenantId, legalEntityId, laneId, boundJson(binding), 7, 'profile']);
       expect(statements[5]?.params.at(-1)).toEqual(boundJson({}));
     }),
   );
@@ -298,19 +490,23 @@ describe('projection run state', () => {
     );
   });
 
-  it('binds the attribute role map last and compares it as plain jsonb', () => {
+  it('compares the full attribute role map as plain jsonb', () => {
     expect(sqlFor('requestLane')).toMatch(
       /^uuid, uuid, uuid, uuid, text, jsonb\)\s+RETURNS TABLE \(applied boolean\)/u,
     );
-    expect(sqlFor('promoteLane')).toMatch(/^uuid, uuid, uuid, jsonb\)\s+RETURNS TABLE \(applied boolean\)/u);
+    expect(sqlFor('promoteLane')).toMatch(
+      /^uuid, uuid, uuid, jsonb, integer, text\)\s+RETURNS TABLE \(applied boolean\)/u,
+    );
     expect(COMMERCE_SEARCH_ROUTINE_SQL).not.toContain('attribute_role_bindings::text');
   });
 
   it('fences sealing with the live runner lease and expected revision without promoting', () => {
     const seal = sqlFor('sealLane');
     expect(seal).toMatch(
-      /^uuid, uuid, uuid, jsonb, uuid, text, text, text, text, timestamptz, timestamptz, text, text, bigint, jsonb\)\s+RETURNS TABLE \(applied boolean\)/u,
+      /^uuid, uuid, uuid, jsonb, uuid, text, text, text, text, timestamptz, timestamptz, text, text, bigint, jsonb, bigint, bigint, timestamptz\)\s+RETURNS TABLE \(applied boolean\)/u,
     );
+    expect(runRoutines.sealLane.parameters.at(-1)).toEqual({ nullable: true, source: 'input', type: 'timestamptz' });
+    expect(seal).toContain('valid_from = $10, valid_until = $11, analyzer_identity = $12');
     expect(seal).toContain('l.attribute_role_bindings = $15');
     expect(seal?.split('SET state')[1]?.split('WHERE ')[0]).not.toContain('attribute_role_bindings');
     expect(seal).toMatch(
@@ -319,11 +515,41 @@ describe('projection run state', () => {
     expect(seal).toContain("SET state = CASE WHEN l.state = 'SERVING' THEN l.state ELSE 'VERIFIED' END");
     expect(seal).toContain('policy_epoch = $8, classification_basis = $9');
     expect(seal).toContain("l.state IN ('REQUESTED', 'SERVING') AND $10 < $11");
-    expect(seal).toContain('seal_revision = l.seal_revision + 1');
-    expect(seal).toContain('l.seal_revision = $14');
+    expect(seal).toMatch(
+      /core_active_revision = \$16, core_invalidation_revision = \$17,\s+release_deadline = \$18, seal_revision = l\.seal_revision \+ 1\s+WHERE/u,
+    );
+    expect(seal).toContain('AND $16 IS NOT NULL AND $16 >= 0 AND $17 IS NOT NULL AND $17 >= 0');
+    // A stale predecessor must leave every row unchanged, including the deadline.
+    // Row locks (`FOR UPDATE OF`) are not writes.
+    expect(seal?.match(/\b(?:UPDATE(?!\s+OF\b)|INSERT\s+INTO|DELETE\s+FROM|MERGE\s+INTO|TRUNCATE)\b/giu)).toEqual([
+      'UPDATE',
+    ]);
+    expect(seal).toMatch(
+      /RETURN QUERY\s+UPDATE commerce_search\.slice_lanes l\b[^;]*AND \$14 >= 0 AND l\.seal_revision = \$14 AND EXISTS \([^;]*\)\s+RETURNING true;/u,
+    );
     expect(seal).toContain('runner.lease_owner = $13 AND runner.lease_expires_at > clock_timestamp()');
+    expect(seal).toContain(
+      'r.tenant_id = l.tenant_id AND r.lane_id = l.lane_id AND r.recovery_epoch = runner.recovery_epoch',
+    );
+    expect(seal).toContain("r.status = 'RUNNING' AND r.lease_owner = $13 AND r.lease_expires_at > clock_timestamp()");
+    expect(seal).toContain("OR (l.state = 'SERVING' AND r.status = 'ACTIVATED')");
     expect(seal).not.toContain('serving_lane_id');
     expect(seal).not.toContain("'ACTIVE'");
+  });
+
+  it('replaces the seal signature and restricts execution to the runtime role', () => {
+    const name = `commerce_search.${runRoutines.sealLane.name}`;
+    const oldTypes =
+      'uuid, uuid, uuid, jsonb, uuid, text, text, text, text, timestamptz, timestamptz, text, text, bigint, jsonb';
+    const signature = `${name}(${oldTypes}, bigint, bigint, timestamptz)`;
+    expect(SEAL_LANE_TRANSITION_SQL).toBe(
+      [
+        `DROP FUNCTION ${name}(${oldTypes});`,
+        `CREATE FUNCTION ${name}(${sqlFor('sealLane')?.split('--> statement-breakpoint')[0]?.trimEnd()}`,
+        `REVOKE ALL ON FUNCTION ${signature} FROM PUBLIC;`,
+        `GRANT EXECUTE ON FUNCTION ${signature} TO ontos_runtime;`,
+      ].join('\n--> statement-breakpoint\n'),
+    );
   });
 
   it('installs the pointer and activates a live parent only on verified-lane promotion', () => {
@@ -332,6 +558,7 @@ describe('projection run state', () => {
       /s\.state <> 'RETIRED' AND l\.lane_id = \$3 AND l\.state = 'VERIFIED' AND l\.attribute_role_bindings = \$4/u,
     );
     expect(promote).toContain('l.lane_id = t.serving_lane_id');
+    expect(promote).not.toMatch(/core_(?:active|invalidation)_revision|valid_from|valid_until|release_deadline/u);
     // An empty VERIFIED target cannot produce a success row: the function returns only
     // the scoped pointer update, which requires a row from the target's lane update.
     expect(promote).toMatch(

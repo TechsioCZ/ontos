@@ -15,6 +15,7 @@ import {
   TargetHintSchema,
   commerceSearchCatalogTargetKey,
 } from '../../shared/domain/target-hint.ts';
+import { StorefrontSuggestionsResponseSchema } from '../../shared/storefront-search-contracts.ts';
 
 const upperResource = <Ref extends { resourceId: string }>(ref: Ref) => ({
   ...ref,
@@ -209,8 +210,21 @@ describe('match reasons', () => {
     expect(Result.isFailure(decodeReason(attributeFilterOf({ ...redVariantRef, tenantId: upperTenantId })))).toBe(true);
   });
 
-  it('requires at least one reason and states each reason once', () => {
-    expect(Result.isFailure(decodeHit({ ...hit, matchReasons: [] }))).toBe(true);
+  it('keeps a hit without public reasons but rejects an unsupported hint', () => {
+    const unexplainedHit = { ...hit, matchReasons: [] };
+    expect(Result.isSuccess(decodeHit(unexplainedHit))).toBe(true);
+    expect(Result.isFailure(decodeHit({ ...unexplainedHit, targetHint: redVariant }))).toBe(true);
+
+    const response = { groups: [{ group: 'PRODUCTS', hits: [unexplainedHit] }], state: 'suggestions' };
+    const decodeResponse = Schema.decodeUnknownSync(StorefrontSuggestionsResponseSchema, strict);
+    expect(decodeResponse(response)).toEqual(response);
+  });
+
+  it('requires well-formed, unique public reasons with no excess fields', () => {
+    expect(Result.isFailure(decodeHit({ ...hit, matchReasons: [{ kind: 'text' }] }))).toBe(true);
+    expect(Result.isFailure(decodeHit({ ...hit, matchReasons: [{ ...titleMatch, variantRef: redVariantRef }] }))).toBe(
+      true,
+    );
     expect(Result.isFailure(decodeHit({ ...hit, matchReasons: [titleMatch, titleMatch] }))).toBe(true);
     expect(Result.isSuccess(decodeHit({ ...hit, matchReasons: [titleMatch, axisMatchOf(redVariantRef)] }))).toBe(true);
   });

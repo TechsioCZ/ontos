@@ -1,4 +1,5 @@
-import { Schema } from 'effect';
+import { Schema, SchemaParser } from 'effect';
+import { constTrue, constUndefined } from 'effect/Function';
 
 const uuid = Schema.String.check(Schema.isUUID());
 const noNul = Schema.makeFilter((value: string) => !value.includes('\u0000') || 'Expected text without NUL');
@@ -99,9 +100,32 @@ export const GuestMaterialFactsSchema = Schema.Struct({
 });
 export type GuestMaterialFacts = typeof GuestMaterialFactsSchema.Type;
 
-export const GuestDiscoverySliceBasisOutcomeSchema = Schema.Union([
+const guestDiscoverySliceBasisOutcome = Schema.Union([
   Schema.Struct({ basis: GuestMaterialBasisSchema, outcome: Schema.Literal('ELIGIBLE_PROJECTION_BASIS') }),
   Schema.Struct({ outcome: Schema.Literal('NOT_APPLICABLE') }),
   Schema.Struct({ outcome: Schema.Literal('UNAVAILABLE'), retryable: Schema.Literal(true) }),
 ]);
+const encodedOutcome = Schema.toEncoded(guestDiscoverySliceBasisOutcome);
+const decodeEncodedOutcome = SchemaParser.decodeUnknownEffect(encodedOutcome, GUEST_PROJECTION_BASIS_PARSE_OPTIONS);
+
+// Validate the raw wire value before a Struct can discard excess keys. Keep the union's
+// published structure and its normal encoding, including conversion of the interval instant.
+const strictOutcomeWire = Schema.declareConstructor<typeof encodedOutcome.Type>()(
+  [],
+  () => (input) => decodeEncodedOutcome(input),
+  { toCodecJson: constUndefined },
+).check(
+  Schema.makeFilter(constTrue, {
+    representation: {
+      id: 'customer-context/strict-guest-discovery-slice-basis',
+      payload: null,
+      schemas: [encodedOutcome.ast],
+    },
+    toJsonSchema: ({ schemas: [structure] }) => structure ?? { not: {} },
+  }),
+);
+
+export const GuestDiscoverySliceBasisOutcomeSchema = guestDiscoverySliceBasisOutcome.rebuild(
+  strictOutcomeWire.pipe(Schema.decodeTo(guestDiscoverySliceBasisOutcome)).ast,
+);
 export type GuestDiscoverySliceBasisOutcome = typeof GuestDiscoverySliceBasisOutcomeSchema.Type;

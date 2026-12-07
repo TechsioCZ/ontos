@@ -1,4 +1,8 @@
-import type { guestStorefrontDiscoveryContextOperation } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
+import type { VerifyGuestDiscoveryCoverageRequest } from '@app/assortment-contracts/verify-guest-discovery-coverage';
+import type {
+  GuestStorefrontDiscoveryContext,
+  guestStorefrontDiscoveryContextOperation,
+} from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import type { OperationalScope } from '@app/core-runtime';
 import { ReadHandlerUnavailable, ReadPermissionDenied, isVerifiedGatewayPrincipalContext } from '@app/core-runtime';
 import { CallForbiddenSchema, callAnswer } from '@app/core-runtime/sdk';
@@ -91,9 +95,23 @@ export const productSearchUnavailable = (scope: OperationalScope, stage: Failure
   return logProductSearchFailure(scope, stage).pipe(Effect.andThen(failure));
 };
 
+const matchesGuestScope = (
+  admitted: GuestStorefrontDiscoveryContext,
+  scope: OperationalScope,
+  languageTag: string,
+  requestedMarketId: NonNullable<VerifyGuestDiscoveryCoverageRequest['requestedMarketId']> | undefined,
+) =>
+  admitted.tenantId === scope.tenantId &&
+  admitted.sellingLegalEntityId === scope.legalEntityId &&
+  admitted.storefrontAppId === scope.trustedStorefrontId &&
+  admitted.channel === scope.trustedStorefrontChannel &&
+  admitted.languageTag === Intl.getCanonicalLocales(languageTag)[0] &&
+  (requestedMarketId === undefined || admitted.marketId === requestedMarketId);
+
 export const admitStorefrontGuest = Effect.fn('CommerceSearch.admitStorefrontGuest')(function* admitStorefrontGuest(
   languageTag: string,
   context: GuestAdmissionContext,
+  requestedMarketId?: NonNullable<VerifyGuestDiscoveryCoverageRequest['requestedMarketId']>,
 ) {
   const { scope } = context;
   if (
@@ -106,12 +124,16 @@ export const admitStorefrontGuest = Effect.fn('CommerceSearch.admitStorefrontGue
     return yield* denied();
   }
 
-  const answer = yield* context.call('guest', {
-    channel: 'B2C',
+  const payload = {
+    channel: 'B2C' as const,
     languageTag,
     storefrontAppId: scope.trustedStorefrontId,
     tenantId: scope.tenantId,
-  });
+  };
+  const answer = yield* context.call(
+    'guest',
+    requestedMarketId === undefined ? payload : { ...payload, marketId: requestedMarketId },
+  );
   const guest = Option.getOrUndefined(callAnswer(answer));
   if (Schema.is(CallForbiddenSchema)(answer) || guest?.outcome === 'DENIED') {
     return yield* denied();
@@ -124,13 +146,7 @@ export const admitStorefrontGuest = Effect.fn('CommerceSearch.admitStorefrontGue
   }
   const admitted = guest.context;
   const now = yield* DateTime.now;
-  if (
-    admitted.tenantId !== scope.tenantId ||
-    admitted.sellingLegalEntityId !== scope.legalEntityId ||
-    admitted.storefrontAppId !== scope.trustedStorefrontId ||
-    admitted.channel !== scope.trustedStorefrontChannel ||
-    admitted.languageTag !== Intl.getCanonicalLocales(languageTag)[0]
-  ) {
+  if (!matchesGuestScope(admitted, scope, languageTag, requestedMarketId)) {
     return yield* productSearchUnavailable(scope, 'GuestScopeMismatch');
   }
   if (

@@ -8,7 +8,7 @@ import {
   CoreSearchCoveredChangeSchema,
   CoreSearchStagingPatchSchema,
 } from '../../src/search/catch-up/contracts.ts';
-import type { CoreSearchCatchUpStoreService } from '../../src/search/catch-up/contracts.ts';
+import type { CoreSearchCatchUpStoreService, CoreSearchCoveredChange } from '../../src/search/catch-up/contracts.ts';
 import { makeCoreSearchCatchUpLive } from '../../src/search/catch-up/live.ts';
 import { makeCoreSearchProjectionStoreLive } from '../../src/search/persistence.ts';
 import {
@@ -17,7 +17,7 @@ import {
   CoreSearchProjectionUnavailable,
   makeInMemoryCoreSearchProjectionStore,
 } from '../../src/search/projection.ts';
-import type { CoreSearchGenerationState } from '../../src/search/projection.ts';
+import type { CoreSearchGenerationState, CoreSearchProjectionRegistration } from '../../src/search/projection.ts';
 import type { CoreSearchStructuredPage } from '../../src/search/structured/contracts.ts';
 import { makeInMemoryCoreSearchStructuredSearch } from '../../src/search/structured/in-memory.ts';
 import { makeCoreSearchStructuredStoreLive } from '../../src/search/structured/live.ts';
@@ -66,19 +66,47 @@ const compare =
     });
 type Both = ReturnType<typeof compare>;
 
+const expectInvalid = <A, E>(command: Effect.Effect<A, E>) =>
+  Effect.gen(function* assertInvalid() {
+    expect(yield* Effect.flip(command)).toBeInstanceOf(CoreSearchProjectionInvalid);
+  });
+
+const recordCheckpoint = (
+  counts: number[],
+  evidence: Parameters<CoreSearchProjectionRegistration['validateCoverage']>[0],
+) =>
+  Effect.sync(() => {
+    if (evidence.kind === 'checkpoint') {
+      counts.push(evidence.documentCount);
+    }
+  });
+
+const observeCheckpoints = (counts: number[], registrations: readonly CoreSearchProjectionRegistration[]) =>
+  registrations.map((registration): CoreSearchProjectionRegistration => ({
+    ...registration,
+    validateCoverage: (evidence, context) =>
+      registration.validateCoverage(evidence, context).pipe(Effect.tap(() => recordCheckpoint(counts, evidence))),
+  }));
+
 const proofFixture = Effect.fn('CatchUpProof.fixture')(function* proofFixture() {
   yield* installSearchTestAuthority();
   const live: CoreSearchCatchUpStoreService[] = [];
+  const liveCheckpoints: number[] = [];
+  const memoryCheckpoints: number[] = [];
   const memory: Store[] = [];
   const fixture = yield* structuredFixture({
     makeCoreSearchProjectionStoreLive: (registrations) =>
       Layer.effectContext(
         Layer.build(
-          Layer.merge(makeCoreSearchProjectionStoreLive(registrations), makeCoreSearchCatchUpLive(registrations)),
+          Layer.merge(
+            makeCoreSearchProjectionStoreLive(observeCheckpoints(liveCheckpoints, registrations)),
+            makeCoreSearchCatchUpLive(observeCheckpoints(liveCheckpoints, registrations)),
+          ),
         ).pipe(Effect.tap((services) => Effect.sync(() => live.push(Context.get(services, CoreSearchCatchUpStore))))),
       ),
     makeCoreSearchStructuredStoreLive,
-    makeInMemoryCoreSearchProjectionStore,
+    makeInMemoryCoreSearchProjectionStore: (registrations) =>
+      makeInMemoryCoreSearchProjectionStore(observeCheckpoints(memoryCheckpoints, registrations ?? [])),
     makeInMemoryCoreSearchStructuredSearch: (registrations) =>
       makeInMemoryCoreSearchCatchUp(registrations).pipe(
         Effect.tap((stores) => Effect.sync(() => memory.push(stores))),
@@ -89,7 +117,14 @@ const proofFixture = Effect.fn('CatchUpProof.fixture')(function* proofFixture() 
   });
   const liveStore: Store = { ...fixture.postgres, catchUpStore: yield* Effect.fromNullishOr(live.at(-1)) };
   const memoryStore = yield* Effect.fromNullishOr(memory.at(-1));
-  return { both: compare(liveStore, memoryStore), fixture, live: liveStore, memory: memoryStore };
+  return {
+    both: compare(liveStore, memoryStore),
+    fixture,
+    live: liveStore,
+    liveCheckpoints,
+    memory: memoryStore,
+    memoryCheckpoints,
+  };
 });
 type Proof = Effect.Success<ReturnType<typeof proofFixture>>;
 
@@ -132,14 +167,30 @@ const fenceOf = ({ activeRevision, invalidationRevision }: CoreSearchGenerationS
   invalidation: invalidationRevision,
 });
 
-const coveredChange = ({ unit }: StructuredFixture, changeKey: string, document: Document, fence: Fence) =>
-  Schema.decodeUnknownEffect(CoreSearchCoveredChangeSchema)({
-    changeKey,
-    coverage,
-    expectedActiveRevision: fence.active,
-    expectedInvalidationRevision: fence.invalidation,
-    mutation: { document, kind: 'upsert', projection: unit.projection },
-  });
+const upsert = ({ unit }: StructuredFixture, document: Document) =>
+  ({ document, kind: 'upsert', projection: unit.projection }) as const;
+const remove = ({ unit }: StructuredFixture, ref: Document['ref'], projectionVersion: string) =>
+  ({ kind: 'delete', projection: unit.projection, projectionVersion, ref }) as const;
+const coveredChange = (
+  changeKey: string,
+  mutations: readonly (ReturnType<typeof upsert> | ReturnType<typeof remove>)[],
+  fence: Fence,
+) => ({
+  changeKey,
+  coverage,
+  expectedActiveRevision: fence.active,
+  expectedInvalidationRevision: fence.invalidation,
+  mutations,
+});
+const decodeCoveredChange = Schema.decodeUnknownEffect(CoreSearchCoveredChangeSchema);
+const firstChange = (fixture: StructuredFixture) =>
+  decodeCoveredChange(
+    coveredChange(
+      firstKey,
+      [remove(fixture, bravo(fixture).ref, '6'), upsert(fixture, charlie(fixture, '5'))],
+      firstFence,
+    ),
+  );
 const stagingPatch = (
   { unit }: StructuredFixture,
   generationKey: string,
@@ -153,6 +204,8 @@ const stagingPatch = (
     generationKey,
     kind: 'patch',
   });
+const firstPatch = (fixture: StructuredFixture) =>
+  stagingPatch(fixture, generationTwo, { deletes: [bravo(fixture).ref], documents: [charlie(fixture, '5')] });
 const coveredActivation = (
   { unit }: StructuredFixture,
   activation: { readonly covered: string; readonly fence: Fence; readonly progress: Progress },
@@ -170,7 +223,7 @@ const coveredActivation = (
     kind: 'activate',
   });
 
-/** G1 serves Alpha and Bravo; G2 is staged with Alpha and Delta under the fence G1 left. */
+/** G1 serves Alpha and Bravo; G2 is staged with Alpha, Bravo and Delta under the fence G1 left. */
 const stageRebuild = Effect.fn('CatchUpProof.stageRebuild')(function* stageRebuild(
   fixture: StructuredFixture,
   both: Both,
@@ -181,12 +234,12 @@ const stageRebuild = Effect.fn('CatchUpProof.stageRebuild')(function* stageRebui
   yield* both((store) => initial(store).activate(staged));
   const rebuild = ({ projectionStore }: Store) => generationOps(fixture, projectionStore, generationTwo, firstFence);
   yield* both((store) => rebuild(store).begin(stagedRebuild));
-  yield* both((store) => rebuild(store).stage([alpha(fixture), delta(fixture)]));
+  yield* both((store) => rebuild(store).stage([alpha(fixture), bravo(fixture), delta(fixture)]));
 });
 
 /**
- * Charlie arrives through a covered change on G1 and is patched into G2. Returns the covered
- * activation of G2; G1 then serves Alpha, Bravo and Charlie, G2 would serve Alpha, Charlie, Delta.
+ * Charlie replaces Bravo through one covered change on G1 and one patch on G2. Returns the
+ * covered activation of G2; G1 serves Alpha and Charlie, G2 would serve Alpha, Charlie, Delta.
  */
 const stageCoveredCatchUp = Effect.fn('CatchUpProof.stageCoveredCatchUp')(function* stageCoveredCatchUp(
   fixture: StructuredFixture,
@@ -194,9 +247,9 @@ const stageCoveredCatchUp = Effect.fn('CatchUpProof.stageCoveredCatchUp')(functi
 ) {
   const { context } = fixture;
   yield* stageRebuild(fixture, both);
-  const change = yield* coveredChange(fixture, firstKey, charlie(fixture, '5'), firstFence);
+  const change = yield* firstChange(fixture);
   const changed = yield* both(({ catchUpStore }) => catchUpStore.applyCoveredChange(change, context));
-  const patch = yield* stagingPatch(fixture, generationTwo, { deletes: [], documents: [charlie(fixture, '5')] });
+  const patch = yield* firstPatch(fixture);
   const progress = yield* both(({ catchUpStore }) => catchUpStore.patchStaging(patch, context));
   return yield* coveredActivation(fixture, {
     covered: changed.invalidationRevision,
@@ -246,7 +299,7 @@ const proveOneCut = Effect.fn('CatchUpProof.oneCut')(function* proveOneCut({ bot
   const { context } = fixture;
   const activation = yield* stageCoveredCatchUp(fixture, both);
   const served = yield* both(pageOf(fixture));
-  expect(resourceIds(served)).toEqual([alphaId, bravoId, charlieId]);
+  expect(resourceIds(served)).toEqual([alphaId, charlieId]);
   const promotion = yield* pausedRead(fixture, live);
   const promoted = yield* live.catchUpStore.activateCovered(activation, context);
   yield* release(promotion.pause);
@@ -256,13 +309,15 @@ const proveOneCut = Effect.fn('CatchUpProof.oneCut')(function* proveOneCut({ bot
   expect(resourceIds(activated)).toEqual([alphaId, charlieId, deltaId]);
 
   const fence = fenceOf(yield* both(generationOf(fixture)));
-  const change = yield* coveredChange(fixture, secondKey, echo(fixture, '6'), fence);
+  const change = yield* decodeCoveredChange(
+    coveredChange(secondKey, [remove(fixture, delta(fixture).ref, '7'), upsert(fixture, echo(fixture, '7'))], fence),
+  );
   const changing = yield* pausedRead(fixture, live);
   const changed = yield* live.catchUpStore.applyCoveredChange(change, context);
   yield* release(changing.pause);
   expect(yield* Fiber.join(changing.reading)).toEqual(activated);
   expect(yield* memory.catchUpStore.applyCoveredChange(change, context)).toEqual(changed);
-  expect(resourceIds(yield* both(pageOf(fixture)))).toEqual([alphaId, charlieId, deltaId, echoId]);
+  expect(resourceIds(yield* both(pageOf(fixture)))).toEqual([alphaId, charlieId, echoId]);
 });
 
 /** The unpatched invalidation commits before the activation takes the unit lock. */
@@ -352,17 +407,22 @@ const proveQueuedInvalidation = Effect.fn('CatchUpProof.queuedInvalidation')(fun
   });
   expect(late.invalidationRevision).not.toBe(activation.coveredInvalidationRevision);
   expect(yield* Effect.flip(pageOf(fixture)(live))).toBeInstanceOf(CoreSearchProjectionUnavailable);
-  // No covered change can start from an open interval; the fence stays closed.
-  const refused = yield* coveredChange(fixture, secondKey, echo(fixture, '7'), fenceOf(closed));
+  // applyCoveredChange rejects the already-open invalidation interval.
+  const refused = yield* decodeCoveredChange(
+    coveredChange(secondKey, [upsert(fixture, echo(fixture, '7'))], fenceOf(closed)),
+  );
   expect(yield* Effect.flip(live.catchUpStore.applyCoveredChange(refused, context))).toBeInstanceOf(
     CoreSearchProjectionInvalid,
   );
   expect(yield* Effect.flip(pageOf(fixture)(live))).toBeInstanceOf(CoreSearchProjectionUnavailable);
-  // The owner applies the late change and covers it; only then G2 serves again.
+  // Ordinary applyChange commits the mutation without reopening the read fence.
   yield* live.projectionStore.applyChange(
     { changeKey: lateKey, mutation: { document: echo(fixture, '7'), kind: 'upsert', projection: unit.projection } },
     context,
   );
+  expect(yield* Effect.flip(pageOf(fixture)(live))).toBeInstanceOf(CoreSearchProjectionUnavailable);
+
+  // An independent owner checkpoint reopens G2, now including Echo.
   const applied = yield* generationOf(fixture)(live);
   yield* generationOps(fixture, live.projectionStore, generationTwo, fenceOf(applied)).checkpoint();
   expect(resourceIds(yield* pageOf(fixture)(live))).toEqual([alphaId, charlieId, deltaId, echoId]);
@@ -370,30 +430,288 @@ const proveQueuedInvalidation = Effect.fn('CatchUpProof.queuedInvalidation')(fun
 
 const LEDGER = `select change_key as "changeKey", revision::text as revision, covered_advanced as "coveredAdvanced",
     covered_fingerprint as "coveredFingerprint"
-  from core.search_projection_invalidations where tenant_id = $1 and change_key = $2 order by revision`;
-const RECEIPTS = `select staging_json -> 'patchReceipts' as receipts
-  from core.search_projection_rebuilds where tenant_id = $1`;
+  from core.search_projection_invalidations where tenant_id = $1 order by revision`;
+const REBUILDS = `select to_jsonb(rebuild) as state, staging_json -> 'patchReceipts' as receipts
+  from core.search_projection_rebuilds as rebuild where tenant_id = $1`;
+const DOCUMENTS = `select to_jsonb(entry) as state from core.search_index_entries as entry
+  where tenant_id = $1 order by generation_key, source_resource_id`;
 interface LedgerRow {
   readonly changeKey: string;
   readonly coveredAdvanced: boolean | null;
   readonly coveredFingerprint: string | null;
   readonly revision: string;
 }
-interface ReceiptRow {
+interface RebuildRow {
   readonly receipts: readonly { readonly changeKey: string; readonly fingerprint: string; readonly revision: string }[];
+  readonly state: unknown;
 }
 
-/** Durable catch-up state of the key: the generation state, its ledger rows and the stage receipts. */
+/** Snapshot both generations, their documents, the ledger and the complete read page. */
 const durableState = Effect.fn('CatchUpProof.durableState')(function* durableState(
   fixture: StructuredFixture,
   live: Store,
-  changeKey: string,
 ) {
   const { admin, unit } = fixture;
   const generation = yield* generationOf(fixture)(live);
-  const ledger = yield* admin.unsafe<LedgerRow>(LEDGER, [unit.tenantId, changeKey]);
-  const receipts = yield* admin.unsafe<ReceiptRow>(RECEIPTS, [unit.tenantId]);
-  return { generation, ledger, receipts };
+  const ledger = yield* admin.unsafe<LedgerRow>(LEDGER, [unit.tenantId]);
+  const rebuilds = yield* admin.unsafe<RebuildRow>(REBUILDS, [unit.tenantId]);
+  const documents = yield* admin.unsafe<{ readonly state: unknown }>(DOCUMENTS, [unit.tenantId]);
+  const page = yield* pageOf(fixture)(live);
+  return { documents, generation, ledger, page, rebuilds };
+});
+
+const proveMixedReplay = Effect.fn('CatchUpProof.mixedReplay')(function* proveMixedReplay({
+  both,
+  fixture,
+  live,
+  liveCheckpoints,
+  memoryCheckpoints,
+}: Proof) {
+  const { context } = fixture;
+  yield* stageRebuild(fixture, both);
+  const before = yield* durableState(fixture, live);
+  expect(yield* both(pageOf(fixture))).toEqual(before.page);
+  expect(resourceIds(before.page)).toEqual([alphaId, bravoId]);
+  expect(before.page.total).toBe(2);
+
+  const change = yield* firstChange(fixture);
+  const apply =
+    (input: CoreSearchCoveredChange) =>
+    ({ catchUpStore }: Store) =>
+      catchUpStore.applyCoveredChange(input, context);
+  const changed = yield* both(apply(change));
+  const committed = yield* durableState(fixture, live);
+  const revision = (BigInt(before.generation.invalidationRevision) + 1n).toString();
+  expect(changed).toMatchObject({
+    activeRevision: (BigInt(before.generation.activeRevision) + 1n).toString(),
+    coveredInvalidationRevision: revision,
+    invalidationRevision: revision,
+    latestProjectionVersion: '6',
+  });
+  expect(committed.ledger).toEqual([
+    ...before.ledger,
+    { changeKey: firstKey, coveredAdvanced: true, coveredFingerprint: expect.any(String), revision },
+  ]);
+  expect(yield* both(pageOf(fixture))).toEqual(committed.page);
+  expect(resourceIds(committed.page)).toEqual([alphaId, charlieId]);
+  expect(committed.page.total).toBe(2);
+  expect(yield* both(apply(change))).toEqual(changed);
+  expect(yield* durableState(fixture, live)).toEqual(committed);
+
+  const conflicts = [
+    change.mutations.toReversed(),
+    [change.mutations[0], upsert(fixture, echo(fixture, '5'))],
+    [change.mutations[0], upsert(fixture, charlie(fixture, '6'))],
+    [change.mutations[0]],
+  ];
+  yield* Effect.forEach(
+    conflicts,
+    (mutations) =>
+      Effect.gen(function* rejectReplayConflict() {
+        const conflict = yield* decodeCoveredChange({ ...change, mutations });
+        expect(yield* both((store) => Effect.flip(apply(conflict)(store)))).toBeInstanceOf(CoreSearchProjectionInvalid);
+        expect(yield* both(generationOf(fixture))).toEqual(committed.generation);
+        expect(yield* both(pageOf(fixture))).toEqual(committed.page);
+        expect(yield* durableState(fixture, live)).toEqual(committed);
+      }),
+    { discard: true },
+  );
+  expect(liveCheckpoints).toEqual([2]);
+  expect(memoryCheckpoints).toEqual([2]);
+
+  const patch = yield* firstPatch(fixture);
+  const progress = yield* both(({ catchUpStore }) => catchUpStore.patchStaging(patch, context));
+  expect(progress.documentCount).toBe(3);
+  const activation = yield* coveredActivation(fixture, { covered: revision, fence: firstFence, progress });
+  expect(yield* both(({ catchUpStore }) => catchUpStore.activateCovered(activation, context))).toMatchObject({
+    documentCount: 3,
+    generationKey: generationTwo,
+    status: 'active',
+  });
+  expect(resourceIds(yield* both(pageOf(fixture)))).toEqual([alphaId, charlieId, deltaId]);
+  expect((yield* durableState(fixture, live)).ledger).toEqual(committed.ledger);
+});
+
+const expectUnchanged = Effect.fn('CatchUpProof.expectUnchanged')(function* expectUnchanged(
+  { both, fixture, live, liveCheckpoints, memoryCheckpoints }: Proof,
+  baseline: Effect.Success<ReturnType<typeof durableState>>,
+  checkpoints: readonly number[],
+) {
+  expect(yield* durableState(fixture, live)).toEqual(baseline);
+  expect(yield* both(generationOf(fixture))).toEqual(baseline.generation);
+  expect(yield* both(pageOf(fixture))).toEqual(baseline.page);
+  expect(liveCheckpoints).toEqual(checkpoints);
+  expect(memoryCheckpoints).toEqual(checkpoints);
+});
+
+const proveUnchangedProgress = Effect.fn('CatchUpProof.unchangedProgress')(function* proveUnchangedProgress(
+  proof: Proof,
+) {
+  const { both, fixture, live, liveCheckpoints, memoryCheckpoints } = proof;
+  const { context, unit } = fixture;
+  yield* stageRebuild(fixture, both);
+  const change = yield* firstChange(fixture);
+  yield* both(({ catchUpStore }) => catchUpStore.applyCoveredChange(change, context));
+  const before = yield* durableState(fixture, live);
+  expect(liveCheckpoints).toEqual([2]);
+  expect(memoryCheckpoints).toEqual([2]);
+
+  // A fresh key covers the identical upsert and tombstone without advancing either resource.
+  const unchanged = yield* decodeCoveredChange({
+    ...change,
+    changeKey: secondKey,
+    expectedActiveRevision: before.generation.activeRevision,
+    expectedInvalidationRevision: before.generation.invalidationRevision,
+  });
+  const applied = yield* both(({ catchUpStore }) => catchUpStore.applyCoveredChange(unchanged, context));
+  const revision = (BigInt(before.generation.invalidationRevision) + 1n).toString();
+  expect(applied).toEqual({
+    ...before.generation,
+    coveredInvalidationRevision: revision,
+    invalidationRevision: revision,
+  });
+  expect(yield* both(generationOf(fixture))).toEqual(applied);
+  const committed = yield* durableState(fixture, live);
+  expect(committed.ledger).toEqual([
+    ...before.ledger,
+    { changeKey: secondKey, coveredAdvanced: false, coveredFingerprint: expect.any(String), revision },
+  ]);
+  expect(committed.documents).toEqual(before.documents);
+  expect(committed.page).toEqual({
+    ...before.page,
+    basis: { ...before.page.basis, invalidationRevision: revision },
+  });
+  expect(yield* both(pageOf(fixture))).toEqual(committed.page);
+  expect(yield* both(({ catchUpStore }) => catchUpStore.applyCoveredChange(unchanged, context))).toEqual(applied);
+  yield* expectUnchanged(proof, committed, [2, 2]);
+
+  // Even a covered key whose ledger flag is false cannot be reused by an ordinary writer.
+  const ordinaryMutation = upsert(fixture, echo(fixture, '7'));
+  yield* both(({ projectionStore }) =>
+    expectInvalid(projectionStore.invalidate({ ...unit, changeKey: secondKey }, context)),
+  );
+  yield* expectUnchanged(proof, committed, [2, 2]);
+  yield* both(({ projectionStore }) =>
+    expectInvalid(projectionStore.applyChange({ changeKey: secondKey, mutation: ordinaryMutation }, context)),
+  );
+  yield* expectUnchanged(proof, committed, [2, 2]);
+
+  // The first member advances; the last is a no-op with a lower version.
+  const partial = yield* decodeCoveredChange(
+    coveredChange(lateKey, [ordinaryMutation, upsert(fixture, charlie(fixture, '5'))], fenceOf(applied)),
+  );
+  const advanced = yield* both(({ catchUpStore }) => catchUpStore.applyCoveredChange(partial, context));
+  const advancedRevision = (BigInt(applied.invalidationRevision) + 1n).toString();
+  expect(advanced).toEqual({
+    ...applied,
+    activeRevision: (BigInt(applied.activeRevision) + 1n).toString(),
+    coveredInvalidationRevision: advancedRevision,
+    invalidationRevision: advancedRevision,
+    latestProjectionVersion: '7',
+  });
+  const later = yield* durableState(fixture, live);
+  expect(later.ledger).toEqual([
+    ...committed.ledger,
+    { changeKey: lateKey, coveredAdvanced: true, coveredFingerprint: expect.any(String), revision: advancedRevision },
+  ]);
+  const page = yield* both(pageOf(fixture));
+  expect(page).toEqual(later.page);
+  expect(advanced.activeGenerationKey).toBe(generationOne);
+  expect(resourceIds(page)).toEqual([alphaId, charlieId, echoId]);
+  expect(page.total).toBe(3);
+  const laterCheckpoints = [2, 2, 3];
+  expect(liveCheckpoints).toEqual(laterCheckpoints);
+  expect(memoryCheckpoints).toEqual(laterCheckpoints);
+
+  expect(yield* both(({ catchUpStore }) => catchUpStore.applyCoveredChange(change, context))).toEqual(advanced);
+  yield* expectUnchanged(proof, later, laterCheckpoints);
+  const conflictingFence = yield* decodeCoveredChange({ ...change, expectedActiveRevision: advanced.activeRevision });
+  yield* both(({ catchUpStore }) => expectInvalid(catchUpStore.applyCoveredChange(conflictingFence, context)));
+  yield* expectUnchanged(proof, later, laterCheckpoints);
+
+  const ordinaryKey = changeKeyOf('catch-up-proof:ordinary');
+  yield* both(({ projectionStore }) => projectionStore.invalidate({ ...unit, changeKey: ordinaryKey }, context));
+  const open = yield* both(generationOf(fixture));
+  yield* both(({ projectionStore }) =>
+    generationOps(fixture, projectionStore, generationOne, fenceOf(open)).checkpoint(),
+  );
+  const closed = yield* durableState(fixture, live);
+  expect(closed.generation.coveredInvalidationRevision).toBe(closed.generation.invalidationRevision);
+  expect(closed.ledger).toEqual([
+    ...later.ledger,
+    {
+      changeKey: ordinaryKey,
+      coveredAdvanced: null,
+      coveredFingerprint: null,
+      revision: closed.generation.invalidationRevision,
+    },
+  ]);
+  const closedCheckpoints = [...laterCheckpoints, 3];
+  yield* expectUnchanged(proof, closed, closedCheckpoints);
+  const collision = yield* decodeCoveredChange(
+    coveredChange(
+      ordinaryKey,
+      [upsert(fixture, { ...delta(fixture), projectionVersion: '8' })],
+      fenceOf(closed.generation),
+    ),
+  );
+  yield* both(({ catchUpStore }) => expectInvalid(catchUpStore.applyCoveredChange(collision, context)));
+  yield* expectUnchanged(proof, closed, closedCheckpoints);
+});
+
+const proveCoveredBounds = Effect.fn('CatchUpProof.coveredBounds')(function* proveCoveredBounds({
+  both,
+  fixture,
+  live,
+  liveCheckpoints,
+  memoryCheckpoints,
+}: Proof) {
+  const { context, product } = fixture;
+  yield* stageRebuild(fixture, both);
+  const before = yield* durableState(fixture, live);
+  const targetCount = 1000;
+  const targets = Array.from({ length: targetCount }, (_, index) =>
+    upsert(fixture, product(`bulk-${index}`, 'Bulk product', {}, '5')),
+  );
+  const change = yield* decodeCoveredChange(coveredChange(firstKey, targets, firstFence));
+  const mixed = yield* firstChange(fixture);
+  const [deletion] = mixed.mutations;
+  const bravoUpsert = yield* decodeCoveredChange(
+    coveredChange(firstKey, [upsert(fixture, { ...bravo(fixture), projectionVersion: '5' })], firstFence),
+  );
+  const invalidSets = [
+    [...change.mutations, deletion],
+    [bravoUpsert.mutations[0], deletion],
+  ] as const;
+  yield* Effect.forEach(
+    invalidSets,
+    (mutations) =>
+      Effect.gen(function* rejectAtAdmission() {
+        const malformed = { ...change, mutations };
+        yield* Effect.flip(decodeCoveredChange(malformed));
+        // Submit the same value independently to both stores, without decoding it first.
+        expect(
+          yield* both(({ catchUpStore }) => Effect.flip(catchUpStore.applyCoveredChange(malformed, context))),
+        ).toBeInstanceOf(CoreSearchProjectionInvalid);
+        expect(yield* both(generationOf(fixture))).toEqual(before.generation);
+        expect(yield* both(pageOf(fixture))).toEqual(before.page);
+        expect(yield* durableState(fixture, live)).toEqual(before);
+      }),
+    { discard: true },
+  );
+  expect(liveCheckpoints).toEqual([]);
+  expect(memoryCheckpoints).toEqual([]);
+
+  const changed = yield* both(({ catchUpStore }) => catchUpStore.applyCoveredChange(change, context));
+  expect(changed).toMatchObject({
+    activeRevision: '2',
+    coveredInvalidationRevision: '1',
+    invalidationRevision: '1',
+    latestProjectionVersion: '5',
+  });
+  expect((yield* both(pageOf(fixture))).total).toBe(targetCount + 2);
+  expect(liveCheckpoints).toEqual([targetCount + 2]);
+  expect(memoryCheckpoints).toEqual(liveCheckpoints);
 });
 
 const REBUILD_UPDATE = /^\s*update\s+"core"\."search_projection_rebuilds"\s/u;
@@ -416,21 +734,22 @@ const crashAt =
  * leaves the durable state as it was, the first retry commits, the second replays it unchanged.
  */
 const crashAndRetry = <A, E>(
-  { both, fixture, live }: Proof,
+  { both, fixture, live, memory }: Proof,
   lastWrite: (statement: string) => boolean,
   command: (store: Store) => Effect.Effect<A, E>,
 ) =>
   Effect.gen(function* crashAndRetryCommand() {
-    const before = yield* durableState(fixture, live, firstKey);
+    const before = yield* durableState(fixture, live);
     const crashes = yield* Ref.make(0);
     const crashed = yield* Effect.flip(command(live).pipe(injectStatementFaults(crashAt(lastWrite, crashes))));
     expect(crashed).toBeInstanceOf(CoreSearchProjectionUnavailable);
     expect(yield* Ref.get(crashes)).toBe(1);
-    expect(yield* durableState(fixture, live, firstKey)).toEqual(before);
+    expect(yield* durableState(fixture, live)).toEqual(before);
     const retried = yield* both(command);
-    const committed = yield* durableState(fixture, live, firstKey);
+    const committed = yield* durableState(fixture, live);
+    expect(committed.page).toEqual(yield* pageOf(fixture)(memory));
     expect(yield* both(command)).toEqual(retried);
-    expect(yield* durableState(fixture, live, firstKey)).toEqual(committed);
+    expect(yield* durableState(fixture, live)).toEqual(committed);
     return { committed, retried };
   });
 
@@ -438,16 +757,26 @@ const proveCrashRetry = Effect.fn('CatchUpProof.crashRetry')(function* proveCras
   const { both, fixture } = proof;
   const { context } = fixture;
   yield* stageRebuild(fixture, both);
-  const change = yield* coveredChange(fixture, firstKey, charlie(fixture, '5'), firstFence);
+  const change = yield* firstChange(fixture);
   const changed = yield* crashAndRetry(proof, finalRebuildUpdate, ({ catchUpStore }) =>
     catchUpStore.applyCoveredChange(change, context),
   );
-  expect(changed.committed.ledger).toHaveLength(1);
-  const patch = yield* stagingPatch(fixture, generationTwo, { deletes: [], documents: [charlie(fixture, '5')] });
+  expect(changed.committed.generation.activeGenerationKey).toBe(generationOne);
+  expect(resourceIds(changed.committed.page)).toEqual([alphaId, charlieId]);
+  expect(changed.committed.page.total).toBe(2);
+  expect(changed.committed.ledger).toEqual([
+    {
+      changeKey: firstKey,
+      coveredAdvanced: true,
+      coveredFingerprint: expect.any(String),
+      revision: changed.retried.invalidationRevision,
+    },
+  ]);
+  const patch = yield* firstPatch(fixture);
   const patched = yield* crashAndRetry(proof, stagingProgressUpdate, ({ catchUpStore }) =>
     catchUpStore.patchStaging(patch, context),
   );
-  expect(patched.committed.receipts[0]?.receipts).toHaveLength(1);
+  expect(patched.committed.rebuilds[0]?.receipts).toHaveLength(1);
   const activation = yield* coveredActivation(fixture, {
     covered: changed.retried.invalidationRevision,
     fence: firstFence,
@@ -574,6 +903,15 @@ const proveEmptyActivation = Effect.fn('CatchUpProof.emptyActivation')(function*
 it.layer(structuredTestLayer, { excludeTestServices: true })('catch-up PostgreSQL proof', (suite) => {
   suite.effect('a REPEATABLE READ page sees one cut across a covered activation and a covered change', () =>
     proofFixture().pipe(Effect.flatMap(proveOneCut)),
+  );
+  suite.effect('one mixed change covers, replays and promotes one ledger key for the whole interval', () =>
+    proofFixture().pipe(Effect.flatMap(proveMixedReplay)),
+  );
+  suite.effect('covered progress tracks any advance, replays at the current cut and rejects key collisions', () =>
+    proofFixture().pipe(Effect.flatMap(proveUnchangedProgress)),
+  );
+  suite.effect('admits one thousand distinct targets but rejects overflow and cross-kind duplicates', () =>
+    proofFixture().pipe(Effect.flatMap(proveCoveredBounds)),
   );
   suite.effect('an unpatched invalidation committed before the unit lock refuses the covered activation', () =>
     proofFixture().pipe(Effect.flatMap(proveRefusedPromotion)),

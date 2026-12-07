@@ -3,16 +3,10 @@ import { moduleOperation } from '@app/core-runtime/sdk';
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import {
-  GUEST_COVERAGE_PARSE_OPTIONS,
-  GuestCoverageBuildRequestSchema,
-  GuestCoverageBuildResponseSchema,
-} from '../guest-discovery-coverage.ts';
+import { GuestCoverageBuildRequestSchema, GuestCoverageBuildResponseSchema } from '../guest-discovery-coverage.ts';
 
 /** One build operation of Search's discovery projection worker; the wire rejects every field it does not name. */
-export const SealGuestDiscoveryCoverageRequestSchema = GuestCoverageBuildRequestSchema.annotate({
-  parseOptions: GUEST_COVERAGE_PARSE_OPTIONS,
-});
+export const SealGuestDiscoveryCoverageRequestSchema = GuestCoverageBuildRequestSchema;
 export type SealGuestDiscoveryCoverageRequest = typeof SealGuestDiscoveryCoverageRequestSchema.Type;
 export const SealGuestDiscoveryCoverageResponseSchema = GuestCoverageBuildResponseSchema;
 export type SealGuestDiscoveryCoverageResponse = typeof SealGuestDiscoveryCoverageResponseSchema.Type;

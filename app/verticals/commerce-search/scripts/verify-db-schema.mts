@@ -216,6 +216,17 @@ const verifyInventory = Effect.gen(function* verifyCommerceSearchInventory() {
             and attribute.attnum > 0 and not attribute.attisdropped
         ) as described
       )
+      and array['projection_runners:0', 'slice_runs:<none>'] = (
+        select array_agg(relation.relname::text || ':' || coalesce(pg_get_expr(defaults.adbin, defaults.adrelid), '<none>')
+          order by relation.relname)
+        from pg_attribute as attribute
+          join pg_class as relation on relation.oid = attribute.attrelid
+          join pg_namespace as namespace on namespace.oid = relation.relnamespace
+          left join pg_attrdef as defaults on defaults.adrelid = relation.oid and defaults.adnum = attribute.attnum
+        where namespace.nspname = ${COMMERCE_SEARCH_SCHEMA_NAME}
+          and relation.relname in ('projection_runners', 'slice_runs')
+          and attribute.attname = 'recovery_epoch' and not attribute.attisdropped
+      )
       and not has_schema_privilege('ontos_runtime', ${COMMERCE_SEARCH_SCHEMA_NAME}, 'CREATE')
       and not exists (select from pg_roles where rolname = 'ontos_runtime' and (rolsuper or rolbypassrls))
     ) as valid
@@ -454,14 +465,48 @@ const verifyProjectionIndexes = Effect.gen(function* verifyCommerceSearchProject
   );
 });
 
+const verifyLaneCoreBasis = Effect.gen(function* verifyCommerceSearchLaneCoreBasis() {
+  const sql = yield* PgClient.PgClient;
+  const [result] = yield* sql<Verdict>`
+    select exists (
+      select from pg_constraint
+      where conrelid = to_regclass(${qualified('slice_lanes')})
+        and conname = 'commerce_search_slice_lanes_serving_stamps_ck'
+        and contype = 'c' and convalidated
+        and lower(pg_get_constraintdef(oid)) like '%core_active_revision is null%core_invalidation_revision is null%'
+        and lower(pg_get_constraintdef(oid)) like '%core_active_revision is not null%core_active_revision >= 0%'
+        and lower(pg_get_constraintdef(oid)) like '%core_invalidation_revision is not null%core_invalidation_revision >= 0%'
+        and lower(pg_get_constraintdef(oid)) like '%release_deadline is null%'
+    ) and 3 = (
+      select count(*) from pg_attribute a
+      where a.attrelid = to_regclass(${qualified('slice_lanes')})
+        and not a.attnotnull and not a.atthasdef and not a.attisdropped
+        and (
+          (a.attname in ('core_active_revision', 'core_invalidation_revision') and a.atttypid = 'bigint'::regtype)
+          or (a.attname = 'release_deadline' and a.atttypid = 'timestamptz'::regtype)
+        )
+    ) as valid
+  `;
+  yield* requireValid(result, 'Commerce Search lane Core basis constraint or defaults mismatch');
+});
+
 const verifyProjectionRoutines = Effect.gen(function* verifyCommerceSearchProjectionRoutines() {
   const sql = yield* PgClient.PgClient;
+  const routines = [...Object.values(runRoutines), ...Object.values(configurationLaneRoutines)];
+  const [inventory] = yield* sql<Verdict>`
+    select count(*) = ${routines.length}
+      and count(*) filter (where p.proname = 'commerce_search_seal_lane') = 1 as valid
+    from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'commerce_search'
+  `;
+  yield* requireValid(inventory, 'Unexpected Commerce Search routine signature');
   yield* Effect.forEach(
-    [...Object.values(runRoutines), ...Object.values(configurationLaneRoutines)],
-    ({ name, parameters }) => {
+    routines,
+    ({ name, parameters, result: resultType }) => {
       const signature = `commerce_search.${name}(${parameters.map(({ type }) => type).join(', ')})`;
       return sql<Verdict>`
-      select p.prosecdef and p.proconfig = array['search_path=pg_catalog, pg_temp']
+      select pg_get_function_result(p.oid) = ${`TABLE(${resultType})`}
+        and p.pronargdefaults = 0 and p.prosecdef and p.proconfig = array['search_path=pg_catalog, pg_temp']
         and has_function_privilege('ontos_runtime', p.oid, 'EXECUTE')
         and not has_function_privilege('ontos_runtime', p.oid, 'EXECUTE WITH GRANT OPTION')
         and exists (
@@ -495,6 +540,7 @@ export const verifyCommerceSearchSchema = Effect.gen(function* verifyCommerceSea
   );
   yield* verifyLifecycleConstraints;
   yield* verifyProjectionIndexes;
+  yield* verifyLaneCoreBasis;
   return yield* verifyProjectionRoutines;
 });
 

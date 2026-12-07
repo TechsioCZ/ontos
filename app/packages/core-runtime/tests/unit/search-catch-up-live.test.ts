@@ -27,10 +27,10 @@ import type { CoreSearchPersistenceDatabase } from '../../src/search/persistence
 import { attestOutboxWorkerHandlerContext } from '../../src/outbox/definition.ts';
 import {
   applicationCompositionAuthority,
-  searchIndexEntries,
   searchProjectionInvalidations,
+  searchProjectionRebuilds,
 } from '../../src/db/schema.ts';
-import type { searchProjectionRebuilds } from '../../src/db/schema.ts';
+import type { searchIndexEntries } from '../../src/db/schema.ts';
 import {
   CORE_SEARCH_EMPTY_GENERATION_DIGEST,
   CoreSearchProjectionInvalid,
@@ -252,17 +252,19 @@ const catchUpCommands = {
     coverage: {},
     expectedActiveRevision: '3',
     expectedInvalidationRevision: '10',
-    mutation: {
-      kind: 'delete',
-      projection: unit.projection,
-      projectionVersion: '22',
-      ref: {
-        moduleId: unit.moduleId,
-        resourceId: 'product-a',
-        resourceType: unit.resourceType,
-        tenantId: unit.tenantId,
+    mutations: [
+      {
+        kind: 'delete',
+        projection: unit.projection,
+        projectionVersion: '22',
+        ref: {
+          moduleId: unit.moduleId,
+          resourceId: 'product-a',
+          resourceType: unit.resourceType,
+          tenantId: unit.tenantId,
+        },
       },
-    },
+    ],
   }),
   patch: Schema.decodeUnknownSync(CoreSearchStagingPatchSchema)({
     ...unit,
@@ -275,6 +277,11 @@ const catchUpCommands = {
     kind: 'patch',
   }),
 };
+
+/** The transaction service of every catch-up executor: one tag for the store and the tests. */
+class OwnedTransaction extends Context.Service<OwnedTransaction, { readonly ambient: true }>()(
+  '@app/core-runtime/tests/unit/search-catch-up-live.test/OwnedTransaction',
+) {}
 
 it.effect('rejects excess properties and foreign workers before opening any catch-up transaction', () =>
   Effect.gen(function* rejectBeforeTransaction() {
@@ -292,7 +299,10 @@ it.effect('rejects excess properties and foreign workers before opening any catc
           {
             ...unit.projection,
             sources: [{ moduleId: unit.moduleId, resourceType: unit.resourceType }],
-            validateCoverage: () => Effect.void,
+            validateCoverage: () =>
+              Effect.sync(() => {
+                attempts.push('owner');
+              }),
             workers: [catchUpWorker],
           },
         ],
@@ -304,6 +314,28 @@ it.effect('rejects excess properties and foreign workers before opening any catc
     const { activation, change, patch } = catchUpCommands;
     const dated = DateTime.toDateUtc(DateTime.makeUnsafe(1));
     const negativeZero = { n: -0 };
+    const ownerProof: unknown = Object.assign(Object.create(OwnedTransaction.prototype), { basis: 'owner-current' });
+    let getterReads = 0;
+    const accessor = <A extends object>(command: A): A =>
+      Object.defineProperty({ ...command }, 'coverage', {
+        enumerable: true,
+        get: () => {
+          getterReads += 1;
+          return {};
+        },
+      });
+    const sibling = <A extends object>(command: A, key: string): A =>
+      Object.defineProperty({ ...command }, key, {
+        enumerable: true,
+        get(this: A & { coverage?: { basis: string } }) {
+          getterReads += 1;
+          if (this.coverage !== undefined) {
+            this.coverage.basis = 'rebound';
+          }
+          return 'bad';
+        },
+      });
+    const proof = { basis: 'original' };
     yield* Effect.forEach(
       [
         store.activateCovered({ ...activation, ...excess }, context),
@@ -312,6 +344,18 @@ it.effect('rejects excess properties and foreign workers before opening any catc
         store.activateCovered(activation, foreign),
         store.applyCoveredChange(change, foreign),
         store.patchStaging(patch, foreign),
+        store.activateCovered({ ...activation, coverage: ownerProof }, context),
+        store.activateCovered(accessor(activation), context),
+        store.activateCovered(sibling({ ...activation, coverage: proof }, 'generationKey'), context),
+        store.applyCoveredChange(sibling({ ...change, coverage: proof }, 'changeKey'), context),
+        store.applyCoveredChange({ ...change, coverage: { nested: sibling({}, 'value') } }, context),
+        store.patchStaging({ ...patch, projection: sibling(patch.projection, 'sliceKey') }, context),
+        store.patchStaging(
+          { ...patch, projection: Object.assign(Object.create(OwnedTransaction.prototype), patch.projection) },
+          context,
+        ),
+        store.applyCoveredChange({ ...change, coverage: ownerProof }, context),
+        store.applyCoveredChange(accessor(change), context),
         store.activateCovered({ ...activation, coverage: dated }, context),
         store.activateCovered({ ...activation, coverage: negativeZero }, context),
         store.applyCoveredChange({ ...change, coverage: dated }, context),
@@ -330,6 +374,8 @@ it.effect('rejects excess properties and foreign workers before opening any catc
         ),
       { concurrency: 1, discard: true },
     );
+    expect(proof.basis).toBe('original');
+    expect(getterReads).toBe(0);
     expect(attempts).toEqual([]);
   }),
 );
@@ -341,7 +387,6 @@ const stagePatchFingerprint = coreSearchStableDigest({
 });
 const activation = { ...catchUpCommands.activation, expectedInvalidationRevision: '11' };
 const activationFingerprint = coreSearchStableDigest(activation);
-const changeFingerprint = coreSearchStableDigest(catchUpCommands.change);
 const physicalCount = { total: 2, version: 21n };
 const initial = retirementRewrite([]).row;
 const error = new CoreSearchProjectionUnavailable({
@@ -361,6 +406,7 @@ const ScenarioSchema = Schema.Literals([
   'ledger-absent',
   'ledger-at-fence',
   'owner-denial',
+  'owner-projection-mutation',
   'replay',
   'success',
   'tombstone',
@@ -384,18 +430,23 @@ type PointerUpdate = Partial<typeof searchProjectionRebuilds.$inferInsert>;
 interface ScenarioOptions {
   /** Run the command inside an ambient SQL transaction of the executor. */
   readonly ambient?: boolean;
+  readonly authority?: 'expired' | 'superseded';
   readonly change?: CoreSearchCoveredChange;
   /** Index rows of the active generation above the rebuild floor (activation). */
   readonly documents?: readonly IndexRow[];
+  readonly entryId?: string;
   /** The lexicon the deployment resolves; none when absent. */
   readonly lexicon?: MorphologyLexicon;
+  readonly ordinary?: 'applyChange' | 'invalidate';
   readonly patch?: CoreSearchStagingPatch;
   /** A structured registration with this profile, whose scope rows are pinned to it. */
   readonly profile?: CoreSearchStructuredProfile;
   /** The rebuild row every read returns, instead of the scenario row. */
-  readonly rebuild?: RebuildRow;
+  readonly rebuild?: RebuildRow | null;
+  readonly receiptFingerprint?: string | null;
   /** The index row every resource lookup returns, instead of the scenario row. */
   readonly resource?: IndexRow | null;
+  readonly resources?: ReadonlyMap<string, IndexRow>;
 }
 const base = { ...initial, coveredInvalidationRevision: 10n };
 const staged = {
@@ -436,15 +487,18 @@ const persistedResource = (operation: CatchUpOperation, scenario: ExecutorScenar
   return operation === 'patch' ? { searchIndexEntryId: '4' } : null;
 };
 
-/** The transaction service of every catch-up executor: one tag for the store and the tests. */
-class OwnedTransaction extends Context.Service<OwnedTransaction, { readonly ambient: true }>()(
-  '@app/core-runtime/tests/unit/search-catch-up-live.test/OwnedTransaction',
-) {}
-
 /** The store learns no entry id of an inserted row. */
 const returningNothing = (statement: Effect.Effect<readonly { readonly ok: boolean }[], CatchUpFailure>) => ({
   execute: () => statement.pipe(Effect.as([])),
 });
+
+const executable = <A>(statement: Effect.Effect<A, CatchUpFailure>) =>
+  Object.assign(statement, { execute: () => statement });
+
+const returningEntry = (
+  statement: Effect.Effect<readonly { readonly ok: boolean }[], CatchUpFailure>,
+  entryId: string,
+) => ({ execute: () => statement.pipe(Effect.as([{ entryId }])) });
 
 const catchUpExecutor = (
   operation: CatchUpOperation,
@@ -456,12 +510,19 @@ const catchUpExecutor = (
   const receiptParameters: string[] = [];
   const progressParameters: string[] = [];
   const committed: string[] = [];
+  const structuredWrites: { readonly params: readonly unknown[]; readonly sql: string }[] = [];
   const writes: string[] = [];
   const inserted: IndexInsert[] = [];
+  const lockKeys: unknown[] = [];
+  const resourceReads: string[] = [];
+  const ledgerWrites: (typeof searchProjectionInvalidations.$inferInsert)[] = [];
+  const scopeQueries: (readonly unknown[])[] = [];
   const updates: PointerUpdate[] = [];
+  const pointerPredicates: ReturnType<PgDialect['sqlToQuery']>[] = [];
   const replay = scenario === 'replay';
   const { row } = snapshots[operation];
-  const snapshot = options.rebuild ?? (replay ? snapshots[operation].replay : row);
+  const defaultSnapshot = replay ? snapshots[operation].replay : row;
+  const snapshot = options.rebuild === undefined ? defaultSnapshot : options.rebuild;
   const resource = options.resource === undefined ? persistedResource(operation, scenario) : options.resource;
   const scopes =
     options.profile === undefined
@@ -483,12 +544,46 @@ const catchUpExecutor = (
       ),
     );
   const read = <A>(name: string, value: A) => attempt(name).pipe(Effect.as(value));
+  const recordStructuredWrite = (
+    sql: string,
+    params: readonly unknown[],
+  ): Option.Option<Effect.Effect<unknown, CatchUpFailure>> => {
+    if (options.entryId === undefined || !sql.includes('search_structured_')) {
+      return Option.none();
+    }
+    if (sql.startsWith('insert') || sql.startsWith('delete') || sql.startsWith('update')) {
+      structuredWrites.push({ params, sql });
+    }
+    if (sql.includes('search_structured_typo_terms') && sql.startsWith('select')) {
+      return Option.some(read('typo-lookup', [{ term: 'priced', term_id: 8 }]));
+    }
+    if (sql.includes('search_structured_typo_terms') && sql.startsWith('insert')) {
+      return Option.some(write('typo-add').pipe(Effect.as([{ term: 'priced', term_id: 8 }])));
+    }
+    if (sql.includes('search_structured_typo_terms') && sql.startsWith('update')) {
+      return Option.some(write('typo-remove'));
+    }
+    if (sql.includes('search_structured_entries') && sql.startsWith('delete')) {
+      return Option.some(write('remove').pipe(Effect.as(options.resource === null ? [] : [{ typo_term_ids: [8] }])));
+    }
+    if (sql.startsWith('insert')) {
+      return Option.some(write('structured-insert'));
+    }
+    return Option.none();
+  };
   const execute = (statement: SQL) => {
     const { params, sql } = dialect.sqlToQuery(statement);
+    if (sql.includes('transaction_isolation')) {
+      return read('isolation', [{ isolation: 'read committed' }]);
+    }
+    if (sql.includes('pg_advisory_xact_lock_shared')) {
+      return read('authority-lock', []);
+    }
     if (sql.includes('set_config')) {
       return read('scope', [{ legal_entity_id: '', tenant_id: unit.tenantId }]);
     }
     if (sql.includes('pg_advisory_xact_lock')) {
+      lockKeys.push(params[0]);
       return read('lock', []);
     }
     if (scenario === 'caller-mutation') {
@@ -502,24 +597,42 @@ const catchUpExecutor = (
       progressParameters.push(...params.map(String));
       return write('progress', true);
     }
+    const structured = recordStructuredWrite(sql, params);
+    if (Option.isSome(structured)) {
+      return structured.value;
+    }
     if (sql.includes('search_structured_entries')) {
       return sql.startsWith('delete') ? write('remove') : read('entries', [{ entries: physicalCount.total }]);
     }
-    if (sql.includes('search_structured_scopes')) {
+    if (sql.startsWith('select') && sql.includes('search_structured_scopes')) {
+      scopeQueries.push(params);
       return read('profile', scopes);
     }
     return read('coverage', [{ changeKey: receipt.changeKey, revision: receipt.revision }]);
   };
   const selectRows = (
-    table: typeof searchProjectionInvalidations | typeof searchIndexEntries,
+    table: typeof applicationCompositionAuthority | typeof searchProjectionInvalidations | typeof searchIndexEntries,
     fields: MockSelectFields = {},
   ) => {
     if (table === searchProjectionInvalidations) {
       if (scenario === 'caller-mutation') {
         mutateCaller();
       }
+      if (options.receiptFingerprint !== undefined) {
+        return read('ledger', [
+          {
+            coveredAdvanced: false,
+            coveredFingerprint: options.receiptFingerprint,
+            fingerprint: options.receiptFingerprint,
+            revision: 12n,
+          },
+        ]);
+      }
       if (operation === 'change') {
-        return read('ledger', replay ? [{ fingerprint: changeFingerprint }] : []);
+        return read(
+          'ledger',
+          replay ? [{ fingerprint: coreSearchStableDigest(options.change ?? catchUpCommands.change) }] : [],
+        );
       }
       if (operation === 'patch' && scenario !== 'ledger-absent') {
         return read('ledger', [{ revision: scenario === 'ledger-at-fence' ? 11n : 12n }]);
@@ -538,32 +651,69 @@ const catchUpExecutor = (
   const recording = {
     delete: () => ({ where: () => write('remove') }),
     execute,
-    insert: (table: typeof searchProjectionInvalidations | typeof searchIndexEntries) => ({
+    insert: (
+      table: typeof searchProjectionInvalidations | typeof searchIndexEntries | typeof searchProjectionRebuilds,
+    ) => ({
       values: (values: InsertedRow) => {
-        if (table === searchIndexEntries && 'sourceResourceId' in values) {
+        if (table === searchProjectionRebuilds) {
+          return { onConflictDoNothing: () => write('ensure') };
+        }
+        if ('sourceResourceId' in values) {
           inserted.push(values);
+        } else {
+          ledgerWrites.push(values);
         }
         const statement = write(table === searchProjectionInvalidations ? 'invalidation' : 'mutation');
-        return Object.assign(statement, { execute: () => statement, returning: () => returningNothing(statement) });
+        return Object.assign(executable(statement), {
+          returning: () =>
+            options.entryId === undefined ? returningNothing(statement) : returningEntry(statement, options.entryId),
+        });
       },
     }),
     query: {
       searchIndexEntries: {
-        findFirst: () => ({
-          execute: () => read('resource', resource),
+        findFirst: ({ where: { sourceResourceId } }: { readonly where: { readonly sourceResourceId: string } }) => ({
+          execute: () => {
+            resourceReads.push(sourceResourceId);
+            return read(
+              'resource',
+              options.resources === undefined ? resource : options.resources.get(sourceResourceId),
+            );
+          },
         }),
       },
       searchProjectionRebuilds: { findFirst: () => ({ execute: () => read('rebuild', snapshot) }) },
     },
     select: (fields?: MockSelectFields) => ({
-      from: (table: typeof searchProjectionInvalidations | typeof searchIndexEntries) => ({
-        where: () => selectRows(table, fields),
+      from: (
+        table:
+          | typeof applicationCompositionAuthority
+          | typeof searchProjectionInvalidations
+          | typeof searchIndexEntries,
+      ) => ({
+        where: () =>
+          table === applicationCompositionAuthority
+            ? read('authority', [
+                {
+                  phase: 'active',
+                  revision: options.authority === 'superseded' ? 'b'.repeat(64) : catchUpContext().compositionRevision,
+                  subscriptionsJson: [],
+                  unexpired: options.authority !== 'expired',
+                },
+              ])
+            : selectRows(table, fields),
       }),
     }),
     update: () => ({
       set: (values: PointerUpdate) => {
         updates.push(values);
-        return { where: () => write('pointer', true) };
+        const statement = write('pointer', true);
+        return {
+          where: (predicate: SQL) => {
+            pointerPredicates.push(dialect.sqlToQuery(predicate));
+            return executable(statement);
+          },
+        };
       },
     }),
   };
@@ -579,7 +729,21 @@ const catchUpExecutor = (
         ),
       ),
   });
-  return { attempts, committed, executor, inserted, progressParameters, receiptParameters, updates };
+  return {
+    attempts,
+    committed,
+    executor,
+    inserted,
+    ledgerWrites,
+    lockKeys,
+    pointerPredicates,
+    progressParameters,
+    receiptParameters,
+    resourceReads,
+    scopeQueries,
+    structuredWrites,
+    updates,
+  };
 };
 
 const lexicalScope = Schema.decodeUnknownSync(LexicalScopeSchema)({
@@ -602,6 +766,14 @@ const runScenario = Effect.fn('CatchUpTest.runScenario')(function* runScenario(
   };
   const recorded = catchUpExecutor(operation, scenario, mutateCaller, options);
   const { profile } = options;
+  const checkFrozenOwnerUnit = (ownerUnit: typeof unit) => {
+    expect(Object.isFrozen(ownerUnit)).toBe(true);
+    expect(Object.isFrozen(ownerUnit.projection)).toBe(true);
+    expect(Reflect.set(ownerUnit.projection, 'sliceKey', 'mutated-slice')).toBe(false);
+    expect(ownerUnit.projection).toEqual(unit.projection);
+  };
+  const seen: (typeof unit)[] = [];
+  const checkpoints: string[] = [];
   const registration: CoreSearchProjectionRegistration = {
     ...unit.projection,
     sources: [{ moduleId: unit.moduleId, resourceType: unit.resourceType }],
@@ -609,6 +781,11 @@ const runScenario = Effect.fn('CatchUpTest.runScenario')(function* runScenario(
       scenario === 'owner-denial'
         ? Effect.fail(denied)
         : Effect.sync(() => {
+            checkpoints.push(command.kind);
+            if (scenario === 'owner-projection-mutation') {
+              checkFrozenOwnerUnit(command);
+              expect(command.projection).not.toBe(seen.at(-1)?.projection);
+            }
             if (scenario === 'caller-mutation') {
               expect(coverage.proof).toBe('mutated');
               expect(command.coverage).toEqual({ proof: 'original' });
@@ -623,7 +800,25 @@ const runScenario = Effect.fn('CatchUpTest.runScenario')(function* runScenario(
       registrations: [
         profile === undefined
           ? registration
-          : { ...registration, structured: { lexicalScope: () => lexicalScope, profile: () => profile } },
+          : {
+              ...registration,
+              structured: {
+                lexicalScope: (ownerUnit) => {
+                  if (scenario === 'owner-projection-mutation') {
+                    checkFrozenOwnerUnit(ownerUnit);
+                    expect(seen.at(-1)).toBe(ownerUnit);
+                  }
+                  return lexicalScope;
+                },
+                profile: (ownerUnit) => {
+                  if (scenario === 'owner-projection-mutation') {
+                    checkFrozenOwnerUnit(ownerUnit);
+                    seen.push(ownerUnit);
+                  }
+                  return profile;
+                },
+              },
+            },
       ],
     },
   );
@@ -632,29 +827,41 @@ const runScenario = Effect.fn('CatchUpTest.runScenario')(function* runScenario(
     scenario === 'tombstone'
       ? yield* Schema.decodeUnknownEffect(CoreSearchCoveredChangeSchema)({
           ...catchUpCommands.change,
-          mutation: {
-            document: {
-              archived: false,
-              facets: [],
-              metadata: [],
-              projectionVersion: '22',
-              ref: {
-                moduleId: unit.moduleId,
-                resourceId: 'product-a',
-                resourceType: unit.resourceType,
-                tenantId: unit.tenantId,
+          mutations: [
+            {
+              document: {
+                archived: false,
+                facets: [],
+                metadata: [],
+                projectionVersion: '22',
+                ref: {
+                  moduleId: unit.moduleId,
+                  resourceId: 'product-a',
+                  resourceType: unit.resourceType,
+                  tenantId: unit.tenantId,
+                },
+                searchableText: [],
+                sourceRevision: 'rev-22',
+                title: 'Same version',
               },
-              searchableText: [],
-              sourceRevision: 'rev-22',
-              title: 'Same version',
+              kind: 'upsert',
+              projection: unit.projection,
             },
-            kind: 'upsert',
-            projection: unit.projection,
-          },
+          ],
         }).pipe(Effect.orDie)
       : catchUpCommands.change;
   const change = options.change ?? tombstoneChange;
   const commandOf = (): Effect.Effect<unknown, CatchUpFailure> => {
+    if (options.ordinary !== undefined) {
+      const ordinary = makePostgresCoreSearchProjectionStore({ executor: recorded.executor }, [registration]);
+      const {
+        changeKey,
+        mutations: [mutation],
+      } = change;
+      return options.ordinary === 'applyChange'
+        ? ordinary.applyChange({ changeKey, mutation }, context)
+        : ordinary.invalidate({ ...unit, changeKey }, context);
+    }
     if (operation === 'activation') {
       return activateCovered(scenario === 'caller-mutation' ? { ...activation, coverage } : activation, context);
     }
@@ -667,7 +874,7 @@ const runScenario = Effect.fn('CatchUpTest.runScenario')(function* runScenario(
   const result = yield* Effect.result(
     options.ambient === true ? Effect.provideService(command, OwnedTransaction, { ambient: true }) : command,
   );
-  return { ...recorded, result };
+  return { ...recorded, checkpoints, result };
 });
 
 const executeScenario = Effect.fn('CatchUpTest.executeScenario')(function* executeScenario(
@@ -676,7 +883,15 @@ const executeScenario = Effect.fn('CatchUpTest.executeScenario')(function* execu
   options: ScenarioOptions = {},
 ) {
   const run = yield* runScenario(operation, scenario, options);
-  expect(run.attempts.slice(0, 4)).toEqual(['transaction', 'scope', 'lock', 'rebuild']);
+  expect(run.attempts.slice(0, 7)).toEqual([
+    'transaction',
+    'isolation',
+    'authority-lock',
+    'authority',
+    'scope',
+    'lock',
+    operation === 'change' ? 'ledger' : 'rebuild',
+  ]);
   expect(run.attempts.filter((name) => name === 'transaction')).toHaveLength(1);
   return run;
 });
@@ -686,11 +901,58 @@ const writesByOperation = {
   change: ['mutation', 'invalidation', 'pointer'],
   patch: ['remove', 'receipt', 'progress'],
 };
-const allWrites = new Set(Object.values(writesByOperation).flat());
+const allWrites = new Set([
+  ...Object.values(writesByOperation).flat(),
+  'ensure',
+  'structured-insert',
+  'typo-add',
+  'typo-remove',
+]);
 const attemptedWrites = ({ attempts }: { readonly attempts: readonly string[] }) =>
   attempts.filter((name) => allWrites.has(name));
 const failureOf = (result: Result.Result<unknown, CatchUpFailure>) =>
   Result.isFailure(result) ? result.failure : undefined;
+it.effect('rejects cross-kind change key reuse before any DML or checkpoint', () =>
+  Effect.gen(function* crossKindKeys() {
+    const covered = yield* runScenario('change', 'success', { rebuild: null, receiptFingerprint: null });
+    const invalidate = yield* runScenario('change', 'success', {
+      ordinary: 'invalidate',
+      receiptFingerprint: 'a'.repeat(64),
+    });
+    const applyChange = yield* runScenario('change', 'success', {
+      ordinary: 'applyChange',
+      receiptFingerprint: 'a'.repeat(64),
+    });
+    yield* Effect.forEach(
+      [covered, invalidate, applyChange],
+      (run) =>
+        Effect.sync(() => {
+          expect(failureOf(run.result)).toBeInstanceOf(CoreSearchProjectionInvalid);
+          expect(run.attempts).toEqual([
+            'transaction',
+            'isolation',
+            'authority-lock',
+            'authority',
+            'scope',
+            'lock',
+            'ledger',
+          ]);
+          expect(attemptedWrites(run)).toEqual([]);
+          expect(run.committed).toEqual([]);
+          expect(run.checkpoints).toEqual([]);
+        }),
+      { discard: true },
+    );
+    const reused = yield* runScenario('change', 'success', { ordinary: 'invalidate', receiptFingerprint: null });
+    expect(reused.result).toEqual(Result.succeed({ invalidationRevision: '12' }));
+    expect(attemptedWrites(reused)).toEqual([]);
+    const fresh = yield* runScenario('change', 'success', { ordinary: 'invalidate' });
+    expect(fresh.result).toEqual(Result.succeed({ invalidationRevision: '11' }));
+    expect(fresh.attempts.slice(5)).toEqual(['lock', 'ledger', 'ensure', 'rebuild', 'invalidation', 'pointer']);
+    expect(fresh.committed).toEqual(['ensure', 'invalidation', 'pointer']);
+  }),
+);
+
 it.effect('commits each successful catch-up command and attempts no replay writes', () =>
   Effect.forEach(
     operations,
@@ -704,6 +966,25 @@ it.effect('commits each successful catch-up command and attempts no replay write
       expect(replay.committed).toEqual([]);
     }),
     { concurrency: 1, discard: true },
+  ),
+);
+it.effect('rejects expired or superseded worker authority before catch-up work', () =>
+  Effect.forEach(
+    operations.flatMap((operation) =>
+      (['expired', 'superseded'] as const).map((authority) => ({ authority, operation })),
+    ),
+    ({ authority, operation }) =>
+      runScenario(operation, 'success', { authority }).pipe(
+        Effect.tap((run) =>
+          Effect.sync(() => {
+            expect(failureOf(run.result)).toBeInstanceOf(CoreSearchProjectionUnavailable);
+            expect(run.attempts).toEqual(['transaction', 'isolation', 'authority-lock', 'authority']);
+            expect(run.committed).toEqual([]);
+            expect(run.checkpoints).toEqual([]);
+          }),
+        ),
+      ),
+    { discard: true },
   ),
 );
 it.effect('opens no catch-up transaction inside an ambient SQL transaction', () =>
@@ -883,38 +1164,103 @@ const morphology = profileOf('A', true);
 const priced = (amount: string) =>
   Schema.decodeUnknownSync(CoreSearchCoveredChangeSchema)({
     ...catchUpCommands.change,
-    mutation: {
-      document: {
-        archived: false,
-        facets: [],
-        metadata: [],
-        projectionVersion: '22',
-        ref: {
-          moduleId: unit.moduleId,
-          resourceId: 'product-a',
-          resourceType: unit.resourceType,
-          tenantId: unit.tenantId,
-        },
-        searchableText: [],
-        sourceRevision: 'rev-22',
-        structured: {
-          codes: [],
+    mutations: [
+      {
+        document: {
+          archived: false,
           facets: [],
-          fields: [{ role: 'title', text: 'Priced product' }],
-          members: [],
-          metrics: [{ key: 'price', value: { kind: 'known', value: amount } }],
+          metadata: [],
+          projectionVersion: '22',
+          ref: {
+            moduleId: unit.moduleId,
+            resourceId: 'product-a',
+            resourceType: unit.resourceType,
+            tenantId: unit.tenantId,
+          },
+          searchableText: [],
+          sourceRevision: 'rev-22',
+          structured: {
+            codes: [],
+            facets: [],
+            fields: [{ role: 'title', text: 'Priced product' }],
+            members: [],
+            metrics: [{ key: 'price', value: { kind: 'known', value: amount } }],
+          },
+          title: 'Priced product',
         },
-        title: 'Priced product',
+        kind: 'upsert',
+        projection: unit.projection,
       },
-      kind: 'upsert',
-      projection: unit.projection,
-    },
+    ],
   });
 /** The live generation is active and the stage carries its slice pin. */
 const activeStructured = {
   ...snapshots.change.row,
   stagingJson: { ...stage, activeLexicalScope: slicePin, patchReceipts: [] },
 };
+const rowIdentity = ({
+  projectionKey,
+  sliceKey,
+  sourceModuleKey,
+  sourceResourceType,
+  tenantId,
+  writerModuleKey,
+}: IndexInsert | typeof searchProjectionInvalidations.$inferInsert) => [
+  tenantId,
+  sourceModuleKey,
+  sourceResourceType,
+  writerModuleKey,
+  projectionKey,
+  sliceKey,
+];
+it.effect('uses the locked projection when owner callbacks attempt to mutate retained inputs', () =>
+  Effect.forEach(
+    ['activation', 'change'] as const,
+    Effect.fn('CatchUpTest.ownerProjectionMutation')(function* ownerProjectionMutation(operation) {
+      const rebuild =
+        operation === 'activation' ? { ...base, stagingJson: { ...staged, lexicalScope: slicePin } } : activeStructured;
+      const run = yield* executeScenario(operation, 'owner-projection-mutation', { profile: profileP, rebuild });
+      expect(Result.isSuccess(run.result)).toBe(true);
+      expect(run.committed).toContain('pointer');
+      expect(run.lockKeys).toHaveLength(1);
+      const lockUnit = yield* Schema.decodeUnknownEffect(
+        Schema.fromJsonString(
+          Schema.Tuple([Schema.String, Schema.String, Schema.String, Schema.String, Schema.String, Schema.String]),
+        ),
+      )(run.lockKeys[0]);
+      expect(lockUnit).toEqual([
+        unit.tenantId,
+        unit.moduleId,
+        unit.resourceType,
+        unit.projection.writerModuleKey,
+        unit.projection.projectionKey,
+        unit.projection.sliceKey,
+      ]);
+      expect(run.scopeQueries.length).toBeGreaterThan(0);
+      expect(run.scopeQueries.map((params) => params.slice(0, 6))).toEqual(run.scopeQueries.map(() => lockUnit));
+      expect(run.inserted.map(rowIdentity)).toEqual([lockUnit]);
+      expect(run.ledgerWrites.map(rowIdentity)).toEqual(operation === 'change' ? [lockUnit] : []);
+      expect(run.pointerPredicates).toEqual([
+        expect.objectContaining({
+          params: lockUnit,
+        }),
+      ]);
+      const columns = [
+        'tenant_id',
+        'source_module_key',
+        'source_resource_type',
+        'writer_module_key',
+        'projection_key',
+        'slice_key',
+      ];
+      const [pointer] = run.pointerPredicates;
+      expect(columns.map((column, index) => pointer?.sql.includes(`"${column}" = $${index + 1}`))).toEqual(
+        columns.map(() => true),
+      );
+    }),
+    { concurrency: 1, discard: true },
+  ),
+);
 const decodeStructuredFingerprint = Schema.decodeUnknownSync(
   Schema.Struct({ facetsJson: Schema.Struct({ structuredFingerprint: Schema.String }) }),
 );
@@ -949,6 +1295,166 @@ const promoteWith = (active: IndexRow, resource: IndexRow) =>
   });
 
 describe('structured catch-up compares content, not the profile', () => {
+  it.effect('commits mixed covered members and their linked structured writes in one transition', () =>
+    Effect.gen(function* structuredWritesAndRemoval() {
+      const entryId = stage.generationKey;
+      const profile = yield* Schema.decodeUnknownEffect(CoreSearchStructuredProfileSchema)({
+        ...profileP,
+        roles: [{ key: 'title', typo: true, weightClass: 'A' }],
+      });
+      const baseChange = priced('100');
+      if (baseChange.mutations[0].kind !== 'upsert') {
+        expect.unreachable('the priced command is an upsert');
+        return;
+      }
+      const change = yield* Schema.decodeUnknownEffect(CoreSearchCoveredChangeSchema)({
+        ...baseChange,
+        mutations: [
+          {
+            ...baseChange.mutations[0],
+            document: {
+              ...baseChange.mutations[0].document,
+              projectionVersion: '24',
+              structured: {
+                codes: [{ kind: 'sku', memberKey: 'member-a', state: 'current', target: 'product-a', value: 'SKU-A' }],
+                facets: [],
+                fields: [{ role: 'title', text: 'priced' }],
+                members: [{ facets: [], fields: [], key: 'member-a', metrics: [] }],
+                metrics: [],
+              },
+            },
+          },
+        ],
+      });
+      const options = { entryId, profile, rebuild: activeStructured };
+      const mixed = yield* Schema.decodeUnknownEffect(CoreSearchCoveredChangeSchema)({
+        ...change,
+        mutations: [
+          ...change.mutations,
+          {
+            ...catchUpCommands.change.mutations[0],
+            projectionVersion: '23',
+            ref: {
+              moduleId: unit.moduleId,
+              resourceId: 'product-b',
+              resourceType: unit.resourceType,
+              tenantId: unit.tenantId,
+            },
+          },
+        ],
+      });
+      const upsert = yield* executeScenario('change', 'success', { ...options, change: mixed, resource: null });
+      expect(Result.isSuccess(upsert.result)).toBe(true);
+      expect(upsert.attempts.filter((name) => name === 'lock')).toHaveLength(1);
+      expect(upsert.checkpoints).toEqual(['checkpoint']);
+      expect(upsert.ledgerWrites).toEqual([
+        expect.objectContaining({
+          coveredAdvanced: true,
+          coveredFingerprint: coreSearchStableDigest(mixed),
+          revision: 11n,
+        }),
+      ]);
+      const cut = {
+        activeRevision: 4n,
+        coveredInvalidationRevision: 11n,
+        invalidationRevision: 11n,
+        latestProjectionVersion: 24n,
+      };
+      expect(upsert.updates).toEqual([expect.objectContaining(cut)]);
+      expect(upsert.inserted.map(({ sourceResourceId }) => sourceResourceId)).toEqual(['product-a', 'product-b']);
+      const [, resident] = upsert.inserted;
+      if (resident === undefined) {
+        expect.unreachable('the covered delete inserted a tombstone');
+        return;
+      }
+      const partlyAdvancing = yield* executeScenario('change', 'success', {
+        ...options,
+        change: mixed,
+        resource: null,
+        resources: new Map([['product-b', resident]]),
+      });
+      expect(Result.isSuccess(partlyAdvancing.result)).toBe(true);
+      expect(partlyAdvancing.resourceReads.at(-1)).toBe('product-b');
+      expect(partlyAdvancing.inserted.map(({ sourceResourceId }) => sourceResourceId)).toEqual(['product-a']);
+      expect(partlyAdvancing.ledgerWrites).toEqual(upsert.ledgerWrites);
+      expect(partlyAdvancing.checkpoints).toEqual(['checkpoint']);
+      expect(partlyAdvancing.updates).toEqual([expect.objectContaining(cut)]);
+      const replay = yield* executeScenario('change', 'replay', {
+        ...options,
+        change: mixed,
+        rebuild: {
+          ...snapshots.change.replay,
+          coverageVerified: true,
+          latestProjectionVersion: 24n,
+          stagingJson: activeStructured.stagingJson,
+        },
+      });
+      expect(Result.isSuccess(replay.result)).toBe(true);
+      expect(replay.result).toEqual(upsert.result);
+      expect(attemptedWrites(replay)).toEqual([]);
+      expect(replay.checkpoints).toEqual([]);
+      expect(replay.committed).toEqual([]);
+      const stale = yield* Schema.decodeUnknownEffect(CoreSearchCoveredChangeSchema)({
+        ...mixed,
+        mutations: [mixed.mutations[0], { ...mixed.mutations[1], projectionVersion: '1' }],
+      });
+      const late = yield* executeScenario('change', 'success', {
+        ...options,
+        change: stale,
+        resource: null,
+      });
+      expect(failureOf(late.result)).toBeInstanceOf(CoreSearchProjectionInvalid);
+      expect(late.inserted.map(({ sourceResourceId }) => sourceResourceId)).toEqual(['product-a']);
+      expect(late.committed).toEqual([]);
+      expect(late.checkpoints).toEqual([]);
+      expect(upsert.inserted[0]).toMatchObject({
+        generationKey: activeStructured.activeGenerationKey,
+        structuredScopeId: 7n,
+      });
+      for (const table of ['search_structured_entries', 'search_structured_members', 'search_structured_codes']) {
+        const statement = upsert.structuredWrites.find(({ sql }) => sql.startsWith('insert') && sql.includes(table));
+        expect(statement?.params.map(String)).toEqual(expect.arrayContaining([unit.tenantId, '7', `{${entryId}}`]));
+      }
+      const added = upsert.structuredWrites.find(({ sql }) => sql.includes('t.doc_frequency + excluded.doc_frequency'));
+      expect(added?.params.map(String)).toEqual(
+        expect.arrayContaining([unit.tenantId, '7', '{"priced"}', '{8}', '{1}']),
+      );
+      const [row] = upsert.inserted;
+      if (row === undefined) {
+        expect.unreachable('the covered upsert inserted its row');
+        return;
+      }
+      const deletion = yield* Schema.decodeUnknownEffect(CoreSearchCoveredChangeSchema)({
+        ...catchUpCommands.change,
+        changeKey: 'delete-structured',
+        expectedActiveRevision: '4',
+        expectedInvalidationRevision: '11',
+        mutations: [{ ...catchUpCommands.change.mutations[0], projectionVersion: '25' }],
+      });
+      const removed = yield* executeScenario('change', 'success', {
+        ...options,
+        change: deletion,
+        rebuild: {
+          ...activeStructured,
+          activeRevision: 4n,
+          coveredInvalidationRevision: 11n,
+          invalidationRevision: 11n,
+        },
+        resource: { ...row, searchIndexEntryId: entryId },
+      });
+      expect(Result.isSuccess(removed.result)).toBe(true);
+      expect(removed.committed).toContain('pointer');
+      // The member and code foreign keys cascade from the entry deletion.
+      const entryDelete = removed.structuredWrites.find(
+        ({ sql }) => sql.startsWith('delete') && sql.includes('search_structured_entries'),
+      );
+      expect(entryDelete?.params.map(String)).toEqual(expect.arrayContaining([unit.tenantId, '7', entryId]));
+      const decrement = removed.structuredWrites.find(({ sql }) => sql.includes('-1 as delta'));
+      expect(decrement?.params.slice(0, 2).map(String)).toEqual(['{}', '{8}']);
+      expect(decrement?.params.slice(2).map(String)).toEqual(expect.arrayContaining([unit.tenantId, '7']));
+    }),
+  );
+
   it.effect('writes the same structured fingerprint for the same content under different profiles', () =>
     Effect.gen(function* compareFingerprints() {
       expect(coreSearchStructuredProfileFingerprint(profileP)).not.toBe(

@@ -9,7 +9,9 @@
     "./guest-discovery-coverage": "./src/guest-discovery-coverage.ts",
     "./references": "./src/references.ts",
     "./seal-guest-discovery-coverage": "./src/apis/seal-guest-discovery-coverage.ts",
-    "./seal-guest-discovery-coverage/client": "./src/api/seal-guest-discovery-coverage-client.ts"
+    "./seal-guest-discovery-coverage/client": "./src/api/seal-guest-discovery-coverage-client.ts",
+    "./verify-guest-discovery-coverage": "./src/apis/verify-guest-discovery-coverage.ts",
+    "./verify-guest-discovery-coverage/client": "./src/api/verify-guest-discovery-coverage-client.ts"
   },
   "dependencies": {
     "@app/catalog-selection-contracts": "workspace:*",
@@ -22,7 +24,8 @@
     "appId": "assortment",
     "moduleApis": [
       "discovery-disclosure",
-      "seal-guest-discovery-coverage"
+      "seal-guest-discovery-coverage",
+      "verify-guest-discovery-coverage"
     ],
     "moduleId": "commerce.assortment",
     "packageName": "@app/assortment"

@@ -54,6 +54,7 @@ const identity = (input: CurrentStorefrontApplicationRequest) => ({
 const resolveSnapshot = (
   input: CurrentStorefrontApplicationRequest,
   result: CurrentStorefrontApplicationPersistenceResult,
+  bindingEnd: CurrentStorefrontApplicationRequest['effectiveAt'] | undefined,
 ): CurrentStorefrontApplicationResponse => {
   const request = identity(input);
   if (Option.isNone(result.snapshot)) {
@@ -103,8 +104,13 @@ const resolveSnapshot = (
     outcome: 'CURRENT',
     ownerRevision,
   };
-  if (current.effectiveTo !== undefined) {
-    Object.assign(response, { nextApplicabilityBoundary: current.effectiveTo });
+  const nextApplicabilityBoundary =
+    bindingEnd !== undefined &&
+    (effectiveTo === undefined || DateTime.toEpochMillis(DateTime.makeUnsafe(bindingEnd)) < effectiveTo)
+      ? bindingEnd
+      : current.effectiveTo;
+  if (nextApplicabilityBoundary !== undefined) {
+    Object.assign(response, { nextApplicabilityBoundary });
   }
   return response;
 };
@@ -197,6 +203,14 @@ const readGuestBinding = Effect.fn('CurrentStorefrontApplicationRead.guestBindin
   ) {
     return yield* guestDenied();
   }
+  const { effectiveFrom, effectiveTo } = binding.success.fact.effectiveInterval;
+  const effectiveAt = DateTime.toEpochMillis(DateTime.makeUnsafe(input.effectiveAt));
+  if (
+    effectiveAt < DateTime.toEpochMillis(DateTime.makeUnsafe(effectiveFrom)) ||
+    (effectiveTo !== undefined && effectiveAt >= DateTime.toEpochMillis(DateTime.makeUnsafe(effectiveTo)))
+  ) {
+    return yield* guestDenied();
+  }
   return binding.success.fact;
 });
 
@@ -273,7 +287,10 @@ export const handleCurrentStorefrontApplication = Effect.fn('CurrentStorefrontAp
     ) {
       return unavailable(input);
     }
-    return { evidence: { resultCount: 1 }, result: resolveSnapshot(input, persistence.success) };
+    return {
+      evidence: { resultCount: 1 },
+      result: resolveSnapshot(input, persistence.success, guestBinding?.effectiveInterval.effectiveTo),
+    };
   },
 );
 

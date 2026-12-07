@@ -1,8 +1,22 @@
-/** Cumulative private-input bound for the executable Catalog TEST fixture. */
+export const catalogInputFrameLimitStage = 'CATALOG_INPUT_FRAME_LIMIT' as const;
+
+/** Emits only complete LF-terminated frames, bounded in UTF-8 bytes including the LF. */
 export const priceGroupCurrentInputGuard = () => {
-  let bytes = 0;
-  return (chunk: Uint8Array): boolean => {
-    bytes += chunk.byteLength;
-    return bytes <= 262_144;
+  const frame = new Uint8Array(262_144);
+  let frameBytes = 0;
+  return function* guardChunk(chunk: Uint8Array) {
+    for (const byte of chunk) {
+      if (byte !== 0x0a && frameBytes === frame.byteLength - 1) {
+        yield catalogInputFrameLimitStage;
+        return;
+      }
+      frame[frameBytes] = byte;
+      frameBytes += 1;
+      if (byte === 0x0a) {
+        const payload = frame.slice(0, frameBytes - 1);
+        frameBytes = 0;
+        yield payload;
+      }
+    }
   };
 };

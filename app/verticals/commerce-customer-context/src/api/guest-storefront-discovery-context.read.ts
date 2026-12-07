@@ -232,8 +232,18 @@ const selectedGuestMarket = (
   });
 };
 
-const earlierExpiry = (registry: DateTime.Utc, market: DateTime.Utc | undefined) =>
-  market === undefined || DateTime.Order(registry, market) <= 0 ? registry : market;
+type CurrentStorefrontFact = Extract<
+  Effect.Success<ReturnType<typeof readCurrentStorefront>>,
+  { readonly kind: 'CURRENT' }
+>['fact'];
+
+const earlierExpiry = (left: DateTime.Utc | undefined, right: DateTime.Utc | undefined) =>
+  left === undefined || (right !== undefined && DateTime.Order(right, left) < 0) ? right : left;
+
+const registryAdmissionExpiry = (fact: CurrentStorefrontFact) => {
+  const end = fact.nextApplicabilityBoundary ?? fact.effectiveInterval.effectiveTo;
+  return end === undefined ? undefined : DateTime.makeUnsafe(end);
+};
 
 const admitScope = (
   input: GuestStorefrontDiscoveryContextRequest,
@@ -265,9 +275,8 @@ const assessLiveMaterialBasis = (
   input: GuestStorefrontDiscoveryContextRequest,
   sellerId: string,
   { eligible, languageTag, tuple }: Option.Option.Value<ReturnType<typeof selectedGuestMarket>>,
-  storefront: Extract<Effect.Success<ReturnType<typeof readCurrentStorefront>>, { readonly kind: 'CURRENT' }>['fact'],
+  storefront: CurrentStorefrontFact,
   evaluatedAt: DateTime.Utc,
-  registryExpiry: DateTime.Utc | undefined,
 ) => {
   // The build read uses the seller-scoped eligibility snapshot, not the default-policy boundary.
   const marketBoundary = eligible.nextApplicabilityBoundary;
@@ -300,10 +309,14 @@ const assessLiveMaterialBasis = (
     storefrontAppId: storefront.storefrontAppId,
     tenantId: storefront.tenantId,
   } as const;
+  const applicationEnd = storefront.effectiveInterval.effectiveTo;
   return assessGuestProjectionBasis({
     evaluatedAt,
     market: marketBoundary === undefined ? marketFact : { ...marketFact, unchangedUntil: marketBoundary },
-    registry: registryExpiry === undefined ? registryFact : { ...registryFact, unchangedUntil: registryExpiry },
+    registry:
+      applicationEnd === undefined
+        ? registryFact
+        : { ...registryFact, unchangedUntil: DateTime.makeUnsafe(applicationEnd) },
     tuple: requestedTuple,
   });
 };
@@ -311,16 +324,37 @@ const assessLiveMaterialBasis = (
 const sameBoundary = (left: DateTime.Utc | undefined, right: DateTime.Utc | undefined) =>
   left === undefined || right === undefined ? left === right : DateTime.Equivalence(left, right);
 
-const marketSnapshotsAgree = ({ eligible, market }: Option.Option.Value<ReturnType<typeof selectedGuestMarket>>) => {
+const noRestriction = 'none';
+
+const marketSnapshotsAgree = (
+  { eligible, market }: Option.Option.Value<ReturnType<typeof selectedGuestMarket>>,
+  { storefrontAppId, tenantId }: GuestStorefrontDiscoveryContextRequest,
+  sellerId: string,
+  effectiveAt: DateTime.Utc,
+) => {
+  const expectedPredicate = [
+    'market-eligibility:v1',
+    tenantId,
+    storefrontAppId,
+    'B2C',
+    DateTime.formatIso(effectiveAt),
+    sellerId,
+    'guest-or-unrestricted',
+    noRestriction,
+    noRestriction,
+  ].join(':');
   const eligibilityStamp = eligible.completenessEvidence;
   const resolutionStamp = market.completenessEvidence;
   const eligibilityBoundary = eligible.nextApplicabilityBoundary;
   const resolutionBoundary = market.nextApplicabilityBoundary;
   const exactPredicate = 'EXACT_PREDICATE';
   return (
+    eligible.guestPredicateCoveredToObservation === true &&
+    market.guestPredicateCoveredToObservation === true &&
     eligibilityStamp.scope.kind === exactPredicate &&
     resolutionStamp.scope.kind === exactPredicate &&
-    eligibilityStamp.scope.predicateRef === resolutionStamp.scope.predicateRef &&
+    eligibilityStamp.scope.predicateRef === expectedPredicate &&
+    resolutionStamp.scope.predicateRef === expectedPredicate &&
     eligibilityStamp.ownerRevision === resolutionStamp.ownerRevision &&
     DateTime.Equivalence(eligibilityStamp.observedAt, eligible.evaluatedAt) &&
     DateTime.Equivalence(resolutionStamp.observedAt, market.evaluatedAt) &&
@@ -336,20 +370,16 @@ const admitWithMaterialBasis = Effect.fn('GuestStorefrontDiscoveryContextRead.ad
     { scope }: GuestStorefrontDiscoveryContextRunContext,
     sellerId: string,
     selected: Option.Option.Value<ReturnType<typeof selectedGuestMarket>>,
-    storefront: Extract<Effect.Success<ReturnType<typeof readCurrentStorefront>>, { readonly kind: 'CURRENT' }>['fact'],
+    storefront: CurrentStorefrontFact,
     evaluatedAt: DateTime.Utc,
-    marketExpiry: DateTime.Utc | undefined,
+    nextApplicabilityBoundary: DateTime.Utc | undefined,
   ) {
-    if (!marketSnapshotsAgree(selected)) {
+    if (!marketSnapshotsAgree(selected, input, sellerId, evaluatedAt)) {
       yield* logGuestFailure(scope, 'CccMarketSnapshotMismatch');
       return unavailable();
     }
     const { eligible, languageTag, market, tuple } = selected;
-    const registryBoundary = storefront.nextApplicabilityBoundary ?? storefront.effectiveInterval.effectiveTo;
-    const registryExpiry = registryBoundary === undefined ? undefined : DateTime.makeUnsafe(registryBoundary);
-    const nextApplicabilityBoundary =
-      registryExpiry === undefined ? marketExpiry : earlierExpiry(registryExpiry, marketExpiry);
-    const basis = yield* assessLiveMaterialBasis(input, sellerId, selected, storefront, evaluatedAt, registryExpiry);
+    const basis = yield* assessLiveMaterialBasis(input, sellerId, selected, storefront, evaluatedAt);
     if (basis.outcome === 'UNAVAILABLE') {
       yield* logGuestFailure(scope, 'CccMaterialBasisUnavailable');
       return unavailable();
@@ -470,7 +500,10 @@ export const runGuestStorefrontDiscoveryContext = Effect.fn('GuestStorefrontDisc
     selected.value,
     storefront.fact,
     evaluatedAt,
-    result.nextApplicabilityBoundary,
+    earlierExpiry(
+      earlierExpiry(registryAdmissionExpiry(storefront.fact), registryAdmissionExpiry(current.fact)),
+      result.nextApplicabilityBoundary,
+    ),
   );
 });
 

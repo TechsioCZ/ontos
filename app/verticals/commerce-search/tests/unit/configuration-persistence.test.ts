@@ -24,6 +24,7 @@ import {
 import { makeConfigurationRepository } from '../../src/configuration/persistence/configuration-persistence.ts';
 import type {
   ConfigurationStorageCodecs,
+  LoadLockedDraft,
   SaveDraftInput,
   WithCurrentAssessment,
 } from '../../src/configuration/persistence/configuration-persistence.ts';
@@ -366,7 +367,7 @@ const ready = { basis: ownerBasis, outcome: 'READY', problems: [], warnings: [] 
 const inserts = (statements: readonly RenderedStatement[], table: string) =>
   statements.filter(({ sql }) => sql.startsWith('insert') && sql.includes(table));
 type Repository = ReturnType<typeof scopedRepository>;
-type Activation = Parameters<Repository['commitActivation']>[0];
+type Activation = Extract<Parameters<Repository['commitActivation']>[0], { readonly revisionId: string }>;
 type Assess = WithCurrentAssessment<
   typeof lexicon.Type,
   typeof ruleList.Type,
@@ -405,7 +406,91 @@ const deepExtra = () => {
 const readyAssessment = () => Effect.succeed(ready);
 const noAssessment = () => Effect.die('assessor should not run on replay');
 
+const resolveLockedReset = Effect.fnUntraced(function* resolveLockedReset(
+  repo: Repository,
+  loadDraft: LoadLockedDraft,
+) {
+  const head = yield* loadDraft;
+  const validation = head === undefined ? undefined : yield* repo.loadLatestValidation(head.revisionId);
+  if (head === undefined || validation === undefined) {
+    return yield* new StaleValidation({ reason: 'Current draft is not validated' });
+  }
+  return { revisionId: head.revisionId, validationId: validation.validationId };
+});
+
 describe('configuration repository', () => {
+  it.effect('resolves tag-only RESET against the draft under the activation head lock', () =>
+    Effect.gen(function* resetHeadInterleaving() {
+      const { run, saveDraft, statements } = yield* fixture();
+      const target = input.editedTarget;
+      const saveEmpty = (expectedDraftVersion: number) =>
+        saveDraft({
+          ...input,
+          actionInvocationId: crypto.randomUUID(),
+          expectedDraftVersion,
+          sections: { ...input.sections, options: { layers: [], schemaVersion: 1 } },
+        });
+      const validate = (revisionId: string) =>
+        run((repo) =>
+          repo.recordValidation(
+            {
+              actionInvocationId: crypto.randomUUID(),
+              expectedGeneration: 0,
+              revisionId,
+              target,
+            },
+            readyAssessment,
+          ),
+        );
+      const reset = (assess: Assess) =>
+        run((repo) =>
+          repo.commitActivation<never, never>(
+            {
+              actionInvocationId: crypto.randomUUID(),
+              expectedGeneration: 0,
+              operation: 'RESET',
+              resolve: (loadDraft) => resolveLockedReset(repo, loadDraft),
+              target,
+            },
+            assess,
+          ),
+        );
+      const r1 = yield* saveEmpty(0);
+      const r2 = yield* saveEmpty(1);
+      yield* validate(r1.revisionId);
+      const beforeRejected = statements.length;
+      expect(yield* Effect.flip(reset(noAssessment))).toBeInstanceOf(StaleValidation);
+      const rejected = statements.slice(beforeRejected);
+      expect(inserts(rejected, activationTable)).toEqual([]);
+      expect(inserts(rejected, retirementTable)).toEqual([]);
+      expect(rejected.some(({ sql }) => sql.includes('slice_lanes'))).toBe(false);
+      expect((yield* run((repo) => repo.loadHead())).activeGeneration).toBe(0);
+
+      const { validationId } = yield* validate(r2.revisionId);
+      const beforeSuccess = statements.length;
+      const activated = yield* reset(fenced);
+      yield* saveEmpty(2);
+      expect(activated).toMatchObject({ generation: 1, revisionId: r2.revisionId, validationId });
+      const successful = statements.slice(beforeSuccess);
+      const locks = successful.flatMap(({ sql }, index) =>
+        sql.includes(heads) && sql.endsWith(' for update') ? [index] : [],
+      );
+      const [activationLock = -1, saveLock = -1] = locks;
+      const draftRead = successful.findIndex(
+        ({ sql }) => sql.startsWith('select') && sql.includes('"configuration_revisions"'),
+      );
+      const activationWrite = successful.findIndex(
+        ({ sql }) => sql.startsWith('insert') && sql.includes(activationTable),
+      );
+      const commit = successful.findIndex(({ sql }) => sql === 'COMMIT');
+      expect(locks).toHaveLength(2);
+      expect(activationLock).toBeLessThan(draftRead);
+      expect(draftRead).toBeLessThan(activationWrite);
+      expect(activationWrite).toBeLessThan(commit);
+      expect(commit).toBeLessThan(saveLock);
+    }),
+  );
+
   it.effect('locks the tenant head before writing and reuses section addresses across revisions', () =>
     Effect.gen(function* verifySectionReuse() {
       const { run, saveDraft, sections, statements } = yield* fixture();
@@ -911,10 +996,26 @@ describe('configuration repository', () => {
       expect(refusals.filter(Schema.is(InvalidConfigurationWrite))).toHaveLength(4);
       expect((yield* run((repo) => repo.loadHead())).activeGeneration).toBe(1);
       expect(inserts(statements, activationTable)).toHaveLength(1);
+      expect(
+        yield* Effect.flip(
+          run((repo) =>
+            repo.commitActivation<never, never>({ ...candidate, operation: 'ADOPT_DEFAULTS' }, noAssessment),
+          ),
+        ),
+      ).toBeInstanceOf(StaleValidation);
+      yield* saveDraft({
+        ...input,
+        actionInvocationId: crypto.randomUUID(),
+        businessDefaultsVersion: nextVersion,
+        editedSection: 'MERCHANDISING',
+        expectedDraftVersion: 5,
+      });
+      const head = yield* savePin(6, nextVersion, input.sections);
+      const validatedHead = yield* prepare(head.revisionId, 1, input.editedTarget);
       const adopted = yield* run((repo) =>
-        repo.commitActivation<never, never>({ ...candidate, operation: 'ADOPT_DEFAULTS' }, fenced),
+        repo.commitActivation<never, never>({ ...validatedHead, operation: 'ADOPT_DEFAULTS' }, fenced),
       );
-      expect(adopted.revisionId).toBe(next.revisionId);
+      expect(adopted.revisionId).toBe(head.revisionId);
       expect((yield* run((repo) => repo.loadHead())).activeGeneration).toBe(2);
     }),
   );

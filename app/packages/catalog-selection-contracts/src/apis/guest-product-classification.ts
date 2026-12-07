@@ -5,6 +5,10 @@ import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 import {
+  DiscoveryClassificationBasisSchema,
+  strictClassificationCodec,
+} from '../domain/discovery-classifications-contract.ts';
+import {
   AssortmentProductClassificationV1OperationRequestSchema,
   AssortmentProductClassificationV1ResponseSchema,
 } from './assortment-product-classification-v1.ts';
@@ -15,13 +19,37 @@ const StorefrontScopeIdSchema = storefrontId.pipe(
   Schema.decodeTo(storefrontId),
 );
 
-export const GuestProductClassificationRequestSchema = Schema.Struct({
-  channel: Schema.Literals(['B2B', 'B2C']),
-  request: AssortmentProductClassificationV1OperationRequestSchema,
-  storefrontAppId: StorefrontScopeIdSchema,
-}).annotate({ parseOptions: { onExcessProperty: 'error' } });
+export const GUEST_CLASSIFICATION_OBSERVE_FENCE = 'OBSERVE_FENCE';
+const observeFence = Schema.Literal(GUEST_CLASSIFICATION_OBSERVE_FENCE);
+
+export const GuestProductClassificationRequestSchema = Schema.Union([
+  strictClassificationCodec(
+    Schema.Struct({
+      channel: Schema.Literals(['B2B', 'B2C']),
+      request: AssortmentProductClassificationV1OperationRequestSchema,
+      storefrontAppId: StorefrontScopeIdSchema,
+    }),
+  ),
+  strictClassificationCodec(
+    Schema.Struct({
+      channel: Schema.Literal('B2C'),
+      request: Schema.Struct({ operation: observeFence }),
+      storefrontAppId: StorefrontScopeIdSchema,
+    }),
+  ),
+]);
 export type GuestProductClassificationRequest = typeof GuestProductClassificationRequestSchema.Type;
-export const GuestProductClassificationResponseSchema = AssortmentProductClassificationV1ResponseSchema;
+export const GuestProductClassificationResponseSchema = Schema.Union([
+  strictClassificationCodec(AssortmentProductClassificationV1ResponseSchema),
+  strictClassificationCodec(
+    Schema.Struct({
+      classificationBasis: DiscoveryClassificationBasisSchema,
+      operation: observeFence,
+      status: Schema.Literal('OBSERVED'),
+    }),
+  ),
+  strictClassificationCodec(Schema.Struct({ operation: observeFence, status: Schema.Literal('UNAVAILABLE') })),
+]);
 
 /** The typed operation reference a consumer passes to the Core SDK's `call`. */
 export const guestProductClassificationOperation = moduleOperation({

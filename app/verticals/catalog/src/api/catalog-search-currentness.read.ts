@@ -5,9 +5,11 @@ import {
   defineTenantModuleEntrypoint,
   readVerifiedGatewayActor,
 } from '@app/core-runtime';
-import type { OperationalScope, ReadLoadContext, ScopedTransactionExecutor } from '@app/core-runtime';
+import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { Effect, Option, Schema } from 'effect';
+import { readAnswer } from '@app/core-runtime/sdk/read';
+import type { NoAccessQuestions, NoReadCalls, ReadRunContext } from '@app/core-runtime/sdk/read';
+import { Data, Effect, Match, Option, Schema } from 'effect';
 import {
   CatalogSearchCurrentnessRequestSchema,
   CatalogSearchCurrentnessResponseSchema,
@@ -44,21 +46,35 @@ const admitsRelayedSearch = (scope: OperationalScope): boolean =>
   scope.authBindingId !== undefined &&
   scope.legalEntityId === undefined;
 
-export const readCatalogSearchCurrentnessAnswer = Effect.fn('CatalogSearchCurrentnessRead.read')(
-  function* readCatalogSearchCurrentnessAnswer(
-    input: CatalogSearchCurrentnessRequest,
-    scope: OperationalScope,
-    binding: CatalogSearchCurrentnessBinding,
-  ) {
-    if (!admitsRelayedSearch(scope)) {
-      return yield* new ReadPermissionDenied({
-        code: 'read_permission_denied',
-        reason: 'Catalog search currentness requires Commerce Search relaying an admitted storefront client',
-      });
-    }
-    return yield* binding.verify(input);
-  },
-);
+class OwnerUnavailable extends Data.TaggedError('OwnerUnavailable') {}
+
+export const runCatalogSearchCurrentness = Effect.fn('CatalogSearchCurrentnessRead.run')(function* run(
+  input: CatalogSearchCurrentnessRequest,
+  context: Pick<
+    ReadRunContext<CatalogSearchCurrentnessBinding, NoReadCalls, NoAccessQuestions>,
+    'scope' | 'transaction'
+  >,
+) {
+  if (!admitsRelayedSearch(context.scope)) {
+    return yield* new ReadPermissionDenied({
+      code: 'read_permission_denied',
+      reason: 'Catalog search currentness requires Commerce Search relaying an admitted storefront client',
+    });
+  }
+  const result = yield* context
+    .transaction((services) =>
+      services.verify(input).pipe(
+        Effect.flatMap((answer) =>
+          Match.value(answer).pipe(
+            Match.tag('UNAVAILABLE', () => Effect.fail(new OwnerUnavailable())),
+            Match.orElse((available) => Effect.succeed(available)),
+          ),
+        ),
+      ),
+    )
+    .pipe(Effect.catchTag('OwnerUnavailable', () => Effect.succeed(unavailable)));
+  return readAnswer(result, { resultCount: 0 });
+});
 
 const catalogSearchCurrentnessEntrypoint = defineTenantModuleEntrypoint({
   access: 'read',
@@ -98,11 +114,6 @@ export const catalogSearchCurrentnessRead = defineRead(
     resultSchema: CatalogSearchCurrentnessResponseSchema,
     schemaVersion: '1',
   },
-  {
-    load: (input, context: ReadLoadContext<CatalogSearchCurrentnessBinding>) =>
-      readCatalogSearchCurrentnessAnswer(input, context.scope, context.services).pipe(
-        Effect.map((result) => ({ evidence: { resultCount: 0 }, result })),
-      ),
-  },
+  { run: runCatalogSearchCurrentness },
   catalogSearchCurrentnessForScope,
 );

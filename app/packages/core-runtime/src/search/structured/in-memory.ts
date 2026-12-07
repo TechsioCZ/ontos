@@ -1,6 +1,7 @@
 import { Effect, Option, Result, Schema, Semaphore } from 'effect';
 
 import type { OutboxWorkerHandlerContext } from '../../outbox/definition.ts';
+import { admitCoreSearchCatchUpCommand } from '../catch-up/admission.ts';
 import {
   CoreSearchCoveredActivationSchema,
   CoreSearchCoveredChangeSchema,
@@ -179,19 +180,6 @@ const detach = (input: ProjectionWrite): Result.Result<ProjectionWrite, CoreSear
     try: (): ProjectionWrite => structuredClone(input),
   });
 
-const decodeCatchUp = <S extends Schema.Decoder<unknown>>(schema: S, input: ProjectionWrite) =>
-  Effect.suspend(() => Effect.fromResult(detach(input))).pipe(
-    Effect.flatMap((snapshot) => Schema.decodeUnknownEffect(schema, ERROR_ON_EXCESS)(snapshot)),
-    Effect.mapError(
-      (failure) =>
-        new CoreSearchProjectionInvalid({
-          cause: { kind: failure._tag },
-          code: INVALID_CODE,
-          reason: 'Core Search catch-up command is invalid',
-        }),
-    ),
-  );
-
 /** The canonical projection unit of a command, a checkpoint or a coverage validation. */
 const unitOf = ({
   moduleId,
@@ -200,7 +188,7 @@ const unitOf = ({
   tenantId,
 }: CoreSearchProjectionUnit): CoreSearchProjectionUnit => ({
   moduleId,
-  projection,
+  projection: { ...projection },
   resourceType,
   tenantId,
 });
@@ -341,8 +329,11 @@ const withoutDocument = (generation: Generation, resourceId: string, version: st
   return { ...generation, entryVersions, liveDocumentIds, scope: { ...scope, documents } };
 };
 
-const omitPatchedDocuments = (generation: Generation, patch: CoreSearchStagingPatch): Generation => {
-  if (patch.deletes.length === 0) {
+const removeGenerationDocuments = (
+  generation: Generation,
+  removals: readonly { readonly resourceId: string; readonly version?: string }[],
+): Generation => {
+  if (removals.length === 0) {
     return generation;
   }
   const entryVersions = new Map(generation.entryVersions);
@@ -351,8 +342,12 @@ const omitPatchedDocuments = (generation: Generation, patch: CoreSearchStagingPa
     generation.scope === undefined
       ? undefined
       : { ...generation.scope, documents: new Map(generation.scope.documents) };
-  for (const { resourceId } of patch.deletes) {
-    entryVersions.delete(resourceId);
+  for (const { resourceId, version } of removals) {
+    if (version === undefined) {
+      entryVersions.delete(resourceId);
+    } else {
+      entryVersions.set(resourceId, version);
+    }
     liveDocumentIds.delete(resourceId);
     scope?.documents.delete(resourceId);
   }
@@ -936,11 +931,12 @@ export const makeInMemoryCoreSearchStructuredSearch = Effect.fn('CoreSearchStruc
       );
 
     const prepareCoveredActivation = (
+      unit: CoreSearchProjectionUnit,
       command: CoreSearchCoveredActivation,
       revision: string,
       tombstones: ReadonlyMap<string, string>,
     ) => {
-      const key = unitKeyOf(command);
+      const key = unitKeyOf(unit);
       const { active, retired, staging } = stateOf(key);
       if (
         staging?.generation.generationKey !== command.generationKey ||
@@ -950,7 +946,7 @@ export const makeInMemoryCoreSearchStructuredSearch = Effect.fn('CoreSearchStruc
       ) {
         return Result.fail(invalid(SCOPE_MISMATCH));
       }
-      const binding = verifyBinding(unitOf(command), staging.generation);
+      const binding = verifyBinding(unit, staging.generation);
       if (Result.isFailure(binding)) {
         return Result.fail(binding.failure);
       }
@@ -967,13 +963,11 @@ export const makeInMemoryCoreSearchStructuredSearch = Effect.fn('CoreSearchStruc
     };
 
     const prepareCoveredChange = (
-      command: CoreSearchCoveredChange,
+      unit: CoreSearchProjectionUnit,
+      advanced: readonly CoreSearchCoveredChange['mutations'][number][],
       revision: string | undefined,
       before: CoreSearchGenerationState,
     ) => {
-      const { mutation } = command;
-      const { projectionVersion, ref } = mutation.kind === 'upsert' ? mutation.document : mutation;
-      const unit = unitOf({ ...ref, projection: mutation.projection });
       const key = unitKeyOf(unit);
       const state = stateOf(key);
       const tracked = trackedOf(key, before);
@@ -987,33 +981,41 @@ export const makeInMemoryCoreSearchStructuredSearch = Effect.fn('CoreSearchStruc
       if (revision === undefined) {
         return Result.succeed(null);
       }
-      const next =
+      const removals = advanced.flatMap((mutation) =>
         mutation.kind === 'delete'
-          ? Result.succeed(withoutDocument(tracked.generation, ref.resourceId, projectionVersion))
-          : generationLexicon(tracked.generation).pipe(
-              Result.flatMap((lexicon) =>
-                indexIn(tracked.generation, [mutation.document], Option.getOrUndefined(lexicon)),
-              ),
+          ? [{ resourceId: mutation.ref.resourceId, version: mutation.projectionVersion }]
+          : [],
+      );
+      const generation = removeGenerationDocuments(tracked.generation, removals);
+      const upserts = advanced.flatMap((mutation) => (mutation.kind === 'upsert' ? [mutation.document] : []));
+      const next =
+        upserts.length === 0
+          ? Result.succeed(generation)
+          : generationLexicon(generation).pipe(
+              Result.flatMap((lexicon) => indexIn(generation, upserts, Option.getOrUndefined(lexicon))),
             );
       return next.pipe(
-        Result.map((generation) => () => {
-          units.set(key, { ...state, active: activate(generation, revision) });
+        Result.map((nextGeneration) => {
+          const prepared = { ...state, active: activate(nextGeneration, revision) };
+          return () => {
+            units.set(key, prepared);
+          };
         }),
       );
     };
 
-    const prepareStagingPatch = (patch: CoreSearchStagingPatch) => {
-      const key = unitKeyOf(patch);
+    const prepareStagingPatch = (unit: CoreSearchProjectionUnit, patch: CoreSearchStagingPatch) => {
+      const key = unitKeyOf(unit);
       const state = stateOf(key);
       const { staging } = state;
       if (staging?.generation.generationKey !== patch.generationKey) {
         return Result.fail(invalid(SCOPE_MISMATCH));
       }
-      const binding = verifyBinding(unitOf(patch), staging.generation);
+      const binding = verifyBinding(unit, staging.generation);
       if (Result.isFailure(binding)) {
         return Result.fail(binding.failure);
       }
-      const generation = omitPatchedDocuments(staging.generation, patch);
+      const generation = removeGenerationDocuments(staging.generation, patch.deletes);
       if (generation.scope !== undefined) {
         const budget = validatePageBudget(patch.documents);
         if (Result.isFailure(budget)) {
@@ -1031,18 +1033,20 @@ export const makeInMemoryCoreSearchStructuredSearch = Effect.fn('CoreSearchStruc
     const coordinateCatchUp: InMemoryCoreSearchStructuredSearch['coordinateCatchUp'] = (owner) => ({
       activateCovered: Effect.fn('CoreSearchStructuredStore.activateCoveredMemory')(
         function* activateCovered(input, context) {
-          const command = yield* decodeCatchUp(CoreSearchCoveredActivationSchema, input);
+          const command = yield* admitCoreSearchCatchUpCommand(CoreSearchCoveredActivationSchema, input);
+          const unit = unitOf(command);
+          const key = unitKeyOf(unit);
           return yield* locked(
-            unitKeyOf(command),
+            key,
             owner.activateCovered(
               command,
               context,
-              (revision, tombstones) => prepareCoveredActivation(command, revision, tombstones),
+              (revision, tombstones) => prepareCoveredActivation(unit, command, revision, tombstones),
               (state) => {
-                const tracked = trackedOf(unitKeyOf(command), state);
+                const tracked = trackedOf(key, state);
                 return tracked === undefined
                   ? Result.fail(invalid(SCOPE_MISMATCH))
-                  : verifyBinding(unitOf(command), tracked.generation);
+                  : verifyBinding(unit, tracked.generation);
               },
             ),
           );
@@ -1050,23 +1054,19 @@ export const makeInMemoryCoreSearchStructuredSearch = Effect.fn('CoreSearchStruc
       ),
       applyCoveredChange: Effect.fn('CoreSearchStructuredStore.applyCoveredChangeMemory')(
         function* applyCoveredChange(input, context) {
-          const command = yield* decodeCatchUp(CoreSearchCoveredChangeSchema, input);
-          const { mutation } = command;
-          const ref = mutation.kind === 'upsert' ? mutation.document.ref : mutation.ref;
-          const unit = unitOf({ ...ref, projection: mutation.projection });
-          return yield* locked(
-            unitKeyOf(unit),
-            owner.applyCoveredChange(command, context, (revision, before) =>
-              prepareCoveredChange(command, revision, before),
-            ),
-          );
+          const command = yield* admitCoreSearchCatchUpCommand(CoreSearchCoveredChangeSchema, input);
+          const [first] = command.mutations;
+          const ref = first.kind === 'upsert' ? first.document.ref : first.ref;
+          const unit = unitOf({ ...ref, projection: first.projection });
+          return yield* locked(unitKeyOf(unit), owner.applyCoveredChange(command, context, prepareCoveredChange));
         },
       ),
       patchStaging: Effect.fn('CoreSearchStructuredStore.patchStagingMemory')(function* patchStaging(input, context) {
-        const patch = yield* decodeCatchUp(CoreSearchStagingPatchSchema, input);
+        const patch = yield* admitCoreSearchCatchUpCommand(CoreSearchStagingPatchSchema, input);
+        const unit = unitOf(patch);
         return yield* locked(
-          unitKeyOf(patch),
-          owner.patchStaging(patch, context, () => prepareStagingPatch(patch)),
+          unitKeyOf(unit),
+          owner.patchStaging(patch, context, () => prepareStagingPatch(unit, patch)),
         );
       }),
     });

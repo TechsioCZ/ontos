@@ -15,9 +15,14 @@ import {
   CoreSearchProjectionInvalid,
   CoreSearchProjectionStore,
   CoreSearchProjectionUnavailable,
+  inMemoryCoreSearchCatchUpTransitions,
   makeInMemoryCoreSearchProjectionStore,
 } from '../../src/search/projection.ts';
-import type { CoreSearchCoverageValidation, CoreSearchProjectionRegistration } from '../../src/search/projection.ts';
+import type {
+  CoreSearchCoverageValidation,
+  CoreSearchProjectionRegistration,
+  CoreSearchProjectionUnit,
+} from '../../src/search/projection.ts';
 import { LexicalScopeSchema, MorphologyIdentitySchema } from '../../src/search/lexical/contracts.ts';
 import {
   coreSearchStructuredProfileFingerprint,
@@ -110,20 +115,22 @@ const otherLexicalScope = Schema.decodeSync(LexicalScopeSchema)({
 });
 const registrationOf = (
   validateCoverage: CoreSearchProjectionRegistration['validateCoverage'],
-  resolveScope = () => lexicalScope,
+  resolveScope: NonNullable<CoreSearchProjectionRegistration['structured']>['lexicalScope'] = () => lexicalScope,
+  resolveProfile: NonNullable<CoreSearchProjectionRegistration['structured']>['profile'] = () => profile,
 ): CoreSearchProjectionRegistration => ({
   projectionKey: projection.projectionKey,
   sources: [{ moduleId: unit.moduleId, resourceType: unit.resourceType }],
-  structured: { lexicalScope: resolveScope, profile: () => profile },
+  structured: { lexicalScope: resolveScope, profile: resolveProfile },
   validateCoverage,
   workers: [{ producerModuleKey: unit.moduleId, topic, workerKey: processor }],
   writerModuleKey: projection.writerModuleKey,
 });
 const stores = (
   validateCoverage: CoreSearchProjectionRegistration['validateCoverage'] = () => Effect.void,
-  resolveScope = () => lexicalScope,
+  resolveScope: NonNullable<CoreSearchProjectionRegistration['structured']>['lexicalScope'] = () => lexicalScope,
+  resolveProfile: NonNullable<CoreSearchProjectionRegistration['structured']>['profile'] = () => profile,
 ) => {
-  const registrations = [registrationOf(validateCoverage, resolveScope)];
+  const registrations = [registrationOf(validateCoverage, resolveScope, resolveProfile)];
   return makeInMemoryCoreSearchCatchUp(registrations).pipe(
     Effect.provideService(CoreSearchProjectionStore, makeInMemoryCoreSearchProjectionStore(registrations)),
   );
@@ -184,12 +191,19 @@ const read = (search: Search) =>
       scope,
     )
     .pipe(Effect.map((page) => page.hits.map(({ document }) => document.ref.resourceId)));
+const observe = (search: Search, checkpoints: () => number) =>
+  Effect.gen(function* observeProjection() {
+    const generation = yield* search.projectionStore.readGenerationForWorker(unit, worker);
+    const hits = yield* read(search);
+    return { checkpoints: checkpoints(), generation, hits };
+  });
 const stage = (
   search: Search,
   generationKey: string,
   rebuildVersion: string,
   expectedActiveRevision: string,
   expectedInvalidationRevision: string,
+  document = shelf,
 ) =>
   Effect.gen(function* stageSearch() {
     const fence = { ...unit, expectedActiveRevision, expectedInvalidationRevision, generationKey };
@@ -197,7 +211,7 @@ const stage = (
     const progress = yield* search.projectionStore.rebuildGeneration(
       {
         ...unit,
-        documents: [shelf],
+        documents: [document],
         generationKey,
         kind: 'stage',
         page: 0,
@@ -222,7 +236,7 @@ const covered = (expectedInvalidationRevision = '0') =>
     coverage: { kind: 'fresh-owner-observation' },
     expectedActiveRevision: '1',
     expectedInvalidationRevision,
-    mutation: { document: lamp, kind: 'upsert', projection },
+    mutations: [{ document: lamp, kind: 'upsert', projection }],
   });
 const patch = Schema.decodeSync(CoreSearchStagingPatchSchema)({
   ...unit,
@@ -273,30 +287,347 @@ type HalfInterval = Omit<OrdinaryEvidence, keyof Interval> & Pick<Interval, 'cov
 type CheckpointWithInterval = Omit<CheckpointEvidence, keyof Interval> & Interval;
 
 describe('in-memory Core Search catch-up', () => {
-  it.effect('keeps the previous generation readable while validating a covered change', () =>
+  it.effect('binds transitions only to the exact contextual projection owner', () =>
+    Effect.gen(function* exactOwner() {
+      const registrations = [registrationOf(() => Effect.void)];
+      const first = makeInMemoryCoreSearchProjectionStore(registrations);
+      const second = makeInMemoryCoreSearchProjectionStore(registrations);
+      const make = makeInMemoryCoreSearchCatchUp(registrations);
+      const searchA = yield* make.pipe(Effect.provideService(CoreSearchProjectionStore, first));
+      const searchB = yield* make.pipe(Effect.provideService(CoreSearchProjectionStore, second));
+      yield* bootstrap(searchA);
+      yield* bootstrap(searchB);
+      yield* searchB.catchUpStore.applyCoveredChange(covered(), worker);
+      const beforeA = yield* first.readGenerationForWorker(unit, worker);
+      const beforeB = yield* second.readGenerationForWorker(unit, worker);
+      expect(beforeA.activeRevision).toBe('1');
+      expect(beforeB.activeRevision).toBe('2');
+      const foreign = yield* Effect.fromNullishOr(inMemoryCoreSearchCatchUpTransitions(second));
+      const mixed = {
+        ...first,
+        withCatchUpTransitions: <Value>(bind: (value: typeof foreign) => Value): Value => bind(foreign),
+      };
+      yield* expectInvalid(make.pipe(Effect.provideService(CoreSearchProjectionStore, mixed)));
+      expect(yield* first.readGenerationForWorker(unit, worker)).toEqual(beforeA);
+      expect(yield* second.readGenerationForWorker(unit, worker)).toEqual(beforeB);
+    }),
+  );
+
+  it.effect('accepts a registered worker for an unstructured projection', () =>
+    Effect.gen(function* unstructuredOwner() {
+      const { structured: _declaration, ...registration } = registrationOf(() => Effect.void);
+      const registrations = [registration];
+      const owner = makeInMemoryCoreSearchProjectionStore(registrations);
+      const search = yield* makeInMemoryCoreSearchCatchUp(registrations).pipe(
+        Effect.provideService(CoreSearchProjectionStore, owner),
+      );
+      const { structured: _shelf, ...plainShelf } = shelf;
+      const { structured: _lamp, ...plainLamp } = lamp;
+      const initial = yield* stage(search, generationOne, '1', '0', '0', plainShelf);
+      yield* search.projectionStore.rebuildGeneration(initial, worker);
+      const staged = yield* stage(search, generationTwo, '2', '1', '0', plainShelf);
+      const command = covered();
+      expect(
+        yield* search.catchUpStore.applyCoveredChange(
+          { ...command, mutations: [{ document: plainLamp, kind: 'upsert', projection }] },
+          worker,
+        ),
+      ).toMatchObject({ activeRevision: '2', coveredInvalidationRevision: '1' });
+      const progress = yield* search.catchUpStore.patchStaging({ ...patch, documents: [plainLamp] }, worker);
+      expect(
+        yield* search.catchUpStore.activateCovered(activationAt(staged, progress, [changeKey]), worker),
+      ).toMatchObject({ activeRevision: '3', documentCount: 2, status: 'active' });
+    }),
+  );
+
+  it.effect('keeps replay evidence when the owner mutates its retained proof', () =>
+    Effect.gen(function* stableReceipt() {
+      const isProof = Schema.is(Schema.Struct({ kind: Schema.String }));
+      let retained: { readonly kind: string } | undefined;
+      let validations = 0;
+      const search = yield* stores((proof) => {
+        if (proof.kind === 'checkpoint' && isProof(proof.coverage)) {
+          retained = proof.coverage;
+          validations += 1;
+        }
+        return Effect.void;
+      });
+      yield* bootstrap(search);
+      const command = covered();
+      const committed = yield* search.catchUpStore.applyCoveredChange(command, worker);
+      const proof = yield* Effect.fromNullishOr(retained);
+      const changed = { kind: 'changed-by-owner' };
+      Object.assign(proof, changed);
+      expect(yield* search.catchUpStore.applyCoveredChange(command, worker)).toEqual(committed);
+      yield* expectInvalid(search.catchUpStore.applyCoveredChange({ ...command, coverage: changed }, worker));
+      expect(validations).toBe(1);
+      expect(yield* search.projectionStore.readGenerationForWorker(unit, worker)).toEqual(committed);
+    }),
+  );
+
+  it.effect('admits only original canonical coverage without reading accessors', () =>
+    Effect.gen(function* originalProof() {
+      const calls = { coverage: 0, lexicalScope: 0, profile: 0 };
+      let observedProof: unknown;
+      const search = yield* stores(
+        (proof) => {
+          calls.coverage += 1;
+          observedProof = proof.coverage;
+          return Effect.void;
+        },
+        () => {
+          calls.lexicalScope += 1;
+          return lexicalScope;
+        },
+        () => {
+          calls.profile += 1;
+          return profile;
+        },
+      );
+      yield* bootstrap(search);
+      const staged = yield* stage(search, generationTwo, '2', '1', '0');
+      class Proof {
+        readonly kind = 'proof';
+      }
+      let getterReads = 0;
+      const getter = () => {
+        getterReads += 1;
+        return 'proof';
+      };
+      const accessor = Object.defineProperty({}, 'kind', { enumerable: true, get: getter });
+      const rejectCommand = <A, E extends { readonly _tag: string }>(run: () => Effect.Effect<A, E>) =>
+        Effect.gen(function* rejectWithoutSideEffects() {
+          const before = yield* search.projectionStore.readGenerationForWorker(unit, worker);
+          const hits = yield* read(search);
+          const ownerCalls = { ...calls };
+          yield* expectInvalid(run());
+          expect(getterReads).toBe(0);
+          expect(calls).toEqual(ownerCalls);
+          expect(yield* search.projectionStore.readGenerationForWorker(unit, worker)).toEqual(before);
+          expect(yield* read(search)).toEqual(hits);
+        });
+      const assertAdmission = <Command extends { readonly coverage: unknown }, A, E extends { readonly _tag: string }>(
+        command: Command,
+        run: (input: Command, context: typeof worker) => Effect.Effect<A, E>,
+        firstField: Exclude<keyof Command, 'coverage'>,
+      ) =>
+        Effect.gen(function* admission() {
+          const count = calls.coverage;
+          yield* rejectCommand(() => run({ ...command, coverage: new Proof() }, worker));
+          yield* rejectCommand(() => run({ ...command, coverage: accessor }, worker));
+          const missing = { ...command };
+          Reflect.deleteProperty(missing, 'coverage');
+          yield* rejectCommand(() => run(missing, worker));
+          yield* rejectCommand(() => run(Object.defineProperty({ ...command }, 'coverage', { get: getter }), worker));
+          const swapping = { ...command };
+          Reflect.deleteProperty(swapping, 'coverage');
+          Object.defineProperties(swapping, {
+            coverage: { configurable: true, enumerable: true, value: command.coverage },
+            [firstField]: {
+              enumerable: true,
+              get: () => {
+                getterReads += 1;
+                Object.defineProperty(swapping, 'coverage', { get: getter });
+                return command[firstField];
+              },
+            },
+          });
+          yield* rejectCommand(() => run(swapping, worker));
+          yield* run(command, worker);
+          expect(getterReads).toBe(0);
+          expect(observedProof).toEqual(command.coverage);
+          expect(calls.coverage).toBe(count + 1);
+        });
+      const command = covered();
+      const nested = Object.defineProperty({ ...lamp }, 'title', { enumerable: true, get: getter });
+      yield* rejectCommand(() =>
+        search.catchUpStore.applyCoveredChange(
+          {
+            ...command,
+            mutations: [{ document: nested, kind: 'upsert', projection }],
+          },
+          worker,
+        ),
+      );
+      const inherited: typeof command = Object.create(command);
+      yield* rejectCommand(() => search.catchUpStore.applyCoveredChange(inherited, worker));
+      const foreignRef: typeof lamp.ref = Object.create(lamp.ref);
+      yield* rejectCommand(() =>
+        search.catchUpStore.applyCoveredChange(
+          {
+            ...command,
+            mutations: [{ document: { ...lamp, ref: foreignRef }, kind: 'upsert', projection }],
+          },
+          worker,
+        ),
+      );
+      expect(yield* read(search)).toEqual([shelf.ref.resourceId]);
+      const shared = { kind: 'shared' };
+      const canonical = { __proto__: null, left: shared, right: shared };
+      expect(Reflect.defineProperty(canonical, '__proto__', { enumerable: true, value: 'proof-data' })).toBe(true);
+      yield* assertAdmission({ ...command, coverage: canonical }, search.catchUpStore.applyCoveredChange, 'changeKey');
+      expect(Object.getOwnPropertyDescriptor(observedProof, '__proto__')?.value).toBe('proof-data');
+      yield* rejectCommand(() =>
+        search.catchUpStore.patchStaging(Object.defineProperty({ ...patch }, 'documents', { get: getter }), worker),
+      );
+      const progress = yield* search.catchUpStore.patchStaging(patch, worker);
+      yield* assertAdmission(
+        activationAt(staged, progress, [changeKey]),
+        search.catchUpStore.activateCovered,
+        'coveredChangeKeys',
+      );
+    }),
+  );
+
+  it.effect('detaches patch and promotion progress on commit and replay', () =>
+    Effect.gen(function* detachedProgress() {
+      let profileUnit: CoreSearchProjectionUnit | undefined;
+      let scopeUnit: CoreSearchProjectionUnit | undefined;
+      let capturePatch = false;
+      const search = yield* stores(
+        () => Effect.void,
+        (value) => {
+          if (capturePatch) {
+            scopeUnit = value;
+          }
+          return lexicalScope;
+        },
+        (value) => {
+          if (capturePatch) {
+            profileUnit = value;
+          }
+          return profile;
+        },
+      );
+      yield* bootstrap(search);
+      const staged = yield* stage(search, generationTwo, '2', '1', '0');
+      yield* search.catchUpStore.applyCoveredChange(covered(), worker);
+      capturePatch = true;
+      const patched = yield* search.catchUpStore.patchStaging(patch, worker);
+      capturePatch = false;
+      const retainedProfile = yield* Effect.fromNullishOr(profileUnit);
+      const retainedScope = yield* Effect.fromNullishOr(scopeUnit);
+      for (const retained of [retainedProfile, retainedScope]) {
+        expect(retained).toStrictEqual(unit);
+        expect(retained.projection).not.toBe(patch.projection);
+        expect(Object.isFrozen(retained)).toBe(true);
+        expect(Object.isFrozen(retained.projection)).toBe(true);
+        expect(Reflect.set(retained, 'tenantId', 'changed')).toBe(false);
+        expect(Reflect.set(retained.projection, 'sliceKey', 'changed')).toBe(false);
+      }
+      const expectedPatch = { ...patched };
+      Object.assign(patched, { digest: 'mutated' });
+      const replayedPatch = yield* search.catchUpStore.patchStaging(patch, worker);
+      expect(replayedPatch).toEqual(expectedPatch);
+      Object.assign(replayedPatch, { digest: 'mutated-again' });
+      const patchedState = yield* search.projectionStore.readGenerationForWorker(unit, worker);
+      expect(patchedState.stage).toMatchObject({ digest: expectedPatch.digest });
+      expect(yield* search.catchUpStore.patchStaging(patch, worker)).toEqual(expectedPatch);
+      const activation = activationAt(staged, expectedPatch, [changeKey]);
+      const promoted = yield* search.catchUpStore.activateCovered(activation, worker);
+      const expectedPromotion = { ...promoted };
+      Object.assign(promoted, { activeRevision: '999' });
+      const replayedPromotion = yield* search.catchUpStore.activateCovered(activation, worker);
+      expect(replayedPromotion).toEqual(expectedPromotion);
+      Object.assign(replayedPromotion, { activeRevision: '998' });
+      const promotedState = yield* search.projectionStore.readGenerationForWorker(unit, worker);
+      expect(promotedState.stage).toEqual(expectedPromotion);
+      expect(yield* search.catchUpStore.activateCovered(activation, worker)).toEqual(expectedPromotion);
+      expect(yield* read(search)).toEqual([holder.ref.resourceId, lamp.ref.resourceId, shelf.ref.resourceId]);
+    }),
+  );
+
+  it.effect('publishes a mixed batch only after one successful checkpoint', () =>
     Effect.gen(function* atomicallyPublishes() {
       const started = yield* Deferred.make<null>();
       const resume = yield* Deferred.make<null>();
-      const search = yield* stores((proof) =>
-        proof.kind === 'checkpoint'
-          ? Deferred.succeed(started, null).pipe(Effect.andThen(Deferred.await(resume)))
-          : Effect.void,
-      );
+      let checkpoints = 0;
+      const search = yield* stores((proof) => {
+        expect(Object.isFrozen(proof)).toBe(true);
+        expect(Object.isFrozen(proof.projection)).toBe(true);
+        expect(Reflect.set(proof.projection, 'sliceKey', 'changed')).toBe(false);
+        if (proof.kind !== 'checkpoint') {
+          return Effect.void;
+        }
+        checkpoints += 1;
+        expect(proof.documentCount).toBe(2);
+        if (proof.coverage === 'denied') {
+          return Effect.fail(badCoverage());
+        }
+        return Deferred.succeed(started, null).pipe(Effect.andThen(Deferred.await(resume)));
+      });
       yield* bootstrap(search);
-      const pending = yield* search.catchUpStore.applyCoveredChange(covered(), worker).pipe(Effect.forkChild);
+      const command = covered();
+      const [upsert] = command.mutations;
+      const deletion = { kind: 'delete', projection, projectionVersion: '5', ref: shelf.ref } as const;
+      const addHolder = { document: holder, kind: 'upsert', projection } as const;
+      const mixed = { ...command, mutations: [upsert, deletion, addHolder] } as const;
+      const before = yield* search.projectionStore.readGenerationForWorker(unit, worker);
+      yield* expectInvalid(
+        search.catchUpStore.applyCoveredChange(
+          {
+            ...mixed,
+            mutations: [upsert, addHolder, { ...deletion, projectionVersion: '1' }],
+          },
+          worker,
+        ),
+      );
+      expect(checkpoints).toBe(0);
+      expect(yield* search.projectionStore.readGenerationForWorker(unit, worker)).toEqual(before);
+      yield* expectInvalid(search.catchUpStore.applyCoveredChange({ ...mixed, coverage: 'denied' }, worker));
+      expect(checkpoints).toBe(1);
+      expect(yield* search.projectionStore.readGenerationForWorker(unit, worker)).toEqual(before);
+      expect(yield* read(search)).toEqual([shelf.ref.resourceId]);
+      const pending = yield* search.catchUpStore.applyCoveredChange(mixed, worker).pipe(Effect.forkChild);
       yield* Deferred.await(started);
       expect(yield* read(search)).toEqual([shelf.ref.resourceId]);
-      expect(yield* search.projectionStore.readGenerationForWorker(unit, worker)).toMatchObject({
-        coveredInvalidationRevision: '0',
-        invalidationRevision: '0',
-      });
+      expect(yield* search.projectionStore.readGenerationForWorker(unit, worker)).toEqual(before);
       yield* Deferred.succeed(resume, null);
-      expect(yield* Fiber.join(pending)).toMatchObject({
+      const committed = yield* Fiber.join(pending);
+      expect(committed).toMatchObject({
         activeRevision: '2',
         coveredInvalidationRevision: '1',
         invalidationRevision: '1',
+        latestProjectionVersion: '5',
       });
-      expect(yield* read(search)).toEqual([lamp.ref.resourceId, shelf.ref.resourceId]);
+      expect(yield* read(search)).toEqual([holder.ref.resourceId, lamp.ref.resourceId]);
+      expect(yield* search.catchUpStore.applyCoveredChange(mixed, worker)).toEqual(committed);
+      yield* expectInvalid(
+        search.catchUpStore.applyCoveredChange({ ...mixed, mutations: [deletion, upsert, addHolder] }, worker),
+      );
+      yield* expectInvalid(search.catchUpStore.applyCoveredChange({ ...mixed, mutations: [upsert, deletion] }, worker));
+      expect(checkpoints).toBe(2);
+      const noOp = yield* search.catchUpStore.applyCoveredChange(
+        {
+          ...mixed,
+          changeKey: secondKey,
+          expectedActiveRevision: '2',
+          expectedInvalidationRevision: '1',
+        },
+        worker,
+      );
+      expect(noOp).toMatchObject({
+        activeRevision: '2',
+        coveredInvalidationRevision: '2',
+        latestProjectionVersion: '5',
+      });
+      const partlyAdvanced = yield* search.catchUpStore.applyCoveredChange(
+        {
+          ...mixed,
+          changeKey: parseKey('catalog:holder-updated'),
+          expectedActiveRevision: '2',
+          expectedInvalidationRevision: '2',
+          mutations: [upsert, deletion, { ...addHolder, document: product(holder.ref.resourceId, holder.title, '6') }],
+        },
+        worker,
+      );
+      expect(partlyAdvanced).toMatchObject({
+        activeRevision: '3',
+        coveredInvalidationRevision: '3',
+        latestProjectionVersion: '6',
+      });
+      expect(yield* search.catchUpStore.applyCoveredChange(mixed, worker)).toEqual(partlyAdvanced);
+      expect(checkpoints).toBe(4);
     }),
   );
 
@@ -334,12 +665,97 @@ describe('in-memory Core Search catch-up', () => {
       yield* expectInvalid(search.catchUpStore.applyCoveredChange({ ...command, coverage: 'different' }, worker));
       const otherMutation = yield* Schema.decodeEffect(CoreSearchCoveredChangeSchema)({
         ...command,
-        mutation: { document: holder, kind: 'upsert', projection },
+        mutations: [{ document: holder, kind: 'upsert', projection }],
       });
       yield* expectInvalid(search.catchUpStore.applyCoveredChange(otherMutation, worker));
       const malformed = { ...command, excess: true };
       yield* expectInvalid(search.catchUpStore.applyCoveredChange(malformed, worker));
       expect(yield* search.projectionStore.readGenerationForWorker(unit, worker)).toEqual(committed);
+    }),
+  );
+
+  it.effect('rejects fence-only replays and ordinary use of a covered key without changing the serving cut', () =>
+    Effect.gen(function* rejectsCoveredKeyReuse() {
+      let checkpoints = 0;
+      const search = yield* stores((proof) => {
+        if (proof.kind === 'checkpoint') {
+          checkpoints += 1;
+        }
+        return Effect.void;
+      });
+      yield* bootstrap(search);
+      yield* stage(search, generationTwo, '2', '1', '0');
+      const command = covered();
+      const committed = yield* search.catchUpStore.applyCoveredChange(command, worker);
+      const current = observe(search, () => checkpoints);
+      const before = yield* current;
+      expect(before.checkpoints).toBe(1);
+      yield* expectInvalid(
+        search.catchUpStore.applyCoveredChange(
+          { ...command, expectedActiveRevision: committed.activeRevision },
+          worker,
+        ),
+      );
+      expect(yield* current).toEqual(before);
+      yield* expectInvalid(
+        search.catchUpStore.applyCoveredChange(
+          { ...command, expectedInvalidationRevision: committed.invalidationRevision },
+          worker,
+        ),
+      );
+      expect(yield* current).toEqual(before);
+      yield* expectInvalid(search.projectionStore.invalidate({ ...unit, changeKey }, worker));
+      expect(yield* current).toEqual(before);
+      yield* expectInvalid(
+        search.projectionStore.applyChange(
+          { changeKey, mutation: { document: holder, kind: 'upsert', projection } },
+          worker,
+        ),
+      );
+      expect(yield* current).toEqual(before);
+      expect(yield* search.catchUpStore.applyCoveredChange(command, worker)).toEqual(committed);
+      expect(yield* current).toEqual(before);
+    }),
+  );
+
+  it.effect('rejects a covered change using an ordinary key even after its interval closes', () =>
+    Effect.gen(function* rejectsOrdinaryKeyReuse() {
+      let checkpoints = 0;
+      const search = yield* stores((proof) => {
+        if (proof.kind === 'checkpoint') {
+          checkpoints += 1;
+        }
+        return Effect.void;
+      });
+      yield* bootstrap(search);
+      yield* stage(search, generationTwo, '2', '1', '0');
+      const invalidation = { ...unit, changeKey };
+      const receipt = yield* search.projectionStore.invalidate(invalidation, worker);
+      const open = yield* search.projectionStore.readGenerationForWorker(unit, worker);
+      yield* search.projectionStore.checkpoint(
+        {
+          ...unit,
+          coverage: 'ordinary-checkpoint',
+          expectedActiveRevision: open.activeRevision,
+          expectedInvalidationRevision: receipt.invalidationRevision,
+        },
+        worker,
+      );
+      const current = observe(search, () => checkpoints);
+      const before = yield* current;
+      expect(before.checkpoints).toBe(1);
+      expect(before.generation.coveredInvalidationRevision).toBe(receipt.invalidationRevision);
+      const command = {
+        ...covered(before.generation.invalidationRevision),
+        expectedActiveRevision: before.generation.activeRevision,
+      };
+      yield* expectInvalid(search.catchUpStore.applyCoveredChange(command, worker));
+      expect(yield* current).toEqual(before);
+      expect(yield* search.projectionStore.invalidate(invalidation, worker)).toEqual(receipt);
+      expect(yield* current).toEqual(before);
+      yield* search.catchUpStore.applyCoveredChange({ ...command, changeKey: secondKey }, worker);
+      expect(checkpoints).toBe(2);
+      expect(yield* read(search)).toEqual([lamp.ref.resourceId, shelf.ref.resourceId]);
     }),
   );
 
@@ -484,7 +900,7 @@ describe('in-memory Core Search catch-up', () => {
         {
           ...covered(),
           changeKey: secondKey,
-          mutation: { kind: 'delete', projection, projectionVersion: '5', ref: shelf.ref },
+          mutations: [{ kind: 'delete', projection, projectionVersion: '5', ref: shelf.ref }],
         },
         worker,
       );
@@ -499,7 +915,7 @@ describe('in-memory Core Search catch-up', () => {
         search.catchUpStore.applyCoveredChange(
           {
             ...update,
-            mutation: { document: product(shelf.ref.resourceId, shelf.title, '4'), kind: 'upsert', projection },
+            mutations: [{ document: product(shelf.ref.resourceId, shelf.title, '4'), kind: 'upsert', projection }],
           },
           worker,
         ),
@@ -509,7 +925,7 @@ describe('in-memory Core Search catch-up', () => {
       yield* search.catchUpStore.applyCoveredChange(
         {
           ...update,
-          mutation: { document: holder, kind: 'upsert', projection },
+          mutations: [{ document: holder, kind: 'upsert', projection }],
         },
         worker,
       );
@@ -553,7 +969,7 @@ describe('in-memory Core Search catch-up', () => {
       const current = yield* search.catchUpStore.applyCoveredChange(
         {
           ...covered(),
-          mutation: { document: product(lamp.ref.resourceId, lamp.title, '5'), kind: 'upsert', projection },
+          mutations: [{ document: product(lamp.ref.resourceId, lamp.title, '5'), kind: 'upsert', projection }],
         },
         worker,
       );
@@ -570,7 +986,7 @@ describe('in-memory Core Search catch-up', () => {
             ...covered(current.invalidationRevision),
             changeKey: secondKey,
             expectedActiveRevision: current.activeRevision,
-            mutation: { document: product(lamp.ref.resourceId, lamp.title, '4'), kind: 'upsert', projection },
+            mutations: [{ document: product(lamp.ref.resourceId, lamp.title, '4'), kind: 'upsert', projection }],
           },
           worker,
         ),
@@ -607,10 +1023,11 @@ describe('in-memory Core Search catch-up', () => {
             {
               ...covered(),
               changeKey: secondKey,
-              mutation:
+              mutations: [
                 scenario === 'deleted'
                   ? { kind: 'delete', projection, projectionVersion: live.projectionVersion, ref: live.ref }
                   : { document: live, kind: 'upsert', projection },
+              ],
             },
             worker,
           );
@@ -652,23 +1069,22 @@ describe('in-memory Core Search catch-up', () => {
       yield* owner.invalidate({ ...unit, changeKey }, worker);
       const before = yield* owner.readGenerationForWorker(unit, worker);
       let prepared = 0;
-      yield* owner.withCatchUpTransitions((transitions) =>
-        expectInvalid(
-          transitions.activateCovered(
-            Schema.decodeSync(CoreSearchCoveredActivationSchema)({
-              ...staged,
-              coveredChangeKeys: [changeKey],
-              coveredInvalidationRevision: '1',
-            }),
-            worker,
-            () => {
+      const transitions = yield* Effect.fromNullishOr(inMemoryCoreSearchCatchUpTransitions(owner));
+      yield* expectInvalid(
+        transitions.activateCovered(
+          yield* Schema.decodeEffect(CoreSearchCoveredActivationSchema)({
+            ...staged,
+            coveredChangeKeys: [changeKey],
+            coveredInvalidationRevision: '1',
+          }),
+          worker,
+          () => {
+            prepared += 1;
+            return Result.succeed(() => {
               prepared += 1;
-              return Result.succeed(() => {
-                prepared += 1;
-              });
-            },
-            () => Result.succeed(true),
-          ),
+            });
+          },
+          () => Result.succeed(true),
         ),
       );
       expect(prepared).toBe(0);
@@ -755,15 +1171,14 @@ describe('in-memory Core Search catch-up', () => {
       const overflow = { ...noCountPatch(offsets.length), documents: [lamp] };
       const before = yield* owner.readGenerationForWorker(unit, worker);
       let prepared = 0;
-      yield* owner.withCatchUpTransitions((transitions) =>
-        expectInvalid(
-          transitions.patchStaging(overflow, worker, () => {
+      const transitions = yield* Effect.fromNullishOr(inMemoryCoreSearchCatchUpTransitions(owner));
+      yield* expectInvalid(
+        transitions.patchStaging(overflow, worker, () => {
+          prepared += 1;
+          return Result.succeed(() => {
             prepared += 1;
-            return Result.succeed(() => {
-              prepared += 1;
-            });
-          }),
-        ),
+          });
+        }),
       );
       expect(prepared).toBe(0);
       yield* expectInvalid(search.catchUpStore.patchStaging(overflow, worker));
@@ -789,7 +1204,7 @@ describe('in-memory Core Search catch-up', () => {
           const staged = yield* stage(search, generationTwo, '2', '1', '0');
           current = profileP;
           yield* search.catchUpStore.applyCoveredChange(
-            { ...covered(), mutation: { document: priced('100'), kind: 'upsert', projection } },
+            { ...covered(), mutations: [{ document: priced('100'), kind: 'upsert', projection }] },
             worker,
           );
           current = profileQ;
@@ -862,11 +1277,13 @@ describe('in-memory Core Search catch-up', () => {
             ...fresh,
             changeKey: parseKey('catalog:product-renamed'),
             expectedInvalidationRevision: unchanged.invalidationRevision,
-            mutation: {
-              document: product(lamp.ref.resourceId, 'Lampička', lamp.projectionVersion),
-              kind: 'upsert',
-              projection,
-            },
+            mutations: [
+              {
+                document: product(lamp.ref.resourceId, 'Lampička', lamp.projectionVersion),
+                kind: 'upsert',
+                projection,
+              },
+            ],
           },
           worker,
         ),

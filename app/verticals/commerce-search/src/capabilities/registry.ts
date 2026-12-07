@@ -1,5 +1,17 @@
-import { CS_LEXICON_DATA_VERSIONS } from '@app/core-runtime/search/lexical/morphology/live';
-import { Context, Effect, Layer, Schema } from 'effect';
+import { CS_LEXICON_DATA_VERSIONS, loadCsMorphologyLexicons } from '@app/core-runtime/search/lexical/morphology/live';
+import { Context, Effect, Layer, Option, Schema } from 'effect';
+
+import { SearchLanguageTagSchema } from '../../shared/configuration/policy.ts';
+import type { ConfigurationScopeFacts } from '../configuration/lifecycle/operations.ts';
+import type { LexiconBoundsSchema } from '../configuration/lexicon/validate.ts';
+
+interface ScopeIdentity {
+  readonly languageTag: string;
+  readonly storefrontAppId: string;
+  readonly tenantId: string;
+}
+type LocalScopeFacts = Omit<ConfigurationScopeFacts, 'sliceLayout'>;
+type CatalogAttestation = ScopeIdentity & { readonly catalog: NonNullable<LocalScopeFacts['catalog']> };
 
 export const commerceSearchCapabilityKeys = [
   'catalog.search-source',
@@ -131,8 +143,10 @@ export const capabilitiesRevisionOf = (states: CommerceSearchCapabilityStates): 
 export const commerceSearchCapabilitiesRevision = capabilitiesRevisionOf(commerceSearchCapabilityStates);
 
 export interface CommerceSearchCapabilitiesService {
+  readonly lexiconBounds: typeof LexiconBoundsSchema.Encoded;
   readonly read: Effect.Effect<CommerceSearchCapabilityStates>;
   readonly revision: string;
+  readonly scopeEvidence: (scope: ScopeIdentity) => Option.Option<LocalScopeFacts>;
 }
 
 export class CommerceSearchCapabilities extends Context.Service<
@@ -140,12 +154,47 @@ export class CommerceSearchCapabilities extends Context.Service<
   CommerceSearchCapabilitiesService
 >()('@app/commerce-search/capabilities/registry/CommerceSearchCapabilities') {}
 
+const describeLanguageTag = Schema.is(SearchLanguageTagSchema);
+
 export const commerceSearchCapabilitiesLayer = (
   states: CommerceSearchCapabilityStates,
+  attestations: readonly CatalogAttestation[] = [],
 ): Layer.Layer<CommerceSearchCapabilities> =>
-  Layer.succeed(CommerceSearchCapabilities, {
-    read: Effect.succeed(states),
-    revision: capabilitiesRevisionOf(states),
-  });
+  Layer.effect(
+    CommerceSearchCapabilities,
+    Effect.gen(function* buildCommerceSearchCapabilities() {
+      const lexicons = yield* loadCsMorphologyLexicons(CS_LEXICON_DATA_VERSIONS);
+      const morphology = states['morphology.cs'];
+      const identity =
+        morphology.kind === installedKind ? lexicons.lexiconOf(morphology.data.version)?.identity : undefined;
+      return {
+        lexiconBounds: { maxAlternatives: 8, maxDirections: 512, maxPhraseTokens: 8, maxRules: 128 },
+        read: Effect.succeed(states),
+        revision: capabilitiesRevisionOf(states),
+        scopeEvidence: ({ languageTag, storefrontAppId, tenantId }) => {
+          const [language] = languageTag.split('-');
+          if (!describeLanguageTag(languageTag) || (language !== 'cs' && language !== 'en')) {
+            return Option.none();
+          }
+          const evidence = attestations.find(
+            (entry) =>
+              entry.tenantId === tenantId &&
+              entry.storefrontAppId === storefrontAppId &&
+              entry.languageTag === languageTag,
+          );
+          const morphologyIdentity = language === 'cs' ? identity : undefined;
+          const facts: LocalScopeFacts =
+            morphologyIdentity === undefined
+              ? { analyzer: { id: 'core.fold-only', version: 'v1' }, profileAnalyzer: { kind: 'none' } }
+              : {
+                  analyzer: { id: 'core.cs-conservative', version: morphologyIdentity.analyzerVersion },
+                  morphologyIdentity,
+                  profileAnalyzer: { identity: morphologyIdentity, kind: 'morphology' },
+                };
+          return Option.some(evidence === undefined ? facts : { ...facts, catalog: evidence.catalog });
+        },
+      } satisfies CommerceSearchCapabilitiesService;
+    }),
+  );
 
 export const CommerceSearchCapabilitiesLive = commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates);

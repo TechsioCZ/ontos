@@ -2,6 +2,7 @@
 // @ontos-deployment-app-id assortment
 // @ontos-module-id commerce.assortment
 import {
+  OntosMcpHidden,
   defineOntosModuleManifest,
   ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY,
   ShellNavigationContributionSchema,
@@ -47,8 +48,13 @@ import { ruleRevisionResourceDescriptor } from './shared/resources/rule-revision
 import { SealGuestDiscoveryCoverageApi } from '@app/assortment-contracts/seal-guest-discovery-coverage';
 import { sealGuestDiscoveryCoverageRead } from './src/api/seal-guest-discovery-coverage.read.ts';
 import { stableRuleResourceDescriptor } from './shared/resources/stable-rule.ts';
+import { VerifyGuestDiscoveryCoverageApi } from '@app/assortment-contracts/verify-guest-discovery-coverage';
+import { verifyGuestDiscoveryCoverageRead } from './src/api/verify-guest-discovery-coverage.read.ts';
 import { VisibilityApi } from './shared/apis/visibility.ts';
 // </generated-module-manifest-imports>
+import { guestProductClassificationOperation } from '@app/catalog-selection-contracts/guest-product-classification';
+import { guestStorefrontDiscoveryContextOperation } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
+import type { OntosOperationRequirementSchema } from '@app/core-runtime';
 import { assortmentDiscoveryRequirements } from './src/adapters/discovery-disclosure-calls.ts';
 import { guestBuildOperationRequirements } from './src/adapters/guest-build-owner-calls.ts';
 import { assortmentMcpContribution } from './shared/mcp/contribution.ts';
@@ -70,6 +76,27 @@ const _reportContribution = (value: ReportContributionInput) =>
   Result.getOrThrow(Schema.decodeResult(ShellReportContributionSchema)(value));
 const _searchContribution = (value: SearchContributionInput) =>
   Result.getOrThrow(Schema.decodeResult(ShellSearchContributionSchema)(value));
+
+const ownerRequirements = {
+  callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+  condition: 'commerce.assortment.condition.guest-coverage-verification',
+  entrypointKey: 'commerce.assortment.api.verify-guest-discovery-coverage',
+} as const;
+
+const guestCoverageVerificationRequirements = [
+  {
+    ...ownerRequirements,
+    evidence: ['commerce.catalog.evidence.discovery.product-classification-current'],
+    key: 'commerce.assortment.requirement.guest-coverage-classification-fence',
+    provider: guestProductClassificationOperation.provider,
+  },
+  {
+    ...ownerRequirements,
+    evidence: ['commerce.customer-context.evidence.discovery.selection-current'],
+    key: 'commerce.assortment.requirement.guest-coverage-admission',
+    provider: guestStorefrontDiscoveryContextOperation.provider,
+  },
+] satisfies readonly (typeof OntosOperationRequirementSchema.Encoded)[];
 
 export const assortmentManifest = defineOntosModuleManifest({
   activation: {
@@ -109,6 +136,7 @@ export const assortmentManifest = defineOntosModuleManifest({
       'import-symmy-rule-action': ImportSymmyRuleActionApi,
       purchase: PurchaseApi,
       'seal-guest-discovery-coverage': SealGuestDiscoveryCoverageApi,
+      'verify-guest-discovery-coverage': VerifyGuestDiscoveryCoverageApi,
       visibility: VisibilityApi,
       // </generated-module-manifest-apis>
     },
@@ -130,7 +158,10 @@ export const assortmentManifest = defineOntosModuleManifest({
       // </generated-module-manifest-components>
     },
     events: [],
-    mcp: assortmentMcpContribution,
+    mcp: {
+      ...assortmentMcpContribution,
+      reads: { ...assortmentMcpContribution.reads, 'verify-guest-discovery-coverage': OntosMcpHidden },
+    },
     operationContracts: [
       // <generated-module-manifest-operation-contracts>
       {
@@ -147,6 +178,11 @@ export const assortmentManifest = defineOntosModuleManifest({
         apiKey: 'seal-guest-discovery-coverage',
         operationKey: 'sealGuestDiscoveryCoverage.execute',
         registration: sealGuestDiscoveryCoverageRead,
+      },
+      {
+        apiKey: 'verify-guest-discovery-coverage',
+        operationKey: 'verifyGuestDiscoveryCoverage.execute',
+        registration: verifyGuestDiscoveryCoverageRead,
       },
       // </generated-module-manifest-operation-contracts>
     ],
@@ -201,6 +237,7 @@ export const assortmentManifest = defineOntosModuleManifest({
       ...assortmentFixtureOwnerRequirements,
       ...assortmentDiscoveryRequirements,
       ...guestBuildOperationRequirements,
+      ...guestCoverageVerificationRequirements,
       ...assortmentProposedOwnerRequirements,
     ],
     schemaVersion: '1',

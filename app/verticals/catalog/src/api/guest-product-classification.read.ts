@@ -5,15 +5,20 @@ import {
   defineTenantModuleEntrypoint,
   readVerifiedGatewayActor,
 } from '@app/core-runtime';
-import type { OperationalScope, ReadLoadContext } from '@app/core-runtime';
+import type { OperationalScope } from '@app/core-runtime';
 import { STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { Effect } from 'effect';
+import { readAnswer } from '@app/core-runtime/sdk/read';
+import type { NoAccessQuestions, NoReadCalls, ReadRunContext } from '@app/core-runtime/sdk/read';
+import { Data, Effect, Option } from 'effect';
+import type { AssortmentProductClassificationV1OperationRequest } from '@app/catalog-selection-contracts/assortment-product-classification-v1';
 import {
+  GUEST_CLASSIFICATION_OBSERVE_FENCE,
   GuestProductClassificationRequestSchema,
   GuestProductClassificationResponseSchema,
 } from '@app/catalog-selection-contracts/guest-product-classification';
 import type { GuestProductClassificationRequest } from '@app/catalog-selection-contracts/guest-product-classification';
-import { assortmentProductClassificationV1SourceForScope } from '../persistence/assortment-product-classification-v1.ts';
+import { guestProductClassificationForScope } from '../persistence/guest-product-classification.ts';
+import type { GuestProductClassificationBinding } from '../persistence/guest-product-classification.ts';
 import type { AssortmentProductClassificationV1Source } from '../persistence/assortment-product-classification-v1.ts';
 import { readAssortmentProductClassificationV1 } from './assortment-product-classification-v1.read.ts';
 
@@ -27,6 +32,24 @@ const guestProductClassificationEntrypoint = defineTenantModuleEntrypoint({
   role: 'api',
 });
 
+const admitsGuestClassification = (input: GuestProductClassificationRequest, scope: OperationalScope): boolean =>
+  readVerifiedGatewayActor(scope)?.appId === assortmentAppId &&
+  scope.authMethod === 'oauth_client' &&
+  scope.authenticationNamespaceId === STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID &&
+  scope.authBindingId !== undefined &&
+  scope.legalEntityId !== undefined &&
+  scope.trustedStorefrontId === input.storefrontAppId &&
+  scope.trustedStorefrontChannel === input.channel;
+
+const denied = () =>
+  new ReadPermissionDenied({
+    code: 'read_permission_denied',
+    reason: 'Classification is outside the trusted Assortment storefront scope',
+  });
+
+const belongsToTenant = (request: AssortmentProductClassificationV1OperationRequest, tenantId: string): boolean =>
+  tenantId === (request.operation === 'OBSERVE' ? request.productRef : request.observation.productRef).tenantId;
+
 export const readGuestProductClassification = Effect.fn('GuestProductClassificationRead.read')(
   function* readGuestProductClassification(
     input: GuestProductClassificationRequest,
@@ -34,26 +57,62 @@ export const readGuestProductClassification = Effect.fn('GuestProductClassificat
     source: AssortmentProductClassificationV1Source,
   ) {
     const { request } = input;
-    const productRef = request.operation === 'OBSERVE' ? request.productRef : request.observation.productRef;
-    if (
-      readVerifiedGatewayActor(scope)?.appId !== assortmentAppId ||
-      scope.authMethod !== 'oauth_client' ||
-      scope.authenticationNamespaceId !== STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID ||
-      scope.authBindingId === undefined ||
-      scope.legalEntityId === undefined ||
-      scope.trustedStorefrontId !== input.storefrontAppId ||
-      scope.trustedStorefrontChannel !== input.channel ||
-      scope.tenantId !== productRef.tenantId
-    ) {
-      return yield* new ReadPermissionDenied({
-        code: 'read_permission_denied',
-        reason: 'Product classification is outside the trusted Assortment storefront scope',
-      });
+    if (!admitsGuestClassification(input, scope) || request.operation === GUEST_CLASSIFICATION_OBSERVE_FENCE) {
+      return yield* denied();
     }
-
+    if (!belongsToTenant(request, scope.tenantId)) {
+      return yield* denied();
+    }
     return yield* readAssortmentProductClassificationV1({ request }, scope.tenantId, source);
   },
 );
+
+class OwnerUnavailable extends Data.TaggedError('OwnerUnavailable') {}
+
+export const runGuestProductClassification = Effect.fn('GuestProductClassificationRead.run')(function* run(
+  input: GuestProductClassificationRequest,
+  context: Pick<
+    ReadRunContext<GuestProductClassificationBinding, NoReadCalls, NoAccessQuestions>,
+    'scope' | 'transaction'
+  >,
+) {
+  const { request } = input;
+  const fence = request.operation === GUEST_CLASSIFICATION_OBSERVE_FENCE;
+  if (!admitsGuestClassification(input, context.scope) || (fence && input.channel !== 'B2C')) {
+    return yield* denied();
+  }
+  if (!fence) {
+    if (!belongsToTenant(request, context.scope.tenantId)) {
+      return yield* denied();
+    }
+    const result = yield* context.transaction((services) =>
+      readAssortmentProductClassificationV1({ request }, context.scope.tenantId, services.product),
+    );
+    return readAnswer(result, { resultCount: 1 });
+  }
+  const result = yield* context
+    .transaction((services) =>
+      services.fence().pipe(
+        Effect.flatMap(
+          Option.match({
+            onNone: () => Effect.fail(new OwnerUnavailable()),
+            onSome: (classificationBasis) =>
+              Effect.succeed({
+                classificationBasis,
+                operation: GUEST_CLASSIFICATION_OBSERVE_FENCE,
+                status: 'OBSERVED',
+              } as const),
+          }),
+        ),
+      ),
+    )
+    .pipe(
+      Effect.catchTag('OwnerUnavailable', () =>
+        Effect.succeed({ operation: GUEST_CLASSIFICATION_OBSERVE_FENCE, status: 'UNAVAILABLE' } as const),
+      ),
+    );
+  return readAnswer(result, { resultCount: 0 });
+});
 
 export const guestProductClassificationRead = defineRead(
   {
@@ -85,11 +144,6 @@ export const guestProductClassificationRead = defineRead(
     resultSchema: GuestProductClassificationResponseSchema,
     schemaVersion: '1',
   },
-  {
-    load: (input, context: ReadLoadContext<AssortmentProductClassificationV1Source>) =>
-      readGuestProductClassification(input, context.scope, context.services).pipe(
-        Effect.map((result) => ({ evidence: { resultCount: 1 }, result })),
-      ),
-  },
-  (transaction, scope) => Effect.succeed(assortmentProductClassificationV1SourceForScope(transaction, scope, true)),
+  { run: runGuestProductClassification },
+  guestProductClassificationForScope,
 );

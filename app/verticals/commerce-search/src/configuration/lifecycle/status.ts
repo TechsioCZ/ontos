@@ -1,12 +1,12 @@
 import type { ReadServiceFactory, ScopedTransactionExecutor } from '@app/core-runtime';
-import { and, asc, desc, eq, lte, sql } from 'drizzle-orm';
-import { DateTime, Effect, Option, Schema } from 'effect';
+import { and, asc, eq, lte, sql } from 'drizzle-orm';
+import { Effect, Schema } from 'effect';
 
 import { CONFIGURATION_READ_PARSE_OPTIONS, ProjectionStatusSchema } from '../../../shared/configuration-contracts.ts';
 import type { ProjectionStatus } from '../../../shared/configuration-contracts.ts';
 import { discoverySlices, projectionRunners, sliceLanes, sliceRuns } from '../../database/schema.ts';
 import { ConfigurationPersistenceUnavailable } from './errors.ts';
-import { utcInstantText, withoutNulls } from './reads.ts';
+import { collectRows, jsonObject, readAnchor, utcInstantText, withoutNulls } from './reads.ts';
 
 /** The runner's reconciliation interval (design 3.6 default); the one definition reconciliation uses. */
 export const PROJECTION_RECONCILIATION_INTERVAL_MS = 900_000;
@@ -16,27 +16,40 @@ const RUNNING = 'RUNNING';
 
 const unavailable = (cause: unknown) => new ConfigurationPersistenceUnavailable({ cause });
 const decodeStatus = Schema.decodeUnknownEffect(ProjectionStatusSchema, CONFIGURATION_READ_PARSE_OPTIONS);
-const LaneValiditySchema = Schema.Struct({
-  validFrom: Schema.OptionFromNullOr(Schema.DateTimeUtcFromString),
-  validUntil: Schema.OptionFromNullOr(Schema.DateTimeUtcFromString),
-});
-const decodeValidity = Schema.decodeUnknownOption(LaneValiditySchema);
+type SqlInstant = typeof Schema.DateTimeUtcFromString.Encoded;
+interface LaneStatusRow {
+  readonly current: boolean;
+  readonly laneId: string;
+  readonly profileFingerprint: string;
+  readonly sliceId: string;
+  readonly state: string;
+  readonly validFrom: SqlInstant | null;
+}
+interface SliceStatusRow {
+  readonly languageTag: string;
+  readonly marketId: string;
+  readonly servingLaneId: string | null;
+  readonly sliceId: string;
+  readonly state: string;
+  readonly storefrontAppId: string;
+}
+interface RunStatusRow {
+  readonly laneId: string;
+  readonly runId: string;
+  readonly sliceId: string;
+  readonly startedAt: SqlInstant;
+  readonly status: string;
+  readonly updatedAt: SqlInstant;
+}
+interface RunnerStatusRow {
+  readonly heartbeatAt: SqlInstant | null;
+  readonly nextReconcileAt: SqlInstant | null;
+}
 
-/**
- * READY while the serving lane's validity has not ended at the read instant, STALE once it has, and
- * UNVERIFIED without a serving lane; the serving lane's validity start is the last verification.
- */
-const freshnessOf = (serving: typeof LaneValiditySchema.Encoded | undefined, readAt: DateTime.Utc) => {
-  if (serving === undefined) {
-    return { freshness: 'UNVERIFIED', lastVerifiedAt: null };
-  }
-  const current = Option.exists(
-    decodeValidity({ validFrom: serving.validFrom, validUntil: serving.validUntil }),
-    ({ validUntil }) =>
-      Option.match(validUntil, { onNone: () => true, onSome: (end) => DateTime.isGreaterThan(end, readAt) }),
-  );
-  return { freshness: current ? 'READY' : 'STALE', lastVerifiedAt: serving.validFrom };
-};
+const freshnessOf = (serving: LaneStatusRow | undefined) =>
+  serving === undefined
+    ? { freshness: 'UNVERIFIED', lastVerifiedAt: null }
+    : { freshness: serving.current ? 'READY' : 'STALE', lastVerifiedAt: serving.validFrom };
 
 const readProjectionStatus = Effect.fn('CommerceSearch.readProjectionStatus')(function* readProjectionStatus(
   transaction: ScopedTransactionExecutor,
@@ -71,58 +84,71 @@ const readProjectionStatus = Effect.fn('CommerceSearch.readProjectionStatus')(fu
     .innerJoin(discoverySlices, sliceOfLane)
     .where(sellerSlices)
     .as('ranked_runs');
-  const [slices, lanes, runs, runners] = yield* Effect.all(
-    [
-      transaction
-        .select({
-          languageTag: discoverySlices.languageTag,
-          marketId: discoverySlices.marketId,
-          servingLaneId: discoverySlices.servingLaneId,
-          sliceId: discoverySlices.sliceId,
-          state: discoverySlices.state,
-          storefrontAppId: discoverySlices.storefrontAppId,
-        })
-        .from(discoverySlices)
-        .where(sellerSlices)
-        .orderBy(asc(discoverySlices.sliceId)),
-      transaction
-        .select({
-          laneId: sliceLanes.laneId,
-          profileFingerprint: sliceLanes.profileFingerprint,
-          sliceId: sliceLanes.sliceId,
-          state: sliceLanes.state,
-          validFrom: utcInstantText(sliceLanes.validFrom),
-          validUntil: utcInstantText(sliceLanes.validUntil),
-        })
-        .from(sliceLanes)
-        .innerJoin(discoverySlices, sliceOfLane)
-        .where(sellerSlices)
-        .orderBy(asc(sliceLanes.sliceId), asc(sliceLanes.laneId)),
-      transaction
-        .select({
-          laneId: ranked.laneId,
-          runId: ranked.runId,
-          sliceId: ranked.sliceId,
-          startedAt: ranked.startedAt,
-          status: ranked.status,
-          updatedAt: ranked.updatedAt,
-        })
-        .from(ranked)
-        .where(lte(ranked.position, RUNS_PER_SLICE))
-        .orderBy(asc(ranked.sliceId), desc(ranked.startedAt), desc(ranked.runId)),
-      transaction
-        .select({
-          heartbeatAt: utcInstantText(projectionRunners.heartbeatAt),
-          nextReconcileAt: utcInstantText(projectionRunners.nextReconcileAt),
-        })
-        .from(projectionRunners)
-        .where(
-          and(eq(projectionRunners.tenantId, tenantId), eq(projectionRunners.sellingLegalEntityId, legalEntityId)),
-        ),
-    ],
-    { concurrency: 1 },
-  ).pipe(Effect.mapError(unavailable));
-  const readAt = yield* DateTime.now;
+  const slicesBranch = transaction
+    .select({
+      entry: jsonObject({
+        languageTag: discoverySlices.languageTag,
+        marketId: discoverySlices.marketId,
+        servingLaneId: discoverySlices.servingLaneId,
+        sliceId: discoverySlices.sliceId,
+        state: discoverySlices.state,
+        storefrontAppId: discoverySlices.storefrontAppId,
+      }).as('entry'),
+    })
+    .from(discoverySlices)
+    .where(sellerSlices)
+    .orderBy(asc(discoverySlices.sliceId));
+  const lanesBranch = transaction
+    .select({
+      entry: jsonObject({
+        current: sql`(${sliceLanes.validUntil} is null or ${sliceLanes.validUntil} > read_instant.read_at)`,
+        laneId: sliceLanes.laneId,
+        profileFingerprint: sliceLanes.profileFingerprint,
+        sliceId: sliceLanes.sliceId,
+        state: sliceLanes.state,
+        validFrom: utcInstantText(sliceLanes.validFrom),
+      }).as('entry'),
+    })
+    .from(sliceLanes)
+    .innerJoin(discoverySlices, sliceOfLane)
+    .where(sellerSlices)
+    .orderBy(asc(sliceLanes.sliceId), asc(sliceLanes.laneId));
+  const runsBranch = transaction
+    .select({
+      entry: jsonObject({
+        laneId: ranked.laneId,
+        runId: ranked.runId,
+        sliceId: ranked.sliceId,
+        startedAt: ranked.startedAt,
+        status: ranked.status,
+        updatedAt: ranked.updatedAt,
+      }).as('entry'),
+    })
+    .from(ranked)
+    .where(lte(ranked.position, RUNS_PER_SLICE))
+    .orderBy(asc(ranked.sliceId), asc(ranked.position));
+  const runnersBranch = transaction
+    .select({
+      entry: jsonObject({
+        heartbeatAt: utcInstantText(projectionRunners.heartbeatAt),
+        nextReconcileAt: utcInstantText(projectionRunners.nextReconcileAt),
+      }).as('entry'),
+    })
+    .from(projectionRunners)
+    .where(and(eq(projectionRunners.tenantId, tenantId), eq(projectionRunners.sellingLegalEntityId, legalEntityId)));
+  const [cut] = yield* transaction
+    .select({
+      lanes: collectRows<LaneStatusRow>(lanesBranch.getSQL()),
+      runners: collectRows<RunnerStatusRow>(runnersBranch.getSQL()),
+      runs: collectRows<RunStatusRow>(runsBranch.getSQL()),
+      slices: collectRows<SliceStatusRow>(slicesBranch.getSQL()),
+    })
+    .from(readAnchor)
+    .pipe(Effect.mapError(unavailable));
+  if (cut === undefined) {
+    return yield* unavailable('Missing projection status cut');
+  }
+  const { lanes, runners, runs, slices } = cut;
   const [runner] = runners;
   return yield* decodeStatus(
     withoutNulls({
@@ -133,10 +159,7 @@ const readProjectionStatus = Effect.fn('CommerceSearch.readProjectionStatus')(fu
         const sliceLanesOf = lanes.filter((lane) => lane.sliceId === sliceId);
         return withoutNulls({
           ...slice,
-          ...freshnessOf(
-            sliceLanesOf.find(({ laneId }) => laneId === servingLaneId),
-            readAt,
-          ),
+          ...freshnessOf(sliceLanesOf.find(({ laneId }) => laneId === servingLaneId)),
           lanes: sliceLanesOf.map(({ laneId, profileFingerprint, state }) => ({ laneId, profileFingerprint, state })),
           runs: runs.flatMap(({ laneId, runId, sliceId: runSliceId, startedAt, status, updatedAt }) =>
             runSliceId === sliceId

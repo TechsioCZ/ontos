@@ -43,4 +43,19 @@ export {
   executeSaveSearchMerchandisingDraftWithAuthorization,
 } from '../src/api/save-search-merchandising-draft-action-client.ts';
 export type { SaveSearchMerchandisingDraftActionClientOptions } from '../src/api/save-search-merchandising-draft-action-client.ts';
+export {
+  executeValidateSearchConfiguration,
+  executeValidateSearchConfigurationWithAuthorization,
+} from '../src/api/validate-search-configuration-action-client.ts';
+export type { ValidateSearchConfigurationActionClientOptions } from '../src/api/validate-search-configuration-action-client.ts';
+export {
+  executeActivateTenantSearchConfiguration,
+  executeActivateTenantSearchConfigurationWithAuthorization,
+} from '../src/api/activate-tenant-search-configuration-action-client.ts';
+export type { ActivateTenantSearchConfigurationActionClientOptions } from '../src/api/activate-tenant-search-configuration-action-client.ts';
+export {
+  executeActivateStorefrontSearchConfiguration,
+  executeActivateStorefrontSearchConfigurationWithAuthorization,
+} from '../src/api/activate-storefront-search-configuration-action-client.ts';
+export type { ActivateStorefrontSearchConfigurationActionClientOptions } from '../src/api/activate-storefront-search-configuration-action-client.ts';
 // </generated-action-http-client-exports>

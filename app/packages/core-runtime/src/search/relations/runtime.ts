@@ -19,6 +19,7 @@ import type {
   RelationshipHit,
   RelationshipOutcome,
   RelationshipPathStep,
+  RelationshipReadRequest,
   RelationshipReadResponse,
   RelationshipRegistration,
 } from './contract.ts';
@@ -79,8 +80,10 @@ const ownerEdgeMatches = (
   context: RelationshipContext,
 ): boolean => {
   const linked = relationshipEndpoints(edge, registration.direction);
+  const ownerModuleId =
+    registration.kind === 'local' ? registration.ownerModuleId : registration.declaration.operation.provider.moduleId;
   return (
-    edge.ownerModuleId === registration.declaration.operation.provider.moduleId &&
+    edge.ownerModuleId === ownerModuleId &&
     edge.relation === registration.relation &&
     linked.source.tenantId === context.scope.tenantId &&
     linked.target.tenantId === context.scope.tenantId &&
@@ -137,22 +140,23 @@ const admitEdge = Effect.fn('OwnerRelationships.admitEdge')(function* admitEdge(
     },
   };
 });
+const decodeResponse = (value: RelationshipReadResponse) =>
+  Schema.decodeUnknownEffect(Schema.toType(RelationshipReadResponseSchema), { onExcessProperty: 'error' })(value).pipe(
+    Effect.map(Option.some),
+    Effect.mapError((cause) => new RelationshipInvalid({ cause })),
+  );
+
 const readResponse = (answer: CallOutcome<RelationshipReadResponse>) =>
   Match.value(answer).pipe(
     Match.tagsExhaustive({
       Forbidden: () => Effect.succeed(Option.none<RelationshipReadResponse>()),
       NotFound: () => Effect.succeed(Option.none<RelationshipReadResponse>()),
-      Ok: ({ value }) =>
-        Schema.decodeUnknownEffect(Schema.toType(RelationshipReadResponseSchema), { onExcessProperty: 'error' })(
-          value,
-        ).pipe(
-          Effect.map(Option.some),
-          Effect.mapError((cause) => new RelationshipInvalid({ cause })),
-        ),
+      Ok: ({ value }) => decodeResponse(value),
       Rejected: () => Effect.succeed(Option.none<RelationshipReadResponse>()),
       Unavailable: () => Effect.succeed(Option.none<RelationshipReadResponse>()),
     }),
   );
+
 const processOperation = Effect.fn('OwnerRelationships.processOperation')(function* processOperation(
   state: OperationState,
   name: string,
@@ -184,16 +188,22 @@ const processOperation = Effect.fn('OwnerRelationships.processOperation')(functi
     return state;
   }
   const next = { ...state, traversal: { ...state.traversal, reads: state.traversal.reads + 1 } };
-  const response = yield* readResponse(
-    yield* context.call(name, {
-      consumer: context.consumer,
-      consumerScope: context.consumerScope,
-      direction: registration.direction,
-      purpose: context.purpose,
-      relation: registration.relation,
-      source: current.ref,
-    }),
-  );
+  const request: RelationshipReadRequest = {
+    consumer: context.consumer,
+    consumerScope: context.consumerScope,
+    direction: registration.direction,
+    purpose: context.purpose,
+    relation: registration.relation,
+    source: current.ref,
+  };
+  const read =
+    registration.kind === 'local'
+      ? registration.read(request).pipe(Effect.flatMap(decodeResponse))
+      : context.call?.(name, request).pipe(Effect.flatMap(readResponse));
+  if (read === undefined) {
+    return { ...next, traversal: { ...next.traversal, failed: true } };
+  }
+  const response = yield* read;
   if (Option.isNone(response) || response.value.kind !== 'current') {
     return { ...next, traversal: { ...next.traversal, incomplete: true } };
   }
@@ -291,6 +301,7 @@ const compatibleInput = (
     const registration = registrations.find((entry) => entry.callName === name);
     return (
       registration !== undefined &&
+      (registration.kind === 'local' || context.call !== undefined) &&
       registration.consumers.includes(context.consumer) &&
       registration.purposes.includes(context.purpose)
     );
@@ -302,7 +313,9 @@ export const makeRelationshipTraversal = () => {
     const { registrations } = access;
     const validRegistry =
       new Set(registrations.map((entry) => entry.callName)).size === registrations.length &&
-      registrations.every((entry) => entry.declaration.operation.kind === 'read');
+      registrations.every(
+        (entry) => entry.kind === 'local' || (entry.kind === 'routed' && entry.declaration.operation.kind === 'read'),
+      );
     const input = yield* Schema.decodeUnknownEffect(TraversalInputSchema, { onExcessProperty: 'error' })(
       untrusted,
     ).pipe(Effect.mapError((cause) => new RelationshipInvalid({ cause })));

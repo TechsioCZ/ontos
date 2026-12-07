@@ -1,3 +1,7 @@
+import { CatalogSearchSourceRequestSchema } from '@app/catalog-selection-contracts/catalog-search-source';
+import { TransactionAborted } from '@app/core-runtime/sdk';
+import type { ReadRunContext, NoReadCalls, NoAccessQuestions } from '@app/core-runtime/sdk/read';
+import { GuestProductClassificationRequestSchema } from '@app/catalog-selection-contracts/guest-product-classification';
 import {
   CatalogSearchCurrentnessRequestSchema,
   CatalogSearchCurrentnessResponseSchema,
@@ -22,7 +26,7 @@ import type {
   DiscoveryClassificationsRequest,
   DiscoveryClassificationsResponse,
 } from '@app/catalog-selection-contracts/discovery-classifications-contract';
-import { ReadPermissionDenied, TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { OperationContextUnavailable, ReadPermissionDenied, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import {
@@ -30,21 +34,30 @@ import {
   trustVerifiedGatewayPrincipalContext,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
-import { getReadHandler, getReadServiceFactory } from '@app/core-runtime/testing/reads';
+import { getReadServiceFactory } from '@app/core-runtime/testing/reads';
 import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Context, DateTime, Effect, Layer, Option, Schema } from 'effect';
+import { Context, DateTime, Effect, Layer, Match, Option, Schema } from 'effect';
 import { HttpApi } from 'effect/http-api';
 import { Reactivity } from 'effect/reactivity';
 import { SqlError, UnknownError } from 'effect/sql/SqlError';
 import { describe, expect, it } from 'effect-rstest';
 
+import { getReadRun } from '../../../../packages/core-runtime/src/reads/definition.ts';
 import { catalogApi } from '../../shared/api.ts';
 import {
   catalogSearchCurrentnessForScope,
   catalogSearchCurrentnessRead,
+  runCatalogSearchCurrentness,
 } from '../../src/api/catalog-search-currentness.read.ts';
-import { discoveryClassificationsRead } from '../../src/api/discovery-classifications.read.ts';
+import {
+  discoveryClassificationsRead,
+  runDiscoveryClassifications,
+} from '../../src/api/discovery-classifications.read.ts';
+import {
+  guestProductClassificationRead,
+  runGuestProductClassification,
+} from '../../src/api/guest-product-classification.read.ts';
 import { readDiscoveryImpacted, verifyDiscoveryCover } from '../../src/persistence/discovery-cover.ts';
 import { discoveryClassificationsForScope } from '../../src/persistence/discovery-classifications.ts';
 
@@ -87,6 +100,7 @@ interface Script {
   readonly closure?: readonly unknown[];
   readonly fail?: boolean;
   readonly fence?: readonly unknown[];
+  readonly fenceTenant?: string;
   readonly verdict?: readonly unknown[];
 }
 
@@ -115,18 +129,21 @@ const verifyRows = [...classified([second, first]), bare(emptyProduct, active)];
 const ownerBasis = [incarnation, '7', boundary, '41'];
 
 const positional = (values: readonly unknown[]) => Object.fromEntries(values.map((value, index) => [index, value]));
-const scopedRows = (sql: string) => {
+const scopedRows = (sql: string, installedTenant: string, installedSeller: string) => {
   if (sql.includes('current_setting')) {
-    return [{ legal_entity_id: '', role, tenant_id: tenantId }];
+    return [{ legal_entity_id: installedSeller, role, tenant_id: installedTenant }];
   }
   return sql.includes('current_user') ? [{ role }] : [];
 };
 
-const rowsFor = (sql: string, script: Script): readonly object[] => {
+const rowsFor = (sql: string, params: readonly unknown[], script: Script): readonly object[] => {
   if (sql.includes('search_source_basis')) {
     return [positional(script.verdict ?? ownerBasis)];
   }
   if (sql.includes('product_category_hierarchy_revisions')) {
+    if (script.fenceTenant !== undefined && !params.includes(script.fenceTenant)) {
+      return [];
+    }
     return (script.fence ?? [revision]).map((row) => positional([row]));
   }
   if (sql.includes('product_category_assignments')) {
@@ -137,18 +154,28 @@ const rowsFor = (sql: string, script: Script): readonly object[] => {
 
 const fixture = (script: Script = {}) => {
   const owned: Statement[] = [];
+  const statements: Statement[] = [];
+  let installedTenant = tenantId;
+  let installedSeller = '';
   const execute = (sql: string, params: readonly unknown[]) => {
+    statements.push({ params, sql });
+    if (sql.includes('set_config')) {
+      [installedTenant, installedSeller] = Schema.decodeUnknownSync(Schema.Tuple([Schema.String, Schema.String]))(
+        params,
+      );
+    }
     if (!sql.includes('"catalog"') && !sql.includes('clock_timestamp')) {
-      return Effect.succeed(scopedRows(sql));
+      return Effect.succeed(scopedRows(sql, installedTenant, installedSeller));
     }
     owned.push({ params, sql });
     return script.fail === true
       ? Effect.fail(new SqlError({ reason: new UnknownError({ cause: 'Injected persistence fault' }) }))
-      : Effect.succeed(rowsFor(sql, script));
+      : Effect.succeed(rowsFor(sql, params, script));
   };
   return {
     layer: scriptedPgClientLayer(Effect.succeed(testSqlConnection(execute))).pipe(Layer.provideMerge(Reactivity.layer)),
     owned,
+    statements,
   };
 };
 
@@ -162,20 +189,44 @@ const executorScope = {
   correlationId: 'discovery-read-admission-test',
 };
 
-const scoped = <A, E>(
+const scoped = <A, E, R>(
   script: ReturnType<typeof fixture>,
-  run: (executor: ScopedTransactionExecutor) => Effect.Effect<A, E>,
+  run: (executor: ScopedTransactionExecutor) => Effect.Effect<A, E, R>,
+  scope: OperationalScope = executorScope,
 ) =>
   Effect.gen(function* transact() {
     const db = yield* makeWithDefaults();
     return yield* db.transaction((transaction) =>
-      installOperationalScope(transaction, executorScope).pipe(Effect.flatMap(run)),
+      installOperationalScope(transaction, scope).pipe(Effect.flatMap(run)),
     );
   }).pipe(Effect.provide(script.layer));
 
-const answer = (request: DiscoveryClassificationsRequest, script: ReturnType<typeof fixture>) =>
-  scoped(script, (executor) =>
-    discoveryClassificationsForScope(executor).pipe(Effect.flatMap((binding) => binding.answer(request))),
+const withoutStatements = <A, E, R>(script: ReturnType<typeof fixture>, run: () => Effect.Effect<A, E, R>) =>
+  Effect.suspend(() => {
+    const setup = script.statements.length;
+    return run().pipe(Effect.ensuring(Effect.sync(() => expect(script.statements.slice(setup)).toEqual([]))));
+  });
+
+const answer = (
+  request: DiscoveryClassificationsRequest,
+  script: ReturnType<typeof fixture>,
+  scope: OperationalScope = executorScope,
+  expectNoStatements = false,
+) =>
+  scoped(
+    script,
+    (executor) => {
+      const run = () =>
+        discoveryClassificationsForScope(executor).pipe(Effect.flatMap((binding) => binding.answer(request)));
+      return expectNoStatements ? withoutStatements(script, run) : run();
+    },
+    scope,
+  ).pipe(
+    Effect.tap((result) =>
+      Effect.sync(() => {
+        expect(discoveryClassificationsMatchRequest(request, result)).toBe(true);
+      }),
+    ),
   );
 
 const normalized = (text: string) => text.replaceAll(/\s+/gu, ' ');
@@ -207,13 +258,17 @@ interface ClaimOverrides {
   readonly legalEntityScope?: 'optional' | 'required';
   readonly recovery?: typeof recovery;
   readonly sourceAppId?: string;
-  readonly workerKey?: string;
+  readonly workerKey?: string | null;
   readonly workloadKey?: string;
 }
 
 /** A Shell-verified workload claim for this read, built like the Customer Context build-basis test. */
-const workloadScope = (claim: ClaimOverrides = {}, scope: Partial<OperationalScope> = {}) =>
-  trustVerifiedGatewayPrincipalContext(
+const workloadScope = (
+  { workerKey = jobKey, ...claim }: ClaimOverrides = {},
+  scope: Partial<OperationalScope> = {},
+) => {
+  const fields = workerKey === null ? claim : { ...claim, workerKey };
+  return trustVerifiedGatewayPrincipalContext(
     { ...systemScope, ...scope },
     compositionRevision,
     undefined,
@@ -236,9 +291,10 @@ const workloadScope = (claim: ClaimOverrides = {}, scope: Partial<OperationalSco
       sourceBuildMarker: 'test-build',
       sourceMode: 'worker',
       workloadKey: assortmentBuild,
-      ...claim,
+      ...fields,
     }),
   );
+};
 
 const staffScope: OperationalScope = {
   authBindingId: uuid('a7777777', 1),
@@ -251,7 +307,7 @@ const staffScope: OperationalScope = {
 };
 
 /** A storefront OAuth client relayed by a verified app, as Core seals it for an admitted Guest. */
-const relayedScope = (appId: string, sellerScope: { readonly legalEntityId?: string } = {}) =>
+const relayedScope = (appId: string, scope: Partial<OperationalScope> = {}) =>
   trustVerifiedGatewayPrincipalContext(
     {
       ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
@@ -261,7 +317,7 @@ const relayedScope = (appId: string, sellerScope: { readonly legalEntityId?: str
         authMethod: 'oauth_client',
         principalId,
         tenantId,
-        ...sellerScope,
+        ...scope,
       }),
       correlationId: 'discovery-read-admission-test',
     },
@@ -288,8 +344,7 @@ const basis = Schema.decodeUnknownSync(CatalogSearchBasisSchema)({
   tenantId,
 });
 
-const [observedAnswer] = ContractClassificationsResponseSchema.members;
-const isObserved = Schema.is(observedAnswer);
+const isObserved = Schema.is(ContractClassificationsResponseSchema.members[0]);
 const isInactive = Schema.is(DiscoveryClassificationInactiveSchema);
 const observationsOf = (response: DiscoveryClassificationsResponse): readonly DiscoveryClassificationObservation[] =>
   isObserved(response) ? response.observations.flatMap((item) => (isInactive(item) ? [] : [item])) : [];
@@ -299,40 +354,67 @@ const stale = { _tag: 'STALE' };
 const unavailable = { _tag: 'UNAVAILABLE' };
 const permissionDenied = ReadPermissionDenied;
 
-/** The registered read exactly as Core runs it: its own service factory, then its `{ load }` handler. */
-const classificationsRead = (scope: OperationalScope, script: ReturnType<typeof fixture>) =>
-  scoped(script, (executor) =>
-    getReadServiceFactory(discoveryClassificationsRead)(executor, executorScope, compositionRevision).pipe(
-      Effect.flatMap((services) =>
-        getReadHandler(discoveryClassificationsRead)(observe(emptyProduct), {
-          readKey: discoveryClassificationsRead.descriptor.readKey,
-          scope,
-          services,
-        }),
-      ),
-    ),
-  );
+const transactionFailure = <E>(error: E | SqlError | OperationContextUnavailable) =>
+  Schema.is(SqlError)(error) || Schema.is(OperationContextUnavailable)(error)
+    ? new TransactionAborted({ reason: 'database_unavailable' })
+    : error;
+
+/** The registered run's scoped callback installs the exact caller before building its services. */
+const transactionFor =
+  <Services>(
+    scope: OperationalScope,
+    script: ReturnType<typeof fixture>,
+    factory: (
+      executor: ScopedTransactionExecutor,
+      scope: OperationalScope,
+      revision: string,
+    ) => Effect.Effect<Services, OperationContextUnavailable>,
+  ): ReadRunContext<Services, NoReadCalls, NoAccessQuestions>['transaction'] =>
+  (work) =>
+    scoped(
+      script,
+      (executor) =>
+        factory(executor, scope, compositionRevision).pipe(
+          Effect.flatMap((services) => work(services, { operationAt: DateTime.makeUnsafe(instant), sequence: 1 })),
+        ),
+      scope,
+    ).pipe(Effect.mapError((failure) => transactionFailure(failure)));
+
+const classificationsRead = (
+  scope: OperationalScope,
+  script: ReturnType<typeof fixture>,
+  input = observe(emptyProduct),
+) =>
+  runDiscoveryClassifications(decodeRequest(Schema.encodeUnknownSync(DiscoveryClassificationsRequestSchema)(input)), {
+    scope,
+    transaction: transactionFor(scope, script, getReadServiceFactory(discoveryClassificationsRead)),
+  });
 
 const currentnessRead = (scope: OperationalScope, script: ReturnType<typeof fixture>) =>
-  scoped(script, (executor) =>
-    getReadServiceFactory(catalogSearchCurrentnessRead)(executor, executorScope, compositionRevision).pipe(
-      Effect.flatMap((services) =>
-        getReadHandler(catalogSearchCurrentnessRead)(
-          { expectedBasis: basis },
-          { readKey: catalogSearchCurrentnessRead.descriptor.readKey, scope, services },
-        ),
-      ),
-    ),
+  runCatalogSearchCurrentness(
+    { expectedBasis: basis },
+    {
+      scope,
+      transaction: transactionFor(scope, script, getReadServiceFactory(catalogSearchCurrentnessRead)),
+    },
   );
 
-const currentnessOf = (expectedBasis: typeof basis, script: ReturnType<typeof fixture>) =>
-  scoped(script, (executor) =>
-    catalogSearchCurrentnessForScope(executor, executorScope).pipe(
-      Effect.flatMap((binding) => binding.verify({ expectedBasis })),
-    ),
-  );
+const currentnessOf = (expectedBasis: typeof basis, script: ReturnType<typeof fixture>, expectNoStatements = false) =>
+  scoped(script, (executor) => {
+    const run = () =>
+      catalogSearchCurrentnessForScope(executor, executorScope).pipe(
+        Effect.flatMap((binding) => binding.verify({ expectedBasis })),
+      );
+    return expectNoStatements ? withoutStatements(script, run) : run();
+  });
 
 describe('discovery read descriptors', () => {
+  it('registers the run handlers exercised with the scoped service factories', () => {
+    expect(getReadRun(discoveryClassificationsRead)).toBe(runDiscoveryClassifications);
+    expect(getReadRun(catalogSearchCurrentnessRead)).toBe(runCatalogSearchCurrentness);
+    expect(getReadRun(guestProductClassificationRead)).toBe(runGuestProductClassification);
+  });
+
   it('admits Assortment’s build workload to classifications and relayed Search to currentness only', () => {
     const classifications = discoveryClassificationsRead.descriptor;
     const currentness = catalogSearchCurrentnessRead.descriptor;
@@ -359,7 +441,7 @@ describe('discovery read descriptors', () => {
     ]);
   });
 
-  it('enumerates nothing: only the four build tags, and a currentness exchange without any listing field', () => {
+  it('enumerates nothing: only the bounded build requests, and a currentness exchange without any listing field', () => {
     expect(DiscoveryClassificationsRequestSchema).toBe(ContractClassificationsRequestSchema);
     expect(DiscoveryClassificationsResponseSchema).toBe(ContractClassificationsResponseSchema);
     expect(CatalogSearchCurrentnessResponseSchema).toBe(ContractCurrentnessResponseSchema);
@@ -373,9 +455,11 @@ describe('discovery read descriptors', () => {
     const enumerations = [
       { _tag: 'ROOT', limit: 10, locale: 'cs' },
       { _tag: 'AFTER', afterProductId: activeProduct, basis, limit: 10 },
-      { _tag: 'BY_REFS', basis, productRefs: [ref(activeProduct)] },
-      { _tag: 'IMPACT_SINCE', basis, limit: 10 },
+      { _tag: 'BY_REFS', locale: 'cs', productRefs: [ref(activeProduct)] },
+      { _tag: 'IMPACT_SINCE', afterImpactSeq: '0', basis, limit: 10 },
     ];
+    const decodeSource = Schema.decodeUnknownOption(CatalogSearchSourceRequestSchema, { onExcessProperty: 'error' });
+    expect(enumerations.every((input) => Option.isSome(decodeSource(input)))).toBe(true);
     expect(enumerations.map((input) => Option.isNone(decodeClassifications(input)))).toEqual([true, true, true, true]);
 
     // The API and the request schema both carry strict parse options; decode as the wire does.
@@ -412,10 +496,13 @@ describe('discovery read descriptors', () => {
 describe('discovery-classifications admission', () => {
   it.effect('reaches the binding only for the verified Assortment discovery build claim', () =>
     Effect.gen(function* reaches() {
-      const script = fixture({ closure: [bare(emptyProduct, active)] });
-      const read = yield* classificationsRead(workloadScope(), script);
-      expect(observationsOf(read.result)).toHaveLength(1);
-      expect(read.evidence.resultCount).toBe(1);
+      const script = fixture();
+      const read = yield* classificationsRead(workloadScope(), script, mixedPage);
+      expect(observationsOf(read.result)).toHaveLength(2);
+      expect(read.result).toMatchObject({
+        observations: expect.arrayContaining([expect.objectContaining({ _tag: 'INACTIVE' })]),
+      });
+      expect(read.evidence.resultCount).toBe(3);
       expect(script.owned.length).toBeGreaterThan(0);
     }),
   );
@@ -425,7 +512,8 @@ describe('discovery-classifications admission', () => {
       const refused: readonly OperationalScope[] = [
         staffScope,
         workloadScope({ sourceAppId: searchApp, workerKey: jobKey, workloadKey: searchBuild }),
-        workloadScope({ workerKey: jobKey }),
+        workloadScope({ workerKey: null }),
+        workloadScope({ workerKey: 'wrong-worker' }),
         workloadScope({ recovery }),
         workloadScope({ legalEntityScope: 'optional' }),
         workloadScope({}, { legalEntityId: otherSeller }),
@@ -439,7 +527,7 @@ describe('discovery-classifications admission', () => {
           Effect.gen(function* refusal() {
             const script = fixture();
             expect(yield* Effect.flip(classificationsRead(scope, script))).toBeInstanceOf(permissionDenied);
-            expect(script.owned).toEqual([]);
+            expect(script.statements).toEqual([]);
           }),
         { concurrency: 1 },
       );
@@ -471,7 +559,7 @@ describe('catalog-search-currentness admission', () => {
           Effect.gen(function* refusal() {
             const script = fixture();
             expect(yield* Effect.flip(currentnessRead(scope, script))).toBeInstanceOf(permissionDenied);
-            expect(script.owned).toEqual([]);
+            expect(script.statements).toEqual([]);
           }),
         { concurrency: 1 },
       );
@@ -494,9 +582,8 @@ describe('discovery-classifications binding', () => {
       expect(items.map((item) => isInactive(item))).toEqual([false, true, false]);
       const observations = observationsOf(response);
       expect(observations).toHaveLength(2);
-      const decodeAnswer = Schema.decodeUnknownOption(DiscoveryClassificationsResponseSchema);
-      const wire = Schema.encodeOption(DiscoveryClassificationsResponseSchema)(response);
-      expect(Option.isSome(wire.pipe(Option.flatMap((encoded) => decodeAnswer(encoded))))).toBe(true);
+      const wire = Schema.encodeSync(DiscoveryClassificationsResponseSchema)(response);
+      expect(Schema.decodeUnknownSync(DiscoveryClassificationsResponseSchema)(wire)).toEqual(response);
       expect(
         observations.map((item) => [DateTime.formatIso(item.effectiveAt), DateTime.formatIso(item.observedAt)]),
       ).toEqual([
@@ -538,16 +625,19 @@ describe('discovery-classifications binding', () => {
 
   it.effect('OBSERVE is UNAVAILABLE for an unknown Product, a foreign Tenant and a missing fence', () =>
     Effect.gen(function* refusals() {
-      const unknown = yield* answer(observe(activeProduct, unknownProduct), fixture());
+      const knownClosure = { closure: classified([second, first]) };
+      expect(isObserved(yield* answer(observe(activeProduct), fixture(knownClosure)))).toBe(true);
+      const unknown = yield* answer(observe(activeProduct, unknownProduct), fixture(knownClosure));
       const foreignScript = fixture();
       const foreign = yield* answer(
         decodeRequest({ _tag: 'OBSERVE', effectiveAt, productRefs: [ref(activeProduct, foreignTenantId)] }),
         foreignScript,
+        executorScope,
+        true,
       );
       const unfenced = yield* answer(mixedPage, fixture({ fence: [] }));
       const failing = yield* answer(mixedPage, fixture({ fail: true }));
       expect([unknown, foreign, unfenced, failing]).toEqual([unavailable, unavailable, unavailable, unavailable]);
-      expect(foreignScript.owned).toEqual([]);
     }),
   );
 
@@ -571,22 +661,25 @@ describe('discovery-classifications binding', () => {
       );
       expect([unchanged, movedCategory, movedHierarchy, retired]).toEqual([current, stale, stale, stale]);
 
-      const foreignScript = fixture();
-      const foreign = yield* answer(
-        {
-          _tag: 'VERIFY',
-          observations: observations.map((item) => ({
-            ...item,
-            productRef: { ...item.productRef, tenantId: foreignTenantId },
-          })),
-        },
-        foreignScript,
+      const foreignObserved = yield* answer(
+        decodeRequest({ _tag: 'OBSERVE', effectiveAt, productRefs: [ref(activeProduct, foreignTenantId)] }),
+        fixture({ closure: classified([second, first]) }),
+        { ...executorScope, tenantId: foreignTenantId },
       );
+      const foreignProofs = observationsOf(foreignObserved);
+      expect(foreignProofs).toHaveLength(1);
+      const foreignRequest = decodeRequest(
+        Schema.encodeUnknownSync(DiscoveryClassificationsRequestSchema)({
+          _tag: 'VERIFY',
+          observations: foreignProofs,
+        }),
+      );
+      const foreignScript = fixture();
+      const foreign = yield* answer(foreignRequest, foreignScript, executorScope, true);
       expect([foreign, yield* answer(request, fixture({ closure: verifyRows, fail: true }))]).toEqual([
         stale,
         unavailable,
       ]);
-      expect(foreignScript.owned).toEqual([]);
     }),
   );
 
@@ -600,8 +693,15 @@ describe('discovery-classifications binding', () => {
         terminal: true,
       };
       const coverVerdict = { verdict: [...ownerBasis, false, true] };
-      const bound = yield* answer(cover, fixture(coverVerdict));
-      const direct = yield* scoped(fixture(coverVerdict), (executor) => verifyDiscoveryCover(executor, cover));
+      const coverScript = fixture(coverVerdict);
+      const coverDirect = fixture(coverVerdict);
+      const bound = yield* answer(cover, coverScript);
+      const direct = yield* scoped(coverDirect, (executor) => verifyDiscoveryCover(executor, cover));
+      expect(coverScript.owned).toEqual(coverDirect.owned);
+      expect(coverScript.owned[0]?.sql).toContain('"catalog"."products"');
+      expect(coverScript.owned[0]?.params).toContainEqual([inactiveProduct, emptyProduct]);
+      const notCovered = yield* answer(cover, fixture({ verdict: [...ownerBasis, false, false] }));
+      expect({ notCovered }).toEqual({ notCovered: { _tag: 'NOT_COVERED' } });
       expect([bound, direct]).toEqual([{ _tag: 'COVERED' }, { _tag: 'COVERED' }]);
 
       const impacted: DiscoveryClassificationsRequest = {
@@ -610,28 +710,54 @@ describe('discovery-classifications binding', () => {
         previousBasis: { ...basis, sourceEpoch: '38' },
       };
       const impactedVerdict = { verdict: [...ownerBasis, false, [emptyProduct], false] };
-      const changed = yield* answer(impacted, fixture(impactedVerdict));
-      const directChanged = yield* scoped(fixture(impactedVerdict), (executor) =>
-        readDiscoveryImpacted(executor, impacted),
-      );
+      const impactScript = fixture(impactedVerdict);
+      const impactDirect = fixture(impactedVerdict);
+      const changed = yield* answer(impacted, impactScript);
+      const directChanged = yield* scoped(impactDirect, (executor) => readDiscoveryImpacted(executor, impacted));
       expect([changed, directChanged]).toEqual([
         { _tag: 'IMPACTED', productRefs: [ref(emptyProduct)] },
         { _tag: 'IMPACTED', productRefs: [ref(emptyProduct)] },
       ]);
 
-      const observed = yield* answer(mixedPage, fixture());
-      const verify: DiscoveryClassificationsRequest = { _tag: 'VERIFY', observations: observationsOf(observed) };
-      const pairs: readonly (readonly [DiscoveryClassificationsRequest, DiscoveryClassificationsResponse])[] = [
-        [mixedPage, observed],
-        [observe(activeProduct, unknownProduct), yield* answer(observe(activeProduct, unknownProduct), fixture())],
-        [verify, yield* answer(verify, fixture({ closure: verifyRows }))],
-        [verify, yield* answer(verify, fixture({ closure: verifyRows, fence: [{ ...revision, hierarchy: 13 }] }))],
-        [cover, bound],
-        [impacted, changed],
-      ];
-      expect(pairs.map(([request, response]) => discoveryClassificationsMatchRequest(request, response))).toEqual(
-        pairs.map(() => true),
+      expect(impactScript.owned).toEqual(impactDirect.owned);
+      expect(impactScript.owned[0]?.sql).toContain('"catalog"."search_source_impacts"');
+      expect(impactScript.owned[0]?.params).toEqual(expect.arrayContaining(['38', '41']));
+      const otherImpact = fixture({ verdict: [...ownerBasis, false, [inactiveProduct, activeProduct], false] });
+      const otherChanged = yield* answer(impacted, otherImpact);
+      expect({ otherChanged }).toEqual({
+        otherChanged: { _tag: 'IMPACTED', productRefs: [ref(inactiveProduct), ref(activeProduct)] },
+      });
+
+      const scope = workloadScope();
+      const runImpact = yield* classificationsRead(
+        scope,
+        fixture({ verdict: [...ownerBasis, false, [inactiveProduct, activeProduct], false] }),
+        impacted,
       );
+      const runCover = yield* classificationsRead(scope, fixture(coverVerdict), cover);
+      expect(runImpact).toMatchObject({
+        evidence: { resultCount: 2 },
+        result: { _tag: 'IMPACTED', productRefs: [ref(inactiveProduct), ref(activeProduct)] },
+      });
+      expect(runCover).toMatchObject({ evidence: { resultCount: 0 }, result: { _tag: 'COVERED' } });
+      const buildInputs = [
+        mixedPage,
+        { _tag: 'VERIFY', observations: observationsOf(yield* answer(mixedPage, fixture())) },
+        cover,
+        impacted,
+        { _tag: 'OBSERVE_FENCE' },
+      ];
+      const strictly = { onExcessProperty: 'error' } as const;
+      const toWire = Schema.encodeUnknownSync(DiscoveryClassificationsRequestSchema, strictly);
+      const decodeBuild = Schema.decodeUnknownOption(DiscoveryClassificationsRequestSchema, strictly);
+      expect(buildInputs.every((input) => Option.isSome(decodeBuild(toWire(input))))).toBe(true);
+      expect(
+        DiscoveryClassificationsRequestSchema.members.map((member) =>
+          buildInputs.flatMap((input, candidate) =>
+            Option.isSome(Schema.decodeUnknownOption(member, strictly)(toWire(input))) ? [candidate] : [],
+          ),
+        ),
+      ).toEqual([[0], [1], [2], [3], [4]]);
     }),
   );
 });
@@ -642,11 +768,104 @@ describe('catalog-search-currentness binding', () => {
       const foreignScript = fixture();
       const answers = [
         yield* currentnessOf(basis, fixture()),
-        yield* currentnessOf({ ...basis, tenantId: foreignTenantId }, foreignScript),
+        yield* currentnessOf({ ...basis, tenantId: foreignTenantId }, foreignScript, true),
         yield* currentnessOf(basis, fixture({ fail: true })),
       ];
       expect(answers).toEqual([current, stale, unavailable]);
-      expect(foreignScript.owned).toEqual([]);
     }),
   );
 });
+
+const storefrontAppId = 'guest-fence-storefront';
+const fenceRequest = decodeRequest({ _tag: 'OBSERVE_FENCE' });
+const guestFenceRequest = Schema.decodeUnknownSync(GuestProductClassificationRequestSchema)({
+  channel: 'B2C',
+  request: { operation: 'OBSERVE_FENCE' },
+  storefrontAppId,
+});
+const guestScope = (scope: Partial<OperationalScope> = {}) =>
+  relayedScope(assortmentApp, {
+    legalEntityId: seller,
+    trustedStorefrontChannel: 'B2C',
+    trustedStorefrontId: storefrontAppId,
+    ...scope,
+  });
+const guestFenceRead = (scope: OperationalScope, script: ReturnType<typeof fixture>) =>
+  runGuestProductClassification(guestFenceRequest, {
+    scope,
+    transaction: transactionFor(scope, script, getReadServiceFactory(guestProductClassificationRead)),
+  });
+
+const expectFenceOnly = (script: ReturnType<typeof fixture>) => {
+  expect(script.owned).toHaveLength(1);
+  expect(script.owned[0]?.params).toEqual([tenantId]);
+  expect(normalized(script.owned[0]?.sql ?? '')).toContain(
+    'select assignment_revision as assignments, hierarchy_revision as hierarchy from "catalog"."product_category_hierarchy_revisions" where tenant_id = $1::uuid for share',
+  );
+};
+
+it.effect('reads fresh build and Guest fences without reading any Products, including present zero', () =>
+  Effect.forEach(
+    [{ assignments: 0, hierarchy: 0 }, revision, { ...revision, hierarchy: 13 }],
+    (pair) =>
+      Effect.gen(function* observeBoth() {
+        const classificationBasis = `assignments:${pair.assignments};hierarchy:${pair.hierarchy}`;
+        const build = fixture({ closure: [], fence: [pair], fenceTenant: tenantId });
+        const guest = fixture({ closure: [], fence: [pair], fenceTenant: tenantId });
+        const built = yield* classificationsRead(workloadScope(), build, fenceRequest);
+        const buildBasis = Match.value(built.result).pipe(
+          Match.tag('FENCE_OBSERVED', (result) => result.classificationBasis),
+          Match.orElse(() => {}),
+        );
+        expect(buildBasis).toBe(classificationBasis);
+        expect(built.evidence.resultCount).toBe(0);
+        expect((yield* guestFenceRead(guestScope(), guest)).result).toEqual({
+          classificationBasis,
+          operation: 'OBSERVE_FENCE',
+          status: 'OBSERVED',
+        });
+        expectFenceOnly(build);
+        expectFenceOnly(guest);
+      }),
+    { discard: true },
+  ),
+);
+
+it.effect('does not substitute zero or a foreign tenant’s fence for missing or invalid evidence', () =>
+  Effect.forEach(
+    [{ fence: [] }, { fence: [revision], fenceTenant: foreignTenantId }, { fence: [{ ...revision, assignments: -1 }] }],
+    (rows) =>
+      Effect.gen(function* unavailableForBoth() {
+        const build = fixture(rows);
+        const guest = fixture(rows);
+        const built = yield* classificationsRead(workloadScope(), build, fenceRequest);
+        expect(
+          Match.value(built.result).pipe(
+            Match.tag('UNAVAILABLE', () => true),
+            Match.orElse(() => false),
+          ),
+        ).toBe(true);
+        expect((yield* guestFenceRead(guestScope(), guest)).result).toEqual({
+          operation: 'OBSERVE_FENCE',
+          status: 'UNAVAILABLE',
+        });
+        expectFenceOnly(build);
+        expectFenceOnly(guest);
+      }),
+    { discard: true },
+  ),
+);
+
+it.effect('rejects fence calls across Guest and build authorities before executing SQL', () =>
+  Effect.gen(function* distinctFenceAuthorities() {
+    const script = fixture();
+    expect(yield* Effect.flip(classificationsRead(guestScope(), script, fenceRequest))).toBeInstanceOf(
+      ReadPermissionDenied,
+    );
+    expect(yield* Effect.flip(guestFenceRead(workloadScope(), script))).toBeInstanceOf(ReadPermissionDenied);
+    expect(yield* Effect.flip(guestFenceRead(guestScope({ trustedStorefrontChannel: 'B2B' }), script))).toBeInstanceOf(
+      ReadPermissionDenied,
+    );
+    expect(script.statements).toEqual([]);
+  }),
+);

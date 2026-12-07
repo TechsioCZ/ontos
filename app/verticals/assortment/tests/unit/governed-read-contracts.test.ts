@@ -26,6 +26,7 @@ import {
 import { configurationRead } from '../../src/api/configuration.read.ts';
 import { decisionExplanationRead } from '../../src/api/decision-explanation.read.ts';
 import { discoveryDisclosureRead } from '../../src/api/discovery-disclosure.read.ts';
+import { verifyGuestDiscoveryCoverageRead } from '../../src/api/verify-guest-discovery-coverage.read.ts';
 import { sealGuestDiscoveryCoverageRead } from '../../src/api/seal-guest-discovery-coverage.read.ts';
 import { assortmentDecisionExplanationReadService } from '../../src/services/decision-explanation-read.service.ts';
 import { assortmentManifest } from '../../vertical.manifest.ts';
@@ -142,13 +143,20 @@ it.effect('requires one exact owner resource and trusted tenant for configuratio
 );
 
 it('publishes exactly the governed Assortment reads, each seller-scoped', () => {
-  const reads = [configurationRead, decisionExplanationRead, discoveryDisclosureRead, sealGuestDiscoveryCoverageRead];
+  const reads = [
+    configurationRead,
+    decisionExplanationRead,
+    discoveryDisclosureRead,
+    sealGuestDiscoveryCoverageRead,
+    verifyGuestDiscoveryCoverageRead,
+  ];
   expect(reads.map(({ descriptor }) => [descriptor.readKey, descriptor.legalEntityScope])).toStrictEqual(
     [
       'commerce.assortment.api.configuration',
       'commerce.assortment.api.decision-explanation',
       'commerce.assortment.api.discovery-disclosure',
       'commerce.assortment.api.seal-guest-discovery-coverage',
+      'commerce.assortment.api.verify-guest-discovery-coverage',
     ].map((readKey) => [readKey, 'required']),
   );
   const { api, operationContracts } = assortmentManifest.publicSurface;
@@ -159,12 +167,14 @@ it('publishes exactly the governed Assortment reads, each seller-scoped', () => 
     'import-symmy-rule-action',
     'purchase',
     'seal-guest-discovery-coverage',
+    'verify-guest-discovery-coverage',
     'visibility',
   ]);
   expect(operationContracts.map(({ apiKey, registration }) => [apiKey, registration])).toStrictEqual([
     ['discovery-disclosure', discoveryDisclosureRead],
     ['import-symmy-rule-action', importSymmyRuleAction],
     ['seal-guest-discovery-coverage', sealGuestDiscoveryCoverageRead],
+    ['verify-guest-discovery-coverage', verifyGuestDiscoveryCoverageRead],
   ]);
 });
 

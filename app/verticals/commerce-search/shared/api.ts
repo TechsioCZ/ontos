@@ -2,12 +2,20 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from '@modern-js/bff-effect/ef
 import { createMicroVerticalOperationContext } from '@modern-js/bff-effect/microvertical-api';
 import type { MicroVerticalOperationContext } from '@modern-js/bff-effect/microvertical-api';
 // <generated-governed-http-api-imports>
+import { ActivateStorefrontSearchConfigurationActionApi } from './apis/activate-storefront-search-configuration-action.ts';
+import { ActivateTenantSearchConfigurationActionApi } from './apis/activate-tenant-search-configuration-action.ts';
 import { RebuildProductTitleProjectionActionApi } from './apis/rebuild-product-title-projection-action.ts';
 import { SaveSearchConfigurationDraftActionApi } from './apis/save-search-configuration-draft-action.ts';
 import { SaveSearchLexiconDraftActionApi } from './apis/save-search-lexicon-draft-action.ts';
 import { SaveSearchMerchandisingDraftActionApi } from './apis/save-search-merchandising-draft-action.ts';
+import { SearchConfigurationActivationStatusApi } from './apis/search-configuration-activation-status.ts';
+import { SearchConfigurationCapabilitiesApi } from './apis/search-configuration-capabilities.ts';
+import { SearchConfigurationCurrentApi } from './apis/search-configuration-current.ts';
+import { SearchConfigurationRevisionsApi } from './apis/search-configuration-revisions.ts';
+import { SearchProjectionStatusApi } from './apis/search-projection-status.ts';
 import { StorefrontProductSearchApi } from './apis/storefront-product-search.ts';
 import { StorefrontSearchApi } from './apis/storefront-search.ts';
+import { ValidateSearchConfigurationActionApi } from './apis/validate-search-configuration-action.ts';
 // </generated-governed-http-api-imports>
 
 import { identity as governedHttpApiIdentity } from 'effect';
@@ -25,12 +33,20 @@ export const commerceSearchFoundationApi = HttpApi.make('CommerceSearchApiFounda
 export const commerceSearchApi = HttpApi.make('CommerceSearchApi')
   .addHttpApi(commerceSearchFoundationApi)
   // <generated-governed-http-api-additions>
+  .addHttpApi(ActivateStorefrontSearchConfigurationActionApi)
+  .addHttpApi(ActivateTenantSearchConfigurationActionApi)
   .addHttpApi(RebuildProductTitleProjectionActionApi)
   .addHttpApi(SaveSearchConfigurationDraftActionApi)
   .addHttpApi(SaveSearchLexiconDraftActionApi)
   .addHttpApi(SaveSearchMerchandisingDraftActionApi)
+  .addHttpApi(SearchConfigurationActivationStatusApi)
+  .addHttpApi(SearchConfigurationCapabilitiesApi)
+  .addHttpApi(SearchConfigurationCurrentApi)
+  .addHttpApi(SearchConfigurationRevisionsApi)
+  .addHttpApi(SearchProjectionStatusApi)
   .addHttpApi(StorefrontProductSearchApi)
   .addHttpApi(StorefrontSearchApi)
+  .addHttpApi(ValidateSearchConfigurationActionApi)
   // </generated-governed-http-api-additions>
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })
   .pipe(governedHttpApiIdentity);

@@ -13,10 +13,13 @@ import { Reactivity } from 'effect/reactivity';
 import { describe, expect, it } from 'effect-rstest';
 
 import { ValidateSearchConfigurationResultSchema } from '../../shared/actions/validate-search-configuration.ts';
+import { LexiconChangesSchema } from '../../shared/configuration/lexicon.ts';
+import { MerchandisingRulesSchema } from '../../shared/configuration/merchandising.ts';
 import {
   ConfigurationScopeSchema,
   ConfigurationTargetSchema,
   OptionsLayerSchema,
+  OptionsSectionSchema,
 } from '../../shared/configuration/policy.ts';
 import type { ConfigurationTarget, SearchOptionsPatchSchema } from '../../shared/configuration/policy.ts';
 import type { ConfigurationRecordIdSchema } from '../../shared/actions/save-search-configuration-draft.ts';
@@ -78,6 +81,7 @@ const decodeLayer = Schema.decodeUnknownSync(OptionsLayerSchema);
 const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json));
 const tenant = decodeTarget({ kind: 'TENANT' });
 const summerTarget = decodeTarget({ kind: 'STOREFRONT', storefrontAppId: summer });
+const winterTarget = decodeTarget({ kind: 'STOREFRONT', storefrontAppId: winter });
 
 const WrappedJsonSchema = Schema.Struct({ oid: Schema.Number, value: Schema.Json });
 const ParameterSchema = Schema.Union([WrappedJsonSchema, Schema.Json]);
@@ -112,6 +116,7 @@ interface Lane {
 }
 interface Slice {
   readonly languageTag: string;
+  metricLayout: InventoryRow['metric_layout'];
   servingLaneId: string | null;
   readonly sliceId: string;
   state: string;
@@ -136,6 +141,7 @@ interface InventoryRow {
   readonly lane_id: string | null;
   readonly lane_state: string | null;
   readonly language_tag: string;
+  readonly metric_layout: { readonly metricBindings: object; readonly metrics: readonly string[] };
   readonly profile_fingerprint: string | null;
   readonly serving_lane_id: string | null;
   readonly slice_id: string;
@@ -181,6 +187,7 @@ const initialSlices = (): Slice[] =>
     { sliceId: sliceB1, storefrontAppId: winter },
   ].map(({ sliceId, storefrontAppId }) => ({
     languageTag: 'en',
+    metricLayout: { metricBindings: {}, metrics: [] },
     servingLaneId: legacyLane(sliceId),
     sliceId,
     state: 'ACTIVE',
@@ -206,6 +213,7 @@ const inventoryRows = (store: Store): InventoryRow[] =>
       const lanes = store.lanes.filter(({ sliceId, state }) => sliceId === slice.sliceId && state !== 'RETIRED');
       const sliceColumns = {
         language_tag: slice.languageTag,
+        metric_layout: slice.metricLayout,
         serving_lane_id: slice.servingLaneId,
         slice_id: slice.sliceId,
         slice_state: slice.state,
@@ -553,6 +561,41 @@ const routineCalls = (statements: readonly Statement[], routine: string) =>
   statements.filter(({ sql }) => sql.includes(`"${routine}"(`));
 const inserts = (statements: readonly Statement[], table: string) =>
   statements.filter(({ sql }) => sql.startsWith(`insert into "commerce_search"."${table}"`));
+const lexicon = (id: string) => Schema.decodeUnknownSync(LexiconChangesSchema)([{ kind: 'SUPPRESS', ruleId: id }]);
+const merchandising = (id: string) =>
+  Schema.decodeUnknownSync(MerchandisingRulesSchema)([
+    {
+      id,
+      kind: 'PIN',
+      position: 1,
+      priority: 0,
+      revision: '1',
+      selector: {
+        kind: 'PRODUCT',
+        ref: {
+          moduleId: 'commerce.catalog',
+          resourceId: sliceA1,
+          resourceType: 'commerce.catalog.product',
+          tenantId,
+        },
+      },
+    },
+  ]);
+
+const storedSection = (store: Store, revisionId: string, fingerprint: string) => {
+  const revision = store.rows.revisions.find((row) => row['revisionId'] === revisionId);
+  return store.rows.sections.find((row) => row['fingerprint'] === revision?.[fingerprint])?.['body'];
+};
+
+const expectLockedResolution = (statements: readonly Statement[]) => {
+  const lock = statements.findIndex(({ sql }) => sql.includes('"configuration_heads"') && sql.endsWith(' for update'));
+  const lookup = statements.findIndex(
+    ({ sql }) => sql.startsWith('select') && /"configuration_(?:revisions|activations|validations)"/u.test(sql),
+  );
+  expect(lock).toBeGreaterThanOrEqual(0);
+  expect(lookup).toBeGreaterThan(lock);
+};
+
 const headUpdates = (statements: readonly Statement[]) =>
   statements.filter(({ sql }) =>
     sql.startsWith('update "commerce_search"."configuration_heads" set "active_generation"'),
@@ -660,6 +703,77 @@ describe('configuration lifecycle commands', () => {
     }),
   );
 
+  it.effect('replaces and removes only the addressed lexicon and merchandising layers', () =>
+    Effect.gen(function* replaceAndClearLayers() {
+      const h = yield* harness();
+      yield* h.save(tenantOptions(queryChange), tenant);
+      yield* h.save({ changes: lexicon('other'), section: 'LEXICON' }, winterTarget);
+      yield* h.save({ changes: lexicon('old'), section: 'LEXICON' }, summerTarget);
+      yield* h.save({ rules: merchandising('other'), section: 'MERCHANDISING' }, winterTarget);
+      const seeded = yield* h.save({ rules: merchandising('old'), section: 'MERCHANDISING' }, summerTarget);
+      const lexReplaced = yield* h.save({ changes: lexicon('new'), section: 'LEXICON' }, summerTarget);
+      const lexRemoved = yield* h.save({ changes: [], section: 'LEXICON' }, summerTarget);
+      const merchReplaced = yield* h.save({ rules: merchandising('new'), section: 'MERCHANDISING' }, summerTarget);
+      const merchRemoved = yield* h.save({ rules: [], section: 'MERCHANDISING' }, summerTarget);
+      const bodies = (revisionId: string) => ({
+        lexicon: storedSection(h.store(), revisionId, 'lexiconFingerprint'),
+        merchandising: storedSection(h.store(), revisionId, 'merchandisingFingerprint'),
+        options: storedSection(h.store(), revisionId, 'optionsFingerprint'),
+      });
+      const initial = bodies(seeded.revisionId);
+      const winterLex = { ...winterTarget, changes: lexicon('other') };
+      const winterMerch = { ...winterTarget, rules: merchandising('other') };
+      const clearedLex = { layers: [winterLex], schemaVersion: 1 };
+      expect(initial.lexicon).toEqual({
+        layers: [winterLex, { ...summerTarget, changes: lexicon('old') }],
+        schemaVersion: 1,
+      });
+      expect(initial.merchandising).toEqual({
+        layers: [winterMerch, { ...summerTarget, rules: merchandising('old') }],
+        schemaVersion: 1,
+      });
+      expect(bodies(lexReplaced.revisionId)).toEqual({
+        ...initial,
+        lexicon: { layers: [winterLex, { ...summerTarget, changes: lexicon('new') }], schemaVersion: 1 },
+      });
+      expect(bodies(lexRemoved.revisionId)).toEqual({ ...initial, lexicon: clearedLex });
+      expect(bodies(merchReplaced.revisionId)).toEqual({
+        ...initial,
+        lexicon: clearedLex,
+        merchandising: { layers: [winterMerch, { ...summerTarget, rules: merchandising('new') }], schemaVersion: 1 },
+      });
+      expect(bodies(merchRemoved.revisionId)).toEqual({
+        ...initial,
+        lexicon: clearedLex,
+        merchandising: { layers: [winterMerch], schemaVersion: 1 },
+      });
+    }),
+  );
+
+  it.effect('rejects unknown persisted metric bindings without recording validation', () =>
+    Effect.gen(function* malformedInventory() {
+      const h = yield* harness();
+      const draft = yield* h.save(tenantOptions({}), tenant);
+      const [slice] = h.store().slices;
+      expect(slice).toBeDefined();
+      if (!slice) {
+        return;
+      }
+      const invoker = scopedRoutineInvokerFromTransaction(() => Effect.succeed(inventoryRows(h.store())), {
+        legalEntityId: '00000000-0000-4000-8000-000000000002',
+        tenantId,
+      });
+      expect((yield* readConfigurationLaneInventory(invoker))[0]?.metric_layout).toEqual(slice.metricLayout);
+      slice.metricLayout = { metricBindings: { priceKey: 'amount' }, metrics: [] };
+      const error = yield* Effect.flip(readConfigurationLaneInventory(invoker));
+      expect(error.message).toContain('priceKey');
+      expect(yield* Effect.flip(h.validate(draft.revisionId, tenant))).toBeInstanceOf(
+        ConfigurationPersistenceUnavailable,
+      );
+      expect(h.store().rows.validations).toEqual([]);
+    }),
+  );
+
   it.effect('records a blocked assessment as a decodable result and requests one fresh lane per slice', () =>
     Effect.gen(function* blockedAssessment() {
       const h = yield* harness();
@@ -750,15 +864,42 @@ describe('configuration lifecycle commands', () => {
       yield* h.establish(base.revisionId, tenant);
       const original = yield* h.save(summerOptions(queryChange), summerTarget);
       const source = yield* h.establish(original.revisionId, summerTarget);
+      const winterLayer = decodeLayer({ ...winterTarget, options: { autocompleteEnabled: false } });
+      const newerWinter = yield* h.save({ options: [winterLayer], section: 'OPTIONS' }, winterTarget);
+      yield* h.establish(newerWinter.revisionId, winterTarget);
+      const winterPointer = servingOf(h.store(), sliceB1);
       const replaced = yield* h.save(summerOptions({ autocompleteEnabled: false }), summerTarget);
       yield* h.establish(replaced.revisionId, summerTarget);
       const prepared = yield* h.save(summerOptions(queryChange), summerTarget);
       const validation = yield* h.readyValidation(prepared.revisionId, summerTarget);
+      const mark = h.statements.length;
       const restored = yield* h.activate(
         { activationId: source.activationId, kind: 'ROLLBACK', validationId: validation.validationId },
         summerTarget,
       );
-      expect(restored).toEqual({ activationId: expect.any(String), generation: 4, revisionId: prepared.revisionId });
+      expect(restored).toEqual({ activationId: expect.any(String), generation: 5, revisionId: prepared.revisionId });
+      expectLockedResolution(h.since(mark));
+      const section = Schema.decodeUnknownSync(OptionsSectionSchema)(
+        storedSection(h.store(), restored.revisionId, 'optionsFingerprint'),
+      );
+      const resolve = (storefrontAppId: string) =>
+        resolveEffectivePolicy({
+          businessDefaults: discoveryDefaultsV1,
+          revisionId: restored.revisionId,
+          scope: { languageTag: 'en', storefrontAppId, tenantId },
+          section,
+        });
+      expect((yield* resolve(summer)).options).toMatchObject({ autocompleteEnabled: true, wordPrefixEnabled: false });
+      expect((yield* resolve(winter)).options).toMatchObject({ autocompleteEnabled: false, wordPrefixEnabled: true });
+      expect(servingOf(h.store(), sliceB1)).toBe(winterPointer);
+      const revision = h.store().rows.revisions.find((row) => row['revisionId'] === restored.revisionId);
+      const previous = h.store().rows.revisions.find((row) => row['revisionId'] === replaced.revisionId);
+      expect(revision).toMatchObject({
+        businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION,
+        lexiconFingerprint: previous?.['lexiconFingerprint'],
+        merchandisingFingerprint: previous?.['merchandisingFingerprint'],
+      });
+      expect(section.layers).toContainEqual(winterLayer);
       expect(activationRow(h.store(), restored.activationId)).toMatchObject({
         operation: 'ROLLBACK',
         sourceActivationId: source.activationId,
@@ -774,10 +915,23 @@ describe('configuration lifecycle commands', () => {
       yield* h.establish(base.revisionId, tenant);
       const custom = yield* h.save(summerOptions(queryChange), summerTarget);
       yield* h.establish(custom.revisionId, summerTarget);
+      const historicalReset = yield* h.save({ options: [], section: 'OPTIONS' }, summerTarget);
       const unvalidated = yield* h.save({ options: [], section: 'OPTIONS' }, summerTarget);
+      yield* h.readyValidation(historicalReset.revisionId, summerTarget);
+      const markRejected = h.statements.length;
       expect(yield* Effect.flip(h.activate({ kind: 'RESET' }, summerTarget))).toBeInstanceOf(StaleValidation);
+      const rejected = h.since(markRejected);
+      expectLockedResolution(rejected);
+      expect(inserts(rejected, 'configuration_activations')).toEqual([]);
+      expect(inserts(rejected, 'lexicon_rule_retirements')).toEqual([]);
+      expect(routineCalls(rejected, INVENTORY)).toEqual([]);
+      expect(headUpdates(rejected)).toEqual([]);
+      expect(h.generation()).toBe(2);
       yield* h.readyValidation(unvalidated.revisionId, summerTarget);
-      const reset = yield* h.activate({ kind: 'RESET' }, summerTarget);
+      const invocation = crypto.randomUUID();
+      const firstReset = h.statements.length;
+      const reset = yield* h.activate({ kind: 'RESET' }, summerTarget, { actionInvocationId: invocation });
+      expectLockedResolution(h.since(firstReset));
       expect(reset).toEqual({ activationId: expect.any(String), generation: 3, revisionId: unvalidated.revisionId });
       expect(activationRow(h.store(), reset.activationId)).toMatchObject({ operation: 'RESET' });
       expect(h.store().rows.revisions.find((row) => row['revisionId'] === reset.revisionId)).toMatchObject({
@@ -791,6 +945,16 @@ describe('configuration lifecycle commands', () => {
       expect(inserts(h.since(mark), 'configuration_activations')).toEqual([]);
       expect(headUpdates(h.since(mark))).toEqual([]);
       expect(h.generation()).toBe(3);
+      yield* h.establish(layered.revisionId, summerTarget);
+      const replayMark = h.statements.length;
+      const replayOptions = { actionInvocationId: invocation, expectedGeneration: 2 };
+      expect(yield* h.activate({ kind: 'RESET' }, summerTarget, replayOptions)).toEqual(reset);
+      expectLockedResolution(h.since(replayMark));
+      expect(routineCalls(h.since(replayMark), INVENTORY)).toEqual([]);
+      expect(yield* Effect.flip(h.activate({ kind: 'RESET' }, winterTarget, replayOptions))).toBeInstanceOf(
+        InvocationConflict,
+      );
+      expect(h.generation()).toBe(4);
     }),
   );
 
@@ -807,7 +971,9 @@ describe('configuration lifecycle commands', () => {
       ).toBeInstanceOf(InvalidConfigurationWrite);
       const invocation = crypto.randomUUID();
       const adopt = { kind: 'ADOPT_DEFAULTS', validationId, version: BUSINESS_DEFAULTS_VERSION } as const;
+      const mark = h.statements.length;
       const adopted = yield* h.activate(adopt, tenant, { actionInvocationId: invocation });
+      expectLockedResolution(h.since(mark));
       expect(adopted).toEqual({ activationId: expect.any(String), generation: 2, revisionId: adoption.revisionId });
       expect(activationRow(h.store(), adopted.activationId)).toMatchObject({ operation: 'ADOPT_DEFAULTS' });
       expect(yield* h.activate(adopt, tenant, { actionInvocationId: invocation, expectedGeneration: 1 })).toEqual(
@@ -918,7 +1084,7 @@ describe('configuration lane routines', () => {
     expect(CONFIGURATION_LANE_ROUTINE_SQL.split('--> statement-breakpoint')).toHaveLength(9);
     const inventory = functionSql(configurationLaneRoutines.inventory.name);
     expect(inventory).toContain(
-      'RETURNS TABLE (slice_id uuid, storefront_app_id text, language_tag text, slice_state text, serving_lane_id uuid, lane_id uuid, profile_fingerprint text, lane_state text, attribute_role_bindings jsonb)',
+      'RETURNS TABLE (slice_id uuid, storefront_app_id text, language_tag text, slice_state text, serving_lane_id uuid, lane_id uuid, profile_fingerprint text, lane_state text, attribute_role_bindings jsonb, metric_layout jsonb)',
     );
     expect(inventory).toContain(
       "LEFT JOIN commerce_search.slice_lanes l\n      ON l.tenant_id = s.tenant_id AND l.slice_id = s.slice_id AND l.state <> 'RETIRED'",

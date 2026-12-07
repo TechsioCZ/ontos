@@ -50,6 +50,7 @@ interface LedgerRow {
   readonly epoch: number;
   readonly kind: 'PRODUCT' | 'SHARED_FAMILY';
   readonly productId?: string;
+  readonly tenant?: string;
 }
 interface Script {
   readonly fail?: boolean;
@@ -87,7 +88,10 @@ const listingRange =
   /array\( select p\.product_id from "catalog"\."products" p where p\.tenant_id = \$(?<tenant>\d+)::uuid(?: and p\.product_id > \$(?<after>\d+)::uuid)? and p\.product_id <= \$(?<through>\d+)::uuid order by p\.product_id limit \$(?<limit>\d+) \) = \$(?<ids>\d+)::uuid\[\]/u;
 const impactRange =
   /i\.tenant_id = \$(?<tenant>\d+)::uuid and i\.epoch > \$(?<low>\d+)::bigint and i\.epoch <= \$(?<high>\d+)::bigint and i\.impact_kind = 'PRODUCT' order by i\.product_id limit \$(?<limit>\d+)/u;
-const crossedBoundary = /\$(?<boundary>\d+)::timestamptz <= read_instant\.at/u;
+const sharedRange =
+  /, exists\( select 1 from "catalog"\."search_source_impacts" i where i\.tenant_id = \$(?<tenant>\d+)::uuid and i\.epoch > \$(?<low>\d+)::bigint and i\.epoch <= \$(?<high>\d+)::bigint and i\.impact_kind = 'SHARED_FAMILY' \) from /u;
+const crossedBoundary =
+  /, \$(?<boundary>\d+)::text collate "C" <= to_char\(read_instant\.at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS\.US"Z"'\), array\(/u;
 
 /** Evaluates the two COVER predicates of the rendered statement over an in-memory inventory. */
 const coverVerdict = (sql: string, params: readonly unknown[], inventory: readonly string[]) => {
@@ -111,14 +115,25 @@ const coverVerdict = (sql: string, params: readonly unknown[], inventory: readon
 /** Evaluates the three IMPACTED columns of the rendered statement over an in-memory ledger. */
 const impactedColumns = (sql: string, params: readonly unknown[], ledger: readonly LedgerRow[]) => {
   const range = impactRange.exec(sql);
-  expect(boundText(params, range, 'tenant')).toBe(tenantId);
-  const low = Number(boundText(params, range, 'low'));
-  const high = Number(boundText(params, range, 'high'));
-  const inside = ledger.filter(({ epoch }) => epoch > low && epoch <= high);
-  const previousEdge = boundText(params, crossedBoundary.exec(sql), 'boundary');
+  const shared = sharedRange.exec(sql);
+  expect(range).not.toBeNull();
+  expect(shared).not.toBeNull();
+  const inside = (predicate: RegExpExecArray | null) => {
+    const tenant = boundText(params, predicate, 'tenant');
+    const low = Number(boundText(params, predicate, 'low'));
+    const high = Number(boundText(params, predicate, 'high'));
+    return ledger.filter((row) => (row.tenant ?? tenantId) === tenant && row.epoch > low && row.epoch <= high);
+  };
+  const crossed = crossedBoundary.exec(sql);
+  if (!sql.includes(', false, array(')) {
+    expect(crossed).not.toBeNull();
+  }
+  const previousEdge = boundText(params, crossed, 'boundary');
   const productIds = [
     ...new Set(
-      inside.flatMap(({ kind, productId }) => (kind === 'PRODUCT' && productId !== undefined ? [productId] : [])),
+      inside(range).flatMap(({ kind, productId }) =>
+        kind === 'PRODUCT' && productId !== undefined ? [productId] : [],
+      ),
     ),
   ]
     .toSorted()
@@ -126,7 +141,7 @@ const impactedColumns = (sql: string, params: readonly unknown[], ledger: readon
   return [
     previousEdge !== undefined && previousEdge <= readInstant,
     productIds,
-    inside.some(({ kind }) => kind === 'SHARED_FAMILY'),
+    inside(shared).some(({ kind }) => kind === 'SHARED_FAMILY'),
   ];
 };
 
@@ -142,6 +157,15 @@ const fixture = (script: Script = {}) => {
     }
     const owner = script.owner ?? ownerRow;
     const statement = normalized(sql);
+    expect(statement).toMatch(
+      /^select basis\.incarnation::text, coalesce\("catalog"\."product_inventory_epochs"\."epoch", 0\)::text, to_char\("catalog"\."search_source_next_boundary"\(\$1::uuid, read_instant\.at\) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS\.US"Z"'\), basis\.epoch::text,/u,
+    );
+    const join =
+      /from "catalog"\."search_source_basis"\(\) as basis cross join \(select clock_timestamp\(\) as at\) as read_instant left join "catalog"\."product_inventory_epochs" on "catalog"\."product_inventory_epochs"\."tenant_id" = \$(?<tenant>\d+)$/u.exec(
+        statement,
+      );
+    expect(boundText(params, join, 'tenant')).toBe(tenantId);
+    expect(statement.match(/clock_timestamp\(\)/gu)).toHaveLength(1);
     const verdict = statement.includes('search_source_impacts')
       ? impactedColumns(statement, params, script.ledger ?? [])
       : coverVerdict(statement, params, script.inventory ?? []);
@@ -211,15 +235,6 @@ describe('Catalog discovery COVER', () => {
       const answer = yield* cover(page(1, [2, 3], false), script);
       expect([answer, Object.keys(answer)]).toEqual([covered, ['_tag']]);
       expect(script.owned).toHaveLength(1);
-      const sql = normalized(script.owned[0]?.sql ?? '');
-      expect(sql).toContain(
-        'from "catalog"."search_source_basis"() as basis cross join (select clock_timestamp() as at) as read_instant',
-      );
-      expect(sql).toContain('left join "catalog"."product_inventory_epochs"');
-      expect(sql).toMatch(
-        /to_char\("catalog"\."search_source_next_boundary"\(\$\d+::uuid, read_instant\.at\) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS\.US"Z"'\)/u,
-      );
-      expect(sql.match(/clock_timestamp\(\)/gu)).toHaveLength(1);
       const columns = outerColumns(script.owned[0]?.sql ?? '');
       expect(columns).not.toContain('product_id');
       expect(columns.split(',')).toHaveLength(6);
@@ -229,13 +244,15 @@ describe('Catalog discovery COVER', () => {
   it.effect('rejects an omitted, an invented and a reordered identity', () =>
     Effect.gen(function* mismatched() {
       const omitted = yield* cover(page(1, [2, 4], false), fixture({ inventory }));
-      const invented = yield* cover(page(1, [2, 3, 9], false), fixture({ inventory }));
+      const gap = [1, 2, 4, 5].map(product);
+      const valid = yield* cover(page(1, [2, 4], false), fixture({ inventory: gap }));
+      const invented = yield* cover(page(1, [2, 3, 4], false), fixture({ inventory: gap }));
       const ordered = page(1, [2, 3], false);
       const reordered = yield* cover(
         { ...ordered, productRefs: ordered.productRefs.toReversed() },
         fixture({ inventory }),
       );
-      expect([omitted, invented, reordered]).toEqual([notCovered, notCovered, notCovered]);
+      expect([omitted, valid, invented, reordered]).toEqual([notCovered, covered, notCovered, notCovered]);
     }),
   );
 
@@ -264,10 +281,9 @@ describe('Catalog discovery COVER', () => {
 
   it.effect('is STALE when the basis is not current or belongs to another Tenant', () =>
     Effect.gen(function* notCurrent() {
-      const moved = yield* cover(
-        page(1, [2, 3], false),
-        fixture({ inventory, owner: { ...ownerRow, sourceEpoch: '42' } }),
-      );
+      const movedScript = fixture({ inventory, owner: { ...ownerRow, sourceEpoch: '42' } });
+      const moved = yield* cover(page(1, [2, 3], false), movedScript);
+      expect(movedScript.owned).toHaveLength(1);
       const unbounded = yield* cover(
         page(1, [2, 3], false),
         fixture({ inventory, owner: { ...ownerRow, nextBoundary: null } }),
@@ -285,9 +301,13 @@ describe('Catalog discovery COVER', () => {
     }),
   );
 
-  it.effect('is UNAVAILABLE when the owner statement fails', () =>
+  it.effect('is UNAVAILABLE for an invalid owner basis or a failed statement', () =>
     Effect.gen(function* failing() {
-      expect([yield* cover(page(1, [2, 3], false), fixture({ fail: true, inventory }))]).toEqual([unavailable]);
+      const invalid = fixture({ inventory, owner: { ...ownerRow, incarnation: 'invalid' } });
+      const answer = yield* cover(page(1, [2, 3], false), invalid);
+      const failed = yield* cover(page(1, [2, 3], false), fixture({ fail: true, inventory }));
+      expect([answer, failed]).toEqual([unavailable, unavailable]);
+      expect(invalid.owned).toHaveLength(1);
     }),
   );
 });
@@ -297,7 +317,7 @@ const impacted = (request: Partial<Omit<DiscoveryImpactedRequest, '_tag'>>, scri
   scoped(script, (executor) => readDiscoveryImpacted(executor, { _tag: 'IMPACTED', basis, previousBasis, ...request }));
 const changed = (epoch: number, ...ids: readonly number[]): LedgerRow[] =>
   ids.map((id) => ({ epoch, kind: 'PRODUCT', productId: product(id) }));
-const sharedAt = (epoch: number): LedgerRow => ({ epoch, kind: 'SHARED_FAMILY' });
+const sharedAt = (epoch: number, tenant = tenantId): LedgerRow => ({ epoch, kind: 'SHARED_FAMILY', tenant });
 
 describe('Catalog discovery IMPACTED', () => {
   it.effect('returns the distinct changed Products of the epoch range in ascending order', () =>
@@ -326,14 +346,11 @@ describe('Catalog discovery IMPACTED', () => {
       const ledger = changed(40, 2);
       const answers = yield* Effect.all(
         [
-          impacted({}, fixture({ ledger: [...ledger, sharedAt(39)] })),
+          impacted({}, fixture({ ledger: [...ledger, sharedAt(41)] })),
+          impacted({ previousBasis: { ...previousBasis, tenantId: foreignTenantId } }, fixture({ ledger })),
           impacted({ previousBasis: { ...previousBasis, incarnation: otherIncarnation } }, fixture({ ledger })),
           impacted({ previousBasis: decodeBasis({ ...basis, sourceEpoch: '42' }) }, fixture({ ledger })),
           impacted({ previousBasis: decodeBasis({ ...previousBasis, inventoryEpoch: '8' }) }, fixture({ ledger })),
-          impacted(
-            { previousBasis: decodeBasis({ ...previousBasis, nextBoundary: '2026-12-04T10:11:12.345678Z' }) },
-            fixture({ ledger }),
-          ),
           impacted({ previousBasis: { ...previousBasis, locale: 'en' } }, fixture({ ledger })),
           impacted({}, fixture({ ledger: changed(40, ...Array.from({ length: 1001 }, (_, index) => index + 1)) })),
         ],
@@ -343,27 +360,58 @@ describe('Catalog discovery IMPACTED', () => {
     }),
   );
 
-  it.effect('patches up to the limit, past a later boundary and beside an out-of-range shared impact', () =>
+  it.effect('patches up to the limit and ignores shared impacts outside the tenant and epoch range', () =>
     Effect.gen(function* patchable() {
       const thousand = Array.from({ length: 1000 }, (_, index) => index + 1);
       const full = yield* impacted({}, fixture({ ledger: changed(40, ...thousand) }));
       expect([full]).toEqual([{ _tag: 'IMPACTED', productRefs: thousand.map((id) => ref(product(id))) }]);
-      const later = yield* impacted(
-        { previousBasis: decodeBasis({ ...previousBasis, nextBoundary: '2026-12-04T10:11:12.345679Z' }) },
-        fixture({ ledger: [...changed(40, 2), sharedAt(38), sharedAt(42)] }),
+      const beside = yield* impacted(
+        {},
+        fixture({ ledger: [...changed(40, 2), sharedAt(38), sharedAt(42), sharedAt(40, foreignTenantId)] }),
       );
-      expect([later]).toEqual([{ _tag: 'IMPACTED', productRefs: [ref(product(2))] }]);
+      expect([beside]).toEqual([{ _tag: 'IMPACTED', productRefs: [ref(product(2))] }]);
+    }),
+  );
+
+  it.effect('compares canonical boundary text at full precision after checking target currentness', () =>
+    Effect.gen(function* boundaries() {
+      const yearZero = decodeBasis({ ...previousBasis, nextBoundary: '0000-01-01T00:00:00.000000Z' });
+      const sameInstant = decodeBasis({ ...previousBasis, nextBoundary: readInstant });
+      const future = decodeBasis({ ...previousBasis, nextBoundary: '2026-12-04T10:11:12.345679Z' });
+      const { nextBoundary: _edge, ...missing } = previousBasis;
+      const script = fixture();
+      const zero = yield* impacted({ previousBasis: yearZero }, script);
+      const equal = yield* impacted({ previousBasis: sameInstant }, fixture());
+      const later = yield* impacted({ previousBasis: future }, fixture());
+      const absent = yield* impacted({ previousBasis: missing }, fixture());
+      const moved = yield* impacted(
+        { previousBasis: yearZero },
+        fixture({ owner: { ...ownerRow, sourceEpoch: '42' } }),
+      );
+      const emptyImpact = { _tag: 'IMPACTED', productRefs: [] };
+      expect([zero, equal, later, absent, moved]).toEqual([rebuild, rebuild, emptyImpact, emptyImpact, stale]);
+      expect(script.owned).toHaveLength(1);
+      const [statement] = script.owned;
+      expect(
+        boundText(statement?.params ?? [], crossedBoundary.exec(normalized(statement?.sql ?? '')), 'boundary'),
+      ).toBe(yearZero.nextBoundary);
     }),
   );
 
   it.effect('is STALE when the target basis is not current and UNAVAILABLE on a storage failure', () =>
     Effect.gen(function* staleTarget() {
-      const moved = yield* impacted({}, fixture({ owner: { ...ownerRow, inventoryEpoch: '8' } }));
+      const movedScript = fixture({ owner: { ...ownerRow, inventoryEpoch: '8' } });
+      const moved = yield* impacted({}, movedScript);
+      expect(movedScript.owned).toHaveLength(1);
       const foreignScript = fixture();
       const foreign = yield* impacted({ basis: { ...basis, tenantId: foreignTenantId } }, foreignScript);
       expect([moved, foreign]).toEqual([stale, stale]);
       expect(foreignScript.owned).toEqual([]);
-      expect([yield* impacted({}, fixture({ fail: true }))]).toEqual([unavailable]);
+      const invalid = fixture({ owner: { ...ownerRow, inventoryEpoch: 'not-an-epoch' } });
+      const malformed = yield* impacted({}, invalid);
+      const failed = yield* impacted({}, fixture({ fail: true }));
+      expect([malformed, failed]).toEqual([unavailable, unavailable]);
+      expect(invalid.owned).toHaveLength(1);
     }),
   );
 });

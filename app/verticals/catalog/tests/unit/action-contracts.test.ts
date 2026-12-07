@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'effect-rstest';
-import { Schema } from 'effect';
+import { Effect, Schema } from 'effect';
 
 import {
   ActionAlreadyCommitted,
@@ -7,7 +7,10 @@ import {
   ActionPermissionCheckError,
   ActionPermissionDenied,
   ActionRequestHashConflict,
+  ActionRuntime,
+  TrustedPrincipalContextSchema,
 } from '@app/core-runtime';
+import { getReadHandler } from '@app/core-runtime/testing/reads';
 import { mapCorrectProductActionProblem } from '../../api/correct-product-action-problems.ts';
 import { mapGovernDiscoveryAuthorityActionProblem } from '../../api/govern-discovery-authority-action-problems.ts';
 import { mapCreateProductActionProblem } from '../../api/create-product-action-problems.ts';
@@ -328,14 +331,48 @@ describe('Catalog govern discovery authority Action contract', () => {
     expect(catalogAuthorityBundles.PRODUCT_EDITOR).not.toContain(descriptor.actionKey);
   });
 
-  it('recovers the committed result through its own tenant-wide recovery read', () => {
-    const { descriptor } = governDiscoveryAuthorityRecoveryRead;
-    expect(descriptor.readKey).toBe('commerce.catalog.api.govern-discovery-authority-recovery');
-    expect(descriptor.legalEntityScope).toBe('forbidden');
-    expect(descriptor.entrypoint.authorization).toEqual({ kind: 'protected' });
-    expect(descriptor.resultSchema).toBe(GovernDiscoveryAuthorityRecoveryResponseSchema);
-    expect(GovernDiscoveryAuthorityRecoveryResponseSchema).toBe(GovernDiscoveryAuthorityResultSchema);
-  });
+  it.effect('recovers the committed result through its own tenant-wide recovery read', () =>
+    Effect.gen(function* recoverCommittedResult() {
+      const { descriptor } = governDiscoveryAuthorityRecoveryRead;
+      expect(descriptor.readKey).toBe('commerce.catalog.api.govern-discovery-authority-recovery');
+      expect(descriptor.legalEntityScope).toBe('forbidden');
+      expect(descriptor.entrypoint.authorization).toEqual({ kind: 'protected' });
+      expect(descriptor.resultSchema).toBe(GovernDiscoveryAuthorityRecoveryResponseSchema);
+      expect(GovernDiscoveryAuthorityRecoveryResponseSchema).toBe(GovernDiscoveryAuthorityResultSchema);
+
+      const request = yield* Schema.decodeUnknownEffect(descriptor.inputSchema)({ invocationId });
+      const result = yield* Schema.decodeUnknownEffect(GovernDiscoveryAuthorityResultSchema)({
+        changes: [{ id: productRef.resourceId, kind: 'FIELD_GRANT', revision: 1 }],
+      });
+      const principal = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+        authBindingId: productRef.resourceId,
+        authContextRef: 'better-auth-session:discovery-authority-recovery',
+        authMethod: 'session',
+        principalId: variantRef.resourceId,
+        tenantId,
+      });
+      const recoveredInvocationIds: string[] = [];
+      const envelope = yield* getReadHandler(governDiscoveryAuthorityRecoveryRead)(request, {
+        readKey: descriptor.readKey,
+        scope: { ...principal, correlationId: '55555555-5555-4555-8555-555555555555' },
+        services: {
+          recover: (id) =>
+            Effect.sync(() => {
+              recoveredInvocationIds.push(id);
+              return { result, status: 'committed' } as const;
+            }),
+        },
+      }).pipe(
+        Effect.provideService(ActionRuntime, {
+          resolveActionCommit: () => Effect.die('The recovery loader must use its injected recovery service'),
+          runAction: () => Effect.die('The recovery loader must not run an action'),
+        }),
+      );
+
+      expect(recoveredInvocationIds).toEqual([request.invocationId]);
+      expect(envelope).toEqual({ evidence: { resultCount: 1 }, result });
+    }),
+  );
 
   it('maps each discovery authority domain error to its own problem', () => {
     const isDomainError = Schema.is(governDiscoveryAuthorityAction.descriptor.domainErrorSchema);

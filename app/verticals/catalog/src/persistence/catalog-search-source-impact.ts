@@ -1,5 +1,4 @@
 import {
-  CatalogSearchBasisSchema,
   CatalogSearchEpochSchema,
   CatalogSearchProductIdSchema,
   catalogSearchBasisBelongsToTenant,
@@ -13,6 +12,7 @@ import { eq, sql } from 'drizzle-orm';
 import { Effect, Option, Schema } from 'effect';
 
 import { productInventoryEpochs, searchSourceImpacts } from '../database/schema.ts';
+import { catalogSearchBasisColumns, decodeCatalogSearchBasisRow } from './catalog-search-currentness.ts';
 import type { CatalogSearchBasisExecutor } from './catalog-search-currentness.ts';
 
 const productKind = 'PRODUCT';
@@ -68,16 +68,21 @@ export interface CatalogSearchImpactsRead {
 const instantSource = sql`"catalog"."search_source_basis"() as basis
   cross join (select date_trunc('milliseconds', clock_timestamp()) as at) as read_instant`;
 
-const ledgerStatement = (tenantId: string, { afterImpactSeq, basis, limit }: CatalogSearchImpactsRead) => ({
-  crossed:
-    basis.nextBoundary === undefined
-      ? sql<boolean>`false`
-      : sql<boolean>`${basis.nextBoundary}::timestamptz <= read_instant.at`,
-  incarnation: sql<string>`basis.incarnation::text`,
-  inventoryEpoch: sql<string>`coalesce(${productInventoryEpochs.epoch}, 0)::text`,
-  // Settled rows only: a pending row has no epoch. Settlement reassigns positions in commit order and
-  // epochs never decrease along them, so the rows above the start epoch form a suffix of the ledger.
-  ledger: sql<unknown>`coalesce((
+const ledgerStatement = (tenantId: string, { afterImpactSeq, basis, limit }: CatalogSearchImpactsRead) => {
+  const { incarnation, inventoryEpoch, nextBoundary, sourceEpoch } = catalogSearchBasisColumns(
+    tenantId,
+    sql`read_instant.at`,
+  );
+  return {
+    crossed:
+      basis.nextBoundary === undefined
+        ? sql<boolean>`false`
+        : sql<boolean>`${basis.nextBoundary}::text collate "C" <= to_char(read_instant.at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+    incarnation,
+    inventoryEpoch,
+    // Settled rows only: a pending row has no epoch. Settlement reassigns positions in commit order and
+    // epochs never decrease along them, so the rows above the start epoch form a suffix of the ledger.
+    ledger: sql<unknown>`coalesce((
     select jsonb_agg(jsonb_build_object(
       'epoch', l.epoch::text, 'impactSeq', l.impact_seq::text, 'kind', l.impact_kind, 'productId', l.product_id
     ) order by l.impact_seq)
@@ -88,33 +93,23 @@ const ledgerStatement = (tenantId: string, { afterImpactSeq, basis, limit }: Cat
       order by i.impact_seq limit ${limit + 1}
     ) l
   ), '[]'::jsonb)`,
-  nextBoundary: sql<
-    string | null
-  >`to_char("catalog"."search_source_next_boundary"(${tenantId}::uuid, read_instant.at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
-  positionSettled: sql<boolean>`(${afterImpactSeq}::bigint = 0 or exists (
+    nextBoundary,
+    positionSettled: sql<boolean>`(${afterImpactSeq}::bigint = 0 or exists (
     select 1 from ${searchSourceImpacts} p
     where p.tenant_id = ${tenantId}::uuid and p.impact_seq = ${afterImpactSeq}::bigint and p.epoch is not null
   ))`,
-  sourceEpoch: sql<string>`basis.epoch::text`,
-});
-
-const currentBasisOf = (row: LedgerRow, start: CatalogSearchBasis) => {
-  const unbounded = {
-    incarnation: row.incarnation,
-    inventoryEpoch: row.inventoryEpoch,
-    locale: start.locale,
-    schemaVersion: '1',
-    sourceEpoch: row.sourceEpoch,
-    tenantId: start.tenantId,
+    sourceEpoch,
   };
-  return Schema.decodeUnknownEffect(CatalogSearchBasisSchema)(
-    Option.match(row.nextBoundary, {
-      onNone: () => unbounded,
-      onSome: (edge) => ({ ...unbounded, nextBoundary: edge }),
-    }),
-    CATALOG_SEARCH_PARSE_OPTIONS,
-  ).pipe(Effect.mapError(impactsUnavailable));
 };
+
+const currentBasisOf = (
+  { incarnation, inventoryEpoch, nextBoundary, sourceEpoch }: LedgerRow,
+  start: CatalogSearchBasis,
+) =>
+  decodeCatalogSearchBasisRow(
+    { incarnation, inventoryEpoch, nextBoundary: Option.getOrNull(nextBoundary), sourceEpoch },
+    start,
+  ).pipe(Effect.mapError(impactsUnavailable));
 
 const above = (left: string, right: string): boolean => BigInt(left) > BigInt(right);
 

@@ -168,9 +168,8 @@ export const matchReasonKey = (reason: MatchReason): string =>
     }),
   );
 
-/** Every hit states why it matched; the same reason is stated once. */
+/** A hit may have no public reason; each disclosed reason is stated once. */
 export const MatchReasonsSchema = Schema.Array(MatchReasonSchema).check(
-  Schema.isMinLength(1),
   Schema.makeFilter((reasons) => {
     const keys = reasons.map(matchReasonKey);
     return new Set(keys).size === keys.length || 'A match reason may appear only once';

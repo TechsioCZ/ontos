@@ -1244,7 +1244,7 @@ BEGIN
   PERFORM 1 FROM "catalog"."commercial_gtin_assignments" AS head
   WHERE EXISTS (SELECT 1 FROM new_rows AS src WHERE src."tenant_id" = head."tenant_id" AND src."gtin" = head."gtin")
   ORDER BY head."tenant_id", head."gtin"
-  FOR SHARE OF head;
+  FOR NO KEY UPDATE OF head;
   INSERT INTO "catalog"."search_source_impacts" ("tenant_id", "family", "impact_kind", "product_id", "statement_id")
   SELECT DISTINCT changed."tenant_id", 'GTIN',
     CASE WHEN changed."product_id" IS NULL THEN 'SHARED_FAMILY' ELSE 'PRODUCT' END,
@@ -1266,7 +1266,7 @@ BEGIN
   PERFORM 1 FROM "catalog"."commercial_gtin_assignments" AS head
   WHERE EXISTS (SELECT 1 FROM old_rows AS src WHERE src."tenant_id" = head."tenant_id" AND src."gtin" = head."gtin")
   ORDER BY head."tenant_id", head."gtin"
-  FOR SHARE OF head;
+  FOR NO KEY UPDATE OF head;
   INSERT INTO "catalog"."search_source_impacts" ("tenant_id", "family", "impact_kind", "product_id", "statement_id")
   SELECT DISTINCT changed."tenant_id", 'GTIN',
     CASE WHEN changed."product_id" IS NULL THEN 'SHARED_FAMILY' ELSE 'PRODUCT' END,
@@ -1289,7 +1289,7 @@ BEGIN
   WHERE EXISTS (SELECT 1 FROM old_rows AS src WHERE src."tenant_id" = head."tenant_id" AND src."gtin" = head."gtin")
     OR EXISTS (SELECT 1 FROM new_rows AS src WHERE src."tenant_id" = head."tenant_id" AND src."gtin" = head."gtin")
   ORDER BY head."tenant_id", head."gtin"
-  FOR SHARE OF head;
+  FOR NO KEY UPDATE OF head;
   INSERT INTO "catalog"."search_source_impacts" ("tenant_id", "family", "impact_kind", "product_id", "statement_id")
   SELECT DISTINCT changed."tenant_id", 'GTIN',
     CASE WHEN changed."product_id" IS NULL THEN 'SHARED_FAMILY' ELSE 'PRODUCT' END,
@@ -1445,7 +1445,7 @@ BEGIN
   PERFORM 1 FROM "catalog"."commercial_sku_reservations" AS head
   WHERE EXISTS (SELECT 1 FROM new_rows AS src WHERE src."tenant_id" = head."tenant_id" AND src."normalized_code" = head."normalized_code")
   ORDER BY head."tenant_id", head."normalized_code"
-  FOR SHARE OF head;
+  FOR NO KEY UPDATE OF head;
   INSERT INTO "catalog"."search_source_impacts" ("tenant_id", "family", "impact_kind", "product_id", "statement_id")
   SELECT DISTINCT changed."tenant_id", 'SKU',
     CASE WHEN changed."product_id" IS NULL THEN 'SHARED_FAMILY' ELSE 'PRODUCT' END,
@@ -1467,7 +1467,7 @@ BEGIN
   PERFORM 1 FROM "catalog"."commercial_sku_reservations" AS head
   WHERE EXISTS (SELECT 1 FROM old_rows AS src WHERE src."tenant_id" = head."tenant_id" AND src."normalized_code" = head."normalized_code")
   ORDER BY head."tenant_id", head."normalized_code"
-  FOR SHARE OF head;
+  FOR NO KEY UPDATE OF head;
   INSERT INTO "catalog"."search_source_impacts" ("tenant_id", "family", "impact_kind", "product_id", "statement_id")
   SELECT DISTINCT changed."tenant_id", 'SKU',
     CASE WHEN changed."product_id" IS NULL THEN 'SHARED_FAMILY' ELSE 'PRODUCT' END,
@@ -1490,7 +1490,7 @@ BEGIN
   WHERE EXISTS (SELECT 1 FROM old_rows AS src WHERE src."tenant_id" = head."tenant_id" AND src."normalized_code" = head."normalized_code")
     OR EXISTS (SELECT 1 FROM new_rows AS src WHERE src."tenant_id" = head."tenant_id" AND src."normalized_code" = head."normalized_code")
   ORDER BY head."tenant_id", head."normalized_code"
-  FOR SHARE OF head;
+  FOR NO KEY UPDATE OF head;
   INSERT INTO "catalog"."search_source_impacts" ("tenant_id", "family", "impact_kind", "product_id", "statement_id")
   SELECT DISTINCT changed."tenant_id", 'SKU',
     CASE WHEN changed."product_id" IS NULL THEN 'SHARED_FAMILY' ELSE 'PRODUCT' END,

@@ -19,6 +19,7 @@ import { replaceApplicabilityBindingAction } from './src/actions/replace-applica
 import { replaceClosedAssortmentBoundaryAction } from './src/actions/replace-closed-assortment-boundary.action.ts';
 import { retireRuleAction } from './src/actions/retire-rule.action.ts';
 import { sealGuestDiscoveryCoverageRead } from './src/api/seal-guest-discovery-coverage.read.ts';
+import { verifyGuestDiscoveryCoverageRead } from './src/api/verify-guest-discovery-coverage.read.ts';
 // </generated-module-registration-imports>
 
 export const assortmentRegistration = defineVerticalRuntimeRegistration({
@@ -45,6 +46,8 @@ export const assortmentRegistration = defineVerticalRuntimeRegistration({
       'discovery-disclosure': () => import('@app/assortment-contracts/discovery-disclosure/client'),
       purchase: () => import('./src/api/purchase-client.ts'),
       'seal-guest-discovery-coverage': () => import('@app/assortment-contracts/seal-guest-discovery-coverage/client'),
+      'verify-guest-discovery-coverage': () =>
+        import('@app/assortment-contracts/verify-guest-discovery-coverage/client'),
       visibility: () => import('./src/api/visibility-client.ts'),
       // </generated-module-registration-apis>
     },
@@ -76,6 +79,7 @@ export const assortmentRegistration = defineVerticalRuntimeRegistration({
     decisionExplanationRead,
     discoveryDisclosureRead,
     sealGuestDiscoveryCoverageRead,
+    verifyGuestDiscoveryCoverageRead,
     // </generated-module-registration-reads>
   ],
 });

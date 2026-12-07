@@ -50,6 +50,12 @@ const jobKey = 'commerce.search.run-search-projection-work';
 const compositionRevision = 'c'.repeat(64);
 const correlationId = 'catalog-search-source-contract-test';
 const draft = 'DRAFT';
+const sourceEpoch = '41';
+const impactKind = 'PRODUCT';
+const impactEntries = [
+  { epoch: sourceEpoch, impactSeq: '1', kind: impactKind, productId: product(1) },
+  { epoch: sourceEpoch, impactSeq: '2', kind: impactKind, productId: product(2) },
+];
 
 const ref = (resourceId: string, tenant = tenantId) =>
   ({ moduleId: 'commerce.catalog', resourceId, resourceType: 'commerce.catalog.product', tenantId: tenant }) as const;
@@ -64,12 +70,6 @@ interface Statement {
 
 const normalized = (text: string) => text.replaceAll(/\s+/gu, ' ');
 const positional = (values: readonly unknown[]) => Object.fromEntries(values.map((value, index) => [index, value]));
-const scopedRows = (sql: string) => {
-  if (sql.includes('current_setting')) {
-    return [{ legal_entity_id: '', role, tenant_id: tenantId }];
-  }
-  return sql.includes('current_user') ? [{ role }] : [];
-};
 const familyOf = (sql: string) => /\/\* catalog-search-source (?<family>[\w.]+) \*\//u.exec(sql)?.groups?.['family'];
 const idParam = (params: readonly unknown[]) =>
   Schema.decodeUnknownSync(Schema.Array(Schema.String))(params.find((param) => Array.isArray(param)) ?? []);
@@ -90,7 +90,9 @@ const headRow = (productId: string) => ({
 
 /** Inventory of DRAFT Products, so every enumerated identity is a NOT_CANDIDATE row and no fact family runs. */
 const fixture = (inventory: readonly string[] = []) => {
-  const owned: Statement[] = [];
+  const statements: Statement[] = [];
+  const measured: Statement[] = [];
+  let installed: readonly unknown[] = [];
   const answer = (text: string, params: readonly unknown[]): readonly object[] => {
     const family = familyOf(text);
     if (family !== undefined) {
@@ -101,46 +103,79 @@ const fixture = (inventory: readonly string[] = []) => {
         ? [positional([null, '7', null, null])]
         : inventory.map((id) => positional([1, '7', draft, id]));
     }
+    if (text.includes('with ordinality')) {
+      return idParam(params).map((id) => positional([1, draft, id, id]));
+    }
+    if (text.includes('search_source_impacts')) {
+      return [positional([false, incarnation, '7', impactEntries, boundary, true, sourceEpoch])];
+    }
     return text.includes('search_source_basis')
-      ? [positional([incarnation, '7', boundary, '41'])]
+      ? [positional([incarnation, '7', boundary, sourceEpoch])]
       : [positional([instant])];
   };
   const execute = (sql: string, params: readonly unknown[]) => {
     const text = normalized(sql);
-    if (!text.includes('"catalog"') && !text.includes('clock_timestamp') && !text.includes('unnest')) {
-      return Effect.succeed(scopedRows(text));
+    statements.push({ params, sql: text });
+    if (text.includes('set_config')) {
+      installed = params;
+      return Effect.succeed([]);
     }
-    owned.push({ params, sql: text });
+    if (text.includes('current_setting')) {
+      const [installedTenantId, installedSeller] = installed;
+      return Effect.succeed([{ legal_entity_id: installedSeller, role, tenant_id: installedTenantId }]);
+    }
+    if (text.includes('current_user')) {
+      return Effect.succeed([{ role }]);
+    }
+    if (!text.includes('"catalog"') && !text.includes('clock_timestamp') && !text.includes('unnest')) {
+      return Effect.succeed([]);
+    }
     return Effect.succeed(answer(text, params));
   };
   return {
+    execute,
     layer: scriptedPgClientLayer(Effect.succeed(testSqlConnection(execute))).pipe(Layer.provideMerge(Reactivity.layer)),
-    owned,
+    measured,
+    statements,
   };
 };
 
-const executorScope = {
-  ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
-    authContextRef: `job:${correlationId}:run:1`,
-    authMethod: 'system',
-    principalId,
-    tenantId,
-  }),
-  correlationId,
+const measure = <A, E>(
+  script: ReturnType<typeof fixture>,
+  scope: OperationalScope,
+  run: (executor: ScopedTransactionExecutor) => Effect.Effect<A, E>,
+  executor: ScopedTransactionExecutor,
+) => {
+  const { legalEntityId, tenantId: installedTenantId } = scope;
+  expect(executor.scope).toEqual(
+    legalEntityId === undefined ? { tenantId: installedTenantId } : { legalEntityId, tenantId: installedTenantId },
+  );
+  const start = script.statements.length;
+  return Effect.suspend(() => run(executor)).pipe(
+    Effect.ensuring(
+      Effect.sync(() => {
+        const end = script.statements.length;
+        script.measured.push(...script.statements.slice(start, end));
+      }),
+    ),
+  );
 };
 
 const scoped = <A, E>(
   script: ReturnType<typeof fixture>,
+  scope: OperationalScope,
   run: (executor: ScopedTransactionExecutor) => Effect.Effect<A, E>,
 ) =>
   Effect.gen(function* transact() {
     const db = yield* makeWithDefaults();
     return yield* db.transaction((transaction) =>
-      installOperationalScope(transaction, executorScope).pipe(Effect.flatMap(run)),
+      installOperationalScope(transaction, scope).pipe(
+        Effect.flatMap((executor) => measure(script, scope, run, executor)),
+      ),
     );
   }).pipe(Effect.provide(script.layer));
 
-const kindOf = (statement: Statement): string => {
+const kindOf = (statement: Statement): string | undefined => {
   const family = familyOf(statement.sql);
   if (family !== undefined) {
     return family;
@@ -148,7 +183,16 @@ const kindOf = (statement: Statement): string => {
   if (statement.sql.includes('inventory_anchor')) {
     return 'page';
   }
-  return statement.sql.includes('search_source_basis') ? 'basis' : 'instant';
+  if (statement.sql.includes('with ordinality')) {
+    return 'refs';
+  }
+  if (statement.sql.includes('search_source_impacts')) {
+    return 'impacts';
+  }
+  if (statement.sql.includes('search_source_basis')) {
+    return 'basis';
+  }
+  return statement.sql.includes('clock_timestamp') ? 'instant' : undefined;
 };
 
 /* --------------------------------------------------------------------------------------------- */
@@ -254,7 +298,7 @@ const basis = Schema.decodeUnknownSync(CatalogSearchBasisSchema)({
   locale: 'cs',
   nextBoundary: boundary,
   schemaVersion: '1',
-  sourceEpoch: '41',
+  sourceEpoch,
   tenantId,
 });
 const foreignBasis: CatalogSearchBasis = { ...basis, tenantId: foreignTenantId };
@@ -268,8 +312,8 @@ const isUnavailable = Schema.is(CatalogSearchUnavailableSchema);
 
 /** The registered read exactly as Core runs it: its own service factory, then its `{ load }` handler. */
 const sourceRead = (input: CatalogSearchSourceRequest, scope: OperationalScope, script: ReturnType<typeof fixture>) =>
-  scoped(script, (executor) =>
-    getReadServiceFactory(catalogSearchSourceRead)(executor, executorScope, compositionRevision).pipe(
+  scoped(script, scope, (executor) =>
+    getReadServiceFactory(catalogSearchSourceRead)(executor, scope, compositionRevision).pipe(
       Effect.flatMap((services) =>
         getReadHandler(catalogSearchSourceRead)(input, {
           readKey: catalogSearchSourceRead.descriptor.readKey,
@@ -310,7 +354,7 @@ describe('catalog-search-source admission', () => {
       const read = yield* sourceRead(root, workloadScope(), script);
       expect(pageRowsOf(read.result)).toEqual([]);
       expect(read.evidence.resultCount).toBe(0);
-      expect(script.owned.map(kindOf)).toEqual(['instant', 'basis', 'page', 'basis']);
+      expect(script.measured.map(kindOf)).toEqual(['instant', 'basis', 'page', 'basis']);
     }),
   );
 
@@ -332,7 +376,7 @@ describe('catalog-search-source admission', () => {
           Effect.gen(function* refusal() {
             const script = fixture();
             expect(yield* Effect.flip(sourceRead(root, scope, script))).toBeInstanceOf(ReadPermissionDenied);
-            expect(script.owned).toEqual([]);
+            expect(script.measured).toEqual([]);
           }),
         { concurrency: 1 },
       );
@@ -349,8 +393,62 @@ describe('catalog-search-source binding', () => {
       expect(rows.map(({ productRef }) => productRef)).toEqual([ref(product(1)), ref(product(2))]);
       expect(read.evidence.resultCount).toBe(rows.length);
       expect(catalogSearchSourceResponseMatchesRequest(root, read.result)).toBe(true);
-      expect(script.owned.map(kindOf)).toEqual(['instant', 'basis', 'page', 'heads', 'basis']);
-      expect(script.owned.find((statement) => kindOf(statement) === 'page')?.params).toContain(tenantId);
+      expect(script.measured.map(kindOf)).toEqual(['instant', 'basis', 'page', 'heads', 'basis']);
+      expect(script.measured.find((statement) => kindOf(statement) === 'page')?.params).toContain(tenantId);
+    }),
+  );
+
+  it.effect('records neutral SQL inside the measured window without setup or teardown', () =>
+    Effect.gen(function* neutralStatement() {
+      const script = fixture();
+      const sql = 'SELECT 1';
+      yield* scoped(script, workloadScope(), () => script.execute(sql, []));
+      expect(script.measured).toEqual([{ params: [], sql }]);
+    }),
+  );
+
+  it.effect('counts the rows of a successful BY_REFS verdict', () =>
+    Effect.gen(function* refs() {
+      const productRefs = [ref(product(1))];
+      const input = decodeRequest({ _tag: 'BY_REFS', locale: 'cs', productRefs });
+      const script = fixture([product(1)]);
+      const read = yield* sourceRead(input, workloadScope(), script);
+      const rows = Match.value(read.result).pipe(
+        Match.tag('REFS', (answer) => answer.rows),
+        Match.orElse(() => expect.unreachable('Expected REFS')),
+      );
+      expect(rows.map(({ productRef }) => productRef)).toEqual(productRefs);
+      expect(read.evidence.resultCount).toBe(1);
+      expect(catalogSearchSourceResponseMatchesRequest(input, read.result)).toBe(true);
+      expect(script.measured.map(kindOf)).toEqual(['instant', 'basis', 'refs', 'heads', 'basis']);
+    }),
+  );
+
+  it.effect('counts the impacts of a successful IMPACT_SINCE verdict', () =>
+    Effect.gen(function* impacts() {
+      const input = decodeRequest({
+        _tag: 'IMPACT_SINCE',
+        afterImpactSeq: '0',
+        basis: { ...basis, sourceEpoch: '40' },
+        limit: 30,
+      });
+      const script = fixture();
+      const read = yield* sourceRead(input, workloadScope(), script);
+      const delivered = Match.value(read.result).pipe(
+        Match.tag('IMPACTS', (answer) => answer.impacts),
+        Match.orElse(() => expect.unreachable('Expected IMPACTS')),
+      );
+      expect(delivered).toEqual(
+        impactEntries.map(({ epoch, impactSeq, kind, productId }) => ({
+          _tag: kind,
+          impactSeq,
+          productRef: ref(productId),
+          sourceEpoch: epoch,
+        })),
+      );
+      expect(read.evidence.resultCount).toBe(2);
+      expect(catalogSearchSourceResponseMatchesRequest(input, read.result)).toBe(true);
+      expect(script.measured.map(kindOf)).toEqual(['impacts']);
     }),
   );
 
@@ -363,7 +461,7 @@ describe('catalog-search-source binding', () => {
             const script = fixture([product(1)]);
             const read = yield* sourceRead(input, workloadScope(), script);
             expect([isUnavailable(read.result), read.evidence.resultCount]).toEqual([true, 0]);
-            expect(script.owned).toEqual([]);
+            expect(script.measured).toEqual([]);
           }),
         { concurrency: 1 },
       );

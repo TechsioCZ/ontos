@@ -2,7 +2,10 @@ import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
-import { CatalogSearchBasisSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
+import {
+  CatalogSearchBasisSchema,
+  CatalogSearchProductIdSchema,
+} from '@app/catalog-selection-contracts/catalog-search-basis';
 import type {
   CatalogSearchBasis,
   CatalogSearchInterval,
@@ -12,18 +15,29 @@ import type {
   CatalogSearchImpact,
   CatalogSearchImpactPosition,
 } from '@app/catalog-selection-contracts/catalog-search-impact';
-import { CatalogSearchSourceRequestSchema } from '@app/catalog-selection-contracts/catalog-search-source-contract';
+import { CATALOG_SEARCH_MAX_CHILD_FACTS } from '@app/catalog-selection-contracts/catalog-search-member';
+import {
+  CatalogSearchSourceRequestSchema,
+  CatalogSearchSourceResponseSchema,
+  CatalogSearchSourceRowSchema,
+} from '@app/catalog-selection-contracts/catalog-search-source-contract';
 import type {
+  CatalogSearchSourceRequest,
   CatalogSearchSourceResponse,
   CatalogSearchSourceRow,
 } from '@app/catalog-selection-contracts/catalog-search-source-contract';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { DateTime, Effect, Layer, Match, Schema } from 'effect';
+import { DateTime, Effect, Layer, Match, Option, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { SqlError, UnknownError } from 'effect/sql/SqlError';
 import { describe, expect, it } from 'effect-rstest';
 
-import { readCatalogSearchSource } from '../../src/persistence/catalog-search-source-batch.ts';
+import {
+  CATALOG_SEARCH_PAGE_BYTES,
+  readCatalogSearchSource,
+} from '../../src/persistence/catalog-search-source-batch.ts';
+import { recordedVariantCombinationKey } from '../../src/persistence/variant-axis-persistence.ts';
+import { DiscoveryResourceIdSchema } from '../../shared/domain/discovery-field-use.ts';
 import { readCatalogSearchImpacts } from '../../src/persistence/catalog-search-source-impact.ts';
 
 const uuid = (prefix: string, suffix: number) => `${prefix}-0000-4000-8000-${suffix.toString(16).padStart(12, '0')}`;
@@ -57,11 +71,11 @@ interface OwnerRow {
 }
 const ownerRow: OwnerRow = { incarnation, inventoryEpoch: '7', nextBoundary: boundary, sourceEpoch: '41' };
 const decodeBasis = Schema.decodeUnknownSync(CatalogSearchBasisSchema);
-const basisOf = (row: OwnerRow): CatalogSearchBasis => {
+const basisOf = (row: OwnerRow, locale = 'cs'): CatalogSearchBasis => {
   const unbounded = {
     incarnation: row.incarnation,
     inventoryEpoch: row.inventoryEpoch,
-    locale: 'cs',
+    locale,
     schemaVersion: '1',
     sourceEpoch: row.sourceEpoch,
     tenantId,
@@ -97,10 +111,12 @@ interface Statement {
 }
 interface Script {
   readonly bases?: readonly OwnerRow[];
+  readonly brand?: { readonly assignmentRevision: number; readonly evidence: string; readonly revision: number };
   readonly closure?: Readonly<Record<string, readonly object[]>>;
   readonly failOn?: string;
   readonly families?: Readonly<Record<string, readonly object[]>>;
   readonly inventory?: readonly ProductFixture[];
+  readonly now?: string;
 }
 
 const normalized = (text: string) => text.replaceAll(/\s+/gu, ' ');
@@ -143,6 +159,7 @@ const closureAnchor = (productId: string) => ({
   productLifecycle: activeLifecycle,
 });
 
+const brandId = uuid('b2222222', 1);
 const categoryId = (suffix: number) => uuid('c2222222', suffix);
 const categoryType = 'commerce.catalog.product-category';
 const grantedSince = '2026-01-01T00:00:00.000Z';
@@ -172,6 +189,13 @@ const categoryGrant = (id: string, index: number, field: string, language: strin
   state: 'GRANTED',
   use: 'DISPLAY',
 });
+const productTextGrant = (field: string, index: number, use: string, state: string) => ({
+  ...categoryGrant(product(1), index, field, 'cs'),
+  resourceType: productType,
+  state,
+  use,
+});
+
 /** Every category displayed with an approved 4,000-character label: about 4 KB of document each. */
 const labelledCategories = (count: number) => ({
   'classifications.fence': [{ assignments: 1, hierarchy: 1 }],
@@ -180,7 +204,7 @@ const labelledCategories = (count: number) => ({
     categoryGrant(id, index, 'CATEGORY_LABEL', 'cs'),
   ]),
   'profile.labels': categoryCount(count).map((id, index) => ({
-    label: 'x'.repeat(4000),
+    label: 'é'.repeat(2000),
     labelId: uuid('83333333', index + 1),
     locale: 'cs',
     resourceId: id,
@@ -190,16 +214,55 @@ const labelledCategories = (count: number) => ({
   })),
 });
 
+const authorityGrantLimit = CATALOG_SEARCH_MAX_CHILD_FACTS * 4 * 4;
+const microseconds = (time: string) => time.replace(/(?<millis>\.\d{3})Z$/u, '$<millis>000Z');
+const floorMillis = (time: string) => time.replace(/(?<millis>\.\d{3})\d{3}Z$/u, '$<millis>Z');
+const GrantWindowSchema = Schema.Struct({
+  effectiveFrom: Schema.String,
+  effectiveTo: Schema.OptionFromNullOr(Schema.String),
+});
+const projectedGrant = ({ effectiveFrom, effectiveTo }: typeof GrantWindowSchema.Type, at: string) => {
+  const floor = Option.match(effectiveTo, { onNone: () => null, onSome: floorMillis });
+  const roundedEnd =
+    floor === null || microseconds(floor) === microseconds(Option.getOrElse(effectiveTo, () => ''))
+      ? floor
+      : DateTime.formatIso(DateTime.addDuration(DateTime.makeUnsafe(floor), '1 millis'));
+  return {
+    effectiveFrom: floorMillis(effectiveFrom),
+    effectiveTo: roundedEnd,
+    inWindow:
+      microseconds(effectiveFrom) <= microseconds(at) &&
+      Option.match(effectiveTo, { onNone: () => true, onSome: (end) => microseconds(at) < microseconds(end) }),
+  };
+};
+
 const sourceFixture = (script: Script = {}) => {
   const owned: Statement[] = [];
   const bases = [...(script.bases ?? [ownerRow])];
   const inventory = (script.inventory ?? []).toSorted((left, right) => (left.id < right.id ? -1 : 1));
   const byId = new Map(inventory.map((entry) => [entry.id, entry]));
-  const familyRows = (family: string, params: readonly unknown[]): readonly object[] => {
+  const familyRows = (family: string, params: readonly unknown[], text: string): readonly object[] => {
     if (family === 'heads') {
-      return idParam(params).flatMap((id) => {
+      return idParam(params).flatMap<object>((id) => {
         const fixture = byId.get(id);
-        return fixture === undefined ? [] : [headRow(fixture)];
+        if (fixture === undefined) {
+          return [];
+        }
+        const head = headRow(fixture);
+        const { brand } = script;
+        return brand === undefined
+          ? [head]
+          : [
+              {
+                ...head,
+                brandClaim: 'BRANDED',
+                brandComplete: brand.assignmentRevision === 1 && brand.revision === 1 && brand.evidence === 'review',
+                brandHeadRevision: 1,
+                brandId,
+                brandLifecycle: activeLifecycle,
+                brandRevision: 1,
+              },
+            ];
       });
     }
     if (family === 'classifications.fence') {
@@ -208,12 +271,92 @@ const sourceFixture = (script: Script = {}) => {
     if (family === 'classifications.closure') {
       return idParam(params).flatMap((id) => script.closure?.[id] ?? [closureAnchor(id)]);
     }
-    return script.families?.[family] ?? [];
+    const rows = script.families?.[family] ?? [];
+    if (family.startsWith('profile.')) {
+      const grants = family === 'profile.grants';
+      const limit = grants ? authorityGrantLimit : CATALOG_SEARCH_MAX_CHILD_FACTS;
+      expect(boundAt(params, /order by head_id limit \$(?<limit>\d+)/u.exec(text)?.groups?.['limit'])).toBe(limit + 1);
+      expect(text).toContain('group by head_id');
+      const language = /\(g\.language is null or g\.language = \$(?<locale>\d+)::text\)/u.exec(text);
+      const inWindow =
+        /r\.effective_from <= \$(?<start>\d+)::timestamptz and \(r\.effective_to is null or \$(?<end>\d+)::timestamptz < r\.effective_to\)/u.exec(
+          text,
+        );
+      const at = script.now ?? instant;
+      if (grants) {
+        expect(text).toMatch(
+          /or g\.member_variant_id in \(select variant_id from page_variants where product_id = requested\.product_id\)/u,
+        );
+        expect(language).not.toBeNull();
+        expect(boundAt(params, inWindow?.groups?.['start'])).toBe(at);
+        expect(boundAt(params, inWindow?.groups?.['end'])).toBe(at);
+        expect(text).toContain("date_trunc('milliseconds', r.effective_to + interval '999 microseconds')");
+      }
+      const target = Schema.Struct({
+        language: Schema.optionalKey(Schema.Unknown),
+        memberVariantId: Schema.optionalKey(Schema.Unknown),
+        resourceId: DiscoveryResourceIdSchema,
+      });
+      const variant = Schema.Struct({ productId: CatalogSearchProductIdSchema, variantId: DiscoveryResourceIdSchema });
+      const category = Schema.Struct({ categoryId: Schema.Unknown });
+      const variantOwners = new Map(
+        (script.families?.['members.variants'] ?? []).flatMap((entry) =>
+          Schema.is(variant)(entry) ? [[entry.variantId, entry.productId] as const] : [],
+        ),
+      );
+      const attributed = idParam(params).map((id) => {
+        const categories = new Set(
+          (script.closure?.[id] ?? []).flatMap((entry) => (Schema.is(category)(entry) ? [entry.categoryId] : [])),
+        );
+        return {
+          id,
+          rows: new Set(
+            rows.filter(
+              (row) =>
+                Schema.is(target)(row) &&
+                (!grants || row.language === null || row.language === boundAt(params, language?.groups?.['locale'])) &&
+                (row.resourceId === id ||
+                  (script.brand !== undefined && row.resourceId === brandId) ||
+                  categories.has(row.resourceId) ||
+                  (Schema.is(DiscoveryResourceIdSchema)(row.memberVariantId) &&
+                    variantOwners.get(row.memberVariantId) === id)),
+            ),
+          ),
+        };
+      });
+      const complete = attributed.filter((entry) => entry.rows.size <= limit);
+      return [
+        ...attributed
+          .filter((entry) => entry.rows.size > limit)
+          .map(({ id }) => ({ overflowProductId: id, productIds: [] })),
+        ...rows.flatMap((row) => {
+          const productIds = complete.filter((entry) => entry.rows.has(row)).map(({ id }) => id);
+          if (productIds.length === 0) {
+            return [];
+          }
+          const attributedRow = { ...row, overflowProductId: null, productIds };
+          return grants
+            ? [{ ...attributedRow, ...projectedGrant(Schema.decodeUnknownSync(GrantWindowSchema)(row), at) }]
+            : [attributedRow];
+        }),
+      ];
+    }
+    const productRow = Schema.Struct({ productId: CatalogSearchProductIdSchema });
+    return rows.filter((row) => !Schema.is(productRow)(row) || idParam(params).includes(row.productId));
   };
   /** The keyset statement over the in-memory inventory: identities behind the bound start, bounded. */
   const keyset = (sql: string, params: readonly unknown[]) => {
-    const after = boundAt(params, /"product_id" > \$(?<after>\d+)/u.exec(sql)?.groups?.['after']);
-    const limit = Number(boundAt(params, /limit \$(?<limit>\d+)/u.exec(sql)?.groups?.['limit']));
+    const bounded =
+      /left join lateral \(select "current_revision", "lifecycle_state", "product_id" from "catalog"\."products" where (?:\(\()?"catalog"\."products"\."tenant_id" = \$(?<tenant>\d+)(?:\) and \("catalog"\."products"\."product_id" > \$(?<after>\d+)\)\))? order by "catalog"\."products"\."product_id" asc limit \$(?<limit>\d+)\) "inventory_page" on true/u.exec(
+        sql,
+      );
+    expect(bounded, sql).not.toBeNull();
+    expect(sql).toContain(
+      'from (values (true)) as inventory_anchor(present) left join "catalog"."product_inventory_epochs"',
+    );
+    expect(boundAt(params, bounded?.groups?.['tenant'])).toBe(tenantId);
+    const after = boundAt(params, bounded?.groups?.['after']);
+    const limit = Number(boundAt(params, bounded?.groups?.['limit']));
     const start = after === undefined ? '' : Schema.decodeUnknownSync(Schema.String)(after);
     const page = inventory.filter(({ id }) => id > start).slice(0, limit);
     const epoch = bases[0]?.inventoryEpoch ?? '0';
@@ -235,7 +378,7 @@ const sourceFixture = (script: Script = {}) => {
   const answer = (text: string, params: readonly unknown[]) => {
     const family = familyOf(text);
     if (family !== undefined) {
-      return familyRows(family, params).map((row) => positional([row]));
+      return familyRows(family, params, text).map((row) => positional([row]));
     }
     if (text.includes('inventory_anchor')) {
       return keyset(text, params);
@@ -243,7 +386,7 @@ const sourceFixture = (script: Script = {}) => {
     if (text.includes('with ordinality')) {
       return requested(params);
     }
-    return text.includes('search_source_basis') ? basisRow() : [positional([instant])];
+    return text.includes('search_source_basis') ? basisRow() : [positional([script.now ?? instant])];
   };
   const execute = (sql: string, params: readonly unknown[]) => {
     const text = normalized(sql);
@@ -289,10 +432,10 @@ const kindOf = (statement: Statement): string => {
 };
 const kinds = (script: ReturnType<typeof sourceFixture>) => script.owned.map(kindOf);
 const factFamilies = [
-  'classifications.fence',
-  'classifications.closure',
   'profile.grants',
   'profile.labels',
+  'classifications.fence',
+  'classifications.closure',
   'codes.gtins',
   'members.allowances',
   'members.axes',
@@ -307,6 +450,11 @@ const factFamilies = [
   'values.units',
   'values.variants',
 ];
+const wireBytes = (response: CatalogSearchSourceResponse) =>
+  new TextEncoder().encode(Schema.encodeSync(Schema.fromJsonString(CatalogSearchSourceResponseSchema))(response))
+    .length;
+const byRefs = (...ids: readonly string[]) =>
+  request({ _tag: 'BY_REFS', locale: 'cs', productRefs: ids.map(productRef) });
 const root = (limit = 30) => request({ _tag: 'ROOT', limit, locale: 'cs' });
 const after = (afterProductId: string, from: CatalogSearchBasis, limit = 30) =>
   request({ _tag: 'AFTER', afterProductId, basis: from, limit });
@@ -320,6 +468,10 @@ const responseKind = (response: CatalogSearchSourceResponse) =>
     Match.tag('UNAVAILABLE', () => 'unavailable'),
     Match.exhaustive,
   );
+const expectUnavailable = (response: CatalogSearchSourceResponse) => {
+  expect(responseKind(response)).toBe('unavailable');
+  expect(Object.keys(response)).toEqual(['_tag']);
+};
 const restartBasis = (response: CatalogSearchSourceResponse) =>
   Match.value(response).pipe(
     Match.tag('RESTART', ({ currentBasis }) => currentBasis),
@@ -370,6 +522,40 @@ const positionOf = (position: CatalogSearchPosition) =>
     Match.exhaustive,
   );
 
+const readBrandHistory = Effect.fn('Test.readBrandHistory')(function* readBrandHistory(
+  brand: NonNullable<Script['brand']>,
+) {
+  const script = sourceFixture({
+    brand,
+    families: {
+      'profile.grants': [
+        {
+          ...categoryGrant(brandId, 0, 'BRAND_IDENTITY', null),
+          resourceType: 'commerce.catalog.brand',
+        },
+      ],
+    },
+    inventory: [titled(1)],
+  });
+  const result = yield* read(root(), script);
+  const sql = script.owned.find((entry) => kindOf(entry) === 'heads')?.sql;
+  expect(sql).toMatch(
+    /product_brand_assignment_revisions" r where \(r.tenant_id, r.product_id\) = \(p.tenant_id, p.product_id\) order by r.revision desc limit 1/u,
+  );
+  expect(sql).toMatch(
+    /brand_revisions" r where \(r.tenant_id, r.brand_id\) = \(b.tenant_id, b.brand_id\) order by r.revision desc limit 1/u,
+  );
+  expect(sql).toContain('b.product_id is null and br.revision is null');
+  expect(sql).toContain('br.revision = b.current_revision and br.claim_kind = b.claim_kind');
+  expect(sql).toContain(
+    'br.brand_id is not distinct from b.brand_id and br.evidence_ref is not distinct from b.evidence_ref',
+  );
+  expect(sql).toContain(
+    'bhr.revision = bh.current_revision and bhr.name = bh.name and bhr.lifecycle_state = bh.lifecycle_state',
+  );
+  return result;
+});
+
 describe('catalog search source batch reader', () => {
   it.effect('answers an empty inventory with an empty SUFFIX_EXHAUSTED page and no set statement', () =>
     Effect.gen(function* empty() {
@@ -389,7 +575,7 @@ describe('catalog search source batch reader', () => {
         inventory: [
           { id: product(1), lifecycle: 'DRAFT' },
           { ...titled(2), lifecycle: 'RETIRED' },
-          { id: product(3), lifecycle: activeLifecycle },
+          { ...titled(3) },
           { id: product(4), lifecycle: activeLifecycle, localized: 'REMOVED' },
           { description: 'Jen popis', id: product(5), lifecycle: activeLifecycle, localized: 'SET' },
         ],
@@ -398,7 +584,7 @@ describe('catalog search source batch reader', () => {
       expect(page.rows.map(rowKind)).toEqual([
         'omitted PRODUCT_NOT_ACTIVE',
         'omitted PRODUCT_NOT_ACTIVE',
-        'omitted LOCALIZED_FACTS_ABSENT',
+        'candidate',
         'omitted LOCALIZED_FACTS_ABSENT',
         'omitted TITLE_ABSENT',
       ]);
@@ -408,8 +594,15 @@ describe('catalog search source batch reader', () => {
       // The identity read is the Product table alone: no source correlation decides who is enumerated.
       const identity = script.owned.find((statement) => kindOf(statement) === 'page');
       expect(identity?.sql).toContain('from "catalog"."products"');
-      expect(identity?.sql).not.toContain('correlation');
-      expect(kinds(script)).toEqual(['instant', 'basis', 'page', 'heads', 'basis']);
+      expect(identity?.params).toEqual([tenantId, tenantId, 31]);
+      expect(kinds(script)).toEqual(['instant', 'basis', 'page', 'heads', ...factFamilies, 'basis']);
+      expect(pageOf(yield* read(after(product(5), basis), script)).rows).toEqual([]);
+      expect(script.owned.findLast((statement) => kindOf(statement) === 'page')?.params).toEqual([
+        tenantId,
+        tenantId,
+        product(5),
+        31,
+      ]);
     }),
   );
 
@@ -427,7 +620,7 @@ describe('catalog search source batch reader', () => {
         productRef: productRef(product(1)),
         productValues: [],
         title: { locale: 'cs', revision: 1, text: 'Produkt 1' },
-        validUntil: { kind: 'UNBOUNDED' },
+        validUntil: { at: '2027-01-01T00:00:00.123Z', kind: 'BOUNDED' },
         variants: [],
         vector: {
           attributes: { state: 'ESTABLISHED_EMPTY' },
@@ -522,7 +715,7 @@ describe('catalog search source batch reader', () => {
   );
 
   it.effect('answers BY_REFS with one row per ref in request order and NOT_FOUND for an unknown one', () =>
-    Effect.gen(function* byRefs() {
+    Effect.gen(function* requestedOrder() {
       const script = sourceFixture({ inventory: [titled(1), { id: product(2), lifecycle: 'RETIRED' }] });
       const rows = refsOf(
         yield* read(
@@ -568,6 +761,418 @@ describe('catalog search source batch reader', () => {
         productRef: productRef(product(1)),
         vector: { localized: { revision: 1, state: 'PRESENT' }, product: 1 },
       });
+    }),
+  );
+
+  it.effect('requires MATCH separately from DISPLAY for each plain Product text', () =>
+    Effect.gen(function* dualUse() {
+      const inventory = [{ ...titled(1), description: 'Popis' }];
+      const title = productTextGrant('PRODUCT_TITLE', 1, 'DISPLAY', 'GRANTED');
+      const description = productTextGrant('PRODUCT_DESCRIPTION', 2, 'DISPLAY', 'GRANTED');
+      const run = (grants: readonly object[]) =>
+        read(root(), sourceFixture({ families: { 'profile.grants': grants }, inventory }));
+      const denied = pageOf(yield* run([title, productTextGrant('PRODUCT_TITLE', 3, 'MATCH', 'REVOKED')]));
+      expect(denied.rows.map(rowKind)).toEqual(['omitted PRESENTATION_WITHHELD']);
+      const allowedTitle = productTextGrant('PRODUCT_TITLE', 3, 'MATCH', 'GRANTED');
+      const noDescription = pageOf(
+        yield* run([title, description, allowedTitle, productTextGrant('PRODUCT_DESCRIPTION', 4, 'MATCH', 'REVOKED')]),
+      );
+      expect(candidateOf(noDescription.rows[0]).description).toBeUndefined();
+      const both = pageOf(
+        yield* run([title, description, allowedTitle, productTextGrant('PRODUCT_DESCRIPTION', 4, 'MATCH', 'GRANTED')]),
+      );
+      expect(candidateOf(both.rows[0]).description?.text).toBe('Popis');
+    }),
+  );
+
+  it.effect('withholds titles that cannot attest a language while advancing the page', () =>
+    Effect.gen(function* nonAttestingTitle() {
+      const locale = 'mul';
+      const pin = basisOf(ownerRow, locale);
+      const script = sourceFixture({ inventory: [titled(1), titled(2)] });
+      const first = pageOf(yield* read(request({ _tag: 'ROOT', limit: 1, locale }), script));
+      expect(first.rows[0]).toMatchObject({ reason: 'PRESENTATION_WITHHELD' });
+      expect(positionOf(first.position)).toEqual({ afterProductId: product(1), basis: pin });
+      const second = pageOf(yield* read(after(product(1), pin, 1), script));
+      expect(second.rows[0]).toMatchObject({ productRef: productRef(product(2)), reason: 'PRESENTATION_WITHHELD' });
+      expect(positionOf(second.position)).toBe('exhausted');
+    }),
+  );
+
+  it.effect('does not release a member on the strength of its package DISPLAY grant', () =>
+    Effect.gen(function* independentMember() {
+      const variantId = uuid('71111111', 1);
+      const definitionId = uuid('72222222', 1);
+      const subject = { productId: product(1), tenantId, variantId };
+      const variants = [
+        {
+          ...subject,
+          axisRevision: 0,
+          combinationKey: recordedVariantCombinationKey([], tenantId),
+          complete: true,
+          lifecycle: activeLifecycle,
+          productLifecycle: activeLifecycle,
+          revision: 1,
+        },
+      ];
+      const packages = [
+        {
+          ...subject,
+          contentLifecycle: activeLifecycle,
+          currentRevision: 1,
+          definitionId,
+          historyComplete: true,
+          independentlyRequested: true,
+          lifecycle: activeLifecycle,
+          looseUnitsSubstitutable: false,
+          nextContentMillis: null,
+          optionState: activeLifecycle,
+          revision: 1,
+          roleContentRevision: 1,
+          roleEffectiveAtMillis: DateTime.toEpochMillis(DateTime.makeUnsafe(instant)) - 1,
+          roleRevision: 1,
+          roleState: activeLifecycle,
+          unitLifecycle: activeLifecycle,
+          unitResourceType: 'commerce.catalog.product-unit',
+        },
+      ];
+      const packageDisplay = {
+        ...categoryGrant(definitionId, 0, 'PACKAGE_ROLE', null),
+        memberVariantId: variantId,
+        resourceType: 'commerce.catalog.package-definition',
+      };
+      const identityDisplay = {
+        ...categoryGrant(variantId, 1, 'VARIANT_IDENTITY', null),
+        memberVariantId: variantId,
+        resourceType: 'commerce.catalog.variant',
+      };
+      const run = (grants: readonly object[]) =>
+        read(
+          root(),
+          sourceFixture({
+            families: { 'members.packages': packages, 'members.variants': variants, 'profile.grants': grants },
+            inventory: [titled(1)],
+          }),
+        );
+      expect(candidateOf(pageOf(yield* run([packageDisplay])).rows[0]).variants).toEqual([]);
+      expect(candidateOf(pageOf(yield* run([packageDisplay, identityDisplay])).rows[0]).variants).toMatchObject([
+        {
+          packages: [{ definitionRef: { resourceId: definitionId }, uses: ['DISPLAY'] }],
+          variantRef: { resourceId: variantId },
+        },
+      ]);
+    }),
+  );
+
+  it.effect('requires latest matching assignment and brand revisions before publishing ASSIGNED', () =>
+    Effect.gen(function* brandHistory() {
+      const clean = { assignmentRevision: 1, evidence: 'review', revision: 1 };
+      expect(candidateOf(pageOf(yield* readBrandHistory(clean)).rows[0]).brand).toMatchObject({ kind: 'ASSIGNED' });
+      expectUnavailable(yield* readBrandHistory({ ...clean, revision: 2 }));
+      expectUnavailable(yield* readBrandHistory({ ...clean, assignmentRevision: 2 }));
+      expectUnavailable(yield* readBrandHistory({ ...clean, evidence: 'different review' }));
+    }),
+  );
+
+  it.effect('moves through grant starts, grant expiry and unit expiry without an epoch change', () =>
+    Effect.gen(function* effectiveEdges() {
+      const start = '2026-12-05T00:00:00.001001Z';
+      const expiry = '2026-12-06T00:00:00.002500Z';
+      const unitEnd = '2026-12-07T00:00:00.003500Z';
+      const expiryFloor = '2026-12-06T00:00:00.002Z';
+      const attributeDefinitionId = uuid('73333333', 1);
+      const typeId = uuid('73333333', 2);
+      const productId = product(1);
+      const subject = { attributeDefinitionId, productId, tenantId };
+      const effectiveFrom = grantedSince;
+      const rules = [
+        {
+          ...subject,
+          allowsNone: 0,
+          allowsNotApplicable: 0,
+          allowsUnknown: 0,
+          applicabilityRemoved: false,
+          applicabilityVerified: true,
+          canonicalUnit: 'cm',
+          controlledKind: null,
+          decimalPlaces: 2,
+          definitionEligible: true,
+          definitionRevision: 1,
+          effectiveFrom,
+          levels: ['PRODUCT'],
+          maximumValue: '1000',
+          meaning: 'Width',
+          measuredQuantity: 'length',
+          minimumValue: '0',
+          multiplicity: 'SINGLE',
+          name: 'Width',
+          productRule: 'OPTIONAL',
+          typeEligible: true,
+          typeId,
+          typeRevision: 1,
+          typeRevisionId: uuid('73333333', 3),
+          valueKind: 'MEASUREMENT',
+          variantRule: 'NOT_APPLICABLE',
+          verifiedDefinitionRevision: 1,
+        },
+      ];
+      const sets = [
+        {
+          ...subject,
+          amount: '1.00',
+          controlledEligible: null,
+          controlledId: null,
+          controlledKind: null,
+          controlledRevision: null,
+          kind: 'MEASUREMENT',
+          ordinal: 0,
+          revision: 1,
+          revisionState: 'SET',
+          setId: uuid('73333333', 4),
+          snapshot: {
+            attributeDefinitionRevision: 1,
+            classification: null,
+            productTypeId: typeId,
+            productTypeRevision: 1,
+            sourceProductValueRevision: null,
+            values: [{ amount: 1, kind: 'MEASUREMENT', unit: 'cm' }],
+          },
+          snapshotAmount: '1',
+          special: null,
+          state: 'SET',
+          text: null,
+          unit: 'cm',
+          variantId: null,
+        },
+      ];
+      const unit = {
+        ...subject,
+        dimension: 'length',
+        effectiveFrom,
+        effectiveTo: '2026-12-07T00:00:00.004Z',
+        evidenceRefs: [],
+        meaning: 'Centimetre',
+        revision: 1,
+        unitId: uuid('73333333', 5),
+        unitRevision: 2,
+        unitSymbol: 'cm',
+        verifiedBindingRevision: 1,
+      };
+      const description = {
+        ...categoryGrant(productId, 1, 'PRODUCT_DESCRIPTION', 'cs'),
+        effectiveFrom: '2026-12-05T00:00:00.002Z',
+        effectiveTo: expiry,
+        resourceType: productType,
+      };
+      const value = {
+        ...categoryGrant(productId, 2, 'ATTRIBUTE_VALUE', null),
+        attributeDefinitionId,
+        resourceType: productType,
+        use: 'FACET',
+      };
+      const run = Effect.fn('Test.readAtEffectiveEdge')(function* run(
+        now: string,
+        nextBoundary: string | null,
+        operation?: CatalogSearchSourceRequest,
+      ) {
+        const owner = { ...ownerRow, nextBoundary };
+        const pin = basisOf(owner);
+        const script = sourceFixture({
+          bases: [owner, owner],
+          families: {
+            'profile.grants': [description, value],
+            'values.rules': rules,
+            'values.sets': sets,
+            'values.units': [{ ...unit, eligible: now < unit.effectiveTo }],
+          },
+          inventory: [{ ...titled(1), description: 'Popis' }],
+          now,
+        });
+        const response = yield* read(operation ?? after(product(0), pin), script);
+
+        expect(kinds(script).filter((kind) => kind === 'basis')).toHaveLength(2);
+        expect(script.owned.find((entry) => kindOf(entry) === 'values.units')?.sql).toMatch(
+          /u\.effective_to is null or \$\d+::timestamptz < u\.effective_to/u,
+        );
+        const rows = Match.value(response).pipe(
+          Match.tag('REFS', refsOf),
+          Match.orElse((other) => {
+            const page = pageOf(other);
+            expect(page.basis).toEqual(pin);
+            return page.rows;
+          }),
+        );
+        return candidateOf(rows[0]);
+      });
+      const before = yield* run('2026-12-05T00:00:00.001Z', start);
+      expect(before.description).toBeUndefined();
+      expect(before.validUntil).toEqual({ at: '2026-12-05T00:00:00.001Z', kind: 'BOUNDED' });
+      const started = yield* run(description.effectiveFrom, expiry);
+      expect(started.description?.text).toBe('Popis');
+      expect(started.validUntil).toEqual({ at: expiryFloor, kind: 'BOUNDED' });
+      const preExpiry = yield* run('2026-12-06T00:00:00.001Z', expiry, root());
+      expect(preExpiry.description?.text).toBe('Popis');
+      expect(yield* run(expiryFloor, expiry)).toEqual(preExpiry);
+      expect(yield* run(expiryFloor, expiry, byRefs(productId))).toEqual(preExpiry);
+      const expired = yield* run('2026-12-06T00:00:00.003Z', unitEnd);
+      expect(expired.description).toBeUndefined();
+      expect(expired.productValues).toHaveLength(1);
+      expect(expired.validUntil).toEqual({ at: '2026-12-07T00:00:00.003Z', kind: 'BOUNDED' });
+      const ended = yield* run(unit.effectiveTo, null);
+      expect(ended.description).toBeUndefined();
+      expect(ended.productValues).toEqual([]);
+      expect(ended.validUntil).toEqual({ kind: 'UNBOUNDED' });
+    }),
+  );
+
+  it.effect('keeps an expiring title MATCH grant active until its exact exclusive edge', () =>
+    Effect.gen(function* expiringTitle() {
+      const expiry = '2026-12-05T10:00:00.123500Z';
+      const owner = { ...ownerRow, nextBoundary: expiry };
+      const grant = { ...productTextGrant('PRODUCT_TITLE', 1, 'MATCH', 'GRANTED'), effectiveTo: expiry };
+      const run = (now: string, input: CatalogSearchSourceRequest, current: OwnerRow = owner) =>
+        read(
+          input,
+          sourceFixture({
+            bases: [current, current],
+            families: { 'profile.grants': [grant] },
+            inventory: [titled(1)],
+            now,
+          }),
+        );
+      const first = pageOf(yield* run('2026-12-05T10:00:00.122Z', root()));
+      const candidate = candidateOf(first.rows[0]);
+      expect(candidate.validUntil).toEqual({ at: '2026-12-05T10:00:00.123Z', kind: 'BOUNDED' });
+      const before = '2026-12-05T10:00:00.123Z';
+      expect(pageOf(yield* run(before, after(product(0), first.basis))).rows).toEqual([candidate]);
+      expect(refsOf(yield* run(before, byRefs(product(1))))).toEqual([candidate]);
+      const afterExpiry = pageOf(yield* run('2026-12-05T10:00:00.124Z', root(), ownerRow));
+      expect(afterExpiry.rows[0]).toMatchObject({ reason: 'PRESENTATION_WITHHELD' });
+    }),
+  );
+
+  it.effect('keeps the same candidate and digest when an expiring category belongs only to a neighbor', () =>
+    Effect.gen(function* neighbor() {
+      const families = labelledCategories(1);
+      const script = sourceFixture({
+        closure: { [product(2)]: categorized(product(2), 1) },
+        families: {
+          ...families,
+          'profile.grants': families['profile.grants'].map((grant) => ({
+            ...grant,
+            effectiveTo: '2026-12-10T00:00:00.000Z',
+          })),
+        },
+        inventory: [titled(1), titled(2)],
+      });
+      const page = pageOf(yield* read(root(), script));
+      const a = candidateOf(page.rows[0]);
+      expect(a.validUntil).toEqual({ at: '2027-01-01T00:00:00.123Z', kind: 'BOUNDED' });
+      expect(candidateOf(page.rows[1]).validUntil).toEqual({ at: '2026-12-10T00:00:00.000Z', kind: 'BOUNDED' });
+      expect(refsOf(yield* read(byRefs(product(1)), script))).toEqual([a]);
+      expect(pageOf(yield* read(after(product(0), basis, 1), script)).rows).toEqual([a]);
+      expect(refsOf(yield* read(byRefs(product(2), product(1)), script))).toEqual([page.rows[1], a]);
+    }),
+  );
+
+  it.effect('does not count foreign-language grants against the Czech authority limit', () =>
+    Effect.gen(function* foreignGrants() {
+      const grants = Array.from({ length: authorityGrantLimit + 1 }, (_, index) => ({
+        ...productTextGrant('PRODUCT_TITLE', index, 'MATCH', 'REVOKED'),
+        language: `en-x-${index.toString(16)}`,
+      }));
+      const script = sourceFixture({ families: { 'profile.grants': grants }, inventory: [titled(1)] });
+      expect(pageOf(yield* read(root(), script)).rows.map(rowKind)).toEqual(['candidate']);
+    }),
+  );
+
+  it.effect('admits more authority heads than child facts when the Product fits both wire bounds', () =>
+    Effect.gen(function* denseAuthority() {
+      const uses = ['DISPLAY', 'MATCH', 'FACET', 'LOOKUP'];
+      const variants = Array.from({ length: CATALOG_SEARCH_MAX_CHILD_FACTS / uses.length + 1 }, (_, index) => ({
+        axisRevision: 0,
+        combinationKey: `retired-${index}`,
+        complete: true,
+        lifecycle: 'RETIRED',
+        productId: product(1),
+        productLifecycle: activeLifecycle,
+        revision: 1,
+        tenantId,
+        variantId: uuid('71111111', index + 1),
+      }));
+      const grants = variants.flatMap(({ variantId }, index) =>
+        uses.map((use, offset) => ({
+          ...categoryGrant(variantId, index * uses.length + offset, 'VARIANT_IDENTITY', null),
+          memberVariantId: variantId,
+          resourceType: 'commerce.catalog.variant',
+          use,
+        })),
+      );
+      const script = sourceFixture({
+        families: { 'members.variants': variants, 'profile.grants': grants },
+        inventory: [titled(1)],
+      });
+      const candidate = candidateOf(pageOf(yield* read(root(), script)).rows[0]);
+      expect(candidate.variants).toEqual([]);
+    }),
+  );
+
+  it.effect('advances past an overflowing authority profile without stranding a neighbor', () =>
+    Effect.gen(function* authorityOverflow() {
+      const variantId = uuid('71111111', 1);
+      const variants = [{ productId: product(1), variantId }];
+      const grants = Array.from({ length: authorityGrantLimit + 1 }, (_, index) => ({
+        ...categoryGrant(variantId, index, 'VARIANT_AXIS_VALUE', null),
+        attributeDefinitionId: uuid('73333333', index + 1),
+        memberVariantId: variantId,
+        resourceType: 'commerce.catalog.variant',
+      }));
+      const script = sourceFixture({
+        families: { 'members.variants': variants, 'profile.grants': grants },
+        inventory: [titled(1), titled(2)],
+      });
+      const first = pageOf(yield* read(root(1), script));
+      expect(first.rows.map(rowKind)).toEqual(['oversize']);
+      expect(positionOf(first.position)).toEqual({ afterProductId: product(1), basis });
+      const second = pageOf(yield* read(after(product(1), basis, 1), script));
+      expect(second.rows.map(rowKind)).toEqual(['candidate']);
+      expect(positionOf(second.position)).toBe('exhausted');
+      expect(pageOf(yield* read(root(), script)).rows).toEqual([...first.rows, ...second.rows]);
+      expect(refsOf(yield* read(byRefs(product(1)), script))).toEqual(first.rows);
+    }),
+  );
+
+  it.effect('withholds a title without MATCH even when its SKU family overflows', () =>
+    Effect.gen(function* withheldWithSkuOverflow() {
+      const skus = Array.from({ length: 4097 }, (_, index) => ({
+        ambiguous: false,
+        code: `SKU-${index}`,
+        complete: true,
+        displayCode: `SKU-${index}`,
+        eligible: true,
+        packageDefinitionId: null,
+        productId: product(1),
+        revision: 1,
+        state: 'HISTORICAL',
+        tenantId,
+        variantId: uuid('71111111', 1),
+      }));
+      const display = productTextGrant('PRODUCT_TITLE', 1, 'DISPLAY', 'GRANTED');
+      const revoked = productTextGrant('PRODUCT_TITLE', 2, 'MATCH', 'REVOKED');
+      const fixture = (matchGrant: typeof revoked) =>
+        sourceFixture({
+          families: { 'codes.skus': skus, 'profile.grants': [display, matchGrant] },
+          inventory: [titled(1)],
+        });
+      const denied = fixture(revoked);
+      const page = pageOf(yield* read(root(), denied));
+      expect(page.rows.map(rowKind)).toEqual(['omitted PRESENTATION_WITHHELD']);
+      expect(refsOf(yield* read(byRefs(product(1)), denied))).toEqual(page.rows);
+
+      const granted = fixture({ ...revoked, state: 'GRANTED' });
+      const oversized = pageOf(yield* read(root(), granted));
+      expect(oversized.rows.map(rowKind)).toEqual(['oversize']);
+      expect(refsOf(yield* read(byRefs(product(1)), granted))).toEqual(oversized.rows);
     }),
   );
 
@@ -621,6 +1226,56 @@ describe('catalog search source batch reader', () => {
       expect(candidateOf(page.rows[0]).categories.direct).toHaveLength(150);
       expect(intervalOf(page.interval)).toEqual({ start: 'root', through: product(1) });
       expect(positionOf(page.position)).toEqual({ afterProductId: product(1), basis });
+      expect(wireBytes(page)).toBeLessThanOrEqual(CATALOG_SEARCH_PAGE_BYTES);
+      const next = pageOf(yield* read(after(product(1), basis), script));
+      expect(next.rows.map(rowKind)).toEqual(['candidate']);
+      expect(positionOf(next.position)).toBe('exhausted');
+      expect(wireBytes(next)).toBeLessThanOrEqual(CATALOG_SEARCH_PAGE_BYTES);
+      expectUnavailable(yield* read(byRefs(product(1), product(2)), script));
+      expectUnavailable(yield* read(byRefs(product(2), product(1)), script));
+      const singletonA = yield* read(byRefs(product(1)), script);
+      const singletonB = yield* read(byRefs(product(2)), script);
+      expect(wireBytes(singletonA)).toBeLessThanOrEqual(CATALOG_SEARCH_PAGE_BYTES);
+      expect(wireBytes(singletonB)).toBeLessThanOrEqual(CATALOG_SEARCH_PAGE_BYTES);
+      expect(refsOf(singletonA)).toEqual(page.rows);
+      expect(refsOf(singletonB)).toEqual(next.rows);
+    }),
+  );
+
+  it.effect('reserves singleton AFTER/MORE framing down to the exact encoded byte', () =>
+    Effect.gen(function* exactBytes() {
+      const count = 220;
+      const families = labelledCategories(count);
+      const build = (extra: number) =>
+        sourceFixture({
+          closure: { [product(1)]: categorized(product(1), count) },
+          families: {
+            ...families,
+            'profile.labels': families['profile.labels'].map((label, index) => ({
+              ...label,
+              label: label.label + 'a'.repeat(Math.max(0, Math.min(2000, extra - index * 2000))),
+            })),
+          },
+          inventory: [titled(1), titled(2)],
+        });
+      const readAfter = after(product(0), basis, 1);
+      const baseline = pageOf(yield* read(readAfter, build(0)));
+      expect(baseline.rows.map(rowKind)).toEqual(['candidate']);
+      const remaining = CATALOG_SEARCH_PAGE_BYTES - wireBytes(baseline);
+      expect(remaining).toBeGreaterThan(0);
+      const exact = build(remaining);
+      const at = pageOf(yield* read(readAfter, exact));
+      expect(wireBytes(at)).toBe(CATALOG_SEARCH_PAGE_BYTES);
+      const rowText = Schema.encodeSync(Schema.fromJsonString(CatalogSearchSourceRowSchema))(present(at.rows[0]));
+      expect(new TextEncoder().encode(rowText).length + 1).toBeLessThan(CATALOG_SEARCH_PAGE_BYTES);
+      expect(refsOf(yield* read(byRefs(product(1)), exact))).toEqual(at.rows);
+      const excess = build(remaining + 1);
+      const over = pageOf(yield* read(readAfter, excess));
+      expect(over.rows.map(rowKind)).toEqual(['oversize']);
+      expect(pageOf(yield* read(root(1), excess)).rows).toEqual(over.rows);
+      expect(refsOf(yield* read(byRefs(product(1)), excess))).toEqual(over.rows);
+      expect(wireBytes(over)).toBeLessThan(CATALOG_SEARCH_PAGE_BYTES);
+      expect(positionOf(over.position)).toEqual({ afterProductId: product(1), basis });
     }),
   );
 
@@ -660,13 +1315,10 @@ const ledgerRange =
   /i\.tenant_id = \$(?<tenant>\d+)::uuid and i\.epoch is not null and i\.epoch > \$(?<epoch>\d+)::bigint and i\.impact_seq > \$(?<after>\d+)::bigint order by i\.impact_seq limit \$(?<limit>\d+)/u;
 const settledPosition =
   /\(\$(?<zero>\d+)::bigint = 0 or exists \( select 1 from "catalog"\."search_source_impacts" p where p\.tenant_id = \$(?<tenant>\d+)::uuid and p\.impact_seq = \$(?<position>\d+)::bigint and p\.epoch is not null \)\)/u;
-const crossedEdge = /\$(?<edge>\d+)::timestamptz <= read_instant\.at/u;
+const crossedEdge =
+  /\$(?<edge>\d+)::text collate "C" <= to_char\(read_instant\.at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'\)/u;
 const bound = (params: readonly unknown[], match: RegExpExecArray | null, group: string) =>
   boundAt(params, match?.groups?.[group]);
-const micros = (text: string) =>
-  DateTime.toEpochMillis(DateTime.makeUnsafe(`${text.slice(0, 23)}Z`)) * 1000 +
-  Number(text.slice(23, -1).padEnd(3, '0').slice(0, 3));
-
 /** Evaluates the ledger statement over an in-memory ledger, exactly as its bound predicates say. */
 const ledgerAnswer = (text: string, params: readonly unknown[], script: LedgerScript) => {
   const owner = script.owner ?? ownerRow;
@@ -692,7 +1344,8 @@ const ledgerAnswer = (text: string, params: readonly unknown[], script: LedgerSc
   const settled = at === 0 || ledger.some(({ epoch, seq }) => seq === at && epoch !== null);
   const edge = bound(params, crossedEdge.exec(text), 'edge');
   const crossed =
-    edge !== undefined && micros(Schema.decodeUnknownSync(Schema.String)(edge)) <= micros(script.now ?? instant);
+    edge !== undefined &&
+    Schema.decodeUnknownSync(Schema.String)(edge) <= `${(script.now ?? instant).slice(0, 23)}000Z`;
   return [
     positional([
       crossed,
@@ -782,6 +1435,19 @@ describe('catalog search impact reader', () => {
     }),
   );
 
+  it.effect('returns a settled empty receipt from an unbounded epoch-zero basis', () =>
+    Effect.gen(function* zeroBasis() {
+      const owner = { ...ownerRow, inventoryEpoch: '0', nextBoundary: null, sourceEpoch: '0' };
+      const pin = basisOf(owner);
+      const script = ledgerFixture({ owner });
+      const receipt = receiptOf(yield* impacts(script, { afterImpactSeq: '0', basis: pin, limit: 1 }));
+      expect(receipt.basis).toEqual(pin);
+      expect(receipt.impacts).toEqual([]);
+      expect(receiptPosition(receipt.position)).toBe('watermark');
+      expect(script.owned).toHaveLength(1);
+    }),
+  );
+
   it.effect('delivers a 31-row statement of one epoch completely over two calls on the same start basis', () =>
     Effect.gen(function* oneEpoch() {
       const ledger = Array.from({ length: 31 }, (_, index) => productImpact(index + 1, 41, product(index + 1)));
@@ -856,6 +1522,7 @@ describe('catalog search impact reader', () => {
     ['a foreign incarnation', {}, basisOf({ ...ownerRow, incarnation: otherIncarnation }), '0'],
     ['an inverted source epoch', {}, startBasis('45'), '0'],
     ['an inverted inventory epoch', {}, basisOf({ ...ownerRow, inventoryEpoch: '9' }), '0'],
+    ['a decoded year-zero boundary', {}, basisOf({ ...ownerRow, nextBoundary: '0000-01-01T00:00:00.000000Z' }), '0'],
     ['a crossed start boundary', { now: '2027-01-01T00:00:00.124Z' }, basis, '0'],
     ['a position with no row', { ledger: [productImpact(16, 41, product(1))] }, startBasis('40'), '17'],
     [

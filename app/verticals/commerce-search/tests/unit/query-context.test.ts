@@ -26,7 +26,7 @@ import { EffectiveConfigurationCacheLive, readEffectiveConfiguration } from '../
 import type { QueryConfigurationReads } from '../../src/query/configuration.ts';
 import { establishDiscoveryContext, withDiscoveryContext } from '../../src/query/context.ts';
 import { QueryUnavailable } from '../../src/query/outcome.ts';
-import { makeSliceDirectory } from '../../src/query/slice-directory.ts';
+import { makeSliceDirectory, readBoundLane, readServingLane } from '../../src/query/slice-directory.ts';
 import type { SliceDirectory } from '../../src/query/slice-directory.ts';
 
 const tenantId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -79,11 +79,14 @@ const laneAt = (now: DateTime.Utc) => ({
   attributeRoleBindings: {},
   catalogBasis: {},
   classificationBasis: 'classifications-v1',
+  coreActiveRevision: 9_007_199_254_740_993n,
+  coreInvalidationRevision: 0n,
   coverageDigest: digest,
   coverageSetId: '11111111-1111-4111-8111-111111111111',
   laneId: '22222222-2222-4222-8222-222222222222',
   policyEpoch: '1',
   profileFingerprint: digest,
+  releaseDeadline: null,
   sealRevision: 1n,
   sliceBasisKey: digest,
   sliceId: '33333333-3333-4333-8333-333333333333',
@@ -127,11 +130,20 @@ const fixture = (
   return { context: { call: standIn.call, scope, transaction: standIn.transaction }, steps: standIn.steps };
 };
 
-const runRequest = (query: string, cursor: string | undefined, context: ReturnType<typeof fixture>['context']) =>
-  withDiscoveryContext('cs', context, () =>
-    query.trim().length === 0 && cursor === undefined
-      ? { kind: 'empty', result: 'empty_query' }
-      : { kind: 'read', run: (discovery) => Effect.succeed(discovery.lane.laneId) },
+const runRequest = (
+  query: string,
+  cursor: string | undefined,
+  context: ReturnType<typeof fixture>['context'],
+  requestedMarketId?: Parameters<typeof establishDiscoveryContext>[2],
+) =>
+  withDiscoveryContext(
+    'cs',
+    context,
+    () =>
+      query.trim().length === 0 && cursor === undefined
+        ? { kind: 'empty', result: 'empty_query' }
+        : { kind: 'read', run: (discovery) => Effect.succeed(discovery.lane.laneId) },
+    requestedMarketId,
   );
 
 const captureDiagnostics = (messages: string[]) =>
@@ -161,7 +173,37 @@ describe('guest discovery context', () => {
       );
       expect(yield* runRequest(' ', undefined, accepted.context)).toBe('empty_query');
       expect(denied.steps.map(({ kind }) => kind)).toEqual(['call']);
-      expect(accepted.steps.map(({ kind }) => kind)).toEqual(['call']);
+      expect(accepted.steps).toEqual([
+        { input: { channel: 'B2C', languageTag: 'cs', storefrontAppId, tenantId }, kind: 'call', name: 'guest' },
+      ]);
+    }),
+  );
+
+  it.effect('forwards an explicit market and admits only the matching answer', () =>
+    Effect.gen(function* checkExplicitMarket() {
+      const now = yield* testNow;
+      const requestedMarketId = guestAt(now).marketId;
+      const accepted = fixture(now, () => Effect.succeed(Option.some(readyEntry(now))));
+      const discovery = yield* establishDiscoveryContext('cs', accepted.context, requestedMarketId);
+      expect(discovery.lane).toMatchObject({
+        coreActiveRevision: '9007199254740993',
+        coreInvalidationRevision: '0',
+      });
+      expect(accepted.steps[0]).toEqual({
+        input: { channel: 'B2C', languageTag: 'cs', marketId: requestedMarketId, storefrontAppId, tenantId },
+        kind: 'call',
+        name: 'guest',
+      });
+
+      const mismatched = fixture(now, unexpectedLookup);
+      const messages: string[] = [];
+      const failure = yield* runRequest(' ', undefined, mismatched.context, 'another-market').pipe(
+        Effect.flip,
+        Effect.provide(captureDiagnostics(messages)),
+      );
+      expectRetryableUnavailable(failure);
+      expect(messages).toEqual([diagnostic('GuestScopeMismatch')]);
+      expect(mismatched.steps.map(({ kind }) => kind)).toEqual(['call']);
     }),
   );
 
@@ -244,9 +286,9 @@ describe('guest discovery context', () => {
         'language_tag',
         'subject_class',
       ];
-      const where = predicates.map((column, index) => `(${slice}."${column}" = $${index + 1})`).join(' and ');
+      const where = predicates.map((column, index) => `(${slice}."${column}" = $${index + 2})`).join(' and ');
       expect(statement?.sql).toContain(`where (${where})`);
-      expect(statement?.params).toEqual([
+      const tupleParams = [
         guest.tenantId,
         guest.sellingLegalEntityId,
         guest.storefrontAppId,
@@ -254,13 +296,30 @@ describe('guest discovery context', () => {
         guest.channel,
         guest.languageTag,
         guest.subject.kind,
-        1,
-      ]);
+      ];
+      expect(statement?.params).toEqual(['RETIRED', ...tupleParams, 1]);
       expect(statement?.sql).toContain(
-        `left join ${lane} on ((${lane}."tenant_id" = ${slice}."tenant_id") and (${lane}."slice_id" = ${slice}."slice_id") and (${lane}."lane_id" = ${slice}."serving_lane_id"))`,
+        `left join ${lane} on ((${lane}."tenant_id" = ${slice}."tenant_id") and (${lane}."slice_id" = ${slice}."slice_id") and (${lane}."lane_id" = ${slice}."serving_lane_id") and (${slice}."state" <> $1))`,
       );
       expect(statement?.sql).toContain(`left join ${head} on ${head}."tenant_id" = ${slice}."tenant_id"`);
       expect(statement?.sql).toContain(`coalesce(${head}."active_generation", 0)`);
+      const { laneId } = laneAt(guest.evaluatedAt);
+      expectRetryableUnavailable(
+        yield* Effect.flip(readBoundLane(guest, directory, scope, guest.evaluatedAt, laneId, 'VERIFIED')),
+      );
+      expectRetryableUnavailable(
+        yield* Effect.flip(readBoundLane(guest, directory, scope, guest.evaluatedAt, laneId, 'SERVING')),
+      );
+      expect(statements[1]?.sql).toContain(`(${lane}."slice_id" = ${slice}."slice_id") and (${lane}."lane_id" = $1)`);
+      expect(statements[1]?.sql).not.toContain(`${slice}."serving_lane_id"`);
+      expect(statements[2]?.sql).toContain(
+        `(${lane}."lane_id" = $1) and (${lane}."lane_id" = ${slice}."serving_lane_id")`,
+      );
+      expect(statements[1]?.params).toEqual([laneId, 'RETIRED', ...tupleParams, 1]);
+      expect(statements[2]?.params).toEqual(statements[1]?.params);
+      yield* directory.lookup({ ...guest, tenantId: principalId }, { expectedState: 'VERIFIED', laneId });
+      yield* directory.lookup({ ...guest, sellingLegalEntityId: principalId }, { expectedState: 'VERIFIED', laneId });
+      expect(statements).toHaveLength(3);
     }),
   );
 
@@ -271,11 +330,19 @@ describe('guest discovery context', () => {
       const { lane } = ready;
       const notServing = 'LaneNotServing';
       const expired = 'LaneExpired';
+      const missingDeadline = { ...lane };
+      Reflect.deleteProperty(missingDeadline, 'releaseDeadline');
       const entries = [
         [Option.none(), 'SliceMissing'],
         [Option.some({ ...ready, lane: null, sliceState: 'BUILDING' }), notServing],
         [Option.some({ ...ready, lane: { ...lane, state: 'VERIFIED' } }), notServing],
         [Option.some({ ...ready, sliceState: 'RETIRED' }), notServing],
+        [Option.some({ ...ready, lane: { ...lane, coreActiveRevision: null } }), notServing],
+        [Option.some({ ...ready, lane: { ...lane, coreInvalidationRevision: null } }), notServing],
+        [Option.some({ ...ready, lane: { ...lane, state: 'RETIRED' } }), notServing],
+        [Option.some({ ...ready, lane: missingDeadline }), notServing],
+        [Option.some({ ...ready, lane: { ...lane, validUntil: new Date(Number.NaN) } }), notServing],
+        [Option.some({ ...ready, lane: { ...lane, releaseDeadline: new Date(Number.NaN) } }), notServing],
         [
           Option.some({
             ...ready,
@@ -307,6 +374,36 @@ describe('guest discovery context', () => {
           }),
         { concurrency: 1, discard: true },
       );
+    }),
+  );
+
+  it.effect('reads only the exact bound lane and keeps the seal end separate from the local deadline', () =>
+    Effect.gen(function* checkBoundLane() {
+      const now = yield* testNow;
+      const guest = guestAt(now);
+      const ready = readyEntry(now);
+      const { laneId } = ready.lane;
+      const deadline = DateTime.add(now, { seconds: 2 });
+      const sealEnd = DateTime.add(now, { minutes: 1 });
+      const verified = {
+        ...ready,
+        lane: { ...ready.lane, releaseDeadline: DateTime.toDateUtc(deadline), state: 'VERIFIED' },
+      };
+      const directory: SliceDirectory = { lookup: () => Effect.succeed(Option.some(verified)) };
+      const result = yield* readBoundLane(guest, directory, scope, now, laneId, 'VERIFIED');
+      expect(result.lane.validFrom).toEqual(now);
+      expect(result.lane.validUntil).toEqual(sealEnd);
+      expect(result.lane.releaseDeadline).toEqual(deadline);
+      expectRetryableUnavailable(
+        yield* Effect.flip(readBoundLane(guest, directory, scope, deadline, laneId, 'VERIFIED')),
+      );
+      expectRetryableUnavailable(yield* Effect.flip(readBoundLane(guest, directory, scope, now, laneId, 'SERVING')));
+      expectRetryableUnavailable(yield* Effect.flip(readBoundLane(guest, directory, scope, now, sellerId, 'VERIFIED')));
+      expectRetryableUnavailable(yield* Effect.flip(readServingLane(guest, directory, scope, now)));
+      const serving: SliceDirectory = { lookup: () => Effect.succeed(Option.some(ready)) };
+      const noDeadline = yield* readServingLane(guest, serving, scope, DateTime.subtract(sealEnd, { milliseconds: 1 }));
+      expect(noDeadline.lane.releaseDeadline).toBeNull();
+      expectRetryableUnavailable(yield* Effect.flip(readServingLane(guest, serving, scope, sealEnd)));
     }),
   );
 
@@ -365,6 +462,55 @@ describe('guest discovery context', () => {
       expect(yield* read(nextDiscovery)).toBe(next);
       expectRetryableUnavailable(yield* Effect.flip(read()));
       expect(sectionLoads).toBe(5);
+    }).pipe(Effect.provide(configurationLayers)),
+  );
+
+  it.effect('materializes separate immutable revisions under the same head without poisoning the active cache', () =>
+    Effect.gen(function* checkNamedConfiguration() {
+      const now = yield* testNow;
+      const { context } = fixture(now, () => Effect.succeed(Option.some(readyEntry(now))));
+      const discovery = yield* establishDiscoveryContext('cs', context);
+      const activeId = 'revision-active';
+      const proposedId = 'revision-proposed';
+      const currentVersion = 'test-defaults-newer';
+      const defaults = {
+        currentVersion,
+        documents: new Map([
+          [BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1],
+          [currentVersion, { ...discoveryDefaultsV1, version: currentVersion }],
+        ]),
+      };
+      const repository: QueryConfigurationReads = {
+        loadActive: () => Effect.succeed(Option.some({ generation: 1, revisionId: activeId })),
+        loadHead: () => Effect.succeed({ activeGeneration: 1 }),
+        loadRetirements: () => Effect.succeed([]),
+        loadRevision: (id) =>
+          Effect.succeed({ businessDefaultsVersion: id === activeId ? currentVersion : BUSINESS_DEFAULTS_VERSION }),
+        loadSections: (id) =>
+          Effect.succeed({
+            lexicon: empty,
+            merchandising: empty,
+            options: Schema.decodeUnknownSync(OptionsSectionSchema)({
+              layers: [{ kind: 'TENANT', options: { wordPrefixEnabled: id === activeId } }],
+              schemaVersion: 1,
+            }),
+          }),
+      };
+      const named = (revisionId: string) =>
+        readEffectiveConfiguration(discovery, repository, scope, defaults, { kind: 'revision', revisionId });
+      const proposed = yield* named(proposedId);
+      const active = yield* readEffectiveConfiguration(discovery, repository, scope, defaults);
+      const namedActive = yield* named(activeId);
+      expect(proposed).toMatchObject({
+        businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION,
+        generation: 1,
+        revisionId: proposedId,
+      });
+      expect(proposed.options.wordPrefixEnabled).toBe(false);
+      expect(active).toMatchObject({ businessDefaultsVersion: currentVersion, generation: 1, revisionId: activeId });
+      expect(active.options.wordPrefixEnabled).toBe(true);
+      expect(namedActive).toEqual(active);
+      expect((yield* named(proposedId)).options.wordPrefixEnabled).toBe(false);
     }).pipe(Effect.provide(configurationLayers)),
   );
 

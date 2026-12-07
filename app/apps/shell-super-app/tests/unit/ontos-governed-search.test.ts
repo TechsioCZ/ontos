@@ -57,18 +57,18 @@ const declaration = (key: string) => ({
   risk: 'sensitive',
   selectors: ['all'],
 });
-const searchContribution = (name: string, accessKey: string) => ({
+const searchContribution = (name: string, accessKey: string, moduleId = 'party.registry') => ({
   accessDeclaration: declaration(accessKey),
-  contributionKey: `party.registry.search.${name}`,
+  contributionKey: `${moduleId}.search.${name}`,
   entrypoint: {
     access: 'read',
     authorization: { kind: 'protected' },
-    entrypointKey: `party.registry.search.${name}`,
-    moduleKey: 'party.registry',
+    entrypointKey: `${moduleId}.search.${name}`,
+    moduleKey: moduleId,
     role: 'search',
     scope: 'tenant',
   },
-  searchKey: `party.registry.${name}`,
+  searchKey: `${moduleId}.${name}`,
 });
 const contract = {
   ...baseContract,
@@ -432,21 +432,60 @@ const reportedRequestKeys = [
   'searchKey',
 ];
 const unavailableModes = { lexical: 'unavailable', semantic: 'unavailable', visual: 'unavailable' };
+const secondOwner = makeModuleContractFixture({ appId: 'other-registry', moduleId: 'other.registry' });
+const secondModuleId = secondOwner.manifest.module.id;
+const secondAccessKey = `${secondModuleId}.record.search`;
+const secondResourceType = `${secondModuleId}.record`;
+const secondContract = {
+  ...secondOwner,
+  manifest: {
+    ...secondOwner.manifest,
+    publicSurface: {
+      ...secondOwner.manifest.publicSurface,
+      resourceTypes: [{ ...partyResourceDescriptor, key: secondResourceType, owningModuleId: secondModuleId }],
+      search: [
+        {
+          accessFiltering: 'resource_permission',
+          accessKey: secondAccessKey,
+          key: `${secondModuleId}.records`,
+          legalEntityScope: 'required',
+          owningModuleId: secondModuleId,
+          requestFilters: [],
+          resourceType: secondResourceType,
+        },
+      ],
+      shellContributions: {
+        ...secondOwner.manifest.publicSurface.shellContributions,
+        search: [searchContribution('records', secondAccessKey, secondModuleId)],
+      },
+    },
+  },
+};
 const makeReportedFixture = Effect.fn('GovernedSearchTest.reportedFixture')(function* reportedFixture(
   respond: (request: ShellSearchProviderRequest) => Effect.Effect<readonly unknown[], ShellProviderUnavailableError>,
   partyAccess: 'allowed' | 'denied' = 'allowed',
+  contracts: readonly unknown[] = [contract],
 ) {
-  const catalog = yield* makeInstalledModuleCatalogLoader(makeCompositionSnapshot([contract]));
+  const catalog = yield* makeInstalledModuleCatalogLoader(makeCompositionSnapshot(contracts));
   const calls: ShellSearchProviderRequest[] = [];
-  const assertions: Parameters<ShellProviderAssertionIssuer['issueAssertion']>[0][] = [];
-  const countedAssertion: ShellProviderAssertionIssuer['issueAssertion'] = (input) =>
-    Effect.sync(() => assertions.push(input)).pipe(Effect.andThen(issueAssertion()));
+  const assertions: {
+    authorization: string;
+    binding: Parameters<ShellProviderAssertionIssuer['issueAssertion']>[0];
+  }[] = [];
+  const countedAssertion: ShellProviderAssertionIssuer['issueAssertion'] = (binding) =>
+    Effect.sync(() => {
+      const authorization = `Bearer reported-${assertions.length}`;
+      assertions.push({ authorization, binding });
+      return Redacted.make(authorization);
+    });
   const gateway: GovernedSearchGateway = {
     search: (request) => Effect.sync(() => calls.push(request)).pipe(Effect.andThen(respond(request))),
   };
   const service = makeOntosSearch(
     {
-      access: makeShellTestAccessGate({ answers: { [counterpartyKey]: 'allowed', [partyKey]: partyAccess } }),
+      access: makeShellTestAccessGate({
+        answers: { [counterpartyKey]: 'allowed', [partyKey]: partyAccess, [secondAccessKey]: 'allowed' },
+      }),
       catalog: Effect.succeed(catalog),
       issueAssertion: countedAssertion,
       moduleStates: {
@@ -495,9 +534,62 @@ it.effect('releases owner-reported rows without Core verification when the gatew
       reportedRequestKeys,
     ]);
     expect(fixture.calls.map((call) => call.query)).toEqual([query, query]);
+    expect(new Set(fixture.calls.map(({ correlationId }) => correlationId))).toEqual(new Set([context.correlationId]));
     expect(yield* fixture.service.search(context, { query })).toEqual(display);
+  }),
+);
+
+it.effect('forwards a fresh assertion bound to each owner and scope across repeated searches', () =>
+  Effect.gen(function* reportedAssertionBindings() {
+    const fixture = yield* makeReportedFixture(() => Effect.succeed([]), 'denied', [contract, secondContract]);
+    const repeatedScope = { ...context, correlationId: 'repeated-search' };
+    yield* Effect.forEach([context, repeatedScope], (scope) => fixture.service.search(scope, { query }));
     expect(fixture.calls).toHaveLength(4);
+    const expectedApps = [baseContract.deployment.appId, secondOwner.deployment.appId].toSorted();
+    expect(
+      [context, repeatedScope].map((scope) =>
+        fixture.calls
+          .filter(({ correlationId }) => correlationId === scope.correlationId)
+          .map(({ appId }) => appId)
+          .toSorted(),
+      ),
+    ).toEqual([expectedApps, expectedApps]);
     expect(fixture.assertions).toHaveLength(4);
+    const forwarded = fixture.calls.map(({ authorization }) => Redacted.value(authorization));
+    expect(new Set(forwarded).size).toBe(4);
+    expect(forwarded.toSorted()).toEqual(fixture.assertions.map(({ authorization }) => authorization).toSorted());
+    const bindings = fixture.calls.map(({ appId, authorization, compositionRevision, correlationId }) => ({
+      expected: {
+        appId,
+        compositionRevision,
+        context: correlationId === context.correlationId ? context : repeatedScope,
+      },
+      issued: fixture.assertions.find((entry) => entry.authorization === Redacted.value(authorization))?.binding,
+    }));
+    expect(bindings.map(({ issued }) => issued)).toEqual(bindings.map(({ expected }) => expected));
+  }),
+);
+
+it.effect('silently drops reported Counterparties with a noncanonical nested Party identity', () =>
+  Effect.gen(function* reportedNestedPartyIdentity() {
+    const valid = counterpartyWire();
+    const { ref } = valid.party;
+    yield* Effect.forEach(
+      [
+        { ...ref, moduleId: 'other.registry' },
+        { ...ref, resourceType: counterpartyResourceDescriptor.key },
+      ],
+      (invalidRef) =>
+        Effect.gen(function* checkReportedPair() {
+          const invalid = { ...valid, party: { ...valid.party, ref: invalidRef } };
+          const fixture = yield* makeReportedFixture(() => Effect.succeed([invalid, valid]), 'denied');
+          expect(yield* fixture.service.search(context, { query })).toEqual({
+            partial: false,
+            results: [counterparty()],
+          });
+        }),
+      { discard: true },
+    );
   }),
 );
 

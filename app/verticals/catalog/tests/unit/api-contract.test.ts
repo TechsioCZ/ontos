@@ -1,9 +1,11 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { expect, it } from 'effect-rstest';
 import { Effect, Option, Schema } from 'effect';
+import { OpenApi } from 'effect/http-api';
 import { ReadHandlerNotFound } from '@app/core-runtime';
 
 import {
+  catalogApi,
   catalogApiContract,
   catalogAuthorityBundles,
   catalogOutcomeHttpStatus,
@@ -39,6 +41,75 @@ import { ProductCategoryHistoryResponseSchema } from '../../shared/apis/product-
 import { productDetailRead, readProductDetail } from '../../src/api/product-detail.read.ts';
 import { productHistoryRead } from '../../src/api/product-history.read.ts';
 import type { CatalogPersistence } from '../../src/persistence/catalog-persistence.ts';
+
+const openApiLiteral = (value: string) => ({ enum: [value] });
+
+it('publishes the Guest and build classification wire shapes in Catalog OpenAPI', () => {
+  const { paths } = OpenApi.fromApi(catalogApi);
+  const guest = paths['/reads/guest-product-classification']?.post;
+  const build = paths['/reads/discovery-classifications']?.post;
+  const json = 'application/json';
+  const closed = { additionalProperties: false, type: 'object' };
+  const stamp = { type: 'string' };
+  const fence = 'OBSERVE_FENCE';
+  const unavailable = 'UNAVAILABLE';
+  const buildVariant = (tag: string) => ({ ...closed, properties: { _tag: openApiLiteral(tag) } });
+  const guestVerdict = (status: string) => ({
+    ...closed,
+    properties: { operation: openApiLiteral(fence), status: openApiLiteral(status) },
+  });
+  expect(guest?.requestBody?.content[json]?.schema).toMatchObject({
+    anyOf: [
+      {
+        ...closed,
+        properties: {
+          request: {
+            anyOf: [
+              { properties: { operation: openApiLiteral('OBSERVE') } },
+              { properties: { operation: openApiLiteral('VERIFY_CURRENT') } },
+            ],
+          },
+        },
+      },
+      {
+        ...closed,
+        properties: {
+          channel: openApiLiteral('B2C'),
+          request: { ...closed, properties: { operation: openApiLiteral(fence) }, required: ['operation'] },
+          storefrontAppId: stamp,
+        },
+        required: ['channel', 'request', 'storefrontAppId'],
+      },
+    ],
+  });
+  expect(guest?.responses['200']?.content?.[json]?.schema).toMatchObject({
+    anyOf: [
+      { properties: { observation: { type: 'object' }, operation: openApiLiteral('OBSERVE') } },
+      ...['CURRENT', 'STALE', unavailable].map((status) => ({
+        properties: { operation: openApiLiteral('VERIFY_CURRENT'), status: openApiLiteral(status) },
+      })),
+      {
+        ...guestVerdict('OBSERVED'),
+        properties: { ...guestVerdict('OBSERVED').properties, classificationBasis: stamp },
+      },
+      guestVerdict(unavailable),
+    ],
+  });
+  expect(build?.requestBody?.content[json]?.schema).toMatchObject({
+    anyOf: ['OBSERVE', 'VERIFY', 'COVER', 'IMPACTED', fence].map(buildVariant),
+  });
+  expect(build?.responses['200']?.content?.[json]?.schema).toMatchObject({
+    anyOf: [
+      ...['OBSERVED', 'CURRENT', 'STALE', 'COVERED', 'NOT_COVERED', 'IMPACTED', 'REBUILD', unavailable].map(
+        buildVariant,
+      ),
+      {
+        ...buildVariant('FENCE_OBSERVED'),
+        properties: { _tag: openApiLiteral('FENCE_OBSERVED'), classificationBasis: stamp },
+      },
+    ],
+  });
+});
 
 it('decodes exact stored locale keys at the public Product detail query boundary', () => {
   const productRef = {

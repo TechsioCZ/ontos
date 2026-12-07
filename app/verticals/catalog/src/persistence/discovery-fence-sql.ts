@@ -277,11 +277,9 @@ const image = (dependency: CatalogDiscoveryFenceDependency, alias: string) => {
 };
 
 /**
- * Share lock on the heads of the touched child rows, in key order. It conflicts with every update
- * and delete of the head by another transaction until this one ends, so the lineage read below it
- * is the lineage at commit. A concurrent uncommitted move is waited for and then read as moved.
- * A code revision locks its code head the same way; the code writers already hold that head for
- * update, so successive revisions of one code are serialized and each reads the earlier ones.
+ * Lock touched heads in key order until transaction end. A share lock keeps ordinary parent
+ * lineage stable. Code history needs conflicting locks even for revision-only writers, so the
+ * subsequent statement reads earlier committed revisions in a fresh READ COMMITTED snapshot.
  */
 const lineageLockSql = (dependency: CatalogDiscoveryFenceDependency, transitions: readonly string[]) => {
   const { parent } = dependency;
@@ -295,10 +293,11 @@ const lineageLockSql = (dependency: CatalogDiscoveryFenceDependency, transitions
         `EXISTS (SELECT 1 FROM ${transition} AS src WHERE src."tenant_id" = head."tenant_id" AND ${source(parent.keyColumn)} = ${key})`,
     )
     .join('\n    OR ');
+  const lock = parent.kind === 'CODE_HISTORY' ? 'NO KEY UPDATE' : 'SHARE';
   return `PERFORM 1 FROM ${qualified(parent.table)} AS head
   WHERE ${touched}
   ORDER BY head."tenant_id", ${key}
-  FOR SHARE OF head;
+  FOR ${lock} OF head;
   `;
 };
 

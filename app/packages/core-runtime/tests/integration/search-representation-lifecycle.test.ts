@@ -1,7 +1,7 @@
 import { NodeCrypto } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { Deferred, Effect, Fiber, Option, Ref, Schema, Stream } from 'effect';
+import { Deferred, Effect, Fiber, Option, Ref, Result, Schema, Stream } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Hex } from 'effect/encoding';
 import { expect, it } from 'effect-rstest';
@@ -52,10 +52,27 @@ const unavailableReason = 'storage_unavailable';
 const representationCas = 'with locked_source as materialized';
 const mustStart = 'The pending representation must start';
 const sourceRowsStatement =
-  'select tenant_id::text, legal_entity_id::text, source_key from core.search_representation_sources where tenant_id in ($1, $2) order by source_key';
-const representationKeysStatement =
-  'select identity_key, source_key from core.search_representations where tenant_id in ($1, $2) order by identity_key';
+  'select fence::text, tenant_id::text, legal_entity_id::text, source_key, snapshot, admission from core.search_representation_sources where tenant_id in ($1, $2) order by source_key';
+const representationRowsStatement =
+  'select identity_key, source_key, snapshot, status, tenant_id::text from core.search_representations where tenant_id in ($1, $2) order by identity_key';
 const installScope = "select set_config('ontos.tenant_id', $1, true), set_config('ontos.legal_entity_id', $2, true)";
+
+interface SourceProbeRow {
+  readonly admission: string;
+  readonly fence: string;
+  readonly legal_entity_id: string | null;
+  readonly snapshot: string;
+  readonly source_key: string;
+  readonly tenant_id: string;
+}
+
+interface RepresentationProbeRow {
+  readonly identity_key: string;
+  readonly snapshot: string;
+  readonly source_key: string;
+  readonly status: string;
+  readonly tenant_id: string;
+}
 
 interface Scope {
   readonly legalEntityId?: string;
@@ -207,7 +224,24 @@ const openWorld = Effect.fn('RepresentationLifecycleTest.openWorld')(function* o
     runtime
       .unsafe(installScope, [scope.tenantId, scope.legalEntityId ?? ''])
       .pipe(Effect.andThen(runtime.unsafe<Row>(statement, parameters)), runtime.withTransaction);
-  return { admin, asRuntime, storeFor };
+  /** Capture only the statement outcome, then roll back before closing the reserved session. */
+  const probeRuntimeWrite = <Row extends object>(
+    scope: Scope,
+    statement: string,
+    parameters: readonly unknown[] = [],
+  ) =>
+    Effect.gen(function* rollbackProbe() {
+      const session = yield* makeTestPgSession(connections.runtime.connectionString);
+      return yield* Effect.acquireUseRelease(
+        session.unsafe('begin'),
+        () =>
+          session
+            .unsafe(installScope, [scope.tenantId, scope.legalEntityId ?? ''])
+            .pipe(Effect.andThen(Effect.result(session.unsafe<Row>(statement, parameters)))),
+        () => session.unsafe('rollback').pipe(Effect.orDie),
+      );
+    }).pipe(Effect.scoped);
+  return { admin, asRuntime, probeRuntimeWrite, storeFor };
 });
 
 const representationRows = (admin: PgClient.PgClient, tenantId: string) =>
@@ -224,8 +258,11 @@ const leakedTextRows = (admin: PgClient.PgClient, tenantId: string) =>
     )
     .pipe(Effect.map(([row]) => row?.leaked));
 
-const postgresCode = <A, E>(effect: Effect.Effect<A, E>) =>
-  Effect.flip(effect).pipe(Effect.map((failure) => Option.map(findPostgresFailure(failure), ({ code }) => code)));
+const postgresCode = <A, E>(result: Result.Result<A, E>) =>
+  Result.match(result, {
+    onFailure: (failure) => Option.map(findPostgresFailure(failure), ({ code }) => code),
+    onSuccess: () => Option.none(),
+  });
 
 /** Holds the observed fiber at its first representation compare-and-set until the test resumes it. */
 const pauseAtCompareAndSet = Effect.fn('RepresentationLifecycleTest.pauseAtCompareAndSet')(function* pause(
@@ -380,7 +417,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('search representation
 
   suite.effect('isolates sellers, the tenant-wide scope and tenants as the runtime role', () =>
     Effect.gen(function* runtimeIsolation() {
-      const { admin, asRuntime, storeFor } = yield* openWorld();
+      const { admin, asRuntime, probeRuntimeWrite, storeFor } = yield* openWorld();
       const tenant = yield* seedTenant(admin);
       const other = yield* seedTenant(admin);
       const sellerA = yield* seedSeller(admin, tenant.tenantId);
@@ -397,17 +434,14 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('search representation
         }),
         { concurrency: 1 },
       );
-      const sourceRows = yield* admin.unsafe<{ legal_entity_id: string | null; source_key: string; tenant_id: string }>(
-        sourceRowsStatement,
-        [tenant.tenantId, other.tenantId],
-      );
-      const representationKeys = yield* admin.unsafe<{ identity_key: string; source_key: string }>(
-        representationKeysStatement,
-        [tenant.tenantId, other.tenantId],
-      );
+      const sourceRows = yield* admin.unsafe<SourceProbeRow>(sourceRowsStatement, [tenant.tenantId, other.tenantId]);
+      const originalRepresentationRows = yield* admin.unsafe<RepresentationProbeRow>(representationRowsStatement, [
+        tenant.tenantId,
+        other.tenantId,
+      ]);
       // The same basis under each scope is a distinct source and a distinct representation identity.
       expect(new Set(sourceRows.map(({ source_key }) => source_key)).size).toBe(scopes.length);
-      expect(new Set(representationKeys.map(({ identity_key }) => identity_key)).size).toBe(scopes.length);
+      expect(new Set(originalRepresentationRows.map(({ identity_key }) => identity_key)).size).toBe(scopes.length);
       const rowOf = (scope: Scope) =>
         sourceRows.filter(
           (row) => row.tenant_id === scope.tenantId && row.legal_entity_id === (scope.legalEntityId ?? null),
@@ -456,8 +490,8 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('search representation
 
       const [sourceOfB] = rowOf(sellerB).map(({ source_key }) => source_key);
       expect(
-        yield* postgresCode(
-          asRuntime(
+        postgresCode(
+          yield* probeRuntimeWrite(
             sellerA,
             `insert into core.search_representations (tenant_id, source_key, identity_key, status, snapshot) values ($1, $2, $3, 'pending', '{}')`,
             [tenant.tenantId, sourceOfB, 'f'.repeat(64)],
@@ -465,8 +499,8 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('search representation
         ),
       ).toEqual(permissionDenied);
       expect(
-        yield* postgresCode(
-          asRuntime(
+        postgresCode(
+          yield* probeRuntimeWrite(
             sellerA,
             `insert into core.search_representation_sources (tenant_id, legal_entity_id, source_key, admission, fence, snapshot) values ($1, $2, $3, 'unavailable', 0, '{}')`,
             [tenant.tenantId, sellerB.legalEntityId, 'e'.repeat(64)],
@@ -485,23 +519,23 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('search representation
           'delete from core.search_representations',
         ],
         (statement) =>
-          postgresCode(asRuntime(sellerA, statement)).pipe(
-            Effect.map((code) => expect(code).toEqual(permissionDenied)),
+          probeRuntimeWrite(sellerA, statement).pipe(
+            Effect.map((outcome) => expect(postgresCode(outcome)).toEqual(permissionDenied)),
           ),
         { discard: true },
       );
+      // A permitted update really changes a row inside the probe, but cannot commit.
+      const control = yield* probeRuntimeWrite<{ fence: string }>(
+        sellerA,
+        'update core.search_representation_sources set fence = fence + 1 returning fence::text',
+      );
+      expect(control).toEqual(Result.succeed([{ fence: '2' }]));
+      expect(yield* admin.unsafe<SourceProbeRow>(sourceRowsStatement, [tenant.tenantId, other.tenantId])).toEqual(
+        sourceRows,
+      );
       expect(
-        yield* admin.unsafe<{ legal_entity_id: string | null; source_key: string; tenant_id: string }>(
-          sourceRowsStatement,
-          [tenant.tenantId, other.tenantId],
-        ),
-      ).toEqual(sourceRows);
-      expect(
-        yield* admin.unsafe<{ identity_key: string; source_key: string }>(representationKeysStatement, [
-          tenant.tenantId,
-          other.tenantId,
-        ]),
-      ).toEqual(representationKeys);
+        yield* admin.unsafe<RepresentationProbeRow>(representationRowsStatement, [tenant.tenantId, other.tenantId]),
+      ).toEqual(originalRepresentationRows);
     }).pipe(Effect.scoped),
   );
 

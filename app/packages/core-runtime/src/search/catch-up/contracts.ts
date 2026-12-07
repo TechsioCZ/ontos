@@ -8,6 +8,7 @@ import {
   CoreSearchProjectionIdentitySchema,
   CoreSearchProjectionMutationSchema,
   CoreSearchResourceRefSchema,
+  isCoreSearchIndexRowDocument,
   validateCoreSearchProjectionDocument,
 } from '../projection.ts';
 import { CORE_SEARCH_MAX_COVERED_CHANGE_KEYS } from '../projection-coverage.ts';
@@ -92,23 +93,65 @@ export const CoreSearchCatchUpCoverageSchema = Schema.Unknown.check(
   Schema.makeFilter((value) => isCoreSearchCanonicalJson(value) || 'Coverage proof must be canonical JSON data'),
 );
 
+const catchUpDocument = CoreSearchProjectionDocumentSchema.check(
+  Schema.makeFilter(
+    (document) => isCoreSearchIndexRowDocument(document) || 'Document cannot fit a Core Search index row',
+  ),
+);
+
+const coveredMutation = Schema.Union([
+  Schema.Struct({
+    ...CoreSearchProjectionMutationSchema.members[0].fields,
+    document: catchUpDocument,
+    projection: CoreSearchProjectionIdentitySchema,
+  }),
+  Schema.Struct({
+    ...CoreSearchProjectionMutationSchema.members[1].fields,
+    projection: CoreSearchProjectionIdentitySchema,
+    ref: stagedDeleteRef,
+  }),
+]);
+type CoreSearchCoveredMutation = typeof coveredMutation.Type;
+
+const coveredMutationRef = (mutation: CoreSearchCoveredMutation) =>
+  mutation.kind === 'upsert' ? mutation.document.ref : mutation.ref;
+
 /** Coverage belongs to the registered owner. The revisions fence the pre-change state. */
 export const CoreSearchCoveredChangeSchema = Schema.Struct({
-  ...CoreSearchApplyChangeSchema.fields,
+  changeKey: CoreSearchApplyChangeSchema.fields.changeKey,
   coverage: CoreSearchCatchUpCoverageSchema,
   expectedActiveRevision: catchUpRevision,
   expectedInvalidationRevision: catchUpRevision,
-  mutation: Schema.Union([
-    Schema.Struct({
-      ...CoreSearchProjectionMutationSchema.members[0].fields,
-      projection: CoreSearchProjectionIdentitySchema,
-    }),
-    Schema.Struct({
-      ...CoreSearchProjectionMutationSchema.members[1].fields,
-      projection: CoreSearchProjectionIdentitySchema,
-    }),
-  ]),
-});
+  expectedProjectionVersion: CoreSearchApplyChangeSchema.fields.expectedProjectionVersion,
+  mutations: Schema.NonEmptyArray(coveredMutation).check(Schema.isMaxLength(CORE_SEARCH_MAX_COVERED_CHANGE_KEYS)),
+}).check(
+  Schema.makeFilter(({ expectedProjectionVersion, mutations }) => {
+    const [first] = mutations;
+    const unit = coveredMutationRef(first);
+    const identity = first.projection;
+    const targets = new Set(mutations.map((mutation) => coveredMutationRef(mutation).resourceId));
+    return (
+      (targets.size === mutations.length &&
+        mutations.every((mutation) => {
+          const ref = coveredMutationRef(mutation);
+          const { projection } = mutation;
+          const version = mutation.kind === 'upsert' ? mutation.document.projectionVersion : mutation.projectionVersion;
+          return (
+            ref.tenantId === unit.tenantId &&
+            ref.moduleId === unit.moduleId &&
+            ref.resourceType === unit.resourceType &&
+            projection.writerModuleKey === identity.writerModuleKey &&
+            projection.projectionKey === identity.projectionKey &&
+            projection.sliceKey === identity.sliceKey &&
+            (expectedProjectionVersion === undefined || version === expectedProjectionVersion) &&
+            (mutation.kind === 'delete' ||
+              Result.isSuccess(validateCoreSearchProjectionDocument(mutation.document, ref)))
+          );
+        })) ||
+      'Covered mutations must target distinct resources in one projection unit and match the observation version'
+    );
+  }),
+);
 export type CoreSearchCoveredChange = typeof CoreSearchCoveredChangeSchema.Type;
 
 /** One change key per patch. Reusing the key requires the same patch payload. */
@@ -116,9 +159,7 @@ export const CoreSearchStagingPatchSchema = Schema.Struct({
   ...CoreSearchProjectionUnitSchema.fields,
   changeKey: CoreSearchApplyChangeSchema.fields.changeKey,
   deletes: Schema.Array(stagedDeleteRef).check(Schema.isMaxLength(CORE_SEARCH_MAX_COVERED_CHANGE_KEYS)),
-  documents: Schema.Array(CoreSearchProjectionDocumentSchema).check(
-    Schema.isMaxLength(CORE_SEARCH_MAX_COVERED_CHANGE_KEYS),
-  ),
+  documents: Schema.Array(catchUpDocument).check(Schema.isMaxLength(CORE_SEARCH_MAX_COVERED_CHANGE_KEYS)),
   generationKey: CoreSearchGenerationKeySchema,
   kind: Schema.Literal('patch'),
 }).check(

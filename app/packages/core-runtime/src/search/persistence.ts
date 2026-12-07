@@ -26,6 +26,7 @@ import type {
   CoreSearchGenerationState,
   CoreSearchProjectionUnit,
   CoreSearchCheckpoint,
+  CoreSearchCoverageValidation,
   CoreSearchStructuredBinding,
 } from './projection.ts';
 import {
@@ -1028,12 +1029,17 @@ interface PinnedStructuredScope {
 }
 
 /** The unit of a command, change or checkpoint, without anything else it carries. */
-const projectionUnitOf = (unit: CoreSearchProjectionUnit): CoreSearchProjectionUnit => ({
+export const projectionUnitOf = (unit: CoreSearchProjectionUnit): CoreSearchProjectionUnit => ({
   moduleId: unit.moduleId,
-  projection: unit.projection,
+  projection: { ...unit.projection },
   resourceType: unit.resourceType,
   tenantId: unit.tenantId,
 });
+
+export const freezePersistenceCoverageEvidence = (
+  evidence: CoreSearchCoverageValidation,
+): CoreSearchCoverageValidation =>
+  Object.freeze({ ...evidence, projection: Object.freeze({ ...evidence.projection }) });
 
 type CatchUpFailure = CoreSearchProjectionInvalid | InstanceType<typeof CoreSearchProjectionUnavailable>;
 
@@ -1752,11 +1758,11 @@ const makeTransactionOperations = (
       // Registration owns the proof decoder and Current owner inventory/change reconciliation.
       // Neither a page count nor a caller boolean is authority to activate a destructive replacement.
       yield* registration.validateCoverage(
-        {
+        freezePersistenceCoverageEvidence({
           ...command,
           documentCount: stage.documentCount,
           rebuildVersion: stage.rebuildVersion,
-        },
+        }),
         context,
       );
       yield* transaction
@@ -1870,17 +1876,20 @@ const makeTransactionOperations = (
     ) {
       yield* installTenantScope(transaction, input.tenantId);
       yield* lockProjectionUnit(transaction, input.tenantId, input.moduleId, input.resourceType, input.projection);
-      yield* ensureProjectionUnit(transaction, input);
       const existing = yield* transaction
         .select()
         .from(searchProjectionInvalidations)
         .where(and(invalidationPredicate(input), eq(searchProjectionInvalidations.changeKey, input.changeKey)))
         .pipe(Effect.mapError(unavailable));
       if (existing[0] !== undefined) {
+        if (existing[0].coveredFingerprint !== null) {
+          return yield* invalid('Core Search invalidation key belongs to a covered change');
+        }
         return {
           invalidationRevision: existing[0].revision.toString(),
         };
       }
+      yield* ensureProjectionUnit(transaction, input);
       const current = yield* currentRebuild(transaction, input);
       if (Option.isNone(current)) {
         return yield* unavailable();
@@ -1972,9 +1981,10 @@ const makeTransactionOperations = (
       input: CoreSearchCheckpoint,
       context: OutboxWorkerHandlerContext,
     ) {
-      yield* installTenantScope(transaction, input.tenantId);
-      yield* lockProjectionUnit(transaction, input.tenantId, input.moduleId, input.resourceType, input.projection);
-      const current = yield* currentRebuild(transaction, input);
+      const unit = projectionUnitOf(input);
+      yield* installTenantScope(transaction, unit.tenantId);
+      yield* lockProjectionUnit(transaction, unit.tenantId, unit.moduleId, unit.resourceType, unit.projection);
+      const current = yield* currentRebuild(transaction, unit);
       if (
         Option.isNone(current) ||
         current.value.activeRevision.toString() !== input.expectedActiveRevision ||
@@ -1983,20 +1993,21 @@ const makeTransactionOperations = (
         return yield* invalid('Core Search checkpoint lost its active or invalidation fence');
       }
       const active = current.value;
-      const registration = findCoreSearchProjectionRegistration(registrations, input.projection, input);
+      const registration = findCoreSearchProjectionRegistration(registrations, unit.projection, unit);
       if (registration === undefined) {
         return yield* invalid('Core Search checkpoint writer is not registered');
       }
-      const documentCount = yield* checkpointDocumentCount(transaction, input, active);
+      const documentCount = yield* checkpointDocumentCount(transaction, unit, active);
       yield* registration.validateCoverage(
-        {
+        freezePersistenceCoverageEvidence({
           ...input,
+          ...unit,
           documentCount,
           expectedDigest: active.fingerprint,
           generationKey: active.activeGenerationKey,
           kind: 'checkpoint',
           rebuildVersion: active.rebuildVersion.toString(),
-        },
+        }),
         context,
       );
       // All writers and invalidations hold this unit lock. A late job cannot clear a newer fence.
@@ -2007,7 +2018,7 @@ const makeTransactionOperations = (
           coveredInvalidationRevision: active.invalidationRevision,
           updatedAt: DateTime.toDateUtc(yield* DateTime.now),
         })
-        .where(unitPredicate(input))
+        .where(unitPredicate(unit))
         .pipe(Effect.mapError(unavailable));
       return {
         ...generationState(active),

@@ -1,0 +1,313 @@
+import { guestProductClassificationOperation } from '@app/catalog-selection-contracts/guest-product-classification';
+import {
+  ReadEvidencePersistenceError,
+  ReadPermissionDenied,
+  TrustedPrincipalContextSchema,
+  makeActiveApplicationCompositionService,
+} from '@app/core-runtime';
+import { STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import {
+  RegisteredGatewayWorkloadSchema,
+  trustVerifiedGatewayPrincipalContext,
+} from '@app/core-runtime/auth/system-principal-context-provenance';
+import { makeScriptedBoundAccessGate } from '@app/core-runtime/testing/access-gate';
+import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
+import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
+import { and, eq } from 'drizzle-orm';
+import { readMigrationFiles } from 'drizzle-orm/migrator';
+import { Effect, Layer, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
+import { expect, it } from 'effect-rstest';
+
+import {
+  coreRelations,
+  dataAccessEvents,
+  legalEntities,
+  principalAuthBindings,
+  principals,
+  tenants,
+} from '../../../../packages/core-runtime/src/db/schema.ts';
+import { makeReadRuntime } from '../../../../packages/core-runtime/src/reads/runtime.ts';
+import { testOperationalScopeResolver } from '../../../../packages/core-runtime/tests/fixtures/operational-scope.ts';
+import { allowTenantPermissions } from '../../../../packages/core-runtime/tests/support/action-runtime-options.ts';
+import {
+  makeTestDatabaseFromClient,
+  makeTestPgClient,
+} from '../../../../packages/core-runtime/tests/support/database.ts';
+import { openModuleEntrypointGateway } from '../../../../packages/core-runtime/tests/support/open-module-entrypoint-gateway.ts';
+import { grantSharedRuntimeRole, legacySharedEntries } from '../../../../scripts/postgres/runtime-role-bootstrap.mts';
+import { ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
+import { catalogSearchCurrentnessRead } from '../../src/api/catalog-search-currentness.read.ts';
+import { discoveryClassificationsRead } from '../../src/api/discovery-classifications.read.ts';
+import { guestProductClassificationRead } from '../../src/api/guest-product-classification.read.ts';
+import { catalogRegistration } from '../../vertical.registration.ts';
+import { deriveActualCatalogCompositionSnapshot } from '../support/actual-catalog-composition.fixture.ts';
+
+const services = NodeChildProcessSpawner.layer.pipe(
+  Layer.provideMerge(NodeServices.layer),
+  Layer.provideMerge(NodeCrypto.layer),
+);
+const uuid = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
+const assortment = 'assortment';
+const storefrontAppId = 'catalog-recovery-storefront';
+const jobKey = 'commerce.search.run-search-projection-work';
+const observeFence = 'OBSERVE_FENCE';
+const unavailable = 'UNAVAILABLE';
+const authMethod = 'oauth_client';
+const namespace = STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID;
+const inOrder = { concurrency: 1, discard: true } as const;
+
+const buildAuthRef = (correlation: string) => `job:catalog-build:run:${correlation}`;
+const oauthAuthRef = (correlation: string) => `better-auth-oauth-client:${correlation}`;
+
+it.live(
+  'rolls back Catalog statement failures before committing the governed allowed-read evidence',
+  () =>
+    Effect.gen(function* governedRecovery() {
+      const isolated = yield* makeIsolatedNativeDatabaseFixture({
+        mode: 'empty',
+        purpose: 'implementation-1692-catalog-product-inventory',
+      });
+      yield* isolated.migrateCoreSchema();
+      const admin = yield* makeTestPgClient(isolated.connections.admin.connectionString);
+      const migrationStatements = readMigrationFiles({
+        migrationsFolder: new URL('../../drizzle/', import.meta.url).pathname,
+      })
+        .flatMap(({ sql }) => sql)
+        .filter((statement) => statement.trim().length > 0);
+      yield* admin.withTransaction(
+        Effect.forEach(migrationStatements, (statement) => admin.unsafe(statement), inOrder),
+      );
+      yield* Effect.forEach(legacySharedEntries, (entry) => grantSharedRuntimeRole(admin, entry), inOrder);
+      const snapshot = yield* deriveActualCatalogCompositionSnapshot(new URL('../../../../', import.meta.url).pathname);
+      const catalog = snapshot.composition.modules.find(
+        ({ deployment }) => deployment.appId === ultramodernDeliveryUnit.appId,
+      );
+      const expectedDeployment = yield* catalog === undefined
+        ? Effect.die('Expected the published Catalog deployment')
+        : Effect.succeed(catalog.deployment);
+      yield* isolated.publishInitialComposition(snapshot);
+      const runtimeClient = yield* makeTestPgClient(isolated.connections.runtime.connectionString);
+      const executor = yield* makeTestDatabaseFromClient(runtimeClient, coreRelations);
+      const adminDb = yield* makeTestDatabaseFromClient(admin, coreRelations);
+      const [tenantId, legalEntityId, systemId, oauthId, authBindingId, admissionInvocationId, runReference] =
+        yield* Effect.all([uuid, uuid, uuid, uuid, uuid, uuid, uuid]);
+      const { revision } = snapshot.composition;
+      yield* adminDb.transaction(
+        Effect.fn('CatalogReadRecovery.seed')(function* seed(tx) {
+          yield* tx.insert(tenants).values({
+            defaultLocale: 'cs',
+            name: 'Catalog recovery',
+            slug: `catalog-recovery-${tenantId}`,
+            status: 'active',
+            tenantId,
+          });
+          yield* tx.insert(legalEntities).values({
+            legalEntityId,
+            legalName: 'Catalog recovery seller',
+            registrationCountry: 'CZ',
+            registrationNumber: legalEntityId,
+            status: 'active',
+            tenantId,
+          });
+          yield* tx.insert(principals).values([
+            {
+              displayName: 'Catalog build principal',
+              kind: 'system',
+              principalId: systemId,
+              status: 'active',
+              tenantId,
+            },
+            {
+              displayName: 'Catalog storefront principal',
+              kind: 'integration',
+              principalId: oauthId,
+              status: 'active',
+              tenantId,
+            },
+          ]);
+          yield* tx.insert(principalAuthBindings).values({
+            authenticationNamespaceId: namespace,
+            principalAuthBindingId: authBindingId,
+            principalId: oauthId,
+            provider: 'better_auth',
+            providerSubjectId: oauthId,
+            status: 'active',
+            subjectType: authMethod,
+            tenantId,
+          });
+        }),
+      );
+      yield* admin.unsafe(
+        'insert into catalog.product_category_hierarchy_revisions (tenant_id, hierarchy_revision, assignment_revision) values ($1, 2, 1)',
+        [tenantId],
+      );
+
+      const buildDescriptor = discoveryClassificationsRead.descriptor;
+      const buildWorkload = Schema.decodeUnknownSync(RegisteredGatewayWorkloadSchema)({
+        admissionInvocationId,
+        bindingIncarnation: legalEntityId,
+        declarationKey: 'commerce.catalog.discovery-classifications.read',
+        entrypointKey: buildDescriptor.entrypoint.entrypointKey,
+        jobKey,
+        legalEntityId,
+        legalEntityScope: 'required',
+        originalOwnerBindingIncarnation: admissionInvocationId,
+        originalPrincipalId: systemId,
+        originalWorkloadBindingIncarnation: runReference,
+        originalWorkloadKey: 'commerce.search.discovery-projection',
+        runReference,
+        schemaVersion: buildDescriptor.schemaVersion,
+        sourceAppId: assortment,
+        sourceBuildMarker: 'fixture-build',
+        sourceMode: 'worker',
+        workerKey: jobKey,
+        workloadKey: 'commerce.assortment.discovery-build-facts',
+      });
+      const buildPrincipal = (correlation: string) =>
+        trustVerifiedGatewayPrincipalContext(
+          {
+            authContextRef: buildAuthRef(correlation),
+            authMethod: 'system',
+            legalEntityId,
+            principalId: systemId,
+            tenantId,
+          },
+          revision,
+          undefined,
+          undefined,
+          buildWorkload,
+        );
+      const oauthPrincipal = (appId: string, correlation: string, seller: boolean) => {
+        const identity = {
+          authBindingId,
+          authContextRef: oauthAuthRef(correlation),
+          authenticationNamespaceId: namespace,
+          authMethod,
+          principalId: oauthId,
+          tenantId,
+        };
+        const caller = seller
+          ? { ...identity, legalEntityId, trustedStorefrontChannel: 'B2C', trustedStorefrontId: storefrontAppId }
+          : identity;
+        return trustVerifiedGatewayPrincipalContext(
+          Schema.decodeUnknownSync(TrustedPrincipalContextSchema)(caller),
+          revision,
+          undefined,
+          { appId, buildMarker: 'fixture-build', principalId: oauthId },
+        );
+      };
+      const runtime = makeReadRuntime(
+        { executor },
+        openModuleEntrypointGateway,
+        testOperationalScopeResolver,
+        allowTenantPermissions,
+        {
+          accessDecision: makeScriptedBoundAccessGate('allowed').bound,
+          applicationComposition: makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
+          expectedDeployment,
+          ownerAuthorizationOverlay: { authorize: () => Effect.succeed('allowed') },
+          ownerRegistration: catalogRegistration,
+        },
+      );
+      const guestFenceInput = Schema.encodeSync(guestProductClassificationOperation.request)({
+        channel: 'B2C',
+        request: { operation: observeFence },
+        storefrontAppId,
+      });
+      const buildRead = (correlationId: string) =>
+        runtime.runRead({
+          input: { _tag: observeFence },
+          principal: buildPrincipal(correlationId),
+          registration: discoveryClassificationsRead,
+          transport: { correlationId },
+        });
+      const guestRead = (correlationId: string, appId = assortment) =>
+        runtime.runRead({
+          input: guestFenceInput,
+          principal: oauthPrincipal(appId, correlationId, true),
+          registration: guestProductClassificationRead,
+          transport: { correlationId },
+        });
+      const [seededBasis] = yield* admin.unsafe<{
+        incarnation: string;
+        inventoryEpoch: string;
+        sourceEpoch: string;
+      }>(
+        `select source.incarnation::text as incarnation,
+                coalesce(inventory.epoch, 0)::text as "inventoryEpoch",
+                source.epoch::text as "sourceEpoch"
+         from catalog.search_source_epochs source
+         left join catalog.product_inventory_epochs inventory using (tenant_id)
+         where source.tenant_id = $1`,
+        [tenantId],
+      );
+      expect(seededBasis).toBeDefined();
+      const currentnessRead = (correlationId: string) =>
+        runtime.runRead({
+          input: {
+            expectedBasis: {
+              ...seededBasis,
+              locale: 'cs',
+              schemaVersion: '1',
+              tenantId,
+            },
+          },
+          principal: oauthPrincipal('commerce-search', correlationId, false),
+          registration: catalogSearchCurrentnessRead,
+          transport: { correlationId },
+        });
+      const assertEvidence = (authContextRef: string, policy: string) =>
+        Effect.gen(function* committedEvidence() {
+          // Core stores the auth context reference, not transport correlation. The fixture carries the same unique token in both.
+          const rows = yield* adminDb.transaction((tx) =>
+            tx
+              .select({ outcome: dataAccessEvents.outcome, resultCount: dataAccessEvents.resultCount })
+              .from(dataAccessEvents)
+              .where(
+                and(
+                  eq(dataAccessEvents.tenantId, tenantId),
+                  eq(dataAccessEvents.authContextRef, authContextRef),
+                  eq(dataAccessEvents.evidencePolicyKey, policy),
+                ),
+              ),
+          );
+          expect(rows).toEqual([{ outcome: 'allowed', resultCount: 0 }]);
+        });
+      const basis = 'assignments:1;hierarchy:2';
+      const healthyBuild = yield* buildRead(yield* uuid);
+      const healthyGuest = yield* guestRead(yield* uuid);
+      const healthyCurrentness = yield* currentnessRead(yield* uuid);
+      expect({ healthyBuild }).toEqual({ healthyBuild: { _tag: 'FENCE_OBSERVED', classificationBasis: basis } });
+      expect(healthyGuest).toEqual({ classificationBasis: basis, operation: observeFence, status: 'OBSERVED' });
+      expect({ healthyCurrentness }).toEqual({ healthyCurrentness: { _tag: 'CURRENT' } });
+
+      // Rename only in this isolated fixture. The actual SELECT now fails with undefined_table,
+      // aborting the owner transaction while leaving a separate evidence transaction healthy.
+      yield* admin.unsafe('alter table catalog.product_category_hierarchy_revisions rename to recovery_hidden_fence');
+      const [buildFailure, guestFailure, currentnessFailure] = yield* Effect.all([uuid, uuid, uuid]);
+      const failedBuild = yield* buildRead(buildFailure);
+      const failedGuest = yield* guestRead(guestFailure);
+      expect({ failedBuild }).toEqual({ failedBuild: { _tag: unavailable } });
+      expect(failedGuest).toEqual({ operation: observeFence, status: unavailable });
+      yield* assertEvidence(buildAuthRef(buildFailure), buildDescriptor.evidencePolicy.policyKey);
+      yield* assertEvidence(
+        oauthAuthRef(guestFailure),
+        guestProductClassificationRead.descriptor.evidencePolicy.policyKey,
+      );
+      const denied = yield* guestRead(yield* uuid, 'commerce-search').pipe(Effect.flip);
+      expect(denied).toBeInstanceOf(ReadPermissionDenied);
+
+      yield* admin.unsafe('alter table catalog.product_inventory_epochs rename to recovery_hidden_inventory');
+      const failedCurrentness = yield* currentnessRead(currentnessFailure);
+      expect({ failedCurrentness }).toEqual({ failedCurrentness: { _tag: unavailable } });
+      yield* assertEvidence(
+        oauthAuthRef(currentnessFailure),
+        catalogSearchCurrentnessRead.descriptor.evidencePolicy.policyKey,
+      );
+      yield* admin.unsafe('alter table core.data_access_events rename to recovery_hidden_evidence');
+      const evidenceFailure = yield* currentnessRead(yield* uuid).pipe(Effect.flip);
+      expect(evidenceFailure).toBeInstanceOf(ReadEvidencePersistenceError);
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  120_000,
+);

@@ -40,13 +40,10 @@ const verifiedBuildWorkload = (
     workload.recovery !== undefined ||
     workload.schemaVersion !== schemaVersion ||
     workload.sourceMode !== 'worker' ||
+    workload.workerKey !== guestProjectionJobKey ||
     !(
-      (workload.sourceAppId === searchApp &&
-        workload.workloadKey === searchBuildWorkload &&
-        workload.workerKey === guestProjectionJobKey) ||
-      (workload.sourceAppId === assortmentApp &&
-        workload.workloadKey === assortmentBuildWorkload &&
-        workload.workerKey === undefined)
+      (workload.sourceAppId === searchApp && workload.workloadKey === searchBuildWorkload) ||
+      (workload.sourceAppId === assortmentApp && workload.workloadKey === assortmentBuildWorkload)
     )
   ) {
     return null;

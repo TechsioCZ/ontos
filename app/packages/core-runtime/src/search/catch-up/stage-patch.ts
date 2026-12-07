@@ -2,7 +2,7 @@ import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect, Option } from 'effect';
 import { searchIndexEntries, searchProjectionInvalidations } from '../../db/schema.ts';
 import type { CoreTransaction } from '../../db/types.ts';
-import { coreSearchStructuredUnitColumns } from '../persistence.ts';
+import { coreSearchStructuredUnitColumns, projectionUnitOf } from '../persistence.ts';
 import type { CoreSearchCatchUpPersistence } from '../persistence.ts';
 import { coreSearchGenerationDigest, validateCoreSearchStructuredDocument } from '../projection.ts';
 import type { CoreSearchResourceRef } from '../projection.ts';
@@ -19,12 +19,16 @@ export const patchStagedGenerationTransaction = (persistence: CoreSearchCatchUpP
     transaction: CoreTransaction,
     patch: CoreSearchStagingPatch,
   ) {
-    const { changeKey, deletes, documents, generationKey, moduleId, projection, resourceType, tenantId } = patch;
+    const unit = projectionUnitOf(patch);
+    const { moduleId, projection, resourceType, tenantId } = unit;
+    const { changeKey, deletes, documents, generationKey } = patch;
+    const target = { ...unit, generationKey };
+    const scopedRef = ({ resourceId }: CoreSearchResourceRef) => ({ moduleId, resourceId, resourceType, tenantId });
     const { invalid, unavailable } = persistence;
     const unmatched = () => invalid('Core Search patch requires the matching inactive generation');
     yield* persistence.installTenantScope(transaction, tenantId);
     yield* persistence.lockProjectionUnit(transaction, tenantId, moduleId, resourceType, projection);
-    const current = yield* persistence.currentRebuild(transaction, patch);
+    const current = yield* persistence.currentRebuild(transaction, unit);
     if (
       Option.isNone(current) ||
       current.value.activeGenerationKey === generationKey ||
@@ -51,7 +55,7 @@ export const patchStagedGenerationTransaction = (persistence: CoreSearchCatchUpP
     const [ledger] = yield* transaction
       .select({ revision: searchProjectionInvalidations.revision })
       .from(searchProjectionInvalidations)
-      .where(and(persistence.invalidationPredicate(patch), eq(searchProjectionInvalidations.changeKey, changeKey)))
+      .where(and(persistence.invalidationPredicate(unit), eq(searchProjectionInvalidations.changeKey, changeKey)))
       .pipe(Effect.mapError(unavailable));
     if (ledger === undefined || ledger.revision <= BigInt(stage.expectedInvalidationRevision)) {
       return yield* invalid('Core Search patch requires an intervening invalidation');
@@ -66,10 +70,10 @@ export const patchStagedGenerationTransaction = (persistence: CoreSearchCatchUpP
     ) {
       return yield* invalid('Core Search patch requires complete staged pages');
     }
-    const binding = yield* Effect.fromResult(persistence.bindingOf(patch));
+    const binding = yield* Effect.fromResult(persistence.bindingOf(unit));
     const scope = yield* persistence.readPinnedStructuredScope(
       transaction,
-      coreSearchStructuredUnitColumns(patch),
+      coreSearchStructuredUnitColumns(unit),
       generationKey,
       binding,
     );
@@ -89,7 +93,7 @@ export const patchStagedGenerationTransaction = (persistence: CoreSearchCatchUpP
     const remove = Effect.fn('CoreSearchCatchUp.removeStagedDocument')(function* removeStagedDocument(
       ref: CoreSearchResourceRef,
     ) {
-      const row = yield* persistence.currentRow(transaction, ref, location);
+      const row = yield* persistence.currentRow(transaction, scopedRef(ref), location);
       if (Option.isNone(row)) {
         return false;
       }
@@ -112,7 +116,14 @@ export const patchStagedGenerationTransaction = (persistence: CoreSearchCatchUpP
     const updatedAt = DateTime.toDateUtc(yield* DateTime.now);
     yield* Effect.forEach(
       documents,
-      (document) => persistence.persistStructuredUpsert(transaction, document, updatedAt, location, write),
+      (document) =>
+        persistence.persistStructuredUpsert(
+          transaction,
+          { ...document, ref: scopedRef(document.ref) },
+          updatedAt,
+          location,
+          write,
+        ),
       { concurrency: 1, discard: true },
     );
     // The manifest count: the physical rows of the generation may include resident rows of an earlier begin.
@@ -124,13 +135,13 @@ export const patchStagedGenerationTransaction = (persistence: CoreSearchCatchUpP
     const progress = { digest: coreSearchGenerationDigest(stage.digest, fingerprint), documentCount };
     const receipt = { changeKey, fingerprint, revision: ledger.revision.toString() };
     const received = yield* transaction
-      .execute(catchUpPatchReceiptStatement(patch, receipt), OBJECTS)
+      .execute(catchUpPatchReceiptStatement(target, receipt), OBJECTS)
       .pipe(Effect.mapError(unavailable));
     if (received.length !== 1) {
       return yield* unavailable();
     }
     const written = yield* transaction
-      .execute(catchUpStagingProgressStatement(patch, progress), OBJECTS)
+      .execute(catchUpStagingProgressStatement(target, progress), OBJECTS)
       .pipe(Effect.mapError(unavailable));
     if (written.length !== 1) {
       return yield* unavailable();

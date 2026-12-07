@@ -1,5 +1,5 @@
 import { sha256 } from '@noble/hashes/sha2.js';
-import { DateTime, Deferred, Effect, Fiber, Option, Predicate, Result, Schema, Stream } from 'effect';
+import { Clock, DateTime, Deferred, Effect, Fiber, Option, Predicate, Result, Schema, Stream } from 'effect';
 import { Hex } from 'effect/encoding';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
@@ -286,6 +286,48 @@ it.effect('settles an unanswered byte stream at the extraction deadline', () =>
     yield* TestClock.adjust(limits.maxElapsedMs);
     expect(yield* Fiber.join(fiber)).toEqual({ kind: 'settled', reason: 'read_deadline' });
     expect(yield* store.processingAttempt(identity)).toBeUndefined();
+  }),
+);
+
+it.effect('does not extend the owner response deadline when wall time moves backward', () =>
+  Effect.gen(function* wallRollback() {
+    const bytes = encode('document');
+    const identity = identityFor(bytes);
+    const store = processingStore();
+    const reading = yield* Deferred.make<boolean>();
+    const bytesReady = yield* Deferred.make<Uint8Array>();
+    const observing = yield* Deferred.make<boolean>();
+    const reader = readerFor(
+      identity,
+      Stream.fromEffect(Deferred.succeed(reading, true).pipe(Effect.andThen(Deferred.await(bytesReady)))),
+    );
+    let decisions = 0;
+    const fiber = yield* Effect.forkChild(
+      processRepresentation({
+        ...inputFor(identity, store, reader),
+        observe: () =>
+          Effect.suspend(() => {
+            decisions += 1;
+            return decisions === 1
+              ? Effect.succeed(eligible(identity))
+              : Deferred.succeed(observing, true).pipe(
+                  Effect.andThen(Effect.sleep(500)),
+                  Effect.as(eligible(identity)),
+                );
+          }),
+      }),
+    );
+    yield* Deferred.await(reading);
+    yield* TestClock.adjust(900);
+    const monotonic = yield* Clock.monotonicTimeNanos;
+    yield* TestClock.setTime((yield* Clock.currentTimeMillis) - 600);
+    expect(yield* Clock.monotonicTimeNanos).toBe(monotonic);
+    yield* Deferred.succeed(bytesReady, bytes);
+    yield* Deferred.await(observing);
+    yield* TestClock.adjust(500);
+    expect(yield* Fiber.join(fiber)).toEqual({ kind: 'abandoned', reason: 'authority_unready' });
+    expect(yield* store.processingAttempt(identity)).toBeUndefined();
+    expect(yield* read(store, identity)).toEqual({ kind: 'unready', reason: 'failed' });
   }),
 );
 

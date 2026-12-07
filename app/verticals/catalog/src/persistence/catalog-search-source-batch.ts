@@ -1,5 +1,4 @@
 import {
-  CATALOG_SEARCH_REF_LIMIT,
   CatalogSearchProductIdSchema,
   catalogSearchBasisBelongsToTenant,
   sameCatalogSearchBasis,
@@ -44,6 +43,7 @@ import {
   DISCOVERY_SCOPE,
   DISCOVERY_VARIANT_TYPE,
   DiscoveryAuthoritySnapshotSchema,
+  DiscoveryFieldTargetSchema,
   DiscoveryFieldUseSchema,
   DiscoveryResourceIdSchema,
 } from '../../shared/domain/discovery-field-use.ts';
@@ -51,6 +51,7 @@ import type { DiscoveryFieldTarget, DiscoveryFieldUse } from '../../shared/domai
 import {
   attributeValueItems,
   attributeValueSets,
+  brandRevisions,
   brands,
   discoveryFieldGrantRevisions,
   discoveryFieldGrants,
@@ -103,7 +104,9 @@ const packageType = 'commerce.catalog.package-definition';
 const attributeDefinitionType = 'commerce.catalog.attribute-definition';
 const active = 'ACTIVE';
 const set = 'SET';
+const presentationWithheld = 'PRESENTATION_WITHHELD';
 const display = 'DISPLAY';
+const match = 'MATCH';
 const present = 'PRESENT';
 const unknownBrand = 'UNKNOWN';
 const oversizeTag = 'OVERSIZE';
@@ -113,8 +116,6 @@ const sku = 'SKU';
 const gtin = 'GTIN';
 const sequential = { concurrency: 1 } as const;
 const maxCategoryDepth = 128;
-/** Grant and label heads one page may load: every child fact of every Product, once per Product. */
-const profileLimit = CATALOG_SEARCH_REF_LIMIT * CATALOG_SEARCH_MAX_CHILD_FACTS;
 const millisecondSpelling = sql.raw(`'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'`);
 /** Stands in for the document digest while the digest itself is computed over the document. */
 const pendingDigest = '0'.repeat(64);
@@ -339,9 +340,11 @@ const headStatement = (tenantId: string, locale: string, productIds: readonly st
     (l.product_id is null or (lr.revision is not null and lr.state = l.state and lr.name is not distinct from l.name
       and lr.description is not distinct from l.description)) is true as "localizedComplete",
     b.claim_kind as "brandClaim", b.current_revision as "brandRevision", b.brand_id as "brandId",
-    (b.product_id is null or (br.revision is not null and br.claim_kind = b.claim_kind
-      and br.brand_id is not distinct from b.brand_id
-      and (b.brand_id is null or bh.brand_id is not null))) is true as "brandComplete",
+    ((b.product_id is null and br.revision is null) or
+      (br.revision = b.current_revision and br.claim_kind = b.claim_kind
+      and br.brand_id is not distinct from b.brand_id and br.evidence_ref is not distinct from b.evidence_ref
+      and (b.brand_id is null or (bhr.revision = bh.current_revision and bhr.name = bh.name
+        and bhr.lifecycle_state = bh.lifecycle_state)))) is true as "brandComplete",
     bh.lifecycle_state as "brandLifecycle", bh.current_revision as "brandHeadRevision"
   from unnest(${sql.param(productIds)}::uuid[]) as requested(product_id)
   join ${products} p on (p.tenant_id, p.product_id) = (${tenantId}::uuid, requested.product_id)
@@ -349,9 +352,15 @@ const headStatement = (tenantId: string, locale: string, productIds: readonly st
   left join ${productLocalizedFactRevisions} lr
     on (lr.tenant_id, lr.product_id, lr.locale, lr.revision) = (l.tenant_id, l.product_id, l.locale, l.current_revision)
   left join ${productBrandAssignments} b on (b.tenant_id, b.product_id) = (p.tenant_id, p.product_id)
-  left join ${productBrandAssignmentRevisions} br
-    on (br.tenant_id, br.product_id, br.revision) = (b.tenant_id, b.product_id, b.current_revision)
-  left join ${brands} bh on (bh.tenant_id, bh.brand_id) = (b.tenant_id, b.brand_id)`;
+  left join lateral (
+    select r.revision, r.claim_kind, r.brand_id, r.evidence_ref from ${productBrandAssignmentRevisions} r
+    where (r.tenant_id, r.product_id) = (p.tenant_id, p.product_id) order by r.revision desc limit 1
+  ) br on true
+  left join ${brands} bh on (bh.tenant_id, bh.brand_id) = (b.tenant_id, b.brand_id)
+  left join lateral (
+    select r.revision, r.name, r.lifecycle_state from ${brandRevisions} r
+    where (r.tenant_id, r.brand_id) = (b.tenant_id, b.brand_id) order by r.revision desc limit 1
+  ) bhr on true`;
 
 const readHeads = Effect.fn('Catalog.readCatalogSearchHeads')(function* readHeads(
   executor: CatalogSearchBasisExecutor,
@@ -383,53 +392,105 @@ const pageResources = (tenantId: string, productIds: readonly string[]) => {
   const ids = sql`${sql.param(productIds)}::uuid[]`;
   const tenant = sql`${tenantId}::uuid`;
   return sql`
-  with recursive page_categories (category_id, depth) as (
-    select a.category_id, 1 from ${productCategoryAssignments} a where a.tenant_id = ${tenant} and a.product_id = any(${ids})
+  with recursive page_categories (product_id, category_id, depth) as (
+    select a.product_id, a.category_id, 1 from ${productCategoryAssignments} a where a.tenant_id = ${tenant} and a.product_id = any(${ids})
     union
-    select c.parent_category_id, pc.depth + 1 from page_categories pc
+    select pc.product_id, c.parent_category_id, pc.depth + 1 from page_categories pc
     join ${productCategories} c on (c.tenant_id, c.category_id) = (${tenant}, pc.category_id)
     where c.parent_category_id is not null and pc.depth < ${maxCategoryDepth}
-  ), page_resources (resource_type, resource_id) as (
-    select ${DISCOVERY_PRODUCT_TYPE}::text, requested.product_id from unnest(${ids}) as requested(product_id)
+  ), page_resources (product_id, resource_type, resource_id) as (
+    select requested.product_id, ${DISCOVERY_PRODUCT_TYPE}::text, requested.product_id from unnest(${ids}) as requested(product_id)
     union all
-    select ${brandType}::text, b.brand_id from ${productBrandAssignments} b
+    select b.product_id, ${brandType}::text, b.brand_id from ${productBrandAssignments} b
     where b.tenant_id = ${tenant} and b.product_id = any(${ids}) and b.brand_id is not null
     union all
-    select ${categoryType}::text, pc.category_id from page_categories pc
+    select pc.product_id, ${categoryType}::text, pc.category_id from page_categories pc
     union all
-    select ${controlledType}::text, i.controlled_attribute_value_id from ${attributeValueSets} s
+    select s.product_id, ${controlledType}::text, i.controlled_attribute_value_id from ${attributeValueSets} s
     join ${attributeValueItems} i on (i.tenant_id, i.attribute_value_set_id, i.attribute_definition_id) =
       (s.tenant_id, s.attribute_value_set_id, s.attribute_definition_id)
     where s.tenant_id = ${tenant} and s.product_id = any(${ids}) and i.controlled_attribute_value_id is not null
-  ), page_variants (variant_id) as (
-    select v.variant_id from ${productVariants} v where v.tenant_id = ${tenant} and v.product_id = any(${ids})
+  ), page_variants (product_id, variant_id) as (
+    select v.product_id, v.variant_id from ${productVariants} v where v.tenant_id = ${tenant} and v.product_id = any(${ids})
   )`;
 };
 
-const grantStatement = (tenantId: string, productIds: readonly string[]) => sql`
+// A value can bring its own grant and grants for its definition, controlled value and unit labels.
+const maxGrantFieldsPerFact = 4;
+const maxGrantHeads = CATALOG_SEARCH_MAX_CHILD_FACTS * maxGrantFieldsPerFact * DiscoveryFieldUseSchema.literals.length;
+
+/** Select only bounded head keys per Product, then deduplicate complete shared heads. */
+const boundedAuthority = (productIds: readonly string[], maxHeads: number, matchingHeads: SQL) => sql`
+  , per_product as (
+    select requested.product_id, array(
+      ${matchingHeads} order by head_id limit ${maxHeads + 1}
+    ) as head_ids
+    from unnest(${sql.param(productIds)}::uuid[]) as requested(product_id)
+  ), selected_heads as (
+    select head_id, array_agg(product_id) as product_ids, null::uuid as overflow_product_id
+    from per_product cross join lateral unnest(head_ids) as heads(head_id)
+    where cardinality(head_ids) <= ${maxHeads}
+    group by head_id
+    union all
+    select null, array[]::uuid[], product_id from per_product
+    where cardinality(head_ids) > ${maxHeads}
+  )`;
+
+const grantStatement = (tenantId: string, locale: string, productIds: readonly string[], at: DateTime.Utc) => {
+  const instant = sql`${DateTime.formatIso(at)}::timestamptz`;
+  return sql`
   ${pageResources(tenantId, productIds)}
-  select g.grant_id as "grantId", g.scope, g.field, g.resource_type as "resourceType", g.resource_id as "resourceId",
+  ${boundedAuthority(
+    productIds,
+    maxGrantHeads,
+    sql`
+    select g.grant_id as head_id from ${discoveryFieldGrants} g
+    where g.tenant_id = ${tenantId}::uuid and (g.language is null or g.language = ${locale}::text) and (
+      (g.resource_type, g.resource_id) in (select resource_type, resource_id from page_resources
+        where product_id = requested.product_id)
+      or g.member_variant_id in (select variant_id from page_variants where product_id = requested.product_id)
+    )`,
+  )}
+  select h.overflow_product_id as "overflowProductId", h.product_ids as "productIds",
+    g.grant_id as "grantId", g.scope, g.field, g.resource_type as "resourceType", g.resource_id as "resourceId",
     g.attribute_definition_id as "attributeDefinitionId", g.member_variant_id as "memberVariantId",
     g."use" as "use", g.language, r.revision, r.state,
-    -- A start is rounded up and an end down to milliseconds: a grant is never widened.
-    to_char(date_trunc('milliseconds', r.effective_from + interval '999 microseconds') at time zone 'UTC', ${millisecondSpelling}) as "effectiveFrom",
-    to_char(date_trunc('milliseconds', r.effective_to) at time zone 'UTC', ${millisecondSpelling}) as "effectiveTo"
-  from ${discoveryFieldGrants} g
-  left join ${discoveryFieldGrantRevisions} r on (r.tenant_id, r.grant_id, r.revision) = (g.tenant_id, g.grant_id, g.current_revision)
-  where g.tenant_id = ${tenantId}::uuid
-    and ((g.resource_type, g.resource_id) in (select resource_type, resource_id from page_resources)
-      or g.member_variant_id in (select variant_id from page_variants))
-  order by g.grant_id limit ${profileLimit + 1}`;
+    (r.effective_from <= ${instant} and (r.effective_to is null or ${instant} < r.effective_to)) as "inWindow",
+    -- Keep even sub-millisecond windows representable for the millisecond resolver.
+    -- Membership comes from inWindow; the exact basis edge caps the published validity.
+    to_char(date_trunc('milliseconds', r.effective_from) at time zone 'UTC', ${millisecondSpelling}) as "effectiveFrom",
+    to_char(date_trunc('milliseconds', r.effective_to + interval '999 microseconds') at time zone 'UTC', ${millisecondSpelling}) as "effectiveTo"
+  from selected_heads h
+  left join ${discoveryFieldGrants} g on (g.tenant_id, g.grant_id) = (${tenantId}::uuid, h.head_id)
+  left join ${discoveryFieldGrantRevisions} r on (r.tenant_id, r.grant_id, r.revision) = (g.tenant_id, g.grant_id, g.current_revision)`;
+};
 
 const labelStatement = (tenantId: string, locale: string, productIds: readonly string[]) => sql`
   ${pageResources(tenantId, productIds)}
-  select l.label_id as "labelId", l.resource_type as "resourceType", l.resource_id as "resourceId", l.locale,
+  ${boundedAuthority(
+    productIds,
+    CATALOG_SEARCH_MAX_CHILD_FACTS,
+    sql`
+    select l.label_id as head_id from ${discoveryLocalizedLabels} l
+    where l.tenant_id = ${tenantId}::uuid and l.locale = ${locale}::text
+      and (l.resource_type, l.resource_id) in (select resource_type, resource_id from page_resources
+        where product_id = requested.product_id)`,
+  )}
+  select h.overflow_product_id as "overflowProductId", h.product_ids as "productIds",
+    l.label_id as "labelId", l.resource_type as "resourceType", l.resource_id as "resourceId", l.locale,
     r.revision, r.label, r.state
-  from ${discoveryLocalizedLabels} l
-  left join ${discoveryLocalizedLabelRevisions} r on (r.tenant_id, r.label_id, r.revision) = (l.tenant_id, l.label_id, l.current_revision)
-  where l.tenant_id = ${tenantId}::uuid and l.locale = ${locale}::text
-    and (l.resource_type, l.resource_id) in (select resource_type, resource_id from page_resources)
-  order by l.label_id limit ${profileLimit + 1}`;
+  from selected_heads h
+  left join ${discoveryLocalizedLabels} l on (l.tenant_id, l.label_id) = (${tenantId}::uuid, h.head_id)
+  left join ${discoveryLocalizedLabelRevisions} r on (r.tenant_id, r.label_id, r.revision) = (l.tenant_id, l.label_id, l.current_revision)`;
+
+const AuthorityAttributionSchema = Schema.Array(
+  Schema.Struct({
+    overflowProductId: Schema.OptionFromNullOr(CatalogSearchProductIdSchema),
+    productIds: Schema.Array(CatalogSearchProductIdSchema),
+  }),
+);
+const authorityAttribution = (rows: readonly unknown[]) =>
+  Schema.decodeUnknownEffect(AuthorityAttributionSchema)(rows).pipe(Effect.mapError(inconsistent));
 
 const OptionalText = Schema.OptionFromNullOr(Schema.String);
 const OptionalId = Schema.OptionFromNullOr(DiscoveryResourceIdSchema);
@@ -440,6 +501,7 @@ const GrantRowSchema = Schema.Struct({
   effectiveTo: OptionalText,
   field: Schema.String,
   grantId: DiscoveryResourceIdSchema,
+  inWindow: Schema.Boolean,
   language: OptionalText,
   memberVariantId: OptionalId,
   resourceId: DiscoveryResourceIdSchema,
@@ -485,7 +547,7 @@ const plainGrant = (tenantId: string, row: GrantRow) =>
       ...end,
       grantId: row.grantId,
       revision: Option.getOrNull(row.revision),
-      state: Option.getOrNull(row.state),
+      state: !row.inWindow && Option.contains(row.state, 'GRANTED') ? 'REVOKED' : Option.getOrNull(row.state),
       target: {
         ...optionalField('attributeDefinitionId', row.attributeDefinitionId),
         field: row.field,
@@ -506,9 +568,6 @@ const profileSnapshot = Effect.fn('Catalog.readCatalogSearchProfileSnapshot')(fu
   grantRows: readonly unknown[],
   labelRows: readonly unknown[],
 ) {
-  if (grantRows.length > profileLimit || labelRows.length > profileLimit) {
-    return yield* failed('PROFILE_OVERSIZE')();
-  }
   const [grants, labels] = yield* Effect.all(
     [
       Schema.decodeUnknownEffect(Schema.Array(GrantRowSchema))(grantRows),
@@ -563,6 +622,8 @@ const decideUses = (profile: DiscoveryPublicProfile, request: Omit<DiscoveryFiel
     (use) => resolveDiscoveryFieldUse(profile, { ...request, use }).pipe(Effect.map((decision) => ({ decision, use }))),
     sequential,
   ).pipe(Effect.map(summarize), Effect.mapError(inconsistent));
+
+const releasesText = (uses: readonly Use[]) => uses.includes(display) && uses.includes(match);
 
 const publicUses = (uses: readonly Use[]): Option.Option<CatalogSearchPublicUses> =>
   uses.length === 0 ? Option.none() : Option.some(uses);
@@ -632,10 +693,25 @@ const resolveCategory = Effect.fn('Catalog.resolveCatalogSearchCategory')(functi
  * Pinned category publication source for the classification reader: a category is published only by
  * its identity grant, and its label only by the label's own grant in exactly the page locale.
  */
-const categoryPublication = (context: PageContext): CategoryPublicationSource => ({
+const categoryPublication = (
+  context: PageContext,
+  cap: Option.Option<DateTime.Utc>,
+  expiries: Map<string, readonly DateTime.Utc[]>,
+): CategoryPublicationSource => ({
   locale: context.locale,
-  resolve: (categoryId) => resolveCategory(context, categoryId).pipe(Effect.mapError(classificationFailure)),
+  resolve: (categoryId) =>
+    resolveCategory(context, categoryId).pipe(
+      Effect.tap((decision) =>
+        Effect.sync(() => {
+          if (Option.isSome(decision)) {
+            expiries.set(categoryId, decision.value.expiries);
+          }
+        }),
+      ),
+      Effect.mapError(classificationFailure),
+    ),
   tenantId: context.tenantId,
+  ...optionalField('validUntil', cap),
 });
 
 interface GrantRecord {
@@ -879,6 +955,7 @@ interface FactRows {
   readonly gtins: readonly CatalogSearchCodeRow[];
   readonly labels: readonly unknown[];
   readonly members: CatalogSearchMemberRows;
+  readonly oversized: ReadonlySet<string>;
   readonly productIds: readonly string[];
   readonly skus: readonly CatalogSearchSkuRow[];
   readonly values: CatalogSearchValueRows;
@@ -897,18 +974,40 @@ const readFactRows = Effect.fn('Catalog.readCatalogSearchFactRows')(function* re
   input: { readonly at: DateTime.Utc; readonly locale: string; readonly productIds: readonly string[] },
 ) {
   const { tenantId } = executor.scope;
-  const { at, locale, productIds } = input;
+  const { at, locale } = input;
+  const grants = yield* sourceRows<unknown>(
+    executor,
+    'profile.grants',
+    grantStatement(tenantId, locale, input.productIds, at),
+  );
+  const grantOwners = yield* authorityAttribution(grants);
+  const grantOverflow = new Set(grantOwners.flatMap(({ overflowProductId }) => Option.toArray(overflowProductId)));
+  const labels = yield* sourceRows<unknown>(
+    executor,
+    'profile.labels',
+    labelStatement(
+      tenantId,
+      locale,
+      input.productIds.filter((id) => !grantOverflow.has(id)),
+    ),
+  );
+  const labelOwners = yield* authorityAttribution(labels);
+  const oversized = new Set([
+    ...grantOverflow,
+    ...labelOwners.flatMap(({ overflowProductId }) => Option.toArray(overflowProductId)),
+  ]);
+  const productIds = input.productIds.filter((id) => !oversized.has(id));
+  const complete = (rows: readonly unknown[], owners: typeof grantOwners) =>
+    rows.filter((_, index) => owners[index]?.productIds.some((id) => !oversized.has(id)) === true);
   const page = { asOf: at, locale, productIds, tenantId };
   const member = catalogSearchMemberStatements(page);
   const value = catalogSearchValueStatements(page);
   const code = catalogSearchCodeStatements({ productIds, tenantId });
   const classification = catalogSearchClassificationStatements({ productIds, tenantId });
-  const [fence, closure, grants, labels] = yield* Effect.all(
+  const [fence, closure] = yield* Effect.all(
     [
       sourceRows<unknown>(executor, 'classifications.fence', classification.fence),
       sourceRows<unknown>(executor, 'classifications.closure', classification.closure),
-      sourceRows<unknown>(executor, 'profile.grants', grantStatement(tenantId, productIds)),
-      sourceRows<unknown>(executor, 'profile.labels', labelStatement(tenantId, locale, productIds)),
     ],
     sequential,
   );
@@ -940,19 +1039,28 @@ const readFactRows = Effect.fn('Catalog.readCatalogSearchFactRows')(function* re
     },
     sequential,
   );
-  const rows: FactRows = { ...families, closure, fence, grants, labels, productIds };
+  const rows: FactRows = {
+    ...families,
+    closure,
+    fence,
+    grants: complete(grants, grantOwners),
+    labels: complete(labels, labelOwners),
+    oversized,
+    productIds,
+  };
   return rows;
 });
 
 interface PageFacts {
+  readonly basisCap: Option.Option<DateTime.Utc>;
   readonly categories: ReadonlyMap<string, CatalogSearchPublicClassification>;
-  readonly categoryValidUntil: Option.Option<DateTime.Utc>;
+  readonly categoryExpiries: ReadonlyMap<string, readonly DateTime.Utc[]>;
   readonly codeExpiries: ReadonlyMap<string, readonly DateTime.Utc[]>;
   readonly codeGrants: ReadonlyMap<string, readonly GrantRecord[]>;
   readonly codes: ReadonlyMap<string, readonly CatalogSearchCode[]>;
   readonly context: PageContext;
+  readonly familyOversized: ReadonlySet<string>;
   readonly members: ReadonlyMap<string, MemberProduct>;
-  readonly oversized: ReadonlySet<string>;
   readonly published: ReadonlyMap<string, readonly PublishedMember[]>;
   readonly rows: FactRows;
   readonly values: Effect.Success<ReturnType<typeof assembleCatalogSearchValues>>;
@@ -1050,11 +1158,15 @@ const assembleFacts = Effect.fn('Catalog.assembleCatalogSearchFacts')(function* 
   const snapshot = yield* profileSnapshot(tenantId, rows.grants, rows.labels);
   const profile = yield* readDiscoveryPublicProfile(snapshot, basis, at).pipe(Effect.mapError(inconsistent));
   const context: PageContext = { locale: basis.locale, profile, tenantId };
+  const basisCap = Option.fromUndefinedOr(basis.nextBoundary).pipe(
+    Option.flatMap((edge) => instantOf(`${edge.slice(0, 23)}Z`)),
+  );
+  const categoryExpiries = new Map<string, readonly DateTime.Utc[]>();
   const classification = yield* assembleDiscoveryClassifications(
     { productIds: rows.productIds, tenantId },
     rows.fence,
     rows.closure,
-    categoryPublication(context),
+    categoryPublication(context, basisCap, categoryExpiries),
   ).pipe(Effect.mapError(inconsistent));
   const { oversizedProductIds } = classification;
   const memberAssembly = assembleCatalogSearchMembers(page, rows.members);
@@ -1070,14 +1182,25 @@ const assembleFacts = Effect.fn('Catalog.assembleCatalogSearchFacts')(function* 
     sequential,
   );
   const facts: PageFacts = {
+    basisCap,
     categories: classification.public,
-    categoryValidUntil: Option.fromNullishOr(classification.validUntil),
+    categoryExpiries: new Map(
+      [...classification.owner].map(
+        ([id, entry]) =>
+          [
+            id,
+            [...entry.directCategories, ...entry.ancestors.map(({ ancestorRef }) => ancestorRef)].flatMap(
+              ({ resourceId }) => categoryExpiries.get(resourceId) ?? [],
+            ),
+          ] as const,
+      ),
+    ),
     codeExpiries: codes.expiries,
     codeGrants: codes.grants,
     codes: codes.codes,
     context,
+    familyOversized: new Set([...oversizedProductIds, ...values.oversizedProductIds, ...codes.oversized]),
     members: new Map(memberAssembly.products.map((entry) => [entry.productId, entry] as const)),
-    oversized: new Set([...oversizedProductIds, ...values.oversizedProductIds, ...codes.oversized]),
     published,
     rows,
     values,
@@ -1301,7 +1424,8 @@ const validUntilOf = (facts: PageFacts, parts: CandidateParts) =>
       ...parts.brand.expiries,
       ...parts.published.flatMap(({ expiries }) => expiries),
       ...(facts.codeExpiries.get(parts.identity.productId) ?? []),
-      ...Option.toArray(facts.categoryValidUntil),
+      ...Option.toArray(facts.basisCap),
+      ...(facts.categoryExpiries.get(parts.identity.productId) ?? []),
       ...Option.toArray(Option.fromNullishOr(parts.members.nextPackageBoundary)),
     ]),
     {
@@ -1311,8 +1435,7 @@ const validUntilOf = (facts: PageFacts, parts: CandidateParts) =>
   );
 
 /**
- * The candidate document, its digest over the whole document and its encoded size; a document
- * above the page budget is an OVERSIZE row and never a truncated Product.
+ * The candidate and its digest over the entire document. Response assembly checks the wire budget.
  */
 const documentOf = Effect.fn('Catalog.assembleCatalogSearchDocument')(function* documentOf(
   facts: PageFacts,
@@ -1323,7 +1446,7 @@ const documentOf = Effect.fn('Catalog.assembleCatalogSearchDocument')(function* 
   const vector = yield* vectorOf(facts, parts);
   const text = (body: string) => ({ locale, revision: parts.presentation.revision, text: body });
   const description = parts.description.pipe(
-    Option.flatMap(({ uses }) => (uses.includes(display) ? parts.presentation.description : Option.none())),
+    Option.flatMap(({ uses }) => (releasesText(uses) ? parts.presentation.description : Option.none())),
   );
   const provisional = yield* Schema.decodeUnknownEffect(CatalogSearchCandidateSchema)(
     {
@@ -1344,8 +1467,8 @@ const documentOf = Effect.fn('Catalog.assembleCatalogSearchDocument')(function* 
     CATALOG_SEARCH_PARSE_OPTIONS,
   ).pipe(Effect.mapError(inconsistent));
   const encoded = yield* encodeCandidate(provisional).pipe(Effect.mapError(inconsistent));
-  const [docDigest, size] = yield* Effect.all([digestOf('document', encoded), sizeOf(encoded)], sequential);
-  return size > CATALOG_SEARCH_PAGE_BYTES ? oversizeRow(tenantId, productId) : { ...provisional, docDigest };
+  const docDigest = yield* digestOf('document', encoded);
+  return { ...provisional, docDigest };
 });
 
 const decideText = (
@@ -1411,6 +1534,9 @@ const candidateRow = Effect.fn('Catalog.assembleCatalogSearchCandidate')(functio
 ) {
   const { tenantId } = facts.context;
   const { productId } = identity;
+  if (facts.rows.oversized.has(productId)) {
+    return oversizeRow(tenantId, productId);
+  }
   const title = yield* decideText(
     facts.context,
     DISCOVERY_PRODUCT_TITLE,
@@ -1418,11 +1544,11 @@ const candidateRow = Effect.fn('Catalog.assembleCatalogSearchCandidate')(functio
     presentation.revision,
     presentation.name,
   );
-  if (!title.uses.includes(display)) {
-    return omitted(tenantId, identity, head, 'PRESENTATION_WITHHELD');
+  if (!releasesText(title.uses)) {
+    return omitted(tenantId, identity, head, presentationWithheld);
   }
   const members = facts.members.get(productId);
-  if (members?.status === oversizeTag || facts.oversized.has(productId)) {
+  if (facts.familyOversized.has(productId) || members?.status === oversizeTag) {
     return oversizeRow(tenantId, productId);
   }
   const categories = facts.categories.get(productId);
@@ -1443,6 +1569,7 @@ type RowDraft =
 
 const rowFor = (
   tenantId: string,
+  attestsTitle: boolean,
   facts: Option.Option<PageFacts>,
   heads: ReadonlyMap<string, Head>,
   identity: Identity,
@@ -1454,6 +1581,9 @@ const rowFor = (
   const presentation = presentationOf(identity, head);
   if (Option.isNone(presentation)) {
     return Effect.succeed(omitted(tenantId, identity, head, omissionReason(identity, head)));
+  }
+  if (!attestsTitle) {
+    return Effect.succeed(omitted(tenantId, identity, head, presentationWithheld));
   }
   return Option.match(facts, {
     onNone: () => Effect.fail(inconsistent()),
@@ -1500,13 +1630,13 @@ const readIdentities = (executor: CatalogSearchBasisExecutor, plan: BuildPlan) =
     : readRequestedIdentities(executor, plan.refs);
 
 /** How many leading rows fit the encoded page budget; the first row always does. */
-const rowsWithinBudget = (sizes: readonly number[]): number => {
-  let total = 0;
+const rowsWithinBudget = (sizes: readonly number[], framing: number): number => {
+  let total = framing;
   let count = 0;
   for (const size of sizes) {
-    total += size;
-    if (count > 0 && total > CATALOG_SEARCH_PAGE_BYTES) {
-      return count;
+    total += size + Number(count !== 0);
+    if (total > CATALOG_SEARCH_PAGE_BYTES) {
+      break;
     }
     count += 1;
   }
@@ -1514,8 +1644,14 @@ const rowsWithinBudget = (sizes: readonly number[]): number => {
 };
 
 /** A PAGE covers exactly its kept rows; a trimmed or longer suffix continues on the same basis. */
-const pageOf = (plan: BuildPlan, basis: CatalogSearchBasis, rows: readonly RowDraft[], more: boolean) => {
-  const through = Option.fromNullishOr(rows.at(-1)?.productRef.resourceId);
+const pageOf = (
+  plan: BuildPlan,
+  basis: CatalogSearchBasis,
+  rows: readonly Schema.Json[],
+  more: boolean,
+  lastId: string | undefined,
+) => {
+  const through = Option.fromUndefinedOr(lastId);
   const span = optionalField('throughProductId', through);
   return {
     _tag: 'PAGE',
@@ -1543,13 +1679,52 @@ const respond = Effect.fn('Catalog.respondCatalogSearchSource')(function* respon
   built: readonly RowDraft[],
   longer: boolean,
 ) {
-  const encoded = yield* Effect.forEach(built, (row) => encodeRow(row), sequential).pipe(Effect.mapError(inconsistent));
-  const sizes = yield* Effect.forEach(encoded, sizeOf, sequential);
-  const kept = built.slice(0, rowsWithinBudget(sizes));
+  const firstId = built[0]?.productRef.resourceId;
+  const lastId = built.at(-1)?.productRef.resourceId;
+  const refs = (rows: readonly Schema.Json[]) => ({ _tag: 'REFS', basis, rows });
+  const [refsFraming, maxPageFraming] = yield* Effect.all(
+    [
+      sizeOf(refs([])),
+      sizeOf(
+        pageOf(
+          { ...plan, ...optionalField('afterProductId', Option.fromUndefinedOr(firstId)) },
+          basis,
+          [],
+          true,
+          firstId,
+        ),
+      ),
+    ],
+    sequential,
+  );
+  const singletonFraming = Math.max(refsFraming, maxPageFraming);
+  const measure = Effect.fn('Catalog.measureCatalogSearchRow')(function* measure(row: RowDraft) {
+    const { resourceId, tenantId } = row.productRef;
+    const encoded = yield* encodeRow(row).pipe(Effect.mapError(inconsistent));
+    const size = yield* sizeOf(encoded);
+    if (size + singletonFraming <= CATALOG_SEARCH_PAGE_BYTES) {
+      return { encoded, resourceId, size };
+    }
+    const small = yield* encodeRow(oversizeRow(tenantId, resourceId)).pipe(Effect.mapError(inconsistent));
+    return { encoded: small, resourceId, size: yield* sizeOf(small) };
+  });
+  const measured = yield* Effect.forEach(built, measure, sequential);
+  const sizes = measured.map(({ size }) => size);
+  const encoded = measured.map((row) => row.encoded);
+  const framing = plan.refs === undefined ? yield* sizeOf(pageOf(plan, basis, [], longer, lastId)) : refsFraming;
+  const allFit = rowsWithinBudget(sizes, framing) === built.length;
+  if (!allFit && plan.refs !== undefined) {
+    return unavailable;
+  }
+  // Every trimmed prefix uses MORE, and all Product IDs have the same encoded width.
+  const kept = allFit ? built.length : rowsWithinBudget(sizes, yield* sizeOf(pageOf(plan, basis, [], true, firstId)));
+  if (kept === 0 && built.length !== 0) {
+    return yield* inconsistent();
+  }
   const response =
     plan.refs === undefined
-      ? pageOf(plan, basis, kept, longer || kept.length < built.length)
-      : { _tag: 'REFS', basis, rows: built };
+      ? pageOf(plan, basis, encoded.slice(0, kept), longer || !allFit, measured[kept - 1]?.resourceId)
+      : refs(encoded);
   const decoded: CatalogSearchSourceResponse = yield* Schema.decodeUnknownEffect(CatalogSearchSourceResponseSchema)(
     response,
     CATALOG_SEARCH_PARSE_OPTIONS,
@@ -1573,12 +1748,13 @@ const readBuild = (executor: CatalogSearchBasisExecutor, request: BuildRequest) 
         const entries = identities.entries.slice(0, plan.limit);
         const found = entries.filter(isIdentity);
         const heads = yield* readHeads(executor, plan.locale, found);
+        const attestsTitle = Schema.is(DiscoveryFieldTargetSchema.fields.language)(plan.locale);
         const presentable = found.flatMap((identity) => {
           const head = heads.get(identity.productId);
           return head !== undefined && Option.isSome(presentationOf(identity, head)) ? [identity.productId] : [];
         });
         const rows =
-          presentable.length === 0
+          !attestsTitle || presentable.length === 0
             ? Option.none<FactRows>()
             : Option.some(yield* readFactRows(executor, { at, locale: plan.locale, productIds: presentable }));
         const second = yield* readCatalogSearchBasis(executor, read).pipe(Effect.mapError(storage));
@@ -1595,7 +1771,7 @@ const readBuild = (executor: CatalogSearchBasisExecutor, request: BuildRequest) 
           entries,
           (entry) =>
             isIdentity(entry)
-              ? rowFor(tenantId, facts, heads, entry)
+              ? rowFor(tenantId, attestsTitle, facts, heads, entry)
               : Effect.succeed(notFoundRow(tenantId, entry.missing)),
           sequential,
         );

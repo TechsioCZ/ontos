@@ -146,7 +146,7 @@ const started: GuestCoverageBuildResponse = Schema.decodeUnknownSync(GuestCovera
   sliceBasisKey: sliceKey,
   step: 'BEGIN',
 });
-const decodesRequest = Schema.decodeUnknownExit(SealGuestDiscoveryCoverageRequestSchema);
+const decodesRequest = Schema.decodeUnknownExit(sealGuestDiscoveryCoverageOperation.request);
 
 /** Core's transaction capability over one fake transaction, counting every transaction the read opens. */
 const capability = <Transaction>(transaction: Transaction, abort = false) => {
@@ -191,23 +191,34 @@ it('declares the worker-only read under the identity of the published operation'
 it('publishes the coverage domain schemas, strict on the wire, for exactly the five build steps', () => {
   expect(SealGuestDiscoveryCoverageResponseSchema).toBe(GuestCoverageBuildResponseSchema);
   expect(sealGuestDiscoveryCoverageOperation.request).toBe(SealGuestDiscoveryCoverageRequestSchema);
-  expect(SealGuestDiscoveryCoverageRequestSchema.members).toStrictEqual(GuestCoverageBuildRequestSchema.members);
+  expect(SealGuestDiscoveryCoverageRequestSchema).toBe(GuestCoverageBuildRequestSchema);
+  expect(sealGuestDiscoveryCoverageOperation.response).toBe(GuestCoverageBuildResponseSchema);
   expect(SealGuestDiscoveryCoverageRequestSchema.ast.annotations?.['parseOptions']).toBe(GUEST_COVERAGE_PARSE_OPTIONS);
   expect(Context.getOrUndefined(assortmentApi.annotations, HttpApi.ParseOptions)).toEqual(GUEST_COVERAGE_PARSE_OPTIONS);
   expect(
     SealGuestDiscoveryCoverageRequestSchema.members.map((member) => member.fields.step.literal).toSorted(),
   ).toEqual(['BEGIN', 'PAGE', 'PATCH', 'SEAL', 'STATUS']);
   const encodedBegin = Schema.encodeSync(SealGuestDiscoveryCoverageRequestSchema)(begin);
-  expect(
-    [begin, rootPage, unsealedStatus].map((request) =>
-      Exit.isSuccess(
-        decodesRequest(
-          Schema.encodeSync(SealGuestDiscoveryCoverageRequestSchema)(request),
-          GUEST_COVERAGE_PARSE_OPTIONS,
-        ),
-      ),
-    ),
-  ).toEqual([true, true, true]);
+  const encode = Schema.encodeSync(GuestCoverageBuildRequestSchema);
+  const decode = Schema.decodeUnknownSync(sealGuestDiscoveryCoverageOperation.request);
+  const previous = { digest: `v1-${'b'.repeat(64)}`, setId: runReference };
+  const patch = {
+    buildVersion: 2,
+    catalogBasis,
+    partOrdinal: 1,
+    patchId: buildId,
+    previous,
+    productRefs: [product],
+    slice,
+    step: 'PATCH',
+    terminal: true,
+  };
+  const seal = { buildId, catalogBasis, pageCount: 2, step: 'SEAL', throughProductId: productId };
+  expect(decode(encodedBegin, GUEST_COVERAGE_PARSE_OPTIONS)).toEqual(begin);
+  expect(decode(encode(rootPage), GUEST_COVERAGE_PARSE_OPTIONS)).toEqual(rootPage);
+  expect(decode(patch, GUEST_COVERAGE_PARSE_OPTIONS)).toEqual(patch);
+  expect(decode(seal, GUEST_COVERAGE_PARSE_OPTIONS)).toEqual(seal);
+  expect(decode(encode(unsealedStatus), GUEST_COVERAGE_PARSE_OPTIONS)).toEqual(unsealedStatus);
   expect(Exit.isSuccess(decodesRequest({ ...encodedBegin, step: 'VERIFY' }, GUEST_COVERAGE_PARSE_OPTIONS))).toBe(false);
   expect(
     Exit.isSuccess(decodesRequest({ ...encodedBegin, sliceBasisKey: sliceKey }, GUEST_COVERAGE_PARSE_OPTIONS)),
@@ -224,54 +235,6 @@ it.effect('hands a verified Search worker build to the binding and counts no Pro
     );
     expect(resolved).toEqual([begin]);
     expect(answer).toEqual({ evidence: { resultCount: 0 }, result: started });
-  }),
-);
-
-it.effect('refuses every caller but the verified Search worker before any owner call or statement', () =>
-  Effect.gen(function* refused() {
-    const staff: OperationalScope = { ...scope, authContextRef: 'session-1', authMethod: 'session' };
-    const storefrontActor = trustVerifiedGatewayPrincipalContext(
-      { ...scope, authContextRef: 'oauth-client-1', authMethod: 'oauth_client' },
-      'c'.repeat(64),
-      undefined,
-      { appId: 'commerce-search', buildMarker: 'test-build', principalId },
-    );
-    const recovery = {
-      originalActionInvocationId: '018f8b4e-35a2-7b51-8d56-91a4f37d6e04',
-      originalActionKey: 'commerce.search.rebuild-product-title-projection',
-      originalAuthContextRef: 'session-1',
-      originalIdempotencyKey: 'build-1',
-      originalPrincipalId: principalId,
-      originalRequestHash: 'a'.repeat(64),
-      requestHash: 'b'.repeat(64),
-    };
-    const callers = [
-      staff,
-      storefrontActor,
-      verified({
-        sourceAppId: 'assortment',
-        workerKey: null,
-        workloadKey: 'commerce.assortment.discovery-build-facts',
-      }),
-      verified({ sourceAppId: 'commerce-customer-context', workloadKey: 'commerce.customer-context.guest-projection' }),
-      verified({ recovery }),
-      verified({ workerKey: null }),
-      verified({ bindingIncarnation: otherSeller, legalEntityId: otherSeller }),
-      verified({ legalEntityScope: 'optional' }),
-      verified({ declarationKey: 'commerce.assortment.discovery-disclosure.read' }),
-      scope,
-    ];
-    const { resolve, resolved } = recordingResolution();
-    const transactions = capability('unused');
-    const refusals = yield* Effect.forEach(
-      callers,
-      (caller) =>
-        Effect.flip(serveGuestCoverageBuild(begin, { scope: caller, transaction: transactions.open }, resolve)),
-      { concurrency: 1 },
-    );
-    expect(refusals.map((refusal) => Schema.is(ReadPermissionDenied)(refusal))).toEqual(callers.map(() => true));
-    expect(resolved).toEqual([]);
-    expect(transactions.opened).toEqual([]);
   }),
 );
 
@@ -454,6 +417,7 @@ const owners: GuestBuildOwnerCalls = {
         }),
       ),
     }),
+  observeFence: () => Effect.succeed({ _tag: 'FENCE_OBSERVED', classificationBasis: classificationRevision }),
   sliceBasis: () =>
     Effect.succeed({
       _tag: 'ELIGIBLE',
@@ -471,6 +435,67 @@ const owners: GuestBuildOwnerCalls = {
     }),
   verify: () => Effect.succeed({ _tag: 'CURRENT' }),
 };
+
+it.effect('refuses every caller but the verified Search worker before any owner call or statement', () =>
+  Effect.gen(function* refused() {
+    const staff: OperationalScope = { ...scope, authContextRef: 'session-1', authMethod: 'session' };
+    const storefrontActor = trustVerifiedGatewayPrincipalContext(
+      { ...scope, authContextRef: 'oauth-client-1', authMethod: 'oauth_client' },
+      'c'.repeat(64),
+      undefined,
+      { appId: 'commerce-search', buildMarker: 'test-build', principalId },
+    );
+    const recovery = {
+      originalActionInvocationId: '018f8b4e-35a2-7b51-8d56-91a4f37d6e04',
+      originalActionKey: 'commerce.search.rebuild-product-title-projection',
+      originalAuthContextRef: 'session-1',
+      originalIdempotencyKey: 'build-1',
+      originalPrincipalId: principalId,
+      originalRequestHash: 'a'.repeat(64),
+      requestHash: 'b'.repeat(64),
+    };
+    const callers = [
+      staff,
+      storefrontActor,
+      verified({
+        sourceAppId: 'assortment',
+        workerKey: null,
+        workloadKey: 'commerce.assortment.discovery-build-facts',
+      }),
+      verified({ sourceAppId: 'commerce-customer-context', workloadKey: 'commerce.customer-context.guest-projection' }),
+      verified({ recovery }),
+      verified({ workerKey: null }),
+      verified({ workerKey: 'commerce.search.other-worker' }),
+      verified({ jobKey: 'commerce.search.other-job' }),
+      verified({ sourceMode: 'admission' }),
+      verified({ bindingIncarnation: otherSeller, legalEntityId: otherSeller }),
+      verified({ legalEntityScope: 'optional' }),
+      verified({ declarationKey: 'commerce.assortment.discovery-disclosure.read' }),
+      scope,
+    ];
+    const { resolve, resolved } = recordingResolution();
+    const transactions = capability('unused');
+    const ownerCalls: string[] = [];
+    const resolveWithOwner: GuestBuildResolution<string> = (request, caller, transact) =>
+      resolve(request, caller, transact).pipe(
+        Effect.tap(() =>
+          Effect.sync(() => ownerCalls.push('sliceBasis')).pipe(Effect.andThen(() => owners.sliceBasis(slice))),
+        ),
+      );
+    const refusals = yield* Effect.forEach(
+      callers,
+      (caller) =>
+        Effect.flip(
+          serveGuestCoverageBuild(begin, { scope: caller, transaction: transactions.open }, resolveWithOwner),
+        ),
+      { concurrency: 1 },
+    );
+    expect(refusals.map((refusal) => Schema.is(ReadPermissionDenied)(refusal))).toEqual(callers.map(() => true));
+    expect(resolved).toEqual([]);
+    expect(ownerCalls).toEqual([]);
+    expect(transactions.opened).toEqual([]);
+  }),
+);
 
 it.effect('stages a page through the read, yet nothing is usable before SEAL', () =>
   Effect.gen(function* unsealed() {

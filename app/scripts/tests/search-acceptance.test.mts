@@ -266,7 +266,10 @@ const recordingPnpm = Effect.gen(function* createRecordingChild() {
   const path = yield* Path.Path;
   const dir = yield* fs.makeTempDirectoryScoped();
   const pnpm = path.join(dir, 'pnpm');
-  yield* fs.writeFileString(pnpm, `#!/bin/sh\nprintf "${recordedArg}=%s\\n" "$@" >&2\nexit "\${PNPM_TEST_EXIT:-0}"\n`);
+  yield* fs.writeFileString(
+    pnpm,
+    `#!/bin/sh\n[ -z "\${ONTOS_RSTEST_JSON_REPORT+x}" ] || exit 99\nprintf "${recordedArg}=%s\\n" "$@" >&2\nexit "\${PNPM_TEST_EXIT:-0}"\n`,
+  );
   yield* fs.chmod(pnpm, 0o700);
   return { PATH: `${dir}:${yield* Config.String('PATH')}` };
 });
@@ -548,7 +551,7 @@ describe('Search acceptance evidence runner', () => {
   it.effect('discovers focused Core integration files, and treats child status as suite-only', () =>
     runWithNode(
       Effect.gen(function* inspectChildFailure() {
-        const env = { ...provisioned, ...(yield* recordingPnpm) };
+        const env = { ...provisioned, ...(yield* recordingPnpm), ONTOS_RSTEST_JSON_REPORT: 'must-not-be-inherited' };
         const args = [scenarioFlag, coreSql];
         const bad = yield* invoke(args, { ...env, PNPM_TEST_EXIT: '7' });
         expect(bad.status, bad.stderr).toBe(1);
@@ -559,6 +562,15 @@ describe('Search acceptance evidence runner', () => {
         expect(bad.stderr).not.toContain('tenant-isolation.test.ts');
         const badOutput = yield* readOutput(bad.stdout);
         expect(badOutput.summaries).toContainEqual(suiteSummary(coreSqlSuite, fail));
+        const exited127 = yield* invoke(args, { ...env, PNPM_TEST_EXIT: '127' });
+        expect(exited127.status, exited127.stderr).toBe(1);
+        const exited127Output = yield* readOutput(exited127.stdout);
+        expect(exited127Output.summaries).toContainEqual(suiteSummary(coreSqlSuite, fail));
+        const unavailable = yield* invoke(args, { ...env, PATH: '/usr/bin:/bin' });
+        expect(unavailable.status, unavailable.stderr).toBe(1);
+        const unavailableOutput = yield* readOutput(unavailable.stdout);
+        expect(unavailableOutput.summaries).toContainEqual(suiteSummary(coreSqlSuite, blocked));
+        expect(unavailableOutput.rows).toEqual(badOutput.rows);
         const good = yield* invoke(args, env);
         expect(good.status, good.stderr).toBe(0);
         const goodOutput = yield* readOutput(good.stdout);
@@ -848,6 +860,30 @@ describe('Search acceptance evidence runner', () => {
         const row = result.rows.find((candidate) => searchEvidenceRowKey(candidate) === oracleScenario);
         expect(row).toMatchObject({ dependencyOwner: 'Core Runtime', reasonCode: missingFile, status: blocked });
         expect(row?.status === blocked ? row.unblocksWhen : '').toContain(oracleFile);
+      }),
+    ),
+  );
+
+  it.effect('reports a signalled suite as failed without changing scenario evidence', () =>
+    runWithNode(
+      Effect.gen(function* checkSignalledSuite() {
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const run = (childCommand: string) =>
+          runSearchAcceptance({ ...defaultOptions, scenario: oracleScenario }).pipe(
+            Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(provisioned))),
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, {
+              ...spawner,
+              spawn: () => spawner.spawn(ChildProcess.make('sh', ['-c', childCommand], { stdout: 'pipe' })),
+            }),
+          );
+        const completed = yield* run('exit 0');
+        const signalled = yield* run('kill -TERM $$');
+        expect(completed.exitCode).toBe(0);
+        expect(signalled.exitCode).toBe(1);
+        const suite = signalled.diagnostics.find(({ id }) => id === coreSqlSuite);
+        expect(suite).toMatchObject({ missing: [], status: fail });
+        expect(suite?.prerequisite).toBeUndefined();
+        expect(signalled.rows).toEqual(completed.rows);
       }),
     ),
   );

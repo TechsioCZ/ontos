@@ -39,6 +39,7 @@ const registration = (name = 'link'): RelationshipRegistration => ({
     `search.relationship.${name}`,
   ),
   direction: 'forward',
+  kind: 'routed',
   purposes: ['discovery'],
   relation: name,
   sourceType: 'owner.catalog.node',
@@ -50,7 +51,7 @@ const ids = (outcome: RelationshipOutcome) =>
   outcome.kind === 'unavailable' ? [] : outcome.hits.map(({ ref: value }) => value.resourceId).toSorted();
 
 const relationshipCall =
-  (edges: readonly OwnerRelationship[], reads: RelationshipReadRequest[]): RelationshipContext['call'] =>
+  (edges: readonly OwnerRelationship[], reads: RelationshipReadRequest[]): NonNullable<RelationshipContext['call']> =>
   (_name: string, ...args: readonly unknown[]) =>
     Schema.decodeUnknownEffect(Schema.toType(RelationshipReadRequestSchema))(args[0]).pipe(
       Effect.orDie,

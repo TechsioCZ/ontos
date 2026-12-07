@@ -3,7 +3,12 @@ import { DateTime, Effect, Option, Schema } from 'effect';
 import { searchIndexEntries, searchProjectionInvalidations, searchProjectionRebuilds } from '../../db/schema.ts';
 import type { CoreTransaction } from '../../db/types.ts';
 import type { OutboxWorkerHandlerContext } from '../../outbox/definition.ts';
-import { coreSearchStructuredUnitColumns, decodeCoreSearchPersistedDocument } from '../persistence.ts';
+import {
+  coreSearchStructuredUnitColumns,
+  decodeCoreSearchPersistedDocument,
+  freezePersistenceCoverageEvidence,
+  projectionUnitOf,
+} from '../persistence.ts';
 import type { CoreSearchCatchUpPersistence } from '../persistence.ts';
 import {
   CoreSearchChangeKeySchema,
@@ -27,20 +32,22 @@ export const activateCoveredGenerationTransaction = (persistence: CoreSearchCatc
     command: CoreSearchCoveredActivation,
     context: OutboxWorkerHandlerContext,
   ) {
-    const { coveredInvalidationRevision, generationKey, moduleId, projection, resourceType, tenantId } = command;
+    const unit = projectionUnitOf(command);
+    const { moduleId, projection, resourceType, tenantId } = unit;
+    const { coveredInvalidationRevision, generationKey } = command;
     const { invalid, unavailable } = persistence;
     const unmatched = () => invalid('Core Search covered activation requires the matching inactive generation');
     yield* persistence.installTenantScope(transaction, tenantId);
     yield* persistence.lockProjectionUnit(transaction, tenantId, moduleId, resourceType, projection);
-    const current = yield* persistence.currentRebuild(transaction, command);
+    const current = yield* persistence.currentRebuild(transaction, unit);
     if (Option.isNone(current) || current.value.stagingJson === null) {
       return yield* unmatched();
     }
     const active = current.value;
     const stage = yield* persistence.decodeStage(active.stagingJson);
     const fingerprint = coreSearchStableDigest(command);
-    const bindingEffect = Effect.fromResult(persistence.bindingOf(command));
-    const columns = coreSearchStructuredUnitColumns(command);
+    const bindingEffect = Effect.fromResult(persistence.bindingOf(unit));
+    const columns = coreSearchStructuredUnitColumns(unit);
     const replay = Effect.gen(function* replayCoveredActivation() {
       const committed = stage.coveredActivation;
       if (
@@ -72,7 +79,7 @@ export const activateCoveredGenerationTransaction = (persistence: CoreSearchCatc
       return yield* unmatched();
     }
     const interval = {
-      ...command,
+      ...unit,
       coveredInvalidationRevision: active.invalidationRevision.toString(),
       expectedInvalidationRevision: stage.expectedInvalidationRevision,
     };
@@ -83,8 +90,8 @@ export const activateCoveredGenerationTransaction = (persistence: CoreSearchCatc
       validatePatchedCoverage({
         activation: command,
         currentInvalidationRevision: interval.coveredInvalidationRevision,
-        invalidations: ledger.map((row) => ({ ...row, unit: command })),
-        patches: (stage.patchReceipts ?? []).map((receipt) => ({ ...receipt, generationKey, unit: command })),
+        invalidations: ledger.map((row) => ({ ...row, unit })),
+        patches: (stage.patchReceipts ?? []).map((receipt) => ({ ...receipt, generationKey, unit })),
         stagingExpectedInvalidationRevision: stage.expectedInvalidationRevision,
       }),
     );
@@ -93,7 +100,7 @@ export const activateCoveredGenerationTransaction = (persistence: CoreSearchCatc
       .from(searchProjectionInvalidations)
       .where(
         and(
-          persistence.invalidationPredicate(command),
+          persistence.invalidationPredicate(unit),
           gt(searchProjectionInvalidations.revision, BigInt(stage.expectedInvalidationRevision)),
           lte(searchProjectionInvalidations.revision, active.invalidationRevision),
           eq(searchProjectionInvalidations.coveredAdvanced, true),
@@ -138,7 +145,7 @@ export const activateCoveredGenerationTransaction = (persistence: CoreSearchCatc
           tenantId,
         }).pipe(Effect.mapError(unavailable));
         const staged = yield* persistence.currentRow(transaction, ref, location);
-        if (Option.isNone(staged)) {
+        if (Option.isNone(staged) || staged.value.deleted) {
           yield* persistence.persistDelete(
             transaction,
             { kind: 'delete', projection, projectionVersion: row.projectionVersion.toString(), ref },
@@ -148,23 +155,22 @@ export const activateCoveredGenerationTransaction = (persistence: CoreSearchCatc
         } else if (staged.value.projectionVersion < row.projectionVersion) {
           return yield* invalid('Core Search covered promotion would regress a persisted resource version');
         } else if (staged.value.projectionVersion === row.projectionVersion) {
-          const sameContent =
-            row.deleted || staged.value.deleted
-              ? row.deleted === staged.value.deleted
-              : yield* Effect.all(
-                  [
-                    decodeCoreSearchPersistedDocument(row),
-                    decodeCoreSearchPersistedDocument(staged.value),
-                    persistence.persistedStructuredFingerprint(row),
-                    persistence.persistedStructuredFingerprint(staged.value),
-                  ],
-                  { concurrency: 1 },
-                ).pipe(
-                  Effect.map(
-                    ([left, right, leftStructured, rightStructured]) =>
-                      leftStructured === rightStructured && documentEquivalence(left, right),
-                  ),
-                );
+          const sameContent = row.deleted
+            ? false
+            : yield* Effect.all(
+                [
+                  decodeCoreSearchPersistedDocument(row),
+                  decodeCoreSearchPersistedDocument(staged.value),
+                  persistence.persistedStructuredFingerprint(row),
+                  persistence.persistedStructuredFingerprint(staged.value),
+                ],
+                { concurrency: 1 },
+              ).pipe(
+                Effect.map(
+                  ([left, right, leftStructured, rightStructured]) =>
+                    leftStructured === rightStructured && documentEquivalence(left, right),
+                ),
+              );
           if (!sameContent) {
             return yield* invalid('Core Search covered promotion would change content at a persisted resource version');
           }
@@ -188,18 +194,28 @@ export const activateCoveredGenerationTransaction = (persistence: CoreSearchCatc
       return yield* Effect.void;
     });
     yield* verifyManifest;
-    const documentCount = yield* persistence.generationDocumentCount(transaction, command, generationKey);
+    const documentCount = yield* persistence.generationDocumentCount(transaction, unit, generationKey);
     if (documentCount !== stage.documentCount) {
       return yield* invalid('Core Search staged physical coverage differs from its manifest');
     }
-    const registration = findCoreSearchProjectionRegistration(persistence.registrations, projection, command);
+    const registration = findCoreSearchProjectionRegistration(persistence.registrations, projection, unit);
     if (registration === undefined) {
       return yield* invalid('Core Search generation writer is not registered');
     }
     if (Option.isSome(scope)) {
       yield* persistence.verifyStructuredScope(transaction, scope.value, documentCount);
     }
-    yield* registration.validateCoverage({ ...command, documentCount, rebuildVersion: stage.rebuildVersion }, context);
+    yield* registration.validateCoverage(
+      freezePersistenceCoverageEvidence({
+        ...command,
+        ...unit,
+        coverage: structuredClone(command.coverage),
+        coveredChangeKeys: Object.freeze([...command.coveredChangeKeys]),
+        documentCount,
+        rebuildVersion: stage.rebuildVersion,
+      }),
+      context,
+    );
     const [latest] = yield* transaction
       .select({ version: max(searchIndexEntries.projectionVersion) })
       .from(searchIndexEntries)
@@ -231,7 +247,7 @@ export const activateCoveredGenerationTransaction = (persistence: CoreSearchCatc
         },
         updatedAt,
       })
-      .where(persistence.unitPredicate(command))
+      .where(persistence.unitPredicate(unit))
       .pipe(Effect.mapError(unavailable));
     return persistence.generationProgress(stage, activeRevision, 'active');
   });

@@ -1,0 +1,572 @@
+import { randomUUID } from 'node:crypto';
+
+import {
+  GUEST_COVERAGE_PARSE_OPTIONS,
+  GuestCoverageProductRefSchema,
+  GuestCoverageSealSchema,
+  GuestCoverageVerifyRequestSchema,
+} from '@app/assortment-contracts/guest-discovery-coverage';
+import type { GuestCoverageVerifyRequest } from '@app/assortment-contracts/guest-discovery-coverage';
+import {
+  SealGuestDiscoveryCoverageRequestSchema,
+  sealGuestDiscoveryCoverageOperation,
+} from '@app/assortment-contracts/seal-guest-discovery-coverage';
+import {
+  CATALOG_SEARCH_REF_LIMIT,
+  CatalogSearchBasisSchema,
+  catalogSearchBasisStamp,
+} from '@app/catalog-selection-contracts/catalog-search-basis';
+import type { CatalogSearchBasis } from '@app/catalog-selection-contracts/catalog-search-basis';
+import { DiscoveryClassificationObservationSchema } from '@app/catalog-selection-contracts/discovery-classifications-contract';
+import { GuestDiscoverySliceBasisResponseSchema } from '@app/commerce-customer-context-contracts/guest-discovery-slice-basis';
+import { GuestStorefrontDiscoveryContextSchema } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
+import {
+  ASSORTMENT_REQUEST_IDENTITY,
+  SHELL_GATEWAY_ISSUER_IDENTITY,
+  loadDatabaseIdentityConnections,
+} from '@app/core-runtime';
+import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import {
+  RegisteredGatewayWorkloadSchema,
+  trustVerifiedGatewayPrincipalContext,
+} from '@app/core-runtime/auth/system-principal-context-provenance';
+import { TransactionAborted } from '@app/core-runtime/sdk';
+import type { TransactionCapability, TransactionFacts } from '@app/core-runtime/sdk';
+import {
+  addTestGatewayScopeGrantCleanup,
+  registerTestGatewayScopeGrant,
+} from '@app/core-runtime/testing/gateway-scope-grant';
+import { NodeCrypto } from '@effect/platform-node';
+import type { PgClient } from '@effect/sql-pg';
+import { and, eq } from 'drizzle-orm';
+import { Array as Arr, DateTime, Effect, Ref, Schema } from 'effect';
+import { Statement } from 'effect/sql';
+import { TestClock } from 'effect/testing';
+import { expect, it } from 'effect-rstest';
+
+import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
+import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
+import {
+  makeTestDatabaseFromClient,
+  makeTestPgClient,
+} from '../../../../packages/core-runtime/tests/support/database.ts';
+import type { TestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
+import {
+  CreateApplicabilityBindingPayloadSchema,
+  CreateRulePayloadSchema,
+} from '../../shared/actions/policy-administration.ts';
+import type { GuestBuildOwnerCalls } from '../../src/adapters/guest-build-owner-calls.ts';
+import { serveGuestCoverageBuild } from '../../src/api/seal-guest-discovery-coverage.read.ts';
+import {
+  guestCoverageBuilds,
+  guestCoverageMembers,
+  guestCoveragePages,
+  guestCoverageSeals,
+} from '../../src/database/schema.ts';
+import { resolveGuestBuildCoverage } from '../../src/services/guest-coverage-evaluator.ts';
+import {
+  readGuestCoverageVerificationSnapshot,
+  verifyGuestCoverage,
+} from '../../src/services/guest-coverage-verification.ts';
+import { assortmentPolicyPersistenceForScope } from '../../src/services/policy-administration.service.ts';
+
+const audience = 'assortment';
+const searchWorkload = 'commerce.search.discovery-projection';
+const searchJob = 'commerce.search.run-search-projection-work';
+const slice = { channel: 'B2C', languageTag: 'cs-CZ', marketId: 'market-cz', storefrontAppId: 'shop-cz' } as const;
+const classificationBasis = 'assignments:3;hierarchy:2';
+const basisKey = `v1:${'a'.repeat(64)}`;
+const before = '2020-01-01T00:00:00.000Z';
+const transitionAt = DateTime.makeUnsafe('2090-01-01T00:00:00.000Z');
+const candidateDigest = `v1-${'0'.repeat(64)}`;
+const unavailable = { status: 'UNVERIFIABLE' } as const;
+const decodeBuild = Schema.decodeUnknownSync(SealGuestDiscoveryCoverageRequestSchema);
+const decodeVerify = Schema.decodeUnknownSync(Schema.toType(GuestCoverageVerifyRequestSchema));
+
+type Seller = OperationalScope & { readonly legalEntityId: string };
+type Database = TestDatabaseFromClient<typeof coreRelations>;
+const seller = (tenantId: string, principalId: string): Seller => {
+  const runReference = randomUUID();
+  return {
+    authContextRef: `job:${searchJob}:run:${runReference}`,
+    authMethod: 'system',
+    correlationId: runReference,
+    legalEntityId: randomUUID(),
+    principalId,
+    tenantId,
+  };
+};
+
+const inScope = <A, E, R>(
+  database: Database,
+  scope: Seller,
+  work: (tx: ScopedTransactionExecutor) => Effect.Effect<A, E, R>,
+) => database.transaction((tx) => installOperationalScope(tx, scope).pipe(Effect.flatMap(work)));
+
+const seedIdentity = Effect.fnUntraced(function* seedIdentity(
+  client: PgClient.PgClient,
+  scope: Seller,
+  newTenant: boolean,
+) {
+  const { legalEntityId, principalId, tenantId } = scope;
+  if (newTenant) {
+    const slug = `coverage-${tenantId}`;
+    yield* client`insert into core.tenants (tenant_id, slug, name, status, default_locale)
+      values (${tenantId}::uuid, ${slug}, 'Coverage fixture', 'active', 'cs')`;
+    yield* client`insert into core.principals (principal_id, tenant_id, kind, display_name, status)
+      values (${principalId}::uuid, ${tenantId}::uuid, 'human', 'Coverage fixture', 'active')`;
+  }
+  yield* client`insert into core.legal_entities (legal_entity_id, tenant_id, legal_name, registration_country, registration_number, status)
+    values (${legalEntityId}::uuid, ${tenantId}::uuid, 'Coverage seller', 'CZ', ${legalEntityId}, 'active')`;
+});
+
+const workerScope = Effect.fnUntraced(function* workerScope(issuer: PgClient.PgClient, scope: Seller) {
+  const { assertion } = yield* registerTestGatewayScopeGrant(issuer, { ...scope, audience });
+  const { provider } = sealGuestDiscoveryCoverageOperation;
+  const claim = Schema.decodeUnknownSync(RegisteredGatewayWorkloadSchema)({
+    admissionInvocationId: randomUUID(),
+    bindingIncarnation: randomUUID(),
+    declarationKey: 'commerce.assortment.seal-guest-discovery-coverage.read',
+    entrypointKey: provider.entrypointKey,
+    jobKey: searchJob,
+    legalEntityId: scope.legalEntityId,
+    legalEntityScope: 'required',
+    originalOwnerBindingIncarnation: randomUUID(),
+    originalPrincipalId: scope.principalId,
+    originalWorkloadBindingIncarnation: randomUUID(),
+    originalWorkloadKey: searchWorkload,
+    runReference: scope.correlationId,
+    schemaVersion: provider.schemaVersion,
+    sourceAppId: 'commerce-search',
+    sourceBuildMarker: 'coverage-postgres',
+    sourceMode: 'worker',
+    workerKey: searchJob,
+    workloadKey: searchWorkload,
+  });
+  return trustVerifiedGatewayPrincipalContext(scope, 'c'.repeat(64), { assertion, audience }, undefined, claim);
+});
+
+const seedPolicy = (admin: Database, scope: Seller, effect: 'ALLOW' | 'DENY', effectiveFrom = before) =>
+  inScope(admin, scope, (tx) =>
+    Effect.gen(function* seedPolicyRows() {
+      const { legalEntityId, principalId, tenantId } = scope;
+      const actor = { actorPrincipalId: principalId, tenantId };
+      const store = assortmentPolicyPersistenceForScope(tx, scope);
+      const metadata = { provenanceRef: 'guest-coverage-postgres', reason: 'Seed a seller-scoped discovery policy' };
+      const created = yield* store.createRule({
+        ...Schema.decodeUnknownSync(CreateRulePayloadSchema)({
+          ...metadata,
+          effect,
+          purpose: 'VISIBILITY',
+          selector: { kind: 'ALL' },
+          stableCode: `coverage.${legalEntityId}.${effect.toLowerCase()}`,
+        }),
+        ...actor,
+        actionInvocationId: randomUUID(),
+      });
+      if (!('initialRuleRevisionId' in created)) {
+        expect.unreachable('Expected a new rule revision');
+      }
+      yield* store.createBinding({
+        ...Schema.decodeUnknownSync(CreateApplicabilityBindingPayloadSchema)({
+          ...metadata,
+          audience: { kind: 'SHARED' },
+          commercialScope: {
+            channelRef: {
+              moduleId: 'commerce.channel',
+              resourceId: slice.channel,
+              resourceType: 'commerce.channel.channel',
+              tenantId,
+            },
+            sellingLegalEntityRef: {
+              moduleId: 'core.identity',
+              resourceId: legalEntityId,
+              resourceType: 'core.identity.legal-entity',
+              tenantId,
+            },
+          },
+          effectiveFrom,
+          ruleRevisionRef: {
+            ownerModuleId: 'commerce.assortment',
+            revision: '1',
+            sourceRef: {
+              moduleId: 'commerce.assortment',
+              resourceId: created.initialRuleRevisionId,
+              resourceType: 'commerce.assortment.rule-revision',
+              tenantId,
+            },
+          },
+        }),
+        ...actor,
+        actionInvocationId: randomUUID(),
+        legalEntityId,
+      });
+    }),
+  );
+
+const materialFor = (scope: Seller) =>
+  Schema.decodeUnknownSync(GuestDiscoverySliceBasisResponseSchema.members[0].fields.basis)({
+    basisKey,
+    interval: {},
+    revisions: {
+      marketAssociationId: 'association-1',
+      marketAssociationRevision: 1,
+      marketDefinitionRevisionId: 'definition-1',
+      registryOwnerRevision: 'registry-1',
+    },
+    tuple: { ...slice, sellingLegalEntityId: scope.legalEntityId, tenantId: scope.tenantId },
+  });
+
+// Only remote owner answers are fixtures. The read's evaluator, policy queries and coverage writes are real.
+const buildOwners = (scope: Seller, basis: CatalogSearchBasis): GuestBuildOwnerCalls => ({
+  coverPage: (catalogBasis, interval, productRefs) => {
+    const throughProductId = interval.throughProductId ?? expect.unreachable('Expected a bounded page');
+    return Effect.succeed({
+      _tag: 'COVERED',
+      cover: {
+        catalogBasis,
+        interval:
+          interval.kind === 'root'
+            ? { _tag: 'ROOT', throughProductId }
+            : { _tag: 'AFTER', afterProductId: interval.afterProductId, throughProductId },
+        position: interval.terminal
+          ? { _tag: 'SUFFIX_EXHAUSTED' }
+          : { _tag: 'MORE', cursor: { afterProductId: throughProductId, basis } },
+        productRefs,
+      },
+    });
+  },
+  impacted: () => Effect.succeed({ _tag: 'REBUILD' }),
+  observe: (effectiveAt, productRefs) => {
+    const at = DateTime.formatIso(effectiveAt);
+    return Effect.succeed({
+      _tag: 'OBSERVED',
+      observations: productRefs.map((productRef) =>
+        Schema.decodeUnknownSync(DiscoveryClassificationObservationSchema)({
+          completeness: {
+            observedAt: at,
+            ownerRevision: classificationBasis,
+            scope: {
+              declaredScopeRef: `tenant-category-classification:${scope.tenantId}`,
+              kind: 'SAFELY_BROADER_SCOPE',
+              predicateRef: `product-classification:${scope.tenantId}:${productRef.resourceId}:effective-at:${at}`,
+            },
+          },
+          effectiveAt: at,
+          facts: { ancestors: [], directCategories: [], revision: { assignments: 3, hierarchy: 2 } },
+          observedAt: at,
+          productRef,
+        }),
+      ),
+    });
+  },
+  observeFence: () => Effect.succeed({ _tag: 'FENCE_OBSERVED', classificationBasis }),
+  sliceBasis: () => Effect.succeed({ _tag: 'ELIGIBLE', basis: materialFor(scope) }),
+  verify: () => Effect.succeed({ _tag: 'CURRENT' }),
+});
+
+const transactionUnavailable = () => new TransactionAborted({ reason: 'database_unavailable' });
+
+const runBuildBody =
+  <A, E, R>(
+    work: (
+      services: { readonly transaction: ScopedTransactionExecutor },
+      facts: TransactionFacts,
+    ) => Effect.Effect<A, E, R>,
+  ) =>
+  (transaction: ScopedTransactionExecutor) =>
+    DateTime.now.pipe(Effect.flatMap((operationAt) => work({ transaction }, { operationAt, sequence: 1 })));
+
+const buildTransaction =
+  (runtime: Database, scope: Seller): TransactionCapability<{ readonly transaction: ScopedTransactionExecutor }> =>
+  (work) =>
+    runtime
+      .transaction((tx) =>
+        installOperationalScope(tx, scope).pipe(
+          Effect.mapError(transactionUnavailable),
+          Effect.flatMap(runBuildBody(work)),
+        ),
+      )
+      .pipe(Effect.catchTag('SqlError', () => Effect.fail(transactionUnavailable())));
+
+const verificationRequest = (
+  seal: GuestCoverageVerifyRequest['seal'],
+  productRefs: GuestCoverageVerifyRequest['productRefs'] = [],
+) =>
+  decodeVerify(
+    {
+      channel: slice.channel,
+      languageTag: slice.languageTag,
+      marketId: slice.marketId,
+      productRefs,
+      seal,
+    },
+    GUEST_COVERAGE_PARSE_OPTIONS,
+  );
+
+const verify = (runtime: Database, scope: Seller, request: GuestCoverageVerifyRequest, at?: DateTime.Utc) =>
+  Effect.gen(function* verifyInDatabase() {
+    const actor = {
+      legalEntityId: scope.legalEntityId,
+      storefrontAppId: slice.storefrontAppId,
+      tenantId: scope.tenantId,
+    };
+    const context = Schema.decodeUnknownSync(GuestStorefrontDiscoveryContextSchema)({
+      ...slice,
+      evaluatedAt: DateTime.formatIso(yield* DateTime.now),
+      guestEvidence: {
+        evidenceRef: {
+          moduleId: 'commerce.customer-context',
+          resourceId: basisKey,
+          resourceType: 'commerce.customer-context.guest-storefront-discovery-admission',
+          tenantId: scope.tenantId,
+        },
+        ownerModuleId: 'commerce.customer-context',
+      },
+      materialBasis: Schema.encodeSync(GuestDiscoverySliceBasisResponseSchema.members[0].fields.basis)(
+        materialFor(scope),
+      ),
+      sellingLegalEntityId: scope.legalEntityId,
+      subject: { kind: 'GUEST', subjectRef: basisKey },
+      tenantId: scope.tenantId,
+    });
+    return yield* verifyGuestCoverage(request, actor, {
+      admit: () => Effect.succeed({ context, outcome: 'ADMITTED' }),
+      classificationBasis: () => Effect.succeed(classificationBasis),
+      snapshot: (seal, ids) => {
+        const read = inScope(runtime, scope, (tx) => readGuestCoverageVerificationSnapshot(tx, seal, ids));
+        return at === undefined
+          ? read
+          : TestClock.setTime(DateTime.toEpochMillis(at)).pipe(Effect.andThen(read), Effect.provide(TestClock.layer()));
+      },
+    });
+  });
+
+const buildCoverage = Effect.fnUntraced(function* buildCoverage(
+  runtime: Database,
+  scope: Seller,
+  count: number,
+  expected: number,
+) {
+  const buildId = randomUUID();
+  const basis = Schema.decodeUnknownSync(CatalogSearchBasisSchema)({
+    incarnation: buildId,
+    inventoryEpoch: '1',
+    locale: slice.languageTag,
+    schemaVersion: '1',
+    sourceEpoch: '7',
+    tenantId: scope.tenantId,
+  });
+  const catalogBasis = catalogSearchBasisStamp(basis);
+  const productRefs = Array.from({ length: count }, () => randomUUID())
+    .toSorted()
+    .map((resourceId) =>
+      Schema.decodeUnknownSync(GuestCoverageProductRefSchema)({
+        moduleId: 'commerce.catalog',
+        resourceId,
+        resourceType: 'commerce.catalog.product',
+        tenantId: scope.tenantId,
+      }),
+    );
+  const throughProductId = productRefs.at(-1)?.resourceId ?? expect.unreachable('Expected Catalog Products');
+  const transaction = buildTransaction(runtime, scope);
+  const run = (input: typeof SealGuestDiscoveryCoverageRequestSchema.Encoded) =>
+    serveGuestCoverageBuild(
+      decodeBuild(input, GUEST_COVERAGE_PARSE_OPTIONS),
+      { scope, transaction },
+      (request, caller, transact) => resolveGuestBuildCoverage(request, caller, buildOwners(scope, basis), transact),
+    );
+  const build = { buildId, catalogBasis };
+  expect((yield* run({ ...build, buildVersion: 1, slice, step: 'BEGIN' })).result.outcome).toBe('STARTED');
+  const pages = Arr.chunksOf(productRefs, CATALOG_SEARCH_REF_LIMIT);
+  const sealInput = { ...build, pageCount: pages.length, step: 'SEAL' as const, throughProductId };
+  expect((yield* run(sealInput)).result).toMatchObject({ outcome: 'REJECTED', reason: 'COVER_INCOMPLETE' });
+  yield* Effect.forEach(
+    pages,
+    (refs, pageOrdinal) => {
+      const end = refs.at(-1)?.resourceId ?? expect.unreachable('Expected a nonempty page');
+      const afterProductId = pages[pageOrdinal - 1]?.at(-1)?.resourceId;
+      const bounds = { terminal: pageOrdinal === pages.length - 1, throughProductId: end };
+      const interval =
+        afterProductId === undefined
+          ? { ...bounds, kind: 'root' as const }
+          : { ...bounds, afterProductId, kind: 'after' as const };
+      return Effect.gen(function* stagePage() {
+        const { result } = yield* run({ ...build, interval, pageOrdinal, productRefs: refs, step: 'PAGE' });
+        expect(result).toMatchObject({
+          includedProductRefs: refs.slice(0, Math.max(0, expected - pageOrdinal * CATALOG_SEARCH_REF_LIMIT)),
+          outcome: 'STAGED',
+        });
+      });
+    },
+    { discard: true },
+  );
+  expect(
+    yield* inScope(runtime, scope, (tx) =>
+      tx.select().from(guestCoverageSeals).where(eq(guestCoverageSeals.buildId, buildId)),
+    ),
+  ).toEqual([]);
+  if (expected > 0) {
+    const [page] = yield* inScope(runtime, scope, (tx) =>
+      tx
+        .select()
+        .from(guestCoveragePages)
+        .where(and(eq(guestCoveragePages.buildId, buildId), eq(guestCoveragePages.pageOrdinal, 0))),
+    );
+    const receipt = page ?? expect.unreachable('Expected a committed PAGE receipt');
+    const candidate = Schema.decodeUnknownSync(Schema.toType(GuestCoverageSealSchema))(
+      {
+        catalogBasis: receipt.catalogBasis,
+        classificationBasis: receipt.classificationBasis,
+        digest: candidateDigest,
+        policyEpoch: receipt.policyEpoch,
+        setId: buildId,
+        sliceBasisKey: receipt.sliceBasisKey,
+        validFrom: DateTime.fromDateUnsafe(receipt.validFrom),
+        validUntil: DateTime.fromDateUnsafe(receipt.validUntil),
+      },
+      GUEST_COVERAGE_PARSE_OPTIONS,
+    );
+    expect(yield* verify(runtime, scope, verificationRequest(candidate, productRefs.slice(0, 1)))).toEqual(unavailable);
+  }
+  const { result } = yield* run(sealInput);
+  if (result.step !== 'SEAL' || result.outcome !== 'SEALED') {
+    return expect.unreachable(`Expected sealed coverage, got ${result.outcome}`);
+  }
+  expect(
+    (yield* run({ seal: { digest: result.seal.digest, setId: result.seal.setId }, slice, step: 'STATUS' })).result
+      .outcome,
+  ).toBe('CURRENT');
+  return { buildId, productRefs, seal: result.seal };
+});
+
+const visibility = (runtime: Database, scope: Seller, id: string) =>
+  inScope(runtime, scope, (tx) =>
+    Effect.all(
+      [
+        tx.select().from(guestCoverageBuilds).where(eq(guestCoverageBuilds.buildId, id)),
+        tx.select().from(guestCoveragePages).where(eq(guestCoveragePages.buildId, id)),
+        tx.select().from(guestCoverageMembers).where(eq(guestCoverageMembers.buildId, id)),
+        tx.select().from(guestCoverageSeals).where(eq(guestCoverageSeals.buildId, id)),
+      ],
+      { concurrency: 1 },
+    ).pipe(Effect.map((rows) => rows.map((table) => table.length))),
+  );
+
+interface RecordedJoin {
+  readonly params: readonly unknown[];
+  readonly text: string;
+}
+
+const recordJoins = <A, E, R>(work: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* captureJoinStatements() {
+    const joins = yield* Ref.make<readonly RecordedJoin[]>([]);
+    const value = yield* Effect.provideService(work, Statement.CurrentTransformer, (statement) => {
+      const [text, params] = statement.compile();
+      return (
+        /"guest_coverage_(?:builds|members|pages|seals)"/u.test(text)
+          ? Ref.update(joins, (entries) => [...entries, { params, text }])
+          : Effect.void
+      ).pipe(Effect.as(statement));
+    });
+    return { joins: yield* Ref.get(joins), value };
+  });
+
+// Small fixtures favor sequential scans by cost. Force index eligibility only in this EXPLAIN transaction.
+const explainJoin = (client: PgClient.PgClient, runtime: Database, scope: Seller, join: RecordedJoin) =>
+  inScope(runtime, scope, () =>
+    Effect.gen(function* explainVerification() {
+      yield* client.unsafe('set local enable_seqscan = off');
+      const lines = yield* client.unsafe<{ readonly 'QUERY PLAN': string }>(
+        `explain (analyze, buffers) ${join.text}`,
+        join.params,
+      );
+      const plan = lines.map((line) => line['QUERY PLAN']);
+      const membersCondition = plan.find(
+        (line, index) =>
+          /(?:Index (?:Only )?Scan using|Bitmap Index Scan on) guest_coverage_members_pk\b/u.test(line) &&
+          /^\s*Index Cond:/u.test(plan[index + 1] ?? ''),
+      );
+      const condition = membersCondition === undefined ? '' : (plan[plan.indexOf(membersCondition) + 1] ?? '');
+      expect(condition).toMatch(/\bbuild_id\s*=\s*(?:\w+\.)?build_id\b/u);
+      expect(condition).toMatch(/\bproduct_ref\s*(?:=\s*ANY\b|IN\s*\()/u);
+      return plan.join('\n');
+    }),
+  );
+
+it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('stages and verifies seller-scoped Guest coverage with one indexed join for 30 Products', () =>
+    Effect.scoped(
+      Effect.gen(function* coveragePostgres() {
+        const connections = yield* loadDatabaseIdentityConnections({ envPath: '/dev/null' });
+        const adminClient = yield* makeTestPgClient(connections.admin.connectionString);
+        const issuer = yield* makeTestPgClient(connections.runtime[SHELL_GATEWAY_ISSUER_IDENTITY.id].connectionString);
+        const client = yield* makeTestPgClient(connections.runtime[ASSORTMENT_REQUEST_IDENTITY.id].connectionString);
+        expect(yield* client`select session_user as role`).toEqual([{ role: ASSORTMENT_REQUEST_IDENTITY.role }]);
+        const admin = yield* makeTestDatabaseFromClient(adminClient, coreRelations);
+        const runtime = yield* makeTestDatabaseFromClient(client, coreRelations);
+        const own = seller(randomUUID(), randomUUID());
+        const other = seller(own.tenantId, own.principalId);
+        const foreign = seller(randomUUID(), randomUUID());
+        yield* seedIdentity(adminClient, own, true);
+        yield* seedIdentity(adminClient, other, false);
+        yield* seedIdentity(adminClient, foreign, true);
+        yield* addTestGatewayScopeGrantCleanup(adminClient, [own.tenantId, foreign.tenantId]);
+        yield* seedPolicy(admin, own, 'ALLOW');
+        yield* seedPolicy(admin, own, 'DENY', DateTime.formatIso(transitionAt));
+        yield* seedPolicy(admin, other, 'DENY');
+        yield* seedPolicy(admin, foreign, 'ALLOW');
+        const primary = yield* workerScope(issuer, own);
+        const sameTenant = yield* workerScope(issuer, other);
+        const differentTenant = yield* workerScope(issuer, foreign);
+        const full = yield* buildCoverage(runtime, primary, CATALOG_SEARCH_REF_LIMIT + 1, CATALOG_SEARCH_REF_LIMIT + 1);
+        const empty = yield* buildCoverage(runtime, sameTenant, 1, 0);
+        expect(yield* visibility(runtime, sameTenant, empty.buildId)).toEqual([1, 1, 0, 1]);
+        expect((yield* verify(runtime, sameTenant, verificationRequest(empty.seal))).status).toBe('CURRENT');
+        expect(yield* verify(runtime, sameTenant, verificationRequest(empty.seal, empty.productRefs))).toEqual({
+          status: 'STALE',
+        });
+        const subset = full.productRefs.slice(0, CATALOG_SEARCH_REF_LIMIT);
+        const productIds = subset.map(({ resourceId }) => resourceId);
+        const changedSeal = verificationRequest(
+          {
+            ...full.seal,
+            digest: full.seal.digest === candidateDigest ? `v1-${'1'.repeat(64)}` : candidateDigest,
+          },
+          subset,
+        );
+        const changedSnapshot = yield* inScope(runtime, primary, (tx) =>
+          readGuestCoverageVerificationSnapshot(tx, changedSeal.seal, productIds),
+        );
+        expect(changedSnapshot.joined).toBeUndefined();
+        expect(yield* verify(runtime, primary, changedSeal)).toEqual(unavailable);
+        expect(yield* verify(runtime, sameTenant, verificationRequest(full.seal))).toEqual(unavailable);
+        expect(yield* visibility(runtime, primary, full.buildId)).toEqual([1, 2, CATALOG_SEARCH_REF_LIMIT + 1, 1]);
+        expect(yield* visibility(runtime, sameTenant, full.buildId)).toEqual([0, 0, 0, 0]);
+        expect(yield* visibility(runtime, differentTenant, full.buildId)).toEqual([0, 0, 0, 0]);
+        expect(yield* verify(runtime, differentTenant, verificationRequest(full.seal))).toEqual(unavailable);
+        const foreignRefs = subset.map((ref) => ({ ...ref, tenantId: foreign.tenantId }));
+        expect(yield* verify(runtime, differentTenant, verificationRequest(full.seal, foreignRefs))).toEqual(
+          unavailable,
+        );
+
+        const issued = verificationRequest(full.seal, subset);
+        expect(full.seal.validUntil).toEqual(transitionAt);
+        const immediatelyBefore = DateTime.makeUnsafe(DateTime.toEpochMillis(transitionAt) - 1);
+        expect((yield* verify(runtime, primary, issued, immediatelyBefore)).status).toBe('CURRENT');
+        expect(yield* verify(runtime, primary, issued, transitionAt)).toEqual({ status: 'STALE' });
+
+        const { joins, value } = yield* recordJoins(verify(runtime, primary, issued));
+        expect(value.status).toBe('CURRENT');
+        expect(joins).toHaveLength(1);
+        const join = joins[0] ?? expect.unreachable('Expected the actual verification statement');
+        expect(join.text).toContain('left join');
+        expect(join.params).toEqual(expect.arrayContaining(productIds));
+        const plan = yield* explainJoin(client, runtime, primary, join);
+        expect(plan).toMatch(
+          /(?:Index (?:Only )?Scan using|Bitmap Index Scan on) guest_coverage_seals_(?:pkey|scope_(?:digest|id)_uk)\b/u,
+        );
+      }),
+    ),
+  );
+});

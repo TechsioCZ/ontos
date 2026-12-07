@@ -206,7 +206,9 @@ export const catalogSearchSourceResponseMatchesRequest = (
             basis.locale === input.basis.locale &&
             basis.incarnation === input.basis.incarnation &&
             BigInt(basis.sourceEpoch) >= BigInt(input.basis.sourceEpoch) &&
-            impacts.length <= input.limit,
+            BigInt(basis.inventoryEpoch) >= BigInt(input.basis.inventoryEpoch) &&
+            impacts.length <= input.limit &&
+            impacts.every((impact) => BigInt(impact.sourceEpoch) > BigInt(input.basis.sourceEpoch)),
         ),
         Match.orElse(() => false),
       ),

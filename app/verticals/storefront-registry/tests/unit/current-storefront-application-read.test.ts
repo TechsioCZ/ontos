@@ -37,7 +37,7 @@ const scope: OperationalScope = {
   principalId: '22222222-2222-4222-8222-222222222222',
   tenantId,
 };
-const active: CurrentStorefrontApplicationSnapshot = {
+const active = {
   allowedChannels: ['B2C', 'B2B'],
   effectiveFrom: '2026-09-01T00:00:00.000Z',
   effectiveTo: '2026-10-01T00:00:00.000Z',
@@ -45,7 +45,7 @@ const active: CurrentStorefrontApplicationSnapshot = {
   lifecycle: 'ACTIVE',
   observedAt: '2026-09-22T09:59:59.000Z',
   revision: 3,
-};
+} satisfies CurrentStorefrontApplicationSnapshot;
 const persistence = (
   snapshot: Option.Option<CurrentStorefrontApplicationSnapshot>,
 ): CurrentStorefrontApplicationPersistence => ({
@@ -113,6 +113,43 @@ const recovery = Schema.decodeUnknownSync(RegisteredGatewayRecoverySchema)({
   requestHash: 'b'.repeat(64),
 });
 
+const actorScope = (appId: string, storefrontAppId: string = request.storefrontAppId): OperationalScope =>
+  trustVerifiedGatewayPrincipalContext(
+    {
+      ...scope,
+      authBindingId: '33333333-3333-4333-8333-333333333333',
+      authContextRef: 'better-auth-oauth-client:unit-fixture',
+      authenticationNamespaceId: STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID,
+      authMethod: 'oauth_client',
+      legalEntityId: '44444444-4444-4444-8444-444444444444',
+      trustedStorefrontChannel: 'B2C',
+      trustedStorefrontId: storefrontAppId,
+    },
+    'c'.repeat(64),
+    undefined,
+    { appId, buildMarker: 'caller-build', principalId: '55555555-5555-4555-8555-555555555555' },
+  );
+
+const currentBinding = (
+  effectiveInterval: { effectiveFrom: string; effectiveTo?: string },
+  observedAt = active.observedAt,
+) =>
+  Schema.decodeUnknownEffect(CurrentStorefrontClientBindingResponseSchema)({
+    fact: {
+      allowedChannels: ['B2C'],
+      applicationRevision: active.revision,
+      bindingRevision: 1,
+      effectiveAt: observedAt,
+      effectiveInterval,
+      observedAt,
+      principalRef: { principalId: scope.principalId, tenantId },
+      requestedChannel: request.requestedChannel,
+      storefrontAppId: request.storefrontAppId,
+      storefrontApplicationId: '66666666-6666-4666-8666-666666666666',
+    },
+    outcome: 'CURRENT',
+  });
+
 describe('Current Storefront Application governed owner read', () => {
   it.effect('adds build access without changing OAuth callers, subjects or the fixture workload', () =>
     Effect.sync(() => {
@@ -155,7 +192,11 @@ describe('Current Storefront Application governed owner read', () => {
         context(application, workloadScope(), admission),
       );
       expect(bindingReads).toBe(0);
-      expect(result.result.outcome).toBe('CURRENT');
+      expect(result.result).toMatchObject({
+        effectiveInterval: { effectiveFrom: active.effectiveFrom, effectiveTo: active.effectiveTo },
+        nextApplicabilityBoundary: active.effectiveTo,
+        outcome: 'CURRENT',
+      });
       expect(loads).toEqual([request]);
       expect(request.expectedStorefrontApplicationId).toBeUndefined();
       const disallowed = yield* handleCurrentStorefrontApplication(
@@ -330,37 +371,7 @@ describe('Current Storefront Application governed owner read', () => {
 
   it.effect('requires the CCC relay, exact scope and a current binding on each guest read', () =>
     Effect.gen(function* guestAdmission() {
-      const actorScope = (appId: string, storefrontAppId: string = request.storefrontAppId): OperationalScope =>
-        trustVerifiedGatewayPrincipalContext(
-          {
-            ...scope,
-            authBindingId: '33333333-3333-4333-8333-333333333333',
-            authContextRef: 'better-auth-oauth-client:unit-fixture',
-            authenticationNamespaceId: STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID,
-            authMethod: 'oauth_client',
-            legalEntityId: '44444444-4444-4444-8444-444444444444',
-            trustedStorefrontChannel: 'B2C',
-            trustedStorefrontId: storefrontAppId,
-          },
-          'c'.repeat(64),
-          undefined,
-          { appId, buildMarker: 'caller-build', principalId: '55555555-5555-4555-8555-555555555555' },
-        );
-      const binding = yield* Schema.decodeUnknownEffect(CurrentStorefrontClientBindingResponseSchema)({
-        fact: {
-          allowedChannels: ['B2C'],
-          applicationRevision: active.revision,
-          bindingRevision: 1,
-          effectiveAt: active.observedAt,
-          effectiveInterval: { effectiveFrom: active.effectiveFrom, effectiveTo: active.effectiveTo },
-          observedAt: active.observedAt,
-          principalRef: { principalId: scope.principalId, tenantId },
-          requestedChannel: request.requestedChannel,
-          storefrontAppId: request.storefrontAppId,
-          storefrontApplicationId: '66666666-6666-4666-8666-666666666666',
-        },
-        outcome: 'CURRENT',
-      });
+      const binding = yield* currentBinding({ effectiveFrom: active.effectiveFrom, effectiveTo: active.effectiveTo });
       let revoked = false;
       let bindingReads = 0;
       const admission = {
@@ -392,6 +403,62 @@ describe('Current Storefront Application governed owner read', () => {
       );
       expect(refusal).toBeInstanceOf(ReadPermissionDenied);
       expect(bindingReads).toBe(3);
+    }),
+  );
+
+  it.effect('caps guest applicability without changing the application material interval or revision', () =>
+    Effect.gen(function* guestBoundary() {
+      const bindingEnd = '2026-09-23T00:00:00.000Z';
+      const binding = yield* currentBinding(
+        { effectiveFrom: request.effectiveAt, effectiveTo: bindingEnd },
+        request.effectiveAt,
+      );
+      const admission = { currentBinding: () => Effect.succeed(binding), guestAdmitted: true };
+      const ccc = actorScope('commerce-customer-context');
+      const closed = yield* handleCurrentStorefrontApplication(
+        request,
+        context(persistence(Option.some(active)), ccc, admission),
+      );
+      const { effectiveTo, ...open } = active;
+      const openApplication = persistence(Option.some(open));
+      const capped = yield* handleCurrentStorefrontApplication(request, context(openApplication, ccc, admission));
+      const expected = {
+        nextApplicabilityBoundary: bindingEnd,
+        observedAt: active.observedAt,
+        outcome: 'CURRENT',
+        ownerRevision: `storefront-application:${request.storefrontAppId}:r${active.revision}:g${active.generation}`,
+      };
+      expect(closed.result).toMatchObject(expected);
+      expect(closed.result).toHaveProperty('effectiveInterval', { effectiveFrom: active.effectiveFrom, effectiveTo });
+      expect(capped.result).toMatchObject(expected);
+      expect(capped.result).toHaveProperty('effectiveInterval', { effectiveFrom: active.effectiveFrom });
+
+      const openBinding = yield* currentBinding({ effectiveFrom: active.effectiveFrom });
+      const unbounded = yield* handleCurrentStorefrontApplication(
+        request,
+        context(openApplication, ccc, { ...admission, currentBinding: () => Effect.succeed(openBinding) }),
+      );
+      expect(unbounded.result.outcome).toBe('CURRENT');
+      expect(unbounded.result).not.toHaveProperty('nextApplicabilityBoundary');
+    }),
+  );
+
+  it.effect('denies guest requests outside the binding interval before loading the application', () =>
+    Effect.gen(function* guestOutsideBindingInterval() {
+      const later = '2026-09-22T10:00:01.000Z';
+      const future = yield* currentBinding({ effectiveFrom: later }, later);
+      const expired = yield* currentBinding({ effectiveFrom: active.effectiveFrom, effectiveTo: request.effectiveAt });
+      const ccc = actorScope('commerce-customer-context');
+      const application = { load: () => Effect.die('Inapplicable binding must not load application facts') };
+      yield* Effect.forEach([future, expired], (binding) =>
+        handleCurrentStorefrontApplication(
+          request,
+          context(application, ccc, { currentBinding: () => Effect.succeed(binding), guestAdmitted: true }),
+        ).pipe(
+          Effect.flip,
+          Effect.tap((failure) => Effect.sync(() => expect(failure).toBeInstanceOf(ReadPermissionDenied))),
+        ),
+      );
     }),
   );
 

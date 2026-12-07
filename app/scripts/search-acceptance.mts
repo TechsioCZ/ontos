@@ -93,7 +93,7 @@ export const searchAcceptanceSuites: readonly SearchSuite[] = [
     requiredFiles: [projectionPostgres, configurationPostgres],
   },
 ];
-export const searchSuiteCommand = (suite: SearchSuite, files: readonly string[]): readonly string[] => [
+export const searchSuiteCommand = (suite: SearchSuite, files: readonly string[]): readonly [string, ...string[]] => [
   'pnpm',
   '--filter',
   suite.packageName,
@@ -107,20 +107,31 @@ export const searchSuiteCommand = (suite: SearchSuite, files: readonly string[])
   '1',
 ];
 
+const failStatus = 'FAIL';
+const blockedStatus = 'BLOCKED';
+
 const executeSuite = (root: string, suite: SearchSuite, files: readonly string[]) =>
   Effect.scoped(
     Effect.gen(function* executeFocusedSearchSuite() {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const child = yield* spawner.spawn(
-        ChildProcess.make('env', ['-u', 'ONTOS_RSTEST_JSON_REPORT', ...searchSuiteCommand(suite, files)], {
-          cwd: root,
-          stderr: 'inherit',
-          stdin: 'ignore',
-          stdout: 'pipe',
-        }),
-      );
+      const [command, ...args] = searchSuiteCommand(suite, files);
+      const child = yield* spawner
+        .spawn(
+          ChildProcess.make(command, args, {
+            cwd: root,
+            env: { ONTOS_RSTEST_JSON_REPORT: Option.getOrUndefined(Option.none()) },
+            extendEnv: true,
+            stderr: 'inherit',
+            stdin: 'ignore',
+            stdout: 'pipe',
+          }),
+        )
+        .pipe(Effect.catchTag('PlatformError', () => Effect.succeed(null)));
+      if (child === null) {
+        return blockedStatus;
+      }
       // Child diagnostics go to stderr; stdout remains one JSON object per runner record.
-      const [, code] = yield* Effect.all(
+      return yield* Effect.all(
         [
           child.stdout.pipe(
             Stream.decodeText(),
@@ -129,10 +140,12 @@ const executeSuite = (root: string, suite: SearchSuite, files: readonly string[]
           child.exitCode,
         ],
         { concurrency: 2 },
+      ).pipe(
+        Effect.map(([, code]) => (code === 0 ? ('COMPLETED' as const) : failStatus)),
+        Effect.catchTag('PlatformError', () => Effect.succeed(failStatus)),
       );
-      return code === 0 ? ('COMPLETED' as const) : ('FAIL' as const);
     }),
-  ).pipe(Effect.catchTag('PlatformError', () => Effect.succeed('BLOCKED' as const)));
+  );
 
 const strict = { parseOptions: { onExcessProperty: 'error' } } as const;
 export const searchAcceptanceInventoryRevision =
@@ -167,8 +180,6 @@ class SearchAcceptanceRejected extends Schema.TaggedError<SearchAcceptanceReject
 }) {}
 
 const reject = (reason: string) => Effect.fail(new SearchAcceptanceRejected({ message: reason }));
-const failStatus = 'FAIL';
-const blockedStatus = 'BLOCKED';
 const notRunStatus = 'NOT RUN';
 const passStatus = 'PASS';
 const inventory = [...coreAcceptanceScenariosH, ...commerceAcceptanceScenariosH, ...acceptanceScenariosJ];

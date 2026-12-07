@@ -737,6 +737,25 @@ const guestRequest = Schema.decodeUnknownSync(GuestStorefrontDiscoveryContextReq
   storefrontAppId: storefrontId,
   tenantId,
 });
+const guestMarketProof = (
+  {
+    effectiveAt,
+    sellingLegalEntityRestriction,
+    storefrontRef: requestedStorefront,
+  }: Pick<ResolveCommerceMarketRequest, 'effectiveAt' | 'storefrontRef' | 'sellingLegalEntityRestriction'>,
+  stamp: ReturnType<typeof eligible>['completenessEvidence'],
+) =>
+  ({
+    completenessEvidence: {
+      ...stamp,
+      scope: {
+        kind: 'EXACT_PREDICATE',
+        predicateRef: `market-eligibility:v1:${requestedStorefront.tenantId}:${requestedStorefront.appId}:B2C:${DateTime.formatIso(effectiveAt)}:${sellingLegalEntityRestriction?.resourceId}:guest-or-unrestricted:none:none`,
+      },
+    },
+    guestPredicateCoveredToObservation: true,
+  }) as const;
+
 const storefrontScopeForGuest = (revision = 'a'.repeat(64)) =>
   trustVerifiedGatewayPrincipalContext(
     {
@@ -814,22 +833,25 @@ const guestHarness = (
       eligibleTuples: (input) =>
         Effect.sync(() => {
           marketInputs.push(input);
-          return { _tag: 'Ok', value: eligible([marketTuple], marketBoundary) };
+          const answer = eligible([marketTuple], marketBoundary);
+          return { _tag: 'Ok', value: { ...answer, ...guestMarketProof(input, answer.completenessEvidence) } };
         }),
       resolveMarket: (input) => {
         marketInputs.push(input);
         marketResolved = true;
-        return options.market === 'OUTAGE'
-          ? Effect.succeed(CallUnavailableSchema.make({ reason: 'Market down', retryable: true }))
-          : Effect.succeed({
-              _tag: 'Ok',
-              value: resolved(
-                marketTuple,
-                'EXPLICIT',
-                marketBoundary,
-                options.market === 'SNAPSHOT_REVISED' ? 'market-eligibility:v1:18' : marketSnapshotRevision,
-              ),
-            });
+        if (options.market === 'OUTAGE') {
+          return Effect.succeed(CallUnavailableSchema.make({ reason: 'Market down', retryable: true }));
+        }
+        const answer = resolved(
+          marketTuple,
+          'EXPLICIT',
+          marketBoundary,
+          options.market === 'SNAPSHOT_REVISED' ? 'market-eligibility:v1:18' : marketSnapshotRevision,
+        );
+        return Effect.succeed({
+          _tag: 'Ok',
+          value: { ...answer, ...guestMarketProof(input, answer.completenessEvidence) },
+        });
       },
     },
     operationAt: evaluatedAtInstant,
@@ -1147,7 +1169,7 @@ it.layer(NodeCrypto.layer)('Guest discovery through Core admission and declared 
                   _tag: 'Answered',
                   encoded: Schema.encodeSync(EligibleMarketTuplesResponseSchema)({
                     ...answer,
-                    completenessEvidence: { ...answer.completenessEvidence, observedAt: at },
+                    ...guestMarketProof(request, { ...answer.completenessEvidence, observedAt: at }),
                     effectiveAt: at,
                     evaluatedAt: at,
                   }),
@@ -1162,7 +1184,7 @@ it.layer(NodeCrypto.layer)('Guest discovery through Core admission and declared 
                 _tag: 'Answered',
                 encoded: Schema.encodeSync(ResolveCommerceMarketResponseSchema)({
                   ...answer,
-                  completenessEvidence: { ...answer.completenessEvidence, observedAt: at },
+                  ...guestMarketProof(request, { ...answer.completenessEvidence, observedAt: at }),
                   effectiveAt: at,
                   evaluatedAt: at,
                 }),

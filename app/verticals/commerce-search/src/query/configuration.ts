@@ -80,12 +80,38 @@ const productionDefaults: BusinessDefaultsCatalog = {
   documents: new Map([[BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1]]),
 };
 
+export type ConfigurationSelector =
+  | { readonly kind: 'active' }
+  | { readonly kind: 'revision'; readonly revisionId: string };
+
+const activeSelector: ConfigurationSelector = { kind: 'active' };
+
+const selectRevision = Effect.fnUntraced(function* selectRevision(
+  selector: ConfigurationSelector,
+  generation: number,
+  repository: QueryConfigurationReads,
+  unavailable: (cause?: unknown) => ReturnType<typeof queryUnavailable>,
+) {
+  if (selector.kind === 'revision') {
+    return Option.some(selector.revisionId);
+  }
+  if (generation === 0) {
+    return Option.none<string>();
+  }
+  const active = yield* repository.loadActive().pipe(Effect.map(Option.getOrUndefined), Effect.catch(unavailable));
+  if (active?.generation !== generation) {
+    return yield* unavailable();
+  }
+  return Option.some(active.revisionId);
+});
+
 export const readEffectiveConfiguration = Effect.fn('CommerceSearch.readEffectiveConfiguration')(
   function* readEffectiveConfiguration(
     { configurationGeneration, guest }: DiscoveryContext,
     repository: QueryConfigurationReads,
     scope: OperationalScope,
     defaults: BusinessDefaultsCatalog = productionDefaults,
+    selector: ConfigurationSelector = activeSelector,
   ) {
     const { revision: capabilitiesRevision } = yield* CommerceSearchCapabilities;
     const { languageTag, storefrontAppId, tenantId } = guest;
@@ -96,27 +122,27 @@ export const readEffectiveConfiguration = Effect.fn('CommerceSearch.readEffectiv
       return yield* unavailable();
     }
     const key = cacheKey([tenantId, String(generation), storefrontAppId, languageTag, capabilitiesRevision]);
-    const cache = yield* EffectiveConfigurationCache;
-    const cached = (yield* Ref.get(cache)).get(key);
-    if (cached !== undefined) {
-      return cached;
+    const cache = selector.kind === activeSelector.kind ? yield* EffectiveConfigurationCache : undefined;
+    if (cache !== undefined) {
+      const cached = (yield* Ref.get(cache)).get(key);
+      if (cached !== undefined) {
+        return cached;
+      }
     }
-    const active =
-      generation === 0
-        ? undefined
-        : yield* repository.loadActive().pipe(Effect.map(Option.getOrUndefined), Effect.catch(unavailable));
-    if (generation !== 0 && active?.generation !== generation) {
-      return yield* unavailable();
-    }
-    const revisionId = active?.revisionId ?? defaults.currentVersion;
+    const selectedRevision = Option.getOrUndefined(
+      yield* selectRevision(selector, generation, repository, unavailable),
+    );
+    const revisionId = selectedRevision ?? defaults.currentVersion;
     const revision =
-      active === undefined ? undefined : yield* repository.loadRevision(revisionId).pipe(Effect.catch(unavailable));
+      selectedRevision === undefined
+        ? undefined
+        : yield* repository.loadRevision(revisionId).pipe(Effect.catch(unavailable));
     const businessDefaults = defaults.documents.get(revision?.businessDefaultsVersion ?? defaults.currentVersion);
     if (businessDefaults === undefined) {
       return yield* unavailable();
     }
     const sections =
-      active === undefined
+      selectedRevision === undefined
         ? { lexicon: emptySection, merchandising: emptySection, options: emptySection }
         : yield* repository.loadSections(revisionId).pipe(Effect.catch(unavailable));
     const ruleIds = sections.lexicon.layers.flatMap(({ changes }) =>
@@ -126,7 +152,7 @@ export const readEffectiveConfiguration = Effect.fn('CommerceSearch.readEffectiv
       ruleIds.length === 0 ? [] : yield* repository.loadRetirements(ruleIds).pipe(Effect.catch(unavailable));
     // READ COMMITTED can observe a retirement from a newer activation; never cache a mixed generation.
     if (
-      active !== undefined &&
+      selectedRevision !== undefined &&
       (yield* repository.loadHead().pipe(Effect.catch(unavailable))).activeGeneration !== generation
     ) {
       return yield* unavailable();
@@ -153,14 +179,16 @@ export const readEffectiveConfiguration = Effect.fn('CommerceSearch.readEffectiv
     ).pipe(Effect.catch(unavailable));
     const { policy, ...sectionsResolved } = resolved;
     const configuration = { ...policy, ...sectionsResolved, capabilitiesRevision, generation };
-    yield* Ref.update(cache, (current) => {
-      const next = new Map([...current, [key, configuration]]);
-      const oldest = next.keys().next();
-      if (next.size > cacheLimit && oldest.done !== true) {
-        next.delete(oldest.value);
-      }
-      return next;
-    });
+    if (cache !== undefined) {
+      yield* Ref.update(cache, (current) => {
+        const next = new Map([...current, [key, configuration]]);
+        const oldest = next.keys().next();
+        if (next.size > cacheLimit && oldest.done !== true) {
+          next.delete(oldest.value);
+        }
+        return next;
+      });
+    }
     return configuration;
   },
 );

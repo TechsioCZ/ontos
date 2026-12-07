@@ -4,6 +4,7 @@ import type { SQL } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { Array as Arr, DateTime, Effect, Option, Order, Schema } from 'effect';
 
+import { ProjectionWorkTupleSchema } from '../../../shared/actions/request-search-projection-work.ts';
 import { ConfigurationRecordIdSchema } from '../../../shared/actions/save-search-configuration-draft.ts';
 import {
   ActivationStatusSchema,
@@ -19,12 +20,10 @@ import type {
   ConfigurationView,
 } from '../../../shared/configuration-contracts.ts';
 import {
-  ConfigurationTargetSchema,
   MembershipModeSchema,
   PriceAvailabilityPolicySchema,
   SEARCH_TIERS,
   SearchGroupSchema,
-  SearchLanguageTagSchema,
   SearchSortSchema,
   TypoBudgetsSchema,
   VariantPolicySchema,
@@ -34,9 +33,15 @@ import type { OptionsSection, SearchSort } from '../../../shared/configuration/p
 import { StorefrontSortKeySchema } from '../../../shared/storefront-search-contracts.ts';
 import { CommerceSearchCapabilities, commerceSearchCapabilityKeys } from '../../capabilities/registry.ts';
 import type { CommerceSearchCapabilityStates } from '../../capabilities/registry.ts';
-import { configurationActivations, configurationRevisions, configurationValidations } from '../../database/schema.ts';
+import {
+  configurationActivations,
+  configurationHeads,
+  configurationRevisions,
+  configurationValidations,
+  discoverySlices,
+} from '../../database/schema.ts';
 import { makeConfigurationRepository } from '../persistence/configuration-persistence.ts';
-import type { ConfigurationActivation, ConfigurationRevision } from '../persistence/configuration-persistence.ts';
+import type { ConfigurationRevision } from '../persistence/configuration-persistence.ts';
 import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../policy/defaults.ts';
 import { effectiveCapabilityRequirements, resolveEffectivePolicy } from '../policy/effective.ts';
 import type { EffectivePolicy, ResolveEffectivePolicyInput } from '../policy/effective.ts';
@@ -74,11 +79,14 @@ export const utcInstantText = (column: AnyPgColumn) =>
 export const withoutNulls = <Fields extends Readonly<Record<string, typeof Schema.Unknown.Type>>>(fields: Fields) =>
   Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== null));
 
-const ViewRequestSchema = Schema.Struct({
-  languageTag: Schema.optionalKey(SearchLanguageTagSchema),
-  target: ConfigurationTargetSchema,
+const { languageTag, marketId, storefrontAppId } = ProjectionWorkTupleSchema.fields;
+export const ConfigurationViewRequestSchema = Schema.Struct({
+  languageTag,
+  target: Schema.Struct({ kind: Schema.Literal('STOREFRONT'), storefrontAppId }),
 });
-export type ConfigurationViewRequest = typeof ViewRequestSchema.Encoded;
+export type ConfigurationViewRequest = typeof ConfigurationViewRequestSchema.Encoded;
+export const CapabilitiesViewRequestSchema = Schema.Struct({ ...ConfigurationViewRequestSchema.fields, marketId });
+export type CapabilitiesViewRequest = typeof CapabilitiesViewRequestSchema.Encoded;
 const RevisionsRequestSchema = Schema.Struct({
   cursor: Schema.optionalKey(Schema.String),
   limit: Schema.Int.check(Schema.isBetween({ maximum: MAX_HISTORY_PAGE, minimum: 1 })),
@@ -107,6 +115,7 @@ const MICROSECOND_TAIL = /^\d{3}Z$/u;
  */
 const isRenderedInstant = (value: string) =>
   value.length === RENDERED_LENGTH &&
+  !value.startsWith('0000-') &&
   MICROSECOND_TAIL.test(value.slice(MILLISECOND_END)) &&
   Option.exists(
     DateTime.make(value),
@@ -170,6 +179,35 @@ const historyOrder = Order.combineAll<HistoryEntry>([
   Order.flip(Order.mapInput(Order.String, ({ position }: HistoryEntry) => position.id)),
 ]);
 
+/** Preserve the named projection when collecting a bounded branch into one statement. */
+export const jsonObject = (fields: Readonly<Record<string, AnyPgColumn | SQL | SQL.Aliased>>) =>
+  sql`jsonb_build_object(${sql.join(
+    Object.entries(fields).map(([key, value]) => sql`${key}::text, ${value}`),
+    sql`, `,
+  )})`;
+
+export const collectRows = <Row>(branch: SQL) =>
+  sql<readonly Row[]>`(select coalesce(jsonb_agg(entry), '[]'::jsonb) from (${branch}) as collected_rows)`;
+
+export const readAnchor = sql`(select statement_timestamp() as read_at) as read_instant`;
+
+type SqlInstant = typeof Schema.DateTimeUtcFromString.Encoded;
+interface HistoryActivationRow {
+  readonly activationId: string;
+  readonly recordedAt: SqlInstant;
+}
+interface HistoryRevisionRow {
+  readonly recordedAt: SqlInstant;
+  readonly revisionId: string;
+}
+interface HistoryValidationRow {
+  readonly outcome: unknown;
+  readonly problems: unknown;
+  readonly recordedAt: SqlInstant;
+  readonly validationId: string;
+  readonly warnings: unknown;
+}
+
 const readHistory = Effect.fn('CommerceSearch.readConfigurationRevisions')(function* readHistory(
   transaction: ScopedTransactionExecutor,
   request: ConfigurationRevisionsRequest,
@@ -178,94 +216,97 @@ const readHistory = Effect.fn('CommerceSearch.readConfigurationRevisions')(funct
   const position = cursor === undefined ? undefined : yield* decodeCursor(cursor);
   const { tenantId } = transaction.scope;
   const rows = limit + 1;
-  const [activations, validations, revisions] = yield* Effect.all(
-    [
-      transaction
-        .select({
-          actionInvocationId: configurationActivations.actionInvocationId,
-          activationId: configurationActivations.activationId,
-          basisFingerprint: configurationActivations.basisFingerprint,
-          generation: configurationActivations.generation,
-          operation: configurationActivations.operation,
-          previousActivationId: configurationActivations.previousActivationId,
-          principalId: configurationActivations.principalId,
-          recordedAt: utcInstantText(configurationActivations.recordedAt),
-          revisionId: configurationActivations.revisionId,
-          sourceActivationId: configurationActivations.sourceActivationId,
-          target: configurationActivations.target,
-          validationId: configurationActivations.validationId,
-        })
-        .from(configurationActivations)
-        .where(
-          and(
-            eq(configurationActivations.tenantId, tenantId),
-            afterCursor(
-              position,
-              ACTIVATION,
-              configurationActivations.recordedAt,
-              configurationActivations.activationId,
-            ),
-          ),
-        )
-        .orderBy(desc(configurationActivations.recordedAt), desc(configurationActivations.activationId))
-        .limit(rows),
-      transaction
-        .select({
-          actionInvocationId: configurationValidations.actionInvocationId,
-          basisFingerprint: configurationValidations.basisFingerprint,
-          observedGeneration: configurationValidations.observedGeneration,
-          outcome: configurationValidations.outcome,
-          principalId: configurationValidations.principalId,
-          problems: configurationValidations.problems,
-          recordedAt: utcInstantText(configurationValidations.recordedAt),
-          revisionFingerprint: configurationValidations.revisionFingerprint,
-          revisionId: configurationValidations.revisionId,
-          validationId: configurationValidations.validationId,
-          warnings: configurationValidations.warnings,
-        })
-        .from(configurationValidations)
-        .where(
-          and(
-            eq(configurationValidations.tenantId, tenantId),
-            afterCursor(
-              position,
-              VALIDATION,
-              configurationValidations.recordedAt,
-              configurationValidations.validationId,
-            ),
-          ),
-        )
-        .orderBy(desc(configurationValidations.recordedAt), desc(configurationValidations.validationId))
-        .limit(rows),
-      transaction
-        .select({
-          actionInvocationId: configurationRevisions.actionInvocationId,
-          basedOnRevisionId: configurationRevisions.basedOnRevisionId,
-          businessDefaultsVersion: configurationRevisions.businessDefaultsVersion,
-          editedSection: configurationRevisions.editedSection,
-          editedTarget: configurationRevisions.editedTarget,
-          fingerprint: configurationRevisions.fingerprint,
-          principalId: configurationRevisions.principalId,
-          recordedAt: utcInstantText(configurationRevisions.recordedAt),
-          revisionId: configurationRevisions.revisionId,
-          revisionNumber: configurationRevisions.revisionNumber,
-        })
-        .from(configurationRevisions)
-        .where(
-          and(
-            eq(configurationRevisions.tenantId, tenantId),
-            afterCursor(position, REVISION, configurationRevisions.recordedAt, configurationRevisions.revisionId),
-          ),
-        )
-        .orderBy(desc(configurationRevisions.recordedAt), desc(configurationRevisions.revisionId))
-        .limit(rows),
-    ],
-    { concurrency: 1 },
-  ).pipe(Effect.mapError(unavailable));
+  const activationsFields = {
+    actionInvocationId: configurationActivations.actionInvocationId,
+    activationId: configurationActivations.activationId,
+    basisFingerprint: configurationActivations.basisFingerprint,
+    generation: configurationActivations.generation,
+    operation: configurationActivations.operation,
+    previousActivationId: configurationActivations.previousActivationId,
+    principalId: configurationActivations.principalId,
+    recordedAt: utcInstantText(configurationActivations.recordedAt),
+    revisionId: configurationActivations.revisionId,
+    sourceActivationId: configurationActivations.sourceActivationId,
+    target: configurationActivations.target,
+    validationId: configurationActivations.validationId,
+  };
+  const activationsBranch = transaction
+    .select({ entry: jsonObject(activationsFields).as('entry') })
+    .from(configurationActivations)
+    .where(
+      and(
+        eq(configurationActivations.tenantId, tenantId),
+        afterCursor(position, ACTIVATION, configurationActivations.recordedAt, configurationActivations.activationId),
+      ),
+    )
+    .orderBy(desc(configurationActivations.recordedAt), desc(configurationActivations.activationId))
+    .limit(rows)
+    .getSQL();
+  const validationsFields = {
+    actionInvocationId: configurationValidations.actionInvocationId,
+    basisFingerprint: configurationValidations.basisFingerprint,
+    observedGeneration: configurationValidations.observedGeneration,
+    outcome: configurationValidations.outcome,
+    principalId: configurationValidations.principalId,
+    problems: configurationValidations.problems,
+    recordedAt: utcInstantText(configurationValidations.recordedAt),
+    revisionFingerprint: configurationValidations.revisionFingerprint,
+    revisionId: configurationValidations.revisionId,
+    validationId: configurationValidations.validationId,
+    warnings: configurationValidations.warnings,
+  };
+  const validationsBranch = transaction
+    .select({ entry: jsonObject(validationsFields).as('entry') })
+    .from(configurationValidations)
+    .where(
+      and(
+        eq(configurationValidations.tenantId, tenantId),
+        afterCursor(position, VALIDATION, configurationValidations.recordedAt, configurationValidations.validationId),
+      ),
+    )
+    .orderBy(desc(configurationValidations.recordedAt), desc(configurationValidations.validationId))
+    .limit(rows)
+    .getSQL();
+  const revisionsFields = {
+    actionInvocationId: configurationRevisions.actionInvocationId,
+    basedOnRevisionId: configurationRevisions.basedOnRevisionId,
+    businessDefaultsVersion: configurationRevisions.businessDefaultsVersion,
+    editedSection: configurationRevisions.editedSection,
+    editedTarget: configurationRevisions.editedTarget,
+    fingerprint: configurationRevisions.fingerprint,
+    principalId: configurationRevisions.principalId,
+    recordedAt: utcInstantText(configurationRevisions.recordedAt),
+    revisionId: configurationRevisions.revisionId,
+    revisionNumber: configurationRevisions.revisionNumber,
+  };
+  const revisionsBranch = transaction
+    .select({ entry: jsonObject(revisionsFields).as('entry') })
+    .from(configurationRevisions)
+    .where(
+      and(
+        eq(configurationRevisions.tenantId, tenantId),
+        afterCursor(position, REVISION, configurationRevisions.recordedAt, configurationRevisions.revisionId),
+      ),
+    )
+    .orderBy(desc(configurationRevisions.recordedAt), desc(configurationRevisions.revisionId))
+    .limit(rows)
+    .getSQL();
+  const [cut] = yield* transaction
+    .select({
+      activations: collectRows<HistoryActivationRow>(activationsBranch),
+      revisions: collectRows<HistoryRevisionRow>(revisionsBranch),
+      validations: collectRows<HistoryValidationRow>(validationsBranch),
+    })
+    .from(readAnchor)
+    .pipe(Effect.mapError(unavailable));
+  if (cut === undefined) {
+    return yield* unavailable('Missing history cut');
+  }
+  const { activations, revisions, validations } = cut;
   const entries = Arr.sort(
     [
       ...activations.map((activation): HistoryEntry => ({
-        item: { activation: withoutNulls(activation), kind: ACTIVATION },
+        item: { activation: withoutNulls({ ...activation }), kind: ACTIVATION },
         position: { id: activation.activationId, instantKey: activation.recordedAt, kind: ACTIVATION },
       })),
       ...validations.map(({ outcome, problems, warnings, ...validation }): HistoryEntry => ({
@@ -274,7 +315,7 @@ const readHistory = Effect.fn('CommerceSearch.readConfigurationRevisions')(funct
         position: { id: validation.validationId, instantKey: validation.recordedAt, kind: VALIDATION },
       })),
       ...revisions.map((revision): HistoryEntry => ({
-        item: { kind: REVISION, revision: withoutNulls(revision) },
+        item: { kind: REVISION, revision: withoutNulls({ ...revision }) },
         position: { id: revision.revisionId, instantKey: revision.recordedAt, kind: REVISION },
       })),
     ],
@@ -295,65 +336,100 @@ const missingAsUnavailable = <A>(read: StoredRead<A>) =>
   read.pipe(Effect.catchTag('CONFIGURATION_NOT_FOUND', (missing) => Effect.fail(unavailable(missing))));
 /** The repository reads the configuration views use, bound to the read transaction. */
 interface ConfigurationRecords {
-  readonly loadActivationByInvocation: (actionInvocationId: string) => StoredRead<ConfigurationActivation | undefined>;
-  readonly loadActive: () => StoredRead<ConfigurationActivation | undefined>;
-  readonly loadHead: () => StoredRead<{ readonly activeGeneration: number; readonly draftVersion: number }>;
   readonly loadRevision: (revisionId: string) => StoredRead<ConfigurationRevision>;
   readonly loadSections: (revisionId: string) => StoredRead<{ readonly options: OptionsSection }>;
 }
 
 /** The one (Storefront, language) whose effective configuration a view reports. */
-const viewScope = Effect.fnUntraced(function* viewScope(
-  transaction: ScopedTransactionExecutor,
-  request: ConfigurationViewRequest,
-) {
-  const { languageTag, target } = yield* admit(ViewRequestSchema, request, 'Invalid configuration view request');
-  if (target.kind !== 'STOREFRONT' || languageTag === undefined) {
-    return yield* invalid('An effective configuration view names one Storefront target and its language');
-  }
-  return { languageTag, storefrontAppId: target.storefrontAppId, tenantId: transaction.scope.tenantId };
+const viewScope = (transaction: ScopedTransactionExecutor, request: ConfigurationViewRequest) => ({
+  languageTag: request.languageTag,
+  storefrontAppId: request.target.storefrontAppId,
+  tenantId: transaction.scope.tenantId,
 });
+
+const captureActive = (
+  transaction: ScopedTransactionExecutor,
+  scope: ResolveEffectivePolicyInput['scope'],
+  slice?: { readonly legalEntityId: string; readonly marketId: string },
+) => {
+  const { tenantId } = scope;
+  const sliceActive =
+    slice === undefined
+      ? sql<boolean>`false`
+      : sql<boolean>`exists (
+    select 1 from ${discoverySlices} where ${and(
+      eq(discoverySlices.tenantId, tenantId),
+      eq(discoverySlices.sellingLegalEntityId, slice.legalEntityId),
+      eq(discoverySlices.storefrontAppId, scope.storefrontAppId),
+      eq(discoverySlices.languageTag, scope.languageTag),
+      eq(discoverySlices.marketId, slice.marketId),
+      eq(discoverySlices.channel, 'B2C'),
+      eq(discoverySlices.subjectClass, 'GUEST'),
+      eq(discoverySlices.state, 'ACTIVE'),
+    )}
+  )`;
+  return transaction
+    .select({
+      activationId: configurationActivations.activationId,
+      activeGeneration: configurationHeads.activeGeneration,
+      draftVersion: configurationHeads.draftVersion,
+      revisionId: configurationActivations.revisionId,
+      sliceActive,
+    })
+    .from(readAnchor)
+    .leftJoin(configurationHeads, eq(configurationHeads.tenantId, tenantId))
+    .leftJoin(
+      configurationActivations,
+      and(
+        eq(configurationActivations.tenantId, configurationHeads.tenantId),
+        eq(configurationActivations.generation, configurationHeads.activeGeneration),
+      ),
+    )
+    .pipe(Effect.mapError(unavailable));
+};
 
 /**
  * The active generation resolved at its revision's pinned business defaults. Without an activation the
  * Tenant runs on the current defaults with no layer, so no value origin can cite a revision.
  */
 const resolveActive = Effect.fn('CommerceSearch.resolveActiveConfiguration')(function* resolveActive(
+  transaction: ScopedTransactionExecutor,
   records: ConfigurationRecords,
   scope: ResolveEffectivePolicyInput['scope'],
+  slice?: { readonly legalEntityId: string; readonly marketId: string },
 ) {
-  const [head, active] = yield* missingAsUnavailable(
-    Effect.all([records.loadHead(), records.loadActive()], { concurrency: 1 }),
-  );
-  if (active === undefined && head.activeGeneration !== 0) {
+  const [head] = yield* captureActive(transaction, scope, slice);
+  if (head === undefined) {
+    return yield* unavailable('Missing configuration cut');
+  }
+  const { activationId, activeGeneration, draftVersion, revisionId, sliceActive } = head;
+  const generation = activeGeneration ?? 0;
+  if (generation !== 0 && (activationId === null || revisionId === null)) {
     return yield* unavailable('Missing active configuration activation');
   }
-  const revision =
-    active === undefined ? undefined : yield* missingAsUnavailable(records.loadRevision(active.revisionId));
+  const revision = revisionId === null ? undefined : yield* missingAsUnavailable(records.loadRevision(revisionId));
   const businessDefaultsVersion = revision?.businessDefaultsVersion ?? BUSINESS_DEFAULTS_VERSION;
   if (businessDefaultsVersion !== discoveryDefaultsV1.version) {
     return yield* unavailable('Unsupported pinned business defaults version');
   }
   const section =
-    active === undefined
-      ? emptySection
-      : (yield* missingAsUnavailable(records.loadSections(active.revisionId))).options;
+    revisionId === null ? emptySection : (yield* missingAsUnavailable(records.loadSections(revisionId))).options;
   const policy = yield* resolveEffectivePolicy({
     businessDefaults: discoveryDefaultsV1,
-    revisionId: active?.revisionId ?? businessDefaultsVersion,
+    revisionId: revisionId ?? businessDefaultsVersion,
     scope,
     section,
   }).pipe(Effect.mapError(unavailable));
   const effective =
-    active === undefined
-      ? { businessDefaultsVersion, generation: 0 }
+    activationId === null || revisionId === null
+      ? { businessDefaultsVersion, generation }
       : {
-          activationId: active.activationId,
+          activationId,
           businessDefaultsVersion,
-          generation: active.generation,
-          revisionId: active.revisionId,
+          generation,
+          revisionId,
         };
-  return { draftVersion: head.draftVersion, effective, policy };
+  return { draftVersion: draftVersion ?? 0, effective, policy, sliceActive };
 });
 
 const readView = Effect.fn('CommerceSearch.readConfigurationView')(function* readView(
@@ -361,8 +437,11 @@ const readView = Effect.fn('CommerceSearch.readConfigurationView')(function* rea
   records: ConfigurationRecords,
   request: ConfigurationViewRequest,
 ) {
-  const scope = yield* viewScope(transaction, request);
-  const { draftVersion, effective, policy } = yield* resolveActive(records, scope);
+  const scope = viewScope(
+    transaction,
+    yield* admit(ConfigurationViewRequestSchema, request, 'Invalid configuration view request'),
+  );
+  const { draftVersion, effective, policy } = yield* resolveActive(transaction, records, scope);
   return yield* Schema.decodeUnknownEffect(
     ConfigurationViewSchema,
     strict,
@@ -409,9 +488,10 @@ const isStorefrontSort = Schema.is(StorefrontSortKeySchema);
 const usableNow = Effect.fnUntraced(function* usableNow(
   policy: EffectivePolicy,
   states: CommerceSearchCapabilityStates,
+  sliceActive: boolean,
 ) {
   const { requirements } = yield* effectiveCapabilityRequirements(policy);
-  const installed = (key: keyof CommerceSearchCapabilityStates) => states[key].kind === INSTALLED;
+  const installed = (key: keyof CommerceSearchCapabilityStates) => sliceActive && states[key].kind === INSTALLED;
   const ready = (group: string, value: string) =>
     requirements
       .filter(({ path: [first, second] }) => first === group && second === value)
@@ -419,7 +499,8 @@ const usableNow = Effect.fnUntraced(function* usableNow(
   return {
     capabilities: Object.fromEntries(commerceSearchCapabilityKeys.map((key) => [key, installed(key)])),
     sorts: policy.options.allowedSorts.filter(
-      (sort: SearchSort) => isStorefrontSort(sort) && ready('fullSearch', 'products') && ready('allowedSorts', sort),
+      (sort: SearchSort) =>
+        sliceActive && isStorefrontSort(sort) && ready('fullSearch', 'products') && ready('allowedSorts', sort),
     ),
   };
 });
@@ -427,12 +508,24 @@ const usableNow = Effect.fnUntraced(function* usableNow(
 const readCapabilities = Effect.fn('CommerceSearch.readCapabilitiesView')(function* readCapabilities(
   transaction: ScopedTransactionExecutor,
   records: ConfigurationRecords,
-  request: ConfigurationViewRequest,
+  request: CapabilitiesViewRequest,
 ) {
-  const scope = yield* viewScope(transaction, request);
+  const { legalEntityId } = transaction.scope;
+  if (legalEntityId === undefined) {
+    return yield* unavailable('Capability readiness is read for one selling legal entity');
+  }
+  const { marketId: requestedMarket, ...view } = yield* admit(
+    CapabilitiesViewRequestSchema,
+    request,
+    'Invalid capabilities view request',
+  );
+  const scope = viewScope(transaction, view);
   const { read, revision } = yield* CommerceSearchCapabilities;
   const states = yield* read;
-  const { effective, policy } = yield* resolveActive(records, scope);
+  const { effective, policy, sliceActive } = yield* resolveActive(transaction, records, scope, {
+    legalEntityId,
+    marketId: requestedMarket,
+  });
   return yield* Schema.decodeUnknownEffect(
     CapabilitiesViewSchema,
     strict,
@@ -443,7 +536,7 @@ const readCapabilities = Effect.fn('CommerceSearch.readCapabilitiesView')(functi
     installed: states,
     scope,
     supported: supportedValues,
-    usableNow: yield* usableNow(policy, states),
+    usableNow: yield* usableNow(policy, states, sliceActive),
   }).pipe(Effect.mapError(unavailable));
 });
 
@@ -455,27 +548,33 @@ const decodeStatus = Schema.decodeUnknownEffect(ActivationStatusSchema, strict);
  */
 const readStatus = Effect.fn('CommerceSearch.readActivationStatus')(function* readStatus(
   transaction: ScopedTransactionExecutor,
-  records: ConfigurationRecords,
   request: ActivationStatusRequest,
 ) {
   const { actionInvocationId } = yield* admit(ActivationStatusRequestSchema, request, 'Invalid action invocation id');
   const { tenantId } = transaction.scope;
-  const decode = (status: typeof Schema.Unknown.Type) => decodeStatus(status).pipe(Effect.mapError(unavailable));
-  const activation = yield* missingAsUnavailable(records.loadActivationByInvocation(actionInvocationId));
-  if (activation !== undefined) {
-    const { activeGeneration } = yield* missingAsUnavailable(records.loadHead());
-    const { activationId, generation, revisionId, target } = activation;
-    return yield* decode(
-      generation === activeGeneration
-        ? { activationId, generation, revisionId, state: 'EFFECTIVE', target }
-        : { state: ACCEPTED, target },
-    );
-  }
-  const [validation] = yield* transaction
+  const activation = transaction
     .select({
-      outcome: configurationValidations.outcome,
-      revisionId: configurationValidations.revisionId,
-      target: sql<Schema.Json>`${configurationValidations.basis} -> 'target'`,
+      entry: jsonObject({
+        activationId: configurationActivations.activationId,
+        generation: configurationActivations.generation,
+        revisionId: configurationActivations.revisionId,
+        target: configurationActivations.target,
+      }).as('entry'),
+    })
+    .from(configurationActivations)
+    .where(
+      and(
+        eq(configurationActivations.tenantId, tenantId),
+        eq(configurationActivations.actionInvocationId, actionInvocationId),
+      ),
+    );
+  const validation = transaction
+    .select({
+      entry: jsonObject({
+        outcome: configurationValidations.outcome,
+        revisionId: configurationValidations.revisionId,
+        target: sql`${configurationValidations.basis} -> 'target'`,
+      }).as('entry'),
     })
     .from(configurationValidations)
     .where(
@@ -483,38 +582,60 @@ const readStatus = Effect.fn('CommerceSearch.readActivationStatus')(function* re
         eq(configurationValidations.tenantId, tenantId),
         eq(configurationValidations.actionInvocationId, actionInvocationId),
       ),
-    )
-    .pipe(Effect.mapError(unavailable));
-  if (validation !== undefined) {
-    const { outcome, revisionId, target } = validation;
-    return yield* decode(
-      outcome === 'READY'
-        ? { revisionId, state: 'PREPARED', target }
-        : { code: 'NOT_READY', state: 'REJECTED', target },
     );
-  }
-  const [revision] = yield* transaction
-    .select({ editedTarget: configurationRevisions.editedTarget })
+  const revision = transaction
+    .select({ entry: jsonObject({ target: configurationRevisions.editedTarget }).as('entry') })
     .from(configurationRevisions)
     .where(
       and(
         eq(configurationRevisions.tenantId, tenantId),
         eq(configurationRevisions.actionInvocationId, actionInvocationId),
       ),
-    )
+    );
+  const [cut] = yield* transaction
+    .select({
+      activation: sql<{
+        activationId: string;
+        generation: number;
+        revisionId: string;
+        target: unknown;
+      } | null>`(${activation})`,
+      activeGeneration: configurationHeads.activeGeneration,
+      revision: sql<{ target: unknown } | null>`(${revision})`,
+      validation: sql<{ outcome: string; revisionId: string; target: unknown } | null>`(${validation})`,
+    })
+    .from(readAnchor)
+    .leftJoin(configurationHeads, eq(configurationHeads.tenantId, tenantId))
     .pipe(Effect.mapError(unavailable));
-  return yield* decode(
-    revision === undefined ? { state: 'UNKNOWN' } : { state: ACCEPTED, target: revision.editedTarget },
-  );
+  const decode = (status: typeof Schema.Unknown.Type) => decodeStatus(status).pipe(Effect.mapError(unavailable));
+  if (cut === undefined) {
+    return yield* unavailable('Missing activation status cut');
+  }
+  if (cut.activation !== null) {
+    return yield* decode(
+      cut.activation.generation === cut.activeGeneration
+        ? { ...cut.activation, state: 'EFFECTIVE' }
+        : { state: ACCEPTED, target: cut.activation.target },
+    );
+  }
+  if (cut.validation !== null) {
+    const { outcome, revisionId, target } = cut.validation;
+    return yield* decode(
+      outcome === 'READY'
+        ? { revisionId, state: 'PREPARED', target }
+        : { code: 'NOT_READY', state: 'REJECTED', target },
+    );
+  }
+  return yield* decode(cut.revision === null ? { state: 'UNKNOWN' } : { state: ACCEPTED, target: cut.revision.target });
 });
 
 type ReadFailure = ConfigurationPersistenceUnavailable | ConfigurationReadInvalid;
 
-/** The four configuration reads of one Tenant-wide read transaction. */
+/** Tenant configuration reads and seller-scoped capability readiness. */
 export interface ConfigurationReads {
   readonly readActivationStatus: (request: ActivationStatusRequest) => Effect.Effect<ActivationStatus, ReadFailure>;
   readonly readCapabilitiesView: (
-    request: ConfigurationViewRequest,
+    request: CapabilitiesViewRequest,
   ) => Effect.Effect<CapabilitiesView, ReadFailure, CommerceSearchCapabilities>;
   readonly readConfigurationRevisions: (
     request: ConfigurationRevisionsRequest,
@@ -522,10 +643,7 @@ export interface ConfigurationReads {
   readonly readConfigurationView: (request: ConfigurationViewRequest) => Effect.Effect<ConfigurationView, ReadFailure>;
 }
 
-/**
- * The configuration documents are Tenant-wide: a seller-scoped transaction is not their address and
- * every read fails before any statement.
- */
+/** Only capability readiness combines tenant policy with seller-scoped evidence. */
 export const makeConfigurationReads: ReadServiceFactory<ConfigurationReads> = (transaction, scope) =>
   Effect.sync(() => {
     const records: ConfigurationRecords = makeConfigurationRepository(transaction, {
@@ -537,8 +655,8 @@ export const makeConfigurationReads: ReadServiceFactory<ConfigurationReads> = (t
         ? read
         : Effect.fail(unavailable('Configuration reads run in a Tenant-wide transaction'));
     return {
-      readActivationStatus: (request) => tenantWide(readStatus(transaction, records, request)),
-      readCapabilitiesView: (request) => tenantWide(readCapabilities(transaction, records, request)),
+      readActivationStatus: (request) => tenantWide(readStatus(transaction, request)),
+      readCapabilitiesView: (request) => readCapabilities(transaction, records, request),
       readConfigurationRevisions: (request) => tenantWide(readHistory(transaction, request)),
       readConfigurationView: (request) => tenantWide(readView(transaction, records, request)),
     };

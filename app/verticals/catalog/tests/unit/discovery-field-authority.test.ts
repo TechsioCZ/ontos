@@ -535,46 +535,58 @@ describe('Catalog discovery field authority', () => {
     }),
   );
 
-  it.effect('rejects undetermined and nonlinguistic locales as evidence of actual language', () =>
+  it.effect('rejects special-purpose locale tags as evidence of actual language', () =>
     Effect.gen(function* actualLanguage() {
       const profile = yield* readDiscoveryPublicProfile(empty, pin, at);
       expect(
         isGranted(yield* resolveDiscoveryFieldUse(profile, { fact: title, target: titleTarget, use: 'DISPLAY' })),
       ).toBe(true);
-      yield* Effect.forEach(['und', 'und-CZ', 'zxx', 'zxx-Latn'], (locale) =>
-        Effect.gen(function* rejectNonLanguage() {
-          const invalidLabel = { ...label, locale };
-          const invalidGrant = { ...labelGrant, target: { ...brandTarget, language: locale } };
-          expect(
-            Schema.is(DiscoveryAuthorityInvalid)(
-              yield* setDiscoveryLocalizedLabel(empty, { ...invalidLabel, expectedRevision: 0 }).pipe(Effect.flip),
-            ),
-          ).toBe(true);
-          expect(
-            Schema.is(DiscoveryAuthorityInvalid)(
-              yield* reviseDiscoveryFieldGrant(empty, { ...invalidGrant, expectedRevision: 0 }).pipe(Effect.flip),
-            ),
-          ).toBe(true);
-          expect(
-            Schema.is(DiscoveryAuthorityInvalid)(
-              yield* readDiscoveryPublicProfile({ ...empty, labels: [invalidLabel] }, pin, at).pipe(Effect.flip),
-            ),
-          ).toBe(true);
-          expect(
-            Schema.is(DiscoveryAuthorityInvalid)(
-              yield* readDiscoveryPublicProfile({ ...empty, grants: [invalidGrant] }, pin, at).pipe(Effect.flip),
-            ),
-          ).toBe(true);
-          expect(
-            Schema.is(DiscoveryAuthorityInvalid)(
-              yield* resolveDiscoveryFieldUse(profile, {
-                fact: { ...title, locale },
-                target: titleTarget,
-                use: 'DISPLAY',
-              }).pipe(Effect.flip),
-            ),
-          ).toBe(true);
-        }),
+      yield* Effect.forEach(
+        ['mis', 'mis-CZ', 'MiS-CZ', 'mul', 'mul-CZ', 'MUL-CZ', 'und', 'und-CZ', 'zxx', 'zxx-Latn'],
+        (locale) =>
+          Effect.gen(function* rejectNonLanguage() {
+            const target = { ...titleTarget, language: locale };
+            expect(
+              Schema.is(DiscoveryAuthorityInvalid)(
+                yield* resolveDiscoveryFieldUse(profile, {
+                  fact: { ...title, locale, target },
+                  target,
+                  use: 'DISPLAY',
+                }).pipe(Effect.flip),
+              ),
+            ).toBe(true);
+            const invalidLabel = { ...label, locale };
+            const invalidGrant = { ...labelGrant, target: { ...brandTarget, language: locale } };
+            expect(
+              Schema.is(DiscoveryAuthorityInvalid)(
+                yield* setDiscoveryLocalizedLabel(empty, { ...invalidLabel, expectedRevision: 0 }).pipe(Effect.flip),
+              ),
+            ).toBe(true);
+            expect(
+              Schema.is(DiscoveryAuthorityInvalid)(
+                yield* reviseDiscoveryFieldGrant(empty, { ...invalidGrant, expectedRevision: 0 }).pipe(Effect.flip),
+              ),
+            ).toBe(true);
+            expect(
+              Schema.is(DiscoveryAuthorityInvalid)(
+                yield* readDiscoveryPublicProfile({ ...empty, labels: [invalidLabel] }, pin, at).pipe(Effect.flip),
+              ),
+            ).toBe(true);
+            expect(
+              Schema.is(DiscoveryAuthorityInvalid)(
+                yield* readDiscoveryPublicProfile({ ...empty, grants: [invalidGrant] }, pin, at).pipe(Effect.flip),
+              ),
+            ).toBe(true);
+            expect(
+              Schema.is(DiscoveryAuthorityInvalid)(
+                yield* resolveDiscoveryFieldUse(profile, {
+                  fact: { ...title, locale },
+                  target: titleTarget,
+                  use: 'DISPLAY',
+                }).pipe(Effect.flip),
+              ),
+            ).toBe(true);
+          }),
       );
     }),
   );

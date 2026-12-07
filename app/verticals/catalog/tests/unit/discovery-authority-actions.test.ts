@@ -647,17 +647,104 @@ describe('govern discovery authority', () => {
     expect(accepts([{ ...label, expectedRevision: 1 }])).toBe(false);
   });
 
+  const invalidInstants = [
+    'Sat, 31 Jan 2026 00:00:00 GMT Feb',
+    '31 Jan 2026 00:00:00 GMT Feb',
+    '2026-01-31T00:00:00Z Feb',
+    '2026-01-31T00:00:00Z\n',
+    '2026-02-29T23:00:00-02:00',
+    'Sun, 29 Feb 2026 00:00:00 GMT',
+    '29 Feb 2026 02:00:00 +0200',
+    'Tue, 29 Feb 2028 00:00:00 GMT',
+    'Tue,29 Feb 2028 00:00:00 GMT',
+    '29 Feb 2028 02:00:00 +0200',
+    '2026-01-31T24:00:00Z',
+    '2026-01-31T00:60:00Z',
+    '2026-01-31T00:00:60Z',
+    '2026-01-31T00:00:00+24:00',
+    '2026-01-31T00:00:00-02:60',
+    '2026-01-31T00:00:00.0011Z',
+  ];
+  const validWindow = { effectiveFrom, effectiveTo: '2029-01-01T00:00:00Z' };
+  for (const endpoint of ['effectiveFrom', 'effectiveTo'] as const) {
+    it.effect.each(invalidInstants)(
+      `rejects the entire batch for an invalid wire instant in ${endpoint}: %s`,
+      (invalidInstant) =>
+        Effect.gen(function* reject() {
+          const script = fixture();
+          const invalidGrant = {
+            ...grant,
+            decision: { ...grant.decision, ...validWindow, [endpoint]: invalidInstant },
+          };
+          const rejected = yield* Schema.decodeUnknownEffect(GovernDiscoveryAuthorityPayloadSchema)(
+            { changes: [label, invalidGrant], reason },
+            strict,
+          ).pipe(
+            Effect.flatMap((payload) => scoped((port) => port.apply(payload))),
+            Effect.provide(script.layer),
+            Effect.flip,
+          );
+          expect(Schema.isSchemaError(rejected)).toBe(true);
+          expect(script.statements).toEqual([]);
+        }),
+    );
+  }
+
+  it.effect('persists the offset leap-day window identically to ISO UTC', () =>
+    Effect.gen(function* accept() {
+      const utc = fixture();
+      const offset = fixture();
+      const utcGrant = {
+        ...grant,
+        decision: { ...grant.decision, effectiveFrom: '2028-02-29T00:00:00Z', effectiveTo: '2028-02-29T01:00:00Z' },
+      };
+      const offsetGrant = {
+        ...grant,
+        decision: {
+          ...grant.decision,
+          effectiveFrom: '2028-02-29T02:00:00+02:00',
+          effectiveTo: '2028-02-29T03:00:00+02:00',
+        },
+      };
+      const utcResult = yield* apply([utcGrant], utc);
+      expect(yield* apply([offsetGrant], offset)).toEqual(utcResult);
+      expect(writes(offset.statements)).toEqual(writes(utc.statements));
+      expect(offset.statements.at(-1)?.op).toBe(commit);
+    }),
+  );
+
+  it('encodes millisecond-exact instants in canonical UTC form', () => {
+    const decision = { ...grant.decision, effectiveFrom: '2028-02-29T02:00:00.123000+02:00' };
+    const payload = Schema.decodeUnknownSync(GovernDiscoveryAuthorityPayloadSchema)({
+      changes: [{ ...grant, decision }],
+      reason,
+    });
+    const encoded = Schema.encodeSync(GovernDiscoveryAuthorityPayloadSchema)(payload);
+    expect(encoded.changes[0].decision).toMatchObject({ effectiveFrom: '2028-02-29T00:00:00.123Z' });
+  });
+
+  it.effect('rejects an exclusive end equal to the start after offset conversion', () =>
+    Effect.gen(function* reject() {
+      const script = fixture();
+      const emptyWindow = { ...grant, decision: { ...grant.decision, effectiveTo: '2026-01-01T01:00:00+01:00' } };
+      expect(isInvalid(yield* Effect.flip(apply([label, emptyWindow], script)))).toBe(true);
+      assertAbortedPreflight(script.statements);
+    }),
+  );
+
   it('rejects out-of-range UTC instants in either field', () => {
     const until = '2027-01-01T00:00:00Z';
     expect(accepts([{ ...grant, decision: { ...grant.decision, effectiveTo: until } }])).toBe(true);
     expect(
-      accepts([{ ...grant, decision: { ...grant.decision, effectiveFrom: beforeWriterRange, effectiveTo: until } }]),
+      accepts([
+        { ...grant, decision: { ...grant.decision, effectiveFrom: '0001-01-01T00:00:00+00:01', effectiveTo: until } },
+      ]),
     ).toBe(false);
     expect(
       accepts([
         {
           ...grant,
-          decision: { ...grant.decision, effectiveTo: '+020000-01-01T00:00:00.000Z' },
+          decision: { ...grant.decision, effectiveTo: '9999-12-31T23:59:59-00:01' },
         },
       ]),
     ).toBe(false);

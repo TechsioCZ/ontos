@@ -1,8 +1,11 @@
 import type { CatalogSearchBasis } from '@app/catalog-selection-contracts/catalog-search-basis';
 import { defineScopedRoutine } from '@app/core-runtime';
 import type { ScopedRoutineInvoker, ScopedRoutineParameter } from '@app/core-runtime';
-import { Effect, Schema } from 'effect';
+import { Data, DateTime, Effect, Schema } from 'effect';
 
+import { RequestSearchProjectionWorkResultSchema } from '../../../shared/actions/request-search-projection-work.ts';
+import { SliceMetricLayoutSchema } from '../../configuration/lifecycle/lane-routines.ts';
+import type { SliceMetricLayout } from '../../configuration/lifecycle/lane-routines.ts';
 import { runRoutines } from './routines.sql.ts';
 
 const define = <
@@ -22,6 +25,19 @@ const define = <
   });
 
 const applied = Schema.Struct({ applied: Schema.Literal(true) });
+const postgresBigintUpperBound = Schema.makeFilter(
+  (value: string) => value.length < 19 || value <= '9223372036854775807',
+);
+const recoveryReceipt = Schema.Struct({
+  recovery_epoch: Schema.String.check(Schema.isPattern(/^[1-9]\d{0,18}$/u), postgresBigintUpperBound),
+});
+const isRequestId = Schema.is(RequestSearchProjectionWorkResultSchema.fields.requestId);
+const isRecoveryReceipt = Schema.is(recoveryReceipt);
+
+class RecoveryFenceRejected extends Data.TaggedError('RecoveryFenceRejected')<{
+  readonly reason: 'invalid_receipt' | 'invalid_request_id' | 'unbound_runner';
+}> {}
+
 const definitions = {
   claimRunnerLease: define(runRoutines.claimRunnerLease, applied),
   claimSliceRun: define(
@@ -32,6 +48,7 @@ const definitions = {
   nextSliceVersion: define(runRoutines.nextSliceVersion, Schema.Struct({ version: Schema.String })),
   promoteLane: define(runRoutines.promoteLane, applied),
   recordRunPage: define(runRoutines.recordRunPage, applied),
+  recoverSeller: define(runRoutines.recoverSeller, recoveryReceipt),
   requestLane: define(runRoutines.requestLane, applied),
   retireSlice: define(runRoutines.retireSlice, applied),
   sealLane: define(runRoutines.sealLane, applied),
@@ -68,10 +85,7 @@ export const recordRunPage = (
   ]);
 
 const isSealRevision = Schema.is(
-  Schema.String.check(
-    Schema.isPattern(/^(?:0|[1-9]\d{0,18})$/u),
-    Schema.makeFilter((value) => value.length < 19 || value <= '9223372036854775807'),
-  ),
+  Schema.String.check(Schema.isPattern(/^(?:0|[1-9]\d{0,18})$/u), postgresBigintUpperBound),
 );
 
 export const sealLane = (
@@ -81,17 +95,22 @@ export const sealLane = (
     attributeRoleBindings: Readonly<Record<string, string>>;
     catalogBasis: CatalogSearchBasis;
     classificationBasis: string;
+    coreActiveRevision: string;
+    coreInvalidationRevision: string;
     coverageDigest: string;
     coverageSetId: string;
     expectedSealRevision: string;
     laneId: string;
     policyEpoch: string;
+    releaseDeadline: DateTime.Utc | null;
     runnerId: string;
     sliceBasisKey: string;
     validFrom: string;
     validUntil: string;
   },
 ) =>
+  isSealRevision(input.coreActiveRevision) &&
+  isSealRevision(input.coreInvalidationRevision) &&
   isSealRevision(input.expectedSealRevision)
     ? invoker.invoke(definitions.sealLane, [
         input.laneId,
@@ -107,15 +126,53 @@ export const sealLane = (
         input.runnerId,
         input.expectedSealRevision,
         input.attributeRoleBindings,
+        input.coreActiveRevision,
+        input.coreInvalidationRevision,
+        input.releaseDeadline === null ? null : DateTime.formatIso(input.releaseDeadline),
       ])
     : Effect.succeed([]);
 
 export const promoteLane = (
   invoker: ScopedRoutineInvoker,
-  input: { attributeRoleBindings: Readonly<Record<string, string>>; laneId: string },
-) => invoker.invoke(definitions.promoteLane, [input.laneId, input.attributeRoleBindings]);
+  input: {
+    attributeRoleBindings: Readonly<Record<string, string>>;
+    expectedConfigurationGeneration: number;
+    expectedProfileFingerprint: string;
+    laneId: string;
+  },
+) =>
+  invoker.invoke(definitions.promoteLane, [
+    input.laneId,
+    input.attributeRoleBindings,
+    input.expectedConfigurationGeneration,
+    input.expectedProfileFingerprint,
+  ]);
 
-export const makeRunState = (invoker: ScopedRoutineInvoker) => ({
+const decodeSliceMetricLayout = Schema.decodeUnknownEffect(SliceMetricLayoutSchema, { onExcessProperty: 'error' });
+
+const recoverSeller = Effect.fn('RunState.recoverSeller')(function* recoverSeller(
+  invoker: ScopedRoutineInvoker,
+  runnerId: string | undefined,
+  requestId: string,
+) {
+  if (runnerId === undefined || runnerId.length === 0) {
+    return yield* new RecoveryFenceRejected({ reason: 'unbound_runner' });
+  }
+  if (!isRequestId(requestId)) {
+    return yield* new RecoveryFenceRejected({ reason: 'invalid_request_id' });
+  }
+  const rows = yield* invoker.invoke(definitions.recoverSeller, [runnerId, requestId]);
+  const [receipt] = rows;
+  if (rows.length !== 1 || !isRecoveryReceipt(receipt)) {
+    return yield* new RecoveryFenceRejected({ reason: 'invalid_receipt' });
+  }
+  return receipt.recovery_epoch;
+});
+
+export const makeRunState = (
+  invoker: ScopedRoutineInvoker,
+  { runnerId }: { readonly runnerId: string } | { readonly runnerId?: undefined } = {},
+) => ({
   claimRunnerLease: (input: Parameters<typeof claimRunnerLease>[1]) => claimRunnerLease(invoker, input),
   claimSliceRun: (input: {
     generationKey: string;
@@ -138,6 +195,7 @@ export const makeRunState = (invoker: ScopedRoutineInvoker) => ({
   nextSliceVersion: (input: Parameters<typeof nextSliceVersion>[1]) => nextSliceVersion(invoker, input),
   promoteLane: (input: Parameters<typeof promoteLane>[1]) => promoteLane(invoker, input),
   recordRunPage: (input: Parameters<typeof recordRunPage>[1]) => recordRunPage(invoker, input),
+  recoverSeller: (input: { requestId: string }) => recoverSeller(invoker, runnerId, input.requestId),
   requestLane: (input: {
     attributeRoleBindings: Readonly<Record<string, string>>;
     laneId: string;
@@ -155,15 +213,21 @@ export const makeRunState = (invoker: ScopedRoutineInvoker) => ({
   upsertSlicePlan: (input: {
     languageTag: string;
     marketId: string;
-    plannedFrom: object;
+    plannedFrom: { readonly metricLayout: SliceMetricLayout; readonly [evidence: string]: Schema.Json };
     sliceId: string;
     storefrontAppId: string;
   }) =>
-    invoker.invoke(definitions.upsertSlicePlan, [
-      input.sliceId,
-      input.storefrontAppId,
-      input.marketId,
-      input.languageTag,
-      input.plannedFrom,
-    ]),
+    decodeSliceMetricLayout(input.plannedFrom.metricLayout).pipe(
+      Effect.flatMap((metricLayout) =>
+        invoker.invoke(definitions.upsertSlicePlan, [
+          input.sliceId,
+          input.storefrontAppId,
+          input.marketId,
+          input.languageTag,
+          { ...input.plannedFrom, metricLayout },
+        ]),
+      ),
+    ),
 });
+
+export type RunState = ReturnType<typeof makeRunState>;

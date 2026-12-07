@@ -1,6 +1,15 @@
-import { Schema } from 'effect';
+import { FetchHttpClient, HttpClient, HttpClientResponse } from 'effect/http';
+import { executeDiscoveryClassificationsWithAuthorization } from '../../src/api/discovery-classifications-client.ts';
+import { executeGuestProductClassificationWithAuthorization } from '../../src/api/guest-product-classification-client.ts';
+import { Effect, Exit, Schema } from 'effect';
+import { HttpApiClient } from 'effect/http-api';
 import { expect, it } from 'effect-rstest';
 
+import {
+  DiscoveryClassificationsApi,
+  discoveryClassificationsOperation,
+} from '../../src/apis/discovery-classifications.ts';
+import { GuestProductClassificationApi } from '../../src/apis/guest-product-classification.ts';
 import {
   CatalogSearchSourceRequestSchema,
   CatalogSearchSourceResponseSchema,
@@ -438,3 +447,196 @@ it('matches only build successes for the requested mode, scope, limit and positi
     expect(matches(request(input), response(result))).toBe(false);
   }
 });
+
+it('matches IMPACTED success only for a compatible forward range', () => {
+  const emptySuccess = classificationResponse(impacted([]));
+  const target = { _tag: 'IMPACTED', basis };
+  for (const previousBasis of [
+    { ...basis, sourceEpoch: '60' },
+    { ...basis, inventoryEpoch: '13' },
+    { ...basis, incarnation: id(1) },
+    { ...basis, tenantId: foreignTenant },
+    { ...basis, locale: 'en-US' },
+  ]) {
+    const input = classificationRequest({ ...target, previousBasis });
+    expect(discoveryClassificationsMatchRequest(input, emptySuccess)).toBe(false);
+    for (const tag of ['REBUILD', 'STALE', 'UNAVAILABLE']) {
+      expect(discoveryClassificationsMatchRequest(input, classificationResponse({ _tag: tag }))).toBe(true);
+    }
+  }
+  const { nextBoundary: _omitted, ...previousBasis } = basis;
+  expect(discoveryClassificationsMatchRequest(classificationRequest({ ...target, previousBasis }), emptySuccess)).toBe(
+    true,
+  );
+});
+
+it('matches IMPACTS only with a nondecreasing inventory epoch and impacts strictly after the requested source epoch', () => {
+  const input = request({ _tag: 'IMPACT_SINCE', afterImpactSeq: '1', basis, limit: 1 });
+  const watermark = {
+    _tag: 'IMPACTS',
+    afterImpactSeq: '1',
+    basis: { ...basis, sourceEpoch: '49' },
+    impacts: [],
+    position: { _tag: 'WATERMARK_REACHED' },
+    throughImpactSeq: '1',
+  };
+  const withImpact = (sourceEpoch: string) => ({
+    ...watermark,
+    impacts: [{ _tag: 'SHARED_FAMILY', impactSeq: '2', sourceEpoch }],
+    throughImpactSeq: '2',
+  });
+  const inventoryRegression = response({ ...watermark, basis: { ...watermark.basis, inventoryEpoch: '11' } });
+  const impactAtLowerBound = response(withImpact('48'));
+  expect(matches(input, inventoryRegression)).toBe(false);
+  expect(matches(input, impactAtLowerBound)).toBe(false);
+  expect(matches(input, response(withImpact('49')))).toBe(true);
+  expect(matches(input, response(watermark))).toBe(true);
+});
+
+it('matches the build fence only to OBSERVE_FENCE and rejects caller-selected evidence', () => {
+  const fence = classificationRequest({ _tag: 'OBSERVE_FENCE' });
+  const observedFence = classificationResponse({
+    _tag: 'FENCE_OBSERVED',
+    classificationBasis: 'assignments:0;hierarchy:2147483647',
+  });
+  expect(discoveryClassificationsMatchRequest(fence, observedFence)).toBe(true);
+  expect(discoveryClassificationsMatchRequest(fence, classificationResponse({ _tag: 'UNAVAILABLE' }))).toBe(true);
+  expect(discoveryClassificationsMatchRequest(fence, classificationResponse({ _tag: 'CURRENT' }))).toBe(false);
+  expect(discoveryClassificationsMatchRequest(classificationRequest(cover([], true)), observedFence)).toBe(false);
+  for (const extra of [{ tenantId }, { productRefs: [] }, { effectiveAt: basis.nextBoundary }, { revision: 0 }]) {
+    expect(() => classificationRequest({ _tag: 'OBSERVE_FENCE', ...extra })).toThrow();
+  }
+  for (const stamp of [
+    'assignments:01;hierarchy:0',
+    'assignments:0;hierarchy:2147483648',
+    'assignments:-1;hierarchy:0',
+    'assignments:0;hierarchy:0\n',
+    'assignments:0;hierarchy:+1',
+  ]) {
+    expect(() => classificationResponse({ _tag: 'FENCE_OBSERVED', classificationBasis: stamp })).toThrow();
+  }
+});
+
+it.effect('rejects unknown keys at the build operation codecs without caller parse options', () =>
+  Effect.gen(function* closedBuildFence() {
+    const encode = Schema.encodeUnknownEffect(discoveryClassificationsOperation.request);
+    const decode = Schema.decodeUnknownEffect(discoveryClassificationsOperation.response);
+    const fenceRequest = { _tag: 'OBSERVE_FENCE' };
+    const observedVerdict = { _tag: 'FENCE_OBSERVED', classificationBasis: 'assignments:0;hierarchy:2147483647' };
+    const unavailable = { _tag: 'UNAVAILABLE' };
+    const wireRequest = yield* encode(fenceRequest);
+    expect({ wireRequest }).toEqual({ wireRequest: fenceRequest });
+    const decodedObserved = yield* decode(observedVerdict);
+    expect({ decodedObserved }).toEqual({ decodedObserved: observedVerdict });
+    const decodedUnavailable = yield* decode(unavailable);
+    expect({ decodedUnavailable }).toEqual({ decodedUnavailable: unavailable });
+    yield* Effect.forEach(
+      [{ tenantId }, { productRefs: [] }, { effectiveAt: basis.nextBoundary }, { revision: 0 }],
+      (extra) =>
+        Effect.gen(function* checkExtra() {
+          expect(Exit.isFailure(yield* Effect.exit(encode({ ...fenceRequest, ...extra })))).toBe(true);
+          expect(Exit.isFailure(yield* Effect.exit(decode({ ...observedVerdict, ...extra })))).toBe(true);
+          expect(Exit.isFailure(yield* Effect.exit(decode({ ...unavailable, ...extra })))).toBe(true);
+        }),
+      { discard: true },
+    );
+  }),
+);
+
+const classificationBasis = 'assignments:0;hierarchy:0';
+const revision = 42;
+
+it.effect('rejects excess fence fields through the public Guest HTTP client', () =>
+  Effect.gen(function* checkGuestFenceClient() {
+    const payload = {
+      channel: 'B2C',
+      request: { operation: 'OBSERVE_FENCE' },
+      storefrontAppId: 'storefront',
+    } as const;
+    const fenceAnswer = { classificationBasis, operation: 'OBSERVE_FENCE', status: 'OBSERVED' };
+    let includeRevision = false;
+    let requests = 0;
+    const httpClient = HttpClient.make((outgoing) => {
+      requests += 1;
+      return Effect.succeed(
+        HttpClientResponse.fromWeb(
+          outgoing,
+          Response.json(includeRevision ? { ...fenceAnswer, revision } : fenceAnswer),
+        ),
+      );
+    });
+    const { guestProductClassification } = yield* HttpApiClient.makeWith(GuestProductClassificationApi, {
+      baseUrl: 'https://catalog.example',
+      httpClient,
+    });
+    const invalidPayload = { ...payload, request: { ...payload.request, revision } };
+    expect(Exit.isFailure(yield* Effect.exit(guestProductClassification.execute({ payload: invalidPayload })))).toBe(
+      true,
+    );
+    expect(requests).toBe(0);
+    expect(yield* guestProductClassification.execute({ payload })).toEqual(fenceAnswer);
+    includeRevision = true;
+    expect(Exit.isFailure(yield* Effect.exit(guestProductClassification.execute({ payload })))).toBe(true);
+    expect(requests).toBe(2);
+  }),
+);
+
+it.effect('rejects excess fence fields through the public build HTTP client', () =>
+  Effect.gen(function* checkBuildFenceClient() {
+    const payload = { _tag: 'OBSERVE_FENCE' } as const;
+    const fenceAnswer = { _tag: 'FENCE_OBSERVED', classificationBasis };
+    let includeRevision = false;
+    let requests = 0;
+    const httpClient = HttpClient.make((outgoing) => {
+      requests += 1;
+      return Effect.succeed(
+        HttpClientResponse.fromWeb(
+          outgoing,
+          Response.json(includeRevision ? { ...fenceAnswer, revision } : fenceAnswer),
+        ),
+      );
+    });
+    const { discoveryClassifications } = yield* HttpApiClient.makeWith(DiscoveryClassificationsApi, {
+      baseUrl: 'https://catalog.example',
+      httpClient,
+    });
+    const invalidPayload = { ...payload, revision };
+    expect(Exit.isFailure(yield* Effect.exit(discoveryClassifications.execute({ payload: invalidPayload })))).toBe(
+      true,
+    );
+    expect(requests).toBe(0);
+    const accepted = yield* discoveryClassifications.execute({ payload });
+    expect(discoveryClassificationsMatchRequest(payload, accepted)).toBe(true);
+    includeRevision = true;
+    expect(Exit.isFailure(yield* Effect.exit(discoveryClassifications.execute({ payload })))).toBe(true);
+    expect(requests).toBe(2);
+  }),
+);
+
+const assertRaw = <A, E>(call: Effect.Effect<A, E>, valid: Readonly<Record<string, string>>) =>
+  Effect.gen(function* checkRaw() {
+    expect(
+      yield* Effect.provideService(call, FetchHttpClient.Fetch, () => Promise.resolve(Response.json(valid))),
+    ).toEqual(valid);
+    const malformed = () => Promise.resolve(Response.json({ ...valid, revision }));
+    expect(Exit.isFailure(yield* Effect.exit(Effect.provideService(call, FetchHttpClient.Fetch, malformed)))).toBe(
+      true,
+    );
+  });
+
+it.effect('decodes raw verdicts through the authorized generated clients', () =>
+  Effect.gen(function* authorizedVerdicts() {
+    const baseUrl = 'https://catalog.example/catalog-api';
+    const credentials = ['Bearer fixture', 'classification-client-test', { baseUrl }] as const;
+    const build = { _tag: 'OBSERVE_FENCE' } as const;
+    const guest = { channel: 'B2C', request: { operation: 'OBSERVE_FENCE' }, storefrontAppId: 'storefront' } as const;
+    const buildVerdict = { _tag: 'UNAVAILABLE' };
+    const guestVerdict = { operation: 'OBSERVE_FENCE', status: 'UNAVAILABLE' };
+    yield* assertRaw(executeGuestProductClassificationWithAuthorization(guest, ...credentials), guestVerdict);
+    yield* assertRaw(executeDiscoveryClassificationsWithAuthorization(build, ...credentials), buildVerdict);
+    const coverRequest = classificationRequest(cover([], true));
+    yield* assertRaw(executeDiscoveryClassificationsWithAuthorization(coverRequest, ...credentials), {
+      _tag: 'COVERED',
+    });
+  }),
+);

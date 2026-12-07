@@ -137,7 +137,6 @@ const pin: CatalogSearchBasis = {
   incarnation: 'c0ffee00-0000-4000-8000-000000000007',
   inventoryEpoch: '9',
   locale: 'cs',
-  nextBoundary: '2026-12-03T00:00:00.000000Z',
   schemaVersion: '1',
   sourceEpoch: '41',
   tenantId,
@@ -302,8 +301,8 @@ const override = {
   special: overrideValue.state,
   variantId: firstVariant,
 };
-const withGrants = (grants: Parameters<typeof readDiscoveryPublicProfile>[0]['grants'], at = asOf) =>
-  readDiscoveryPublicProfile({ grants, labels: [], tenantId }, pin, at);
+const withGrants = (grants: Parameters<typeof readDiscoveryPublicProfile>[0]['grants'], at = asOf, basis = pin) =>
+  readDiscoveryPublicProfile({ grants, labels: [], tenantId }, basis, at);
 const expectIncomplete = (input: CatalogSearchValueRows, authority: Effect.Success<typeof profile>) =>
   assembleCatalogSearchValues(page, input, authority).pipe(
     Effect.flip,
@@ -413,7 +412,10 @@ it.effect('rejects a foreign or stale profile pin, but withholds an expired gran
   Effect.gen(function* pins() {
     const expiry = DateTime.makeUnsafe('2026-12-03T00:00:00.000Z');
     const expiring = { ...grant, effectiveTo: expiry };
-    const early = yield* withGrants([expiring]);
+    const early = yield* withGrants([expiring], DateTime.makeUnsafe('2026-12-02T23:59:59.999Z'), {
+      ...pin,
+      nextBoundary: '2026-12-03T00:00:00.000000Z',
+    });
     const foreign = yield* readDiscoveryPublicProfile(
       { grants: [], labels: [], tenantId: typeId },
       { ...pin, tenantId: typeId },
@@ -689,7 +691,10 @@ it.effect('counts only needed unit bindings and distinguishes a broken revision 
 
 it.effect('keeps a bound measurement until the exclusive unit end', () =>
   Effect.gen(function* unitEnd() {
-    const authority = yield* profile;
+    const authority = yield* withGrants([grant], asOf, {
+      ...pin,
+      nextBoundary: '2026-12-02T00:00:00.000500Z',
+    });
     const boundary = '2026-12-02T00:00:00.001Z';
     // SQL projects a stored .000500Z end to .001Z but evaluates eligibility against the original timestamp.
     const input = { ...rows, sets: measurementRows(1), units: [{ ...unit, effectiveTo: boundary }] };

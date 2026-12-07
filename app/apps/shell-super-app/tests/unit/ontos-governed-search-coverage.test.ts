@@ -195,6 +195,7 @@ const relationshipFixture = Effect.fn('GovernedCoverage.relationshipFixture')(fu
         `search.owner-${relation}`,
       ),
       direction: 'forward',
+      kind: 'routed',
       purposes: [purpose],
       relation,
       sourceType: resourceType,

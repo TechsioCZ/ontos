@@ -1,3 +1,5 @@
+import { ChildProcess } from 'effect/process';
+import { CatalogResponseSchema } from '../support/price-group-current-receiver.fixture.ts';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices, NodeSocket } from '@effect/platform-node';
 import { Effect, Fiber, FileSystem, Layer, Option, Schema, Stream } from 'effect';
 import { Digest } from 'effect/crypto';
@@ -13,12 +15,78 @@ import {
   priceGroupTemporalProtocol,
   PriceGroupTemporalResponseSchema,
   TemporalFixtureUnavailable,
+  catalogInputFrameLimitStage,
+  failure as transportFailure,
+  receivePriceGroupTemporalReply,
+  receiverExitedStage,
 } from '../support/price-group-temporal-protocol.ts';
+
+const catalogVersion = 'ontos.price-group-current.fixture.v1';
+const limitFrame = { stage: catalogInputFrameLimitStage, type: 'FAILED', version: priceGroupTemporalProtocol } as const;
+const businessCode = 'price_group_not_found';
+
+const verify = <A, I>(schema: Schema.Codec<A, I>, version: string, wrongVersion: string) =>
+  Effect.gen(function* verifyHop() {
+    const decode = Schema.decodeUnknownEffect(schema, { onExcessProperty: 'error' });
+    const frame = { ...limitFrame, version };
+    expect(yield* decode(frame)).toEqual(frame);
+    const invalid = yield* Effect.forEach(
+      [
+        { ...frame, code: businessCode },
+        { ...frame, extra: true },
+        { ...frame, version: wrongVersion },
+      ],
+      (input) => decode(input).pipe(Effect.flip),
+    );
+    expect(invalid.every(Schema.isSchemaError)).toBe(true);
+    const business = { ...frame, code: businessCode, stage: 'MUTATION_NOT_FOUND' };
+    expect(yield* decode(business)).toEqual(business);
+  });
+
+it.effect('decodes only the exact frame-limit variant at both receive hops', () =>
+  Effect.gen(function* decodeTerminalResponses() {
+    yield* verify(CatalogResponseSchema, catalogVersion, priceGroupTemporalProtocol);
+    yield* verify(PriceGroupTemporalResponseSchema, priceGroupTemporalProtocol, catalogVersion);
+  }),
+);
 
 const responseSchema = Schema.Struct({ type: Schema.Literal('STOPPED') });
 it.layer(
   NodeChildProcessSpawner.layer.pipe(Layer.provideMerge(NodeServices.layer), Layer.provideMerge(NodeCrypto.layer)),
 )('Price Group private Unix transport #1248', (suite) => {
+  suite.effect('consumes the terminal response before classifying an already exited peer', () =>
+    Effect.gen(function* classifyExitedPeer() {
+      const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(PriceGroupTemporalResponseSchema))(limitFrame);
+      yield* Effect.forEach(
+        [
+          { line: `${encoded}\n`, stage: catalogInputFrameLimitStage },
+          { line: '', stage: receiverExitedStage },
+          { line: '{}\n', stage: 'private-response-decode' },
+        ],
+        ({ line, stage }) =>
+          Effect.scoped(
+            Effect.gen(function* runPeer() {
+              const channel = yield* openPriceGroupTemporalChannel(PriceGroupTemporalResponseSchema);
+              const child = yield* ChildProcess.make(process.execPath, [
+                '-e',
+                "const socket = require('node:net').createConnection(process.argv[1]); socket.on('connect', () => socket.end(process.argv[2]));",
+                channel.socketPath,
+                line,
+              ]);
+              yield* channel.awaitPeer;
+              expect(Number(yield* child.exitCode)).toBe(0);
+              expect(yield* child.isRunning).toBe(false);
+              expect(
+                yield* receivePriceGroupTemporalReply(channel.next, child.isRunning, transportFailure).pipe(
+                  Effect.flip,
+                ),
+              ).toMatchObject({ stage });
+            }),
+          ),
+        { discard: true },
+      );
+    }),
+  );
   suite.effect('retains the real reader through STOP/STOPPED and removes its private directory', () =>
     Effect.gen(function* roundtrip() {
       const fs = yield* FileSystem.FileSystem;

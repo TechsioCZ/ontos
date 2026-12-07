@@ -10,6 +10,7 @@ import type {
   CatalogSearchLocale,
   CatalogSearchTenantId,
 } from '@app/catalog-selection-contracts/catalog-search-basis';
+import type { SQL } from 'drizzle-orm';
 import { eq, sql } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
@@ -75,6 +76,37 @@ export const captureCatalogSearchReadInstant = Effect.fn('Catalog.captureCatalog
 const instantSql = (at: CatalogSearchBasisInstant) =>
   at === 'CLOCK' ? sql`clock_timestamp()` : sql`${DateTime.formatIso(at)}::timestamptz`;
 
+/** Basis projections for the owner function aliased as `basis` and the tenant-keyed inventory join. */
+export const catalogSearchBasisColumns = (tenantId: string, at: SQL) => ({
+  incarnation: sql<string>`basis.incarnation::text`,
+  inventoryEpoch: sql<string>`coalesce(${productInventoryEpochs.epoch}, 0)::text`,
+  nextBoundary: sql<
+    string | null
+  >`to_char("catalog"."search_source_next_boundary"(${tenantId}::uuid, ${at}) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+  sourceEpoch: sql<string>`basis.epoch::text`,
+});
+
+export const decodeCatalogSearchBasisRow = (
+  {
+    incarnation,
+    inventoryEpoch,
+    nextBoundary,
+    sourceEpoch,
+  }: {
+    readonly incarnation: string;
+    readonly inventoryEpoch: string;
+    readonly nextBoundary: string | null;
+    readonly sourceEpoch: string;
+  },
+  { locale, tenantId }: Pick<CatalogSearchBasis, 'locale' | 'tenantId'>,
+): Effect.Effect<CatalogSearchBasis, CatalogSearchBasisUnavailable> => {
+  const unbounded = { incarnation, inventoryEpoch, locale, schemaVersion: '1', sourceEpoch, tenantId };
+  return Schema.decodeUnknownEffect(CatalogSearchBasisSchema)(
+    nextBoundary === null ? unbounded : { ...unbounded, nextBoundary },
+    strict,
+  ).pipe(Effect.mapError(invalidSnapshot));
+};
+
 interface BasisRead {
   readonly at: CatalogSearchBasisInstant;
   readonly locale: CatalogSearchLocale;
@@ -97,14 +129,7 @@ export const readCatalogSearchBasis = Effect.fn('Catalog.readCatalogSearchBasis'
     return yield* new CatalogSearchBasisUnavailable({ reason: 'SCOPE_MISMATCH' });
   }
   const rows = yield* executor
-    .select({
-      incarnation: sql<string>`basis.incarnation::text`,
-      inventoryEpoch: sql<string>`coalesce(${productInventoryEpochs.epoch}, 0)::text`,
-      nextBoundary: sql<
-        string | null
-      >`to_char("catalog"."search_source_next_boundary"(${tenantId}::uuid, ${instantSql(at)}) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
-      sourceEpoch: sql<string>`basis.epoch::text`,
-    })
+    .select(catalogSearchBasisColumns(tenantId, instantSql(at)))
     .from(sql`"catalog"."search_source_basis"() as basis`)
     .leftJoin(productInventoryEpochs, eq(productInventoryEpochs.tenantId, tenantId))
     .pipe(Effect.mapError(storage));
@@ -112,12 +137,7 @@ export const readCatalogSearchBasis = Effect.fn('Catalog.readCatalogSearchBasis'
   if (row === undefined || rows.length !== 1) {
     return yield* invalidSnapshot();
   }
-  const { nextBoundary, ...stamps } = row;
-  const unbounded = { ...stamps, locale, schemaVersion: '1', tenantId };
-  return yield* Schema.decodeUnknownEffect(CatalogSearchBasisSchema)(
-    nextBoundary === null ? unbounded : { ...unbounded, nextBoundary },
-    strict,
-  ).pipe(Effect.mapError(invalidSnapshot));
+  return yield* decodeCatalogSearchBasisRow(row, { locale, tenantId });
 });
 
 const current: CatalogSearchCurrentnessResponse = { _tag: 'CURRENT' };

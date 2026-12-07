@@ -11,12 +11,15 @@ import {
   CatalogSearchBasisSchema,
   catalogSearchBasisStamp,
 } from '@app/catalog-selection-contracts/catalog-search-basis';
+import { executeDiscoveryClassificationsWithAuthorization } from '@app/catalog-selection-contracts/discovery-classifications/client';
 import {
   DiscoveryClassificationObservationSchema,
   DiscoveryCoverRequestSchema,
 } from '@app/catalog-selection-contracts/discovery-classifications-contract';
 import type { DiscoveryClassificationsResponse } from '@app/catalog-selection-contracts/discovery-classifications-contract';
 import { GuestDiscoverySliceBasisResponseSchema } from '@app/commerce-customer-context-contracts/guest-discovery-slice-basis';
+import { executeGuestDiscoverySliceBasisWithAuthorization } from '@app/commerce-customer-context-contracts/guest-discovery-slice-basis/client';
+import { OntosRegisteredWorkloadCallSchema } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import {
   RegisteredGatewayWorkloadSchema,
@@ -24,11 +27,16 @@ import {
 } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { DateTime, Effect, Exit, Layer, Schema } from 'effect';
+import { DateTime, Effect, Exit, Layer, Match, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { TestClock } from 'effect/testing';
+import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
+import {
+  REVIEWED_REGISTERED_WORKLOAD_CALLS,
+  canonicalRegisteredWorkloadCall,
+} from '../../../../scripts/registered-workload-callers.mts';
 import {
   GuestBuildCoverAnswerSchema,
   GuestBuildOwnerUnavailable,
@@ -38,6 +46,7 @@ import {
 } from '../../src/adapters/guest-build-owner-calls.ts';
 import type {
   GuestBuildCoverAnswer,
+  GuestBuildFenceAnswer,
   GuestBuildImpactAnswer,
   GuestBuildObserveAnswer,
   GuestBuildOwnerCalls,
@@ -69,6 +78,8 @@ const at = '2026-09-22T10:00:00.000Z';
 const compositionRevision = 'c'.repeat(64);
 const buildJob = 'commerce.search.run-search-projection-work';
 const classificationRevision = 'assignments:3;hierarchy:2';
+const changedClassificationRevision = 'assignments:4;hierarchy:2';
+const fenceObserved = { _tag: 'FENCE_OBSERVED', classificationBasis: classificationRevision } as const;
 const sliceKey = `v1:${'a'.repeat(64)}`;
 const movedSliceKey = `v1:${'b'.repeat(64)}`;
 const scope: OperationalScope = {
@@ -102,10 +113,10 @@ const product = (resourceId: string) =>
   });
 const slice = { channel: 'B2C', languageTag: locale, marketId: 'market-cz', storefrontAppId: 'shop-cz' } as const;
 
-const sliceBasis = (basisKey: string) =>
+const sliceBasis = (basisKey: string, validUntil?: string) =>
   Schema.decodeUnknownSync(GuestDiscoverySliceBasisResponseSchema.members[0].fields.basis)({
     basisKey,
-    interval: {},
+    interval: validUntil === undefined ? {} : { validUntil },
     revisions: {
       marketAssociationId: 'association-1',
       marketAssociationRevision: 1,
@@ -132,7 +143,7 @@ const observation = (resourceId: string, effectiveAt = at) =>
     productRef: product(resourceId),
   });
 
-const [beginSchema, pageSchema, patchSchema, sealSchema] = GuestCoverageBuildRequestSchema.members;
+const [beginSchema, pageSchema, patchSchema, sealSchema, statusSchema] = GuestCoverageBuildRequestSchema.members;
 const begin = Schema.decodeUnknownSync(beginSchema)({
   buildId,
   buildVersion: 1,
@@ -178,12 +189,17 @@ const patchPart = (
     terminal,
   });
 
+class LookupFailure extends Schema.TaggedError<LookupFailure>()('GuestCoverageStoreUnavailable', {
+  cause: Schema.optionalKey(Schema.Unknown),
+}) {}
+
 /** Transaction-local coverage rows, as in the store tests. */
 const memoryStore = () => {
   const builds = new Map<string, CoverageBuildRow>();
   const pages: CoveragePageRow[] = [];
   const members: CoverageMemberRow[] = [];
   const seals = new Map<string, CoverageSealRow>();
+  const lookup = { fail: false };
   const recordedAt = DateTime.toDateUtc(DateTime.makeUnsafe(at));
   const coverageScope = { legalEntityId, tenantId };
   const buildPages = (id: string) =>
@@ -246,22 +262,27 @@ const memoryStore = () => {
       }),
     pages: (id) => Effect.sync(() => buildPages(id)),
     read: (identity, ids) =>
-      Effect.sync(() => {
+      Effect.suspend(() => {
+        if (lookup.fail) {
+          return Effect.fail(new LookupFailure({ cause: 'Seal lookup failed' }));
+        }
         const found = [...seals.values()].find((row) => row.setId === identity.setId && row.digest === identity.digest);
         const build = found === undefined ? undefined : builds.get(found.buildId);
         if (found === undefined || build === undefined) {
-          return [];
+          return Effect.succeed([]);
         }
         const requested = new Set(ids);
         const included = members.filter((row) => row.buildId === found.buildId && requested.has(row.productRef));
-        return included.length === 0
-          ? [{ build, member: null, seal: found }]
-          : included.map((member) => ({ build, member, seal: found }));
+        return Effect.succeed(
+          included.length === 0
+            ? [{ build, member: null, seal: found }]
+            : included.map((member) => ({ build, member, seal: found })),
+        );
       }),
     scope: coverageScope,
     seal: (id) => Effect.sync(() => seals.get(id)),
   });
-  return { builds, members, pages, repo, seals };
+  return { builds, lookup, members, pages, repo, seals };
 };
 
 /** One shared ALLOW rule per Product, effective before the build instant: every evaluated Product is positive. */
@@ -296,9 +317,11 @@ interface Script {
   cover?: GuestBuildCoverAnswer;
   coverUnavailable: boolean;
   epochs: string[];
+  fences: GuestBuildFenceAnswer[];
   impacted: GuestBuildImpactAnswer;
   inactive: Set<string>;
   observe?: GuestBuildObserveAnswer;
+  sliceEnd?: string;
   sliceKeys: string[];
   verify: GuestBuildVerifyAnswer;
 }
@@ -327,7 +350,7 @@ const coveredAnswer = (
   };
 };
 
-const harness = Effect.fnUntraced(function* makeHarness() {
+const harness = Effect.fnUntraced(function* makeHarness(policyEnd?: string) {
   yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(at)));
   const store = memoryStore();
   const calls: string[] = [];
@@ -335,15 +358,20 @@ const harness = Effect.fnUntraced(function* makeHarness() {
   const script: Script = {
     coverUnavailable: false,
     epochs: [],
+    fences: [],
     impacted: { _tag: 'IMPACTED', productRefs: [product(a), product(b)] },
     inactive: new Set(),
     sliceKeys: [],
     verify: { _tag: 'CURRENT' },
   };
+  let localOnly = false;
+  const forbidOwnerAndPolicyReads = () => {
+    localOnly = true;
+  };
   const record = <A>(call: string, value: () => A) =>
-    Effect.sync(() => {
+    Effect.suspend(() => {
       calls.push(call);
-      return value();
+      return localOnly ? Effect.die(`Unexpected owner call: ${call}`) : Effect.sync(value);
     });
   const owners: GuestBuildOwnerCalls = {
     coverPage: (catalogBasis, interval, productRefs) =>
@@ -371,23 +399,43 @@ const harness = Effect.fnUntraced(function* makeHarness() {
             ),
           },
       ),
+    observeFence: () => record('fence', () => script.fences.shift() ?? fenceObserved),
     sliceBasis: () =>
       record('slice', (): GuestBuildSliceAnswer => ({
         _tag: 'ELIGIBLE',
-        basis: sliceBasis(script.sliceKeys.shift() ?? sliceKey),
+        basis: sliceBasis(script.sliceKeys.shift() ?? sliceKey, script.sliceEnd),
       })),
     verify: () => record('verify', () => script.verify),
   };
-  const connection = testSqlConnection(() => Effect.succeed(policyRows));
+  let policyReads = 0;
+  const connection = testSqlConnection(() =>
+    Effect.suspend(() => {
+      policyReads += 1;
+      if (localOnly) {
+        return Effect.die('Unexpected policy SELECT');
+      }
+      return Effect.succeed(
+        policyEnd === undefined
+          ? policyRows
+          : policyRows.map((row) => ({ ...row, bindingEnd: DateTime.toDateUtc(DateTime.makeUnsafe(policyEnd)) })),
+      );
+    }),
+  );
   const database = yield* makeWithDefaults().pipe(
     Effect.provide(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))),
   );
   /** The decision-set fence answers the next scripted policy epoch on every lock. */
   const transaction: DecisionSetReadTransaction = {
     invoke: (routine) =>
-      Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))([
-        { generation: script.epochs.shift() ?? '12' },
-      ]).pipe(Effect.orDie),
+      Effect.suspend(() => {
+        policyReads += 1;
+        if (localOnly) {
+          return Effect.die('Unexpected policy routine invocation');
+        }
+        return Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))([
+          { generation: script.epochs.shift() ?? '12' },
+        ]).pipe(Effect.orDie);
+      }),
     scope: { legalEntityId, tenantId },
     select: database.select.bind(database),
   };
@@ -396,12 +444,22 @@ const harness = Effect.fnUntraced(function* makeHarness() {
       calls.push('transaction');
       return work(transaction);
     });
-  const run = (request: GuestCoverageBuildRequest) =>
-    resolveGuestBuildCoverageWith(request, scope, owners, transact, () => Effect.succeed(store.repo));
-  return { calls, impactedArgs, run, script, store };
+  const run = (request: GuestCoverageBuildRequest, clients = owners, local = transact, activeScope = scope) =>
+    resolveGuestBuildCoverageWith(request, activeScope, clients, local, () => Effect.succeed(store.repo));
+  return {
+    calls,
+    forbidOwnerAndPolicyReads,
+    impactedArgs,
+    policyReads: () => policyReads,
+    run,
+    script,
+    store,
+    transact,
+  };
 });
 
 const stagedRoot = page(0, { kind: 'root', terminal: false, throughProductId: a }, [a]);
+const emptyRoot = page(0, { kind: 'root', terminal: true }, []);
 const emptyTerminal = page(1, { afterProductId: a, kind: 'after', terminal: true }, []);
 const refusal = (step: GuestCoverageBuildRequest['step'], reason: string) => ({ outcome: 'REJECTED', reason, step });
 const basisChanged = refusal('PAGE', 'BASIS_CHANGED');
@@ -444,7 +502,7 @@ it.effect('rejects a page whose classification, slice basis or policy epoch move
 
 it.effect('ignores a Customer Context shaped request: strict decoding refuses it before any owner call', () =>
   Effect.gen(function* callerBasis() {
-    const { calls, run, store } = yield* harness();
+    const { calls, run, script, store } = yield* harness();
     const encoded = Schema.encodeSync(beginSchema)(begin);
     yield* Effect.forEach(
       [
@@ -469,12 +527,15 @@ it.effect('ignores a Customer Context shaped request: strict decoding refuses it
     );
     expect(calls).toEqual([]);
     expect(store.builds.size).toBe(0);
-    expect(yield* run(begin)).toEqual({ buildId, outcome: 'STARTED', sliceBasisKey: sliceKey, step: 'BEGIN' });
-    expect(store.builds.get(buildId)?.sliceBasisKey).toBe(sliceKey);
+    script.sliceKeys = [movedSliceKey, movedSliceKey, movedSliceKey];
+    expect(yield* run(begin)).toEqual({ buildId, outcome: 'STARTED', sliceBasisKey: movedSliceKey, step: 'BEGIN' });
+    expect(yield* run(stagedRoot)).toMatchObject({ includedProductRefs: [product(a)], outcome: 'STAGED' });
+    expect(store.pages).toMatchObject([{ sliceBasisKey: movedSliceKey }]);
+    expect(store.members).toMatchObject([{ productRef: a, sliceBasisKey: movedSliceKey }]);
   }),
 );
 
-it.effect('never seals without classification: unavailable, mismatched and inactive-only roots stage nothing', () =>
+it.effect('rejects unavailable or mismatched classification evidence without staging', () =>
   Effect.gen(function* missingClassification() {
     const { run, script, store } = yield* harness();
     yield* run(begin);
@@ -483,11 +544,51 @@ it.effect('never seals without classification: unavailable, mismatched and inact
     script.observe = { _tag: 'OBSERVED', observations: [observation(a, '2026-09-22T09:00:00.000Z')] };
     expect(yield* run(stagedRoot)).toEqual(classificationUnavailable);
     delete script.observe;
-    script.inactive = new Set([a]);
-    expect(yield* run(stagedRoot)).toEqual(classificationUnavailable);
+    script.fences = [{ _tag: 'UNAVAILABLE' }];
+    expect(yield* run(emptyRoot)).toEqual(classificationUnavailable);
     expect(store.pages).toHaveLength(0);
     expect(yield* run(sealRequest(1, a))).toEqual(refusal('SEAL', 'COVER_INCOMPLETE'));
     expect(store.seals.size).toBe(0);
+  }),
+);
+
+it.effect('stages and seals an attested empty terminal root without observing or verifying Products', () =>
+  Effect.gen(function* emptyCoverage() {
+    const { calls, run, store } = yield* harness();
+    yield* run(begin);
+    calls.length = 0;
+    expect(yield* run(emptyRoot)).toMatchObject({ includedProductRefs: [], outcome: 'STAGED' });
+    expect(calls).toEqual(['cover', 'transaction', 'slice', 'fence', 'transaction', 'slice', 'fence', 'transaction']);
+    expect(store.pages).toMatchObject([{ classificationBasis: classificationRevision }]);
+    expect(yield* run(sealRequest(1))).toMatchObject({
+      outcome: 'SEALED',
+      seal: { classificationBasis: classificationRevision },
+    });
+  }),
+);
+
+it.effect('stages an all-INACTIVE first page with no positives and a fresh classification stamp', () =>
+  Effect.gen(function* inactiveCoverage() {
+    const { calls, run, script, store } = yield* harness();
+    script.inactive = new Set([a]);
+    yield* run(begin);
+    expect(yield* run(stagedRoot)).toMatchObject({ includedProductRefs: [], outcome: 'STAGED' });
+    expect(store.pages).toMatchObject([{ classificationBasis: classificationRevision }]);
+    expect(store.members).toHaveLength(0);
+    expect(calls.filter((call) => call === 'fence')).toHaveLength(2);
+    expect(calls).not.toContain('verify');
+  }),
+);
+
+it.effect('rejects an empty part if its fence changes or becomes unavailable during policy work', () =>
+  Effect.gen(function* changedFence() {
+    const { run, script, store } = yield* harness();
+    yield* run(begin);
+    script.fences = [fenceObserved, { ...fenceObserved, classificationBasis: changedClassificationRevision }];
+    expect(yield* run(emptyRoot)).toEqual(basisChanged);
+    script.fences = [fenceObserved, { _tag: 'UNAVAILABLE' }];
+    expect(yield* run(emptyRoot)).toEqual(classificationUnavailable);
+    expect(store.pages).toHaveLength(0);
   }),
 );
 
@@ -598,6 +699,125 @@ it.effect('patches against the stored seal stamp and the complete Catalog impact
   }),
 );
 
+it.effect('rejects an empty PATCH that would renew a seal under a different classification stamp', () =>
+  Effect.gen(function* patchFence() {
+    const { calls, run, script, store } = yield* harness();
+    yield* run(begin);
+    yield* run(page(0, { kind: 'root', terminal: true, throughProductId: a }, [a]));
+    const sealed = yield* run(sealRequest(1, a));
+    expect(sealed.outcome).toBe('SEALED');
+    if (sealed.outcome !== 'SEALED') {
+      return;
+    }
+    script.impacted = { _tag: 'IMPACTED', productRefs: [] };
+    script.fences = [{ ...fenceObserved, classificationBasis: changedClassificationRevision }];
+    calls.length = 0;
+    const previous = { digest: sealed.seal.digest, setId: sealed.seal.setId };
+    expect(yield* run(patchPart(patchId, 0, true, [], previous))).toEqual(refusal('PATCH', 'BASIS_CHANGED'));
+    expect(calls).toContain('impacted');
+    expect(calls).toContain('fence');
+    expect(calls).not.toContain('observe');
+    expect(calls).not.toContain('verify');
+    expect(store.pages).toHaveLength(1);
+    expect(store.seals.size).toBe(1);
+  }),
+);
+
+const terminalRoot = page(0, { kind: 'root', terminal: true, throughProductId: a }, [a]);
+
+it.effect('checks stored seal identity, slice and Catalog stamp before reading owners or policy', () =>
+  Effect.gen(function* storedSealValidation() {
+    const { calls, forbidOwnerAndPolicyReads, policyReads, run, store } = yield* harness();
+    yield* run(begin);
+    yield* run(terminalRoot);
+    expect(yield* run(sealRequest(1, a))).toMatchObject({ outcome: 'SEALED' });
+    const row = store.seals.get(buildId);
+    expect(row).toBeDefined();
+    if (row === undefined) {
+      return;
+    }
+    const identity = { digest: row.digest, setId: row.setId };
+    const status = Schema.decodeUnknownSync(statusSchema)({ seal: identity, slice, step: 'STATUS' });
+    const unverifiable = { outcome: 'UNVERIFIABLE', step: 'STATUS' };
+    expect(yield* run(status)).toMatchObject({ outcome: 'CURRENT' });
+    forbidOwnerAndPolicyReads();
+    const policyBefore = policyReads();
+    const expectLookupOnly = () => {
+      expect(calls.every((call) => call === 'transaction')).toBe(true);
+      expect(policyReads()).toBe(policyBefore);
+      expect(store.pages).toHaveLength(1);
+      expect(store.members).toHaveLength(1);
+      expect(store.builds.has(patchId)).toBe(false);
+    };
+    calls.length = 0;
+    yield* Effect.forEach(
+      ['malformed', foreignStamp],
+      (catalogBasis) =>
+        Effect.gen(function* refuseStamp() {
+          store.seals.set(buildId, { ...row, catalogBasis });
+          expect(yield* run(patchPart(patchId, 0, true, [a], identity))).toEqual(
+            refusal('PATCH', 'BUILD_INCONSISTENT'),
+          );
+          expect(yield* run(status)).toEqual(unverifiable);
+          expectLookupOnly();
+        }),
+      { discard: true },
+    );
+    store.seals.set(buildId, row);
+    expect(yield* run({ ...status, slice: { ...status.slice, storefrontAppId: 'other-shop' } })).toEqual(unverifiable);
+    store.seals.delete(buildId);
+    expect(yield* run(status)).toEqual(unverifiable);
+    expect(yield* run(patchPart(patchId, 0, true, [a], identity))).toEqual(refusal('PATCH', 'BUILD_UNKNOWN'));
+    store.lookup.fail = true;
+    expect(yield* Effect.flip(run(status))).toMatchObject({ cause: { cause: 'Seal lookup failed' } });
+    expectLookupOnly();
+  }),
+);
+
+it.effect('persists the same exclusive limit on the PAGE receipt, positive and seal', () =>
+  Effect.forEach(
+    [
+      {
+        expected: '2026-09-22T11:00:00.000Z',
+        policyEnd: '2026-09-22T12:00:00.000Z',
+        sliceEnd: '2026-09-22T11:00:00.000Z',
+      },
+      {
+        expected: '2026-09-22T11:00:00.000Z',
+        policyEnd: '2026-09-22T11:00:00.000Z',
+        sliceEnd: '2026-09-22T12:00:00.000Z',
+      },
+      { expected: '9999-12-31T23:59:59.999Z' },
+    ],
+    ({ expected, policyEnd, sliceEnd }) =>
+      Effect.gen(function* boundedProof() {
+        const { run, script, store } = yield* harness(policyEnd);
+        if (sliceEnd !== undefined) {
+          script.sliceEnd = sliceEnd;
+        }
+        yield* run(begin);
+        expect(yield* run(terminalRoot)).toMatchObject({ includedProductRefs: [product(a)], outcome: 'STAGED' });
+        expect(yield* run(sealRequest(1, a))).toMatchObject({ outcome: 'SEALED' });
+        const end = DateTime.toDateUtc(DateTime.makeUnsafe(expected));
+        expect(store.pages).toMatchObject([{ validUntil: end }]);
+        expect(store.members).toMatchObject([{ validUntil: end }]);
+        expect(store.seals.get(buildId)).toMatchObject({ validUntil: end });
+      }),
+    { discard: true },
+  ),
+);
+
+it.effect('does not stage when the exclusive slice boundary equals the operation instant', () =>
+  Effect.gen(function* closedProof() {
+    const { run, script, store } = yield* harness();
+    yield* run(begin);
+    script.sliceEnd = at;
+    expect(yield* run(terminalRoot)).toEqual(basisChanged);
+    expect(store.pages).toHaveLength(0);
+    expect(store.members).toHaveLength(0);
+  }),
+);
+
 it.effect('refuses a malformed or foreign-tenant Catalog stamp without any owner call', () =>
   Effect.gen(function* invalidStamp() {
     const { calls, run } = yield* harness();
@@ -644,9 +864,10 @@ const verifiedScope = trustVerifiedGatewayPrincipalContext(
 );
 
 type Ports = NonNullable<Parameters<typeof guestBuildOwnerCalls>[1]>;
-const delegatedPorts = (issuedRevision: string) => {
+const delegatedPorts = (issuedRevision: string, answers: DiscoveryClassificationsResponse[] = []) => {
   const acquired: Parameters<Ports['acquire']>[0][] = [];
   const executed: { readonly credential: string; readonly payload: unknown }[] = [];
+  const returned: DiscoveryClassificationsResponse[] = [];
   const ports: Ports = {
     acquire: (request) =>
       Effect.sync(() => {
@@ -661,7 +882,9 @@ const delegatedPorts = (issuedRevision: string) => {
     classifications: (payload, credential) =>
       Effect.sync((): DiscoveryClassificationsResponse => {
         executed.push({ credential, payload });
-        return { _tag: 'COVERED' };
+        const answer = answers.shift() ?? ({ _tag: 'COVERED' } as const);
+        returned.push(answer);
+        return answer;
       }),
     sliceBasis: (payload, credential) =>
       Effect.sync(() => {
@@ -669,31 +892,18 @@ const delegatedPorts = (issuedRevision: string) => {
         return { basis: sliceBasis(sliceKey), outcome: 'ELIGIBLE_PROJECTION_BASIS' as const };
       }),
   };
-  return { acquired, executed, ports };
+  return { acquired, executed, ports, returned };
 };
 
 it('declares exactly the two delegated build calls, relayed from the Search build workload without a worker', () => {
-  const shared = {
-    jobKey: buildJob,
-    legalEntityScope: 'required',
-    schemaVersion: '1',
-    sourceWorkloadKey: 'commerce.search.discovery-projection',
-    workloadKey: 'commerce.assortment.discovery-build-facts',
-  };
-  expect(guestBuildWorkloadCalls).toEqual([
-    {
-      ...shared,
-      audience: 'catalog',
-      declarationKey: 'commerce.catalog.discovery-classifications.read',
-      entrypointKey: 'commerce.catalog.api.discovery-classifications',
-    },
-    {
-      ...shared,
-      audience: 'commerce-customer-context',
-      declarationKey: 'commerce.customer-context.guest-discovery-slice-basis.read',
-      entrypointKey: 'commerce.customer-context.api.guest-discovery-slice-basis',
-    },
-  ]);
+  const decodeReviewed = Schema.decodeUnknownSync(Schema.fromJsonString(OntosRegisteredWorkloadCallSchema));
+  const decodeBuilt = Schema.decodeUnknownSync(OntosRegisteredWorkloadCallSchema);
+  const reviewed = REVIEWED_REGISTERED_WORKLOAD_CALLS.assortment
+    .map((row) => decodeReviewed(row))
+    .filter(({ workloadKey }) => workloadKey === 'commerce.assortment.discovery-build-facts');
+  const actual = guestBuildWorkloadCalls.map((row) => canonicalRegisteredWorkloadCall(decodeBuilt(row)));
+  expect(reviewed).toHaveLength(2);
+  expect(actual.toSorted()).toEqual(reviewed.map(canonicalRegisteredWorkloadCall).toSorted());
   expect(guestBuildWorkloadCalls.every((call) => !('workerKey' in call))).toBe(true);
   expect(
     guestBuildOperationRequirements.map(({ callers, entrypointKey, evidence, key }) => [
@@ -813,5 +1023,212 @@ it.effect('issues one fresh delegated assertion per owner call and refuses one o
     expect(isInvalidStamp(yield* parsing.impacted(foreignStamp, nextStamp))).toBe(true);
     expect(invalid.acquired).toHaveLength(0);
     expect(invalid.executed).toHaveLength(0);
+  }),
+);
+
+const observed = (ids: readonly string[]): DiscoveryClassificationsResponse => ({
+  _tag: 'OBSERVED',
+  observations: ids.map((id) => observation(id)),
+});
+const verification = (ids: readonly string[]) => ({ _tag: 'VERIFY', observations: ids.map((id) => observation(id)) });
+
+it.effect('uses the delegated owner adapter to require a terminal cover and complete impact range', () =>
+  Effect.gen(function* adapterAttestations() {
+    const { run, store } = yield* harness();
+    const impacted = { _tag: 'IMPACTED', productRefs: [product(a), product(b)] } as const;
+    const current = delegatedPorts(compositionRevision, [
+      { _tag: 'COVERED' },
+      observed([a]),
+      { _tag: 'CURRENT' },
+      { _tag: 'NOT_COVERED' },
+      { _tag: 'COVERED' },
+      fenceObserved,
+      fenceObserved,
+      impacted,
+      observed([a]),
+      { _tag: 'CURRENT' },
+      impacted,
+      observed([a, b]),
+      { _tag: 'CURRENT' },
+    ]);
+    const owners = guestBuildOwnerCalls(verifiedScope, current.ports);
+    const evaluate = (request: GuestCoverageBuildRequest) => run(request, owners, undefined, verifiedScope);
+    yield* evaluate(begin);
+    expect(yield* evaluate(stagedRoot)).toMatchObject({ includedProductRefs: [product(a)], outcome: 'STAGED' });
+    expect(yield* evaluate(emptyTerminal)).toEqual(refusal('PAGE', 'BUILD_INCONSISTENT'));
+    expect(yield* evaluate(sealRequest(2))).toEqual(refusal('SEAL', 'COVER_INCOMPLETE'));
+    expect(store.pages).toHaveLength(1);
+    expect(store.seals.size).toBe(0);
+    expect(yield* evaluate(emptyTerminal)).toMatchObject({ includedProductRefs: [], outcome: 'STAGED' });
+    const sealed = yield* evaluate(sealRequest(2));
+    expect(sealed.outcome).toBe('SEALED');
+    if (sealed.outcome !== 'SEALED') {
+      return;
+    }
+    const previous = { digest: sealed.seal.digest, setId: sealed.seal.setId };
+    expect(yield* evaluate(patchPart(patchId, 0, true, [a], previous))).toEqual(refusal('PATCH', 'COVER_INCOMPLETE'));
+    expect(store.seals.size).toBe(1);
+    expect(yield* evaluate(patchPart(otherPatchId, 0, true, [a, b], previous))).toMatchObject({
+      includedProductRefs: [product(a), product(b)],
+      outcome: 'SEALED',
+    });
+    const coverSuffix = {
+      _tag: 'COVER',
+      basis: catalogStart,
+      interval: { _tag: 'AFTER', afterProductId: a },
+      productRefs: [],
+      terminal: true,
+    };
+    const impactRequest = { _tag: 'IMPACTED', basis: catalogNext, previousBasis: catalogStart };
+    const observationRequest = (ids: readonly string[]) => ({
+      _tag: 'OBSERVE',
+      effectiveAt: DateTime.makeUnsafe(at),
+      productRefs: ids.map(product),
+    });
+    const fence = { _tag: 'OBSERVE_FENCE' };
+    expect(current.executed.map(({ payload }) => payload)).toEqual([
+      slice,
+      {
+        _tag: 'COVER',
+        basis: catalogStart,
+        interval: { _tag: 'ROOT', throughProductId: a },
+        productRefs: [product(a)],
+        terminal: false,
+      },
+      slice,
+      observationRequest([a]),
+      slice,
+      verification([a]),
+      coverSuffix,
+      slice,
+      coverSuffix,
+      slice,
+      fence,
+      slice,
+      fence,
+      slice,
+      slice,
+      impactRequest,
+      observationRequest([a]),
+      slice,
+      verification([a]),
+      slice,
+      impactRequest,
+      observationRequest([a, b]),
+      slice,
+      verification([a, b]),
+    ]);
+    expect(current.returned).toEqual([
+      { _tag: 'COVERED' },
+      observed([a]),
+      { _tag: 'CURRENT' },
+      { _tag: 'NOT_COVERED' },
+      { _tag: 'COVERED' },
+      fenceObserved,
+      fenceObserved,
+      impacted,
+      observed([a]),
+      { _tag: 'CURRENT' },
+      impacted,
+      observed([a, b]),
+      { _tag: 'CURRENT' },
+    ]);
+    expect(current.acquired).toHaveLength(current.executed.length);
+    expect(current.executed.map(({ credential }) => credential)).toEqual(
+      current.acquired.map((_request, index) => `Bearer assertion-${index + 1}`),
+    );
+    const mismatched = delegatedPorts('d'.repeat(64));
+    const refused = guestBuildOwnerCalls(verifiedScope, mismatched.ports);
+    expect(yield* Effect.flip(run(stagedRoot, refused, undefined, verifiedScope))).toBeInstanceOf(
+      GuestBuildOwnerUnavailable,
+    );
+    expect(mismatched.acquired).toHaveLength(1);
+    expect(mismatched.executed).toHaveLength(0);
+  }),
+);
+
+const strictOwnerTransport = Effect.fnUntraced(function* strictOwnerTransport(owner: 'Customer Context' | 'Catalog') {
+  const { run, store } = yield* harness();
+  const { acquire } = delegatedPorts(compositionRevision).ports;
+  const clients = guestBuildOwnerCalls(verifiedScope, {
+    acquire,
+    classifications: executeDiscoveryClassificationsWithAuthorization,
+    sliceBasis: executeGuestDiscoverySliceBasisWithAuthorization,
+  });
+  const basis = Schema.encodeSync(GuestDiscoverySliceBasisResponseSchema.members[0].fields.basis)(sliceBasis(sliceKey));
+  const basisAnswer = { basis, outcome: 'ELIGIBLE_PROJECTION_BASIS' };
+  const covered = { _tag: 'COVERED' };
+  const malformedCcc = {
+    ...basisAnswer,
+    basis: { ...basis, tuple: { ...basis.tuple, principalId: scope.principalId } },
+  };
+  let malformed = true;
+  const fetch: typeof globalThis.fetch = (input, init) => {
+    const request = new Request(input, init);
+    expect(request.headers.get('authorization')).toMatch(/^Bearer assertion-/u);
+    if (new URL(request.url).hostname !== 'catalog.example') {
+      return Promise.resolve(Response.json(malformed && owner === 'Customer Context' ? malformedCcc : basisAnswer));
+    }
+    return request.json().then((payload: { _tag: string }) =>
+      Match.value(payload).pipe(
+        Match.tag('COVER', () =>
+          Response.json(malformed && owner === 'Catalog' ? { ...covered, unexpected: true } : covered),
+        ),
+        Match.tag('OBSERVE_FENCE', () => Response.json(fenceObserved)),
+        Match.orElse(() => new Response(null, { status: 500 })),
+      ),
+    );
+  };
+  const evaluate = (request: GuestCoverageBuildRequest) =>
+    run(request, clients, undefined, verifiedScope).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
+  if (owner === 'Customer Context') {
+    const invalid = yield* Effect.exit(evaluate(begin));
+    expect(Exit.isFailure(invalid)).toBe(true);
+    expect(store.builds.size).toBe(0);
+    malformed = false;
+    expect(yield* evaluate(begin)).toMatchObject({ outcome: 'STARTED' });
+  } else {
+    expect(yield* evaluate(begin)).toMatchObject({ outcome: 'STARTED' });
+    const invalid = yield* Effect.exit(evaluate(emptyRoot));
+    expect(Exit.isFailure(invalid)).toBe(true);
+    expect(store.pages).toHaveLength(0);
+    malformed = false;
+    expect(yield* evaluate(emptyRoot)).toMatchObject({ outcome: 'STAGED' });
+    expect(store.pages).toHaveLength(1);
+  }
+});
+
+it.effect('rejects a raw Customer Context tuple with an unknown key before writing a build', () =>
+  strictOwnerTransport('Customer Context'),
+);
+
+it.effect('rejects a raw Catalog verdict with an unknown key before writing a PAGE', () =>
+  strictOwnerTransport('Catalog'),
+);
+
+it.effect('observes the Catalog build fence with a fresh assertion and accepts only fence answers', () =>
+  Effect.gen(function* delegatedFence() {
+    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(at)));
+    const unavailable = { _tag: 'UNAVAILABLE' } as const;
+    const { acquired, executed, ports } = delegatedPorts(compositionRevision, [fenceObserved, unavailable]);
+    const owners = guestBuildOwnerCalls(verifiedScope, ports);
+    const answers = yield* Effect.all([owners.observeFence(), owners.observeFence(), owners.observeFence()], {
+      concurrency: 1,
+    });
+    expect(answers).toEqual([fenceObserved, unavailable, unavailable]);
+    expect(acquired.map(({ audience, subject }) => ({ audience, subject }))).toEqual(
+      Array.from({ length: 3 }, () => ({
+        audience: 'catalog',
+        subject: {
+          _tag: 'RegisteredAssertion',
+          declarationKey: 'commerce.catalog.discovery-classifications.read',
+          operationRequirementKey: 'commerce.assortment.requirement.guest-build-classifications',
+          scope: verifiedScope,
+        },
+      })),
+    );
+    expect(executed).toEqual(
+      [1, 2, 3].map((number) => ({ credential: `Bearer assertion-${number}`, payload: { _tag: 'OBSERVE_FENCE' } })),
+    );
   }),
 );

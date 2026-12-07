@@ -124,6 +124,32 @@ interface ActivationInput {
   readonly validationId: string;
 }
 
+type ActivationCandidate = Pick<ActivationInput, 'revisionId' | 'sourceActivationId' | 'validationId'>;
+export type LoadLockedDraft = Effect.Effect<ConfigurationRevision | undefined, ConfigurationPersistenceUnavailable>;
+type ResolveActivation = (
+  loadDraft: LoadLockedDraft,
+  replay: ConfigurationActivation | undefined,
+) => Effect.Effect<
+  ActivationCandidate,
+  | ConfigurationNotFound
+  | ConfigurationPersistenceUnavailable
+  | InvalidConfigurationWrite
+  | InvocationConflict
+  | StaleValidation
+>;
+interface ActivationRequest extends Omit<ActivationInput, keyof ActivationCandidate> {
+  readonly resolve: ResolveActivation;
+}
+
+const requiresDraftHead = (
+  operation: ActivationInput['operation'],
+  revisionId: string,
+  source: ConfigurationActivation | undefined,
+) =>
+  operation === 'RESET' ||
+  operation === ADOPT_DEFAULTS ||
+  (operation === ROLLBACK && source?.revisionId !== revisionId);
+
 interface CurrentAssessment<B extends Basis, P extends string, W extends string> extends ValidationAssessment<B, P, W> {
   /** Newly validated retirements defined in the target's layers, not inherited IDs. */
   readonly targetRetirementIds: readonly string[];
@@ -678,13 +704,17 @@ export const makeConfigurationRepository = <
   });
 
   const commitActivation = Effect.fn('CommerceSearch.commitConfigurationActivation')(function* commitActivation<E, R>(
-    input: ActivationInput,
+    request: ActivationInput | ActivationRequest,
     withCurrentAssessment: WithCurrentAssessment<L, M, B, P, W, E, R>,
   ) {
-    const { actionInvocationId, expectedGeneration, operation, revisionId, sourceActivationId, validationId } = input;
-    const target = yield* targetInput(input.target);
+    const { actionInvocationId, expectedGeneration, operation } = request;
+    const target = yield* targetInput(request.target);
     const head = yield* lockHead();
     const replay = yield* loadActivationByInvocation(actionInvocationId);
+    const candidate =
+      'resolve' in request ? yield* request.resolve(loadBaseRevision(head.draftVersion), replay) : request;
+    const { revisionId, sourceActivationId, validationId } = candidate;
+    const input = { ...candidate, actionInvocationId, expectedGeneration, operation, target };
     if (replay !== undefined) {
       if (!(yield* matchesActivationRequest(replay, input, target))) {
         return yield* new InvocationConflict({ invocation: actionInvocationId });
@@ -718,6 +748,9 @@ export const makeConfigurationRepository = <
     const sections = yield* loadSections(revisionId);
     const previousSections = previous === undefined ? undefined : yield* loadSections(previous.revisionId);
     yield* verifyTransition({ operation, previous, previousSections, revision, sections, source, target });
+    if (revision.revisionNumber !== head.draftVersion && requiresDraftHead(operation, revisionId, source)) {
+      return yield* stale('Activation candidate is no longer the current draft or the historical rollback source');
+    }
     return yield* withCurrentAssessment(
       revision,
       sections,

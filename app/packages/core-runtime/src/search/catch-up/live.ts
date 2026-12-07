@@ -1,10 +1,13 @@
-import { Effect, Layer, Schema } from 'effect';
+import { Effect, Layer } from 'effect';
 import { CoreDatabase } from '../../db/client.ts';
+import type { CoreTransaction } from '../../db/types.ts';
+import { lockApplicationCompositionAuthority } from '../../modules/application-composition-authority.ts';
 import { coreSearchCatchUpPersistence, coreSearchTransactionRunner } from '../persistence.ts';
 import type { CoreSearchPersistenceDatabase, CoreSearchProjectionDeployment } from '../persistence.ts';
 import { validateCoreSearchProjectionWriter } from '../projection.ts';
 import type { CoreSearchProjectionRegistration } from '../projection.ts';
 import { coreSearchStructuredEnvironment } from '../structured/persistence.ts';
+import { admitCoreSearchCatchUpCommand } from './admission.ts';
 import { activateCoveredGenerationTransaction } from './activate.ts';
 import {
   CoreSearchCatchUpStore,
@@ -12,12 +15,7 @@ import {
   CoreSearchCoveredChangeSchema,
   CoreSearchStagingPatchSchema,
 } from './contracts.ts';
-import type {
-  CoreSearchCatchUpStoreService,
-  CoreSearchCoveredActivation,
-  CoreSearchCoveredChange,
-  CoreSearchStagingPatch,
-} from './contracts.ts';
+import type { CoreSearchCatchUpStoreService } from './contracts.ts';
 import { applyCoveredChangeTransaction } from './covered-change.ts';
 import { patchStagedGenerationTransaction } from './stage-patch.ts';
 
@@ -28,48 +26,44 @@ export const makePostgresCoreSearchCatchUpStore = (
   const { registrations } = deployment;
   const persistence = coreSearchCatchUpPersistence(registrations, deployment);
   const { runOwnedTransaction } = coreSearchTransactionRunner(database);
+  const runWorkerTransaction = <Value, Failure>(
+    revision: string,
+    body: (transaction: CoreTransaction) => Effect.Effect<Value, Failure>,
+  ) =>
+    runOwnedTransaction((transaction) =>
+      lockApplicationCompositionAuthority(transaction, revision, 'worker').pipe(
+        Effect.mapError(persistence.unavailable),
+        Effect.andThen(() => body(transaction)),
+      ),
+    );
   const activate = activateCoveredGenerationTransaction(persistence);
   const apply = applyCoveredChangeTransaction(persistence);
   const patch = patchStagedGenerationTransaction(persistence);
-  const strict = { onExcessProperty: 'error' } as const;
-  const snapshot = (input: CoreSearchCoveredActivation | CoreSearchCoveredChange | CoreSearchStagingPatch) =>
-    Effect.try({
-      catch: (cause) => persistence.invalid('Core Search catch-up command must be cloneable boundary data', cause),
-      try: () => structuredClone(input),
-    });
   const activateCovered: CoreSearchCatchUpStoreService['activateCovered'] = Effect.fn(
     'CoreSearchCatchUp.activateCovered',
   )(function* activateCovered(input, context) {
-    const detached = yield* snapshot(input);
-    const command = yield* Schema.decodeUnknownEffect(
-      CoreSearchCoveredActivationSchema,
-      strict,
-    )(detached).pipe(Effect.mapError((cause) => persistence.invalid('Invalid Core Search covered activation', cause)));
+    const command = yield* admitCoreSearchCatchUpCommand(CoreSearchCoveredActivationSchema, input);
     yield* validateCoreSearchProjectionWriter(registrations, command.projection, command, context);
-    return yield* runOwnedTransaction((transaction) => activate(transaction, command, context));
+    return yield* runWorkerTransaction(context.compositionRevision, (transaction) =>
+      activate(transaction, command, context),
+    );
   });
   const applyCoveredChange: CoreSearchCatchUpStoreService['applyCoveredChange'] = Effect.fn(
     'CoreSearchCatchUp.applyCoveredChange',
   )(function* applyCoveredChange(input, context) {
-    const detached = yield* snapshot(input);
-    const command = yield* Schema.decodeUnknownEffect(
-      CoreSearchCoveredChangeSchema,
-      strict,
-    )(detached).pipe(Effect.mapError((cause) => persistence.invalid('Invalid Core Search covered change', cause)));
-    const { mutation } = command;
+    const command = yield* admitCoreSearchCatchUpCommand(CoreSearchCoveredChangeSchema, input);
+    const [mutation] = command.mutations;
     const ref = mutation.kind === 'upsert' ? mutation.document.ref : mutation.ref;
     yield* validateCoreSearchProjectionWriter(registrations, mutation.projection, ref, context);
-    return yield* runOwnedTransaction((transaction) => apply(transaction, command, context));
+    return yield* runWorkerTransaction(context.compositionRevision, (transaction) =>
+      apply(transaction, command, context),
+    );
   });
   const patchStaging: CoreSearchCatchUpStoreService['patchStaging'] = Effect.fn('CoreSearchCatchUp.patchStaging')(
     function* patchStaging(input, context) {
-      const detached = yield* snapshot(input);
-      const command = yield* Schema.decodeUnknownEffect(
-        CoreSearchStagingPatchSchema,
-        strict,
-      )(detached).pipe(Effect.mapError((cause) => persistence.invalid('Invalid Core Search staging patch', cause)));
+      const command = yield* admitCoreSearchCatchUpCommand(CoreSearchStagingPatchSchema, input);
       yield* validateCoreSearchProjectionWriter(registrations, command.projection, command, context);
-      return yield* runOwnedTransaction((transaction) => patch(transaction, command));
+      return yield* runWorkerTransaction(context.compositionRevision, (transaction) => patch(transaction, command));
     },
   );
   return Object.freeze({ activateCovered, applyCoveredChange, patchStaging });

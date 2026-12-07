@@ -4,6 +4,7 @@ import {
   DiscoveryClassificationFactsSchema,
   DiscoveryClassificationsResponseSchema,
   discoveryClassificationsMatchRequest,
+  formatDiscoveryClassificationBasis,
 } from '@app/catalog-selection-contracts/discovery-classifications-contract';
 import type {
   DiscoveryClassificationObservation,
@@ -13,11 +14,12 @@ import type {
 } from '@app/catalog-selection-contracts/discovery-classifications-contract';
 import { sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
-import { DateTime, Effect, Match, Schema } from 'effect';
+import { DateTime, Effect, Match, Option, Schema } from 'effect';
 
 import {
   assembleDiscoveryClassifications,
   catalogSearchClassificationStatements,
+  readDiscoveryClassificationBasis,
 } from './catalog-search-classifications.ts';
 import { captureCatalogSearchReadInstant } from './catalog-search-currentness.ts';
 import type { CatalogSearchBasisExecutor } from './catalog-search-currentness.ts';
@@ -70,9 +72,6 @@ const canonicalFacts = (facts: Facts): Facts => ({
   revision: facts.revision,
 });
 
-const ownerRevision = ({ assignments, hierarchy }: Facts['revision']): string =>
-  `assignments:${assignments};hierarchy:${hierarchy}`;
-
 /** One classification statement as JSON rows, on the caller's executor. */
 const statementRows = (executor: CatalogSearchBasisExecutor, statement: SQL) =>
   executor
@@ -115,7 +114,7 @@ const observationFor = (
   return {
     completeness: {
       observedAt: observed,
-      ownerRevision: ownerRevision(facts.revision),
+      ownerRevision: formatDiscoveryClassificationBasis(facts.revision),
       scope: {
         declaredScopeRef: `tenant-category-classification:${tenantId}`,
         kind: 'SAFELY_BROADER_SCOPE',
@@ -171,7 +170,7 @@ const stillCurrent = (observation: DiscoveryClassificationObservation, owner: Re
   const facts = owner.get(observation.productRef.resourceId);
   return (
     facts !== undefined &&
-    observation.completeness.ownerRevision === ownerRevision(facts.revision) &&
+    observation.completeness.ownerRevision === formatDiscoveryClassificationBasis(facts.revision) &&
     sameFacts(canonicalFacts(observation.facts), canonicalFacts(facts))
   );
 };
@@ -208,6 +207,19 @@ const answerFor = (
     Match.tag('OBSERVE', (observe) => observeDiscoveryClassifications(executor, observe)),
     Match.tag('VERIFY', (verify) => verifyDiscoveryClassifications(executor, verify)),
     Match.tag('COVER', (cover) => verifyDiscoveryCover(executor, cover)),
+    Match.tag('OBSERVE_FENCE', () =>
+      readDiscoveryClassificationBasis(executor).pipe(
+        Effect.map(
+          Option.match({
+            onNone: () => unavailable,
+            onSome: (classificationBasis): DiscoveryClassificationsResponse => ({
+              _tag: 'FENCE_OBSERVED',
+              classificationBasis,
+            }),
+          }),
+        ),
+      ),
+    ),
     Match.tag('IMPACTED', (impacted) => readDiscoveryImpacted(executor, impacted)),
     Match.exhaustive,
   );

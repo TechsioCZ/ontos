@@ -663,9 +663,9 @@ it.effect('Counterparty search preserves both identities, selected scope, roles 
     );
     const counterpartyRef = { ...ref, tenantId };
     const canonicalPartyRef = {
-      ...ref,
-      resourceId: 'party-1',
-      resourceType: 'property.registry.party',
+      moduleId: 'party.registry',
+      resourceId: '30000000-0000-4000-8000-000000000001',
+      resourceType: 'party.registry.party',
       tenantId,
     };
     const collision = {
@@ -721,9 +721,9 @@ it.effect('never returns a provider-supplied nested identity outside its own sur
   Effect.gen(function* providerSuppliedForeignNestedIdentityIsDropped() {
     const counterpartyRef: ProviderResourceRef = { ...ref, tenantId };
     const canonicalPartyRef: ProviderResourceRef = {
-      ...ref,
-      resourceId: 'party-1',
-      resourceType: 'property.registry.party',
+      moduleId: 'party.registry',
+      resourceId: '30000000-0000-4000-8000-000000000001',
+      resourceType: 'party.registry.party',
       tenantId,
     };
     const authorized: CounterpartyProviderResult = {
@@ -772,7 +772,12 @@ it.effect('keeps a search row whose governed Party name the caller may not read,
       party: {
         archived: false,
         matchedViaAlias: false,
-        ref: { ...ref, resourceId: 'party-1', resourceType: 'property.registry.party', tenantId },
+        ref: {
+          moduleId: 'party.registry',
+          resourceId: '30000000-0000-4000-8000-000000000001',
+          resourceType: 'party.registry.party',
+          tenantId,
+        },
         title: 'Named Party',
       },
       ref: { ...ref, tenantId },

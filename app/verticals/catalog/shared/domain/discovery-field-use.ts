@@ -23,7 +23,7 @@ const unitType = 'commerce.catalog.unit';
 
 const actualLanguage = Schema.makeFilter((locale: string) => {
   const invalid = 'Discovery text requires an actual language tag';
-  if (/^(?:und|zxx)(?:-|$)/iu.test(locale)) {
+  if (/^(?:mis|mul|und|zxx)(?:-|$)/iu.test(locale)) {
     return invalid;
   }
   try {

@@ -8,7 +8,7 @@ import {
   DiscoveryClassificationsResponseSchema as DiscoveryClassificationsContractResponseSchema,
 } from '../domain/discovery-classifications-contract.ts';
 
-/** Build-only request of the Assortment discovery workload; the domain union admits exactly OBSERVE, VERIFY, COVER and IMPACTED. */
+/** Build-only request of the Assortment discovery workload; the domain union admits exactly OBSERVE, VERIFY, COVER, IMPACTED and OBSERVE_FENCE. */
 export const DiscoveryClassificationsRequestSchema = DiscoveryClassificationsContractRequestSchema;
 export type DiscoveryClassificationsRequest = typeof DiscoveryClassificationsRequestSchema.Type;
 export const DiscoveryClassificationsResponseSchema = DiscoveryClassificationsContractResponseSchema;

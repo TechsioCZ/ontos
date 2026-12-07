@@ -3,6 +3,7 @@ import { getTableConfig } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'effect-rstest';
 import { StorefrontApplicationIdSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import { Array as EffectArray, Effect, Option, Order, Schema } from 'effect';
+import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
 import { discoveryFieldRole, discoveryStructuredProfile } from '../../src/configuration/policy/profile.ts';
@@ -27,7 +28,14 @@ import {
   sliceRuns,
 } from '../../src/database/schema.ts';
 import { CONFIGURATION_LANE_ROUTINE_SQL } from '../../src/configuration/lifecycle/lane-routines.ts';
-import { COMMERCE_SEARCH_ROUTINE_SQL } from '../../src/projection/run/routines.sql.ts';
+import {
+  CLAIM_SLICE_RUN_REPLACEMENT_SQL,
+  COMMERCE_SEARCH_ROUTINE_SQL,
+  PROMOTE_LANE_REPLACEMENT_SQL,
+  RECOVER_SELLER_SQL,
+  SEAL_LANE_TRANSITION_SQL,
+  SELLER_CONFIGURATION_FENCE_SQL,
+} from '../../src/projection/run/routines.sql.ts';
 import { DiscoverySliceKeySchema } from '../../src/projection/slice/identity.ts';
 
 const attributeFields = (suffix: string) =>
@@ -75,8 +83,26 @@ const bindingKey = (bindings: Readonly<Record<string, string>>) =>
     .map((key) => `${key}=${bindings[key]}`)
     .join(',');
 
-const withoutTerminalNewline = (sql: string) => sql.replace(/\n$/u, '');
 const migrationRoot = new URL('../../drizzle/', import.meta.url);
+const oldSealSignature =
+  'commerce_search.commerce_search_seal_lane(uuid, uuid, uuid, jsonb, uuid, text, text, text, text, timestamptz, timestamptz, text, text, bigint, jsonb)';
+const intermediateSealSignature = `${oldSealSignature.slice(0, -1)}, bigint, bigint)`;
+const oldPromoteSignature = 'commerce_search.commerce_search_promote_lane(uuid, uuid, uuid, jsonb)';
+const snapshotId = Schema.String.pipe(Schema.brand('DrizzleSnapshotId'));
+const decodeSnapshot = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Struct({
+      ddl: Schema.Array(
+        Schema.StructWithRest(Schema.Struct({ name: Schema.optionalKey(Schema.String) }), [
+          Schema.Record(Schema.String, Schema.Unknown),
+        ]),
+      ),
+      id: snapshotId,
+      prevIds: Schema.Array(snapshotId),
+    }),
+  ),
+);
+const snapshot = (name: string | undefined) => readFileSync(new URL(`${name}/snapshot.json`, migrationRoot), 'utf-8');
 const migrationFolders = () => EffectArray.sort(readdirSync(migrationRoot), Order.String);
 const migrationStatements = () =>
   migrationFolders()
@@ -84,6 +110,56 @@ const migrationStatements = () =>
       readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8').split('--> statement-breakpoint'),
     )
     .map((statement) => statement.trim());
+
+interface RoutineAcl {
+  publicRevoked: boolean;
+  runtimeGranted: boolean;
+}
+
+const applyRoutineAcl = (acl: RoutineAcl, verb: string, statement: string) => {
+  if (verb.startsWith('REVOKE ')) {
+    const roles = statement.split(' FROM ')[1]?.replace(/;$/u, '').split(/,\s*/u) ?? [];
+    if (roles.includes('PUBLIC')) {
+      acl.publicRevoked = true;
+    }
+    if (roles.includes('ontos_runtime')) {
+      acl.runtimeGranted = false;
+    }
+  }
+  if (verb === 'GRANT EXECUTE ON FUNCTION' && statement.endsWith(' TO ontos_runtime;')) {
+    acl.runtimeGranted = true;
+  }
+};
+
+const effectiveRoutines = (statements: readonly string[]) => {
+  const routines = new Map<string, RoutineAcl & { definition: string }>();
+  for (const statement of statements) {
+    const routine =
+      /^(?<verb>CREATE(?: OR REPLACE)? FUNCTION|DROP FUNCTION|REVOKE (?:ALL|EXECUTE) ON FUNCTION|GRANT EXECUTE ON FUNCTION) (?<signature>commerce_search\.[^(]+\([^)]*\))/u.exec(
+        statement,
+      )?.groups;
+    if (routine?.['signature'] === undefined) {
+      continue;
+    }
+    const { signature, verb } = routine;
+    const previous = routines.get(signature);
+    if (verb === 'CREATE FUNCTION' || verb === 'CREATE OR REPLACE FUNCTION') {
+      if (verb === 'CREATE FUNCTION') {
+        expect(previous, signature).toBeUndefined();
+      }
+      routines.set(signature, {
+        definition: statement.replace(verb, 'CREATE FUNCTION'),
+        publicRevoked: previous?.publicRevoked ?? false,
+        runtimeGranted: previous?.runtimeGranted ?? false,
+      });
+    } else if (verb === 'DROP FUNCTION') {
+      routines.delete(signature);
+    } else if (previous !== undefined && verb !== undefined) {
+      applyRoutineAcl(previous, verb, statement);
+    }
+  }
+  return Object.fromEntries(routines);
+};
 
 const uniqueColumns = (table: Parameters<typeof getTableConfig>[0]) =>
   getTableConfig(table).uniqueConstraints.map(({ columns }) => columns.map((column) => column.name));
@@ -260,7 +336,7 @@ describe('Commerce Search database contract', () => {
         `GRANT ${privileges.join(', ')} ON TABLE "commerce_search"."${table}" TO ontos_runtime;`,
     );
     const granting = statements.filter((statement) => /\b(?:GRANT|DEFAULT PRIVILEGES)\b/iu.test(statement));
-    const routineGrants = granting.filter((statement) => /^GRANT EXECUTE ON FUNCTION /iu.test(statement));
+    const routineGrants = new Set(granting.filter((statement) => /^GRANT EXECUTE ON FUNCTION /iu.test(statement)));
     const expectedRoutines = [
       'claim_runner_lease(uuid, uuid, text, integer)',
       'claim_slice_run(uuid, uuid, uuid, uuid, uuid, bigint, text, integer)',
@@ -268,19 +344,27 @@ describe('Commerce Search database contract', () => {
       'finish_run(uuid, uuid, uuid, text, text)',
       'next_slice_version(uuid, uuid, uuid)',
       'promote_configuration_lane(uuid, uuid, jsonb)',
-      'promote_lane(uuid, uuid, uuid, jsonb)',
+      'promote_lane(uuid, uuid, uuid, jsonb, integer, text)',
       'record_run_page(uuid, uuid, uuid, integer, jsonb, text, integer, text)',
+      'recover_seller(uuid, uuid, text, uuid)',
       'request_configuration_lane(uuid, uuid, uuid, text, jsonb)',
       'request_lane(uuid, uuid, uuid, uuid, text, jsonb)',
       'retire_slice(uuid, uuid, uuid)',
-      'seal_lane(uuid, uuid, uuid, jsonb, uuid, text, text, text, text, timestamptz, timestamptz, text, text, bigint, jsonb)',
+      'seal_lane(uuid, uuid, uuid, jsonb, uuid, text, text, text, text, timestamptz, timestamptz, text, text, bigint, jsonb, bigint, bigint, timestamptz)',
       'upsert_slice_plan(uuid, uuid, uuid, text, text, text, jsonb)',
     ].map((signature) => `GRANT EXECUTE ON FUNCTION commerce_search.commerce_search_${signature} TO ontos_runtime;`);
-    expect(routineGrants).toHaveLength(13);
-    expect(EffectArray.sort(routineGrants, Order.String)).toEqual(EffectArray.sort(expectedRoutines, Order.String));
+    for (const signature of [oldPromoteSignature, oldSealSignature]) {
+      const grant = `GRANT EXECUTE ON FUNCTION ${signature} TO ontos_runtime;`;
+      expect(statements.indexOf(grant)).toBeGreaterThanOrEqual(0);
+      expect(statements.indexOf(`DROP FUNCTION ${signature};`)).toBeGreaterThan(statements.indexOf(grant));
+    }
+    const effectiveGrants = Object.entries(effectiveRoutines(statements))
+      .filter(([, { runtimeGranted }]) => runtimeGranted)
+      .map(([signature]) => `GRANT EXECUTE ON FUNCTION ${signature} TO ontos_runtime;`);
+    expect(EffectArray.sort(effectiveGrants, Order.String)).toEqual(EffectArray.sort(expectedRoutines, Order.String));
     expect(
       EffectArray.sort(
-        granting.filter((statement) => !routineGrants.includes(statement)),
+        granting.filter((statement) => !routineGrants.has(statement)),
         Order.String,
       ),
     ).toEqual(
@@ -297,18 +381,149 @@ describe('Commerce Search database contract', () => {
     );
   });
 
-  it('installs exactly the rendered projection routines', () => {
-    const folder = migrationFolders().find((name) => name.endsWith('_discovery_projection_routines'));
-    expect(folder).toBeDefined();
-    const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
-    expect(withoutTerminalNewline(installed)).toBe(withoutTerminalNewline(COMMERCE_SEARCH_ROUTINE_SQL));
+  const historicalRoutineFolder = '20261204142007_discovery_projection_routines';
+
+  it('preserves the four historical migrations and snapshots byte for byte', () => {
+    const historical = [
+      [
+        '20261202184428_gateway_assertion_redemptions',
+        '3c3794e8fa0b80e1c2b94c1956024c114b1dbb23f8833684e16ad0856daa2a7e',
+        'c965c84d41ebecb7f16680144b0603b4f2fc2bb931a30d0a1728f707b81ad983',
+      ],
+      [
+        '20261204053305_search_configuration',
+        'cdf7b9c6dd1affdc00a5a6a6c71b9803e4000a2739e535b2e5d9090833290a47',
+        '1eb728789c56faf515b9396714905ccdc73139688b3daf1b04f2128fc6f2c902',
+      ],
+      [
+        '20261204120424_discovery_projection',
+        '68f1a27ebe16b36e1df24a9adefbdaaecb49b537f5c40a5d2e9286b1f83d7222',
+        '5b21b6b9753db3923c761f9a97fca2470f27462fa51566213fc07031228462ff',
+      ],
+      [
+        historicalRoutineFolder,
+        '83dde4b696ba0c59862cf0b8ebe068b93ad45ece52864c0ba65033f328cb0d35',
+        '4039b5940cbddb493e14d8c889b51bb6f979c13bad0336c4369df3fa220be8f6',
+      ],
+    ] as const;
+    expect(migrationFolders().slice(0, historical.length)).toEqual(historical.map(([folder]) => folder));
+    for (const [folder, sqlDigest, snapshotDigest] of historical) {
+      const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot));
+      expect(createHash('sha256').update(installed).digest('hex')).toBe(sqlDigest);
+      expect(createHash('sha256').update(snapshot(folder)).digest('hex')).toBe(snapshotDigest);
+    }
   });
 
-  it('installs exactly the rendered Tenant-wide configuration lane routines', () => {
-    const folders = migrationFolders().filter((name) => name.endsWith('_configuration_lane_routines'));
-    expect(folders).toHaveLength(1);
-    const installed = readFileSync(new URL(`${folders[0]}/migration.sql`, migrationRoot), 'utf-8');
-    expect(installed).toBe(`${CONFIGURATION_LANE_ROUTINE_SQL}\n`);
+  it('installs exactly one configuration and seller-fence migration after the historical projection routines', () => {
+    const folders = migrationFolders();
+    const configurationFolders = folders.filter((name) => name.endsWith('_configuration_lane_routines'));
+    expect(configurationFolders).toHaveLength(1);
+    const [folder] = configurationFolders;
+    expect(folders[folders.indexOf(historicalRoutineFolder) + 1]).toBe(folder);
+    const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
+    expect(installed).toBe(
+      `${CONFIGURATION_LANE_ROUTINE_SQL}\n--> statement-breakpoint\n${SELLER_CONFIGURATION_FENCE_SQL}\n`,
+    );
+    const configurationSnapshot = decodeSnapshot(snapshot(folder));
+    const predecessor = decodeSnapshot(snapshot(historicalRoutineFolder));
+    expect(configurationSnapshot.prevIds).toEqual([predecessor.id]);
+    expect(configurationSnapshot.ddl).toEqual(predecessor.ddl);
+  });
+
+  it('installs the lane Core basis as the sole final migration after configuration', () => {
+    const folders = migrationFolders();
+    const [configuration, folder] = folders.slice(-2);
+    expect(folders).toHaveLength(6);
+    expect(configuration).toBe('20261205000649_configuration_lane_routines');
+    expect(folder).toMatch(/_lane_core_basis$/u);
+    const finalSnapshot = decodeSnapshot(snapshot(folder));
+    const predecessor = decodeSnapshot(snapshot(configuration));
+    expect(finalSnapshot.prevIds).toEqual([predecessor.id]);
+    expect(finalSnapshot.ddl).toEqual(
+      expect.arrayContaining(
+        predecessor.ddl.filter((entry) => entry.name !== 'commerce_search_slice_lanes_serving_stamps_ck'),
+      ),
+    );
+    expect(finalSnapshot.ddl).toHaveLength(predecessor.ddl.length + 5);
+    expect(finalSnapshot.ddl).toEqual(
+      expect.arrayContaining([
+        ...[
+          { default: '0', table: 'projection_runners' },
+          { default: null, table: 'slice_runs' },
+        ].map((entry) =>
+          expect.objectContaining({
+            ...entry,
+            entityType: 'columns',
+            name: 'recovery_epoch',
+            notNull: true,
+            type: 'bigint',
+          }),
+        ),
+        expect.objectContaining({
+          entityType: 'columns',
+          name: 'core_active_revision',
+          notNull: false,
+          table: 'slice_lanes',
+          type: 'bigint',
+        }),
+        expect.objectContaining({
+          entityType: 'columns',
+          name: 'core_invalidation_revision',
+          notNull: false,
+          table: 'slice_lanes',
+          type: 'bigint',
+        }),
+        expect.objectContaining({
+          entityType: 'columns',
+          name: 'release_deadline',
+          notNull: false,
+          table: 'slice_lanes',
+          type: 'timestamp with time zone',
+        }),
+        expect.objectContaining({
+          name: 'commerce_search_slice_lanes_serving_stamps_ck',
+          table: 'slice_lanes',
+          value: expect.stringContaining('"core_invalidation_revision" >= 0'),
+        }),
+      ]),
+    );
+    const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
+    const deltas = [
+      SEAL_LANE_TRANSITION_SQL,
+      CLAIM_SLICE_RUN_REPLACEMENT_SQL,
+      PROMOTE_LANE_REPLACEMENT_SQL,
+      RECOVER_SELLER_SQL,
+    ].join('\n--> statement-breakpoint\n');
+    expect(installed.endsWith(`${deltas}\n`)).toBe(true);
+    const ddl = installed.slice(0, -deltas.length - 1);
+    expect(ddl.match(/ALTER TABLE /gu)).toHaveLength(6);
+    expect(ddl).toContain('"projection_runners" ADD COLUMN "recovery_epoch" bigint DEFAULT 0 NOT NULL;');
+    expect(ddl).toContain('"slice_runs" ADD COLUMN "recovery_epoch" bigint NOT NULL;');
+    expect(ddl).toContain('ADD COLUMN "core_active_revision" bigint;');
+    expect(ddl).toContain('ADD COLUMN "core_invalidation_revision" bigint;');
+    expect(ddl).toContain('ADD COLUMN "release_deadline" timestamp with time zone;');
+    expect(ddl).toContain('"release_deadline" is null');
+    expect(ddl).toContain('ADD CONSTRAINT "commerce_search_slice_lanes_serving_stamps_ck"');
+  });
+
+  it('restricts the effective scoped routines and drops obsolete overloads', () => {
+    const installed = effectiveRoutines(migrationStatements());
+    expect(installed[oldPromoteSignature]).toBeUndefined();
+    expect(installed[oldSealSignature]).toBeUndefined();
+    expect(installed[intermediateSealSignature]).toBeUndefined();
+    const expected = effectiveRoutines(
+      [COMMERCE_SEARCH_ROUTINE_SQL, CONFIGURATION_LANE_ROUTINE_SQL]
+        .flatMap((sql) => sql.split('--> statement-breakpoint'))
+        .map((statement) => statement.trim()),
+    );
+    expect(installed).toEqual(expected);
+    for (const [signature, routine] of Object.entries(installed)) {
+      expect(routine.publicRevoked, signature).toBe(true);
+      expect(routine.runtimeGranted, signature).toBe(true);
+    }
+  });
+
+  it('verifies both routine families against PostgreSQL', () => {
     const verifier = readFileSync(new URL('../../scripts/verify-db-schema.mts', import.meta.url), 'utf-8');
     expect(verifier).toContain('[...Object.values(runRoutines), ...Object.values(configurationLaneRoutines)]');
   });
@@ -676,6 +891,7 @@ describe('Commerce Search projection schema', () => {
         'lease_expires_at:timestamp with time zone:true',
         'lease_owner:text:true',
         'next_reconcile_at:timestamp with time zone:false',
+        'recovery_epoch:bigint:true',
         'requested:jsonb:true',
         'selling_legal_entity_id:uuid:true',
         'tenant_id:uuid:true',
@@ -685,11 +901,14 @@ describe('Commerce Search projection schema', () => {
         'attribute_role_bindings:jsonb:true',
         'catalog_basis:jsonb:false',
         'classification_basis:text:false',
+        'core_active_revision:bigint:false',
+        'core_invalidation_revision:bigint:false',
         'coverage_digest:text:false',
         'coverage_set_id:uuid:false',
         'lane_id:uuid:true',
         'policy_epoch:text:false',
         'profile_fingerprint:text:true',
+        'release_deadline:timestamp with time zone:false',
         'seal_revision:bigint:true',
         'slice_basis_key:text:false',
         'slice_id:uuid:true',
@@ -715,6 +934,7 @@ describe('Commerce Search projection schema', () => {
         'owner_cursor:jsonb:false',
         'pages_staged:integer:true',
         'rebuild_version:bigint:true',
+        'recovery_epoch:bigint:true',
         'run_id:uuid:true',
         'started_at:timestamp with time zone:true',
         'status:text:true',

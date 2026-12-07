@@ -484,11 +484,14 @@ class DiscoverySliceTables {
       attributeRoleBindings: jsonb('attribute_role_bindings').$type<Readonly<Record<string, string>>>().notNull(),
       catalogBasis: jsonb('catalog_basis'),
       classificationBasis: text('classification_basis'),
+      coreActiveRevision: bigint('core_active_revision', { mode: 'bigint' }),
+      coreInvalidationRevision: bigint('core_invalidation_revision', { mode: 'bigint' }),
       coverageDigest: text('coverage_digest'),
       coverageSetId: uuid('coverage_set_id'),
       laneId: laneId(),
       policyEpoch: text('policy_epoch'),
       profileFingerprint: text('profile_fingerprint').notNull(),
+      releaseDeadline: instant('release_deadline'),
       sealRevision: counter('seal_revision'),
       sliceBasisKey: text('slice_basis_key'),
       sliceId: sliceId(),
@@ -512,8 +515,12 @@ class DiscoverySliceTables {
       check('commerce_search_slice_lanes_revision_ck', sql`${table.sealRevision} >= 0`),
       check(
         'commerce_search_slice_lanes_serving_stamps_ck',
-        sql`not (${isOneOf(table.state, [VERIFIED, SERVING])}) or (
-        ${table.analyzerIdentity} is not null and ${table.catalogBasis} is not null
+        sql`(${table.coreActiveRevision} is null and ${table.coreInvalidationRevision} is null
+        and ${table.releaseDeadline} is null and not (${isOneOf(table.state, [VERIFIED, SERVING])})) or (
+        ${table.state} <> 'REQUESTED'
+        and ${table.coreActiveRevision} is not null and ${table.coreActiveRevision} >= 0
+        and ${table.coreInvalidationRevision} is not null and ${table.coreInvalidationRevision} >= 0
+        and ${table.analyzerIdentity} is not null and ${table.catalogBasis} is not null
         and ${table.classificationBasis} is not null and ${table.coverageDigest} is not null
         and ${table.coverageSetId} is not null and ${table.policyEpoch} is not null
         and ${table.sliceBasisKey} is not null and ${table.validFrom} is not null
@@ -554,6 +561,7 @@ export const sliceRuns = commerceSearchSchema.table.withRLS(
     ownerCursor: jsonb('owner_cursor'),
     pagesStaged: integer('pages_staged').default(0).notNull(),
     rebuildVersion: bigint('rebuild_version', { mode: 'bigint' }).notNull(),
+    recoveryEpoch: bigint('recovery_epoch', { mode: 'bigint' }).notNull(),
     runId: runId(),
     startedAt: instant('started_at').defaultNow().notNull(),
     status: text('status').notNull(),
@@ -614,6 +622,7 @@ export const projectionRunners = commerceSearchSchema.table.withRLS(
     leaseExpiresAt: leaseExpiresAt(),
     leaseOwner: leaseOwner(),
     nextReconcileAt: instant('next_reconcile_at'),
+    recoveryEpoch: bigint('recovery_epoch', { mode: 'bigint' }).default(0n).notNull(),
     requested: jsonb('requested')
       .default(sql`'[]'::jsonb`)
       .notNull(),

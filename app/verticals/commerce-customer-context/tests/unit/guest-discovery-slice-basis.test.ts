@@ -2,13 +2,15 @@ import {
   GuestDiscoverySliceBasisRequestSchema,
   guestDiscoverySliceBasisOperation,
 } from '@app/commerce-customer-context-contracts/guest-discovery-slice-basis';
+import { executeGuestDiscoverySliceBasisWithAuthorization } from '@app/commerce-customer-context-contracts/guest-discovery-slice-basis/client';
 import type { OperationalScope } from '@app/core-runtime';
 import { ReadPermissionDenied } from '@app/core-runtime';
 import {
   RegisteredGatewayWorkloadSchema,
   trustVerifiedGatewayPrincipalContext,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
-import { Context, DateTime, Effect, Option, Schema } from 'effect';
+import { Context, DateTime, Effect, Exit, Option, Schema } from 'effect';
+import { FetchHttpClient } from 'effect/http';
 import { HttpApi } from 'effect/http-api';
 import { expect, it } from 'effect-rstest';
 import { commerceCustomerContextApi } from '../../shared/api.ts';
@@ -76,7 +78,7 @@ const verified = (
     sourceAppId,
     sourceBuildMarker: 'test-build',
     sourceMode: 'worker',
-    workerKey: workloadKey === search ? jobKey : null,
+    workerKey: jobKey,
     workloadKey,
     ...overrides.claim,
   };
@@ -128,6 +130,49 @@ it('pins the two workload keys and rejects B2B, missing Market and caller-select
   expect(Option.isNone(decode({ ...request, sellingLegalEntityId: principalId }))).toBe(true);
   expect(Option.isNone(decode({ ...request, principalId }))).toBe(true);
 });
+
+it.effect('decodes an eligible HTTP response and rejects excess fields at every level', () =>
+  Effect.gen(function* verifyWireResponse() {
+    const validUntil = '2026-12-05T12:00:00.000Z';
+    const basis = {
+      basisKey: `v1:${'a'.repeat(64)}`,
+      interval: { validUntil },
+      revisions: {
+        marketAssociationId: 'market-association-cz',
+        marketAssociationRevision: 7,
+        marketDefinitionRevisionId: 'revision-cz',
+        registryOwnerRevision: 'storefront-revision-cz',
+      },
+      tuple: { ...request, sellingLegalEntityId: seller, tenantId },
+    };
+    const response = { basis, outcome: 'ELIGIBLE_PROJECTION_BASIS' };
+    const authorization = 'Bearer test-assertion';
+    const execute = (body: typeof response) =>
+      executeGuestDiscoverySliceBasisWithAuthorization(request, authorization, scope.correlationId, {
+        baseUrl: 'https://customer-context.example',
+      }).pipe(
+        Effect.provideService(FetchHttpClient.Fetch, (input, init) => {
+          expect(new Request(input, init).headers.get('authorization')).toBe(authorization);
+          return Promise.resolve(Response.json(body));
+        }),
+      );
+    expect(yield* execute(response)).toEqual({
+      ...response,
+      basis: { ...basis, interval: { validUntil: DateTime.makeUnsafe(validUntil) } },
+    });
+    const failures = yield* Effect.forEach(
+      [
+        { ...response, principalId },
+        { ...response, basis: { ...basis, principalId } },
+        { ...response, basis: { ...basis, interval: { ...basis.interval, principalId } } },
+        { ...response, basis: { ...basis, revisions: { ...basis.revisions, principalId } } },
+        { ...response, basis: { ...basis, tuple: { ...basis.tuple, principalId } } },
+      ],
+      (body) => Effect.exit(execute(body)),
+    );
+    expect(failures.map(Exit.isFailure)).toEqual([true, true, true, true, true]);
+  }),
+);
 
 it('declares the read under the identity of the published operation', () => {
   const { descriptor } = guestDiscoverySliceBasisRead;
@@ -191,24 +236,19 @@ it.effect('takes the seller only from a claim that matches the scope and require
   }),
 );
 
-it.effect('admits Search only as its worker and Assortment only without a worker', () =>
+it.effect('requires the originating Search worker in both admitted workload claims', () =>
   Effect.gen(function* verifyRead() {
-    const searchWithoutWorker = yield* Effect.flip(
-      runGuestDiscoverySliceBasis(
-        request,
-        { scope: verified(search, searchApp, { claim: { workerKey: null } }) },
-        ownerFactsNeverRead,
-      ),
+    const denied = yield* Effect.forEach(
+      [
+        verified(search, searchApp, { claim: { workerKey: null } }),
+        verified(search, searchApp, { claim: { workerKey: 'unrelated-worker' } }),
+        verified(assortment, assortmentApp, { claim: { workerKey: null } }),
+        verified(assortment, assortmentApp, { claim: { workerKey: 'unrelated-worker' } }),
+      ],
+      (verifiedScope) =>
+        Effect.flip(runGuestDiscoverySliceBasis(request, { scope: verifiedScope }, ownerFactsNeverRead)),
     );
-    const assortmentAsWorker = yield* Effect.flip(
-      runGuestDiscoverySliceBasis(
-        request,
-        { scope: verified(assortment, assortmentApp, { claim: { workerKey: jobKey } }) },
-        ownerFactsNeverRead,
-      ),
-    );
-    expect(isPermissionDenied(searchWithoutWorker)).toBe(true);
-    expect(isPermissionDenied(assortmentAsWorker)).toBe(true);
+    expect(denied.map(isPermissionDenied)).toEqual([true, true, true, true]);
   }),
 );
 

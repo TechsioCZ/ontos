@@ -95,7 +95,7 @@ const catchUpCommands = {
     coverage: {},
     expectedActiveRevision: '3',
     expectedInvalidationRevision: '10',
-    mutation: { kind: 'delete', projection: unit.projection, projectionVersion: '22', ref: resourceRef },
+    mutations: [{ kind: 'delete', projection: unit.projection, projectionVersion: '22', ref: resourceRef }],
   }),
   patch: Schema.decodeUnknownSync(CoreSearchStagingPatchSchema)({
     ...unit,
@@ -120,13 +120,15 @@ const profile = Schema.decodeUnknownSync(CoreSearchStructuredProfileSchema)({
   metrics: [],
   roles: [{ key: 'title', typo: false, weightClass: 'A' }],
 });
-/** A structured projection of the unit, written only by the catch-up worker. */
-const structuredRegistration: CoreSearchProjectionRegistration = {
+const unstructuredRegistration: CoreSearchProjectionRegistration = {
   ...unit.projection,
   sources: [{ moduleId: unit.moduleId, resourceType: unit.resourceType }],
-  structured: { lexicalScope: () => lexicalScope, profile: () => profile },
   validateCoverage: () => Effect.void,
   workers: [catchUpWorker],
+};
+const structuredRegistration: CoreSearchProjectionRegistration = {
+  ...unstructuredRegistration,
+  structured: { lexicalScope: () => lexicalScope, profile: () => profile },
 };
 const unstructuredPort = [
   'apply',
@@ -143,7 +145,10 @@ const unstructuredPort = [
 const invalidTag = 'CoreSearchProjectionInvalid';
 
 type CatchUpFailure = CoreSearchProjectionInvalid | CoreSearchProjectionUnavailableError;
-type CatchUpCommand = (store: CoreSearchCatchUpStoreService) => Effect.Effect<unknown, CatchUpFailure>;
+type CatchUpCommand = (
+  store: CoreSearchCatchUpStoreService,
+  workerContext?: typeof context,
+) => Effect.Effect<unknown, CatchUpFailure>;
 
 /** One Core database whose every transaction is recorded and refused by the driver. */
 const refusingDatabase = () => {
@@ -186,11 +191,11 @@ const memoryDeployment = (registrations: readonly CoreSearchProjectionRegistrati
 const outcomeOf = (command: Effect.Effect<unknown, CatchUpFailure>) =>
   Effect.result(command).pipe(Effect.map((result) => (Result.isFailure(result) ? result.failure._tag : 'succeeded')));
 
-/** Each catch-up command, otherwise valid, from the registered worker. */
+/** Each valid catch-up command defaults to the registered worker. */
 const validCommands: readonly CatchUpCommand[] = [
-  (store) => store.applyCoveredChange(catchUpCommands.change, context),
-  (store) => store.patchStaging(catchUpCommands.patch, context),
-  (store) => store.activateCovered(catchUpCommands.activation, context),
+  (store, workerContext = context) => store.applyCoveredChange(catchUpCommands.change, workerContext),
+  (store, workerContext = context) => store.patchStaging(catchUpCommands.patch, workerContext),
+  (store, workerContext = context) => store.activateCovered(catchUpCommands.activation, workerContext),
 ];
 
 describe('Core Search catch-up composition', () => {
@@ -201,7 +206,7 @@ describe('Core Search catch-up composition', () => {
     }),
   );
 
-  it.effect('the Live layer needs a registered structured projection', () =>
+  it.effect('the Live layer needs a registered projection and a matching worker', () =>
     Effect.gen(function* liveNeedsRegistration() {
       const unregistered = yield* liveDeployment([]);
       const unregisteredOutcomes = yield* Effect.forEach(
@@ -212,19 +217,34 @@ describe('Core Search catch-up composition', () => {
       expect(unregisteredOutcomes).toEqual([invalidTag, invalidTag, invalidTag]);
       expect(unregistered.attempts).toEqual([]);
 
-      const registered = yield* liveDeployment([structuredRegistration]);
+      const structured = yield* liveDeployment([structuredRegistration]);
+      const unstructured = yield* liveDeployment([unstructuredRegistration]);
       yield* Effect.forEach(
-        validCommands,
-        Effect.fn('CatchUpCompositionTest.oneAttempt')(function* oneAttempt(command) {
-          const before = registered.attempts.length;
-          const failure = yield* Effect.flip(Effect.asVoid(command(registered.catchUpStore)));
-          expect(failure).toBeInstanceOf(CoreSearchProjectionUnavailable);
-          expect(registered.attempts.length - before).toBe(1);
+        [structured, unstructured],
+        Effect.fn('CatchUpCompositionTest.checkRegistration')(function* checkRegistration(registered) {
+          const wrongWorkerOutcomes = yield* Effect.forEach(
+            validCommands,
+            (command) => outcomeOf(command(registered.catchUpStore, foreign)),
+            { concurrency: 1 },
+          );
+          expect(wrongWorkerOutcomes).toEqual([invalidTag, invalidTag, invalidTag]);
+          expect(registered.attempts).toEqual([]);
+
+          yield* Effect.forEach(
+            validCommands,
+            Effect.fn('CatchUpCompositionTest.oneAttempt')(function* oneAttempt(command) {
+              const before = registered.attempts.length;
+              const failure = yield* Effect.flip(Effect.asVoid(command(registered.catchUpStore)));
+              expect(failure).toBeInstanceOf(CoreSearchProjectionUnavailable);
+              expect(registered.attempts.length - before).toBe(1);
+            }),
+            { concurrency: 1, discard: true },
+          );
+          expect(registered.attempts).toEqual(['transaction', 'transaction', 'transaction']);
         }),
         { concurrency: 1, discard: true },
       );
-      expect(registered.attempts).toEqual(['transaction', 'transaction', 'transaction']);
-      expect(Object.keys(registered.structuredStore).toSorted()).toEqual(['queryPage', 'retireGenerations']);
+      expect(Object.keys(structured.structuredStore).toSorted()).toEqual(['queryPage', 'retireGenerations']);
     }),
   );
 

@@ -7,6 +7,7 @@ import {
   CatalogSearchCurrentnessResponseSchema,
 } from '@app/catalog-selection-contracts/catalog-search-basis';
 import type { CatalogSearchBasis } from '@app/catalog-selection-contracts/catalog-search-basis';
+import { sql as sqlFragment } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { DateTime, Effect, Layer, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
@@ -77,12 +78,15 @@ const ownerRows = (rows: readonly OwnerRow[]) =>
   rows.map((row) => positional([row.incarnation, row.inventoryEpoch, row.nextBoundary, row.sourceEpoch]));
 
 const fixture = (script: Script = {}) => {
-  const owned: Statement[] = [];
+  const measured: Statement[] = [];
+  let measuring = false;
   const execute = (sql: string, params: readonly unknown[]) => {
+    if (measuring) {
+      measured.push({ params, sql });
+    }
     if (!sql.includes('"catalog"') && !sql.includes('clock_timestamp')) {
       return Effect.succeed(scopedRows(sql));
     }
-    owned.push({ params, sql });
     if (script.fail === true) {
       return Effect.fail(new SqlError({ reason: new UnknownError({ cause: 'Injected persistence fault' }) }));
     }
@@ -94,20 +98,33 @@ const fixture = (script: Script = {}) => {
   };
   return {
     layer: scriptedPgClientLayer(Effect.succeed(testSqlConnection(execute))).pipe(Layer.provideMerge(Reactivity.layer)),
-    owned,
+    measured,
+    start: Effect.sync(() => {
+      measuring = true;
+    }),
+    stop: Effect.sync(() => {
+      measuring = false;
+    }),
   };
 };
 
 const scoped = <A, E>(
   script: ReturnType<typeof fixture>,
   run: (executor: ScopedTransactionExecutor) => Effect.Effect<A, E>,
-) =>
-  Effect.gen(function* transact() {
+) => {
+  const measure = (executor: ScopedTransactionExecutor) =>
+    Effect.acquireUseRelease(
+      script.start,
+      () => run(executor),
+      () => script.stop,
+    );
+  return Effect.gen(function* transact() {
     const db = yield* makeWithDefaults();
     return yield* db.transaction((transaction) =>
-      installOperationalScope(transaction, scope).pipe(Effect.flatMap(run)),
+      installOperationalScope(transaction, scope).pipe(Effect.flatMap(measure)),
     );
   }).pipe(Effect.provide(script.layer));
+};
 
 const verify = (expectedBasis: CatalogSearchBasis, script: ReturnType<typeof fixture>) =>
   scoped(script, (executor) => readCatalogSearchCurrentness(executor, { expectedBasis, tenantId }));
@@ -123,8 +140,8 @@ describe('catalog search currentness', () => {
     Effect.gen(function* oneStatement() {
       const script = fixture();
       expect(yield* verify(basis, script)).toEqual(current);
-      expect(script.owned).toHaveLength(1);
-      const [statement] = script.owned;
+      expect(script.measured).toHaveLength(1);
+      const [statement] = script.measured;
       const text = normalized(statement?.sql ?? '');
       expect(text).toContain('from "catalog"."search_source_basis"() as basis');
       expect(text).toContain('basis.incarnation::text');
@@ -169,11 +186,29 @@ describe('catalog search currentness', () => {
     );
   }
 
-  it.effect('answers a foreign-tenant basis STALE without any owner statement', () =>
+  it.effect('answers a foreign-tenant basis STALE without any measured statement', () =>
     Effect.gen(function* foreign() {
       const script = fixture();
       expect(yield* verify({ ...basis, tenantId: foreignTenantId }, script)).toEqual(stale);
-      expect(script.owned).toEqual([]);
+      expect(script.measured).toEqual([]);
+    }),
+  );
+
+  it.effect('measures a non-Catalog select and excludes scope setup and rollback on failure', () =>
+    Effect.gen(function* measurement() {
+      const script = fixture();
+      const failure = new CatalogSearchBasisUnavailable({ reason: 'INVALID_SNAPSHOT' });
+      expect(
+        yield* Effect.flip(
+          scoped(script, (executor) =>
+            executor
+              .select({ one: sqlFragment<number>`1` })
+              .from(sqlFragment`(values (true)) as harmless(present)`)
+              .pipe(Effect.andThen(failure)),
+          ),
+        ),
+      ).toEqual(failure);
+      expect(script.measured).toEqual([{ params: [], sql: 'select 1 from (values (true)) as harmless(present)' }]);
     }),
   );
 
@@ -230,7 +265,7 @@ describe('catalog search currentness', () => {
         ),
       );
       expect(owner).toEqual(basis);
-      const [capture, read] = script.owned;
+      const [capture, read] = script.measured;
       expect(normalized(capture?.sql ?? '')).toContain(
         `to_char(date_trunc('milliseconds', clock_timestamp()) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
       );

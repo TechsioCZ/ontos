@@ -1,9 +1,12 @@
 import type { AssortmentProductClassificationFactsV1Schema } from '@app/catalog-selection-contracts/assortment-product-classification-v1';
+import {
+  DiscoveryClassificationRevisionSchema,
+  formatDiscoveryClassificationBasis,
+} from '@app/catalog-selection-contracts/discovery-classifications-contract';
 import type { DiscoveryClassificationInactive } from '@app/catalog-selection-contracts/discovery-classifications-contract';
 import {
   CATALOG_SEARCH_PARSE_OPTIONS,
   CatalogSearchPublicClassificationSchema,
-  CatalogSearchSourceVectorSchema,
 } from '@app/catalog-selection-contracts/catalog-search-facts';
 import { CatalogSearchProductRefSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
 import { CATALOG_SEARCH_MAX_CHILD_FACTS } from '@app/catalog-selection-contracts/catalog-search-member';
@@ -11,6 +14,7 @@ import type {
   CatalogSearchGrantedText,
   CatalogSearchPublicUses,
 } from '@app/catalog-selection-contracts/catalog-search-member';
+import type { CatalogSearchBasisExecutor } from './catalog-search-currentness.ts';
 import { sql } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
@@ -35,7 +39,7 @@ const PageSchema = Schema.Struct({
 });
 type Page = typeof PageSchema.Type;
 type OwnerFacts = typeof AssortmentProductClassificationFactsV1Schema.Type;
-const RevisionSchema = CatalogSearchSourceVectorSchema.fields.classification;
+
 const ClosureRowSchema = Schema.Struct({
   categoryId: Schema.OptionFromNullOr(idSchema),
   directId: Schema.OptionFromNullOr(idSchema),
@@ -66,6 +70,33 @@ const failure = (reason: DiscoveryClassificationUnavailable['reason']) =>
   new DiscoveryClassificationUnavailable({ reason });
 const invalid = (cause: unknown) => new DiscoveryClassificationUnavailable({ cause, reason: invalidSnapshot });
 
+const decodeClassificationRevision = (rows: readonly unknown[]) => {
+  if (rows.length === 0) {
+    return Effect.fail(failure('MISSING_FENCE'));
+  }
+  if (rows.length !== 1) {
+    return Effect.fail(failure(invalidSnapshot));
+  }
+  return Schema.decodeUnknownEffect(DiscoveryClassificationRevisionSchema)(rows[0], CATALOG_SEARCH_PARSE_OPTIONS).pipe(
+    Effect.mapError(invalid),
+  );
+};
+
+const classificationFenceStatement = (tenantId: string) => sql`
+    select assignment_revision as assignments, hierarchy_revision as hierarchy
+    from ${productCategoryHierarchyRevisions} where tenant_id = ${tenantId}::uuid for share`;
+
+/** Resolve only the fence row for the executor's verified tenant; absence is not zero. */
+export const readDiscoveryClassificationBasis = (executor: CatalogSearchBasisExecutor) =>
+  executor
+    .select({ row: sql<unknown>`to_jsonb(x)` })
+    .from(sql`(${classificationFenceStatement(executor.scope.tenantId)}) as x`)
+    .pipe(
+      Effect.flatMap((rows) => decodeClassificationRevision(rows.map(({ row }) => row))),
+      Effect.map(formatDiscoveryClassificationBasis),
+      Effect.option,
+    );
+
 /** Execute fence first, then closure in the SAME pinned transaction. A later statement snapshot
  * cannot trail the fence lock after a concurrent writer, unlike a join with the lock in a CTE. */
 export const catalogSearchClassificationStatements = ({ productIds, tenantId }: Page) => ({
@@ -89,9 +120,7 @@ export const catalogSearchClassificationStatements = ({ productIds, tenantId }: 
       )
       select direct_id, node_id, parent_id, lifecycle from closure limit ${maxRows + 1}
     ) r on true`,
-  fence: sql`
-    select assignment_revision as assignments, hierarchy_revision as hierarchy
-    from ${productCategoryHierarchyRevisions} where tenant_id = ${tenantId}::uuid for share`,
+  fence: classificationFenceStatement(tenantId),
 });
 
 const catalogModule = 'commerce.catalog';
@@ -308,18 +337,10 @@ export const assembleDiscoveryClassifications = Effect.fn('Catalog.assembleDisco
     closureRows: readonly unknown[],
     authority?: CategoryPublicationSource,
   ) {
-    if (fenceRows.length === 0) {
-      return yield* failure('MISSING_FENCE');
-    }
-    if (fenceRows.length !== 1) {
-      return yield* failure(invalidSnapshot);
-    }
     const page = yield* Schema.decodeUnknownEffect(PageSchema)(input, CATALOG_SEARCH_PARSE_OPTIONS).pipe(
       Effect.mapError(invalid),
     );
-    const revision = yield* Schema.decodeUnknownEffect(RevisionSchema)(fenceRows[0], CATALOG_SEARCH_PARSE_OPTIONS).pipe(
-      Effect.mapError(invalid),
-    );
+    const revision = yield* decodeClassificationRevision(fenceRows);
     if (authority !== undefined && authority.tenantId !== page.tenantId) {
       return yield* failure(publicUnavailable);
     }

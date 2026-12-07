@@ -4,27 +4,44 @@
 import { defineVerticalRuntimeRegistration } from '@app/core-runtime';
 import { commerceSearchManifest } from './vertical.manifest.ts';
 // <generated-module-registration-imports>
+import { activateStorefrontSearchConfigurationAction } from './src/actions/activate-storefront-search-configuration.action.ts';
+import { activateTenantSearchConfigurationAction } from './src/actions/activate-tenant-search-configuration.action.ts';
 import { rebuildProductTitleProjectionAction } from './src/actions/rebuild-product-title-projection.action.ts';
 import { rebuildProductTitleProjectionWorkerWorker } from './src/workers/rebuild-product-title-projection-worker.worker.ts';
 import { saveSearchConfigurationDraftAction } from './src/actions/save-search-configuration-draft.action.ts';
 import { saveSearchLexiconDraftAction } from './src/actions/save-search-lexicon-draft.action.ts';
 import { saveSearchMerchandisingDraftAction } from './src/actions/save-search-merchandising-draft.action.ts';
+import { searchConfigurationActivationStatusRead } from './src/api/search-configuration-activation-status.read.ts';
+import { searchConfigurationCapabilitiesRead } from './src/api/search-configuration-capabilities.read.ts';
+import { searchConfigurationCurrentRead } from './src/api/search-configuration-current.read.ts';
+import { searchConfigurationRevisionsRead } from './src/api/search-configuration-revisions.read.ts';
+import { searchProjectionStatusRead } from './src/api/search-projection-status.read.ts';
 import { storefrontProductSearchRead } from './src/api/storefront-product-search.read.ts';
 import { storefrontSearchRead } from './src/api/storefront-search.read.ts';
+import { validateSearchConfigurationAction } from './src/actions/validate-search-configuration.action.ts';
 // </generated-module-registration-imports>
 
 export const commerceSearchRegistration = defineVerticalRuntimeRegistration({
   actions: [
     // <generated-module-registration-actions>
+    activateStorefrontSearchConfigurationAction,
+    activateTenantSearchConfigurationAction,
     rebuildProductTitleProjectionAction,
     saveSearchConfigurationDraftAction,
     saveSearchLexiconDraftAction,
     saveSearchMerchandisingDraftAction,
+    validateSearchConfigurationAction,
     // </generated-module-registration-actions>
   ],
   entrypoints: {
     api: {
       // <generated-module-registration-apis>
+      'search-configuration-activation-status': () =>
+        import('./src/api/search-configuration-activation-status-client.ts'),
+      'search-configuration-capabilities': () => import('./src/api/search-configuration-capabilities-client.ts'),
+      'search-configuration-current': () => import('./src/api/search-configuration-current-client.ts'),
+      'search-configuration-revisions': () => import('./src/api/search-configuration-revisions-client.ts'),
+      'search-projection-status': () => import('./src/api/search-projection-status-client.ts'),
       'storefront-product-search': () => import('./src/api/storefront-product-search-client.ts'),
       'storefront-search': () => import('./src/api/storefront-search-client.ts'),
       // </generated-module-registration-apis>
@@ -54,6 +71,11 @@ export const commerceSearchRegistration = defineVerticalRuntimeRegistration({
   ],
   reads: [
     // <generated-module-registration-reads>
+    searchConfigurationActivationStatusRead,
+    searchConfigurationCapabilitiesRead,
+    searchConfigurationCurrentRead,
+    searchConfigurationRevisionsRead,
+    searchProjectionStatusRead,
     storefrontProductSearchRead,
     storefrontSearchRead,
     // </generated-module-registration-reads>

@@ -6570,6 +6570,77 @@ for (const [start, end] of [
   );
 }
 
+const redemptionModule = './auth/gateway-assertion-redemption.ts';
+const readRedemptionTestSupportEntries = (source: string) =>
+  readGeneratedSlotEntries(
+    source,
+    GOVERNED_HTTP_HANDLER_SUPPORT_IMPORT_SLOT_START,
+    GOVERNED_HTTP_HANDLER_SUPPORT_IMPORT_SLOT_END,
+  );
+const redemptionTestModuleArgs = (name: string) => [scaffoldFlag.vertical, inventorySlug, '--name', name];
+
+it.live(
+  'governed generation preserves either redemption support import order and rejects unsupported bindings',
+  Effect.fn(function* redemptionSupportImportOrder() {
+    yield* withFixture(
+      Effect.fn(function* checkRedemptionSupportImports(fixture) {
+        const rootPath = path.join(fixture.root, inventoryHandlerRootFile);
+        const readRoot = () => Effect.promise(() => readFile(rootPath, 'utf-8'));
+        const writeRoot = (source: string) => Effect.promise(() => writeFile(rootPath, source, 'utf-8'));
+        yield* run(fixture, scaffoldCommand.moduleApi, redemptionTestModuleArgs(fixtureName.resourceDetail));
+        const source = yield* readRoot();
+        const database = 'GatewayAssertionRedemptionDatabaseLive';
+        const alias = 'GovernedGatewayAssertionRedemptionLive';
+        const live = `GatewayAssertionRedemptionLive as ${alias}`;
+        const single = `import { ${live} } from '${redemptionModule}';`;
+        const pair = (first: string, second: string) =>
+          `import {\n  ${first},\n  ${second},\n} from '${redemptionModule}';`;
+        const databaseFirst = pair(database, live);
+        const databaseFirstRoot = source.replace(single, databaseFirst);
+        yield* writeRoot(databaseFirstRoot);
+        const databaseLine = `${database},`;
+        const invalidImports = [
+          databaseFirst.replace(alias, 'OtherGatewayAssertionRedemptionLive'),
+          databaseFirst.replace(database, `${database} as RedemptionDatabaseLive`),
+          databaseFirst.replace(databaseLine, `${databaseLine}\n  gatewayAssertionRedemptionPgClient,`),
+          databaseFirst.replace(databaseLine, `${databaseLine}\n  ${database},`),
+          databaseFirst.replace(redemptionModule, './auth/other-redemption.ts'),
+          `${databaseFirst}\n${single}`,
+        ];
+        yield* Effect.all(
+          invalidImports.map((invalid) =>
+            writeRoot(databaseFirstRoot.replace(databaseFirst, invalid)).pipe(
+              Effect.andThen(
+                assertScaffoldRefused(
+                  fixture,
+                  scaffoldCommand.moduleApi,
+                  redemptionTestModuleArgs(fixtureName.stockLevels),
+                  /unsupported developer content/u,
+                ),
+              ),
+              Effect.andThen(writeRoot(databaseFirstRoot)),
+            ),
+          ),
+          { concurrency: 1, discard: true },
+        );
+        yield* run(fixture, scaffoldCommand.moduleApi, redemptionTestModuleArgs(fixtureName.stockLevels));
+        const stockLevelsRoot = yield* readRoot();
+        const entries = readRedemptionTestSupportEntries(stockLevelsRoot);
+        expect(entries).toHaveLength(2);
+        expect(entries.filter((entry) => entry.includes(redemptionModule))).toEqual([databaseFirst]);
+        expect(stockLevelsRoot).toMatch(/stockLevelsReadApiLive/u);
+
+        const liveFirstRoot = stockLevelsRoot.replace(databaseFirst, pair(live, database));
+        yield* writeRoot(liveFirstRoot);
+        yield* run(fixture, scaffoldCommand.moduleApi, redemptionTestModuleArgs(fixtureName.inventoryItems));
+        expect(readRedemptionTestSupportEntries(yield* readRoot())).toEqual(
+          readRedemptionTestSupportEntries(liveFirstRoot),
+        );
+      }),
+    );
+  }),
+);
+
 it.live(
   'Action identity boundary rejects an owned file without the authentication adapter',
   Effect.fn(function* mergedScenario98() {
@@ -6812,8 +6883,8 @@ it.live(
       ['@effect/sql-pg/PgClient', 'layerFrom'],
       ['effect/reactivity/Reactivity', 'layer'],
       ['@app/core-runtime', 'DatabaseConfigLive'],
-      ['./auth/gateway-assertion-redemption.ts', 'GatewayAssertionRedemptionDatabaseLive'],
-      ['./auth/gateway-assertion-redemption.ts', 'gatewayAssertionRedemptionPgClient'],
+      [redemptionModule, 'GatewayAssertionRedemptionDatabaseLive'],
+      [redemptionModule, 'gatewayAssertionRedemptionPgClient'],
       ['../src/auth/gateway-assertion-redemption-runtime.ts', 'GatewayAssertionRedemptionDatabaseLive'],
       ['../src/auth/gateway-assertion-redemption-runtime.ts', 'gatewayAssertionRedemptionPgClient'],
     ]) {

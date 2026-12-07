@@ -6,7 +6,11 @@ import { ActivateTenantSearchConfigurationResultSchema } from '../../../shared/a
 import type { ActivateTenantSearchConfigurationPayload } from '../../../shared/actions/activate-tenant-search-configuration.ts';
 import type { ValidationVerdictSchema } from '../../../shared/actions/validate-search-configuration.ts';
 import type { ConfigurationTarget } from '../../../shared/configuration/policy.ts';
-import type { ConfigurationActivation, ConfigurationRevision } from '../persistence/configuration-persistence.ts';
+import type {
+  ConfigurationActivation,
+  ConfigurationRevision,
+  LoadLockedDraft,
+} from '../persistence/configuration-persistence.ts';
 import type { ProfileLaneRequest } from './assessment.ts';
 import type { ReadinessBasis } from './contracts.ts';
 import {
@@ -65,12 +69,12 @@ interface ResolvedCandidate {
 const stale = (reason: string) => new StaleValidation({ reason });
 const unavailable = (cause: unknown) => new ConfigurationPersistenceUnavailable({ cause });
 
-const loadDraftHead = (records: ConfigurationCommandRecords) =>
-  records.listRevisions(1).pipe(Effect.map(([head]) => head));
-
 /** The current draft head and its latest validation; without one there is nothing validated to activate. */
-const validatedDraftHead = Effect.fnUntraced(function* validatedDraftHead(records: ConfigurationCommandRecords) {
-  const head = yield* loadDraftHead(records);
+const validatedDraftHead = Effect.fnUntraced(function* validatedDraftHead(
+  records: ConfigurationCommandRecords,
+  loadDraft: LoadLockedDraft,
+) {
+  const head = yield* loadDraft;
   const validation = head === undefined ? undefined : yield* records.loadLatestValidation(head.revisionId);
   if (head === undefined || validation === undefined) {
     return yield* stale('Activation requires a validated draft head');
@@ -81,9 +85,10 @@ const validatedDraftHead = Effect.fnUntraced(function* validatedDraftHead(record
 /** The rollback revision is the source revision or the client-prepared draft head, whichever the validation names. */
 const resolveRollback = Effect.fnUntraced(function* resolveRollback(
   records: ConfigurationCommandRecords,
+  loadDraft: LoadLockedDraft,
   { activationId, validationId }: Operation<'ROLLBACK'>,
 ) {
-  const [source, head] = yield* Effect.all([records.loadActivation(activationId), loadDraftHead(records)], {
+  const [source, head] = yield* Effect.all([records.loadActivation(activationId), loadDraft], {
     concurrency: 1,
   });
   const candidates = [...new Set([source.revisionId, ...(head === undefined ? [] : [head.revisionId])])];
@@ -103,9 +108,10 @@ const resolveRollback = Effect.fnUntraced(function* resolveRollback(
 
 const resolveAdoption = Effect.fnUntraced(function* resolveAdoption(
   records: ConfigurationCommandRecords,
+  loadDraft: LoadLockedDraft,
   { validationId, version }: Operation<'ADOPT_DEFAULTS'>,
 ) {
-  const { head, validation } = yield* validatedDraftHead(records);
+  const { head, validation } = yield* validatedDraftHead(records, loadDraft);
   if (validation.validationId !== validationId) {
     return yield* stale('Defaults adoption requires the latest validation of the draft head');
   }
@@ -116,19 +122,23 @@ const resolveAdoption = Effect.fnUntraced(function* resolveAdoption(
 });
 
 /** The exact candidate is always an existing immutable revision with a recorded validation. */
-const resolveCandidate = (records: ConfigurationCommandRecords, operation: ActivationOperation) =>
+const resolveCandidate = (
+  records: ConfigurationCommandRecords,
+  loadDraft: LoadLockedDraft,
+  operation: ActivationOperation,
+) =>
   Match.value(operation).pipe(
     Match.discriminatorsExhaustive('kind')({
       ACTIVATE: ({ revisionId, validationId }) => Effect.succeed<ResolvedCandidate>({ revisionId, validationId }),
-      ADOPT_DEFAULTS: (adoption) => resolveAdoption(records, adoption),
+      ADOPT_DEFAULTS: (adoption) => resolveAdoption(records, loadDraft, adoption),
       RESET: () =>
-        validatedDraftHead(records).pipe(
+        validatedDraftHead(records, loadDraft).pipe(
           Effect.map(({ head, validation }) => ({
             revisionId: head.revisionId,
             validationId: validation.validationId,
           })),
         ),
-      ROLLBACK: (rollback) => resolveRollback(records, rollback),
+      ROLLBACK: (rollback) => resolveRollback(records, loadDraft, rollback),
     }),
   );
 
@@ -192,12 +202,17 @@ const activateCandidate = Effect.fn('CommerceSearch.activateConfiguration')(func
   { assess, records, routines }: ActivationContext<E>,
   { actionInvocationId, expectedGeneration, operation, target }: ActivateConfigurationInput,
 ) {
-  const replay = yield* records.loadActivationByInvocation(actionInvocationId);
-  const candidate = yield* replay === undefined
-    ? resolveCandidate(records, operation)
-    : replayCandidate(records, operation, replay, actionInvocationId);
   const row = yield* records.commitActivation<E | ConfigurationPersistenceUnavailable | StaleValidation, never>(
-    { ...candidate, actionInvocationId, expectedGeneration, operation: operation.kind, target },
+    {
+      actionInvocationId,
+      expectedGeneration,
+      operation: operation.kind,
+      resolve: (loadDraft, replay) =>
+        replay === undefined
+          ? resolveCandidate(records, loadDraft, operation)
+          : replayCandidate(records, operation, replay, actionInvocationId),
+      target,
+    },
     (revision, sections, assessedTarget, _transition, writeActivation) =>
       assess({ revision, sections, target: assessedTarget }).pipe(
         Effect.flatMap((current) =>

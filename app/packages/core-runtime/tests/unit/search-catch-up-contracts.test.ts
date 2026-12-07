@@ -87,15 +87,79 @@ const decodePatch = Schema.decodeUnknownResult(CoreSearchStagingPatchSchema, par
 
 it('requires projection identity on both covered mutations', () => {
   for (const mutation of [upsert, deletion]) {
-    expect(Result.isSuccess(decodeChange({ ...change, mutation: { ...mutation, projection: unit.projection } }))).toBe(
-      true,
-    );
-    expect(Result.isFailure(decodeChange({ ...change, mutation }))).toBe(true);
+    expect(
+      Result.isSuccess(decodeChange({ ...change, mutations: [{ ...mutation, projection: unit.projection }] })),
+    ).toBe(true);
+    expect(Result.isFailure(decodeChange({ ...change, mutations: [mutation] }))).toBe(true);
+  }
+});
+
+it('accepts only the ordered batch envelope within the impact-set bound', () => {
+  const mutation = { ...deletion, projection: unit.projection };
+  const batch = (length: number) =>
+    Array.from({ length }, (_, index) => ({
+      ...mutation,
+      ref: { ...ref, resourceId: `product-${index}` },
+    }));
+  for (const [size, accepted] of [
+    [0, false],
+    [1, true],
+    [1000, true],
+    [1001, false],
+  ] as const) {
+    expect(Result.isSuccess(decodeChange({ ...change, mutations: batch(size) }))).toBe(accepted);
+  }
+  expect(Result.isFailure(decodeChange({ ...change, mutation }))).toBe(true);
+  expect(Result.isFailure(decodeChange({ ...change, mutation, mutations: [mutation] }))).toBe(true);
+});
+
+it('checks uniqueness, scope, physical rows and technical fences on later members', () => {
+  const first = { ...upsert, projection: unit.projection };
+  const second = { ...deletion, projection: { ...unit.projection }, ref: deleteRef };
+  expect(Result.isSuccess(decodeChange({ ...change, mutations: [first, second] }))).toBe(true);
+  for (const later of [
+    { ...second, ref },
+    ...Object.entries(alternateRefFields).map(([field, value]) => ({
+      ...second,
+      ref: { ...deleteRef, [field]: value },
+    })),
+    ...Object.keys(unit.projection).map((field) => ({
+      ...second,
+      projection: { ...unit.projection, [field]: 'foreign' },
+    })),
+    { ...second, ref: { ...deleteRef, resourceId: 'invalid\u0000id' } },
+    { ...first, document: { ...document, ref: deleteRef, title: ' ' } },
+  ]) {
+    expect(Result.isFailure(decodeChange({ ...change, mutations: [first, later] }))).toBe(true);
+  }
+  const mutations = [first, { ...second, projectionVersion: '5' }];
+  expect(Result.isSuccess(decodeChange({ ...change, mutations }))).toBe(true);
+  expect(Result.isFailure(decodeChange({ ...change, expectedProjectionVersion: '4', mutations }))).toBe(true);
+});
+
+it('checks physical index row text on both covered upserts and patch documents', () => {
+  const boundary = { ...document, searchableText: [], title: 'X'.repeat(300) };
+  const blank = { ...boundary, title: ' ' };
+  const expanded = { ...boundary, searchableText: Array.from({ length: 45 }, () => 'ﬃ'.repeat(300)) };
+  for (const [candidate, expected] of [
+    [blank, false],
+    [expanded, false],
+    [boundary, true],
+  ] as const) {
+    expect(
+      Result.isSuccess(
+        decodeChange({
+          ...change,
+          mutations: [{ ...upsert, document: candidate, projection: unit.projection }],
+        }),
+      ),
+    ).toBe(expected);
+    expect(Result.isSuccess(decodePatch({ ...patch, documents: [candidate] }))).toBe(expected);
   }
 });
 
 it('rejects unknown envelope fields on all three commands under strict decoding', () => {
-  const coveredChange = { ...change, mutation: { ...deletion, projection: unit.projection } };
+  const coveredChange = { ...change, mutations: [{ ...deletion, projection: unit.projection }] };
   expect(Result.isSuccess(decodeChange(coveredChange))).toBe(true);
   expect(Result.isFailure(decodeChange({ ...coveredChange, patched: true }))).toBe(true);
   expect(Result.isSuccess(decodePatch(patch))).toBe(true);
@@ -149,7 +213,7 @@ const coverageCommands = {
   activation: (coverage: typeof Schema.Unknown.Type) =>
     Result.isSuccess(decodeActivationResult({ ...activationInput, coverage })),
   change: (coverage: typeof Schema.Unknown.Type) =>
-    Result.isSuccess(decodeChange({ ...change, coverage, mutation: { ...deletion, projection: unit.projection } })),
+    Result.isSuccess(decodeChange({ ...change, coverage, mutations: [{ ...deletion, projection: unit.projection }] })),
 };
 
 it('accepts canonical JSON coverage proofs on covered changes and activations', () => {
@@ -171,7 +235,7 @@ it('rejects every coverage proof that is not canonical JSON data', () => {
 it('requires each catch-up revision fence to fit a canonical PostgreSQL bigint', () => {
   const max = '9223372036854775807';
   const invalid = ['9223372036854775808', '92233720368547758070', '-1', '01'];
-  const coveredChange = { ...change, mutation: { ...deletion, projection: unit.projection } };
+  const coveredChange = { ...change, mutations: [{ ...deletion, projection: unit.projection }] };
   const decode = Schema.decodeUnknownResult(CoreSearchCoveredActivationSchema, parseOptions);
   const expectedFences = ['expectedActiveRevision', 'expectedInvalidationRevision'];
   for (const field of expectedFences) {

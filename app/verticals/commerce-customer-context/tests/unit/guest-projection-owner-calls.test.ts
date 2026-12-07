@@ -98,6 +98,7 @@ const harness = ({
   registryBoundary = boundary,
   registryChannelDenied = false,
   registryEnd = boundary,
+  safelyBroaderScope = false,
   wrongPredicate,
 }: {
   answerAt?: DateTime.Utc;
@@ -111,6 +112,7 @@ const harness = ({
   registryBoundary?: string | null;
   registryChannelDenied?: boolean;
   registryEnd?: string;
+  safelyBroaderScope?: boolean;
   wrongPredicate?: 'instant' | 'seller' | 'storefront';
 } = {}) => {
   const calls: string[] = [];
@@ -139,24 +141,22 @@ const harness = ({
         const effectiveAt = DateTime.add(DateTime.makeUnsafe(firstRegistryInstant), { milliseconds: marketOffset });
         marketInstant = DateTime.formatIso(effectiveAt);
         const evidenceBoundary = evidenceEnd === undefined ? marketEnd : evidenceEnd;
+        const predicateRef = marketEligibilityPredicateRef({
+          channel: tuple.channel,
+          effectiveAt: wrongPredicate === 'instant' ? DateTime.add(effectiveAt, { milliseconds: 1 }) : effectiveAt,
+          sellingLegalEntityRestriction:
+            wrongPredicate === 'seller'
+              ? { ...request.sellingLegalEntityRef, resourceId: principalId }
+              : request.sellingLegalEntityRef,
+          storefrontRef:
+            wrongPredicate === 'storefront' ? { ...request.storefrontRef, appId: 'other-shop' } : request.storefrontRef,
+        });
         const completenessEvidence = {
           observedAt: marketInstant,
           ownerRevision: 'market-snapshot-7',
-          scope: {
-            kind: 'EXACT_PREDICATE',
-            predicateRef: marketEligibilityPredicateRef({
-              channel: tuple.channel,
-              effectiveAt: wrongPredicate === 'instant' ? DateTime.add(effectiveAt, { milliseconds: 1 }) : effectiveAt,
-              sellingLegalEntityRestriction:
-                wrongPredicate === 'seller'
-                  ? { ...request.sellingLegalEntityRef, resourceId: principalId }
-                  : request.sellingLegalEntityRef,
-              storefrontRef:
-                wrongPredicate === 'storefront'
-                  ? { ...request.storefrontRef, appId: 'other-shop' }
-                  : request.storefrontRef,
-            }),
-          },
+          scope: safelyBroaderScope
+            ? { declaredScopeRef: 'market:all-current-storefronts', kind: 'SAFELY_BROADER_SCOPE', predicateRef }
+            : { kind: 'EXACT_PREDICATE', predicateRef },
         };
         const stamp = {
           completenessEvidence: Object.assign(
@@ -413,6 +413,19 @@ it.effect('accepts an earlier atomic Market instant but still fences Registry re
       { reason: 'Registry applicability changed around the Market read' },
       { reason: 'Registry applicability boundary changed around the Market read' },
     ]);
+  }),
+);
+
+it.effect('requires exact Market scope even when broader evidence names the correct predicate', () =>
+  Effect.gen(function* checkMarketScope() {
+    yield* TestClock.setTime(DateTime.toEpochMillis(initialClock));
+    const broader = harness({ safelyBroaderScope: true });
+    const failure = yield* Effect.flip(readGuestProjectionOwnerFacts(searchSource(), tuple, broader.ports));
+    expect(Schema.is(GuestProjectionOwnerFactsUnavailable)(failure)).toBe(true);
+
+    const exact = harness();
+    const facts = yield* readGuestProjectionOwnerFacts(searchSource(), tuple, exact.ports);
+    expect(facts.market).toMatchObject({ kind: 'ELIGIBLE', unchangedUntil: atBoundary });
   }),
 );
 
