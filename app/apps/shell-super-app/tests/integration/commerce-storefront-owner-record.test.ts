@@ -42,6 +42,7 @@ import { makeAuthenticationServiceDouble } from '../support/impersonation-servic
 const registryRead = 'commerce.storefront-registry.api.current-storefront-application';
 const assortmentVisibility = 'commerce.assortment.api.storefront-product-visibility';
 const catalogPage = 'commerce.catalog.api.customer-product-page';
+const catalogDetail = 'commerce.catalog.api.customer-product-detail';
 
 /** The one record the edge wrote for a followed request, with the owner it names. */
 const recordOf = (transcript: string, correlationId: string) => {
@@ -77,6 +78,7 @@ const detailOutages: readonly OwnerOutage[] = [
   {
     failedOwner: 'catalog',
     failingRead: 'customer-product-detail',
+    ownerCapability: catalogDetail,
     ownersCalled: ['storefront-registry', 'assortment', 'catalog'],
     unit: catalog,
   },

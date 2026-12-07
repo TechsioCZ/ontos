@@ -556,18 +556,15 @@ const revokesOnlyAnInvitationItHolds = Effect.fn(function* revokesOnlyAnInvitati
     428,
     'ACTION_REVISION_REQUIRED',
   );
-  yield* expectProblem(
-    world,
-    yield* representative.change(unknown, { ifMatch: '"1"', method: 'DELETE' }),
-    404,
-    'CUSTOMER_DATA_NOT_FOUND',
-  );
-  yield* expectProblem(
-    world,
-    yield* representative.change(yield* unknownInvitation(bought.counterpartyId), { ifMatch: '"1"', method: 'DELETE' }),
-    403,
-    'ACTION_PERMISSION_DENIED',
-  );
+  // An invitation the representative does not hold is refused as a foreign one is, revealing nothing.
+  for (const path of [unknown, yield* unknownInvitation(bought.counterpartyId)]) {
+    yield* expectProblem(
+      world,
+      yield* representative.change(path, { ifMatch: '"1"', method: 'DELETE' }),
+      403,
+      'ACTION_PERMISSION_DENIED',
+    );
+  }
 });
 
 /** The Channel is part of every route, and a Retail request opens no Counterparty. */
