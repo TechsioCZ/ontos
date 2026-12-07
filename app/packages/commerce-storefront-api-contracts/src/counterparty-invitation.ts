@@ -16,7 +16,7 @@
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import { storefrontEndpoint } from './annotations.ts';
+import { storefrontEndpoints } from './annotations.ts';
 import { StorefrontChannelBoundary } from './channel-boundary.ts';
 import {
   counterparty,
@@ -76,16 +76,22 @@ const revokeCodes = [
   'STOREFRONT_NOT_PERMITTED',
 ] as const satisfies readonly StorefrontProblemCode[];
 
+const counterpartyInvitationEndpoints = [
+  HttpApiEndpoint.delete('revoke', '/storefront/v1/counterparties/:counterpartyId/invitations/:invitationId', {
+    error: storefrontProblemSchemas,
+    params: StorefrontCounterpartyInvitationParamsSchema,
+    query: StorefrontCounterpartyInvitationRevokeQuerySchema,
+    success: StorefrontRemovedSuccessSchema,
+  }),
+] as const;
+
 export const CounterpartyInvitationChannelApi = HttpApi.make('CounterpartyInvitationChannelApi').add(
   HttpApiGroup.make('counterparty-invitation')
-    .add(
-      HttpApiEndpoint.delete('revoke', '/storefront/v1/counterparties/:counterpartyId/invitations/:invitationId', {
-        error: storefrontProblemSchemas,
-        params: StorefrontCounterpartyInvitationParamsSchema,
-        query: StorefrontCounterpartyInvitationRevokeQuerySchema,
-        success: StorefrontRemovedSuccessSchema,
-      }).annotateMerge(
-        storefrontEndpoint({
+    .add(...counterpartyInvitationEndpoints)
+    .middleware(StorefrontChannelBoundary)
+    .annotateMerge(
+      storefrontEndpoints(counterpartyInvitationEndpoints, {
+        revoke: {
           acceptance: {
             negative: [composed('refusals', 'ID-03', 'ID-04', 'RD-08')],
             positive: [counterpartyTest('ACT-06')],
@@ -98,8 +104,7 @@ export const CounterpartyInvitationChannelApi = HttpApi.make('CounterpartyInvita
           purpose:
             'Revokes a pending invitation to the Counterparty, against the revision in `If-Match`. An invitation already revoked answers the same `204`; a claimed or expired one is refused.',
           waitingComponents: [],
-        }),
-      ),
-    )
-    .middleware(StorefrontChannelBoundary),
+        },
+      }),
+    ),
 );

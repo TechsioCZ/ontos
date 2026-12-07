@@ -1,7 +1,7 @@
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import { storefrontEndpoint } from './annotations.ts';
+import { storefrontEndpoints } from './annotations.ts';
 import type { StorefrontEndpointFacts } from './annotations.ts';
 import { StorefrontChannelBoundary } from './channel-boundary.ts';
 import {
@@ -110,6 +110,37 @@ const contentRead = (entry: {
 
 const subjectOperations = [PRODUCT_VISIBILITY, CATALOG_PRODUCT_DETAIL, PUBLISHED_CONTENT] as const;
 
+const contentsEndpoints = [
+  HttpApiEndpoint.get('read', '/storefront/v1/contents/:useKey', {
+    error: storefrontProblemSchemas,
+    params: useParams,
+    query: StorefrontContentReadQuerySchema,
+    success: StorefrontContentSchema,
+  }),
+  HttpApiEndpoint.get('product-read', '/storefront/v1/products/:productId/contents/:useKey', {
+    error: storefrontProblemSchemas,
+    params: productUseParams,
+    query: StorefrontContentReadQuerySchema,
+    success: StorefrontContentSchema,
+  }),
+  HttpApiEndpoint.get('variant-read', '/storefront/v1/products/:productId/variants/:variantId/contents/:useKey', {
+    error: storefrontProblemSchemas,
+    params: variantUseParams,
+    query: StorefrontContentReadQuerySchema,
+    success: StorefrontContentSchema,
+  }),
+  HttpApiEndpoint.get('list', '/storefront/v1/contents', {
+    error: storefrontProblemSchemas,
+    query: StorefrontContentListQuerySchema,
+    success: StorefrontContentPageSchema,
+  }),
+  HttpApiEndpoint.get('changes', '/storefront/v1/content-changes', {
+    error: storefrontProblemSchemas,
+    query: StorefrontContentChangesQuerySchema,
+    success: StorefrontContentChangesPageSchema,
+  }),
+] as const;
+
 /**
  * The group is named by a type alias, so the merged Storefront API definition prints it by name: the Content document
  * schema inlined into that definition's type would pass the compiler's serialization limit (TS7056).
@@ -117,90 +148,42 @@ const subjectOperations = [PRODUCT_VISIBILITY, CATALOG_PRODUCT_DETAIL, PUBLISHED
  * @public
  */
 export const contentsGroupDefinition = HttpApiGroup.make('contents')
-  .add(
-    HttpApiEndpoint.get('read', '/storefront/v1/contents/:useKey', {
-      error: storefrontProblemSchemas,
-      params: useParams,
-      query: StorefrontContentReadQuerySchema,
-      success: StorefrontContentSchema,
-    }).annotateMerge(
-      storefrontEndpoint(
-        contentRead({
-          errorCodes: textCodes,
-          ownerOperations: [PUBLISHED_CONTENT],
-          purpose:
-            'The Tenant’s published Content of one shop-wide use (for example `about-us`) in exactly the asked language. Units about a Product the storefront does not show are left out.',
-        }),
-      ),
-    ),
-  )
-  .add(
-    HttpApiEndpoint.get('product-read', '/storefront/v1/products/:productId/contents/:useKey', {
-      error: storefrontProblemSchemas,
-      params: productUseParams,
-      query: StorefrontContentReadQuerySchema,
-      success: StorefrontContentSchema,
-    }).annotateMerge(
-      storefrontEndpoint(
-        contentRead({
-          errorCodes: subjectTextCodes,
-          ownerOperations: subjectOperations,
-          purpose:
-            'The published Content of one use about a Product the storefront shows, in exactly the asked language. A hidden and an absent Product are the same answer.',
-        }),
-      ),
-    ),
-  )
-  .add(
-    HttpApiEndpoint.get('variant-read', '/storefront/v1/products/:productId/variants/:variantId/contents/:useKey', {
-      error: storefrontProblemSchemas,
-      params: variantUseParams,
-      query: StorefrontContentReadQuerySchema,
-      success: StorefrontContentSchema,
-    }).annotateMerge(
-      storefrontEndpoint(
-        contentRead({
-          errorCodes: subjectTextCodes,
-          ownerOperations: subjectOperations,
-          purpose:
-            'The published Content of one use about a Variant of a Product the storefront shows, in exactly the asked language.',
-        }),
-      ),
-    ),
-  )
-  .add(
-    HttpApiEndpoint.get('list', '/storefront/v1/contents', {
-      error: storefrontProblemSchemas,
-      query: StorefrontContentListQuerySchema,
-      success: StorefrontContentPageSchema,
-    }).annotateMerge(
-      storefrontEndpoint(
-        contentRead({
-          errorCodes: contentCodes,
-          ownerOperations: [PUBLISHED_CONTENT_SET],
-          purpose:
-            'One page of the uses the Tenant determined, for a storefront that holds nothing yet or knows no Content id. Uses about a Product the storefront does not show are left out.',
-        }),
-      ),
-    ),
-  )
-  .add(
-    HttpApiEndpoint.get('changes', '/storefront/v1/content-changes', {
-      error: storefrontProblemSchemas,
-      query: StorefrontContentChangesQuerySchema,
-      success: StorefrontContentChangesPageSchema,
-    }).annotateMerge(
-      storefrontEndpoint(
-        contentRead({
-          errorCodes: [...contentCodes, 'CONTENT_CHANGES_RESTART_REQUIRED'],
-          ownerOperations: [CONTENT_CHANGES],
-          purpose:
-            'The Content changes after a change position, to refresh held Content. A position ahead of every change answers CONTENT_CHANGES_RESTART_REQUIRED: discard what is held and start again from the first page.',
-        }),
-      ),
-    ),
-  )
-  .middleware(StorefrontChannelBoundary);
+  .add(...contentsEndpoints)
+  .middleware(StorefrontChannelBoundary)
+  .annotateMerge(
+    storefrontEndpoints(contentsEndpoints, {
+      changes: contentRead({
+        errorCodes: [...contentCodes, 'CONTENT_CHANGES_RESTART_REQUIRED'],
+        ownerOperations: [CONTENT_CHANGES],
+        purpose:
+          'The Content changes after a change position, to refresh held Content. A position ahead of every change answers CONTENT_CHANGES_RESTART_REQUIRED: discard what is held and start again from the first page.',
+      }),
+      list: contentRead({
+        errorCodes: contentCodes,
+        ownerOperations: [PUBLISHED_CONTENT_SET],
+        purpose:
+          'One page of the uses the Tenant determined, for a storefront that holds nothing yet or knows no Content id. Uses about a Product the storefront does not show are left out.',
+      }),
+      'product-read': contentRead({
+        errorCodes: subjectTextCodes,
+        ownerOperations: subjectOperations,
+        purpose:
+          'The published Content of one use about a Product the storefront shows, in exactly the asked language. A hidden and an absent Product are the same answer.',
+      }),
+      read: contentRead({
+        errorCodes: textCodes,
+        ownerOperations: [PUBLISHED_CONTENT],
+        purpose:
+          'The Tenant’s published Content of one shop-wide use (for example `about-us`) in exactly the asked language. Units about a Product the storefront does not show are left out.',
+      }),
+      'variant-read': contentRead({
+        errorCodes: subjectTextCodes,
+        ownerOperations: subjectOperations,
+        purpose:
+          'The published Content of one use about a Variant of a Product the storefront shows, in exactly the asked language.',
+      }),
+    }),
+  );
 
 export type ContentsChannelGroup = HttpApiGroup.HttpApiGroup<
   'contents',

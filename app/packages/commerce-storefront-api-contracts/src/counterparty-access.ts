@@ -1,7 +1,7 @@
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import { storefrontEndpoint } from './annotations.ts';
+import { storefrontEndpoints } from './annotations.ts';
 import { counterparty, counterpartyTest, CUSTOMER_CONTEXT, customerRead, PROFILE_READ_ROW } from './endpoint-facts.ts';
 import { StorefrontChannelBoundary } from './channel-boundary.ts';
 import { StorefrontCounterpartyAccessGrantSchema } from './counterparty-access-grant.ts';
@@ -16,26 +16,29 @@ export const StorefrontCounterpartyAccessListResponseSchema = Schema.Struct({
 });
 export type StorefrontCounterpartyAccessListResponse = typeof StorefrontCounterpartyAccessListResponseSchema.Type;
 
+const counterpartyAccessEndpoints = [
+  HttpApiEndpoint.get('list', '/storefront/v1/counterparties/:counterpartyId/access-grants', {
+    error: storefrontProblemSchemas,
+    params: StorefrontCounterpartyAccessListParamsSchema,
+    success: StorefrontCounterpartyAccessListResponseSchema,
+  }),
+] as const;
+
 export const CounterpartyAccessChannelApi = HttpApi.make('CounterpartyAccessChannelApi').add(
   HttpApiGroup.make('counterparty-access')
-    .add(
-      HttpApiEndpoint.get('list', '/storefront/v1/counterparties/:counterpartyId/access-grants', {
-        error: storefrontProblemSchemas,
-        params: StorefrontCounterpartyAccessListParamsSchema,
-        success: StorefrontCounterpartyAccessListResponseSchema,
-      }).annotateMerge(
-        storefrontEndpoint(
-          customerRead({
-            audience: counterparty,
-            ownerOperations: [`${CUSTOMER_CONTEXT}.api.counterparty-commerce-access-list`],
-            permission: `${CUSTOMER_CONTEXT}.counterparty-commerce-access.list; Counterparty permission counterparty.access.read for the Counterparty in this storefront`,
-            positive: [counterpartyTest('ID-08', PROFILE_READ_ROW)],
-            profile: false,
-            purpose:
-              'The access grants of a Counterparty that hold in this storefront: the Counterparty-wide ones and the storefront’s own, active and revoked.',
-          }),
-        ),
-      ),
-    )
-    .middleware(StorefrontChannelBoundary),
+    .add(...counterpartyAccessEndpoints)
+    .middleware(StorefrontChannelBoundary)
+    .annotateMerge(
+      storefrontEndpoints(counterpartyAccessEndpoints, {
+        list: customerRead({
+          audience: counterparty,
+          ownerOperations: [`${CUSTOMER_CONTEXT}.api.counterparty-commerce-access-list`],
+          permission: `${CUSTOMER_CONTEXT}.counterparty-commerce-access.list; Counterparty permission counterparty.access.read for the Counterparty in this storefront`,
+          positive: [counterpartyTest('ID-08', PROFILE_READ_ROW)],
+          profile: false,
+          purpose:
+            'The access grants of a Counterparty that hold in this storefront: the Counterparty-wide ones and the storefront’s own, active and revoked.',
+        }),
+      }),
+    ),
 );

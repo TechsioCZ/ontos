@@ -1,7 +1,7 @@
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import { storefrontEndpoint } from './annotations.ts';
+import { storefrontEndpoints } from './annotations.ts';
 import { counterparty, CUSTOMER_CONTEXT, paymentTermsRead } from './endpoint-facts.ts';
 import { StorefrontChannelBoundary } from './channel-boundary.ts';
 import {
@@ -25,23 +25,26 @@ export const StorefrontCounterpartyPaymentTermsReadResponseSchema = Schema.Struc
 export type StorefrontCounterpartyPaymentTermsReadResponse =
   typeof StorefrontCounterpartyPaymentTermsReadResponseSchema.Type;
 
+const counterpartyPaymentTermsEndpoints = [
+  HttpApiEndpoint.get('read', '/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/payment-terms', {
+    error: storefrontProblemSchemas,
+    params: profileParams,
+    success: StorefrontCounterpartyPaymentTermsReadResponseSchema,
+  }),
+] as const;
+
 export const CounterpartyPaymentTermsChannelApi = HttpApi.make('CounterpartyPaymentTermsChannelApi').add(
   HttpApiGroup.make('counterparty-payment-terms')
-    .add(
-      HttpApiEndpoint.get('read', '/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/payment-terms', {
-        error: storefrontProblemSchemas,
-        params: profileParams,
-        success: StorefrontCounterpartyPaymentTermsReadResponseSchema,
-      }).annotateMerge(
-        storefrontEndpoint(
-          paymentTermsRead({
-            audience: counterparty,
-            permission: `${CUSTOMER_CONTEXT}.customer-payment-term-entitlement.read; Counterparty permission counterparty.profile.read on the named Counterparty`,
-            purpose:
-              'The payment terms of a Counterparty’s purchasing profile and the preferred one. No change is published.',
-          }),
-        ),
-      ),
-    )
-    .middleware(StorefrontChannelBoundary),
+    .add(...counterpartyPaymentTermsEndpoints)
+    .middleware(StorefrontChannelBoundary)
+    .annotateMerge(
+      storefrontEndpoints(counterpartyPaymentTermsEndpoints, {
+        read: paymentTermsRead({
+          audience: counterparty,
+          permission: `${CUSTOMER_CONTEXT}.customer-payment-term-entitlement.read; Counterparty permission counterparty.profile.read on the named Counterparty`,
+          purpose:
+            'The payment terms of a Counterparty’s purchasing profile and the preferred one. No change is published.',
+        }),
+      }),
+    ),
 );

@@ -55,10 +55,20 @@ describe('channel ingress boundary', () => {
     ).toContainEqual(expect.stringContaining('server/modern.server.ts must be the only server file'));
   });
 
-  it('refuses an endpoint without its facts annotation', () => {
+  it('refuses an endpoint its group states no facts for', () => {
+    const unstated =
+      "must be one of the group's endpoints, stated with .annotateMerge(storefrontEndpoints(<endpoints>, {...}))";
     expect(
       violationsWith(contextContract, (source) => source.replace('.annotateMerge(\n', '.annotate(\n')),
-    ).toContainEqual(expect.stringContaining('must state its facts with .annotateMerge(storefrontEndpoint(...))'));
+    ).toContainEqual(expect.stringContaining(unstated));
+    expect(
+      violationsWith(contextContract, (source) =>
+        source.replace(
+          '.add(...contextEndpoints)',
+          ".add(...contextEndpoints)\n    .add(HttpApiEndpoint.get('extra', '/storefront/v1/extra'))",
+        ),
+      ),
+    ).toContainEqual(`${contextContract}: GET 'extra' ${unstated}`);
   });
 
   it('refuses an endpoint outside a versioned /storefront/v<n>/ path', () => {

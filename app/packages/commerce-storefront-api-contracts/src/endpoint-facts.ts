@@ -9,7 +9,7 @@ import type { StorefrontProblemCode } from './error-catalogue.ts';
 /*
  * The shared vocabulary the endpoint annotations of the group contracts are written in: the refusal sets of each
  * endpoint form, the owner operations, the open owner issues and the composed tests. Each fact is stated here once
- * and only used through `storefrontEndpoint` on an endpoint.
+ * and only used through `storefrontEndpoints` on a group.
  */
 
 /** The refusals every endpoint of a signed-in customer can answer before its owner is asked. */

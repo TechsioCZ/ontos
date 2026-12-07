@@ -169,9 +169,10 @@ and the #1427 acceptance rows it asserts; the last entry of each route is its ne
 
 <!-- storefront-route-tables:end -->
 
-To change a state, an owner gate or a test path, change the endpoint's annotation and regenerate this
-table with `UPDATE_STOREFRONT_CONTRACT=true pnpm exec rstest --project unit tests/unit/storefront-definition.test.ts`
-in `verticals/commerce-storefront-api`, then format the document with `pnpm exec oxfmt`.
+To change a state, an owner gate or a test path, change the endpoint's facts in its group's `storefrontEndpoints`
+annotation and regenerate this table with
+`UPDATE_STOREFRONT_CONTRACT=true pnpm exec rstest --project unit tests/unit/storefront-definition.test.ts` in
+`verticals/commerce-storefront-api`, then format the document with `pnpm exec oxfmt`.
 
 Operations a storefront may need that have no route, and what each waits on:
 

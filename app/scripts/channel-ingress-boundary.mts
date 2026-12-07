@@ -1,8 +1,8 @@
 /**
  * The governed seam of a channel edge (ADR-0034, ADR-0037). A public route exists only as an endpoint of the HttpApi
  * definition in the unit's contract package: a versioned `/storefront/v<n>/` path, behind the channel boundary, with
- * its facts stated by `storefrontEndpoint` annotations. Each group is handled in one of the gateway adapter's forms
- * behind the channel boundary, and mounted by the HTTP composition, the manifest and the registration. A change method
+ * its facts stated by its group's `storefrontEndpoints` annotation. Each group is handled in one of the gateway
+ * adapter's forms behind the channel boundary, and mounted by the HTTP composition, the manifest and the registration. A change method
  * (POST, PUT, PATCH, DELETE) is published only by a `write` entrypoint. The runtime serves no batch endpoint, and the
  * pinned server guard keeps a body only for a published change. The unit holds no data and runs no Core Action or Read.
  */
@@ -141,31 +141,52 @@ const handlerViolations = (source: string, group: string, moduleId: string): rea
 };
 
 interface DefinedEndpoint {
-  readonly annotated: boolean;
   readonly method: string;
   readonly name: string;
   readonly path: string;
+  /** Whether the endpoint is declared in the endpoints its group adds and states facts for. */
+  readonly stated: boolean;
 }
 
 const endpointCall = /\bHttpApiEndpoint\.(?<method>[a-z]+)\s*\(/gu;
 const endpointArguments = /^\(\s*'(?<name>[^']*)'\s*,\s*'(?<path>[^']*)'/u;
-const annotation = /^\s*\.\s*annotateMerge\s*\(\s*storefrontEndpoint\s*\(/u;
+/** The group adds one list of endpoints, and states their facts by name from that same list. */
+const addedEndpoints = /\.\s*add\s*\(\s*\.\.\.(?<endpoints>[A-Za-z_$][\w$]*)\s*\)/u;
+const factsOf = (endpoints: string): RegExp =>
+  new RegExp(String.raw`\.\s*annotateMerge\s*\(\s*storefrontEndpoints\s*\(\s*${endpoints}\s*,\s*\{`, 'u');
+
+/** Where the list of endpoints the group states facts for is declared, as `const <name> = [...] as const`. */
+const statedRange = (masked: string): readonly [number, number] | undefined => {
+  const endpoints = addedEndpoints.exec(masked)?.groups?.['endpoints'];
+  const declaration =
+    endpoints === undefined || !factsOf(endpoints).test(masked)
+      ? undefined
+      : new RegExp(String.raw`\bconst\s+${endpoints}\s*=\s*\[`, 'u').exec(masked);
+  if (declaration === null || declaration === undefined) {
+    return undefined;
+  }
+  const open = declaration.index + declaration[0].length - 1;
+  const close = matchingDelimiter(masked, open, '[', ']');
+  return close === undefined || !/^\s*as\s+const\b/u.test(masked.slice(close + 1)) ? undefined : [open, close];
+};
 
 /**
- * Every endpoint a group contract declares, with whether the facts annotation `storefrontEndpoint` is applied to the
- * endpoint itself. Strings and comments are masked first, so neither can open, close or imitate a call.
+ * Every endpoint a group contract declares, with whether it is in the list of endpoints its group adds and states
+ * facts for with `storefrontEndpoints`; the facts then name exactly those endpoints, or the contract does not compile.
+ * Strings and comments are masked first, so neither can open, close or imitate a call.
  */
 const definedEndpoints = (source: string): readonly DefinedEndpoint[] => {
   const masked = maskNonCode(source);
+  const range = statedRange(masked);
   return [...masked.matchAll(endpointCall)].map((match) => {
     const open = match.index + match[0].length - 1;
     const close = matchingDelimiter(masked, open, '(', ')') ?? masked.length;
     const stated = endpointArguments.exec(source.slice(open, close + 1))?.groups;
     return {
-      annotated: annotation.test(masked.slice(close + 1)),
       method: (match.groups?.['method'] ?? '').toUpperCase(),
       name: stated?.['name'] ?? '',
       path: stated?.['path'] ?? '',
+      stated: range !== undefined && match.index > range[0] && close < range[1],
     };
   });
 };
@@ -186,8 +207,10 @@ const contractViolations = (unit: ChannelUnit, group: string): readonly string[]
     if (!/^\/storefront\/v[1-9]\d*\//u.test(endpoint.path)) {
       violations.push(`${label} must have a literal /storefront/v<n>/ path`);
     }
-    if (!endpoint.annotated) {
-      violations.push(`${label} must state its facts with .annotateMerge(storefrontEndpoint(...))`);
+    if (!endpoint.stated) {
+      violations.push(
+        `${label} must be one of the group's endpoints, stated with .annotateMerge(storefrontEndpoints(<endpoints>, {...}))`,
+      );
     }
     if (
       CHANGE_METHODS.has(endpoint.method) &&

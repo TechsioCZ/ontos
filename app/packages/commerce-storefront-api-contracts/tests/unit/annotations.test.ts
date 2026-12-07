@@ -1,10 +1,11 @@
-import { Schema } from 'effect';
-import { HttpApi, HttpApiEndpoint, HttpApiGroup, OpenApi } from 'effect/http-api';
+import { Context, Option, Record, Schema } from 'effect';
+import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { describe, expect, it } from 'effect-rstest';
 import { existsSync } from 'node:fs';
 
-import { StorefrontEndpointAnnotation, readStorefrontEndpoints, storefrontEndpoint } from '../../src/annotations.ts';
+import { StorefrontEndpointsAnnotation, readStorefrontEndpoints, storefrontEndpoints } from '../../src/annotations.ts';
 import { storefrontProblemCatalogue } from '../../src/error-catalogue.ts';
+import { storefrontOpenApiDocument } from '../../src/openapi.ts';
 import { StorefrontApi } from '../../src/storefront-api.ts';
 
 const appRoot = new URL('../../../../', import.meta.url);
@@ -25,22 +26,26 @@ const facts = {
   waitingComponents: [],
 } as const;
 
+const statedEndpoints = [HttpApiEndpoint.get('stated', '/storefront/v2/stated')] as const;
+const statedFacts = Context.get(storefrontEndpoints(statedEndpoints, { stated: facts }), StorefrontEndpointsAnnotation);
+const statedAnnotations = Record.get(statedFacts, 'stated').pipe(Option.getOrThrow);
+
+/** A group whose annotation misses one endpoint, states one without purpose and names one the group does not add. */
 const toyApi = HttpApi.make('Toy').add(
   HttpApiGroup.make('toy')
-    .add(HttpApiEndpoint.get('stated', '/storefront/v2/stated').annotateMerge(storefrontEndpoint(facts)))
+    .add(...statedEndpoints)
     .add(HttpApiEndpoint.get('bare', '/storefront/v1/bare', { success: Schema.String }))
-    .add(
-      HttpApiEndpoint.post('partial', '/storefront/v1/partial').annotate(StorefrontEndpointAnnotation, {
-        acceptance: facts.acceptance,
-        audience: facts.audience,
-        availability: { ownerIssues: [], state: 'available', waitingComponents: [] },
-        errorCodes: [],
-        ownerOperations: facts.ownerOperations,
-        permission: facts.permission,
+    .add(HttpApiEndpoint.post('partial', '/storefront/v1/partial'))
+    .add(HttpApiEndpoint.get('unversioned', '/storefront/latest/thing'))
+    .add(HttpApiEndpoint.get('readiness', '/toy/readiness'))
+    .annotateMerge(
+      Context.make(StorefrontEndpointsAnnotation, {
+        ...statedFacts,
+        partial: { ...statedAnnotations, purpose: '' },
+        removed: statedAnnotations,
+        unversioned: statedAnnotations,
       }),
-    )
-    .add(HttpApiEndpoint.get('unversioned', '/storefront/latest/thing').annotateMerge(storefrontEndpoint(facts)))
-    .add(HttpApiEndpoint.get('readiness', '/toy/readiness')),
+    ),
 );
 
 describe('Storefront endpoint annotations', () => {
@@ -53,13 +58,13 @@ describe('Storefront endpoint annotations', () => {
     expect(new Set(endpoints.map(({ operationId }) => operationId)).size).toBe(endpoints.length);
   });
 
-  it('reports every missing annotation, an unversioned path, and ignores what is not the Storefront API', () => {
+  it('reports missing facts, an empty purpose, facts of no endpoint and an unversioned path, and ignores the rest', () => {
     const toy = readStorefrontEndpoints(toyApi);
     expect(toy.endpoints.map(({ operationId }) => operationId)).toStrictEqual(['toy.stated']);
     expect(toy.gaps).toStrictEqual([
       {
         method: 'GET',
-        missing: ['facts', 'purpose'],
+        missing: ['facts'],
         operationId: 'toy.bare',
         path: '/storefront/v1/bare',
       },
@@ -69,8 +74,22 @@ describe('Storefront endpoint annotations', () => {
         operationId: 'toy.partial',
         path: '/storefront/v1/partial',
       },
+      { method: '', missing: ['endpoint'], operationId: 'toy.removed', path: '' },
       { method: 'GET', missing: ['path'], operationId: 'toy.unversioned', path: '/storefront/latest/thing' },
     ]);
+  });
+
+  it('makes a missing or an extra endpoint name of a group a type error', () => {
+    const twoEndpoints = [
+      HttpApiEndpoint.get('first', '/storefront/v1/first'),
+      HttpApiEndpoint.get('second', '/storefront/v1/second'),
+    ] as const;
+    // @ts-expect-error -- the facts of 'second' are missing
+    const missing = storefrontEndpoints(twoEndpoints, { first: facts });
+    // @ts-expect-error -- 'third' is not an endpoint of the group
+    const extra = storefrontEndpoints(twoEndpoints, { first: facts, second: facts, third: facts });
+    expect(Object.keys(Context.get(missing, StorefrontEndpointsAnnotation))).toStrictEqual(['first']);
+    expect(Object.keys(Context.get(extra, StorefrontEndpointsAnnotation))).toStrictEqual(['first', 'second']);
   });
 
   it('derives the availability state and sorted codes, and emits the facts as x-ontos extensions', () => {
@@ -82,7 +101,7 @@ describe('Storefront endpoint annotations', () => {
       state: 'blocked-on-owner',
       waitingComponents: [],
     });
-    const operation = OpenApi.fromApi(toyApi).paths['/storefront/v2/stated']?.get;
+    const operation = storefrontOpenApiDocument(toyApi, '/toy').paths['/storefront/v2/stated']?.get;
     expect(operation).toMatchObject({
       description: facts.purpose,
       'x-ontos-acceptance': facts.acceptance,

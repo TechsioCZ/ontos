@@ -1,7 +1,9 @@
-import { Layer } from 'effect';
+import { Context, Layer, Option, Record } from 'effect';
 import { constVoid } from 'effect/Function';
 import { HttpRouter, HttpServerResponse } from 'effect/http';
 import { HttpApi, HttpApiGroup, HttpApiSwagger, OpenApi } from 'effect/http-api';
+
+import { StorefrontEndpointsAnnotation, isStorefrontOperation, storefrontOpenApiAnnotations } from './annotations.ts';
 
 /*
  * The OpenAPI 3.1 document and the Swagger documentation of the Storefront API, both generated from the mounted
@@ -15,13 +17,31 @@ export const storefrontDocumentationPaths = {
   openApi: '/storefront/v1/openapi.json',
 } as const;
 
-const STOREFRONT_PATH = '/storefront/';
-
 type OpenApiDocument = ReturnType<typeof OpenApi.fromApi>;
 
+/** A mounted group as documented: each endpoint carries its stated facts as its description and extensions. */
+const documentedGroup = (group: HttpApiGroup.Top): HttpApiGroup.Top => {
+  const stated = Context.getOption(group.annotations, StorefrontEndpointsAnnotation);
+  const endpoints = Object.values(group.endpoints).map((endpoint) =>
+    stated.pipe(
+      Option.flatMap((byName) => Record.get(byName, endpoint.identifier)),
+      Option.match({
+        onNone: () => endpoint,
+        onSome: (annotations) => endpoint.annotateMerge(storefrontOpenApiAnnotations(annotations)),
+      }),
+    ),
+  );
+  const [first, ...rest] = endpoints;
+  return first === undefined
+    ? group
+    : HttpApiGroup.make(group.identifier, { topLevel: group.topLevel })
+        .add(first, ...rest)
+        .annotateMerge(group.annotations);
+};
+
 /**
- * The documented form of a mounted API: its Storefront API groups only, as they are mounted, with the document's
- * title, version and server. The mounted API itself is left as it is.
+ * The documented form of a mounted API: its Storefront API groups only, as they are mounted and with the facts of
+ * every operation, under the document's title, version and server. The mounted API itself is left as it is.
  */
 const documented = <Id extends string, Groups extends HttpApiGroup.Constraint>(
   api: HttpApi.HttpApi<Id, Groups>,
@@ -33,10 +53,10 @@ const documented = <Id extends string, Groups extends HttpApiGroup.Constraint>(
       groups.add(group);
     },
     onGroup: constVoid,
-    predicate: ({ endpoint }) => endpoint.path.startsWith(STOREFRONT_PATH),
+    predicate: isStorefrontOperation,
   });
   // An API without a Storefront group documents one empty group, so the document always has a group to list.
-  const [first = HttpApiGroup.make('storefront'), ...rest] = groups;
+  const [first = HttpApiGroup.make('storefront'), ...rest] = [...groups].map(documentedGroup);
   return HttpApi.make('StorefrontApi')
     .add(first, ...rest)
     .annotateMerge(

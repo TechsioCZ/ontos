@@ -1,7 +1,7 @@
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import { storefrontEndpoint } from './annotations.ts';
+import { storefrontEndpoints } from './annotations.ts';
 import {
   CATALOG_PRODUCT_DETAIL,
   composed,
@@ -51,48 +51,51 @@ export const StorefrontRetailProductPriceReadResponseSchema = Schema.Struct({
 });
 export type StorefrontRetailProductPriceReadResponse = typeof StorefrontRetailProductPriceReadResponseSchema.Type;
 
+const retailProductPriceEndpoints = [
+  HttpApiEndpoint.get(
+    'read',
+    '/storefront/v1/retail-profiles/:profileId/products/:productId/variants/:variantId/price',
+    {
+      error: storefrontProblemSchemas,
+      params: StorefrontRetailProductPriceReadParamsSchema,
+      query: StorefrontRetailProductPriceReadQuerySchema,
+      success: StorefrontRetailProductPriceReadResponseSchema,
+    },
+  ),
+] as const;
+
 export const RetailProductPriceChannelApi = HttpApi.make('RetailProductPriceChannelApi').add(
   HttpApiGroup.make('retail-product-price')
-    .add(
-      HttpApiEndpoint.get(
-        'read',
-        '/storefront/v1/retail-profiles/:profileId/products/:productId/variants/:variantId/price',
-        {
-          error: storefrontProblemSchemas,
-          params: StorefrontRetailProductPriceReadParamsSchema,
-          query: StorefrontRetailProductPriceReadQuerySchema,
-          success: StorefrontRetailProductPriceReadResponseSchema,
-        },
-      ).annotateMerge(
-        storefrontEndpoint(
-          customerRead({
-            audience: retail,
-            errorCodes: [
-              ...customerReadCodes,
-              'ASSORTMENT_VERIFICATION_UNAVAILABLE',
-              'MARKET_SELECTION_REQUIRED',
-              'MARKET_UNAVAILABLE_FOR_SELECTION',
-              'PRODUCT_DATA_UNAVAILABLE',
-              'PRODUCT_NOT_FOUND_OR_VISIBLE',
-            ],
-            ownerIssues: [...retailGates, PRICING_STOREFRONT_API_ADOPTION],
-            ownerOperations: [
-              PRODUCT_VISIBILITY,
-              CATALOG_PRODUCT_DETAIL,
-              STOREFRONT_PURCHASING_CONTEXT,
-              CUSTOMER_PURCHASING_CONTEXT,
-              QUANTITY_PREPARATION,
-              PRICING_DECISION,
-            ],
-            permission:
-              'As the customer: commerce.customer-context.customer-purchasing-context.read with retail.profile.read on the named profile, and commerce.pricing.decision.read. The other owner reads are the storefront workload’s',
-            positive: [composed('price', 'ID-06', 'RD-04')],
-            profile: false,
-            purpose:
-              'The signed-in Retail customer’s own display price of one exact purchase of a Variant, only for a Product the public visibility context shows. A customer with an assigned price group has no amount, never a general price. No B2B price is published.',
-          }),
-        ),
-      ),
-    )
-    .middleware(StorefrontChannelBoundary),
+    .add(...retailProductPriceEndpoints)
+    .middleware(StorefrontChannelBoundary)
+    .annotateMerge(
+      storefrontEndpoints(retailProductPriceEndpoints, {
+        read: customerRead({
+          audience: retail,
+          errorCodes: [
+            ...customerReadCodes,
+            'ASSORTMENT_VERIFICATION_UNAVAILABLE',
+            'MARKET_SELECTION_REQUIRED',
+            'MARKET_UNAVAILABLE_FOR_SELECTION',
+            'PRODUCT_DATA_UNAVAILABLE',
+            'PRODUCT_NOT_FOUND_OR_VISIBLE',
+          ],
+          ownerIssues: [...retailGates, PRICING_STOREFRONT_API_ADOPTION],
+          ownerOperations: [
+            PRODUCT_VISIBILITY,
+            CATALOG_PRODUCT_DETAIL,
+            STOREFRONT_PURCHASING_CONTEXT,
+            CUSTOMER_PURCHASING_CONTEXT,
+            QUANTITY_PREPARATION,
+            PRICING_DECISION,
+          ],
+          permission:
+            'As the customer: commerce.customer-context.customer-purchasing-context.read with retail.profile.read on the named profile, and commerce.pricing.decision.read. The other owner reads are the storefront workload’s',
+          positive: [composed('price', 'ID-06', 'RD-04')],
+          profile: false,
+          purpose:
+            'The signed-in Retail customer’s own display price of one exact purchase of a Variant, only for a Product the public visibility context shows. A customer with an assigned price group has no amount, never a general price. No B2B price is published.',
+        }),
+      }),
+    ),
 );
