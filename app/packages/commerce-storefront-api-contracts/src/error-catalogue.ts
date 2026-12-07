@@ -71,6 +71,13 @@ export const storefrontProblemCatalogue = {
     retry: 'no',
     statuses: [401],
   }),
+  ACTION_CHANGE_IN_PROGRESS: proposed({
+    csCZ: 'Změna se ještě zpracovává. Zkuste to prosím za chvíli.',
+    messageKey: 'storefront.action.inProgress',
+    recovery: 'RETRY_AFTER_DELAY',
+    retry: 'yes',
+    statuses: [409],
+  }),
   ACTION_COMMIT_UNCONFIRMED: problem({
     csCZ: 'Výsledek změny se nepodařilo potvrdit. Ověřte stav původního požadavku.',
     messageKey: 'storefront.action.commitUnconfirmed',
@@ -78,12 +85,13 @@ export const storefrontProblemCatalogue = {
     retry: 'no',
     statuses: [503],
   }),
+  /** `422` is the REST answer to the same key with another body; `409` is kept for the routes srest-03 reshapes. */
   ACTION_IDEMPOTENCY_CONFLICT: problem({
     csCZ: 'Tento požadavek už byl použit pro jinou změnu.',
     messageKey: 'storefront.action.idempotencyConflict',
     recovery: 'NONE',
     retry: 'no',
-    statuses: [409],
+    statuses: [409, 422],
   }),
   ACTION_IDEMPOTENCY_KEY_REQUIRED: proposed({
     csCZ: 'Požadavek na změnu není úplný.',
@@ -113,12 +121,20 @@ export const storefrontProblemCatalogue = {
     retry: 'owner',
     statuses: [429],
   }),
+  /** `412` answers a stale `If-Match`; `409` a revision stated in the body of a route srest-03 has not reshaped yet. */
   ACTION_REVISION_CONFLICT: problem({
     csCZ: 'Údaje se mezitím změnily. Načtěte aktuální verzi a zkuste to znovu.',
     messageKey: 'storefront.action.revisionConflict',
     recovery: 'REFRESH_GOVERNED_READS',
     retry: 'no',
-    statuses: [409],
+    statuses: [409, 412],
+  }),
+  ACTION_REVISION_REQUIRED: proposed({
+    csCZ: 'Změna musí uvádět verzi údajů, kterou mění. Načtěte aktuální údaje a zkuste to znovu.',
+    messageKey: 'storefront.action.revisionRequired',
+    recovery: 'REFRESH_GOVERNED_READS',
+    retry: 'no',
+    statuses: [428],
   }),
   ACTION_SERVICE_UNAVAILABLE: problem({
     csCZ: 'Změnu teď nelze zpracovat. Zkuste to prosím později.',

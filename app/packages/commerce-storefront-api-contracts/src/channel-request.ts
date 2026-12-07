@@ -4,7 +4,19 @@ import { Context, Schema } from 'effect';
 import type { Effect, Redacted } from 'effect';
 
 import type { StorefrontProblem, StorefrontProblemCause } from './problems.ts';
-import type { StorefrontChannel } from './request-headers.ts';
+import type { StorefrontChangeMethod, StorefrontChannel, StorefrontRevision } from './request-headers.ts';
+
+/**
+ * The methods whose request body a route reads. A DELETE names everything it removes in its path and headers, so its
+ * body is never read; the server drops it unread like that of a read.
+ */
+export const storefrontBodyMethods = ['PATCH', 'POST', 'PUT'] as const satisfies readonly StorefrontChangeMethod[];
+export type StorefrontBodyMethod = (typeof storefrontBodyMethods)[number];
+
+export const StorefrontBodyMethodSchema = Schema.Literals(storefrontBodyMethods);
+
+/** Whether a request of this method keeps its body for the route. */
+export const storefrontMethodCarriesBody = Schema.is(StorefrontBodyMethodSchema);
 
 /** One single-use delegated credential for one owner call, with the owner's admitted base URL. */
 export interface StorefrontOwnerDelegation {
@@ -27,6 +39,8 @@ export interface StorefrontCustomerAccess {
 
 /** A change of the customer, forwarded once with the storefront's own idempotency key. */
 export interface StorefrontCustomerChange {
+  /** The owner revision the storefront stated in `If-Match`; absent when it sent none. */
+  readonly expectedRevision?: StorefrontRevision;
   /** Marks the moment after which an elapsed deadline no longer proves that nothing was committed. */
   readonly forwarding: Effect.Effect<void>;
   readonly idempotencyKey: string;
