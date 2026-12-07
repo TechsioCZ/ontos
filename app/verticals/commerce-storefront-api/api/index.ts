@@ -1,12 +1,17 @@
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
 import { Effect, HttpApiBuilder, defineEffectBff } from '@modern-js/bff-effect/effect-edge';
 
-import { commerceStorefrontApiApi, commerceStorefrontApiOperationContexts } from '../shared/api.ts';
+import {
+  commerceStorefrontApiApi,
+  commerceStorefrontApiApiContract,
+  commerceStorefrontApiOperationContexts,
+} from '../shared/api.ts';
 import type { OperationContext } from '../shared/api.ts';
 import { ultramodernApiMarker } from '../shared/ultramodern-build.ts';
 
 import { Layer, References, Tracer, Logger } from 'effect';
 
+import { storefrontDocumentationLayer } from '@app/commerce-storefront-api-contracts/openapi';
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import {
   CorePersistenceLive,
@@ -161,20 +166,24 @@ export const makeCommerceStorefrontApiApiRuntime = (
     // The framework's batch alias would run up to 16 route calls under one outer Authorization.
     dataPlatform: { batch: { enabled: false } },
     interceptRequest: leaveJsonBodyToHttpApi,
-    layer: HttpApiBuilder.layer(commerceStorefrontApiApi).pipe(
-      Layer.provide(
-        apiHandlersLive.pipe(
-          Layer.provide(
-            Layer.mergeAll(
-              runtimeObservabilityLive,
-              RequestSchemaProblemLive,
-              channelGatewayDependencies,
-              ChannelClientSlotsLive,
+    layer: Layer.mergeAll(
+      HttpApiBuilder.layer(commerceStorefrontApiApi).pipe(
+        Layer.provide(
+          apiHandlersLive.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                runtimeObservabilityLive,
+                RequestSchemaProblemLive,
+                channelGatewayDependencies,
+                ChannelClientSlotsLive,
+              ),
             ),
+            Layer.orDie,
           ),
-          Layer.orDie,
         ),
       ),
+      // The Storefront API's OpenAPI document and Swagger documentation, generated from the mounted API; public.
+      storefrontDocumentationLayer(commerceStorefrontApiApi, commerceStorefrontApiApiContract.apiPrefix),
     ),
   });
 const apiRuntime = makeCommerceStorefrontApiApiRuntime();

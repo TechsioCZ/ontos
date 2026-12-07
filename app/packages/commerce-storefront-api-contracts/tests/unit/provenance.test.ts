@@ -6,10 +6,12 @@ import {
   StorefrontPriceProvenanceSchema,
   StorefrontProductProvenanceSchema,
 } from '../../src/provenance.ts';
-import { storefrontRouteInventory } from '../../src/route-inventory.ts';
+import { readStorefrontEndpoints } from '../../src/annotations.ts';
+import { StorefrontApi } from '../../src/storefront-api.ts';
 
-const operationsOf = (routeKey: string) =>
-  storefrontRouteInventory.routes.find((route) => route.routeKey === routeKey)?.ownerOperations ?? [];
+const operationsOf = (operationId: string) =>
+  readStorefrontEndpoints(StorefrontApi).endpoints.find((endpoint) => endpoint.operationId === operationId)?.annotations
+    .ownerOperations ?? [];
 
 describe('Answer provenance', () => {
   it('names only owner operations the route itself calls', () => {

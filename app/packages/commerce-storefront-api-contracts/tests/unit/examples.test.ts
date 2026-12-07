@@ -4,62 +4,25 @@ import {
   StorefrontClientTokenResponseSchema,
 } from '@app/shared-contracts/storefront-client-token';
 import { Effect, Schema } from 'effect';
-import { HttpApi } from 'effect/http-api';
 import { describe, expect, it } from 'effect-rstest';
 
 import published from '../../examples/storefront-v1.json' with { type: 'json' };
-import { ContextChannelApi } from '../../src/context.ts';
-import { CounterpartyAccessChangeChannelApi } from '../../src/counterparty-access-change.ts';
-import { CounterpartyAccessChannelApi } from '../../src/counterparty-access.ts';
-import { CounterpartyAddressBookChannelApi } from '../../src/counterparty-address-book.ts';
-import { CounterpartyChangeResolutionChannelApi } from '../../src/counterparty-change-resolution.ts';
-import { CounterpartyPaymentTermsChannelApi } from '../../src/counterparty-payment-terms.ts';
-import { CounterpartyProfileChannelApi } from '../../src/counterparty-profile.ts';
+import { readStorefrontEndpoints } from '../../src/annotations.ts';
 import {
   StorefrontActionRequestHeadersSchema,
   StorefrontProblemSchema,
   StorefrontReadRequestHeadersSchema,
   storefrontProblemCatalogue,
 } from '../../src/index.ts';
-import { MeChannelApi } from '../../src/me.ts';
-import { ProductsChannelApi } from '../../src/products.ts';
-import { RetailAddressBookChannelApi } from '../../src/retail-address-book.ts';
-import { RetailChangeResolutionChannelApi } from '../../src/retail-change-resolution.ts';
-import { RetailPaymentTermsChannelApi } from '../../src/retail-payment-terms.ts';
-import { RetailProductPriceChannelApi } from '../../src/retail-product-price.ts';
-import { RetailProfileChannelApi } from '../../src/retail-profile.ts';
-import { storefrontRouteInventory } from '../../src/route-inventory.ts';
+import { StorefrontApi } from '../../src/storefront-api.ts';
 
 /*
- * The published examples (#1413, AC-09; #1427) are checked against the same schemas and inventory the edge is built
- * from, so an example cannot describe a request, an answer or a refusal the contract no longer has.
+ * The published examples (#1413, AC-09; #1427) are checked against the same definition and annotations the edge is
+ * built from, so an example cannot describe a request, an answer or a refusal the contract no longer has.
  */
 
-const api = HttpApi.make('StorefrontExamples')
-  .addHttpApi(ContextChannelApi)
-  .addHttpApi(CounterpartyAccessChangeChannelApi)
-  .addHttpApi(CounterpartyAccessChannelApi)
-  .addHttpApi(CounterpartyAddressBookChannelApi)
-  .addHttpApi(CounterpartyChangeResolutionChannelApi)
-  .addHttpApi(CounterpartyPaymentTermsChannelApi)
-  .addHttpApi(CounterpartyProfileChannelApi)
-  .addHttpApi(MeChannelApi)
-  .addHttpApi(ProductsChannelApi)
-  .addHttpApi(RetailAddressBookChannelApi)
-  .addHttpApi(RetailChangeResolutionChannelApi)
-  .addHttpApi(RetailPaymentTermsChannelApi)
-  .addHttpApi(RetailProductPriceChannelApi)
-  .addHttpApi(RetailProfileChannelApi);
-
-const mounted = Object.values(api.groups).flatMap((group) =>
-  Object.values(group.endpoints).map((endpoint) => ({
-    endpoint,
-    routeKey: `${group.identifier}.${endpoint.identifier}`,
-  })),
-);
-const endpoints = new Map<string, (typeof mounted)[number]['endpoint']>(
-  mounted.map(({ endpoint, routeKey }) => [routeKey, endpoint]),
-);
+const { endpoints: definition } = readStorefrontEndpoints(StorefrontApi);
+const inventory = new Map(definition.map((endpoint) => [endpoint.operationId, endpoint]));
 
 const values = Schema.Record(Schema.String, Schema.Json);
 const Exchange = Schema.Struct({
@@ -88,9 +51,6 @@ const Examples = Schema.Struct({
 
 const examples = Schema.decodeUnknownSync(Examples)(published, { onExcessProperty: 'error' });
 const routes = Object.entries(examples.routes);
-const inventory = new Map<string, (typeof storefrontRouteInventory.routes)[number]>(
-  storefrontRouteInventory.routes.map((route) => [route.routeKey, route]),
-);
 
 /** Decodes with the schema and refuses a member the schema does not declare. */
 const exactly = (schema: Schema.Top, value: Schema.Json) =>
@@ -112,29 +72,29 @@ const pathValues = (template: string, path: string): Readonly<Record<string, str
 };
 
 const checkRequest = Effect.fnUntraced(function* checkRequest(routeKey: string, { request }: typeof Exchange.Type) {
-  const route = inventory.get(routeKey);
-  const endpoint = endpoints.get(routeKey);
-  expect(route).toBeDefined();
+  const endpoint = inventory.get(routeKey);
   expect(endpoint).toBeDefined();
-  if (route === undefined || endpoint === undefined) {
+  if (endpoint === undefined) {
     return false;
   }
-  expect(request.method).toBe(route.method);
-  const params = pathValues(route.path, request.path);
-  if (endpoint.params !== undefined) {
-    yield* exactly(endpoint.params, params);
+  const { schemas } = endpoint;
+  expect(request.method).toBe(endpoint.method);
+  const params = pathValues(endpoint.path, request.path);
+  if (schemas.params !== undefined) {
+    yield* exactly(schemas.params, params);
   }
   const { headers } = request;
-  const sendsKey = route.requestHeaders.some((header) => header === 'idempotency-key');
+  // A change of an owner Action carries the storefront's idempotency key; a read, Reads only, does not.
+  const sendsKey = endpoint.annotations.ownerOperations.some((operation) => !operation.includes('.api.'));
   yield* exactly(sendsKey ? StorefrontActionRequestHeadersSchema : StorefrontReadRequestHeadersSchema, headers);
-  const channels: readonly string[] = route.channels;
+  const channels: readonly string[] = endpoint.annotations.audience.channels;
   if (request.query !== undefined) {
-    expect(endpoint.query).toBeDefined();
+    expect(schemas.query).toBeDefined();
   }
-  if (endpoint.query !== undefined) {
-    yield* exactly(endpoint.query, request.query ?? {});
+  if (schemas.query !== undefined) {
+    yield* exactly(schemas.query, request.query ?? {});
   }
-  const [payload] = [...endpoint.payload.values()].flatMap(({ schemas }) => schemas);
+  const [payload] = schemas.payload;
   expect(request.body !== undefined).toBe(payload !== undefined);
   if (payload !== undefined) {
     yield* exactly(payload, request.body ?? null);
@@ -148,7 +108,7 @@ const checkRefusal = Effect.fnUntraced(function* checkRefusal(routeKey: string, 
     onExcessProperty: 'error',
   });
   const entry = storefrontProblemCatalogue[problem.code];
-  const codes: readonly string[] = inventory.get(routeKey)?.errorCodes ?? [];
+  const codes: readonly string[] = inventory.get(routeKey)?.annotations.errorCodes ?? [];
   const statuses: readonly number[] = entry.statuses;
   const words = problem.code.toLowerCase().split('_');
   expect(codes).toContain(problem.code);
@@ -167,10 +127,9 @@ const checkRefusal = Effect.fnUntraced(function* checkRefusal(routeKey: string, 
 });
 
 describe('Commerce Storefront published examples', () => {
-  it('cover exactly the routes of the inventory of the same version', () => {
-    expect(examples.version).toBe(storefrontRouteInventory.version);
+  it('cover exactly the endpoints of the definition of the same version', () => {
+    expect(new Set(definition.map(({ version }) => String(version)))).toStrictEqual(new Set([examples.version]));
     expect(routes.map(([routeKey]) => routeKey).toSorted()).toStrictEqual([...inventory.keys()].toSorted());
-    expect([...endpoints.keys()].toSorted()).toStrictEqual([...inventory.keys()].toSorted());
   });
 
   it.effect.each(routes)('%s: requests, answers and refusals follow the contract', ([routeKey, route]) =>
@@ -187,7 +146,7 @@ describe('Commerce Storefront published examples', () => {
         const channelRefused = exchange.response.body['code'] === 'STOREFRONT_CHANNEL_FORBIDDEN';
         expect(admitted).toBe(!channelRefused);
       }
-      const [success] = [...(endpoints.get(routeKey)?.success ?? [])];
+      const [success] = inventory.get(routeKey)?.schemas.successes ?? [];
       for (const exchange of successes) {
         expect(success).toBeDefined();
         if (success !== undefined) {

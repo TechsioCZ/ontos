@@ -24,12 +24,36 @@ const extensions = <const Codes extends readonly StorefrontProblemCode[]>(codes:
   severity: Schema.Literal('error'),
 });
 
-export const StorefrontInvalidRequestProblemSchema = makeProblemDetailsSchema(
+/*
+ * Each answer carries its tag as its schema identifier, so the generated OpenAPI document states it once as a component
+ * and every operation refers to it.
+ */
+const problemSchema = <
+  const Tag extends string,
+  const Status extends Parameters<typeof makeProblemDetailsSchema>[1],
+  const Fields extends Schema.Struct.Fields,
+>(
+  tag: Tag,
+  status: Status,
+  fields: Fields,
+) => makeProblemDetailsSchema(tag, status, fields).annotate({ identifier: tag });
+
+const retryableProblemSchema = <
+  const Tag extends string,
+  const Status extends Parameters<typeof makeRetryableProblemDetailsSchema>[1],
+  const Fields extends Schema.Struct.Fields,
+>(
+  tag: Tag,
+  status: Status,
+  fields: Fields,
+) => makeRetryableProblemDetailsSchema(tag, status, fields).annotate({ identifier: tag });
+
+export const StorefrontInvalidRequestProblemSchema = problemSchema(
   'StorefrontInvalidRequestProblem',
   400,
   extensions(['ACTION_INVALID_INPUT', 'REQUEST_INVALID']),
 );
-export const StorefrontAuthenticationProblemSchema = makeProblemDetailsSchema(
+export const StorefrontAuthenticationProblemSchema = problemSchema(
   'StorefrontAuthenticationProblem',
   401,
   extensions([
@@ -40,7 +64,7 @@ export const StorefrontAuthenticationProblemSchema = makeProblemDetailsSchema(
     'STOREFRONT_AUTHENTICATION_FAILED',
   ]),
 );
-export const StorefrontForbiddenProblemSchema = makeProblemDetailsSchema(
+export const StorefrontForbiddenProblemSchema = problemSchema(
   'StorefrontForbiddenProblem',
   403,
   extensions([
@@ -54,12 +78,12 @@ export const StorefrontForbiddenProblemSchema = makeProblemDetailsSchema(
   ]),
 );
 /** Hidden and absent resources share this one answer. */
-export const StorefrontNotFoundProblemSchema = makeProblemDetailsSchema(
+export const StorefrontNotFoundProblemSchema = problemSchema(
   'StorefrontNotFoundProblem',
   404,
   extensions(['CUSTOMER_DATA_NOT_FOUND', 'PRODUCT_NOT_FOUND_OR_VISIBLE']),
 );
-export const StorefrontConflictProblemSchema = makeProblemDetailsSchema(
+export const StorefrontConflictProblemSchema = problemSchema(
   'StorefrontConflictProblem',
   409,
   extensions([
@@ -69,7 +93,7 @@ export const StorefrontConflictProblemSchema = makeProblemDetailsSchema(
     'PROFILE_RECONCILIATION_REQUIRED',
   ]),
 );
-export const StorefrontActionAlreadyCommittedProblemSchema = makeProblemDetailsSchema(
+export const StorefrontActionAlreadyCommittedProblemSchema = problemSchema(
   'StorefrontActionAlreadyCommittedProblem',
   409,
   {
@@ -89,10 +113,9 @@ const ownProblemSchema = <
   status: Status,
   fields: Fields,
 ) =>
-  Schema.TaggedStruct(tag, { ...problemDetailsFields, ...fields, status: Schema.Literal(status) }).pipe(
-    HttpApiSchema.asJson({ contentType: problemDetailsContentType }),
-    HttpApiSchema.status(status),
-  );
+  Schema.TaggedStruct(tag, { ...problemDetailsFields, ...fields, status: Schema.Literal(status) })
+    .pipe(HttpApiSchema.asJson({ contentType: problemDetailsContentType }), HttpApiSchema.status(status))
+    .annotate({ identifier: tag });
 /** The `If-Match` revision is no longer the owner's current one; nothing was changed. */
 export const StorefrontPreconditionFailedProblemSchema = ownProblemSchema(
   'StorefrontPreconditionFailedProblem',
@@ -104,7 +127,7 @@ export const StorefrontRequestTooLargeProblemSchema = ownProblemSchema(
   413,
   extensions(['REQUEST_TOO_LARGE']),
 );
-export const StorefrontIneligibleProblemSchema = makeProblemDetailsSchema(
+export const StorefrontIneligibleProblemSchema = problemSchema(
   'StorefrontIneligibleProblem',
   422,
   extensions([
@@ -116,27 +139,27 @@ export const StorefrontIneligibleProblemSchema = makeProblemDetailsSchema(
     'SAVED_ADDRESS_RECONCILIATION_REQUIRED',
   ]),
 );
-export const StorefrontPreconditionProblemSchema = makeProblemDetailsSchema(
+export const StorefrontPreconditionProblemSchema = problemSchema(
   'StorefrontPreconditionProblem',
   428,
   extensions(['ACTION_IDEMPOTENCY_KEY_REQUIRED', 'ACTION_REVISION_REQUIRED']),
 );
-export const StorefrontRateLimitedProblemSchema = makeProblemDetailsSchema(
+export const StorefrontRateLimitedProblemSchema = problemSchema(
   'StorefrontRateLimitedProblem',
   429,
   extensions(['ACTION_RATE_LIMITED']),
 );
-export const StorefrontRetryableRateLimitedProblemSchema = makeRetryableProblemDetailsSchema(
+export const StorefrontRetryableRateLimitedProblemSchema = retryableProblemSchema(
   'StorefrontRetryableRateLimitedProblem',
   429,
   extensions(['ACTION_RATE_LIMITED', 'REQUEST_LIMIT_EXCEEDED']),
 );
-export const StorefrontInternalProblemSchema = makeProblemDetailsSchema(
+export const StorefrontInternalProblemSchema = problemSchema(
   'StorefrontInternalProblem',
   500,
   extensions(['INTERNAL_ERROR']),
 );
-export const StorefrontUnavailableProblemSchema = makeRetryableProblemDetailsSchema(
+export const StorefrontUnavailableProblemSchema = retryableProblemSchema(
   'StorefrontUnavailableProblem',
   503,
   extensions([
@@ -148,13 +171,13 @@ export const StorefrontUnavailableProblemSchema = makeRetryableProblemDetailsSch
     'STOREFRONT_CONFIGURATION_UNAVAILABLE',
   ]),
 );
-export const StorefrontActionUnavailableProblemSchema = makeProblemDetailsSchema(
+export const StorefrontActionUnavailableProblemSchema = problemSchema(
   'StorefrontActionUnavailableProblem',
   503,
   extensions(['ACTION_SERVICE_UNAVAILABLE']),
 );
 /** The change may or may not have happened. `invocationId` is absent when the owner never answered. */
-export const StorefrontActionCommitUnconfirmedProblemSchema = makeProblemDetailsSchema(
+export const StorefrontActionCommitUnconfirmedProblemSchema = problemSchema(
   'StorefrontActionCommitUnconfirmedProblem',
   503,
   {
@@ -164,12 +187,12 @@ export const StorefrontActionCommitUnconfirmedProblemSchema = makeProblemDetails
     retryCommand: Schema.Literal(false),
   },
 );
-export const StorefrontTimeoutProblemSchema = makeRetryableProblemDetailsSchema(
+export const StorefrontTimeoutProblemSchema = retryableProblemSchema(
   'StorefrontTimeoutProblem',
   504,
   extensions(['ACTION_SERVICE_UNAVAILABLE', 'OWNER_SERVICE_TIMEOUT']),
 );
-export const StorefrontActionTimeoutProblemSchema = makeProblemDetailsSchema(
+export const StorefrontActionTimeoutProblemSchema = problemSchema(
   'StorefrontActionTimeoutProblem',
   504,
   extensions(['ACTION_SERVICE_UNAVAILABLE']),

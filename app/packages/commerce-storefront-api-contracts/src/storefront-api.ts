@@ -1,0 +1,36 @@
+import { HttpApi } from 'effect/http-api';
+
+import { ContextChannelApi } from './context.ts';
+import { CounterpartyAccessChangeChannelApi } from './counterparty-access-change.ts';
+import { CounterpartyAccessChannelApi } from './counterparty-access.ts';
+import { CounterpartyAddressBookChannelApi } from './counterparty-address-book.ts';
+import { CounterpartyChangeResolutionChannelApi } from './counterparty-change-resolution.ts';
+import { CounterpartyPaymentTermsChannelApi } from './counterparty-payment-terms.ts';
+import { CounterpartyProfileChannelApi } from './counterparty-profile.ts';
+import { MeChannelApi } from './me.ts';
+import { ProductsChannelApi } from './products.ts';
+import { RetailAddressBookChannelApi } from './retail-address-book.ts';
+import { RetailChangeResolutionChannelApi } from './retail-change-resolution.ts';
+import { RetailPaymentTermsChannelApi } from './retail-payment-terms.ts';
+import { RetailProductPriceChannelApi } from './retail-product-price.ts';
+import { RetailProfileChannelApi } from './retail-profile.ts';
+
+/**
+ * The whole Storefront API v1: every group the edge mounts, as one HttpApi. The edge composes the same groups beside
+ * its readiness route; its tests hold the two equal.
+ */
+export const StorefrontApi = HttpApi.make('StorefrontApi')
+  .addHttpApi(ContextChannelApi)
+  .addHttpApi(CounterpartyAccessChangeChannelApi)
+  .addHttpApi(CounterpartyAccessChannelApi)
+  .addHttpApi(CounterpartyAddressBookChannelApi)
+  .addHttpApi(CounterpartyChangeResolutionChannelApi)
+  .addHttpApi(CounterpartyPaymentTermsChannelApi)
+  .addHttpApi(CounterpartyProfileChannelApi)
+  .addHttpApi(MeChannelApi)
+  .addHttpApi(ProductsChannelApi)
+  .addHttpApi(RetailAddressBookChannelApi)
+  .addHttpApi(RetailChangeResolutionChannelApi)
+  .addHttpApi(RetailPaymentTermsChannelApi)
+  .addHttpApi(RetailProductPriceChannelApi)
+  .addHttpApi(RetailProfileChannelApi);
