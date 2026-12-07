@@ -10,11 +10,11 @@ import { brandLocale, getBrand } from "@/brand";
 import { contentLocale } from "@/content/locale";
 import { blogCopy } from "@/content/pages";
 
-export async function generateMetadata(): Promise<Metadata> {
-  return { title: blogCopy[await contentLocale()].title };
-}
+export const generateMetadata = async (): Promise<Metadata> => ({
+  title: blogCopy[await contentLocale()].title,
+});
 
-export default async function BlogPage() {
+const BlogPage = async () => {
   const locale = await contentLocale();
   const { blog } = getBrand().pages;
   const copy = blogCopy[locale];
@@ -22,7 +22,7 @@ export default async function BlogPage() {
   return (
     <StorefrontWideShell>
       <article className="sf-blog-page">
-        <section className="sf-blog-featured" aria-labelledby="featured-article-title">
+        <section aria-labelledby="featured-article-title" className="sf-blog-featured">
           <Image
             alt={copy.featuredAlt}
             height={800}
@@ -34,7 +34,7 @@ export default async function BlogPage() {
           />
           <div>
             <p className="sf-blog-meta">
-              <Badge size="sm" severity="primary">
+              <Badge severity="primary" size="sm">
                 {copy.badge}
               </Badge>
               <span>{copy.date}</span>
@@ -64,7 +64,7 @@ export default async function BlogPage() {
                   />
                   <div className="sf-blog-card__content">
                     <p className="sf-blog-meta">
-                      <Badge size="sm" severity="primary">
+                      <Badge severity="primary" size="sm">
                         {article.category.toUpperCase()}
                       </Badge>
                       <span>{article.date}</span>
@@ -72,11 +72,11 @@ export default async function BlogPage() {
                     <h3>{article.title}</h3>
                     <p>{article.excerpt}</p>
                     <ContentLink
-                      href="#featured-article-title"
                       appearance="ghost"
+                      className="inline"
+                      href="#featured-article-title"
                       severity="secondary"
                       size="current"
-                      className="inline"
                     >
                       {copy.readMore}
                     </ContentLink>
@@ -85,7 +85,7 @@ export default async function BlogPage() {
               ))}
             </div>
           </section>
-          <aside className="sf-blog-sidebar" aria-label={copy.toolsLabel}>
+          <aside aria-label={copy.toolsLabel} className="sf-blog-sidebar">
             <section>
               <h2>{copy.searchHeading}</h2>
               <Input
@@ -107,4 +107,6 @@ export default async function BlogPage() {
       </article>
     </StorefrontWideShell>
   );
-}
+};
+
+export default BlogPage;

@@ -21,47 +21,65 @@ import { formatPrice } from "@/lib/format";
 import { useCartQuote } from "@/ontos/cart-revalidation";
 import { useServerTotals } from "./server-totals";
 
-export function ReviewStep() {
+const submitReview = async (
+  completeOrder: ReturnType<typeof useCheckout>["completeOrder"],
+  onPlaced: (orderId: string) => void,
+  onSettled: () => void,
+) => {
+  try {
+    const order = await completeOrder();
+    if (order) {
+      onPlaced(order.orderId);
+    }
+  } catch (error) {
+    globalThis.reportError(error);
+  } finally {
+    onSettled();
+  }
+};
+
+export const ReviewStep = () => {
   const money = useMoney();
   const cs = useDictionary();
   const { checkout } = cs;
   const copy = checkout.review;
   const { cart } = useCart();
-  const { draft, methods, accountEmail, completeOrder, submitted, storageError } = useCheckout();
+  const { accountEmail, completeOrder, draft, methods, storageError, submitted } = useCheckout();
   const router = useRouter();
   const storeHref = useStoreHref();
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
   const server = useServerTotals(getCheckoutTotals(cart, draft, methods));
-  const totals = server.totals;
+  const { totals } = server;
   const quote = useCartQuote();
   const blocked = quote ? !quote.canContinue : false;
   return (
     <form
       data-sf-checkout-review
-      onSubmit={async (event) => {
+      onSubmit={(event) => {
         event.preventDefault();
         // A ref locks synchronously: a fast double/triple click never sends a second request.
-        if (sendingRef.current) return;
+        if (sendingRef.current) {
+          return;
+        }
         sendingRef.current = true;
         setSending(true);
-        try {
-          const order = await completeOrder();
-          if (order)
-            router.push(
-              storeHref(`/potvrzeni-objednavky?order=${encodeURIComponent(order.orderId)}`),
-            );
-        } finally {
-          sendingRef.current = false;
-          setSending(false);
-        }
+        void submitReview(
+          completeOrder,
+          (orderId) =>
+            router.push(storeHref(`/potvrzeni-objednavky?order=${encodeURIComponent(orderId)}`)),
+          () => {
+            sendingRef.current = false;
+            setSending(false);
+          },
+        );
       }}
     >
       <section
-        className="sf-checkout-panel sf-checkout-review-panel"
         aria-labelledby="review-title"
+        className="sf-checkout-panel sf-checkout-review-panel"
       >
-        <h1 id="review-title" className="sf-checkout-section-heading">
+        <h1 className="sf-checkout-section-heading" id="review-title">
           {checkout.steps.summary}
         </h1>
         <CartItemsTable showHeader />
@@ -70,7 +88,7 @@ export function ReviewStep() {
             <dt className="grid gap-2">
               <span>{copy.deliveryMethod(getDelivery(draft, methods)?.title ?? "")}</span>
               <span>{getDeliveryLocation(draft)}</span>
-              <Link as={StoreLink} href="/kosik/doprava-platba" className="w-fit" size="current">
+              <Link as={StoreLink} className="w-fit" href="/kosik/doprava-platba" size="current">
                 {copy.changeDelivery}
               </Link>
             </dt>
@@ -86,11 +104,11 @@ export function ReviewStep() {
           </div>
           <div className="sf-checkout-review-detail">
             <dt>{copy.netPrice}</dt>
-            <dd>{totals.net !== null ? formatPrice(totals.net, money) : copy.netPending}</dd>
+            <dd>{totals.net === null ? copy.netPending : formatPrice(totals.net, money)}</dd>
           </div>
           <div className="sf-checkout-review-detail flex-wrap">
             <dt>{copy.totalWithVat}</dt>
-            <dd className="text-(length:--sf-checkout-body-size) font-extrabold" aria-live="polite">
+            <dd aria-live="polite" className="text-(length:--sf-checkout-body-size) font-extrabold">
               {formatPrice(totals.total, money)}
             </dd>
           </div>
@@ -98,8 +116,8 @@ export function ReviewStep() {
         <div className="sf-checkout-review-addresses sf-checkout-compact-copy wrap-anywhere">
           <section aria-labelledby="billing-review-title">
             <h2
-              id="billing-review-title"
               className="mb-4 text-(length:--sf-checkout-heading-size) leading-(--sf-checkout-heading-leading) font-medium"
+              id="billing-review-title"
             >
               {copy.billingTitle}
             </h2>
@@ -113,8 +131,8 @@ export function ReviewStep() {
           </section>
           <section aria-labelledby="delivery-review-title">
             <h2
-              id="delivery-review-title"
               className="mb-4 text-(length:--sf-checkout-heading-size) leading-(--sf-checkout-heading-leading) font-medium"
+              id="delivery-review-title"
             >
               {checkout.steps.address}
             </h2>
@@ -126,9 +144,9 @@ export function ReviewStep() {
       <div className="sf-checkout-actions">
         <LinkButton
           as={StoreLink}
-          href="/kosik/dodaci-udaje"
-          data-sf-checkout-action
           className="sf-checkout-back"
+          data-sf-checkout-action
+          href="/kosik/dodaci-udaje"
           severity="secondary"
           size="sm"
           uppercase
@@ -142,13 +160,13 @@ export function ReviewStep() {
             </StatusText>
           )}
           <Button
-            type="submit"
+            aria-describedby={blocked ? "review-blocked" : undefined}
             data-sf-checkout-action
+            disabled={sending || submitted || !cart.lines.length || blocked}
             severity="primary"
             size="sm"
+            type="submit"
             uppercase
-            disabled={sending || submitted || !cart.lines.length || blocked}
-            aria-describedby={blocked ? "review-blocked" : undefined}
           >
             {sending ? copy.sending : copy.submit}
           </Button>
@@ -162,7 +180,9 @@ export function ReviewStep() {
               {copy.ontosNote}
             </StatusText>
             <StatusText size="sm">
-              {accountEmail ? copy.accountNote : copy.guestNote(draft.email)}
+              {accountEmail !== null && accountEmail !== ""
+                ? copy.accountNote
+                : copy.guestNote(draft.email)}
             </StatusText>
             <Link as={StoreLink} href="/obchodni-podminky" size="current">
               {cs.header.terms}
@@ -172,4 +192,4 @@ export function ReviewStep() {
       </div>
     </form>
   );
-}
+};

@@ -29,15 +29,19 @@ const withVariants = fixtureProducts.find(
   (candidate) =>
     candidate.detail.variants.length > 2 &&
     candidate.detail.variants.every((variant) => variant.priceMinor > 0),
-)!;
+);
+const plainProduct = fixtureProducts.find(
+  (candidate) => candidate.detail.variants.length === 0 && candidate.priceMinor > 0,
+);
+if (withVariants === undefined || plainProduct === undefined) {
+  throw new Error("Product detail fixtures require products with and without variants");
+}
 const plain: CatalogProduct = {
-  ...fixtureProducts.find(
-    (candidate) => candidate.detail.variants.length === 0 && candidate.priceMinor > 0,
-  )!,
+  ...plainProduct,
   // Weight is projected from the source-feed SKU index, not an owner netWeight field.
+  netWeight: 0.0034,
   sku: "100084a0040035",
   unit: "ks",
-  netWeight: 0.0034,
 };
 const products = [withVariants, plain];
 const categories = [
@@ -54,18 +58,18 @@ const categories = [
 // Serve the owner's wire shape: production projection must recover every rendered variant and price.
 const ownerProduct = (product: CatalogProduct) => ({
   ...product,
+  availability: "IN_STOCK",
   currentPriceMinor: product.detail.priceTiers[0]?.priceExcludingVatMinor ?? product.priceMinor,
   grossPriceMinor: product.priceMinor,
-  availability: "IN_STOCK",
-  stockTracked: true,
-  stockOnHand: product.stockCount,
   parameters: product.detail.parameters,
+  stockOnHand: product.stockCount,
+  stockTracked: true,
   variantRecords: product.detail.variants.map((variant) => ({
     ...variant,
-    name: variant.label,
-    grossPriceMinor: variant.priceMinor,
-    priceMinor: variant.priceTiers[0]?.priceExcludingVatMinor ?? variant.priceMinor,
     availability: "IN_STOCK",
+    grossPriceMinor: variant.priceMinor,
+    name: variant.label,
+    priceMinor: variant.priceTiers[0]?.priceExcludingVatMinor ?? variant.priceMinor,
     stockOnHand: variant.stockCount,
   })),
 });
@@ -75,25 +79,26 @@ const catalogRead = Schema.Struct({
   view: Schema.Struct({
     storefront: Schema.Literal(true),
     storefrontCatalog: Schema.Struct({
-      mode: Schema.optional(Schema.String),
       featured: Schema.optional(Schema.Boolean),
+      mode: Schema.optional(Schema.String),
       slug: Schema.optional(Schema.String),
     }),
   }),
 });
 
 let network: Awaited<ReturnType<typeof serveHttp>>;
-let browser: Window | undefined;
+let browser: Window | null = null;
 let screen: ReturnType<typeof within>;
 // The parser belongs to a separate happy-dom realm, not the Node test globals.
-const isRenderedElement = (value: unknown): value is HTMLElement =>
-  browser !== undefined &&
-  typeof value === "object" &&
-  value !== null &&
-  browser.HTMLElement.prototype.isPrototypeOf(value);
+const renderedElement = Schema.declare(
+  (value): value is HTMLElement =>
+    browser !== null &&
+    Schema.is(Schema.ObjectKeyword)(value) &&
+    Object.prototype.isPrototypeOf.call(browser.HTMLElement.prototype, value),
+);
 const cleanup = () => {
   browser?.close();
-  browser = undefined;
+  browser = null;
 };
 beforeEach(async () => {
   network = await serveHttp(async (request) => {
@@ -105,27 +110,29 @@ beforeEach(async () => {
       "x-ontos-gateway-context": JSON.stringify({
         apiBaseUrl: "/shell-super-app-api/merchandise",
         compositionRevision: "a".repeat(64),
-        token: "product-detail-test-assertion",
         expiresAt: Date.now() + 60_000,
+        token: "product-detail-test-assertion",
       }),
     };
     if (audience === "commerce-market-catalog") {
-      return Response.json({ markets: [], associations: [] }, { headers });
+      return Response.json({ associations: [], markets: [] }, { headers });
     }
-    if (audience !== "merchandise") return new Response("Unexpected audience", { status: 400 });
+    if (audience !== "merchandise") {
+      return new Response("Unexpected audience", { status: 400 });
+    }
     const catalog = Schema.decodeUnknownSync(catalogRead)(query).view.storefrontCatalog;
     const selected =
-      catalog.mode === "categories" || catalog.featured
+      catalog.mode === "categories" || catalog.featured === true
         ? []
         : products.filter((product) => product.slug === catalog.slug).map(ownerProduct);
     return Response.json(
       {
-        products: selected,
         categories,
         homepageFeaturedProductIds: [],
-        total: selected.length,
         page: 1,
         pageSize: 1,
+        products: selected,
+        total: selected.length,
       },
       { headers },
     );
@@ -144,6 +151,9 @@ afterEach(async () => {
   }
 });
 
+const createSearchParams = (params: ConstructorParameters<typeof URLSearchParams>[0]) =>
+  new URLSearchParams(params);
+
 const renderPage = async (
   product: CatalogProduct,
   searchParams: { variant?: string; variantIds?: string } = {},
@@ -153,21 +163,29 @@ const renderPage = async (
     headers: { "x-akros-market-locale": "cs", "x-akros-store-path": pathname },
   });
   const errors: unknown[] = [];
+  const urlSearchParams = createSearchParams(searchParams);
   try {
     // React's server stream resolves the async page AND the real async CategoryBranch.
     // These cases guard server-rendered content, not hydration or purchase interactions.
     const html = await request.run(async () => {
+      const router = adaptForAppRouterInstance(singletonRouter);
+      const localizedPathname = `/cs${pathname}`;
       const stream = await renderToReadableStream(
-        <AppRouterContext.Provider value={adaptForAppRouterInstance(singletonRouter)}>
-          <PathnameContext.Provider value={`/cs${pathname}`}>
-            <SearchParamsContext.Provider value={new URLSearchParams(searchParams)}>
+        <AppRouterContext.Provider value={router}>
+          <PathnameContext.Provider value={localizedPathname}>
+            <SearchParamsContext.Provider value={urlSearchParams}>
               <MarketProvider market={{ ...unmarketedMarket, live: [] }}>
                 <BrandProvider brand={toClientBrand(akros, "cs")}>
                   <CatalogProvider
                     snapshot={{
-                      catalog: { products: [], homepageFeaturedProductIds: [] },
+                      catalog: { homepageFeaturedProductIds: [], products: [] },
                       categories: {
-                        categories: categories.filter((category) => !category.parentId),
+                        categories: categories.filter(
+                          (category) =>
+                            category.parentId === undefined ||
+                            category.parentId === null ||
+                            category.parentId === "",
+                        ),
                       },
                     }}
                   >
@@ -192,11 +210,12 @@ const renderPage = async (
       await stream.allReady;
       return await new Response(stream).text();
     });
-    if (errors.length) throw new AggregateError(errors, "Product server render failed");
+    if (errors.length) {
+      throw new AggregateError(errors, "Product server render failed");
+    }
     browser = new Window({ url: `${network.origin}/cs${pathname}` });
     const document = new browser.DOMParser().parseFromString(html, "text/html");
-    const container: unknown = document.body;
-    if (!isRenderedElement(container)) throw new Error("Server HTML has no body element");
+    const container = Schema.decodeUnknownSync(renderedElement)(document.body);
     screen = within(container);
     return { container };
   } finally {
@@ -207,10 +226,13 @@ const renderPage = async (
 describe("product detail page", () => {
   it("exposes every owner variant for purchase", async () => {
     const { container } = await renderPage(withVariants);
-    const main = container.querySelector("main")!;
+    const main = container.querySelector("main");
+    if (main === null) {
+      throw new Error("Server HTML has no main element");
+    }
     expect(main.querySelector("h1#product-title")?.textContent).toBe(withVariants.name);
     expect(main.querySelector("#product-variants .sf-variant-table__order")).not.toBeNull();
-    expect(screen.getAllByRole("button", { name: /^Koupit/ }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole("button", { name: /^Koupit/u }).length).toBeGreaterThan(0);
     const table = screen.getByRole("table", { name: "Varianty produktu" });
     expect(within(table).getAllByRole("row")).toHaveLength(withVariants.detail.variants.length + 1);
     expect(screen.getByRole("heading", { name: "Doprava a platba" })).toBeTruthy();
@@ -225,7 +247,7 @@ describe("product detail page", () => {
     const table = screen.getByRole("table", { name: "Varianty produktu" });
     expect(within(table).getAllByRole("row")).toHaveLength(2);
     expect(
-      screen.getByText(/Sdílený výběr: 1 variant\. Část sdílených variant již není v katalogu\./),
+      screen.getByText(/Sdílený výběr: 1 variant\. Část sdílených variant již není v katalogu\./u),
     ).toBeTruthy();
     cleanup();
     await renderPage(withVariants, { variantIds: "gone" });

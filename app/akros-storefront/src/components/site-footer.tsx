@@ -8,27 +8,25 @@ import { useBrand } from "@/brand/brand-context";
 import type { Dictionary } from "@/i18n";
 import { useDictionary } from "@/ontos/market-context";
 
-type FooterAsset = {
+interface FooterAsset {
   alt: string;
   height: number;
   intrinsicHeight?: number;
   intrinsicWidth?: number;
   src: string;
   width: number;
-};
-
-function FooterAssetImage({ asset }: { asset: FooterAsset }) {
-  return (
-    <Image
-      alt={asset.alt}
-      height={asset.intrinsicHeight ?? asset.height}
-      loading="lazy"
-      src={asset.src}
-      style={{ height: asset.height, width: asset.width }}
-      width={asset.intrinsicWidth ?? asset.width}
-    />
-  );
 }
+
+const FooterAssetImage = ({ asset }: { asset: FooterAsset }) => (
+  <Image
+    alt={asset.alt}
+    height={asset.intrinsicHeight ?? asset.height}
+    loading="lazy"
+    src={asset.src}
+    style={{ height: asset.height, width: asset.width }}
+    width={asset.intrinsicWidth ?? asset.width}
+  />
+);
 
 const customerLinks = (cs: Dictionary) =>
   [
@@ -43,7 +41,7 @@ const customerLinks = (cs: Dictionary) =>
     { href: "/kontakty", label: cs.footer.substitutePerformance },
   ] as const;
 
-export function SiteFooter() {
+export const SiteFooter = () => {
   const cs = useDictionary();
   const brand = useBrand();
   return (
@@ -52,9 +50,9 @@ export function SiteFooter() {
         <Footer.Container className="sf-footer__top">
           <Footer.Section className="sf-footer__section sf-footer__brand-column">
             <StoreLink
+              aria-label={cs.footer.homeLinkLabel(brand.name)}
               className="sf-footer__brand"
               href="/"
-              aria-label={cs.footer.homeLinkLabel(brand.name)}
             >
               {brand.logo ? (
                 <Image
@@ -153,4 +151,4 @@ export function SiteFooter() {
       </div>
     </Footer>
   );
-}
+};

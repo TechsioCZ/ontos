@@ -9,13 +9,13 @@ import type { CarouselSlide } from "@/brand/types";
 import { useDictionary } from "@/ontos/market-context";
 
 /** The brand's home banners (`slides`) under a visually hidden page heading (`title`). */
-export function HomeCarousel({
+export const HomeCarousel = ({
   slides: brandSlides,
   title,
 }: {
   slides: readonly CarouselSlide[];
   title: string;
-}) {
+}) => {
   const cs = useDictionary();
   const [activePage, setActivePage] = useState(0);
   const wasDragged = useRef(false);
@@ -35,22 +35,25 @@ export function HomeCarousel({
     );
 
     return {
+      content:
+        slide.href !== undefined && slide.href !== "" ? (
+          <StoreLink
+            className="block w-full"
+            href={slide.href}
+            onClick={(event) => {
+              if (event.detail > 0 && wasDragged.current) {
+                event.preventDefault();
+              }
+              wasDragged.current = false;
+            }}
+            tabIndex={index === activePage ? 0 : -1}
+          >
+            {image}
+          </StoreLink>
+        ) : (
+          image
+        ),
       id: slide.id,
-      content: slide.href ? (
-        <StoreLink
-          className="block w-full"
-          href={slide.href}
-          onClick={(event) => {
-            if (event.detail > 0 && wasDragged.current) event.preventDefault();
-            wasDragged.current = false;
-          }}
-          tabIndex={index === activePage ? 0 : -1}
-        >
-          {image}
-        </StoreLink>
-      ) : (
-        image
-      ),
     };
   });
 
@@ -66,11 +69,15 @@ export function HomeCarousel({
         id="home-carousel"
         loop
         objectFit="none"
-        onPageChange={({ page }) => setActivePage(page)}
         onDragStatusChange={({ type }) => {
-          if (type === "dragging.start") wasDragged.current = false;
-          if (type === "dragging") wasDragged.current = true;
+          if (type === "dragging.start") {
+            wasDragged.current = false;
+          }
+          if (type === "dragging") {
+            wasDragged.current = true;
+          }
         }}
+        onPageChange={({ page }) => setActivePage(page)}
         size="full"
         slideCount={slides.length}
         translations={cs.home.carousel}
@@ -102,4 +109,4 @@ export function HomeCarousel({
       </Carousel>
     </section>
   );
-}
+};

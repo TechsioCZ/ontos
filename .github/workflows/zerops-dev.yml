@@ -1,0 +1,518 @@
+# Automatic dev delivery. Existing sales-stable secrets target the project now assigned to DEV.
+# The current ontos-stage project is preserved as STABLE and is forbidden below.
+name: Zerops Dev Deploy
+on:
+  push:
+    branches:
+      - demo/sales-crm
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: A sales-stable/YYYY-MM-DD[-N] tag, or a branch or commit of demo/sales-crm to pin as the next tag
+        type: string
+        required: true
+        default: demo/sales-crm
+      mode:
+        description: Build/deploy/verify a release, or explicitly start/stop DEV (a push wakes DEV)
+        type: choice
+        required: true
+        default: build
+        options:
+          - build
+          - deploy
+          - verify
+          - start
+          - stop
+      include_datastores:
+        description: Also stop DEV database and authorization services (stop only; preserves data)
+        type: boolean
+        required: false
+        default: false
+permissions:
+  contents: read
+# One DEV delivery at a time, across push and dispatch; never interrupt an active install.
+# GitHub concurrency may replace a pending run during bursts; it is not a FIFO queue of every push.
+concurrency:
+  group: zerops-dev-delivery
+  cancel-in-progress: false
+jobs:
+  power:
+    name: Explicit DEV power control
+    if: github.ref == 'refs/heads/demo/sales-crm' && github.event_name == 'workflow_dispatch' && (inputs.mode == 'start' || inputs.mode == 'stop')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    environment:
+      name: sales-stable
+      deployment: false
+    steps:
+      - name: Checkout the requested DEV control revision
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 26.13.1
+      - name: Start or stop only the allowlisted DEV services
+        env:
+          ACTION: ${{ inputs.mode }}
+          INCLUDE_DATASTORES: ${{ inputs.include_datastores }}
+          STABLE_CONFIG_JSON: ${{ secrets.STABLE_CONFIG_JSON }}
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          umask 077
+          config="$RUNNER_TEMP/dev-config.json"
+          printf '%s\n' "$STABLE_CONFIG_JSON" >"$config"
+          args=("$ACTION" --config "$config")
+          if [[ "$ACTION" == stop && "$INCLUDE_DATASTORES" == true ]]; then args+=(--include-datastores); fi
+          node ops/zerops-dev/lifecycle.mjs "${args[@]}" >"$RUNNER_TEMP/dev-power.json"
+          jq -r '"### DEV \(.action)\n", (.services | to_entries[] | "- \(.key): \(.value)")' "$RUNNER_TEMP/dev-power.json" >>"$GITHUB_STEP_SUMMARY"
+  pin:
+    name: Pin the release tag
+    if: github.ref == 'refs/heads/demo/sales-crm' && inputs.mode != 'start' && inputs.mode != 'stop'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Pushing a new annotated sales-stable tag.
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.pin.outputs.tag }}
+      sha: ${{ steps.pin.outputs.sha }}
+    steps:
+      - name: Checkout demo/sales-crm with every tag
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: true
+      - name: Set up Node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 26.13.1
+      # An existing tag is used as it is. Any other ref resolves to a commit of demo/sales-crm; the newest tag already
+      # on that commit is reused, else the next free sales-stable/<Prague date>[-N] is pinned and pushed.
+      - name: Resolve or pin the tag
+        id: pin
+        env:
+          REF: ${{ github.event_name == 'push' && github.sha || inputs.ref }}
+          MODE: ${{ github.event_name == 'push' && 'deploy' || inputs.mode }}
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]]; then
+            echo '::error::ref must be a tag, branch or commit name.'
+            exit 1
+          fi
+          if [[ "$REF" == sales-stable/* ]]; then
+            tag="$REF"
+          elif [[ "$MODE" == verify ]]; then
+            echo '::error::verify checks a pinned release: give its sales-stable/YYYY-MM-DD[-N] tag as ref.'
+            exit 1
+          else
+            if [[ "$EVENT_NAME" == push ]]; then
+              # A queued push must never resolve the (possibly advanced) branch tip or an origin ref with this name.
+              [[ "$REF" == "$PUSH_SHA" && "$REF" =~ ^[0-9a-f]{40}$ ]] || exit 1
+              commit="$(git rev-parse --verify --quiet --end-of-options "$PUSH_SHA^{commit}")"
+            elif ! commit="$(git rev-parse --verify --quiet --end-of-options "origin/$REF^{commit}" || git rev-parse --verify --quiet --end-of-options "$REF^{commit}")"; then
+              echo "::error::$REF names no commit here."
+              exit 1
+            fi
+            tag="$(git for-each-ref --sort=-creatordate --count=1 --points-at "$commit" --format='%(refname:strip=2)' 'refs/tags/sales-stable/')"
+            if [[ -z "$tag" ]]; then
+              day="$(TZ=Europe/Prague date +%F)"
+              tag="sales-stable/$day"
+              n=1
+              while git rev-parse --verify --quiet "refs/tags/$tag" >/dev/null; do
+                n=$((n + 1))
+                tag="sales-stable/$day-$n"
+              done
+              git config user.name 'github-actions[bot]'
+              git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+              node ops/zerops-stable/release.mjs pin --tag "$tag" --ref "$commit" --push
+            fi
+          fi
+          # Require the immutable annotated tag to be published, not merely present on this runner.
+          node ops/zerops-stable/release.mjs inspect --tag "$tag" >"$RUNNER_TEMP/dev-release.json"
+          jq -e '.published == true' "$RUNNER_TEMP/dev-release.json" >/dev/null
+          sha="$(git rev-parse --verify "refs/tags/$tag^{commit}")"
+          if [[ "$EVENT_NAME" == push && "$sha" != "$PUSH_SHA" ]]; then
+            echo '::error::The release tag does not identify this exact push commit.'
+            exit 1
+          fi
+          printf 'tag=%s\nsha=%s\n' "$tag" "$sha" >>"$GITHUB_OUTPUT"
+          printf '### %s %s\n\n- Commit: %s\n' "$MODE" "$tag" "$sha" >>"$GITHUB_STEP_SUMMARY"
+  build:
+    name: Build the release packages
+    needs: pin
+    if: github.event_name == 'push' || inputs.mode == 'build' || inputs.mode == 'deploy'
+    runs-on: ubuntu-24.04
+    # The whole app on one runner; the unit cache below keeps every unit whose inputs did not change.
+    timeout-minutes: 240
+    environment:
+      name: sales-stable
+      deployment: false
+    steps:
+      - name: Checkout the pinned commit
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ needs.pin.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the app workspace
+        uses: ./.github/actions/install-app
+        with:
+          install-args: --trust-lockfile
+      - name: Test deployment target isolation and release tooling
+        run: node --test --test-concurrency=1 'ops/zerops-stable/*.test.mjs' 'ops/zerops-dev/*.test.mjs'
+      - name: Test real storefront theme selection and server rendering
+        working-directory: app/akros-storefront
+        run: pnpm exec vitest run tests/unit/theme-preview.test.ts tests/unit/theme-preview-css.test.ts tests/unit/theme-preview-proxy.test.ts tests/unit/theme-preview-layout.test.tsx
+      # build-app.sh keeps a unit whose build digest is unchanged from UNIT_CACHE_DIR (default app/.zerops/unit-cache,
+      # ignored by Git); a kept unit keeps the source revision it was built from, an ancestor of this commit.
+      - name: Restore the stable unit builds
+        id: stable-units
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: app/.zerops/unit-cache
+          key: sales-stable-units-${{ needs.pin.outputs.sha }}
+          restore-keys: sales-stable-units-
+      - name: Write the sales-stable config outside the repository
+        env:
+          STABLE_CONFIG_JSON: ${{ secrets.STABLE_CONFIG_JSON }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$STABLE_CONFIG_JSON" ]]; then
+            echo '::error::The sales-stable environment has no STABLE_CONFIG_JSON secret.'
+            exit 1
+          fi
+          umask 077
+          mkdir -p "$RUNNER_TEMP/sales-stable"
+          config="$RUNNER_TEMP/sales-stable/config.json"
+          printf '%s\n' "$STABLE_CONFIG_JSON" >"$config"
+          jq -e '.schemaVersion == 1 and .projectId == "TMULOfPyTFWAKabzFcvANQ"
+            and .projectId != "t1ljmn3DRDafgi8AuPvhdQ"
+            and .origins == {
+              shell: "https://ontos.web-revolution.cz",
+              storefront: "https://ontos-akros.web-revolution.cz",
+              shop: "https://ontos-shop.web-revolution.cz",
+              n1: "https://ontos-n1.web-revolution.cz"
+            }' "$config" >/dev/null
+          node ops/zerops-dev/lifecycle.mjs inspect --config "$config"
+          echo "STABLE_CONFIG=$config" >>"$GITHUB_ENV"
+      - name: Build the release packages
+        env:
+          TAG: ${{ needs.pin.outputs.tag }}
+        run: node ops/zerops-stable/deploy.mjs build --config "$STABLE_CONFIG" --tag "$TAG" --output "$RUNNER_TEMP/sales-stable/release"
+      - name: Save the stable unit builds
+        if: steps.stable-units.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: app/.zerops/unit-cache
+          key: sales-stable-units-${{ needs.pin.outputs.sha }}
+      - name: Refuse credentials in the release packages
+        env:
+          RELEASE_DIR: ${{ runner.temp }}/sales-stable/release
+          STABLE_CONFIG_JSON: ${{ secrets.STABLE_CONFIG_JSON }}
+        run: |
+          set -euo pipefail
+          credential_files="$(find "$RELEASE_DIR" \( -name '.env' -o -name '.env.*' -o -name '*.pem' -o -name '*.key' -o -name 'id_*' -o -name '.npmrc' -o -name '*.p12' \) -print)"
+          if [[ -n "$credential_files" ]]; then
+            echo '::error::Credential-shaped files are in the release packages:'
+            echo "$credential_files"
+            exit 1
+          fi
+          compact="$(jq -c . <<<"$STABLE_CONFIG_JSON")"
+          if grep -rlF -- "$compact" "$RELEASE_DIR" >/dev/null; then
+            echo '::error::The release packages contain the sales-stable config.'
+            exit 1
+          fi
+      - name: Summarize the release packages
+        env:
+          TAG: ${{ needs.pin.outputs.tag }}
+          SHA: ${{ needs.pin.outputs.sha }}
+          RELEASE_DIR: ${{ runner.temp }}/sales-stable/release
+        run: |
+          set -euo pipefail
+          printf '### Release packages built\n\n- Tag: %s\n- Commit: %s\n- Artifact: sales-stable-release-%s\n\n' "$TAG" "$SHA" "$SHA" >>"$GITHUB_STEP_SUMMARY"
+          {
+            echo '~~~text'
+            (cd "$RELEASE_DIR" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum | head -n 200)
+            echo '~~~'
+          } >>"$GITHUB_STEP_SUMMARY"
+      # The storefront packages are dotfiles (.zerops-storefront.*); the manifest lists every file.
+      - name: Upload the release packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: sales-stable-release-${{ needs.pin.outputs.sha }}
+          path: ${{ runner.temp }}/sales-stable/release
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 30
+  deploy:
+    name: Install the release into DEV
+    needs:
+      - pin
+      - build
+    if: github.event_name == 'push' || inputs.mode == 'deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    environment:
+      name: sales-stable
+      deployment: false
+    env:
+      TAG: ${{ needs.pin.outputs.tag }}
+    steps:
+      - name: Checkout the pinned commit
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ needs.pin.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the app workspace
+        uses: ./.github/actions/install-app
+        with:
+          install-args: --trust-lockfile
+      - name: Download the release packages
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: sales-stable-release-${{ needs.pin.outputs.sha }}
+          path: ${{ runner.temp }}/sales-stable/release
+      - name: Write the sales-stable config outside the repository
+        env:
+          STABLE_CONFIG_JSON: ${{ secrets.STABLE_CONFIG_JSON }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$STABLE_CONFIG_JSON" ]]; then
+            echo '::error::The sales-stable environment has no STABLE_CONFIG_JSON secret.'
+            exit 1
+          fi
+          umask 077
+          mkdir -p "$RUNNER_TEMP/sales-stable"
+          config="$RUNNER_TEMP/sales-stable/config.json"
+          printf '%s\n' "$STABLE_CONFIG_JSON" >"$config"
+          jq -e '.schemaVersion == 1 and .projectId == "TMULOfPyTFWAKabzFcvANQ"
+            and .projectId != "t1ljmn3DRDafgi8AuPvhdQ"
+            and .origins == {
+              shell: "https://ontos.web-revolution.cz",
+              storefront: "https://ontos-akros.web-revolution.cz",
+              shop: "https://ontos-shop.web-revolution.cz",
+              n1: "https://ontos-n1.web-revolution.cz"
+            }' "$config" >/dev/null
+          project="$(jq -er .projectId "$config")"
+          node ops/zerops-dev/lifecycle.mjs inspect --config "$config"
+          printf 'STABLE_CONFIG=%s\nZEROPS_PROJECT_ID=%s\nARTIFACTS=%s\n' "$config" "$project" "$RUNNER_TEMP/sales-stable/release" >>"$GITHUB_ENV"
+      - name: Wake deployed DEV services before delivery
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: node ops/zerops-dev/lifecycle.mjs wake --config "$STABLE_CONFIG"
+      # Read-only: proves the project and the artifacts, and reads what this install deploys from the live versions.
+      # bootstrap: bootstrap-app (fresh project) or bootstrap-fronts (the app runs this release, no front ever did).
+      - name: Plan the install
+        id: plan
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          node ops/zerops-stable/deploy.mjs install --config "$STABLE_CONFIG" --tag "$TAG" --artifacts "$ARTIFACTS" >"$RUNNER_TEMP/plan.json"
+          kind="$(jq -er .kind "$RUNNER_TEMP/plan.json")"
+          bootstrap=false
+          if [[ "$kind" == bootstrap-* ]]; then bootstrap=true; fi
+          printf 'kind=%s\nbootstrap=%s\n' "$kind" "$bootstrap" >>"$GITHUB_OUTPUT"
+          printf '### Install %s: %s\n' "$TAG" "$kind" >>"$GITHUB_STEP_SUMMARY"
+      # A fresh project: the database identities, SpiceDB and the secrets the app needs before its first start, and the
+      # accounts on the app container after it, over the project VPN. zcli 1.1.3 drives wg-quick and resolvectl as root;
+      # its state lives in a runner-owned directory, and the token stays in env, never in arguments.
+      - name: Join the DEV project VPN
+        id: vpn
+        if: steps.plan.outputs.bootstrap == 'true'
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update --quiet
+          sudo apt-get install --yes --no-install-recommends wireguard-tools systemd-resolved iputils-ping
+          sudo systemctl start systemd-resolved
+          npm install --global @zerops/zcli@1.1.3
+          mise reshim
+          cli_path="$(node -e 'process.stdout.write(require(process.argv[1]).getBinaryPath())' "$(npm root --global)/@zerops/zcli/lib/resolve.js")"
+          [[ -x "$cli_path" ]]
+          state_directory="$(mktemp --directory "$RUNNER_TEMP/ontos-zerops-vpn.XXXXXX")"
+          chmod 700 "$state_directory"
+          printf 'state-directory=%s\ncli-path=%s\n' "$state_directory" "$cli_path" >>"$GITHUB_OUTPUT"
+          export ZEROPS_CLI_DATA_FILE_PATH="$state_directory/cli.data"
+          export ZEROPS_WG_CONFIG_FILE_PATH="$state_directory/zerops.conf"
+          export ZEROPS_CLI_YAML_FILE_PATH="$state_directory/.zcli.yml"
+          export ZEROPS_CLI_LOG_FILE_PATH=/dev/null
+          sudo --preserve-env=ZEROPS_TOKEN,ZEROPS_CLI_DATA_FILE_PATH,ZEROPS_WG_CONFIG_FILE_PATH,ZEROPS_CLI_YAML_FILE_PATH,ZEROPS_CLI_LOG_FILE_PATH \
+            "$cli_path" vpn up --project-id "$ZEROPS_PROJECT_ID" --mtu 1350
+      - name: Bootstrap the project before the first app deploy
+        if: steps.plan.outputs.kind == 'bootstrap-app'
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          STAGE_SMTP_PASSWORD: ${{ secrets.STAGE_SMTP_PASSWORD }}
+          STABLE_BOOTSTRAP_JSON: ${{ secrets.STABLE_BOOTSTRAP_JSON }}
+        run: node ops/zerops-stable/gha-bootstrap.mjs before-app --config "$STABLE_CONFIG" --tag "$TAG" --apply
+      # A bootstrap-fronts install deploys only the fronts, which need the keys after-app stores: it runs below.
+      - name: Install
+        if: steps.plan.outputs.kind != 'bootstrap-fronts'
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: node ops/zerops-stable/deploy.mjs install --config "$STABLE_CONFIG" --tag "$TAG" --artifacts "$ARTIFACTS" --execute >"$RUNNER_TEMP/install.json"
+      # Zerops routes a hostname only to a deployed port, so each install routes what it deployed and what ran before:
+      # a Zerops public routing plus DNS-only A and AAAA records. Idempotent. A resumed bootstrap routes what the plan
+      # read running.
+      - name: Route the installed hostnames
+        env:
+          INSTALL: ${{ runner.temp }}/${{ steps.plan.outputs.kind == 'bootstrap-fronts' && 'plan.json' || 'install.json' }}
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_ZONE_ID: ${{ vars.STABLE_CLOUDFLARE_ZONE_ID }}
+          ZEROPS_SHARED_IPV4: ${{ vars.ZEROPS_SHARED_IPV4 }}
+        run: &route |
+          set -euo pipefail
+          mapfile -t routes < <(jq -r --slurpfile config "$STABLE_CONFIG" '
+            . as $install | $config[0] as $c
+            | (["app", "shell", 3000], ["storefront", "storefront", 3070], ["shop", "shop", 3070], ["n1", "n1", 3071])
+            | . as [$service, $origin, $port]
+            | select($c.services[$service] != null)
+            | select($install.versions[$service] != null or ($install.pushed | index($service)) != null)
+            | ($c.origins[$origin] | sub("^https://"; "") | sub("[:/].*$"; "")), $c.services[$service], ($port | tostring)' "$INSTALL")
+          bash app/scripts/zerops/route-stage-domains.sh "${routes[@]}"
+      # A new routing answers HTTPS only once Zerops has its certificate: up to fifteen minutes.
+      - name: Wait for the Shell origin to answer HTTPS
+        if: steps.plan.outputs.bootstrap == 'true'
+        run: |
+          set -euo pipefail
+          shell="$(jq -er .origins.shell "$STABLE_CONFIG")"
+          for attempt in $(seq 1 90); do
+            status="$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 10 "$shell/" || true)"
+            if [[ "$status" =~ ^[23][0-9][0-9]$ ]]; then
+              echo "$shell answered HTTP $status"
+              exit 0
+            fi
+            echo "attempt $attempt: $shell answered '$status'; retrying in 10 s"
+            sleep 10
+          done
+          exit 1
+      # The app runs and its hostname answers: the accounts, modules, storefront principals and keys, then the fronts.
+      - name: Bootstrap the project after the first app deploy
+        if: steps.plan.outputs.bootstrap == 'true'
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          STAGE_SMTP_PASSWORD: ${{ secrets.STAGE_SMTP_PASSWORD }}
+          STABLE_BOOTSTRAP_JSON: ${{ secrets.STABLE_BOOTSTRAP_JSON }}
+        run: node ops/zerops-stable/gha-bootstrap.mjs after-app --config "$STABLE_CONFIG" --tag "$TAG" --apply
+      - name: Install the fronts
+        if: steps.plan.outputs.bootstrap == 'true'
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: node ops/zerops-stable/deploy.mjs install --config "$STABLE_CONFIG" --tag "$TAG" --artifacts "$ARTIFACTS" --execute >"$RUNNER_TEMP/install-fronts.json"
+      - name: Route the front hostnames
+        if: steps.plan.outputs.bootstrap == 'true'
+        env:
+          INSTALL: ${{ runner.temp }}/install-fronts.json
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_ZONE_ID: ${{ vars.STABLE_CLOUDFLARE_ZONE_ID }}
+          ZEROPS_SHARED_IPV4: ${{ vars.ZEROPS_SHARED_IPV4 }}
+        run: *route
+      # A new routing waits for its certificate: up to ten minutes.
+      - name: Verify DEV runs the release
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: &verify-dev |
+          set -euo pipefail
+          for attempt in $(seq 1 20); do
+            if node ops/zerops-stable/deploy.mjs verify --config "$STABLE_CONFIG" --tag "$TAG" >"$RUNNER_TEMP/verify.json"; then
+              jq -r '"### Live: \(.tag) \(.commit)\n", (.origins | to_entries[] | "- \(.key): HTTP \(.value)")' "$RUNNER_TEMP/verify.json" >>"$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "attempt $attempt did not verify; retrying in 30 s"
+            sleep 30
+          done
+          exit 1
+      - name: Apply measured DEV resource bounds
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: node ops/zerops-dev/resources.mjs --config "$STABLE_CONFIG" --apply >"$RUNNER_TEMP/dev-resources.json"
+      - name: Stop the two retired DEV storefront runtimes without deleting data
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: node ops/zerops-dev/lifecycle.mjs retire --config "$STABLE_CONFIG"
+      - name: Verify DEV after sizing and retirement
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: *verify-dev
+      - name: Clear this runner's VPN key and configuration
+        if: always() && steps.vpn.outputs.state-directory != ''
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+          VPN_STATE_DIRECTORY: ${{ steps.vpn.outputs.state-directory }}
+          VPN_CLI_PATH: ${{ steps.vpn.outputs.cli-path }}
+        run: |
+          set -uo pipefail
+          [[ "$VPN_STATE_DIRECTORY" == "$RUNNER_TEMP"/ontos-zerops-vpn.* && -d "$VPN_STATE_DIRECTORY" && -x "$VPN_CLI_PATH" ]] || exit 1
+          export ZEROPS_CLI_DATA_FILE_PATH="$VPN_STATE_DIRECTORY/cli.data"
+          export ZEROPS_WG_CONFIG_FILE_PATH="$VPN_STATE_DIRECTORY/zerops.conf"
+          export ZEROPS_CLI_YAML_FILE_PATH="$VPN_STATE_DIRECTORY/.zcli.yml"
+          export ZEROPS_CLI_LOG_FILE_PATH=/dev/null
+          preserve=ZEROPS_TOKEN,ZEROPS_CLI_DATA_FILE_PATH,ZEROPS_WG_CONFIG_FILE_PATH,ZEROPS_CLI_YAML_FILE_PATH,ZEROPS_CLI_LOG_FILE_PATH
+          cleanup_status=0
+          sudo --preserve-env="$preserve" "$VPN_CLI_PATH" vpn clear --project-id "$ZEROPS_PROJECT_ID" || cleanup_status=$?
+          if sudo ip link show dev zerops >/dev/null 2>&1; then
+            sudo --preserve-env="$preserve" "$VPN_CLI_PATH" vpn down || cleanup_status=$?
+          fi
+          if sudo ip link show dev zerops >/dev/null 2>&1; then
+            echo 'The runner-owned Zerops VPN interface is still present.' >&2
+            cleanup_status=1
+          fi
+          sudo rm --recursive --force -- "$VPN_STATE_DIRECTORY" || cleanup_status=$?
+          exit "$cleanup_status"
+  verify:
+    name: Verify DEV runs the release
+    needs: pin
+    if: inputs.mode == 'verify'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment:
+      name: sales-stable
+      deployment: false
+    steps:
+      - name: Checkout the pinned commit
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ needs.pin.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the app workspace dependencies
+        uses: ./.github/actions/install-app
+        with:
+          install-args: --trust-lockfile --filter app
+      - name: Verify
+        env:
+          TAG: ${{ needs.pin.outputs.tag }}
+          STABLE_CONFIG_JSON: ${{ secrets.STABLE_CONFIG_JSON }}
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          umask 077
+          config="$RUNNER_TEMP/config.json"
+          printf '%s\n' "$STABLE_CONFIG_JSON" >"$config"
+          jq -e '.schemaVersion == 1 and .projectId == "TMULOfPyTFWAKabzFcvANQ"
+            and .projectId != "t1ljmn3DRDafgi8AuPvhdQ"
+            and .origins == {
+              shell: "https://ontos.web-revolution.cz",
+              storefront: "https://ontos-akros.web-revolution.cz",
+              shop: "https://ontos-shop.web-revolution.cz",
+              n1: "https://ontos-n1.web-revolution.cz"
+            }' "$config" >/dev/null
+          node ops/zerops-dev/lifecycle.mjs inspect --config "$config"
+          node ops/zerops-stable/deploy.mjs verify --config "$config" --tag "$TAG" >"$RUNNER_TEMP/verify.json"
+          jq -r '"### Live: \(.tag) \(.commit)\n", (.origins | to_entries[] | "- \(.key): HTTP \(.value)")' "$RUNNER_TEMP/verify.json" >>"$GITHUB_STEP_SUMMARY"

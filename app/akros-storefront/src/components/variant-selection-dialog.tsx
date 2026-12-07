@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import type { Dispatch, SetStateAction } from "react";
+import { createContext, useContext, useEffect, useId, useRef, useState } from "react";
 import { ActionIcon } from "@techsio/ui-kit/atoms/action-icon";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { Checkbox } from "@techsio/ui-kit/atoms/checkbox";
@@ -8,8 +9,10 @@ import { AvailabilityStatus } from "@techsio/ui-kit/molecules/availability-statu
 import { Dialog } from "@techsio/ui-kit/molecules/dialog";
 import { FormCheckbox } from "@techsio/ui-kit/molecules/form-checkbox";
 import { SearchForm } from "@techsio/ui-kit/molecules/search-form";
-import { DataTable, type ColumnDef } from "@techsio/ui-kit/organisms/data-table";
-import { loadFavoriteProduct, type FavoriteCatalogProduct } from "@/features/favorites/catalog";
+import { DataTable } from "@techsio/ui-kit/organisms/data-table";
+import type { CellContext, ColumnDef } from "@techsio/ui-kit/organisms/data-table";
+import { loadFavoriteProduct } from "@/features/favorites/catalog";
+import type { FavoriteCatalogProduct } from "@/features/favorites/catalog";
 import {
   matchesProductVariantSearch,
   normalizeCatalogSearchTerm,
@@ -18,40 +21,135 @@ import { describeVariantAvailability } from "@/lib/variant-availability";
 import type { CatalogProductVariant } from "@/ontos/catalog-types";
 import { useDictionary, useFormatPrice } from "@/ontos/market-context";
 
-export function VariantSelectionDialog({
+const CatalogRequest = ({
+  loadFailed,
+  onError,
+  onLoad,
   productId,
-  productName,
   slug,
-  initialSelection,
-  finalFocusEl,
-  onClose,
-  onConfirm,
-  title,
+}: {
+  loadFailed: string;
+  onError: (message: string) => void;
+  onLoad: (catalog: FavoriteCatalogProduct) => void;
+  productId: string;
+  slug: string;
+}) => {
+  useEffect(() => {
+    const controller = new AbortController();
+    const load = async () => {
+      try {
+        const value = await loadFavoriteProduct(slug, controller.signal);
+        if (!controller.signal.aborted) {
+          // A reassigned slug must never offer another product's variants.
+          if (value.product.id === productId) {
+            onLoad(value);
+          } else {
+            onError(loadFailed);
+          }
+        }
+      } catch {
+        if (!controller.signal.aborted) {
+          onError(loadFailed);
+        }
+      }
+    };
+    void load();
+    return () => controller.abort();
+  }, [loadFailed, onError, onLoad, productId, slug]);
+  return null;
+};
+
+const SelectionContext = createContext<Set<string> | null>(null);
+const SetSelectionContext = createContext<Dispatch<SetStateAction<Set<string>>> | null>(null);
+
+const SelectionCell = ({ row }: CellContext<CatalogProductVariant>) => {
+  const selected = useContext(SelectionContext);
+  const setSelected = useContext(SetSelectionContext);
+  const cs = useDictionary();
+  const id = useId();
+  if (selected === null || setSelected === null) {
+    throw new Error("Variant selection cells need a selection provider.");
+  }
+  return (
+    <label className="sf-favorites-check" htmlFor={id}>
+      <Checkbox
+        aria-label={cs.variants.selectVariant(row.original.sku)}
+        checked={selected.has(row.original.id)}
+        id={id}
+        onChange={() => {
+          setSelected((current) => {
+            const next = new Set(current);
+            if (next.has(row.original.id)) {
+              next.delete(row.original.id);
+            } else {
+              next.add(row.original.id);
+            }
+            return next;
+          });
+        }}
+      />
+    </label>
+  );
+};
+
+const VariantCell = ({ row }: CellContext<CatalogProductVariant>) => (
+  <span className="sf-favorites-variant">{row.original.label}</span>
+);
+
+const SkuCell = ({ row }: CellContext<CatalogProductVariant>) => (
+  <span className="sf-favorites-sku">{row.original.sku}</span>
+);
+
+const StockCell = ({ row }: CellContext<CatalogProductVariant>) => {
+  const cs = useDictionary();
+  return <AvailabilityStatus {...describeVariantAvailability(cs, row.original)} showIcon={false} />;
+};
+
+const PriceCell = ({ row }: CellContext<CatalogProductVariant>) => {
+  const cs = useDictionary();
+  const formatPrice = useFormatPrice();
+  return (
+    <span className="sf-favorites-price">
+      {(row.original.priceUnavailableReason ?? "") !== "" || row.original.priceMinor <= 0
+        ? cs.product.priceUnavailable
+        : `${formatPrice(row.original.priceMinor)} / ${row.original.unit}`}
+    </span>
+  );
+};
+
+export const VariantSelectionDialog = ({
+  allowEmpty = false,
   confirmLabel,
   description,
-  allowEmpty = false,
+  finalFocusEl,
+  initialSelection,
+  onClose,
+  onConfirm,
+  productId,
+  productName,
   requireChange = false,
+  slug,
   submitErrorMessage,
+  title,
 }: {
-  productId: string;
-  productName: string;
-  slug: string;
-  initialSelection: string[];
+  allowEmpty?: boolean;
+  confirmLabel: string;
+  description?: string;
   finalFocusEl: () => HTMLElement | null;
+  initialSelection: string[];
   onClose: () => void;
   onConfirm: (
     variants: CatalogProductVariant[],
     catalog: FavoriteCatalogProduct,
   ) => void | Promise<void>;
-  title: string;
-  confirmLabel: string;
-  description?: string;
-  allowEmpty?: boolean;
+  productId: string;
+  productName: string;
   requireChange?: boolean;
+  slug: string;
   submitErrorMessage?: string;
-}) {
+  title: string;
+}) => {
   const cs = useDictionary();
-  const formatPrice = useFormatPrice();
   const [catalog, setCatalog] = useState<FavoriteCatalogProduct>();
   const [selected, setSelected] = useState(() => new Set(initialSelection));
   const [query, setQuery] = useState("");
@@ -59,20 +157,6 @@ export function VariantSelectionDialog({
   const [attempt, setAttempt] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const heading = useRef<HTMLSpanElement>(null);
-  const checkboxId = useId();
-  useEffect(() => {
-    const controller = new AbortController();
-    loadFavoriteProduct(slug, controller.signal)
-      .then((value) => {
-        // The slug now names another product: never offer its variants for this one.
-        if (value.product.id !== productId) throw new Error("Product changed.");
-        setCatalog(value);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setError(cs.variants.loadFailed);
-      });
-    return () => controller.abort();
-  }, [slug, productId, attempt, cs]);
   const variants = catalog?.variants ?? [];
   const normalized = normalizeCatalogSearchTerm(query);
   const filtered = variants.filter((item) => matchesProductVariantSearch(item, normalized));
@@ -81,16 +165,10 @@ export function VariantSelectionDialog({
   const initialIds = new Set(initialSelection);
   const changed =
     selected.size !== initialIds.size || [...selected].some((id) => !initialIds.has(id));
-  function toggle(id: string) {
-    setSelected((current) => {
-      const next = new Set(current);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }
-  async function save() {
-    if (!catalog) return;
+  const save = async () => {
+    if (!catalog) {
+      return;
+    }
     try {
       setSubmitting(true);
       await onConfirm(
@@ -102,118 +180,92 @@ export function VariantSelectionDialog({
       setError(submitErrorMessage ?? cs.variants.submitFailed);
       setSubmitting(false);
     }
-  }
-  const columns = useMemo<ColumnDef<CatalogProductVariant, unknown>[]>(
-    () => [
-      {
-        id: "selection",
-        header: cs.variants.selection,
-        meta: { width: "var(--dimension-60)" },
-        cell: ({ row }) => (
-          <label className="sf-favorites-check" htmlFor={`${checkboxId}-${row.original.id}`}>
-            <Checkbox
-              id={`${checkboxId}-${row.original.id}`}
-              checked={selected.has(row.original.id)}
-              onChange={() => toggle(row.original.id)}
-              aria-label={cs.variants.selectVariant(row.original.sku)}
-            />
-          </label>
-        ),
-      },
-      {
-        id: "variant",
-        header: cs.variants.variant,
-        cell: ({ row }) => <span className="sf-favorites-variant">{row.original.label}</span>,
-      },
-      {
-        id: "sku",
-        header: cs.product.table.code,
-        cell: ({ row }) => <span className="sf-favorites-sku">{row.original.sku}</span>,
-      },
-      {
-        id: "stock",
-        header: cs.product.table.availability,
-        cell: ({ row }) => (
-          <AvailabilityStatus {...describeVariantAvailability(cs, row.original)} showIcon={false} />
-        ),
-      },
-      {
-        id: "price",
-        header: cs.product.priceIncludingVat,
-        cell: ({ row }) => (
-          <span className="sf-favorites-price">
-            {row.original.priceUnavailableReason || row.original.priceMinor <= 0
-              ? cs.product.priceUnavailable
-              : `${formatPrice(row.original.priceMinor)} / ${row.original.unit}`}
-          </span>
-        ),
-      },
-    ],
-    [selected, checkboxId, cs, formatPrice],
-  );
+  };
+  const columns: ColumnDef<CatalogProductVariant>[] = [
+    {
+      cell: SelectionCell,
+      header: cs.variants.selection,
+      id: "selection",
+      meta: { width: "var(--dimension-60)" },
+    },
+    { cell: VariantCell, header: cs.variants.variant, id: "variant" },
+    { cell: SkuCell, header: cs.product.table.code, id: "sku" },
+    { cell: StockCell, header: cs.product.table.availability, id: "stock" },
+    { cell: PriceCell, header: cs.product.priceIncludingVat, id: "price" },
+  ];
   return (
     <Dialog
-      open
-      customTrigger
-      hideCloseButton
-      closeOnInteractOutside={false}
-      className="sf-favorites-dialog"
-      size="xl"
-      placement="center"
-      initialFocusEl={() => heading.current}
-      finalFocusEl={finalFocusEl}
-      onOpenChange={({ open }) => {
-        if (!open) onClose();
-      }}
-      title={
-        <span ref={heading} tabIndex={-1}>
-          {title}
-        </span>
-      }
       actions={
         <>
           <span className="sf-favorites-total">{cs.variants.selectedTotal(selected.size)}</span>
-          <Button size="md" appearance="outline" severity="secondary" onClick={onClose}>
+          <Button appearance="outline" onClick={onClose} severity="secondary" size="md">
             {cs.variants.cancel}
           </Button>
           <Button
-            size="md"
-            severity="primary"
             disabled={
               !catalog ||
               submitting ||
               (requireChange && !changed) ||
               (!allowEmpty && !variants.some((item) => selected.has(item.id)))
             }
-            onClick={save}
+            onClick={() => {
+              void save();
+            }}
+            severity="primary"
+            size="md"
           >
             {submitting ? cs.variants.processing : confirmLabel}
           </Button>
         </>
       }
+      className="sf-favorites-dialog"
+      closeOnInteractOutside={false}
+      customTrigger
+      finalFocusEl={finalFocusEl}
+      hideCloseButton
+      initialFocusEl={() => heading.current}
+      onOpenChange={({ open }) => {
+        if (!open) {
+          onClose();
+        }
+      }}
+      open
+      placement="center"
+      size="xl"
+      title={
+        <span ref={heading} tabIndex={-1}>
+          {title}
+        </span>
+      }
     >
+      <CatalogRequest
+        key={attempt}
+        loadFailed={cs.variants.loadFailed}
+        onError={setError}
+        onLoad={setCatalog}
+        productId={productId}
+        slug={slug}
+      />
       <ActionIcon
+        aria-label={cs.variants.closeSelection}
         className="sf-favorites-close"
         icon="token-icon-close"
-        aria-label={cs.variants.closeSelection}
-        size="md"
         onClick={onClose}
+        size="md"
       />
-      <p className="sf-favorites-product" title={productName}>
-        {productName}
-      </p>
+      <p className="sf-favorites-product">{productName}</p>
       {error && (
-        <div role="alert" className="sf-favorite-message">
+        <div className="sf-favorite-message" role="alert">
           {error}
           {!catalog && (
             <Button
-              size="sm"
               appearance="outline"
-              severity="secondary"
               onClick={() => {
                 setError("");
                 setAttempt((value) => value + 1);
               }}
+              severity="secondary"
+              size="sm"
             >
               {cs.variants.retry}
             </Button>
@@ -224,10 +276,10 @@ export function VariantSelectionDialog({
       {catalog && (
         <>
           <SearchForm
-            value={query}
-            onValueChange={setQuery}
             onSubmit={(event) => event.preventDefault()}
+            onValueChange={setQuery}
             size="md"
+            value={query}
           >
             <SearchForm.Label>{cs.variants.search}</SearchForm.Label>
             <SearchForm.Control>
@@ -241,14 +293,17 @@ export function VariantSelectionDialog({
           <div className="sf-favorites-selection">
             <FormCheckbox
               checked={allFiltered}
-              indeterminate={visibleSelected > 0 && !allFiltered}
               disabled={!filtered.length}
+              indeterminate={visibleSelected > 0 && !allFiltered}
               onCheckedChange={(checked) =>
                 setSelected((current) => {
                   const next = new Set(current);
                   for (const item of filtered) {
-                    if (checked) next.add(item.id);
-                    else next.delete(item.id);
+                    if (checked) {
+                      next.add(item.id);
+                    } else {
+                      next.delete(item.id);
+                    }
                   }
                   return next;
                 })
@@ -263,22 +318,26 @@ export function VariantSelectionDialog({
                 : ""}
             </output>
           </div>
-          <DataTable
-            caption={description}
-            className="sf-favorites-table"
-            data={filtered}
-            columns={columns}
-            getRowId={(item) => item.id}
-            appearance="line"
-            size="sm"
-            enableSorting={false}
-            enablePagination={false}
-            stickyHeader
-            slotProps={{ root: { className: "sf-favorites-table__root" } }}
-            renderEmpty={() => <output>{cs.variants.noSearchMatch}</output>}
-          />
+          <SelectionContext value={selected}>
+            <SetSelectionContext value={setSelected}>
+              <DataTable
+                appearance="line"
+                caption={description}
+                className="sf-favorites-table"
+                columns={columns}
+                data={filtered}
+                enablePagination={false}
+                enableSorting={false}
+                getRowId={(item) => item.id}
+                renderEmpty={() => <output>{cs.variants.noSearchMatch}</output>}
+                size="sm"
+                slotProps={{ root: { className: "sf-favorites-table__root" } }}
+                stickyHeader
+              />
+            </SetSelectionContext>
+          </SelectionContext>
         </>
       )}
     </Dialog>
   );
-}
+};

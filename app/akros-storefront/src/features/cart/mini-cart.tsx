@@ -29,7 +29,7 @@ const getItemCountLabel = (cs: Dictionary, count: number) => {
   return `${count} ${cs.cart.miniCart.itemPlural}`;
 };
 
-export function MiniCart() {
+export const MiniCart = () => {
   const id = useId();
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLAnchorElement>(null);
@@ -43,40 +43,42 @@ export function MiniCart() {
     ? `${cs.header.cart}, ${itemCountLabel}`
     : `${cs.header.cart}, ${cs.cart.loading}`;
 
-  function cancelClose() {
+  const cancelClose = () => {
     if (closeTimer.current !== null) {
       clearTimeout(closeTimer.current);
       closeTimer.current = null;
     }
-  }
+  };
 
-  function closePreview() {
+  const closePreview = () => {
     cancelClose();
     setOpen(false);
-  }
+  };
 
-  function openPreview() {
+  const openPreview = () => {
     cancelClose();
     setOpen(true);
-  }
+  };
 
-  function scheduleClose() {
+  const scheduleClose = () => {
     cancelClose();
     // Allow crossing the gap between the link and its portalled preview.
     closeTimer.current = setTimeout(() => {
       closeTimer.current = null;
       if (
-        !triggerRef.current?.contains(document.activeElement) &&
-        !contentRef.current?.contains(document.activeElement)
+        triggerRef.current?.contains(document.activeElement) !== true &&
+        contentRef.current?.contains(document.activeElement) !== true
       ) {
         setOpen(false);
       }
     }, 200);
-  }
+  };
 
   useEffect(
     () => () => {
-      if (closeTimer.current !== null) clearTimeout(closeTimer.current);
+      if (closeTimer.current !== null) {
+        clearTimeout(closeTimer.current);
+      }
     },
     [],
   );
@@ -88,9 +90,11 @@ export function MiniCart() {
       closeOnEscape
       closeOnInteractOutside
       gutter={17}
-      ids={{ trigger: `${id}-trigger`, content: `${id}-content` }}
+      ids={{ content: `${id}-content`, trigger: `${id}-trigger` }}
       onEscapeKeyDown={() => {
-        if (contentRef.current?.contains(document.activeElement)) triggerRef.current?.focus();
+        if (contentRef.current?.contains(document.activeElement) === true) {
+          triggerRef.current?.focus();
+        }
       }}
       onOpenChange={({ open: nextOpen }) => {
         cancelClose();
@@ -103,29 +107,35 @@ export function MiniCart() {
     >
       <Popover.Anchor className="inline-flex shrink-0">
         <LinkButton
-          as={StoreLink}
           aria-controls={open ? `${id}-content` : undefined}
           aria-expanded={open}
           aria-haspopup="dialog"
           aria-label={triggerLabel}
+          as={StoreLink}
           className="sf-header__cart-trigger w-(--sf-header-cart-width) shrink-0 max-lg:w-16"
           data-state={open ? "open" : "closed"}
           href="/kosik"
           id={`${id}-trigger`}
           onBlur={(event) => {
-            if (!contentRef.current?.contains(event.relatedTarget)) closePreview();
+            if (contentRef.current?.contains(event.relatedTarget) !== true) {
+              closePreview();
+            }
           }}
           onClick={closePreview}
           onFocus={(event) => {
-            if (event.currentTarget.matches(":focus-visible")) openPreview();
+            if (event.currentTarget.matches(":focus-visible")) {
+              openPreview();
+            }
           }}
           onPointerEnter={(event) => {
-            if (event.pointerType !== "touch") openPreview();
+            if (event.pointerType !== "touch") {
+              openPreview();
+            }
           }}
           onPointerLeave={scheduleClose}
           ref={triggerRef}
-          size="sm"
           severity="primary"
+          size="sm"
         >
           <strong className="shrink-0 whitespace-nowrap text-md leading-tight font-medium uppercase max-lg:hidden">
             {cs.header.cart}
@@ -133,10 +143,10 @@ export function MiniCart() {
           <span className="relative inline-flex shrink-0 items-center justify-center">
             <Icon icon="token-icon-cart-button" size="2xl" />
             <Badge
-              className="sf-header__cart-count absolute -top-1 -right-1 h-5 min-w-5 leading-none"
               aria-live="polite"
-              size="sm"
+              className="sf-header__cart-count absolute -top-1 -right-1 h-5 min-w-5 leading-none"
               severity="secondary"
+              size="sm"
             >
               {String(itemCount)}
             </Badge>
@@ -146,14 +156,15 @@ export function MiniCart() {
 
       <Popover.Positioner className="z-70 max-w-[calc(100vw-var(--dimension-32))]">
         <Popover.Content
-          data-sf-mini-cart
           className="max-h-[min(70vh,540px)] w-[min(var(--dimension-container-3xl),calc(100vw-var(--dimension-32)))] overflow-y-auto shadow-md max-md:w-[calc(100vw-var(--dimension-32))]"
+          data-sf-mini-cart
           onBlur={(event) => {
             if (
               !event.currentTarget.contains(event.relatedTarget) &&
-              !triggerRef.current?.contains(event.relatedTarget)
-            )
+              triggerRef.current?.contains(event.relatedTarget) !== true
+            ) {
               closePreview();
+            }
           }}
           onFocus={cancelClose}
           onPointerEnter={cancelClose}
@@ -165,19 +176,21 @@ export function MiniCart() {
             as={StoreLink}
             className="block text-inherit no-underline"
             href="/kosik"
-            size="current"
             onClick={closePreview}
+            size="current"
           >
-            {!ready ? (
+            {!ready && (
               <span className="grid min-h-28 place-content-center gap-2 p-6 text-center">
                 {cs.cart.loading}
               </span>
-            ) : cart.lines.length === 0 ? (
+            )}
+            {ready && cart.lines.length === 0 && (
               <span className="grid min-h-28 place-content-center gap-2 p-6 text-center">
                 <span>{cs.cart.empty}</span>
                 <strong>{cs.cart.miniCart.openCart}</strong>
               </span>
-            ) : (
+            )}
+            {ready && cart.lines.length > 0 && (
               <div className="grid">
                 {cart.lines.map((line) => (
                   <div
@@ -189,21 +202,21 @@ export function MiniCart() {
                     </strong>
                     <span className="grid min-w-0 gap-0.5">
                       <span className="truncate">{line.name}</span>
-                      {line.variantLabel && (
+                      {(line.variantLabel ?? "") !== "" && (
                         <span className="truncate text-xs font-normal">{line.variantLabel}</span>
                       )}
                     </span>
                     {line.priceMinor > 0 ? (
                       <PriceBlock
+                        amountLabel={formatCheckoutPrice(getLineTotal(line), money)}
                         className="whitespace-nowrap normal-case max-md:col-start-2"
                         state="known"
-                        amountLabel={formatCheckoutPrice(getLineTotal(line), money)}
                       />
                     ) : (
                       <PriceBlock
                         className="max-md:col-start-2"
-                        state="on-request"
                         label={cs.cart.priceCheckNote}
+                        state="on-request"
                       />
                     )}
                   </div>
@@ -215,4 +228,4 @@ export function MiniCart() {
       </Popover.Positioner>
     </Popover>
   );
-}
+};

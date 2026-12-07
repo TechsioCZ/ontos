@@ -6,11 +6,11 @@ import { StorefrontShell } from "@/components/storefront-shell";
 import { contentLocale } from "@/content/locale";
 import { claimsCopy } from "@/content/pages";
 
-export async function generateMetadata(): Promise<Metadata> {
-  return { title: claimsCopy[await contentLocale()].title };
-}
+export const generateMetadata = async (): Promise<Metadata> => ({
+  title: claimsCopy[await contentLocale()].title,
+});
 
-export default async function ClaimsPage() {
+const ClaimsPage = async () => {
   const copy = claimsCopy[await contentLocale()];
   return (
     <StorefrontShell>
@@ -21,4 +21,6 @@ export default async function ClaimsPage() {
       </article>
     </StorefrontShell>
   );
-}
+};
+
+export default ClaimsPage;

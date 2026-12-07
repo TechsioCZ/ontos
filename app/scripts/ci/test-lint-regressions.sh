@@ -27,7 +27,7 @@ local_skip() {
   git add .github/a
   status=0
   mkdir -p no-dependencies
-  ln -s "$(command -v node)" no-dependencies/node
+  ln -s "$(node -p 'process.execPath')" no-dependencies/node
   PATH="$work/no-dependencies:/usr/bin:/bin" "$hook" run pre-commit --no-auto-install >local.log 2>&1 || status=$?
   test "$status" -eq 0 || { cat local.log; return 1; }
   if grep -q 'pnpm:' local.log; then return 1; fi

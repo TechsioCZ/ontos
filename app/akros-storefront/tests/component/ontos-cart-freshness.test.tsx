@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { setTimeout } from "node:timers/promises";
 import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
@@ -8,25 +9,26 @@ import { browserAt, serveHttp } from "../support/http";
 import { renderStorefront as render } from "../support/storefront";
 
 const cart: CartState = {
-  version: 3,
   lines: [
     {
-      productId: "p",
-      name: "Test product",
-      slug: "p",
-      sku: "p",
-      unit: "ks",
-      quantity: 1,
-      minimumQuantity: 1,
-      stockCount: 10,
-      priceMinor: 121,
-      imageSrc: "",
       imageAlt: "",
+      imageSrc: "",
+      minimumQuantity: 1,
+      name: "Test product",
+      priceMinor: 121,
+      productId: "p",
+      quantity: 1,
+      sku: "p",
+      slug: "p",
+      stockCount: 10,
+      unit: "ks",
     },
   ],
+  version: 3,
 };
-function Probe() {
-  const state = useCartQuote()!;
+const Probe = () => {
+  const state = useCartQuote();
+  assert.ok(state !== null);
   return (
     <>
       <output aria-label="Status">{state.status}</output>
@@ -36,32 +38,33 @@ function Probe() {
       </output>
     </>
   );
-}
-let network: Awaited<ReturnType<typeof serveHttp>> | undefined;
+};
+let network: Awaited<ReturnType<typeof serveHttp>> | null = null;
 afterEach(async () => {
   cleanup();
   await network?.idle();
   await network?.close();
-  network = undefined;
+  network = null;
   localStorage.clear();
 });
 it("refreshes before ten seconds without blinking, expires on failure, then revalidates on focus", async () => {
   let fail = false;
-  const failedRefresh = Promise.withResolvers<void>();
+  const failedRefresh = Promise.withResolvers<null>();
   network = await serveHttp(async (request) => {
-    if (new URL(request.url).pathname !== "/api/ontos/cart" || request.method !== "POST")
+    if (new URL(request.url).pathname !== "/api/ontos/cart" || request.method !== "POST") {
       return new Response("Unknown endpoint", { status: 404 });
+    }
     const { cart: posted }: { cart: CartState } = await request.json();
     if (fail) {
-      failedRefresh.resolve();
+      failedRefresh.resolve(null);
       return new Response("owner unavailable", { status: 503 });
     }
     return Response.json({
-      cart: posted,
-      priceChanged: false,
-      issues: [],
       canCheckout: true,
-      totals: { totalMinor: 121, totalVatMinor: 21, netMinor: 100, shippingMinor: null },
+      cart: posted,
+      issues: [],
+      priceChanged: false,
+      totals: { netMinor: 100, shippingMinor: null, totalMinor: 121, totalVatMinor: 21 },
     });
   });
   browserAt(network.origin);
@@ -85,7 +88,7 @@ it("refreshes before ten seconds without blinking, expires on failure, then reva
   expect(screen.getByLabelText("Verified amount").textContent).toBe("121");
   await waitFor(
     () => expect(screen.getByLabelText("Verified amount").textContent).toBe("unverified"),
-    { timeout: 4_000 },
+    { timeout: 4000 },
   );
   expect(screen.getByLabelText("Verified amount").textContent).toBe("unverified");
   expect(screen.getByLabelText("Continue").textContent).toBe("false");
@@ -98,25 +101,26 @@ it("refreshes before ten seconds without blinking, expires on failure, then reva
   expect(screen.getByLabelText("Continue").textContent).toBe("true");
 }, 20_000);
 it("keeps a freshly verified amount visible when the owner refresh updates stock metadata", async () => {
-  const refreshArrived = Promise.withResolvers<void>();
-  const releaseRefresh = Promise.withResolvers<void>();
+  const refreshArrived = Promise.withResolvers<null>();
+  const releaseRefresh = Promise.withResolvers<null>();
   network = await serveHttp(async (request) => {
-    if (new URL(request.url).pathname !== "/api/ontos/cart" || request.method !== "POST")
+    if (new URL(request.url).pathname !== "/api/ontos/cart" || request.method !== "POST") {
       return new Response("Unknown endpoint", { status: 404 });
+    }
     const { cart: posted }: { cart: CartState } = await request.json();
     if (posted.lines[0]?.stockCount === 9) {
-      refreshArrived.resolve();
+      refreshArrived.resolve(null);
       await releaseRefresh.promise;
     }
     return Response.json({
+      canCheckout: true,
       cart: {
         ...posted,
         lines: posted.lines.map((line) => ({ ...line, stockCount: 9 })),
       },
-      priceChanged: false,
       issues: [],
-      canCheckout: true,
-      totals: { totalMinor: 121, totalVatMinor: 21, netMinor: 100, shippingMinor: null },
+      priceChanged: false,
+      totals: { netMinor: 100, shippingMinor: null, totalMinor: 121, totalVatMinor: 21 },
     });
   });
   browserAt(network.origin);
@@ -143,7 +147,7 @@ it("keeps a freshly verified amount visible when the owner refresh updates stock
     expect(screen.getByLabelText("Continue").textContent).toBe("true");
   } finally {
     await act(async () => {
-      releaseRefresh.resolve();
+      releaseRefresh.resolve(null);
       await network?.idle();
     });
   }

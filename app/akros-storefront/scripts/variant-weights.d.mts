@@ -1,8 +1,8 @@
 interface WeightSource {
-  sku?: string;
-  unit?: string;
   netWeight?: number;
+  sku?: string;
   sourceNetWeight?: number;
+  unit?: string;
 }
 
 /** SKU (trimmed, lower case) → kg per sales unit; see variant-weights.mjs. */

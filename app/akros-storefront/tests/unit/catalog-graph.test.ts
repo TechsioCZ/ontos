@@ -4,14 +4,14 @@ import type { CatalogCategory } from "@/ontos/catalog-types";
 import { projectCategories } from "@/ontos/catalog-projection";
 
 const category = (id: string, parentId: string | null): CatalogCategory => ({
-  id,
-  parentId,
-  slug: id,
-  name: id,
-  position: 0,
   hasChildren: false,
+  id,
+  name: id,
+  parentId,
+  position: 0,
+  slug: id,
 });
-const products = { products: [], homepageFeaturedProductIds: [] };
+const products = { homepageFeaturedProductIds: [], products: [] };
 
 describe("catalog graph boundary", () => {
   it("rejects cyclic owner data before breadcrumb traversal can run", () => {

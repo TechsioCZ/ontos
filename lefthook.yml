@@ -11,9 +11,9 @@ pre-commit:
     - name: lint
       root: "app/"
       glob:
-        - "app/{apps,verticals,packages,scripts}/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"
+        - "app/{apps,verticals,packages,scripts,akros-storefront,n1-storefront}/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"
         - "app/tools/oxlint/effect-native/tests/*.test.mts"
       exclude:
         - "app/tools/oxlint/effect-native/tests/fixtures/*"
-      run: pnpm exec effect-tsgo oxlint --threads=9 --fix --no-error-on-unmatched-pattern {staged_files}
+      run: pnpm exec effect-tsgo oxlint --config oxlint.config.ts --disable-nested-config --threads=9 --fix --no-error-on-unmatched-pattern {staged_files}
       stage_fixed: true

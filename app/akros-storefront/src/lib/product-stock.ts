@@ -10,10 +10,12 @@ export type ProductStockStatus = "in-stock" | "below-package" | "out-of-stock" |
 
 /** Stock held below one first order: what is on hand and what one concrete unit sells from. */
 export interface StockBelowPackage {
-  stockOnHand: number;
   /** Absent for a group of several variants: each has its own. */
   firstOrderableQuantity?: number;
+  stockOnHand: number;
 }
+
+const belowPackageStatus = "below-package";
 
 export const getProductStockStatus = ({
   availabilityUnknown,
@@ -25,9 +27,13 @@ export const getProductStockStatus = ({
   /** Sellable stock: 0 whenever the owner does not sell the unit. */
   stockCount: number;
 }): ProductStockStatus => {
-  if (availabilityUnknown) return "unknown";
-  if (stockCount > 0) return "in-stock";
-  return belowPackage ? "below-package" : "out-of-stock";
+  if (availabilityUnknown === true) {
+    return "unknown";
+  }
+  if (stockCount > 0) {
+    return "in-stock";
+  }
+  return belowPackage ? belowPackageStatus : "out-of-stock";
 };
 
 /**
@@ -41,7 +47,7 @@ export const stockStatusLabel = (
   belowPackage?: StockBelowPackage,
   unit?: string,
 ): string =>
-  status === "below-package" &&
+  status === belowPackageStatus &&
   belowPackage?.firstOrderableQuantity !== undefined &&
   unit !== undefined
     ? cs.product.belowPackageCount(
@@ -55,7 +61,9 @@ export const stockStatusLabel = (
  * The ui-kit stock badge knows three tones: „nelze ověřit“ uses the cautionary one, stock below one
  * package (which cannot be bought) the unavailable one.
  */
-export const productStockTone = (
-  status: ProductStockStatus,
-): "in-stock" | "limited-stock" | "out-of-stock" =>
-  status === "unknown" ? "limited-stock" : status === "below-package" ? "out-of-stock" : status;
+export const productStockTone = (status: ProductStockStatus) => {
+  if (status === "unknown") {
+    return "limited-stock";
+  }
+  return status === belowPackageStatus ? "out-of-stock" : status;
+};

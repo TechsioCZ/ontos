@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
@@ -12,9 +13,9 @@ import { renderStorefront } from "../support/storefront";
 import { SiteHeader } from "@/components/site-header";
 import { CartProvider } from "@/features/cart/cart-provider";
 
-let network: Awaited<ReturnType<typeof serveHttp>> | undefined;
+let network: Awaited<ReturnType<typeof serveHttp>> | null = null;
 
-function renderHeader() {
+const renderHeader = () =>
   renderStorefront(
     <AppRouterContext.Provider value={publicAppRouterInstance}>
       <PathnameContext.Provider value="/cs">
@@ -24,7 +25,20 @@ function renderHeader() {
       </PathnameContext.Provider>
     </AppRouterContext.Provider>,
   );
-}
+
+const suggestion = (productId: string, name: string, path: string) => ({
+  currency: "CZK",
+  hasVariants: false,
+  imageSrc: "/akros/products/product-02.jpg",
+  name,
+  path,
+  priceIsFrom: false,
+  priceMinor: 733,
+  productId,
+  slug: productId,
+  stockLabel: "Skladem",
+  stockTone: "in-stock",
+});
 
 describe("SiteHeader search through the OntOS BFF", () => {
   afterEach(async () => {
@@ -32,26 +46,26 @@ describe("SiteHeader search through the OntOS BFF", () => {
     if (network) {
       await network.idle();
       await network.close();
-      network = undefined;
+      network = null;
     }
   });
 
   it("shows product suggestions from the OntOS search BFF and its total", async () => {
-    network = await serveHttp(async () =>
+    network = await serveHttp(() =>
       Response.json({
-        total: 37,
         items: [
           {
+            currency: "CZK",
+            hasVariants: false,
+            imageSrc: "/akros/products/product-02.jpg",
+            name: "Šroub z OntOS",
+            priceIsFrom: true,
+            priceMinor: 12_100,
             productId: "p1",
             slug: "sroub-z-ontos",
-            name: "Šroub z OntOS",
-            imageSrc: "/akros/products/product-02.jpg",
-            currency: "CZK",
-            priceMinor: 12100,
-            priceIsFrom: true,
-            hasVariants: false,
           },
         ],
+        total: 37,
       }),
     );
     browserAt(`${network.origin}/cs`);
@@ -61,41 +75,27 @@ describe("SiteHeader search through the OntOS BFF", () => {
     await waitFor(() =>
       expect(
         within(screen.getByRole("group", { name: "Produkty" }))
-          .getByRole("option", { name: /Šroub z OntOS/ })
+          .getByRole("option", { name: /Šroub z OntOS/u })
           .getAttribute("href"),
       ).toBe("/cs/produkt/sroub-z-ontos"),
     );
     expect(screen.getByRole("link", { name: "Zobrazit všechny produkty (37)" })).toBeDefined();
     await network.idle();
     const request = network.requests.at(-1);
-    expect(request).toBeDefined();
-    if (!request) throw new Error("No search request reached the HTTP server");
+    assert.ok(request, "No search request reached the HTTP server");
     expect(new URL(request.url).pathname).toBe("/api/ontos/search");
     expect(request.method).toBe("POST");
     expect(await request.json()).toEqual({ q: "šroub" });
   });
 
   it("shows a partial answer at once and fills in its missing part when it asks again", async () => {
-    const suggestion = (productId: string, name: string, path: string) => ({
-      productId,
-      slug: productId,
-      name,
-      imageSrc: "/akros/products/product-02.jpg",
-      currency: "CZK",
-      priceMinor: 733,
-      priceIsFrom: false,
-      hasVariants: false,
-      path,
-      stockLabel: "Skladem",
-      stockTone: "in-stock",
-    });
     const erp = suggestion("e1", "Vrut z ERP", "/novinky-z-erp/e1");
     const shop = suggestion("p1", "Vrut z katalogu", "/produkt/vrut");
     let asks = 0;
-    network = await serveHttp(async () => {
+    network = await serveHttp(() => {
       asks += 1;
       return Response.json(
-        asks === 1 ? { total: 1, items: [erp], partial: true } : { total: 2, items: [erp, shop] },
+        asks === 1 ? { items: [erp], partial: true, total: 1 } : { items: [erp, shop], total: 2 },
       );
     });
     browserAt(`${network.origin}/cs`);
@@ -105,7 +105,7 @@ describe("SiteHeader search through the OntOS BFF", () => {
     await waitFor(() =>
       expect(
         within(screen.getByRole("group", { name: "Produkty" })).getByRole("option", {
-          name: /Vrut z ERP/,
+          name: /Vrut z ERP/u,
         }),
       ).toBeDefined(),
     );
@@ -119,31 +119,31 @@ describe("SiteHeader search through the OntOS BFF", () => {
   });
 
   it("shows „Cena není dostupná“ instead of 0,00 Kč for a zero or foreign-currency suggestion", async () => {
-    network = await serveHttp(async () =>
+    network = await serveHttp(() =>
       Response.json({
-        total: 2,
         items: [
           {
+            currency: "CZK",
+            hasVariants: false,
+            imageSrc: "/akros/products/product-02.jpg",
+            name: "Šroub bez ceny",
+            priceIsFrom: false,
+            priceMinor: 0,
             productId: "p0",
             slug: "sroub-bez-ceny",
-            name: "Šroub bez ceny",
-            imageSrc: "/akros/products/product-02.jpg",
-            currency: "CZK",
-            priceMinor: 0,
-            priceIsFrom: false,
-            hasVariants: false,
           },
           {
+            currency: "EUR",
+            hasVariants: false,
+            imageSrc: "/akros/products/product-02.jpg",
+            name: "Šroub v eurech",
+            priceIsFrom: false,
+            priceMinor: 500,
             productId: "p1",
             slug: "sroub-v-eurech",
-            name: "Šroub v eurech",
-            imageSrc: "/akros/products/product-02.jpg",
-            currency: "EUR",
-            priceMinor: 500,
-            priceIsFrom: false,
-            hasVariants: false,
           },
         ],
+        total: 2,
       }),
     );
     browserAt(`${network.origin}/cs`);
@@ -155,14 +155,14 @@ describe("SiteHeader search through the OntOS BFF", () => {
       expect(within(group).getAllByRole("option")).toHaveLength(2);
       return group;
     });
-    const zero = within(products).getByRole("option", { name: /Šroub bez ceny/ });
-    const euro = within(products).getByRole("option", { name: /Šroub v eurech/ });
+    const zero = within(products).getByRole("option", { name: /Šroub bez ceny/u });
+    const euro = within(products).getByRole("option", { name: /Šroub v eurech/u });
     for (const option of [zero, euro]) {
       expect(option.textContent).toContain("Cena není dostupná");
-      expect(option.textContent).not.toMatch(/0,00|€|Kč/);
+      expect(option.textContent).not.toMatch(/0,00|€|Kč/u);
     }
-    expect(euro.querySelector("[data-sf-search-price-unavailable]")?.getAttribute("title")).toBe(
-      "Cena je v nepodporované měně (EUR); e-shop prodává jen v Kč.",
-    );
+    expect(
+      euro.querySelector("[data-sf-search-price-unavailable]")?.getAttribute("aria-label"),
+    ).toBe("Cena je v nepodporované měně (EUR); e-shop prodává jen v Kč.");
   });
 });

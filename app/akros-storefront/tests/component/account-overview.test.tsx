@@ -2,52 +2,53 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { AccountOverview } from "@/features/account/account-overview";
-import { MarketProvider, type ClientMarket } from "@/ontos/market-context";
+import { MarketProvider } from "@/ontos/market-context";
+import type { ClientMarket } from "@/ontos/market-context";
 import type { CustomerOrder } from "@/ontos/order-model";
 
 const account = {
+  email: "jana@example.test",
   id: "portal-1",
+  name: "Jana Testová",
   partyId: "party-1",
   tenantId: "tenant-1",
-  email: "jana@example.test",
-  name: "Jana Testová",
 };
 const order: CustomerOrder = {
-  id: "order-7",
-  customerAccountId: "portal-1",
-  number: "OBJ-2026-0042",
-  status: "SHIPPED",
   createdAt: "2026-10-28T10:00:00.000Z",
-  updatedAt: "2026-10-28T10:00:00.000Z",
-  totalMinor: 25950,
-  totalVatMinor: 4504,
+  customerAccountId: "portal-1",
+  id: "order-7",
   lines: [
     {
       productId: "p",
       productName: "Vruty",
-      sku: "V-1",
       quantity: 2,
+      sku: "V-1",
       unitPriceMinor: 100,
       vatRate: 21,
     },
     {
       productId: "q",
       productName: "Matice",
-      sku: "M-1",
       quantity: 1,
+      sku: "M-1",
       unitPriceMinor: 100,
       vatRate: 21,
     },
   ],
-  market: { marketId: "m-sk", marketCode: "AKROS-SK", currency: "EUR" },
+  market: { currency: "EUR", marketCode: "AKROS-SK", marketId: "m-sk" },
+  number: "OBJ-2026-0042",
+  status: "SHIPPED",
+  totalMinor: 25_950,
+  totalVatMinor: 4504,
+  updatedAt: "2026-10-28T10:00:00.000Z",
 };
 const market = (locale: "cs" | "sk"): ClientMarket => ({
-  locale,
-  marketCode: locale === "sk" ? "AKROS-SK" : "AKROS-CZ",
+  configured: true,
   currency: locale === "sk" ? "EUR" : "CZK",
   formatLocale: locale === "sk" ? "sk-SK" : "cs-CZ",
-  configured: true,
   live: [],
+  locale,
+  marketCode: locale === "sk" ? "AKROS-SK" : "AKROS-CZ",
 });
 const renderIn = (locale: "cs" | "sk", latest?: CustomerOrder | null) =>
   render(
@@ -98,7 +99,7 @@ describe("account overview (Kai's layout on OntOS data)", () => {
     renderIn("cs", null);
     expect(screen.getByText("Zatím nemáte žádné objednávky.")).toBeTruthy();
     cleanup();
-    renderIn("cs", undefined);
+    renderIn("cs");
     expect(screen.getByRole("alert").textContent).toBe(
       "Poslední objednávku se teď nepodařilo načíst z OntOS.",
     );

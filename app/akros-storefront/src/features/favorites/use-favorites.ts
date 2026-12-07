@@ -4,12 +4,13 @@ import {
   replaceStoredProductReferences,
   useVariantReferences,
 } from "@/features/products/use-variant-references";
-import { favoritesStorageKey, type FavoriteReference } from "./favorite-references";
+import { favoritesStorageKey } from "./favorite-references";
+import type { FavoriteReference } from "./favorite-references";
 
-export function saveProductFavorites(productId: string, selected: FavoriteReference[]) {
+export const saveProductFavorites = (productId: string, selected: FavoriteReference[]) => {
   replaceStoredProductReferences(favoritesStorageKey, productId, selected);
-}
-export function useFavorites() {
+};
+export const useFavorites = () => {
   const { references, ...state } = useVariantReferences(favoritesStorageKey);
   return { favorites: references, ...state };
-}
+};

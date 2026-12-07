@@ -15,7 +15,7 @@ import { selectDelivery, validateMethods } from "@/features/checkout/checkout-st
 import { formatCheckoutPrice } from "./checkout-format";
 import { useCartQuote } from "@/ontos/cart-revalidation";
 
-export function DeliveryPaymentStep() {
+export const DeliveryPaymentStep = () => {
   const money = useMoney();
   const { checkout } = useDictionary();
   const copy = checkout.delivery;
@@ -29,11 +29,12 @@ export function DeliveryPaymentStep() {
   const blocked = !methods.length || (quote ? !quote.canContinue : true);
   return (
     <form
-      ref={formRef}
       noValidate
       onSubmit={(event) => {
         event.preventDefault();
-        if (blocked) return;
+        if (blocked) {
+          return;
+        }
         setAttempted(true);
         const invalid = validateMethods(draft, methods, checkout.validation);
         if (Object.keys(invalid).length) {
@@ -45,34 +46,37 @@ export function DeliveryPaymentStep() {
         }
         router.push(storeHref("/kosik/dodaci-udaje"));
       }}
+      ref={formRef}
     >
-      <div data-sf-checkout-methods className="sf-checkout-panel sf-checkout-section-stack">
+      <div className="sf-checkout-panel sf-checkout-section-stack" data-sf-checkout-methods>
         <section aria-labelledby="delivery-title">
-          <h1 id="delivery-title" className="sf-checkout-section-heading">
+          <h1 className="sf-checkout-section-heading" id="delivery-title">
             {copy.title}
           </h1>
           <RadioGroup
             id="checkout-delivery"
             name="delivery"
-            size="sm"
-            value={draft.deliveryId}
-            required
-            validateStatus={errors.deliveryId ? "error" : "default"}
             onValueChange={(id) => {
-              if (id) updateDraft((current) => selectDelivery(current, id));
+              if (id !== null && id !== "") {
+                updateDraft((current) => selectDelivery(current, id));
+              }
             }}
+            required
+            size="sm"
+            validateStatus={errors.deliveryId ? "error" : "default"}
+            value={draft.deliveryId}
           >
             <RadioGroupLabel className="sr-only">{copy.methodLabel}</RadioGroupLabel>
             <RadioGroup.ItemGroup>
               {methods.map((method) => {
                 const price = method.priceMinor;
                 return (
-                  <RadioGroup.Item key={method.id} value={method.id} data-sf-checkout-method>
+                  <RadioGroup.Item data-sf-checkout-method key={method.id} value={method.id}>
                     <RadioGroup.ItemHiddenInput />
                     <RadioGroup.ItemControl />
-                    <span data-sf-checkout-method-mark aria-hidden="true">
+                    <span aria-hidden="true" data-sf-checkout-method-mark>
                       {method.id === "PPL" ? (
-                        <Image alt="" src="/akros/footer/ppl.png" width={80} height={43} />
+                        <Image alt="" height={43} src="/akros/footer/ppl.png" width={80} />
                       ) : (
                         <Icon icon="token-icon-sf-checkout-shipping" size="lg" />
                       )}
@@ -80,7 +84,7 @@ export function DeliveryPaymentStep() {
                     <RadioGroup.ItemContent data-sf-checkout-method-name>
                       <RadioGroup.ItemText>{method.title}</RadioGroup.ItemText>
                     </RadioGroup.ItemContent>
-                    <span data-sf-checkout-method-price data-free={price === 0 || undefined}>
+                    <span data-free={price === 0 || undefined} data-sf-checkout-method-price>
                       {price === 0 ? copy.free : formatCheckoutPrice(price, money)}
                     </span>
                   </RadioGroup.Item>
@@ -97,7 +101,7 @@ export function DeliveryPaymentStep() {
           </StatusText>
         </section>
         <section aria-labelledby="payment-title">
-          <h2 id="payment-title" className="sf-checkout-section-heading">
+          <h2 className="sf-checkout-section-heading" id="payment-title">
             {copy.paymentTitle}
           </h2>
           <div data-sf-checkout-payment-note>
@@ -109,24 +113,24 @@ export function DeliveryPaymentStep() {
       <div className="sf-checkout-actions">
         <LinkButton
           as={StoreLink}
+          className="sf-checkout-back"
+          data-sf-checkout-action
           href="/kosik"
           severity="secondary"
           size="sm"
-          data-sf-checkout-action
-          className="sf-checkout-back"
           uppercase
         >
           {copy.back}
         </LinkButton>
         <div className="sf-checkout-next">
           <Button
-            type="submit"
+            aria-describedby={blocked ? "methods-blocked" : undefined}
+            data-sf-checkout-action
+            disabled={blocked}
             severity="primary"
             size="sm"
-            data-sf-checkout-action
+            type="submit"
             uppercase
-            disabled={blocked}
-            aria-describedby={blocked ? "methods-blocked" : undefined}
           >
             {copy.next}
           </Button>
@@ -139,4 +143,4 @@ export function DeliveryPaymentStep() {
       </div>
     </form>
   );
-}
+};

@@ -1,4 +1,5 @@
-import { Effect } from "effect";
+import { Console, Result, Schema } from "effect";
+import { storefrontRuntime } from "@/ontos/runtime";
 import { createOperation } from "@ontos/storefront-runtime";
 import "server-only";
 import {
@@ -22,45 +23,65 @@ import {
   requestOrigin,
 } from "@/ontos/http";
 
+const isString = Schema.is(Schema.String);
+const replySchema = Schema.Struct({
+  code: Schema.optionalKey(Schema.String),
+  outcome: Schema.optionalKey(Schema.String),
+});
+const decodeReply = Schema.decodeUnknownResult(replySchema);
+const decodeEnrollment = Schema.decodeUnknownResult(
+  Schema.Struct({ state: Schema.optionalKey(Schema.String) }),
+);
+const enrollmentSchema = Schema.Struct({
+  revision: Schema.Number.check(Schema.isInt()),
+  state: Schema.String,
+});
+const isEnrollment = Schema.is(enrollmentSchema);
+const resendVerification = "resend-verification";
+const emailInput = (data: Schema.JsonObject, t: Dictionary) => {
+  if (
+    Object.keys(data).some((key) => key !== "operation" && key !== "email") ||
+    !isString(data.email) ||
+    data.email.trim().length > 320 ||
+    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(data.email.trim())
+  ) {
+    throw new RequestError(400, t.server.account.invalidEmail);
+  }
+  return { email: data.email.trim().toLowerCase() };
+};
+
 const noStore = { "cache-control": "no-store" };
 
 /**
  * Recovery carries no browser session and is never replayed: a lost response is reported, not retried.
  * The reset credential stays in its HttpOnly cookie and is only forwarded to the owner from here.
  */
-async function passwordResetSubmission(
-  data: Record<string, unknown>,
+const passwordResetSubmission = async (
+  data: Schema.JsonObject,
   origin: string,
   cookie: string | null,
   t: Dictionary,
   options: PortalRequestOptions,
-): Promise<Response> {
+): Promise<Response> => {
   if (data.operation === "request-password-reset") {
-    if (
-      Object.keys(data).some((key) => key !== "operation" && key !== "email") ||
-      typeof data.email !== "string" ||
-      data.email.trim().length > 320 ||
-      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(data.email.trim())
-    )
-      throw new RequestError(400, t.server.account.invalidEmail);
     const response = await portalRequest(
       "/request-password-reset",
       origin,
       null,
-      {
-        email: data.email.trim().toLowerCase(),
-      },
+      emailInput(data, t),
       undefined,
       options,
     );
-    if (!response.ok)
+    if (!response.ok) {
       return Response.json(
         { message: accountMessage(t, response.status) } satisfies AccountSubmissionResponse,
-        { status: response.status, headers: noStore },
+        { headers: noStore, status: response.status },
       );
-    const result = (await response.json()) as { outcome?: string };
-    if (result.outcome !== "ACCOUNT_RECOVERY_STARTED")
+    }
+    const result = Result.getOrThrow(decodeReply(await response.json()));
+    if (result.outcome !== "ACCOUNT_RECOVERY_STARTED") {
       throw new Error("Password reset request was not acknowledged");
+    }
     return Response.json({ outcome: "ACCOUNT_RECOVERY_STARTED" }, { headers: noStore });
   }
   const { newPassword, passwordConfirmation } = data;
@@ -68,20 +89,22 @@ async function passwordResetSubmission(
     Object.keys(data).some(
       (key) => key !== "operation" && key !== "newPassword" && key !== "passwordConfirmation",
     ) ||
-    typeof newPassword !== "string" ||
-    typeof passwordConfirmation !== "string" ||
+    !isString(newPassword) ||
+    !isString(passwordConfirmation) ||
     newPassword.length < 12 ||
     newPassword.length > 128 ||
     newPassword !== passwordConfirmation
-  )
+  ) {
     throw new RequestError(400, t.server.account.invalidInput);
+  }
   const clearCookie = { ...noStore, "set-cookie": passwordResetCookie(origin, null) };
   const token = passwordResetToken(cookie);
-  if (token === null)
+  if (token === null) {
     return Response.json(
       { message: t.server.account.resetLinkInvalid } satisfies AccountSubmissionResponse,
-      { status: 400, headers: clearCookie },
+      { headers: clearCookie, status: 400 },
     );
+  }
   const response = await portalRequest(
     "/reset-password",
     origin,
@@ -90,32 +113,35 @@ async function passwordResetSubmission(
     undefined,
     options,
   );
-  if (response.status === 400)
+  if (response.status === 400) {
     return Response.json(
       { message: t.server.account.resetLinkInvalid } satisfies AccountSubmissionResponse,
-      { status: 400, headers: clearCookie },
+      { headers: clearCookie, status: 400 },
     );
-  if (!response.ok)
+  }
+  if (!response.ok) {
     return Response.json(
       { message: accountMessage(t, response.status) } satisfies AccountSubmissionResponse,
-      { status: response.status, headers: noStore },
+      { headers: noStore, status: response.status },
     );
-  const result = (await response.json()) as { outcome?: string };
-  if (result.outcome !== "ACCOUNT_RECOVERY_COMPLETED_SAME_SUBJECT")
+  }
+  const result = Result.getOrThrow(decodeReply(await response.json()));
+  if (result.outcome !== "ACCOUNT_RECOVERY_COMPLETED_SAME_SUBJECT") {
     throw new Error("Password reset was not acknowledged");
+  }
   return Response.json({ outcome: "PASSWORD_RESET_COMPLETED" }, { headers: clearCookie });
-}
+};
 
 /**
  * Sign-in is only possible with a verified e-mail. A registration parked on that verification waits for a caller
  * (the hosted worker does not rediscover it), so the sign-in itself wakes it here on the server, with the session it
  * just created; the worker then finishes it without anything more from the person or the browser.
  */
-async function wakeVerifiedEnrollment(
+const wakeVerifiedEnrollment = async (
   origin: string,
   setCookies: readonly string[],
   options: PortalRequestOptions,
-): Promise<void> {
+): Promise<void> => {
   const cookie = portalSetCookies(setCookies)
     .map((value) => value.split(";")[0])
     .join("; ");
@@ -128,10 +154,16 @@ async function wakeVerifiedEnrollment(
     options,
   );
   // 404: an account without a registration of its own here.
-  if (current.status === 404) return;
-  if (!current.ok) throw new Error(`current enrollment HTTP ${current.status}`);
-  const { state } = (await current.json()) as { state?: string };
-  if (state !== "VERIFICATION_REQUIRED") return;
+  if (current.status === 404) {
+    return;
+  }
+  if (!current.ok) {
+    throw new Error(`current enrollment HTTP ${current.status}`);
+  }
+  const { state } = Result.getOrThrow(decodeEnrollment(await current.json()));
+  if (state !== "VERIFICATION_REQUIRED") {
+    return;
+  }
   const resumed = await portalRequest(
     "/enrollment/current/resume",
     origin,
@@ -140,18 +172,22 @@ async function wakeVerifiedEnrollment(
     undefined,
     options,
   );
-  if (!resumed.ok) throw new Error(`enrollment resume HTTP ${resumed.status}`);
-}
+  if (!resumed.ok) {
+    throw new Error(`enrollment resume HTTP ${resumed.status}`);
+  }
+};
 
-export async function GET(request: Request) {
+export const GET = async (request: Request) => {
   const responseHeaders = new Headers(noStore);
-  const lifetime = Effect.runSync(createOperation({ signal: request.signal }));
+  const lifetime = storefrontRuntime.runSync(createOperation({ signal: request.signal }));
   try {
     const origin = requestOrigin(request);
     const cookie = request.headers.get("cookie");
     const options = { operation: lifetime, responseHeaders };
     const current = await readAccountState(origin, cookie, options);
-    if (current.state !== "enrollment") return Response.json(current, { headers: responseHeaders });
+    if (current.state !== "enrollment") {
+      return Response.json(current, { headers: responseHeaders });
+    }
     // Signed in, not (yet) a customer: the registration's real state, so the shop can offer to finish it.
     const progress = await portalRequest(
       "/enrollment/current",
@@ -161,18 +197,17 @@ export async function GET(request: Request) {
       undefined,
       options,
     );
-    if (!progress.ok && progress.status !== 404) throw new Error("Enrollment progress unavailable");
-    const enrollment = progress.ok
-      ? ((await progress.json()) as { state?: unknown; revision?: unknown })
-      : undefined;
+    if (!progress.ok && progress.status !== 404) {
+      throw new Error("Enrollment progress unavailable");
+    }
+    const enrollment: unknown = progress.ok ? await progress.json() : undefined;
     return Response.json(
       {
         ...current,
         // Never forward Attempt/Party/provider identifiers.
-        enrollment:
-          typeof enrollment?.state === "string" && Number.isSafeInteger(enrollment.revision)
-            ? { state: enrollment.state, revision: enrollment.revision }
-            : null,
+        enrollment: isEnrollment(enrollment)
+          ? { revision: enrollment.revision, state: enrollment.state }
+          : null,
       },
       { headers: responseHeaders },
     );
@@ -181,130 +216,147 @@ export async function GET(request: Request) {
   } finally {
     lifetime.dispose();
   }
+};
+
+interface AccountWrite {
+  body: Schema.JsonObject;
+  idempotencyKey?: string;
+  path: string;
 }
 
-export async function POST(request: Request) {
+const accountWrite = (data: Schema.JsonObject, t: Dictionary): AccountWrite => {
+  if (data.operation === "register") {
+    const body = registrationInput(data, t);
+    if (
+      !isString(data.requestId) ||
+      !/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/iu.test(data.requestId)
+    ) {
+      throw new RequestError(400, t.server.account.missingRegistrationId);
+    }
+    return {
+      body,
+      idempotencyKey: `storefront-enrollment:${data.requestId}`,
+      path: "/enrollment/start",
+    };
+  } else if (data.operation === "login") {
+    if (!isString(data.email) || !isString(data.password) || data.password.length > 128) {
+      throw new RequestError(400, t.server.account.missingCredentials);
+    }
+    return {
+      body: {
+        email: data.email.trim().toLowerCase(),
+        password: data.password,
+        rememberMe: data.rememberMe === true,
+      },
+      path: "/sign-in/email",
+    };
+  } else if (data.operation === resendVerification) {
+    return { body: emailInput(data, t), path: "/send-verification-email" };
+  } else if (data.operation === "logout") {
+    return { body: {}, path: "/sign-out" };
+  }
+  throw new RequestError(400, t.server.request.unknown);
+};
+
+const submissionRefusal = (
+  data: Schema.JsonObject,
+  result: typeof replySchema.Type,
+  response: Response,
+  t: Dictionary,
+  responseHeaders: Headers,
+) => {
+  if (!response.ok) {
+    const message = accountMessage(t, response.status, result.code);
+    const rejection: AccountSubmissionResponse =
+      data.operation === "login" && result.code === "verification_required"
+        ? { code: "verification_required", message }
+        : { message };
+    return Response.json(rejection, { headers: responseHeaders, status: response.status });
+  }
+  if (data.operation === resendVerification) {
+    if (result.outcome !== "EMAIL_VERIFICATION_STARTED") {
+      throw new Error("Verification resend was not acknowledged");
+    }
+    return Response.json({ outcome: "EMAIL_VERIFICATION_STARTED" }, { headers: responseHeaders });
+  }
+  // Never return provider subjects, session references or credentials to browser JavaScript.
+  if (data.operation === "login" && result.outcome !== "SESSION_CREATED") {
+    return Response.json(
+      { message: t.server.account.twoFactorRequired },
+      { headers: responseHeaders, status: 403 },
+    );
+  }
+  if (
+    data.operation === "register" &&
+    result.outcome !== "CREATED" &&
+    result.outcome !== "EXISTING"
+  ) {
+    throw new Error("Enrollment start was not acknowledged");
+  }
+  return null;
+};
+
+export const POST = async (request: Request) => {
   // The JSON client owns sign-in. A native no-JS form POST must not echo or replay its credentials.
   if (
-    request.headers.get("content-type")?.startsWith("application/x-www-form-urlencoded") ||
-    request.headers.get("content-type")?.startsWith("multipart/form-data")
+    request.headers.get("content-type")?.startsWith("application/x-www-form-urlencoded") === true ||
+    request.headers.get("content-type")?.startsWith("multipart/form-data") === true
   ) {
     return new Response(null, {
-      status: 303,
       headers: {
         ...noStore,
         location: "/prihlaseni",
         "referrer-policy": "no-referrer",
       },
+      status: 303,
     });
   }
   const t = requestDictionary(request);
   const responseHeaders = new Headers(noStore);
-  const lifetime = Effect.runSync(createOperation({ signal: request.signal }));
+  const lifetime = storefrontRuntime.runSync(createOperation({ signal: request.signal }));
   try {
     guard(request, t);
     const origin = requestOrigin(request);
-    if (request.headers.get("origin") !== origin)
+    if (request.headers.get("origin") !== origin) {
       throw new RequestError(403, t.server.request.foreignOrigin);
-    const input: unknown = await jsonBody(request, t, lifetime);
-    if (!input || typeof input !== "object" || Array.isArray(input))
-      throw new RequestError(400, t.server.request.invalid);
-    const data = input as Record<string, unknown>;
-    if (data.operation === "request-password-reset" || data.operation === "reset-password")
+    }
+    const data = await jsonBody(request, t, lifetime);
+    if (data.operation === "request-password-reset" || data.operation === "reset-password") {
       return await passwordResetSubmission(data, origin, request.headers.get("cookie"), t, {
         operation: lifetime,
         responseHeaders,
       });
-    let path: string;
-    let body: unknown;
-    let idempotencyKey: string | undefined;
-    if (data.operation === "register") {
-      path = "/enrollment/start";
-      body = registrationInput(data, t);
-      if (
-        typeof data.requestId !== "string" ||
-        !/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.test(data.requestId)
-      )
-        throw new RequestError(400, t.server.account.missingRegistrationId);
-      idempotencyKey = `storefront-enrollment:${data.requestId}`;
-    } else if (data.operation === "login") {
-      if (
-        typeof data.email !== "string" ||
-        typeof data.password !== "string" ||
-        data.password.length > 128
-      )
-        throw new RequestError(400, t.server.account.missingCredentials);
-      path = "/sign-in/email";
-      body = {
-        email: data.email.trim().toLowerCase(),
-        password: data.password,
-        rememberMe: data.rememberMe === true,
-      };
-    } else if (data.operation === "resend-verification") {
-      if (
-        Object.keys(data).some((key) => key !== "operation" && key !== "email") ||
-        typeof data.email !== "string" ||
-        data.email.trim().length > 320 ||
-        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(data.email.trim())
-      )
-        throw new RequestError(400, t.server.account.invalidEmail);
-      path = "/send-verification-email";
-      body = { email: data.email.trim().toLowerCase() };
-    } else if (data.operation === "logout") {
-      path = "/sign-out";
-      body = {};
-    } else throw new RequestError(400, t.server.request.unknown);
+    }
+    const { body, idempotencyKey, path } = accountWrite(data, t);
     const response = await portalRequest(
       path,
       origin,
-      data.operation === "resend-verification" ? null : request.headers.get("cookie"),
+      data.operation === resendVerification ? null : request.headers.get("cookie"),
       body,
       idempotencyKey,
       { operation: lifetime, responseHeaders },
     );
-    const result = (await response.json()) as { code?: string; outcome?: string };
-    if (!response.ok)
-      return Response.json(
-        {
-          message: accountMessage(t, response.status, result.code),
-          ...(data.operation === "login" && result.code === "verification_required"
-            ? { code: "verification_required" as const }
-            : {}),
-        } satisfies AccountSubmissionResponse,
-        {
-          status: response.status,
-          headers: responseHeaders,
-        },
-      );
-    if (data.operation === "resend-verification") {
-      if (result.outcome !== "EMAIL_VERIFICATION_STARTED")
-        throw new Error("Verification resend was not acknowledged");
-      return Response.json({ outcome: "EMAIL_VERIFICATION_STARTED" }, { headers: responseHeaders });
+    const result = Result.getOrThrow(decodeReply(await response.json()));
+    const refusal = submissionRefusal(data, result, response, t, responseHeaders);
+    if (refusal !== null) {
+      return refusal;
     }
-    // Never return provider subjects, session references or credentials to browser JavaScript.
-    if (data.operation === "login" && result.outcome !== "SESSION_CREATED")
-      return Response.json(
-        { message: t.server.account.twoFactorRequired },
-        { status: 403, headers: responseHeaders },
-      );
-    if (
-      data.operation === "register" &&
-      result.outcome !== "CREATED" &&
-      result.outcome !== "EXISTING"
-    )
-      throw new Error("Enrollment start was not acknowledged");
-    if (data.operation === "login" || data.operation === "register")
+    if (data.operation === "login" || data.operation === "register") {
       appendPortalCookies(responseHeaders, response.headers.getSetCookie());
+    }
     // The person is signed in already: a failed wake is logged, and /dokonceni-registrace (where
     // sign-in lands) resumes the registration again.
-    if (data.operation === "login")
+    if (data.operation === "login") {
       await wakeVerifiedEnrollment(origin, response.headers.getSetCookie(), {
         operation: lifetime,
         responseHeaders,
-      }).catch((error: unknown) => {
+      }).catch((error) => {
         lifetime.check();
-        console.error(`[ontos] verified enrollment wake after sign-in failed: ${String(error)}`);
+        storefrontRuntime.runSync(
+          Console.error("[ontos] verified enrollment wake after sign-in failed", error),
+        );
       });
+    }
     return Response.json(
       {
         // The remaining governed owner transitions continue durably; this is not customer completion.
@@ -317,4 +369,4 @@ export async function POST(request: Request) {
   } finally {
     lifetime.dispose();
   }
-}
+};

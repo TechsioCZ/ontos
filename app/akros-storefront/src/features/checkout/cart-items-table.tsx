@@ -1,7 +1,8 @@
 "use client";
 
 import StoreLink from "@/components/store-link";
-import { type CSSProperties, useId, useState } from "react";
+import { useId, useState } from "react";
+import type { CSSProperties } from "react";
 import { ActionIcon } from "@techsio/ui-kit/atoms/action-icon";
 import { Link } from "@techsio/ui-kit/atoms/link";
 import { NumericInput } from "@techsio/ui-kit/atoms/numeric-input";
@@ -9,74 +10,80 @@ import { StatusText } from "@techsio/ui-kit/atoms/status-text";
 import { Table } from "@techsio/ui-kit/organisms/table";
 import { useCart } from "@/features/cart/cart-provider";
 import {
-  type CartLine,
   getLineTotal,
   getMaximumOrderQuantity,
   normalizeOrderQuantity,
 } from "@/features/cart/cart-state";
+import type { CartLine } from "@/features/cart/cart-state";
 import { formatCheckoutPrice } from "./checkout-format";
 import { formatCartProductName } from "./cart-product-name";
-import { useCartQuote, type CartQuoteState } from "@/ontos/cart-revalidation";
+import { useCartQuote } from "@/ontos/cart-revalidation";
+import type { CartQuoteState } from "@/ontos/cart-revalidation";
 import { useDictionary, useMoney } from "@/ontos/market-context";
 import type { Dictionary } from "@/i18n";
 import { stockStatusLabel } from "@/lib/product-stock";
 
-type QuoteLineIssueBelowPackage = {
-  stockOnHand: number;
+interface QuoteLineIssueBelowPackage {
   firstOrderableQuantity: number;
+  stockOnHand: number;
   unit: string;
-};
+}
 
 /** A blocked line in the shop's stock words where the issue is a stock state, else the issue's own short name. */
 const blockedLabel = (
   cs: Dictionary,
-  { code, belowPackage }: { code: string; belowPackage?: QuoteLineIssueBelowPackage },
-) =>
-  code === "AVAILABILITY_UNKNOWN"
-    ? stockStatusLabel(cs, "unknown")
-    : code === "OUT_OF_STOCK"
-      ? belowPackage === undefined
-        ? stockStatusLabel(cs, "out-of-stock")
-        : stockStatusLabel(cs, "below-package", belowPackage, belowPackage.unit)
-      : code in cs.cart.issue
-        ? cs.cart.issue[code as keyof Dictionary["cart"]["issue"]]
-        : cs.cart.lineState.blocked;
+  { belowPackage, code }: { belowPackage?: QuoteLineIssueBelowPackage; code: string },
+) => {
+  if (code === "AVAILABILITY_UNKNOWN") {
+    return stockStatusLabel(cs, "unknown");
+  }
+  if (code === "OUT_OF_STOCK") {
+    return belowPackage === undefined
+      ? stockStatusLabel(cs, "out-of-stock")
+      : stockStatusLabel(cs, "below-package", belowPackage, belowPackage.unit);
+  }
+  return (
+    Object.entries(cs.cart.issue).find(([issueCode]) => issueCode === code)?.[1] ??
+    cs.cart.lineState.blocked
+  );
+};
 
-function LineAvailability({ line, quote }: { line: CartLine; quote: CartQuoteState | null }) {
+const quantityCharacterFormat = new Intl.NumberFormat("cs-CZ", { maximumFractionDigits: 6 });
+
+const LineAvailability = ({ line, quote }: { line: CartLine; quote: CartQuoteState | null }) => {
   const cs = useDictionary();
   const base =
     "text-(length:--sf-cart-secondary-size) font-(weight:--sf-cart-primary-weight) uppercase";
-  if (!quote?.enabled)
+  if (quote?.enabled !== true) {
     return (
       <span className={`${base} text-(--color-fg-status-success)`}>
         {stockStatusLabel(cs, "in-stock")}
       </span>
     );
-  if (quote.status !== "ready")
+  }
+  if (quote.status !== "ready") {
     return (
       <span className={`${base} text-(--color-fg-secondary)`} data-sf-line-state="unverified">
         {quote.status === "error" ? cs.cart.lineState.unchecked : cs.cart.lineState.checking}
       </span>
     );
+  }
   const [issue] = quote.lineIssues(line.productId, line.variantId);
-  if (issue)
+  if (issue !== undefined) {
     return (
-      <span
-        className={`${base} text-(--color-danger)`}
-        data-sf-line-state="blocked"
-        title={issue.message}
-      >
+      <span className={`${base} text-(--color-danger)`} data-sf-line-state="blocked">
         {blockedLabel(cs, issue)}
       </span>
     );
+  }
   return (
     <span className={`${base} text-(--color-fg-status-success)`} data-sf-line-state="verified">
       {stockStatusLabel(cs, "in-stock")}
     </span>
   );
-}
+};
 
-function CartQuantity({ line }: { line: CartLine }) {
+const CartQuantity = ({ line }: { line: CartLine }) => {
   const cs = useDictionary();
   const { locale } = useMoney();
   const id = useId();
@@ -85,134 +92,126 @@ function CartQuantity({ line }: { line: CartLine }) {
   const [adjustedQuantity, setAdjustedQuantity] = useState<number | null>(null);
   const maximum = getMaximumOrderQuantity(line);
   const step = line.quantityStep ?? line.minimumQuantity;
-  const formatQuantity = new Intl.NumberFormat(locale, { maximumFractionDigits: 6 });
+  const formatQuantity = (quantity: number) =>
+    quantity.toLocaleString(locale, { maximumFractionDigits: 6 });
   const atLimit = maximum > 0 && Math.max(line.quantity, draftQuantity ?? 0) >= maximum;
   const commit = (quantity: number) =>
     dispatch({
-      type: "set-quantity",
       productId: line.productId,
-      variantId: line.variantId,
       quantity,
+      type: "set-quantity",
+      variantId: line.variantId,
     });
+  const commitDraft = () => {
+    if (draftQuantity !== null && Number.isFinite(draftQuantity) && draftQuantity > 0) {
+      const rounded = Math.ceil(draftQuantity / step - 0.000001) * step;
+      const quantity = normalizeOrderQuantity(line, rounded);
+      commit(quantity);
+      if (quantity !== draftQuantity) {
+        setAdjustedQuantity(quantity);
+      }
+    }
+    setDraftQuantity(null);
+  };
+  let quantityCopy = line.unit;
+  if (adjustedQuantity !== null) {
+    quantityCopy = cs.cart.quantityAdjusted(formatQuantity(adjustedQuantity), line.unit);
+  } else if (step !== 1) {
+    quantityCopy = cs.cart.quantityStep(formatQuantity(step), line.unit);
+  }
+  const quantityStyle: CSSProperties & { "--sf-cart-quantity-characters": number } = {
+    "--sf-cart-quantity-characters": Math.max(
+      2,
+      quantityCharacterFormat.format(
+        draftQuantity === null || Number.isNaN(draftQuantity) ? line.quantity : draftQuantity,
+      ).length,
+    ),
+  };
   return (
     <div data-sf-cart-line-quantity>
       <NumericInput
+        allowMouseWheel={false}
+        formatOptions={{ maximumFractionDigits: 6 }}
         id={id}
         locale="cs-CZ"
-        formatOptions={{ maximumFractionDigits: 6 }}
-        min={line.minimumQuantity}
         max={maximum}
-        step={step}
-        value={draftQuantity ?? line.quantity}
-        size="sm"
-        allowMouseWheel={false}
+        min={line.minimumQuantity}
+        onBlur={commitDraft}
         onChange={(quantity) => {
           // An emptied field reports NaN. Keep it as the draft, so the field stays empty while the shopper retypes;
           // blur then restores the cart quantity.
           setDraftQuantity(quantity);
           setAdjustedQuantity(null);
-          if (!Number.isFinite(quantity)) return;
+          if (!Number.isFinite(quantity)) {
+            return;
+          }
           // Preserve unfinished typing (e.g. "2" on the way to "20" with a minimum of 10).
-          if (quantity > 0 && normalizeOrderQuantity(line, quantity) === quantity) commit(quantity);
-        }}
-        onBlur={() => {
-          if (draftQuantity !== null && Number.isFinite(draftQuantity) && draftQuantity > 0) {
-            const rounded = Math.ceil(draftQuantity / step - 0.000001) * step;
-            const quantity = normalizeOrderQuantity(line, rounded);
+          if (quantity > 0 && normalizeOrderQuantity(line, quantity) === quantity) {
             commit(quantity);
-            if (quantity !== draftQuantity) setAdjustedQuantity(quantity);
           }
-          setDraftQuantity(null);
         }}
+        size="sm"
+        step={step}
+        value={draftQuantity ?? line.quantity}
       >
-        <NumericInput.Control
-          data-sf-cart-quantity
-          style={
-            {
-              "--sf-cart-quantity-characters": Math.max(
-                2,
-                new Intl.NumberFormat("cs-CZ", { maximumFractionDigits: 6 }).format(
-                  draftQuantity === null || Number.isNaN(draftQuantity)
-                    ? line.quantity
-                    : draftQuantity,
-                ).length,
-              ),
-            } as CSSProperties
-          }
-        >
+        <NumericInput.Control data-sf-cart-quantity style={quantityStyle}>
           <NumericInput.DecrementTrigger
             aria-label={cs.cart.decrementQuantityOf(line.variantLabel ?? line.name)}
             icon="token-icon-minus"
           />
           <NumericInput.Input
-            aria-label={cs.cart.quantityOf(line.variantLabel ?? line.name)}
             aria-describedby={`${id}-quantity-details`}
+            aria-label={cs.cart.quantityOf(line.variantLabel ?? line.name)}
             onKeyDown={(event) => {
               if (event.key === "Enter") {
                 event.preventDefault();
-                event.currentTarget.blur();
+                commitDraft();
               }
             }}
           />
           <NumericInput.IncrementTrigger
             aria-label={cs.cart.incrementQuantityOf(line.variantLabel ?? line.name)}
-            title={
-              atLimit
-                ? cs.cart.quantityStockLimit(formatQuantity.format(maximum), line.unit)
-                : undefined
-            }
             icon="token-icon-plus"
+            title={
+              atLimit ? cs.cart.quantityStockLimit(formatQuantity(maximum), line.unit) : undefined
+            }
           />
         </NumericInput.Control>
       </NumericInput>
-      <StatusText id={`${id}-quantity-details`} size="sm" data-sf-cart-quantity-details>
+      <StatusText data-sf-cart-quantity-details id={`${id}-quantity-details`} size="sm">
         <span data-sf-cart-quantity-copy>
-          <span>
-            {adjustedQuantity !== null
-              ? cs.cart.quantityAdjusted(formatQuantity.format(adjustedQuantity), line.unit)
-              : step !== 1
-                ? cs.cart.quantityStep(formatQuantity.format(step), line.unit)
-                : line.unit}
-          </span>
+          <span>{quantityCopy}</span>
           {atLimit && (
             <span className="sr-only">
-              {cs.cart.quantityStockLimit(formatQuantity.format(maximum), line.unit)}
+              {cs.cart.quantityStockLimit(formatQuantity(maximum), line.unit)}
             </span>
           )}
         </span>
       </StatusText>
     </div>
   );
-}
+};
 
-export function CartItemsTable({ showHeader = false }: { showHeader?: boolean }) {
+export const CartItemsTable = ({ showHeader = false }: { showHeader?: boolean }) => {
   const cs = useDictionary();
   const money = useMoney();
   const { cart, dispatch } = useCart();
   const quote = useCartQuote();
 
+  const tableStyle: CSSProperties & { "--sf-cart-max-quantity-characters": number } = {
+    "--sf-cart-max-quantity-characters": Math.max(
+      2,
+      ...cart.lines.map((line) => quantityCharacterFormat.format(line.quantity).length),
+    ),
+  };
+
   return (
-    <div
-      data-sf-cart-items
-      style={
-        {
-          "--sf-cart-max-quantity-characters": Math.max(
-            2,
-            ...cart.lines.map(
-              (line) =>
-                new Intl.NumberFormat("cs-CZ", { maximumFractionDigits: 6 }).format(line.quantity)
-                  .length,
-            ),
-          ),
-        } as CSSProperties
-      }
-      className="@container/sf-cart min-w-0 font-medium"
-    >
+    <div className="@container/sf-cart min-w-0 font-medium" data-sf-cart-items style={tableStyle}>
       <Table
-        aria-label={cs.cart.itemsLabel}
-        size="sm"
         appearance="line"
+        aria-label={cs.cart.itemsLabel}
         className="table-auto @max-sf-cart-wide/sf-cart:block @max-sf-cart-wide/sf-cart:[&_thead]:sr-only @max-sf-cart-wide/sf-cart:[&_tbody]:grid @max-sf-cart-wide/sf-cart:[&_td]:block @max-sf-cart-wide/sf-cart:[&_td]:w-auto! @max-sf-cart-wide/sf-cart:[&_td]:min-w-0 @max-sf-cart-wide/sf-cart:[&_td]:p-0! @max-sf-cart-wide/sf-cart:[&_td:first-child]:col-span-2 @max-sf-cart-wide/sf-cart:[&_td:last-child]:justify-self-end @max-sf-cart-narrow/sf-cart:[&_td:nth-child(2)]:col-span-2 @max-sf-cart-narrow/sf-cart:[&_td:nth-child(3)]:col-span-2 @max-sf-cart-narrow/sf-cart:[&_td:nth-child(3)]:justify-self-start"
+        size="sm"
       >
         <Table.Header
           className={`${showHeader ? "" : "sr-only "}[&_th]:text-(length:--sf-cart-secondary-size)`}
@@ -223,22 +222,22 @@ export function CartItemsTable({ showHeader = false }: { showHeader?: boolean })
               {cs.cart.availability}
             </Table.ColumnHeader>
             <Table.ColumnHeader
-              scope="col"
               align="center"
+              scope="col"
               style={{ width: "var(--sf-cart-quantity-width)" }}
             >
               {cs.cart.quantity}
             </Table.ColumnHeader>
             <Table.ColumnHeader
-              scope="col"
               align="end"
+              scope="col"
               style={{ width: "var(--sf-cart-price-width)" }}
             >
               {cs.cart.price}
             </Table.ColumnHeader>
             <Table.ColumnHeader
-              scope="col"
               align="end"
+              scope="col"
               style={{ width: "var(--sf-cart-remove-width)" }}
             >
               <span className="sr-only">{cs.cart.remove}</span>
@@ -248,21 +247,21 @@ export function CartItemsTable({ showHeader = false }: { showHeader?: boolean })
         <Table.Body>
           {cart.lines.map((line) => (
             <Table.Row
-              key={`${line.productId}:${line.variantId ?? "base"}`}
               className="@max-sf-cart-wide/sf-cart:grid @max-sf-cart-wide/sf-cart:grid-cols-[minmax(0,1fr)_auto] @max-sf-cart-wide/sf-cart:items-center @max-sf-cart-wide/sf-cart:gap-(--sf-cart-row-gap) @max-sf-cart-wide/sf-cart:py-(--dimension-16)"
+              key={`${line.productId}:${line.variantId ?? "base"}`}
             >
               <Table.Cell>
                 <div className="sf-cart-row-content">
                   <div className="flex min-w-0 flex-wrap items-baseline gap-x-(--sf-cart-detail-gap) gap-y-1 whitespace-normal">
                     <Link
                       as={StoreLink}
+                      className="min-w-0 wrap-anywhere text-inherit no-underline"
                       href={`/produkt/${line.slug}`}
                       size="current"
-                      className="min-w-0 wrap-anywhere text-inherit no-underline"
                     >
                       {formatCartProductName(line.name)}
                     </Link>
-                    {line.variantLabel && (
+                    {line.variantLabel !== undefined && line.variantLabel !== "" && (
                       <span className="wrap-anywhere text-(length:--sf-cart-secondary-size) text-(--color-fg-secondary)">
                         {line.variantLabel}
                       </span>
@@ -280,8 +279,8 @@ export function CartItemsTable({ showHeader = false }: { showHeader?: boolean })
                     {quote?.status === "ready" &&
                       quote.lineIssues(line.productId, line.variantId).map((issue) => (
                         <span
-                          key={issue.message}
                           className="basis-full wrap-anywhere text-(length:--sf-cart-secondary-size) text-(--color-danger)"
+                          key={issue.message}
                         >
                           {issue.message}
                         </span>
@@ -309,14 +308,14 @@ export function CartItemsTable({ showHeader = false }: { showHeader?: boolean })
                   <ActionIcon
                     aria-label={cs.cart.removeItem(line.name)}
                     icon="token-icon-sf-checkout-remove"
-                    size="md"
                     onClick={() =>
                       dispatch({
-                        type: "remove",
                         productId: line.productId,
+                        type: "remove",
                         variantId: line.variantId,
                       })
                     }
+                    size="md"
                   />
                 </div>
               </Table.Cell>
@@ -326,4 +325,4 @@ export function CartItemsTable({ showHeader = false }: { showHeader?: boolean })
       </Table>
     </div>
   );
-}
+};

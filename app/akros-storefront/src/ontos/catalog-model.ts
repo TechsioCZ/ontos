@@ -17,41 +17,71 @@ const byPositionAndName = (left: CatalogCategory, right: CatalogCategory) =>
 interface CategoryIndex {
   byId: Map<string, CatalogCategory>;
   bySlug: Map<string, CatalogCategory>;
-  /** Every category by position, then Czech name. */
-  sorted: CatalogCategory[];
   /** Each parent's children (`null`: the roots), in the same order. */
   children: Map<string | null, CatalogCategory[]>;
+  /** Every category by position, then Czech name. */
+  sorted: CatalogCategory[];
 }
 // The navigation tree is one array shared by every visit while it is cached (catalog-server.ts): validate, index and
 // sort it once per array instead of on every catalogue model of every render.
 const categoryIndexes = new WeakMap<readonly CatalogCategory[], CategoryIndex>();
 const indexCategories = (categories: readonly CatalogCategory[]): CategoryIndex => {
   const held = categoryIndexes.get(categories);
-  if (held !== undefined) return held;
+  if (held !== undefined) {
+    return held;
+  }
   assertCategoryForest(categories, "projection");
-  const sorted = [...categories].sort(byPositionAndName);
+  const sorted = categories.toSorted(byPositionAndName);
   const children = new Map<string | null, CatalogCategory[]>();
   for (const category of sorted) {
     const siblings = children.get(category.parentId);
-    if (siblings === undefined) children.set(category.parentId, [category]);
-    else siblings.push(category);
+    if (siblings === undefined) {
+      children.set(category.parentId, [category]);
+    } else {
+      siblings.push(category);
+    }
   }
   const index: CategoryIndex = {
     byId: new Map(categories.map((category) => [category.id, category] as const)),
     bySlug: new Map(categories.map((category) => [category.slug, category] as const)),
-    sorted,
     children,
+    sorted,
   };
   categoryIndexes.set(categories, index);
   return index;
 };
 
-export function createCatalog(catalogData: CatalogData, categoryData: CategoryData) {
+// Listing cards carry no variant records: a group's stock comes from the owner's variant summary.
+const summarizeProductStock = (product: CatalogProduct): CatalogProductSummary["stock"] => {
+  const { belowPackage, variantSummary } = product;
+  const status = getProductStockStatus(product);
+  if (variantSummary.count !== 0 && variantSummary.units.length !== 1) {
+    return { kind: "variants", status };
+  }
+
+  const stock: Extract<CatalogProductSummary["stock"], { kind: "quantity" }> = {
+    kind: "quantity",
+    minimumQuantity: product.minimumQuantity,
+    status,
+    stockCount: product.stockCount,
+    unit: variantSummary.count === 0 ? product.unit : variantSummary.units[0],
+  };
+  if (variantSummary.count === 0) {
+    stock.quantityStep = product.quantityStep;
+    stock.packageQuantity = product.packageQuantity;
+  }
+  if (belowPackage !== undefined) {
+    stock.belowPackage = belowPackage;
+  }
+  return stock;
+};
+
+export const createCatalog = (catalogData: CatalogData, categoryData: CategoryData) => {
   const {
     byId: categoriesById,
     bySlug: categoriesBySlug,
-    sorted: sortedCategories,
     children: childCategories,
+    sorted: sortedCategories,
   } = indexCategories(categoryData.categories);
   const productsById = new Map(
     catalogData.products.map((product) => [product.id, product] as const),
@@ -60,99 +90,11 @@ export function createCatalog(catalogData: CatalogData, categoryData: CategoryDa
     catalogData.products.map((product) => [product.slug, product] as const),
   );
 
-  // Listing cards carry no variant records: a group's stock comes from the owner's variant summary.
-  const summarizeProductStock = (product: CatalogProduct): CatalogProductSummary["stock"] => {
-    const { belowPackage, variantSummary } = product;
-    const status = getProductStockStatus(product);
-    if (variantSummary.count === 0) {
-      return {
-        kind: "quantity",
-        minimumQuantity: product.minimumQuantity,
-        quantityStep: product.quantityStep,
-        packageQuantity: product.packageQuantity,
-        status,
-        stockCount: product.stockCount,
-        ...(belowPackage ? { belowPackage } : {}),
-        unit: product.unit,
-      };
-    }
-
-    if (variantSummary.units.length !== 1) return { kind: "variants", status };
-
-    return {
-      kind: "quantity",
-      minimumQuantity: product.minimumQuantity,
-      status,
-      stockCount: product.stockCount,
-      ...(belowPackage ? { belowPackage } : {}),
-      unit: variantSummary.units[0],
-    };
-  };
-
-  const toProductSummary = (product: CatalogProduct): CatalogProductSummary => ({
-    id: product.id,
-    slug: product.slug,
-    categoryId: product.categoryId,
-    name: product.name,
-    sku: product.sku,
-    description: product.description,
-    priceMinor: product.priceMinor,
-    priceExcludingVatMinor: product.detail.priceTiers.find(
-      (tier) => tier.priceMinor === product.priceMinor,
-    )?.priceExcludingVatMinor,
-    originalPriceMinor: product.originalPriceMinor,
-    ...(product.customerPrice ? { customerPrice: product.customerPrice } : {}),
-    currency: product.currency,
-    imageSrc: product.imageSrc,
-    imageAlt: product.imageAlt,
-    featuredPosition: product.featuredPosition,
-    isAction: product.isAction,
-    isRecommended: product.isRecommended,
-    isSale: product.isSale,
-    isNew: product.isNew,
-    ...(product.availabilityUnknown ? { availabilityUnknown: true } : {}),
-    ...(product.priceUnavailableReason
-      ? { priceUnavailableReason: product.priceUnavailableReason }
-      : {}),
-    hasVariants: product.variantSummary.count > 0,
-    // Only a group of several variants has no single price; one variant is a concrete item.
-    priceIsFrom: product.variantSummary.count > 1,
-    stock: summarizeProductStock(product),
-  });
-
   const getCategories = (): CatalogCategory[] => [...sortedCategories];
 
   const getChildCategories = (parentId: string): CatalogCategory[] => [
     ...(childCategories.get(parentId) ?? []),
   ];
-
-  const getSidebarCategories = (activeSlug?: string): CatalogCategory[] => {
-    const categories: CatalogCategory[] = [];
-    const includedIds = new Set<string>();
-    const appendCategory = (category: CatalogCategory | undefined) => {
-      if (!category || includedIds.has(category.id)) return;
-      includedIds.add(category.id);
-      categories.push(category);
-    };
-
-    for (const root of childCategories.get(null) ?? []) {
-      appendCategory(root);
-      for (const child of childCategories.get(root.id) ?? []) appendCategory(child);
-    }
-
-    const activeCategory = activeSlug ? getCategoryBySlug(activeSlug) : undefined;
-    if (activeCategory) {
-      const activeTrail = getCategoryTrail(activeCategory);
-      if (activeTrail[0] && includedIds.has(activeTrail[0].id)) {
-        for (const category of activeTrail.slice(1)) {
-          appendCategory(category);
-          for (const child of childCategories.get(category.id) ?? []) appendCategory(child);
-        }
-      }
-    }
-
-    return categories;
-  };
 
   const getCategoryBySlug = (slug: string): CatalogCategory | undefined =>
     categoriesBySlug.get(slug);
@@ -161,19 +103,59 @@ export function createCatalog(catalogData: CatalogData, categoryData: CategoryDa
 
   const getCategoryTrail = (category: CatalogCategory): CatalogCategory[] => {
     const trail: CatalogCategory[] = [category];
-    let parentId = category.parentId;
+    let { parentId } = category;
 
-    while (parentId) {
+    while (parentId !== null && parentId !== "") {
       const parent = categoriesById.get(parentId);
-      if (!parent) break;
+      if (!parent) {
+        break;
+      }
       trail.unshift(parent);
-      parentId = parent.parentId;
+      ({ parentId } = parent);
     }
 
     return trail;
   };
 
+  const getSidebarCategories = (activeSlug?: string): CatalogCategory[] => {
+    const categories: CatalogCategory[] = [];
+    const includedIds = new Set<string>();
+    const appendCategory = (category: CatalogCategory | undefined) => {
+      if (!category || includedIds.has(category.id)) {
+        return;
+      }
+      includedIds.add(category.id);
+      categories.push(category);
+    };
+
+    for (const root of childCategories.get(null) ?? []) {
+      appendCategory(root);
+      for (const child of childCategories.get(root.id) ?? []) {
+        appendCategory(child);
+      }
+    }
+
+    const activeCategory =
+      activeSlug !== undefined && activeSlug !== "" ? getCategoryBySlug(activeSlug) : undefined;
+    if (activeCategory !== undefined) {
+      const activeTrail = getCategoryTrail(activeCategory);
+      if (includedIds.has(activeTrail[0].id)) {
+        for (const category of activeTrail.slice(1)) {
+          appendCategory(category);
+          for (const child of childCategories.get(category.id) ?? []) {
+            appendCategory(child);
+          }
+        }
+      }
+    }
+
+    return categories;
+  };
+
   const getProducts = (): CatalogProduct[] => [...catalogData.products];
+
+  const getRecommendedProducts = (): CatalogProduct[] =>
+    getProducts().filter((product) => product.isRecommended);
 
   const getHomepageFeaturedProducts = (): CatalogProduct[] => {
     const configuredProducts = catalogData.homepageFeaturedProductIds.flatMap((productId) => {
@@ -183,23 +165,23 @@ export function createCatalog(catalogData: CatalogData, categoryData: CategoryDa
     const selectedProducts = new Map<string, CatalogProduct>();
 
     for (const product of [...configuredProducts, ...getRecommendedProducts()]) {
-      if (product.priceMinor <= 0 || product.name.trim().toLocaleUpperCase("cs-CZ") === "AKCE") {
-        continue;
+      const excluded =
+        product.priceMinor <= 0 || product.name.trim().toLocaleUpperCase("cs-CZ") === "AKCE";
+      if (!excluded) {
+        selectedProducts.set(product.id, product);
+        if (selectedProducts.size === 16) {
+          break;
+        }
       }
-      selectedProducts.set(product.id, product);
-      if (selectedProducts.size === 16) break;
     }
 
     return [...selectedProducts.values()];
   };
 
-  const getRecommendedProducts = (): CatalogProduct[] =>
-    getProducts().filter((product) => product.isRecommended);
-
   const getNewProducts = (): CatalogProduct[] =>
     getProducts()
       .filter((product) => product.isNew)
-      .sort(
+      .toSorted(
         (left, right) =>
           (left.featuredPosition ?? Number.MAX_SAFE_INTEGER) -
             (right.featuredPosition ?? Number.MAX_SAFE_INTEGER) ||
@@ -210,7 +192,7 @@ export function createCatalog(catalogData: CatalogData, categoryData: CategoryDa
   const getPromotionItems = (): CatalogPromotionItem[] =>
     getProducts().flatMap((product) =>
       product.isSale || product.isAction
-        ? [{ product, kind: product.isSale ? ("sale" as const) : ("action" as const) }]
+        ? [{ kind: product.isSale ? ("sale" as const) : ("action" as const), product }]
         : [],
     );
 
@@ -219,18 +201,54 @@ export function createCatalog(catalogData: CatalogData, categoryData: CategoryDa
   const getProductBySlug = (slug: string): CatalogProduct | undefined => productsBySlug.get(slug);
 
   return {
-    toProductSummary,
     getCategories,
-    getChildCategories,
-    getSidebarCategories,
-    getCategoryBySlug,
     getCategoryById,
+    getCategoryBySlug,
     getCategoryTrail,
-    getProducts,
+    getChildCategories,
     getHomepageFeaturedProducts,
     getNewProducts,
-    getPromotionItems,
     getProductById,
     getProductBySlug,
+    getProducts,
+    getPromotionItems,
+    getSidebarCategories,
+    toProductSummary: (product: CatalogProduct): CatalogProductSummary => {
+      const summary: CatalogProductSummary = {
+        categoryId: product.categoryId,
+        currency: product.currency,
+        description: product.description,
+        featuredPosition: product.featuredPosition,
+        hasVariants: product.variantSummary.count > 0,
+        id: product.id,
+        imageAlt: product.imageAlt,
+        imageSrc: product.imageSrc,
+        isAction: product.isAction,
+        isNew: product.isNew,
+        isRecommended: product.isRecommended,
+        isSale: product.isSale,
+        name: product.name,
+        originalPriceMinor: product.originalPriceMinor,
+        priceExcludingVatMinor: product.detail.priceTiers.find(
+          (tier) => tier.priceMinor === product.priceMinor,
+        )?.priceExcludingVatMinor,
+        // Only a group of several variants has no single price; one variant is a concrete item.
+        priceIsFrom: product.variantSummary.count > 1,
+        priceMinor: product.priceMinor,
+        sku: product.sku,
+        slug: product.slug,
+        stock: summarizeProductStock(product),
+      };
+      if (product.customerPrice !== undefined) {
+        summary.customerPrice = product.customerPrice;
+      }
+      if (product.availabilityUnknown === true) {
+        summary.availabilityUnknown = true;
+      }
+      if (product.priceUnavailableReason !== undefined && product.priceUnavailableReason !== "") {
+        summary.priceUnavailableReason = product.priceUnavailableReason;
+      }
+      return summary;
+    },
   };
-}
+};

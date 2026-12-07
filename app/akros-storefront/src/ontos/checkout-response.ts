@@ -1,21 +1,19 @@
+import { Option, Schema } from "effect";
 import type { Dictionary } from "@/i18n";
 import { cs } from "@/i18n/cs";
+import { CheckoutPriceError } from "./checkout-price-error";
+import { CheckoutRejectionError } from "./checkout-rejection-error";
+import { CheckoutStockError } from "./checkout-stock-error";
+
+export { CheckoutPriceError } from "./checkout-price-error";
+export { CheckoutRejectionError } from "./checkout-rejection-error";
+export { CheckoutStockError } from "./checkout-stock-error";
 
 /** Checkout errors of the current market (`useDictionary().checkout.errors`); Czech by default. */
 type CheckoutErrors = Dictionary["checkout"]["errors"];
 
 /** The Czech wording of `errors.saveUnconfirmed`. */
 export const checkoutSaveError = cs.checkout.errors.saveUnconfirmed;
-
-const record = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-const minor = (value: unknown): value is number =>
-  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-
-/** A recognized owner rejection confirms that this attempt did not place an order. */
-export class CheckoutRejectionError extends Error {}
-export class CheckoutStockError extends CheckoutRejectionError {}
-export class CheckoutPriceError extends CheckoutRejectionError {}
 
 const rejectionCodes = new Set([
   "NOT_FOUND",
@@ -32,98 +30,134 @@ const rejectionCodes = new Set([
   "MARKET_UNAVAILABLE",
   "NOT_OFFERED_IN_MARKET",
 ]);
+const rejectionIssue = Schema.Struct({
+  code: Schema.optionalKey(Schema.Unknown),
+  message: Schema.optionalKey(Schema.Unknown),
+});
+const isRejectionIssue = Schema.is(rejectionIssue);
+const decodeRejection = Schema.decodeUnknownOption(
+  Schema.Struct({
+    issues: Schema.mutable(Schema.Array(Schema.Unknown)).check(Schema.isMinLength(1)),
+  }),
+);
+const decodeStockMessage = Schema.decodeUnknownOption(
+  Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300)),
+);
+const minor = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+// Read the envelope before validating fields so the outcome keeps its original refusal precedence.
+const orderEnvelope = Schema.Struct({
+  orderId: Schema.optionalKey(Schema.Unknown),
+  orderNumber: Schema.optionalKey(Schema.Unknown),
+  outcome: Schema.optionalKey(Schema.Unknown),
+  totalMinor: Schema.optionalKey(Schema.Unknown),
+  totalVatMinor: Schema.optionalKey(Schema.Unknown),
+});
+const orderResponse = Schema.Struct({
+  orderId: Schema.String.check(Schema.makeFilter((value) => value.trim().length > 0)),
+  orderNumber: Schema.String.check(Schema.makeFilter((value) => value.trim().length > 0)),
+  totalMinor: minor,
+  totalVatMinor: minor,
+}).check(Schema.makeFilter((value) => value.totalVatMinor <= value.totalMinor));
+const decodeOrderResponse = Schema.decodeUnknownOption(orderResponse);
+const checkoutQuote = Schema.Struct({
+  canCheckout: Schema.Boolean,
+  issues: Schema.mutable(Schema.Array(Schema.String)),
+  priceChanged: Schema.Boolean,
+}).check(
+  Schema.makeFilter(
+    (value) => !value.canCheckout || (!value.priceChanged && value.issues.length === 0),
+  ),
+);
+// Validation retains the original quote, including owner extras and optional properties.
+const checkoutQuoteResponse = Schema.declare(Schema.is(checkoutQuote));
 
 /** Only bounded owner-authored stock messages are shown; other upstream text stays hidden. */
-const stockMessage = (value: unknown, errors: CheckoutErrors): string | undefined => {
-  if (!record(value) || !Array.isArray(value.issues)) return undefined;
-  const messages = value.issues
-    .filter(
-      (issue): issue is { message: string } =>
-        record(issue) &&
-        ["OUT_OF_STOCK", "INSUFFICIENT_STOCK"].includes(String(issue.code)) &&
-        typeof issue.message === "string" &&
-        issue.message.length > 0 &&
-        issue.message.length <= 300,
-    )
-    .map((issue) => issue.message);
+const stockMessage = (
+  issues: readonly (typeof rejectionIssue.Type)[],
+  errors: CheckoutErrors,
+): string | undefined => {
+  const messages = issues.flatMap((issue) =>
+    ["OUT_OF_STOCK", "INSUFFICIENT_STOCK"].includes(String(issue.code))
+      ? Option.toArray(decodeStockMessage(issue.message))
+      : [],
+  );
   return messages.length > 0 ? errors.stockAdjust(messages.join(" ")) : undefined;
 };
 
-async function json(response: Response, errors: CheckoutErrors): Promise<unknown> {
+const json = async <A>(
+  response: Response,
+  errors: CheckoutErrors,
+  schema: Schema.Decoder<A>,
+): Promise<A> => {
   // Never display an arbitrary upstream body, JSON parser or browser/network exception.
   if (response.status === 409) {
-    const value = await response.json().catch(() => undefined);
+    const rejection = decodeRejection(await response.json().catch(() => null));
     if (
-      record(value) &&
-      Array.isArray(value.issues) &&
-      value.issues.length > 0 &&
-      value.issues.every((issue) => record(issue) && rejectionCodes.has(String(issue.code)))
+      Option.isSome(rejection) &&
+      rejection.value.issues.every(
+        (issue): issue is typeof rejectionIssue.Type =>
+          isRejectionIssue(issue) && rejectionCodes.has(String(issue.code)),
+      )
     ) {
+      const { issues } = rejection.value;
       if (
-        value.issues.some((issue) =>
+        issues.some((issue) =>
           ["PRICE_CHANGED", "SHIPPING_PRICE_CHANGED"].includes(String(issue.code)),
         )
-      )
+      ) {
         throw new CheckoutPriceError(errors.ownerPriceChanged);
-      if (value.issues.some((issue) => String(issue.code) === "MARKET_UNAVAILABLE"))
+      }
+      if (issues.some((issue) => String(issue.code) === "MARKET_UNAVAILABLE")) {
         throw new CheckoutRejectionError(errors.marketClosed);
-      if (value.issues.some((issue) => String(issue.code) === "NOT_OFFERED_IN_MARKET"))
+      }
+      if (issues.some((issue) => String(issue.code) === "NOT_OFFERED_IN_MARKET")) {
         throw new CheckoutRejectionError(errors.notOfferedInMarket);
+      }
       if (
-        value.issues.some((issue) =>
-          ["OUT_OF_STOCK", "INSUFFICIENT_STOCK"].includes(String(issue.code)),
-        )
-      )
-        throw new CheckoutStockError(stockMessage(value, errors) ?? errors.stockUnavailable);
+        issues.some((issue) => ["OUT_OF_STOCK", "INSUFFICIENT_STOCK"].includes(String(issue.code)))
+      ) {
+        throw new CheckoutStockError(stockMessage(issues, errors) ?? errors.stockUnavailable);
+      }
       throw new CheckoutRejectionError(errors.ownerRejected);
     }
   }
-  if (!response.ok) throw new Error(errors.saveUnconfirmed);
-  try {
-    return await response.json();
-  } catch {
+  if (!response.ok) {
     throw new Error(errors.saveUnconfirmed);
   }
-}
+  const decoded = Schema.decodeUnknownOption(schema)(
+    await response.json().catch(() => {
+      throw new Error(errors.saveUnconfirmed);
+    }),
+  );
+  if (Option.isNone(decoded)) {
+    throw new Error(errors.saveUnconfirmed);
+  }
+  return decoded.value;
+};
 
-export async function readOrderResponse(
+export const readOrderResponse = async (
   response: Response,
   errors: CheckoutErrors = cs.checkout.errors,
-) {
-  const value = await json(response, errors);
-  if (
-    !record(value) ||
-    !["PLACED", "REPLAYED"].includes(String(value.outcome)) ||
-    typeof value.orderId !== "string" ||
-    !value.orderId.trim() ||
-    typeof value.orderNumber !== "string" ||
-    !value.orderNumber.trim() ||
-    !minor(value.totalMinor) ||
-    !minor(value.totalVatMinor) ||
-    value.totalVatMinor > value.totalMinor
-  )
+) => {
+  const body = await json(response, errors, orderEnvelope);
+  // Keep the owner's String() comparison (including malformed-code failures) at this boundary.
+  if (!["PLACED", "REPLAYED"].includes(String(body.outcome))) {
     throw new Error(errors.saveUnconfirmed);
+  }
+  const decoded = decodeOrderResponse(body);
+  if (Option.isNone(decoded)) {
+    throw new Error(errors.saveUnconfirmed);
+  }
+  const { value } = decoded;
   return {
     orderId: value.orderId,
     orderNumber: value.orderNumber,
     totalMinor: value.totalMinor,
     totalVatMinor: value.totalVatMinor,
   };
-}
+};
 
-export async function readCheckoutQuote(
+export const readCheckoutQuote = async (
   response: Response,
   errors: CheckoutErrors = cs.checkout.errors,
-) {
-  const value = await json(response, errors);
-  if (
-    !record(value) ||
-    typeof value.canCheckout !== "boolean" ||
-    typeof value.priceChanged !== "boolean" ||
-    !Array.isArray(value.issues) ||
-    !value.issues.every((issue) => typeof issue === "string") ||
-    (value.canCheckout && (value.priceChanged || value.issues.length > 0))
-  )
-    throw new Error(errors.saveUnconfirmed);
-  return value as { canCheckout: boolean; priceChanged: boolean; issues: string[] };
-}
+) => await json(response, errors, checkoutQuoteResponse);

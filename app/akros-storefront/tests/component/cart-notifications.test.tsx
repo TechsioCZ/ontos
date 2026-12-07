@@ -11,38 +11,40 @@ import { CartItemsTable } from "@/features/checkout/cart-items-table";
 import { browserAt, serveHttp } from "../support/http";
 import type { CartItemSnapshot, CartState } from "@/features/cart/cart-state";
 
-const isHTMLElement = (value: unknown): value is HTMLElement =>
-  value !== null && value !== undefined && HTMLElement.prototype.isPrototypeOf(value);
+const isHTMLElement = (value: Element | null): value is HTMLElement =>
+  value !== null &&
+  value !== undefined &&
+  Object.prototype.isPrototypeOf.call(HTMLElement.prototype, value);
 
 const item: CartItemSnapshot = {
-  productId: "rod",
-  variantId: "rod-a2",
-  slug: "rod",
-  name: "Tyč",
-  sku: "ROD-A2",
-  imageSrc: "/rod.jpg",
   imageAlt: "Tyč",
-  unit: "m",
+  imageSrc: "/rod.jpg",
   minimumQuantity: 0.5,
-  stockCount: 3.5,
+  name: "Tyč",
   priceMinor: 1000,
+  productId: "rod",
+  sku: "ROD-A2",
+  slug: "rod",
+  stockCount: 3.5,
+  unit: "m",
+  variantId: "rod-a2",
   variantLabel: "Tyč 6 mm / A2",
 };
 
-function CartProbe() {
+const CartProbe = () => {
   const { cart, dispatch } = useCart();
   return (
     <>
       <output aria-label="Stav košíku">{JSON.stringify(cart.lines)}</output>
-      <button type="button" onClick={() => dispatch({ type: "clear" })}>
+      <button onClick={() => dispatch({ type: "clear" })} type="button">
         Vyprázdnit košík
       </button>
     </>
   );
-}
+};
 
-function renderCart(quantity = 0.5, product = item) {
-  return render(
+const renderCart = (quantity = 0.5, product = item) =>
+  render(
     <StrictMode>
       <CartProvider>
         <AddToCartButton item={product} quantity={quantity} />
@@ -52,25 +54,24 @@ function renderCart(quantity = 0.5, product = item) {
       </CartProvider>
     </StrictMode>,
   );
-}
 
-function lines(): CartState["lines"] {
-  return JSON.parse(screen.getByLabelText("Stav košíku").textContent ?? "[]");
-}
+const lines = (): CartState["lines"] =>
+  JSON.parse(screen.getByLabelText("Stav košíku").textContent ?? "[]");
 
 let network: Awaited<ReturnType<typeof serveHttp>>;
 
 beforeEach(async () => {
   network = await serveHttp(async (request) => {
-    if (new URL(request.url).pathname !== "/api/ontos/cart" || request.method !== "POST")
+    if (new URL(request.url).pathname !== "/api/ontos/cart" || request.method !== "POST") {
       return new Response("Unknown endpoint", { status: 404 });
+    }
     const { cart }: { cart: CartState } = await request.json();
     const blocked = cart.lines.some((line) => line.quantity > line.stockCount);
     return Response.json({
-      cart,
-      priceChanged: false,
-      issues: blocked ? ["OntOS: požadované množství není skladem."] : [],
       canCheckout: !blocked,
+      cart,
+      issues: blocked ? ["OntOS: požadované množství není skladem."] : [],
+      priceChanged: false,
     });
   });
   browserAt(network.origin);
@@ -100,9 +101,11 @@ describe("cart action notifications", () => {
     await settleBrowser();
     expect(await screen.findByText("Přidáno do košíku")).not.toBeNull();
     const notification = screen.getByText("Přidáno do košíku").closest('[role="status"]');
-    if (!isHTMLElement(notification)) throw new Error("Missing notification");
-    expect(within(notification).getByText(/0,5 m/)).not.toBeNull();
-    expect(within(notification).getByText(/Tyč 6 mm \/ A2/)).not.toBeNull();
+    if (!isHTMLElement(notification)) {
+      throw new Error("Missing notification");
+    }
+    expect(within(notification).getByText(/0,5 m/u)).not.toBeNull();
+    expect(within(notification).getByText(/Tyč 6 mm \/ A2/u)).not.toBeNull();
     expect(
       within(notification).getByRole("link", { name: "Zobrazit košík" }).getAttribute("href"),
     ).toBe("/kosik");
@@ -141,7 +144,7 @@ describe("cart action notifications", () => {
   it("rejects an owner stock refusal instead of silently reducing quantity or announcing success", async () => {
     window.localStorage.setItem(
       "akros-demo-cart-v3",
-      JSON.stringify({ version: 3, lines: [{ ...item, quantity: 3 }] }),
+      JSON.stringify({ lines: [{ ...item, quantity: 3 }], version: 3 }),
     );
     const user = userEvent.setup();
     renderCart(1);
@@ -166,7 +169,7 @@ describe("cart action notifications", () => {
   it("does not announce restored storage as a new addition", async () => {
     window.localStorage.setItem(
       "akros-demo-cart-v3",
-      JSON.stringify({ version: 3, lines: [{ ...item, quantity: 2 }] }),
+      JSON.stringify({ lines: [{ ...item, quantity: 2 }], version: 3 }),
     );
     renderCart();
     await screen.findByDisplayValue("2");
@@ -179,8 +182,8 @@ describe("cart action notifications", () => {
     window.localStorage.setItem(
       "akros-demo-cart-v3",
       JSON.stringify({
-        version: 3,
         lines: [{ ...fractional, quantity: 0.1 }],
+        version: 3,
       }),
     );
     const user = userEvent.setup();
@@ -196,20 +199,20 @@ describe("cart action notifications", () => {
     );
     await settleBrowser();
     expect(await screen.findByText("Přidáno 0,2 m.")).not.toBeNull();
-    expect(screen.queryByText(/část požadovaného množství/)).toBeNull();
+    expect(screen.queryByText(/část požadovaného množství/u)).toBeNull();
   });
 
   it("undoes removal with the original variant, quantity, and position without reverting other lines", async () => {
     const other = {
       ...item,
-      variantId: "rod-a4",
-      sku: "ROD-A4",
-      variantLabel: "Tyč 8 mm / A4",
       quantity: 1,
+      sku: "ROD-A4",
+      variantId: "rod-a4",
+      variantLabel: "Tyč 8 mm / A4",
     };
     window.localStorage.setItem(
       "akros-demo-cart-v3",
-      JSON.stringify({ version: 3, lines: [{ ...item, quantity: 2.5 }, other] }),
+      JSON.stringify({ lines: [{ ...item, quantity: 2.5 }, other], version: 3 }),
     );
     const user = userEvent.setup();
     renderCart();
@@ -305,12 +308,12 @@ describe("cart action notifications", () => {
   });
 
   it("restores only the most recently removed item", async () => {
-    const other = { ...item, variantId: "rod-a4", sku: "ROD-A4", quantity: 1 };
+    const other = { ...item, quantity: 1, sku: "ROD-A4", variantId: "rod-a4" };
     window.localStorage.setItem(
       "akros-demo-cart-v3",
       JSON.stringify({
-        version: 3,
         lines: [{ ...item, quantity: 2 }, other],
+        version: 3,
       }),
     );
     const user = userEvent.setup();
@@ -330,8 +333,8 @@ describe("cart action notifications", () => {
     window.localStorage.setItem(
       "akros-demo-cart-v3",
       JSON.stringify({
-        version: 3,
         lines: [{ ...item, quantity: 3 }],
+        version: 3,
       }),
     );
     const user = userEvent.setup();
@@ -350,6 +353,6 @@ describe("cart action notifications", () => {
     await user.click(screen.getByRole("button", { name: "Obnovit" }));
     await waitFor(() => expect(lines()[0].quantity).toBe(3.5));
     expect(await screen.findByText("Obnoveno 2,5 m.")).not.toBeNull();
-    expect(screen.getByText(/část požadovaného množství/)).not.toBeNull();
+    expect(screen.getByText(/část požadovaného množství/u)).not.toBeNull();
   });
 });

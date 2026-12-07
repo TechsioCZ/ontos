@@ -1,8 +1,17 @@
+/// <reference types="node" />
 import assert from "node:assert/strict";
 
-export async function checkVariantFilterRecovery(page, product) {
+/** @typedef {Readonly<{ detail: Readonly<{ variants: readonly Readonly<{ label: string }>[] }> }>} VariantFilterProduct */
+
+/**
+ * @param {import("playwright-core").Page} page The product page whose filters are exercised.
+ * @param {VariantFilterProduct} product The catalog fixture used to find an unavailable combination.
+ */
+export const checkVariantFilterRecovery = async (page, product) => {
   const dimensions = product.detail.variants.map((variant) => {
-    const match = variant.label.match(/(\d+(?:[.,]\d+)?)\s*[x×]\s*(\d+(?:[.,]\d+)?)/);
+    const match = /(?<diameter>\d+(?:[.,]\d+)?)\s*[x×]\s*(?<length>\d+(?:[.,]\d+)?)/u.exec(
+      variant.label,
+    );
     assert.ok(match);
     return [Number(match[1].replace(",", ".")), Number(match[2].replace(",", "."))];
   });
@@ -13,16 +22,13 @@ export async function checkVariantFilterRecovery(page, product) {
     .find(([diameter, length]) => !dimensions.some(([d, l]) => d === diameter && l === length));
   assert.ok(missing, "source fixture needs an unavailable dimension combination");
   const form = page.getByRole("form", { name: "Filtrování variant" });
-  for (const [label, value] of [
-    ["Průměr (mm)", missing[0]],
-    ["Délka (mm)", missing[1]],
-  ]) {
-    await form.getByRole("spinbutton", { name: `Minimum – ${label}` }).fill(String(value));
-    await form.getByRole("spinbutton", { name: `Maximum – ${label}` }).fill(String(value));
-  }
+  await form.getByRole("spinbutton", { name: "Minimum – Průměr (mm)" }).fill(String(missing[0]));
+  await form.getByRole("spinbutton", { name: "Maximum – Průměr (mm)" }).fill(String(missing[0]));
+  await form.getByRole("spinbutton", { name: "Minimum – Délka (mm)" }).fill(String(missing[1]));
+  await form.getByRole("spinbutton", { name: "Maximum – Délka (mm)" }).fill(String(missing[1]));
   await page.locator(".sf-variant-purchase__empty").waitFor();
   await form.getByRole("button", { name: "Obnovit filtry" }).click();
   const rows = page.locator(".sf-variant-data-table__table tbody tr");
   await rows.last().waitFor();
   assert.equal(await rows.count(), product.detail.variants.length);
-}
+};

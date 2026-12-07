@@ -1,31 +1,36 @@
-import { createServer, type IncomingMessage } from "node:http";
+import { NodeHttpServerRequest } from "@effect/platform-node";
+import { Effect, Layer, ManagedRuntime } from "effect";
+import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { describe, expect, it } from "vitest";
+import { loopbackHttpLayer } from "../support/loopback-http";
 import { browserAt, serveHttp } from "../support/http";
+import { settleBrowser } from "../support/browser";
 import {
   getSuggestedAddress,
   isSmartAddressCountry,
   parseAddressSuggestions,
   suggestAddresses,
 } from "@/lib/smart-address";
+
 const suggestion = {
-  id: "a",
-  displayLabel: "Václavské náměstí 1, Praha",
   address: {
-    street: "Václavské náměstí",
+    city: "Praha",
+    countryCode: "CZ",
     houseNumber: "846",
     orientationNumber: "1",
-    city: "Praha",
     postalCode: "110 00",
-    countryCode: "CZ",
+    street: "Václavské náměstí",
   },
+  displayLabel: "Václavské náměstí 1, Praha",
+  id: "a",
 };
 describe("Smart Suggest public v1 integration", () => {
   it("maps separated Czech house numbers and preserves absent fields", () => {
     expect(getSuggestedAddress(suggestion)).toEqual({
-      street: "Václavské náměstí 846/1",
       city: "Praha",
-      postalCode: "110 00",
       country: "CZ",
+      postalCode: "110 00",
+      street: "Václavské náměstí 846/1",
     });
     expect(getSuggestedAddress({ ...suggestion, address: { city: "Brno" } })).toEqual({
       city: "Brno",
@@ -42,8 +47,8 @@ describe("Smart Suggest public v1 integration", () => {
         suggestions: [
           suggestion,
           suggestion,
-          { ...suggestion, id: "de", address: { countryCode: "DE" } },
-          { ...suggestion, id: "bad", address: { city: {} } },
+          { ...suggestion, address: { countryCode: "DE" }, id: "de" },
+          { ...suggestion, address: { city: {} }, id: "bad" },
         ],
       }),
     ).toEqual([suggestion]);
@@ -55,49 +60,62 @@ describe("Smart Suggest public v1 integration", () => {
     expect(parseAddressSuggestions({ suggestions: [suggestion] }, "SK")).toEqual([]);
   });
   it("uses a relative endpoint with same-origin credentials for protected previews", async () => {
-    const received = Promise.withResolvers<IncomingMessage>();
+    const received =
+      Promise.withResolvers<ReturnType<typeof NodeHttpServerRequest.toIncomingMessage>>();
     const redirectedArrival = Promise.withResolvers<string | undefined>();
-    const abortArrival = Promise.withResolvers<void>();
-    const redirected = createServer((request, response) => {
-      redirectedArrival.resolve(request.headers.cookie);
-      response.writeHead(200, {
-        "Content-Type": "application/json",
-        "Access-Control-Allow-Origin": request.headers.origin ?? "",
-        "Access-Control-Allow-Credentials": "true",
-      });
-      response.end(JSON.stringify({ suggestions: [suggestion] }));
+    const abortArrival = Promise.withResolvers<null>();
+    const releaseAbort = Promise.withResolvers<null>();
+    const redirectedHandler = Effect.gen(function* redirectedRequest() {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const incoming = NodeHttpServerRequest.toIncomingMessage(request);
+      redirectedArrival.resolve(incoming.headers.cookie);
+      return HttpServerResponse.jsonUnsafe(
+        { suggestions: [suggestion] },
+        {
+          headers: {
+            "Access-Control-Allow-Credentials": "true",
+            "Access-Control-Allow-Origin": incoming.headers.origin ?? "",
+          },
+        },
+      );
     });
-    await new Promise<void>((resolve) => redirected.listen(0, "127.0.0.1", resolve));
-    const redirectedAddress = redirected.address();
-    if (!redirectedAddress || typeof redirectedAddress === "string")
-      throw new Error("Missing redirect HTTP address");
-    const redirectedOrigin = `http://127.0.0.1:${redirectedAddress.port}`;
-    const network = createServer((request, response) => {
-      const url = new URL(request.url ?? "", "http://localhost");
+    const redirected = ManagedRuntime.make(
+      Layer.provideMerge(HttpServer.serve(redirectedHandler), loopbackHttpLayer),
+    );
+    const redirectedOrigin = await redirected.runPromise(
+      HttpServer.addressFormattedWith(Effect.succeed),
+    );
+    const handler = Effect.gen(function* addressRequest() {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const incoming = NodeHttpServerRequest.toIncomingMessage(request);
+      const url = new URL(request.url, "http://localhost");
       if (url.pathname === "/session") {
-        response.setHeader(
-          "Set-Cookie",
-          `smart-address-preview=authorized; HttpOnly; Path=/api/address-suggestions${
-            request.method === "DELETE" ? "; Max-Age=0" : ""
-          }`,
-        );
-        response.end();
-      } else if (url.pathname !== "/api/address-suggestions") {
-        response.writeHead(404).end("Unknown endpoint");
-      } else if (url.searchParams.get("q") === "redirect") {
-        response.writeHead(302, { Location: `${redirectedOrigin}/api/address-suggestions` }).end();
-      } else if (url.searchParams.get("q") === "abort") {
-        abortArrival.resolve();
-      } else {
-        received.resolve(request);
-        response.writeHead(200, { "Content-Type": "application/json" });
-        response.end(JSON.stringify({ suggestions: [suggestion] }));
+        return HttpServerResponse.empty({
+          headers: {
+            "Set-Cookie": `smart-address-preview=authorized; HttpOnly; Path=/api/address-suggestions${
+              request.method === "DELETE" ? "; Max-Age=0" : ""
+            }`,
+          },
+        });
       }
+      if (url.pathname !== "/api/address-suggestions") {
+        return HttpServerResponse.text("Unknown endpoint", { status: 404 });
+      }
+      if (url.searchParams.get("q") === "redirect") {
+        return HttpServerResponse.redirect(`${redirectedOrigin}/api/address-suggestions`);
+      }
+      if (url.searchParams.get("q") === "abort") {
+        abortArrival.resolve(null);
+        yield* Effect.promise(() => releaseAbort.promise);
+        return HttpServerResponse.empty();
+      }
+      received.resolve(incoming);
+      return HttpServerResponse.jsonUnsafe({ suggestions: [suggestion] });
     });
-    await new Promise<void>((resolve) => network.listen(0, "127.0.0.1", resolve));
-    const address = network.address();
-    if (!address || typeof address === "string") throw new Error("Missing HTTP address");
-    const origin = `http://127.0.0.1:${address.port}`;
+    const network = ManagedRuntime.make(
+      Layer.provideMerge(HttpServer.serve(handler), loopbackHttpLayer),
+    );
+    const origin = await network.runPromise(HttpServer.addressFormattedWith(Effect.succeed));
     const previousUrl = window.location.href;
     browserAt(origin);
     try {
@@ -110,12 +128,12 @@ describe("Smart Suggest public v1 integration", () => {
       expect(request.headers.host).toBe(new URL(origin).host);
       expect(parsedUrl.pathname).toBe("/api/address-suggestions");
       expect(Object.fromEntries(parsedUrl.searchParams)).toEqual({
-        q: "Praha 1",
         countryCode: "CZ",
         countryCodes: "CZ",
         kind: "address",
         language: "cs",
         limit: "20",
+        q: "Praha 1",
       });
       expect(request.headers.cookie).toContain("smart-address-preview=authorized");
 
@@ -123,18 +141,14 @@ describe("Smart Suggest public v1 integration", () => {
       expect(await redirectedArrival.promise).toBeUndefined();
 
       const pending = suggestAddresses("abort", controller.signal);
-      const aborted = expect(pending).rejects.toMatchObject({ name: "AbortError" });
       await abortArrival.promise;
       controller.abort();
-      await aborted;
+      await expect(pending).rejects.toMatchObject({ name: "AbortError" });
     } finally {
       await fetch("/session", { method: "DELETE" });
-      network.closeAllConnections();
-      redirected.closeAllConnections();
-      await Promise.all([
-        new Promise<void>((resolve) => network.close(() => resolve())),
-        new Promise<void>((resolve) => redirected.close(() => resolve())),
-      ]);
+      releaseAbort.resolve(null);
+      await settleBrowser();
+      await Promise.all([network.dispose(), redirected.dispose()]);
       browserAt(previousUrl);
     }
   });
@@ -149,7 +163,7 @@ describe("Smart Suggest public v1 integration", () => {
     try {
       await expect(suggestAddresses("Praha", new AbortController().signal)).rejects.toThrow("503");
       await expect(suggestAddresses("Praha", new AbortController().signal)).rejects.toThrow(
-        /Unexpected/,
+        /Unexpected/u,
       );
       await network.idle();
       expect(network.requests).toHaveLength(2);

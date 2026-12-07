@@ -10,13 +10,13 @@ interface BreadcrumbItem {
   label: string;
 }
 
-export function StorefrontBreadcrumbs({
-  items,
+export const StorefrontBreadcrumbs = ({
   className,
+  items,
 }: {
-  items: BreadcrumbItem[];
   className?: string;
-}) {
+  items: BreadcrumbItem[];
+}) => {
   const { breadcrumbs } = useDictionary().header;
   return (
     <Breadcrumb aria-label={breadcrumbs} className={className} size="sm">
@@ -27,7 +27,7 @@ export function StorefrontBreadcrumbs({
           return (
             <Fragment key={`${item.href ?? "current"}-${item.label}`}>
               <Breadcrumb.Item>
-                {isCurrent || !item.href ? (
+                {isCurrent || item.href === undefined || item.href === "" ? (
                   <Breadcrumb.CurrentLink>{item.label}</Breadcrumb.CurrentLink>
                 ) : (
                   <Breadcrumb.Link as={StoreLink} href={item.href}>
@@ -42,4 +42,4 @@ export function StorefrontBreadcrumbs({
       </Breadcrumb.List>
     </Breadcrumb>
   );
-}
+};

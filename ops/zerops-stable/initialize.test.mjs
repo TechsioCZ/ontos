@@ -5,6 +5,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import {
+  assertFirstInstall,
   initialize,
   pushSpicedb,
   roleSecretsOf,
@@ -41,10 +42,10 @@ const storedServices = {
   ...bundle.services,
   app: { ...bundle.services.app, ONTOS_OWNER_SECRETS_JSON: '{"pricing":{"KEY":"bundle"},"shell":{"KEY":"merged"}}' },
 };
-const fakes = ({ database = freshDatabase, statuses = {}, userData = storedServices, env = {} } = {}) => {
+const fakes = ({ database = freshDatabase, statuses = {}, userData = storedServices, env = {}, topology = config } = {}) => {
   const calls = [];
   const services = Object.fromEntries(
-    Object.keys(config.services).map((name) => [name, { status: statuses[name] ?? 'READY_TO_DEPLOY' }]),
+    Object.keys(topology.services).map((name) => [name, { status: statuses[name] ?? 'READY_TO_DEPLOY' }]),
   );
   let current = database;
   return {
@@ -79,8 +80,8 @@ const fakes = ({ database = freshDatabase, statuses = {}, userData = storedServi
     },
   };
 };
-const run = (deps, apply) =>
-  initialize({ adminUrl: ADMIN_URL, apply, bundle, config, deps, tag: 'sales-stable/2026-11-28' });
+const run = (deps, apply, topology = config) =>
+  initialize({ adminUrl: ADMIN_URL, apply, bundle, config: topology, deps, tag: 'sales-stable/2026-11-28' });
 
 test('the plan checks everything and writes nothing', async () => {
   const { calls, deps } = fakes();
@@ -91,6 +92,23 @@ test('the plan checks everything and writes nothing', async () => {
   assert.deepEqual(plan.database.missingRoles, ROLES);
   assert.equal(plan.spicedbDeploy, true);
   assert.match(plan.next, /deploy\.mjs install .*--execute/u);
+});
+
+test('reduced topology initializes natively only before app/storefront have ever deployed', async () => {
+  const reduced = structuredClone(config);
+  for (const name of ['shop', 'n1']) {
+    delete reduced.services[name];
+    delete reduced.variables[name];
+  }
+  const { calls, deps } = fakes({ topology: reduced });
+  assert.equal((await run(deps, true, reduced)).applied, true);
+  assert.deepEqual(calls.map(([step]) => step), ['database', 'spicedb-database', 'push']);
+  for (const name of ['app', 'storefront']) {
+    const existing = fakes({ topology: reduced, statuses: { [name]: 'ACTIVE' } });
+    await assert.rejects(run(existing.deps, true, reduced), new RegExp(`first install only; ${name}`, 'u'));
+    assert.deepEqual(existing.calls, [], 'an existing DEV project never initializes data');
+  }
+  assert.deepEqual(assertFirstInstall({ app: { status: 'READY_TO_DEPLOY' }, storefront: { status: 'READY_TO_DEPLOY' }, spicedb: { status: 'ACTIVE' }, db18: { status: 'ACTIVE' } }), { spicedbDeploy: false });
 });
 
 test('a refused source revision never reaches service or database initialization', async () => {

@@ -25,6 +25,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
+import { configuredWorkloads } from './config.mjs';
 import { closeEdge, cloudflareClientFromEnv, edgeSettingsFromEnv, edgeStatus, openEdge, readPrivateJson } from './edge.mjs';
 
 export { readPrivateJson };
@@ -199,8 +200,9 @@ const resolveGate = async (config, { client, cloudflare, edge }) => ({
 
 const describe = (config, services, edgeView) => {
   const view = (names) => Object.fromEntries(names.map((name) => [name, { id: services[name].id, status: statusText(services[name].status) }]));
-  const workloads = view(MAINTENANCE_WORKLOADS);
-  const subdomains = MAINTENANCE_WORKLOADS.filter((name) => services[name].subdomainAccess);
+  const names = MAINTENANCE_WORKLOADS.filter((name) => configuredWorkloads(config).includes(name));
+  const workloads = view(names);
+  const subdomains = names.filter((name) => services[name].subdomainAccess);
   const gateClosed = edgeView.closed && subdomains.length === 0;
   const statuses = Object.values(workloads).map(({ status }) => status);
   let state = 'partial';
@@ -264,14 +266,14 @@ export const enterMaintenance = async (config, options = {}) => {
   const log = options.log ?? (() => {});
   const services = await assertProjectServices(config, { client: gate.client });
   await closeEdge(config, gate.edge, { cloudflare: gate.cloudflare, log });
-  for (const name of MAINTENANCE_WORKLOADS) {
+  for (const name of MAINTENANCE_WORKLOADS.filter((name) => configuredWorkloads(config).includes(name))) {
     if (!services[name].subdomainAccess) continue;
     log(`disabling the ${name} zerops.app subdomain`);
     await gate.client.disableSubdomainAccess(services[name].id);
   }
   const gated = await maintenanceStatus(config, gate);
   if (!gated.gate.closed) throw new MaintenanceError('the gate does not read back closed; nothing was stopped');
-  for (const name of MAINTENANCE_WORKLOADS) {
+  for (const name of MAINTENANCE_WORKLOADS.filter((name) => configuredWorkloads(config).includes(name))) {
     const service = await gate.client.settledService(config.services[name]);
     if (NOT_RUNNING.has(service.status)) continue;
     log(`stopping ${name}`);
@@ -289,7 +291,7 @@ export const startGated = async (config, options = {}) => {
   const gate = await resolveGate(config, options);
   const log = options.log ?? (() => {});
   await assertEdgeClosed(config, gate);
-  for (const name of [...MAINTENANCE_WORKLOADS].reverse()) {
+  for (const name of [...MAINTENANCE_WORKLOADS].reverse().filter((name) => configuredWorkloads(config).includes(name))) {
     const service = await gate.client.settledService(config.services[name]);
     if (service.status === 'ACTIVE') continue;
     if (service.status === 'READY_TO_DEPLOY') throw new MaintenanceError(`${name} was never deployed; deploy it before starting`);

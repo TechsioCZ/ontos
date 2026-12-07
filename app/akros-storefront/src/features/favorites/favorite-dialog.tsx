@@ -5,36 +5,30 @@ import { useDictionary } from "@/ontos/market-context";
 import type { FavoriteReference } from "./favorite-references";
 import { saveProductFavorites } from "./use-favorites";
 
-export function FavoriteDialog({
+export const FavoriteDialog = ({
+  finalFocusEl,
+  initialSelection,
+  onClose,
+  onSaved,
   productId,
   productName,
   slug,
-  initialSelection,
-  finalFocusEl,
-  onClose,
-  onSaved,
 }: {
+  finalFocusEl: () => HTMLElement | null;
+  initialSelection: FavoriteReference[];
+  onClose: () => void;
+  onSaved: () => void;
   productId: string;
   productName: string;
   slug: string;
-  initialSelection: FavoriteReference[];
-  finalFocusEl: () => HTMLElement | null;
-  onClose: () => void;
-  onSaved: () => void;
-}) {
+}) => {
   const cs = useDictionary();
   return (
     <VariantSelectionDialog
-      productId={productId}
-      productName={productName}
-      slug={slug}
-      title={cs.favorites.dialogTitle}
-      confirmLabel={cs.favorites.confirm}
       allowEmpty
-      requireChange
-      submitErrorMessage={cs.favorites.storageFailed}
-      initialSelection={initialSelection.map((item) => item.variantId ?? productId)}
+      confirmLabel={cs.favorites.confirm}
       finalFocusEl={finalFocusEl}
+      initialSelection={initialSelection.map((item) => item.variantId ?? productId)}
       onClose={onClose}
       onConfirm={(selected, catalog) => {
         const known = new Set(catalog.variants.map((item) => item.id));
@@ -49,6 +43,12 @@ export function FavoriteDialog({
         ]);
         onSaved();
       }}
+      productId={productId}
+      productName={productName}
+      requireChange
+      slug={slug}
+      submitErrorMessage={cs.favorites.storageFailed}
+      title={cs.favorites.dialogTitle}
     />
   );
-}
+};

@@ -6,10 +6,10 @@ import { sk } from "@/i18n/sk";
 import { currencySymbol, describeOfferPrice, formatPrice } from "@/lib/format";
 import { formatCheckoutPrice } from "@/features/checkout/checkout-format";
 import { isLocaleSegment, localizeHref, splitLocale, stripLocale } from "@/ontos/market-locale";
-import { marketLabel } from "@/ontos/market-pages";
+import { marketLabel } from "@/ontos/market-label";
 
 // Intl separates amounts with (narrow) no-break spaces.
-const plain = (value: string) => value.replace(/[\u00a0\u202f]/gu, " ");
+const plain = (value: string) => value.replaceAll(/[\u00A0\u202F]/gu, " ");
 
 describe("market currency formatting", () => {
   it.each([
@@ -25,14 +25,14 @@ describe("market currency formatting", () => {
   it("keeps Kai's CZK defaults outside a market", () => {
     expect(plain(formatPrice(12_100))).toBe("121,00 Kč");
     expect(plain(formatCheckoutPrice(12_100))).toBe("121 Kč");
-    expect(plain(formatCheckoutPrice(1_230, { currency: "EUR", locale: "sk" }))).toBe("12,30 €");
+    expect(plain(formatCheckoutPrice(1230, { currency: "EUR", locale: "sk" }))).toBe("12,30 €");
   });
 
   it("refuses a price in another currency than the market's", () => {
     const eur = { currency: "EUR" as const, locale: "sk" };
-    const offered = describeOfferPrice({ priceMinor: 1_230, currency: "EUR" }, eur);
+    const offered = describeOfferPrice({ currency: "EUR", priceMinor: 1230 }, eur);
     expect(offered.available && plain(offered.label)).toBe("12,30 €");
-    expect(describeOfferPrice({ priceMinor: 12_100, currency: "CZK" }, eur)).toEqual({
+    expect(describeOfferPrice({ currency: "CZK", priceMinor: 12_100 }, eur)).toEqual({
       available: false,
       label: "Cena není dostupná",
       reason: "Cena je v nepodporované měně (CZK); e-shop prodává jen v €.",
@@ -40,9 +40,9 @@ describe("market currency formatting", () => {
   });
 
   it("labels switcher entries with the market's country or locale and currency", () => {
-    expect(marketLabel({ label: "CZ", locale: "cs", currency: "CZK" })).toBe("CZ · Kč");
-    expect(marketLabel({ label: "SK", locale: "sk", currency: "EUR" })).toBe("SK · €");
-    expect(marketLabel({ label: "EN", locale: "en", currency: "EUR" })).toBe("EN · €");
+    expect(marketLabel({ currency: "CZK", label: "CZ", locale: "cs" })).toBe("CZ · Kč");
+    expect(marketLabel({ currency: "EUR", label: "SK", locale: "sk" })).toBe("SK · €");
+    expect(marketLabel({ currency: "EUR", label: "EN", locale: "en" })).toBe("EN · €");
     expect(marketLabel({ label: "DE", locale: "de" })).toBe("DE");
   });
 });
@@ -58,7 +58,7 @@ describe("market paths", () => {
     ["/CS/x", undefined, "/CS/x"],
     ["/", undefined, "/"],
   ])("splits %s", (path, locale, rest) => {
-    expect(splitLocale(path)).toEqual(locale ? { locale, rest } : { rest });
+    expect(splitLocale(path)).toEqual(locale === undefined ? { rest } : { locale, rest });
     expect(stripLocale(path)).toBe(rest);
   });
 
@@ -84,7 +84,8 @@ describe("market paths", () => {
   });
 
   it("leaves hrefs unprefixed outside a market", () => {
-    expect(localizeHref("/kosik", undefined)).toBe("/kosik");
+    const { locale, rest } = splitLocale("/kosik");
+    expect(localizeHref(rest, locale)).toBe("/kosik");
   });
 });
 

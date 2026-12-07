@@ -1,50 +1,32 @@
-export interface CustomerNewsletterConsent {
-  readonly decision: "ABSENT" | "GRANTED" | "WITHDRAWN";
-  readonly revision: number;
-  readonly notice: {
-    readonly language: string;
-    readonly noticeVersionId: string;
-    readonly wording: string;
-  };
-}
-const uuid = (input: unknown): input is string =>
-  typeof input === "string" &&
-  /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(input);
-const record = (input: unknown): input is Record<string, unknown> =>
-  typeof input === "object" && input !== null && !Array.isArray(input);
-const version = (input: unknown): input is string =>
-  typeof input === "string" && input.length > 0 && input.length <= 100;
-const revision = (input: unknown): input is number =>
-  typeof input === "number" && Number.isSafeInteger(input) && input >= 0;
-export const isCustomerNewsletterConsent = (input: unknown): input is CustomerNewsletterConsent => {
-  if (!record(input) || !record(input.notice)) return false;
-  return (
-    ["ABSENT", "GRANTED", "WITHDRAWN"].includes(String(input.decision)) &&
-    revision(input.revision) &&
-    version(input.notice.noticeVersionId) &&
-    typeof input.notice.language === "string" &&
-    input.notice.language.length > 0 &&
-    typeof input.notice.wording === "string" &&
-    input.notice.wording.trim().length > 0
-  );
-};
-export const customerConsentInput = (input: unknown) => {
-  if (
-    !record(input) ||
-    (input.decision !== "GRANTED" && input.decision !== "WITHDRAWN") ||
-    typeof input.noticeAcknowledged !== "boolean" ||
-    (input.decision === "GRANTED" && !input.noticeAcknowledged) ||
-    !uuid(input.requestId) ||
-    !version(input.noticeVersionId) ||
-    !revision(input.expectedRevision)
-  )
-    return null;
-  // Identity and scope always come from the admitted customer, never the browser.
-  return {
-    decision: input.decision,
-    expectedRevision: input.expectedRevision,
-    noticeAcknowledged: input.noticeAcknowledged,
-    noticeVersionId: input.noticeVersionId,
-    requestId: input.requestId,
-  };
-};
+import { Option, Schema } from "effect";
+import { flow } from "effect/Function";
+
+const version = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(100));
+const revision = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+const projection = Schema.Struct({
+  decision: Schema.Literals(["ABSENT", "GRANTED", "WITHDRAWN"]),
+  notice: Schema.Struct({
+    language: Schema.String.check(Schema.isMinLength(1)),
+    noticeVersionId: version,
+    wording: Schema.String.check(Schema.makeFilter((value) => value.trim().length > 0)),
+  }),
+  revision,
+});
+export type CustomerNewsletterConsent = typeof projection.Type;
+export const isCustomerNewsletterConsent = Schema.is(projection);
+
+const consentChoice = Schema.Struct({
+  decision: Schema.Literals(["GRANTED", "WITHDRAWN"]),
+  expectedRevision: revision,
+  noticeAcknowledged: Schema.Boolean,
+  noticeVersionId: version,
+  requestId: Schema.String.check(
+    Schema.isPattern(/^[\da-fA-F]{8}-[\da-fA-F]{4}-[\da-fA-F]{4}-[\da-fA-F]{4}-[\da-fA-F]{12}$/u),
+  ),
+}).check(Schema.makeFilter((choice) => choice.decision !== "GRANTED" || choice.noticeAcknowledged));
+
+// Identity and scope always come from the admitted customer, never the browser.
+export const customerConsentInput = flow(
+  Schema.decodeUnknownOption(consentChoice),
+  Option.getOrNull,
+);

@@ -11,17 +11,17 @@ import { renderStorefront } from "../support/storefront";
 import { browserAt, serveHttp } from "../support/http";
 
 // Menu tests supply Next's actual contexts; search navigation is outside these cases.
-function unexpectedNavigation(): never {
+const unexpectedNavigation = (): never => {
   throw new Error("Unexpected search navigation in mobile menu test");
-}
+};
 const router = {
-  bfcacheId: "mobile-menu",
   back: unexpectedNavigation,
+  bfcacheId: "mobile-menu",
   forward: unexpectedNavigation,
-  refresh: unexpectedNavigation,
-  push: unexpectedNavigation,
-  replace: unexpectedNavigation,
   prefetch: unexpectedNavigation,
+  push: unexpectedNavigation,
+  refresh: unexpectedNavigation,
+  replace: unexpectedNavigation,
 };
 
 let network: Awaited<ReturnType<typeof serveHttp>>;
@@ -34,7 +34,7 @@ beforeEach(async () => {
       }),
   );
   browserAt(`${network.origin}/cs`);
-  window.happyDOM.setViewport({ width: 390, height: 844 });
+  window.happyDOM.setViewport({ height: 844, width: 390 });
 });
 
 afterEach(async () => {
@@ -42,17 +42,15 @@ afterEach(async () => {
   await network.close();
 });
 
-function header(pathname = "/cs") {
-  return (
-    <AppRouterContext.Provider value={router}>
-      <PathnameContext.Provider value={pathname}>
-        <CartProvider storage={null}>
-          <SiteHeader />
-        </CartProvider>
-      </PathnameContext.Provider>
-    </AppRouterContext.Provider>
-  );
-}
+const header = (pathname = "/cs") => (
+  <AppRouterContext.Provider value={router}>
+    <PathnameContext.Provider value={pathname}>
+      <CartProvider storage={null}>
+        <SiteHeader />
+      </CartProvider>
+    </PathnameContext.Provider>
+  </AppRouterContext.Provider>
+);
 
 describe("SiteHeader mobile navigation", () => {
   it("opens one modal with catalog, account and information links, then restores focus", async () => {
@@ -119,7 +117,7 @@ describe("SiteHeader mobile navigation", () => {
     await user.click(screen.getByRole("button", { name: "Otevřít navigaci" }));
     expect(await screen.findByRole("dialog", { name: "Menu" })).toBeTruthy();
     act(() => {
-      window.happyDOM.setViewport({ width: 1280, height: 844 });
+      window.happyDOM.setViewport({ height: 844, width: 1280 });
     });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(

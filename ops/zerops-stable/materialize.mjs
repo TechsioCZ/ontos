@@ -28,7 +28,7 @@ import { parseArgs } from 'node:util';
 
 const { Document, parseDocument } = createRequire(new URL('../../app/package.json', import.meta.url))('yaml');
 
-import { STABLE_SERVICES, STABLE_VARIABLES, StableConfigError, loadStableConfig, validateStableConfig } from './config.mjs';
+import { STABLE_VARIABLES, StableConfigError, loadStableConfig, validateStableConfig } from './config.mjs';
 
 export class StableMaterializationError extends Error {
   name = 'StableMaterializationError';
@@ -141,14 +141,14 @@ const stableSetup = (setups, config, setup) => {
   return copy;
 };
 
-const checkSetup = (setup, residue) => {
+const checkSetup = (setup, residue, services) => {
   for (const [at, value] of strings(setup, `setup ${setup.setup}`)) {
     const lower = value.toLowerCase();
     for (const token of residue) {
       if (lower.includes(token)) fail(`${at} still carries a stage value the stable config does not state`);
     }
     for (const [, service] of value.matchAll(SERVICE_REFERENCE)) {
-      if (!STABLE_SERVICES.includes(service)) fail(`${at} references service "${service}", which the stable project does not have`);
+      if (!Object.hasOwn(services, service)) fail(`${at} references service "${service}", which the stable project does not have`);
     }
   }
 };
@@ -179,8 +179,8 @@ export const materializeStableZerops = (zeropsYamlText, configValue) => {
   }
   const stated = JSON.stringify(config).toLowerCase();
   const residue = [...demo].filter((token) => !stated.includes(token));
-  const setups = Object.keys(STABLE_SETUPS).map((setup) => stableSetup(canonical, config, setup));
-  for (const setup of setups) checkSetup(setup, residue);
+  const setups = Object.keys(STABLE_SETUPS).filter((setup) => Object.hasOwn(config.services, setup)).map((setup) => stableSetup(canonical, config, setup));
+  for (const setup of setups) checkSetup(setup, residue, config.services);
   return {
     combined: render(setups, GENERATED),
     setups: setups.map((setup) => ({
@@ -195,7 +195,9 @@ export const materializeStableZerops = (zeropsYamlText, configValue) => {
 /** One stable setup as its own zerops.yaml. */
 export const materializeStableSetup = (zeropsYamlText, configValue, setup) => {
   if (!Object.hasOwn(STABLE_SETUPS, setup)) fail(`"${setup}" is not a stable setup (${Object.keys(STABLE_SETUPS).join(', ')})`);
-  return materializeStableZerops(zeropsYamlText, configValue).setups.find((entry) => entry.setup === setup).file;
+  const entry = materializeStableZerops(zeropsYamlText, configValue).setups.find((entry) => entry.setup === setup);
+  if (!entry) fail(`"${setup}" is not configured in this project's services`);
+  return entry.file;
 };
 
 const USAGE = [

@@ -1,4 +1,4 @@
-import { resolve } from "node:path";
+import path from "node:path";
 import type { NextConfig } from "next";
 
 // Extra https image hosts an OntOS admin may use (comma-separated). Must match the server env at build AND start;
@@ -11,8 +11,8 @@ const extraImageHosts = (process.env.STOREFRONT_IMAGE_HOSTS ?? "")
 // Zerops runs the storefront as a plain Node server from the self-contained standalone bundle
 // (.next/standalone/akros-storefront/server.js). The server serves image URLs as is.
 const nextConfig: NextConfig = {
-  env: { ONTOS_SOURCE_REVISION: process.env.GITHUB_SHA ?? "unknown" },
   agentRules: false,
+  env: { ONTOS_SOURCE_REVISION: process.env.GITHUB_SHA ?? "unknown" },
   output: "standalone",
   // Build-only tooling the workspace hoists next to Next.js; the server never loads it. Native
   // binaries (@next/swc, sharp) also stay out: the runner builds on glibc, Zerops runs musl.
@@ -22,60 +22,60 @@ const nextConfig: NextConfig = {
     ],
   },
   // Preserve loopback IP origins so the exact-origin request guard matches the browser.
-  skipProxyUrlNormalize: true,
-  // pnpm resolves dependencies through the workspace virtual store above this app.
-  outputFileTracingRoot: resolve(process.cwd(), ".."),
   images: {
-    unoptimized: true,
     remotePatterns: [
       {
-        protocol: "https",
         hostname: "www.akros.cz",
         pathname: "/data/**",
+        protocol: "https",
       },
       ...extraImageHosts.map((hostname) => ({
-        protocol: "https" as const,
         hostname,
         pathname: "/**",
+        protocol: "https" as const,
       })),
     ],
+    unoptimized: true,
   },
+  skipProxyUrlNormalize: true,
+  // pnpm resolves dependencies through the workspace virtual store above this app.
+  outputFileTracingRoot: path.resolve(process.cwd(), ".."),
   reactStrictMode: true,
   // The owner supplies current catalogue state. Do not retain it across visits in the client router.
-  experimental: { staleTimes: { static: 0, dynamic: 0 } },
+  experimental: { staleTimes: { dynamic: 0, static: 0 } },
   async headers() {
     return [
       {
-        source: "/:path*",
         headers: [{ key: "X-Robots-Tag", value: "noindex, nofollow, noarchive" }],
+        source: "/:path*",
       },
     ];
   },
   async rewrites() {
     return [
       {
-        source: "/nerezovy-spojovaci-material",
         destination: "/kategorie/nerezovy-spojovaci-material",
+        source: "/nerezovy-spojovaci-material",
       },
-      { source: "/srouby", destination: "/kategorie/srouby" },
-      { source: "/matice", destination: "/kategorie/matice" },
-      { source: "/podlozky", destination: "/kategorie/podlozky" },
-      { source: "/zavitove-tyce", destination: "/kategorie/zavitove-tyce-a-svorniky" },
-      { source: "/kotevni-technika", destination: "/kategorie/kotevni-technikalepidla" },
-      { source: "/retezy-a-lana", destination: "/kategorie/lanaretezypantyjachtdopln" },
-      { source: "/sady-a-sortimenty", destination: "/kategorie/sady-a-sortimenty" },
-      { source: "/naradi-a-prislusenstvi", destination: "/kategorie/naradi-a-prislusenstvi" },
+      { destination: "/kategorie/srouby", source: "/srouby" },
+      { destination: "/kategorie/matice", source: "/matice" },
+      { destination: "/kategorie/podlozky", source: "/podlozky" },
+      { destination: "/kategorie/zavitove-tyce-a-svorniky", source: "/zavitove-tyce" },
+      { destination: "/kategorie/kotevni-technikalepidla", source: "/kotevni-technika" },
+      { destination: "/kategorie/lanaretezypantyjachtdopln", source: "/retezy-a-lana" },
+      { destination: "/kategorie/sady-a-sortimenty", source: "/sady-a-sortimenty" },
+      { destination: "/kategorie/naradi-a-prislusenstvi", source: "/naradi-a-prislusenstvi" },
       {
-        source: "/srouby-se-sestihrannou-hlavou-din-933-a2",
         destination: "/produkt/srouby-se-sestihrannou-hlavou-din-933-a2",
+        source: "/srouby-se-sestihrannou-hlavou-din-933-a2",
       },
       {
-        source: "/produkt/vrut-univerzalni-se-zapustnou-hlavou",
         destination: "/produkt/vruty-se-zapustnou-hlavou-s-krizovou-drazkou-din-7997-a2",
+        source: "/produkt/vrut-univerzalni-se-zapustnou-hlavou",
       },
       {
-        source: "/matice-sestihranna-m8-din-934-a2",
         destination: "/produkt/matice-sestihranne-0-8-d-din-934-a2?variant=10093400080000",
+        source: "/matice-sestihranna-m8-din-934-a2",
       },
     ];
   },

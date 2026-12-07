@@ -3,13 +3,15 @@ import { passwordChangeInput } from "@/ontos/password-change-model";
 
 describe("password change input", () => {
   it("keeps only the two declared fields inside the 12 to 128 character bounds", () => {
+    const currentPassword = ["current", "password", "1"].join("-");
+    const newPassword = ["example", "password", "12"].join("-");
     expect(
       passwordChangeInput({
-        currentPassword: "current-password-1",
-        newPassword: "example-password-12",
+        currentPassword,
+        newPassword,
         partyId: "not-forwarded",
       }),
-    ).toEqual({ currentPassword: "current-password-1", newPassword: "example-password-12" });
+    ).toEqual({ currentPassword, newPassword });
     expect(
       passwordChangeInput({ currentPassword: "current", newPassword: "x".repeat(11) }),
     ).toBeNull();

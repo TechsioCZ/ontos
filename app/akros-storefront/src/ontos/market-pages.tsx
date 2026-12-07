@@ -1,20 +1,20 @@
 import type { Dictionary } from "@/i18n";
-import { currencySymbol } from "@/lib/format";
+import { marketLabel } from "./market-label";
 import type { LiveMarket } from "./market";
 import { MarketLinkButton } from "./market-link-button";
 
 /** Full page for a market path without a live market: unknown (404) or temporarily unavailable (200, noindex). */
-export function MarketGatePage({
+export const MarketGatePage = ({
   brandName,
-  kind,
   dictionary,
+  kind,
   live,
 }: {
   brandName: string;
-  kind: "unknown" | "not-active";
   dictionary: Dictionary;
+  kind: "unknown" | "not-active";
   live: readonly LiveMarket[];
-}) {
+}) => {
   const title =
     kind === "unknown" ? dictionary.market.unknownTitle : dictionary.market.unavailableTitle;
   const description =
@@ -36,7 +36,7 @@ export function MarketGatePage({
         </h1>
         <p className="m-0 leading-normal">{description}</p>
         <h2 className="m-0 text-md font-bold">{dictionary.market.liveMarkets}</h2>
-        {live.length ? (
+        {live.length > 0 ? (
           <ul className="m-0 flex list-none flex-wrap gap-2 p-0">
             {live.map((market) => (
               <li key={market.locale}>
@@ -51,11 +51,4 @@ export function MarketGatePage({
       </section>
     </main>
   );
-}
-
-/** „CZ · Kč“, „SK · €“, „EN · €“. */
-export function marketLabel(market: Pick<LiveMarket, "label" | "currency" | "locale">): string {
-  if (market.currency === undefined) return market.label;
-  const symbol = currencySymbol({ currency: market.currency, locale: market.locale });
-  return `${market.label} · ${symbol}`;
-}
+};

@@ -6,37 +6,39 @@ import { tmpdir } from 'node:os';
 import { test } from 'node:test';
 const { parse } = createRequire(new URL('../../app/package.json', import.meta.url))('yaml');
 
-const text = readFileSync(new URL('../../.github/workflows/zerops-stable.yml', import.meta.url), 'utf8');
+const text = readFileSync(new URL('../../.github/workflows/zerops-dev.yml', import.meta.url), 'utf8');
 const workflow = parse(text);
 const jobs = Object.entries(workflow.jobs);
 const steps = jobs.flatMap(([, job]) => job.steps ?? []);
 const runs = (name) => workflow.jobs[name].steps.map((step) => step.run ?? '').join('\n');
 
-test('demo pushes test the release tooling and nothing else runs on a push', () => {
-  assert.deepEqual(workflow.on.push.branches, ['demo/sales-crm']);
-  for (const source of ['ops/zerops-stable/**', 'app/zerops.yaml', 'app/scripts/zerops/push-service.sh', 'app/scripts/zerops/route-stage-domains.sh']) {
-    assert.ok(workflow.on.push.paths.includes(source), source);
-  }
-  assert.ok(runs('test').includes("node --test --test-concurrency=1 'ops/zerops-stable/*.test.mjs'"));
-  for (const [name, job] of jobs) {
-    const onPush = name === 'test' || name === 'shared-runtime';
-    assert.equal(job.if?.includes("github.event_name == 'push'") ?? false, onPush, name);
-  }
+test('every demo push pins its exact commit and deploys DEV without path filtering or cancellation', () => {
+  assert.deepEqual(workflow.on.push, { branches: ['demo/sales-crm'] });
+  assert.equal(workflow.jobs.pin.if, "github.ref == 'refs/heads/demo/sales-crm' && inputs.mode != 'start' && inputs.mode != 'stop'");
+  const pin = workflow.jobs.pin.steps.find((step) => step.id === 'pin');
+  assert.equal(pin.env.REF, "${{ github.event_name == 'push' && github.sha || inputs.ref }}");
+  assert.equal(pin.env.MODE, "${{ github.event_name == 'push' && 'deploy' || inputs.mode }}");
+  assert.equal(workflow.jobs.deploy.if, "github.event_name == 'push' || inputs.mode == 'deploy'");
+  assert.equal(workflow.concurrency.group, 'zerops-dev-delivery');
+  assert.equal(workflow.concurrency['cancel-in-progress'], false);
 });
 
-test('a dispatch takes a tag or ref and one mode, and each mode runs its own jobs after the pin', () => {
+test('release dispatch modes pin a release while power controls do not build or deploy', () => {
   const { ref, mode } = workflow.on.workflow_dispatch.inputs;
   assert.equal(ref.default, 'demo/sales-crm');
-  assert.deepEqual(mode.options, ['build', 'deploy', 'verify']);
-  assert.match(workflow.jobs.pin.if, /github\.event_name == 'workflow_dispatch' && github\.ref == 'refs\/heads\/demo\/sales-crm'/u);
-  assert.equal(workflow.jobs.build.if, "inputs.mode != 'verify'");
-  assert.equal(workflow.jobs.deploy.if, "inputs.mode == 'deploy'");
+  assert.deepEqual(mode.options, ['build', 'deploy', 'verify', 'start', 'stop']);
+  assert.equal(mode.default, 'build', 'manual runs must explicitly select a live deployment');
+  assert.equal(workflow.jobs.pin.if, "github.ref == 'refs/heads/demo/sales-crm' && inputs.mode != 'start' && inputs.mode != 'stop'");
+  assert.equal(workflow.jobs.build.if, "github.event_name == 'push' || inputs.mode == 'build' || inputs.mode == 'deploy'");
+  assert.equal(workflow.jobs.power.needs, undefined, 'power controls must not pin or depend on a release build');
+  assert.match(workflow.jobs.power.if, /workflow_dispatch.*inputs\.mode == 'start'.*inputs\.mode == 'stop'/u);
+  assert.equal(workflow.jobs.deploy.if, "github.event_name == 'push' || inputs.mode == 'deploy'");
   assert.deepEqual(workflow.jobs.deploy.needs, ['pin', 'build']);
   assert.equal(workflow.jobs.verify.if, "inputs.mode == 'verify'");
   assert.ok(runs('pin').includes('release.mjs pin --tag "$tag" --ref "$commit" --push'));
   assert.ok(runs('pin').includes('release.mjs inspect --tag "$tag"'));
   assert.equal(workflow.jobs.pin.permissions.contents, 'write');
-  assert.equal(workflow.concurrency['cancel-in-progress'], "${{ github.event_name == 'push' }}");
+  assert.equal(workflow.concurrency['cancel-in-progress'], false);
 });
 
 test('the jobs run deploy.mjs build, install and verify on the pinned commit, and bootstrap a fresh project for real', () => {
@@ -57,14 +59,14 @@ test('the jobs run deploy.mjs build, install and verify on the pinned commit, an
   assert.ok(deploy.includes('deploy.mjs verify'));
   assert.ok(runs('verify').includes('deploy.mjs verify'));
   const names = workflow.jobs.deploy.steps.map((step) => step.name);
-  const order = ['Join the stable project VPN', 'Bootstrap the project before the first app deploy', 'Install', 'Route the installed hostnames',
+  const order = ['Join the DEV project VPN', 'Bootstrap the project before the first app deploy', 'Install', 'Route the installed hostnames',
     'Wait for the Shell origin to answer HTTPS', 'Bootstrap the project after the first app deploy', 'Install the fronts', "Clear this runner's VPN key and configuration"];
   const positions = order.map((name) => names.indexOf(name));
   assert.ok(positions.every((position, index) => position >= 0 && (index === 0 || position > positions[index - 1])), positions.join(','));
 });
 
 test('the VPN joins with the proven zcli setup and always clears its own key', () => {
-  const vpn = workflow.jobs.deploy.steps.find((step) => step.name === 'Join the stable project VPN');
+  const vpn = workflow.jobs.deploy.steps.find((step) => step.name === 'Join the DEV project VPN');
   for (const piece of ['wireguard-tools systemd-resolved iputils-ping', 'systemctl start systemd-resolved', '@zerops/zcli@1.1.3', '--mtu 1350', 'sudo --preserve-env=ZEROPS_TOKEN']) {
     assert.ok(vpn.run.includes(piece), piece);
   }
@@ -127,15 +129,18 @@ const resolvedEnv = (name, kind) =>
     .env.INSTALL.replaceAll(/\$\{\{(.*?)\}\}/gu, (_, expression) => (expression.trim() === 'runner.temp' ? 'TMP' : evaluate(expression, { ...planOutputs(kind), vpnState: '' })));
 
 test('a fresh project bootstraps around the first app deploy, and a bootstrap that stopped after it resumes', () => {
-  const bootstrap = ['Join the stable project VPN', 'Route the installed hostnames', 'Wait for the Shell origin to answer HTTPS',
-    'Bootstrap the project after the first app deploy', 'Install the fronts', 'Route the front hostnames', 'Verify the stable project runs the release',
+  const wake = 'Wake deployed DEV services before delivery';
+  const acceptance = ['Verify DEV runs the release', 'Apply measured DEV resource bounds',
+    'Stop the two retired DEV storefront runtimes without deleting data', 'Verify DEV after sizing and retirement'];
+  const bootstrap = ['Join the DEV project VPN', 'Route the installed hostnames', 'Wait for the Shell origin to answer HTTPS',
+    'Bootstrap the project after the first app deploy', 'Install the fronts', 'Route the front hostnames', ...acceptance,
     "Clear this runner's VPN key and configuration"];
   const live = (names) => names.filter((name) => !['Checkout the pinned commit', 'Install the app workspace', 'Download the release packages',
     'Write the sales-stable config outside the repository', 'Plan the install'].includes(name));
-  assert.deepEqual(live(ranFor('bootstrap-app')), [bootstrap[0], 'Bootstrap the project before the first app deploy', 'Install', ...bootstrap.slice(1)]);
+  assert.deepEqual(live(ranFor('bootstrap-app')), [wake, bootstrap[0], 'Bootstrap the project before the first app deploy', 'Install', ...bootstrap.slice(1)]);
   // The app already runs this release: its keys, accounts and modules are completed before any front deploys.
-  assert.deepEqual(live(ranFor('bootstrap-fronts')), bootstrap);
+  assert.deepEqual(live(ranFor('bootstrap-fronts')), [wake, ...bootstrap]);
   assert.equal(resolvedEnv('Route the installed hostnames', 'bootstrap-fronts'), 'TMP/plan.json');
   assert.equal(resolvedEnv('Route the installed hostnames', 'bootstrap-app'), 'TMP/install.json');
-  assert.deepEqual(live(ranFor('update')), ['Install', 'Route the installed hostnames', 'Verify the stable project runs the release']);
+  assert.deepEqual(live(ranFor('update')), [wake, 'Install', 'Route the installed hostnames', ...acceptance]);
 });

@@ -2,7 +2,7 @@
 
 import { useDictionary } from "@/ontos/market-context";
 
-export function CartServices() {
+export const CartServices = () => {
   const cs = useDictionary();
   return <p className="py-4 text-sm">{cs.cart.servicesNote}</p>;
-}
+};

@@ -8,22 +8,23 @@ import { nextRequest } from "../support/next-request";
 let dispatcher: Awaited<ReturnType<typeof serveHttp>>;
 let storefront: Awaited<ReturnType<typeof serveHttp>>;
 let dispatcherClosed = false;
+let dispatcherReply: () => Response;
 
 beforeEach(async () => {
-  dispatcher = await serveHttp(() =>
+  dispatcherReply = () =>
     Response.json({
       deliveries: [
         {
           event: "ORDER_CREATED",
           eventLabel: "Přijetí objednávky",
-          status: "SENT",
-          sentAt: "2026-10-21T08:41:00.000Z",
-          subjectId: "x",
           recipient: "leak@x.cz",
+          sentAt: "2026-10-21T08:41:00.000Z",
+          status: "SENT",
+          subjectId: "x",
         },
       ],
-    }),
-  );
+    });
+  dispatcher = await serveHttp(() => dispatcherReply());
   dispatcherClosed = false;
   vi.stubEnv("ONTOS_SHELL_URL", dispatcher.origin);
   storefront = await serveHttp(async (request) => {
@@ -39,28 +40,32 @@ beforeEach(async () => {
 afterEach(async () => {
   try {
     await storefront.close();
-    if (!dispatcherClosed) await dispatcher.close();
+    if (!dispatcherClosed) {
+      await dispatcher.close();
+    }
   } finally {
     vi.unstubAllEnvs();
   }
 });
 
-function get(
+const get = (
   orderNumber: string,
   email: string | null = "pavel@zakaznik.example",
   locale?: string,
-) {
+) => {
   const query = new URLSearchParams({ orderNumber });
-  if (email !== null) query.set("email", email);
+  if (email !== null) {
+    query.set("email", email);
+  }
   return fetch(`${storefront.origin}/api/ontos/order-emails?${query.toString()}`, {
     headers: locale === undefined ? {} : { "x-akros-market-locale": locale },
   });
-}
+};
 
-async function disconnectDispatcher() {
+const disconnectDispatcher = async () => {
   await dispatcher.close();
   dispatcherClosed = true;
-}
+};
 
 describe("order e-mail status route", () => {
   it("returns only the allowed receipt fields from the dispatcher", async () => {
@@ -71,8 +76,8 @@ describe("order e-mail status route", () => {
         {
           event: "ORDER_CREATED",
           eventLabel: "Přijetí objednávky",
-          status: "SENT",
           sentAt: "2026-10-21T08:41:00.000Z",
+          status: "SENT",
         },
       ],
     });
@@ -81,6 +86,30 @@ describe("order e-mail status route", () => {
     expect(dispatcher.requests.map((request) => request.url)).toContain(
       `${dispatcher.origin}/shell-super-app-api/email/deliveries?source=akros-order&subjectNumber=OBJ-2026-0026&recipient=pavel%40zakaznik.example`,
     );
+  });
+
+  it("omits invalid receipts and normalizes optional dispatcher fields", async () => {
+    dispatcherReply = () =>
+      Response.json({
+        deliveries: [
+          null,
+          { event: "BOGUS", status: "SENT" },
+          { event: "SHIPPED", status: "BOGUS" },
+          { event: "SHIPPED", eventLabel: "x".repeat(81), sentAt: 123, status: "RETRY" },
+        ],
+      });
+    const response = await get("OBJ-2026-0026");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      deliveries: [{ event: "SHIPPED", eventLabel: null, sentAt: null, status: "RETRY" }],
+    });
+  });
+
+  it("treats a null dispatcher envelope as an outage, not an empty receipt list", async () => {
+    dispatcherReply = () => Response.json(null);
+    const response = await get("OBJ-2026-0026");
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ message: "Stav e-mailů se nepodařilo ověřit." });
   });
 
   it("rejects malformed order numbers without calling the dispatcher", async () => {
@@ -92,12 +121,10 @@ describe("order e-mail status route", () => {
     expect(dispatcher.requests).toHaveLength(0);
   });
 
-  it("requires the buyer's e-mail so order numbers cannot be enumerated", async () => {
-    for (const email of [null, "", "neni-email"]) {
-      const response = await get("OBJ-2026-0026", email);
-      expect(response.status).toBe(400);
-      await response.json();
-    }
+  it.each([null, "", "neni-email"])("requires a valid buyer e-mail (%s)", async (email) => {
+    const response = await get("OBJ-2026-0026", email);
+    expect(response.status).toBe(400);
+    await response.json();
     await storefront.idle();
     await dispatcher.idle();
     expect(dispatcher.requests).toHaveLength(0);
@@ -112,29 +139,23 @@ describe("order e-mail status route", () => {
 });
 
 describe("order e-mail status messages follow the market language", () => {
-  const getIn = (
-    locale: string | undefined,
-    orderNumber: string,
-    email = "pavel@zakaznik.example",
-  ) => get(orderNumber, email, locale);
-
   it.each([
-    [undefined, "Neplatné číslo objednávky."],
+    [null, "Neplatné číslo objednávky."],
     ["sk", "Neplatné číslo objednávky."],
     ["en", "Invalid order number."],
   ])("rejects a malformed number for locale %s", async (locale, message) => {
-    const response = await getIn(locale, "x");
+    const response = await get("x", "pavel@zakaznik.example", locale ?? undefined);
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ message });
   });
 
   it.each([
-    [undefined, "Stav e-mailů se nepodařilo ověřit."],
+    [null, "Stav e-mailů se nepodařilo ověřit."],
     ["sk", "Stav e-mailov sa nepodarilo overiť."],
     ["en", "The e-mail status could not be verified."],
   ])("answers an outage for locale %s", async (locale, message) => {
     await disconnectDispatcher();
-    const response = await getIn(locale, "OBJ-2026-0026");
+    const response = await get("OBJ-2026-0026", "pavel@zakaznik.example", locale ?? undefined);
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({ message });
   });

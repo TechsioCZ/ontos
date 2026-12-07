@@ -4,34 +4,34 @@ import { sourceUnitWeightKg } from "@/ontos/variant-weights";
 import { buildVariantWeights } from "../../scripts/variant-weights.mjs";
 
 const variantRecord = (sku: string, unit = "ks") => ({
-  id: `variant-${sku}`,
-  sku,
-  name: sku,
-  sourceUnit: unit,
-  grossPriceMinor: 121,
-  priceMinor: 100,
   availability: "IN_STOCK",
+  grossPriceMinor: 121,
+  id: `variant-${sku}`,
+  name: sku,
+  priceMinor: 100,
+  sku,
+  sourceUnit: unit,
   stockOnHand: 10,
 });
 
 describe("source unit weights", () => {
   it("keeps only positive piece and metre weights and drops ambiguous SKUs", () => {
     const weights = buildVariantWeights([
-      { sku: "P1", unit: "ks", netWeight: 2.5, detail: { variants: [] } },
+      { detail: { variants: [] }, netWeight: 2.5, sku: "P1", unit: "ks" },
       {
-        sku: "G",
-        unit: "ks",
-        netWeight: 9,
         detail: {
           variants: [
-            { sku: "V-ks", unit: "ks", sourceNetWeight: 0.2 },
-            { sku: "V-m", unit: "m", sourceNetWeight: 0.06 },
-            { sku: "V-zero", unit: "ks", sourceNetWeight: 0 },
-            { sku: "V-set", unit: "set", sourceNetWeight: 1 },
-            { sku: "DUP", unit: "ks", sourceNetWeight: 1 },
-            { sku: "dup", unit: "ks", sourceNetWeight: 2 },
+            { sku: "V-ks", sourceNetWeight: 0.2, unit: "ks" },
+            { sku: "V-m", sourceNetWeight: 0.06, unit: "m" },
+            { sku: "V-zero", sourceNetWeight: 0, unit: "ks" },
+            { sku: "V-set", sourceNetWeight: 1, unit: "set" },
+            { sku: "DUP", sourceNetWeight: 1, unit: "ks" },
+            { sku: "dup", sourceNetWeight: 2, unit: "ks" },
           ],
         },
+        netWeight: 9,
+        sku: "G",
+        unit: "ks",
       },
     ]);
     expect(weights).toEqual({ p1: 2.5, "v-ks": 0.2, "v-m": 0.06 });
@@ -49,14 +49,14 @@ describe("source unit weights", () => {
     const page = projectProducts({
       products: [
         {
-          id: "product-1",
-          slug: "chain",
-          name: "Chain",
-          sku: "group",
           active: true,
           currency: "CZK",
-          variantSummary: { count: 2, minGrossPriceMinor: 121, stockOnHand: 20, units: ["m"] },
+          id: "product-1",
+          name: "Chain",
+          sku: "group",
+          slug: "chain",
           variantRecords: [variantRecord("10076604020000", "m"), variantRecord("unknown-sku")],
+          variantSummary: { count: 2, minGrossPriceMinor: 121, stockOnHand: 20, units: ["m"] },
         },
       ],
     });

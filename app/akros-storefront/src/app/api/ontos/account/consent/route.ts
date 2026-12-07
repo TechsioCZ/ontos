@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { storefrontRuntime } from "@/ontos/runtime";
 import { createOperation } from "@ontos/storefront-runtime";
 import "server-only";
 import { getBrand } from "@/brand";
@@ -15,20 +15,22 @@ import {
 } from "@/ontos/http";
 
 const noStore = { "cache-control": "no-store" };
-async function ownerResponse(response: Response, t: Dictionary, responseHeaders: Headers) {
+const ownerResponse = async (response: Response, t: Dictionary, responseHeaders: Headers) => {
   if (!response.ok) {
     const status = [400, 401, 403, 409].includes(response.status) ? response.status : 503;
-    const message =
-      status === 401
-        ? t.server.consent.signIn
-        : status === 409
-          ? t.server.consent.changed
-          : t.server.consent.unconfirmed;
+    const { changed, signIn, unconfirmed } = t.server.consent;
+    let message = unconfirmed;
+    if (status === 401) {
+      message = signIn;
+    } else if (status === 409) {
+      message = changed;
+    }
     return Response.json({ message }, { headers: responseHeaders, status });
   }
   const owner: unknown = await response.json();
-  if (!isCustomerNewsletterConsent(owner))
+  if (!isCustomerNewsletterConsent(owner)) {
     throw new Error("Consent owner returned an invalid projection");
+  }
   // OntOS's demo notice is AKROS-worded; a brand with its own consent text shows that text instead.
   const { consentWording } = getBrand();
   const consent =
@@ -36,11 +38,11 @@ async function ownerResponse(response: Response, t: Dictionary, responseHeaders:
       ? owner
       : { ...owner, notice: { ...owner.notice, wording: consentWording } };
   return Response.json({ consent }, { headers: responseHeaders });
-}
-export async function GET(request: Request) {
+};
+export const GET = async (request: Request) => {
   const t = requestDictionary(request);
   const responseHeaders = new Headers(noStore);
-  const lifetime = Effect.runSync(createOperation({ signal: request.signal }));
+  const lifetime = storefrontRuntime.runSync(createOperation({ signal: request.signal }));
   try {
     return await ownerResponse(
       await portalRequest(
@@ -59,18 +61,21 @@ export async function GET(request: Request) {
   } finally {
     lifetime.dispose();
   }
-}
-export async function POST(request: Request) {
+};
+export const POST = async (request: Request) => {
   const t = requestDictionary(request);
   const responseHeaders = new Headers(noStore);
-  const lifetime = Effect.runSync(createOperation({ signal: request.signal }));
+  const lifetime = storefrontRuntime.runSync(createOperation({ signal: request.signal }));
   try {
     guard(request, t);
     const origin = requestOrigin(request);
-    if (request.headers.get("origin") !== origin)
+    if (request.headers.get("origin") !== origin) {
       throw new RequestError(403, t.server.request.foreignOrigin);
+    }
     const input = customerConsentInput(await jsonBody(request, t, lifetime));
-    if (!input) throw new RequestError(400, t.server.consent.invalid);
+    if (!input) {
+      throw new RequestError(400, t.server.consent.invalid);
+    }
     return await ownerResponse(
       await portalRequest(
         "/customer-consent",
@@ -88,4 +93,4 @@ export async function POST(request: Request) {
   } finally {
     lifetime.dispose();
   }
-}
+};

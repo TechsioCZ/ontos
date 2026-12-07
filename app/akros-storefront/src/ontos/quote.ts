@@ -1,10 +1,12 @@
-import { Effect } from "effect";
-import { createOperation, type OperationOptions } from "@ontos/storefront-runtime";
+import { Option, Schema } from "effect";
+import { createOperation } from "@ontos/storefront-runtime";
+import type { OperationOptions } from "@ontos/storefront-runtime";
 import "server-only";
 import { createHash, randomUUID } from "node:crypto";
 import type { Dictionary } from "@/i18n";
 import { cs } from "@/i18n/cs";
 import { priceUnavailableText } from "@/lib/format";
+import type { MoneyFormat } from "@/lib/format";
 import { RequestError } from "./http";
 import { purchaseConstraints } from "./purchase-constraints";
 import type { CartState, CartLine } from "@/features/cart/cart-state";
@@ -13,78 +15,53 @@ import { readCartProducts } from "./catalog-server";
 import { getActiveMarket, marketReadsFor } from "./active-market";
 import { hasRenderLifetime, renderOperation } from "./render-operation";
 import { callAction } from "./gateway";
-import { ownerIssueText, type OwnerIssue } from "./owner-issues";
+import { ownerIssueText } from "./owner-issues";
+import type { OwnerIssue } from "./owner-issues";
 import { groupPriceClaimOf } from "./customer-prices";
 import type { ProductPage } from "./catalog-projection";
-export function assertCart(value: unknown, t: Dictionary = cs): asserts value is CartState {
-  const cart = value as CartState;
-  if (
-    cart?.version !== 3 ||
-    !Array.isArray(cart.lines) ||
-    cart.lines.length < 1 ||
-    cart.lines.length > 50
-  )
+import type { CatalogProduct, CatalogProductVariant, CatalogPriceTier } from "./catalog-types";
+import { storefrontRuntime } from "./runtime";
+
+const isCartEnvelope = Schema.is(
+  Schema.Struct({
+    lines: Schema.Array(Schema.Unknown).check(Schema.isMinLength(1), Schema.isMaxLength(50)),
+    version: Schema.Literal(3),
+  }),
+);
+const isCartLine = Schema.is(
+  Schema.Struct({
+    priceMinor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+    productId: Schema.String,
+    quantity: Schema.Finite.check(
+      Schema.isGreaterThan(0),
+      Schema.isLessThanOrEqualTo(1_000_000_000),
+    ),
+    variantId: Schema.optional(Schema.String),
+  }),
+);
+
+/** Validate the browser cart's ordering fields; display snapshots are refreshed by the quote. */
+export const assertCart: <Value>(
+  value: Value,
+  t?: Dictionary,
+) => asserts value is Value & CartState = (value, t = cs) => {
+  if (!isCartEnvelope(value)) {
     throw new RequestError(400, t.server.cart.invalid);
+  }
   const seen = new Set<string>();
-  for (const l of cart.lines) {
-    const key = `${l.productId}:${l.variantId ?? ""}`;
-    if (
-      seen.has(key) ||
-      typeof l.productId !== "string" ||
-      (l.variantId !== undefined && typeof l.variantId !== "string") ||
-      !Number.isFinite(l.quantity) ||
-      l.quantity <= 0 ||
-      l.quantity > 1_000_000_000 ||
-      !Number.isSafeInteger(l.priceMinor) ||
-      l.priceMinor < 0
-    )
+  for (const line of value.lines) {
+    if (!isCartLine(line)) {
       throw new RequestError(400, t.server.cart.invalidLine);
+    }
+    const key = `${line.productId}:${line.variantId ?? ""}`;
+    if (seen.has(key)) {
+      throw new RequestError(400, t.server.cart.invalidLine);
+    }
     seen.add(key);
   }
-}
+};
 
-/** Why one cart line cannot continue. `code` mirrors the owner's storefront issue codes where one exists. */
-interface QuoteLineIssue {
-  productId: string;
-  variantId?: string;
-  code:
-    | "NOT_AVAILABLE"
-    | "AVAILABILITY_UNKNOWN"
-    | "PRICE_UNAVAILABLE"
-    | "OUT_OF_STOCK"
-    | "INSUFFICIENT_STOCK"
-    | "MINIMUM_QUANTITY"
-    | "PACKAGE_QUANTITY"
-    | "NOT_OFFERED_IN_MARKET"
-    | "MARKET_UNAVAILABLE"
-    | "OWNER_REJECTED";
-  message: string;
-  /** OUT_OF_STOCK held below one first order: the cart line names it as the product page does. */
-  belowPackage?: { stockOnHand: number; firstOrderableQuantity: number; unit: string };
-}
-
-/** Totals computed by OntOS itself (PlaceStorefrontOrder dry run): the browser never recomputes VAT. */
-interface QuoteTotals {
-  totalMinor: number;
-  totalVatMinor: number;
-  netMinor: number;
-  /** null = no supported shipping method chosen yet, so the totals cover goods only. */
-  shippingMinor: number | null;
-}
-
-export interface CartQuote {
-  cart: CartState;
-  priceChanged: boolean;
-  issues: string[];
-  lineIssues: QuoteLineIssue[];
-  canCheckout: boolean;
-  totals: QuoteTotals | null;
-}
-
-const ownerShippingMethod = (deliveryId: unknown) =>
-  deliveryId === "PPL" || deliveryId === "CESKA_POSTA" ? deliveryId : undefined;
-
-const ownerCodes = new Set<QuoteLineIssue["code"]>([
+const ownerCodes = Schema.Literals([
   "NOT_AVAILABLE",
   "AVAILABILITY_UNKNOWN",
   "PRICE_UNAVAILABLE",
@@ -92,278 +69,447 @@ const ownerCodes = new Set<QuoteLineIssue["code"]>([
   "INSUFFICIENT_STOCK",
   "MINIMUM_QUANTITY",
   "PACKAGE_QUANTITY",
-  // Market orders: the product is not sold in this market, or the market has no offer configured.
   "NOT_OFFERED_IN_MARKET",
   "MARKET_UNAVAILABLE",
 ]);
+const isOwnerCode = Schema.is(ownerCodes);
 
-interface OwnerDryRun {
-  storefrontOrder?: {
-    outcome?: string;
-    totalMinor?: number;
-    totalVatMinor?: number;
-    shippingPriceMinor?: number;
-    issues?: OwnerIssue[];
-  };
+/** Why one cart line cannot continue. `code` mirrors the owner's storefront issue codes where one exists. */
+interface QuoteLineIssue {
+  /** OUT_OF_STOCK held below one first order: the cart line names it as the product page does. */
+  belowPackage?: { firstOrderableQuantity: number; stockOnHand: number; unit: string };
+  code: typeof ownerCodes.Type | "OWNER_REJECTED";
+  message: string;
+  productId: string;
+  variantId?: string;
 }
 
-/**
- * Asks OntOS to validate the exact cart without saving (PlaceStorefrontOrder dryRun): the owner checks
- * availability, quantities and prices and returns its own totals incl. VAT. Nothing is stored.
- */
-async function ownerDryRun(
+/** Totals computed by OntOS itself (PlaceStorefrontOrder dry run): the browser never recomputes VAT. */
+interface QuoteTotals {
+  netMinor: number;
+  /** null = no supported shipping method chosen yet, so the totals cover goods only. */
+  shippingMinor: number | null;
+  totalMinor: number;
+  totalVatMinor: number;
+}
+
+export interface CartQuote {
+  canCheckout: boolean;
+  cart: CartState;
+  issues: string[];
+  lineIssues: QuoteLineIssue[];
+  priceChanged: boolean;
+  totals: QuoteTotals | null;
+}
+
+const shippingMethod = Schema.Literals(["PPL", "CESKA_POSTA"]);
+const decodeShippingMethod = Schema.decodeUnknownOption(shippingMethod);
+const dryRunVerdict = Schema.Struct({
+  storefrontOrder: Schema.Struct({
+    issues: Schema.optional(Schema.Array(Schema.Unknown)),
+    outcome: Schema.Literals(["VALID", "REJECTED"]),
+    shippingPriceMinor: Schema.optional(Schema.Number),
+    totalMinor: Schema.optional(Schema.Unknown),
+    totalVatMinor: Schema.optional(Schema.Unknown),
+  }),
+});
+const decodeDryRunVerdict = Schema.decodeUnknownOption(dryRunVerdict);
+const ownerIssue = Schema.Struct({
+  availableQuantity: Schema.optional(Schema.Unknown),
+  code: Schema.String,
+  currentUnitPriceMinor: Schema.optional(Schema.Unknown),
+  expectedUnitPriceMinor: Schema.optional(Schema.Unknown),
+  productId: Schema.optional(Schema.Unknown),
+  variantId: Schema.optional(Schema.Unknown),
+});
+const isOwnerIssue = Schema.is(ownerIssue);
+const decodeNumber = Schema.decodeUnknownOption(Schema.Number);
+const decodeString = Schema.decodeUnknownOption(Schema.String);
+// An owner issue with a code always blocks checkout, even if its optional context is malformed.
+const parseOwnerIssue = (issue: typeof ownerIssue.Type): OwnerIssue & { code: string } => ({
+  availableQuantity: Option.getOrUndefined(decodeNumber(issue.availableQuantity)),
+  code: issue.code,
+  currentUnitPriceMinor: Option.getOrUndefined(decodeNumber(issue.currentUnitPriceMinor)),
+  expectedUnitPriceMinor: Option.getOrUndefined(decodeNumber(issue.expectedUnitPriceMinor)),
+  productId: Option.getOrUndefined(decodeString(issue.productId)),
+  variantId: Option.getOrUndefined(decodeString(issue.variantId)),
+});
+const isSafeInteger = Schema.is(Schema.Int);
+
+class QuoteVerdictError extends Schema.TaggedError<QuoteVerdictError>()("QuoteVerdictError", {}) {
+  override readonly message = "OntOS dry run returned no verdict";
+}
+
+interface OwnerQuoteLine {
+  customerGroupPrice?: NonNullable<ReturnType<typeof groupPriceClaimOf>>;
+  expectedUnitPriceMinor: number;
+  productId: string;
+  quantity: number;
+  variantId?: string;
+}
+
+interface OwnerQuoteCommand {
+  _tag: "PlaceStorefrontOrder";
+  clientRequestId: string;
+  dryRun: true;
+  lines: OwnerQuoteLine[];
+  marketId?: string;
+  shippingMethod: string;
+}
+
+const ownerLine = (line: CartLine, snapshot: ProductPage): OwnerQuoteLine => {
+  // The customer's group price as this server read it from Pricing, never a price from the browser.
+  const customerGroupPrice = groupPriceClaimOf(snapshot, line);
+  const result: OwnerQuoteLine = {
+    expectedUnitPriceMinor: line.priceMinor,
+    productId: line.productId,
+    quantity: line.quantity,
+  };
+  if (line.variantId !== undefined && line.variantId !== "") {
+    result.variantId = line.variantId;
+  }
+  if (customerGroupPrice !== undefined) {
+    result.customerGroupPrice = customerGroupPrice;
+  }
+  return result;
+};
+
+/** The owner validates the exact cart and computes totals without storing an order. */
+const ownerDryRun = async (
   cart: CartState,
   snapshot: ProductPage,
-  deliveryId: unknown,
+  method: typeof shippingMethod.Type | undefined,
   marketId: string | undefined,
   options: OperationOptions,
-) {
+) => {
   const { revision } = snapshot;
-  const method = ownerShippingMethod(deliveryId);
-  const lines = cart.lines.map((l) => {
-    // The customer's group price as this server read it from Pricing, never a price from the browser.
-    const customerGroupPrice = groupPriceClaimOf(snapshot, l);
-    return {
-      productId: l.productId,
-      ...(l.variantId ? { variantId: l.variantId } : {}),
-      quantity: l.quantity,
-      expectedUnitPriceMinor: l.priceMinor,
-      ...(customerGroupPrice === undefined ? {} : { customerGroupPrice }),
-    };
-  });
+  const lines = cart.lines.map((line) => ownerLine(line, snapshot));
   const digest = createHash("sha256")
-    .update(JSON.stringify({ lines, method, revision, marketId }))
+    .update(JSON.stringify({ lines, marketId, method, revision }))
     .digest("hex")
     .slice(0, 32);
-  const command = {
+  const command: OwnerQuoteCommand = {
     _tag: "PlaceStorefrontOrder",
-    dryRun: true,
     clientRequestId: `sf-quote-${digest}`,
-    shippingMethod: method ?? "OSOBNI_ODBER",
+    dryRun: true,
     lines,
-    // The owner checks the market offer and prices in the market currency.
-    ...(marketId === undefined ? {} : { marketId }),
+    shippingMethod: method ?? "OSOBNI_ODBER",
   };
+  if (marketId !== undefined) {
+    command.marketId = marketId;
+  }
   // The storefront key is admitted on merchandise's narrow storefront-order Action, not on apply-command.
-  const result = (await callAction(
+  const result = await callAction(
     "merchandise",
     "place-storefront-order",
     { command, expectedRevision: revision },
-    // A dry run saves nothing, and OntOS refuses a reused key (409 action_already_committed): fresh key per check.
+    // Dry runs save nothing; OntOS refuses reused keys, so every check needs a fresh key.
     `sf-quote-${randomUUID()}`,
     options,
-  )) as OwnerDryRun;
-  const order = result.storefrontOrder;
-  if (!order || !["VALID", "REJECTED"].includes(order.outcome ?? ""))
-    throw new Error("OntOS dry run returned no verdict");
-  return { order, shippingIncluded: method !== undefined };
-}
+  );
+  const verdict = decodeDryRunVerdict(result);
+  if (Option.isNone(verdict)) {
+    throw new QuoteVerdictError();
+  }
+  return { order: verdict.value.storefrontOrder, shippingIncluded: method !== undefined };
+};
 
-/** `t`: the request's dictionary (`requestDictionary`); the line issues are worded in its language. */
-export async function quoteCart(
+const lineIssue = (
+  line: Pick<CartLine, "productId" | "variantId">,
+  code: QuoteLineIssue["code"],
+  message: string,
+): QuoteLineIssue => {
+  const issue: QuoteLineIssue = { code, message, productId: line.productId };
+  if (line.variantId !== undefined && line.variantId !== "") {
+    issue.variantId = line.variantId;
+  }
+  return issue;
+};
+
+const cartLineLabel = (line: CartLine, fallback: string): string => {
+  const name = line.name || fallback;
+  return line.variantLabel !== undefined && line.variantLabel !== ""
+    ? `${name} (${line.variantLabel})`
+    : name;
+};
+
+const stockIssues = (
+  item: CatalogProduct | CatalogProductVariant,
+  line: CartLine,
+  label: string,
+  messages: Dictionary["server"]["cart"],
+): QuoteLineIssue[] => {
+  if (item.availabilityUnknown === true) {
+    return [lineIssue(line, "AVAILABILITY_UNKNOWN", messages.availabilityUnknown(label))];
+  }
+  if (item.stockCount <= 0) {
+    const issue = lineIssue(line, "OUT_OF_STOCK", messages.outOfStock(label));
+    const { belowPackage } = item;
+    if (belowPackage?.firstOrderableQuantity !== undefined) {
+      issue.message = messages.belowPackage(
+        label,
+        belowPackage.stockOnHand,
+        belowPackage.firstOrderableQuantity,
+        item.unit,
+      );
+      issue.belowPackage = {
+        firstOrderableQuantity: belowPackage.firstOrderableQuantity,
+        stockOnHand: belowPackage.stockOnHand,
+        unit: item.unit,
+      };
+    }
+    return [issue];
+  }
+  if (line.quantity > item.stockCount) {
+    return [
+      lineIssue(
+        line,
+        "INSUFFICIENT_STOCK",
+        messages.insufficientStock(label, item.stockCount, item.unit),
+      ),
+    ];
+  }
+  return [];
+};
+
+const quantityIssues = (
+  item: CatalogProduct | CatalogProductVariant,
+  line: CartLine,
+  label: string,
+  messages: Dictionary["server"]["cart"],
+): QuoteLineIssue[] => {
+  const issues: QuoteLineIssue[] = [];
+  if (line.quantity < item.minimumQuantity) {
+    issues.push(
+      lineIssue(
+        line,
+        "MINIMUM_QUANTITY",
+        messages.minimumQuantity(label, item.minimumQuantity, item.unit),
+      ),
+    );
+  }
+  const step =
+    item.orderQuantityMode === "MINIMUM_MULTIPLE" ? item.minimumQuantity : item.packageQuantity;
+  if (
+    step !== undefined &&
+    step !== 0 &&
+    Math.abs(line.quantity / step - Math.round(line.quantity / step)) > 0.000001
+  ) {
+    issues.push(
+      lineIssue(line, "PACKAGE_QUANTITY", messages.packageQuantity(label, step, item.unit)),
+    );
+  }
+  return issues;
+};
+
+const verifiedCartLine = (
+  line: CartLine,
+  product: CatalogProduct,
+  variant: CatalogProductVariant | undefined,
+  price: number,
+  tier: CatalogPriceTier | undefined,
+): CartLine => {
+  const item = variant ?? product;
+  const { unitWeightKg: _clientWeight, yourPrice: _clientYours, ...verifiedLine } = line;
+  const result: CartLine = {
+    ...verifiedLine,
+    name: product.name,
+    priceExcludingVatMinor: tier?.priceExcludingVatMinor,
+    priceMinor: price,
+    sku: item.sku,
+    slug: product.slug,
+    stockCount: item.stockCount,
+    unit: item.unit,
+    vatRate: product.vatRate,
+    ...purchaseConstraints(item.minimumQuantity, item.packageQuantity, item.orderQuantityMode),
+  };
+  // Fresh kg per sales unit from the projection; unknown stays absent.
+  const unitWeightKg = variant ? variant.sourceNetWeight : product.netWeight;
+  if (unitWeightKg !== undefined) {
+    result.unitWeightKg = unitWeightKg;
+  }
+  if (item.customerPrice !== undefined) {
+    result.yourPrice = true;
+  }
+  return result;
+};
+
+const productLabel = (
+  product: CatalogProduct,
+  variant: CatalogProductVariant | undefined,
+): string => (variant ? `${product.name} (${variant.label})` : product.name);
+
+const quoteLine = (
+  line: CartLine,
+  model: ReturnType<typeof createCatalog>,
+  t: Dictionary,
+  money: MoneyFormat,
+) => {
+  const messages = t.server.cart;
+  const product = model.getProductById(line.productId);
+  const variant = product?.detail.variants.find((candidate) => candidate.id === line.variantId);
+  const hasVariant = line.variantId !== undefined && line.variantId !== "";
+  // The read carries only the cart's variants, so a group is recognised by its variant summary.
+  if (!product || (hasVariant ? !variant : product.variantSummary.count > 0)) {
+    return {
+      issues: [
+        lineIssue(
+          line,
+          "NOT_AVAILABLE",
+          messages.notAvailable(cartLineLabel(line, messages.fallbackItem)),
+        ),
+      ],
+      line,
+      priceChanged: false,
+    };
+  }
+  const label = productLabel(product, variant);
+  const item = variant ?? product;
+  const reason = item.priceUnavailableReason ?? "";
+  if (reason !== "" || item.priceMinor <= 0) {
+    const detail = reason === "" ? "" : priceUnavailableText(reason, t, money);
+    return {
+      issues: [lineIssue(line, "PRICE_UNAVAILABLE", messages.priceUnavailable(label, detail))],
+      line,
+      priceChanged: false,
+    };
+  }
+  const [tier] = (variant?.priceTiers ?? product.detail.priceTiers)
+    .filter((candidate) => candidate.minimumQuantity <= line.quantity)
+    .toSorted((left, right) => right.minimumQuantity - left.minimumQuantity);
+  const price = tier?.priceMinor ?? item.priceMinor;
+  return {
+    issues: [
+      ...stockIssues(item, line, label, messages),
+      ...quantityIssues(item, line, label, messages),
+    ],
+    line: verifiedCartLine(line, product, variant, price, tier),
+    priceChanged: line.priceMinor !== price,
+  };
+};
+
+const ownerLineIssue = (
+  issue: OwnerIssue & { code: string },
+  model: ReturnType<typeof createCatalog>,
   cart: CartState,
-  deliveryId?: unknown,
+  t: Dictionary,
+  money: MoneyFormat,
+): QuoteLineIssue => {
+  const productId = issue.productId ?? "";
+  const product = productId === "" ? undefined : model.getProductById(productId);
+  const variant = product?.detail.variants.find((candidate) => candidate.id === issue.variantId);
+  const cartLine = cart.lines.find(
+    (candidate) =>
+      candidate.productId === issue.productId &&
+      (candidate.variantId ?? "") === (issue.variantId ?? ""),
+  );
+  const item = variant ?? product;
+  let label = t.server.cart.fallbackItem;
+  if (product) {
+    label = productLabel(product, variant);
+  } else if (cartLine) {
+    label = cartLineLabel(cartLine, label);
+  }
+  // The owner's message is Czech; only its code and structured fields determine the localized text.
+  const message = ownerIssueText(
+    issue,
+    {
+      label,
+      minimumQuantity: item?.minimumQuantity ?? cartLine?.minimumQuantity,
+      packageQuantity:
+        item?.orderQuantityMode === "MINIMUM_MULTIPLE"
+          ? item.minimumQuantity
+          : (item?.packageQuantity ?? cartLine?.quantityStep),
+      unit: item?.unit ?? cartLine?.unit,
+    },
+    t,
+    money,
+  );
+  return lineIssue(
+    { productId: issue.productId ?? "", variantId: issue.variantId },
+    isOwnerCode(issue.code) ? issue.code : "OWNER_REJECTED",
+    message,
+  );
+};
+
+const quoteTotals = (
+  order: typeof dryRunVerdict.Type.storefrontOrder,
+  shippingIncluded: boolean,
+): QuoteTotals | null => {
+  const { totalMinor, totalVatMinor } = order;
+  if (order.outcome !== "VALID" || !isSafeInteger(totalMinor) || !isSafeInteger(totalVatMinor)) {
+    return null;
+  }
+  return {
+    netMinor: totalMinor - totalVatMinor,
+    shippingMinor: shippingIncluded ? (order.shippingPriceMinor ?? 0) : null,
+    totalMinor,
+    totalVatMinor,
+  };
+};
+
+/** `t`: the request's dictionary; the line issues are worded in its language. */
+export const quoteCart = async <DeliveryId>(
+  cart: CartState,
+  deliveryId?: DeliveryId,
   t: Dictionary = cs,
   options: OperationOptions = {},
-): Promise<CartQuote> {
+): Promise<CartQuote> => {
   const standalone = options.operation === undefined && !hasRenderLifetime();
   const base =
-    options.operation ?? (standalone ? Effect.runSync(createOperation()) : renderOperation());
+    options.operation ??
+    (standalone ? storefrontRuntime.runSync(createOperation()) : renderOperation());
   const operation = options.signal
-    ? Effect.runSync(
+    ? storefrontRuntime.runSync(
         createOperation({ parent: base, signal: AbortSignal.any([base.signal, options.signal]) }),
       )
     : base;
   const lifetime = { operation };
   try {
-    const messages = t.server.cart;
     const market = await getActiveMarket(marketReadsFor(operation));
-    // Only products offered in this market are returned, priced in its currency (a signed-in customer's own group
-    // prices included: a quote charges them).
+    // Only products offered in this market are returned, priced in its currency (including customer group prices).
     const snapshot = await readCartProducts(cart.lines, { ...lifetime, charged: true });
     const model = createCatalog(snapshot, { categories: [] });
-    const lineIssues: QuoteLineIssue[] = [];
-    let priceChanged = false;
-    const lines: CartLine[] = cart.lines.map((line) => {
-      const ids = {
-        productId: line.productId,
-        ...(line.variantId ? { variantId: line.variantId } : {}),
-      };
-      const p = model.getProductById(line.productId);
-      const v = p?.detail.variants.find((v) => v.id === line.variantId);
-      const fallbackLabel = `${line.name || messages.fallbackItem}${line.variantLabel ? ` (${line.variantLabel})` : ""}`;
-      // The read carries only the cart's variants, so a group is recognised by its variant summary.
-      if (!p || (line.variantId ? !v : p.variantSummary.count > 0)) {
-        lineIssues.push({
-          ...ids,
-          code: "NOT_AVAILABLE",
-          message: messages.notAvailable(fallbackLabel),
-        });
-        return line;
-      }
-      const label = v ? `${p.name} (${v.label})` : p.name;
-      const item = v ?? p;
-      if (item.priceUnavailableReason || item.priceMinor <= 0) {
-        lineIssues.push({
-          ...ids,
-          code: "PRICE_UNAVAILABLE",
-          message: messages.priceUnavailable(
-            label,
-            item.priceUnavailableReason
-              ? priceUnavailableText(item.priceUnavailableReason, t, {
-                  currency: market.currency,
-                  locale: market.formatLocale,
-                })
-              : "",
-          ),
-        });
-        return line;
-      }
-      const tier = [...(v?.priceTiers ?? p.detail.priceTiers)]
-        .filter((t) => t.minimumQuantity <= line.quantity)
-        .sort((a, b) => b.minimumQuantity - a.minimumQuantity)[0];
-      const price = tier?.priceMinor ?? item.priceMinor;
-      if (line.priceMinor !== price) priceChanged = true;
-      if (item.availabilityUnknown)
-        lineIssues.push({
-          ...ids,
-          code: "AVAILABILITY_UNKNOWN",
-          message: messages.availabilityUnknown(label),
-        });
-      else if (item.stockCount <= 0)
-        lineIssues.push({
-          ...ids,
-          code: "OUT_OF_STOCK",
-          // Stock held below one first order is named, never sold: the product page's words.
-          ...(item.belowPackage?.firstOrderableQuantity === undefined
-            ? { message: messages.outOfStock(label) }
-            : {
-                message: messages.belowPackage(
-                  label,
-                  item.belowPackage.stockOnHand,
-                  item.belowPackage.firstOrderableQuantity,
-                  item.unit,
-                ),
-                belowPackage: {
-                  stockOnHand: item.belowPackage.stockOnHand,
-                  firstOrderableQuantity: item.belowPackage.firstOrderableQuantity,
-                  unit: item.unit,
-                },
-              }),
-        });
-      else if (line.quantity > item.stockCount)
-        lineIssues.push({
-          ...ids,
-          code: "INSUFFICIENT_STOCK",
-          message: messages.insufficientStock(label, item.stockCount, item.unit),
-        });
-      if (line.quantity < item.minimumQuantity)
-        lineIssues.push({
-          ...ids,
-          code: "MINIMUM_QUANTITY",
-          message: messages.minimumQuantity(label, item.minimumQuantity, item.unit),
-        });
-      const step =
-        item.orderQuantityMode === "MINIMUM_MULTIPLE" ? item.minimumQuantity : item.packageQuantity;
-      if (step && Math.abs(line.quantity / step - Math.round(line.quantity / step)) > 0.000001)
-        lineIssues.push({
-          ...ids,
-          code: "PACKAGE_QUANTITY",
-          message: messages.packageQuantity(label, step, item.unit),
-        });
-      const { unitWeightKg: _clientWeight, yourPrice: _clientYours, ...verifiedLine } = line;
-      // Fresh kg per sales unit from the projection (source feed index); unknown stays absent.
-      const unitWeightKg = v ? v.sourceNetWeight : p.netWeight;
-      return {
-        ...(unitWeightKg === undefined ? {} : { unitWeightKg }),
-        ...verifiedLine,
-        name: p.name,
-        vatRate: p.vatRate,
-        slug: p.slug,
-        sku: item.sku,
-        unit: item.unit,
-        stockCount: item.stockCount,
-        ...purchaseConstraints(item.minimumQuantity, item.packageQuantity, item.orderQuantityMode),
-        priceMinor: price,
-        priceExcludingVatMinor: tier?.priceExcludingVatMinor,
-        ...(item.customerPrice ? { yourPrice: true as const } : {}),
-      };
-    });
+    const money = { currency: market.currency, locale: market.formatLocale };
+    const quoted = cart.lines.map((line) => quoteLine(line, model, t, money));
+    const lineIssues = quoted.flatMap((line) => line.issues);
+    let priceChanged = quoted.some((line) => line.priceChanged);
     let totals: QuoteTotals | null = null;
-    if (!priceChanged && !lineIssues.length) {
+    if (!priceChanged && lineIssues.length === 0) {
       // Same lines the order will send; OntOS has the final word on availability and totals.
+      const method = Option.getOrUndefined(decodeShippingMethod(deliveryId));
       const { order, shippingIncluded } = await ownerDryRun(
         cart,
         snapshot,
-        deliveryId,
+        method,
         market.marketId,
         lifetime,
       );
-      const money = { currency: market.currency, locale: market.formatLocale };
       for (const issue of order.issues ?? []) {
-        if (typeof issue !== "object" || issue === null || typeof issue.code !== "string") continue;
-        // The owner's `message` is Czech: the issue is worded from its code in the request's language.
-        const p = issue.productId ? model.getProductById(issue.productId) : undefined;
-        const v = p?.detail.variants.find((v) => v.id === issue.variantId);
-        const cartLine = cart.lines.find(
-          (l) => l.productId === issue.productId && (l.variantId ?? "") === (issue.variantId ?? ""),
-        );
-        const item = v ?? p;
-        const label = p
-          ? v
-            ? `${p.name} (${v.label})`
-            : p.name
-          : cartLine
-            ? `${cartLine.name || messages.fallbackItem}${cartLine.variantLabel ? ` (${cartLine.variantLabel})` : ""}`
-            : messages.fallbackItem;
-        const message = ownerIssueText(
-          issue,
-          {
-            label,
-            unit: item?.unit ?? cartLine?.unit,
-            minimumQuantity: item?.minimumQuantity ?? cartLine?.minimumQuantity,
-            packageQuantity:
-              item?.orderQuantityMode === "MINIMUM_MULTIPLE"
-                ? item.minimumQuantity
-                : (item?.packageQuantity ?? cartLine?.quantityStep),
-          },
-          t,
-          money,
-        );
-        const code = ownerCodes.has(issue.code as QuoteLineIssue["code"])
-          ? (issue.code as QuoteLineIssue["code"])
-          : "OWNER_REJECTED";
-        if (issue.code === "PRICE_CHANGED") priceChanged = true;
-        lineIssues.push({
-          productId: issue.productId ?? "",
-          ...(issue.variantId ? { variantId: issue.variantId } : {}),
-          code,
-          message,
-        });
+        if (isOwnerIssue(issue)) {
+          lineIssues.push(ownerLineIssue(parseOwnerIssue(issue), model, cart, t, money));
+          if (issue.code === "PRICE_CHANGED") {
+            priceChanged = true;
+          }
+        }
       }
-      if (
-        order.outcome === "VALID" &&
-        Number.isSafeInteger(order.totalMinor) &&
-        Number.isSafeInteger(order.totalVatMinor)
-      )
-        totals = {
-          totalMinor: order.totalMinor!,
-          totalVatMinor: order.totalVatMinor!,
-          netMinor: order.totalMinor! - order.totalVatMinor!,
-          shippingMinor: shippingIncluded ? (order.shippingPriceMinor ?? 0) : null,
-        };
+      totals = quoteTotals(order, shippingIncluded);
     }
     const issues = lineIssues.map((issue) => issue.message);
     return {
-      cart: { version: 3 as const, lines },
-      priceChanged,
+      canCheckout: !priceChanged && issues.length === 0 && totals !== null,
+      cart: { lines: quoted.map((line) => line.line), version: 3 },
       issues,
       lineIssues,
-      canCheckout: !priceChanged && !issues.length && totals !== null,
+      priceChanged,
       totals,
     };
   } finally {
-    if (operation !== base) operation.dispose();
-    if (standalone) base.dispose();
+    if (operation !== base) {
+      operation.dispose();
+    }
+    if (standalone) {
+      base.dispose();
+    }
   }
-}
+};

@@ -1,36 +1,71 @@
 // Fails when the storefront API key appears anywhere in the browser bundle (.next/static).
 // Usage after `next build`: ONTOS_AKROS_STOREFRONT_API_KEY=… node scripts/check-browser-bundle.mjs
 // The key is read from the environment (or ../.env.demo.local for the local demo) and never printed.
-import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { NodeRuntime, NodeServices } from "@effect/platform-node";
+import {
+  Config,
+  ConfigProvider,
+  Console,
+  Effect,
+  FileSystem,
+  Option,
+  Path,
+  Redacted,
+} from "effect";
+import { parseEnv } from "node:util";
 
-const demoEnv = fileURLToPath(new URL("../../.env.demo.local", import.meta.url));
-if (!process.env.ONTOS_AKROS_STOREFRONT_API_KEY && existsSync(demoEnv))
-  process.loadEnvFile(demoEnv);
-const key = process.env.ONTOS_AKROS_STOREFRONT_API_KEY;
-const root = fileURLToPath(new URL("../.next/static", import.meta.url));
-if (!existsSync(root)) {
-  console.error("[akros] .next/static is missing; run next build first");
-  process.exit(1);
-}
-if (!key) {
-  console.error("[akros] ONTOS_AKROS_STOREFRONT_API_KEY is not set; nothing to check against");
-  process.exit(1);
-}
-const needle = Buffer.from(key);
-let files = 0;
-const scan = (dir) => {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const path = `${dir}/${entry.name}`;
-    if (entry.isDirectory()) scan(path);
-    else {
-      files += 1;
-      if (readFileSync(path).includes(needle)) {
-        console.error(`[akros] API key found in browser output: ${path.slice(root.length + 1)}`);
-        process.exit(1);
-      }
-    }
+const apiKey = Config.Redacted("ONTOS_AKROS_STOREFRONT_API_KEY").pipe(Config.option);
+/** @param {string} message Safe failure text for stderr. */
+const failCheck = (message) => Effect.fail(new Error(`[akros] ${message}`));
+
+const main = Effect.gen(function* checkBrowserBundle() {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const demoEnv = yield* path.fromFileUrl(new URL("../../.env.demo.local", import.meta.url));
+  const root = yield* path.fromFileUrl(new URL("../.next/static", import.meta.url));
+  const env = ConfigProvider.fromEnv({ preserveEmptyStrings: true });
+  const envKey = yield* apiKey.parse(env);
+  let key = envKey;
+  if (Option.isNone(envKey) && (yield* fs.exists(demoEnv))) {
+    const contents = yield* fs.readFileString(demoEnv);
+    const dotenv = ConfigProvider.fromUnknown(parseEnv(contents), { preserveEmptyStrings: true });
+    key = yield* apiKey.parse(dotenv);
   }
-};
-scan(root);
-console.log(`[akros] Browser output: no API key (${files} files checked)`);
+  if (!(yield* fs.exists(root))) {
+    return yield* failCheck(".next/static is missing; run next build first");
+  }
+  if (Option.isNone(key) || Redacted.value(key.value) === "") {
+    return yield* failCheck("ONTOS_AKROS_STOREFRONT_API_KEY is not set; nothing to check against");
+  }
+  const needle = Buffer.from(Redacted.value(key.value));
+  /** @type {(dir: string) => Effect.Effect<number, Error | import("effect/PlatformError").PlatformError>} */
+  const scan = (dir) =>
+    Effect.gen(function* scanDirectory() {
+      let files = 0;
+      for (const entry of yield* fs.readDirectory(dir)) {
+        const file = path.join(dir, entry);
+        const info = yield* fs.lstat(file);
+        if (info.type === "Directory") {
+          files += yield* scan(file);
+        } else {
+          files += 1;
+          const bytes = yield* fs.readFile(file);
+          if (Buffer.from(bytes).includes(needle)) {
+            return yield* failCheck(
+              `API key found in browser output: ${path.relative(root, file)}`,
+            );
+          }
+        }
+      }
+      return files;
+    });
+  const files = yield* scan(root);
+  return yield* Console.log(`[akros] Browser output: no API key (${files} files checked)`);
+});
+
+/** @param {Pick<Error, "message">} error Failure from the bundle check. */
+const printFailure = ({ message }) => Console.error(message);
+
+NodeRuntime.runMain(main.pipe(Effect.tapError(printFailure), Effect.provide(NodeServices.layer)), {
+  disableErrorReporting: true,
+});

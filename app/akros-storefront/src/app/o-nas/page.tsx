@@ -6,11 +6,12 @@ import { StorefrontShell } from "@/components/storefront-shell";
 import { contentLocale } from "@/content/locale";
 import { getDictionary } from "@/ontos/active-market";
 
-export async function generateMetadata(): Promise<Metadata> {
-  return { title: (await getDictionary()).header.about };
-}
+export const generateMetadata = async (): Promise<Metadata> => {
+  const { header } = await getDictionary();
+  return { title: header.about };
+};
 
-export default async function AboutPage() {
+const AboutPage = async () => {
   const [locale, { header }] = await Promise.all([contentLocale(), getDictionary()]);
   return (
     <StorefrontShell>
@@ -18,4 +19,6 @@ export default async function AboutPage() {
       <article className="sf-content-page">{getBrand().pages.about[locale]}</article>
     </StorefrontShell>
   );
-}
+};
+
+export default AboutPage;

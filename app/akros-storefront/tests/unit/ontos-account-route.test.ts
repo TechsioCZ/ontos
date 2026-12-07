@@ -1,5 +1,8 @@
 // @vitest-environment node
-import { createServer } from "node:http";
+import { NodeHttpServer, NodeHttpServerRequest } from "@effect/platform-node";
+import { Effect, Layer, ManagedRuntime, Result, Schema } from "effect";
+import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
+import { randomBytes } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { ERROR_BYTES, RESPONSE_BYTES } from "@ontos/storefront-runtime";
 import { setImmediate } from "node:timers/promises";
@@ -18,112 +21,86 @@ let ownerAnswer: (
 ) => Response | typeof disconnect | Promise<Response | typeof disconnect>;
 let ownerRequests: Request[];
 let issuerRequests: Request[];
-let network: { idle: () => Promise<void>; close: () => Promise<void> };
+let network: Awaited<ReturnType<typeof createNetwork>>;
+const issued = new Set<string>();
+const gatewayInput = Schema.is(
+  Schema.Struct({
+    audience: Schema.Literal("commerce-customer-context"),
+    legalEntityId: Schema.Literal(sellingLegalEntityId),
+  }),
+);
+const decodeJsonObject = Schema.decodeUnknownResult(Schema.JsonObject);
+const testPassword = randomBytes(24).toString("hex");
+const requestAt = (requests: readonly Request[], index = 0) => {
+  const request = requests[index];
+  if (request === undefined) {
+    throw new Error(`Missing request ${index}`);
+  }
+  return request;
+};
 
-// This fixture needs separate Set-Cookie header lines and a real socket loss after a write arrives.
-// Keep those wire behaviors here; no product transport, fetch, or framework module is replaced.
+const answerRequest = async (request: Request) => {
+  const path = new URL(request.url).pathname;
+  if (path === "/shell-super-app-api/auth/api-key/gateway-context") {
+    issuerRequests.push(request.clone());
+    const input = await request.json();
+    if (
+      request.method !== "POST" ||
+      request.headers.get("x-api-key") !== "account-route-test-key" ||
+      !gatewayInput(input)
+    ) {
+      return Response.json({ code: "invalid_gateway_request" }, { status: 403 });
+    }
+    const token = `account-request-${issuerRequests.length}`;
+    issued.add(`Bearer ${token}`);
+    return Response.json({
+      apiBaseUrl: ownerBase,
+      compositionRevision: "a".repeat(64),
+      expiresAt: Math.floor(Date.now() / 1000) + 300,
+      token,
+    });
+  }
+  if (path.startsWith(`${ownerBase}/api/`)) {
+    ownerRequests.push(request.clone());
+    const authorization = request.headers.get("authorization") ?? "";
+    return !issued.delete(authorization) ||
+      request.headers.get("x-ontos-composition-revision") !== "a".repeat(64)
+      ? Response.json({ code: "invalid_gateway_context" }, { status: 401 })
+      : await ownerAnswer(request);
+  }
+  return Response.json({ code: "unexpected_path" }, { status: 404 });
+};
+
+// The managed Node fixture owns socket lifecycle and response streaming. Native socket loss and
+// separate Set-Cookie lines stay real; no product transport, fetch or Next module is replaced.
+const createNetwork = async () => {
+  const handler = Effect.gen(function* accountRequest() {
+    const incoming = yield* HttpServerRequest.HttpServerRequest;
+    const request = yield* HttpServerRequest.toWeb(incoming);
+    const response = yield* Effect.promise(() => answerRequest(request));
+    if (response === disconnect) {
+      NodeHttpServerRequest.toIncomingMessage(incoming).socket.destroy();
+      return HttpServerResponse.empty();
+    }
+    return HttpServerResponse.fromWeb(response);
+  });
+  const runtime = ManagedRuntime.make(
+    Layer.provideMerge(HttpServer.serve(handler), NodeHttpServer.layerTest),
+  );
+  const shellOrigin = await runtime.runPromise(HttpServer.addressFormattedWith(Effect.succeed));
+  return {
+    close: () => runtime.dispose(),
+    origin: shellOrigin,
+  };
+};
+
 beforeEach(async () => {
   ownerRequests = [];
   issuerRequests = [];
+  issued.clear();
   ownerAnswer = () => Response.json({ code: "unexpected_owner_request" }, { status: 500 });
-  const issued = new Set<string>();
-  let active = 0;
-  let moves = 0;
-  const server = createServer(async (incoming, outgoing) => {
-    active += 1;
-    moves += 1;
-    try {
-      const chunks: Buffer[] = [];
-      for await (const chunk of incoming) chunks.push(Buffer.from(chunk));
-      const headers = new Headers();
-      for (const [name, value] of Object.entries(incoming.headers)) {
-        if (Array.isArray(value)) for (const item of value) headers.append(name, item);
-        else if (value !== undefined) headers.set(name, value);
-      }
-      const request = new Request(`${shellOrigin}${incoming.url}`, {
-        method: incoming.method,
-        headers,
-        ...(chunks.length ? { body: Buffer.concat(chunks).toString() } : {}),
-      });
-      let response: Response | typeof disconnect;
-      if (new URL(request.url).pathname === "/shell-super-app-api/auth/api-key/gateway-context") {
-        issuerRequests.push(request.clone());
-        const input: unknown = await request.json();
-        if (
-          request.method !== "POST" ||
-          request.headers.get("x-api-key") !== "account-route-test-key" ||
-          typeof input !== "object" ||
-          input === null ||
-          !("audience" in input) ||
-          input.audience !== "commerce-customer-context" ||
-          !("legalEntityId" in input) ||
-          input.legalEntityId !== sellingLegalEntityId
-        ) {
-          response = Response.json({ code: "invalid_gateway_request" }, { status: 403 });
-        } else {
-          const token = `account-request-${issuerRequests.length}`;
-          issued.add(`Bearer ${token}`);
-          response = Response.json({
-            apiBaseUrl: ownerBase,
-            compositionRevision: "a".repeat(64),
-            token,
-            expiresAt: Math.floor(Date.now() / 1000) + 300,
-          });
-        }
-      } else if (new URL(request.url).pathname.startsWith(`${ownerBase}/api/`)) {
-        ownerRequests.push(request.clone());
-        const authorization = request.headers.get("authorization") ?? "";
-        if (
-          !issued.delete(authorization) ||
-          request.headers.get("x-ontos-composition-revision") !== "a".repeat(64)
-        ) {
-          response = Response.json({ code: "invalid_gateway_context" }, { status: 401 });
-        } else response = await ownerAnswer(request);
-      } else response = Response.json({ code: "unexpected_path" }, { status: 404 });
-      if (response === disconnect) {
-        incoming.socket.destroy();
-        return;
-      }
-      outgoing.statusCode = response.status;
-      for (const [name, value] of response.headers) {
-        if (name !== "set-cookie") outgoing.setHeader(name, value);
-      }
-      const cookies = response.headers.getSetCookie();
-      if (cookies.length) outgoing.setHeader("set-cookie", cookies);
-      outgoing.flushHeaders();
-      if (response.body !== null) {
-        for await (const chunk of response.body) outgoing.write(chunk);
-      }
-      outgoing.end();
-    } catch (error) {
-      outgoing.statusCode = 500;
-      outgoing.end(String(error));
-    } finally {
-      active -= 1;
-      moves += 1;
-    }
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address === "string") throw new Error("Missing HTTP address");
-  const shellOrigin = `http://127.0.0.1:${address.port}`;
-  network = {
-    async idle() {
-      for (;;) {
-        const before = moves;
-        await setImmediate();
-        await setImmediate();
-        if (active === 0 && moves === before) return;
-      }
-    },
-    async close() {
-      server.closeAllConnections();
-      await new Promise<void>((resolve, reject) =>
-        server.close((error) => (error ? reject(error) : resolve())),
-      );
-    },
-  };
-  vi.stubEnv("ONTOS_SHELL_URL", shellOrigin);
+  network = await createNetwork();
+  vi.stubEnv("ONTOS_SHELL_URL", network.origin);
   vi.stubEnv("ONTOS_AKROS_STOREFRONT_API_KEY", "account-route-test-key");
   vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", sellingLegalEntityId);
   vi.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
@@ -136,48 +113,82 @@ afterEach(async () => {
   }
 });
 
-async function callRoute(route: (request: Request) => Promise<Response>, request: Request) {
-  const context = nextRequest(request.url, { method: request.method, headers: request.headers });
+const callRoute = async (route: (request: Request) => Promise<Response>, request: Request) => {
+  const context = nextRequest(request.url, { headers: request.headers, method: request.method });
   try {
     return await context.run(() => route(request));
   } finally {
     await context.close();
-    await network.idle();
   }
-}
+};
 const requestId = "a1234567-1234-4234-8234-123456789abc";
 const registration = {
-  operation: "register",
+  email: "REAL@EXAMPLE.TEST",
   firstName: "Real",
   lastName: "Customer",
-  email: "REAL@EXAMPLE.TEST",
-  password: "long-enough-password",
-  passwordConfirmation: "long-enough-password",
+  operation: "register",
+  password: testPassword,
+  passwordConfirmation: testPassword,
   phone: "+420 777 123 456",
-  termsAccepted: true,
   requestId,
+  termsAccepted: true,
 };
-function submit(body: object, requestOrigin: string | null = origin) {
+const submit = (body: Schema.JsonObject, requestOrigin: string | null = origin) => {
+  const headers = new Headers({
+    "content-type": "application/json",
+    cookie: "staff.session=private; commerce-portal.session_token=customer",
+  });
+  if (requestOrigin !== null) {
+    headers.set("origin", requestOrigin);
+  }
   return callRoute(
     POST,
     new Request(`${origin}/api/ontos/account`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        ...(requestOrigin === null ? {} : { origin: requestOrigin }),
-        cookie: "staff.session=private; commerce-portal.session_token=customer",
-      },
       body: JSON.stringify(body),
+      headers,
+      method: "POST",
     }),
   );
-}
+};
+
+const submitIn = (locale: string | undefined, body: Schema.JsonObject) => {
+  const headers = new Headers({ "content-type": "application/json", origin });
+  if (locale !== undefined) {
+    headers.set("x-akros-market-locale", locale);
+  }
+  return callRoute(
+    POST,
+    new Request(`${origin}/api/ontos/account`, {
+      body: JSON.stringify(body),
+      headers,
+      method: "POST",
+    }),
+  );
+};
 
 describe("owner-backed customer account transport", () => {
+  it.each(["null", "[]", "true", '"login"', "{"])(
+    "rejects malformed or non-object JSON before any owner call (%s)",
+    async (body) => {
+      const response = await callRoute(
+        POST,
+        new Request(`${origin}/api/ontos/account`, {
+          body,
+          headers: { "content-type": "application/json", origin },
+          method: "POST",
+        }),
+      );
+      expect(response.status).toBe(400);
+      expect(response.headers.getSetCookie()).toEqual([]);
+      expect(ownerRequests).toHaveLength(0);
+      expect(issuerRequests).toHaveLength(0);
+    },
+  );
   it("rejects a native no-JS form POST with a clean 303 without reading or forwarding credentials", async () => {
     const request = new Request(`${origin}/api/ontos/account`, {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams([["password", "native-form-probe"]]),
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      method: "POST",
     });
     const response = await callRoute(POST, request);
     expect(response.status).toBe(303);
@@ -190,20 +201,22 @@ describe("owner-backed customer account transport", () => {
   });
   it("loads the admitted account after an explicit retryable read-admission failure", async () => {
     const account = {
+      email: "real@example.test",
       id: "provider-subject",
+      name: "Real Customer",
       partyId: "party",
       tenantId: "tenant",
-      name: "Real Customer",
-      email: "real@example.test",
     };
     let reads = 0;
-    ownerAnswer = () =>
-      ++reads === 1
+    ownerAnswer = () => {
+      reads += 1;
+      return reads === 1
         ? Response.json(
-            { type: "https://ontos.dev/problems/gateway-unavailable", retryable: true },
+            { retryable: true, type: "https://ontos.dev/problems/gateway-unavailable" },
             { status: 503 },
           )
-        : Response.json({ state: "authenticated", account });
+        : Response.json({ account, state: "authenticated" });
+    };
     const response = await callRoute(
       GET,
       new Request(`${origin}/api/ontos/account`, {
@@ -211,14 +224,14 @@ describe("owner-backed customer account transport", () => {
       }),
     );
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ state: "authenticated", account });
+    expect(await response.json()).toEqual({ account, state: "authenticated" });
     expect(ownerRequests).toHaveLength(2);
     expect(issuerRequests).toHaveLength(2);
   });
-  it.each([
+  it.each<Schema.JsonObject>([
     registration,
-    { operation: "login", email: registration.email, password: registration.password },
-    { operation: "resend-verification", email: registration.email },
+    { email: registration.email, operation: "login", password: registration.password },
+    { email: registration.email, operation: "resend-verification" },
     { operation: "logout" },
   ])("never replays an unavailable credential or account write", async (input) => {
     ownerAnswer = () => Response.json({}, { status: 503 });
@@ -230,8 +243,8 @@ describe("owner-backed customer account transport", () => {
   it("never replays credentials after an ambiguous transport failure", async () => {
     ownerAnswer = () => disconnect;
     const response = await submit({
-      operation: "login",
       email: registration.email,
+      operation: "login",
       password: registration.password,
     });
     expect(response.status).toBe(503);
@@ -261,29 +274,32 @@ describe("owner-backed customer account transport", () => {
   it("stages real names and phone but takes selling scope only from server configuration", async () => {
     ownerAnswer = () =>
       Response.json({
-        outcome: "CREATED",
         attempt: { state: "IN_PROGRESS" },
+        outcome: "CREATED",
         providerSubjectId: "not-public",
       });
     const response = await submit({
       ...registration,
-      sellingLegalEntityId: "attacker",
       partyId: "attacker",
+      sellingLegalEntityId: "attacker",
     });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ outcome: "ENROLLMENT_STARTED" });
-    const sent = ownerRequests[0]!;
-    expect((await issuerRequests[0]!.json()).audience).toBe("commerce-customer-context");
+    const sent = requestAt(ownerRequests, 0);
+    const issuedBody = Result.getOrThrow(
+      decodeJsonObject(await requestAt(issuerRequests, 0).json()),
+    );
+    expect(issuedBody.audience).toBe("commerce-customer-context");
     expect(new URL(sent.url).pathname).toBe(`${ownerBase}/api/portal-auth/enrollment/start`);
     expect(await sent.json()).toEqual({
       displayName: "Real Customer",
       email: "real@example.test",
+      journey: "RETAIL_SELF_ENROLLMENT",
       password: registration.password,
       phone: registration.phone,
-      journey: "RETAIL_SELF_ENROLLMENT",
       sellingLegalEntityId,
     });
-    const headers = sent.headers;
+    const { headers } = sent;
     expect(headers.get("cookie")).toBe("commerce-portal.session_token=customer");
     expect(headers.get("idempotency-key")).toBe(`storefront-enrollment:${requestId}`);
     expect(headers.get("idempotency-key")).not.toContain(registration.password);
@@ -291,11 +307,12 @@ describe("owner-backed customer account transport", () => {
   });
   it.each([
     { password: "short", passwordConfirmation: "short" },
-    { passwordConfirmation: "different-password" },
+    { passwordConfirmation: `${testPassword}-different` },
     { termsAccepted: false },
     { requestId: "-".repeat(36) },
   ])("rejects invalid registration before any owner call (%j)", async (invalid) => {
-    expect((await submit({ ...registration, ...invalid })).status).toBe(400);
+    const response = await submit({ ...registration, ...invalid });
+    expect(response.status).toBe(400);
     expect(ownerRequests).toHaveLength(0);
     expect(issuerRequests).toHaveLength(0);
   });
@@ -306,7 +323,7 @@ describe("owner-backed customer account transport", () => {
         password: "a".repeat(11),
         passwordConfirmation: "a".repeat(11),
       }),
-    ).toThrow(/12 až 128/);
+    ).toThrow(/12 až 128/u);
     expect(
       registrationInput({
         ...registration,
@@ -318,7 +335,8 @@ describe("owner-backed customer account transport", () => {
   it.each([null, "https://foreign.example.test"])(
     "refuses a missing or foreign origin before authentication (%s)",
     async (value) => {
-      expect((await submit({ operation: "logout" }, value)).status).toBe(403);
+      const response = await submit({ operation: "logout" }, value);
+      expect(response.status).toBe(403);
       expect(ownerRequests).toHaveLength(0);
       expect(issuerRequests).toHaveLength(0);
     },
@@ -329,9 +347,9 @@ describe("owner-backed customer account transport", () => {
       ownerAnswer = () =>
         Response.json(
           { code: "invalid_credentials", token: "never-forward" },
-          { status: 401, headers: { "set-cookie": "commerce-portal.session_token=bad; HttpOnly" } },
+          { headers: { "set-cookie": "commerce-portal.session_token=bad; HttpOnly" }, status: 401 },
         );
-      const response = await submit({ operation: "login", email, password: "wrong-password" });
+      const response = await submit({ email, operation: "login", password: testPassword });
       expect(response.status).toBe(401);
       expect(await response.json()).toEqual({ message: "Nesprávný e-mail nebo heslo." });
       expect(response.headers.getSetCookie()).toEqual([]);
@@ -344,8 +362,8 @@ describe("owner-backed customer account transport", () => {
         { status: 403 },
       );
     const response = await submit({
-      operation: "login",
       email: registration.email,
+      operation: "login",
       password: registration.password,
     });
     expect(response.status).toBe(403);
@@ -358,8 +376,8 @@ describe("owner-backed customer account transport", () => {
   it("does not forward arbitrary provider error codes", async () => {
     ownerAnswer = () => Response.json({ code: "provider_internal_error" }, { status: 503 });
     const response = await submit({
-      operation: "login",
       email: registration.email,
+      operation: "login",
       password: registration.password,
     });
     expect(await response.json()).not.toHaveProperty("code");
@@ -379,8 +397,8 @@ describe("owner-backed customer account transport", () => {
             { headers: upstream },
           );
     const response = await submit({
-      operation: "login",
       email: registration.email,
+      operation: "login",
       password: registration.password,
     });
     expect(await response.json()).toEqual({ outcome: "SESSION_CREATED" });
@@ -395,8 +413,8 @@ describe("owner-backed customer account transport", () => {
         { headers: { "set-cookie": "commerce-portal.session_token=pending; HttpOnly" } },
       );
     const response = await submit({
-      operation: "login",
       email: registration.email,
+      operation: "login",
       password: registration.password,
     });
     expect(response.status).toBe(403);
@@ -404,17 +422,17 @@ describe("owner-backed customer account transport", () => {
   });
   it("reads only the live owner-admitted account and strips extra fields", async () => {
     const account = {
+      email: "real@example.test",
       id: "provider-subject",
+      name: "Real Customer",
       partyId: "party",
       tenantId: "tenant",
-      name: "Real Customer",
-      email: "real@example.test",
     };
     ownerAnswer = () =>
       Response.json({
-        state: "authenticated",
         account: { ...account, token: "private" },
         session: "private",
+        state: "authenticated",
       });
     const response = await callRoute(
       GET,
@@ -422,21 +440,21 @@ describe("owner-backed customer account transport", () => {
         headers: { cookie: "commerce-portal.session_token=real" },
       }),
     );
-    expect(await response.json()).toEqual({ state: "authenticated", account });
-    expect(new URL(ownerRequests[0]!.url).pathname).toBe(
+    expect(await response.json()).toEqual({ account, state: "authenticated" });
+    expect(new URL(requestAt(ownerRequests, 0).url).pathname).toBe(
       `${ownerBase}/api/portal-auth/customer-account`,
     );
   });
   it("returns anonymous for a revoked session and never invents a customer", async () => {
     ownerAnswer = () => Response.json({ code: "authentication_failed" }, { status: 401 });
     const response = await callRoute(GET, new Request(`${origin}/api/ontos/account`));
-    expect(await response.json()).toEqual({ state: "anonymous", account: null });
+    expect(await response.json()).toEqual({ account: null, state: "anonymous" });
   });
   it("answers a signed-in person whose registration is unfinished with its real state, never 5xx", async () => {
     ownerAnswer = (request) =>
       new URL(request.url).pathname.endsWith("/customer-account")
         ? Response.json({ code: "account_disabled" }, { status: 403 })
-        : Response.json({ state: "VERIFICATION_REQUIRED", revision: 3, attemptId: "private" });
+        : Response.json({ attemptId: "private", revision: 3, state: "VERIFICATION_REQUIRED" });
     const response = await callRoute(
       GET,
       new Request(`${origin}/api/ontos/account`, {
@@ -445,9 +463,9 @@ describe("owner-backed customer account transport", () => {
     );
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
-      state: "enrollment",
       account: null,
-      enrollment: { state: "VERIFICATION_REQUIRED", revision: 3 },
+      enrollment: { revision: 3, state: "VERIFICATION_REQUIRED" },
+      state: "enrollment",
     });
   });
   it("wakes a registration parked on e-mail verification at sign-in", async () => {
@@ -455,18 +473,20 @@ describe("owner-backed customer account transport", () => {
     ownerAnswer = (request) => {
       const path = new URL(request.url).pathname;
       paths.push(`${request.method} ${path.slice(path.indexOf("/api/portal-auth"))}`);
-      if (path.endsWith("/sign-in/email"))
+      if (path.endsWith("/sign-in/email")) {
         return Response.json(
           { outcome: "SESSION_CREATED" },
           { headers: { "set-cookie": "commerce-portal.session_token=fresh; HttpOnly" } },
         );
-      if (path.endsWith("/enrollment/current"))
-        return Response.json({ state: "VERIFICATION_REQUIRED", revision: 3 });
-      return Response.json({ state: "IN_PROGRESS", revision: 4 });
+      }
+      if (path.endsWith("/enrollment/current")) {
+        return Response.json({ revision: 3, state: "VERIFICATION_REQUIRED" });
+      }
+      return Response.json({ revision: 4, state: "IN_PROGRESS" });
     };
     const response = await submit({
-      operation: "login",
       email: registration.email,
+      operation: "login",
       password: registration.password,
     });
     expect(response.status).toBe(200);
@@ -476,8 +496,40 @@ describe("owner-backed customer account transport", () => {
       "GET /api/portal-auth/enrollment/current",
       "POST /api/portal-auth/enrollment/current/resume",
     ]);
-    expect(ownerRequests[2]!.headers.get("cookie")).toBe("commerce-portal.session_token=fresh");
+    expect(requestAt(ownerRequests, 2).headers.get("cookie")).toBe(
+      "commerce-portal.session_token=fresh",
+    );
   });
+  it.each([
+    null,
+    {},
+    { revision: 3, state: 42 },
+    { revision: "3", state: "VERIFICATION_REQUIRED" },
+    { revision: 1.5, state: "VERIFICATION_REQUIRED" },
+    { revision: Number.MAX_SAFE_INTEGER + 1, state: "VERIFICATION_REQUIRED" },
+  ])(
+    "omits malformed enrollment progress without exposing owner metadata (%j)",
+    async (progress) => {
+      ownerAnswer = (request) =>
+        new URL(request.url).pathname.endsWith("/customer-account")
+          ? Response.json({ code: "account_disabled" }, { status: 403 })
+          : Response.json(progress);
+      const response = await callRoute(
+        GET,
+        new Request(`${origin}/api/ontos/account`, {
+          headers: { cookie: "commerce-portal.session_token=real" },
+        }),
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        account: null,
+        enrollment: null,
+        state: "enrollment",
+      });
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(ownerRequests).toHaveLength(2);
+    },
+  );
   it.each([200, 503])(
     "preserves only host-only Portal cookies when a logout body exceeds its %s bound",
     async (status) => {
@@ -493,7 +545,7 @@ describe("owner-backed customer account transport", () => {
       ownerAnswer = () =>
         Response.json(
           { padding: "x".repeat((status === 200 ? RESPONSE_BYTES : ERROR_BYTES) + 1) },
-          { status, headers },
+          { headers, status },
         );
       const response = await submit({ operation: "logout" });
       expect(response.status).toBe(502);
@@ -505,7 +557,8 @@ describe("owner-backed customer account transport", () => {
       expect(ownerRequests).toHaveLength(1);
       expect(issuerRequests).toHaveLength(1);
       ownerAnswer = () => Response.json({ outcome: "SESSION_REVOKED" });
-      expect((await submit({ operation: "logout" })).headers.getSetCookie()).toEqual([]);
+      const next = await submit({ operation: "logout" });
+      expect(next.headers.getSetCookie()).toEqual([]);
       expect(ownerRequests).toHaveLength(2);
     },
   );
@@ -514,37 +567,55 @@ describe("owner-backed customer account transport", () => {
     [
       "profile",
       "/api/ontos/account/profile",
-      async () => (await import("@/app/api/ontos/account/profile/route")).GET,
+      async () => {
+        const route = await import("@/app/api/ontos/account/profile/route");
+        return route.GET;
+      },
       undefined,
     ],
     [
       "consent",
       "/api/ontos/account/consent",
-      async () => (await import("@/app/api/ontos/account/consent/route")).GET,
+      async () => {
+        const route = await import("@/app/api/ontos/account/consent/route");
+        return route.GET;
+      },
       undefined,
     ],
     [
       "password",
       "/api/ontos/account/password",
-      async () => (await import("@/app/api/ontos/account/password/route")).POST,
-      { currentPassword: "old-password", newPassword: "new-long-enough-password" },
+      async () => {
+        const route = await import("@/app/api/ontos/account/password/route");
+        return route.POST;
+      },
+      { currentPassword: testPassword, newPassword: `${testPassword}-new` },
     ],
     [
       "enrollment",
       "/api/ontos/enrollment",
-      async () => (await import("@/app/api/ontos/enrollment/route")).GET,
+      async () => {
+        const route = await import("@/app/api/ontos/enrollment/route");
+        return route.GET;
+      },
       undefined,
     ],
     [
       "orders",
       "/api/ontos/orders",
-      async () => (await import("@/app/api/ontos/orders/route")).GET,
+      async () => {
+        const route = await import("@/app/api/ontos/orders/route");
+        return route.GET;
+      },
       undefined,
     ],
     [
       "reorder",
       "/api/ontos/account/reorder",
-      async () => (await import("@/app/api/ontos/account/reorder/route")).POST,
+      async () => {
+        const route = await import("@/app/api/ontos/account/reorder/route");
+        return route.POST;
+      },
       { orderId: "saved-order" },
     ],
   ] as const)(
@@ -554,22 +625,22 @@ describe("owner-backed customer account transport", () => {
         Response.json(
           { padding: "x".repeat(ERROR_BYTES + 1) },
           {
-            status: 503,
             headers: { "set-cookie": "commerce-portal.session_token=rotated; HttpOnly" },
+            status: 503,
           },
         );
-      const response = await callRoute(
-        await load(),
-        new Request(`${origin}${path}`, {
-          method: body === undefined ? "GET" : "POST",
-          headers: {
-            origin,
-            "content-type": "application/json",
-            cookie: "commerce-portal.session_token=old",
-          },
-          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        }),
-      );
+      const init: RequestInit = {
+        headers: {
+          "content-type": "application/json",
+          cookie: "commerce-portal.session_token=old",
+          origin,
+        },
+        method: body === undefined ? "GET" : "POST",
+      };
+      if (body !== undefined) {
+        init.body = JSON.stringify(body);
+      }
+      const response = await callRoute(await load(), new Request(`${origin}${path}`, init));
       expect(response.status).toBe(502);
       expect(await response.json()).toMatchObject({ code: "body_oversize" });
       expect(response.headers.getSetCookie()).toEqual([
@@ -580,14 +651,14 @@ describe("owner-backed customer account transport", () => {
     },
   );
   it.each([
-    { operation: "login", email: "real@example.test", password: registration.password },
+    { email: "real@example.test", operation: "login", password: registration.password },
     registration,
-    { operation: "resend-verification", email: "real@example.test" },
-    { operation: "request-password-reset", email: "real@example.test" },
+    { email: "real@example.test", operation: "resend-verification" },
+    { email: "real@example.test", operation: "request-password-reset" },
     {
+      newPassword: `${testPassword}-new`,
       operation: "reset-password",
-      newPassword: "new-long-enough-password",
-      passwordConfirmation: "new-long-enough-password",
+      passwordConfirmation: `${testPassword}-new`,
     },
   ])(
     "does not relay unconfirmed session or public recovery/resend cookies after a body failure (%j)",
@@ -596,20 +667,20 @@ describe("owner-backed customer account transport", () => {
         Response.json(
           { padding: "x".repeat(ERROR_BYTES + 1) },
           {
-            status: 503,
             headers: { "set-cookie": "commerce-portal.session_token=must-not-cross; HttpOnly" },
+            status: 503,
           },
         );
       const response = await callRoute(
         POST,
         new Request(`${origin}/api/ontos/account`, {
-          method: "POST",
+          body: JSON.stringify(body),
           headers: {
-            origin,
             "content-type": "application/json",
             cookie: "akros-password-reset=reset-token-value",
+            origin,
           },
-          body: JSON.stringify(body),
+          method: "POST",
         }),
       );
       expect(response.status).toBe(502);
@@ -620,20 +691,20 @@ describe("owner-backed customer account transport", () => {
   );
   it("preserves received Portal revocation cookies when the caller aborts a logout body", async () => {
     const controller = new AbortController();
-    const received = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
+    const received = Promise.withResolvers<null>();
+    const release = Promise.withResolvers<null>();
     const events = channel("undici:request:headers");
-    const observe = (message: unknown) => {
-      if (
-        typeof message === "object" &&
-        message !== null &&
-        "request" in message &&
-        typeof message.request === "object" &&
-        message.request !== null &&
-        "path" in message.request &&
-        message.request.path === `${ownerBase}/api/portal-auth/sign-out`
-      )
-        received.resolve();
+    const logoutHeaders = Schema.is(
+      Schema.Struct({
+        request: Schema.Struct({ path: Schema.Literal(`${ownerBase}/api/portal-auth/sign-out`) }),
+      }),
+    );
+    const observe = (
+      message: Parameters<Parameters<ReturnType<typeof channel>["subscribe"]>[0]>[0],
+    ) => {
+      if (logoutHeaders(message)) {
+        received.resolve(null);
+      }
     };
     events.subscribe(observe);
     ownerAnswer = () =>
@@ -654,10 +725,10 @@ describe("owner-backed customer account transport", () => {
     const pending = callRoute(
       POST,
       new Request(`${origin}/api/ontos/account`, {
+        body: JSON.stringify({ operation: "logout" }),
+        headers: { "content-type": "application/json", origin },
         method: "POST",
         signal: controller.signal,
-        headers: { "content-type": "application/json", origin },
-        body: JSON.stringify({ operation: "logout" }),
       }),
     );
     try {
@@ -665,7 +736,7 @@ describe("owner-backed customer account transport", () => {
       // The native HTTP header event precedes fetch's resolution microtask; let it deliver the headers first.
       await setImmediate();
       controller.abort();
-      release.resolve();
+      release.resolve(null);
       const response = await pending;
       expect(response.status).toBe(499);
       expect(await response.json()).toMatchObject({ code: "cancelled" });
@@ -677,7 +748,7 @@ describe("owner-backed customer account transport", () => {
     } finally {
       events.unsubscribe(observe);
       controller.abort();
-      release.resolve();
+      release.resolve(null);
       await pending;
     }
   });
@@ -689,7 +760,9 @@ describe("owner-backed customer account transport", () => {
       );
     const response = await submit({ operation: "logout", partyId: "ignored" });
     expect(response.status).toBe(200);
-    expect(new URL(ownerRequests[0]!.url).pathname).toBe(`${ownerBase}/api/portal-auth/sign-out`);
+    expect(new URL(requestAt(ownerRequests, 0).url).pathname).toBe(
+      `${ownerBase}/api/portal-auth/sign-out`,
+    );
     expect(response.headers.getSetCookie()).toEqual([
       "commerce-portal.session_token=; Max-Age=0; HttpOnly",
     ]);
@@ -706,15 +779,18 @@ describe("verification resend transport", () => {
           { headers: { "set-cookie": "commerce-portal.session_token=must-not-cross; HttpOnly" } },
         );
       const response = await submit({
-        operation: "resend-verification",
         email: email.toUpperCase(),
+        operation: "resend-verification",
       });
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ outcome: "EMAIL_VERIFICATION_STARTED" });
       expect(response.headers.getSetCookie()).toEqual([]);
       expect(response.headers.get("cache-control")).toBe("no-store");
-      const sent = ownerRequests[0]!;
-      expect((await issuerRequests[0]!.json()).audience).toBe("commerce-customer-context");
+      const sent = requestAt(ownerRequests, 0);
+      const issuedBody = Result.getOrThrow(
+        decodeJsonObject(await requestAt(issuerRequests, 0).json()),
+      );
+      expect(issuedBody.audience).toBe("commerce-customer-context");
       expect(new URL(sent.url).pathname).toBe(
         `${ownerBase}/api/portal-auth/send-verification-email`,
       );
@@ -722,23 +798,29 @@ describe("verification resend transport", () => {
       expect(sent.headers.get("cookie")).toBe("");
     },
   );
-  it.each([
-    { email: "invalid" },
-    { email: "valid@example.test", providerSubjectId: "attacker" },
-    { email: "valid@example.test", partyId: "attacker" },
-    { email: "valid@example.test", password: "must-not-forward" },
+  it.each<Schema.JsonObject>([
+    { email: "invalid", operation: "resend-verification" },
+    {
+      email: "valid@example.test",
+      operation: "resend-verification",
+      providerSubjectId: "attacker",
+    },
+    { email: "valid@example.test", operation: "resend-verification", partyId: "attacker" },
+    { email: "valid@example.test", operation: "resend-verification", password: testPassword },
   ])("rejects malformed or identity-bearing resend requests before the owner", async (input) => {
-    expect((await submit({ operation: "resend-verification", ...input })).status).toBe(400);
+    const response = await submit(input);
+    expect(response.status).toBe(400);
     expect(ownerRequests).toHaveLength(0);
     expect(issuerRequests).toHaveLength(0);
   });
   it.each([null, "https://attacker.example.test"])(
     "rejects an untrusted resend origin %s",
     async (value) => {
-      expect(
-        (await submit({ operation: "resend-verification", email: "valid@example.test" }, value))
-          .status,
-      ).toBe(403);
+      const response = await submit(
+        { email: "valid@example.test", operation: "resend-verification" },
+        value,
+      );
+      expect(response.status).toBe(403);
       expect(ownerRequests).toHaveLength(0);
       expect(issuerRequests).toHaveLength(0);
     },
@@ -747,8 +829,8 @@ describe("verification resend transport", () => {
     ownerAnswer = () =>
       Response.json({ code: "rate_limited", providerSubjectId: "private" }, { status: 429 });
     const response = await submit({
-      operation: "resend-verification",
       email: "valid@example.test",
+      operation: "resend-verification",
     });
     expect(response.status).toBe(429);
     expect(await response.json()).toEqual({
@@ -764,23 +846,11 @@ it("lets the owner apply Party phone rules and preserves invalid-number rejectio
   expect(response.status).toBe(400);
   expect(ownerRequests).toHaveLength(1);
   expect(issuerRequests).toHaveLength(1);
-  expect((await ownerRequests[0]!.json()).phone).toBe("---");
+  const sent = Result.getOrThrow(decodeJsonObject(await requestAt(ownerRequests, 0).json()));
+  expect(sent.phone).toBe("---");
 });
 
 describe("account messages follow the market language", () => {
-  const submitIn = (locale: string | undefined, body: object) =>
-    callRoute(
-      POST,
-      new Request(`${origin}/api/ontos/account`, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          origin,
-          ...(locale === undefined ? {} : { "x-akros-market-locale": locale }),
-        },
-        body: JSON.stringify(body),
-      }),
-    );
   it.each([
     [undefined, "Nesprávný e-mail nebo heslo."],
     ["sk", "Nesprávny e-mail alebo heslo."],
@@ -788,9 +858,9 @@ describe("account messages follow the market language", () => {
   ])("words rejected credentials for locale %s", async (locale, message) => {
     ownerAnswer = () => Response.json({ code: "invalid_credentials" }, { status: 401 });
     const response = await submitIn(locale, {
-      operation: "login",
       email: "a@example.test",
-      password: "wrong-password",
+      operation: "login",
+      password: testPassword,
     });
     expect(response.status).toBe(401);
     expect(await response.json()).toEqual({ message });

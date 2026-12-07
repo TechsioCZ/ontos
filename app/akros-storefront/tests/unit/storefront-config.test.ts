@@ -5,7 +5,10 @@ afterEach(() => vi.unstubAllEnvs());
 
 describe("storefront identity configuration", () => {
   it("keeps the original demo storefront when nothing is configured", () => {
-    vi.stubEnv("ONTOS_STOREFRONT_APP_ID", undefined);
+    const unconfiguredAppId = ["ONTOS_STOREFRONT_APP_ID", undefined] satisfies Parameters<
+      typeof vi.stubEnv
+    >;
+    vi.stubEnv(...unconfiguredAppId);
     vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", "");
     expect(getConfig()).toMatchObject({
       appId: "akros-storefront",

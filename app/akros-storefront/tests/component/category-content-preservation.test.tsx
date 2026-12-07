@@ -1,5 +1,7 @@
 // @vitest-environment node
-import { Window, type Document } from "happy-dom";
+import { Schema } from "effect";
+import { Window } from "happy-dom";
+import type { Document } from "happy-dom";
 import { renderToReadableStream } from "react-dom/server.node";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { adaptForAppRouterInstance } from "next/dist/shared/lib/router/adapters";
@@ -11,53 +13,98 @@ import { serveHttp } from "../support/http";
 
 const categories: CatalogCategory[] = [
   {
+    hasChildren: true,
     id: "material",
-    parentId: null,
-    hasChildren: true,
-    slug: "nerezovy-spojovaci-material",
     name: "Nerezový spojovací materiál",
-    position: 1,
-  },
-  {
-    id: "srouby",
-    parentId: "material",
-    hasChildren: true,
-    slug: "srouby",
-    name: "Šrouby",
-    position: 1,
-    description: "Šrouby z nerezové oceli pro venkovní spoje.",
-  },
-  {
-    id: "a2",
-    parentId: "srouby",
-    hasChildren: false,
-    slug: "srouby-a2",
-    name: "Šrouby A2",
-    position: 1,
-    imageSrc: "/storefront/categories/srouby-a2.jpg",
-    imageAlt: "Nerezové šrouby A2",
-  },
-  {
-    id: "a4",
-    parentId: "srouby",
-    hasChildren: false,
-    slug: "srouby-a4",
-    name: "Šrouby A4",
-    position: 2,
-    imageSrc: "/storefront/categories/srouby-a4.jpg",
-    imageAlt: "Nerezové šrouby A4",
-  },
-  {
-    id: "naradi",
     parentId: null,
+    position: 1,
+    slug: "nerezovy-spojovaci-material",
+  },
+  {
+    description: "Šrouby z nerezové oceli pro venkovní spoje.",
+    hasChildren: true,
+    id: "srouby",
+    name: "Šrouby",
+    parentId: "material",
+    position: 1,
+    slug: "srouby",
+  },
+  {
     hasChildren: false,
-    slug: "nerezovy-hutni-material",
-    name: "Nerezový hutní materiál",
+    id: "a2",
+    imageAlt: "Nerezové šrouby A2",
+    imageSrc: "/storefront/categories/srouby-a2.jpg",
+    name: "Šrouby A2",
+    parentId: "srouby",
+    position: 1,
+    slug: "srouby-a2",
+  },
+  {
+    hasChildren: false,
+    id: "a4",
+    imageAlt: "Nerezové šrouby A4",
+    imageSrc: "/storefront/categories/srouby-a4.jpg",
+    name: "Šrouby A4",
+    parentId: "srouby",
     position: 2,
+    slug: "srouby-a4",
+  },
+  {
+    hasChildren: false,
+    id: "naradi",
+    name: "Nerezový hutní materiál",
+    parentId: null,
+    position: 2,
+    slug: "nerezovy-hutni-material",
   },
 ];
 
-async function renderCategory(compact: boolean) {
+const gatewayRead = Schema.Struct({
+  audience: Schema.String,
+  query: Schema.optional(
+    Schema.Struct({
+      view: Schema.optional(
+        Schema.Struct({
+          storefrontCatalog: Schema.optional(
+            Schema.StructWithRest(
+              Schema.Struct({
+                categorySlug: Schema.optional(Schema.String),
+                includeCategories: Schema.optional(Schema.Boolean),
+                includeCategoryContent: Schema.optional(Schema.Boolean),
+                mode: Schema.optional(Schema.String),
+                storefrontAppId: Schema.optional(Schema.String),
+              }),
+              [Schema.Record(Schema.String, Schema.Unknown)],
+            ),
+          ),
+        }),
+      ),
+    }),
+  ),
+});
+const readGateway = async (request: Request) =>
+  Schema.decodeUnknownSync(gatewayRead)(await request.json());
+
+const categoryInformation = (document: Document) => {
+  const heading = document.querySelector('section[aria-labelledby="category-title"]');
+  const links = (selector: string) =>
+    [...document.querySelectorAll(selector)].map((link) => ({
+      href: link.getAttribute("href"),
+      label: link.textContent?.trim(),
+    }));
+  return {
+    children: links("main .sf-category-card"),
+    description: heading?.querySelector("p")?.textContent,
+    images: [...document.querySelectorAll("main .sf-category-card img")].map((image) => ({
+      alt: image.getAttribute("alt"),
+      src: new URL(image.getAttribute("src") ?? "", "http://shop.test").searchParams.get("url"),
+    })),
+    navigation: links('aside a[href*="/kategorie/"]'),
+    title: document.querySelector("h1")?.textContent,
+  };
+};
+
+const renderCategory = async (compact: boolean) => {
   // Each representation gets fresh real modules and the same native Next/React SSR runtime.
   vi.resetModules();
   const [
@@ -82,34 +129,43 @@ async function renderCategory(compact: boolean) {
     import("../support/next-request"),
   ]);
   const navigation = categories.map(
-    ({ description: _description, imageSrc: _src, imageAlt: _alt, ...node }) => node,
+    ({ description: _description, imageAlt: _alt, imageSrc: _src, ...node }) => node,
   );
   const content = categories.filter((node) => node.id === "srouby" || node.parentId === "srouby");
   const headers = {
     "x-ontos-gateway-context": JSON.stringify({
       apiBaseUrl: "/shell-super-app-api/merchandise",
-      token: "category-content-test",
       compositionRevision: "a".repeat(64),
       expiresAt: Date.now() + 60_000,
+      token: "category-content-test",
     }),
   };
   const network = await serveHttp(async (incoming) => {
-    const body = await incoming.json();
-    if (body.audience === "commerce-market-catalog")
-      return Response.json({ markets: [], associations: [] }, { headers });
-    const query = body.query.view.storefrontCatalog;
+    const body = await readGateway(incoming);
+    if (body.audience === "commerce-market-catalog") {
+      return Response.json({ associations: [], markets: [] }, { headers });
+    }
+    const query = body.query?.view?.storefrontCatalog;
+    if (query === undefined) {
+      throw new Error("Missing storefront catalog query");
+    }
+    const categoryContent = (() => {
+      if (query.mode === "categories") {
+        return { categories: compact ? navigation : categories };
+      }
+      if (query.includeCategoryContent === true) {
+        return { categories: compact ? content : categories };
+      }
+      return {};
+    })();
     return Response.json(
       {
-        products: [],
-        total: 0,
+        homepageFeaturedProductIds: [],
         page: 1,
         pageSize: 24,
-        homepageFeaturedProductIds: [],
-        ...(query.mode === "categories"
-          ? { categories: compact ? navigation : categories }
-          : query.includeCategoryContent
-            ? { categories: compact ? content : categories }
-            : {}),
+        products: [],
+        total: 0,
+        ...categoryContent,
       },
       { headers },
     );
@@ -121,16 +177,17 @@ async function renderCategory(compact: boolean) {
   });
   const browser = new Window();
   const navigationQuery = {
-    mode: "categories",
     includeCategories: true,
+    mode: "categories",
     storefrontAppId: "akros-storefront",
   };
   const navigationQueries = async () => {
     await network.idle();
     const queries = await Promise.all(
-      network.requests.map(
-        async (read) => (await read.clone().json()).query?.view?.storefrontCatalog,
-      ),
+      network.requests.map(async (read) => {
+        const body = await readGateway(read.clone());
+        return body.query?.view?.storefrontCatalog;
+      }),
     );
     // The catalogue revision check (includeCategories: false) reads no navigation.
     return queries.filter(
@@ -153,12 +210,12 @@ async function renderCategory(compact: boolean) {
       const Component = () => (
         <MarketProvider
           market={{
-            locale: "cs",
-            marketCode: "",
+            configured: true,
             currency: "CZK",
             formatLocale: "cs-CZ",
-            configured: true,
             live: [],
+            locale: "cs",
+            marketCode: "",
           }}
         >
           <BrandProvider brand={toClientBrand(akros, "cs")}>
@@ -169,8 +226,9 @@ async function renderCategory(compact: boolean) {
         </MarketProvider>
       );
       const errors: unknown[] = [];
+      const router = adaptForAppRouterInstance(singletonRouter);
       const stream = await renderToReadableStream(
-        <AppRouterContext.Provider value={adaptForAppRouterInstance(singletonRouter)}>
+        <AppRouterContext.Provider value={router}>
           <Component />
         </AppRouterContext.Provider>,
         {
@@ -181,11 +239,16 @@ async function renderCategory(compact: boolean) {
       );
       await stream.allReady;
       const html = await new Response(stream).text();
-      if (errors.length) throw new AggregateError(errors, "Category server render failed");
+      if (errors.length) {
+        throw new AggregateError(errors, "Category server render failed");
+      }
       const document = new browser.DOMParser().parseFromString(html, "text/html");
       await network.idle();
       const queries = await Promise.all(
-        network.requests.map(async (read) => (await read.json()).query?.view?.storefrontCatalog),
+        network.requests.map(async (read) => {
+          const body = await readGateway(read);
+          return body.query?.view?.storefrontCatalog;
+        }),
       );
       // The async CategoryBranch is another independent operation during the subsequent SSR render; it reads the
       // shared tree too.
@@ -209,26 +272,7 @@ async function renderCategory(compact: boolean) {
     await browser.happyDOM.close();
     vi.unstubAllEnvs();
   }
-}
-
-function categoryInformation(document: Document) {
-  const heading = document.querySelector('section[aria-labelledby="category-title"]');
-  const links = (selector: string) =>
-    [...document.querySelectorAll(selector)].map((link) => ({
-      label: link.textContent?.trim(),
-      href: link.getAttribute("href"),
-    }));
-  return {
-    title: document.querySelector("h1")?.textContent,
-    description: heading?.querySelector("p")?.textContent,
-    children: links("main .sf-category-card"),
-    images: [...document.querySelectorAll("main .sf-category-card img")].map((image) => ({
-      alt: image.getAttribute("alt"),
-      src: new URL(image.getAttribute("src") ?? "", "http://shop.test").searchParams.get("url"),
-    })),
-    navigation: links('aside a[href*="/kategorie/"]'),
-  };
-}
+};
 
 it("preserves category content, child images and compact navigation across independent shell/page/branch operations", async () => {
   const full = await renderCategory(false);
@@ -236,24 +280,24 @@ it("preserves category content, child images and compact navigation across indep
 
   expect(compact).toEqual(full);
   expect(compact).toMatchObject({
-    title: "Šrouby",
-    description: "Šrouby z nerezové oceli pro venkovní spoje.",
     children: [
-      { label: "Šrouby A2", href: "/cs/kategorie/srouby-a2" },
-      { label: "Šrouby A4", href: "/cs/kategorie/srouby-a4" },
+      { href: "/cs/kategorie/srouby-a2", label: "Šrouby A2" },
+      { href: "/cs/kategorie/srouby-a4", label: "Šrouby A4" },
     ],
+    description: "Šrouby z nerezové oceli pro venkovní spoje.",
     images: [
       { alt: "Nerezové šrouby A2", src: "/storefront/categories/srouby-a2.jpg" },
       { alt: "Nerezové šrouby A4", src: "/storefront/categories/srouby-a4.jpg" },
     ],
+    title: "Šrouby",
   });
   expect(compact.navigation).toEqual(
     expect.arrayContaining([
-      { label: "Nerezový spojovací materiál", href: "/cs/kategorie/nerezovy-spojovaci-material" },
-      { label: "Šrouby", href: "/cs/kategorie/srouby" },
-      { label: "Šrouby A2", href: "/cs/kategorie/srouby-a2" },
-      { label: "Šrouby A4", href: "/cs/kategorie/srouby-a4" },
-      { label: "Nerezový hutní materiál", href: "/cs/kategorie/nerezovy-hutni-material" },
+      { href: "/cs/kategorie/nerezovy-spojovaci-material", label: "Nerezový spojovací materiál" },
+      { href: "/cs/kategorie/srouby", label: "Šrouby" },
+      { href: "/cs/kategorie/srouby-a2", label: "Šrouby A2" },
+      { href: "/cs/kategorie/srouby-a4", label: "Šrouby A4" },
+      { href: "/cs/kategorie/nerezovy-hutni-material", label: "Nerezový hutní materiál" },
     ]),
   );
 });

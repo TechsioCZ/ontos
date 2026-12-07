@@ -1,3 +1,5 @@
+import { setTimeout } from "node:timers/promises";
+
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -6,19 +8,19 @@ import { CartProvider } from "@/features/cart/cart-provider";
 import { MiniCart } from "@/features/cart/mini-cart";
 
 const cartLine = {
-  productId: "product-chain",
-  variantId: "variant-a4",
-  slug: "nerezovy-retez",
-  name: "Nerezový řetěz",
-  sku: "CHAIN-A4",
-  imageSrc: "/akros/products/product-02.jpg",
   imageAlt: "Nerezový řetěz",
-  unit: "m",
+  imageSrc: "/akros/products/product-02.jpg",
   minimumQuantity: 0.5,
-  stockCount: 100,
+  name: "Nerezový řetěz",
   priceMinor: 1290,
-  variantLabel: "A4 · 4 mm",
+  productId: "product-chain",
   quantity: 2,
+  sku: "CHAIN-A4",
+  slug: "nerezovy-retez",
+  stockCount: 100,
+  unit: "m",
+  variantId: "variant-a4",
+  variantLabel: "A4 · 4 mm",
 };
 
 beforeEach(() => {
@@ -34,7 +36,7 @@ describe("MiniCart", () => {
   it("shows live cart data and variant details in the popup", async () => {
     window.localStorage.setItem(
       "akros-demo-cart-v3",
-      JSON.stringify({ version: 3, lines: [cartLine] }),
+      JSON.stringify({ lines: [cartLine], version: 3 }),
     );
     const user = userEvent.setup();
 
@@ -44,7 +46,7 @@ describe("MiniCart", () => {
       </CartProvider>,
     );
 
-    const trigger = await screen.findByRole("link", { name: /Košík, 1 položka/ });
+    const trigger = await screen.findByRole("link", { name: /Košík, 1 položka/u });
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
     expect(trigger.getAttribute("href")).toBe("/kosik");
 
@@ -53,10 +55,10 @@ describe("MiniCart", () => {
     expect(await screen.findByText("Nerezový řetěz")).not.toBeNull();
     expect(screen.getByText("A4 · 4 mm")).not.toBeNull();
     expect(screen.getByText("2 m")).not.toBeNull();
-    expect(screen.getByText(/25,80\sKč/)).not.toBeNull();
+    expect(screen.getByText(/25,80\sKč/u)).not.toBeNull();
     expect(screen.queryByText("Aktuální cenu ověří košík")).toBeNull();
     expect(document.activeElement).toBe(document.body);
-    expect(screen.getByRole("link", { name: /Nerezový řetěz/ }).getAttribute("href")).toBe(
+    expect(screen.getByRole("link", { name: /Nerezový řetěz/u }).getAttribute("href")).toBe(
       "/kosik",
     );
 
@@ -69,7 +71,7 @@ describe("MiniCart", () => {
   it("keeps the no-price state when a restored line has no usable price", async () => {
     window.localStorage.setItem(
       "akros-demo-cart-v3",
-      JSON.stringify({ version: 3, lines: [{ ...cartLine, priceMinor: 0 }] }),
+      JSON.stringify({ lines: [{ ...cartLine, priceMinor: 0 }], version: 3 }),
     );
     const user = userEvent.setup();
     render(
@@ -77,9 +79,9 @@ describe("MiniCart", () => {
         <MiniCart />
       </CartProvider>,
     );
-    await user.hover(await screen.findByRole("link", { name: /Košík, 1 položka/ }));
+    await user.hover(await screen.findByRole("link", { name: /Košík, 1 položka/u }));
     expect(await screen.findByText("Aktuální cenu ověří košík")).not.toBeNull();
-    expect(screen.queryByText(/^0(?:,00)?\sKč$/)).toBeNull();
+    expect(screen.queryByText(/^0(?:,00)?\sKč$/u)).toBeNull();
   });
 
   it("provides a useful empty state", async () => {
@@ -91,7 +93,7 @@ describe("MiniCart", () => {
       </CartProvider>,
     );
 
-    const trigger = await screen.findByRole("link", { name: /Košík, 0 položek/ });
+    const trigger = await screen.findByRole("link", { name: /Košík, 0 položek/u });
     await user.hover(trigger);
 
     expect(await screen.findByText("Košík je zatím prázdný.")).not.toBeNull();
@@ -106,12 +108,12 @@ describe("MiniCart", () => {
       </CartProvider>,
     );
 
-    const trigger = await screen.findByRole("link", { name: /Košík, 0 položek/ });
+    const trigger = await screen.findByRole("link", { name: /Košík, 0 položek/u });
     await user.hover(trigger);
     const preview = await screen.findByRole("dialog");
     await user.hover(preview);
     // Crossing into the portalled panel must cancel the trigger's pending close.
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await setTimeout(250);
     expect(screen.queryByRole("dialog")).not.toBeNull();
     await user.unhover(preview);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -126,13 +128,15 @@ describe("MiniCart", () => {
       </CartProvider>,
     );
 
-    const trigger = await screen.findByRole("link", { name: /Košík, 0 položek/ });
+    const trigger = await screen.findByRole("link", { name: /Košík, 0 položek/u });
     await user.tab();
     expect(document.activeElement).toBe(trigger);
     expect(await screen.findByRole("dialog")).not.toBeNull();
     // Zag installs the portalled Tab proxy on the next animation frame, after the dialog mounts.
     await act(async () => {
-      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      const frame = Promise.withResolvers<number>();
+      requestAnimationFrame(frame.resolve);
+      await frame.promise;
     });
     await user.tab();
     expect(document.activeElement?.textContent).toContain("Přejít do košíku");

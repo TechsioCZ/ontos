@@ -98,6 +98,75 @@ test('the bundle parses against the stable config and carries every account pass
   assert.deepEqual(parse(bundleValue({ salesData: undefined })).salesData, []);
 });
 
+const reducedFixture = () => {
+  const value = structuredClone(config);
+  for (const name of ['shop', 'n1']) {
+    delete value.services[name];
+    delete value.variables[name];
+  }
+  const reduced = validateStableConfig(value);
+  const input = bundleValue({
+    accounts: { ...accounts, tenants: accounts.tenants.filter(({ slug }) => slug === 'akros') },
+    modules: { akros: bundleValue().modules.akros },
+    salesData: [],
+    spec: { ...spec, tenants: spec.tenants.filter(({ slug }) => slug === 'akros') },
+  });
+  return { config: reduced, input, bundle: parseBootstrapBundle(JSON.stringify(input), { catalog, config: reduced }) };
+};
+
+test('reduced bootstrap has the same AKROS identity and catalog, with no forced shop/N1 accounts', async () => {
+  const reduced = reducedFixture();
+  assert.deepEqual(reduced.bundle.accounts.tenants, [accounts.tenants.find(({ slug }) => slug === 'akros')]);
+  assert.deepEqual(reduced.config.variables.storefront, config.variables.storefront);
+  const input = salesDataInput({ apply: true, bundle: reduced.bundle, config: reduced.config, slug: 'akros' });
+  assert.deepEqual(input.products, [], 'AKROS keeps its real catalog; no synthetic products');
+  assert.equal(input.legalEntityId, config.variables.storefront.ONTOS_STOREFRONT_LEGAL_ENTITY_ID);
+  assert.throws(() => parseBootstrapBundle(JSON.stringify(bundleValue()), { catalog, config: reduced.config }), /spec storefront services must exactly match the configured topology/u);
+  const calls = [];
+  const statuses = Object.fromEntries(Object.keys(reduced.config.services).map((name) => [name, { status: 'READY_TO_DEPLOY' }]));
+  const deps = {
+    assertServices: async () => statuses,
+    applySecrets: async () => ({ changes: [] }),
+    initialize: async () => { calls.push('initialize'); return { applied: true }; },
+  };
+  assert.equal((await beforeApp({ apply: true, bundle: reduced.bundle, config: reduced.config, deps, log: () => {}, smtpPassword: 'smtp', tag: 't' })).initialized, true);
+  statuses.app.status = 'ACTIVE';
+  const existing = await beforeApp({ apply: true, bundle: reduced.bundle, config: reduced.config, deps, log: () => {}, smtpPassword: 'smtp', tag: 't' });
+  assert.equal(existing.initialized, false);
+  assert.deepEqual(calls, ['initialize']);
+  statuses.storefront.status = 'ACTIVE';
+  await assert.rejects(afterApp({ apply: true, bundle: reduced.bundle, config: reduced.config, deps: { assertServices: async () => statuses, remote: () => assert.fail('an update must never bootstrap accounts') }, log: () => {} }), /first install only; storefront already deployed/u);
+});
+
+test('reduced storefront key bootstrap reuses the exact existing AKROS principal and secret', async () => {
+  const { config, bundle } = reducedFixture();
+  const principalId = newId();
+  const principal = { displayName: 'akros-storefront', key: { bindingStatus: 'active' }, kind: 'service', principalId, principalStatus: 'active' };
+  const reads = [];
+  const registrations = await ensureStorefrontSecrets({
+    apply: true, bundle, config,
+    keysDir: mkdtempSync(`${tmpdir()}/gha-dev-keys-`),
+    log: () => {},
+    shellClient: {
+      signIn: async () => 'session',
+      listManaged: async () => [principal],
+      createServicePrincipal: async () => assert.fail('existing AKROS principal must be preserved'),
+      issueManagedKey: async () => assert.fail('existing AKROS key must not rotate'),
+    },
+    store: {
+      list: async (serviceId) => {
+        reads.push(serviceId);
+        assert.equal(serviceId, config.services.storefront);
+        return [{ key: 'ONTOS_AKROS_STOREFRONT_API_KEY', content: 'existing-real-akros-key' }];
+      },
+      create: async () => assert.fail('no replacement service secret'),
+    },
+  });
+  assert.deepEqual(reads, [config.services.storefront]);
+  assert.equal(registrations.tenants.length, 1);
+  assert.ok(registrations.tenants[0].workloads.every((entry) => entry.principalId === principalId));
+});
+
 test('a bundle of another project, identity or module set is refused without echoing a secret', () => {
   const messages = [
     refusal(bundleValue({ projectId: 'OTHERproject0000000000' })),
@@ -393,8 +462,7 @@ test('storefront keys issued before a failure reach their services', async () =>
   assert.deepEqual(stored, [[config.services.shop, 'ONTOS_AKROS_STOREFRONT_API_KEY', 'issued-sroubshop-storefront']]);
 });
 
-test('after-app restarts the app even when this run stored nothing new, before the steps that need it', async () => {
-  const bundle = parse(bundleValue());
+const checkAfterApp = async (config, bundle) => {
   const calls = [];
   const setups = [];
   const owners = JSON.stringify({ 'shell-super-app': { BETTER_AUTH_SECRET: 'auth' } });
@@ -408,7 +476,7 @@ test('after-app restarts the app even when this run stored nothing new, before t
         calls.push('secrets');
         return { changes: [{ action: 'unchanged', key: 'ONTOS_OWNER_SECRETS_JSON', service: 'app' }] };
       },
-      assertServices: async () => services('ACTIVE'),
+      assertServices: async () => Object.fromEntries(Object.keys(config.services).map((name) => [name, { status: name === 'app' ? 'ACTIVE' : 'READY_TO_DEPLOY' }])),
       portalDeployment: () => ({ deployment: {}, verification: {} }),
       remote: (script) => calls.push(script.includes('register-stage-workloads') ? 'workloads' : 'remote'),
       restartApp: async () => calls.push('restart'),
@@ -439,6 +507,15 @@ test('after-app restarts the app even when this run stored nothing new, before t
   const at = (step) => calls.indexOf(step);
   assert.ok(at('secrets') < at('workloads') && at('workloads') < at('restart') && at('restart') < at('shell'), calls.join(','));
   assert.ok(at('shell') < at('tax dry-run') && calls.lastIndexOf('tax verify') < at('sales'), calls.join(','));
-  assert.deepEqual(setups, [['sroubshop-storefront', 8], ['akros-storefront', 0], ['n1-storefront', 0]]);
-  assert.deepEqual(Object.keys(result.sales), ['sroubshop', 'akros', 'n1']);
+  assert.deepEqual(setups, bundle.spec.tenants.flatMap(({ slug, storefronts }) => storefronts.map(({ storefrontAppId }) => [storefrontAppId, bundle.salesData.includes(slug) ? 8 : 0])));
+  assert.deepEqual(Object.keys(result.sales), bundle.spec.tenants.filter(({ storefronts }) => storefronts.length > 0).map(({ slug }) => slug));
+};
+
+test('STABLE after-app restarts before dependent steps, even when no secrets changed', async () => {
+  await checkAfterApp(config, parse(bundleValue()));
+});
+
+test('reduced after-app keeps native first-install behavior for only the real AKROS tenant', async () => {
+  const reduced = reducedFixture();
+  await checkAfterApp(reduced.config, reduced.bundle);
 });

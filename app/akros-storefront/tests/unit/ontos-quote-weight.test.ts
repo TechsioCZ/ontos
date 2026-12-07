@@ -1,58 +1,68 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { CartLine } from "@/features/cart/cart-state";
 import { MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
 import { quoteCart } from "@/ontos/quote";
 import { browserAt, serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
 
 const variant = (id: string, sku: string) => ({
-  id,
-  sku,
-  name: id,
   active: true,
-  priceMinor: 100,
-  grossPriceMinor: 121,
-  stockOnHand: 1000,
   availability: "IN_STOCK",
+  grossPriceMinor: 121,
+  id,
   minimumQuantity: 1,
+  name: id,
+  priceMinor: 100,
+  sku,
+  stockOnHand: 1000,
 });
 const group = {
-  id: "p",
-  slug: "vruty",
-  name: "Vruty",
   active: true,
-  vatRate: 21,
   availability: "IN_STOCK",
-  variantSummary: { count: 2, minGrossPriceMinor: 121, stockOnHand: 2000, units: ["ks"] },
+  id: "p",
+  name: "Vruty",
+  slug: "vruty",
   variantRecords: [variant("v", "100084A0040035"), variant("w", "W-1")],
+  variantSummary: { count: 2, minGrossPriceMinor: 121, stockOnHand: 2000, units: ["ks"] },
+  vatRate: 21,
 };
 const solo = {
-  id: "s",
-  slug: "solo",
-  sku: "10091200240100",
-  name: "Solo",
   active: true,
-  vatRate: 21,
+  availability: "IN_STOCK",
   currentPriceMinor: 100,
   grossPriceMinor: 121,
+  id: "s",
+  name: "Solo",
+  sku: "10091200240100",
+  slug: "solo",
   stockOnHand: 10,
-  availability: "IN_STOCK",
   variantSummary: { count: 0, units: [] },
+  vatRate: 21,
 };
-const line = (productId: string, variantId: string | undefined, extra: object = {}) => ({
-  productId,
-  ...(variantId ? { variantId } : {}),
-  slug: productId,
-  name: productId,
-  sku: "",
-  imageSrc: "",
-  imageAlt: "",
-  unit: "ks",
-  minimumQuantity: 1,
-  stockCount: 1000,
-  priceMinor: 121,
-  quantity: 2,
-  ...extra,
-});
+const line = (
+  productId: string,
+  variantId?: string,
+  extra?: Pick<CartLine, "unitWeightKg">,
+): CartLine => {
+  const snapshot: CartLine = {
+    imageAlt: "",
+    imageSrc: "",
+    minimumQuantity: 1,
+    name: productId,
+    priceMinor: 121,
+    productId,
+    quantity: 2,
+    sku: "",
+    slug: productId,
+    stockCount: 1000,
+    unit: "ks",
+    ...extra,
+  };
+  if (variantId !== undefined) {
+    snapshot.variantId = variantId;
+  }
+  return snapshot;
+};
 
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let context: ReturnType<typeof nextRequest>;
@@ -64,28 +74,30 @@ beforeEach(async () => {
     const gatewayContext = {
       apiBaseUrl: "/shell-super-app-api/merchandise",
       compositionRevision: "a".repeat(64),
-      token: "quote-weight-assertion",
       expiresAt: Date.now() + 60_000,
+      token: "quote-weight-assertion",
     };
     if (request.method === "POST" && path === "/shell-super-app-api/auth/api-key/gateway-read") {
       const body = await request.json();
-      const response =
-        body.audience === "commerce-market-catalog" && body.readName === "current-market-catalog"
-          ? { markets: [], associations: [] }
-          : body.audience === "merchandise" && body.readName === "records"
-            ? { revision: 1, products: [group, solo] }
-            : undefined;
-      if (response !== undefined)
-        return Response.json(response, {
-          headers: { "x-ontos-gateway-context": JSON.stringify(gatewayContext) },
-        });
+      const headers = { "x-ontos-gateway-context": JSON.stringify(gatewayContext) };
+      if (
+        body.audience === "commerce-market-catalog" &&
+        body.readName === "current-market-catalog"
+      ) {
+        return Response.json({ associations: [], markets: [] }, { headers });
+      }
+      if (body.audience === "merchandise" && body.readName === "records") {
+        return Response.json({ products: [group, solo], revision: 1 }, { headers });
+      }
     }
-    if (request.method === "POST" && path === "/shell-super-app-api/auth/api-key/gateway-context")
+    if (request.method === "POST" && path === "/shell-super-app-api/auth/api-key/gateway-context") {
       return Response.json(gatewayContext);
-    if (request.method === "POST" && path === actionPath)
+    }
+    if (request.method === "POST" && path === actionPath) {
       return Response.json({
-        storefrontOrder: { outcome: "VALID", issues: [], totalMinor: 726, totalVatMinor: 126 },
+        storefrontOrder: { issues: [], outcome: "VALID", totalMinor: 726, totalVatMinor: 126 },
       });
+    }
     return Response.json({ code: "unexpected_request" }, { status: 404 });
   });
   browserAt(network.origin);
@@ -112,8 +124,8 @@ describe("server cart quote weights", () => {
   it("refreshes kg per sales unit from the projected variant or variant-less product", async () => {
     const quote = await context.run(() =>
       quoteCart({
+        lines: [line("p", "v"), line("p", "w", { unitWeightKg: 9 }), line("s")],
         version: 3,
-        lines: [line("p", "v"), line("p", "w", { unitWeightKg: 9 }), line("s", undefined)],
       }),
     );
     expect(quote.issues).toEqual([]);
@@ -125,12 +137,13 @@ describe("server cart quote weights", () => {
       (request) => new URL(request.url).pathname === actionPath,
     );
     expect(actions).toHaveLength(1);
-    expect(await actions[0]!.text()).not.toContain("unitWeightKg");
+    const [action] = actions;
+    expect(await action.text()).not.toContain("unitWeightKg");
   });
 
   it("is stable: a refreshed cart quotes to the same cart (no revalidation loop)", async () => {
     const first = await context.run(() =>
-      quoteCart({ version: 3, lines: [line("p", "v"), line("s", undefined)] }),
+      quoteCart({ lines: [line("p", "v"), line("s")], version: 3 }),
     );
     expect(first.issues).toEqual([]);
     expect(first.canCheckout).toBe(true);

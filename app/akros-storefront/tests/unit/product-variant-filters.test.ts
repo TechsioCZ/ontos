@@ -5,26 +5,26 @@ import type { CatalogProductVariant } from "@/ontos/catalog-types";
 const product = { name: "VRUTY SE ZÁPUSTNOU HLAVOU S KŘÍŽOVOU DRÁŽKOU DIN 7997/A2" };
 const variant: CatalogProductVariant = {
   id: "variant",
-  sourceId: "source",
-  sku: "10799700035016",
-  label: "vrut 3,5 x 16 /A2",
-  minimumQuantity: 100,
-  priceMinor: 120,
-  stockCount: 5000,
-  unit: "ks",
-  priceTiers: [],
-  parameters: [],
   isAction: false,
+  isNew: false,
   isRecommended: false,
   isSale: false,
-  isNew: false,
+  label: "vrut 3,5 x 16 /A2",
+  minimumQuantity: 100,
+  parameters: [],
+  priceMinor: 120,
+  priceTiers: [],
+  sku: "10799700035016",
+  sourceId: "source",
+  stockCount: 5000,
+  unit: "ks",
 };
 
 describe("variant filter dimensions", () => {
   it("keeps price and material out of fastener filters and accepts Czech decimals", () => {
     const variants = [
       { ...variant, id: "a", label: "vrut 3,5 x 16 /A2", parameters: [] },
-      { ...variant, id: "b", label: "vrut 4.5 x 25 /A4", priceMinor: 99000, parameters: [] },
+      { ...variant, id: "b", label: "vrut 4.5 x 25 /A4", parameters: [], priceMinor: 99_000 },
     ];
     const filters = getVariantRangeFilters(product, variants);
     expect(filters.map((filter) => [filter.label, filter.bounds, filter.step])).toEqual([
@@ -85,7 +85,7 @@ describe("variant filter dimensions", () => {
     const variants = [2.2, 2.7].map((value, index) => ({
       ...variant,
       id: String(index),
-      parameters: [{ label: "Vnitřní průměr", value: String(value), unit: "" }],
+      parameters: [{ label: "Vnitřní průměr", unit: "", value: String(value) }],
     }));
     expect(
       getVariantRangeFilters({ name: "PODLOŽKY" }, variants).map((filter) => filter.label),
@@ -104,7 +104,7 @@ describe("variant filter dimensions", () => {
         ...variant,
         id: "a",
         label: "vrut 3x30",
-        parameters: [{ label: "Délka", value: "60", unit: "mm" }],
+        parameters: [{ label: "Délka", unit: "mm", value: "60" }],
       },
       { ...variant, id: "b", label: "vrut 4x70", parameters: [] },
     ];
@@ -116,7 +116,7 @@ describe("variant filter dimensions", () => {
     // A parameter in another unit never silently becomes a filter.
     expect(
       getVariantRangeFilters(product, [
-        { ...variants[0], parameters: [{ label: "Délka", value: "6", unit: "cm" }] },
+        { ...variants[0], parameters: [{ label: "Délka", unit: "cm", value: "6" }] },
         variants[1],
       ]).map((filter) => filter.id),
     ).toEqual(["diameter"]);

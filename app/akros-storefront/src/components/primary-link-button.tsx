@@ -5,20 +5,18 @@ import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 
 import type { ReactNode } from "react";
 
-export function PrimaryLinkButton({
-  href,
+export const PrimaryLinkButton = ({
   children,
+  href,
   size = "md",
   uppercase = true,
 }: {
-  href: string;
   children: ReactNode;
+  href: string;
   size?: "sm" | "md" | "lg";
   uppercase?: boolean;
-}) {
-  return (
-    <LinkButton as={StoreLink} href={href} size={size} uppercase={uppercase} severity="primary">
-      {children}
-    </LinkButton>
-  );
-}
+}) => (
+  <LinkButton as={StoreLink} href={href} severity="primary" size={size} uppercase={uppercase}>
+    {children}
+  </LinkButton>
+);

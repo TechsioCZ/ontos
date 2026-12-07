@@ -6,6 +6,7 @@ import "next/dist/server/node-environment-baseline";
 // not test implementations. Text-only Flight replies contain no bundled client references.
 import { createRequire } from "node:module";
 import { addHookAliases } from "next/dist/server/require-hook";
+
 const require = createRequire(import.meta.url);
 addHookAliases([
   [

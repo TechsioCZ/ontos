@@ -1,9 +1,11 @@
 import type { Metadata } from "next";
 import { getDictionary } from "@/ontos/active-market";
 import { AddressStep } from "@/features/checkout/address-step";
-export async function generateMetadata(): Promise<Metadata> {
-  return { title: (await getDictionary()).checkout.steps.address };
-}
-export default function AddressPage() {
-  return <AddressStep />;
-}
+
+export const generateMetadata = async (): Promise<Metadata> => {
+  const { checkout } = await getDictionary();
+  return { title: checkout.steps.address };
+};
+const AddressPage = () => <AddressStep />;
+
+export default AddressPage;

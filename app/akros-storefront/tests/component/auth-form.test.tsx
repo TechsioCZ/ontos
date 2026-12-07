@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { settleBrowser } from "../support/browser";
 import {
   cleanup,
@@ -17,33 +18,34 @@ import { VerificationResendForm } from "@/components/verification-resend-form";
 import { renderToString } from "react-dom/server";
 
 const admissionReply = await flightResponse("signed in");
+const credentialFixture = randomUUID();
 
-function render(children: ReactNode) {
-  return renderComponent(<NextRouter>{children}</NextRouter>);
-}
-function isRefresh(request: Request) {
-  return decodeURIComponent(request.headers.get("next-router-state-tree") ?? "").includes(
-    "refetch",
-  );
-}
+const render = (children: ReactNode) => renderComponent(<NextRouter>{children}</NextRouter>);
+const isRefresh = (request: Request) =>
+  decodeURIComponent(request.headers.get("next-router-state-tree") ?? "").includes("refetch");
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let responses: (Response | Promise<Response>)[];
-let arrived: ReturnType<typeof Promise.withResolvers<void>>;
-let refreshArrived: ReturnType<typeof Promise.withResolvers<void>>;
+let arrived: ReturnType<typeof Promise.withResolvers<null>>;
+let refreshArrived: ReturnType<typeof Promise.withResolvers<null>>;
 beforeEach(async () => {
   responses = [];
-  arrived = Promise.withResolvers<void>();
-  refreshArrived = Promise.withResolvers<void>();
+  arrived = Promise.withResolvers<null>();
+  refreshArrived = Promise.withResolvers<null>();
   network = await serveHttp((request) => {
     if (request.method === "GET" && new URL(request.url).pathname === "/dokonceni-registrace") {
-      if (isRefresh(request)) refreshArrived.resolve();
+      if (isRefresh(request)) {
+        refreshArrived.resolve(null);
+      }
       return admissionReply.clone();
     }
-    if (request.method !== "POST" || new URL(request.url).pathname !== "/api/ontos/account")
+    if (request.method !== "POST" || new URL(request.url).pathname !== "/api/ontos/account") {
       return new Response("Unknown endpoint", { status: 404 });
+    }
     const response = responses.shift();
-    if (!response) throw new Error("Unexpected account request");
-    arrived.resolve();
+    if (!response) {
+      throw new Error("Unexpected account request");
+    }
+    arrived.resolve(null);
     return response;
   });
   browserAt(`${network.origin}/prihlaseni`);
@@ -57,43 +59,50 @@ afterEach(async () => {
     await network.close();
   }
 });
-function requestAt(index: number) {
-  const request = network.requests[index];
-  if (!request) throw new Error(`Missing account request ${index}`);
+const requestAt = (index: number) => {
+  const request = network.requests.at(index);
+  if (!request) {
+    throw new Error(`Missing account request ${index}`);
+  }
   return request;
-}
-function fill(id: string, value: string) {
-  fireEvent.change(input(id), { target: { value } });
-}
-function input(id: string) {
+};
+const input = (id: string) => {
   const element = document.querySelector<HTMLInputElement>(`input[id="${id}"]`);
-  if (!element) throw new Error(`Missing input ${id}`);
+  if (!element) {
+    throw new Error(`Missing input ${id}`);
+  }
   return element;
-}
-function submit(id: string) {
-  const form = input(id).form;
-  if (!form) throw new Error(`Missing form for ${id}`);
+};
+const fill = (id: string, value: string) => {
+  fireEvent.change(input(id), { target: { value } });
+};
+const submit = (id: string) => {
+  const { form } = input(id);
+  if (!form) {
+    throw new Error(`Missing form for ${id}`);
+  }
   fireEvent.submit(form);
-}
-function login() {
+};
+const login = () => {
   fill("login-email", "real@example.test");
-  fill("login-password", "real-long-password");
+  fill("login-password", credentialFixture);
   submit("login-password");
-}
+};
 // The UI-kit checkbox toggles on a real pointer or keyboard activation, not on a bare synthetic click.
-async function register(confirmation = "real-long-password") {
+const register = async (confirmation: string = credentialFixture) => {
   for (const [id, value] of Object.entries({
+    "register-email": "real@example.test",
     "register-first-name": "Real",
     "register-last-name": "Customer",
-    "register-email": "real@example.test",
-    "register-phone": "+420777123456",
-    "register-password": "real-long-password",
+    "register-password": credentialFixture,
     "register-password-confirm": confirmation,
-  }))
+    "register-phone": "+420777123456",
+  })) {
     fill(id, value);
-  await userEvent.click(screen.getByRole("checkbox", { name: /Souhlasím/ }));
+  }
+  await userEvent.click(screen.getByRole("checkbox", { name: /Souhlasím/u }));
   submit("register-password");
-}
+};
 
 describe("real customer forms", () => {
   it.each([LoginForm, RegistrationForm, VerificationResendForm])(
@@ -117,9 +126,8 @@ describe("real customer forms", () => {
     render(<LoginForm />);
     expect(screen.queryByRole("button", { name: "Poslat ověřovací e-mail znovu" })).toBeNull();
     login();
-    expect((await screen.findByRole("alert")).textContent).toContain(
-      "Nesprávný e-mail nebo heslo.",
-    );
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Nesprávný e-mail nebo heslo.");
     expect(screen.queryByRole("button", { name: "Poslat ověřovací e-mail znovu" })).toBeNull();
     await settleBrowser();
     expect(window.location.href).toBe(`${network.origin}/prihlaseni`);
@@ -142,13 +150,16 @@ describe("real customer forms", () => {
     expect(destinationRequests).toHaveLength(2);
     expect(destinationRequests.filter(isRefresh)).toHaveLength(1);
     expect(destinationRequests.filter((request) => !isRefresh(request))).toHaveLength(1);
-    for (const request of destinationRequests) expect(request.headers.get("rsc")).toBe("1");
+    for (const request of destinationRequests) {
+      expect(request.headers.get("rsc")).toBe("1");
+    }
     expect(localStorage.length).toBe(0);
   });
   it("rejects mismatched passwords without submitting credentials", async () => {
     render(<RegistrationForm />);
     await register("different-password");
-    expect((await screen.findByRole("alert")).textContent).toContain("Hesla se neshodují.");
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Hesla se neshodují.");
     await settleBrowser();
     expect(network.requests).toHaveLength(0);
   });
@@ -156,7 +167,7 @@ describe("real customer forms", () => {
     responses.push(Response.json({ outcome: "ENROLLMENT_STARTED" }));
     render(<RegistrationForm />);
     await register();
-    expect(await screen.findByText(/Registrace byla přijata/)).toBeTruthy();
+    expect(await screen.findByText(/Registrace byla přijata/u)).toBeTruthy();
     await settleBrowser();
     expect(network.requests).toHaveLength(1);
     const request = requestAt(0);
@@ -164,16 +175,16 @@ describe("real customer forms", () => {
     expect(request.method).toBe("POST");
     expect(await request.json()).toMatchObject({
       operation: "register",
+      password: credentialFixture,
+      passwordConfirmation: credentialFixture,
       phone: "+420777123456",
       termsAccepted: true,
-      password: "real-long-password",
-      passwordConfirmation: "real-long-password",
     });
     expect(localStorage.length).toBe(0);
     expect(screen.getByRole("button", { name: "Vytvořit účet" }).hasAttribute("disabled")).toBe(
       true,
     );
-    expect(screen.queryByText(/Účet byl vytvořen/)).toBeNull();
+    expect(screen.queryByText(/Účet byl vytvořen/u)).toBeNull();
   });
 });
 
@@ -191,18 +202,18 @@ it("offers email-only resend only after the owner rejects an unverified login", 
   await screen.findByRole("button", { name: "Poslat ověřovací e-mail znovu" });
   fill("verification-resend-email", "waiting@example.test");
   fireEvent.click(screen.getByRole("button", { name: "Poslat ověřovací e-mail znovu" }));
-  expect(await screen.findByText(/Pokud účet s tímto e-mailem čeká na ověření/)).toBeTruthy();
+  expect(await screen.findByText(/Pokud účet s tímto e-mailem čeká na ověření/u)).toBeTruthy();
   await settleBrowser();
   expect(network.requests).toHaveLength(2);
   const request = requestAt(1);
   expect(new URL(request.url).pathname).toBe("/api/ontos/account");
   expect(request.method).toBe("POST");
   expect(await request.json()).toEqual({
-    operation: "resend-verification",
     email: "waiting@example.test",
+    operation: "resend-verification",
   });
   expect(window.location.href).toBe(`${network.origin}/prihlaseni`);
-  expect(network.requests.filter((request) => request.method === "GET")).toHaveLength(0);
+  expect(network.requests.filter((entry) => entry.method === "GET")).toHaveLength(0);
   expect(localStorage.length).toBe(0);
 });
 
@@ -224,7 +235,7 @@ it("disables resend while awaiting the owner and shows a real rate-limit refusal
     login();
     await screen.findByRole("button", { name: "Poslat ověřovací e-mail znovu" });
     fill("verification-resend-email", "waiting@example.test");
-    arrived = Promise.withResolvers<void>();
+    arrived = Promise.withResolvers<null>();
     fireEvent.click(screen.getByRole("button", { name: "Poslat ověřovací e-mail znovu" }));
     expect(screen.getByRole("button", { name: "Odesílám…" }).hasAttribute("disabled")).toBe(true);
     await arrived.promise;
@@ -232,7 +243,7 @@ it("disables resend while awaiting the owner and shows a real rate-limit refusal
     complete.resolve(refusal);
     expect(await screen.findByText("Příliš mnoho pokusů. Zkuste to prosím později.")).toBeTruthy();
     await settleBrowser();
-    expect(screen.queryByText(/Pokud účet s tímto e-mailem čeká na ověření/)).toBeNull();
+    expect(screen.queryByText(/Pokud účet s tímto e-mailem čeká na ověření/u)).toBeNull();
     expect(
       screen
         .getByRole("button", { name: "Poslat ověřovací e-mail znovu" })
