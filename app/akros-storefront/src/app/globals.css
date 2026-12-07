@@ -647,8 +647,16 @@ body {
   @apply @max-sf-variant-table/sf-variants:gap-(--dimension-8);
   @apply @max-sf-variant-table/sf-variants:items-center;
   @apply @max-sf-variant-table/sf-variants:border-(length:--border-sm)!;
-  @apply @max-sf-variant-table/sf-variants:border-(--sf-variant-table-border-color)!;
+  @apply @max-sf-variant-table/sf-variants:border-transparent!;
   @apply @max-sf-variant-table/sf-variants:rounded-(--sf-variant-table-row-radius)!;
+  @apply @max-sf-variant-table/sf-variants:relative;
+  @apply @max-sf-variant-table/sf-variants:bg-clip-padding;
+  @apply @max-sf-variant-table/sf-variants:before:pointer-events-none;
+  @apply @max-sf-variant-table/sf-variants:before:absolute;
+  @apply @max-sf-variant-table/sf-variants:before:-inset-(--border-sm);
+  @apply @max-sf-variant-table/sf-variants:before:rounded-[inherit];
+  @apply @max-sf-variant-table/sf-variants:before:border-(length:--border-sm);
+  @apply @max-sf-variant-table/sf-variants:before:border-(--sf-variant-table-border-color);
   @apply @max-sf-variant-table/sf-variants:p-(--dimension-12);
   @apply @max-sf-variant-table/sf-variants:bg-base!;
   @apply @max-sf-variant-table/sf-variants:[&>td]:block;
@@ -948,7 +956,7 @@ body {
   }
 
   .sf-variant-table__order {
-    @apply relative flex min-w-0 flex-col gap-numeric-input-sm text-numeric-input-sm items-start! @max-sf-variant-table/sf-variants:grid-cols-[var(--sf-variant-table-compact-quantity-width)_minmax(0,1fr)]! @max-sf-variant-table/sf-variants:gap-(--dimension-8)! @max-sf-variant-table/sf-variants:border-0! @max-sf-variant-table/sf-variants:px-(--dimension-0)!;
+    @apply relative flex min-w-0 flex-col gap-numeric-input-sm text-numeric-input-sm items-start! @max-sf-variant-table/sf-variants:grid-cols-2! @max-sf-variant-table/sf-variants:gap-(--dimension-8)! @max-sf-variant-table/sf-variants:border-0! @max-sf-variant-table/sf-variants:px-(--dimension-0)!;
   }
 
   .sf-variant-table__quantity-control {
