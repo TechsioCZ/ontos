@@ -328,10 +328,10 @@ deployment runs on their defaults until they are set on the edge service:
 client and per instance; see the Storefront Client runbook.
 
 A release that adds edge routes needs their keys in `ONTOS_STOREFRONT_ROUTE_LIMITS` before or with
-it, because a route without its key answers 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE` (the other routes keep serving). The uncertain change resolution routes add
-`retail-change-resolution.resolve`, `counterparty-change-resolution.profile` and
-`counterparty-change-resolution.access`
-([runbook](../../../docs/runbooks/commerce-storefront-client-credentials.md#uncertain-change-resolution)).
+it, because a route without its key answers 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE` (the other routes keep serving). The
+REST release adds the Variant price and availability, Content, invitation revoke and payment term preference clear
+keys and drops the three change-resolution keys
+([runbook](../../../docs/runbooks/commerce-storefront-client-credentials.md#deployment-configuration-commerce-storefront-api-edge)).
 
 `party-registry` is the one worker-only unit: only its Outbox Worker makes delegated module calls, so its request service receives no module credential and none of the internal API bases its worker calls (`ONTOS_PARTY_REGISTRY_API_BASE_URL`, `ONTOS_PRIVACY_API_BASE_URL`, `ONTOS_SHELL_GATEWAY_BASE_URL`). `party-registry-worker` alone holds `ONTOS_GATEWAY_MODULE_API_KEY_PARTY_REGISTRY`.
 
