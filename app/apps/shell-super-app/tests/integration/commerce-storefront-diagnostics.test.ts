@@ -729,9 +729,10 @@ const findsEveryFollowedRequest = Effect.fn(function* findsFollowed(
     failedOwner: 'commerce-customer-context',
     outcomeClass: 'rejected',
     outcomeCode: 'ACTION_REVISION_CONFLICT',
-    ownerCapability: 'commerce.customer-context.update-saved-address',
     status: '412',
   });
+  // A change reads Customer Context's record of it before the Action, so the record names the owner, not one capability.
+  expect(record(followed.rejected)).not.toHaveProperty('ownerCapability');
   expect(record(followed.unconfirmed)).toMatchObject({
     ...scope,
     outcomeClass: 'commit_unconfirmed',
