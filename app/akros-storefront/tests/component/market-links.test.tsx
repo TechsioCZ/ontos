@@ -3,56 +3,59 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import StoreLink from "@/components/store-link";
 import { CartProvider, useCart } from "@/features/cart/cart-provider";
-import { MarketProvider, useFormatPrice, type ClientMarket } from "@/ontos/market-context";
+import { MarketProvider, useFormatPrice } from "@/ontos/market-context";
+import type { ClientMarket } from "@/ontos/market-context";
 import { MarketSwitcher } from "@/ontos/market-switcher";
 
 const live: ClientMarket["live"] = [
-  { locale: "cs", marketCode: "AKROS-CZ", label: "CZ", currency: "CZK" },
-  { locale: "sk", marketCode: "AKROS-SK", label: "SK", currency: "EUR" },
-  { locale: "en", marketCode: "AKROS-EU", label: "EN", currency: "EUR" },
+  { currency: "CZK", label: "CZ", locale: "cs", marketCode: "AKROS-CZ" },
+  { currency: "EUR", label: "SK", locale: "sk", marketCode: "AKROS-SK" },
+  { currency: "EUR", label: "EN", locale: "en", marketCode: "AKROS-EU" },
 ];
 const slovak: ClientMarket = {
-  locale: "sk",
-  marketCode: "AKROS-SK",
+  configured: true,
   currency: "EUR",
   formatLocale: "sk",
-  configured: true,
   live,
+  locale: "sk",
+  marketCode: "AKROS-SK",
 };
 
 const cartLine = {
-  productId: "p",
-  slug: "vrut",
-  name: "Vrut",
-  sku: "V-1",
-  imageSrc: "/v.png",
   imageAlt: "Vrut",
-  unit: "ks",
+  imageSrc: "/v.png",
   minimumQuantity: 1,
-  stockCount: 10,
+  name: "Vrut",
   priceMinor: 123,
+  productId: "p",
   quantity: 2,
+  sku: "V-1",
+  slug: "vrut",
+  stockCount: 10,
+  unit: "ks",
 };
 const storedCart = (priceMinor: number) =>
   JSON.stringify({
-    version: 1,
     activeCartId: "default",
     carts: [
       {
+        cart: { lines: [{ ...cartLine, priceMinor }], version: 3 },
         id: "default",
         name: "Výchozí košík",
-        cart: { version: 3, lines: [{ ...cartLine, priceMinor }] },
       },
     ],
+    version: 1,
   });
 
-function CartPrice() {
+const CartPrice = () => {
   const { cart, ready } = useCart();
   const formatPrice = useFormatPrice();
   return (
-    <output aria-label="cena">{ready ? formatPrice(cart.lines[0]?.priceMinor ?? 0) : ""}</output>
+    <output aria-label="Cena">{ready ? formatPrice(cart.lines[0]?.priceMinor ?? 0) : ""}</output>
   );
-}
+};
+
+const href = (name: string) => screen.getByRole("link", { name }).getAttribute("href");
 
 afterEach(() => {
   cleanup();
@@ -70,7 +73,6 @@ describe("market links", () => {
         <StoreLink href="https://www.akroscz.cz/">Výroba</StoreLink>
       </MarketProvider>,
     );
-    const href = (name: string) => screen.getByRole("link", { name }).getAttribute("href");
     expect(href("Košík")).toBe("/sk/kosik");
     expect(href("Domov")).toBe("/sk");
     expect(href("Hľadať")).toBe("/sk/vyhledavani?q=vrut");
@@ -92,7 +94,7 @@ describe("market links", () => {
     const switcher = screen.getByRole("navigation", { name: "Trh a jazyk" });
     const links = [...switcher.querySelectorAll("a")];
     expect(
-      links.map((link) => [link.textContent?.replace(/\u00a0/gu, " "), link.getAttribute("href")]),
+      links.map((link) => [link.textContent?.replaceAll("\u00A0", " "), link.getAttribute("href")]),
     ).toEqual([
       ["CZ · Kč", "/cs"],
       ["SK · €", "/sk"],
@@ -116,7 +118,7 @@ describe("market carts", () => {
       </MarketProvider>,
     );
     await waitFor(() =>
-      expect(screen.getByLabelText("cena").textContent?.replace(/\u00a0/gu, " ")).toBe("4,80 €"),
+      expect(screen.getByLabelText("Cena").textContent?.replaceAll("\u00A0", " ")).toBe("4,80 €"),
     );
     await waitFor(() =>
       expect(

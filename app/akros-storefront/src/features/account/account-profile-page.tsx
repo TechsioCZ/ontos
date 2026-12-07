@@ -1,34 +1,38 @@
 "use client";
 
 import { useState } from "react";
-import type { FormEvent } from "react";
+import type { SubmitEvent } from "react";
+import { Predicate, Schema } from "effect";
 import { useRouter } from "next/navigation";
 import { useDictionary, useStoreHref } from "@/ontos/market-context";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { FormInput } from "@/components/form-controls";
 import { AccountShell } from "@/components/account-shell";
 import { CustomerNewsletterConsentForm } from "./customer-newsletter-consent";
-import { PasswordChange, requestPasswordChange } from "./password-change";
+import { PasswordChange } from "./password-change";
+import { requestPasswordChange } from "./password-change-request";
 import type { CustomerAccount } from "@/ontos/account";
 import { isCustomerProfile } from "@/ontos/profile-model";
 import type { CustomerProfile } from "@/ontos/profile-model";
 
-const isError = (value: unknown): value is Error =>
-  value !== null && value !== undefined && Error.prototype.isPrototypeOf(value);
+const isMessageResponse = Schema.is(Schema.Struct({ message: Schema.String }));
+const isSavedProfileResponse = Schema.is(
+  Schema.Struct({ outcome: Schema.Literal("PROFILE_SAVED"), profile: Schema.Unknown }),
+);
 
 /** Login identity is read-only; editable contact data is owned by Party Registry through Commerce. */
-export function AccountProfilePage({
+export const AccountProfilePage = ({
   account,
   profile,
 }: {
   account: CustomerAccount;
   profile: CustomerProfile;
-}) {
+}) => {
   const router = useRouter();
   const storeHref = useStoreHref();
   const { profile: copy, shell } = useDictionary().account;
   const [pending, setPending] = useState<"save" | "logout" | null>(null);
-  const [error, setError] = useState("");
+  const [errorMessage, setErrorMessage] = useState("");
   const [saved, setSaved] = useState(false);
   const [values, setValues] = useState(profile);
   const [sourceVersion, setSourceVersion] = useState(profile.version);
@@ -37,13 +41,12 @@ export function AccountProfilePage({
     setValues(profile);
   }
 
-  async function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  const save = async () => {
     if (pending) {
       return;
     }
     setPending("save");
-    setError("");
+    setErrorMessage("");
     setSaved(false);
     try {
       const response = await fetch("/api/ontos/account/profile", {
@@ -51,50 +54,49 @@ export function AccountProfilePage({
         headers: { "content-type": "application/json" },
         method: "POST",
       });
-      const result = (await response.json()) as {
-        message?: string;
-        outcome?: string;
-        profile?: unknown;
-      };
+      const result: unknown = await response.json();
       if (!response.ok) {
-        throw new Error(result.message ?? copy.saveFailed);
+        setErrorMessage(isMessageResponse(result) ? result.message : copy.saveFailed);
+      } else if (!isSavedProfileResponse(result) || !isCustomerProfile(result.profile)) {
+        setErrorMessage(copy.saveNotConfirmed);
+      } else {
+        setValues(result.profile);
+        setSaved(true);
       }
-      if (result.outcome !== "PROFILE_SAVED" || !isCustomerProfile(result.profile)) {
-        throw new Error(copy.saveNotConfirmed);
-      }
-      setValues(result.profile);
-      setSaved(true);
     } catch (error) {
-      setError(isError(error) ? error.message : copy.saveFailed);
-    } finally {
-      setPending(null);
-      // A refused multi-command save can have completed some native commands; show the owner's real state.
-      router.refresh();
+      setErrorMessage(Predicate.isError(error) ? error.message : copy.saveFailed);
     }
-  }
-  async function logout() {
+    setPending(null);
+    // A refused multi-command save can have completed some native commands; show the owner's real state.
+    router.refresh();
+  };
+  const logout = async () => {
     if (pending) {
       return;
     }
     setPending("logout");
-    setError("");
+    setErrorMessage("");
     try {
       const response = await fetch("/api/ontos/account", {
         body: JSON.stringify({ operation: "logout" }),
         headers: { "content-type": "application/json" },
         method: "POST",
       });
-      if (!response.ok) {
-        throw new Error(copy.logoutFailedRetry);
+      if (response.ok) {
+        router.replace(storeHref("/prihlaseni"));
+        router.refresh();
+      } else {
+        setErrorMessage(copy.logoutFailedRetry);
       }
-      router.replace(storeHref("/prihlaseni"));
-      router.refresh();
     } catch (error) {
-      setError(isError(error) ? error.message : copy.logoutFailed);
-    } finally {
-      setPending(null);
+      setErrorMessage(Predicate.isError(error) ? error.message : copy.logoutFailed);
     }
-  }
+    setPending(null);
+  };
+  const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    void save();
+  };
   const edit = (field: "displayName" | "phone" | "contactEmail", value: string) => {
     setValues((previous) => ({ ...previous, [field]: value }));
     setSaved(false);
@@ -106,7 +108,7 @@ export function AccountProfilePage({
         action="/api/ontos/account/profile"
         className="sf-auth-form"
         method="post"
-        onSubmit={save}
+        onSubmit={onSubmit}
       >
         <FormInput
           autoComplete="name"
@@ -115,7 +117,9 @@ export function AccountProfilePage({
           label={copy.name}
           maxLength={300}
           name="displayName"
-          onChange={(event) => edit("displayName", event.target.value)}
+          onChange={(event) => {
+            edit("displayName", event.target.value);
+          }}
           required
           size="sm"
           value={values.displayName}
@@ -138,7 +142,9 @@ export function AccountProfilePage({
           label={copy.phone}
           maxLength={100}
           name="phone"
-          onChange={(event) => edit("phone", event.target.value)}
+          onChange={(event) => {
+            edit("phone", event.target.value);
+          }}
           size="sm"
           type="tel"
           value={values.phone}
@@ -149,26 +155,30 @@ export function AccountProfilePage({
           label={copy.contactEmail}
           maxLength={320}
           name="contactEmail"
-          onChange={(event) => edit("contactEmail", event.target.value)}
+          onChange={(event) => {
+            edit("contactEmail", event.target.value);
+          }}
           size="sm"
           type="email"
           value={values.contactEmail}
         />
         <p>{copy.storedNote}</p>
-        <Button disabled={pending !== null} size="sm" type="submit" severity="primary">
+        <Button disabled={pending !== null} severity="primary" size="sm" type="submit">
           {pending === "save" ? copy.saving : copy.save}
         </Button>
         <Button
           disabled={pending !== null}
-          onClick={logout}
+          onClick={() => {
+            void logout();
+          }}
+          severity="primary"
           size="sm"
           type="button"
-          severity="primary"
         >
           {pending === "logout" ? copy.loggingOut : copy.logout}
         </Button>
         {saved && <output>{copy.saved}</output>}
-        {error && <p role="alert">{error}</p>}
+        {errorMessage && <p role="alert">{errorMessage}</p>}
       </form>
       <section className="mt-(--dimension-40) max-w-(--sf-account-field-width)">
         <PasswordChange changePassword={requestPasswordChange} />
@@ -176,4 +186,4 @@ export function AccountProfilePage({
       <CustomerNewsletterConsentForm />
     </AccountShell>
   );
-}
+};

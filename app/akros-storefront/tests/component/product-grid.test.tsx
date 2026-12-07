@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+
 import { cleanup, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -24,22 +26,24 @@ describe("ProductGrid", () => {
     const product = getProductBySlug("profilovana-stresni-krytina-product-35919");
 
     expect(product).toBeDefined();
-    render(<ProductGrid products={[toProductSummary(product!)]} />);
+    assert.ok(product !== undefined);
+    render(<ProductGrid products={[toProductSummary(product)]} />);
 
     expect(screen.getByText("Cena dle varianty")).toBeDefined();
-    expect(screen.queryByText(/^od /)).toBeNull();
-    expect(screen.queryByText(/10,36/)).toBeNull();
+    expect(screen.queryByText(/^od /u)).toBeNull();
+    expect(screen.queryByText(/10,36/u)).toBeNull();
     expect(screen.getByText("Skladem")).toBeDefined();
     expect(screen.getByText("Více variant")).toBeDefined();
     expect(screen.getByRole("link", { name: "Vybrat variantu" }).getAttribute("href")).toBe(
-      `/cs/produkt/${product!.slug}`,
+      `/cs/produkt/${product.slug}`,
     );
-    expect(screen.getByRole("button", { name: /^Vybrat oblíbené varianty: / })).toBeDefined();
-    expect(screen.queryByText(/2[\s\u00a0]?929,4\s+ks/)).toBeNull();
+    expect(screen.getByRole("button", { name: /^Vybrat oblíbené varianty: /u })).toBeDefined();
+    expect(screen.queryByText(/2[\s\u00A0]?929,4\s+ks/u)).toBeNull();
   });
 
   it("shows recommendation tags only when the source marks the product as recommended", () => {
-    const product = getRecommendedProducts().find((item) => !item.isSale && !item.isAction)!;
+    const product = getRecommendedProducts().find((item) => !item.isSale && !item.isAction);
+    assert.ok(product !== undefined);
 
     render(<ProductGrid action="detail" products={[toProductSummary(product)]} />);
 
@@ -49,7 +53,7 @@ describe("ProductGrid", () => {
   });
 
   it("shows source-backed clearance and clarifies when only selected variants are on sale", () => {
-    const product = getSaleProducts()[0];
+    const [product] = getSaleProducts();
 
     expect(product.detail.variants.filter((variant) => variant.isSale)).toHaveLength(1);
     expect(product.detail.variants.length).toBeGreaterThan(1);
@@ -62,7 +66,8 @@ describe("ProductGrid", () => {
   });
 
   it("shows an action tag for source-backed action products", () => {
-    const product = getActionProducts().find((item) => !item.isSale && !item.isRecommended)!;
+    const product = getActionProducts().find((item) => !item.isSale && !item.isRecommended);
+    assert.ok(product !== undefined);
 
     render(<ProductGrid action="detail" products={[toProductSummary(product)]} />);
 
@@ -73,7 +78,8 @@ describe("ProductGrid", () => {
   it("shows the operator's Novinka label without inventing recommendation or video tags", () => {
     const product = getProducts().find(
       (item) => item.isNew && !item.isRecommended && !item.isSale && !item.isAction,
-    )!;
+    );
+    assert.ok(product !== undefined);
     const { container } = render(
       <ProductGrid action="detail" products={[toProductSummary(product)]} />,
     );
@@ -104,46 +110,46 @@ describe("ProductGrid", () => {
   it("shows an explicit comparison price next to the current price and its discount", () => {
     const product = {
       ...toProductSummary(getActionProducts()[0]),
-      priceMinor: 254,
       originalPriceMinor: 330,
       priceIsFrom: false,
+      priceMinor: 254,
     };
     const { container } = render(<ProductGrid action="detail" products={[product]} />);
 
     expect(screen.getByText("-23%")).toBeDefined();
     expect(screen.getByText("2,54 Kč")).toBeDefined();
-    expect(container.querySelector("del")?.textContent?.replaceAll("\u00a0", " ")).toContain(
+    expect(container.querySelector("del")?.textContent?.replaceAll("\u00A0", " ")).toContain(
       "3,30 Kč",
     );
   });
 
   it.each([254, 253, 0, Number.NaN, Number.POSITIVE_INFINITY])(
     "does not show a discount for an invalid or non-reduced comparison price %s",
-    (originalPriceMinor) => {
+    (originalPriceMinor: number) => {
       const product = {
         ...toProductSummary(getActionProducts()[0]),
-        priceMinor: 254,
         originalPriceMinor,
         priceIsFrom: false,
+        priceMinor: 254,
       };
       const { container } = render(<ProductGrid action="detail" products={[product]} />);
 
       expect(container.querySelector("del")).toBeNull();
-      expect(screen.queryByText(/^-\d+%$/)).toBeNull();
+      expect(screen.queryByText(/^-\d+%$/u)).toBeNull();
     },
   );
 
   it("does not compare a group-level from price with a potentially different variant", () => {
     const product = {
       ...toProductSummary(getActionProducts()[0]),
-      priceMinor: 254,
       originalPriceMinor: 330,
       priceIsFrom: true,
+      priceMinor: 254,
     };
     const { container } = render(<ProductGrid action="detail" products={[product]} />);
 
     expect(screen.getByText("Cena dle varianty")).toBeDefined();
-    expect(screen.queryByText(/2,54 Kč/)).toBeNull();
+    expect(screen.queryByText(/2,54 Kč/u)).toBeNull();
     expect(container.querySelector("del")).toBeNull();
     expect(screen.queryByText("-23%")).toBeNull();
   });
@@ -151,22 +157,23 @@ describe("ProductGrid", () => {
   it("shows the exact price when the group has only one source variant", () => {
     const product = getProducts().find(
       (item) => item.detail.variants.length === 1 && item.detail.variants[0].priceMinor > 0,
-    )!;
+    );
+    assert.ok(product !== undefined);
     const summary = toProductSummary(product);
     expect(summary.priceIsFrom).toBe(false);
     render(<ProductGrid products={[summary]} />);
     expect(
-      screen.getByText(formatPrice(product.detail.variants[0].priceMinor).replace(/\s/g, " ")),
+      screen.getByText(formatPrice(product.detail.variants[0].priceMinor).replaceAll(/\s/gu, " ")),
     ).toBeDefined();
     expect(screen.queryByText("Cena dle varianty")).toBeNull();
-    expect(screen.queryByText(/^od /)).toBeNull();
+    expect(screen.queryByText(/^od /u)).toBeNull();
   });
 
   it("shows „Cena není dostupná“ with the reason for an unpriced concrete item", () => {
     const product = {
       ...toProductSummary(getProducts()[0]),
-      priceIsFrom: false,
       hasVariants: false,
+      priceIsFrom: false,
       priceMinor: 0,
     };
     const { container } = render(<ProductGrid products={[product]} />);
@@ -179,18 +186,19 @@ describe("ProductGrid", () => {
 
   it("shows which variant a search hit stands for and toggles that variant as a favourite", async () => {
     const user = userEvent.setup();
-    const product = getProducts().find((item) => item.detail.variants.length > 2)!;
+    const product = getProducts().find((item) => item.detail.variants.length > 2);
+    assert.ok(product !== undefined);
     const [variant] = product.detail.variants;
     render(
       <ProductGrid
         products={[
           {
             ...toProductSummary(product),
+            detailHref: `/produkt/${product.slug}?variantIds=${variant.id}#product-variants`,
             priceIsFrom: false,
             priceMinor: variant.priceMinor,
-            variantId: variant.id,
             searchMatchLabel: `Varianta: ${variant.label} · SKU ${variant.sku}`,
-            detailHref: `/produkt/${product.slug}?variantIds=${variant.id}#product-variants`,
+            variantId: variant.id,
           },
         ]}
       />,

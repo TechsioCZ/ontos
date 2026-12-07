@@ -6,18 +6,20 @@ import { requireCustomerAccount } from "@/ontos/account";
 import { readCustomerProfile } from "@/ontos/customer-profile";
 import { getDictionary } from "@/ontos/active-market";
 
-export async function generateMetadata(): Promise<Metadata> {
-  return { title: (await getDictionary()).account.shell.profile };
-}
+export const generateMetadata = async (): Promise<Metadata> => {
+  const { account } = await getDictionary();
+  return { title: account.shell.profile };
+};
 
-export default async function AccountPage() {
+const AccountPage = async () => {
   const account = await requireCustomerAccount();
-  const result = await readCustomerProfile().then(
-    ({ profile }) => ({ state: "ready", profile }) as const,
-    () => ({ state: "unavailable" }) as const,
-  );
+  const result = await readCustomerProfile()
+    .then(({ profile }) => ({ profile, state: "ready" }) as const)
+    .catch(() => ({ state: "unavailable" }) as const);
   if (result.state === "unavailable") {
-    const { profile, shell } = (await getDictionary()).account;
+    const {
+      account: { profile, shell },
+    } = await getDictionary();
     return (
       <AccountShell active="profile">
         <h1>{shell.profile}</h1>
@@ -28,4 +30,6 @@ export default async function AccountPage() {
     );
   }
   return <AccountProfilePage account={account} profile={result.profile} />;
-}
+};
+
+export default AccountPage;

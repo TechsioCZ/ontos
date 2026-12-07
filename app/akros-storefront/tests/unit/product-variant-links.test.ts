@@ -23,7 +23,10 @@ describe("exact variant selection URLs", () => {
     );
   });
   it("round-trips multiple IDs independently of free text and deduplicates them", () => {
-    const product = fixtureProducts.find((item) => item.detail.variants.length > 2)!;
+    const product = fixtureProducts.find((item) => item.detail.variants.length > 2);
+    if (product === undefined) {
+      throw new Error("Variant fixture requires at least three variants");
+    }
     const [a, b] = product.detail.variants;
     const url = new URL(
       buildVariantSelectionHref(product.slug, [a.id, b.id, a.id]),
@@ -39,9 +42,9 @@ describe("exact variant selection URLs", () => {
     expect(resolveVariantSelection(product.detail.variants, "no-such-id")).toEqual([]);
   });
   it("keeps the largest catalog selection below a normal URL size budget", () => {
-    const largest = [...fixtureProducts].sort(
+    const [largest] = fixtureProducts.toSorted(
       (a, b) => b.detail.variants.length - a.detail.variants.length,
-    )[0];
+    );
     expect(
       buildVariantSelectionHref(
         largest.slug,

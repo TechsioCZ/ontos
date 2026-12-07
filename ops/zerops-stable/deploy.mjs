@@ -26,12 +26,12 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { parseArgs } from 'node:util';
+import { isDeepStrictEqual, parseArgs } from 'node:util';
 
 const { parse: parseYaml } = createRequire(new URL('../../app/package.json', import.meta.url))('yaml');
 
-import { loadStableConfig } from './config.mjs';
-import { DEPLOYED_WORKLOADS, GateError, INSTALLED_WORKLOADS, installKind, readActiveVersions, readJson, sha256File } from './deploy-evidence.mjs';
+import { configuredOrigins, configuredWorkloads, loadStableConfig } from './config.mjs';
+import { GateError, installKind, readActiveVersions, readJson, sha256File } from './deploy-evidence.mjs';
 import { assertProjectServices, createZeropsClient } from './maintenance.mjs';
 import { materializeStableZerops } from './materialize.mjs';
 import {
@@ -53,11 +53,11 @@ export const PUSHES = Object.freeze([
   { service: 'shop', setup: 'shop', kind: 'storefront', package: 'akros-storefront', path: 'shop' },
   { service: 'n1', setup: 'n1', kind: 'n1', package: 'n1-storefront', path: 'n1' },
 ]);
-const FRONTS = PUSHES.filter((push) => push.kind);
-const STOREFRONT_BUILDS = [
-  ['akros-storefront', 'storefront'],
-  ['n1-storefront', 'n1'],
-];
+/** Configured pushes only; storefront and shop share one AKROS archive. */
+export const configuredPushes = (config) => PUSHES.filter(({ service }) => configuredWorkloads(config).includes(service));
+export const storefrontBuilds = (config) => [...new Map(
+  configuredPushes(config).filter(({ kind }) => kind).map(({ package: pkg, kind }) => [kind, [pkg, kind]]),
+).values()];
 
 const fail = (message) => {
   throw new GateError(message);
@@ -174,7 +174,7 @@ export async function buildArtifacts({
     }
     run('sh', ['scripts/zerops/pack-prebuilt-units.sh', units, join(work, 'units.tar.zst')], { cwd: app });
     const runner = join(work, 'runner');
-    for (const [pkg, setup] of STOREFRONT_BUILDS) {
+    for (const [pkg, setup] of storefrontBuilds(config)) {
       run('bash', ['scripts/zerops/build-storefront.sh', pkg, setup], {
         cwd: app,
         env: { ...process.env, RUNNER_TEMP: runner, GITHUB_SHA: commit, GITHUB_ENV: join(work, 'github-env') },
@@ -207,7 +207,7 @@ export async function buildArtifacts({
 export function stageArtifacts({ repoRoot, release, config, configDigest, yaml, output, storefronts, prebuilt, work, now }) {
   const { tag, commit } = release;
   mkdirSync(output, { recursive: true });
-  for (const front of FRONTS) {
+  for (const front of configuredPushes(config).filter(({ kind }) => kind)) {
     const staged = join(storefronts, front.kind, 'app');
     const target = join(output, front.path, 'app');
     mkdirSync(target, { recursive: true });
@@ -229,7 +229,7 @@ export function stageArtifacts({ repoRoot, release, config, configDigest, yaml, 
     configDigest,
     projectId: config.projectId,
     builtAt: now.toISOString(),
-    services: Object.fromEntries(PUSHES.map(({ service, setup, path }) => [service, { setup, path }])),
+    services: Object.fromEntries(configuredPushes(config).map(({ service, setup, path }) => [service, { setup, path }])),
     files,
   };
   writeFileSync(join(output, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
@@ -243,7 +243,16 @@ export function verifyArtifacts(directory, { release, configDigest, projectId, y
   for (const [key, value] of Object.entries(expected)) {
     if (manifest[key] !== value) fail(`the artifacts' ${key} is ${manifest[key]}, not ${value}`);
   }
+  const pushes = configuredPushes({ services: yaml.bySetup });
+  const expectedServices = Object.fromEntries(pushes.map(({ service, setup, path }) => [service, { setup, path }]));
+  if (!isDeepStrictEqual(manifest.services, expectedServices)) {
+    fail('the artifact services differ from the configured topology');
+  }
+  const expectedFiles = ['app.tar', 'zerops.yaml', ...pushes.filter(({ kind }) => kind).flatMap(({ path }) =>
+    ['.zerops-storefront.tar.gz', '.zerops-storefront.json', 'zerops.yaml'].map((file) => `${path}/app/${file}`),
+  )].sort();
   const listed = Object.keys(manifest.files ?? {}).sort();
+  if (JSON.stringify(listed) !== JSON.stringify(expectedFiles)) fail('the artifact files differ from the configured topology');
   const present = listFiles(directory).filter((path) => path !== 'manifest.json').sort();
   if (JSON.stringify(listed) !== JSON.stringify(present)) fail('the artifact files differ from the manifest');
   for (const path of listed) {
@@ -252,7 +261,7 @@ export function verifyArtifacts(directory, { release, configDigest, projectId, y
   if (readFileSync(join(directory, 'zerops.yaml'), 'utf8') !== yaml.combined) {
     fail('the artifacts were materialized from another config or source than this one');
   }
-  for (const front of FRONTS) {
+  for (const front of pushes.filter(({ kind }) => kind)) {
     const base = join(directory, front.path, 'app');
     if (readFileSync(join(base, 'zerops.yaml'), 'utf8') !== yaml.bySetup[front.setup]) {
       fail(`the ${front.service} setup differs from this config's`);
@@ -321,8 +330,8 @@ export async function planInstall({
     kind,
     versions,
     pushScript,
-    projectHosts: Object.values(config.origins).map((origin) => new URL(origin).hostname),
-    pushes: PUSHES.filter(({ service }) => INSTALLED_WORKLOADS[kind].includes(service)).map(({ service, setup, path }) => ({
+    projectHosts: Object.values(configuredOrigins(config)).map((origin) => new URL(origin).hostname),
+    pushes: configuredPushes(config).filter(({ service }) => kind !== 'bootstrap-app' || service === 'app').map(({ service, setup, path }) => ({
       service,
       serviceId: config.services[service],
       setup,
@@ -390,12 +399,12 @@ export async function verifyDeployment({
   const services = await assertProjectServices(config, { client });
   const versions = await readActiveVersions(config, { token, fetchImpl });
   const failures = [];
-  for (const name of DEPLOYED_WORKLOADS) {
+  for (const name of configuredWorkloads(config)) {
     if (versions[name] !== release.commit) failures.push(`${name} runs ${versions[name]}, not ${release.commit}`);
     if (services[name].status !== 'ACTIVE') failures.push(`${name} is ${services[name].status}`);
   }
   const origins = {};
-  for (const [name, origin] of Object.entries(config.origins)) {
+  for (const [name, origin] of Object.entries(configuredOrigins(config))) {
     origins[name] = await readOrigin(origin, fetchImpl);
     if (!(typeof origins[name] === 'number' && origins[name] >= 200 && origins[name] < 400)) {
       failures.push(`${origin} answered ${origins[name]}`);

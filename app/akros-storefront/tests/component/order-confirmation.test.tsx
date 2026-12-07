@@ -1,5 +1,6 @@
 import { settleBrowser } from "../support/browser";
 import { act, cleanup, screen } from "@testing-library/react";
+import { renderToString } from "react-dom/server";
 import { browserAt, serveHttp } from "../support/http";
 import { renderStorefront as render } from "../support/storefront";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -8,16 +9,16 @@ import { GuestOrderConfirmation } from "@/features/checkout/guest-order-confirma
 import type { CustomerOrder } from "@/ontos/order-model";
 
 const savedOrder = {
-  id: "saved-order-id",
+  contact: { email: "saved.recipient@example.test", name: "Petr Novák" },
+  createdAt: "2026-10-27T10:00:00.000Z",
   customerAccountId: "admitted-customer-id",
+  id: "saved-order-id",
+  lines: [],
   number: "OBJ-2026-0042",
   status: "NEW",
-  createdAt: "2026-10-27T10:00:00.000Z",
-  updatedAt: "2026-10-27T10:00:00.000Z",
   totalMinor: 12_100,
-  totalVatMinor: 2_100,
-  contact: { name: "Petr Novák", email: "saved.recipient@example.test" },
-  lines: [],
+  totalVatMinor: 2100,
+  updatedAt: "2026-10-27T10:00:00.000Z",
 } satisfies CustomerOrder;
 
 let network: Awaited<ReturnType<typeof serveHttp>>;
@@ -31,16 +32,16 @@ beforeEach(async () => {
       return emailStatus === 200
         ? Response.json({
             deliveries: [
-              { event: "ORDER_CREATED", status: "SENT", sentAt: "2026-10-27T10:01:00.000Z" },
+              { event: "ORDER_CREATED", sentAt: "2026-10-27T10:01:00.000Z", status: "SENT" },
             ],
           })
         : Response.json({ message: "unavailable" }, { status: emailStatus });
     }
     if (path === "/api/ontos/order-status" && request.method === "POST") {
       return Response.json({
+        final: false,
         statusLabel: "Nová",
         updatedAt: "2026-10-27T10:00:00.000Z",
-        final: false,
       });
     }
     return new Response("Unknown endpoint", { status: 404 });
@@ -66,18 +67,18 @@ it("mounts one real receipt panel and polls with only the saved recipient and or
     render(<OrderConfirmation order={savedOrder} />);
   });
 
-  expect(await screen.findByText(/Odesláno e-mailem/)).toBeDefined();
+  expect(await screen.findByText(/Odesláno e-mailem/u)).toBeDefined();
   await settleBrowser();
   expect(screen.getAllByRole("region", { name: "E-maily k objednávce" })).toHaveLength(1);
   expect(screen.getByText("Potvrzení přijetí objednávky")).toBeDefined();
-  expect(screen.getByText(/Odesláno e-mailem/)).toBeDefined();
+  expect(screen.getByText(/Odesláno e-mailem/u)).toBeDefined();
   expect(network.requests).toHaveLength(1);
   expect(network.requests[0]?.method).toBe("GET");
   expect(network.requests[0]?.url).toBe(
     `${network.origin}/api/ontos/order-emails?email=saved.recipient%40example.test&orderNumber=OBJ-2026-0042`,
   );
 
-  await act(async () => vi.advanceTimersByTimeAsync(4_000));
+  await act(async () => await vi.advanceTimersByTimeAsync(4000));
   await settleBrowser();
 
   expect(network.requests).toHaveLength(2);
@@ -94,8 +95,8 @@ it("tells the customer calmly that the e-mail status will be retried when it can
     render(<OrderConfirmation order={savedOrder} />);
   });
 
-  expect(await screen.findByText(/zkusíme to znovu za chvíli/)).toBeDefined();
-  expect(screen.queryByText(/nepodařilo ověřit/)).toBeNull();
+  expect(await screen.findByText(/zkusíme to znovu za chvíli/u)).toBeDefined();
+  expect(screen.queryByText(/nepodařilo ověřit/u)).toBeNull();
 });
 
 it.each([undefined, ""])(
@@ -114,7 +115,7 @@ it.each([undefined, ""])(
       render(<OrderConfirmation order={order} />);
     });
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(8_100);
+      await vi.advanceTimersByTimeAsync(8100);
     });
     await settleBrowser();
 
@@ -127,10 +128,10 @@ it("confirms a guest order from this tab's receipt with live status and e-mail r
   window.sessionStorage.setItem(
     "sf-guest-order",
     JSON.stringify({
-      orderId: "guest-order-1",
-      orderNumber: "OBJ-2026-0100",
       clientRequestId: "sf-12345678-1234-4234-8234-123456789abc",
       email: "guest@example.test",
+      orderId: "guest-order-1",
+      orderNumber: "OBJ-2026-0100",
     }),
   );
   await act(async () => {
@@ -151,8 +152,8 @@ it("confirms a guest order from this tab's receipt with live status and e-mail r
   expect(statusRequest?.method).toBe("POST");
   expect(statusRequest?.headers.get("content-type")).toBe("application/json");
   expect(await statusRequest?.json()).toEqual({
-    orderId: "guest-order-1",
     clientRequestId: "sf-12345678-1234-4234-8234-123456789abc",
+    orderId: "guest-order-1",
   });
   const emailRequest = network.requests.find(
     (request) => new URL(request.url).pathname === "/api/ontos/order-emails",
@@ -163,14 +164,20 @@ it("confirms a guest order from this tab's receipt with live status and e-mail r
   );
 });
 
+it("shows a loading placeholder before the browser reads its guest receipt", () => {
+  const markup = renderToString(<GuestOrderConfirmation orderId="guest-order-1" />);
+  expect(markup).toBe("<output>Načítám potvrzení…</output>");
+  expect(network.requests).toHaveLength(0);
+});
+
 it("does not confirm a guest order that this tab did not place", async () => {
   window.sessionStorage.setItem(
     "sf-guest-order",
     JSON.stringify({
-      orderId: "other-order",
-      orderNumber: "OBJ-2026-0101",
       clientRequestId: "sf-12345678-1234-4234-8234-123456789abc",
       email: "guest@example.test",
+      orderId: "other-order",
+      orderNumber: "OBJ-2026-0101",
     }),
   );
   await act(async () => {

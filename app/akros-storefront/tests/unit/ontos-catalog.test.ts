@@ -17,56 +17,92 @@ import {
   toSearchGridItem,
 } from "@/ontos/search-suggestions";
 /** One owner response projected the way catalog-server merges products and navigation. */
-const project = (body: Record<string, unknown>) => {
+const project = (body: Parameters<typeof projectProducts>[0]) => {
   const page = projectProducts(body);
   return {
     ...page,
     catalog: {
-      products: page.products,
       homepageFeaturedProductIds: page.homepageFeaturedProductIds,
+      products: page.products,
     },
     categories: { categories: projectCategories(body) },
   };
 };
-const template = raw.products.find((p) => p.detail.variants.length > 1)!;
-const variant = template.detail.variants[0];
+const template = raw.products.find((p) => p.detail.variants.length > 1);
+if (!template) {
+  throw new Error("Catalog fixture must contain a product with multiple variants");
+}
+const [templateVariant] = template.detail.variants;
+const insecureImage = new URL("https://www.akros.cz/data/x.jpg");
+insecureImage.protocol = "http:";
 const live = () => ({
+  active: true,
+  availability: "IN_STOCK",
   id: template.id,
   name: template.name,
-  slug: template.slug,
-  active: true,
   published: true,
-  availability: "IN_STOCK",
+  slug: template.slug,
+  variantRecords: [
+    {
+      active: true,
+      availability: "IN_STOCK",
+      grossPriceMinor: 121,
+      id: templateVariant.id,
+      minimumQuantity: 2,
+      packageQuantity: 10,
+      priceMinor: 100,
+      priceTiers: [{ minimumQuantity: 20, priceExcludingVatMinor: 91, priceMinor: 110 }],
+      sku: templateVariant.sku,
+      stockOnHand: 40,
+    },
+  ],
   variantSummary: {
     count: 1,
-    minGrossPriceMinor: 121 as number | null,
+    minGrossPriceMinor: 121,
     stockOnHand: 40,
     units: ["ks"],
   },
-  variantRecords: [
-    {
-      id: variant.id,
-      sku: variant.sku,
-      active: true,
-      priceMinor: 100,
-      grossPriceMinor: 121,
-      stockOnHand: 40,
-      availability: "IN_STOCK",
-      minimumQuantity: 2,
-      packageQuantity: 10,
-      priceTiers: [{ minimumQuantity: 20, priceMinor: 110, priceExcludingVatMinor: 91 }],
-    },
-  ],
 });
+// Synthetic owner offer: these are supplied facts, never reconstructed from a group/card price.
+const offer = () => ({
+  availability: "IN_STOCK",
+  currency: "CZK",
+  displayPriceExcludingVatMinor: 207,
+  grossPriceMinor: 254,
+  id: "item-6692",
+  imageSrc: "media:0b6b0c7e-1f2a-4c3d-8e9f-a0b1c2d3e4f5",
+  minimumQuantity: 2,
+  name: "Varianta z vlastníka",
+  packageQuantity: 10,
+  priceMinor: 210,
+  sku: "10799700035016",
+  stockOnHand: 13.5,
+  unit: "ks",
+});
+const card = () => {
+  const { variantRecords: _records, ...product } = live();
+  return {
+    ...product,
+    currency: "CZK",
+    minimumQuantity: 200,
+    packageQuantity: 100,
+    variantSummary: { count: 47, minGrossPriceMinor: 121, stockOnHand: 500, units: ["ks"] },
+  };
+};
+const summary = (product: ReturnType<typeof projectProducts>["products"][number]) =>
+  createCatalog(
+    { homepageFeaturedProductIds: [], products: [product] },
+    { categories: [] },
+  ).toProductSummary(product);
+
 describe("OntOS source-of-truth boundary", () => {
   it("does not impose parent minimum or packaging on an unpackaged variant", () => {
     const product = live();
+    const [{ minimumQuantity: _minimum, packageQuantity: _pack, ...ownVariant }] =
+      product.variantRecords;
     const {
-      minimumQuantity: _minimum,
-      packageQuantity: _pack,
-      ...ownVariant
-    } = product.variantRecords[0];
-    const projected = projectProducts({
+      products: [projected],
+    } = projectProducts({
       products: [
         {
           ...product,
@@ -75,7 +111,7 @@ describe("OntOS source-of-truth boundary", () => {
           variantRecords: [{ ...ownVariant, stockOnHand: 5 }],
         },
       ],
-    }).products[0];
+    });
     expect(projected.detail.variants[0]).toMatchObject({
       minimumQuantity: 1,
       quantityStep: 1,
@@ -86,21 +122,23 @@ describe("OntOS source-of-truth boundary", () => {
     expect(projected.packageQuantity).toBeUndefined();
   });
   it("sends only purchase fields to the form without losing authoritative price or stock constraints", () => {
-    const product = projectProducts({ products: [live()] }).products[0];
+    const {
+      products: [product],
+    } = projectProducts({ products: [live()] });
     const purchase = purchaseProductOf(product);
     expect(purchase.detail).toEqual({ priceTiers: product.detail.priceTiers });
     expect(purchase).not.toHaveProperty("description");
     expect(purchase).not.toHaveProperty("variantSummary");
-    const variant = product.detail.variants[0];
+    const [variant] = product.detail.variants;
     const compact = purchaseVariantOf(variant);
     expect(compact).toMatchObject({
       id: variant.id,
-      priceMinor: variant.priceMinor,
-      stockCount: variant.stockCount,
       minimumQuantity: variant.minimumQuantity,
-      quantityStep: variant.quantityStep,
-      priceTiers: variant.priceTiers,
       parameters: variant.parameters,
+      priceMinor: variant.priceMinor,
+      priceTiers: variant.priceTiers,
+      quantityStep: variant.quantityStep,
+      stockCount: variant.stockCount,
     });
     expect(compact).not.toHaveProperty("sourceId");
     expect(compact).not.toHaveProperty("isRecommended");
@@ -110,7 +148,7 @@ describe("OntOS source-of-truth boundary", () => {
     });
   });
   it("offers only owner products and variants, never the rest of the prototype", () => {
-    const s = project({ revision: 7, products: [live()] });
+    const s = project({ products: [live()], revision: 7 });
     const model = createCatalog(s.catalog, s.categories);
     expect(model.getProducts()).toHaveLength(1);
     expect(model.getProducts()[0].detail.variants).toHaveLength(1);
@@ -119,19 +157,20 @@ describe("OntOS source-of-truth boundary", () => {
       stockCount: 40,
       // The owner sells it from its first whole package (minimum 2 rounded up to 10), in packages.
       minimumQuantity: 10,
-      quantityStep: 10,
       packageQuantity: 10,
+      quantityStep: 10,
     });
     expect(s.revision).toBe(7);
   });
   it("excludes unpublished, inactive and identity-less products", () => {
+    const { slug: _slug, ...withoutSlug } = live();
     expect(
       project({
         products: [
           { ...live(), published: false },
           { ...live(), active: false },
           { ...live(), id: "" },
-          { ...live(), slug: undefined },
+          withoutSlug,
         ],
       }).catalog.products,
     ).toEqual([]);
@@ -139,87 +178,89 @@ describe("OntOS source-of-truth boundary", () => {
   });
   it("offers a new owner product that Kai's prototype JSON does not know", () => {
     const s = project({
-      products: [{ ...live(), id: "owner-new", slug: "novy-produkt", sku: "NEW-1" }],
+      products: [{ ...live(), id: "owner-new", sku: "NEW-1", slug: "novy-produkt" }],
     });
     expect(s.catalog.products.map((p) => p.slug)).toEqual(["novy-produkt"]);
   });
   it("takes every customer-visible text, image, parameter and label from the owner", () => {
     const s = project({
-      revision: 3,
-      total: 1289,
-      page: 2,
-      pageSize: 24,
-      homepageFeaturedProductIds: [template.id],
       categories: [
         {
-          id: "c1",
-          parentId: null,
-          slug: "nerez",
-          name: "Nerez",
-          position: 2,
           description: "Popis kategorie",
+          id: "c1",
+          name: "Nerez",
+          parentId: null,
+          position: 2,
+          slug: "nerez",
         },
         {
           id: "c2",
-          parentId: "c1",
-          slug: "srouby",
-          name: "Šrouby",
-          position: 1,
           imageSrc: "https://evil.example/x.jpg",
+          name: "Šrouby",
+          parentId: "c1",
+          position: 1,
+          slug: "srouby",
         },
       ],
+      homepageFeaturedProductIds: [template.id],
+      page: 2,
+      pageSize: 24,
       products: [
         {
           ...live(),
-          name: "Upravený název z OntOS",
           categoryId: "c2",
           description: "První odstavec.\n\nDruhý odstavec.",
           descriptionParagraphs: ["Starý odstavec"],
-          imageSrc: "https://www.akros.cz/data/product/a.jpg",
+          flags: { isAction: true, isNew: true, isRecommended: false, isSale: false },
           gallery: ["https://www.akros.cz/data/product/a.jpg", "/akros/products/product-02.jpg"],
-          parameters: [{ label: "Materiál", value: "A2", unit: "" }],
-          flags: { isNew: true, isSale: false, isAction: true, isRecommended: false },
+          imageSrc: "https://www.akros.cz/data/product/a.jpg",
+          name: "Upravený název z OntOS",
+          parameters: [{ label: "Materiál", unit: "", value: "A2" }],
         },
       ],
+      revision: 3,
+      total: 1289,
     });
-    const product = s.catalog.products[0];
+    const [product] = s.catalog.products;
     expect(product).toMatchObject({
-      name: "Upravený název z OntOS",
       description: "První odstavec.",
       imageSrc: "https://www.akros.cz/data/product/a.jpg",
-      secondaryImageSrc: "/akros/products/product-02.jpg",
-      isNew: true,
       isAction: true,
+      isNew: true,
       isSale: false,
+      name: "Upravený název z OntOS",
+      secondaryImageSrc: "/akros/products/product-02.jpg",
     });
     expect(product.detail.descriptionParagraphs).toEqual(["První odstavec.", "Druhý odstavec."]);
-    expect(product.detail.parameters).toEqual([{ label: "Materiál", value: "A2", unit: "" }]);
-    expect(s).toMatchObject({ revision: 3, total: 1289, page: 2, pageSize: 24 });
+    expect(product.detail.parameters).toEqual([{ label: "Materiál", unit: "", value: "A2" }]);
+    expect(s).toMatchObject({ page: 2, pageSize: 24, revision: 3, total: 1289 });
     expect(s.catalog.homepageFeaturedProductIds).toEqual([template.id]);
     const model = createCatalog(s.catalog, s.categories);
     expect(model.getCategoryBySlug("nerez")).toMatchObject({
-      hasChildren: true,
       description: "Popis kategorie",
+      hasChildren: true,
     });
     expect(model.getCategoryBySlug("srouby")).toMatchObject({
       hasChildren: false,
-      imageSrc: undefined,
     });
-    expect(model.getCategoryTrail(model.getCategoryBySlug("srouby")!).map((c) => c.slug)).toEqual([
-      "nerez",
-      "srouby",
-    ]);
+    expect(model.getCategoryBySlug("srouby")).toHaveProperty("imageSrc");
+    expect(model.getCategoryBySlug("srouby")?.imageSrc).toBeUndefined();
+    const category = model.getCategoryBySlug("srouby");
+    if (!category) {
+      throw new Error("Projected category srouby must exist");
+    }
+    expect(model.getCategoryTrail(category).map((c) => c.slug)).toEqual(["nerez", "srouby"]);
   });
   it("replaces images next/image cannot serve with the honest placeholder", () => {
     const p = {
       ...live(),
-      imageSrc: "http://www.akros.cz/data/x.jpg",
       gallery: ["https://cdn.example/x.jpg"],
+      imageSrc: insecureImage.href,
     };
     expect(project({ products: [p] }).catalog.products[0].imageSrc).toBe(imagePlaceholder);
   });
   it("serves the placeholder stored under its original path from the brand-neutral path", () => {
-    const p = { ...live(), imageSrc: "/akros/products/image-unavailable.svg", gallery: [] };
+    const p = { ...live(), gallery: [], imageSrc: "/akros/products/image-unavailable.svg" };
     expect(project({ products: [p] }).catalog.products[0].imageSrc).toBe(
       "/storefront/products/image-unavailable.svg",
     );
@@ -227,13 +268,15 @@ describe("OntOS source-of-truth boundary", () => {
   it("uses the first OntOS gallery image as the main image after a staff image change", () => {
     const p = {
       ...live(),
-      imageSrc: "/akros/products/image-unavailable.svg",
       gallery: ["https://www.akros.cz/data/product/b.jpg"],
+      imageSrc: "/akros/products/image-unavailable.svg",
     };
-    expect(project({ products: [p] }).catalog.products[0]).toMatchObject({
+    const [product] = project({ products: [p] }).catalog.products;
+    expect(product).toMatchObject({
       imageSrc: "https://www.akros.cz/data/product/b.jpg",
-      secondaryImageSrc: undefined,
     });
+    expect(product).toHaveProperty("secondaryImageSrc");
+    expect(product.secondaryImageSrc).toBeUndefined();
   });
   it("projects every OntOS gallery image in staff order, not only the first two", () => {
     const p = {
@@ -247,25 +290,31 @@ describe("OntOS source-of-truth boundary", () => {
       ],
     };
     expect(project({ products: [p] }).catalog.products[0]).toMatchObject({
-      imageSrc: "https://www.akros.cz/data/product/c.jpg",
-      secondaryImageSrc: "https://www.akros.cz/data/product/a.jpg",
       additionalImageSrcs: [
         "https://www.akros.cz/data/product/a.jpg",
         "https://www.akros.cz/data/product/b.jpg",
         "https://www.akros.cz/data/product/10091200.jpg",
       ],
+      imageSrc: "https://www.akros.cz/data/product/c.jpg",
+      secondaryImageSrc: "https://www.akros.cz/data/product/a.jpg",
     });
   });
   it("never backfills an absent owner price from JSON: shows 'cena není dostupná' instead", () => {
     for (const field of ["grossPriceMinor", "priceMinor"]) {
       const p = live();
-      delete (p.variantRecords[0] as Record<string, unknown>)[field];
+      const [{ grossPriceMinor, priceMinor, ...variantWithoutPrices }] = p.variantRecords;
+      const variantRecords = [
+        field === "priceMinor"
+          ? { ...variantWithoutPrices, grossPriceMinor }
+          : { ...variantWithoutPrices, priceMinor },
+      ];
       // The owner summary counts only priced variants and has no lowest price without a gross one.
-      p.variantSummary =
+      const variantSummary =
         field === "priceMinor"
           ? { count: 0, minGrossPriceMinor: null, stockOnHand: 0, units: [] }
           : { ...p.variantSummary, minGrossPriceMinor: null };
-      const [product] = project({ products: [p] }).catalog.products;
+      const [product] = project({ products: [{ ...p, variantRecords, variantSummary }] }).catalog
+        .products;
       expect(product.priceUnavailableReason).toBe("missing-price");
       expect(product.detail.variants[0]).toMatchObject({ priceMinor: 0, priceTiers: [] });
     }
@@ -284,7 +333,8 @@ describe("OntOS source-of-truth boundary", () => {
     );
   });
   it("never derives 'skladem' from the raw ledger: UNKNOWN or untracked availability is not sellable", () => {
-    for (const patch of [{ availability: "UNKNOWN" }, { availability: undefined }]) {
+    for (const availability of ["UNKNOWN", undefined]) {
+      const patch = { availability };
       const p = live();
       Object.assign(p.variantRecords[0], patch);
       Object.assign(p, patch);
@@ -298,14 +348,14 @@ describe("OntOS source-of-truth boundary", () => {
     const untracked = { ...live(), stockTracked: false };
     expect(project({ products: [untracked] }).catalog.products[0].availabilityUnknown).toBe(true);
     const simple = {
-      id: "s",
-      slug: "s",
-      name: "S",
       active: true,
+      availability: "UNKNOWN",
       currentPriceMinor: 100,
       grossPriceMinor: 121,
+      id: "s",
+      name: "S",
+      slug: "s",
       stockOnHand: 50,
-      availability: "UNKNOWN",
     };
     expect(project({ products: [simple] }).catalog.products[0]).toMatchObject({
       availabilityUnknown: true,
@@ -314,19 +364,19 @@ describe("OntOS source-of-truth boundary", () => {
   });
   it("applies owner quantity price tiers of a product without variants", () => {
     const simple = {
-      id: "s",
-      slug: "s",
-      name: "S",
       active: true,
+      availability: "IN_STOCK",
       currentPriceMinor: 1000,
       grossPriceMinor: 1210,
-      stockOnHand: 5000,
-      availability: "IN_STOCK",
+      id: "s",
+      name: "S",
       priceTiers: [
-        { minimumQuantity: 1, priceMinor: 1210, priceExcludingVatMinor: 1000 },
-        { minimumQuantity: 100, priceMinor: 1150, priceExcludingVatMinor: 950 },
-        { minimumQuantity: 500, priceMinor: 1089, priceExcludingVatMinor: 900 },
+        { minimumQuantity: 1, priceExcludingVatMinor: 1000, priceMinor: 1210 },
+        { minimumQuantity: 100, priceExcludingVatMinor: 950, priceMinor: 1150 },
+        { minimumQuantity: 500, priceExcludingVatMinor: 900, priceMinor: 1089 },
       ],
+      slug: "s",
+      stockOnHand: 5000,
     };
     expect(
       project({ products: [simple] }).catalog.products[0].detail.priceTiers.map(
@@ -337,26 +387,26 @@ describe("OntOS source-of-truth boundary", () => {
   it("sells products created in OntOS without a minimum quantity from 1 unit, like the owner", () => {
     // Shape of a product made via "Nový produkt": no variants, no minimum/package quantity.
     const created = {
-      id: "fa73896a-c9d6-47f4-b092-e8f0955cd4f8",
-      name: "Ověřovací produkt",
-      slug: "overovaci-produkt",
       active: true,
-      published: true,
       currentPriceMinor: 1000,
       grossPriceMinor: 1210,
+      id: "fa73896a-c9d6-47f4-b092-e8f0955cd4f8",
+      name: "Ověřovací produkt",
+      published: true,
+      slug: "overovaci-produkt",
       stockOnHand: 0,
       variantRecords: [],
     };
     const [product] = project({ products: [created] }).catalog.products;
-    expect(product).toMatchObject({ priceMinor: 1210, minimumQuantity: 1, stockCount: 0 });
+    expect(product).toMatchObject({ minimumQuantity: 1, priceMinor: 1210, stockCount: 0 });
   });
   it("prices and stocks a listing card of a variant group from the owner's variant summary", () => {
-    const { variantRecords: _records, ...card } = live();
+    const { variantRecords: _records, ...listingCard } = live();
     void _records;
     const [product] = project({
       products: [
         {
-          ...card,
+          ...listingCard,
           grossPriceMinor: 121,
           variantSummary: { count: 3, minGrossPriceMinor: 99, stockOnHand: 75, units: ["ks"] },
         },
@@ -366,7 +416,7 @@ describe("OntOS source-of-truth boundary", () => {
     expect(product.detail.variants).toEqual([]);
     expect(
       createCatalog(
-        { products: [product], homepageFeaturedProductIds: [] },
+        { homepageFeaturedProductIds: [], products: [product] },
         { categories: [] },
       ).toProductSummary(product),
     ).toMatchObject({
@@ -374,14 +424,18 @@ describe("OntOS source-of-truth boundary", () => {
       priceIsFrom: true,
       stock: { kind: "quantity", status: "in-stock", stockCount: 75, unit: "ks" },
     });
-    const unpriced = project({
+    const {
+      catalog: {
+        products: [unpriced],
+      },
+    } = project({
       products: [
         {
-          ...card,
+          ...listingCard,
           variantSummary: { count: 2, minGrossPriceMinor: null, stockOnHand: 5, units: [] },
         },
       ],
-    }).catalog.products[0];
+    });
     expect(unpriced).toMatchObject({
       priceMinor: 0,
       priceUnavailableReason: "missing-price",
@@ -391,11 +445,11 @@ describe("OntOS source-of-truth boundary", () => {
     const asset = "0b6b0c7e-1f2a-4c3d-8e9f-a0b1c2d3e4f5";
     const p = live();
     const body = {
+      categories: [
+        { id: "c1", imageSrc: `/obrazky/${p.id}/${asset}`, name: "Šrouby", slug: "srouby" },
+      ],
       products: [
         { ...p, variantRecords: [{ ...p.variantRecords[0], imageSrc: `media:${asset}` }] },
-      ],
-      categories: [
-        { id: "c1", slug: "srouby", name: "Šrouby", imageSrc: `/obrazky/${p.id}/${asset}` },
       ],
     };
     const projected = project(body);
@@ -410,8 +464,8 @@ describe("OntOS source-of-truth boundary", () => {
       project({ products: [p] }).catalog.products[0].detail.variants[0].priceTiers,
     ).toContainEqual({
       minimumQuantity: 20,
-      priceMinor: 110,
       priceExcludingVatMinor: 91,
+      priceMinor: 110,
     });
     p.variantRecords[0].active = false;
     expect(project({ products: [p] }).catalog.products).toEqual([]);
@@ -419,30 +473,30 @@ describe("OntOS source-of-truth boundary", () => {
   it("leaves net/VAT to the OntOS quote", () => {
     const draft = { ...createCheckoutDraft(), deliveryId: "osobni" };
     const cart = {
-      version: 3 as const,
       lines: [
         {
-          productId: "p",
-          slug: "p",
-          name: "Materiál",
-          sku: "P",
-          imageSrc: "",
           imageAlt: "",
-          unit: "ks",
+          imageSrc: "",
           minimumQuantity: 20,
-          stockCount: 1000,
-          priceMinor: 97,
+          name: "Materiál",
           priceExcludingVatMinor: 80,
+          priceMinor: 97,
+          productId: "p",
           quantity: 200,
+          sku: "P",
+          slug: "p",
+          stockCount: 1000,
+          unit: "ks",
           vatRate: 21,
         },
       ],
+      version: 3 as const,
     };
     // The browser never computes tax: net/VAT come from the server quote.
     expect(getCheckoutTotals(cart, draft, [])).toMatchObject({
       net: null,
+      total: 19_400,
       vat: null,
-      total: 19400,
     });
   });
   it("never mutates Kai's prototype snapshot", () => {
@@ -453,43 +507,15 @@ describe("OntOS source-of-truth boundary", () => {
 });
 
 describe("compact owner search evidence", () => {
-  // Synthetic owner offer: these are supplied facts, never reconstructed from a group/card price.
-  const offer = () => ({
-    id: "item-6692",
-    name: "Varianta z vlastníka",
-    sku: "10799700035016",
-    currency: "CZK",
-    grossPriceMinor: 254,
-    priceMinor: 210,
-    displayPriceExcludingVatMinor: 207,
-    availability: "IN_STOCK",
-    stockOnHand: 13.5,
-    unit: "ks",
-    minimumQuantity: 2,
-    packageQuantity: 10,
-    imageSrc: "media:0b6b0c7e-1f2a-4c3d-8e9f-a0b1c2d3e4f5",
-  });
-  const card = () => ({
-    ...live(),
-    currency: "CZK",
-    minimumQuantity: 200,
-    packageQuantity: 100,
-    variantRecords: undefined,
-    variantSummary: { count: 47, minGrossPriceMinor: 121, stockOnHand: 500, units: ["ks"] },
-  });
-  const summary = (product: ReturnType<typeof projectProducts>["products"][number]) =>
-    createCatalog(
-      { products: [product], homepageFeaturedProductIds: [] },
-      { categories: [] },
-    ).toProductSummary(product);
-
   it.each(["CZK", "EUR", "PLN"])(
     "preserves full-leaf header/grid presentation in %s without full records",
     (currency) => {
       const leaf = { ...offer(), currency };
       const product = { ...card(), currency };
-      const market = { marketId: "owner-market", currency, configured: true };
-      const full = projectProducts({
+      const market = { configured: true, currency, marketId: "owner-market" };
+      const {
+        products: [full],
+      } = projectProducts({
         market,
         products: [
           {
@@ -498,13 +524,15 @@ describe("compact owner search evidence", () => {
               {
                 ...leaf,
                 active: true,
-                priceTiers: [{ minimumQuantity: 2, priceMinor: 254, priceExcludingVatMinor: 207 }],
+                priceTiers: [{ minimumQuantity: 2, priceExcludingVatMinor: 207, priceMinor: 254 }],
               },
             ],
           },
         ],
-      }).products[0];
-      const compact = projectProducts({
+      });
+      const {
+        products: [compact],
+      } = projectProducts({
         market,
         products: [
           {
@@ -512,7 +540,7 @@ describe("compact owner search evidence", () => {
             searchMatch: { kind: "single", variant: leaf },
           },
         ],
-      }).products[0];
+      });
       const legacyMatch = matchSearchVariants(full, leaf.sku);
       expect(toRemoteSuggestion(compact, leaf.sku, cs, compact.searchMatch)).toEqual(
         toRemoteSuggestion(full, leaf.sku, cs, legacyMatch),
@@ -523,17 +551,17 @@ describe("compact owner search evidence", () => {
       expect(compact.searchMatch).toMatchObject({
         kind: "single",
         variant: {
-          id: leaf.id,
-          label: leaf.name,
-          sku: leaf.sku,
           currency,
-          priceMinor: 254,
-          priceExcludingVatMinor: 207,
-          stockCount: 13.5,
+          id: leaf.id,
+          imageSrc: `/obrazky/${encodeURIComponent(product.id)}/0b6b0c7e-1f2a-4c3d-8e9f-a0b1c2d3e4f5`,
+          label: leaf.name,
           minimumQuantity: 10,
           packageQuantity: 10,
+          priceExcludingVatMinor: 207,
+          priceMinor: 254,
           quantityStep: 10,
-          imageSrc: `/obrazky/${encodeURIComponent(product.id)}/0b6b0c7e-1f2a-4c3d-8e9f-a0b1c2d3e4f5`,
+          sku: leaf.sku,
+          stockCount: 13.5,
         },
       });
       expect(compact.detail.variants).toEqual([]);
@@ -544,7 +572,9 @@ describe("compact owner search evidence", () => {
 
   it("uses the owner post-dedup display-net scalar, including absence, without recomputing VAT", () => {
     for (const display of [0, 67, undefined]) {
-      const product = projectProducts({
+      const {
+        products: [product],
+      } = projectProducts({
         products: [
           {
             ...card(),
@@ -554,7 +584,7 @@ describe("compact owner search evidence", () => {
             },
           },
         ],
-      }).products[0];
+      });
       expect(
         toSearchGridItem(summary(product), "leaf", cs, product.searchMatch).priceExcludingVatMinor,
       ).toBe(display);
@@ -562,16 +592,18 @@ describe("compact owner search evidence", () => {
   });
 
   it.each([
-    { availability: "UNKNOWN", stockOnHand: 500, stockCount: 0, status: "unknown" },
-    { availability: "OUT_OF_STOCK", stockOnHand: 500, stockCount: 0, status: "out-of-stock" },
+    { availability: "UNKNOWN", status: "unknown", stockCount: 0, stockOnHand: 500 },
+    { availability: "OUT_OF_STOCK", status: "out-of-stock", stockCount: 0, stockOnHand: 500 },
     // 6 pieces held, packages of 10: the owner does not sell them and the card says so.
-    { availability: "OUT_OF_STOCK", stockOnHand: 6, stockCount: 0, status: "below-package" },
-    { availability: "IN_STOCK", stockOnHand: -1, stockCount: 0, status: "out-of-stock" },
-    { availability: "IN_STOCK", stockOnHand: 11.5, stockCount: 11.5, status: "in-stock" },
+    { availability: "OUT_OF_STOCK", status: "below-package", stockCount: 0, stockOnHand: 6 },
+    { availability: "IN_STOCK", status: "out-of-stock", stockCount: 0, stockOnHand: -1 },
+    { availability: "IN_STOCK", status: "in-stock", stockCount: 11.5, stockOnHand: 11.5 },
   ])(
     "retains stock semantics for $availability / $stockOnHand",
-    ({ availability, stockOnHand, stockCount, status }) => {
-      const product = projectProducts({
+    ({ availability, status, stockCount, stockOnHand }) => {
+      const {
+        products: [product],
+      } = projectProducts({
         products: [
           {
             ...card(),
@@ -581,39 +613,40 @@ describe("compact owner search evidence", () => {
             },
           },
         ],
-      }).products[0];
+      });
       expect(
         toSearchGridItem(summary(product), "leaf", cs, product.searchMatch).stock,
       ).toMatchObject({
         kind: "quantity",
-        stockCount,
-        status,
         minimumQuantity: 10,
         quantityStep: 10,
+        status,
+        stockCount,
       });
     },
   );
 
   it("retains untracked stock, zero-price, source-unit precedence and unpackaged minimum rules", () => {
-    const product = projectProducts({
+    const { minimumQuantity: _minimum, packageQuantity: _package, ...unpackagedOffer } = offer();
+    const {
+      products: [product],
+    } = projectProducts({
       products: [
         {
           ...card(),
-          stockTracked: false,
           searchMatch: {
             kind: "single",
             variant: {
-              ...offer(),
+              ...unpackagedOffer,
               grossPriceMinor: 0,
               priceMinor: 0,
-              minimumQuantity: undefined,
-              packageQuantity: undefined,
               sourceUnit: "m",
             },
           },
+          stockTracked: false,
         },
       ],
-    }).products[0];
+    });
     const suggestion = toRemoteSuggestion(product, "leaf", cs, product.searchMatch);
     const grid = toSearchGridItem(summary(product), "leaf", cs, product.searchMatch);
     expect(suggestion).toMatchObject({
@@ -626,10 +659,10 @@ describe("compact owner search evidence", () => {
       priceUnavailableReason: "zero-price",
       stock: {
         kind: "quantity",
-        status: "unknown",
-        stockCount: 0,
         minimumQuantity: 1,
         quantityStep: 1,
+        status: "unknown",
+        stockCount: 0,
         unit: "m",
       },
     });
@@ -637,10 +670,12 @@ describe("compact owner search evidence", () => {
     expect(grid.stock).not.toHaveProperty("packageQuantity", 100);
   });
 
-  it.each(["https://evil.example/x.jpg", "http://www.akros.cz/data/x.jpg", "//evil.example/x"])(
+  it.each(["https://evil.example/x.jpg", insecureImage.href, "//evil.example/x"])(
     "retains the safe parent image fallback for %s",
     (imageSrc) => {
-      const product = projectProducts({
+      const {
+        products: [product],
+      } = projectProducts({
         products: [
           {
             ...card(),
@@ -651,7 +686,7 @@ describe("compact owner search evidence", () => {
             },
           },
         ],
-      }).products[0];
+      });
       expect(toRemoteSuggestion(product, "leaf", cs, product.searchMatch).imageSrc).toBe(
         "/storefront/parent.jpg",
       );
@@ -661,23 +696,25 @@ describe("compact owner search evidence", () => {
   it.each(["product", "unattributed"])(
     "uses a true onlyVariant for header presentation only (%s)",
     (kind) => {
-      const product = projectProducts({
+      const {
+        products: [product],
+      } = projectProducts({
         products: [
           {
             ...card(),
-            variantSummary: { ...card().variantSummary, count: 1 },
             searchMatch: { kind, onlyVariant: offer() },
+            variantSummary: { ...card().variantSummary, count: 1 },
           },
         ],
-      }).products[0];
+      });
       expect(toRemoteSuggestion(product, "query", cs, product.searchMatch)).toMatchObject({
-        variantSku: offer().sku,
-        variantLabel: offer().name,
-        priceMinor: 254,
         path: `/produkt/${product.slug}`,
+        priceMinor: 254,
+        variantLabel: offer().name,
+        variantSku: offer().sku,
       });
       const grid = toSearchGridItem(summary(product), "query", cs, product.searchMatch);
-      expect(grid).toMatchObject({ priceMinor: 121, detailHref: `/produkt/${product.slug}` });
+      expect(grid).toMatchObject({ detailHref: `/produkt/${product.slug}`, priceMinor: 121 });
       expect(grid.variantId).toBeUndefined();
       expect(grid.searchMatchLabel).toBeUndefined();
     },
@@ -685,12 +722,13 @@ describe("compact owner search evidence", () => {
 
   it("preserves complete multi-match counts and known-zero unattributed routing", () => {
     for (const match of [
-      { kind: "multiple", count: 47 },
+      { count: 47, kind: "multiple" },
       { kind: "unattributed" },
       { kind: "product" },
     ]) {
-      const product = projectProducts({ products: [{ ...card(), searchMatch: match }] })
-        .products[0];
+      const {
+        products: [product],
+      } = projectProducts({ products: [{ ...card(), searchMatch: match }] });
       const grid = toSearchGridItem(summary(product), "query", cs, product.searchMatch);
       expect(grid.detailHref).toBe(
         match.kind === "multiple"
@@ -707,16 +745,18 @@ describe("compact owner search evidence", () => {
   it("does not truncate unrelated full-detail variant arrays or grant purchase authority", () => {
     const variants = Array.from({ length: 47 }, (_, index) => ({
       ...offer(),
-      id: `fixture-leaf-${index}`,
       active: true,
+      id: `fixture-leaf-${index}`,
     }));
-    const product = projectProducts({ products: [{ ...card(), variantRecords: variants }] })
-      .products[0];
+    const {
+      products: [product],
+    } = projectProducts({ products: [{ ...card(), variantRecords: variants }] });
     expect(product.detail.variants.map(({ id }) => id)).toEqual(variants.map(({ id }) => id));
     expect(purchaseProductOf(product)).not.toHaveProperty("searchMatch");
   });
 
-  const malformed: [string, () => unknown][] = [
+  const { priceMinor: _netPrice, ...offerWithoutNet } = offer();
+  const malformed = [
     ["unknown kind", () => ({ kind: "group" })],
     ["array", () => []],
     ["null", () => null],
@@ -725,12 +765,15 @@ describe("compact owner search evidence", () => {
     ["empty identity", () => ({ kind: "single", variant: { ...offer(), id: "" } })],
     ["wrong currency", () => ({ kind: "single", variant: { ...offer(), currency: "EUR" } })],
     ["unsupported currency", () => ({ kind: "single", variant: { ...offer(), currency: "USD" } })],
-    ["missing net", () => ({ kind: "single", variant: { ...offer(), priceMinor: undefined } })],
+    ["missing net", () => ({ kind: "single", variant: offerWithoutNet })],
     ["negative gross", () => ({ kind: "single", variant: { ...offer(), grossPriceMinor: -1 } })],
     ["fractional money", () => ({ kind: "single", variant: { ...offer(), priceMinor: 1.5 } })],
     [
       "invalid display net",
-      () => ({ kind: "single", variant: { ...offer(), displayPriceExcludingVatMinor: NaN } }),
+      () => ({
+        kind: "single",
+        variant: { ...offer(), displayPriceExcludingVatMinor: Number.NaN },
+      }),
     ],
     ["unknown stock", () => ({ kind: "single", variant: { ...offer(), stockOnHand: Infinity } })],
     [
@@ -740,12 +783,12 @@ describe("compact owner search evidence", () => {
     ["invalid minimum", () => ({ kind: "single", variant: { ...offer(), minimumQuantity: "2" } })],
     ["invalid optional unit", () => ({ kind: "single", variant: { ...offer(), sourceUnit: 3 } })],
     ["raw tiers", () => ({ kind: "single", variant: { ...offer(), priceTiers: [] } })],
-    ["multiple singleton", () => ({ kind: "multiple", count: 1 })],
-    ["fractional count", () => ({ kind: "multiple", count: 2.5 })],
-    ["overcount", () => ({ kind: "multiple", count: 48 })],
+    ["multiple singleton", () => ({ count: 1, kind: "multiple" })],
+    ["fractional count", () => ({ count: 2.5, kind: "multiple" })],
+    ["overcount", () => ({ count: 48, kind: "multiple" })],
     ["arbitrary onlyVariant", () => ({ kind: "product", onlyVariant: offer() })],
-    ["mixed branches", () => ({ kind: "multiple", count: 2, variant: offer() })],
-  ];
+    ["mixed branches", () => ({ count: 2, kind: "multiple", variant: offer() })],
+  ] as const;
   it.each(malformed)("rejects malformed evidence: %s", (_name, makeMatch) => {
     expect(() => projectProducts({ products: [{ ...card(), searchMatch: makeMatch() }] })).toThrow(
       CatalogSearchMatchError,
@@ -753,15 +796,16 @@ describe("compact owner search evidence", () => {
   });
   it("rejects malformed/unconfigured market evidence rather than falling back to CZK", () => {
     for (const market of [
-      { marketId: "m", currency: "USD" },
-      { marketId: "m", currency: "CZK", configured: false },
-    ])
+      { currency: "USD", marketId: "m" },
+      { configured: false, currency: "CZK", marketId: "m" },
+    ]) {
       expect(() =>
         projectProducts({
           market,
           products: [{ ...card(), searchMatch: { kind: "single", variant: offer() } }],
         }),
       ).toThrow(CatalogSearchMatchError);
+    }
   });
   it("requires the only-variant offer for a one-variant product-level hit instead of dropping its presentation", () => {
     expect(() =>
@@ -769,8 +813,8 @@ describe("compact owner search evidence", () => {
         products: [
           {
             ...card(),
-            variantSummary: { ...card().variantSummary, count: 1 },
             searchMatch: { kind: "product" },
+            variantSummary: { ...card().variantSummary, count: 1 },
           },
         ],
       }),
@@ -778,16 +822,18 @@ describe("compact owner search evidence", () => {
   });
   it("never shows a compare-at price on a single-variant card, even when the product card carries one", () => {
     // The owner search offer has no compare-at field, so one variant never inherits the product-level price.
-    const product = projectProducts({
+    const {
+      products: [product],
+    } = projectProducts({
       products: [{ ...card(), searchMatch: { kind: "single", variant: offer() } }],
-    }).products[0];
+    });
     const grid = toSearchGridItem(
       { ...summary(product), originalPriceMinor: 330 },
       "leaf",
       cs,
       product.searchMatch,
     );
-    expect(grid).toMatchObject({ variantId: offer().id, priceMinor: 254 });
+    expect(grid).toMatchObject({ priceMinor: 254, variantId: offer().id });
     expect(grid.originalPriceMinor).toBeUndefined();
   });
 });

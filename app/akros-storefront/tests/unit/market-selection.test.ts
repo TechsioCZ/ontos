@@ -1,8 +1,19 @@
-import { Effect } from "effect";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type * as MarketModule from "@/ontos/market";
-
 import { Schema } from "effect";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  MarketOffer,
+  MarketReadOperation,
+  createMarketReadOperation,
+  hasMarketData,
+  isMarketOwnerNotProvisioned,
+  marketOfferOf,
+  resolveActiveStorefrontMarket,
+  resolveStorefrontMarket,
+  storefrontMarketKind,
+  storefrontMarkets,
+  UNMARKETED_LOCALE,
+} from "@/ontos/market";
+
 import { browserAt, serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
 
@@ -14,14 +25,14 @@ const NOW = Date.parse("2026-11-02T10:00:00Z");
 
 const ref = (resourceType: string, resourceId: string) => ({
   moduleId: "commerce.market-catalog",
-  resourceType: `commerce.market-catalog.${resourceType}`,
   resourceId,
+  resourceType: `commerce.market-catalog.${resourceType}`,
   tenantId: TENANT,
 });
 const seller = (resourceId = AKROS) => ({
   moduleId: "core.identity",
-  resourceType: "core.identity.legal-entity",
   resourceId,
+  resourceType: "core.identity.legal-entity",
   tenantId: TENANT,
 });
 const market = (
@@ -29,21 +40,24 @@ const market = (
   code: string,
   locales: string[],
   {
-    lifecycle = "ACTIVE",
     country,
-    legalEntity = AKROS,
     effectivePeriod = { startsAt: "2026-01-01T00:00:00Z" },
+    legalEntity = AKROS,
+    lifecycle = "ACTIVE",
   }: {
-    lifecycle?: string;
     country?: string;
+    effectivePeriod?: { endsAt?: string; startsAt: string };
     legalEntity?: string;
-    effectivePeriod?: { startsAt: string; endsAt?: string };
+    lifecycle?: string;
   } = {},
 ) => ({
   channels: ["B2C"],
   definitionRevisionRef: ref("market-definition-revision", `${id}-r1`),
   effectivePeriod,
-  jurisdictions: country ? [{ kind: "COUNTRY", code: country }] : [{ kind: "REGION", code: "EU" }],
+  jurisdictions:
+    country !== undefined && country !== ""
+      ? [{ code: country, kind: "COUNTRY" }]
+      : [{ code: "EU", kind: "REGION" }],
   lifecycle,
   marketCode: code,
   marketRef: ref("market", id),
@@ -57,8 +71,13 @@ const association = (
   {
     appId = "akros-storefront",
     channel = "B2C",
+    effectivePeriod = { startsAt: "2026-01-01T00:00:00Z" },
     legalEntity = AKROS,
-    effectivePeriod = { startsAt: "2026-01-01T00:00:00Z" } as { startsAt: string; endsAt?: string },
+  }: {
+    appId?: string;
+    channel?: string;
+    effectivePeriod?: { endsAt?: string; startsAt: string };
+    legalEntity?: string;
   } = {},
 ) => ({
   associationRef: ref("storefront-association", `${marketId}-a`),
@@ -73,16 +92,6 @@ const association = (
 });
 
 const catalog = {
-  markets: [
-    market("m-cz", "AKROS-CZ", ["cs"], { country: "CZ" }),
-    market("m-sk", "AKROS-SK", ["sk"], { country: "SK" }),
-    market("m-eu", "AKROS-EU", ["en"]),
-    market("m-pl", "AKROS-PL", ["pl"], { country: "PL", lifecycle: "SUSPENDED" }),
-    market("m-at", "AKROS-AT", ["de"], { country: "AT", lifecycle: "RETIRED" }),
-    market("m-b2b", "AKROS-CZ-B2B", ["cs"], { country: "CZ" }),
-    market("m-kav", "KAVARNA-CZ", ["cs"], { country: "CZ", legalEntity: KAVARNA }),
-    market("m-hu", "AKROS-HU", ["hu"], { country: "HU" }),
-  ],
   associations: [
     association("m-cz"),
     association("m-sk"),
@@ -93,52 +102,92 @@ const catalog = {
     association("m-kav", { appId: "kavarna-doma-eshop", legalEntity: KAVARNA }),
     // An association that ended before the explicit NOW and the real request time.
     association("m-hu", {
-      effectivePeriod: { startsAt: "2026-01-01T00:00:00Z", endsAt: "2026-11-01T00:00:00Z" },
+      effectivePeriod: { endsAt: "2026-11-01T00:00:00Z", startsAt: "2026-01-01T00:00:00Z" },
     }),
   ],
   completenessEvidence: {},
+  markets: [
+    market("m-cz", "AKROS-CZ", ["cs"], { country: "CZ" }),
+    market("m-sk", "AKROS-SK", ["sk"], { country: "SK" }),
+    market("m-eu", "AKROS-EU", ["en"]),
+    market("m-pl", "AKROS-PL", ["pl"], { country: "PL", lifecycle: "SUSPENDED" }),
+    market("m-at", "AKROS-AT", ["de"], { country: "AT", lifecycle: "RETIRED" }),
+    market("m-b2b", "AKROS-CZ-B2B", ["cs"], { country: "CZ" }),
+    market("m-kav", "KAVARNA-CZ", ["cs"], { country: "CZ", legalEntity: KAVARNA }),
+    market("m-hu", "AKROS-HU", ["hu"], { country: "HU" }),
+  ],
   observedAt: "2026-11-02T10:00:00Z",
 };
 
-const currencies: Record<string, string> = {
-  "m-cz": "CZK",
-  "m-sk": "EUR",
-  "m-eu": "EUR",
-  "m-kav": "CZK",
-};
+const currencies = new Map(
+  Object.entries({
+    "m-cz": "CZK",
+    "m-eu": "EUR",
+    "m-kav": "CZK",
+    "m-sk": "EUR",
+  }),
+);
+
+const merchandiseCatalog = (marketId: string) => ({
+  market: {
+    configured: marketId !== "m-eu",
+    currency: currencies.get(marketId),
+    marketCode: marketId,
+    marketId,
+  },
+  products: [],
+});
 
 const GatewayRead = Schema.Struct({
   audience: Schema.String,
   legalEntityId: Schema.String,
-  readName: Schema.String,
   query: Schema.Unknown,
+  readName: Schema.String,
 });
 const OfferQuery = Schema.Struct({
   view: Schema.Struct({ storefrontCatalog: Schema.Struct({ marketId: Schema.String }) }),
 });
 const CatalogQuery = Schema.Struct({ at: Schema.String });
 
-let market$: typeof MarketModule;
+let market$: {
+  createMarketReadOperation: typeof createMarketReadOperation;
+  hasMarketData: typeof hasMarketData;
+  isMarketOwnerNotProvisioned: typeof isMarketOwnerNotProvisioned;
+  marketOfferOf: typeof marketOfferOf;
+  resolveActiveStorefrontMarket: typeof resolveActiveStorefrontMarket;
+  resolveStorefrontMarket: typeof resolveStorefrontMarket;
+  storefrontMarketKind: typeof storefrontMarketKind;
+  storefrontMarkets: typeof storefrontMarkets;
+  UNMARKETED_LOCALE: typeof UNMARKETED_LOCALE;
+};
 let network: Awaited<ReturnType<typeof serveHttp>>;
-let reads: Array<Schema.Schema.Type<typeof GatewayRead>>;
-let catalogBody: unknown;
-let failure: { status: number; code: string; _tag?: string } | undefined;
-let beforeOffer: ((marketId: string) => Promise<Response | undefined>) | undefined;
+let reads: Schema.Schema.Type<typeof GatewayRead>[];
+let catalogBody: Pick<typeof catalog, "associations" | "markets">;
+let failure: { _tag?: string; code: string; status: number } | null;
+let beforeOffer: ((marketId: string) => Promise<Response | undefined>) | null;
+const verifyGatewayRequest = (request: Request) => {
+  expect(new URL(request.url).pathname).toBe("/shell-super-app-api/auth/api-key/gateway-read");
+  expect(request.method).toBe("POST");
+  expect(request.headers.get("x-api-key")).toBe("market-selection-key");
+};
+const verifyGatewaySeller = (legalEntityId: string) => {
+  expect(legalEntityId).toBe(process.env.ONTOS_STOREFRONT_LEGAL_ENTITY_ID);
+};
 beforeEach(async () => {
   vi.resetModules();
   reads = [];
   catalogBody = catalog;
-  failure = undefined;
-  beforeOffer = undefined;
+  failure = null;
+  beforeOffer = null;
   network = await serveHttp(async (request) => {
-    expect(new URL(request.url).pathname).toBe("/shell-super-app-api/auth/api-key/gateway-read");
-    expect(request.method).toBe("POST");
-    expect(request.headers.get("x-api-key")).toBe("market-selection-key");
+    verifyGatewayRequest(request);
     const body = Schema.decodeUnknownSync(GatewayRead)(await request.json());
-    expect(body.legalEntityId).toBe(process.env.ONTOS_STOREFRONT_LEGAL_ENTITY_ID);
+    verifyGatewaySeller(body.legalEntityId);
     reads.push(body);
-    if (failure !== undefined) return Response.json(failure, { status: failure.status });
-    let response: unknown;
+    if (failure !== null) {
+      return Response.json(failure, { status: failure.status });
+    }
+    let response: typeof catalogBody | ReturnType<typeof merchandiseCatalog>;
     if (body.audience === "commerce-market-catalog" && body.readName === "current-market-catalog") {
       Schema.decodeUnknownSync(CatalogQuery)(body.query);
       response = catalogBody;
@@ -149,16 +198,10 @@ beforeEach(async () => {
         },
       } = Schema.decodeUnknownSync(OfferQuery)(body.query);
       const override = await beforeOffer?.(marketId);
-      if (override) return override;
-      response = {
-        products: [],
-        market: {
-          marketId,
-          marketCode: marketId,
-          currency: currencies[marketId],
-          configured: marketId !== "m-eu",
-        },
-      };
+      if (override) {
+        return override;
+      }
+      response = merchandiseCatalog(marketId);
     } else {
       throw new Error(`unexpected read ${body.audience}/${body.readName}`);
     }
@@ -207,18 +250,127 @@ describe("storefront market directory", () => {
   it("uses the language subtag of the primary locale as the path and prefers an active market", () => {
     const entries = market$.storefrontMarkets(
       {
+        associations: [association("m-de-old"), association("m-de")],
         markets: [
           market("m-de-old", "AKROS-AT", ["de-AT", "en"], { lifecycle: "SUSPENDED" }),
           market("m-de", "AKROS-DE", ["de-DE"]),
         ],
-        associations: [association("m-de-old"), association("m-de")],
       },
       NOW,
       AKROS_STOREFRONT,
     );
     expect(entries).toEqual([
-      expect.objectContaining({ marketCode: "AKROS-DE", locale: "de", formatLocale: "de-DE" }),
+      expect.objectContaining({ formatLocale: "de-DE", locale: "de", marketCode: "AKROS-DE" }),
     ]);
+  });
+
+  it("keeps partially populated references, optional labels, and missing metadata usable", () => {
+    const marketRef = { ownerExtension: { published: true }, resourceId: "partial" };
+    const sellingLegalEntityRef = {};
+    const entries = market$.storefrontMarkets(
+      {
+        associations: [
+          {
+            channel: "B2C",
+            effectivePeriod: { startsAt: "2026-01-01" },
+            marketRef: { resourceId: "partial" },
+            sellingLegalEntityRef: { resourceId: AKROS },
+            storefrontRef: { appId: AKROS_STOREFRONT.appId },
+          },
+        ],
+        markets: [
+          {
+            effectivePeriod: { startsAt: "2026-01-01" },
+            jurisdictions: [null, { code: 123, kind: "COUNTRY" }],
+            lifecycle: "ACTIVE",
+            marketRef,
+            sellingLegalEntityRef,
+            supportedLocales: ["cs-CZ", null],
+          },
+        ],
+      },
+      NOW,
+      AKROS_STOREFRONT,
+    );
+    expect(entries).toEqual([
+      {
+        formatLocale: "cs-CZ",
+        label: "CS",
+        lifecycle: "ACTIVE",
+        locale: "cs",
+        marketCode: "",
+        marketEffective: true,
+        marketId: "partial",
+        marketRef,
+        sellingLegalEntityRef,
+        tenantId: "",
+      },
+    ]);
+    expect(entries[0]?.marketRef).toBe(marketRef);
+    expect(entries[0]?.sellingLegalEntityRef).toBe(sellingLegalEntityRef);
+  });
+
+  it("keeps market selection separate from its own validity, with exclusive period ends", () => {
+    const entries = market$.storefrontMarkets(
+      {
+        associations: [association("expired"), association("invalid")],
+        markets: [
+          market("expired", "A", ["cs"], {
+            effectivePeriod: { endsAt: new Date(NOW).toISOString(), startsAt: "2026-01-01" },
+          }),
+          market("invalid", "B", ["sk"], { effectivePeriod: { startsAt: "not-a-date" } }),
+        ],
+      },
+      NOW,
+      AKROS_STOREFRONT,
+    );
+    expect(entries.map(({ locale, marketEffective }) => ({ locale, marketEffective }))).toEqual([
+      { locale: "cs", marketEffective: false },
+      { locale: "sk", marketEffective: false },
+    ]);
+  });
+
+  it("takes the last definition for an id and the lower code for equal-lifecycle locales", () => {
+    const entries = market$.storefrontMarkets(
+      {
+        associations: [association("duplicate"), association("first"), association("winner")],
+        markets: [
+          market("duplicate", "OLD", ["cs"]),
+          market("duplicate", "NEW", ["sk"]),
+          market("first", "Z", ["cs"]),
+          market("winner", "A", ["cs"]),
+        ],
+      },
+      NOW,
+      AKROS_STOREFRONT,
+    );
+    expect(entries.map(({ locale, marketCode }) => [marketCode, locale])).toEqual([
+      ["A", "cs"],
+      ["NEW", "sk"],
+    ]);
+  });
+
+  it("recognizes partial owner data without requiring a selectable market", () => {
+    expect(
+      market$.hasMarketData(
+        { markets: [{ sellingLegalEntityRef: { resourceId: AKROS } }] },
+        AKROS_STOREFRONT,
+      ),
+    ).toBe(true);
+    expect(
+      market$.hasMarketData(
+        { associations: [{ storefrontRef: { appId: AKROS_STOREFRONT.appId } }] },
+        AKROS_STOREFRONT,
+      ),
+    ).toBe(true);
+    expect(
+      market$.storefrontMarkets(
+        { associations: [null, false, []], markets: [null, false, []] },
+        NOW,
+        AKROS_STOREFRONT,
+      ),
+    ).toEqual([]);
+    expect(market$.hasMarketData([], AKROS_STOREFRONT)).toBe(false);
   });
 });
 
@@ -238,7 +390,7 @@ describe("configured storefront identity", () => {
     ).toEqual([]);
     expect(
       market$.hasMarketData(
-        { markets: [], associations: [association("m-cz")] },
+        { associations: [association("m-cz")], markets: [] },
         { appId: "other-storefront", legalEntityId: AKROS },
       ),
     ).toBe(false);
@@ -252,19 +404,19 @@ describe("market resolution", () => {
     const completedAt = Date.now();
     expect(resolution).toEqual({
       kind: "live",
-      market: {
-        marketId: "m-sk",
-        marketCode: "AKROS-SK",
-        locale: "sk",
-        formatLocale: "sk",
-        currency: "EUR",
-        configured: true,
-      },
       live: [
-        { locale: "cs", marketCode: "AKROS-CZ", label: "CZ", currency: "CZK" },
-        { locale: "en", marketCode: "AKROS-EU", label: "EN", currency: "EUR" },
-        { locale: "sk", marketCode: "AKROS-SK", label: "SK", currency: "EUR" },
+        { currency: "CZK", label: "CZ", locale: "cs", marketCode: "AKROS-CZ" },
+        { currency: "EUR", label: "EN", locale: "en", marketCode: "AKROS-EU" },
+        { currency: "EUR", label: "SK", locale: "sk", marketCode: "AKROS-SK" },
       ],
+      market: {
+        configured: true,
+        currency: "EUR",
+        formatLocale: "sk",
+        locale: "sk",
+        marketCode: "AKROS-SK",
+        marketId: "m-sk",
+      },
     });
     await network.idle();
     const directoryRead = reads.find(({ readName }) => readName === "current-market-catalog");
@@ -284,18 +436,18 @@ describe("market resolution", () => {
   it("reports a market without a configured offer", async () => {
     const resolution = await market$.resolveStorefrontMarket("en");
     expect(resolution.kind === "live" && resolution.market).toMatchObject({
-      currency: "EUR",
       configured: false,
+      currency: "EUR",
     });
   });
 
   it("reads offer metadata without executing product pages or category trees", async () => {
     const resolution = await market$.resolveStorefrontMarket("cs");
     expect(resolution.kind === "live" && resolution.market.currency).toBe("CZK");
-    expect(resolution.live.map(({ locale, currency }) => ({ locale, currency }))).toEqual([
-      { locale: "cs", currency: "CZK" },
-      { locale: "en", currency: "EUR" },
-      { locale: "sk", currency: "EUR" },
+    expect(resolution.live.map(({ currency, locale }) => ({ currency, locale }))).toEqual([
+      { currency: "CZK", locale: "cs" },
+      { currency: "EUR", locale: "en" },
+      { currency: "EUR", locale: "sk" },
     ]);
     const offers = reads.filter(({ audience }) => audience === "merchandise");
     expect(offers).toHaveLength(3);
@@ -308,7 +460,7 @@ describe("market resolution", () => {
       expect(query).toEqual({
         view: {
           storefront: true,
-          storefrontCatalog: { marketId, mode: "categories", includeCategories: false },
+          storefrontCatalog: { includeCategories: false, marketId, mode: "categories" },
         },
       });
     }
@@ -326,7 +478,7 @@ describe("market resolution", () => {
     ["hu", "a market whose association ended"],
     ["fr", "a locale no market uses"],
     ["", "a request without a locale"],
-  ])("treats %s (%s) as unknown", async (locale) => {
+  ])("treats %s (%s) as unknown", async (locale: string) => {
     const resolution = await market$.resolveStorefrontMarket(locale);
     expect(resolution.kind).toBe("unknown");
     expect(resolution.live.map((entry) => entry.locale)).toEqual(["cs", "en", "sk"]);
@@ -358,8 +510,8 @@ describe("market resolution", () => {
     });
     try {
       expect(await request.run(() => getActiveMarket())).toMatchObject({
-        marketId: "m-sk",
         currency: "EUR",
+        marketId: "m-sk",
       });
     } finally {
       await request.close();
@@ -371,19 +523,22 @@ describe("market resolution", () => {
   it.each([
     ["fr", 404],
     ["pl", 409],
-  ])("preserves API refusal for locale %s without offer reads", async (locale, status) => {
-    const { getActiveMarket } = await import("@/ontos/active-market");
-    const request = nextRequest(`${network.origin}/api/ontos/cart`, {
-      headers: { "x-akros-market-locale": locale },
-    });
-    try {
-      await expect(request.run(() => getActiveMarket())).rejects.toMatchObject({ status });
-    } finally {
-      await request.close();
-    }
-    expect(reads).toHaveLength(1);
-    expect(catalogReads()).toBe(1);
-  });
+  ])(
+    "preserves API refusal for locale %s without offer reads",
+    async (locale: string, status: number) => {
+      const { getActiveMarket } = await import("@/ontos/active-market");
+      const request = nextRequest(`${network.origin}/api/ontos/cart`, {
+        headers: { "x-akros-market-locale": locale },
+      });
+      try {
+        await expect(request.run(() => getActiveMarket())).rejects.toMatchObject({ status });
+      } finally {
+        await request.close();
+      }
+      expect(reads).toHaveLength(1);
+      expect(catalogReads()).toBe(1);
+    },
+  );
 
   it("keeps the selected market when an optional offer is unavailable", async () => {
     beforeOffer = async (marketId) =>
@@ -393,48 +548,52 @@ describe("market resolution", () => {
     const resolution = await market$.resolveStorefrontMarket("sk");
     expect(resolution).toMatchObject({
       kind: "live",
-      market: { marketId: "m-sk", currency: "EUR" },
+      market: { currency: "EUR", marketId: "m-sk" },
     });
-    expect(resolution.live).toContainEqual({ locale: "en", marketCode: "AKROS-EU", label: "EN" });
+    expect(resolution.live).toContainEqual({ label: "EN", locale: "en", marketCode: "AKROS-EU" });
   });
 
   it("starts the selected offer first and bounds lazy switcher offer work", async () => {
     const locales = ["cs", "sk", "en", "de", "fr", "hu", "it", "es"];
     const entries = market$.storefrontMarkets(
       {
-        markets: locales.map((locale) => market(`m-${locale}`, `AKROS-${locale}`, [locale])),
         associations: locales.map((locale) => association(`m-${locale}`)),
+        markets: locales.map((locale) => market(`m-${locale}`, `AKROS-${locale}`, [locale])),
       },
       NOW,
       AKROS_STOREFRONT,
     );
-    const started = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<null>();
+    const release = Promise.withResolvers<null>();
     const calls: string[] = [];
     let active = 0;
     let peak = 0;
-    const offers = new Map<string, Promise<MarketModule.MarketOffer>>();
-    const operation: MarketModule.MarketReadOperation = {
+    const offers = new Map<string, Promise<MarketOffer>>();
+    const operation: MarketReadOperation = {
+      check: () => {},
       directory: async () => ({ entries, unmarketed: false }),
+      dispose: () => {},
       offer: (id) => {
         const held = offers.get(id);
-        if (held) return held;
+        if (held) {
+          return held;
+        }
         calls.push(id);
-        const result = (async (): Promise<MarketModule.MarketOffer> => {
+        const result = (async (): Promise<MarketOffer> => {
           if (id !== "m-sk") {
-            active++;
+            active += 1;
             peak = Math.max(peak, active);
-            if (active === 2) started.resolve();
+            if (active === 2) {
+              started.resolve(null);
+            }
             await release.promise;
-            active--;
+            active -= 1;
           }
           return { configured: true, currency: "EUR" };
         })();
         offers.set(id, result);
         return result;
       },
-      check: () => {},
-      dispose: () => {},
     };
     const pending = market$.resolveStorefrontMarket("sk", operation);
     try {
@@ -442,7 +601,7 @@ describe("market resolution", () => {
       expect(calls[0]).toBe("m-sk");
       expect(active).toBeLessThanOrEqual(2);
     } finally {
-      release.resolve();
+      release.resolve(null);
     }
     const result = await pending;
     expect(peak).toBeLessThanOrEqual(2);
@@ -453,20 +612,20 @@ describe("market resolution", () => {
 
   it.each(["overloaded", "body_oversize"] as const)(
     "does not fail the selected market on an optional %s",
-    async (kind) => {
+    async (kind: "overloaded" | "body_oversize") => {
       const { OperationError } = await import("@ontos/storefront-runtime");
       const operation = market$.createMarketReadOperation();
       await market$.resolveActiveStorefrontMarket("sk", operation);
-      const offer = operation.offer;
+      const { offer } = operation;
       operation.offer = (id) =>
         id === "m-eu" ? Promise.reject(new OperationError(kind)) : offer(id);
       try {
         const result = await market$.resolveStorefrontMarket("sk", operation);
         expect(result).toMatchObject({
           kind: "live",
-          market: { marketId: "m-sk", currency: "EUR" },
+          market: { currency: "EUR", marketId: "m-sk" },
         });
-        expect(result.live).toContainEqual({ locale: "en", marketCode: "AKROS-EU", label: "EN" });
+        expect(result.live).toContainEqual({ label: "EN", locale: "en", marketCode: "AKROS-EU" });
       } finally {
         operation.dispose();
       }
@@ -475,27 +634,58 @@ describe("market resolution", () => {
 
   it.each(["cancelled", "deadline"] as const)(
     "propagates caller %s while optional offers are pending",
-    async (kind) => {
+    async (kind: "cancelled" | "deadline") => {
       const { createOperation } = await import("@ontos/storefront-runtime");
-      const lifetime = Effect.runSync(createOperation());
+      const { storefrontRuntime } = await import("@/ontos/runtime");
+      const lifetime = storefrontRuntime.runSync(createOperation());
       const operation = market$.createMarketReadOperation({ operation: lifetime });
-      const started = Promise.withResolvers<void>();
-      const release = Promise.withResolvers<void>();
+      const started = Promise.withResolvers<null>();
+      const release = Promise.withResolvers<null>();
       beforeOffer = async (id) => {
         if (id !== "m-sk") {
-          started.resolve();
+          started.resolve(null);
           await release.promise;
         }
-        return undefined;
       };
       const pending = market$.resolveStorefrontMarket("sk", operation);
-      const rejected = expect(pending).rejects.toMatchObject({ kind });
+      const rejected = (async () => {
+        try {
+          return await pending;
+        } catch (error) {
+          return error;
+        }
+      })();
       try {
         await started.promise;
         lifetime.abort(kind);
-        await rejected;
+        expect(await rejected).toMatchObject({ kind });
       } finally {
-        release.resolve();
+        release.resolve(null);
+        lifetime.dispose();
+      }
+    },
+  );
+
+  it.each(["cancelled", "deadline"] as const)(
+    "preserves %s classification through routing, API, and render entrypoints",
+    async (kind: "cancelled" | "deadline") => {
+      const { createOperation } = await import("@ontos/storefront-runtime");
+      const { storefrontRuntime } = await import("@/ontos/runtime");
+      const lifetime = storefrontRuntime.runSync(createOperation());
+      const operation = market$.createMarketReadOperation({ operation: lifetime });
+      lifetime.abort(kind);
+      try {
+        await expect(
+          market$.storefrontMarketKind("cs", { operation: lifetime }),
+        ).rejects.toMatchObject({ kind });
+        await expect(market$.resolveActiveStorefrontMarket("cs", operation)).rejects.toMatchObject({
+          kind,
+        });
+        await expect(market$.resolveStorefrontMarket("cs", operation)).rejects.toMatchObject({
+          kind,
+        });
+        expect(reads).toHaveLength(0);
+      } finally {
         lifetime.dispose();
       }
     },
@@ -503,11 +693,14 @@ describe("market resolution", () => {
 
   it("retains a failed directory promise only within its operation", async () => {
     const operation = market$.createMarketReadOperation();
-    failure = { status: 403, code: "denied" };
+    failure = { code: "denied", status: 403 };
     const first = operation.directory();
-    expect(operation.directory()).toBe(first);
-    await expect(first).rejects.toMatchObject({ status: 403 });
-    failure = undefined;
+    const concurrent = operation.directory();
+    await Promise.all([
+      expect(first).rejects.toMatchObject({ status: 403 }),
+      expect(concurrent).rejects.toMatchObject({ status: 403 }),
+    ]);
+    failure = null;
     await expect(operation.directory()).rejects.toMatchObject({ status: 403 });
     expect(catalogReads()).toBe(1);
     expect(await market$.resolveActiveStorefrontMarket("cs")).toMatchObject({ kind: "live" });
@@ -517,11 +710,14 @@ describe("market resolution", () => {
   it("retains a failed selected offer promise within the operation, then reads fresh next time", async () => {
     const operation = market$.createMarketReadOperation();
     await operation.directory();
-    failure = { status: 403, code: "offer-denied" };
+    failure = { code: "offer-denied", status: 403 };
     const first = operation.offer("m-sk");
-    expect(operation.offer("m-sk")).toBe(first);
-    await expect(first).rejects.toMatchObject({ status: 403 });
-    failure = undefined;
+    const concurrent = operation.offer("m-sk");
+    await Promise.all([
+      expect(first).rejects.toMatchObject({ status: 403 }),
+      expect(concurrent).rejects.toMatchObject({ status: 403 }),
+    ]);
+    failure = null;
     await expect(market$.resolveStorefrontMarket("sk", operation)).rejects.toMatchObject({
       status: 403,
     });
@@ -537,47 +733,62 @@ describe("market resolution", () => {
 
   it("requires merchandise to answer for the requested market in a supported currency", () => {
     expect(
-      market$.marketOfferOf({ market: { marketId: "m-sk", currency: "EUR" } }, "m-sk"),
+      market$.marketOfferOf({ market: { currency: "EUR", marketId: "m-sk" } }, "m-sk"),
     ).toEqual({
-      currency: "EUR",
       configured: true,
+      currency: "EUR",
     });
-    expect(() => market$.marketOfferOf({ products: [] }, "m-sk")).toThrow(/no market/);
+    expect(
+      market$.marketOfferOf(
+        { market: { configured: null, currency: "EUR", marketId: "m-sk" } },
+        "m-sk",
+      ),
+    ).toEqual({ configured: true, currency: "EUR" });
+    expect(
+      market$.marketOfferOf(
+        { market: { configured: false, currency: "EUR", marketId: "m-sk" } },
+        "m-sk",
+      ),
+    ).toEqual({ configured: false, currency: "EUR" });
     expect(() =>
-      market$.marketOfferOf({ market: { marketId: "m-sk", currency: "USD" } }, "m-sk"),
-    ).toThrow(/no market/);
+      market$.marketOfferOf({ market: { currency: "EUR", marketId: "other" } }, "m-sk"),
+    ).toThrow(/no market/u);
+    expect(() => market$.marketOfferOf({ products: [] }, "m-sk")).toThrow(/no market/u);
+    expect(() =>
+      market$.marketOfferOf({ market: { currency: "USD", marketId: "m-sk" } }, "m-sk"),
+    ).toThrow(/no market/u);
   });
 });
 
 describe("before any market exists", () => {
   const unmarketed = {
     kind: "live",
+    live: [{ currency: "CZK", label: "CZ", locale: "cs", marketCode: "" }],
     market: {
-      marketCode: "",
-      locale: "cs",
-      formatLocale: "cs-CZ",
-      currency: "CZK",
       configured: true,
+      currency: "CZK",
+      formatLocale: "cs-CZ",
+      locale: "cs",
+      marketCode: "",
     },
-    live: [{ locale: "cs", marketCode: "", label: "CZ", currency: "CZK" }],
   };
   it("ignores other sellers' markets and other storefronts' associations", async () => {
     catalogBody = {
-      markets: [market("m-kav", "KAVARNA-CZ", ["cs"], { country: "CZ", legalEntity: KAVARNA })],
       associations: [association("m-kav", { appId: "kavarna-doma-eshop", legalEntity: KAVARNA })],
+      markets: [market("m-kav", "KAVARNA-CZ", ["cs"], { country: "CZ", legalEntity: KAVARNA })],
     };
     expect(await market$.resolveStorefrontMarket("cs")).toEqual(unmarketed);
   });
 
   it("keeps serving the owners' markets once one exists, even if none is live", async () => {
     catalogBody = {
-      markets: [market("m-at", "AKROS-AT", ["de"], { lifecycle: "RETIRED" })],
       associations: [],
+      markets: [market("m-at", "AKROS-AT", ["de"], { lifecycle: "RETIRED" })],
     };
     expect(await market$.resolveStorefrontMarket("cs")).toEqual({
       kind: "unknown",
-      locale: "cs",
       live: [],
+      locale: "cs",
     });
   });
 
@@ -589,8 +800,8 @@ describe("before any market exists", () => {
     ],
   ])(
     "serves /cs without a market when %s, sharing the answer across operations",
-    async (_case, status, tag) => {
-      failure = { status, code: "rejected", _tag: tag };
+    async (_case: string, status: number, tag: string) => {
+      failure = { _tag: tag, code: "rejected", status };
       expect(await market$.resolveStorefrontMarket("cs")).toEqual(unmarketed);
       await network.idle();
       // An audience rejection is definitive, not a transient read admission failure.
@@ -602,15 +813,15 @@ describe("before any market exists", () => {
   );
 
   it("reports a market owner outage instead of falling back", async () => {
-    failure = { status: 503, code: "down" };
+    failure = { code: "down", status: 503 };
     await expect(market$.resolveStorefrontMarket("cs")).rejects.toMatchObject({
-      status: 503,
       code: "down",
+      status: 503,
     });
-    failure = { status: 400, code: "bad request", _tag: "OtherProblem" };
+    failure = { _tag: "OtherProblem", code: "bad request", status: 400 };
     await expect(market$.resolveStorefrontMarket("cs")).rejects.toMatchObject({
-      status: 400,
       code: "bad request",
+      status: 400,
     });
   });
 });

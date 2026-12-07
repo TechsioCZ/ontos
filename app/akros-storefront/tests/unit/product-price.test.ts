@@ -7,28 +7,28 @@ const eur = { currency: "EUR" as const, locale: "sk-SK" };
 
 describe("catalog price label", () => {
   it("shows the variant-price prompt instead of a group lower bound", () => {
-    expect(getCatalogPriceLabel({ priceIsFrom: true, priceMinor: 254, currency: "CZK" })).toBe(
+    expect(getCatalogPriceLabel({ currency: "CZK", priceIsFrom: true, priceMinor: 254 })).toBe(
       "Cena dle varianty",
     );
     expect(
-      getCatalogPriceLabel({ priceIsFrom: true, priceMinor: 254, currency: "EUR" }, sk, eur),
+      getCatalogPriceLabel({ currency: "EUR", priceIsFrom: true, priceMinor: 254 }, sk, eur),
     ).toBe("Cena podľa variantu");
   });
   it("formats an exact price in the market currency", () => {
     expect(
-      getCatalogPriceLabel({ priceIsFrom: false, priceMinor: 254, currency: "EUR" }, sk, eur),
-    ).toMatch(/^2,54\s€$/);
+      getCatalogPriceLabel({ currency: "EUR", priceIsFrom: false, priceMinor: 254 }, sk, eur),
+    ).toMatch(/^2,54\s€$/u);
   });
   it("never formats a missing, zero or foreign-currency price", () => {
     expect(
-      describeCatalogPrice({ priceIsFrom: false, priceMinor: 0, currency: "CZK" }, en),
+      describeCatalogPrice({ currency: "CZK", priceIsFrom: false, priceMinor: 0 }, en),
     ).toEqual({
       kind: "unavailable",
       label: "Price unavailable",
       reason: "The price in OntOS is zero, so this item cannot be ordered.",
     });
     expect(
-      describeCatalogPrice({ priceIsFrom: false, priceMinor: 500, currency: "CZK" }, sk, eur).kind,
+      describeCatalogPrice({ currency: "CZK", priceIsFrom: false, priceMinor: 500 }, sk, eur).kind,
     ).toBe("unavailable");
   });
 });

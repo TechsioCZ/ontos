@@ -9,7 +9,7 @@
 # A bootstrap that stopped after the app deployed resumes on the next dispatch (install kind bootstrap-fronts): the
 # after-app steps run again, idempotently, before the fronts install.
 # Credentials reach only the jobs of the sales-stable environment, through env, never a file the run uploads.
-name: Zerops Stable Release
+name: Legacy DEV tagged release (retired — use Zerops Dev Deploy)
 on:
   workflow_dispatch:
     inputs:
@@ -36,7 +36,8 @@ concurrency:
 jobs:
   pin:
     name: Pin the release tag
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/demo/sales-crm'
+    # Retired entrypoint: DEV uses zerops-dev.yml, STABLE uses explicit zerops-stage.yml dispatch.
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     # Pushing a new annotated sales-stable tag.

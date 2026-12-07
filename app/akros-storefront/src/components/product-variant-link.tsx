@@ -9,17 +9,17 @@ import type { CatalogPurchaseVariant } from "@/ontos/catalog-types";
 import { useDictionary } from "@/ontos/market-context";
 import { ProductVariantImage } from "./product-variant-image";
 
-export function ProductVariantLink({
-  slug,
+export const ProductVariantLink = ({
   imageSrc,
-  variant,
   label,
+  slug,
+  variant,
 }: {
-  slug: string;
   imageSrc: string;
-  variant: Pick<CatalogPurchaseVariant, "id" | "label" | "imageSrc">;
   label: string;
-}) {
+  slug: string;
+  variant: Pick<CatalogPurchaseVariant, "id" | "label" | "imageSrc">;
+}) => {
   const cs = useDictionary();
   // Null outside the app router (isolated component tests).
   const search = useSearchParams();
@@ -28,47 +28,47 @@ export function ProductVariantLink({
   const [focused, setFocused] = useState(false);
   return (
     <Tooltip
-      open={previewOpen || focused}
-      onOpenChange={({ open }) => setPreviewOpen(open)}
-      className="sf-variant-preview"
       appearance="outline"
-      interactive={false}
+      className="sf-variant-preview"
       closeOnClick
       closeOnScroll={false}
-      placement="left"
-      flip={["top", "right", "bottom"]}
       content={
         <ProductVariantImage
-          key={variant.id}
-          src={variant.imageSrc}
-          fallback={imageSrc}
           alt={cs.variants.preview(variant.label)}
+          fallback={imageSrc}
+          key={variant.id}
           preview
+          src={variant.imageSrc}
         />
       }
+      flip={["top", "right", "bottom"]}
+      interactive={false}
+      onOpenChange={({ open }) => setPreviewOpen(open)}
+      open={previewOpen || focused}
+      placement="left"
     >
       {/* A plain link with the kit's borderless button look applied once in globals.css: one per table row. */}
       <StoreLink
-        href={buildVariantDetailHref(slug, variant.id, search?.toString() ?? "")}
-        scroll={false}
+        aria-haspopup="dialog"
         className="sf-variant-detail-link"
         data-variant-detail-link={variant.id}
-        aria-haspopup="dialog"
-        onFocus={() => setFocused(true)}
+        href={buildVariantDetailHref(slug, variant.id, search?.toString() ?? "")}
         onBlur={() => setFocused(false)}
         onClick={() => {
           setFocused(false);
           setPreviewOpen(false);
         }}
+        onFocus={() => setFocused(true)}
         onKeyDown={(event) => {
           if (event.key === "Escape") {
             setFocused(false);
             setPreviewOpen(false);
           }
         }}
+        scroll={false}
       >
         {label}
       </StoreLink>
     </Tooltip>
   );
-}
+};

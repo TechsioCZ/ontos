@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { storefrontRuntime } from "@/ontos/runtime";
 import { createOperation } from "@ontos/storefront-runtime";
 import { readCustomerProfile, saveCustomerProfile } from "@/ontos/customer-profile";
 import { OntosError } from "@/ontos/gateway";
@@ -17,10 +17,10 @@ const noStore = { "cache-control": "no-store" };
 const anonymous = (t: Dictionary, responseHeaders: Headers) =>
   Response.json({ message: t.server.profile.signIn }, { headers: responseHeaders, status: 401 });
 
-export async function GET(request: Request) {
+export const GET = async (request: Request) => {
   const t = requestDictionary(request);
   const responseHeaders = new Headers(noStore);
-  const lifetime = Effect.runSync(createOperation({ signal: request.signal }));
+  const lifetime = storefrontRuntime.runSync(createOperation({ signal: request.signal }));
   try {
     return Response.json(
       await readCustomerProfile(requestOrigin(request), request.headers.get("cookie"), {
@@ -39,12 +39,12 @@ export async function GET(request: Request) {
   } finally {
     lifetime.dispose();
   }
-}
+};
 
-export async function POST(request: Request) {
+export const POST = async (request: Request) => {
   const t = requestDictionary(request);
   const responseHeaders = new Headers(noStore);
-  const lifetime = Effect.runSync(createOperation({ signal: request.signal }));
+  const lifetime = storefrontRuntime.runSync(createOperation({ signal: request.signal }));
   try {
     guard(request, t);
     const origin = requestOrigin(request);
@@ -73,4 +73,4 @@ export async function POST(request: Request) {
   } finally {
     lifetime.dispose();
   }
-}
+};

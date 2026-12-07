@@ -11,78 +11,84 @@ import { fixtureCategories, fixtureProducts } from "../support/catalog-fixture";
 import { serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
 
-const product = fixtureProducts.find((candidate) => candidate.detail.variants.length > 1)!;
+const product = fixtureProducts.find((candidate) => candidate.detail.variants.length > 1);
+if (product === undefined) {
+  throw new Error("Product fixture must include multiple variants");
+}
 const sale = fixtureProducts.filter(
   (candidate) => candidate.isSale && candidate.stockCount >= candidate.minimumQuantity,
 );
 
 // Serve owner records, not the storefront's already-projected model. Card responses omit variants.
-function ownerProduct(input: CatalogProduct, full: boolean) {
+const ownerProduct = (input: CatalogProduct, full: boolean) => {
+  const { detail, ...card } = input;
   return {
-    ...input,
-    grossPriceMinor: input.priceMinor,
-    currentPriceMinor: input.detail.priceTiers[0]?.priceExcludingVatMinor ?? input.priceMinor,
-    stockOnHand: input.stockCount,
+    ...card,
     availability: input.stockCount >= input.minimumQuantity ? "IN_STOCK" : "OUT_OF_STOCK",
+    currentPriceMinor: detail.priceTiers[0]?.priceExcludingVatMinor ?? input.priceMinor,
+    descriptionParagraphs: full ? detail.descriptionParagraphs : [],
+    grossPriceMinor: input.priceMinor,
+    parameters: full ? detail.parameters : [],
+    stockOnHand: input.stockCount,
     variantRecords: full
-      ? input.detail.variants.map((variant) => ({
+      ? detail.variants.map((variant) => ({
           ...variant,
-          name: variant.label,
+          availability: variant.stockCount >= variant.minimumQuantity ? "IN_STOCK" : "OUT_OF_STOCK",
           grossPriceMinor: variant.priceMinor,
+          name: variant.label,
           priceMinor: variant.priceTiers[0]?.priceExcludingVatMinor ?? variant.priceMinor,
           stockOnHand: variant.stockCount,
-          availability: variant.stockCount >= variant.minimumQuantity ? "IN_STOCK" : "OUT_OF_STOCK",
         }))
       : [],
-    detail: undefined,
-    descriptionParagraphs: full ? input.detail.descriptionParagraphs : [],
-    parameters: full ? input.detail.parameters : [],
   };
-}
+};
 
 const CatalogRead = Schema.Struct({
-  storefrontAppId: Schema.Literal("akros-storefront"),
-  mode: Schema.optional(Schema.Literal("categories")),
-  slug: Schema.optional(Schema.String),
-  pageSize: Schema.optional(Schema.Number),
-  fields: Schema.optional(Schema.Literals(["card", "full"])),
-  label: Schema.optional(Schema.Literals(["new", "action", "sale"])),
   featured: Schema.optional(Schema.Boolean),
+  fields: Schema.optional(Schema.Literals(["card", "full"])),
   includeCategories: Schema.Boolean,
+  label: Schema.optional(Schema.Literals(["new", "action", "sale"])),
+  mode: Schema.optional(Schema.Literal("categories")),
+  pageSize: Schema.optional(Schema.Number),
+  slug: Schema.optional(Schema.String),
+  storefrontAppId: Schema.Literal("akros-storefront"),
 });
 const GatewayRead = Schema.Struct({
   audience: Schema.String,
-  readName: Schema.String,
   query: Schema.Unknown,
+  readName: Schema.String,
 });
 const MerchandiseRead = Schema.Struct({
   view: Schema.Struct({ storefront: Schema.Literal(true), storefrontCatalog: CatalogRead }),
 });
 
+const searchParams = new URLSearchParams();
+
 let failFlagged = false;
 let runtime: Awaited<ReturnType<typeof setup>>;
 
-async function setup() {
-  const reads: Array<Schema.Schema.Type<typeof CatalogRead>> = [];
+const setup = async () => {
+  const reads: Schema.Schema.Type<typeof CatalogRead>[] = [];
   let detailName = product.name;
   const network = await serveHttp(async (request) => {
     if (
       new URL(request.url).pathname !== "/shell-super-app-api/auth/api-key/gateway-read" ||
       request.method !== "POST" ||
       request.headers.get("x-api-key") !== "product-news-test-key"
-    )
+    ) {
       return new Response("Unexpected gateway request", { status: 404 });
+    }
     const body = Schema.decodeUnknownSync(GatewayRead)(await request.json());
     const headers = {
       "x-ontos-gateway-context": JSON.stringify({
         apiBaseUrl: "/shell-super-app-api/product-news",
-        token: "product-news-test-assertion",
         compositionRevision: "a".repeat(64),
         expiresAt: Date.now() + 60_000,
+        token: "product-news-test-assertion",
       }),
     };
     if (body.audience === "commerce-market-catalog" && body.readName === "current-market-catalog") {
-      return Response.json({ markets: [], associations: [] }, { headers });
+      return Response.json({ associations: [], markets: [] }, { headers });
     }
     if (body.audience !== "merchandise" || body.readName !== "records") {
       return new Response("Unexpected owner read", { status: 404 });
@@ -91,28 +97,31 @@ async function setup() {
       body.query,
     ).view.storefrontCatalog;
     reads.push(query);
-    if (failFlagged && query.label) {
-      return Response.json({ code: "flagged_read_failed" }, { status: 400, headers });
+    if (failFlagged && query.label !== undefined) {
+      return Response.json({ code: "flagged_read_failed" }, { headers, status: 400 });
     }
-    const products = query.slug
-      ? [product].filter((candidate) => candidate.slug === query.slug)
-      : query.label
-        ? sale
-        : [];
+    let products: CatalogProduct[] = [];
+    if (query.slug !== undefined && query.slug !== "") {
+      products = [product].filter((candidate) => candidate.slug === query.slug);
+    } else if (query.label !== undefined) {
+      products = sale;
+    }
     return Response.json(
       {
-        revision: 1,
+        categories: query.includeCategories ? fixtureCategories : [],
+        homepageFeaturedProductIds: [],
+        page: 1,
+        pageSize: query.pageSize ?? products.length,
         products: products.map((candidate) =>
           ownerProduct(
-            query.slug ? { ...candidate, name: detailName } : candidate,
+            query.slug !== undefined && query.slug !== ""
+              ? { ...candidate, name: detailName }
+              : candidate,
             query.fields === "full",
           ),
         ),
-        categories: query.includeCategories ? fixtureCategories : [],
+        revision: 1,
         total: products.length,
-        page: 1,
-        pageSize: query.pageSize ?? products.length,
-        homepageFeaturedProductIds: [],
       },
       { headers },
     );
@@ -140,14 +149,19 @@ async function setup() {
   const { PathnameContext, SearchParamsContext } = hooksContext;
 
   const browser = new Window();
-  async function renderPage(page: ReactNode, pathname: string) {
+  const appRouter = adapters.adaptForAppRouterInstance(router.default);
+  // The parsed body belongs to this happy-dom realm, not Node's global DOM types.
+  const RenderedElement = Schema.declare((value): value is HTMLElement =>
+    Schema.is(Schema.instanceOf(browser.HTMLElement))(value),
+  );
+  const renderPage = async (page: ReactNode, pathname: string) => {
     // React's real server stream resolves async pages AND the real async CategoryBranch.
     // No tree-walking, shell replacement, DOM/global writes, hydration or browser interaction claims.
     const stream = await request.run(() =>
       renderToReadableStream(
-        <AppRouterContext.Provider value={adapters.adaptForAppRouterInstance(router.default)}>
+        <AppRouterContext.Provider value={appRouter}>
           <PathnameContext.Provider value={pathname}>
-            <SearchParamsContext.Provider value={new URLSearchParams()}>
+            <SearchParamsContext.Provider value={searchParams}>
               <StorefrontProviders>
                 <CartProvider storage={null}>{page}</CartProvider>
               </StorefrontProviders>
@@ -158,26 +172,26 @@ async function setup() {
     );
     await stream.allReady;
     const html = await new Response(stream).text();
-    const container = new browser.DOMParser().parseFromString(html, "text/html").body;
+    const container: unknown = new browser.DOMParser().parseFromString(html, "text/html").body;
     await network.idle();
     expect(container).toBeInstanceOf(browser.HTMLElement);
-    // happy-dom has separate DOM declarations; the validated native element is query-compatible.
-    return { container, screen: within(container as unknown as HTMLElement) };
-  }
+    const renderedContainer = Schema.decodeUnknownSync(RenderedElement)(container);
+    return { container: renderedContainer, screen: within(renderedContainer) };
+  };
   return {
-    network,
-    request,
-    reads,
     browser,
-    renderPage,
-    ProductPage: productPage.default,
     generateMetadata: productPage.generateMetadata,
+    network,
+    NewsPage: newsPage.default,
+    ProductPage: productPage.default,
+    reads,
+    renderPage,
+    request,
     setDetailName: (name: string) => {
       detailName = name;
     },
-    NewsPage: newsPage.default,
   };
-}
+};
 
 beforeEach(async () => {
   // Fresh real module instances and owner state isolate cases without replacing exports.
@@ -207,10 +221,10 @@ describe("OntOS product and news pages", () => {
       `/produkt/${product.slug}`,
     );
     const detailQuery = {
-      slug: product.slug,
-      pageSize: 1,
       fields: "full",
       includeCategories: false,
+      pageSize: 1,
+      slug: product.slug,
       storefrontAppId: "akros-storefront",
     };
     expect(runtime.reads.filter((query) => query.slug !== undefined)).toEqual([detailQuery]);
@@ -236,10 +250,10 @@ describe("OntOS product and news pages", () => {
     const { container, screen } = await runtime.renderPage(<NewsPage />, "/novinky-a-akce");
     expect(runtime.reads.filter((query) => query.label !== undefined)).toEqual(
       ["new", "action", "sale"].map((label) => ({
-        pageSize: 48,
-        label,
         fields: "card",
         includeCategories: false,
+        label,
+        pageSize: 48,
         storefrontAppId: "akros-storefront",
       })),
     );

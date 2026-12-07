@@ -6,7 +6,7 @@ import { CheckoutLayout } from "@/features/checkout/checkout-layout";
 import { CheckoutProvider } from "@/features/checkout/checkout-provider";
 import { getCatalog } from "@/ontos/catalog-server";
 
-export default async function CartLayout({ children }: { children: ReactNode }) {
+const CartLayout = async ({ children }: { children: ReactNode }) => {
   const { getHomepageFeaturedProducts, toProductSummary } = await getCatalog();
   const recommendations = getHomepageFeaturedProducts().slice(0, 3).map(toProductSummary);
   return (
@@ -23,4 +23,6 @@ export default async function CartLayout({ children }: { children: ReactNode }) 
       <SiteFooter />
     </div>
   );
-}
+};
+
+export default CartLayout;

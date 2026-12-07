@@ -5,15 +5,16 @@ import { PasswordRequestForm } from "@/components/password-reset-form";
 import { StorefrontWideShell } from "@/components/storefront-shell";
 import { getDictionary } from "@/ontos/active-market";
 
-export async function generateMetadata(): Promise<Metadata> {
+export const generateMetadata = async (): Promise<Metadata> => {
+  const { auth } = await getDictionary();
   return {
-    title: (await getDictionary()).auth.passwordRequestTitle,
     robots: { follow: false, index: false },
+    title: auth.passwordRequestTitle,
   };
-}
+};
 
-export default async function PasswordRequestPage() {
-  const copy = (await getDictionary()).auth;
+const PasswordRequestPage = async () => {
+  const { auth: copy } = await getDictionary();
   return (
     <StorefrontWideShell>
       <section className="sf-auth-page">
@@ -30,4 +31,6 @@ export default async function PasswordRequestPage() {
       </section>
     </StorefrontWideShell>
   );
-}
+};
+
+export default PasswordRequestPage;

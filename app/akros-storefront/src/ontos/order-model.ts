@@ -1,44 +1,54 @@
 import type { OrderCutRequestSchema } from "@app/merchandise/domain/merchandise-model";
-import { CZK_MONEY, isStoreCurrency, type MoneyFormat } from "@/lib/format";
+import { CZK_MONEY, isStoreCurrency } from "@/lib/format";
+import type { MoneyFormat } from "@/lib/format";
+
+export const orderStatuses = [
+  "NEW",
+  "CONFIRMED",
+  "PACKING",
+  "SHIPPED",
+  "DELIVERED",
+  "CANCELLED",
+] as const;
+export type OntosOrderStatus = (typeof orderStatuses)[number];
 
 export const orderStatusLabels = {
-  NEW: "Nová",
+  CANCELLED: "Stornovaná",
   CONFIRMED: "Zpracovává se",
+  DELIVERED: "Dokončená",
+  NEW: "Nová",
   PACKING: "Připravená k předání",
   SHIPPED: "Předáno dopravci",
-  DELIVERED: "Dokončená",
-  CANCELLED: "Stornovaná",
-} as const;
-export type OntosOrderStatus = keyof typeof orderStatusLabels;
+} satisfies Record<OntosOrderStatus, string>;
 
 /** Historical amounts are the saved order receipt, not a quote for a new purchase. */
 export interface CustomerOrder {
-  id: string;
-  customerAccountId: string;
-  number: string;
-  status: OntosOrderStatus;
+  contact?: { email: string; name: string; phone?: string };
   createdAt: string;
-  updatedAt: string;
-  totalMinor: number;
-  totalVatMinor: number;
-  pricesIncludeVat?: boolean;
-  contact?: { name: string; email: string; phone?: string };
-  deliveryAddress?: { street: string; city: string; postalCode: string; country?: string };
-  shipping?: { label: string; method: string; priceMinor: number; vatRate: number };
+  customerAccountId: string;
+  deliveryAddress?: { city: string; country?: string; postalCode: string; street: string };
+  history?: { after?: string; at: string; before?: string; kind: string; reason?: string }[];
+  id: string;
   lines: {
+    cut?: typeof OrderCutRequestSchema.Type;
     productId: string;
     productName: string;
-    sku: string;
     quantity: number;
+    sku: string;
     unitPriceMinor: number;
-    vatRate: number;
     variantId?: string;
     variantName?: string;
-    cut?: typeof OrderCutRequestSchema.Type;
+    vatRate: number;
   }[];
-  history?: { kind: string; at: string; before?: string; after?: string; reason?: string }[];
   /** Market the order was placed in (merchandise snapshot); orders without it are CZK. */
-  market?: { marketId: string; marketCode: string; currency: string };
+  market?: { currency: string; marketCode: string; marketId: string };
+  number: string;
+  pricesIncludeVat?: boolean;
+  shipping?: { label: string; method: string; priceMinor: number; vatRate: number };
+  status: OntosOrderStatus;
+  totalMinor: number;
+  totalVatMinor: number;
+  updatedAt: string;
 }
 
 /** Amounts of a saved order are in the currency of the market it was placed in. */

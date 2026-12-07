@@ -1,35 +1,58 @@
-import { Effect } from "effect";
+import { Option, Schema } from "effect";
 // @vitest-environment node
 import { spawn } from "node:child_process";
 import { fileURLToPath, URL as NodeURL } from "node:url";
 import { build } from "esbuild";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import * as gateway from "@/ontos/gateway";
+import {
+  callAction,
+  createOperation,
+  OntosError,
+  ownerRequest,
+  readRecords,
+} from "@/ontos/gateway";
+import type { OperationOptions } from "@/ontos/gateway";
+import { storefrontRuntime } from "@/ontos/runtime";
 import { serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
 
 const storefront = fileURLToPath(new NodeURL("../../", import.meta.url));
-const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
-  Response.json(body, { status, headers });
-const deferred = () => {
-  let resolve!: () => void;
-  const promise = new Promise<void>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-};
-
+const json = (
+  status: number,
+  body: Schema.Json | Readonly<Record<string, Schema.Json | undefined>>,
+  headers: Record<string, string> = {},
+) => Response.json(body, { headers, status });
+const deferred = () => Promise.withResolvers<null>();
+const RenderMessage = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("checkpoint"), value: Schema.Json }),
+  Schema.Struct({
+    kind: Schema.Literal("result"),
+    renderKeys: Schema.Array(Schema.String),
+    value: Schema.optionalKey(Schema.Json),
+  }),
+  Schema.Struct({ kind: Schema.Literal("error"), message: Schema.String }),
+]);
+interface RenderResult {
+  readonly renderKeys: readonly string[];
+  readonly value: Schema.Json | undefined;
+}
+interface OptionalValue {
+  readonly value?: string;
+}
 // Node's react-server condition selects the real server cache. Next's RSC renderer
 // installs the dispatcher; request stores alone and ordinary SSR do not do that.
 // Only application TypeScript is bundled. React, Effect and Next remain native dependencies.
-async function render(
+const render = async (
   operation: string,
-  checkpoint: (value: unknown) => void | Promise<void> = () => {},
+  checkpoint: (value: Schema.Json) => void | Promise<void> = () => {},
   renderCount = 1,
-): Promise<{ value: unknown; renderKeys: string[] }> {
+): Promise<RenderResult> => {
   const bundle = await build({
+    bundle: true,
+    external: ["react", "react-dom", "next/*", "effect", "effect/*"],
+    format: "cjs",
+    platform: "node",
     stdin: {
-      resolveDir: storefront,
       contents: `
         import 'next/dist/server/node-environment-baseline';
         import * as gateway from './src/ontos/gateway';
@@ -79,12 +102,9 @@ async function render(
           process.send({kind: 'error', message: String(error?.stack ?? error)});
         }).finally(() => process.disconnect());
       `,
+      resolveDir: storefront,
     },
-    bundle: true,
     write: false,
-    platform: "node",
-    format: "cjs",
-    external: ["react", "react-dom", "next/*", "effect", "effect/*"],
     // Same Next-owned empty marker as the existing Vitest configuration.
     alias: {
       "server-only": fileURLToPath(
@@ -92,8 +112,10 @@ async function render(
       ),
     },
   });
-  const output = bundle.outputFiles[0];
-  if (!output) throw new Error("Missing RSC entry bundle");
+  const [output] = bundle.outputFiles;
+  if (output === undefined) {
+    throw new Error("Missing RSC entry bundle");
+  }
   const child = spawn(
     process.execPath,
     ["--conditions=react-server", "--input-type=commonjs", "-e", output.text],
@@ -105,45 +127,55 @@ async function render(
     },
   );
   const { stderr: errors } = child;
-  if (!errors) throw new Error("RSC process stderr pipe was not created");
+  if (!errors) {
+    throw new Error("RSC process stderr pipe was not created");
+  }
   let stderr = "";
   errors.on("data", (chunk) => {
     stderr += String(chunk);
   });
   try {
-    return await new Promise((resolve, reject) => {
-      child.on("error", reject);
-      child.on("exit", (code) => {
-        reject(new Error(`RSC exited (${code}): ${stderr}`));
-      });
-      child.on("message", async (message) => {
-        if (typeof message !== "object" || message === null || !("kind" in message)) return;
-        if (message.kind === "checkpoint" && "value" in message) {
-          try {
+    const result = Promise.withResolvers<RenderResult>();
+    child.on("error", result.reject);
+    child.on("exit", (code) => {
+      result.reject(new Error(`RSC exited (${code}): ${stderr}`));
+    });
+    const handleMessage = async (message: typeof RenderMessage.Type) => {
+      try {
+        switch (message.kind) {
+          case "checkpoint": {
             await checkpoint(message.value);
             child.send({ kind: "continue" });
-          } catch (error) {
-            reject(error);
+            break;
           }
-        } else if (
-          message.kind === "result" &&
-          "renderKeys" in message &&
-          Array.isArray(message.renderKeys) &&
-          message.renderKeys.every((key) => typeof key === "string")
-        ) {
-          resolve({
-            value: "value" in message ? message.value : undefined,
-            renderKeys: message.renderKeys,
-          });
-        } else if (message.kind === "error" && "message" in message) {
-          reject(new Error(String(message.message)));
+          case "result": {
+            result.resolve({ renderKeys: message.renderKeys, value: message.value });
+            break;
+          }
+          case "error": {
+            result.reject(new Error(message.message));
+            break;
+          }
+          default: {
+            const unexpected: never = message;
+            result.reject(new Error("Unexpected render message", { cause: unexpected }));
+          }
         }
-      });
+      } catch (error) {
+        result.reject(new Error("Render checkpoint failed", { cause: error }));
+      }
+    };
+    child.on("message", (input) => {
+      const message = Schema.decodeUnknownOption(RenderMessage)(input);
+      if (Option.isSome(message)) {
+        void handleMessage(message.value);
+      }
     });
+    return await result.promise;
   } finally {
     child.kill();
   }
-}
+};
 
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let context: ReturnType<typeof nextRequest>;
@@ -151,31 +183,42 @@ let minted = 0;
 let revision = "a".repeat(64);
 let redeemed: Set<string>;
 let responses: Response[];
-let actionFailure: Response | undefined;
-let always: (() => Response) | undefined;
-let blockedTree: ReturnType<typeof deferred> | undefined;
-let pendingRenders: ReturnType<typeof deferred> | undefined;
+let actionFailure: Response | null;
+let always: (() => Response) | null;
+let blockedTree: ReturnType<typeof deferred> | null;
+let pendingRenders: ReturnType<typeof deferred> | null;
 
 beforeEach(async () => {
   minted = 0;
   redeemed = new Set();
   responses = [];
-  actionFailure = undefined;
-  always = undefined;
-  blockedTree = undefined;
-  pendingRenders = undefined;
+  actionFailure = null;
+  always = null;
+  blockedTree = null;
+  pendingRenders = null;
   revision = "a".repeat(64);
   network = await serveHttp(async (request) => {
-    if (always) return always();
+    if (always !== null) {
+      return always();
+    }
     const queued = responses.shift();
-    if (queued) return queued;
+    if (queued !== undefined) {
+      return queued;
+    }
     const path = new URL(request.url).pathname;
     if (
       path.endsWith("/auth/api-key/gateway-context") ||
       path.endsWith("/auth/api-key/gateway-read")
     ) {
       minted += 1;
-      const body = await request.json();
+      const body = Option.getOrThrow(
+        Schema.decodeUnknownOption(
+          Schema.Struct({
+            audience: Schema.String,
+            query: Schema.optionalKey(Schema.Json),
+          }),
+        )(await request.json()),
+      );
       const assertion = {
         apiBaseUrl: `/shell-super-app-api/module-api/${body.audience}/r${minted}/${body.audience}-api`,
         compositionRevision: revision,
@@ -184,9 +227,13 @@ beforeEach(async () => {
       };
       if (path.endsWith("gateway-read")) {
         redeemed.add(`Bearer ${assertion.token}`);
-        if (minted === 2) pendingRenders?.resolve();
+        if (minted === 2) {
+          pendingRenders?.resolve(null);
+        }
         await pendingRenders?.promise;
-        if (body.query?.tree) await blockedTree?.promise;
+        if (Schema.is(Schema.Struct({ tree: Schema.Literal(true) }))(body.query)) {
+          await blockedTree?.promise;
+        }
         return json(
           200,
           { ok: `Bearer ${assertion.token}`, query: body.query },
@@ -195,10 +242,13 @@ beforeEach(async () => {
       }
       return json(200, assertion);
     }
-    if (actionFailure) return actionFailure;
+    if (actionFailure !== null) {
+      return actionFailure;
+    }
     const authorization = request.headers.get("authorization");
-    if (authorization === null || redeemed.has(authorization))
+    if (authorization === null || redeemed.has(authorization)) {
       return json(401, { code: "gateway_assertion_replay" });
+    }
     redeemed.add(authorization);
     return json(200, { ok: authorization, query: await request.json() });
   });
@@ -208,23 +258,123 @@ beforeEach(async () => {
   context = nextRequest();
 });
 afterEach(async () => {
-  blockedTree?.resolve();
-  pendingRenders?.resolve();
+  blockedTree?.resolve(null);
+  pendingRenders?.resolve(null);
   await context.close();
   await network.close();
   vi.unstubAllEnvs();
 });
-const read = (query: unknown = {}, options: gateway.OperationOptions = {}) =>
-  context.run(() => gateway.readRecords("merchandise", "records", query, options));
-const action = (...args: Parameters<typeof gateway.callAction>) =>
-  context.run(() => gateway.callAction(...args));
+const read = (query: Schema.JsonObject = {}, options: OperationOptions = {}) =>
+  context.run(() => readRecords("merchandise", "records", query, options));
+const action = async (
+  vertical: string,
+  actionSlug: string,
+  payload: Schema.JsonObject,
+  idempotencyKey: string,
+) => await context.run(() => callAction(vertical, actionSlug, payload, idempotencyKey));
 const requestAt = (index: number) => {
   const request = network.requests[index];
-  if (!request) throw new Error(`Missing HTTP request ${index}`);
+  if (request === undefined) {
+    throw new Error(`Missing HTTP request ${index}`);
+  }
   return request;
 };
 
+const refusal = async (pending: Promise<Schema.Json>): Promise<OntosError> => {
+  try {
+    await pending;
+  } catch (error) {
+    if (OntosError.is(error)) {
+      return error;
+    }
+    throw new Error("Expected a gateway refusal", { cause: error });
+  }
+  throw new Error("Expected the gateway to refuse the request");
+};
+
 describe("OntOS gateway assertions", () => {
+  it("keeps JSON.stringify omission and array-null behavior without adding company identity", async () => {
+    const optional: OptionalValue = {};
+    await context.run(() =>
+      readRecords(
+        "merchandise",
+        "records",
+        {
+          items: [optional.value, { omitted: optional.value }],
+          nested: { omitted: optional.value, retained: "yes" },
+          optional: optional.value,
+        },
+        { company: false },
+      ),
+    );
+    await network.idle();
+    expect(await requestAt(0).text()).toBe(
+      '{"audience":"merchandise","readName":"records","query":{"items":[null,{}],"nested":{"retained":"yes"}}}',
+    );
+  });
+  it.each([
+    "null",
+    "true",
+    "0",
+    '"opaque"',
+    "[]",
+    '{"extra":[1,null,true]}',
+    "1e400",
+    '{"overflow":1e400}',
+  ])("preserves the full native JSON response for %s", async (text: string) => {
+    const assertion = {
+      apiBaseUrl: "/shell-super-app-api/module-api/merchandise",
+      compositionRevision: revision,
+      expiresAt: 99,
+      token: "opaque-assertion",
+    };
+    responses.push(
+      new Response(text, {
+        headers: {
+          "content-type": "application/json",
+          "x-ontos-gateway-context": JSON.stringify(assertion),
+        },
+      }),
+    );
+    expect(await read()).toEqual(JSON.parse(text));
+    actionFailure = new Response(text, { headers: { "content-type": "application/json" } });
+    expect(await action("merchandise", "order", {}, "opaque-action")).toEqual(JSON.parse(text));
+  });
+  it("keeps malformed successful JSON as SyntaxError for reads and native owner responses", async () => {
+    responses.push(new Response("{", { headers: { "content-type": "application/json" } }));
+    await expect(read()).rejects.toBeInstanceOf(SyntaxError);
+    actionFailure = new Response("{", { headers: { "content-type": "application/json" } });
+    await expect(
+      ownerRequest("merchandise", "/api/portal-auth/customer-account", {}),
+    ).rejects.toBeInstanceOf(SyntaxError);
+  });
+  it("keeps malformed HTTP refusals as terminal OntosError with their status", async () => {
+    responses.push(new Response("{", { status: 503 }));
+    const failure = await refusal(read());
+    expect(failure).toMatchObject({ name: "OntosError", status: 503 });
+    expect(failure.body).toBeUndefined();
+    expect(failure.code).toBeUndefined();
+    expect(failure.detail).toBeUndefined();
+    await network.idle();
+    expect(network.requests).toHaveLength(1);
+  });
+  it("does not infer retry authority from a refusal containing nonfinite JSON numbers", async () => {
+    responses.push(
+      new Response(
+        '{"type":"https://ontos.dev/problems/gateway-unavailable","retryable":true,"extra":1e400}',
+        { status: 503 },
+      ),
+    );
+    expect(await refusal(read())).toMatchObject({ status: 503 });
+    await network.idle();
+    expect(network.requests).toHaveLength(1);
+  });
+  it("keeps independent refusal fields when a different field is malformed", async () => {
+    responses.push(json(403, { code: 123, detail: "owner denied" }));
+    const failure = await refusal(read());
+    expect(failure).toMatchObject({ detail: "owner denied", status: 403 });
+    expect(failure.code).toBeUndefined();
+  });
   it("authenticates and reads in one Shell request, without a publisher or a separate mint", async () => {
     expect(await read({ slug: "fresh-product" })).toEqual({
       ok: "Bearer t1",
@@ -234,12 +384,9 @@ describe("OntOS gateway assertions", () => {
     expect(network.requests).toHaveLength(1);
     const request = requestAt(0);
     expect(request.url).toBe(`${network.origin}/shell-super-app-api/auth/api-key/gateway-read`);
-    expect(await request.json()).toEqual({
-      audience: "merchandise",
-      legalEntityId: "71000000-0000-4000-8000-000000000024",
-      readName: "records",
-      query: { slug: "fresh-product" },
-    });
+    expect(await request.text()).toBe(
+      '{"audience":"merchandise","legalEntityId":"71000000-0000-4000-8000-000000000024","readName":"records","query":{"slug":"fresh-product"}}',
+    );
     expect(request.headers.get("x-api-key")).toBe("key");
     expect(request.headers.get("authorization")).toBeNull();
   });
@@ -274,13 +421,13 @@ describe("OntOS gateway assertions", () => {
               true,
             );
           } finally {
-            blockedTree?.resolve();
+            blockedTree?.resolve(null);
           }
         },
       );
       expect(result.value).toEqual({ ok: "Bearer t1", query: { tree: true } });
     } finally {
-      blockedTree.resolve();
+      blockedTree.resolve(null);
     }
   });
   it("shares one acquired request admission across 33 parallel owner calls in a native render", async () => {
@@ -347,9 +494,9 @@ describe("OntOS gateway assertions", () => {
   });
   it.each([400, 401, 409])(
     "does not replay an arbitrary assertion rejection (HTTP %s)",
-    async (status) => {
+    async (status: number) => {
       responses.push(json(status, { code: "assertion_rejected" }));
-      await expect(read()).rejects.toMatchObject({ status, code: "assertion_rejected" });
+      await expect(read()).rejects.toMatchObject({ code: "assertion_rejected", status });
       await network.idle();
       expect(network.requests).toHaveLength(1);
       expect(minted).toBe(0);
@@ -359,8 +506,8 @@ describe("OntOS gateway assertions", () => {
     revision = "b".repeat(64);
     responses.push(
       json(409, {
-        type: "https://ontos.dev/problems/gateway-reload-required",
         reloadRequired: true,
+        type: "https://ontos.dev/problems/gateway-reload-required",
       }),
     );
     expect(await read()).toEqual({ ok: "Bearer t1", query: {} });
@@ -380,13 +527,14 @@ describe("OntOS gateway assertions", () => {
     }
   });
   it("recovers within the allowed read-admission attempts during a deploy handoff", async () => {
-    for (let index = 0; index < 2; index += 1)
+    for (let index = 0; index < 2; index += 1) {
       responses.push(
         json(503, {
-          type: "https://ontos.dev/problems/gateway-unavailable",
           retryable: true,
+          type: "https://ontos.dev/problems/gateway-unavailable",
         }),
       );
+    }
     expect(await read({ slug: "during-deploy" })).toMatchObject({
       query: { slug: "during-deploy" },
     });
@@ -397,30 +545,36 @@ describe("OntOS gateway assertions", () => {
     ).toBe(3);
   });
   it.each([
-    { type: "https://ontos.dev/problems/gateway-unavailable", retryable: true },
+    { retryable: true, type: "https://ontos.dev/problems/gateway-unavailable" },
     { code: "read_handler_unavailable" },
-  ])("stops after three explicitly recoverable read-admission refusals (%j)", async (body) => {
-    always = () => json(503, body);
-    await expect(read()).rejects.toMatchObject({ status: 503 });
-    await network.idle();
-    expect(network.requests).toHaveLength(3);
-    expect(
-      new Set(network.requests.map((request) => request.headers.get("x-correlation-id"))).size,
-    ).toBe(3);
-  });
-  it.each([502, 503])("does not infer retry authority from HTTP %s alone", async (status) => {
-    always = () => json(status, {});
-    await expect(read()).rejects.toMatchObject({ status });
-    await network.idle();
-    expect(network.requests).toHaveLength(1);
-  });
+  ])(
+    "stops after three explicitly recoverable read-admission refusals (%j)",
+    async (body: Parameters<typeof json>[1]) => {
+      always = () => json(503, body);
+      await expect(read()).rejects.toMatchObject({ status: 503 });
+      await network.idle();
+      expect(network.requests).toHaveLength(3);
+      expect(
+        new Set(network.requests.map((request) => request.headers.get("x-correlation-id"))).size,
+      ).toBe(3);
+    },
+  );
+  it.each([502, 503])(
+    "does not infer retry authority from HTTP %s alone",
+    async (status: number) => {
+      always = () => json(status, {});
+      await expect(read()).rejects.toMatchObject({ status });
+      await network.idle();
+      expect(network.requests).toHaveLength(1);
+    },
+  );
   it("ends a 50ms total operation during 400ms backoff without starting another credential request", async () => {
     always = () =>
       json(503, {
-        type: "https://ontos.dev/problems/gateway-unavailable",
         retryable: true,
+        type: "https://ontos.dev/problems/gateway-unavailable",
       });
-    const operation = Effect.runSync(gateway.createOperation({ timeoutMs: 50 }));
+    const operation = await storefrontRuntime.runPromise(createOperation({ timeoutMs: 50 }));
     try {
       await expect(read({}, { operation })).rejects.toMatchObject({ kind: "deadline" });
       await network.idle();
@@ -481,7 +635,9 @@ describe("OntOS gateway assertions", () => {
     // The two concurrent actions reach the owner in either order; only the sequential one is ordered.
     const keys = calls.map((request) => request.headers.get("idempotency-key"));
     expect(keys[0]).toBe("first");
-    expect(keys.slice(1).toSorted()).toEqual(["second", "third"]);
+    expect(
+      keys.slice(1).toSorted((left, right) => (left ?? "").localeCompare(right ?? "")),
+    ).toEqual(["second", "third"]);
     expect(keys).toHaveLength(3);
     expect(minted).toBe(4);
   });
@@ -495,11 +651,11 @@ describe("OntOS gateway assertions", () => {
   });
   it("fails closed on a successful combined response without assertion metadata", async () => {
     always = () => json(200, { stale: "must not be returned" });
-    await expect(read()).rejects.toMatchObject({ status: 502, code: "gateway_context_malformed" });
+    await expect(read()).rejects.toMatchObject({ code: "gateway_context_malformed", status: 502 });
   });
   it("rejects path traversal before sending credentials", async () => {
     await expect(
-      context.run(() => gateway.readRecords("merchandise", "../actions/order", {})),
+      context.run(() => readRecords("merchandise", "../actions/order", {})),
     ).rejects.toThrow("Invalid path segment");
     await network.idle();
     expect(network.requests).toHaveLength(0);

@@ -11,39 +11,39 @@ import {
 } from "@/features/checkout/checkout-state";
 
 const cart: CartState = {
-  version: 3,
   lines: [
     {
-      productId: "chain",
-      slug: "chain",
-      name: "Řetěz",
-      sku: "A4",
-      imageSrc: "/chain.jpg",
       imageAlt: "Řetěz",
-      unit: "m",
+      imageSrc: "/chain.jpg",
       minimumQuantity: 0.5,
-      stockCount: 10,
-      priceMinor: 121,
+      name: "Řetěz",
       priceExcludingVatMinor: 100,
+      priceMinor: 121,
+      productId: "chain",
       quantity: 0.5,
+      sku: "A4",
+      slug: "chain",
+      stockCount: 10,
+      unit: "m",
     },
   ],
+  version: 3,
 };
 
-const methods = [{ id: "PPL", title: "Doprava z owneru", priceMinor: 12900 }];
+const methods = [{ id: "PPL", priceMinor: 12_900, title: "Doprava z owneru" }];
 const validDraft = () => ({
   ...createCheckoutDraft(),
-  deliveryId: "PPL",
-  email: "customer@example.test",
   billing: {
+    city: "Brno",
+    country: "CZ",
     firstName: "Test",
     lastName: "Customer",
-    street: "Test 1",
-    city: "Brno",
-    postalCode: "60200",
-    country: "CZ",
     phone: "+420777123456",
+    postalCode: "60200",
+    street: "Test 1",
   },
+  deliveryId: "PPL",
+  email: "customer@example.test",
 });
 describe("checkout state with owner-supplied methods", () => {
   it("starts empty rather than inventing customer data", () => {
@@ -53,9 +53,9 @@ describe("checkout state with owner-supplied methods", () => {
     expect(draft.billing.street).toBe("");
     expect(validateAddresses(draft)).toHaveProperty("billing.street");
     expect(getCheckoutTotals(cart, draft, methods)).toMatchObject({
-      subtotal: 61,
-      shipping: null,
       net: null,
+      shipping: null,
+      subtotal: 61,
       vat: null,
     });
   });
@@ -72,15 +72,15 @@ describe("checkout state with owner-supplied methods", () => {
     expect(getReachableStep(3, cart, draft, methods)).toBe(3);
     expect(getReachableStep(3, cart, draft, [])).toBe(1);
     expect(getReachableStep(3, cart, { ...draft, email: "invalid" }, methods)).toBe(2);
-    expect(getReachableStep(3, { version: 3, lines: [] }, draft, methods)).toBe(0);
+    expect(getReachableStep(3, { lines: [], version: 3 }, draft, methods)).toBe(0);
   });
   it("uses the owner shipping price but never fabricates tax", () => {
     expect(getCheckoutTotals(cart, validDraft(), methods)).toEqual({
-      subtotal: 61,
-      shipping: 12900,
-      payment: 0,
-      total: 12961,
       net: null,
+      payment: 0,
+      shipping: 12_900,
+      subtotal: 61,
+      total: 12_961,
       vat: null,
     });
   });
@@ -92,10 +92,10 @@ describe("checkout state with owner-supplied methods", () => {
   });
   it("round trips incomplete drafts and rejects malformed storage", () => {
     const draft = createCheckoutDraft();
-    expect(parseCheckoutDraft(JSON.stringify({ version: 1, draft }))).toEqual(draft);
+    expect(parseCheckoutDraft(JSON.stringify({ draft, version: 1 }))).toEqual(draft);
     expect(parseCheckoutDraft("broken")).toEqual(draft);
     expect(
-      parseCheckoutDraft(JSON.stringify({ version: 1, draft: { ...draft, billing: null } })),
+      parseCheckoutDraft(JSON.stringify({ draft: { ...draft, billing: null }, version: 1 })),
     ).toEqual(draft);
   });
 });

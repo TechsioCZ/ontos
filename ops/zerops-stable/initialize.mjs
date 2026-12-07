@@ -39,15 +39,13 @@ import { parseArgs } from 'node:util';
 
 const { parse: parseYaml } = createRequire(new URL('../../app/package.json', import.meta.url))('yaml');
 
-import { loadStableConfig } from './config.mjs';
+import { configuredWorkloads, loadStableConfig } from './config.mjs';
 import { materializeStableZerops, ZEROPS_BUILD_FILE_LIMIT_BYTES } from './materialize.mjs';
 import { assertCleanCheckoutAt, inspectDeployableRelease } from './release.mjs';
 import { readSecretBundle } from './secrets.mjs';
 
 export const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 export const APP_ROOT = path.join(REPO_ROOT, 'app');
-/** Services the first install deploys later (deploy.mjs); none may hold a deploy yet. */
-export const LATER_WORKLOADS = Object.freeze(['app', 'storefront', 'shop', 'n1']);
 /** A Zerops service created by the import and never deployed. */
 export const NEVER_DEPLOYED = 'READY_TO_DEPLOY';
 export const SPICEDB_DATABASE_SCRIPT = 'scripts/postgres/bootstrap-spicedb-database.mts';
@@ -137,7 +135,7 @@ export const assertSecretsStored = (bundle, stored, services) => {
 
 /** Never-deployed workloads, and whether spicedb still needs its deploy. */
 export const assertFirstInstall = (services) => {
-  const deployed = LATER_WORKLOADS.filter((name) => services[name].status !== NEVER_DEPLOYED);
+  const deployed = configuredWorkloads({ services }).filter((name) => services[name].status !== NEVER_DEPLOYED);
   if (deployed.length > 0) {
     fail(`initialize is the first install only; ${deployed.join(', ')} already deployed`);
   }

@@ -7,7 +7,7 @@ import { isCustomerProfile } from "./profile-model";
 import type { CustomerProfile } from "./profile-model";
 
 /** The commerce owner alone resolves the admitted session's Party and invokes Party Registry. */
-async function profileResponse(response: Response) {
+const profileResponse = async (response: Response) => {
   if (!response.ok) {
     throw new OntosError("Customer profile owner refused the request", response.status);
   }
@@ -16,45 +16,46 @@ async function profileResponse(response: Response) {
     throw new Error("Customer profile response is malformed");
   }
   return value;
-}
+};
 
-export async function readCustomerProfile(
+export const readCustomerProfile = async (
   origin?: string,
   cookie?: string | null,
   options: PortalRequestOptions = {},
-) {
-  if (origin === undefined) {
+) => {
+  let requestOrigin = origin;
+  let requestCookie = cookie ?? null;
+  if (requestOrigin === undefined) {
     const requestHeaders = await headers();
     const host = requestHeaders.get("host");
-    if (!host) {
+    if (host === null || host === "") {
       throw new Error("Storefront request host is missing");
     }
     const protocol =
       host.startsWith("localhost:") || host.startsWith("127.0.0.1:") ? "http" : "https";
-    origin = `${protocol}://${host}`;
-    cookie = requestHeaders.get("cookie");
+    requestOrigin = `${protocol}://${host}`;
+    requestCookie = requestHeaders.get("cookie");
   }
   return {
     profile: await profileResponse(
       await portalRequest(
         "/customer-profile",
-        origin,
-        cookie ?? null,
+        requestOrigin,
+        requestCookie,
         undefined,
         undefined,
         options,
       ),
     ),
   };
-}
+};
 
-export async function saveCustomerProfile(
+export const saveCustomerProfile = async (
   origin: string,
   cookie: string | null,
   input: CustomerProfile,
   options: PortalRequestOptions = {},
-) {
-  return await profileResponse(
+) =>
+  await profileResponse(
     await portalRequest("/customer-profile", origin, cookie, input, undefined, options),
   );
-}

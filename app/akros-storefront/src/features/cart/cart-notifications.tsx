@@ -6,63 +6,69 @@ import { Button } from "@techsio/ui-kit/atoms/button";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import { Toaster, toaster } from "@techsio/ui-kit/molecules/toast";
 import { formatQuantity, getMaximumOrderQuantity } from "@/features/cart/cart-state";
+import type { Dictionary } from "@/i18n";
 import { useDictionary } from "@/ontos/market-context";
 import { useCart } from "./cart-provider";
 
-export function CartNotifications() {
+const feedbackCopy = (
+  { kind, line, quantity }: NonNullable<ReturnType<typeof useCart>["feedback"]>,
+  toast: Dictionary["cart"]["toast"],
+) => {
+  if (kind === "limited") {
+    return {
+      detail: getMaximumOrderQuantity(line) > 0 ? toast.alreadyAtMaximum : toast.checkAvailability,
+      title: toast.limitedTitle,
+    };
+  }
+  const amount = formatQuantity(quantity);
+  return kind === "restored"
+    ? { detail: toast.restored(amount, line.unit), title: toast.restoredTitle }
+    : { detail: toast.added(amount, line.unit), title: toast.addedTitle };
+};
+
+export const CartNotifications = () => {
   const owner = useId();
   const feedbackId = `sf-cart-feedback-${owner}`;
   const removalId = `sf-cart-removal-${owner}`;
-  const { purchaseError, feedback, removedItem, undoRemove, dismissRemove } = useCart();
+  const { dismissRemove, feedback, purchaseError, removedItem, undoRemove } = useCart();
   const dictionary = useDictionary();
-  const toast = dictionary.cart.toast;
-  const notifications = dictionary.notifications;
+  const { toast } = dictionary.cart;
+  const { notifications } = dictionary;
 
   useEffect(() => {
     let active = true;
     // The UI kit synchronously flushes its store; update it outside React's commit phase.
     queueMicrotask(() => {
-      if (!active) return;
+      if (!active) {
+        return;
+      }
       if (!feedback) {
         toaster.remove(feedbackId);
         return;
       }
-      const { line, kind, quantity, limited } = feedback;
+      const { kind, limited, line } = feedback;
+      const { detail, title } = feedbackCopy(feedback, toast);
       toaster.create({
-        id: feedbackId,
-        type: kind === "limited" || limited ? "warning" : "success",
-        title:
-          kind === "limited"
-            ? toast.limitedTitle
-            : kind === "restored"
-              ? toast.restoredTitle
-              : toast.addedTitle,
-        duration: 6000,
         description: (
-          <div data-sf-cart-notification className="grid gap-3">
+          <div className="grid gap-3" data-sf-cart-notification>
             <p className="wrap-anywhere">{line.variantLabel ?? line.name}</p>
-            <p>
-              {kind === "limited"
-                ? getMaximumOrderQuantity(line) > 0
-                  ? toast.alreadyAtMaximum
-                  : toast.checkAvailability
-                : (kind === "restored" ? toast.restored : toast.added)(
-                    formatQuantity(quantity),
-                    line.unit,
-                  )}
-            </p>
+            <p>{detail}</p>
             {kind !== "limited" && limited && <p>{toast.partiallyAdded}</p>}
             <LinkButton
               as={StoreLink}
               href="/kosik"
-              size="sm"
-              severity="primary"
               onClick={() => toaster.dismiss(feedbackId)}
+              severity="primary"
+              size="sm"
             >
               {toast.viewCart}
             </LinkButton>
           </div>
         ),
+        duration: 6000,
+        id: feedbackId,
+        title,
+        type: kind === "limited" || limited ? "warning" : "success",
       });
     });
     return () => {
@@ -73,7 +79,9 @@ export function CartNotifications() {
   useEffect(() => {
     let active = true;
     queueMicrotask(() => {
-      if (!active) return;
+      if (!active) {
+        return;
+      }
       if (!removedItem) {
         toaster.remove(removalId);
         return;
@@ -81,24 +89,26 @@ export function CartNotifications() {
       const { id, line } = removedItem;
       toaster.create({
         id: removalId,
-        type: "info",
         title: toast.removedTitle,
+        type: "info",
         // Undo remains available until explicitly dismissed or replaced by another removal.
-        duration: Infinity,
-        onStatusChange: ({ status, src }) => {
-          if (status === "dismissing" && (src === "user" || src === "keyboard")) dismissRemove(id);
-        },
         description: (
-          <div data-sf-cart-notification className="grid gap-3">
+          <div className="grid gap-3" data-sf-cart-notification>
             <p className="wrap-anywhere">{line.variantLabel ?? line.name}</p>
             <p>
               {formatQuantity(line.quantity)} {line.unit}
             </p>
-            <Button size="sm" severity="primary" onClick={() => undoRemove(id)}>
+            <Button onClick={() => undoRemove(id)} severity="primary" size="sm">
               {toast.undo}
             </Button>
           </div>
         ),
+        duration: Infinity,
+        onStatusChange: ({ src, status }) => {
+          if (status === "dismissing" && (src === "user" || src === "keyboard")) {
+            dismissRemove(id);
+          }
+        },
       });
     });
     return () => {
@@ -125,12 +135,12 @@ export function CartNotifications() {
       />
       {purchaseError && (
         <p
-          role="alert"
           className="fixed bottom-4 right-4 z-50 max-w-md rounded border border-(--color-danger) bg-(--color-base) p-4 shadow-lg"
+          role="alert"
         >
           {purchaseError}
         </p>
       )}
     </>
   );
-}
+};

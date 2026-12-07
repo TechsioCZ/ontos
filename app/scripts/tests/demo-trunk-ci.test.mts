@@ -1,5 +1,6 @@
-import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 import { Result, Schema } from 'effect';
@@ -33,7 +34,8 @@ const scope = (name: string): CiScope =>
 const STAGE = scope('the stage delivery and the repository tooling tests');
 const STOREFRONTS = scope('the storefronts');
 
-const tracked = execFileSync('/usr/bin/git', ['ls-files', '-z'], {
+const git = '/usr/bin/git';
+const tracked = execFileSync(git, ['ls-files', '-z'], {
   cwd: repository,
   encoding: 'utf-8',
   maxBuffer: 268_435_456,
@@ -206,11 +208,121 @@ it('keeps every stage-delivery file out of everything a scoped plan skips', () =
   ).toEqual(['app/docs/architecture/MERGING.md', 'app/scripts/tests/zerops-deployment.fixture.mts']);
 });
 
-it('runs both storefront linters in the source row every storefront scope selects', () => {
+it('lints both whole storefront trees through the shared hook instead of repeating package lint in a source row', () => {
   const row = templates.source.find(({ name }) => name === 'Typecheck and OntOS API Boundary Rules');
   expect(STOREFRONTS.source).toContain(row?.name);
   for (const directory of rootLevelPackageDirectories) {
-    expect(row?.commands).toContain(`pnpm --filter ./${directory} run lint`);
+    expect(templates.source.flatMap(({ commands }) => commands.split('\n'))).not.toContain(
+      `pnpm --filter ./${directory} run lint`,
+    );
+  }
+
+  const hook = Schema.decodeUnknownSync(
+    Schema.Struct({
+      'pre-commit': Schema.Struct({ jobs: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)) }),
+    }),
+  )(parse(readFileSync(path.join(repository, 'lefthook.yml'), 'utf-8')));
+  const lintJobs = hook['pre-commit'].jobs.filter((job) => job.name === 'lint');
+  expect(lintJobs).toHaveLength(1);
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'ontos-storefront-hook-'));
+  try {
+    execFileSync(git, ['init', '--quiet', directory]);
+    // Keep Lefthook's real root/glob/exclude selection, but record its arguments without loading type programs.
+    writeFileSync(
+      path.join(directory, 'lefthook.yml'),
+      JSON.stringify({
+        'pre-commit': {
+          jobs: lintJobs.map((job) => ({
+            ...job,
+            run: String.raw`printf '%s\0' {staged_files} > selected-files`,
+          })),
+        },
+      }),
+    );
+    const files = ['akros-storefront', 'n1-storefront'].flatMap((storefront) =>
+      ['', 'src/deep/', 'tools/', 'tests/'].flatMap((subdirectory) =>
+        ['js', 'jsx', 'mjs', 'cjs', 'ts', 'tsx', 'mts', 'cts'].map(
+          (extension) => `app/${storefront}/${subdirectory}fixture.${extension}`,
+        ),
+      ),
+    );
+    const excluded = [
+      'app/akros-storefront/src/styles.css',
+      'app/n1-storefront/tests/fixture.json',
+      'app/outside-storefronts.ts',
+      'app/tools/oxlint/effect-native/tests/fixtures/ignored.ts',
+    ];
+    for (const file of [...files, ...excluded]) {
+      mkdirSync(path.dirname(path.join(directory, file)), { recursive: true });
+      writeFileSync(path.join(directory, file), 'export {};\n');
+    }
+    execFileSync(git, ['add', '.'], { cwd: directory });
+    execFileSync(
+      path.join(repository, 'app/node_modules/.bin/lefthook'),
+      ['run', 'pre-commit', '--job', 'lint', '--files-from-stdin', '--no-auto-install', '--no-stage-fixed'],
+      { cwd: directory, input: `${[...files, ...excluded].join('\0')}\0` },
+    );
+    const selected = readFileSync(path.join(directory, 'app/selected-files'), 'utf-8').split('\0').filter(Boolean);
+    expect(selected.map((file) => path.resolve(directory, 'app', file)).toSorted()).toEqual(
+      files.map((file) => path.join(directory, file)).toSorted(),
+    );
+  } finally {
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
+
+it('enforces shared braces and both framework presets without leaking framework rules to scripts', () => {
+  const app = path.join(repository, 'app');
+  const control = 'scripts';
+  const directories: string[] = [];
+  try {
+    const files = [...rootLevelPackageDirectories, control].map((project) => {
+      const directory = mkdtempSync(path.join(app, project, 'lint-policy-'));
+      directories.push(directory);
+      writeFileSync(path.join(directory, '.oxlintrc.json'), JSON.stringify({ rules: { curly: 'off' } }));
+      const file = path.join(directory, 'probe.test.jsx');
+      writeFileSync(
+        file,
+        `export const view = (flag) => {
+  if (flag) return <script src="/assets/script.js" />;
+  return null;
+};
+
+it.skip('registers a test', () => {
+  expect(1);
+});
+`,
+      );
+      return path.relative(app, file);
+    });
+    const run = spawnSync(
+      path.join(app, 'node_modules/.bin/effect-tsgo'),
+      ['oxlint', '--config', 'oxlint.config.ts', '--disable-nested-config', '--format', 'json', ...files],
+      { cwd: app, encoding: 'utf-8' },
+    );
+    expect(run.error).toBeUndefined();
+    expect(run.status, run.stderr).toBe(1);
+    const report = Schema.decodeUnknownSync(
+      Schema.fromJsonString(
+        Schema.Struct({
+          diagnostics: Schema.Array(Schema.Struct({ code: Schema.String, filename: Schema.String })),
+          number_of_files: Schema.Number,
+        }),
+      ),
+    )(run.stdout);
+    expect(report.number_of_files).toBe(files.length);
+    for (const file of files) {
+      const rules = report.diagnostics.filter(({ filename }) => filename === file).map((diagnostic) => diagnostic.code);
+      expect(rules).toContain('eslint(curly)');
+      const frameworkRules = ['next(no-sync-scripts)', 'vitest(no-disabled-tests)'];
+      for (const rule of frameworkRules) {
+        expect(rules.includes(rule), `${file}: ${rule}`).toBe(!file.startsWith(`${control}/`));
+      }
+    }
+  } finally {
+    for (const directory of directories) {
+      rmSync(directory, { force: true, recursive: true });
+    }
   }
 });
 
@@ -345,8 +457,6 @@ const WORKSPACE = ['apps/', PACKAGES, VERTICALS, 'topology/'];
 const skippedCommandInputs = new Map<string, readonly string[]>([
   ['pnpm --filter ./n1-storefront run test run', ['n1-storefront/']],
   ['pnpm --filter ./akros-storefront run test tests/unit/ontos-customer-prices.test.ts', ['akros-storefront/']],
-  ['pnpm --filter ./akros-storefront run lint', ['akros-storefront/src/', 'akros-storefront/tests/']],
-  ['pnpm --filter ./n1-storefront run lint', ['n1-storefront/src/', 'n1-storefront/tests/']],
   ['pnpm --filter ./packages/shared-contracts test:types', ['packages/shared-contracts/']],
   // Each storefront's tsconfig.typecheck.json also references workspace packages and verticals.
   [

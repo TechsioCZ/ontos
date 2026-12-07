@@ -2,44 +2,56 @@
 import type { Dictionary } from "@/i18n";
 import { useDictionary } from "./market-context";
 
+// The global error view can render without the storefront stylesheet.
+const retryButtonStyle = {
+  background: "var(--color-button-bg-primary-base,#b70e15)",
+  border: 0,
+  borderRadius: 6,
+  color: "#111",
+  cursor: "pointer",
+  fontSize: 16,
+  fontWeight: 600,
+  padding: "12px 24px",
+};
+
 /**
  * `storeName`: the brand's name, absent when the root layout itself failed (global error, no brand chrome).
  * `dictionary`: the chrome language when no market provider is mounted (global error); else the market's.
  */
-export function Unavailable({
+export const Unavailable = ({
+  dictionary,
   reset,
   storeName,
-  dictionary,
 }: {
+  dictionary?: Dictionary;
   reset: () => void;
   storeName?: string;
-  dictionary?: Dictionary;
-}) {
+}) => {
   const marketDictionary = useDictionary();
   const copy = (dictionary ?? marketDictionary).errorPages;
   return (
     <main
       style={{
-        minHeight: "100vh",
-        display: "grid",
-        placeItems: "center",
-        padding: 24,
         background: "var(--color-base,#f3f4f6)",
+        display: "grid",
         fontFamily: "var(--font-sf-ext),var(--font-sf,Arial),sans-serif",
+        minHeight: "100vh",
+        padding: 24,
+        placeItems: "center",
       }}
     >
       <section
+        aria-labelledby="unavailable-title"
         style={{
-          maxWidth: 620,
-          padding: "40px 32px",
-          borderRadius: 12,
           background: "white",
           border: "1px solid #e5e7eb",
+          borderRadius: 12,
           boxShadow: "0 8px 32px #00000008",
+          maxWidth: 620,
+          padding: "40px 32px",
         }}
-        aria-labelledby="unavailable-title"
       >
-        <p style={{ fontWeight: 800, letterSpacing: 2, fontSize: 14, marginBottom: 24 }}>
+        <p style={{ fontSize: 14, fontWeight: 800, letterSpacing: 2, marginBottom: 24 }}>
           {storeName === undefined ? (
             "DEMO"
           ) : (
@@ -50,30 +62,18 @@ export function Unavailable({
         </p>
         <h1
           id="unavailable-title"
-          style={{ fontSize: 28, lineHeight: 1.25, fontWeight: 700, marginBottom: 16 }}
+          style={{ fontSize: 28, fontWeight: 700, lineHeight: 1.25, marginBottom: 16 }}
         >
           {copy.unavailableTitle}
         </h1>
-        <p style={{ fontSize: 16, lineHeight: 1.6, color: "#4b5563", marginBottom: 24 }}>
+        <p style={{ color: "#4b5563", fontSize: 16, lineHeight: 1.6, marginBottom: 24 }}>
           {copy.unavailableText}
         </p>
-        <button
-          onClick={reset}
-          style={{
-            background: "var(--color-button-bg-primary-base,#b70e15)",
-            color: "#111",
-            fontSize: 16,
-            fontWeight: 600,
-            padding: "12px 24px",
-            border: 0,
-            borderRadius: 6,
-            cursor: "pointer",
-          }}
-        >
+        <button onClick={reset} style={retryButtonStyle} type="button">
           {copy.retry}
         </button>
-        <p style={{ marginTop: 24, fontSize: 13, color: "#6b7280" }}>{copy.demoNote}</p>
+        <p style={{ color: "#6b7280", fontSize: 13, marginTop: 24 }}>{copy.demoNote}</p>
       </section>
     </main>
   );
-}
+};

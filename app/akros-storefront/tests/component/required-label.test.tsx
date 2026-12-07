@@ -10,16 +10,19 @@ describe.each([
   ["sk", "(povinné)"],
   ["en", "(required)"],
 ])("required labels in the %s market", (locale, requiredLabel) => {
+  const requiredName = (label: string) => (name: string) =>
+    name.replaceAll(/\s/gu, "") === `${label}${requiredLabel}`;
+
   it("announces a required field in the market language but not an optional field", () => {
     render(
       <MarketProvider
         market={{
-          locale,
-          marketCode: `TEST-${locale}`,
+          configured: true,
           currency: "EUR",
           formatLocale: locale,
-          configured: true,
           live: [],
+          locale,
+          marketCode: `TEST-${locale}`,
         }}
       >
         <FormInput id="name" label="Name" required />
@@ -27,8 +30,6 @@ describe.each([
         <FormInput id="optional" label="Optional" />
       </MarketProvider>,
     );
-    const requiredName = (label: string) => (name: string) =>
-      name.replaceAll(/\s/gu, "") === `${label}${requiredLabel}`;
     expect(screen.getByRole("textbox", { name: requiredName("Name") })).toBeTruthy();
     expect(screen.getByRole("textbox", { name: requiredName("Message") })).toBeTruthy();
     expect(screen.getByRole("textbox", { name: "Optional" })).toBeTruthy();

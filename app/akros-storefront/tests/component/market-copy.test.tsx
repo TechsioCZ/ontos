@@ -14,7 +14,8 @@ import { ProductPurchaseForm } from "@/features/cart/product-purchase-form";
 import { CheckoutProvider } from "@/features/checkout/checkout-provider";
 import { FavoriteButton } from "@/features/favorites/favorite-button";
 import { parseCategoryFilters } from "@/ontos/category-filters";
-import { MarketProvider, type ClientMarket } from "@/ontos/market-context";
+import { MarketProvider } from "@/ontos/market-context";
+import type { ClientMarket } from "@/ontos/market-context";
 import type { CatalogProduct, CatalogProductVariant } from "@/ontos/catalog-types";
 
 import { browserAt, serveHttp } from "../support/http";
@@ -23,18 +24,24 @@ import "next/dist/client/app-bootstrap";
 import { NextRouter } from "../support/router";
 
 const live: ClientMarket["live"] = [
-  { locale: "cs", marketCode: "AKROS-CZ", label: "CZ", currency: "CZK" },
-  { locale: "sk", marketCode: "AKROS-SK", label: "SK", currency: "EUR" },
-  { locale: "en", marketCode: "AKROS-EU", label: "EN", currency: "EUR" },
+  { currency: "CZK", label: "CZ", locale: "cs", marketCode: "AKROS-CZ" },
+  { currency: "EUR", label: "SK", locale: "sk", marketCode: "AKROS-SK" },
+  { currency: "EUR", label: "EN", locale: "en", marketCode: "AKROS-EU" },
 ];
 
+const marketSettings = {
+  cs: { formatLocale: "cs-CZ", marketCode: "AKROS-CZ" },
+  en: { formatLocale: "en-GB", marketCode: "AKROS-EU" },
+  sk: { formatLocale: "sk-SK", marketCode: "AKROS-SK" },
+};
+
 const market = (locale: "cs" | "sk" | "en", currency: "CZK" | "EUR"): ClientMarket => ({
-  locale,
-  marketCode: locale === "cs" ? "AKROS-CZ" : locale === "sk" ? "AKROS-SK" : "AKROS-EU",
-  currency,
-  formatLocale: locale === "sk" ? "sk-SK" : locale === "en" ? "en-GB" : "cs-CZ",
   configured: true,
+  currency,
+  formatLocale: marketSettings[locale].formatLocale,
   live,
+  locale,
+  marketCode: marketSettings[locale].marketCode,
 });
 
 const skMarket = market("sk", "EUR");
@@ -43,73 +50,78 @@ const enMarket = market("en", "EUR");
 const variants: CatalogProductVariant[] = [
   {
     id: "item-1",
-    sourceId: "1",
-    sku: "10093300020005",
-    label: "M 2 × 5",
-    minimumQuantity: 10,
-    priceMinor: 84,
-    stockCount: 24_000,
-    unit: "ks",
-    priceTiers: [],
-    parameters: [],
     isAction: false,
+    isNew: false,
     isRecommended: false,
     isSale: false,
-    isNew: false,
+    label: "M 2 × 5",
+    minimumQuantity: 10,
+    parameters: [],
+    priceMinor: 84,
+    priceTiers: [],
+    sku: "10093300020005",
+    sourceId: "1",
+    stockCount: 24_000,
+    unit: "ks",
   },
   {
     id: "item-2",
-    sourceId: "2",
-    sku: "10093300040016",
-    label: "M 4 × 16",
-    minimumQuantity: 10,
-    priceMinor: 194,
-    stockCount: 0,
-    unit: "ks",
-    priceTiers: [],
-    parameters: [],
     isAction: false,
+    isNew: false,
     isRecommended: false,
     isSale: false,
-    isNew: false,
+    label: "M 4 × 16",
+    minimumQuantity: 10,
+    parameters: [],
+    priceMinor: 194,
+    priceTiers: [],
+    sku: "10093300040016",
+    sourceId: "2",
+    stockCount: 0,
+    unit: "ks",
   },
 ];
 
+const priced = (reason: string) =>
+  variants.map((variant, index) =>
+    index === 0 ? { ...variant, priceUnavailableReason: reason } : variant,
+  );
+
 const product: CatalogProduct = {
-  id: "product-hex-bolt",
-  slug: "hex-bolt",
   categoryId: "bolts",
-  name: "DIN 933/A2",
-  sku: "10093300",
-  description: "",
-  priceMinor: 84,
   currency: "EUR",
-  unit: "ks",
-  minimumQuantity: 1,
-  stockCount: 32_500,
-  imageSrc: "/bolt.png",
-  imageAlt: "Bolt",
+  description: "",
+  detail: { descriptionParagraphs: [], parameters: [], priceTiers: [], variants },
   featuredPosition: null,
-  variantSummary: { count: 2, minGrossPriceMinor: 84, stockOnHand: 32_500, units: ["ks"] },
+  id: "product-hex-bolt",
+  imageAlt: "Bolt",
+  imageSrc: "/bolt.png",
   isAction: false,
+  isNew: false,
   isRecommended: false,
   isSale: false,
-  isNew: false,
-  detail: { descriptionParagraphs: [], parameters: [], priceTiers: [], variants },
+  minimumQuantity: 1,
+  name: "DIN 933/A2",
+  priceMinor: 84,
+  sku: "10093300",
+  slug: "hex-bolt",
+  stockCount: 32_500,
+  unit: "ks",
+  variantSummary: { count: 2, minGrossPriceMinor: 84, stockOnHand: 32_500, units: ["ks"] },
 };
 
 const cartLine = {
-  productId: "product-hex-bolt",
-  slug: "hex-bolt",
-  name: "DIN 933/A2",
-  sku: "10093300",
-  imageSrc: "/bolt.png",
   imageAlt: "Bolt",
-  unit: "ks",
+  imageSrc: "/bolt.png",
   minimumQuantity: 1,
-  stockCount: 32_500,
+  name: "DIN 933/A2",
   priceMinor: 84,
+  productId: "product-hex-bolt",
   quantity: 2,
+  sku: "10093300",
+  slug: "hex-bolt",
+  stockCount: 32_500,
+  unit: "ks",
 };
 
 let network: Awaited<ReturnType<typeof serveHttp>>;
@@ -119,14 +131,18 @@ beforeEach(async () => {
   cartUnavailable = false;
   network = await serveHttp(async (request) => {
     const path = new URL(request.url).pathname;
-    if (path === "/api/ontos/checkout" && request.method === "GET")
+    if (path === "/api/ontos/checkout" && request.method === "GET") {
       return Response.json({ shippingMethods: [] });
-    if (path === "/api/ontos/account" && request.method === "GET")
+    }
+    if (path === "/api/ontos/account" && request.method === "GET") {
       return Response.json({ account: null });
+    }
     if (path === "/api/ontos/cart" && request.method === "POST") {
-      if (cartUnavailable) return Response.json({ error: "down" }, { status: 503 });
+      if (cartUnavailable) {
+        return Response.json({ error: "down" }, { status: 503 });
+      }
       const { cart } = await request.json();
-      return Response.json({ cart, priceChanged: false, issues: [], canCheckout: true });
+      return Response.json({ canCheckout: true, cart, issues: [], priceChanged: false });
     }
     return new Response("Unknown endpoint", { status: 404 });
   });
@@ -135,7 +151,7 @@ beforeEach(async () => {
   window.sessionStorage.clear();
   window.localStorage.setItem(
     "akros-demo-cart-v3",
-    JSON.stringify({ version: 3, lines: [cartLine] }),
+    JSON.stringify({ lines: [cartLine], version: 3 }),
   );
 });
 
@@ -151,15 +167,15 @@ describe("market copy outside the product cards", () => {
     render(
       <MarketProvider market={enMarket}>
         <CategoryFilters
-          filters={parseCategoryFilters({ min: "20", max: "10" })}
-          pathname="/kategorie/vrut"
           count={0}
+          filters={parseCategoryFilters({ max: "10", min: "20" })}
+          pathname="/kategorie/vrut"
         />
       </MarketProvider>,
     );
 
     expect(screen.getByLabelText("Name or SKU")).not.toBeNull();
-    expect(screen.getByText(/Products found/)).not.toBeNull();
+    expect(screen.getByText(/Products found/u)).not.toBeNull();
     expect(screen.getByText("Clear filters")).not.toBeNull();
     expect(screen.getByRole("button", { name: "Filter" })).not.toBeNull();
     expect(screen.getByRole("alert").textContent).toContain(
@@ -240,7 +256,7 @@ describe("market copy outside the product cards", () => {
 
     expect(screen.getByRole("heading", { name: "Dodacie údaje" })).not.toBeNull();
     expect(screen.getByText("Fakturačná adresa")).not.toBeNull();
-    expect(screen.getByLabelText(/Priezvisko/)).not.toBeNull();
+    expect(screen.getByLabelText(/Priezvisko/u)).not.toBeNull();
     expect(screen.getByRole("button", { name: "Súhrn objednávky" })).not.toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Súhrn objednávky" }));
     await waitFor(() => expect(screen.getByText("Zadajte platný e-mail.")).not.toBeNull());
@@ -252,14 +268,10 @@ describe("market copy outside the product cards", () => {
         expect.arrayContaining(["/api/ontos/checkout", "/api/ontos/account"]),
       );
     });
-    await act(async () => network.idle());
+    await act(async () => await network.idle());
   });
 
   it("words the price-unavailable reason code in Slovak and English, Czech unchanged", () => {
-    const priced = (reason: string) =>
-      variants.map((variant, index) =>
-        index === 0 ? { ...variant, priceUnavailableReason: reason } : variant,
-      );
     render(
       <MarketProvider market={skMarket}>
         <CartProvider storage={window.localStorage}>
@@ -270,7 +282,7 @@ describe("market copy outside the product cards", () => {
     expect(
       screen.getByText("Cena je v nepodporovanej mene (CZK); e-shop predáva len v €."),
     ).not.toBeNull();
-    expect(screen.queryByText(/nepodporované měně/)).toBeNull();
+    expect(screen.queryByText(/nepodporované měně/u)).toBeNull();
     cleanup();
 
     render(
@@ -283,7 +295,7 @@ describe("market copy outside the product cards", () => {
     expect(
       screen.getByText("The price in OntOS is zero, so this item cannot be ordered."),
     ).not.toBeNull();
-    expect(screen.queryByText(/nulová/)).toBeNull();
+    expect(screen.queryByText(/nulová/u)).toBeNull();
 
     expect(priceUnavailableText("currency:EUR", cs, CZK_MONEY)).toBe(
       "Cena je v nepodporované měně (EUR); e-shop prodává jen v Kč.",
@@ -292,7 +304,7 @@ describe("market copy outside the product cards", () => {
   });
 
   it("shows the cart toasts and add failures in the market's language", async () => {
-    const item = { ...cartLine, productId: "product-washer", slug: "washer", name: "Washer" };
+    const item = { ...cartLine, name: "Washer", productId: "product-washer", slug: "washer" };
     const renderAdd = (localeMarket: ClientMarket) =>
       render(
         <MarketProvider market={localeMarket}>
@@ -303,7 +315,7 @@ describe("market copy outside the product cards", () => {
         </MarketProvider>,
       );
     renderAdd(enMarket);
-    fireEvent.click(await screen.findByRole("button", { name: /Washer/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Washer/u }));
     expect(await screen.findByText("Added to cart")).not.toBeNull();
     expect(screen.getByText("Added 3 ks.")).not.toBeNull();
     expect(screen.getByRole("link", { name: "View cart" })).not.toBeNull();
@@ -313,8 +325,9 @@ describe("market copy outside the product cards", () => {
 
     cartUnavailable = true;
     renderAdd(skMarket);
-    fireEvent.click(await screen.findByRole("button", { name: /Washer/ }));
-    expect((await screen.findByRole("alert")).textContent).toBe(
+    fireEvent.click(await screen.findByRole("button", { name: /Washer/u }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe(
       "Cenu a skladovú dostupnosť teraz nemožno overiť v OntOS. Tovar nebol pridaný.",
     );
   });

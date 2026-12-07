@@ -1,15 +1,20 @@
+import { Schema } from "effect";
 import { passwordResetCookie, portalRequest } from "@/ontos/account";
 import { requestOrigin } from "@/ontos/http";
 import { DEFAULT_MARKET_LOCALE } from "@/ontos/market-locale";
+
+const isResetPending = Schema.is(
+  Schema.Struct({ outcome: Schema.Literal("PASSWORD_RESET_PENDING") }),
+);
 
 /**
  * Password mail links terminate here. The owner validates the token; a valid one moves into an HttpOnly
  * cookie, so it never appears in a page URL. Only the fixed same-origin landing page is returned.
  */
-export async function GET(
+export const GET = async (
   request: Request,
   { params }: { params: Promise<{ token: string }> },
-): Promise<Response> {
+): Promise<Response> => {
   const { token } = await params;
   const origin = requestOrigin(request);
   let accepted = false;
@@ -24,8 +29,7 @@ export async function GET(
         { signal: request.signal },
       );
       if (response.ok) {
-        const result = (await response.json()) as { outcome?: string };
-        accepted = result.outcome === "PASSWORD_RESET_PENDING";
+        accepted = isResetPending(await response.json());
       }
     } catch {
       // Provider details never enter the URL, page or logs; the form then reports the missing link.
@@ -33,11 +37,11 @@ export async function GET(
     }
   }
   const headers = new Headers({
-    location: `${origin}/${DEFAULT_MARKET_LOCALE}/obnova-hesla`,
     "cache-control": "no-store",
+    location: `${origin}/${DEFAULT_MARKET_LOCALE}/obnova-hesla`,
     pragma: "no-cache",
     "referrer-policy": "no-referrer",
   });
   headers.append("set-cookie", passwordResetCookie(origin, accepted ? token : null));
-  return new Response(null, { status: 303, headers });
-}
+  return new Response(null, { headers, status: 303 });
+};

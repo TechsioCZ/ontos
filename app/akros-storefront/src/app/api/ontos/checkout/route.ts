@@ -1,9 +1,10 @@
-import { Effect } from "effect";
+import { storefrontRuntime } from "@/ontos/runtime";
 import { createOperation } from "@ontos/storefront-runtime";
 import { readCheckoutOptions } from "@/ontos/checkout-options";
 import { problem, requestDictionary } from "@/ontos/http";
-export async function GET(request: Request) {
-  const lifetime = Effect.runSync(createOperation({ signal: request.signal }));
+
+export const GET = async (request: Request) => {
+  const lifetime = storefrontRuntime.runSync(createOperation({ signal: request.signal }));
   try {
     return Response.json(await readCheckoutOptions({ operation: lifetime }), {
       headers: { "cache-control": "no-store" },
@@ -13,4 +14,4 @@ export async function GET(request: Request) {
   } finally {
     lifetime.dispose();
   }
-}
+};

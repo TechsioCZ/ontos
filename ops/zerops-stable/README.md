@@ -1,23 +1,20 @@
-# Deploy the stable sales environment
+# Zerops sales deployment tooling (legacy `stable` names)
 
-Run builds and deployments through [Zerops Stable Release](https://github.com/TechsioCZ/ontos/actions/workflows/zerops-stable.yml).
-No separate release machine or fixed-IP runner is needed.
-Stable uses immutable tags from `demo/sales-crm`. It has its own Zerops project, database, identities, and secrets.
+The live role reversal is complete and API-verified: **OntOS - STABLE** is project `t1ljmn3DRDafgi8AuPvhdQ` at `https://ontos-stage.web-revolution.cz`; preserve its current runtime. **OntOS - DEV** is project `TMULOfPyTFWAKabzFcvANQ` at `https://ontos.web-revolution.cz`.
+See [Environment roles](ENVIRONMENT-ROLES.md) for the delivery decision and activation checks. This directory, `sales-stable` secrets and release tags retain legacy names; they do not identify the preserved stable project.
 
-## Deploy a release
+## DEV delivery
 
-1. Open **Zerops Stable Release** and select **Run workflow** on `demo/sales-crm`.
-2. Set `ref` to `demo/sales-crm`, a published demo commit, or an existing `sales-stable/YYYY-MM-DD[-N]` tag.
-3. Set `mode` to `deploy`.
-4. Read the pin, build, install, and verification results in the run.
+`zerops-dev.yml` deploys `demo/sales-crm` pushes using the existing `sales-stable` GitHub environment. Automatic delivery was verified by [run 47308251036](https://github.com/TechsioCZ/ontos/actions/runs/47308251036) at `787a33591be99495008710ebad13f93388dc05cb`, before the single-storefront consolidation.
+The branch allows updates while retaining deletion/non-fast-forward protection. Preserved STABLE has no push-triggered delivery: `zerops-stage.yml` is dispatch-only and disabled in GitHub; legacy entrypoints are disabled or guarded.
+These deployment checks prove release identity and availability, not authenticated account rights or external integration journeys.
 
-The workflow creates an annotated release tag when the selected commit has none.
-It never moves an existing tag. Later demo pushes do not update stable.
-Use `mode=build` to build packages without installing them.
-Use `mode=verify` with an existing release tag to check the running versions and public addresses without installing anything.
+## Existing DEV release machinery
+
+The DEV workflow uses immutable `sales-stable/YYYY-MM-DD[-N]` tags from `demo/sales-crm`; existing tags never move. Its push path selects deployment automatically. Its manual interface accepts `ref` and `mode=build|deploy|verify|start|stop`; `verify` requires an existing release tag and checks versions/public addresses without installing. Power controls neither build releases nor bootstrap accounts.
 
 The first deployment initializes database roles and SpiceDB over the project VPN on the hosted runner.
-It installs the app, routes its public address, creates the configured accounts and storefront identities, and then installs the three fronts.
+It installs the app, routes its public address, creates the configured accounts and storefront identities, and then installs only the configured fronts. DEV has one storefront; the full STABLE topology remains supported separately.
 The bootstrap helper activates the configured tenant modules and gives each storefront its registration, a Czech market, the association and the market settings.
 Only the tenants listed in the bootstrap bundle's `salesData` get synthetic products.
 Updates install the app first, followed by the fronts. App startup runs the native migrations.
@@ -27,17 +24,40 @@ A failed install stops that workflow. Read the failed step before rerunning.
 Already completed pushes remain installed. A failed new build does not by itself remove the last serving Zerops version.
 A successful HTTP/version check proves availability and release identity, not checkout, email delivery, or ERP synchronization.
 
+## DEV footprint and on-demand operation
+
+The reduced DEV config has exactly `app`, `storefront`, `spicedb` and `db18`. The common AKROS storefront archive is built once; DEV does not build or deploy the separate N1 app. After successful deployment, the known old DEV `shop` and `n1` runtimes are stopped, not deleted. Their disks, tenants, accounts and configuration are preserved.
+
+The retained storefront at `https://ontos-akros.web-revolution.cz` uses its existing source, legal entity and managed principal. `STOREFRONT_THEME_PREVIEW_ENABLED="true"` enables server-rendered `?theme=akros|business|n1` selection and a session-local selector. These are the UI kit's real light token themes on the same storefront composition; N1's separate layout is not reproduced. Theme choice does not select a different tenant, catalog or cart.
+
+All four explicit origin values remain auth/build identity metadata because the Shell requires them. Deployment targets, builds, routes and live probes derive from configured services, not that origin list.
+
+The DEV resource policy is `../zerops-dev/resources.mjs`: shared CPU, one runtime replica, measured storefront bounds, and retained app/datastore memory headroom. It validates ownership before any mutation and reads the resulting settings back. This policy does not change canonical STABLE provisioning YAML.
+
+Explicit power operations share the deployment queue (`cancel-in-progress: false`):
+
+```sh
+# Stop the application runtimes; keep database and authorization available.
+gh workflow run zerops-dev.yml --repo TechsioCZ/ontos --ref demo/sales-crm -f mode=stop
+# Optional full DEV service shutdown; data and configuration are retained.
+gh workflow run zerops-dev.yml --repo TechsioCZ/ontos --ref demo/sales-crm -f mode=stop -f include_datastores=true
+# Wake dependencies first, then the app and retained storefront.
+gh workflow run zerops-dev.yml --repo TechsioCZ/ontos --ref demo/sales-crm -f mode=start
+```
+
+A push deliberately wakes stopped DEV services before delivery. No arbitrary nightly shutdown is installed. Power operations do not change STABLE, Cloudflare gates, secrets or accounts. Stopping compute is not a zero-cost guarantee: retained storage and applicable project subscriptions remain billable. GitHub may replace pending runs; this concurrency group is not FIFO.
+
 ## Configured project and accounts
 
-The approved project is **OntOS stable**, ID `TMULOfPyTFWAKabzFcvANQ`, in BDA Platform.
-These are the configured addresses and accounts. DNS is configured; check the deployment run for installation status.
+The existing config targets **OntOS - DEV**, ID `TMULOfPyTFWAKabzFcvANQ`, in BDA Platform, not preserved STABLE.
+These are its configured addresses and accounts; check a verified deployment run for installation status.
 
-| Purpose | Address | Account |
-| --- | --- | --- |
-| Staff Shell | https://ontos.web-revolution.cz | `admin@ontos.web-revolution.cz`, `sales@ontos.web-revolution.cz` |
-| Akros storefront | https://ontos-akros.web-revolution.cz | `akros@ontos.web-revolution.cz` in the staff Shell |
-| ŠroubShop storefront | https://ontos-shop.web-revolution.cz | ŠroubShop staff accounts above |
-| N1 storefront | https://ontos-n1.web-revolution.cz | `n1@ontos.web-revolution.cz` in the staff Shell |
+| Purpose              | Address                               | Account                                                          |
+| -------------------- | ------------------------------------- | ---------------------------------------------------------------- |
+| Staff Shell          | https://ontos.web-revolution.cz       | `admin@ontos.web-revolution.cz`, `sales@ontos.web-revolution.cz` |
+| Akros storefront     | https://ontos-akros.web-revolution.cz | `akros@ontos.web-revolution.cz` in the staff Shell               |
+| Retired ŠroubShop DEV deployment | https://ontos-shop.web-revolution.cz | Existing identity/account data retained; no standalone DEV runtime |
+| Retired N1 DEV deployment | https://ontos-n1.web-revolution.cz | `n1@ontos.web-revolution.cz` staff identity retained; no standalone DEV runtime |
 
 The customer-owner accounts above are administrative accounts, not seeded storefront shoppers.
 Company registration numbers are setup placeholders: `STABLE-SROUBSHOP`, `STABLE-AKROS`, and `STABLE-N1`.
@@ -49,11 +69,11 @@ The operator's generated account files are under gitignored `app/.zerops-stable/
 
 The `sales-stable` GitHub environment holds these secrets:
 
-- `STABLE_CONFIG_JSON`: validated schema-version-1 config, including stable project and service IDs, public origins, and non-secret variables.
+- `STABLE_CONFIG_JSON`: validated schema-version-1 config for the existing DEV project and service IDs, public origins, and non-secret variables.
 - `STABLE_BOOTSTRAP_JSON`: the private bootstrap bundle, including database admin URL, service secrets, accounts, module selections, and opted-in synthetic data.
 - `ZEROPS_TOKEN`: deployment access to the project.
-- `CLOUDFLARE_API_TOKEN`: access to the stable zone's DNS.
-- `STAGE_SMTP_PASSWORD`: the existing SMTP transport password. The name is shared with stage; stable has its own sender configuration.
+- `CLOUDFLARE_API_TOKEN`: access to the configured zone's DNS.
+- `STAGE_SMTP_PASSWORD`: legacy-named mail credential input; see the source-backed transport notes below. Its name is not proof of SMTP transport or live delivery.
 
 Set these environment variables:
 
@@ -71,16 +91,21 @@ Secret synchronization refuses changed existing values unless rotation is explic
 Owner-secret JSON merges by owner and key, preserving the authentication secret.
 Issue tenant credentials through the native identity flow; random strings are not credentials.
 Configure customer Symmy access only with the customer's authorized key and target company.
-The demo fixture profile is disabled in stable, so demo customer bootstraps do not run there.
+The existing release configuration disables the demo fixture profile; changing the project's display name does not change that configuration.
+
+## Legacy services and mail: evidence boundaries
+
+Stopped legacy services named `migrator`, `outboxworkerhost` and `cloudflared` are not, by themselves, evidence of a broken current runtime. The [app host source](../../app/scripts/zerops/app-host.mts) runs one-shot migrations at startup and hosts the Outbox Worker as a child process inside `app`. The [historical stage workflow](../../.github/workflows/zerops-stage.yml) describes direct Zerops delivery with Cloudflare providing DNS/WAF/Access rather than a required tunnel. These sources explain why separate legacy services can remain stopped; they do not prove current process health. Do not start or delete them based on names alone.
+
+The [deployment manifest](../../app/zerops.yaml) selects `EMAIL_PROVIDER=cloudflare-api` and maps the legacy `SMTP_PASSWORD` input to `CLOUDFLARE_EMAIL_API_TOKEN`. The [mail transport source](../../app/packages/email-delivery/src/cloudflare-api.ts) uses the Cloudflare Email Service REST API. This is source-backed configuration evidence only: neither stopped `cloudflared`, secret names, nor HTTP/version checks prove live email delivery. That requires an authorized control-inbox journey and receipt evidence; none is asserted here.
 
 ## Backups and recovery
 
-Use the native Zerops PostgreSQL backups for `db18`.
-The project's live database environment reports `BACKUP_PERIOD="51 0 * * *"`.
-Check actual backup completion and restore options in Zerops before a risky database change.
-A schedule alone is not proof that a usable backup exists.
+Use the target project's native Zerops PostgreSQL backups for `db18`.
+A previously reported `BACKUP_PERIOD="51 0 * * *"` is not a fresh live check or proof of a usable backup.
+Confirm the project ID, actual backup completion and restore options in Zerops before a risky database change.
 
-Restore only the stable database, never the demo project.
+Restore only the explicitly authorized target database; never infer the target from legacy `stable` names or touch preserved STABLE during DEV recovery.
 A database restore cannot undo email already sent or writes already made to an external ERP.
 `data.mjs`, `maintenance.mjs`, and the extended journey verifier remain optional diagnostic tools.
 They are not prerequisites for the Actions release and can require additional operator inputs.
@@ -91,16 +116,16 @@ Run local commands from the repository root with the app dependencies installed.
 Do not create another package lockfile for ops.
 Keep private JSON files outside tracked paths or under gitignored `app/.zerops-stable/`.
 
-| Tool | Purpose |
-| --- | --- |
-| `provision.mjs` | Render, create, and resolve an independent project. Paid creation requires explicit approval. |
-| `bootstrap.mjs` | Prepare native account inputs and issue managed storefront keys. |
-| `secrets.mjs` | Generate and synchronize service secrets without accidental rotation. |
-| `initialize.mjs` | Initialize a fresh project's database roles and SpiceDB. |
-| `gha-bootstrap.mjs` | Run the before-app and after-app first-install phases on the Actions runner. |
-| `release.mjs` | Pin and inspect immutable annotated release tags. |
-| `deploy.mjs build --config CONFIG --tag TAG --output DIR` | Build tagged release packages. |
-| `deploy.mjs install --config CONFIG --tag TAG --artifacts DIR [--execute]` | Plan or install tagged packages. |
-| `deploy.mjs verify --config CONFIG --tag TAG` | Check running revisions and public HTTP responses. |
-| `verify.mjs` | Run extended customer, email, ERP, and MCP journeys with a private verification manifest. |
-| `data.mjs`, `maintenance.mjs` | Optional manual export, rehearsal, recovery, and access-control operations. |
+| Tool                                                                       | Purpose                                                                                       |
+| -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `provision.mjs`                                                            | Render, create, and resolve an independent project. Paid creation requires explicit approval. |
+| `bootstrap.mjs`                                                            | Prepare native account inputs and issue managed storefront keys.                              |
+| `secrets.mjs`                                                              | Generate and synchronize service secrets without accidental rotation.                         |
+| `initialize.mjs`                                                           | Initialize a fresh project's database roles and SpiceDB.                                      |
+| `gha-bootstrap.mjs`                                                        | Run the before-app and after-app first-install phases on the Actions runner.                  |
+| `release.mjs`                                                              | Pin and inspect immutable annotated release tags.                                             |
+| `deploy.mjs build --config CONFIG --tag TAG --output DIR`                  | Build tagged release packages.                                                                |
+| `deploy.mjs install --config CONFIG --tag TAG --artifacts DIR [--execute]` | Plan or install tagged packages.                                                              |
+| `deploy.mjs verify --config CONFIG --tag TAG`                              | Check running revisions and public HTTP responses.                                            |
+| `verify.mjs`                                                               | Run extended customer, email, ERP, and MCP journeys with a private verification manifest.     |
+| `data.mjs`, `maintenance.mjs`                                              | Optional manual export, rehearsal, recovery, and access-control operations.                   |

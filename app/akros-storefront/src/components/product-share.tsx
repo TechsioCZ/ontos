@@ -5,16 +5,20 @@ import { Button } from "@techsio/ui-kit/atoms/button";
 import { Input } from "@techsio/ui-kit/atoms/input";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import { Popover } from "@techsio/ui-kit/molecules/popover";
+import { Schema } from "effect";
 import dynamic from "next/dynamic";
 import { useOptionalBrand } from "@/brand/brand-context";
 import { buildVariantDetailHref, buildVariantSelectionHref } from "@/lib/product-variant-links";
 import { useDictionary, useStoreHref } from "@/ontos/market-context";
 
-const VariantSelectionDialog = dynamic(() =>
-  import("./variant-selection-dialog").then((module) => module.VariantSelectionDialog),
-);
+const VariantSelectionDialog = dynamic(async () => {
+  const { VariantSelectionDialog: Dialog } = await import("./variant-selection-dialog");
+  return Dialog;
+});
 
-export function ProductShare({
+const isShareError = Schema.is(Schema.instanceOf(Error));
+
+export const ProductShare = ({
   productId,
   productName,
   productSlug,
@@ -24,12 +28,14 @@ export function ProductShare({
   productName: string;
   productSlug: string;
   variantId?: string;
-}) {
+}) => {
   const cs = useDictionary();
   const storeHref = useStoreHref();
   const brandName = useOptionalBrand()?.name;
   // The shared title names the store of this deployment (brand config), never a hard-coded brand.
-  const shareTitle = brandName ? `${productName} | ${brandName}` : productName;
+  const shareTitle =
+    brandName !== undefined && brandName !== "" ? `${productName} | ${brandName}` : productName;
+  const hasVariant = variantId !== undefined && variantId !== "";
   const [open, setOpen] = useState(false);
   const [selecting, setSelecting] = useState(false);
   const [selection, setSelection] = useState<string[]>([]);
@@ -39,11 +45,11 @@ export function ProductShare({
   const trigger = useRef<HTMLButtonElement>(null);
   const fallbackPending = useRef(false);
   const id = useId();
-  async function share(ids: string[]) {
+  const share = async (ids: string[]) => {
     // Shared links stay in the current market (`/sk/produkt/…`).
     const canonical = new URL(
       storeHref(
-        variantId
+        hasVariant
           ? buildVariantDetailHref(productSlug, variantId)
           : buildVariantSelectionHref(productSlug, ids),
       ),
@@ -52,24 +58,19 @@ export function ProductShare({
     setUrl(canonical);
     setMessage("");
     setManual(false);
-    if (navigator.share) {
+    if (navigator.share !== undefined) {
       try {
         await navigator.share({ title: shareTitle, url: canonical });
         return false;
       } catch (error) {
-        if (
-          typeof error === "object" &&
-          error !== null &&
-          Error.prototype.isPrototypeOf(error) &&
-          "name" in error &&
-          error.name === "AbortError"
-        )
+        if (isShareError(error) && error.name === "AbortError") {
           return false;
+        }
       }
     }
     return true;
-  }
-  async function copy() {
+  };
+  const copy = async () => {
     try {
       await navigator.clipboard.writeText(url);
       setMessage(cs.productActions.linkCopied);
@@ -78,37 +79,44 @@ export function ProductShare({
       setManual(true);
       setMessage(cs.productActions.copyUnavailable);
     }
-  }
+  };
   return (
     <Popover
-      open={open}
+      ids={{ content: `${id}-content`, trigger: `${id}-trigger` }}
       onOpenChange={({ open: next }) => {
         setOpen(next);
-        if (!next) trigger.current?.focus();
+        if (!next) {
+          trigger.current?.focus();
+        }
       }}
-      ids={{ trigger: `${id}-trigger`, content: `${id}-content` }}
+      open={open}
       placement="bottom-start"
+      portalled={!hasVariant}
       size="md"
-      portalled={!variantId}
     >
       <Popover.Anchor className="inline-flex">
         <Button
-          ref={trigger}
-          id={`${id}-trigger`}
-          aria-haspopup="dialog"
-          aria-expanded={open || selecting}
+          appearance="ghost"
           aria-controls={open ? `${id}-content` : undefined}
+          aria-expanded={open || selecting}
+          aria-haspopup="dialog"
           className="sf-product-actions__share hover:underline focus-visible:underline"
           icon="token-icon-sf-product-share"
           iconSize="sm"
-          size="sm"
-          appearance="ghost"
-          severity="secondary"
-          onClick={async () => {
-            setOpen(false);
-            if (variantId) setOpen(await share([variantId]));
-            else setSelecting(true);
+          id={`${id}-trigger`}
+          onClick={() => {
+            void (async () => {
+              setOpen(false);
+              if (hasVariant) {
+                setOpen(await share([variantId]));
+              } else {
+                setSelecting(true);
+              }
+            })();
           }}
+          ref={trigger}
+          severity="secondary"
+          size="sm"
         >
           {cs.productActions.share}
         </Button>
@@ -116,16 +124,23 @@ export function ProductShare({
       <Popover.Positioner className="sf-share-positioner">
         <Popover.Content className="sf-share-content">
           <Popover.Title>
-            {variantId ? cs.productActions.shareVariant : cs.productActions.shareSelection}
+            {hasVariant ? cs.productActions.shareVariant : cs.productActions.shareSelection}
           </Popover.Title>
-          <Button size="md" severity="secondary" appearance="outline" onClick={copy}>
+          <Button
+            appearance="outline"
+            onClick={() => {
+              void copy();
+            }}
+            severity="secondary"
+            size="md"
+          >
             {cs.productActions.copyLink}
           </Button>
           <LinkButton
-            size="md"
-            severity="secondary"
             appearance="outline"
             href={`mailto:?subject=${encodeURIComponent(shareTitle)}&body=${encodeURIComponent(url)}`}
+            severity="secondary"
+            size="md"
           >
             {cs.productActions.email}
           </LinkButton>
@@ -133,20 +148,20 @@ export function ProductShare({
           {manual && (
             <Input
               aria-label={cs.productActions.linkToCopy}
-              readOnly
-              value={url}
               onFocus={(event) => event.currentTarget.select()}
+              readOnly
               size="md"
+              value={url}
             />
           )}
           <Button
-            size="sm"
-            severity="secondary"
             appearance="ghost"
             onClick={() => {
               setOpen(false);
               trigger.current?.focus();
             }}
+            severity="secondary"
+            size="sm"
           >
             {cs.productActions.close}
           </Button>
@@ -154,19 +169,17 @@ export function ProductShare({
       </Popover.Positioner>
       {selecting && (
         <VariantSelectionDialog
-          productId={productId}
-          productName={productName}
-          slug={productSlug}
-          title={cs.productActions.shareVariants}
           confirmLabel={cs.productActions.shareSelection}
-          initialSelection={selection}
           finalFocusEl={() => trigger.current}
+          initialSelection={selection}
           onClose={() => {
             setSelecting(false);
             if (fallbackPending.current) {
               fallbackPending.current = false;
               // Wait for the chooser's focus trap to restore focus before opening the popover.
-              requestAnimationFrame(() => requestAnimationFrame(() => setOpen(true)));
+              requestAnimationFrame(() => {
+                requestAnimationFrame(() => setOpen(true));
+              });
             }
           }}
           onConfirm={async (selected, catalog) => {
@@ -175,8 +188,12 @@ export function ProductShare({
               catalog.product.hasVariants ? selected.map((item) => item.id) : [],
             );
           }}
+          productId={productId}
+          productName={productName}
+          slug={productSlug}
+          title={cs.productActions.shareVariants}
         />
       )}
     </Popover>
   );
-}
+};

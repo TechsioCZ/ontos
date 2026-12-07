@@ -729,22 +729,20 @@ it.live('recovers every service for empty or malformed mutated plans, but retain
   }),
 );
 
-it.effect('starts Stage Deploy even for a documentation-only repair push', () =>
-  Effect.gen(function* documentationTrigger() {
+it.effect('preserves STABLE for explicit dispatch and starts DEV for every demo push, including documentation', () =>
+  Effect.gen(function* environmentTriggers() {
     const fs = yield* FileSystem.FileSystem;
-    const workflow = Schema.decodeUnknownSync(
+    const stable = Schema.decodeUnknownSync(Schema.Struct({ on: Schema.Record(Schema.String, Schema.Unknown) }))(
+      parse(yield* fs.readFileString(path.resolve(app, '..', WORKFLOW))),
+    );
+    expect(Object.keys(stable.on)).toEqual(['workflow_dispatch']);
+    const dev = Schema.decodeUnknownSync(
       Schema.Struct({
         on: Schema.Struct({
-          push: Schema.Struct({
-            branches: Schema.Array(Schema.String),
-            paths: Schema.optionalKey(Schema.Array(Schema.String)),
-            'paths-ignore': Schema.optionalKey(Schema.Array(Schema.String)),
-          }),
+          push: Schema.Record(Schema.String, Schema.Unknown),
         }),
       }),
-    )(parse(yield* fs.readFileString(path.resolve(app, '..', WORKFLOW))));
-    expect(workflow.on.push.branches).toContain('demo/sales-crm');
-    expect(workflow.on.push['paths-ignore']).toBeUndefined();
-    expect(workflow.on.push.paths).toBeUndefined();
+    )(parse(yield* fs.readFileString(path.resolve(app, '..', '.github/workflows/zerops-dev.yml'))));
+    expect(dev.on.push).toEqual({ branches: ['demo/sales-crm'] });
   }).pipe(Effect.provide(NodeServices.layer)),
 );

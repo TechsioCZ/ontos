@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { createOperation } from "@ontos/storefront-runtime";
 import { CatalogPagePriceSchema } from "@app/pricing-contracts/catalog-page-prices";
-import { Effect, Schema } from "effect";
+import { Layer, ManagedRuntime, Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { projectProducts } from "@/ontos/catalog-projection";
 import { createCustomerPriceReader } from "@/ontos/customer-prices";
@@ -10,7 +10,9 @@ import type { CustomerPriceAccountPort } from "@/ontos/customer-prices";
 const portalRequest = vi.fn<CustomerPriceAccountPort["portalRequest"]>();
 const readAccount = vi.fn<CustomerPriceAccountPort["readAccount"]>();
 const requestPortal = vi.fn<CustomerPriceAccountPort["requestPortal"]>();
+const logError = vi.fn<(...data: readonly unknown[]) => void>();
 const withCustomerPrices = createCustomerPriceReader({ portalRequest, readAccount, requestPortal });
+const fixtureOrigin = "https://fixture.invalid";
 
 // Isolated contract fixtures, not AKROS customer bindings or assertions about live prices.
 const tenantId = "55555555-5555-4555-8555-555555555555";
@@ -22,14 +24,14 @@ const item = {
   catalogSelection: {
     productRef: {
       moduleId: "commerce.catalog",
-      resourceType: "commerce.catalog.product",
       resourceId: productId,
+      resourceType: "commerce.catalog.product",
       tenantId,
     },
     variantRef: {
       moduleId: "commerce.catalog",
-      resourceType: "commerce.catalog.variant",
       resourceId: variantId,
+      resourceType: "commerce.catalog.variant",
       tenantId,
     },
   },
@@ -37,31 +39,31 @@ const item = {
     quantity: "1",
     unitRef: {
       moduleId: "commerce.catalog",
-      resourceType: "commerce.catalog.product-unit",
       resourceId: unitId,
+      resourceType: "commerce.catalog.product-unit",
       tenantId,
     },
   },
 };
 const sharedPage = () =>
   projectProducts({
-    revision: 1,
     products: [
       {
-        id: "fixture-product",
-        slug: "fixture-product",
-        name: "Contract fixture",
-        sku: "FIXTURE-ONLY",
         active: true,
+        availability: "IN_STOCK",
         catalogProductId: productId,
         catalogVariantId: variantId,
         currentPriceMinor: 100,
         grossPriceMinor: 121,
-        vatRate: 21,
-        availability: "IN_STOCK",
+        id: "fixture-product",
+        name: "Contract fixture",
+        sku: "FIXTURE-ONLY",
+        slug: "fixture-product",
         stockOnHand: 10,
+        vatRate: 21,
       },
     ],
+    revision: 1,
   });
 const noGroupPrice = {
   _tag: "PRICE_FOUND",
@@ -70,8 +72,8 @@ const noGroupPrice = {
   priceGroupSelector: { kind: "NO_GROUP" },
   priceRef: {
     moduleId: "commerce.pricing",
-    resourceType: "commerce.pricing.price",
     resourceId: "77777777-7777-4777-8777-777777777777",
+    resourceType: "commerce.pricing.price",
     tenantId,
   },
   priceRevision: {
@@ -95,7 +97,19 @@ const answer = (prices: readonly unknown[]) => {
     Response.json({ _tag: "CATALOG_PAGE_PRICED", prices }),
   );
 };
-const operation = () => Effect.runSync(createOperation());
+const readPrices = async (page: Parameters<typeof withCustomerPrices>[0], failClosed: boolean) => {
+  const runtime = ManagedRuntime.make(Layer.empty);
+  try {
+    const operation = await runtime.runPromise(createOperation());
+    try {
+      return await withCustomerPrices(page, operation, failClosed);
+    } finally {
+      operation.dispose();
+    }
+  } finally {
+    await runtime.dispose();
+  }
+};
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -105,25 +119,25 @@ beforeEach(() => {
     JSON.stringify({
       [legalEntityId]: {
         channelId: "B2C",
-        marketId: "cz",
         currencyCode: "CZK",
+        marketId: "cz",
         unitId,
         unitQuantity: "1",
       },
     }),
   );
   vi.mocked(requestPortal).mockResolvedValue({
-    origin: "http://fixture.invalid",
     cookie: "commerce-portal.session_token=fixture-only",
+    origin: fixtureOrigin,
   });
   vi.mocked(readAccount).mockResolvedValue({
+    email: "fixture@example.invalid",
     id: "fixture-account",
+    name: "Contract fixture",
     partyId: "fixture-party",
     tenantId,
-    email: "fixture@example.invalid",
-    name: "Contract fixture",
   });
-  vi.spyOn(console, "error").mockImplementation(() => undefined);
+  vi.spyOn(console, "error").mockImplementation(logError);
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -139,7 +153,7 @@ describe("customer catalogue price refusals at the charge boundary", () => {
       answer([price]);
       const page = sharedPage();
       expect(page.products).toHaveLength(1);
-      await expect(withCustomerPrices(page, operation(), true)).rejects.toThrow(
+      await expect(readPrices(page, true)).rejects.toThrow(
         `Customer group prices unavailable: ${refusal.reason} for ${variantId}`,
       );
       expect(page.products[0]?.customerPrice).toBeUndefined();
@@ -150,13 +164,13 @@ describe("customer catalogue price refusals at the charge boundary", () => {
   it.each(refusals)("preserves noncharged shared display for $reason", async (refusal) => {
     answer([{ ...item, ...refusal }]);
     const page = sharedPage();
-    await expect(withCustomerPrices(page, operation(), false)).resolves.toBe(page);
-    expect(console.error).toHaveBeenCalledTimes(1);
+    await expect(readPrices(page, false)).resolves.toBe(page);
+    expect(logError).toHaveBeenCalledTimes(1);
   });
 
   it("does not let an otherwise priced variant hide a later terminal refusal", async () => {
     answer([noGroupPrice, { ...item, ...refusals[0] }]);
-    await expect(withCustomerPrices(sharedPage(), operation(), true)).rejects.toThrow(
+    await expect(readPrices(sharedPage(), true)).rejects.toThrow(
       "Customer group prices unavailable",
     );
   });
@@ -167,8 +181,8 @@ describe("customer catalogue price refusals at the charge boundary", () => {
       expect(Schema.is(CatalogPagePriceSchema)(price)).toBe(true);
       answer([price]);
       const page = sharedPage();
-      await expect(withCustomerPrices(page, operation(), true)).resolves.toBe(page);
-      expect(console.error).not.toHaveBeenCalled();
+      await expect(readPrices(page, true)).resolves.toBe(page);
+      expect(logError).not.toHaveBeenCalled();
     },
   );
 
@@ -180,8 +194,8 @@ describe("customer catalogue price refusals at the charge boundary", () => {
         kind: "PRICE_GROUP",
         priceGroupRef: {
           moduleId: "pricing.price-group-catalog",
-          resourceType: "pricing.price-group-catalog.price-group",
           resourceId: groupId,
+          resourceType: "pricing.price-group-catalog.price-group",
           tenantId,
         },
       },
@@ -189,21 +203,21 @@ describe("customer catalogue price refusals at the charge boundary", () => {
     expect(Schema.is(CatalogPagePriceSchema)(price)).toBe(true);
     answer([{ _tag: "UNRECOGNIZED_ITEM" }, price]);
     const page = sharedPage();
-    const priced = await withCustomerPrices(page, operation(), true);
+    const priced = await readPrices(page, true);
     expect(priced.products[0]?.customerPrice).toMatchObject({
-      catalogVariantId: variantId,
-      priceGroupId: groupId,
-      netMinor: 100,
       basePriceMinor: 121,
+      catalogVariantId: variantId,
+      netMinor: 100,
+      priceGroupId: groupId,
     });
     expect(page.products[0]?.customerPrice).toBeUndefined();
-    expect(console.error).not.toHaveBeenCalled();
+    expect(logError).not.toHaveBeenCalled();
   });
 
   it("leaves a guest at the shared price without reading customer prices", async () => {
-    vi.mocked(requestPortal).mockResolvedValue({ origin: "http://fixture.invalid", cookie: null });
+    vi.mocked(requestPortal).mockResolvedValue({ cookie: null, origin: fixtureOrigin });
     const page = sharedPage();
-    await expect(withCustomerPrices(page, operation(), true)).resolves.toBe(page);
+    await expect(readPrices(page, true)).resolves.toBe(page);
     expect(portalRequest).not.toHaveBeenCalled();
     expect(readAccount).not.toHaveBeenCalled();
   });

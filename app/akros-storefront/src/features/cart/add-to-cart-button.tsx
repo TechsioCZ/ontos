@@ -6,7 +6,7 @@ import { useCart } from "./cart-provider";
 import { useDictionary } from "@/ontos/market-context";
 import type { CartItemSnapshot } from "@/features/cart/cart-state";
 
-export function AddToCartButton({
+export const AddToCartButton = ({
   item,
   label,
   quantity = 1,
@@ -14,16 +14,16 @@ export function AddToCartButton({
   item: CartItemSnapshot;
   label?: string;
   quantity?: number;
-}) {
-  const { addItem, adding } = useCart();
+}) => {
+  const { adding, addItem } = useCart();
   const dictionary = useDictionary();
   const text = label ?? dictionary.actions.addToCart;
 
   return (
     <ProductCard.Button
-      aria-label={`${text}: ${item.variantLabel ?? item.name}`}
       action="cart"
       aria-disabled={adding}
+      aria-label={`${text}: ${item.variantLabel ?? item.name}`}
       onClick={() => {
         void addItem(item, quantity);
       }}
@@ -31,4 +31,4 @@ export function AddToCartButton({
       {text}
     </ProductCard.Button>
   );
-}
+};

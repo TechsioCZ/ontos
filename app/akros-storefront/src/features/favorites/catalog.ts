@@ -1,3 +1,5 @@
+import { Schema } from "effect";
+import { CatalogProductSummarySchema, CatalogProductVariantSchema } from "@/ontos/catalog-types";
 import type { CatalogProductSummary, CatalogProductVariant } from "@/ontos/catalog-types";
 import { marketRequestHeaders } from "@/ontos/market-locale";
 
@@ -7,14 +9,28 @@ export interface FavoriteCatalogProduct {
   variants: CatalogProductVariant[];
 }
 
-export async function loadFavoriteProduct(
+const isFavoriteCatalogProduct = Schema.is(
+  Schema.Struct({
+    product: CatalogProductSummarySchema,
+    variants: Schema.mutable(Schema.Array(CatalogProductVariantSchema)),
+  }),
+);
+
+export const loadFavoriteProduct = async (
   slug: string,
   signal?: AbortSignal,
-): Promise<FavoriteCatalogProduct> {
+): Promise<FavoriteCatalogProduct> => {
   const response = await fetch(`/api/ontos/product-variants/${encodeURIComponent(slug)}`, {
     headers: marketRequestHeaders(),
     signal,
   });
-  if (!response.ok) throw new Error(`Product variants could not be loaded (${response.status}).`);
-  return (await response.json()) as FavoriteCatalogProduct;
-}
+  if (!response.ok) {
+    throw new Error(`Product variants could not be loaded (${response.status}).`);
+  }
+  const body: unknown = await response.json();
+  // Validate without decoding: callers retain the original card, variants and owner metadata.
+  if (!isFavoriteCatalogProduct(body)) {
+    throw new Error("Product variants response is invalid.");
+  }
+  return body;
+};

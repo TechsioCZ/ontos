@@ -1,4 +1,7 @@
-import { type CartState, getCartSubtotal } from "@/features/cart/cart-state";
+import { Schema } from "effect";
+import { hasProperty, isObjectOrArray } from "effect/Predicate";
+import { getCartSubtotal } from "@/features/cart/cart-state";
+import type { CartState } from "@/features/cart/cart-state";
 import type { Dictionary } from "@/i18n";
 import { cs } from "@/i18n/cs";
 
@@ -7,52 +10,72 @@ export type CheckoutValidationMessages = Dictionary["checkout"]["validation"];
 
 export interface DeliveryMethod {
   id: string;
-  title: string;
   priceMinor: number;
+  title: string;
 }
 
 /** Steps of the cart and the order; the title comes from the market dictionary (`checkout.steps`). */
 export const checkoutSteps = [
-  { key: "cart", href: "/kosik" },
-  { key: "delivery", href: "/kosik/doprava-platba" },
-  { key: "address", href: "/kosik/dodaci-udaje" },
-  { key: "summary", href: "/kosik/shrnuti" },
+  {
+    key: "cart",
+    // Keep the public step key order: identity, then destination.
+    href: "/kosik",
+  },
+  {
+    key: "delivery",
+    // Keep the public step key order: identity, then destination.
+    href: "/kosik/doprava-platba",
+  },
+  {
+    key: "address",
+    // Keep the public step key order: identity, then destination.
+    href: "/kosik/dodaci-udaje",
+  },
+  {
+    key: "summary",
+    // Keep the public step key order: identity, then destination.
+    href: "/kosik/shrnuti",
+  },
 ] as const;
 
 export interface CheckoutAddress {
+  city: string;
+  country: string;
   firstName: string;
   lastName: string;
-  street: string;
-  city: string;
-  postalCode: string;
-  country: string;
   phone: string;
+  postalCode: string;
+  street: string;
 }
 
 export interface CheckoutDraft {
-  deliveryId: string;
-  email: string;
+  billing: CheckoutAddress;
   company: string;
   companyId: string;
-  vatId: string;
-  billing: CheckoutAddress;
   delivery: CheckoutAddress;
+  deliveryId: string;
   differentDeliveryAddress: boolean;
+  email: string;
+  vatId: string;
 }
 
 export type CheckoutErrors = Record<string, string>;
 export const createCheckoutDraft = (): CheckoutDraft => ({
   deliveryId: "",
   email: "",
+  // Business details follow the delivery choice and contact in persisted drafts.
   company: "",
   companyId: "",
   vatId: "",
+  // Preserve the persisted billing, delivery, then address-selection order.
   billing: {
     firstName: "",
     lastName: "",
     street: "",
+    // Locality follows the recipient and street in the stored address.
     city: "",
     postalCode: "",
+    // Country and phone complete the stored address.
     country: "CZ",
     phone: "",
   },
@@ -60,8 +83,10 @@ export const createCheckoutDraft = (): CheckoutDraft => ({
     firstName: "",
     lastName: "",
     street: "",
+    // Locality follows the recipient and street in the stored address.
     city: "",
     postalCode: "",
+    // Country and phone complete the stored address.
     country: "CZ",
     phone: "",
   },
@@ -73,88 +98,107 @@ export const getDelivery = (draft: CheckoutDraft, methods: readonly DeliveryMeth
 export const getDeliveryAddress = (draft: CheckoutDraft) =>
   draft.differentDeliveryAddress ? draft.delivery : draft.billing;
 
-export function getDeliveryLocation(draft: CheckoutDraft): string {
+export const getDeliveryLocation = (draft: CheckoutDraft): string => {
   const address = getDeliveryAddress(draft);
   return `${address.street}, ${address.postalCode} ${address.city}`;
-}
+};
 
-export function selectDelivery(draft: CheckoutDraft, deliveryId: string): CheckoutDraft {
-  return { ...draft, deliveryId };
-}
+export const selectDelivery = (draft: CheckoutDraft, deliveryId: string): CheckoutDraft => ({
+  ...draft,
+  deliveryId,
+});
 
-export function validateMethods(
+export const validateMethods = (
   draft: CheckoutDraft,
   methods: readonly DeliveryMethod[],
   messages: CheckoutValidationMessages = cs.checkout.validation,
-): CheckoutErrors {
-  return getDelivery(draft, methods) ? {} : { deliveryId: messages.deliveryRequired };
-}
+): CheckoutErrors => (getDelivery(draft, methods) ? {} : { deliveryId: messages.deliveryRequired });
 
-export function validateAddresses(
+export const validateAddresses = (
   draft: CheckoutDraft,
   messages: CheckoutValidationMessages = cs.checkout.validation,
-): CheckoutErrors {
+) => {
   const errors: CheckoutErrors = {};
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(draft.email.trim())) errors.email = messages.email;
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(draft.email.trim())) {
+    errors.email = messages.email;
+  }
   const validateAddress = (address: CheckoutAddress, prefix: string) => {
     for (const key of ["firstName", "lastName", "street", "city"] as const) {
-      if (!address[key].trim()) errors[`${prefix}.${key}`] = messages.required;
+      if (!address[key].trim()) {
+        errors[`${prefix}.${key}`] = messages.required;
+      }
     }
-    if (!/^\d{3}\s?\d{2}$/.test(address.postalCode.trim()))
+    if (!/^\d{3}\s?\d{2}$/u.test(address.postalCode.trim())) {
       errors[`${prefix}.postalCode`] = messages.postalCode;
-    if (address.country !== "CZ") errors[`${prefix}.country`] = messages.country;
-    if (!/^(?:\+420)?\d{9}$/.test(address.phone.replace(/[\s()-]/g, "")))
+    }
+    if (address.country !== "CZ") {
+      errors[`${prefix}.country`] = messages.country;
+    }
+    if (!/^(?:\+420)?\d{9}$/u.test(address.phone.replaceAll(/[\s()-]/gu, ""))) {
       errors[`${prefix}.phone`] = messages.phone;
+    }
   };
   validateAddress(draft.billing, "billing");
-  if (draft.differentDeliveryAddress) validateAddress(draft.delivery, "delivery");
-  if (draft.companyId && !/^\d{8}$/.test(draft.companyId.trim()))
+  if (draft.differentDeliveryAddress) {
+    validateAddress(draft.delivery, "delivery");
+  }
+  if (draft.companyId && !/^\d{8}$/u.test(draft.companyId.trim())) {
     errors.companyId = messages.companyId;
+  }
   return errors;
-}
+};
 
-export function getReachableStep(
+export const getReachableStep = (
   target: number,
   cart: CartState,
   draft: CheckoutDraft,
   methods: readonly DeliveryMethod[],
-): number {
-  if (cart.lines.length === 0) return 0;
-  if (target > 1 && Object.keys(validateMethods(draft, methods)).length) return 1;
-  if (target > 2 && Object.keys(validateAddresses(draft)).length) return 2;
+): number => {
+  if (cart.lines.length === 0) {
+    return 0;
+  }
+  if (target > 1 && Object.keys(validateMethods(draft, methods)).length) {
+    return 1;
+  }
+  if (target > 2 && Object.keys(validateAddresses(draft)).length) {
+    return 2;
+  }
   return Math.max(0, Math.min(target, 3));
-}
+};
 
 export interface CheckoutTotals {
-  subtotal: number;
-  shipping: number | null;
-  payment: number;
-  total: number;
   /** Net and VAT come only from the OntOS server quote; the browser never computes tax. */
   net: number | null;
+  payment: number;
+  shipping: number | null;
+  subtotal: number;
+  total: number;
   vat: number | null;
 }
 
-export function getCheckoutTotals(
+export const getCheckoutTotals = (
   cart: CartState,
   draft: CheckoutDraft,
   methods: readonly DeliveryMethod[],
-): CheckoutTotals {
+): CheckoutTotals => {
   const subtotal = getCartSubtotal(cart);
   const shipping = getDelivery(draft, methods)?.priceMinor ?? null;
   const payment = 0;
   return {
     subtotal,
+    // Keep subtotal, shipping, payment, total, then tax in the public totals order.
     shipping,
+    // Payment and total precede the server-only tax amounts.
     payment,
     total: subtotal + (shipping ?? 0) + payment,
+    // Tax amounts remain unavailable until quoted by OntOS.
     net: null,
     vat: null,
   };
-}
+};
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null;
+const isCheckoutText = Schema.is(Schema.String);
+const isCheckoutFlag = Schema.is(Schema.Boolean);
 const addressKeys = [
   "firstName",
   "lastName",
@@ -166,26 +210,38 @@ const addressKeys = [
 ] as const;
 const draftKeys = ["deliveryId", "email", "company", "companyId", "vatId"] as const;
 
-export function isCheckoutDraft(value: unknown): value is CheckoutDraft {
-  if (!isRecord(value)) return false;
-  const addresses = [value.billing, value.delivery];
-  return (
-    draftKeys.every((key) => typeof value[key] === "string") &&
-    typeof value.differentDeliveryAddress === "boolean" &&
-    addresses.every(
-      (address) =>
-        isRecord(address) && addressKeys.every((key) => typeof address[key] === "string"),
-    )
-  );
-}
+// Draft guards accept structural objects, including arrays with the required named fields.
+const checkoutAddressSchema = Schema.declare<CheckoutAddress>(
+  (address): address is CheckoutAddress =>
+    isObjectOrArray(address) &&
+    addressKeys.every((key) => hasProperty(address, key) && isCheckoutText(address[key])),
+);
+const isCheckoutAddress = Schema.is(checkoutAddressSchema);
+const checkoutDraftSchema = Schema.declare<CheckoutDraft>(
+  (value): value is CheckoutDraft =>
+    isObjectOrArray(value) &&
+    draftKeys.every((key) => hasProperty(value, key) && isCheckoutText(value[key])) &&
+    hasProperty(value, "differentDeliveryAddress") &&
+    isCheckoutFlag(value.differentDeliveryAddress) &&
+    hasProperty(value, "billing") &&
+    isCheckoutAddress(value.billing) &&
+    hasProperty(value, "delivery") &&
+    isCheckoutAddress(value.delivery),
+);
 
-export function parseCheckoutDraft(value: string | null): CheckoutDraft {
+export const isCheckoutDraft = Schema.is(checkoutDraftSchema);
+const isStoredCheckoutDraft = Schema.is(
+  Schema.Struct({ draft: checkoutDraftSchema, version: Schema.Literal(1) }),
+);
+
+export const parseCheckoutDraft = (value: string | null): CheckoutDraft => {
   try {
     const parsed: unknown = JSON.parse(value ?? "null");
-    if (isRecord(parsed) && parsed.version === 1 && isCheckoutDraft(parsed.draft))
+    if (isStoredCheckoutDraft(parsed)) {
       return parsed.draft;
+    }
   } catch {
     /* An incomplete/corrupt local draft is safe to replace with defaults. */
   }
   return createCheckoutDraft();
-}
+};

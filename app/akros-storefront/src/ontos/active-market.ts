@@ -10,10 +10,8 @@ import {
   createMarketReadOperation,
   resolveActiveStorefrontMarket,
   resolveStorefrontMarket,
-  type ActiveMarket,
-  type MarketReadOperation,
-  type MarketResolution,
 } from "./market";
+import type { ActiveMarket, MarketReadOperation, MarketResolution } from "./market";
 import type { ClientMarket } from "./market-context";
 import { localizeHref, MARKET_LOCALE_HEADER, STORE_PATH_HEADER } from "./market-locale";
 
@@ -26,59 +24,69 @@ import { localizeHref, MARKET_LOCALE_HEADER, STORE_PATH_HEADER } from "./market-
 const marketReads = new WeakMap<Operation, MarketReadOperation>();
 export const marketReadsFor = (operation: Operation): MarketReadOperation => {
   const held = marketReads.get(operation);
-  if (held) return held;
+  if (held) {
+    return held;
+  }
   const reads = createMarketReadOperation({ operation });
   marketReads.set(operation, reads);
   return reads;
 };
-export const getMarketResolution = cache(
-  async (): Promise<MarketResolution> =>
-    await resolveStorefrontMarket(
-      (await headers()).get(MARKET_LOCALE_HEADER) ?? "",
-      marketReadsFor(renderOperation()),
-    ),
-);
+export const getMarketResolution = cache(async (): Promise<MarketResolution> => {
+  const requestHeaders = await headers();
+  return await resolveStorefrontMarket(
+    requestHeaders.get(MARKET_LOCALE_HEADER) ?? "",
+    marketReadsFor(renderOperation()),
+  );
+});
 
 /** The live market of this request; an unknown, missing or inactive market is refused (4xx). */
-export async function getActiveMarket(
+export const getActiveMarket = async (
   operation: MarketReadOperation = marketReadsFor(renderOperation()),
-): Promise<ActiveMarket> {
-  const resolution = await resolveActiveStorefrontMarket(
-    (await headers()).get(MARKET_LOCALE_HEADER) ?? "",
-    operation,
-  );
-  if (resolution.kind === "live") return resolution.market;
-  const t = localeDictionary((await headers()).get(MARKET_LOCALE_HEADER));
-  if (resolution.kind === "unknown") throw new RequestError(404, t.server.market.unknown);
+): Promise<ActiveMarket> => {
+  const requestHeaders = await headers();
+  const locale = requestHeaders.get(MARKET_LOCALE_HEADER);
+  const resolution = await resolveActiveStorefrontMarket(locale ?? "", operation);
+  if (resolution.kind === "live") {
+    return resolution.market;
+  }
+  const t = localeDictionary(locale);
+  if (resolution.kind === "unknown") {
+    throw new RequestError(404, t.server.market.unknown);
+  }
   throw new RequestError(409, t.server.market.unavailable);
-}
+};
 
 /** Currency and locale of the request market's prices (server components). */
-export async function getMoney(): Promise<MoneyFormat> {
+export const getMoney = async (): Promise<MoneyFormat> => {
   const market = await getActiveMarket();
   return { currency: market.currency, locale: market.formatLocale };
-}
+};
 
 /** Storefront path of this page request without the locale (set by the proxy). */
-export const getStorePath = async () => (await headers()).get(STORE_PATH_HEADER) ?? "/";
+export const getStorePath = async () => {
+  const requestHeaders = await headers();
+  return requestHeaders.get(STORE_PATH_HEADER) ?? "/";
+};
 
 /** Server-side internal href of the active market (`redirect(await marketHref("/prihlaseni"))`). */
-export async function marketHref(href: string): Promise<string> {
-  return localizeHref(href, (await headers()).get(MARKET_LOCALE_HEADER) ?? undefined);
-}
+export const marketHref = async (href: string): Promise<string> => {
+  const requestHeaders = await headers();
+  return localizeHref(href, requestHeaders.get(MARKET_LOCALE_HEADER) ?? undefined);
+};
 
 /** UI chrome strings of the request's market locale. */
-export async function getDictionary() {
-  return dictionaryFor((await headers()).get(MARKET_LOCALE_HEADER) ?? undefined);
-}
+export const getDictionary = async () => {
+  const requestHeaders = await headers();
+  return dictionaryFor(requestHeaders.get(MARKET_LOCALE_HEADER) ?? undefined);
+};
 
 export const toClientMarket = (
   resolution: Extract<MarketResolution, { kind: "live" }>,
 ): ClientMarket => ({
-  locale: resolution.market.locale,
-  marketCode: resolution.market.marketCode,
+  configured: resolution.market.configured,
   currency: resolution.market.currency,
   formatLocale: resolution.market.formatLocale,
-  configured: resolution.market.configured,
   live: resolution.live,
+  locale: resolution.market.locale,
+  marketCode: resolution.market.marketCode,
 });

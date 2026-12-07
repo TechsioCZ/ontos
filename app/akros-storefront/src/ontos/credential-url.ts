@@ -1,18 +1,22 @@
-function nestedCredentialQuery(value: string, depth: number): boolean {
-  try {
-    return hasCredentialQuery(new URL(value, "https://return.invalid"), depth);
-  } catch {
-    return true;
-  }
-}
+const credentialKey =
+  /password|passwd|pwd|secret|credential|api[-_]?key|^(?:access_token|refresh_token|id_token|authorization|confirmation)$/u;
 
 /** Do not pass accidental credential queries into Next's router, error pages or request diagnostics. */
-export function hasCredentialQuery(url: URL, depth = 0): boolean {
-  return [...url.searchParams].some(
-    ([key, value]) =>
-      /password|passwd|pwd|secret|credential|api[-_]?key|^(?:access_token|refresh_token|id_token|authorization|confirmation)$/i.test(
-        key,
-      ) ||
-      (key.toLowerCase() === "returnto" && (depth >= 4 || nestedCredentialQuery(value, depth + 1))),
-  );
-}
+export const hasCredentialQuery = (url: URL, depth = 0): boolean =>
+  [...url.searchParams].some(([key, value]) => {
+    // Fold ASCII only, as the original query-key match does.
+    if (credentialKey.test(key.replaceAll(/[A-Z]/gu, (letter) => letter.toLowerCase()))) {
+      return true;
+    }
+    if (key.toLowerCase() !== "returnto") {
+      return false;
+    }
+    if (depth >= 4) {
+      return true;
+    }
+    try {
+      return hasCredentialQuery(new URL(value, "https://return.invalid"), depth + 1);
+    } catch {
+      return true;
+    }
+  });

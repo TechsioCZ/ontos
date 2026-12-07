@@ -17,11 +17,11 @@ beforeEach(async () => {
   network = await serveHttp(async (request) => {
     const path = new URL(request.url).pathname;
     if (path === routePath) {
-      const context = nextRequest(request.url, {
-        method: request.method,
-        headers: request.headers,
-        ...(request.method === "POST" ? { body: await request.text() } : {}),
-      });
+      const init: RequestInit = { headers: request.headers, method: request.method };
+      if (request.method === "POST") {
+        init.body = await request.text();
+      }
+      const context = nextRequest(request.url, init);
       try {
         return await context.run(() =>
           request.method === "POST" ? POST(context.request) : GET(context.request),
@@ -34,11 +34,13 @@ beforeEach(async () => {
       return Response.json({
         apiBaseUrl: ownerBase,
         compositionRevision: "a".repeat(64),
-        token: "consent-owner-assertion",
         expiresAt: Date.now() + 60_000,
+        token: "consent-owner-assertion",
       });
     }
-    if (path === `${ownerBase}${consentPath}`) return ownerResponse();
+    if (path === `${ownerBase}${consentPath}`) {
+      return ownerResponse();
+    }
     return new Response("Not found", { status: 404 });
   });
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
@@ -60,19 +62,20 @@ const ownerRequests = () =>
 
 const input = {
   decision: "GRANTED",
+  expectedRevision: 0,
   noticeAcknowledged: true,
   noticeVersionId: "demo-newsletter.cs.v1",
-  expectedRevision: 0,
   requestId: "33333333-3333-4333-8333-333333333333",
 };
+const missingInputFields: Partial<typeof input> = {};
 const projection = {
   decision: "ABSENT",
-  revision: 0,
   notice: {
     language: "cs",
     noticeVersionId: input.noticeVersionId,
     wording: "Skutečné informace od vlastníka souhlasu.",
   },
+  revision: 0,
 };
 
 describe("customer newsletter consent boundary", () => {
@@ -96,11 +99,11 @@ describe("customer newsletter consent boundary", () => {
       { ...input, decision: "ABSENT" },
       { ...input, decision: "REFUSED" },
       { ...input, noticeAcknowledged: false },
-      { ...input, noticeAcknowledged: undefined },
+      { ...input, noticeAcknowledged: missingInputFields.noticeAcknowledged },
       { ...input, noticeVersionId: "" },
       { ...input, expectedRevision: -1 },
       { ...input, expectedRevision: 0.5 },
-      { ...input, expectedRevision: undefined },
+      { ...input, expectedRevision: missingInputFields.expectedRevision },
       { ...input, requestId: "invalid" },
     ]) {
       expect(customerConsentInput(malformed)).toBeNull();
@@ -110,15 +113,15 @@ describe("customer newsletter consent boundary", () => {
     expect(
       customerConsentInput({
         ...input,
-        partyId: "another-party",
-        tenantId: "another-tenant",
-        scope: { scopeRef: "another-scope" },
         actor: "privileged",
-        sessionRef: "session",
         credentialRef: "credential",
         noticeEvidenceRefs: ["fabricated"],
-        providerSubjectId: "another-account",
+        partyId: "another-party",
         proof: "fabricated",
+        providerSubjectId: "another-account",
+        scope: { scopeRef: "another-scope" },
+        sessionRef: "session",
+        tenantId: "another-tenant",
       }),
     ).toEqual(input);
   });
@@ -132,24 +135,28 @@ describe("customer newsletter consent boundary", () => {
       { ...projection, notice: { ...projection.notice, wording: " " } },
       { ...projection, notice: { ...projection.notice, noticeVersionId: "" } },
       { ...projection, revision: -1 },
-      { ...projection, revision: undefined },
+      { ...projection, revision: missingInputFields.expectedRevision },
       { ...projection, notice: { ...projection.notice, language: "" } },
     ]) {
       expect(isCustomerNewsletterConsent(malformed)).toBe(false);
     }
   });
   it("rejects cross-origin or malformed input before requesting the owner", async () => {
-    for (const origin of [undefined, "https://other.example", network.origin]) {
-      const headers: Record<string, string> = { "content-type": "application/json" };
-      if (origin) headers.origin = origin;
-      const response = await fetch(`${network.origin}${routePath}`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(origin === network.origin ? { partyId: "forged" } : input),
-      });
-      expect(response.status).toBe(origin === network.origin ? 400 : 403);
-      expect(response.headers.get("cache-control")).toBe("no-store");
-    }
+    await Promise.all(
+      [undefined, "https://other.example", network.origin].map(async (origin) => {
+        const headers = new Headers({ "content-type": "application/json" });
+        if (origin !== undefined) {
+          headers.set("origin", origin);
+        }
+        const response = await fetch(`${network.origin}${routePath}`, {
+          body: JSON.stringify(origin === network.origin ? { partyId: "forged" } : input),
+          headers,
+          method: "POST",
+        });
+        expect(response.status).toBe(origin === network.origin ? 400 : 403);
+        expect(response.headers.get("cache-control")).toBe("no-store");
+      }),
+    );
     await network.idle();
     expect(ownerRequests()).toEqual([]);
     expect(
@@ -163,7 +170,7 @@ describe("customer newsletter consent boundary", () => {
       reads += 1;
       return reads === 1
         ? Response.json(
-            { type: "https://ontos.dev/problems/gateway-unavailable", retryable: true },
+            { retryable: true, type: "https://ontos.dev/problems/gateway-unavailable" },
             { status: 503 },
           )
         : Response.json(projection);
@@ -186,11 +193,11 @@ describe("customer newsletter consent boundary", () => {
   });
 
   it("never repeats a choice after an owner outage", async () => {
-    const origin = network.origin;
+    const { origin } = network;
     const response = await fetch(`${origin}${routePath}`, {
-      method: "POST",
-      headers: { "content-type": "application/json", origin },
       body: JSON.stringify(input),
+      headers: { "content-type": "application/json", origin },
+      method: "POST",
     });
     expect(response.status).toBe(503);
     await network.idle();

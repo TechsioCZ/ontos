@@ -5,7 +5,7 @@ import { createPaginationGetPageUrl, Pagination } from "@techsio/ui-kit/molecule
 
 import { useDictionary } from "@/ontos/market-context";
 
-export function CatalogPagination({
+export const CatalogPagination = ({
   currentPage,
   itemCount,
   pageSize,
@@ -17,10 +17,12 @@ export function CatalogPagination({
   pageSize: number;
   pathname: string;
   searchParams?: Record<string, string>;
-}) {
+}) => {
   const cs = useDictionary();
   const totalPages = Math.ceil(itemCount / pageSize);
-  if (totalPages <= 1) return null;
+  if (totalPages <= 1) {
+    return null;
+  }
 
   const getPageUrl = createPaginationGetPageUrl({
     pathname,
@@ -29,6 +31,7 @@ export function CatalogPagination({
 
   return (
     <Pagination
+      appearance="solid"
       className="sf-pagination sf-catalog-pagination"
       count={itemCount}
       getPageUrl={getPageUrl}
@@ -42,7 +45,6 @@ export function CatalogPagination({
         prevTriggerLabel: cs.pagination.previous,
         rootLabel: cs.pagination.label,
       }}
-      appearance="solid"
     />
   );
-}
+};

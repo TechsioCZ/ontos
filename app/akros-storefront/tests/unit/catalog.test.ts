@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { describe, expect, it } from "vitest";
 import { createCatalog } from "@/ontos/catalog-model";
 
@@ -9,28 +10,40 @@ const {
   getCategoryTrail,
   getHomepageFeaturedProducts,
   getProductBySlug,
-  getSidebarCategories,
   toProductSummary,
 } = fixtureCatalog;
 
+const node = (id: string, parentId: string | null, position: number) => ({
+  hasChildren: false,
+  id,
+  name: id,
+  parentId,
+  position,
+  slug: id,
+});
+
+const match = (slug: string, query: string) => {
+  const product = getProductBySlug(slug);
+  assert.ok(product);
+  return matchSearchVariants(product, query).matching.map((variant) => variant.id);
+};
+
 describe("catalog model", () => {
   it("resolves a category trail from the navigation tree", () => {
-    expect(
-      getCategoryTrail(getCategoryBySlug("a-2-141")!).map((category) => category.slug),
-    ).toEqual(["nerezovy-spojovaci-material", "vruty", "vruty-do-dreva", "din-7997", "a-2-141"]);
+    const category = getCategoryBySlug("a-2-141");
+    assert.ok(category);
+    expect(getCategoryTrail(category).map((entry) => entry.slug)).toEqual([
+      "nerezovy-spojovaci-material",
+      "vruty",
+      "vruty-do-dreva",
+      "din-7997",
+      "a-2-141",
+    ]);
   });
 
   it("lists arbitrary published roots and children in owner position order", () => {
-    const node = (id: string, parentId: string | null, position: number) => ({
-      id,
-      parentId,
-      position,
-      slug: id,
-      name: id,
-      hasChildren: false,
-    });
     const model = createCatalog(
-      { products: [], homepageFeaturedProductIds: [] },
+      { homepageFeaturedProductIds: [], products: [] },
       {
         categories: [
           node("new-child-b", "new-root", 2),
@@ -100,17 +113,16 @@ describe("catalog model", () => {
   });
 
   it("shows a price for a single-variant group, but not a lower bound for several variants", () => {
-    const single = fixtureProducts.find((product) => product.variantSummary.count === 1)!;
-    const group = fixtureProducts.find((product) => product.variantSummary.count > 1)!;
+    const single = fixtureProducts.find((product) => product.variantSummary.count === 1);
+    const group = fixtureProducts.find((product) => product.variantSummary.count > 1);
+    assert.ok(single);
+    assert.ok(group);
     expect(toProductSummary(single)).toMatchObject({ hasVariants: true, priceIsFrom: false });
     expect(toProductSummary(group)).toMatchObject({ hasVariants: true, priceIsFrom: true });
   });
 });
 
 describe("search variant routing", () => {
-  const match = (slug: string, query: string) =>
-    matchSearchVariants(getProductBySlug(slug)!, query).matching.map((variant) => variant.id);
-
   it("keeps an exact SKU distinct from a longer SKU with the same prefix", () => {
     expect(match("matice-nytovaci-se-zapustnou-hlavou-an-1972-a2", "10197200040300")).toEqual([
       "item-9025",
@@ -118,20 +130,30 @@ describe("search variant routing", () => {
   });
 
   it("preserves all exact variants when the source reuses a SKU", () => {
-    expect(match("dvojniply-typ-310-mat-1-4404", "3dn31028000000025").sort()).toEqual([
+    expect(match("dvojniply-typ-310-mat-1-4404", "3dn31028000000025").toSorted()).toEqual([
       "item-2238",
       "item-37855",
     ]);
   });
 
   it("needs no variant when the product itself matches", () => {
-    const product = getProductBySlug("vruty-se-zapustnou-hlavou-s-krizovou-drazkou-din-7997-a2")!;
+    const product = getProductBySlug("vruty-se-zapustnou-hlavou-s-krizovou-drazkou-din-7997-a2");
+    assert.ok(product);
     expect(matchSearchVariants(product, product.name).matching).toEqual([]);
   });
 
   it("links one hit exactly, several hits through the query filter and no hit to the product", () => {
-    const one = { matching: [{ id: "item-9025" }] } as Parameters<typeof searchHitPath>[3];
-    const two = { matching: [{ id: "a" }, { id: "b" }] } as Parameters<typeof searchHitPath>[3];
+    const product = getProductBySlug("matice-nytovaci-se-zapustnou-hlavou-an-1972-a2");
+    assert.ok(product);
+    const one = matchSearchVariants(product, "10197200040300");
+    const [variant] = one.matching;
+    assert.ok(variant !== undefined);
+    const two = {
+      matching: [
+        { ...variant, id: "a" },
+        { ...variant, id: "b" },
+      ],
+    };
     expect(searchHitPath("matice", "1019", true, one)).toBe(
       "/produkt/matice?variantIds=item-9025#product-variants",
     );

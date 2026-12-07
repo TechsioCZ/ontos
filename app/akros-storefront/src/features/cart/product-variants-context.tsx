@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { loadFavoriteProduct } from "@/features/favorites/catalog";
 import type { CatalogPurchaseVariant } from "@/ontos/catalog-types";
@@ -16,36 +16,55 @@ interface ProductVariantsValue {
   load: () => void;
 }
 
-const idle: ProductVariantsValue = { list: { status: "idle" }, load: () => {} };
+const idle: ProductVariantsValue = {
+  list: { status: "idle" },
+  load: () => {
+    // Without a provider, the caller keeps its already supplied variants.
+  },
+};
 const ProductVariantsContext = createContext<ProductVariantsValue>(idle);
 
 /** One product page's variant list, shared by the variant table and the variant detail dialog. */
-export function ProductVariantsProvider({ slug, children }: { slug: string; children: ReactNode }) {
-  const [list, setList] = useState<ProductVariantList>({ status: "idle" });
-  const load = useCallback(
-    () =>
-      setList((current) =>
-        current.status === "loading" || current.status === "ready"
-          ? current
-          : { status: "loading" },
-      ),
-    [],
-  );
-  const loading = list.status === "loading";
+export const ProductVariantsProvider = ({
+  children,
+  slug,
+}: {
+  children: ReactNode;
+  slug: string;
+}) => {
+  const [value, setValue] = useState(idle);
+  // Install the action after its setter exists; the snapshot and action then share this mount.
+  if (value === idle) {
+    setValue({
+      list: { status: "idle" },
+      load: () =>
+        setValue((current) =>
+          current.list.status === "loading" || current.list.status === "ready"
+            ? current
+            : { ...current, list: { status: "loading" } },
+        ),
+    });
+  }
+  const loading = value.list.status === "loading";
   useEffect(() => {
-    if (!loading) return;
     const controller = new AbortController();
-    // The same public product read as favorites: the request market's current variants.
-    loadFavoriteProduct(slug, controller.signal).then(
-      ({ variants }) => setList({ status: "ready", variants }),
-      () => {
-        if (!controller.signal.aborted) setList({ status: "failed" });
-      },
-    );
+    const read = async () => {
+      try {
+        // The same public product read as favorites: the request market's current variants.
+        const { variants } = await loadFavoriteProduct(slug, controller.signal);
+        setValue((current) => ({ ...current, list: { status: "ready", variants } }));
+      } catch {
+        if (!controller.signal.aborted) {
+          setValue((current) => ({ ...current, list: { status: "failed" } }));
+        }
+      }
+    };
+    if (loading) {
+      void read();
+    }
     return () => controller.abort();
   }, [loading, slug]);
-  const value = useMemo(() => ({ list, load }), [list, load]);
   return <ProductVariantsContext value={value}>{children}</ProductVariantsContext>;
-}
+};
 
 export const useProductVariants = () => useContext(ProductVariantsContext);

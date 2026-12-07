@@ -5,15 +5,17 @@ import { categoryImage } from "@/lib/category-presentation";
 import type { Dictionary } from "@/i18n";
 import type { CatalogCategory } from "@/ontos/catalog-types";
 
-export function CategoryGrid({
+export const CategoryGrid = ({
   categories,
   dictionary,
 }: {
   categories: CatalogCategory[];
   /** The page's market dictionary (server component: no client context). */
   dictionary?: Dictionary;
-}) {
-  if (categories.length === 0) return null;
+}) => {
+  if (categories.length === 0) {
+    return null;
+  }
 
   return (
     <div className="sf-category-grid">
@@ -41,4 +43,4 @@ export function CategoryGrid({
       })}
     </div>
   );
-}
+};

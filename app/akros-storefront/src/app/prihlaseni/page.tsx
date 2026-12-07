@@ -5,12 +5,13 @@ import { AuthPageLink, LoginForm } from "@/components/auth-form";
 import { StorefrontWideShell } from "@/components/storefront-shell";
 import { getDictionary } from "@/ontos/active-market";
 
-export async function generateMetadata(): Promise<Metadata> {
-  return { title: (await getDictionary()).auth.loginTitle };
-}
+export const generateMetadata = async (): Promise<Metadata> => {
+  const { auth } = await getDictionary();
+  return { title: auth.loginTitle };
+};
 
-export default async function LoginPage() {
-  const copy = (await getDictionary()).auth;
+const LoginPage = async () => {
+  const { auth: copy } = await getDictionary();
   return (
     <StorefrontWideShell>
       <section className="sf-auth-page">
@@ -34,4 +35,6 @@ export default async function LoginPage() {
       </section>
     </StorefrontWideShell>
   );
-}
+};
+
+export default LoginPage;

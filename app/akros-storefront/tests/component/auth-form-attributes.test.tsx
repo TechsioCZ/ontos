@@ -11,43 +11,45 @@ import { browserAt, serveHttp } from "../support/http";
 import { renderStorefront } from "../support/storefront";
 
 // These markup tests never navigate. Fail if a form unexpectedly invokes the router.
-function unexpectedNavigation(): never {
+const unexpectedNavigation = (): never => {
   throw new Error("Unexpected navigation");
-}
+};
 const router = {
-  bfcacheId: "auth-form-attributes",
   back: unexpectedNavigation,
+  bfcacheId: "auth-form-attributes",
   forward: unexpectedNavigation,
-  refresh: unexpectedNavigation,
   hmrRefresh: unexpectedNavigation,
-  push: unexpectedNavigation,
-  replace: unexpectedNavigation,
   prefetch: unexpectedNavigation,
+  push: unexpectedNavigation,
+  refresh: unexpectedNavigation,
+  replace: unexpectedNavigation,
 };
 
 afterEach(cleanup);
 
-function expectInput(id: string, attributes: Record<string, string>) {
+const expectInput = (id: string, attributes: Record<string, string>) => {
   const input = document.querySelector<HTMLInputElement>(`input[id="${id}"]`);
   expect(input).toBeInstanceOf(HTMLInputElement);
   for (const [name, value] of Object.entries(attributes)) {
     expect(input?.getAttribute(name), `${id}: ${name}`).toBe(value);
   }
-  if (!input) throw new Error(`Missing input: ${id}`);
+  if (!input) {
+    throw new Error(`Missing input: ${id}`);
+  }
   return input;
-}
+};
 
-function expectForm(input: HTMLInputElement, action: string) {
+const expectForm = (input: HTMLInputElement, action: string) => {
   expect(input.form?.getAttribute("method")).toBe("post");
   expect(input.form?.getAttribute("action")).toBe(action);
-}
+};
 
-function expectNewPasswords(firstId: string, confirmationId: string) {
+const expectNewPasswords = (firstId: string, confirmationId: string) => {
   const attributes = {
-    type: "password",
     autocomplete: "new-password",
     minlength: "12",
     passwordrules: "minlength: 12;",
+    type: "password",
   };
   const first = expectInput(firstId, { ...attributes, name: "password" });
   const confirmation = expectInput(confirmationId, {
@@ -58,35 +60,35 @@ function expectNewPasswords(firstId: string, confirmationId: string) {
   expect(first.form).toBe(confirmation.form);
   expect(first.form?.querySelectorAll('input[autocomplete="new-password"]')).toHaveLength(2);
   return first;
-}
+};
 
 describe("password-manager form semantics with the published UI-kit", () => {
   it("names registration fields and keeps both generated-password targets in one POST form", () => {
     renderStorefront(<RegistrationForm />);
 
     expectInput("register-first-name", {
+      autocomplete: "given-name",
       name: "firstName",
       type: "text",
-      autocomplete: "given-name",
     });
     expectInput("register-last-name", {
+      autocomplete: "family-name",
       name: "lastName",
       type: "text",
-      autocomplete: "family-name",
     });
     // WHATWG permits one field-name token: username identifies this email as the credential.
-    expectInput("register-email", { name: "email", type: "email", autocomplete: "username" });
-    expectInput("register-phone", { name: "phone", type: "tel", autocomplete: "tel" });
+    expectInput("register-email", { autocomplete: "username", name: "email", type: "email" });
+    expectInput("register-phone", { autocomplete: "tel", name: "phone", type: "tel" });
     const password = expectNewPasswords("register-password", "register-password-confirm");
     expectForm(password, "/api/ontos/account");
     expect(password.required).toBe(true);
     expect(
       expectInput("register-password-confirm", { name: "passwordConfirmation" }).required,
     ).toBe(true);
-    expect(screen.getByRole("checkbox", { name: /Souhlasím/ }).getAttribute("name")).toBe(
+    expect(screen.getByRole("checkbox", { name: /Souhlasím/u }).getAttribute("name")).toBe(
       "privacyConsent",
     );
-    expect(screen.queryByRole("checkbox", { name: /newsletter/ })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: /newsletter/u })).toBeNull();
     expect(screen.getByRole("button", { name: "Vytvořit účet" }).getAttribute("type")).toBe(
       "submit",
     );
@@ -100,14 +102,14 @@ describe("password-manager form semantics with the published UI-kit", () => {
     );
 
     const email = expectInput("login-email", {
+      autocomplete: "username",
       name: "email",
       type: "email",
-      autocomplete: "username",
     });
     const password = expectInput("login-password", {
+      autocomplete: "current-password",
       name: "password",
       type: "password",
-      autocomplete: "current-password",
     });
     expectForm(password, "/api/ontos/account");
     expect(email.form).toBe(password.form);
@@ -125,12 +127,12 @@ describe("password-manager form semantics with the published UI-kit", () => {
         return Response.json({
           consent: {
             decision: "ABSENT",
-            revision: 0,
             notice: {
               language: "cs",
               noticeVersionId: "newsletter-v1",
               wording: "Souhlasím se zasíláním novinek.",
             },
+            revision: 0,
           },
         });
       }
@@ -144,16 +146,16 @@ describe("password-manager form semantics with the published UI-kit", () => {
             <CartProvider storage={null}>
               <AccountProfilePage
                 account={{
+                  email: "customer@example.test",
                   id: "customer-1",
+                  name: "Customer One",
                   partyId: "party-1",
                   tenantId: "tenant-1",
-                  email: "customer@example.test",
-                  name: "Customer One",
                 }}
                 profile={{
+                  contactEmail: "customer@example.test",
                   displayName: "Customer One",
                   phone: "",
-                  contactEmail: "customer@example.test",
                   version: "a".repeat(64),
                 }}
               />
@@ -165,14 +167,14 @@ describe("password-manager form semantics with the published UI-kit", () => {
       await settleBrowser();
 
       // The password change is its own block: its inputs are never part of the profile save.
-      const passwordChange = document.getElementById("zmena-hesla");
+      const passwordChange = document.querySelector("#zmena-hesla");
       expect(passwordChange?.closest("form")).toBeNull();
       expect(document.querySelector('form input[type="password"]')).toBeNull();
       expect(passwordChange?.textContent).toContain("Změna hesla se ukládá samostatně.");
       const email = expectInput("account-email", {
+        autocomplete: "username",
         name: "email",
         type: "email",
-        autocomplete: "username",
       });
       expect(email.value).toBe("customer@example.test");
       expect(email.readOnly).toBe(true);

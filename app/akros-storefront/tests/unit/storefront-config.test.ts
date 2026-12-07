@@ -5,7 +5,10 @@ afterEach(() => vi.unstubAllEnvs());
 
 describe("storefront identity configuration", () => {
   it("keeps the original demo storefront when nothing is configured", () => {
-    vi.stubEnv("ONTOS_STOREFRONT_APP_ID", undefined);
+    const unconfiguredAppId = ["ONTOS_STOREFRONT_APP_ID", undefined] satisfies Parameters<
+      typeof vi.stubEnv
+    >;
+    vi.stubEnv(...unconfiguredAppId);
     vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", "");
     expect(getConfig()).toMatchObject({
       appId: "akros-storefront",
@@ -23,20 +26,20 @@ describe("storefront identity configuration", () => {
   });
 
   it.each([
-    { environment: "development", legalEntityId: undefined, expected: true },
-    { environment: "stage", legalEntityId: undefined, expected: false },
-    { environment: undefined, legalEntityId: undefined, expected: false },
+    { environment: "development", expected: true, legalEntityId: null },
+    { environment: "stage", expected: false, legalEntityId: null },
+    { environment: null, expected: false, legalEntityId: null },
     {
       environment: "development",
-      legalEntityId: "71000000-0000-4000-8000-000000000099",
       expected: false,
+      legalEntityId: "71000000-0000-4000-8000-000000000099",
     },
   ])(
     "restricts the cut pilot to AKROS in development with $environment and $legalEntityId",
-    ({ environment, legalEntityId, expected }) => {
+    ({ environment, expected, legalEntityId }) => {
       vi.stubEnv("ONTOS_AKROS_CUT_PILOT", "true");
-      vi.stubEnv("ULTRAMODERN_DEPLOYMENT_ENVIRONMENT", environment);
-      vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
+      vi.stubEnv("ULTRAMODERN_DEPLOYMENT_ENVIRONMENT", environment ?? undefined);
+      vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId ?? undefined);
       expect(getConfig().cutPilotEnabled).toBe(expected);
     },
   );

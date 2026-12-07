@@ -10,30 +10,33 @@ import { currencySymbol } from "@/lib/format";
 import type { CategoryFilters as Filters } from "@/ontos/category-filters";
 import { useDictionary, useMoney, useStoreHref } from "@/ontos/market-context";
 
-export function CategoryFilters({
+export const CategoryFilters = ({
+  count,
   filters,
   pathname,
-  count,
 }: {
+  count: number;
   filters: Filters;
   pathname: string;
-  count: number;
-}) {
+}) => {
   const cs = useDictionary();
   const symbol = currencySymbol(useMoney());
   const href = useStoreHref();
   const availabilityOptions = [
-    { value: "all", label: cs.filters.availabilityAll },
-    { value: "in-stock", label: cs.filters.availabilityInStock },
-    { value: "out-of-stock", label: cs.filters.availabilityOutOfStock },
+    { label: cs.filters.availabilityAll, value: "all" },
+    { label: cs.filters.availabilityInStock, value: "in-stock" },
+    { label: cs.filters.availabilityOutOfStock, value: "out-of-stock" },
   ];
   const sortOptions = [
-    { value: "name", label: cs.filters.sortName },
-    { value: "price-asc", label: cs.filters.sortPriceAsc },
-    { value: "price-desc", label: cs.filters.sortPriceDesc },
+    { label: cs.filters.sortName, value: "name" },
+    { label: cs.filters.sortPriceAsc, value: "price-asc" },
+    { label: cs.filters.sortPriceDesc, value: "price-desc" },
   ];
-  const [availability, setAvailability] = useState(filters.availability || "all");
-  const [sort, setSort] = useState(filters.sort);
+  const [chosenAvailability, setChosenAvailability] = useState<string | null>(null);
+  const [chosenSort, setChosenSort] = useState<string | null>(null);
+  const availability =
+    chosenAvailability ?? (filters.availability === "" ? "all" : filters.availability);
+  const sort = chosenSort ?? filters.sort;
   const invalidRange =
     filters.minMinor !== undefined &&
     filters.maxMinor !== undefined &&
@@ -41,49 +44,49 @@ export function CategoryFilters({
   return (
     <form
       action={href(pathname)}
-      method="get"
       aria-label={cs.filters.formLabel}
       className="mb-6 grid min-w-0 gap-4 rounded-sm border-(length:--border-sm) border-base-dark bg-base p-4"
+      method="get"
     >
       <div className="grid min-w-0 items-end gap-4 sm:grid-cols-2">
         <FormInput
-          id="category-query"
-          name="q"
-          label={cs.filters.query}
           defaultValue={filters.q}
-          size="sm"
+          id="category-query"
+          label={cs.filters.query}
+          name="q"
           placeholder={cs.filters.queryPlaceholder}
+          size="sm"
         />
         <fieldset className="grid min-w-0 grid-cols-2 gap-3">
           <legend className="sr-only">{cs.filters.priceLegend}</legend>
           <FormInput
-            id="category-min"
-            name="min"
-            label={cs.filters.priceFrom(symbol)}
-            inputMode="decimal"
-            pattern="[0-9]+([.,][0-9]{1,2})?"
             defaultValue={filters.min}
-            size="sm"
+            id="category-min"
+            inputMode="decimal"
+            label={cs.filters.priceFrom(symbol)}
+            name="min"
+            pattern="[0-9]+([.,][0-9]{1,2})?"
             placeholder={cs.filters.pricePlaceholder}
+            size="sm"
           />
           <FormInput
-            id="category-max"
-            name="max"
-            label={cs.filters.priceTo(symbol)}
-            inputMode="decimal"
-            pattern="[0-9]+([.,][0-9]{1,2})?"
             defaultValue={filters.max}
-            size="sm"
+            id="category-max"
+            inputMode="decimal"
+            label={cs.filters.priceTo(symbol)}
+            name="max"
+            pattern="[0-9]+([.,][0-9]{1,2})?"
             placeholder={cs.filters.pricePlaceholder}
+            size="sm"
           />
         </fieldset>
         <div className="grid min-w-0 grid-cols-1 gap-4 sm:col-span-2 sm:grid-cols-2">
           <Select
             id="category-availability"
             items={availabilityOptions}
-            value={[availability]}
-            onValueChange={({ value }) => setAvailability(value[0] ?? "all")}
+            onValueChange={({ value }) => setChosenAvailability(value[0] ?? "all")}
             size="sm"
+            value={[availability]}
           >
             <Select.Label>{cs.filters.availability}</Select.Label>
             <Select.Control>
@@ -94,7 +97,7 @@ export function CategoryFilters({
             <Select.Positioner>
               <Select.Content>
                 {availabilityOptions.map((item) => (
-                  <Select.Item key={item.value} item={item}>
+                  <Select.Item item={item} key={item.value}>
                     <Select.ItemText>{item.label}</Select.ItemText>
                     <Select.ItemIndicator />
                   </Select.Item>
@@ -105,9 +108,9 @@ export function CategoryFilters({
           <Select
             id="category-sort"
             items={sortOptions}
-            value={[sort]}
-            onValueChange={({ value }) => setSort(value[0] ?? "name")}
+            onValueChange={({ value }) => setChosenSort(value[0] ?? "name")}
             size="sm"
+            value={[sort]}
           >
             <Select.Label>{cs.filters.sort}</Select.Label>
             <Select.Control>
@@ -118,7 +121,7 @@ export function CategoryFilters({
             <Select.Positioner>
               <Select.Content>
                 {sortOptions.map((item) => (
-                  <Select.Item key={item.value} item={item}>
+                  <Select.Item item={item} key={item.value}>
                     <Select.ItemText>{item.label}</Select.ItemText>
                     <Select.ItemIndicator />
                   </Select.Item>
@@ -128,8 +131,8 @@ export function CategoryFilters({
           </Select>
         </div>
       </div>
-      <input type="hidden" name="availability" value={availability === "all" ? "" : availability} />
-      <input type="hidden" name="sort" value={sort} />
+      <input name="availability" type="hidden" value={availability === "all" ? "" : availability} />
+      <input name="sort" type="hidden" value={sort} />
       <div className="flex flex-wrap items-center justify-between gap-4 border-t border-base-dark pt-4">
         <p className="text-sm text-(--color-fg-secondary)">
           {cs.filters.found}: <strong>{count}</strong>. {cs.filters.unitPriceNote}
@@ -138,16 +141,16 @@ export function CategoryFilters({
           <Link as={StoreLink} href={pathname} size="current">
             {cs.filters.clear}
           </Link>
-          <Button type="submit" severity="primary" size="sm" uppercase>
+          <Button severity="primary" size="sm" type="submit" uppercase>
             {cs.filters.submit}
           </Button>
         </div>
       </div>
       {invalidRange && (
-        <p role="alert" className="text-sm text-(--color-danger)">
+        <p className="text-sm text-(--color-danger)" role="alert">
           {cs.filters.invalidRange}
         </p>
       )}
     </form>
   );
-}
+};

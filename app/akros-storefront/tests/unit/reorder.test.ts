@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST } from "@/app/api/ontos/account/reorder/route";
 import { addCartItems, createEmptyCart } from "@/features/cart/cart-state";
@@ -6,6 +7,7 @@ import { parseReorderResolution, prepareReorder } from "@/features/account/reord
 import { cs } from "@/i18n/cs";
 import { en } from "@/i18n/en";
 import { projectProducts as project } from "@/ontos/catalog-projection";
+import type { CatalogProductVariant } from "@/ontos/catalog-types";
 import { MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
 import type { CustomerOrder } from "@/ontos/order-model";
 import { resolveReorder } from "@/ontos/reorder";
@@ -13,65 +15,75 @@ import { resolveReorder } from "@/ontos/reorder";
 import { serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
 
-const variantRecord = (id: string, overrides: Record<string, unknown> = {}) => ({
-  id,
-  sku: `SKU-${id}`,
-  name: `M 6 × ${id}`,
+const baseVariantRecord = (id: string) => ({
   active: true,
-  priceMinor: 100,
-  grossPriceMinor: 121,
-  stockOnHand: 1000,
   availability: "IN_STOCK",
+  grossPriceMinor: 121,
+  id,
   minimumQuantity: 10,
+  name: `M 6 × ${id}`,
+  priceMinor: 100,
   priceTiers: [
-    { minimumQuantity: 1, priceMinor: 121, priceExcludingVatMinor: 100 },
-    { minimumQuantity: 100, priceMinor: 115, priceExcludingVatMinor: 95 },
+    { minimumQuantity: 1, priceExcludingVatMinor: 100, priceMinor: 121 },
+    { minimumQuantity: 100, priceExcludingVatMinor: 95, priceMinor: 115 },
   ],
-  ...overrides,
+  sku: `SKU-${id}`,
+  stockOnHand: 1000,
 });
+const variantRecord = (
+  id: string,
+  overrides: Partial<ReturnType<typeof baseVariantRecord>> &
+    Pick<CatalogProductVariant, "orderQuantityMode" | "packageQuantity"> = {},
+) => ({ ...baseVariantRecord(id), ...overrides });
 const catalogRecords = (...variants: ReturnType<typeof variantRecord>[]) => ({
-  revision: 1,
   products: [
     {
-      id: "p",
-      slug: "srouby",
-      name: "Šrouby",
       active: true,
-      vatRate: 21,
       availability: "IN_STOCK",
-      variantSummary: { count: 3, minGrossPriceMinor: 121, stockOnHand: 3000, units: ["ks"] },
+      id: "p",
+      name: "Šrouby",
+      slug: "srouby",
       variantRecords: variants,
+      variantSummary: { count: 3, minGrossPriceMinor: 121, stockOnHand: 3000, units: ["ks"] },
+      vatRate: 21,
     },
   ],
+  revision: 1,
 });
 const catalog = (...variants: ReturnType<typeof variantRecord>[]) =>
   project(catalogRecords(...variants));
 const orderLine = (variantId: string, quantity: number): CustomerOrder["lines"][number] => ({
   productId: "p",
   productName: "Šrouby",
-  sku: `SKU-${variantId}`,
   quantity,
+  sku: `SKU-${variantId}`,
   // Saved receipt price: never reused for the new cart.
   unitPriceMinor: 99,
-  vatRate: 21,
   variantId,
   variantName: `M 6 × ${variantId}`,
+  vatRate: 21,
 });
 
 describe("repeat order resolution", () => {
-  it.each([
-    { mode: "MINIMUM_MULTIPLE", minimum: 10, step: 10, quantities: [20] },
-    { mode: "LEGACY_PACKAGES", minimum: 200, step: 200, quantities: [] },
-  ])(
+  const sellingRules: {
+    minimum: number;
+    mode: NonNullable<CatalogProductVariant["orderQuantityMode"]>;
+    quantities: number[];
+    step: number;
+  }[] = [
+    { minimum: 10, mode: "MINIMUM_MULTIPLE", quantities: [20], step: 10 },
+    { minimum: 200, mode: "LEGACY_PACKAGES", quantities: [], step: 200 },
+  ];
+  it.each(sellingRules)(
     "preserves the current $mode selling rule when repeating a piece order",
-    ({ mode, minimum, step, quantities }) => {
+    ({ minimum, mode, quantities, step }: (typeof sellingRules)[number]) => {
       const resolution = resolveReorder(
         { lines: [orderLine("a", 20)] },
         catalog(
           variantRecord("a", {
             minimumQuantity: 10,
-            packageQuantity: 200,
             orderQuantityMode: mode,
+            packageQuantity: 200,
           }),
         ),
       );
@@ -92,14 +104,14 @@ describe("repeat order resolution", () => {
       ["b", 200, 115],
     ]);
     expect(items[0]).toMatchObject({
-      productId: "p",
-      slug: "srouby",
-      name: "Šrouby",
-      sku: "SKU-a",
-      unit: "ks",
       minimumQuantity: 10,
-      stockCount: 1000,
+      name: "Šrouby",
       priceExcludingVatMinor: 100,
+      productId: "p",
+      sku: "SKU-a",
+      slug: "srouby",
+      stockCount: 1000,
+      unit: "ks",
     });
   });
 
@@ -107,15 +119,15 @@ describe("repeat order resolution", () => {
     const { items, skipped } = resolveReorder(
       { lines: [orderLine("gone", 10), orderLine("free", 10), orderLine("unknown", 10)] },
       catalog(
-        variantRecord("free", { priceMinor: 0, grossPriceMinor: 0, priceTiers: [] }),
+        variantRecord("free", { grossPriceMinor: 0, priceMinor: 0, priceTiers: [] }),
         variantRecord("unknown", { availability: "UNKNOWN" }),
       ),
     );
     expect(items).toEqual([]);
     expect(skipped).toEqual([
-      { sku: "SKU-gone", reason: "not-offered" },
-      { sku: "SKU-free", reason: "price-unavailable" },
-      { sku: "SKU-unknown", reason: "availability-unknown" },
+      { reason: "not-offered", sku: "SKU-gone" },
+      { reason: "price-unavailable", sku: "SKU-free" },
+      { reason: "availability-unknown", sku: "SKU-unknown" },
     ]);
   });
 
@@ -142,7 +154,7 @@ describe("repeat order resolution", () => {
     expect(prepared.result.addedLines).toBe(1);
     expect(prepared.result.notices).toEqual([
       "SKU-gone: varianta již není v nabídce.",
-      expect.stringMatching(/^SKU-a: přidáno 1\s000 z 2\s000 ks/),
+      expect.stringMatching(/^SKU-a: přidáno 1\s000 z 2\s000 ks/u),
     ]);
     expect(prepareReorder(createEmptyCart(), resolution, en).result.notices[0]).toBe(
       "SKU-gone: this variant is no longer offered.",
@@ -152,41 +164,78 @@ describe("repeat order resolution", () => {
   it("accepts only well-formed route bodies", () => {
     expect(parseReorderResolution({ items: [], skipped: [] })).toEqual({ items: [], skipped: [] });
     expect(parseReorderResolution({ items: [{ productId: "p" }], skipped: [] })).toBeNull();
-    expect(parseReorderResolution({ items: [], skipped: [{ sku: "x", reason: "x" }] })).toBeNull();
+    expect(parseReorderResolution({ items: [], skipped: [{ reason: "x", sku: "x" }] })).toBeNull();
     expect(parseReorderResolution(null)).toBeNull();
   });
 });
 
+const decodeGatewayRead = Schema.decodeUnknownSync(
+  Schema.Struct({
+    audience: Schema.String,
+    query: Schema.optionalKey(
+      Schema.Struct({
+        view: Schema.optionalKey(
+          Schema.Struct({
+            storefront: Schema.optionalKey(Schema.Boolean),
+            storefrontCatalog: Schema.optionalKey(
+              Schema.Struct({
+                fields: Schema.String,
+                includeCategories: Schema.Boolean,
+                pageSize: Schema.Number,
+                productIds: Schema.Array(Schema.String),
+                storefrontAppId: Schema.String,
+                variantIds: Schema.Array(Schema.String),
+              }),
+            ),
+            storefrontCustomerOrders: Schema.optionalKey(
+              Schema.Struct({
+                customerAccountId: Schema.String,
+                offset: Schema.Number,
+                orderId: Schema.optionalKey(Schema.String),
+              }),
+            ),
+          }),
+        ),
+      }),
+    ),
+    readName: Schema.optionalKey(Schema.String),
+  }),
+);
+
 describe("POST /api/ontos/account/reorder", () => {
-  const account = { id: "acc", partyId: "party", tenantId: "t", email: "a@b.cz", name: "A" };
+  const account = { email: "a@b.cz", id: "acc", name: "A", partyId: "party", tenantId: "t" };
   const order: CustomerOrder = {
-    id: "o1",
+    createdAt: "2026-11-19T10:00:00.000Z",
     customerAccountId: account.id,
+    id: "o1",
+    lines: [orderLine("a", 20)],
     number: "OBJ-1",
     status: "NEW",
-    createdAt: "2026-11-19T10:00:00.000Z",
-    updatedAt: "2026-11-19T10:00:00.000Z",
     totalMinor: 1980,
     totalVatMinor: 344,
-    lines: [orderLine("a", 20)],
+    updatedAt: "2026-11-19T10:00:00.000Z",
   };
   const context = {
     apiBaseUrl: "/shell-super-app-api/commerce-customer-context",
     compositionRevision: "a".repeat(64),
-    token: "reorder-session-assertion",
     expiresAt: 4_102_444_800_000,
+    token: "reorder-session-assertion",
   };
   let network: Awaited<ReturnType<typeof serveHttp>>;
-  const request = (body: unknown, origin?: string, cookie = "commerce-portal.session=admitted") =>
+  const request = (
+    body: { customerAccountId?: string; orderId?: string },
+    origin?: string,
+    cookie = "commerce-portal.session=admitted",
+  ) =>
     fetch(`${network.origin}/api/ontos/account/reorder`, {
-      method: "POST",
+      body: JSON.stringify(body),
       headers: {
         "content-type": "application/json",
-        origin: origin ?? network.origin,
-        [MARKET_LOCALE_HEADER]: "cs",
         cookie,
+        [MARKET_LOCALE_HEADER]: "cs",
+        origin: origin ?? network.origin,
       },
-      body: JSON.stringify(body),
+      method: "POST",
     });
 
   beforeEach(async () => {
@@ -194,9 +243,9 @@ describe("POST /api/ontos/account/reorder", () => {
       const path = new URL(incoming.url).pathname;
       if (path === "/api/ontos/account/reorder") {
         const requestContext = nextRequest(incoming.url, {
-          method: incoming.method,
-          headers: incoming.headers,
           body: await incoming.text(),
+          headers: incoming.headers,
+          method: incoming.method,
         });
         try {
           return await requestContext.run(() => POST(requestContext.request));
@@ -204,41 +253,33 @@ describe("POST /api/ontos/account/reorder", () => {
           await requestContext.close();
         }
       }
-      if (path === "/shell-super-app-api/auth/api-key/gateway-context")
+      if (path === "/shell-super-app-api/auth/api-key/gateway-context") {
         return Response.json(context);
-      if (path === `${context.apiBaseUrl}/api/portal-auth/customer-account`)
+      }
+      if (path === `${context.apiBaseUrl}/api/portal-auth/customer-account`) {
         return incoming.headers.get("cookie") === "commerce-portal.session=admitted"
-          ? Response.json({ state: "authenticated", account })
+          ? Response.json({ account, state: "authenticated" })
           : Response.json({ state: "anonymous" }, { status: 401 });
+      }
       if (path === "/shell-super-app-api/auth/api-key/gateway-read") {
-        const payload: unknown = await incoming.json();
+        const payload = decodeGatewayRead(await incoming.json());
         const headers = { "x-ontos-gateway-context": JSON.stringify(context) };
-        if (payload && typeof payload === "object" && "audience" in payload) {
-          if (payload.audience === "commerce-market-catalog")
-            return Response.json({ markets: [], associations: [] }, { headers });
-          if (payload.audience === "merchandise" && "query" in payload) {
-            const query = payload.query;
-            if (query && typeof query === "object" && "view" in query) {
-              const view = query.view;
-              if (view && typeof view === "object") {
-                if ("storefrontCustomerOrders" in view) {
-                  const selection = view.storefrontCustomerOrders;
-                  const found =
-                    selection &&
-                    typeof selection === "object" &&
-                    "customerAccountId" in selection &&
-                    selection.customerAccountId === account.id &&
-                    "orderId" in selection &&
-                    selection.orderId === order.id;
-                  return Response.json(
-                    { orders: found ? [order] : [], totalOrders: found ? 1 : 0 },
-                    { headers },
-                  );
-                }
-                if ("storefrontCatalog" in view)
-                  return Response.json(catalogRecords(variantRecord("a")), { headers });
-              }
-            }
+        if (payload.audience === "commerce-market-catalog") {
+          return Response.json({ associations: [], markets: [] }, { headers });
+        }
+        if (payload.audience === "merchandise") {
+          const view = payload.query?.view;
+          const selection = view?.storefrontCustomerOrders;
+          if (selection !== undefined) {
+            const found =
+              selection.customerAccountId === account.id && selection.orderId === order.id;
+            return Response.json(
+              { orders: found ? [order] : [], totalOrders: found ? 1 : 0 },
+              { headers },
+            );
+          }
+          if (view?.storefrontCatalog !== undefined) {
+            return Response.json(catalogRecords(variantRecord("a")), { headers });
           }
         }
       }
@@ -257,9 +298,9 @@ describe("POST /api/ontos/account/reorder", () => {
   });
 
   it("reads the order of the admitted session only and resolves it against the catalogue", async () => {
-    const response = await request({ orderId: "o1", customerAccountId: "someone-else" });
+    const response = await request({ customerAccountId: "someone-else", orderId: "o1" });
     expect(response.status).toBe(200);
-    const body = await response.json();
+    const body = parseReorderResolution(await response.json());
     await network.idle();
     const accountRequests = network.requests.filter((entry) =>
       new URL(entry.url).pathname.endsWith("/api/portal-auth/customer-account"),
@@ -269,52 +310,59 @@ describe("POST /api/ontos/account/reorder", () => {
     const reads = await Promise.all(
       network.requests
         .filter((entry) => new URL(entry.url).pathname.endsWith("/auth/api-key/gateway-read"))
-        .map((entry) => entry.json()),
+        .map(async (entry) => {
+          const rawBody: unknown = await entry.json();
+          return { rawBody, read: decodeGatewayRead(rawBody) };
+        }),
     );
-    const orderReads = reads.filter((entry) => entry.query?.view?.storefrontCustomerOrders);
+    const orderReads = reads
+      .filter(({ read }) => read.query?.view?.storefrontCustomerOrders !== undefined)
+      .map(({ rawBody }) => rawBody);
     expect(orderReads).toHaveLength(1);
     expect(orderReads[0]).toMatchObject({
       audience: "merchandise",
-      readName: "records",
       query: {
         view: {
           storefront: true,
           storefrontCustomerOrders: {
             customerAccountId: account.id,
-            orderId: "o1",
             offset: 0,
+            orderId: "o1",
           },
         },
       },
+      readName: "records",
     });
-    expect(reads).toContainEqual(
+    expect(reads.map(({ rawBody }) => rawBody)).toContainEqual(
       expect.objectContaining({
         audience: "merchandise",
         query: {
           view: {
             storefront: true,
             storefrontCatalog: {
-              storefrontAppId: "akros-storefront",
-              productIds: ["p"],
-              variantIds: ["a"],
-              pageSize: 1,
               fields: "full",
               includeCategories: false,
+              pageSize: 1,
+              productIds: ["p"],
+              storefrontAppId: "akros-storefront",
+              variantIds: ["a"],
             },
           },
         },
       }),
     );
-    expect(body.items).toHaveLength(1);
-    expect(body.items[0]).toMatchObject({ variantId: "a", quantity: 20, priceMinor: 121 });
+    expect(body?.items).toHaveLength(1);
+    expect(body?.items[0]).toMatchObject({ priceMinor: 121, quantity: 20, variantId: "a" });
   });
 
   it("refuses guests, foreign origins and unknown orders", async () => {
-    expect(
-      (await request({ orderId: "o1" }, undefined, "commerce-portal.session=guest")).status,
-    ).toBe(401);
-    expect((await request({ orderId: "o1" }, "https://evil.test")).status).toBe(403);
-    expect((await request({})).status).toBe(400);
-    expect((await request({ orderId: "missing" })).status).toBe(404);
+    const guest = await request({ orderId: "o1" }, undefined, "commerce-portal.session=guest");
+    expect(guest.status).toBe(401);
+    const foreignOrigin = await request({ orderId: "o1" }, "https://evil.test");
+    expect(foreignOrigin.status).toBe(403);
+    const missingOrderId = await request({});
+    expect(missingOrderId.status).toBe(400);
+    const unknownOrder = await request({ orderId: "missing" });
+    expect(unknownOrder.status).toBe(404);
   });
 });

@@ -1,116 +1,94 @@
-import { Option, Schema } from "effect";
 import { OrderCutSnapshotSchema } from "@app/merchandise/domain/merchandise-model";
-import {
-  CartCutRequestSchema,
-  type CartState,
-  createEmptyCart,
-  normalizeOrderQuantity,
-} from "./cart-state";
+import { Effect, Option, Result, Schema } from "effect";
 
-const decodeCutRequest = Schema.decodeUnknownOption(CartCutRequestSchema, {
-  onExcessProperty: "error",
+import type { CartLine, CartState } from "./cart-state";
+import { CartCutRequestSchema, createEmptyCart, normalizeOrderQuantity } from "./cart-state";
+
+const positiveQuantity = Schema.Finite.check(Schema.isGreaterThan(0));
+const nonNegativePrice = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+
+// Invalid optional metadata must not discard an otherwise usable stored line.
+const storedOptional = <S extends Schema.Constraint>(schema: S) =>
+  Schema.optionalKey(schema).pipe(
+    Schema.catchDecoding<Schema.optionalKey<S>>(() => Effect.succeed(Option.none())),
+  );
+
+const storedLineSchema = Schema.Struct({
+  cut: Schema.optionalKey(CartCutRequestSchema),
+  cutQuote: storedOptional(OrderCutSnapshotSchema),
+  imageAlt: Schema.String,
+  imageSrc: Schema.String,
+  minimumQuantity: positiveQuantity,
+  name: Schema.String,
+  priceExcludingVatMinor: storedOptional(nonNegativePrice),
+  priceMinor: nonNegativePrice,
+  productId: Schema.String,
+  quantity: positiveQuantity,
+  quantityStep: storedOptional(positiveQuantity),
+  sku: Schema.String,
+  slug: Schema.String,
+  stockCount: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+  unit: Schema.String,
+  unitWeightKg: storedOptional(positiveQuantity),
+  variantId: storedOptional(Schema.String),
+  variantLabel: storedOptional(Schema.String),
+  vatRate: storedOptional(Schema.Finite.check(Schema.isBetween({ maximum: 100, minimum: 0 }))),
+  yourPrice: storedOptional(Schema.Literal(true)),
 });
-const decodeCutQuote = Schema.decodeUnknownOption(OrderCutSnapshotSchema, {
-  onExcessProperty: "error",
-});
+
+const storedCartSchema = Schema.fromJsonString(
+  Schema.Struct({ lines: Schema.Array(Schema.Unknown), version: Schema.Literal(3) }),
+);
+
+const parseStoredLine = (
+  candidate: (typeof storedCartSchema.Type.lines)[number],
+): CartLine | undefined => {
+  if (
+    Schema.is(Schema.JsonObject)(candidate) &&
+    ("cutLengthMm" in candidate || "pieceCount" in candidate || "catalogSelection" in candidate)
+  ) {
+    return undefined;
+  }
+  const decoded = Schema.decodeUnknownResult(storedLineSchema)(candidate);
+  if (Result.isFailure(decoded)) {
+    return undefined;
+  }
+  const line: CartLine = { ...decoded.success };
+  if (line.priceExcludingVatMinor !== undefined && line.priceExcludingVatMinor > line.priceMinor) {
+    delete line.priceExcludingVatMinor;
+  }
+  if (line.cut !== undefined) {
+    const length = line.cut.cutLengthMm * line.cut.pieceCount;
+    if (
+      line.unit !== "m" ||
+      line.variantId === undefined ||
+      !Number.isSafeInteger(length) ||
+      length / 1000 !== line.quantity
+    ) {
+      return undefined;
+    }
+    if (
+      line.cutQuote?.cutLengthMm !== line.cut.cutLengthMm ||
+      line.cutQuote.pieceCount !== line.cut.pieceCount
+    ) {
+      delete line.cutQuote;
+    }
+    return line;
+  }
+  delete line.cutQuote;
+  const quantity = normalizeOrderQuantity(line, line.quantity);
+  return quantity > 0 ? { ...line, quantity } : undefined;
+};
 
 export const parseStoredCart = (value: string | null): CartState => {
-  if (!value) return createEmptyCart();
-
-  try {
-    const parsed = JSON.parse(value) as Partial<CartState>;
-    if (parsed.version !== 3 || !Array.isArray(parsed.lines)) return createEmptyCart();
-
-    return {
-      version: 3,
-      lines: parsed.lines.flatMap((line) => {
-        if (
-          typeof line?.productId !== "string" ||
-          typeof line.slug !== "string" ||
-          typeof line.name !== "string" ||
-          typeof line.sku !== "string" ||
-          typeof line.imageSrc !== "string" ||
-          typeof line.imageAlt !== "string" ||
-          typeof line.unit !== "string" ||
-          typeof line.priceMinor !== "number" ||
-          typeof line.stockCount !== "number" ||
-          typeof line.minimumQuantity !== "number" ||
-          !Number.isSafeInteger(line.priceMinor) ||
-          line.priceMinor < 0 ||
-          !Number.isFinite(line.stockCount) ||
-          line.stockCount < 0 ||
-          !Number.isFinite(line.minimumQuantity) ||
-          line.minimumQuantity <= 0 ||
-          !Number.isFinite(line.quantity) ||
-          line.quantity <= 0
-        ) {
-          return [];
-        }
-        if ("cutLengthMm" in line || "pieceCount" in line || "catalogSelection" in line) return [];
-
-        const item = {
-          ...(typeof line.unitWeightKg === "number" &&
-          Number.isFinite(line.unitWeightKg) &&
-          line.unitWeightKg > 0
-            ? { unitWeightKg: line.unitWeightKg }
-            : {}),
-          productId: line.productId,
-          ...(typeof line.variantId === "string" ? { variantId: line.variantId } : {}),
-          slug: line.slug,
-          name: line.name,
-          sku: line.sku,
-          imageSrc: line.imageSrc,
-          imageAlt: line.imageAlt,
-          unit: line.unit,
-          minimumQuantity: line.minimumQuantity,
-          ...(typeof line.quantityStep === "number" &&
-          Number.isFinite(line.quantityStep) &&
-          line.quantityStep > 0
-            ? { quantityStep: line.quantityStep }
-            : {}),
-          priceMinor: line.priceMinor,
-          ...(Number.isSafeInteger(line.priceExcludingVatMinor) &&
-          (line.priceExcludingVatMinor ?? -1) >= 0 &&
-          (line.priceExcludingVatMinor ?? Infinity) <= line.priceMinor
-            ? { priceExcludingVatMinor: line.priceExcludingVatMinor }
-            : {}),
-          ...(typeof line.vatRate === "number" &&
-          Number.isFinite(line.vatRate) &&
-          line.vatRate >= 0 &&
-          line.vatRate <= 100
-            ? { vatRate: line.vatRate }
-            : {}),
-          stockCount: line.stockCount,
-          ...(line.yourPrice === true ? { yourPrice: true as const } : {}),
-          ...(typeof line.variantLabel === "string" ? { variantLabel: line.variantLabel } : {}),
-        };
-        if ("cut" in line) {
-          const cut = Option.getOrUndefined(decodeCutRequest(line.cut));
-          if (!cut || item.unit !== "m" || !item.variantId) return [];
-          const orderedLengthMm = cut.cutLengthMm * cut.pieceCount;
-          if (!Number.isSafeInteger(orderedLengthMm) || orderedLengthMm / 1000 !== line.quantity)
-            return [];
-          const offer = Option.getOrUndefined(decodeCutQuote(line.cutQuote));
-          const cutQuote =
-            offer?.cutLengthMm === cut.cutLengthMm && offer.pieceCount === cut.pieceCount
-              ? offer
-              : undefined;
-          return [
-            {
-              ...item,
-              cut,
-              ...(cutQuote === undefined ? {} : { cutQuote }),
-              quantity: line.quantity,
-            },
-          ];
-        }
-
-        const quantity = normalizeOrderQuantity(item, line.quantity);
-
-        return quantity > 0 ? [{ ...item, quantity }] : [];
-      }),
-    };
-  } catch {
+  const parsed = Schema.decodeUnknownResult(storedCartSchema)(value);
+  if (Result.isFailure(parsed)) {
     return createEmptyCart();
   }
+
+  const lines = parsed.success.lines.flatMap((candidate) => {
+    const line = parseStoredLine(candidate);
+    return line === undefined ? [] : [line];
+  });
+  return { lines, version: 3 };
 };

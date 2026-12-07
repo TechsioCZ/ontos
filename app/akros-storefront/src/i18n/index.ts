@@ -12,14 +12,18 @@ type Widen<T> = T extends string
       : { readonly [K in keyof T]: Widen<T[K]> };
 export type Dictionary = Widen<typeof cs>;
 
-const dictionaries: Readonly<Record<string, Dictionary>> = { cs, sk, en };
+const dictionaries = { cs, en, sk } satisfies Record<string, Dictionary>;
+
+const hasDictionary = (locale: string): locale is keyof typeof dictionaries =>
+  Object.hasOwn(dictionaries, locale);
+
+/** The language the chrome of `locale` is shown in (`<html lang>` of pages without a market). */
+export const dictionaryLanguage = (locale: string | undefined): keyof typeof dictionaries =>
+  locale !== undefined && hasDictionary(locale) ? locale : "en";
 
 /**
  * UI chrome strings of a market locale (`cs`, `sk`, `en`); any other locale (e.g. `de` before a German
  * dictionary exists) falls back to English. Product content stays as stored in OntOS.
  */
 export const dictionaryFor = (locale: string | undefined): Dictionary =>
-  dictionaries[dictionaryLanguage(locale)] ?? en;
-/** The language the chrome of `locale` is shown in (`<html lang>` of pages without a market). */
-export const dictionaryLanguage = (locale: string | undefined): string =>
-  locale !== undefined && Object.hasOwn(dictionaries, locale) ? locale : "en";
+  dictionaries[dictionaryLanguage(locale)];

@@ -12,70 +12,211 @@ import { useDictionary, useMoney } from "@/ontos/market-context";
 import { formatPrice } from "@/lib/format";
 import { describeCatalogPrice } from "@/lib/product-price";
 import { productStockTone, stockStatusLabel } from "@/lib/product-stock";
+import type { CartItemSnapshot } from "@/features/cart/cart-state";
 import type { CatalogProductSummary } from "@/ontos/catalog-types";
 
 export interface ProductGridItem extends CatalogProductSummary {
   detailHref?: string;
+  /** Favourite target of the card: `null` = the whole product, absent = `variantId`. */
+  favoriteVariantId?: string | null;
+  /** The product name when `name` describes a variant. */
+  productName?: string;
   /** Search results: which variant(s) of the group the query hit. */
   searchMatchLabel?: string;
   /** The concrete variant this card stands for (a single search hit). */
   variantId?: string;
-  /** Favourite target of the card: `null` = the whole product, absent = `variantId`. */
-  favoriteVariantId?: string | null;
   variantLabel?: string;
-  /** The product name when `name` describes a variant. */
-  productName?: string;
 }
 
-export function ProductGrid({
-  products,
+type Dictionary = ReturnType<typeof useDictionary>;
+type Money = ReturnType<typeof useMoney>;
+
+const getFavoriteVariantId = (product: ProductGridItem) => {
+  if (product.favoriteVariantId === undefined) {
+    return product.variantId ?? (product.hasVariants ? undefined : null);
+  }
+  return product.favoriteVariantId;
+};
+
+const ProductTags = ({ cs, product }: { cs: Dictionary; product: ProductGridItem }) => {
+  let promotion = null;
+  if (product.isSale) {
+    promotion = (
+      <Badge
+        severity="discount"
+        size="sm"
+        title={product.hasVariants ? cs.product.tags.saleVariants : undefined}
+      >
+        {cs.product.tags.sale}
+      </Badge>
+    );
+  } else if (product.isAction) {
+    promotion = (
+      <Badge
+        severity="discount"
+        size="sm"
+        title={product.hasVariants ? cs.product.tags.actionVariants : undefined}
+      >
+        {cs.product.tags.action}
+      </Badge>
+    );
+  }
+  if (!(product.isRecommended || product.isSale || product.isAction || product.isNew)) {
+    return null;
+  }
+  return (
+    <div
+      className="absolute top-0 left-0 grid justify-items-start gap-1 pr-11"
+      data-sf-product-tags
+    >
+      {product.isRecommended && (
+        <Badge severity="primary" size="sm">
+          {cs.product.tags.recommended}
+        </Badge>
+      )}
+      {promotion}
+      {product.isNew && (
+        <Badge severity="secondary" size="sm">
+          {cs.product.tags.new}
+        </Badge>
+      )}
+    </div>
+  );
+};
+
+const ProductPriceContent = ({
+  cs,
+  money,
+  price,
+  product,
+}: {
+  cs: Dictionary;
+  money: Money;
+  price: ReturnType<typeof describeCatalogPrice>;
+  product: ProductGridItem;
+}) => {
+  const comparisonPrice = product.originalPriceMinor;
+  const hasDiscount =
+    !product.priceIsFrom &&
+    Number.isSafeInteger(product.priceMinor) &&
+    product.priceMinor > 0 &&
+    comparisonPrice !== undefined &&
+    Number.isSafeInteger(comparisonPrice) &&
+    comparisonPrice > product.priceMinor;
+  const discountPercentage = hasDiscount
+    ? Math.round((1 - product.priceMinor / comparisonPrice) * 100)
+    : undefined;
+  if (hasDiscount) {
+    return (
+      <>
+        <span className="sf-product-card__discount">
+          {discountPercentage === 0 ? "<1%" : `-${discountPercentage}%`}
+        </span>
+        <span className="flex flex-wrap items-baseline justify-center gap-1">
+          <span>{price.label}</span>
+          <del className="sf-product-card__original-price">
+            <span className="sr-only">{cs.product.originalPrice}: </span>
+            {formatPrice(comparisonPrice, money)}
+          </del>
+        </span>
+      </>
+    );
+  }
+  if (price.kind === "unavailable") {
+    return (
+      <span
+        className="sf-product-card__price-unavailable"
+        title={price.kind === "unavailable" ? price.reason : undefined}
+      >
+        {price.label}
+      </span>
+    );
+  }
+  return price.label;
+};
+
+const renderProductAction = ({
+  action,
+  cs,
+  detailHref,
+  product,
+}: {
+  action: "purchase" | "detail";
+  cs: Dictionary;
+  detailHref: string;
+  product: ProductGridItem;
+}) => {
+  const canAddToCart =
+    action === "purchase" &&
+    !product.hasVariants &&
+    (product.priceUnavailableReason === undefined || product.priceUnavailableReason === "") &&
+    product.priceMinor > 0 &&
+    product.stock.kind === "quantity" &&
+    product.stock.status === "in-stock";
+  if (canAddToCart && product.stock.kind === "quantity") {
+    const item: CartItemSnapshot = {
+      imageAlt: product.imageAlt,
+      imageSrc: product.imageSrc,
+      minimumQuantity: product.stock.minimumQuantity,
+      name: product.productName ?? product.name,
+      priceExcludingVatMinor: product.priceExcludingVatMinor,
+      priceMinor: product.priceMinor,
+      productId: product.id,
+      quantityStep: product.stock.quantityStep,
+      sku: product.sku,
+      slug: product.slug,
+      stockCount: product.stock.stockCount,
+      unit: product.stock.unit,
+    };
+    if (product.variantId !== undefined && product.variantId !== "") {
+      item.variantId = product.variantId;
+    }
+    if (product.customerPrice) {
+      item.yourPrice = true;
+    }
+    if (product.variantLabel !== undefined && product.variantLabel !== "") {
+      item.variantLabel = product.variantLabel;
+    }
+    return <AddToCartButton item={item} quantity={product.stock.minimumQuantity} />;
+  }
+  return (
+    <LinkButton as={StoreLink} block href={detailHref} severity="primary" size="sm" uppercase>
+      {product.hasVariants ? cs.product.chooseVariant : cs.actions.viewDetail}
+    </LinkButton>
+  );
+};
+
+export const ProductGrid = ({
   action = "purchase",
   columns = "catalog",
+  products,
 }: {
-  products: ProductGridItem[];
   action?: "purchase" | "detail";
   columns?: "catalog" | "checkout" | "featured" | "related";
-}) {
+  products: ProductGridItem[];
+}) => {
   const cs = useDictionary();
   const money = useMoney();
   const isListing = columns === "catalog" || columns === "featured";
   const imageSizes = isListing
     ? "(max-width: 359px) 100vw, (max-width: 1100px) 50vw, 234px"
     : "(max-width: 430px) 100vw, (max-width: 1100px) 50vw, 234px";
-  const gridClassName =
-    columns === "featured"
-      ? "grid grid-cols-1 gap-x-5 gap-y-12 px-4 min-[431px]:grid-cols-2 min-[1101px]:grid-cols-4 max-md:gap-x-3 max-md:gap-y-6 max-md:px-2"
-      : columns === "checkout"
-        ? "grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3"
-        : "sf-product-grid";
+  let gridClassName = "sf-product-grid";
+  if (columns === "featured") {
+    gridClassName =
+      "grid grid-cols-1 gap-x-5 gap-y-12 px-4 min-[431px]:grid-cols-2 min-[1101px]:grid-cols-4 max-md:gap-x-3 max-md:gap-y-6 max-md:px-2";
+  } else if (columns === "checkout") {
+    gridClassName = "grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3";
+  }
 
   return (
     <div className={gridClassName} data-sf-product-listing={isListing ? columns : undefined}>
       {products.map((product, index) => {
         const detailHref = product.detailHref ?? `/produkt/${product.slug}`;
-        const canAddToCart =
-          action === "purchase" &&
-          !product.hasVariants &&
-          !product.priceUnavailableReason &&
-          product.priceMinor > 0 &&
-          product.stock.kind === "quantity" &&
-          product.stock.status === "in-stock";
         // Only a concrete item shows a price; a group of several variants shows the variant-price prompt.
         const price = describeCatalogPrice(product, cs, money);
         const priceUnavailable = price.kind === "unavailable";
-        const priceLabel = price.label;
         const supportingText = product.description.trim() || `${cs.product.sku}: ${product.sku}`;
-        const comparisonPrice = product.originalPriceMinor;
-        const hasDiscount =
-          !product.priceIsFrom &&
-          Number.isSafeInteger(product.priceMinor) &&
-          product.priceMinor > 0 &&
-          comparisonPrice !== undefined &&
-          Number.isSafeInteger(comparisonPrice) &&
-          comparisonPrice > product.priceMinor;
-        const discountPercentage = hasDiscount
-          ? Math.round((1 - product.priceMinor / comparisonPrice) * 100)
-          : undefined;
 
         return (
           <article className="min-w-0" key={product.variantId ?? product.id}>
@@ -90,8 +231,8 @@ export function ProductGrid({
                   href={detailHref}
                 >
                   <ProductCard.Image
-                    as={Image}
                     alt={product.imageAlt}
+                    as={Image}
                     className="sf-catalog-product-card__image"
                     height={480}
                     loading={index < 4 ? "eager" : "lazy"}
@@ -99,54 +240,14 @@ export function ProductGrid({
                     src={product.imageSrc}
                     width={480}
                   />
-                  {(product.isRecommended ||
-                    product.isSale ||
-                    product.isAction ||
-                    product.isNew) && (
-                    <div
-                      className="absolute top-0 left-0 grid justify-items-start gap-1 pr-11"
-                      data-sf-product-tags
-                    >
-                      {product.isRecommended && (
-                        <Badge size="sm" severity="primary">
-                          {cs.product.tags.recommended}
-                        </Badge>
-                      )}
-                      {product.isSale ? (
-                        <Badge
-                          size="sm"
-                          title={product.hasVariants ? cs.product.tags.saleVariants : undefined}
-                          severity="discount"
-                        >
-                          {cs.product.tags.sale}
-                        </Badge>
-                      ) : product.isAction ? (
-                        <Badge
-                          size="sm"
-                          title={product.hasVariants ? cs.product.tags.actionVariants : undefined}
-                          severity="discount"
-                        >
-                          {cs.product.tags.action}
-                        </Badge>
-                      ) : null}
-                      {product.isNew && (
-                        <Badge size="sm" severity="secondary">
-                          {cs.product.tags.new}
-                        </Badge>
-                      )}
-                    </div>
-                  )}
+                  <ProductTags cs={cs} product={product} />
                 </StoreLink>
                 <FavoriteButton
+                  placement="card"
                   productId={product.id}
                   productName={product.productName ?? product.name}
                   productSlug={product.slug}
-                  variantId={
-                    product.favoriteVariantId !== undefined
-                      ? product.favoriteVariantId
-                      : (product.variantId ?? (product.hasVariants ? undefined : null))
-                  }
-                  placement="card"
+                  variantId={getFavoriteVariantId(product)}
                 />
               </div>
 
@@ -171,7 +272,7 @@ export function ProductGrid({
                     : cs.product.stockStatus[product.stock.status]}
                 </ProductCard.Stock>
                 {product.hasVariants && product.priceIsFrom && (
-                  <Badge className="whitespace-nowrap" size="sm" severity="secondary">
+                  <Badge className="whitespace-nowrap" severity="secondary" size="sm">
                     {cs.product.moreVariants}
                   </Badge>
                 )}
@@ -180,39 +281,17 @@ export function ProductGrid({
               <p className="sf-product-card__description m-0 line-clamp-2 min-h-[2.8em] text-sm leading-normal text-(--color-fg-secondary)">
                 {supportingText}
               </p>
-              {product.searchMatchLabel && (
+              {product.searchMatchLabel !== undefined && product.searchMatchLabel !== "" && (
                 <p className="sf-product-card__search-match m-0 text-xs leading-[1.4] text-(--color-fg-secondary)">
                   {product.searchMatchLabel}
                 </p>
               )}
 
               <ProductCard.Price
-                data-sf-product-price
                 className={`mt-auto mb-0 text-center ${columns === "checkout" ? "leading-(--sf-checkout-heading-leading)" : ""}`}
+                data-sf-product-price
               >
-                {hasDiscount ? (
-                  <>
-                    <span className="sf-product-card__discount">
-                      {discountPercentage === 0 ? "<1%" : `-${discountPercentage}%`}
-                    </span>
-                    <span className="flex flex-wrap items-baseline justify-center gap-1">
-                      <span>{priceLabel}</span>
-                      <del className="sf-product-card__original-price">
-                        <span className="sr-only">{cs.product.originalPrice}: </span>
-                        {formatPrice(comparisonPrice, money)}
-                      </del>
-                    </span>
-                  </>
-                ) : priceUnavailable ? (
-                  <span
-                    className="sf-product-card__price-unavailable"
-                    title={price.kind === "unavailable" ? price.reason : undefined}
-                  >
-                    {priceLabel}
-                  </span>
-                ) : (
-                  priceLabel
-                )}
+                <ProductPriceContent cs={cs} money={money} price={price} product={product} />
               </ProductCard.Price>
               {product.customerPrice && !priceUnavailable && (
                 <p
@@ -225,39 +304,7 @@ export function ProductGrid({
               )}
 
               <ProductCard.Actions className="mt-auto block [&>*]:w-full" data-sf-product-actions>
-                {canAddToCart && product.stock.kind === "quantity" ? (
-                  <AddToCartButton
-                    item={{
-                      productId: product.id,
-                      ...(product.variantId ? { variantId: product.variantId } : {}),
-                      slug: product.slug,
-                      name: product.productName ?? product.name,
-                      sku: product.sku,
-                      imageSrc: product.imageSrc,
-                      imageAlt: product.imageAlt,
-                      unit: product.stock.unit,
-                      minimumQuantity: product.stock.minimumQuantity,
-                      quantityStep: product.stock.quantityStep,
-                      stockCount: product.stock.stockCount,
-                      priceMinor: product.priceMinor,
-                      priceExcludingVatMinor: product.priceExcludingVatMinor,
-                      ...(product.customerPrice ? { yourPrice: true as const } : {}),
-                      ...(product.variantLabel ? { variantLabel: product.variantLabel } : {}),
-                    }}
-                    quantity={product.stock.minimumQuantity}
-                  />
-                ) : (
-                  <LinkButton
-                    as={StoreLink}
-                    block
-                    href={detailHref}
-                    size="sm"
-                    uppercase
-                    severity="primary"
-                  >
-                    {product.hasVariants ? cs.product.chooseVariant : cs.actions.viewDetail}
-                  </LinkButton>
-                )}
+                {renderProductAction({ action, cs, detailHref, product })}
               </ProductCard.Actions>
             </ProductCard>
           </article>
@@ -265,4 +312,4 @@ export function ProductGrid({
       })}
     </div>
   );
-}
+};

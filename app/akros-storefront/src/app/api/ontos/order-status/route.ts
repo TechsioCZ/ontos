@@ -1,31 +1,33 @@
-import { Effect } from "effect";
+import { storefrontRuntime } from "@/ontos/runtime";
 import { createOperation } from "@ontos/storefront-runtime";
 import "server-only";
 import { guard, jsonBody, problem, requestDictionary } from "@/ontos/http";
 import { parseOrderStatusRequest, readOrderStatus } from "@/ontos/order-status";
 
 const noStore = { "cache-control": "no-store" };
-export async function POST(request: Request) {
+export const POST = async (request: Request) => {
   const t = requestDictionary(request);
-  const lifetime = Effect.runSync(createOperation({ signal: request.signal }));
+  const lifetime = storefrontRuntime.runSync(createOperation({ signal: request.signal }));
   try {
     guard(request, t);
     const parsed = parseOrderStatusRequest(await jsonBody(request, t, lifetime));
-    if (!parsed)
+    if (!parsed) {
       return Response.json(
         { message: t.server.orderStatus.invalid },
-        { status: 400, headers: noStore },
+        { headers: noStore, status: 400 },
       );
+    }
     const status = await readOrderStatus(parsed, { operation: lifetime });
-    if (!status)
+    if (!status) {
       return Response.json(
         { message: t.server.orderStatus.notYet },
-        { status: 404, headers: noStore },
+        { headers: noStore, status: 404 },
       );
+    }
     return Response.json(status, { headers: noStore });
-  } catch (e) {
-    return problem(e, t.server.outage.orderStatus);
+  } catch (error) {
+    return problem(error, t.server.outage.orderStatus);
   } finally {
     lifetime.dispose();
   }
-}
+};

@@ -668,7 +668,10 @@ it('requires full CI before stage secrets and marks the attempt before any remot
   const firstSecret = deliverApp.steps.findIndex((step) => /\bsecrets\./u.test(JSON.stringify(step)));
   expect(checkout).toBe(0);
   expect(deliverApp.steps[checkout]?.with?.ref).toBeUndefined();
-  expect(proof).toBe(checkout + 1);
+  const targetGuard = index('Refuse any target except preserved STABLE');
+  expect(targetGuard).toBe(checkout + 1);
+  // Executable target/event rejection cases live in ops/zerops-stable/environment-roles.test.mjs.
+  expect(proof).toBe(targetGuard + 1);
   expect(deliverApp.steps[proof]).toEqual({
     env: { GH_TOKEN: `\${{ github.token }}` },
     name: 'Require full CI proof for this commit',

@@ -1,56 +1,81 @@
 // @vitest-environment node
 import { channel } from "node:diagnostics_channel";
-import { once } from "node:events";
-import { createServer } from "node:http";
 import { Socket } from "node:net";
 import { expect, it, vi } from "vitest";
+import type { ConnectionDiagnosticEvent } from "@/ontos/connection-diagnostics";
 import { observeShellConnections } from "@/ontos/connection-diagnostics";
 
-it("counts a real Shell dial and a refusal without touching the response or rejection", async () => {
-  const server = createServer((_req, res) => res.end("private payload"));
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const address = server.address();
-  if (!address || typeof address === "string") throw Error("fixture is not listening");
-  const url = `http://localhost:${address.port}`;
-  const emit = vi.fn<(event: object) => void>();
-  const stop = observeShellConnections(url, emit);
+it("counts Shell dials and refusals without touching the response or rejection", async () => {
+  const hostname = "private.invalid";
+  const params = { hostname, port: "", protocol: "https:" };
+  const emit = vi.fn<(event: ConnectionDiagnosticEvent) => void>();
+  const stop = observeShellConnections(`https://${hostname}`, emit);
+  const response = new Response("private payload");
+  const refusal = Object.assign(new Error("private rejection"), { code: "ECONNREFUSED" });
+  const sockets = [new Socket(), new Socket()];
+  const publication = { connectParams: params, error: refusal };
   try {
-    expect(await (await fetch(url, { headers: { connection: "close" } })).text()).toBe(
-      "private payload",
-    );
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    await expect(fetch(url)).rejects.toMatchObject({ cause: { code: "ECONNREFUSED" } });
+    for (const [index, socket] of sockets.entries()) {
+      channel("undici:client:beforeConnect").publish({ connectParams: params });
+      channel("net.client.socket").publish({ socket });
+      socket.emit("lookup", null, "private address", 4, hostname);
+      socket.emit("connectionAttempt", "private address", 443, 4);
+      if (index === 0) {
+        socket.emit("connect");
+        channel("undici:client:connected").publish({ connectParams: params, response });
+      } else {
+        socket.emit("connectionAttemptFailed", "private address", 443, 4, refusal);
+        socket.emit("close", true);
+        channel("undici:client:connectError").publish(publication);
+      }
+    }
+    expect(publication.error).toBe(refusal);
+    expect(publication.error.message).toBe("private rejection");
+    expect(await response.text()).toBe("private payload");
   } finally {
     stop();
-    server.closeAllConnections();
-    server.close();
+    for (const socket of sockets) {
+      socket.destroy();
+    }
   }
   expect(emit.mock.calls[0]?.[0]).toMatchObject({
     node: process.versions.node,
     undici: process.versions.undici,
   });
   expect(emit.mock.calls[1]?.[0]).toMatchObject({
+    attemptFailures: 1,
+    attempts4: 2,
     beforeConnect: 2,
+    closedBeforeConnect: 1,
     connected: 1,
     connectError: 1,
-    resolvedSockets: 2,
     errorCodes: { ECONNREFUSED: 1 },
+    resolvedSockets: 2,
+    tcpConnected: 1,
   });
-  expect(JSON.stringify(emit.mock.calls)).not.toMatch(/localhost|127\.0\.0\.1|::1|private payload/);
+  expect(JSON.stringify(emit.mock.calls)).not.toMatch(
+    /private\.invalid|private address|private payload|private rejection/u,
+  );
 });
 
 it("keeps origin counts independent of socket samples, bounds output, and releases listeners", () => {
   const secret = "never-print-me.invalid";
-  const emit = vi.fn<(event: object) => void>();
-  const stop = observeShellConnections(`http://${secret}:3000/secret`, emit);
+  const emit = vi.fn<(event: ConnectionDiagnosticEvent) => void>();
+  const stop = observeShellConnections(`https://${secret}:3000/secret`, emit);
   const socket = new Socket();
   const wrongPort = new Socket();
   const wrongHost = new Socket();
   const before = channel("undici:client:beforeConnect");
   const failed = channel("undici:client:connectError");
-  const params = { protocol: "http:", hostname: secret, port: "3000" };
-  const child = (code: string) => Object.assign(Error(secret), { code });
+  const params = { hostname: secret, port: "3000", protocol: "https:" };
+  const child = (code: string) => Object.assign(new Error(secret), { code });
+  const children = [child("ETIMEDOUT"), ...Array.from({ length: 19 }, () => child(secret))];
+  const aggregate = new AggregateError(children, secret);
+  Object.defineProperty(aggregate.errors, 16, {
+    get() {
+      throw new Error("must not inspect omitted children");
+    },
+  });
   try {
     for (const [s, host, port] of [
       [socket, secret, 3000],
@@ -65,11 +90,13 @@ it("keeps origin counts independent of socket samples, bounds output, and releas
     socket.emit("close", true);
     before.publish({ connectParams: { ...params, port: "3001" } });
     failed.publish({ connectParams: { ...params, hostname: "other" }, error: child(secret) });
-    for (let i = 0; i < 50; i++) before.publish({ connectParams: { ...params } });
+    for (let i = 0; i < 50; i += 1) {
+      before.publish({ connectParams: { ...params } });
+    }
     failed.publish({
       connectParams: { ...params },
       error: Object.assign(child("UND_ERR_CONNECT_TIMEOUT"), {
-        cause: new AggregateError([child("ETIMEDOUT"), child(secret)], secret),
+        cause: aggregate,
       }),
     });
     failed.publish({ connectParams: params, error: child("UND_ERR_CONNECT_TIMEOUT") });
@@ -87,47 +114,61 @@ it("keeps origin counts independent of socket samples, bounds output, and releas
       "connectionAttemptFailed",
       "connect",
       "close",
-    ])
+    ]) {
       expect(s.listenerCount(event)).toBe(0);
+    }
     s.destroy();
   }
   expect(emit).toHaveBeenCalledTimes(2);
   expect(emit.mock.calls[1]?.[0]).toMatchObject({
-    beforeConnect: 50,
-    connectError: 2,
-    resolvedSockets: 1,
+    aggregateErrors: 1,
     attempts6: 1,
     attemptTimeouts: 1,
-    aggregateErrors: 1,
-    timeoutsWithNestedAggregate: 1,
+    beforeConnect: 50,
+    childCodes: { ETIMEDOUT: 1, other: 15 },
+    childCodesOmitted: 4,
     closedBeforeConnect: 1,
+    connectError: 2,
+    errorCodes: { UND_ERR_CONNECT_TIMEOUT: 2 },
     lastFailedDial: {
-      lookup4: 0,
-      lookup6: 1,
-      lastFamily: 6,
       attempts: 1,
       closedMs: expect.any(Number),
+      lastFamily: 6,
+      lookup4: 0,
+      lookup6: 1,
     },
-    childCodes: { ETIMEDOUT: 1, other: 1 },
-    errorCodes: { UND_ERR_CONNECT_TIMEOUT: 2 },
+    resolvedSockets: 1,
+    timeoutsWithNestedAggregate: 1,
   });
-  expect(JSON.stringify(emit.mock.calls)).not.toMatch(/never-print|private address|3000|secret/);
+  expect(JSON.stringify(emit.mock.calls)).not.toMatch(/never-print|private address|3000|secret/u);
 });
 
 it("ignores malformed diagnostics and isolates a failing log sink", () => {
   let writes = 0;
-  const stop = observeShellConnections("http://fixture.invalid", () => {
-    writes++;
-    throw Error("private");
+  const stop = observeShellConnections("https://fixture.invalid", () => {
+    writes += 1;
+    throw new Error("private");
   });
   try {
     channel("undici:client:beforeConnect").publish({
       get connectParams() {
-        throw Error("private");
+        throw new Error("private");
       },
     });
+    for (const message of [
+      null,
+      "private",
+      { connectParams: null },
+      { connectParams: { port: 443 } },
+    ]) {
+      channel("undici:client:beforeConnect").publish(message);
+      channel("net.client.socket").publish(message);
+    }
     channel("undici:client:beforeConnect").publish({
-      connectParams: { hostname: "fixture.invalid", protocol: "http:", port: "" },
+      connectParams: { hostname: "fixture.invalid", port: "", protocol: "https:" },
+      get error() {
+        throw new Error("must not read connect errors before a dial fails");
+      },
     });
   } finally {
     stop();
@@ -135,53 +176,56 @@ it("ignores malformed diagnostics and isolates a failing log sink", () => {
   expect(writes).toBe(2);
 });
 
-it("keeps sampling real connections after synchronously rejected dials fill the registry", async () => {
-  const server = createServer((_req, res) => res.end("ok"));
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const address = server.address();
-  if (!address || typeof address === "string") throw Error("fixture is not listening");
-  const emit = vi.fn<(event: object) => void>();
-  const stop = observeShellConnections(`http://localhost:${address.port}`, emit);
+it("keeps sampling connections after synchronously rejected dials fill the registry", () => {
+  const hostname = "fixture.invalid";
+  const params = { hostname, port: "", protocol: "https:" };
+  const emit = vi.fn<(event: ConnectionDiagnosticEvent) => void>();
+  const stop = observeShellConnections(`https://${hostname}`, emit);
   const rejected = Array.from({ length: 256 }, () => new Socket());
+  const socket = new Socket();
   try {
-    for (const socket of rejected) {
-      expect(() => socket.connect({ host: "localhost", port: -1 })).toThrow();
+    for (const rejectedSocket of rejected) {
+      expect(() => rejectedSocket.connect({ host: "localhost", port: -1 })).toThrow(
+        "Port should be >= 0 and < 65536",
+      );
     }
-    expect(
-      await (
-        await fetch(`http://localhost:${address.port}`, { headers: { connection: "close" } })
-      ).text(),
-    ).toBe("ok");
+    channel("undici:client:beforeConnect").publish({ connectParams: params });
+    channel("net.client.socket").publish({ socket });
+    socket.emit("lookup", null, "private address", 6, hostname);
+    socket.emit("connectionAttempt", "private address", 443, 6);
+    socket.emit("connect");
+    channel("undici:client:connected").publish({ connectParams: params });
   } finally {
     stop();
-    for (const socket of rejected) socket.destroy();
-    server.closeAllConnections();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    for (const rejectedSocket of rejected) {
+      rejectedSocket.destroy();
+    }
+    socket.destroy();
   }
   expect(emit.mock.calls[1]?.[0]).toMatchObject({
     connected: 1,
     resolvedSockets: 1,
     socketSamplingLimited: true,
   });
-  for (const socket of rejected) {
-    expect(socket.listenerCount("lookup")).toBe(0);
-    expect(socket.listenerCount("close")).toBe(0);
+  for (const rejectedSocket of rejected) {
+    expect(rejectedSocket.listenerCount("lookup")).toBe(0);
+    expect(rejectedSocket.listenerCount("close")).toBe(0);
   }
 });
 
 it("flushes one active window, not idle windows, and removes pending lookup listeners on stop", () => {
   vi.useFakeTimers();
-  const emit = vi.fn<(event: object) => void>();
-  const stop = observeShellConnections("http://fixture.invalid", emit);
+  const emit = vi.fn<(event: ConnectionDiagnosticEvent) => void>();
+  const stop = observeShellConnections("https://fixture.invalid", emit);
   const pending = new Socket();
   try {
     channel("net.client.socket").publish({ socket: pending });
     expect(pending.listenerCount("lookup")).toBe(1);
-    for (let i = 0; i < 100; i++)
+    for (let i = 0; i < 100; i += 1) {
       channel("undici:client:beforeConnect").publish({
-        connectParams: { hostname: "fixture.invalid", protocol: "http:", port: "" },
+        connectParams: { hostname: "fixture.invalid", port: "", protocol: "https:" },
       });
+    }
     vi.advanceTimersByTime(30_000);
     expect(emit).toHaveBeenCalledTimes(2);
     expect(emit.mock.calls[0]?.[0]).toMatchObject({ event: "storefront.connection.defaults" });

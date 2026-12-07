@@ -15,10 +15,10 @@ const products = fixtureCatalog
     description: index === 0 ? "   " : product.description,
   }));
 
-function renderFeatured() {
+const renderFeatured = () => {
   renderStorefront(<FeaturedProductGrid products={products} />);
   return screen.getAllByRole("article");
-}
+};
 
 afterEach(cleanup);
 
@@ -27,19 +27,19 @@ describe("Featured card information", () => {
     const cards = renderFeatured();
 
     expect(cards).toHaveLength(products.length);
-    products.forEach((product, index) => {
+    for (const [index, product] of products.entries()) {
       expect(within(cards[index]).getAllByRole("link", { name: product.name })).toHaveLength(2);
-    });
+    }
   });
 
   it("offers each featured group its own choose-variant destination", () => {
     const cards = renderFeatured();
 
-    products.forEach((product, index) => {
+    for (const [index, product] of products.entries()) {
       expect(
         within(cards[index]).getByRole("link", { name: "Vybrat variantu" }).getAttribute("href"),
       ).toBe(`/cs/produkt/${product.slug}`);
-    });
+    }
   });
 
   it("loads the first four featured images eagerly and subsequent images lazily", () => {
@@ -58,7 +58,7 @@ describe("Featured card information", () => {
   it("exposes a favourite-variant chooser on every featured group", () => {
     const cards = renderFeatured();
 
-    products.forEach((product, index) => {
+    for (const [index, product] of products.entries()) {
       expect(
         within(cards[index])
           .getByRole("button", {
@@ -67,7 +67,7 @@ describe("Featured card information", () => {
           })
           .getAttribute("aria-haspopup"),
       ).toBe("dialog");
-    });
+    }
   });
 
   it("shows a variant-price prompt on every multi-variant card instead of a from-price", () => {
@@ -75,8 +75,8 @@ describe("Featured card information", () => {
 
     for (const card of cards) {
       expect(within(card).getByText("Cena dle varianty")).toBeDefined();
-      expect(within(card).queryByText(/^od\s/)).toBeNull();
-      expect(within(card).queryByText(/\d[\d\s,.]*Kč/)).toBeNull();
+      expect(within(card).queryByText(/^od\s/u)).toBeNull();
+      expect(within(card).queryByText(/\d[\d\s,.]*Kč/u)).toBeNull();
     }
     expect(screen.getAllByText("Cena dle varianty")).toHaveLength(products.length);
   });
@@ -90,7 +90,9 @@ describe("Featured card information", () => {
   it("communicates multiple variants on every featured group", () => {
     const cards = renderFeatured();
 
-    for (const card of cards) expect(within(card).getByText("Více variant")).toBeDefined();
+    for (const card of cards) {
+      expect(within(card).getByText("Více variant")).toBeDefined();
+    }
     expect(screen.getAllByText("Více variant")).toHaveLength(products.length);
   });
 });

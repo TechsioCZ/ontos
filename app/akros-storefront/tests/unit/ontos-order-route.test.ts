@@ -1,4 +1,7 @@
+import type { CartLine } from "@/features/cart/cart-state";
 // @vitest-environment node
+import { Schema } from "effect";
+import { StorefrontCatalogQuerySchema } from "@app/merchandise/apis/records";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CheckoutDraft } from "@/features/checkout/checkout-state";
 import { createCheckoutDraft } from "@/features/checkout/checkout-state";
@@ -7,41 +10,64 @@ import { serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
 
 const account = {
-  id: "portal-customer-1",
-  tenantId: "admitted-tenant",
-  partyId: "admitted-party-1",
   email: "verified@example.test",
+  id: "portal-customer-1",
   name: "Customer",
+  partyId: "admitted-party-1",
+  tenantId: "admitted-tenant",
 };
 
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let authenticated = true;
 let unmarketed = false;
-let customerOrders: object;
+interface CustomerOrdersFixture {
+  orders: { customerAccountId: string }[];
+  totalOrders: number;
+}
+let customerOrders: CustomerOrdersFixture;
+const gatewayReadSchema = Schema.Struct({
+  audience: Schema.String,
+  legalEntityId: Schema.String,
+  query: Schema.Struct({
+    at: Schema.optionalKey(Schema.String),
+    view: Schema.optionalKey(
+      Schema.Struct({
+        storefront: Schema.optionalKey(Schema.Boolean),
+        storefrontCatalog: Schema.optionalKey(StorefrontCatalogQuerySchema),
+        storefrontCheckout: Schema.optionalKey(Schema.Boolean),
+        storefrontCustomerOrders: Schema.optionalKey(Schema.JsonObject),
+      }),
+    ),
+  }),
+  readName: Schema.String,
+});
+const parseGatewayRead = Schema.decodeUnknownSync(gatewayReadSchema, { onExcessProperty: "error" });
 const compositionRevision = "a".repeat(64);
 const gatewayBase = "/shell-super-app-api/order-route-test";
 const actionPath = `${gatewayBase}/merchandise/actions/place-storefront-order`;
 const actions = () =>
   network.requests.filter((request) => new URL(request.url).pathname === actionPath);
-const actionPayload = async () => actions()[0].clone().json();
+const actionPayload = async () => await actions()[0].clone().json();
 const ownerReads = async () =>
-  Promise.all(
+  await Promise.all(
     network.requests
       .filter((request) => new URL(request.url).pathname.endsWith("/gateway-read"))
-      .map((request) => request.clone().json()),
+      .map(async (request) => parseGatewayRead(await request.clone().json())),
   );
-const hasOwnerRead = async (query: object) => {
+const hasOwnerRead = async (query: Schema.JsonObject) => {
   expect(await ownerReads()).toContainEqual({
     audience: "merchandise",
     legalEntityId: "71000000-0000-4000-8000-000000000024",
-    readName: "records",
     query,
+    readName: "records",
   });
 };
 
 const routeRequest = async (path: string, init?: RequestInit) => {
   const headers = new Headers(init?.headers);
-  if (authenticated) headers.set("cookie", "commerce-portal.session_token=admitted");
+  if (authenticated) {
+    headers.set("cookie", "commerce-portal.session_token=admitted");
+  }
   const response = await fetch(`${network.origin}${path}`, { ...init, headers });
   // A completed real route response and a drained server precede every absence/count assertion.
   await network.idle();
@@ -58,11 +84,11 @@ beforeEach(async () => {
   network = await serveHttp(async (request) => {
     const path = new URL(request.url).pathname;
     if (path === "/api/ontos/orders") {
-      const context = nextRequest(request.url, {
-        method: request.method,
-        headers: request.headers,
-        ...(request.method === "POST" ? { body: await request.text() } : {}),
-      });
+      const init: RequestInit = { headers: request.headers, method: request.method };
+      if (request.method === "POST") {
+        init.body = await request.text();
+      }
+      const context = nextRequest(request.url, init);
       try {
         return await context.run(() =>
           request.method === "POST" ? POST(context.request) : GET(context.request),
@@ -74,8 +100,8 @@ beforeEach(async () => {
     const context = {
       apiBaseUrl: gatewayBase,
       compositionRevision,
-      token: "order-route-test-assertion",
       expiresAt: Date.now() + 60_000,
+      token: "order-route-test-assertion",
     };
     if (path === "/shell-super-app-api/auth/api-key/gateway-context") {
       return Response.json(context);
@@ -83,59 +109,66 @@ beforeEach(async () => {
     if (path === `${gatewayBase}/api/portal-auth/customer-account`) {
       return Response.json(
         request.headers.get("cookie") === "commerce-portal.session_token=admitted"
-          ? { state: "authenticated", account }
+          ? { account, state: "authenticated" }
           : { state: "anonymous" },
       );
     }
     if (path === "/shell-super-app-api/auth/api-key/gateway-read") {
-      const input = await request.json();
+      const input = parseGatewayRead(await request.json());
       const headers = { "x-ontos-gateway-context": JSON.stringify(context) };
       if (input.audience === "commerce-market-catalog") {
         const effectivePeriod = { startsAt: "2020-01-01T00:00:00.000Z" };
         const sellingLegalEntityRef = { resourceId: "71000000-0000-4000-8000-000000000024" };
-        const entries = ["cs", "sk", "en"].map((locale) => ({
-          marketRef: { resourceId: locale === "cs" ? testMarket.marketId : `market-${locale}` },
-          marketCode: `AKROS-${locale.toUpperCase()}`,
-          supportedLocales: [locale],
-          lifecycle: "ACTIVE",
+        const entries = [
+          { locale: "cs", marketId: testMarket.marketId },
+          { locale: "sk", marketId: "71000000-0000-4000-8000-000000000026" },
+          { locale: "en", marketId: "71000000-0000-4000-8000-000000000027" },
+        ].map(({ locale, marketId }) => ({
           effectivePeriod,
+          lifecycle: "ACTIVE",
+          marketCode: `AKROS-${locale.toUpperCase()}`,
+          marketRef: { resourceId: marketId },
           sellingLegalEntityRef,
+          supportedLocales: [locale],
         }));
         return Response.json(
           {
-            markets: unmarketed ? [] : entries,
             associations: unmarketed
               ? []
               : entries.map((entry) => ({
-                  marketRef: entry.marketRef,
-                  storefrontRef: { appId: "akros-storefront", tenantId: account.tenantId },
-                  sellingLegalEntityRef,
                   channel: "B2C",
                   effectivePeriod,
+                  marketRef: entry.marketRef,
+                  sellingLegalEntityRef,
+                  storefrontRef: { appId: "akros-storefront", tenantId: account.tenantId },
                 })),
+            markets: unmarketed ? [] : entries,
           },
           { headers },
         );
       }
       if (input.audience === "merchandise" && input.readName === "records") {
-        if (input.query.view.storefrontCustomerOrders)
+        if (input.query.view?.storefrontCustomerOrders !== undefined) {
           return Response.json(customerOrders, { headers });
-        const marketId = input.query.view.storefrontCatalog?.marketId;
+        }
+        const marketId = input.query.view?.storefrontCatalog?.marketId;
+        const catalog = {
+          checkout: {
+            carrierTrackingAvailable: false,
+            paymentAvailable: false,
+            shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }],
+          },
+          products: [],
+          revision: 7,
+          totalProducts: 0,
+        };
+        if (marketId === undefined) {
+          return Response.json(catalog, { headers });
+        }
         return Response.json(
           {
-            ...(marketId === undefined
-              ? {}
-              : {
-                  market: { marketId, marketCode: "AKROS-CZ", currency: "CZK", configured: true },
-                }),
-            revision: 7,
-            products: [],
-            totalProducts: 0,
-            checkout: {
-              shippingMethods: [{ id: "PPL", title: "PPL", priceMinor: 12900 }],
-              paymentAvailable: false,
-              carrierTrackingAvailable: false,
-            },
+            ...catalog,
+            market: { configured: true, currency: "CZK", marketCode: "AKROS-CZ", marketId },
           },
           { headers },
         );
@@ -144,10 +177,10 @@ beforeEach(async () => {
     if (path === actionPath) {
       return Response.json({
         storefrontOrder: {
-          outcome: "PLACED",
           orderId: "order-1",
           orderNumber: "OBJ-2026-0022",
-          totalMinor: 13425,
+          outcome: "PLACED",
+          totalMinor: 13_425,
           totalVatMinor: 2330,
         },
       });
@@ -172,47 +205,74 @@ const submit = async (
   company = "Company",
   deliveryId = "PPL",
   overrides: Partial<CheckoutDraft> = {},
-  lineDetails: object = {},
+  lineDetails: Partial<CartLine> & {
+    cutLengthMm?: number;
+    pieceCount?: number;
+  } = {},
 ) => {
   const draft = {
     ...createCheckoutDraft(),
-    deliveryId,
-    company,
-    email: "forged@example.test",
     billing: {
+      city: "Brno",
+      country: "CZ",
       firstName: "Customer",
       lastName: "Test",
-      street: "Test 1",
-      city: "Brno",
-      postalCode: "60200",
-      country: "CZ",
       phone: "+420777123456",
+      postalCode: "60200",
+      street: "Test 1",
     },
+    company,
+    deliveryId,
+    email: "forged@example.test",
     ...overrides,
   };
-  return routeRequest("/api/ontos/orders", {
-    method: "POST",
+  return await routeRequest("/api/ontos/orders", {
+    body: JSON.stringify({
+      cart: {
+        lines: [{ priceMinor: 105, productId: "product-1", quantity: 5, ...lineDetails }],
+        version: 3,
+      },
+      clientRequestId,
+      customerAccountId: "attacker",
+      draft,
+    }),
     headers: {
+      "content-type": "application/json",
       origin: network.origin,
       "x-akros-market-locale": "cs",
-      "content-type": "application/json",
     },
-    body: JSON.stringify({
-      customerAccountId: "attacker",
-      clientRequestId,
-      draft,
-      cart: {
-        version: 3,
-        lines: [{ productId: "product-1", quantity: 5, priceMinor: 105, ...lineDetails }],
-      },
-    }),
+    method: "POST",
   });
 };
+const verifySubmit = async (attempt: number) => {
+  const previousReads = await ownerReads();
+  const response = await submit();
+  expect(response.status).toBe(200);
+  const currentReads = await ownerReads();
+  const reads = currentReads.slice(previousReads.length);
+  // One directory read; the process shares it for 60 s, so the next submit reads none (400f19cd47).
+  expect(reads.filter(({ audience }) => audience === "commerce-market-catalog")).toHaveLength(
+    attempt === 0 ? 1 : 0,
+  );
+  const merchandise = reads.filter(({ audience }) => audience === "merchandise");
+  // Selected offer, shipping methods and fresh aggregate revision are distinct owner queries. The offer is shared
+  // with the directory, so the next submit reads only the shipping methods and a fresh revision.
+  const checkoutReads = merchandise.filter(({ query }) => query.view?.storefrontCheckout === true);
+  const revisionReads = merchandise.filter(
+    ({ query }) => query.view?.storefrontCatalog?.pageSize === 1,
+  );
+  expect(checkoutReads).toHaveLength(1);
+  expect(revisionReads).toHaveLength(1);
+  expect(merchandise).toHaveLength(attempt === 0 ? 3 : 2);
+  expect(merchandise.map(({ query }) => query.view?.storefrontCatalog?.marketId)).toEqual(
+    merchandise.map(() => testMarket.marketId),
+  );
+};
+
 describe("real order boundary", () => {
   it("forwards the exact cut and the accepted cutting charge on pilot checkout", async () => {
     vi.stubEnv("ONTOS_AKROS_CUT_PILOT", "true");
     vi.stubEnv("ULTRAMODERN_DEPLOYMENT_ENVIRONMENT", "development");
-    vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", undefined);
     const cut = { cutLengthMm: 1000, pieceCount: 2 };
     const response = await submit(
       "Company",
@@ -224,10 +284,10 @@ describe("real order boundary", () => {
           ...cut,
           bars: 1,
           cutCount: 2,
-          productionLengthMm: 6000,
-          kerfMm: 3,
           cuttingGrossMinor: 2420,
           cuttingVatMinor: 420,
+          kerfMm: 3,
+          productionLengthMm: 6000,
         },
         quantity: 2,
         unit: "m",
@@ -262,34 +322,14 @@ describe("real order boundary", () => {
   });
 
   it("shares directory and selected offer through checkout and revision reads without switcher fanout", async () => {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const before = (await ownerReads()).length;
-      expect((await submit()).status).toBe(200);
-      const reads = (await ownerReads()).slice(before);
-      // One directory read; the process shares it for 60 s, so the next submit reads none (400f19cd47).
-      expect(reads.filter(({ audience }) => audience === "commerce-market-catalog")).toHaveLength(
-        attempt === 0 ? 1 : 0,
-      );
-      const merchandise = reads.filter(({ audience }) => audience === "merchandise");
-      // Selected offer, shipping methods and fresh aggregate revision are distinct owner queries. The offer is shared
-      // with the directory, so the next submit reads only the shipping methods and a fresh revision.
-      const checkoutReads = merchandise.filter(
-        ({ query }) => query.view.storefrontCheckout === true,
-      );
-      const revisionReads = merchandise.filter(
-        ({ query }) => query.view.storefrontCatalog?.pageSize === 1,
-      );
-      expect(checkoutReads).toHaveLength(1);
-      expect(revisionReads).toHaveLength(1);
-      expect(merchandise).toHaveLength(attempt === 0 ? 3 : 2);
-      expect(merchandise.map(({ query }) => query.view.storefrontCatalog?.marketId)).toEqual(
-        merchandise.map(() => testMarket.marketId),
-      );
-    }
+    await verifySubmit(0);
+    await verifySubmit(1);
+    expect(actions()).toHaveLength(2);
   });
 
   it("places against fresh revision using admitted identity and owner shipping prices, not browser identity", async () => {
-    expect((await submit()).status).toBe(200);
+    const response = await submit();
+    expect(response.status).toBe(200);
     const admission = network.requests.find((request) =>
       new URL(request.url).pathname.endsWith("/customer-account"),
     );
@@ -300,45 +340,46 @@ describe("real order boundary", () => {
     expect(actions()).toHaveLength(1);
     const payload = await actionPayload();
     expect(payload).toMatchObject({
-      expectedRevision: 7,
       command: {
-        customerAccountId: account.id,
-        partyId: account.partyId,
-        contact: { email: account.email },
         clientRequestId,
-        shippingMethod: "PPL",
-        expectedShippingPriceMinor: 12900,
+        contact: { email: account.email },
+        customerAccountId: account.id,
+        expectedShippingPriceMinor: 12_900,
         note: "Company",
+        partyId: account.partyId,
+        shippingMethod: "PPL",
         // The market the server resolved for this request, never a browser-sent id.
         marketId: testMarket.marketId,
       },
+      expectedRevision: 7,
     });
     // Shipping prices are read for the same market (converted into its currency by merchandise).
     await hasOwnerRead({
       view: {
         storefront: true,
-        storefrontCheckout: true,
         storefrontCatalog: {
+          includeCategories: false,
           marketId: testMarket.marketId,
           mode: "categories",
-          includeCategories: false,
         },
+        storefrontCheckout: true,
       },
     });
-    expect(JSON.stringify(payload)).not.toMatch(/DEMO|simulace|forged|attacker/);
+    expect(JSON.stringify(payload)).not.toMatch(/DEMO|simulace|forged|attacker/u);
   });
   it("places a plain CZK order without a market before any market exists", async () => {
     unmarketed = true;
-    expect((await submit()).status).toBe(200);
+    const response = await submit();
+    expect(response.status).toBe(200);
     expect(await actionPayload()).toMatchObject({
-      command: { _tag: "PlaceStorefrontOrder", expectedShippingPriceMinor: 12900 },
+      command: { _tag: "PlaceStorefrontOrder", expectedShippingPriceMinor: 12_900 },
     });
     expect(await actionPayload()).not.toHaveProperty("command.marketId");
     await hasOwnerRead({ view: { storefront: true, storefrontCheckout: true } });
   });
   it.each([false, true])(
     "sends the selected delivery recipient separately from billing contact (different address: %s)",
-    async (differentDeliveryAddress) => {
+    async (differentDeliveryAddress: boolean) => {
       const delivery = {
         city: "Praha",
         country: "CZ",
@@ -352,8 +393,8 @@ describe("real order boundary", () => {
       expect(response.status).toBe(200);
       expect(await actionPayload()).toMatchObject({
         command: {
-          contact: { email: account.email, name: "Customer Test", phone: "+420777123456" },
           billingAddress: { city: "Brno", country: "CZ", postalCode: "60200", street: "Test 1" },
+          contact: { email: account.email, name: "Customer Test", phone: "+420777123456" },
           deliveryAddress: differentDeliveryAddress
             ? {
                 city: delivery.city,
@@ -371,7 +412,7 @@ describe("real order boundary", () => {
   );
   it.each(["firstName", "lastName", "phone"] as const)(
     "rejects invalid separate recipient %s before placing an order",
-    async (field) => {
+    async (field: "firstName" | "lastName" | "phone") => {
       const delivery = {
         city: "Praha",
         country: "CZ",
@@ -391,35 +432,40 @@ describe("real order boundary", () => {
   );
   it("places a guest order without a session: no customer account or Party, contact e-mail from the draft", async () => {
     authenticated = false;
-    expect((await submit("", "PPL", { email: " guest@example.test " })).status).toBe(200);
+    const response = await submit("", "PPL", { email: " guest@example.test " });
+    expect(response.status).toBe(200);
     const payload = await actionPayload();
     expect(payload).toMatchObject({
-      expectedRevision: 7,
       command: {
         _tag: "PlaceStorefrontOrder",
         clientRequestId,
-        contact: { name: "Customer Test", email: "guest@example.test", phone: "+420777123456" },
+        contact: { email: "guest@example.test", name: "Customer Test", phone: "+420777123456" },
         deliveryAddress: { city: "Brno", country: "CZ", postalCode: "60200", street: "Test 1" },
+        expectedShippingPriceMinor: 12_900,
         shippingMethod: "PPL",
-        expectedShippingPriceMinor: 12900,
       },
+      expectedRevision: 7,
     });
     expect(payload.command).not.toHaveProperty("customerAccountId");
     expect(payload.command).not.toHaveProperty("partyId");
-    expect(JSON.stringify(payload)).not.toMatch(/attacker/);
+    expect(JSON.stringify(payload)).not.toMatch(/attacker/u);
   });
   it("rejects a guest order without a valid contact e-mail", async () => {
     authenticated = false;
-    expect((await submit("Company", "PPL", { email: "" })).status).toBe(400);
+    const response = await submit("Company", "PPL", { email: "" });
+    expect(response.status).toBe(400);
     expect(actions()).toHaveLength(0);
   });
   it("rejects a delivery method absent from the current owner configuration", async () => {
-    expect((await submit("Company", "zasilkovna")).status).toBe(400);
+    const response = await submit("Company", "zasilkovna");
+    expect(response.status).toBe(400);
     expect(actions()).toHaveLength(0);
   });
   it("retains customer note length limit without inserting a simulation disclaimer", async () => {
-    expect((await submit("Ž".repeat(1200))).status).toBe(200);
-    expect((await actionPayload()).command.note).toHaveLength(1000);
+    const response = await submit("Ž".repeat(1200));
+    expect(response.status).toBe(200);
+    const payload = await actionPayload();
+    expect(payload.command.note).toHaveLength(1000);
   });
   it("queries customer orders using only session subject, ignoring a forged query subject", async () => {
     customerOrders = { orders: [], totalOrders: 0 };
@@ -432,8 +478,8 @@ describe("real order boundary", () => {
         storefront: true,
         storefrontCustomerOrders: {
           customerAccountId: account.id,
-          orderId: "other-order",
           offset: 0,
+          orderId: "other-order",
         },
       },
     });
@@ -444,54 +490,65 @@ describe("real order boundary", () => {
       orders: [{ customerAccountId: "attacker" }],
       totalOrders: 1,
     };
-    expect((await routeRequest("/api/ontos/orders")).status).toBe(503);
+    const response = await routeRequest("/api/ontos/orders");
+    expect(response.status).toBe(503);
   });
 });
 
+const postIn = (locale: string | undefined, body: Schema.JsonObject) =>
+  routeRequest("/api/ontos/orders", {
+    body: JSON.stringify(body),
+    headers: {
+      "content-type": "application/json",
+      origin: network.origin,
+      "x-akros-market-locale": locale ?? "cs",
+    },
+    method: "POST",
+  });
+
 describe("order messages follow the market language", () => {
-  const postIn = (locale: string | undefined, body: object) =>
-    routeRequest("/api/ontos/orders", {
-      method: "POST",
-      headers: {
-        origin: network.origin,
-        "content-type": "application/json",
-        "x-akros-market-locale": locale ?? "cs",
-      },
-      body: JSON.stringify(body),
-    });
-  const cart = { version: 3, lines: [{ productId: "product-1", quantity: 5, priceMinor: 105 }] };
+  const cart = { lines: [{ priceMinor: 105, productId: "product-1", quantity: 5 }], version: 3 };
   it.each([
     [undefined, "Neplatné dodací údaje."],
     ["sk", "Neplatné dodacie údaje."],
     ["en", "Invalid delivery details."],
-  ])("refuses invalid delivery details for locale %s", async (locale, message) => {
-    const response = await postIn(locale, { cart, draft: {}, clientRequestId });
-    expect(response.status).toBe(400);
-    expect(await response.json()).toEqual({ message });
-    expect(actions()).toHaveLength(0);
-  });
+  ])(
+    "refuses invalid delivery details for locale %s",
+    async (locale: string | undefined, message: string) => {
+      const response = await postIn(locale, { cart, clientRequestId, draft: {} });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ message });
+      expect(actions()).toHaveLength(0);
+    },
+  );
   it.each([
     [undefined, "Neplatná položka košíku."],
     ["sk", "Neplatná položka košíka."],
     ["en", "Invalid cart item."],
-  ])("refuses an invalid cart line for locale %s", async (locale, message) => {
-    const response = await postIn(locale, {
-      cart: { version: 3, lines: [{ productId: "product-1", quantity: 0, priceMinor: 105 }] },
-      draft: {},
-      clientRequestId,
-    });
-    expect(response.status).toBe(400);
-    expect(await response.json()).toEqual({ message });
-  });
+  ])(
+    "refuses an invalid cart line for locale %s",
+    async (locale: string | undefined, message: string) => {
+      const response = await postIn(locale, {
+        cart: { lines: [{ priceMinor: 105, productId: "product-1", quantity: 0 }], version: 3 },
+        clientRequestId,
+        draft: {},
+      });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ message });
+    },
+  );
   it.each([
     [undefined, "Přihlaste se ke svému účtu."],
     ["en", "Sign in to your account."],
-  ])("asks an anonymous visitor to sign in for locale %s", async (locale, message) => {
-    authenticated = false;
-    const response = await routeRequest("/api/ontos/orders", {
-      headers: locale === undefined ? {} : { "x-akros-market-locale": locale },
-    });
-    expect(response.status).toBe(401);
-    expect(await response.json()).toEqual({ message });
-  });
+  ])(
+    "asks an anonymous visitor to sign in for locale %s",
+    async (locale: string | undefined, message: string) => {
+      authenticated = false;
+      const response = await routeRequest("/api/ontos/orders", {
+        headers: locale === undefined ? {} : { "x-akros-market-locale": locale },
+      });
+      expect(response.status).toBe(401);
+      expect(await response.json()).toEqual({ message });
+    },
+  );
 });

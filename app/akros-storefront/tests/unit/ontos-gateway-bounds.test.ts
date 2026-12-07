@@ -1,9 +1,12 @@
-import { Effect } from "effect";
 // @vitest-environment node
-import { createServer } from "node:http";
-import type { IncomingMessage, ServerResponse } from "node:http";
+import { NodeHttpServerRequest } from "@effect/platform-node";
+import { Effect, Layer, ManagedRuntime } from "effect";
+import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { once } from "node:events";
+import type { ServerResponse } from "node:http";
+import type { Socket } from "node:net";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { loopbackHttpLayer } from "../support/loopback-http";
 import {
   createOperation,
   ERROR_BYTES,
@@ -12,85 +15,119 @@ import {
 } from "@ontos/storefront-runtime";
 import { callAction, ownerRequest, readRecords } from "@/ontos/gateway";
 
-let server: ReturnType<typeof createServer>;
-let respond: (request: IncomingMessage, response: ServerResponse) => void;
+let network: Awaited<ReturnType<typeof serveGateway>>;
+let respond: (path: string, response: ServerResponse) => void;
 let credentials: number;
 let writes: number;
 const context = {
   apiBaseUrl: "/shell-super-app-api/module-api/owner",
   compositionRevision: "a".repeat(64),
-  token: "once",
   expiresAt: 99,
+  token: "once",
 };
-const json = (response: ServerResponse, status: number, body: unknown) => {
+const json = (response: ServerResponse, status: number, body: string) => {
   response.writeHead(status, { "content-type": "application/json" });
-  response.end(JSON.stringify(body));
+  response.end(body);
 };
+// Managed ownership preserves real partial bodies and client socket cancellation.
+const serveGateway = async () => {
+  const sockets = new Set<Socket>();
+  const handler = Effect.gen(function* gatewayRequest() {
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    yield* request.text;
+    const response = NodeHttpServerRequest.toServerResponse(request);
+    if ("stream" in response) {
+      throw new Error("Gateway fixture requires the loopback HTTP/1 transport");
+    }
+    sockets.add(NodeHttpServerRequest.toIncomingMessage(request).socket);
+    const closed = once(response, "close");
+    respond(request.url, response);
+    yield* Effect.promise(() => closed);
+    return HttpServerResponse.empty();
+  });
+  const runtime = ManagedRuntime.make(
+    Layer.provideMerge(HttpServer.serve(handler), loopbackHttpLayer),
+  );
+  const origin = await runtime.runPromise(HttpServer.addressFormattedWith(Effect.succeed));
+  return {
+    close: async () => {
+      for (const socket of sockets) {
+        socket.destroy();
+      }
+      await runtime.dispose();
+    },
+    origin,
+    runtime,
+  };
+};
+
 beforeEach(async () => {
   credentials = 0;
   writes = 0;
-  respond = (request, response) => {
-    if (request.url?.endsWith("gateway-context")) {
-      credentials++;
-      json(response, 200, context);
-    } else if (request.url?.endsWith("gateway-read")) {
-      credentials++;
+  respond = (path, response) => {
+    if (path.endsWith("gateway-context")) {
+      credentials += 1;
+      json(response, 200, JSON.stringify(context));
+    } else if (path.endsWith("gateway-read")) {
+      credentials += 1;
       response.setHeader("x-ontos-gateway-context", JSON.stringify(context));
-      json(response, 200, { ok: true });
+      json(response, 200, JSON.stringify({ ok: true }));
     } else {
-      writes++;
-      json(response, 503, {
-        type: "https://ontos.dev/problems/gateway-unavailable",
-        retryable: true,
-      });
+      writes += 1;
+      json(
+        response,
+        503,
+        JSON.stringify({
+          retryable: true,
+          type: "https://ontos.dev/problems/gateway-unavailable",
+        }),
+      );
     }
   };
-  server = createServer((request, response) => {
-    request.resume();
-    respond(request, response);
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const address = server.address();
-  if (address === null || typeof address === "string") throw new Error("Missing HTTP address");
-  vi.stubEnv("ONTOS_SHELL_URL", `http://127.0.0.1:${address.port}`);
+  network = await serveGateway();
+  vi.stubEnv("ONTOS_SHELL_URL", network.origin);
   vi.stubEnv("ONTOS_AKROS_STOREFRONT_API_KEY", "test-key");
 });
 afterEach(async () => {
-  server.closeAllConnections();
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  vi.unstubAllEnvs();
+  try {
+    await network.close();
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
 
 it("saturation admits no extra credential work, then recovers permits after body abort", async () => {
-  const started = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<null>();
   respond = (_, response) => {
-    credentials++;
+    credentials += 1;
     response.writeHead(200, {
       "content-type": "application/json",
       "x-ontos-gateway-context": JSON.stringify(context),
     });
     response.write('{"ok":');
-    if (credentials === REQUEST_LIMIT) started.resolve();
+    if (credentials === REQUEST_LIMIT) {
+      started.resolve(null);
+    }
   };
   const controllers = Array.from({ length: REQUEST_LIMIT }, () => new AbortController());
-  const pending = controllers.map((caller) =>
-    readRecords("merchandise", "records", {}, { signal: caller.signal }).catch(
-      (error: unknown) => error,
-    ),
-  );
+  const pending = controllers.map(async (caller) => {
+    await expect(
+      readRecords("merchandise", "records", {}, { signal: caller.signal }),
+    ).rejects.toMatchObject({ kind: "cancelled" });
+  });
   await started.promise;
   const before = credentials;
   await expect(readRecords("merchandise", "records", {})).rejects.toMatchObject({
     kind: "overloaded",
   });
   expect(credentials - before).toBe(0);
-  controllers.forEach((caller) => caller.abort());
-  for (const error of await Promise.all(pending))
-    expect(error).toMatchObject({ kind: "cancelled" });
+  for (const caller of controllers) {
+    caller.abort();
+  }
+  await Promise.all(pending);
   respond = (_, response) => {
     response.setHeader("x-ontos-gateway-context", JSON.stringify(context));
-    json(response, 200, { recovered: true });
+    json(response, 200, JSON.stringify({ recovered: true }));
   };
   await expect(readRecords("merchandise", "records", {})).resolves.toEqual({ recovered: true });
 });
@@ -100,7 +137,7 @@ it("keeps the total deadline after headers and counts streamed error bodies", as
     response.writeHead(200);
     response.write("{");
   };
-  const operation = Effect.runSync(createOperation({ timeoutMs: 150 }));
+  const operation = await network.runtime.runPromise(createOperation({ timeoutMs: 150 }));
   try {
     await expect(readRecords("merchandise", "records", {}, { operation })).rejects.toMatchObject({
       kind: "deadline",
@@ -134,30 +171,28 @@ it("never replays a mutation or one-time verification GET", async () => {
   expect(writes).toBe(2);
 });
 
-it("does not replay arbitrary 400/401 responses", async () => {
-  for (const status of [400, 401]) {
-    let attempts = 0;
-    respond = (_, response) => {
-      attempts++;
-      json(response, status, { code: "terminal" });
-    };
-    await expect(readRecords("merchandise", "records", {})).rejects.toMatchObject({ status });
-    expect(attempts).toBe(1);
-  }
+it.each([400, 401])("does not replay arbitrary %s responses", async (status: number) => {
+  let attempts = 0;
+  respond = (_, response) => {
+    attempts += 1;
+    json(response, status, JSON.stringify({ code: "terminal" }));
+  };
+  await expect(readRecords("merchandise", "records", {})).rejects.toMatchObject({ status });
+  expect(attempts).toBe(1);
 });
 
 it("propagates search cancellation through catalog market admission, rather than starting a new owner lifetime", async () => {
   const { POST } = await import("@/app/api/ontos/search/route");
   const { nextRequest } = await import("../support/next-request");
-  const started = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<null>();
   respond = (_, response) => {
-    credentials++;
+    credentials += 1;
     response.writeHead(200, {
       "content-type": "application/json",
       "x-ontos-gateway-context": JSON.stringify(context),
     });
     response.write("{");
-    started.resolve();
+    started.resolve(null);
   };
   const caller = new AbortController();
   const next = nextRequest("http://shop.test/api/ontos/search", {
@@ -167,9 +202,9 @@ it("propagates search cancellation through catalog market admission, rather than
     const pending = next.run(() =>
       POST(
         new Request("http://shop.test/api/ontos/search", {
-          method: "POST",
           body: JSON.stringify({ q: "matice" }),
           headers: { "content-type": "application/json", "x-akros-market-locale": "cs" },
+          method: "POST",
           signal: caller.signal,
         }),
       ),
@@ -186,23 +221,25 @@ it("propagates search cancellation through catalog market admission, rather than
 });
 
 it("charges one request for concurrent derived reads and queues excess fanout without overload", async () => {
-  const request = Effect.runSync(createOperation());
+  const request = await network.runtime.runPromise(createOperation());
   let active = 0;
   let peak = 0;
-  const full = Promise.withResolvers<void>();
-  const releaseBodies = Promise.withResolvers<void>();
+  const full = Promise.withResolvers<null>();
+  const releaseBodies = Promise.withResolvers<null>();
   respond = (_, response) => {
-    credentials++;
-    active++;
+    credentials += 1;
+    active += 1;
     peak = Math.max(peak, active);
     response.writeHead(200, {
       "content-type": "application/json",
       "x-ontos-gateway-context": JSON.stringify(context),
     });
     response.write('{"ok":');
-    if (active === OWNER_WORK_LIMIT) full.resolve();
+    if (active === OWNER_WORK_LIMIT) {
+      full.resolve(null);
+    }
     void releaseBodies.promise.then(() => {
-      active--;
+      active -= 1;
       response.end("true}");
     });
   };
@@ -217,13 +254,13 @@ it("charges one request for concurrent derived reads and queues excess fanout wi
   try {
     await full.promise;
     expect(credentials).toBe(OWNER_WORK_LIMIT);
-    releaseBodies.resolve();
+    releaseBodies.resolve(null);
     expect(await Promise.all(reads)).toEqual(
       Array.from({ length: REQUEST_LIMIT + 1 }, () => ({ ok: true })),
     );
     expect(peak).toBe(OWNER_WORK_LIMIT);
   } finally {
-    releaseBodies.resolve();
+    releaseBodies.resolve(null);
     request.dispose();
     await Promise.allSettled(reads);
   }

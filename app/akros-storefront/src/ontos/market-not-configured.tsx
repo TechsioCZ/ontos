@@ -2,7 +2,7 @@
 import { useDictionary } from "./market-context";
 
 /** Catalog empty state of a market whose offer merchandise has not configured (`market.configured === false`). */
-export function MarketNotConfigured() {
+export const MarketNotConfigured = () => {
   const dictionary = useDictionary();
   return (
     <section
@@ -16,4 +16,4 @@ export function MarketNotConfigured() {
       <p className="sf-empty-state m-0">{dictionary.market.notConfiguredDescription}</p>
     </section>
   );
-}
+};

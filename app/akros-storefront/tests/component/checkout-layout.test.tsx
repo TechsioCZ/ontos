@@ -1,3 +1,5 @@
+import { CartQuoteProvider } from "@/ontos/cart-revalidation";
+import assert from "node:assert/strict";
 import { settleBrowser } from "../support/browser";
 import "next/dist/client/app-bootstrap";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
@@ -11,7 +13,6 @@ import { BrandProvider } from "@/brand/brand-context";
 import { akros } from "@/brand/akros";
 import { toClientBrand } from "@/brand";
 import { CatalogProvider } from "@/ontos/catalog-provider";
-import { CartQuoteProvider } from "@/ontos/cart-revalidation";
 import { CartContent } from "@/features/cart/cart-content";
 import { CartProvider } from "@/features/cart/cart-provider";
 import { CheckoutLayout } from "@/features/checkout/checkout-layout";
@@ -20,34 +21,37 @@ import { CheckoutProvider } from "@/features/checkout/checkout-provider";
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let accountEmail: string | null;
 let allowNavigation: () => void;
-let accountArrived: Promise<void>;
-let shippingArrived: Promise<void>;
-let navigationArrived: Promise<void>;
+let accountArrived: Promise<null>;
+let shippingArrived: Promise<null>;
+let navigationArrived: Promise<null>;
 
 beforeEach(async () => {
   accountEmail = null;
-  const account = Promise.withResolvers<void>();
-  const shipping = Promise.withResolvers<void>();
-  const destination = Promise.withResolvers<void>();
+  const account = Promise.withResolvers<null>();
+  const shipping = Promise.withResolvers<null>();
+  const destination = Promise.withResolvers<null>();
   accountArrived = account.promise;
   shippingArrived = shipping.promise;
   navigationArrived = destination.promise;
-  const navigation = new Promise<void>((resolve) => {
-    allowNavigation = resolve;
-  });
+  const navigation = Promise.withResolvers<null>();
+  allowNavigation = () => {
+    navigation.resolve(null);
+  };
   network = await serveHttp(async (request) => {
-    const pathname = new URL(request.url).pathname;
+    const { pathname } = new URL(request.url);
     if (pathname === "/api/ontos/account") {
-      account.resolve();
-      return Response.json({ account: accountEmail ? { email: accountEmail } : null });
+      account.resolve(null);
+      return Response.json({
+        account: accountEmail !== null && accountEmail !== "" ? { email: accountEmail } : null,
+      });
     }
     if (pathname === "/api/ontos/checkout") {
-      shipping.resolve();
+      shipping.resolve(null);
       return Response.json({ shippingMethods: [] });
     }
     if (pathname === "/kosik/doprava-platba") {
-      destination.resolve();
-      await navigation;
+      destination.resolve(null);
+      await navigation.promise;
       return new Response("<!doctype html><title>Doprava a platba</title>", {
         headers: { "content-type": "text/html" },
       });
@@ -66,7 +70,7 @@ afterEach(async () => {
   await network.close();
 });
 
-async function renderCart(verifyCart = false) {
+const renderCart = async (verifyCart = false) => {
   const layout = (
     <CheckoutLayout recommendations={[]}>
       <CartContent />
@@ -91,53 +95,53 @@ async function renderCart(verifyCart = false) {
     await Promise.all([accountArrived, shippingArrived]);
   });
   await settleBrowser();
-}
+};
 
-function seedCart() {
+const seedCart = () => {
   window.localStorage.setItem(
     "akros-demo-cart-v3",
     JSON.stringify({
-      version: 3,
       lines: [
         {
-          productId: "screw",
-          slug: "screw",
-          name: "Vrut",
-          sku: "A2",
-          imageSrc: "/screw.jpg",
           imageAlt: "Vrut",
-          unit: "ks",
+          imageSrc: "/screw.jpg",
           minimumQuantity: 1,
-          stockCount: 100,
+          name: "Vrut",
           priceMinor: 100,
+          productId: "screw",
           quantity: 30,
+          sku: "A2",
+          slug: "screw",
+          stockCount: 100,
+          unit: "ks",
         },
       ],
+      version: 3,
     }),
   );
-}
+};
 
 describe("checkout cart composition", () => {
   it("keeps an unquoted cut removable without offering a total or forwarding it", async () => {
     seedCart();
-    const stored = JSON.parse(window.localStorage.getItem("akros-demo-cart-v3")!);
+    const stored = JSON.parse(window.localStorage.getItem("akros-demo-cart-v3") ?? "null");
     stored.lines[0] = {
       ...stored.lines[0],
-      variantId: "profile",
-      unit: "m",
-      quantity: 2,
       cut: { cutLengthMm: 1000, pieceCount: 2 },
+      quantity: 2,
+      unit: "m",
+      variantId: "profile",
     };
     window.localStorage.setItem("akros-demo-cart-v3", JSON.stringify(stored));
     accountEmail = "customer@example.test";
     await renderCart(true);
 
-    expect(await screen.findByText(/2 × 1\s000 mm/)).not.toBeNull();
+    expect(await screen.findByText(/2 × 1\s000 mm/u)).not.toBeNull();
     expect(screen.queryByRole("complementary", { name: "Shrnutí" })).toBeNull();
     expect(
       screen.getByRole("button", { name: "Vybrat dopravu a platbu" }).hasAttribute("disabled"),
     ).toBe(true);
-    await userEvent.click(screen.getByRole("button", { name: /2 × 1\s000 mm/ }));
+    await userEvent.click(screen.getByRole("button", { name: /2 × 1\s000 mm/u }));
     expect(await screen.findByText("Košík je zatím prázdný.")).not.toBeNull();
     expect(network.requests.map((request) => new URL(request.url).pathname)).not.toContain(
       "/api/ontos/cart",
@@ -159,8 +163,12 @@ describe("checkout cart composition", () => {
       true,
     );
     expect(screen.getAllByRole("complementary", { name: "Shrnutí" })).toHaveLength(1);
-    expect(items.compareDocumentPosition(summary) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
-    expect(items.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    expect(
+      Math.trunc(items.compareDocumentPosition(summary) / Node.DOCUMENT_POSITION_FOLLOWING) % 2,
+    ).not.toBe(0);
+    expect(
+      Math.trunc(items.compareDocumentPosition(next) / Node.DOCUMENT_POSITION_FOLLOWING) % 2,
+    ).not.toBe(0);
     expect(screen.getByRole("region", { name: "Vaše košíky" })).not.toBeNull();
     expect(next.getAttribute("href")).toBe("/prihlaseni?returnTo=%2Fkosik");
   });
@@ -172,7 +180,9 @@ describe("checkout cart composition", () => {
     const next = await screen.findByRole("link", { name: "Vybrat dopravu a platbu" });
     expect(next.getAttribute("href")).toBe("/kosik/doprava-platba");
     expect(screen.queryByRole("link", { name: "Přihlásit se" })).toBeNull();
-    expect(JSON.parse(window.localStorage.getItem("akros-demo-cart-v3")!).lines).toHaveLength(1);
+    const storedCart = window.localStorage.getItem("akros-demo-cart-v3");
+    assert.ok(storedCart !== null);
+    expect(JSON.parse(storedCart).lines).toHaveLength(1);
   });
 
   it("hides the summary and checkout action when the cart is empty", async () => {

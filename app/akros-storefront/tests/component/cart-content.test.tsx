@@ -18,22 +18,22 @@ describe("CartContent", () => {
     window.localStorage.setItem(
       "akros-demo-cart-v3",
       JSON.stringify({
-        version: 3,
         lines: [
           {
-            productId: "product-screw",
-            slug: "test-product",
-            name: "Test product",
-            sku: "SKU-1",
-            imageSrc: "/akros/products/product-02.jpg",
             imageAlt: "Test product",
-            unit: "ks",
+            imageSrc: "/akros/products/product-02.jpg",
             minimumQuantity: 1,
-            stockCount: 20,
+            name: "Test product",
             priceMinor: 100,
+            productId: "product-screw",
             quantity: 2,
+            sku: "SKU-1",
+            slug: "test-product",
+            stockCount: 20,
+            unit: "ks",
           },
         ],
+        version: 3,
       }),
     );
 
@@ -57,8 +57,8 @@ describe("CartContent", () => {
       expect(screen.getByText("Košík je zatím prázdný.")).not.toBeNull();
     });
     expect(JSON.parse(window.localStorage.getItem("akros-demo-cart-v3") ?? "null")).toEqual({
-      version: 3,
       lines: [],
+      version: 3,
     });
 
     view.unmount();

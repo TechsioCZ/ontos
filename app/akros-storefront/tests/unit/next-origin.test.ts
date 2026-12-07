@@ -5,11 +5,24 @@ import nextConfig from "../../next.config";
 import { guard, RequestError, requestOrigin } from "@/ontos/http";
 
 const origin = "http://127.0.0.1:4925";
-const request = (requestOrigin: string) =>
+const request = (submittedOrigin: string) =>
   new NextRequest(`${origin}/api/ontos/account`, {
-    method: "POST",
-    headers: { origin: requestOrigin, "content-type": "application/json" },
     body: "{}",
+    headers: { "content-type": "application/json", origin: submittedOrigin },
+    method: "POST",
+  });
+
+// The standalone server builds request.url from its listening address, not the public hostname.
+const proxied = (submittedOrigin: string) =>
+  new NextRequest("https://0.0.0.0:3070/api/ontos/account", {
+    body: "{}",
+    headers: {
+      "content-type": "application/json",
+      host: "ontos-stage-akros.web-revolution.cz",
+      origin: submittedOrigin,
+      "x-forwarded-proto": "https",
+    },
+    method: "POST",
   });
 
 afterEach(() => vi.unstubAllEnvs());
@@ -26,28 +39,15 @@ describe("Next request origin preservation", () => {
 
   it.each(["http://localhost:4925", "http://127.0.0.1:4926", "https://foreign.example.test"])(
     "continues to reject the different origin %s",
-    (requestOrigin) => {
+    (submittedOrigin) => {
       vi.stubEnv("__NEXT_NO_MIDDLEWARE_URL_NORMALIZE", String(nextConfig.skipProxyUrlNormalize));
-      expect(() => guard(request(requestOrigin))).toThrow(RequestError);
+      expect(() => guard(request(submittedOrigin))).toThrow(RequestError);
     },
   );
 });
 
 describe("origin behind the Zerops router", () => {
   const publicOrigin = "https://ontos-stage-akros.web-revolution.cz";
-  // The standalone server builds request.url from its listening address, not the public hostname.
-  const proxied = (submittedOrigin: string) =>
-    new NextRequest("https://0.0.0.0:3070/api/ontos/account", {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        host: "ontos-stage-akros.web-revolution.cz",
-        origin: submittedOrigin,
-        "x-forwarded-proto": "https",
-      },
-      body: "{}",
-    });
-
   it("takes the origin from the forwarded protocol and the Host header", () => {
     expect(requestOrigin(proxied(publicOrigin))).toBe(publicOrigin);
     expect(() => guard(proxied(publicOrigin))).not.toThrow();

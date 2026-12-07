@@ -1,4 +1,5 @@
 @import "@techsio/ui-kit/tokens-with-tailwind";
+/* PostCSS scopes this legacy default to :root without data-theme; selected themes use the kit registry. */
 @import "@techsio/ui-kit/tokens/figma/akros/variables";
 /* Lazily loaded extended Inter coverage; only fetched when a page renders beyond the preloaded core. */
 @import "../fonts/inter-extended.generated.css";
@@ -38,6 +39,39 @@
 @import "../styles/product-print.css";
 @import "../styles/content-pages.css";
 @import "../styles/account-checkout.css";
+
+.sf-theme-preview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--dimension-12);
+  padding: var(--dimension-12) var(--dimension-16);
+  border-bottom: 1px solid var(--color-border-primary);
+  background: var(--color-base);
+  color: var(--color-fg-primary);
+  font-size: var(--text-sm);
+}
+
+.sf-theme-preview select,
+.sf-theme-preview button {
+  min-height: var(--dimension-44);
+  border: 1px solid var(--color-border-primary);
+  border-radius: var(--radius-sm);
+  padding-inline: var(--dimension-12);
+  background: var(--color-base);
+  color: var(--color-fg-primary);
+}
+
+.sf-theme-preview button {
+  cursor: pointer;
+  background: var(--color-bg-primary-base);
+  color: var(--color-fg-on-primary-solid);
+}
+
+.sf-theme-preview :focus-visible {
+  outline: var(--default-ring-width) var(--default-ring-style) var(--color-ring);
+  outline-offset: var(--default-ring-offset);
+}
 
 html {
   min-width: 320px;

@@ -14,25 +14,26 @@ type VariantDimension =
   | "width"
   | "height";
 export interface VariantRangeFilter {
+  bounds: NumericRange;
+  dimension?: VariantDimension;
   id: string;
   /** Czech label (with unit); a known `dimension` is relabelled by the market dictionary. */
   label: string;
-  dimension?: VariantDimension;
+  step: number;
   /** Unit of a known dimension (`mm`). */
   unit?: string;
-  bounds: NumericRange;
-  step: number;
   values: ReadonlyMap<string, number>;
 }
 
 const normalize = (text: string) =>
   text
     .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
+    .replaceAll(/[\u0300-\u036F]/gu, "")
     .toLowerCase()
     .trim();
 const numberFromText = (text: string) =>
-  /^\d+(?:[.,]\d+)?$/.test(text.trim()) ? Number(text.trim().replace(",", ".")) : null;
+  /^\d+(?:[.,]\d+)?$/u.test(text.trim()) ? Number(text.trim().replace(",", ".")) : null;
+const materialThickness = "sila materialu";
 const parameterLabels = new Set([
   "prumer",
   "vnitrni prumer",
@@ -41,90 +42,96 @@ const parameterLabels = new Set([
   "sirka",
   "vyska",
   "tloustka",
-  "sila materialu",
+  materialThickness,
 ]);
 
-function makeFilter(
+const makeFilter = (
   id: string,
   label: string,
   variants: readonly FilterVariant[],
   values: (number | null)[],
-): VariantRangeFilter | null {
-  if (values.some((value) => value === null || !Number.isFinite(value) || value <= 0)) return null;
+): VariantRangeFilter | null => {
+  if (values.some((value) => value === null || !Number.isFinite(value) || value <= 0)) {
+    return null;
+  }
   const numbers = values.filter((value): value is number => value !== null);
   const minimum = Math.min(...numbers);
   const maximum = Math.max(...numbers);
-  if (minimum >= maximum) return null;
+  if (minimum >= maximum) {
+    return null;
+  }
   const precision = Math.max(...numbers.map((value) => (String(value).split(".")[1] ?? "").length));
   return {
+    bounds: [minimum, maximum],
     id,
     label,
-    bounds: [minimum, maximum],
     step: 10 ** -precision,
     values: new Map(variants.map((variant, index) => [variant.id, numbers[index]])),
   };
-}
+};
 
 /** Label dimensions are interpreted only for these known catalog families. */
-export function getVariantRangeFilters(
+export const getVariantRangeFilters = (
   product: Pick<CatalogProduct, "name">,
   variants: readonly FilterVariant[],
-): VariantRangeFilter[] {
-  if (variants.length < 2) return [];
+): VariantRangeFilter[] => {
+  if (variants.length < 2) {
+    return [];
+  }
   const name = normalize(product.name);
-  let dimensions: { id: string; dimension: VariantDimension; label: string; aliases: string[] }[] =
+  let dimensions: { aliases: string[]; dimension: VariantDimension; id: string; label: string }[] =
     [];
-  if (/^(srouby|vruty|nyty|cepy|zavitove tyce)\b/.test(name)) {
+  if (/^(?:srouby|vruty|nyty|cepy|zavitove tyce)\b/u.test(name)) {
     dimensions = [
       {
-        id: "diameter",
-        dimension: "diameter",
-        label: "Průměr",
         aliases: ["prumer", "dimension_a"],
+        dimension: "diameter",
+        id: "diameter",
+        label: "Průměr",
       },
-      { id: "length", dimension: "length", label: "Délka", aliases: ["delka", "dimension_b"] },
+      { aliases: ["delka", "dimension_b"], dimension: "length", id: "length", label: "Délka" },
     ];
-  } else if (/^plechy\b/.test(name)) {
+  } else if (/^plechy\b/u.test(name)) {
     dimensions = [
       {
-        id: "thickness",
+        aliases: ["tloustka", materialThickness],
         dimension: "thickness",
+        id: "thickness",
         label: "Tloušťka",
-        aliases: ["tloustka", "sila materialu"],
       },
-      { id: "width", dimension: "width", label: "Šířka", aliases: ["sirka"] },
-      { id: "length", dimension: "length", label: "Délka", aliases: ["delka"] },
+      { aliases: ["sirka"], dimension: "width", id: "width", label: "Šířka" },
+      { aliases: ["delka"], dimension: "length", id: "length", label: "Délka" },
     ];
-  } else if (/^trubky\b/.test(name)) {
-    dimensions = /ctvercov|obdelnikov/.test(name)
+  } else if (/^trubky\b/u.test(name)) {
+    dimensions = /ctvercov|obdelnikov/u.test(name)
       ? [
-          { id: "width", dimension: "width", label: "Šířka", aliases: ["sirka"] },
-          { id: "height", dimension: "height", label: "Výška", aliases: ["vyska"] },
+          { aliases: ["sirka"], dimension: "width", id: "width", label: "Šířka" },
+          { aliases: ["vyska"], dimension: "height", id: "height", label: "Výška" },
           {
-            id: "thickness",
+            aliases: ["tloustka", materialThickness],
             dimension: "wallThickness",
+            id: "thickness",
             label: "Tloušťka stěny",
-            aliases: ["tloustka", "sila materialu"],
           },
         ]
       : [
           {
-            id: "diameter",
-            dimension: "outerDiameter",
-            label: "Vnější průměr",
             aliases: ["vnejsi prumer"],
+            dimension: "outerDiameter",
+            id: "diameter",
+            label: "Vnější průměr",
           },
           {
-            id: "thickness",
+            aliases: ["tloustka", materialThickness],
             dimension: "wallThickness",
+            id: "thickness",
             label: "Tloušťka stěny",
-            aliases: ["tloustka", "sila materialu"],
           },
         ];
   }
   const parsed = variants.map((variant) => {
-    const match = variant.label.match(/\d+(?:[.,]\d+)?(?:\s*[x×]\s*\d+(?:[.,]\d+)?)+/i);
-    return match ? match[0].split(/\s*[x×]\s*/i).map(numberFromText) : [];
+    const match = /\d+(?:[.,]\d+)?(?:\s*[xX×]\s*\d+(?:[.,]\d+)?)+/u.exec(variant.label);
+    return match ? match[0].split(/\s*[xX×]\s*/u).map(numberFromText) : [];
   });
   if (dimensions.length && parsed.every((values) => values.length === dimensions.length)) {
     return dimensions.flatMap((dimension, index) => {
@@ -135,7 +142,9 @@ export function getVariantRangeFilters(
         );
         // The parameter staff edit in OntOS wins over the label; another unit must not silently become a filter.
         if (explicit) {
-          if (explicit.unit && normalize(explicit.unit) !== "mm") return null;
+          if (explicit.unit && normalize(explicit.unit) !== "mm") {
+            return null;
+          }
           return numberFromText(explicit.value);
         }
         return parsedValue;
@@ -147,19 +156,22 @@ export function getVariantRangeFilters(
   // Outside known families, use only explicit, fully populated, human-readable dimensions.
   return variants[0].parameters.flatMap((parameter) => {
     const key = normalize(parameter.label);
-    if (!parameterLabels.has(key)) return [];
+    if (!parameterLabels.has(key)) {
+      return [];
+    }
     const values = variants.map((variant) => {
       const source = variant.parameters.find(
         (item) => normalize(item.label) === key && item.unit === parameter.unit,
       );
       return source ? numberFromText(source.value) : null;
     });
+    const unitSuffix = parameter.unit ? ` (${parameter.unit})` : "";
     const filter = makeFilter(
       `parameter-${key}`,
-      `${parameter.label}${parameter.unit ? ` (${parameter.unit})` : ""}`,
+      `${parameter.label}${unitSuffix}`,
       variants,
       values,
     );
     return filter ? [filter] : [];
   });
-}
+};

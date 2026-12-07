@@ -5,28 +5,30 @@ import { AccountOrderDetail } from "@/features/account/account-order-detail";
 import { requireCustomerAccount } from "@/ontos/account";
 import { getDictionary } from "@/ontos/active-market";
 import { readCustomerOrders } from "@/ontos/customer-orders";
+
 export const dynamic = "force-dynamic";
 
-export async function generateMetadata(): Promise<Metadata> {
-  return { title: (await getDictionary()).account.shell.orderDetail };
-}
-export default async function OrderDetailPage({
-  searchParams,
-}: {
-  searchParams: Promise<{ order?: string }>;
-}) {
+export const generateMetadata = async (): Promise<Metadata> => {
+  const { account } = await getDictionary();
+  return { title: account.shell.orderDetail };
+};
+const OrderDetailPage = async ({ searchParams }: { searchParams: Promise<{ order?: string }> }) => {
   const account = await requireCustomerAccount();
   const { order: id } = await searchParams;
-  if (!id) notFound();
+  if (id === undefined || id.length === 0) {
+    notFound();
+  }
   const { orders } = await readCustomerOrders(account, id);
-  const order = orders[0];
-  if (!order) notFound();
+  const order = orders.at(0);
+  if (order === undefined) {
+    notFound();
+  }
+  const dictionary = await getDictionary();
   return (
-    <AccountShell
-      active="orders"
-      title={(await getDictionary()).account.orderDetail.title(order.number)}
-    >
+    <AccountShell active="orders" title={dictionary.account.orderDetail.title(order.number)}>
       <AccountOrderDetail order={order} />
     </AccountShell>
   );
-}
+};
+
+export default OrderDetailPage;

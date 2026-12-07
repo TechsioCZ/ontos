@@ -1,12 +1,13 @@
 "use client";
 
+import { constVoid } from "effect/Function";
 import { useSyncExternalStore } from "react";
 import { Skeleton } from "@techsio/ui-kit/atoms/skeleton";
 
 import { StorefrontShell } from "@/components/storefront-shell";
 import { useDictionary } from "@/ontos/market-context";
 
-const subscribe = () => () => {};
+const subscribe = () => constVoid;
 const inBrowser = () => true;
 const onServer = () => false;
 
@@ -16,26 +17,23 @@ const onServer = () => false;
  * itself, where it only fills the moment until the page arrives: there it is a frame of the shell's size, not one
  * more copy of the header, catalogue sidebar and footer (about 64 kB of hidden HTML per loading boundary).
  */
-export function RouteLoading() {
+export const RouteLoading = () => {
   const cs = useDictionary();
   const browser = useSyncExternalStore(subscribe, inBrowser, onServer);
   const skeleton = (
-    <div
-      role="status"
-      aria-busy="true"
-      aria-label={cs.notifications.loading}
-      data-route-loading=""
-      className="grid gap-(--dimension-24)"
-    >
+    <div className="grid gap-(--dimension-24)" data-route-loading="">
+      <output aria-busy="true" aria-label={cs.notifications.loading} className="sr-only" />
       <Skeleton.Rectangle aria-hidden className="h-(--dimension-32) max-w-[60%] rounded-sm" />
       <div className="grid grid-cols-2 gap-(--dimension-16) md:grid-cols-4">
         {Array.from({ length: 8 }, (_, index) => (
-          <Skeleton.Rectangle aria-hidden key={index} className="aspect-[3/4] rounded-sm" />
+          <Skeleton.Rectangle aria-hidden className="aspect-[3/4] rounded-sm" key={index} />
         ))}
       </div>
     </div>
   );
-  if (browser) return <StorefrontShell>{skeleton}</StorefrontShell>;
+  if (browser) {
+    return <StorefrontShell>{skeleton}</StorefrontShell>;
+  }
   return (
     <div className="sf-shell">
       <div aria-hidden="true" className="sf-route-loading__header" />
@@ -45,4 +43,4 @@ export function RouteLoading() {
       </div>
     </div>
   );
-}
+};

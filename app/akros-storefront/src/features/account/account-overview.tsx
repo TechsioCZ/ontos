@@ -6,51 +6,52 @@ import { AccountHeading, AccountPanel } from "./account-content";
 import type { CustomerAccount } from "@/ontos/account";
 import { formatPrice } from "@/lib/format";
 import { useDictionary, useMarket } from "@/ontos/market-context";
-import { orderHref, orderMoney, type CustomerOrder } from "@/ontos/order-model";
+import { orderHref, orderMoney } from "@/ontos/order-model";
+import type { CustomerOrder } from "@/ontos/order-model";
 
 /**
  * Kai's overview layout (latest order, account, four shortcuts) on OntOS data: the latest order is the newest
  * saved OntOS order of the signed-in customer (`null` = none yet, `undefined` = the read failed).
  */
-export function AccountOverview({
+export const AccountOverview = ({
   account,
   latest,
 }: {
   account: CustomerAccount;
   latest?: CustomerOrder | null;
-}) {
+}) => {
   const cs = useDictionary();
-  const { overview, shell, orders, orderDetail, orderStatus, profile } = cs.account;
+  const { orderDetail, orders, orderStatus, overview, profile, shell } = cs.account;
   const locale = useMarket()?.formatLocale ?? "cs-CZ";
   const shortcuts = [
     {
-      title: shell.orders,
-      text: overview.shortcuts.ordersText,
-      href: "/historie-objednavek",
       action: overview.showOrders,
+      href: "/historie-objednavek",
+      text: overview.shortcuts.ordersText,
+      title: shell.orders,
     },
     {
-      title: shell.favorites,
-      text: overview.shortcuts.favoritesText,
-      href: "/oblibene",
       action: overview.shortcuts.favoritesAction,
+      href: "/oblibene",
+      text: overview.shortcuts.favoritesText,
+      title: shell.favorites,
     },
     {
-      title: overview.contactDetails,
-      text: overview.shortcuts.contactText,
-      href: "/muj-ucet",
       action: overview.shortcuts.contactAction,
+      href: "/muj-ucet",
+      text: overview.shortcuts.contactText,
+      title: overview.contactDetails,
     },
     {
-      title: shell.claims,
-      text: overview.shortcuts.claimsText,
-      href: "/muj-ucet/reklamace",
       action: overview.shortcuts.claimsAction,
+      href: "/muj-ucet/reklamace",
+      text: overview.shortcuts.claimsText,
+      title: shell.claims,
     },
   ];
   return (
     <>
-      <AccountHeading title={overview.greeting(account.name)} description={overview.description} />
+      <AccountHeading description={overview.description} title={overview.greeting(account.name)} />
       <div className="grid gap-(--dimension-24) lg:grid-cols-2">
         <AccountPanel title={overview.latestTitle}>
           {latest ? (
@@ -89,20 +90,20 @@ export function AccountOverview({
               <div className="mt-(--dimension-32) flex flex-wrap gap-(--dimension-16)">
                 <LinkButton
                   as={StoreLink}
-                  href={`/sledovani-zasilky?order=${encodeURIComponent(latest.id)}`}
                   data-account-action
-                  size="sm"
+                  href={`/sledovani-zasilky?order=${encodeURIComponent(latest.id)}`}
                   severity="primary"
+                  size="sm"
                 >
                   {latest.status === "SHIPPED" ? orderDetail.trackShipment : orderDetail.orderState}
                 </LinkButton>
                 <LinkButton
-                  as={StoreLink}
-                  href={orderHref(latest)}
-                  data-account-action
-                  size="sm"
                   appearance="outline"
+                  as={StoreLink}
+                  data-account-action
+                  href={orderHref(latest)}
                   severity="secondary"
+                  size="sm"
                 >
                   {orders.detail}
                 </LinkButton>
@@ -118,11 +119,11 @@ export function AccountOverview({
               </p>
               <LinkButton
                 as={StoreLink}
-                href={latest === undefined ? "/historie-objednavek" : "/"}
-                data-account-action
                 className="mt-(--dimension-32)"
-                size="sm"
+                data-account-action
+                href={latest === undefined ? "/historie-objednavek" : "/"}
                 severity="primary"
+                size="sm"
               >
                 {latest === undefined ? overview.showOrders : cs.favorites.browse}
               </LinkButton>
@@ -145,13 +146,13 @@ export function AccountOverview({
             </div>
           </dl>
           <LinkButton
-            as={StoreLink}
-            href="/muj-ucet"
-            data-account-action
-            className="mt-(--dimension-32)"
-            size="sm"
             appearance="outline"
+            as={StoreLink}
+            className="mt-(--dimension-32)"
+            data-account-action
+            href="/muj-ucet"
             severity="secondary"
+            size="sm"
           >
             {overview.editAccount}
           </LinkButton>
@@ -166,10 +167,10 @@ export function AccountOverview({
             <p className="text-(--sf-account-muted)">{item.text}</p>
             <LinkButton
               as={StoreLink}
+              className="mt-(--dimension-16) justify-start p-0 underline underline-offset-4 hover:no-underline"
               href={item.href}
               size="sm"
               unstyled
-              className="mt-(--dimension-16) justify-start p-0 underline underline-offset-4 hover:no-underline"
             >
               {item.action}
             </LinkButton>
@@ -178,4 +179,4 @@ export function AccountOverview({
       </nav>
     </>
   );
-}
+};

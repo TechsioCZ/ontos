@@ -3,16 +3,23 @@ import {
   inquiryActionPayload,
   inquiryTaskTitle,
   parseInquirySubmission,
-  type InquirySubmission,
 } from "@/ontos/inquiry-model";
+import type { InquirySubmission } from "@/ontos/inquiry-model";
+
 const inquiry = {
-  requestId: "97672670-44ed-4de3-915d-e40e2cebe99c",
-  kind: "CONTACT",
-  name: "Pavel",
   email: "pavel@example.com",
-  subject: "Materiál",
+  kind: "CONTACT",
   message: "Prosím o informaci.",
-};
+  name: "Pavel",
+  requestId: "97672670-44ed-4de3-915d-e40e2cebe99c",
+  subject: "Materiál",
+} satisfies InquirySubmission;
+
+const product = (productName: string) => ({
+  productId: "sf-product",
+  productName,
+  productSlug: "sroub-m8",
+});
 describe("governed inquiry input", () => {
   it("keeps actual contact data and discards caller-owned tenant, owner and product labels", () => {
     expect(
@@ -51,23 +58,24 @@ describe("governed inquiry input", () => {
       { message: "x".repeat(1501) },
       { name: " " },
       { kind: "NEWSLETTER" },
-    ])
+    ]) {
       expect(parseInquirySubmission({ ...inquiry, ...patch })).toBeNull();
+    }
   });
   it("trims customer text and keeps values at the owner's limits", () => {
     const edge = {
-      name: "n".repeat(120),
       email: `${"e".repeat(242)}@example.com`,
-      subject: "s".repeat(160),
       message: "m".repeat(1500),
+      name: "n".repeat(120),
+      subject: "s".repeat(160),
     };
     expect(
       parseInquirySubmission({
         ...inquiry,
-        name: ` ${edge.name}\n`,
         email: ` ${edge.email} `,
-        subject: `\t${edge.subject} `,
         message: ` ${edge.message} `,
+        name: ` ${edge.name}\n`,
+        subject: `\t${edge.subject} `,
       }),
     ).toEqual({ ...inquiry, ...edge });
   });
@@ -76,11 +84,11 @@ describe("governed inquiry input", () => {
       ...inquiry,
       kind: "PRODUCT_QUESTION",
       productId: "sf-product",
-    } as InquirySubmission;
-    expect(inquiryActionPayload(inquiry as InquirySubmission)).toEqual({
-      title: "Kontaktní dotaz: Materiál",
+    } satisfies InquirySubmission;
+    expect(inquiryActionPayload(inquiry)).toEqual({
       description: "Kontakt: Pavel <pavel@example.com>\n\nProsím o informaci.",
       storefrontInquiry: inquiry,
+      title: "Kontaktní dotaz: Materiál",
     });
     expect(
       inquiryActionPayload(question, {
@@ -89,25 +97,20 @@ describe("governed inquiry input", () => {
         productSlug: "sroub-m8",
       }),
     ).toEqual({
-      title: "Dotaz na produkt: Materiál",
       description: "Kontakt: Pavel <pavel@example.com>\nProdukt: Šroub M8\n\nProsím o informaci.",
       storefrontInquiry: { ...question, productName: "Šroub M8", productSlug: "sroub-m8" },
+      title: "Dotaz na produkt: Materiál",
     });
   });
   it("refuses instead of clipping when the task text would exceed the owner's limits", () => {
     const question = {
       ...inquiry,
-      kind: "PRODUCT_QUESTION",
-      productId: "sf-product",
-      name: "N".repeat(120),
       email: `${"e".repeat(88)}@example.com`,
+      kind: "PRODUCT_QUESTION",
       message: "m".repeat(1500),
-    } as InquirySubmission;
-    const product = (productName: string) => ({
+      name: "N".repeat(120),
       productId: "sf-product",
-      productName,
-      productSlug: "sroub-m8",
-    });
+    } satisfies InquirySubmission;
     const prefix = `Kontakt: ${question.name} <${question.email}>\nProdukt: \n\n`.length;
     const fitting = inquiryActionPayload(question, product("P".repeat(2000 - 1500 - prefix)));
     expect(fitting?.description).toHaveLength(2000);
@@ -119,7 +122,7 @@ describe("governed inquiry input", () => {
     expect(inquiryActionPayload({ ...question, message: "?" }, product(" "))).toBeNull();
     // A product question without its owner product (or the reverse) is never sent.
     expect(inquiryActionPayload(question)).toBeNull();
-    expect(inquiryActionPayload(inquiry as InquirySubmission, product("Šroub"))).toBeNull();
+    expect(inquiryActionPayload(inquiry, product("Šroub"))).toBeNull();
   });
   it("names complaint intake honestly instead of claiming a formal case", () => {
     expect(inquiryTaskTitle({ ...inquiry, kind: "COMPLAINT" })).toBe(

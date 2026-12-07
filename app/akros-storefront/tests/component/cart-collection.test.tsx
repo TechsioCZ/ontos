@@ -8,20 +8,20 @@ import { browserAt, serveHttp } from "../support/http";
 import { renderStorefront } from "../support/storefront";
 
 const item = {
-  productId: "fixture",
-  slug: "fixture",
-  name: "Fixture",
-  sku: "F",
-  imageSrc: "/bolt.png",
   imageAlt: "Fixture",
-  unit: "ks",
+  imageSrc: "/bolt.png",
   minimumQuantity: 1,
-  stockCount: 20,
+  name: "Fixture",
   priceMinor: 100,
+  productId: "fixture",
+  sku: "F",
+  slug: "fixture",
+  stockCount: 20,
+  unit: "ks",
 };
-function Probe() {
-  const { cart, carts, activeCartId, selectCart, addCart, removeCart, dispatch } = useCart();
-  const { draft, ready, updateDraft, accountReady, methods } = useCheckout();
+const Probe = () => {
+  const { activeCartId, addCart, cart, carts, dispatch, removeCart, selectCart } = useCart();
+  const { accountReady, draft, methods, ready, updateDraft } = useCheckout();
   return (
     <>
       <output aria-label="Active">{activeCartId}</output>
@@ -32,19 +32,28 @@ function Probe() {
         {accountReady && methods.length > 0 ? "complete" : "loading"}
       </output>
       {carts.map((entry) => (
-        <button key={entry.id} onClick={() => selectCart(entry.id)}>
+        <button key={entry.id} onClick={() => selectCart(entry.id)} type="button">
           {entry.name}
         </button>
       ))}
-      <button onClick={() => dispatch({ type: "add", item, quantity: 2 })}>Add item</button>
-      <button onClick={() => addCart("Third")}>Create cart</button>
-      <button onClick={() => removeCart(activeCartId)}>Delete active</button>
-      <button onClick={() => updateDraft((value) => ({ ...value, email: "changed@example.com" }))}>
+      <button onClick={() => dispatch({ item, quantity: 2, type: "add" })} type="button">
+        Add item
+      </button>
+      <button onClick={() => addCart("Third")} type="button">
+        Create cart
+      </button>
+      <button onClick={() => removeCart(activeCartId)} type="button">
+        Delete active
+      </button>
+      <button
+        onClick={() => updateDraft((value) => ({ ...value, email: "changed@example.com" }))}
+        type="button"
+      >
         Change email
       </button>
     </>
   );
-}
+};
 const waitForCheckoutReads = () =>
   waitFor(() => expect(screen.getByLabelText("Checkout reads").textContent).toBe("complete"));
 
@@ -69,12 +78,14 @@ beforeEach(async () => {
   // Checkout reads are incidental here; storage and cart selection remain the tested boundary.
   network = await serveHttp((request) => {
     const path = new URL(request.url).pathname;
-    if (request.method === "GET" && path === "/api/ontos/checkout")
+    if (request.method === "GET" && path === "/api/ontos/checkout") {
       return Response.json({
-        shippingMethods: [{ id: "collection", title: "Osobní odběr", priceMinor: 0 }],
+        shippingMethods: [{ id: "collection", priceMinor: 0, title: "Osobní odběr" }],
       });
-    if (request.method === "GET" && path === "/api/ontos/account")
+    }
+    if (request.method === "GET" && path === "/api/ontos/account") {
       return Response.json({ account: null });
+    }
     return new Response("Unknown endpoint", { status: 404 });
   });
   browserAt(network.origin);
@@ -82,7 +93,7 @@ beforeEach(async () => {
   sessionStorage.clear();
   localStorage.setItem(
     "akros-demo-cart-v3",
-    JSON.stringify({ version: 3, lines: [{ ...item, quantity: 5 }] }),
+    JSON.stringify({ lines: [{ ...item, quantity: 5 }], version: 3 }),
   );
 });
 
@@ -101,11 +112,13 @@ describe("named demo carts", () => {
     expect(screen.getByLabelText("Quantity").textContent).toBe("5");
     await user.click(screen.getByRole("button", { name: "Komisní košík" }));
     await waitForCheckoutReads();
-    await waitFor(() =>
-      expect(JSON.parse(localStorage.getItem(cartCollectionStorageKey)!).activeCartId).toBe(
-        "commission",
-      ),
-    );
+    await waitFor(() => {
+      const stored = localStorage.getItem(cartCollectionStorageKey);
+      if (stored === null) {
+        throw new Error("Cart collection has not been persisted");
+      }
+      expect(JSON.parse(stored).activeCartId).toBe("commission");
+    });
     view.unmount();
     await renderCarts();
     await waitFor(() => expect(screen.getByLabelText("Active").textContent).toBe("commission"));
