@@ -6,6 +6,7 @@
   "type": "module",
   "exports": {
     "./counterparty-access": "./src/counterparty-access.ts",
+    "./counterparty-access-invitations": "./src/counterparty-access-invitations.ts",
     "./counterparty-profile": "./src/counterparty-profile.ts",
     "./counterparty-refs": "./src/counterparty-refs.ts",
     "./customer-change-commits": "./src/customer-change-commits.ts",
@@ -21,6 +22,7 @@
     "./retail-address-book": "./src/retail-address-book.ts",
     "./retail-address-changes": "./src/retail-address-changes.ts",
     "./retail-profile": "./src/retail-profile.ts",
+    "./retail-payment-term-preference": "./src/retail-payment-term-preference.ts",
     "./retail-customer/client": "./src/retail-customer-client.ts"
   },
   "scripts": {

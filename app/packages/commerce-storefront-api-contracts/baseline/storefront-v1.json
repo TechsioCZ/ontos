@@ -1,5 +1,440 @@
 {
   "routes": {
+    "contents.changes": {
+      "method": "GET",
+      "path": "/storefront/v1/content-changes",
+      "request": {
+        "query.after": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "query.limit": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "query.marketId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.changes": {
+          "enum": [],
+          "required": true,
+          "type": "array"
+        },
+        "200.changes[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.changes[].changePosition": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.changes[].contentId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.changes[].hostKey": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.changes[].kind": {
+          "enum": [
+            "EXTERNAL_DOMAIN_CHANGED",
+            "PUBLICATION_CHANGED",
+            "REFERENCE_BINDING_CHANGED",
+            "SELECTION_CHANGED"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.changes[].language": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.changes[].previousVariantId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.changes[].revisionId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.changes[].subject": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.changes[].subject.productCategoryId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.changes[].subject.productId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.changes[].subject.variantId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.changes[].useKey": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.changes[].variantId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.complete": {
+          "enum": [],
+          "required": true,
+          "type": "boolean"
+        },
+        "200.nextPosition": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        }
+      }
+    },
+    "contents.list": {
+      "method": "GET",
+      "path": "/storefront/v1/contents",
+      "request": {
+        "query.cursor": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "query.language": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "query.limit": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "query.marketId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "query.useKey": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.changePosition": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.complete": {
+          "enum": [],
+          "required": true,
+          "type": "boolean"
+        },
+        "200.entries": {
+          "enum": [],
+          "required": true,
+          "type": "array"
+        },
+        "200.entries[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.entries[].contentId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.entries[].dependencies": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.entries[].dependencies.assetRefs": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.entries[].dependencies.assetRefs[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.entries[].dependencies.assetRefs[].moduleId": {
+          "enum": [
+            "core.media"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.entries[].dependencies.assetRefs[].resourceId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.entries[].dependencies.assetRefs[].resourceType": {
+          "enum": [
+            "core.media.asset"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.entries[].dependencies.assetRefs[].tenantId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.entries[].dependencies.blockVariantIds": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.entries[].dependencies.blockVariantIds[]": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.entries[].dependencies.hostKeys": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.entries[].dependencies.hostKeys[]": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.entries[].dependencies.linkedTargets": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.entries[].dependencies.linkedTargets[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.entries[].dependencies.linkedTargets[].contentId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.entries[].dependencies.linkedTargets[].subjectKey": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.entries[].dependencies.linkedTargets[].useKey": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.entries[].language": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.entries[].outcome": {
+          "enum": [
+            "CONFIGURATION_CONFLICT",
+            "NO_SELECTION",
+            "PUBLISHED",
+            "SELECTED_NOT_PUBLISHED",
+            "SELECTED_WITHDRAWN"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.entries[].revisionId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.entries[].subject": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.entries[].subject.productCategoryId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.entries[].subject.productId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.entries[].subject.variantId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.entries[].useKey": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.entries[].variantId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.nextCursor": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      }
+    },
+    "contents.product-read": {
+      "method": "GET",
+      "path": "/storefront/v1/products/{productId}/contents/{useKey}",
+      "request": {
+        "path.productId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "path.useKey": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "query.contentId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "query.language": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "query.marketId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": ""
+        }
+      }
+    },
+    "contents.read": {
+      "method": "GET",
+      "path": "/storefront/v1/contents/{useKey}",
+      "request": {
+        "path.useKey": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "query.contentId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "query.language": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "query.marketId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": ""
+        }
+      }
+    },
+    "contents.variant-read": {
+      "method": "GET",
+      "path": "/storefront/v1/products/{productId}/variants/{variantId}/contents/{useKey}",
+      "request": {
+        "path.productId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "path.useKey": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "path.variantId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "query.contentId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "query.language": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "query.marketId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": ""
+        }
+      }
+    },
     "context.read": {
       "method": "GET",
       "path": "/storefront/v1/context",
@@ -826,6 +1261,31 @@
           "type": "string"
         }
       }
+    },
+    "counterparty-invitation.revoke": {
+      "method": "DELETE",
+      "path": "/storefront/v1/counterparties/{counterpartyId}/invitations/{invitationId}",
+      "request": {
+        "path.counterpartyId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "path.invitationId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "query.scope": {
+          "enum": [
+            "COUNTERPARTY",
+            "STOREFRONT"
+          ],
+          "required": true,
+          "type": "string"
+        }
+      },
+      "response": {}
     },
     "counterparty-payment-terms.read": {
       "method": "GET",
@@ -2586,6 +3046,18 @@
           "type": "string"
         }
       }
+    },
+    "retail-payment-term-preference.clear": {
+      "method": "DELETE",
+      "path": "/storefront/v1/retail-profiles/{profileId}/payment-term-preference",
+      "request": {
+        "path.profileId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        }
+      },
+      "response": {}
     },
     "retail-payment-terms.read": {
       "method": "GET",

@@ -1,0 +1,119 @@
+import {
+  CounterpartyAccessInvitationActionViewApi,
+  RevokeCounterpartyAccessInvitationViewRequestSchema,
+} from '@app/commerce-customer-context-contracts/counterparty-access-invitations';
+import {
+  ChangeRetailPaymentTermPreferenceViewSchema,
+  ClearRetailPaymentTermPreferenceViewRequestSchema,
+  RetailPaymentTermPreferenceActionViewApi,
+} from '@app/commerce-customer-context-contracts/retail-payment-term-preference';
+import { Array as EffectArray, Effect, Order, Schema, SchemaAST, Struct } from 'effect';
+import { expect, it } from 'effect-rstest';
+
+import {
+  ChangeRetailPaymentTermPreferencePayloadSchema,
+  ChangeRetailPaymentTermPreferenceResultSchema,
+} from '../../shared/actions/change-retail-payment-term-preference.ts';
+import { RevokeCounterpartyAccessInvitationPayloadSchema } from '../../shared/actions/revoke-counterparty-access-invitation.ts';
+import { commerceCustomerContextApi } from '../../shared/api.ts';
+
+/*
+ * The Storefront API edge forwards revoking a Counterparty invitation and clearing a Retail payment term preference
+ * through consumer views kept in `commerce-customer-context-contracts`. Each view must name the owner's own path, send
+ * only what the owner accepts and declare every problem the owner can answer.
+ */
+
+const tenantId = '11111111-1111-4111-8111-111111111111';
+const ref = (moduleId: string, resourceType: string, resourceId: string) => ({
+  moduleId,
+  resourceId,
+  resourceType,
+  tenantId,
+});
+const counterpartyRef = ref('party.registry', 'party.registry.counterparty', '22222222-2222-4222-8222-222222222222');
+const retailProfileRef = ref(
+  'commerce.customer-context',
+  'commerce.customer-context.retail-customer-profile',
+  '33333333-3333-4333-8333-333333333333',
+);
+const invitationRef = ref(
+  'commerce.customer-context',
+  'commerce.customer-context.counterparty-access-invitation',
+  '44444444-4444-4444-8444-444444444444',
+);
+
+/** A view request is exactly what the edge sends: the owner must accept it without any member of its own. */
+const acceptedByOwner = <View, Owner>(
+  view: Schema.ConstraintDecoder<View>,
+  owner: Schema.ConstraintDecoder<Owner>,
+  request: Schema.Json,
+) =>
+  Schema.decodeUnknownEffect(view)(request, { onExcessProperty: 'error' }).pipe(
+    Effect.flatMap((sent) => Schema.decodeUnknownEffect(owner)(sent, { onExcessProperty: 'error' })),
+  );
+
+const literalOf = (schema: Schema.Top, member: string): string => {
+  const found = SchemaAST.isObjects(schema.ast)
+    ? schema.ast.propertySignatures.find(({ name }) => name === member)?.type
+    : undefined;
+  return found !== undefined && SchemaAST.isLiteral(found) ? String(found.literal) : '';
+};
+
+/** Each declared problem as its tag and status, which is what a consumer decides by. */
+const problemsOf = (errors: ReadonlySet<Schema.Top>): readonly string[] =>
+  EffectArray.sort(
+    [...errors].map((schema) => `${literalOf(schema, '_tag')}:${literalOf(schema, 'status')}`),
+    Order.String,
+  );
+
+const viewGroups = {
+  ...CounterpartyAccessInvitationActionViewApi.groups,
+  ...RetailPaymentTermPreferenceActionViewApi.groups,
+};
+
+it('publishes each change view on the owner path and declares every problem the owner endpoint declares', () => {
+  const names = Struct.keys(viewGroups);
+  expect(names).toHaveLength(2);
+  for (const name of names) {
+    const view = viewGroups[name].endpoints.execute;
+    const owner = commerceCustomerContextApi.groups[name].endpoints.execute;
+    expect([view.method, view.path], name).toStrictEqual([owner.method, owner.path]);
+    expect(problemsOf(owner.error).length, name).toBeGreaterThanOrEqual(8);
+    expect(problemsOf(view.error), name).toStrictEqual(problemsOf(owner.error));
+  }
+});
+
+it.effect('sends each owner only change requests it accepts', () =>
+  Effect.gen(function* ownerAcceptsViewRequests() {
+    for (const scope of [{ kind: 'counterparty' }, { kind: 'storefront', storefrontKey: 'b2b-main' }]) {
+      yield* acceptedByOwner(
+        RevokeCounterpartyAccessInvitationViewRequestSchema,
+        RevokeCounterpartyAccessInvitationPayloadSchema,
+        { counterpartyRef, expectedRevision: 3, invitationRef, reason: 'storefront-customer-request', scope },
+      );
+    }
+    yield* acceptedByOwner(
+      ClearRetailPaymentTermPreferenceViewRequestSchema,
+      ChangeRetailPaymentTermPreferencePayloadSchema,
+      {
+        change: { _tag: 'CLEAR_PREFERENCE', effectiveAt: '2026-12-07T10:00:00.000Z' },
+        expectedRevision: 2,
+        profileRef: retailProfileRef,
+      },
+    );
+  }),
+);
+
+it.effect('reads the owner preference answer as the view states it', () =>
+  Effect.gen(function* preferenceAnswer() {
+    const owned = yield* Schema.decodeUnknownEffect(ChangeRetailPaymentTermPreferenceResultSchema)({
+      changed: true,
+      state: { entitlements: [], preferences: [], profileRef: retailProfileRef, revision: 3 },
+    });
+    const encoded = yield* Schema.encodeEffect(ChangeRetailPaymentTermPreferenceResultSchema)(owned);
+    expect(yield* Schema.decodeUnknownEffect(ChangeRetailPaymentTermPreferenceViewSchema)(encoded)).toStrictEqual({
+      changed: true,
+      state: { revision: 3 },
+    });
+  }),
+);

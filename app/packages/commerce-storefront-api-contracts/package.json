@@ -35,13 +35,18 @@
     "./retail-payment-terms": "./src/retail-payment-terms.ts",
     "./counterparty-payment-terms": "./src/counterparty-payment-terms.ts",
     "./examples/storefront-v1.json": "./examples/storefront-v1.json",
-    "./retail-product-price": "./src/retail-product-price.ts"
+    "./retail-product-price": "./src/retail-product-price.ts",
+    "./contents": "./src/contents.ts",
+    "./counterparty-invitation": "./src/counterparty-invitation.ts",
+    "./product-content": "./src/product-content.ts",
+    "./retail-payment-term-preference": "./src/retail-payment-term-preference.ts"
   },
   "scripts": {
     "test:unit": "rstest --project unit",
     "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json"
   },
   "dependencies": {
+    "@app/content-contracts": "workspace:*",
     "@app/shared-contracts": "workspace:*",
     "effect": "4.1.4"
   },

@@ -874,6 +874,9 @@ importers:
 
   packages/commerce-storefront-api-contracts:
     dependencies:
+      '@app/content-contracts':
+        specifier: workspace:*
+        version: link:../content-contracts
       '@app/shared-contracts':
         specifier: workspace:*
         version: link:../shared-contracts
@@ -2249,6 +2252,9 @@ importers:
       '@app/commerce-storefront-api-contracts':
         specifier: workspace:*
         version: link:../../packages/commerce-storefront-api-contracts
+      '@app/content-contracts':
+        specifier: workspace:*
+        version: link:../../packages/content-contracts
       '@app/core-runtime':
         specifier: workspace:*
         version: link:../../packages/core-runtime

@@ -1,42 +1,139 @@
 /**
- * CONTRACT DRAFT for D23 (#1460 Content read, #1462 handoff); not published. The edge calls no Content owner and
- * publishes no content on a Product detail, and it emits no `OPTIONAL_CONTENT_UNAVAILABLE` notice: the code exists
- * only in the catalogue, and row RD-07 stays BLOCKED. This states what the edge will take from Content once the owner
- * reads exist; field names are aligned to the owner's DTO when #1460 is on `main`.
+ * Published Content (D23) as the storefront reads it: the Tenant's own published text of one use in one actual
+ * language, and the discovery page and change feed a storefront keeps held Content current with.
  *
- * Rules the owner must keep:
- * - Only a published revision, in the real language the Product detail was asked for or its stated fallback, is
- *   published; a draft, a withdrawn revision or a revision of another Tenant is never answered, also not by replay.
- * - A revision names itself (`revisionId`); publishing it freezes no price, availability, visibility or file right.
- * - A media reference is no download right: `entitlement` states whether the file is public or needs a Current right
- *   the edge proves through the media owner (D20 #1443/#1446).
- * - Content that cannot be answered degrades the Product, never fails it (RD-03).
+ * Rules the edge keeps:
+ * - Only the Tenant context is read: a storefront client is answered no Channel or Storefront context (D23-G16).
+ * - Content is a statement about one change position. It grants no visibility, price, availability or file right; a
+ *   Catalog reference in it is the stored identity, not a statement that the Product exists or is offered.
+ * - A unit (block, table row or column, attribution, SEO entry) that names a Product the storefront's public
+ *   visibility does not show is withheld whole, and nothing tells that or how many were withheld. A text whose subject
+ *   or title names one is not answered at all. A Variant is shown only as a Variant of the Product the route names.
+ * - A media placement names an asset and its words; it is no download right and no address of a file.
+ * - No fallback: another language, variant or context never answers instead.
  */
+import { ChangePositionSchema, ContentKindSchema } from '@app/content-contracts/content';
+import { ContentLanguageSchema } from '@app/content-contracts/language';
+import {
+  HostKeySchema,
+  PublishedContentSchema,
+  PublishedDependenciesSchema,
+} from '@app/content-contracts/published-projection';
+import { UseKeySchema } from '@app/content-contracts/use';
 import { Schema } from 'effect';
 
-import { StorefrontSelectorSchema } from './retail-address.ts';
+/** A content language: a canonical BCP 47 tag, never inferred. */
+export { ContentLanguageSchema as StorefrontContentLanguageSchema } from '@app/content-contracts/language';
+export { UseKeySchema as StorefrontContentUseKeySchema } from '@app/content-contracts/use';
 
-const instant = Schema.toEncoded(Schema.DateTimeUtcFromString);
-const language = Schema.String.check(Schema.isMinLength(2), Schema.isMaxLength(64), Schema.isTrimmed());
-const text = Schema.String.check(Schema.isMaxLength(20_000));
+const selector = Schema.String.check(Schema.isUUID(), Schema.isLowercased());
+const contentId = Schema.toEncoded(selector.pipe(Schema.brand('ContentId')));
+const productId = Schema.toEncoded(selector.pipe(Schema.brand('ProductId')));
+const variantId = Schema.toEncoded(selector.pipe(Schema.brand('VariantId')));
+const productCategoryId = Schema.toEncoded(selector.pipe(Schema.brand('ProductCategoryId')));
 
-export const StorefrontContentMediaSchema = Schema.Struct({
-  entitlement: Schema.Literals(['PUBLIC', 'ENTITLED']),
-  kind: Schema.Literals(['IMAGE', 'DOCUMENT', 'VIDEO']),
-  mediaId: StorefrontSelectorSchema,
-});
-
-export const StorefrontContentBlockSchema = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal('TEXT'), text }),
-  Schema.Struct({ kind: Schema.Literal('MEDIA'), media: StorefrontContentMediaSchema }),
+/** What a text or a use is about, as public selectors. */
+export const StorefrontContentSubjectSchema = Schema.Union([
+  Schema.Struct({ productId }),
+  Schema.Struct({ variantId }),
+  Schema.Struct({ productCategoryId }),
 ]);
+export type StorefrontContentSubject = typeof StorefrontContentSubjectSchema.Type;
 
-/** The published content of one Product in one language. */
-export const StorefrontProductContentSchema = Schema.Struct({
-  blocks: Schema.Array(StorefrontContentBlockSchema).check(Schema.isMaxLength(200)),
-  /** The language of the revision, which differs from the asked one only when the translation notice says so. */
-  language,
-  publishedAt: instant,
-  revisionId: StorefrontSelectorSchema,
-  title: Schema.String.check(Schema.isMaxLength(500)),
+const { attribution, blocks, legal, seo, title } = PublishedContentSchema.fields;
+
+/** One published text, with Content's own public projection of its blocks and every withheld unit left out. */
+export const StorefrontContentSchema = Schema.Struct({
+  attribution,
+  blocks,
+  /** The Tenant's change position the text was read at; a later change feed entry can make it stale. */
+  changePosition: ChangePositionSchema,
+  contentId,
+  /** What the text depends on; a change feed entry naming any of it makes the held text stale. */
+  dependencies: PublishedDependenciesSchema,
+  kind: ContentKindSchema,
+  language: ContentLanguageSchema,
+  legal,
+  revisionId: contentId,
+  seo,
+  subject: Schema.optionalKey(StorefrontContentSubjectSchema),
+  title,
+  useKey: UseKeySchema,
+  variantId: contentId,
+}).annotate({ identifier: 'StorefrontContent' });
+export type StorefrontContent = typeof StorefrontContentSchema.Type;
+
+const entryKey = {
+  language: ContentLanguageSchema,
+  subject: Schema.optionalKey(StorefrontContentSubjectSchema),
+  useKey: UseKeySchema,
+};
+const determined = { ...entryKey, contentId, variantId: contentId };
+
+/** What one use the Tenant determined shows now; a use about a Product the storefront does not show is left out. */
+export const StorefrontContentEntrySchema = Schema.Union([
+  Schema.Struct({
+    ...determined,
+    dependencies: PublishedDependenciesSchema,
+    outcome: Schema.Literal('PUBLISHED'),
+    revisionId: contentId,
+  }),
+  Schema.Struct({ ...determined, outcome: Schema.Literals(['SELECTED_NOT_PUBLISHED', 'SELECTED_WITHDRAWN']) }),
+  Schema.Struct({ ...entryKey, outcome: Schema.Literals(['NO_SELECTION', 'CONFIGURATION_CONFLICT']) }),
+]);
+export type StorefrontContentEntry = typeof StorefrontContentEntrySchema.Type;
+
+/** Opaque: sealed by this edge for the exact storefront, company and filters it answered. */
+export const StorefrontContentCursorSchema = Schema.String.check(
+  Schema.isMaxLength(2048),
+  Schema.isPattern(/^[\w-]+$/u),
+);
+
+/**
+ * One page of the uses the Tenant determined. Keep the first page's `changePosition`, follow `nextCursor` and then read
+ * the change feed after the kept position. `complete` is true only on a last page of a traversal no change interrupted;
+ * only then may a held use nobody names be dropped.
+ */
+export const StorefrontContentPageSchema = Schema.Struct({
+  changePosition: ChangePositionSchema,
+  complete: Schema.Boolean,
+  entries: Schema.Array(StorefrontContentEntrySchema),
+  nextCursor: Schema.optionalKey(StorefrontContentCursorSchema),
 });
+export type StorefrontContentPage = typeof StorefrontContentPageSchema.Type;
+
+/** One fact that changed, as ids and keys only. It says what to read again, never what a read will answer. */
+export const StorefrontContentChangeSchema = Schema.Union([
+  Schema.Struct({
+    changePosition: ChangePositionSchema,
+    contentId,
+    kind: Schema.Literals(['PUBLICATION_CHANGED', 'REFERENCE_BINDING_CHANGED']),
+    revisionId: contentId,
+    variantId: contentId,
+  }),
+  Schema.Struct({
+    changePosition: ChangePositionSchema,
+    contentId: Schema.optionalKey(contentId),
+    kind: Schema.Literal('SELECTION_CHANGED'),
+    language: ContentLanguageSchema,
+    previousVariantId: Schema.optionalKey(contentId),
+    subject: Schema.optionalKey(StorefrontContentSubjectSchema),
+    useKey: UseKeySchema,
+    variantId: Schema.optionalKey(contentId),
+  }),
+  Schema.Struct({
+    changePosition: ChangePositionSchema,
+    /** The SHA-256 of a linked host, so a held text can be matched without the host being stated. */
+    hostKey: HostKeySchema,
+    kind: Schema.Literal('EXTERNAL_DOMAIN_CHANGED'),
+  }),
+]);
+export type StorefrontContentChange = typeof StorefrontContentChangeSchema.Type;
+
+/** The changes after a position, in position order; continue from `nextPosition` until `complete`. */
+export const StorefrontContentChangesPageSchema = Schema.Struct({
+  changes: Schema.Array(StorefrontContentChangeSchema),
+  complete: Schema.Boolean,
+  nextPosition: ChangePositionSchema,
+});
+export type StorefrontContentChangesPage = typeof StorefrontContentChangesPageSchema.Type;

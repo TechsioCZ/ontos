@@ -12,6 +12,9 @@ import { RetailAddressBookChannelApi } from './retail-address-book.ts';
 import { RetailPaymentTermsChannelApi } from './retail-payment-terms.ts';
 import { RetailProductPriceChannelApi } from './retail-product-price.ts';
 import { RetailProfileChannelApi } from './retail-profile.ts';
+import { ContentsChannelApi } from './contents.ts';
+import { CounterpartyInvitationChannelApi } from './counterparty-invitation.ts';
+import { RetailPaymentTermPreferenceChannelApi } from './retail-payment-term-preference.ts';
 
 /**
  * The whole Storefront API v1: every group the edge mounts, as one HttpApi. The edge composes the same groups beside
@@ -29,4 +32,7 @@ export const StorefrontApi = HttpApi.make('StorefrontApi')
   .addHttpApi(RetailAddressBookChannelApi)
   .addHttpApi(RetailPaymentTermsChannelApi)
   .addHttpApi(RetailProductPriceChannelApi)
-  .addHttpApi(RetailProfileChannelApi);
+  .addHttpApi(RetailProfileChannelApi)
+  .addHttpApi(ContentsChannelApi)
+  .addHttpApi(CounterpartyInvitationChannelApi)
+  .addHttpApi(RetailPaymentTermPreferenceChannelApi);

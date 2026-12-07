@@ -1,143 +1,105 @@
 /**
- * CONTRACT DRAFT for D22 (#326 owner lifecycle, #1405 delivery); not published. No route, route key, route limit, owner
- * call or example exists for it, and the route inventory does not list it. It states what the storefront client may say
- * and be told once the edge publishes Counterparty invitations (#1423, rows ACT-06 and SEC-02).
+ * Counterparty access invitations (D21 #326 lifecycle, D22 #1405 delivery) as the storefront changes them.
  *
- * Rules the owners must keep:
- * - The invitation secret travels only in the `claimProof` of a claim and in the owner's own delivery channel; it is
- *   never answered, logged or returned by a read.
- * - A `CREATED` answer says the invitation exists. Only `delivery.state` of `CONFIRMED` says the transport accepted it;
- *   without a confirmed transport the answer carries `INVITATION_DELIVERY_UNCONFIRMED` (notice catalogue).
- * - The inviter's authority and scope come from the token and the path, never from the body.
- * - Every operation is a change: Idempotency-Key, one forward, and the #1423 lookup apply.
+ * Only revoking a pending invitation is published. Creating one, sending it again and accepting one wait on owner
+ * pieces this edge cannot supply:
+ * - create and resend: Customer Context relays the inviter's assertion to Party Registry for the invitee's contact
+ *   point, and the Shell admits no Commerce customer delegation commerce-customer-context → party-registry (ADR-0035).
+ * - acceptance: the raw `claimProof` is redeemed only inside Customer Context's portal enrollment journey; no owner
+ *   Action redeems it for a signed-in customer.
+ *
+ * Rules the edge keeps:
+ * - The invitation secret is never answered, logged or returned.
+ * - The inviter's authority and the Counterparty come from the token and the path, never from the body.
+ * - A revoke is a change of a versioned resource: Idempotency-Key and `If-Match` with the revision the storefront read.
  */
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
+import { storefrontEndpoint } from './annotations.ts';
 import { StorefrontChannelBoundary } from './channel-boundary.ts';
 import {
-  StorefrontCounterpartyAccessScopeSchema,
-  StorefrontCounterpartyPermissionSchema,
-} from './counterparty-access-grant.ts';
+  counterparty,
+  COUNTERPARTY_PERMISSION_CATALOG,
+  counterpartyTest,
+  composed,
+  CUSTOMER_CONTEXT,
+} from './endpoint-facts.ts';
+import type { StorefrontProblemCode } from './error-catalogue.ts';
+import { StorefrontCounterpartyAccessScopeSchema } from './counterparty-access-grant.ts';
 import { storefrontProblemSchemas } from './problems.ts';
+import { StorefrontRemovedSuccessSchema } from './request-headers.ts';
 import { StorefrontSelectorSchema } from './retail-address.ts';
 
-const instant = Schema.toEncoded(Schema.DateTimeUtcFromString);
-const reason = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(500));
-const expectedRevision = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
+const CURRENT_APPLICATION = 'commerce.storefront-registry.api.current-storefront-application';
 
-/** How the owner finds the invitee: a contact point it already verified, or its approved recipient discovery. */
-export const StorefrontInvitationDeliveryMethodSchema = Schema.Literals([
-  'VERIFIED_CONTACT_POINT',
-  'APPROVED_RECIPIENT_DISCOVERY',
-]);
-
-/** The transport's answer, supplied by D22 delivery; absent while no transport has answered. */
-export const StorefrontInvitationDeliveryStateSchema = Schema.Literals(['UNCONFIRMED', 'CONFIRMED', 'FAILED']);
-
-export const StorefrontInvitationStateSchema = Schema.Literals([
-  'PENDING',
-  'CLAIMING',
-  'CLAIMED',
-  'REVOKED',
-  'EXPIRED',
-]);
-
-/** One invitation as published: allowlisted fields only, never the proof, the inviter's reason or the recipient. */
-export const StorefrontCounterpartyInvitationSchema = Schema.Struct({
-  delivery: Schema.optionalKey(
-    Schema.Struct({ method: StorefrontInvitationDeliveryMethodSchema, state: StorefrontInvitationDeliveryStateSchema }),
-  ),
-  expiresAt: instant,
-  invitationId: StorefrontSelectorSchema,
-  permissions: Schema.Array(StorefrontCounterpartyPermissionSchema).check(Schema.isMinLength(1)),
-  revision: expectedRevision,
-  scope: StorefrontCounterpartyAccessScopeSchema,
-  state: StorefrontInvitationStateSchema,
-});
-
-const counterpartyParams = Schema.Struct({ counterpartyId: StorefrontSelectorSchema });
-const invitationParams = Schema.Struct({
+export const StorefrontCounterpartyInvitationParamsSchema = Schema.Struct({
   counterpartyId: StorefrontSelectorSchema,
   invitationId: StorefrontSelectorSchema,
 });
+export type StorefrontCounterpartyInvitationParams = typeof StorefrontCounterpartyInvitationParamsSchema.Type;
 
-export const StorefrontCounterpartyInvitationCreateRequestSchema = Schema.Struct({
-  deliveryMethod: StorefrontInvitationDeliveryMethodSchema,
-  /** The contact point the owner verified, or the discovery reference it approved; never echoed. */
-  deliveryReference: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
-  expiresAt: instant,
-  permissions: Schema.Array(StorefrontCounterpartyPermissionSchema).check(Schema.isMinLength(1)),
-  reason,
+/** The scope the invitation was made in: Counterparty-wide, or for this storefront. */
+export const StorefrontCounterpartyInvitationRevokeQuerySchema = Schema.Struct({
   scope: StorefrontCounterpartyAccessScopeSchema,
 });
-export const StorefrontCounterpartyInvitationCreateResponseSchema = Schema.Struct({
-  invitation: StorefrontCounterpartyInvitationSchema,
-  outcome: Schema.Literals(['CREATED', 'ALREADY_PENDING']),
-});
+export type StorefrontCounterpartyInvitationRevokeQuery = typeof StorefrontCounterpartyInvitationRevokeQuerySchema.Type;
 
-export const StorefrontCounterpartyInvitationResendRequestSchema = Schema.Struct({
-  expectedRevision,
-  reason: Schema.optionalKey(reason),
-});
-export const StorefrontCounterpartyInvitationResendResponseSchema = Schema.Struct({
-  invitation: StorefrontCounterpartyInvitationSchema,
-  outcome: Schema.Literals(['RESENT', 'ALREADY_SENT']),
-});
-
-export const StorefrontCounterpartyInvitationRevokeRequestSchema = Schema.Struct({ expectedRevision, reason });
-export const StorefrontCounterpartyInvitationRevokeResponseSchema = Schema.Struct({
-  invitation: StorefrontCounterpartyInvitationSchema,
-  outcome: Schema.Literals(['REVOKED', 'ALREADY_REVOKED']),
-});
-
-/** The invitee claims with the proof it was sent; the claimant is the signed-in customer, never a body field. */
-export const StorefrontCounterpartyInvitationClaimRequestSchema = Schema.Struct({
-  claimProof: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
-  expectedRevision,
-});
-export const StorefrontCounterpartyInvitationClaimResponseSchema = Schema.Struct({
-  invitation: StorefrontCounterpartyInvitationSchema,
-  outcome: Schema.Literals(['CLAIMED', 'ALREADY_CLAIMED']),
-});
+const revokeCodes = [
+  'ACTION_ALREADY_COMMITTED',
+  'ACTION_APPROVAL_REQUIRED',
+  'ACTION_AUTHENTICATION_REQUIRED',
+  'ACTION_COMMIT_UNCONFIRMED',
+  'ACTION_IDEMPOTENCY_CONFLICT',
+  'ACTION_IDEMPOTENCY_KEY_REQUIRED',
+  'ACTION_INVALID_INPUT',
+  'ACTION_PERMISSION_DENIED',
+  'ACTION_RATE_LIMITED',
+  'ACTION_REVISION_CONFLICT',
+  'ACTION_REVISION_REQUIRED',
+  'ACTION_SERVICE_UNAVAILABLE',
+  'AUTHORIZATION_UNAVAILABLE',
+  'CUSTOMER_DATA_NOT_FOUND',
+  'CUSTOMER_SESSION_EXPIRED',
+  'CUSTOMER_SESSION_INVALID',
+  'INTERNAL_ERROR',
+  'INVITATION_EXPIRED',
+  'INVITATION_NOT_AUTHORIZED',
+  'PROFILE_ACCESS_DENIED',
+  'REQUEST_INVALID',
+  'REQUEST_LIMIT_EXCEEDED',
+  'REQUEST_TOO_LARGE',
+  'STOREFRONT_AUTHENTICATION_FAILED',
+  'STOREFRONT_CHANNEL_FORBIDDEN',
+  'STOREFRONT_CONFIGURATION_UNAVAILABLE',
+  'STOREFRONT_NOT_CURRENT',
+  'STOREFRONT_NOT_PERMITTED',
+] as const satisfies readonly StorefrontProblemCode[];
 
 export const CounterpartyInvitationChannelApi = HttpApi.make('CounterpartyInvitationChannelApi').add(
   HttpApiGroup.make('counterparty-invitation')
     .add(
-      HttpApiEndpoint.post('create', '/storefront/v1/counterparties/:counterpartyId/invitations', {
+      HttpApiEndpoint.delete('revoke', '/storefront/v1/counterparties/:counterpartyId/invitations/:invitationId', {
         error: storefrontProblemSchemas,
-        params: counterpartyParams,
-        payload: StorefrontCounterpartyInvitationCreateRequestSchema,
-        success: StorefrontCounterpartyInvitationCreateResponseSchema,
-      }),
-    )
-    .add(
-      HttpApiEndpoint.post('resend', '/storefront/v1/counterparties/:counterpartyId/invitations/:invitationId/resend', {
-        error: storefrontProblemSchemas,
-        params: invitationParams,
-        payload: StorefrontCounterpartyInvitationResendRequestSchema,
-        success: StorefrontCounterpartyInvitationResendResponseSchema,
-      }),
-    )
-    .add(
-      HttpApiEndpoint.post(
-        'revoke',
-        '/storefront/v1/counterparties/:counterpartyId/invitations/:invitationId/removal',
-        {
-          error: storefrontProblemSchemas,
-          params: invitationParams,
-          payload: StorefrontCounterpartyInvitationRevokeRequestSchema,
-          success: StorefrontCounterpartyInvitationRevokeResponseSchema,
-        },
+        params: StorefrontCounterpartyInvitationParamsSchema,
+        query: StorefrontCounterpartyInvitationRevokeQuerySchema,
+        success: StorefrontRemovedSuccessSchema,
+      }).annotateMerge(
+        storefrontEndpoint({
+          acceptance: {
+            negative: [composed('refusals', 'ID-03', 'ID-04', 'RD-08')],
+            positive: [counterpartyTest('ACT-06')],
+          },
+          audience: counterparty,
+          errorCodes: revokeCodes,
+          ownerIssues: [COUNTERPARTY_PERMISSION_CATALOG],
+          ownerOperations: [CURRENT_APPLICATION, `${CUSTOMER_CONTEXT}.revoke-counterparty-access-invitation`],
+          permission: `${CUSTOMER_CONTEXT}.revoke-counterparty-access-invitation; Counterparty permission counterparty.access.manage for the Counterparty in the stated scope`,
+          purpose:
+            'Revokes a pending invitation to the Counterparty, against the revision in `If-Match`. An invitation already revoked answers the same `204`; a claimed or expired one is refused.',
+          waitingComponents: [],
+        }),
       ),
-    )
-    .add(
-      HttpApiEndpoint.post('claim', '/storefront/v1/counterparties/:counterpartyId/invitations/:invitationId/claim', {
-        error: storefrontProblemSchemas,
-        params: invitationParams,
-        payload: StorefrontCounterpartyInvitationClaimRequestSchema,
-        success: StorefrontCounterpartyInvitationClaimResponseSchema,
-      }),
     )
     .middleware(StorefrontChannelBoundary),
 );
