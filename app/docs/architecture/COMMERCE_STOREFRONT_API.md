@@ -5,15 +5,18 @@ Mechanics of the `commerce-storefront-api` channel edge. Boundaries are owned by
 [ADR-0034](../../../docs/adr/0034-commerce-storefront-api-edge.md).
 
 **Status: everything here is target design unless marked _Implemented_** (design accepted, open
-domain decisions in ADR-0034). Published routes: `GET /storefront/v1/context`, the anonymous
-[`GET /storefront/v1/products` and `/products/{productId}`](#anonymous-product-list-and-detail), and
-for a signed-in Retail customer [`GET /storefront/v1/me`](#signed-in-customers-profiles) and the
-profile, saved address reads and the seven saved address changes under
-`/storefront/v1/retail-profiles/{profileId}`, and for a signed-in Counterparty representative
-[the same under `/storefront/v1/counterparties/{counterpartyId}`](#counterparty-routes), with access
-list, grant and revoke, besides [payment terms](#payment-terms). The versioned record of them is
-`packages/commerce-storefront-api-contracts/src/route-inventory.ts`; what a storefront backend needs
-is in [Commerce Storefront API for storefront backends](./COMMERCE_STOREFRONT_API_CONSUMER.md).
+domain decisions in ADR-0034; REST shape in
+[ADR-0037](../../../docs/adr/0037-storefront-api-is-rest-defined-by-effect-httpapi.md)). Published routes: `GET /storefront/v1/context`,
+the anonymous [Product list, detail and Variant price and availability](#anonymous-product-list-and-detail),
+the anonymous [Content reads](#content), and for a signed-in Retail customer
+[`GET /storefront/v1/me`](#signed-in-customers-profiles), the profile, saved address reads and the seven saved
+address changes under `/storefront/v1/retail-profiles/{profileId}`, its price, payment terms and the clear of its
+payment term preference, and for a signed-in Counterparty representative
+[the same under `/storefront/v1/counterparties/{counterpartyId}`](#counterparty-routes), with access grants, the
+revoke of an invitation and [payment terms](#payment-terms). The statement of them is the HttpApi definition
+`packages/commerce-storefront-api-contracts/src/storefront-api.ts` ([definition seam](#definition-seam)); what a
+storefront backend needs is in
+[Commerce Storefront API for storefront backends](./COMMERCE_STOREFRONT_API_CONSUMER.md).
 Shell's side of [Storefront Client identity](#storefront-client-identity) is _Implemented_.
 `path:line` references point at the existing mechanism being reused, relative to `app/`, as of
 revision `666edb33f7`.
@@ -22,7 +25,7 @@ revision `666edb33f7`.
 
 _Implemented_: the unit as an api-only MicroVertical with its module contract and deployment
 topology, the `packages/commerce-storefront-api-contracts` error catalogue, Problem Details, notices,
-request headers and route inventory (`route-inventory.ts`), the ingress modules (`api/ingress/`), the
+request headers and HttpApi definition (`storefront-api.ts`), the ingress modules (`api/ingress/`), the
 module-state gate and the published routes. The rest of this section is target design.
 
 | Fact           | Value                                                                   |
@@ -74,46 +77,61 @@ consumed contract must live in a package that the owner also imports, not re-exp
 | Customer Context reads, Actions, session read   | `commerce-customer-context-contracts` views      |
 | Customer Product list and detail                | `catalog-customer-product-contracts`             |
 | Anonymous Assortment visibility                 | `assortment-storefront-contracts`                |
+| Published Content and Content changes           | `content-contracts`                              |
 | Gateway, external identity, access-token claims | existing `shared-contracts`                      |
 
 Owner base paths come from the gateway answer, never from request data.
 
-## Channel-ingress generator
+## Definition seam
 
-Raw `modern-js-create` output is not the unit. Strip its demo endpoints and clients, the Shell
-dependency additions, the Shell route and composition files, and every unrelated rewrite of root
-files before anything is committed.
+_Implemented_ ([ADR-0037](../../../docs/adr/0037-storefront-api-is-rest-defined-by-effect-httpapi.md)). The public API is one Effect
+HttpApi, `StorefrontApi` in `packages/commerce-storefront-api-contracts/src/storefront-api.ts`, made of one
+group file per route group in the same package. It is the only statement of the routes: path, method,
+parameters, request and success schemas and declared problems. The edge (`shared/api.ts`) mounts the same
+groups beside its readiness route, and its unit tests hold the two equal.
 
-`MODULE_ENTRYPOINTS.md` forbids ungenerated APIs. Any `shared/api.ts` with endpoints currently
-needs the generated module-API seam (`scripts/check-module-entrypoint-boundaries.mts:4410`), which
-produces owner Reads. A generated readiness-only API is exempt (_Implemented_, including for a
-hyphenated slug).
-`scaffold:channel-ingress --vertical <vertical> --route-group <slug> --channels <B2C[,B2B]>`
-(_Implemented_: without an endpoint list one public read, `GET /storefront/v1/<slug>`; with
-`--endpoints <name=METHOD:path[,..]>` customer reads (all `GET`) or customer changes (all `POST` and
-`PUT`) behind the session handoff, one access class per group; with
-`--public-endpoints <name=GET:path[,..]>` public reads with path and query selectors) produces:
+What HTTP has no place for is a typed annotation of each endpoint, `storefrontEndpoint` in `annotations.ts`, with
+its vocabulary in `endpoint-facts.ts`: actors and Channels, the Permission and owner operations, the error codes,
+the availability state and the owner issues it waits on, and the composed tests that prove it. The route key is the
+OpenAPI `operationId`, `<group>.<endpoint>`. `readStorefrontEndpoints` reads the annotations back for the consumer
+route tables, the compatibility baseline (`baseline/storefront-v1.json`) and the boundary check. The OpenAPI 3.1
+document is generated from the definition and committed as `openapi/storefront-v1.json`; the edge serves it at
+`/storefront/v1/openapi.json` and a Swagger UI at `/storefront/v1/docs`, both under the mount prefix and both
+public. Edge unit tests fail when the committed document, baseline or consumer tables differ from the definition;
+`UPDATE_STOREFRONT_CONTRACT=true` regenerates them.
 
-- once per vertical, the gateway adapter `api/ingress/channel-gateway.ts`: limits, token
-  verification, module gate, application admission, session handoff, owner credentials, problem
-  mapping, correlation and redaction;
-- per group, the HttpApi group and its public schemas in the edge contracts package, and
-  `api/ingress/<slug>-ingress.ts` (handlers);
-- atomic patches of `shared/api.ts`, `api/index.ts`, the manifest `api` slot, the registration and
-  the entrypoint descriptor (role `api`, `read` or `write`, authorization
-  `authenticated_principal`).
+The ingress is its own governed seam (`scripts/channel-ingress-boundary.mts`, run by the module-entrypoint and
+API boundary checks). A handler is exactly one of the gateway adapter's three forms (`publicRead`,
+`customerRead`, `customerAction` in `api/ingress/channel-gateway.ts`), each with a typed `channels` declaration.
+The check admits the seam only when every path starts with `/storefront/v<n>/`, a change method (POST, PUT, PATCH,
+DELETE) is published only by a `write` entrypoint, the runtime serves no batch endpoint, and the unit imports no
+database table or client, owner private source, or Core Action or Read runtime. `authenticated_principal` is
+truthful: the edge decides no Permission; Shell delegation and the receiving owner do.
 
-The ingress is its own governed seam: the boundary check must recognize its header, and the
-authorization inventory must scan its entrypoints. A handler is exactly one of the adapter's three
-forms (`publicRead`, `customerRead`, `customerAction`), each with a mandatory typed `channels`
-declaration. The check admits the seam only when handlers use these forms, the path starts with
-`/storefront/v<n>/`, and the unit imports no database table or client, owner private source, or Core
-Action or Read runtime. Generator tests cover compile, overwrite, traversal and no partial write.
-`authenticated_principal` is truthful: the edge decides no Permission; Shell delegation and the
-receiving owner do.
+The gateway adapter holds the limits, token verification, module gate, application admission, session handoff,
+owner credentials, problem mapping, correlation and redaction. The fourth gateway issuer (the token endpoint) is
+Shell's. _Implemented_: the inventory check requires exactly the four issuers and that the token group is mounted
+with its boundary.
 
-The fourth gateway issuer (the token endpoint) is not generator work. _Implemented_: the inventory
-check requires exactly the four issuers and that the token group is mounted with its boundary.
+## REST conventions
+
+_Implemented_ for every published route.
+
+- **Resources and methods.** `GET` reads; `POST` to a collection creates; `PUT` sets a resource the client names
+  in full (a default address); `PATCH` changes some fields of one (a saved address); `DELETE` removes or clears
+  one. A create answers `201` with `Location`, the path at which the storefront reads the created resource under
+  the mount prefix; a `PUT` or `PATCH` answers `200` with the changed resource; a `DELETE` answers `204` with no
+  body, also for a resource that is already gone, so a repeat never reads as a failure.
+- **Revisions.** A read of a versioned resource (a profile, a saved address, the default addresses) answers
+  `ETag`, one strong tag holding the owner's revision in quotes, for example `"3"`. A `PATCH`, `PUT` or `DELETE`
+  of a versioned resource, and the clear of a payment term preference and the revoke of an invitation, need
+  `If-Match` with that tag: without it the edge answers `428` `ACTION_REVISION_REQUIRED` before any owner is asked;
+  a weak tag, a list or `*` is `400` `REQUEST_INVALID`; an owner revision other than the stated one is `412`
+  `ACTION_REVISION_CONFLICT`. A changed versioned resource answers its new `ETag`. Lists, `me` and the context
+  carry no `ETag`.
+- **Idempotency.** Every `POST`, `PUT`, `PATCH` and `DELETE` needs `Idempotency-Key` (`428`
+  `ACTION_IDEMPOTENCY_KEY_REQUIRED` without it); a `GET` takes none. Only `POST`, `PUT` and `PATCH` carry a JSON
+  body. How a repeat is answered is in [Repeating a change](#repeating-a-change).
 
 ## Storefront Client identity
 
@@ -454,15 +472,17 @@ Storefront.
 
 Under `/storefront/v1/counterparties/{counterpartyId}`, with `{p}` for `profiles/{profileId}`:
 
-| Route                                            | Owner operation                       | Permission                         |
-| ------------------------------------------------ | ------------------------------------- | ---------------------------------- |
-| `GET {p}`                                        | `customer-profile-read`               | `counterparty.profile.read`        |
-| `GET {p}/addresses[/{addressId}]`                | `saved-address-list`, `-detail`       | `counterparty.address_book.use`    |
-| `GET {p}/address-defaults`                       | `saved-address-defaults`              | `counterparty.address_book.use`    |
-| `POST`, `PUT` under `{p}/addresses` and defaults | the seven saved address Actions       | `counterparty.address_book.manage` |
-| `GET access`                                     | `counterparty-commerce-access-list`   | `counterparty.access.read`         |
-| `POST access`                                    | `grant-counterparty-commerce-access`  | `counterparty.access.manage`       |
-| `POST access/{grantId}/removal`                  | `revoke-counterparty-commerce-access` | `counterparty.access.manage`       |
+| Route                                                            | Owner operation                         | Permission                         |
+| ---------------------------------------------------------------- | --------------------------------------- | ---------------------------------- |
+| `GET {p}`                                                        | `customer-profile-read`                 | `counterparty.profile.read`        |
+| `GET {p}/addresses[/{addressId}]`                                | `saved-address-list`, `-detail`         | `counterparty.address_book.use`    |
+| `GET {p}/default-addresses`                                      | `saved-address-defaults`                | `counterparty.address_book.use`    |
+| `POST`, `PATCH`, `DELETE` under `{p}/addresses`, `PUT`, `DELETE` | the seven saved address Actions         | `counterparty.address_book.manage` |
+| under `{p}/default-addresses/{billing,delivery}`                 |                                         |                                    |
+| `GET access-grants`                                              | `counterparty-commerce-access-list`     | `counterparty.access.read`         |
+| `POST access-grants`                                             | `grant-counterparty-commerce-access`    | `counterparty.access.manage`       |
+| `DELETE access-grants/{grantId}`                                 | `revoke-counterparty-commerce-access`   | `counterparty.access.manage`       |
+| `DELETE invitations/{invitationId}?scope=`                       | `revoke-counterparty-access-invitation` | `counterparty.access.manage`       |
 
 - The owner checks that `{profileId}` is the purchasing profile of `{counterpartyId}`.
 - Address changes keep the rules of the Retail ones: one owner Action, the storefront's
@@ -474,20 +494,28 @@ Under `/storefront/v1/counterparties/{counterpartyId}`, with `{p}` for `profiles
   The list is read in that Storefront's scope: Counterparty-wide grants and its own, active and
   revoked. No author, reason or audit fact is published, and no display name of a Principal exists
   to publish.
-- Grant and revoke take `{ "principalId", "permission", "scope" }` and an edge-fixed reason. Only
-  customer-delegable permissions pass. `outcome` is the owner's: `ALREADY_ACTIVE`,
-  `ALREADY_REVOKED`, `LAST_ADMIN_PROTECTED` and `SCOPE_MISMATCH` change nothing and are 200.
-  `SCOPE_MISMATCH` answers no grant. A `grantId` that names no grant of this Counterparty, unknown
-  or another Counterparty's, is 403 `ACTION_PERMISSION_DENIED`.
+- A grant takes `{ "principalId", "permission", "scope" }` and an edge-fixed reason, and answers `201` with
+  `Location` and `{ "grant", "outcome" }`, `outcome` being the owner's `APPLIED`, `ALREADY_ACTIVE` or `CONFLICT`.
+  Only customer-delegable permissions pass.
+- A revoke names the grant in the path and sends no body and no `If-Match`. The edge first reads the owner's access
+  list as the customer and states the grant exactly as listed: a grant the list does not name, unknown or another
+  Counterparty's, is `404` `CUSTOMER_DATA_NOT_FOUND`. A revoked grant, also one revoked before, is `204`; the
+  owner's `LAST_ADMIN_PROTECTED` is `403` `ACTION_PERMISSION_DENIED` and `SCOPE_MISMATCH` `404`
+  `CUSTOMER_DATA_NOT_FOUND`; neither changes anything.
 - `principalId` of a new colleague has no source here: it comes from the access list or from
   outside. Inviting someone is [not published](#counterparty-invitations).
 
 #### Counterparty invitations
 
-Not published. Create and resend stage proof delivery through `CounterpartyInvitationProofDelivery`,
-which production binds to its unavailable implementation
-(`verticals/commerce-customer-context/api/commerce-customer-context-production-layers.ts`), so both
-always fail (#326, #1405). Revoke, read and claim are left with them, as one lifecycle.
+_Implemented_: revoking a pending invitation, `DELETE invitations/{invitationId}?scope=COUNTERPARTY|STOREFRONT`
+with `If-Match`, is one owner Action (`revoke-counterparty-access-invitation`) sent as the customer. Customer
+Context decides whether the customer may administer the Counterparty in that scope; an invitation already revoked
+answers `204`, a claimed or expired one is refused. No lookup covers invitations, so the owner Action answers a
+repeat itself ([Repeating a change](#repeating-a-change)).
+
+Not published: create, resend and acceptance. Creating and resending need a Shell pair from Customer Context to
+Party Registry that does not exist (an ADR-0035 amendment and a security review), and no owner Action redeems a
+claim proof for a signed-in customer (#326, #1405).
 
 ### Payment terms
 
@@ -511,8 +539,12 @@ catalog cannot name exactly, or in the current calculation rule, makes the whole
 profile are all `CUSTOMER_DATA_NOT_FOUND`. This is what the profile holds, not the Payment Terms
 resolution of a purchase, which is not published.
 
-**No change is published.** The read states the preference the owner holds; no route sets or clears
-one.
+**Clearing the preference** (`DELETE retail-profiles/{profileId}/payment-term-preference`, `B2C`, with
+`If-Match`, Permission `retail.settings.payment_term_preference.manage`). The edge first reads the entitlements as
+the customer: a profile without a preference is already cleared and answers `204` without a change; a revision
+other than `If-Match` is `412`. Only then is Customer Context's `change-retail-payment-term-preference` sent once,
+and the owner Action answers a repeat itself. Setting a preference is not published: Customer Context has no Shell
+pair to Payment Term Catalog to verify the term.
 
 ### Delegating a signed-in customer
 
@@ -572,18 +604,19 @@ cookie, and none is created. Responses carry allowlisted identity, `name`, `desc
 notices and, on detail, the recorded active Variants (an empty list for a Product with none), each
 with its identifier, the `unitId` its quantity is stated in and that Unit's `unitLabel`, and its `name`
 in exactly the requested locale. Each of the last three is absent where Catalog holds none (no other
-language is substituted). They carry no content, the list
-carries no price, and only a detail that asks about an exact purchase carries
-[availability](#availability-on-product-detail) and a [display price](#price). A missing translation is
-the `PRODUCT_TRANSLATION_MISSING` notice; no other language is substituted.
+language is substituted). They carry no content, price or availability: those are the Variant routes
+`GET products/{productId}/variants/{variantId}/availability` (`products.availability`,
+[availability](#availability-of-a-variant)) and `.../price` (`products.price`, [display price](#price)), and
+[Content](#content) has its own routes. A missing translation is the `PRODUCT_TRANSLATION_MISSING` notice; no other
+language is substituted.
 
-| Query                             | Route  | Meaning                                                             |
-| --------------------------------- | ------ | ------------------------------------------------------------------- |
-| `locale`                          | both   | required, matched exactly against stored Product texts              |
-| `marketId`                        | both   | optional Market selector; Assortment and Market Catalog decide it   |
-| `limit`                           | list   | the most Products a page lists, 1 to 50, default 24                 |
-| `cursor`                          | list   | `nextCursor` of the previous page of the same request context       |
-| `variantId`, `quantity`, `unitId` | detail | optional, all or none: asks availability and price of that purchase |
+| Query                | Route                          | Meaning                                                           |
+| -------------------- | ------------------------------ | ----------------------------------------------------------------- |
+| `locale`             | both                           | required, matched exactly against stored Product texts            |
+| `marketId`           | both                           | optional Market selector; Assortment and Market Catalog decide it |
+| `limit`              | list                           | the most Products a page lists, 1 to 50, default 24               |
+| `cursor`             | list                           | `nextCursor` of the previous page of the same request context     |
+| `quantity`, `unitId` | Variant price and availability | required: the exact purchase asked about                          |
 
 - **Identifiers.** `productId` and `marketId` are lower-case UUIDs with a UUID version and variant, as
   Catalog and Assortment define them. Anything else is 400 `REQUEST_INVALID` before any owner is
@@ -598,9 +631,10 @@ the `PRODUCT_TRANSLATION_MISSING` notice; no other language is substituted.
   no candidate, so a refused Market or missing visibility configuration never depends on the page's
   content. All candidate pages of one request must be decided for one Market. A candidate id never
   leaves the edge unless it is listed.
-- **Provenance (#1421: which owner supplied a value).** Product detail and the Retail price answer carry
+- **Provenance (#1421: which owner supplied a value).** Product detail, the Variant price and availability and the
+  Retail price answer carry
   a `provenance` member: per component, the owner operation whose answer the value is, as in the route
-  inventory's `ownerOperations`. `product` is Catalog's `customer-product-detail` (the Product and Variant
+  definition's `ownerOperations`. `product` is Catalog's `customer-product-detail` (the Product and Variant
   facts), `visibility` Assortment's `storefront-product-visibility`, `availability` Availability's
   `current-availability` and `price` Pricing's `current-pricing-decision`, or Catalog's
   `quantity-preparation` when Catalog found the asked quantity unpriceable. `availability` and `price` are
@@ -771,12 +805,13 @@ the number of hide rules
 ([measured figures](../evidence/1412/acceptance.md#anonymous-list-with-many-hide-rules), taken with
 the moved-out staff commands).
 
-### Availability on Product detail
+### Availability of a Variant
 
-_Implemented_ (`api/ingress/product-availability.ts`). Production answers `INDETERMINATE` or the
-notice only, because two owner facts it needs have no operation yet (below).
+_Implemented_ (`api/ingress/product-availability.ts`, `GET products/{productId}/variants/{variantId}/availability`).
+Production answers `INDETERMINATE` or the notice only, because two owner facts it needs have no operation yet
+(below).
 
-A detail with `variantId`, `quantity` and `unitId` (the canonical Catalog Unit) asks Availability's
+A request with `quantity` and `unitId` (the canonical Catalog Unit) asks Availability's
 protected `current-availability` Read once, as the same storefront workload, about that exact Variant,
 quantity and Unit for informational use. Assortment and Catalog have answered first: a hidden or
 absent Product asks Availability nothing. A `variantId` that is not a recorded Variant of the Product
@@ -806,7 +841,7 @@ context is the `AVAILABILITY_INDETERMINATE` notice.
 Availability gets three quarters of the route deadline and its failure never fails the Product.
 `evaluatedAt` is present only for an Availability decision. The value reserves nothing, promises no
 date and is not a purchase permission; a later step has to ask again. The edge reads no Inventory,
-Symmy or provider data and has no fallback. The client takes `unitId` from the Variant of the same
+Symmy or provider data and has no fallback. The client takes `unitId` from the Variant of the
 Product detail (`variants[].unitId`).
 
 Availability decides from Inventory's published reads: backend configuration, Catalog→Stock binding,
@@ -830,6 +865,36 @@ without them gets `INDETERMINATE`.
 | ------------------------------------------------------------------------------------------------------ | ---------- |
 | Publish the exact selection meaning of a Catalog Selection, which Inventory's binding Read is keyed by | Catalog    |
 | A production decision source for the `PURCHASE` eligibility evaluation, admitting Availability         | Assortment |
+
+## Content
+
+_Implemented_ (`api/ingress/contents-ingress.ts`, `content-withholding.ts`), `B2C` only, anonymous: published
+Content of D23 for the storefront's Tenant (Content answers for the Tenant context only, D23-G16), asked of
+Content's machine reads as the storefront workload with a `tenant`-scoped assertion.
+
+| Route                                                                           | Route key               | Content read            |
+| ------------------------------------------------------------------------------- | ----------------------- | ----------------------- |
+| `GET contents/{useKey}?language[&marketId&contentId]`                           | `contents.read`         | `published-content`     |
+| `GET products/{productId}/contents/{useKey}?language[...]`                      | `contents.product-read` | `published-content`     |
+| `GET products/{productId}/variants/{variantId}/contents/{useKey}?language[...]` | `contents.variant-read` | `published-content`     |
+| `GET contents?[useKey&language&limit&cursor&marketId]`                          | `contents.list`         | `published-content-set` |
+| `GET content-changes?after[&limit&marketId]`                                    | `contents.changes`      | `content-changes`       |
+
+- `useKey` is a slug of at most 120 characters (`about-us`); `language` a canonical BCP 47 tag (`cs-CZ`).
+- **Product and Variant routes.** The Product is decided as Product detail decides it (Assortment, then Catalog):
+  a Product the storefront does not show is `404` `PRODUCT_NOT_FOUND_OR_VISIBLE`, and a Variant route needs a
+  recorded Variant of it.
+- **Withholding.** Content states Catalog references without asking Catalog, so the edge withholds every unit of a
+  text that names a Product or Variant the storefront's public visibility does not show: a block, a table row or
+  column, the attribution, an SEO entry or the publisher is left out whole, and a media placement goes with its
+  data block. The title unit cannot be left out, so a text whose title names a hidden Product is not answered. The
+  Products a text names are asked of Assortment in batches within a fixed budget; one beyond the budget is not
+  shown. Nothing tells that or how many units were withheld. Product Categories are not decided here and stay.
+- **Cursor.** The list cursor is sealed like the Product cursor and bound to the request; `content-changes`
+  pages by the feed position `after`.
+- **Failure.** Content that cannot be read is `503` `CONTENT_UNAVAILABLE`; a text not published for the use is
+  `CONTENT_NOT_FOUND` and one not published in the asked language `CONTENT_LANGUAGE_MISSING`; a feed position the
+  feed no longer holds is `CONTENT_CHANGES_RESTART_REQUIRED`.
 
 ## Price
 
@@ -863,12 +928,12 @@ end.
 - **Narrowing it** would need a display-only flag through Pricing's decision request, the Catalog read
   and their contracts.
 
-| Route                                                                                                    | Route key                   | Who                       |
-| -------------------------------------------------------------------------------------------------------- | --------------------------- | ------------------------- |
-| `GET products/{productId}?locale&variantId&quantity&unitId[&marketId]`                                   | `products.detail`           | anonymous visitor         |
-| `GET retail-profiles/{profileId}/products/{productId}/price?locale&variantId&quantity&unitId[&marketId]` | `retail-product-price.read` | signed-in Retail customer |
+| Route                                                                                                               | Route key                   | Who                       |
+| ------------------------------------------------------------------------------------------------------------------- | --------------------------- | ------------------------- |
+| `GET products/{productId}/variants/{variantId}/price?locale&quantity&unitId[&marketId]`                             | `products.price`            | anonymous visitor         |
+| `GET retail-profiles/{profileId}/products/{productId}/variants/{variantId}/price?locale&quantity&unitId[&marketId]` | `retail-product-price.read` | signed-in Retail customer |
 
-`unitId` is the one the same Product detail states for the Variant (`variants[].unitId`). Only the
+`unitId` is the one the Product detail states for the Variant (`variants[].unitId`). Only the
 Variant's own Unit and an exact quantity Catalog need not round or convert are priced.
 
 **Visibility first.** Both routes decide the public visibility exactly as Product detail does:
@@ -881,8 +946,7 @@ customer is therefore never priced for a Product the storefront shows nobody
 1. Customer Context `storefront-purchasing-context`, as the storefront workload, for the Market
    Assortment decided. It decides the Purchase Currency and, on `B2C`, issues the display-only
    context of the request: valid for five minutes, bound to the Tenant, company, Storefront and Market,
-   and no Guest session and no owner-verified Guest (its references are `ccc:display-only:…`). Product
-   detail asks once and shares it with availability.
+   and no Guest session and no owner-verified Guest (its references are `ccc:display-only:…`).
 2. Signed-in only: Customer Context `customer-purchasing-context`, as the customer, from that
    reference and the named Retail profile. It applies the profile's Current Market restrictions
    (`market-subject-restrictions-current`, its own facts): a Market they do not positively admit has no
@@ -972,62 +1036,38 @@ optional component then reports its own status with a notice
 `{ code, component, severity, messageKey, retryable }`. A component whose owner is not published
 cannot be requested.
 
-Before the first route is published, a versioned inventory of routes, response fields, permissions
-and error codes is committed in the edge contracts package or `app/docs`, and changes with them.
+The HttpApi definition, with its endpoint annotations, is the versioned statement of the routes, response fields,
+permissions and error codes ([definition seam](#definition-seam)).
 
-Actions require `Idempotency-Key` (428 without it) and are forwarded once, never retried by the
-edge. The owner payload is a pure function of the public request and the verified context, with no
-clock or random value, so the owner's request hash stays stable. Owner `invocationId`,
-`resolution` and `retryCommand` pass through unchanged. `RESOLVE_COMMIT` is answered by
-[resolving the change](#resolving-an-uncertain-change).
+Changes are forwarded once, never retried by the edge. The owner payload is a pure function of the public request
+and the verified context, so the owner's request hash stays stable. Owner `invocationId`, `resolution` and
+`retryCommand` pass through unchanged.
 
-_Implemented_ for the saved address changes. A repeated key whose commit the owner stored answers
-that original reply again; `ACTION_ALREADY_COMMITTED` is the owner's answer when it cannot.
+## Repeating a change
 
-## Resolving an uncertain change
+_Implemented_ (`api/ingress/change-semantics.ts`, ADR-0037 decision 4). A storefront that got no answer sends the
+same request again with the same `Idempotency-Key`. The edge stores nothing; it decides per request from what the
+owner answers. Before the nine saved address and Counterparty access Actions, it asks Customer Context's
+`customer-change-commit` Read, as the customer, what is recorded for that key and the content exactly as it is sent:
 
-_Implemented_ (#1423) for every published change. The storefront states the change again, with the
-`Idempotency-Key` it sent it under, in a `POST` that changes nothing:
+| Owner's record                  | Answer                                                                                                                                                                                                                      |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| None for this key and content   | The change is forwarded, once.                                                                                                                                                                                              |
+| `COMMITTED` or `REJECTED`       | The change is forwarded; Core answers the saved reply or recorded refusal without running it, and the edge marks the answer `Idempotent-Replayed: true`. A reply older than Core keeps is `409` `ACTION_ALREADY_COMMITTED`. |
+| `OPEN` (no commit recorded yet) | Forwarded again under the same key; a first send still running holds the owner's invocation lock, so the repeat waits for it.                                                                                               |
+| The same key with another body  | `422` `ACTION_IDEMPOTENCY_CONFLICT`, without running anything.                                                                                                                                                              |
+| The record cannot be read       | Refused (`503` `ACTION_SERVICE_UNAVAILABLE`, or the owner's `400`, `401`, `403`, `429`); the change is never forwarded on an unknown record.                                                                                |
 
-| Route (`POST /storefront/v1/...`)                                                 | `change.operation`                                            |
-| --------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| `retail-profiles/{profileId}/change-resolutions` (`B2C`)                          | the seven address operations                                  |
-| `counterparties/{counterpartyId}/profiles/{profileId}/change-resolutions` (`B2B`) | `add`, `update`, `remove`, `set-default-*`, `clear-default-*` |
-| `counterparties/{counterpartyId}/access/change-resolutions` (`B2B`)               | `grant`, `revoke`                                             |
+A versioned change whose `If-Match` no longer matches is `412` `ACTION_REVISION_CONFLICT`, unless the record is a
+refusal. Invitation revoke and the payment term preference clear have no lookup: the owner Action answers a repeat
+from its own idempotency (its saved reply, or `ACTION_ALREADY_COMMITTED`), and such an answer never carries
+`Idempotent-Replayed`.
 
-The body is `{ "idempotencyKey", "change": { "operation", "request", "addressId"?, "grantId"? } }`,
-where `request` is the body the change was sent with. The address operations are `add`, `update`,
-`remove`, `set-default-billing`, `set-default-delivery`, `clear-default-billing` and
-`clear-default-delivery`; `update` and `remove` also name `addressId`, `revoke` names `grantId`.
-
-The edge builds the owner payload with the same function as the change and asks the change's owner as
-the customer, through that owner's governed Read:
-
-| Read                                                   | Capability                                              | Portal roles that hold it        |
-| ------------------------------------------------------ | ------------------------------------------------------- | -------------------------------- |
-| `commerce.customer-context.api.customer-change-commit` | `commerce.customer-context.customer-change-commit.read` | Retail and Counterparty customer |
-
-Core checks that the owner's module is active for the Tenant, decides the capability, refuses a
-module calling for someone and records Read evidence (metadata only). The owner pins the published
-Actions and reads Core's record ([commit resolution](./ACTIONS.md#reconciliation)). The scope is
-Core's idempotency identity: Tenant, company, customer Principal, Action and content. It is not
-limited to the storefront that sent the change. The capability is not the change's own Permission:
-a customer whose change Permission was revoked since still learns what happened to their change. No
-delegation pair or schema change is added.
-
-| Answer                                 | Meaning                                                                                           |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| 200 `COMMITTED`, `retryCommand: false` | It happened. Read the Current state; send nothing.                                                |
-| 200 `OPEN`, `retryCommand: true`       | No commit is recorded yet. Only now may the same request go again, with the same key and content. |
-| 200 `REJECTED`, `retryCommand: false`  | Core refused it and changed nothing. No invocation id is stated.                                  |
-| 404 `CUSTOMER_DATA_NOT_FOUND`          | No such change for this customer and content. It proves nothing about a commit.                   |
-| 403 `PROFILE_ACCESS_DENIED`            | The portal role does not open the owner's Read.                                                   |
-| 503 `CUSTOMER_DATA_UNAVAILABLE` or 504 | Unknown. Ask again later.                                                                         |
-
-A resolution waits for the change's own transaction. `OPEN` may still be overtaken by that change
-before the repeat arrives; Core then runs the handler once, whichever request gets there. A change
-parked for approval, which only a direct owner request can propose, answers 503, not `REJECTED`: it
-may still be approved.
+A commit the owner cannot confirm is `503` `ACTION_COMMIT_UNCONFIRMED` with `resolution: "RETRY_READ"` and
+`retryCommand: true`: send the same request again with the same key, or read the Current state. The
+`customer-change-commit` Read is opened by the Retail and Counterparty customer portal roles
+(`commerce.customer-context.customer-change-commit.read`); its scope is Core's idempotency identity (Tenant, company,
+customer Principal, Action and content), not limited to the storefront that sent the change.
 
 ## Caching
 

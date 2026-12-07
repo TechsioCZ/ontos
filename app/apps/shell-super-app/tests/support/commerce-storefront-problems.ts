@@ -25,7 +25,7 @@ export interface ExpectedProblem {
 
 const recovery = {
   ACTION_ALREADY_COMMITTED: { resolution: 'REFRESH_GOVERNED_READS', retryCommand: false },
-  ACTION_COMMIT_UNCONFIRMED: { resolution: 'RESOLVE_COMMIT', retryCommand: false },
+  ACTION_COMMIT_UNCONFIRMED: { resolution: 'RETRY_READ', retryCommand: true },
 } as const;
 const isRecoveryCode = Schema.is(Schema.Literals(['ACTION_ALREADY_COMMITTED', 'ACTION_COMMIT_UNCONFIRMED']));
 const isCustomerSessionChallenge = (code: string) =>

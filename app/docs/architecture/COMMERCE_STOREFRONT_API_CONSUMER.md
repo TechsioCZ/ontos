@@ -27,17 +27,54 @@ The examples are fictional and are not evidence that a route works in a deployme
    It names one Selling Legal Entity and lasts 300 s.
 3. Call `/commerce-storefront-api-api/storefront/v1/...` with `Authorization: Bearer <token>` and
    `Ontos-Channel`. Customer routes also need `Ontos-Customer-Session`
-   ([session handoff](./COMMERCE_STOREFRONT_API.md#session-handoff)); public routes refuse it.
-4. A change also needs `Idempotency-Key`, a JSON body and `Content-Length`. Keep the key for the same
-   intent.
-5. `x-correlation-id` and `traceparent` are optional. Quote the answered `x-correlation-id` when
+   ([session handoff](./COMMERCE_STOREFRONT_API.md#session-handoff)); public routes ignore it.
+4. Every `POST`, `PUT`, `PATCH` and `DELETE` needs `Idempotency-Key` (1 to 200 characters, no control
+   characters); a `GET` takes none. Keep the key for the same intent. Only `POST`, `PUT` and `PATCH` carry a
+   JSON body, with `Content-Length`.
+5. A `PATCH`, `PUT` or `DELETE` of a versioned resource (a saved address, the default addresses), the clear of
+   the payment term preference and the revoke of an invitation need `If-Match` with the `ETag` the read of that
+   resource answered, for example `"3"` ([REST conventions](./COMMERCE_STOREFRONT_API.md#rest-conventions)).
+6. `x-correlation-id` and `traceparent` are optional. Quote the answered `x-correlation-id` when
    reporting a request.
+
+The OpenAPI 3.1 document of the API is served at `/commerce-storefront-api-api/storefront/v1/openapi.json` and a
+Swagger UI at `/commerce-storefront-api-api/storefront/v1/docs`; the same document is committed as
+[`storefront-v1.json`](../../packages/commerce-storefront-api-contracts/openapi/storefront-v1.json).
+
+### Headers and answers
+
+| Request header           | When                                                                                 |
+| ------------------------ | ------------------------------------------------------------------------------------ |
+| `Authorization`          | always, `Bearer <access token>`                                                      |
+| `Ontos-Channel`          | always, `B2C` or `B2B`; it must be one the route admits                              |
+| `Ontos-Customer-Session` | customer routes: the Commerce Portal session cookie                                  |
+| `Idempotency-Key`        | every change method; `428` `ACTION_IDEMPOTENCY_KEY_REQUIRED` without it              |
+| `If-Match`               | a change of a versioned resource; `428` `ACTION_REVISION_REQUIRED` without it        |
+| `x-correlation-id`       | optional, at most 128 of `A-Z a-z 0-9 _ . : -`; answered back, generated when absent |
+| `traceparent`            | optional, W3C Trace Context version 00                                               |
+
+| Answer                           | Meaning                                                                                                      |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `200` with `ETag`                | a read of a versioned resource, or a `PUT` or `PATCH` that changed one: its revision for the next `If-Match` |
+| `201` with `Location`            | created; `Location` is the path to read it at, and a created saved address also answers its first `ETag`     |
+| `204`, no body                   | removed or cleared, also when it was already gone                                                            |
+| `Idempotent-Replayed: true`      | the answer to a repeat of a change the owner had already recorded: nothing more changed                      |
+| `412` `ACTION_REVISION_CONFLICT` | the resource changed since the `ETag` sent; read it again before deciding                                    |
+
+### Repeating a change
+
+A change that got no answer, or `503` `ACTION_COMMIT_UNCONFIRMED`, is sent again unchanged with the same
+`Idempotency-Key` ([mechanics](./COMMERCE_STOREFRONT_API.md#repeating-a-change)). It is never applied twice: a
+change the owner recorded answers as the first send did, with `Idempotent-Replayed: true`; one it never recorded is
+applied once; one still running is waited for. The same key with another body is `422`
+`ACTION_IDEMPOTENCY_CONFLICT`. The repeat of an invitation revoke or a preference clear is answered by the owner
+from its own idempotency and carries no `Idempotent-Replayed`. A new intent takes a new key.
 
 ## Versions and compatibility
 
-The path carries the major version (`/storefront/v1`). The route inventory has `version` and the
+The path carries the major version (`/storefront/v1`). The OpenAPI document has `info.version` and the
 error catalogue `STOREFRONT_ERROR_CATALOGUE_VERSION`. A change to a published route changes its
-inventory entry in the same change. A change must not break the meaning a client already relies on;
+definition, and with it the committed OpenAPI document, in the same change. A change must not break the meaning a client already relies on;
 an incompatible change needs a new path version, decided on its own (#1413).
 
 The released request and response fields of every route are committed as a
@@ -138,11 +175,16 @@ in `verticals/commerce-storefront-api`, then format the document with `pnpm exec
 
 Operations a storefront may need that have no route, and what each waits on:
 
-- Counterparty invitation create, resend, revoke and claim: wait on #326 and #1405; the owner contract
-  is a draft, so the only way to add a new person is not delivered.
-- Retail consent list and change: wait on #332; the Privacy owner's Consent Self-Service Action is not
-  delivered.
-- Product content: deferred, waits on #1460 and #1462; Product answers carry no content or media.
+- Counterparty invitation create (`POST counterparties/{counterpartyId}/invitations`) and resend
+  (`POST .../invitations/{invitationId}/deliveries`): Customer Context has no Shell pair to Party Registry to
+  read the invited contact; adding one needs an ADR-0035 amendment and a security review (#326, #1405).
+- Invitation acceptance (`PUT invitations/{invitationId}/acceptance`): no owner Action redeems a claim proof for
+  a signed-in customer.
+- Setting the Retail payment term preference (`PUT retail-profiles/{profileId}/payment-term-preference`):
+  Customer Context has no Shell pair to Payment Term Catalog to verify the term. Clearing it is published.
+- Retail consent list and change (`GET retail-profiles/{profileId}/consents`,
+  `PUT .../consents/{scopeId}`): Privacy has no portal role grant, narrowing or relay pair for a signed-in
+  customer (#332); until it does, a consent route would answer `403`.
 - Product visibility for a signed-in or B2B customer: deferred and undecided; only the anonymous B2C read
   exists.
 - A B2B price: deferred, waits on #895; a customer with an assigned price group has no amount.
@@ -189,30 +231,29 @@ the response:
 | `RETRY_AFTER_DELAY`              | Wait (`Retry-After` where answered); repeat only when the answer says `retryable`. |
 | `FOLLOW_OWNER_RECOVERY`          | Repeat only with `retryable: true`, with the same `Idempotency-Key`.               |
 | `REFRESH_GOVERNED_READS`         | Read the Current state before any new change.                                      |
-| `RESOLVE_COMMIT`                 | The commit is unknown. Resolve the change; never send it again as a new intent.    |
 | `OWNER_RECONCILIATION`           | An operator or owner must resolve it; show the message.                            |
 | `NONE`                           | Do not repeat.                                                                     |
 
-To resolve a change, `POST` the same change with its `Idempotency-Key` to the profile's or
-Counterparty's `change-resolutions`
-([resolving an uncertain change](./COMMERCE_STOREFRONT_API.md#resolving-an-uncertain-change)). Send it
-again only after `OPEN`, unchanged and with the same key. After `COMMITTED`, `REJECTED` or 404, read
-the Current state instead; 404 does not prove that nothing happened.
+A commit the owner could not confirm (`ACTION_COMMIT_UNCONFIRMED`) is `RETRY_READ`: send the same request again
+with the same `Idempotency-Key` ([repeating a change](#repeating-a-change)), or read the Current state. Never send
+it as a new intent with a new key.
 
 A partial notice accompanies a successful answer
-only; the ones published routes answer are `PRODUCT_TRANSLATION_MISSING`, for a requested
-[availability](./COMMERCE_STOREFRONT_API.md#availability-on-product-detail)
-`AVAILABILITY_INDETERMINATE` and `PRODUCT_NOT_AVAILABLE`, and for a requested
+only; the ones published routes answer are `PRODUCT_TRANSLATION_MISSING`, for a Variant's
+[availability](./COMMERCE_STOREFRONT_API.md#availability-of-a-variant)
+`AVAILABILITY_INDETERMINATE` and `PRODUCT_NOT_AVAILABLE`, and for a Variant's
 [price](./COMMERCE_STOREFRONT_API.md#price) the `PRICE_*` codes. Show `INDETERMINATE` as unknown,
-never as sold out, and a missing price as no price, never as zero. Content and invitation codes are in
-the catalogue for operations that are not published.
+never as sold out, and a missing price as no price, never as zero. Invitation codes other than those of the
+revoke are in the catalogue for operations that are not published.
 
-Product detail and the Retail price answer carry `provenance`: which owner operation supplied the Product
-facts, the visibility, a stated availability and a stated price. A component that was not verified has no
+Product detail, the Variant price and availability and the Retail price answer carry `provenance`: which owner
+operation supplied the Product facts, the visibility, a stated availability and a stated price. A component that was not verified has no
 entry; do not read an absent entry as a failure of the answer.
 
 To ask availability or a price, take `variantId` and its `unitId` from the Variants of the Product
-detail and send them with an exact `quantity`.
+detail and call `products/{productId}/variants/{variantId}/availability` or `.../price` (signed in:
+`retail-profiles/{profileId}/products/{productId}/variants/{variantId}/price`) with that `unitId` and an exact
+`quantity`.
 
 ## Caching
 
@@ -227,8 +268,8 @@ The edge shares no cache and offers none: every answer of a published route is
 | Product list cursor                                                                           | Not kept: the client holds it, sealed to its exact request context, with a position and a Market only | 30 minutes                                                   |
 
 A withdrawn grant, suspended application or revoked credential therefore applies to the next request.
-One exception comes from idempotency, not from a cache: repeating the key of an already committed
-change can still answer its original reply, and changes nothing. Owners' own caching is theirs. A storefront that keeps an answer holds an observation, not a
+One exception comes from idempotency, not from a cache: repeating the key of an already recorded
+change answers its original reply, marked `Idempotent-Replayed: true`, and changes nothing. Owners' own caching is theirs. A storefront that keeps an answer holds an observation, not a
 Permission, a visibility decision or a price.
 
 ## Diagnostic records

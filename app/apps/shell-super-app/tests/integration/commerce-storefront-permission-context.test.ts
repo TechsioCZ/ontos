@@ -259,7 +259,7 @@ const keepsTheSecondProfileAfterRecovery = Effect.fn(function* keepsSecondProfil
     expect(yield* held.listed).toStrictEqual([second.profileId]);
     yield* expectStatus(world, yield* held.profile(second.profileId), 200);
     yield* expectStatus(world, yield* held.profile(second.profileId, '/addresses'), 200);
-    yield* expectStatus(world, yield* held.add(second.profileId), 200);
+    yield* expectStatus(world, yield* held.add(second.profileId), 201);
   });
   const held = customerRequests(world, { bearer, cookie: yield* signIn(world, account.email) });
   yield* refusesTheRecoveredProfile(held);
@@ -272,8 +272,9 @@ const keepsTheSecondProfileAfterRecovery = Effect.fn(function* keepsSecondProfil
     Effect.gen(function* duringTheOutage() {
       for (const { profileId } of [first, second]) {
         yield* expectProblem(world, yield* outage.profile(profileId), 503, 'CUSTOMER_DATA_UNAVAILABLE');
-        // The change was sent to an owner that cannot be asked, so its commit is unconfirmed, never applied or denied.
-        yield* expectProblem(world, yield* outage.add(profileId), 503, 'ACTION_COMMIT_UNCONFIRMED');
+        // The owner cannot answer what it recorded for the change, so the change is not sent: it is unavailable,
+        // never applied or denied.
+        yield* expectProblem(world, yield* outage.add(profileId), 503, 'ACTION_SERVICE_UNAVAILABLE');
       }
       yield* expectProblem(world, yield* outage.me, 503, 'CUSTOMER_DATA_UNAVAILABLE');
     }),
@@ -319,7 +320,7 @@ const followsThePublishedRevocation = Effect.fn(function* followsRevocation(worl
   expect(yield* requests.listed).toStrictEqual(sorted(first.profileId, second.profileId));
   for (const { profileId } of [first, second]) {
     yield* expectStatus(world, yield* requests.profile(profileId), 200);
-    yield* expectStatus(world, yield* requests.add(profileId), 200);
+    yield* expectStatus(world, yield* requests.add(profileId), 201);
   }
 
   const manage = { bindingId: first.bindingId, permissionCode: 'retail.address_book.manage' } as const;
@@ -335,7 +336,7 @@ const followsThePublishedRevocation = Effect.fn(function* followsRevocation(worl
   // Only that Permission of only that profile: its other operations and the other profile go on.
   yield* expectStatus(world, yield* requests.profile(first.profileId), 200);
   yield* expectStatus(world, yield* requests.profile(first.profileId, '/addresses'), 200);
-  yield* expectStatus(world, yield* requests.add(second.profileId), 200);
+  yield* expectStatus(world, yield* requests.add(second.profileId), 201);
 
   const profileRead = { bindingId: first.bindingId, permissionCode: 'retail.profile.read' } as const;
   const revokedRead = yield* revokePublished(world, administrator, profileRead);
@@ -345,7 +346,7 @@ const followsThePublishedRevocation = Effect.fn(function* followsRevocation(worl
     expect(yield* held.listed).toStrictEqual([second.profileId]);
     yield* expectStatus(world, yield* held.profile(first.profileId, '/addresses'), 200);
     yield* expectStatus(world, yield* held.profile(second.profileId), 200);
-    yield* expectStatus(world, yield* held.add(second.profileId), 200);
+    yield* expectStatus(world, yield* held.add(second.profileId), 201);
   });
   yield* refusesBoth(requests);
 
@@ -376,7 +377,7 @@ const refusesAProfileUnderReconciliation = Effect.fn(function* refusesUnderRecon
   const bearer = yield* world.accessToken(world.storefront);
   const requests = customerRequests(world, { bearer, cookie: yield* signIn(world, account.email) });
   yield* expectStatus(world, yield* requests.profile(first.profileId), 200);
-  yield* expectStatus(world, yield* requests.add(first.profileId), 200);
+  yield* expectStatus(world, yield* requests.add(first.profileId), 201);
 
   expect(yield* openRetailReconciliation(world.accessCase, scope, [first, second], account.principalId)).toBe(
     'RECONCILIATION_OPENED',
@@ -388,7 +389,7 @@ const refusesAProfileUnderReconciliation = Effect.fn(function* refusesUnderRecon
   }
   for (const { partyId, profileId } of [first, second]) {
     const before = yield* savedAddresses(world, profileId);
-    for (const suffix of ['', '/addresses', '/address-defaults']) {
+    for (const suffix of ['', '/addresses', '/default-addresses']) {
       const answer = yield* requests.profile(profileId, suffix);
       yield* expectProblem(world, answer, 403, 'PROFILE_ACCESS_DENIED');
       expect(answer.text).not.toContain(partyId);

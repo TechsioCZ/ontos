@@ -382,7 +382,7 @@ const refusesUnusableSessions = Effect.fn(function* refusesUnusableSessions(worl
 
   // The control: a served change is what both counts see. The realm allows few sign-ins a minute, so each is used.
   const expired = yield* signedInAndServed(world, bearer, shopper);
-  yield* expectStatus(world, yield* requests.change(expired), 200);
+  yield* expectStatus(world, yield* requests.change(expired), 201);
   expect(yield* effectsOf(world, shopper)).toStrictEqual({
     addresses: before.addresses + 1,
     invocations: before.invocations + 1,

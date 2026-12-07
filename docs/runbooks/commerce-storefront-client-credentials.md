@@ -96,8 +96,13 @@ limits are **per instance**: N instances together admit N times a limit that say
   headroom for concurrent visitors, otherwise requests time out. A short deadline also makes the
   declared 503 `PRODUCT_DATA_UNAVAILABLE`, which the list answers instead of a short page, more frequent.
 
-  A release that adds routes needs their keys in this value **before or with** the release, here
-  `products.list` and `products.detail`. A route without its key answers 503; no other route is affected.
+  A release that adds routes needs their keys in this value **before or with** the release. The REST release
+  (ADR-0037) adds `products.price` (at least 6 owner attempts), `products.availability` (5), the Content keys
+  `contents.read`, `contents.list`, `contents.changes` (4 each), `contents.product-read` and
+  `contents.variant-read` (6 each), `counterparty-invitation.revoke` (2) and
+  `retail-payment-term-preference.clear` (3), and no longer reads `retail-change-resolution.resolve`,
+  `counterparty-change-resolution.profile` and `counterparty-change-resolution.access`. `products.detail`
+  needs only 3 now. A route without its key answers 503; no other route is affected.
 
 - `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT`: optional positive whole number, default `32`: the most
   requests one Storefront Client (one application of one Tenant, with all its Sellers) may have in
@@ -174,7 +179,8 @@ the laptop gives them:
 
 ## Anonymous Product routes
 
-`GET /storefront/v1/products` and `/products/{productId}` need, besides the edge values above:
+`GET /storefront/v1/products`, `/products/{productId}` and its Variant price and availability need, besides the
+edge values above:
 
 1. **Assortment's module binding.** Assortment calls Storefront Registry, Market Catalog and Catalog
    while it answers. It needs its module credential (`ONTOS_GATEWAY_MODULE_API_KEY`, in Zerops
@@ -189,15 +195,15 @@ the laptop gives them:
    Without an applicable rule both routes answer 503. How rules are published is outside D24
    ([above](#visibility-rules)).
 
-## Availability on Product detail
+## Availability of a Variant
 
-`GET /storefront/v1/products/{productId}` asks Availability when the request names `variantId`,
+`GET /storefront/v1/products/{productId}/variants/{variantId}/availability` asks Availability about the stated
 `quantity` and `unitId`
-([design](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#availability-on-product-detail)).
+([design](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#availability-of-a-variant)).
 Set these **before or with** the release:
 
-1. **Route limit.** `products.detail` in `ONTOS_STOREFRONT_ROUTE_LIMITS` needs `maxOwnerAttempts` of
-   at least 7, availability and [price](#display-price) together. A smaller value answers that route 503.
+1. **Route limit.** `products.availability` in `ONTOS_STOREFRONT_ROUTE_LIMITS` needs `maxOwnerAttempts` of
+   at least 5. A smaller value answers that route 503.
 2. **Availability database.** Run the `availability` migration stream (gateway assertion redemptions).
 3. **Availability's module binding.** Its module credential (`ONTOS_GATEWAY_MODULE_API_KEY`, in Zerops
    `ONTOS_GATEWAY_MODULE_API_KEY_AVAILABILITY`) and its entry in `ONTOS_GATEWAY_MODULE_BINDINGS`,
@@ -219,12 +225,13 @@ answered `INDETERMINATE` with `AVAILABILITY_INDETERMINATE`, and the edge log has
 
 An amount is answered only while Pricing holds a Current decision for a Catalog meaning that states a
 validity, which for a plain Variant is Catalog's 5 to 10 minute lease, a rule the Catalog owner has not yet
-reviewed ([Catalog's validity lease](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#catalogs-validity-lease)). The Product detail asks Pricing when the request names `variantId`, `quantity` and `unitId`, and
-`GET /storefront/v1/retail-profiles/{profileId}/products/{productId}/price` prices a signed-in Retail
+reviewed ([Catalog's validity lease](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#catalogs-validity-lease)).
+`GET /storefront/v1/products/{productId}/variants/{variantId}/price` prices an anonymous visitor, and
+`GET /storefront/v1/retail-profiles/{profileId}/products/{productId}/variants/{variantId}/price` a signed-in Retail
 customer ([design](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#price)). Set these
 **before or with** the release:
 
-1. **Route limits.** `products.detail` needs `maxOwnerAttempts` of at least 7, and the new key
+1. **Route limits.** `products.price` needs `maxOwnerAttempts` of at least 6, and
    `retail-product-price.read` at least 7 with a deadline for several relays (locally 30000). A
    missing key or a smaller number answers that route 503.
 2. **Modules active** for the Tenant: `commerce.pricing`, `commerce.customer-context`,
@@ -339,23 +346,29 @@ keys begin with `retail-payment-terms.` and
 and `counterparty.payment-terms.read` keys, so add them **before or with** the release. A terms read
 makes up to three owner calls.
 
-### Uncertain change resolution
+### Repeated changes
 
-A release with these routes needs the route limit keys `retail-change-resolution.resolve`,
-`counterparty-change-resolution.profile` and `counterparty-change-resolution.access` in
-`ONTOS_STOREFRONT_ROUTE_LIMITS`, **before or with** the release: a route without its key answers 503.
-Each needs `maxOwnerAttempts` of at least 2 and, with a change body, a `maxBodyBytes` that covers it.
+A change that got no answer is repeated with the same `Idempotency-Key`; before each saved address and
+Counterparty access change the edge asks Customer Context what it recorded under that key
+([design](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#repeating-a-change)). Customer Context answers
+from one governed Read, opened by one capability of a portal role:
 
-Customer Context answers them from one governed Read, opened by one capability of a portal role:
-
-| Capability                                                 | Portal roles that hold it                                                                                 |
-| ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `commerce.customer-context.customer-change-commit.read`    | `commerce.customer-context.retail-customer`, `commerce.customer-context.counterparty-customer`            |
+| Capability                                              | Portal roles that hold it                                                                      |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `commerce.customer-context.customer-change-commit.read` | `commerce.customer-context.retail-customer`, `commerce.customer-context.counterparty-customer` |
 
 The published release must carry it. A Tenant that already has one of these portal roles keeps it
-as it is, so adopt the new capability into that role, as above; until then these routes answer
-`PROFILE_ACCESS_DENIED` to that Tenant's customers. No new delegation grant, workload binding or
+as it is, so adopt the new capability into that role, as above; until then every saved address and access change
+answers `ACTION_PERMISSION_DENIED` to that Tenant's customers. No new delegation grant, workload binding or
 module credential is needed.
+
+### Content routes
+
+The five Content routes read published Content as the storefront workload, for the Tenant only. They need the
+`commerce.content` module active for the Tenant with its migrations applied, the storefront Principal's
+`commerce.storefront-client` binding, which Content admits as the anonymous Product owners do (no grant or
+membership), and Content's own deployment configuration. The Product and Variant routes and every text that names a Product also ask Assortment and Catalog, as
+the anonymous Product routes do.
 
 ## Before the first deployment of this release
 
