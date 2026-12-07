@@ -13,6 +13,7 @@ afterEach(() => {
 for (const [ownerStatus, ownerOutcome, expected] of [
   [200, "EMAIL_VERIFICATION_COMPLETED_SAME_SUBJECT", "verified"],
   [200, "ACCOUNT_RECOVERY_RECONCILIATION_REQUIRED", "reconciliation"],
+  [400, "INVALID_TOKEN", "invalid"],
   [503, "unavailable", "unconfirmed"],
 ] as const) {
   it.effect(`consumes a provider mail token once and fixes the landing after ${ownerOutcome}`, () =>
@@ -51,6 +52,21 @@ for (const [ownerStatus, ownerOutcome, expected] of [
                 type: "urn:test:unavailable",
               },
               { status: 503 },
+            ),
+          );
+        }
+        if (ownerStatus === 400) {
+          return Promise.resolve(
+            Response.json(
+              {
+                _tag: "CommercePortalAuthRecoveryRejectedProblem",
+                code: ownerOutcome,
+                detail: "Rejected",
+                status: 400,
+                title: "Rejected",
+                type: "urn:test:rejected",
+              },
+              { status: 400 },
             ),
           );
         }

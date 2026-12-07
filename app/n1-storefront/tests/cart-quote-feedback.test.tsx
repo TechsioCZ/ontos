@@ -50,20 +50,26 @@ describe("cart feedback without technical captions", () => {
       <CartQuoteFeedback dictionary={d} invalid={false} quote={{ result: null, state }} />,
     );
     expect(html).toContain(
-      state === "unavailable" ? d.checkout.unavailable : d.shopping.marketChanged,
+      state === "unavailable" ? d.shopping.quoteUnavailable : d.shopping.marketChanged,
     );
-    expect(html).toContain('aria-live="polite"');
+    expect(html).toContain('role="alert"');
   });
 
   it.each(["cs", "en"] as const)(
-    "describes blocked checkout instead of a failed cart edit in %s",
+    "describes the failed price check and the available retry in %s",
     (locale) => {
       const dictionary = getDictionary(locale);
       const quote: CartQuoteFeedbackState = { result: null, state: "unavailable" };
       const html = renderToStaticMarkup(
-        <CartQuoteFeedback dictionary={dictionary} invalid={false} quote={quote} />,
+        <CartQuoteFeedback
+          dictionary={dictionary}
+          invalid={false}
+          onRetry={() => {}}
+          quote={quote}
+        />,
       );
-      expect(html).toContain(dictionary.checkout.unavailable);
+      expect(html).toContain(dictionary.shopping.quoteUnavailable);
+      expect(html).toContain(dictionary.shopping.retryQuote);
       expect(html).not.toContain(dictionary.shopping.addFailed);
       expect(verifiedCartQuote(quote, false)).toBeNull();
     },

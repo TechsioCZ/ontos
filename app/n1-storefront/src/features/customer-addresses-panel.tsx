@@ -2,6 +2,7 @@
 
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Button } from "@techsio/ui-kit/atoms/button";
+import { StatusText } from "@techsio/ui-kit/atoms/status-text";
 import { Dialog } from "@techsio/ui-kit/molecules/dialog";
 import { useToast } from "@techsio/ui-kit/molecules/toast";
 import { Effect, Exit, Fiber } from "effect";
@@ -357,7 +358,11 @@ export const CustomerAddressesPanel = ({
     }
     body = (
       <div className="col-span-full flex flex-col items-start gap-2">
-        <output aria-live="polite">{message}</output>
+        {state.state === "unavailable" || state.state === "forbidden" ? (
+          <StatusText status="error">{message}</StatusText>
+        ) : (
+          <output aria-live="polite">{message}</output>
+        )}
         {state.state === "unavailable" && (
           <Button onClick={refresh} severity="secondary" size="sm" type="button">
             {d.accountPage.reload}

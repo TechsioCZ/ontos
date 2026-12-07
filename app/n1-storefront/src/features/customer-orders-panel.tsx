@@ -307,7 +307,7 @@ export const CustomerOrdersPanel = ({
   } else if (state.state === "unavailable") {
     body = (
       <div className="n1-order-error flex flex-col items-center gap-2 rounded-xs border border-danger p-4 font-medium">
-        <StatusText align="center" showIcon={false} size="md" status="error">
+        <StatusText align="center" status="error">
           {d.accountPage.ordersUnavailable}
         </StatusText>
         <Button appearance="solid" onClick={() => readPage(offset)} severity="secondary" size="sm">

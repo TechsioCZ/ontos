@@ -301,6 +301,25 @@ it("replaces the header login popover with a localized profile link for an admit
   });
 });
 
+it("uses the page as the only sign-in surface on full-page auth routes", async () => {
+  const gate = holdAccountRead();
+  accountGate = gate;
+  const onOpenChange = rs.fn((_open: boolean): void => {});
+  await mount(
+    <MiniLogin dictionary={dictionary} inlineAuth locale="en" onOpenChange={onOpenChange} open />,
+  );
+  await gate.arrived.promise;
+
+  expect(container.querySelector('[aria-haspopup="dialog"]')).toBeNull();
+  expect(container.querySelector('a[href="#main"]')).not.toBeNull();
+  expect(onOpenChange).toHaveBeenCalledWith(false);
+
+  await admit(gate);
+  await eventually(() => {
+    expect(container.querySelector('a[href="/en/ucet"]')).not.toBeNull();
+  });
+});
+
 it.each(["profile", "orders", "addresses"] as const)(
   "hides all private account panels while session revalidation is pending on %s",
   async (tab) => {
@@ -650,7 +669,7 @@ it("unlocks profile editing after a successful reload of the same revision follo
   await editProfileDraft({ displayName: "DRAFT_AFTER_FAILED_SAVE" });
   await act(async () => container.querySelector("form")?.requestSubmit());
   await eventually(() => {
-    expect(container.textContent).toContain(dictionary.accountPage.unavailable);
+    expect(container.textContent).toContain(dictionary.accountPage.saveUnavailable);
     expect(container.querySelector<HTMLInputElement>('input[name="displayName"]')?.disabled).toBe(
       true,
     );
@@ -664,7 +683,7 @@ it("unlocks profile editing after a successful reload of the same revision follo
     expect(container.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(
       false,
     );
-    expect(container.textContent).not.toContain(dictionary.accountPage.unavailable);
+    expect(container.textContent).not.toContain(dictionary.accountPage.saveUnavailable);
   });
 });
 

@@ -86,6 +86,7 @@ export const CheckoutItems = ({
   imageHosts,
   locale,
   presentation = "checkout",
+  priceConfirmed = false,
   result,
 }: {
   currency: ReadyOptions["scope"]["currency"];
@@ -94,6 +95,7 @@ export const CheckoutItems = ({
   imageHosts: readonly string[];
   locale: string;
   presentation?: "checkout" | "receipt";
+  priceConfirmed?: boolean;
   result: CheckoutResult | null;
 }) => {
   const verified = result !== null && result.outcome !== "REJECTED";
@@ -104,6 +106,8 @@ export const CheckoutItems = ({
     <div className="flex min-w-0 flex-col gap-4">
       {rows.map((line) => {
         const unitPrice = formatMarketAmount(line.unitPriceMinor, locale, currency);
+        const priceLabel =
+          line.quantity > 1 ? d.checkout.unitPrice.replace("{price}", unitPrice) : unitPrice;
         const entry = entries.find((item) => cartLineKey(item) === cartLineKey(line));
         const productPresentation = result?.productPresentation?.find(
           (item) => item.productId === line.productId,
@@ -150,7 +154,11 @@ export const CheckoutItems = ({
                   : "shrink-0 text-right text-sm leading-normal font-semibold"
               }
             >
-              {line.quantity > 1 ? d.checkout.unitPrice.replace("{price}", unitPrice) : unitPrice}
+              {verified || priceConfirmed ? (
+                priceLabel
+              ) : (
+                <span className="font-normal text-fg-secondary">{d.shopping.priceUnconfirmed}</span>
+              )}
             </p>
           </div>
         );

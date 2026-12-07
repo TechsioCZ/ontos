@@ -61,7 +61,7 @@ describe("confirmed action feedback", () => {
   ] as const) {
     it(`keeps a profile ${state} outcome available inline and never calls it success`, () => {
       expect(profileActionFeedback(state, d.accountPage)).toEqual({
-        statusText: d.accountPage[state],
+        statusText: state === "unavailable" ? d.accountPage.saveUnavailable : d.accountPage[state],
         successToast: null,
       });
     });

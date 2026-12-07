@@ -503,6 +503,7 @@ const ReadyCheckout = ({
               entries={checkout.cart.entries}
               imageHosts={checkout.cart.imageHosts}
               locale={locale}
+              priceConfirmed={pricing.totals?.outcome === "VALID"}
               result={checkout.quote}
             />
             <hr className="border-0 border-t border-border-secondary" />

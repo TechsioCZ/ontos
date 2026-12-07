@@ -639,15 +639,17 @@ describe("checkout through public session, cart and owner boundaries", () => {
       street: "Test 1",
     });
     await eventually(() => {
-      expect(container.textContent).toContain(d.checkout.unavailable);
+      expect(container.textContent).toContain(d.shopping.quoteUnavailable);
+      expect(container.textContent).toContain(d.shopping.priceUnconfirmed);
       expect(button(d.checkout.confirm).disabled).toBe(true);
-      expect(button(d.accountPage.reload).disabled).toBe(false);
+      expect(button(d.shopping.retryQuote).disabled).toBe(false);
     });
     previewGate = null;
-    await act(async () => button(d.accountPage.reload).click());
+    await act(async () => button(d.shopping.retryQuote).click());
     await eventually(() => {
       expect(amount(d.checkout.total)).toBe("130\u00A0Kč");
-      expect(container.textContent).not.toContain(d.checkout.unavailable);
+      expect(container.textContent).not.toContain(d.shopping.quoteUnavailable);
+      expect(container.textContent).not.toContain(d.shopping.priceUnconfirmed);
       expect(button(d.checkout.confirm).disabled).toBe(false);
     });
     expect(

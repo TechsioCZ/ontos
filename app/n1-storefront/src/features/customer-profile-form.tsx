@@ -4,6 +4,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Effect, Exit, Match, Schema } from "effect";
 import { Button } from "@techsio/ui-kit/atoms/button";
+import { StatusText } from "@techsio/ui-kit/atoms/status-text";
 import { FormInput } from "./form-controls";
 import { useToast } from "@techsio/ui-kit/molecules/toast";
 import type { Dictionary } from "@/i18n";
@@ -180,7 +181,13 @@ export const CustomerProfileForm = ({
           {d.accountPage.save}
         </Button>
       </div>
-      {message !== "" && <output aria-live="polite">{message}</output>}
+      {message !== "" && (
+        <StatusText
+          status={notice === "unconfirmed" || notice === "conflict" ? "warning" : "error"}
+        >
+          {message}
+        </StatusText>
+      )}
       {needsRead && (
         <div>
           <Button

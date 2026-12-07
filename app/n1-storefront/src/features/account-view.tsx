@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { use, useEffect, useState, useSyncExternalStore } from "react";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
+import { StatusText } from "@techsio/ui-kit/atoms/status-text";
 import { Tabs } from "@techsio/ui-kit/molecules/tabs";
 import type { Dictionary } from "@/i18n";
 import type { CustomerProfilePageState } from "@/ontos/customer-profile";
@@ -164,9 +165,9 @@ const renderAccountProfile = (
   }
   return (
     <div className="flex flex-col items-start gap-4">
-      <output>
+      <StatusText status="error">
         {state.state === "forbidden" ? d.accountPage.forbidden : d.accountPage.unavailable}
-      </output>
+      </StatusText>
       <Button appearance="outline" onClick={handleReload} severity="secondary" size="md">
         {d.accountPage.reload}
       </Button>
