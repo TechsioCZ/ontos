@@ -199,6 +199,7 @@ const change = Effect.fn(function* change(
   input: {
     readonly body: Schema.JsonObject;
     readonly consentId: string;
+    readonly idempotencyKey?: string;
     readonly ifMatch?: string;
     readonly profileId: string;
   },
@@ -206,18 +207,28 @@ const change = Effect.fn(function* change(
   return yield* world.storefrontCall({
     ...session,
     body: input.body,
-    idempotencyKey: yield* uuid,
+    idempotencyKey: input.idempotencyKey ?? (yield* uuid),
     ifMatch: input.ifMatch,
     method: 'PUT',
     path: `${consentsPath(input.profileId)}/${encodeURIComponent(input.consentId)}`,
   });
 });
 
-/** Every retained decision of the scope, as stored, in the order it was recorded. */
-const history = (world: World, scopeRef: string) =>
+/**
+ * Every retained decision of the customer's one scope, as stored, in the order it was recorded. The storefront names the
+ * scope only by an opaque id, so the decisions are found by the customer's Subject.
+ */
+const history = (world: World, subjectId: string) =>
   world.accessCase.admin
     .unsafe<{ readonly decision: string }>(
-      `select decision from privacy.consent_decisions where scope_ref = '${scopeRef}' order by recorded_at`,
+      `select decision.decision
+         from privacy.consent_decisions decision
+         join privacy.consent_scope_bindings binding
+           on binding.tenant_id = decision.tenant_id
+          and binding.legal_entity_id = decision.legal_entity_id
+          and binding.scope_ref = decision.scope_ref
+        where binding.privacy_subject_id = '${subjectId}'
+        order by decision.recorded_at`,
     )
     .pipe(Effect.orDie);
 
@@ -246,6 +257,8 @@ const givesAndWithdrawsOwnConsent = Effect.fn(function* givesAndWithdrawsOwnCons
   }
   const consentId = email?.consentId ?? '';
   const noticeId = email?.notice?.noticeId ?? '';
+  // An opaque id: nothing of the scope reference staff or Privacy recorded is published.
+  expect(consentId).toMatch(/^consent-[0-9a-f]{40}$/u);
 
   // A change states the revision it applies to.
   yield* expectProblem(
@@ -254,16 +267,18 @@ const givesAndWithdrawsOwnConsent = Effect.fn(function* givesAndWithdrawsOwnCons
     428,
     'ACTION_REVISION_REQUIRED',
   );
-  const given = yield* change(world, session, {
-    body: { noticeId, state: 'GIVEN' },
-    consentId,
-    ifMatch: '"0"',
-    profileId,
-  });
+  const giveKey = yield* uuid;
+  const give = { body: { noticeId, state: 'GIVEN' }, consentId, idempotencyKey: giveKey, ifMatch: '"0"', profileId };
+  const given = yield* change(world, session, give);
   const recorded = yield* decoded(world, given, ChangedSchema);
   expect(recorded).toMatchObject({ consentId, state: 'GIVEN' });
   expect(given.headers.get('etag')).toBe('"1"');
-  expect(yield* history(world, consentId)).toStrictEqual([{ decision: 'GRANTED' }]);
+  expect(yield* history(world, subjectId)).toStrictEqual([{ decision: 'GRANTED' }]);
+  // The same request with the same Idempotency-Key is answered with the committed answer and appends nothing.
+  const repeated = yield* change(world, session, give);
+  expect(yield* decoded(world, repeated, ChangedSchema)).toStrictEqual(recorded);
+  expect(repeated.headers.get('etag')).toBe('"1"');
+  expect(yield* history(world, subjectId)).toStrictEqual([{ decision: 'GRANTED' }]);
   const provisions = yield* world.accessCase.admin
     .unsafe<{ readonly outcome: string }>(
       `select outcome from privacy.notice_provisions where privacy_subject_ref = '${subjectId}'`,
@@ -283,7 +298,15 @@ const givesAndWithdrawsOwnConsent = Effect.fn(function* givesAndWithdrawsOwnCons
     412,
     'ACTION_REVISION_CONFLICT',
   );
-  expect(yield* history(world, consentId)).toStrictEqual([{ decision: 'GRANTED' }]);
+  expect(yield* history(world, subjectId)).toStrictEqual([{ decision: 'GRANTED' }]);
+  // Giving a Consent already given is refused like an unknown one, and appends nothing.
+  yield* expectProblem(
+    world,
+    yield* change(world, session, { body: { noticeId, state: 'GIVEN' }, consentId, ifMatch: '"1"', profileId }),
+    404,
+    'CONSENT_NOT_FOUND',
+  );
+  expect(yield* history(world, subjectId)).toStrictEqual([{ decision: 'GRANTED' }]);
 
   const withdrawn = yield* change(world, session, {
     body: { state: 'WITHDRAWN' },
@@ -293,29 +316,56 @@ const givesAndWithdrawsOwnConsent = Effect.fn(function* givesAndWithdrawsOwnCons
   });
   expect(yield* decoded(world, withdrawn, ChangedSchema)).toMatchObject({ consentId, state: 'WITHDRAWN' });
   expect(withdrawn.headers.get('etag')).toBe('"2"');
-  expect(yield* history(world, consentId)).toStrictEqual([{ decision: 'GRANTED' }, { decision: 'WITHDRAWN' }]);
+  expect(yield* history(world, subjectId)).toStrictEqual([{ decision: 'GRANTED' }, { decision: 'WITHDRAWN' }]);
   const afterWithdrawal = yield* decoded(world, yield* list(world, session, profileId), ListSchema);
   expect(afterWithdrawal.consents).toMatchObject([{ consentId, revision: 2, state: 'WITHDRAWN' }]);
-  return consentId;
+  return { consentId, noticeId };
+});
+
+/**
+ * Two tabs give the withdrawn Consent again on the revision they both saw, with different keys and at the same time:
+ * Privacy records exactly one, and the other is `412`.
+ */
+const racesOnOneRevision = Effect.fn(function* racesOnOneRevision(
+  world: World,
+  session: Session,
+  subjectId: string,
+  { consentId, noticeId }: { readonly consentId: string; readonly noticeId: string },
+) {
+  const { profileId } = world.customer;
+  const give = change(world, session, { body: { noticeId, state: 'GIVEN' }, consentId, ifMatch: '"2"', profileId });
+  const answers = yield* Effect.all([give, give], { concurrency: 2 });
+  const statuses = answers.map(({ status }) => status).toSorted((left, right) => left - right);
+  const log = statuses[0] === 200 && statuses[1] === 412 ? '' : yield* diagnostics(world);
+  expect(statuses, log).toStrictEqual([200, 412]);
+  const conflict = answers.find(({ status }) => status === 412);
+  if (conflict !== undefined) {
+    yield* expectProblem(world, conflict, 412, 'ACTION_REVISION_CONFLICT');
+  }
+  expect(yield* history(world, subjectId)).toStrictEqual([
+    { decision: 'GRANTED' },
+    { decision: 'WITHDRAWN' },
+    { decision: 'GRANTED' },
+  ]);
 });
 
 /** A profile of the company the customer is not bound to is refused, before any Consent is looked at. */
 const refusesAForeignProfile = Effect.fn(function* refusesAForeignProfile(
   world: World,
   session: Session,
-  consentId: string,
+  { consentId, subjectId }: { readonly consentId: string; readonly subjectId: string },
 ) {
-  const before = yield* history(world, consentId);
+  const before = yield* history(world, subjectId);
   for (const profileId of [world.otherProfile.profileId, yield* uuid]) {
     yield* expectProblem(world, yield* list(world, session, profileId), 403, 'PROFILE_ACCESS_DENIED');
     yield* expectProblem(
       world,
-      yield* change(world, session, { body: { state: 'WITHDRAWN' }, consentId, ifMatch: '"2"', profileId }),
+      yield* change(world, session, { body: { state: 'WITHDRAWN' }, consentId, ifMatch: '"3"', profileId }),
       403,
       'ACTION_PERMISSION_DENIED',
     );
   }
-  expect(yield* history(world, consentId)).toStrictEqual(before);
+  expect(yield* history(world, subjectId)).toStrictEqual(before);
 });
 
 it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 seconds' })(
@@ -370,8 +420,9 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
               const session = { bearer: yield* world.accessToken(world.storefront), cookie: yield* signIn(world) };
               remember(ledger, 'customer e-mail', world.customer.email);
 
-              const consentId = yield* givesAndWithdrawsOwnConsent(world, session, subjectId);
-              yield* refusesAForeignProfile(world, session, consentId);
+              const decided = yield* givesAndWithdrawsOwnConsent(world, session, subjectId);
+              yield* racesOnOneRevision(world, session, subjectId, decided);
+              yield* refusesAForeignProfile(world, session, { consentId: decided.consentId, subjectId });
 
               const correlationId = yield* followedCorrelationId('consent');
               yield* expectStatus(
