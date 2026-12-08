@@ -170,7 +170,12 @@ const senderOf = Effect.fnUntraced(function* sender(
     yield* report('PROVIDER_SENDER_WITHOUT_WEBHOOK', PROVIDER_WEBHOOKS_VARIABLE);
     return [];
   }
-  if (entry.apiKeyAccountRef !== undefined && entry.apiKeyAccountRef !== entry.accountRef) {
+  if (entry.apiKeyAccountRef === undefined) {
+    // A key carries no account of its own: undeclared, nothing can check it is used on its account (#1641 GOLD F4).
+    yield* Effect.logWarning('PROVIDER_SENDER_KEY_ACCOUNT_UNDECLARED').pipe(
+      Effect.annotateLogs({ variable: PROVIDER_SENDERS_VARIABLE }),
+    );
+  } else if (entry.apiKeyAccountRef !== entry.accountRef) {
     yield* report('PROVIDER_SENDER_KEY_ACCOUNT_MISMATCH', PROVIDER_SENDERS_VARIABLE);
     return [];
   }

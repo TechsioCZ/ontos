@@ -309,6 +309,16 @@ describe('a credential declared for another account is refused at load (#1641)',
     }),
   );
 
+  it.effect('a credential with no declared account is used but never silently', () =>
+    Effect.gen(function* undeclaredAccount() {
+      const { apiKeyAccountRef: _omitted, ...undeclared } = senderA;
+      const { configuration, logged } = yield* resolved(twoSenders([undeclared, senderB]));
+      expect(usable(configuration)).toStrictEqual([TENANT_A, TENANT_B]);
+      expect(logged).toContain('PROVIDER_SENDER_KEY_ACCOUNT_UNDECLARED');
+      expect(secretsIn(logged)).toStrictEqual([]);
+    }),
+  );
+
   it.effect('a credential declared for another account leaves that Tenant alone without a sender', () =>
     Effect.gen(function* otherAccount() {
       const { configuration, logged } = yield* resolved(
@@ -333,7 +343,12 @@ describe('a credential declared for another account is refused at load (#1641)',
 });
 
 describe('two Tenants use one provider account only where each says so (#1638)', () => {
-  const sharedKey = { ...senderB, accountRef: senderA.accountRef, apiKey: senderA.apiKey };
+  const sharedKey = {
+    ...senderB,
+    accountRef: senderA.accountRef,
+    apiKey: senderA.apiKey,
+    apiKeyAccountRef: senderA.accountRef,
+  };
   const notApproved: readonly (readonly [string, readonly SenderCase[]])[] = [
     ['neither entry says the account is shared', [senderA, sharedKey]],
     ['only one entry says it', [{ ...senderA, sharedAccount: true }, sharedKey]],
