@@ -8,7 +8,7 @@ import { buildAccessCatalogRelease } from '@app/core-runtime/access/catalog';
 import { ModuleKeySchema, RoleTemplateKeySchema } from '@app/core-runtime/access/ids';
 
 import { bootstrapDemoPermissionContexts } from '../demo/reset-permissions.mts';
-import { demoLegalEntityId, demoTenantId } from '../demo/fixture-ids.mts';
+import { akrosDemoLegalEntityId, demoId, demoLegalEntityId, demoTenantId } from '../demo/fixture-ids.mts';
 
 import { readAccessCatalogArtifact } from '../authorization-catalog-artifact.mts';
 import { policyReleaseEntries, policyRoleCellRows } from '../demo/access-policy.mts';
@@ -228,4 +228,36 @@ it.effect('carries routing Roles, tenant memberships and assignments through the
     );
     expect(sawDemo).toBe(true);
   }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  'installs API-only owners and grants catalog writes to the local operator without widening reviewed roles',
+  () =>
+    Effect.gen(function* localBootstrapFixture() {
+      const modules = yield* readAccessCatalogArtifact(fileURLToPath(new URL('../..', import.meta.url)));
+      const baseline = yield* bootstrapDemoPermissionContexts(modules, () => Effect.void);
+      const principalId = demoId('local-demo.principal', 'operator');
+      let active: readonly string[] = [];
+      const local = yield* bootstrapDemoPermissionContexts(
+        modules,
+        (context) =>
+          Effect.sync(() => {
+            if (context.tenant.tenantId === demoTenantId) {
+              active = context.modules.map(({ moduleId }) => moduleId);
+            }
+          }),
+        ['commerce.catalog', 'commerce.availability'],
+      );
+      expect(active).toEqual(expect.arrayContaining(['commerce.catalog', 'commerce.availability']));
+      expect(local.roles.filter(({ key }) => !key.startsWith('local-demo-operator-'))).toEqual(baseline.roles);
+      expect(local.workloads).toEqual(baseline.workloads);
+      const assignment = local.assignments.find(
+        (row) => row.principalId === principalId && row.legalEntityId === akrosDemoLegalEntityId,
+      );
+      expect(local.roles.find(({ key }) => key === assignment?.roleKey)?.cells).toContainEqual({
+        capabilityKey: 'commerce.catalog.product.create',
+        mode: 'run',
+        selector: 'all',
+      });
+    }).pipe(Effect.provide(NodeServices.layer)),
 );

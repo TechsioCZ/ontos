@@ -3,6 +3,7 @@ import { Effect, FileSystem, Path, Stream } from 'effect';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 import { expect, it } from 'effect-rstest';
 
+import topology from '../../topology/reference-topology.json' with { type: 'json' };
 import { ownerPlans } from '../demo/local-stack-config.mts';
 
 const app = new URL('../../', import.meta.url);
@@ -88,7 +89,8 @@ exit 1
     expect(environment).toMatch(/^BETTER_AUTH_SECRET=[0-9a-f]{48}$/mu);
     const [stoppedAtDocker] = yield* run(['up']);
     expect(stoppedAtDocker).toBe(1);
-    expect(yield* fs.readFileString(path.join(root, '.scratch/demo-verticals'))).toContain(commerce);
+    const selected = (yield* fs.readFileString(path.join(root, '.scratch/demo-verticals'))).trim().split(' ');
+    expect(selected).toEqual(topology.verticals.map(({ id }) => id));
     expect(yield* fs.readFileString(dockerTrace)).toBe(
       `compose -f docker-compose.yml -f scripts/demo/compose.demo.yml up -d --wait\nlocal-engine\n${tmp}\n`,
     );

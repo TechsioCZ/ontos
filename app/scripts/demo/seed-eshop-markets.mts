@@ -8,6 +8,7 @@
  */
 import { NodeServices } from '@effect/platform-node';
 import { Config, Console, DateTime, Duration, Effect, Exit, Layer, Option, Schedule, Schema } from 'effect';
+import type { Redacted } from 'effect';
 import { Command, Flag } from 'effect/cli';
 import { FetchHttpClient } from 'effect/http';
 
@@ -37,7 +38,16 @@ import {
   StorefrontApplicationsRequestSchema,
   StorefrontApplicationsResponseSchema,
 } from '../../verticals/storefront-registry/shared/apis/storefront-applications.ts';
-import { akrosDemoLegalEntityId, demoId, demoTenantId, eshopDemoLegalEntityId } from './fixture-ids.mts';
+import { resetChildEnvironment, resetEnvironment } from '../siampark/reset-configuration.mts';
+import {
+  akrosDemoLegalEntityId,
+  akrosDemoStorefrontAppId,
+  demoId,
+  demoTenantId,
+  eshopDemoLegalEntityId,
+  localDemoOperatorEmail,
+} from './fixture-ids.mts';
+import { validateLocalFixtureTarget } from './local-demo-fixtures.mts';
 import { connectSeedClient, DemoSeedError, ownerAction } from './seed-client.mts';
 import type { SeedClient } from './seed-client.mts';
 
@@ -48,7 +58,6 @@ const provenance = { kind: 'CONFIGURATION_ACTION', reference: 'seed-eshop-market
 const marketAudience = 'commerce-market-catalog';
 const registryAudience = 'storefront-registry';
 const merchandiseAudience = 'merchandise';
-const akrosStorefront = 'sroubshop-storefront';
 
 type Channel = typeof MarketChannelSchema.Type;
 interface MarketSeed {
@@ -96,7 +105,7 @@ export const eshopMarketSeed: readonly CompanySeed[] = [
           purpose: 'Maloobchodní prodej v Česku',
           roundingMinor: 1,
         },
-        akrosStorefront,
+        akrosDemoStorefrontAppId,
       ),
       market(
         {
@@ -112,7 +121,7 @@ export const eshopMarketSeed: readonly CompanySeed[] = [
           purpose: 'Maloobchodní prodej na Slovensku',
           roundingMinor: 10,
         },
-        akrosStorefront,
+        akrosDemoStorefrontAppId,
       ),
       market(
         {
@@ -128,7 +137,7 @@ export const eshopMarketSeed: readonly CompanySeed[] = [
           purpose: 'Export do zemí EU v angličtině',
           roundingMinor: 10,
         },
-        akrosStorefront,
+        akrosDemoStorefrontAppId,
       ),
       market(
         {
@@ -144,7 +153,7 @@ export const eshopMarketSeed: readonly CompanySeed[] = [
           purpose: 'Velkoobchod pro firemní zákazníky v Česku',
           roundingMinor: 1,
         },
-        akrosStorefront,
+        akrosDemoStorefrontAppId,
       ),
       market(
         {
@@ -160,10 +169,10 @@ export const eshopMarketSeed: readonly CompanySeed[] = [
           purpose: 'Příprava vstupu na polský trh',
           roundingMinor: 100,
         },
-        akrosStorefront,
+        akrosDemoStorefrontAppId,
       ),
     ],
-    storefront: { appId: akrosStorefront, channels: ['B2C', 'B2B'] },
+    storefront: { appId: akrosDemoStorefrontAppId, channels: ['B2C', 'B2B'] },
   },
   {
     email: 'eshop@kavarna.demo',
@@ -432,15 +441,17 @@ const ensureAkrosOffers = ({ client, report, write }: Step) =>
     }
   });
 
-const seedCompany = (company: CompanySeed, mode: Mode) =>
+const seedCompany = (
+  company: CompanySeed,
+  mode: Mode,
+  options: { readonly email?: string; readonly password: Redacted.Redacted; readonly shellUrl: string },
+) =>
   Effect.gen(function* seedEshopCompany() {
-    const password = yield* Config.Redacted('ONTOS_DEMO_SEED_PASSWORD');
-    const shellUrl = yield* Config.String('ONTOS_DEMO_SEED_URL');
     const client = yield* Effect.acquireRelease(
       connectSeedClient(
-        { legalEntityId: company.legalEntityId, shellUrl, tenantId: demoTenantId },
-        company.email,
-        password,
+        { legalEntityId: company.legalEntityId, shellUrl: options.shellUrl, tenantId: demoTenantId },
+        options.email ?? company.email,
+        options.password,
       ),
       (session) => session.signOut.pipe(Effect.ignore),
     );
@@ -456,14 +467,23 @@ const seedCompany = (company: CompanySeed, mode: Mode) =>
     return { company: company.email, pending: step.report };
   }).pipe(Effect.scoped);
 
-const main = (mode: Mode) =>
+const main = (mode: Mode, local: boolean) =>
   Effect.gen(function* seedEshopMarkets() {
-    const results = yield* Effect.forEach(eshopMarketSeed, (company) => seedCompany(company, mode), { concurrency: 1 });
+    const password = yield* Config.Redacted('ONTOS_DEMO_SEED_PASSWORD');
+    const target = local
+      ? yield* validateLocalFixtureTarget(resetChildEnvironment(yield* resetEnvironment)).pipe(
+          Effect.map(({ shellOrigin }) => ({ email: localDemoOperatorEmail, shellUrl: shellOrigin })),
+        )
+      : { shellUrl: yield* Config.String('ONTOS_DEMO_SEED_URL') };
+    const options = { ...target, password };
+    const results = yield* Effect.forEach(eshopMarketSeed, (company) => seedCompany(company, mode, options), {
+      concurrency: 1,
+    });
     for (const result of results) {
       yield* Console.log(`${result.company}: ${result.pending.length === 0 ? 'complete' : result.pending.join('; ')}`);
     }
     if (mode === 'verify') {
-      const reverified = yield* Effect.forEach(eshopMarketSeed, (company) => seedCompany(company, 'dry-run'), {
+      const reverified = yield* Effect.forEach(eshopMarketSeed, (company) => seedCompany(company, 'dry-run', options), {
         concurrency: 1,
       });
       const pending = reverified.flatMap(({ pending: items }) => items);
@@ -476,9 +496,9 @@ const main = (mode: Mode) =>
 
 const command = Command.make(
   'seed-eshop-markets',
-  { mode: Flag.Literals('mode', modes).pipe(Flag.withDefault('dry-run')) },
-  ({ mode }) =>
-    main(mode).pipe(
+  { local: Flag.Boolean('local'), mode: Flag.Literals('mode', modes).pipe(Flag.withDefault('dry-run')) },
+  ({ local, mode }) =>
+    main(mode, local).pipe(
       Effect.tapError((failure) =>
         Console.error(
           Schema.is(DemoSeedError)(failure)

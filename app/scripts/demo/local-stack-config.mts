@@ -2,29 +2,11 @@ import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { parseEnv } from 'node:util';
 
-import { Config, Effect, FileSystem, Schema } from 'effect';
+import { Config, Effect, FileSystem, Option, Schema } from 'effect';
 
 export class StackStartupError extends Schema.TaggedError<StackStartupError>()('StackStartupError', {
   message: Schema.String,
 }) {}
-
-export const DEFAULT_VERTICALS = [
-  'party-registry',
-  'privacy',
-  'property-portfolio',
-  'property-leasing',
-  'legal-agreements',
-  'work-tasks',
-  'finance-billing',
-  'commerce-customer-context',
-  'workforce',
-  'tagging',
-  'sales-pipeline',
-  'merchandise',
-  'sales-insights',
-  'crm',
-  'facility-operations',
-];
 
 const HttpPort = Schema.Int.check(Schema.isBetween({ maximum: 65_535, minimum: 1 }));
 const port = (key: string, value: number) => Config.schema(HttpPort, key).pipe(Config.withDefault(value));
@@ -45,16 +27,20 @@ export const StackOptions = Config.all({
     Config.withDefault('0'),
     Config.map((value) => value === '1'),
   ),
-  verticals: Config.String('DEMO_VERTICALS').pipe(
-    Config.withDefault(DEFAULT_VERTICALS.join(' ')),
-    Config.map((value) => [
-      ...new Set(
-        value
-          .trim()
-          .split(/[\s,]+/u)
-          .filter(Boolean),
+  verticals: Config.option(Config.String('DEMO_VERTICALS')).pipe(
+    Config.map((value) =>
+      value.pipe(
+        Option.map((ids) => [
+          ...new Set(
+            ids
+              .trim()
+              .split(/[\s,]+/u)
+              .filter(Boolean),
+          ),
+        ]),
+        Option.getOrUndefined,
       ),
-    ]),
+    ),
   ),
 });
 
@@ -73,7 +59,10 @@ const Topology = Schema.fromJsonString(
   }),
 );
 
-export const ownerPlans = Effect.fn('Demo.ownerPlans')(function* ownerPlans(app: string, verticals: readonly string[]) {
+export const ownerPlans = Effect.fn('Demo.ownerPlans')(function* ownerPlans(
+  app: string,
+  verticals?: readonly string[],
+) {
   const fs = yield* FileSystem.FileSystem;
   const topology = yield* fs
     .readFileString(path.join(app, 'topology/reference-topology.json'))
@@ -84,22 +73,21 @@ export const ownerPlans = Effect.fn('Demo.ownerPlans')(function* ownerPlans(app:
     manifest: '/.well-known/ontos-shell-runtime.json',
     port: 3020,
   };
-  const modules = yield* Effect.forEach([...verticals], (id) =>
-    Effect.gen(function* modulePlan() {
-      const manifestUrl = topology.verticals.find((vertical) => vertical.id === id)?.backendFederation
-        ?.executionSurfaces.node?.manifestUrl;
-      if (manifestUrl === undefined) {
-        return yield* new StackStartupError({ message: `Unknown Node owner in DEMO_VERTICALS: ${id}` });
-      }
-      const url = new URL(manifestUrl);
-      return {
-        directory: `verticals/${id}`,
-        id,
-        manifest: '/.well-known/ontos-module-manifest.json',
-        port: Number(url.port),
-      };
-    }),
-  );
+  const selected = verticals ?? topology.verticals.map(({ id }) => id);
+  const modules = [];
+  for (const id of selected) {
+    const manifestUrl = topology.verticals.find((vertical) => vertical.id === id)?.backendFederation?.executionSurfaces
+      .node?.manifestUrl;
+    if (manifestUrl === undefined) {
+      return yield* new StackStartupError({ message: `Unknown Node owner in DEMO_VERTICALS: ${id}` });
+    }
+    modules.push({
+      directory: `verticals/${id}`,
+      id,
+      manifest: '/.well-known/ontos-module-manifest.json',
+      port: Number(new URL(manifestUrl).port),
+    });
+  }
   return { all: [shell, ...modules], modules, shell };
 });
 

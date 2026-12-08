@@ -4,7 +4,7 @@ import { hostname } from 'node:os';
 import path from 'node:path';
 
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
-import { Clock, Config, ConfigProvider, Console, Duration, Effect, FileSystem, Redacted, Schema } from 'effect';
+import { Clock, Config, ConfigProvider, Console, Duration, Effect, FileSystem, Redacted, Result, Schema } from 'effect';
 import { Command, Flag } from 'effect/cli';
 
 import { materializeOutboxWorker } from '../materialize-outbox-worker.mjs';
@@ -14,6 +14,7 @@ import {
   ProvisioningOutputJsonSchema,
 } from '../zerops/module-credentials.mts';
 import type { ProvisioningOutput } from '../zerops/module-credentials.mts';
+import { akrosDemoStorefrontAppId } from './fixture-ids.mts';
 import { buildOwners } from './local-stack-build.mts';
 import {
   COMPOSE_ARGS,
@@ -97,6 +98,8 @@ const up = Effect.gen(function* up() {
   const options = yield* StackOptions.parse(provider);
   const password = yield* demoPassword.parse(provider);
   const plans = yield* ownerPlans(app, options.verticals);
+  const full = options.verticals === undefined;
+  const verticals = plans.modules.map(({ id }) => id);
   const evidence = path.join(scratch, 'legacy-completion-evidence');
   yield* fs.makeDirectory(evidence, { mode: 0o700, recursive: true });
   let env = {
@@ -106,8 +109,9 @@ const up = Effect.gen(function* up() {
     NEXT_TELEMETRY_DISABLED: '1',
     ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: `http://127.0.0.1:${options.compositionPort}/active`,
     ONTOS_DEMO_PASSWORD: Redacted.value(password),
-    ONTOS_DEMO_VERTICALS: options.verticals.join(','),
+    ONTOS_DEMO_VERTICALS: verticals.join(','),
     ONTOS_LEGACY_COMPLETION_EVIDENCE_DIRECTORY: evidence,
+    ONTOS_STOREFRONT_APP_ID: full ? akrosDemoStorefrontAppId : envFile.ONTOS_STOREFRONT_APP_ID,
   };
   const run = Effect.fn('Demo.runStep')(function* run(
     label: string,
@@ -135,7 +139,7 @@ const up = Effect.gen(function* up() {
     ),
   );
   yield* processes.stopAll();
-  yield* fs.writeFileString(path.join(scratch, 'demo-verticals'), `${options.verticals.join(' ')}\n`);
+  yield* fs.writeFileString(path.join(scratch, 'demo-verticals'), `${verticals.join(' ')}\n`);
   yield* run('containers', 'docker', [...COMPOSE_ARGS, 'up', '-d', '--wait']);
   yield* Effect.forEach(
     [options.compositionPort, options.dispatcherPort, 3070, ...plans.all.map(({ port }) => port)],
@@ -176,7 +180,7 @@ const up = Effect.gen(function* up() {
       );
       return yield* start(owner.id, node, ['scripts/demo/serve-module.mts', owner.id, owner.directory], true);
     }
-    return yield* start(owner.id, 'pnpm', ['--dir', owner.directory, 'exec', 'modern', 'serve'], false);
+    return yield* start(owner.id, 'pnpm', ['--dir', owner.directory, 'run', 'serve'], false);
   });
   const issueCredentials = Effect.fn('Demo.issueCredentials')(function* issueCredentials(label: string) {
     yield* say(label);
@@ -261,13 +265,16 @@ const up = Effect.gen(function* up() {
       yield* run('demo-seed-eshop', 'pnpm', ['demo:seed:eshop']);
       yield* run('demo-seed-akros', 'pnpm', ['demo:seed:akros']);
       yield* run('demo-seed-siampark-crm', node, ['scripts/demo/seed-siampark-crm.mts']);
-    } else {
-      yield* run('access-release', node, ['scripts/activate-access-catalog-release.mts']);
     }
+    yield* run('access-release', node, ['scripts/activate-access-catalog-release.mts']);
     yield* run('db-verify', 'pnpm', ['db:verify']);
     yield* start('email-dispatcher', node, ['scripts/demo/email-dispatcher/main.mts'], false);
     yield* waitHttp(options.dispatcherPort, '/healthz', 'email-dispatcher', 60);
-    yield* run('demo-permissions', node, ['scripts/demo/reset-permissions.mts']);
+    const permissions = ['scripts/demo/reset-permissions.mts'];
+    if (full) {
+      permissions.push('--local-installed-modules');
+    }
+    yield* run('demo-permissions', node, permissions);
     yield* run('internal-workloads', node, ['scripts/demo/release-internal-workloads.mts']);
     const credentials = yield* issueAndHandOver('module-credentials-internal-workloads');
 
@@ -308,18 +315,19 @@ const up = Effect.gen(function* up() {
       yield* restart(commerce, credentials);
     }
 
-    if (options.reset && options.verticals.includes('work-tasks')) {
+    if (options.reset && verticals.includes('work-tasks')) {
       yield* run('local-demo-fixtures', node, ['scripts/demo/local-demo-fixtures.mts']);
+    }
+    if (full) {
+      yield* run('seed-eshop-markets', node, ['scripts/demo/seed-eshop-markets.mts', '--local', '--mode', 'apply'], {
+        ONTOS_DEMO_SEED_PASSWORD: Redacted.value(password),
+      });
     }
     yield* run('build-akros-storefront', node, ['akros-storefront/scripts/with-demo-env.mjs', 'build', '--webpack']);
     yield* run('check-akros-browser-bundle', node, ['akros-storefront/scripts/check-browser-bundle.mjs']);
     yield* start('akros-storefront', node, ['akros-storefront/scripts/with-demo-env.mjs', 'start'], false);
     yield* waitHttp(3070, '/cs', 'akros-storefront', 90);
     yield* waitHttp(plans.shell.port, '/cs', 'shell-super-app', 60);
-    yield* say(
-      `UP. Shell: http://localhost:${plans.shell.port}/cs | Storefront: http://localhost:3070/cs | Mailpit: http://localhost:8025`,
-    );
-    yield* say(`Logs: ${logDir} | Stop: mise run demo:down`);
   }).pipe(
     Effect.onError(() => processes.stopAll().pipe(Effect.ignore)),
     Effect.ensuring(
@@ -330,6 +338,25 @@ const up = Effect.gen(function* up() {
       }),
     ),
   );
+  if (options.reset && full) {
+    const business = run('local-business-fixtures', node, ['scripts/demo/local-business-fixtures.mts', '--apply']);
+    const commerce = run('local-commerce-catalog-fixtures', node, [
+      'scripts/demo/local-commerce-catalog-fixtures.mts',
+    ]).pipe(
+      Effect.andThen(run('local-commerce-flow-fixtures', node, ['scripts/demo/local-commerce-flow-fixtures.mts'])),
+    );
+    const results = yield* Effect.all([Effect.result(business), Effect.result(commerce)], { concurrency: 2 });
+    const failed = results.filter(Result.isFailure).map(({ failure }) => failure.message);
+    if (failed.length > 0) {
+      return yield* new StackStartupError({
+        message: `Local fixture seeding failed; the stack is still running.\n${failed.join('\n')}`,
+      });
+    }
+  }
+  yield* say(
+    `UP. Shell: http://localhost:${plans.shell.port}/cs | Storefront: http://localhost:3070/cs | Mailpit: http://localhost:8025`,
+  );
+  return yield* say(`Logs: ${logDir} | Stop: mise run demo:down`);
 });
 
 const down = (containers: boolean) =>

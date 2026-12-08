@@ -43,7 +43,8 @@ const lastInputChange = (root: string): Effect.Effect<number, PlatformError, Fil
   });
 
 const Package = Schema.fromJsonString(Schema.Struct({ scripts: Schema.Struct({ build: Schema.String }) }));
-const deploySuffix = / && (?:modern|ultramodern) deploy --skip-build --deploy-target node(?: && .*)?$/u;
+const deploySuffix =
+  / && (?:(?:modern|ultramodern) deploy --skip-build --deploy-target node|cross-env MODERNJS_DEPLOY=node JITI_NATIVE_MODULES='\["effect"\]' modern deploy --skip-build)(?: && .*)?$/u;
 
 export const buildOwners = Effect.fn('Demo.buildOwners')(function* buildOwners<E>({
   app,

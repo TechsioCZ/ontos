@@ -6,6 +6,7 @@ Local only. Nothing here deploys. Run everything from `app/`.
 
 ```sh
 mise run demo:up                     # cold start or restart
+mise run demo:verify                 # check the live composition, tenant installation, and baseline records
 mise run demo:down                   # stop the servers; containers keep running
 mise run demo:down -- --containers    # also stop the containers
 ```
@@ -14,7 +15,7 @@ Install the pinned dependencies with `mise run deps` and start your Docker engin
 current Docker context, or `DOCKER_CONTEXT` / `DOCKER_HOST` if you set one. Use a local Docker engine:
 Postgres and SpiceDB must be reachable over loopback.
 
-`mise run demo:up` stops at the first failure:
+`mise run demo:up` sets up the local database and services:
 
 1. Creates `app/.env` from `.env.example` if it is missing, with random auth secrets and database URLs
    pointing at `siampark_demo`. It prepares local SpiceDB TLS and validates reset settings before
@@ -23,21 +24,29 @@ Postgres and SpiceDB must be reachable over loopback.
    Postgres volume is `ontos_demo_postgres_data`; stopping the stack keeps the volume.
 3. Migrates the database, initializes the local account and Core context, and restores the Nájempark
    baseline. Schema migrations use the admin login; Auth and scoped Core operations use the runtime login.
-4. Builds and starts the Shell and selected verticals, then publishes their composition. API-only
+4. Builds and starts the Shell and all verticals in the reference topology, then publishes their composition. API-only
    verticals such as `commerce-customer-context` contribute their backend contract, not a frontend manifest.
-5. Seeds Sales fixtures against the running composition, verifies the database, starts the worker and
-   e-mail dispatcher, and configures accounts, grants, portal access and the standalone ŠroubShop storefront.
+5. Seeds Sales fixtures against the running composition, verifies the database, and installs the published
+   modules in the Sales demo tenant. It starts the worker and e-mail dispatcher and configures portal access
+   for the standalone ŠroubShop storefront.
 6. Creates two additional local tenants, **Modrá dílna** and **Studio Papírovka**. Each has one company,
    an owner, a task-only reader, and 24 example tasks. Missing tasks are added; existing tasks keep their edits.
+7. Adds the business and commerce fixtures after the storefront is ready. If a fixture fails, Mise exits
+   nonzero and leaves the servers running so you can inspect the failing owner.
 
 Sign in at <http://localhost:3020/cs>. Use `management@najempark.demo` for the rental demo,
-`obchod@demo.ontos` for Sales CRM, or `owner@local-demo-dilna.example` and
+`obchod@demo.ontos` for Sales CRM, `operator@local-demo.example` to exercise the installed verticals across
+the Sales demo companies, or `owner@local-demo-dilna.example` and
 `reader@local-demo-studio.example` to explore a separate tenant. Both new tenants have `owner@` and
 `reader@` accounts. The default local demo password is `password1234`.
 
-Order-customer conversion, agent operator assignment, and the extra Nájempark rental, cases, and company-content
-stories are separate operator commands. Startup does not change customer bindings or operator assignments through
-those commands. The baseline fixtures are loaded by `demo:reset` and `demo:reset:sales`.
+The standalone storefront still uses the original ŠroubShop merchandise data. In the Shell, select
+Šroubárna Vysočina and open **Katalog** for the separate native commerce examples. These include six
+`LOCAL-*` SKUs, a Czech market and storefront registration, a 14-day term, and a wholesale price group.
+The commerce fixtures do not submit real payments, send verification mail, or run a Symmy sync.
+
+Order-customer conversion and agent operator assignment are separate operator commands. Startup does not
+change customer bindings or operator assignments through those commands.
 
 `mise run demo:up` does not replace existing database URLs. If your `.env` points to the regular `ontos` database,
 move it aside before starting the demo so Mise can create a demo-specific file. To check a demo
@@ -52,33 +61,33 @@ Every step and server writes a log to `app/.scratch/demo-logs/<name>.log` (gitig
 
 ### Options
 
-| Variable                | Default                                                                                                                                                                                                                | Effect                                                                                                                                                                                  |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DEMO_VERTICALS`        | `party-registry privacy property-portfolio property-leasing legal-agreements work-tasks finance-billing commerce-customer-context workforce tagging sales-pipeline merchandise sales-insights crm facility-operations` | Verticals to build, serve and compose. Takes vertical IDs from `topology/reference-topology.json`, separated by spaces or commas.                                                       |
-| `DEMO_REBUILD=1`        | off                                                                                                                                                                                                                    | Rebuilds every selected app.                                                                                                                                                            |
-| `DEMO_RESET=0`          | on                                                                                                                                                                                                                     | Skips data resets and fixture seeds; re-applies demo account grants and AI profiles. Use the default reset after a fresh in-memory SpiceDB restart to restore baseline resource grants. |
-| `DEMO_COMPOSITION_PORT` | `3041`                                                                                                                                                                                                                 | Composition publisher port.                                                                                                                                                             |
+| Variable                | Default                                             | Effect                                                                                                                                                                                  |
+| ----------------------- | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DEMO_VERTICALS`        | All verticals in `topology/reference-topology.json` | Override the vertical IDs to build, serve, and compose, separated by spaces or commas. Omit the override to run the full business and commerce fixture set.                             |
+| `DEMO_REBUILD=1`        | off                                                 | Rebuilds every selected app.                                                                                                                                                            |
+| `DEMO_RESET=0`          | on                                                  | Skips data resets and fixture seeds; re-applies demo account grants and AI profiles. Use the default reset after a fresh in-memory SpiceDB restart to restore baseline resource grants. |
+| `DEMO_COMPOSITION_PORT` | `3041`                                              | Composition publisher port.                                                                                                                                                             |
 
 Example: `DEMO_VERTICALS="party-registry work-tasks finance-billing commerce-customer-context workforce tagging" mise run demo:up`.
 The composition publisher reads the same list through `ONTOS_DEMO_VERTICALS`.
 
 ## Ports
 
-| Port            | Service                                                                                                     |
-| --------------- | ----------------------------------------------------------------------------------------------------------- |
-| 3020            | Shell: http://localhost:3020/cs                                                                             |
-| 3041            | Development composition (`/active`).                                                                        |
-| 4125 / 4126     | CRM / facility operations                                                                                   |
-| 4101            | commerce-customer-context (API only)                                                                        |
-| 4102            | party-registry                                                                                              |
-| 4117            | work-tasks                                                                                                  |
-| 4118            | finance-billing                                                                                             |
-| 4114–4116, 4119 | property-portfolio / property-leasing / legal-agreements (started by default), crm-activities (not started) |
-| 1025 / 8025     | Mailpit: SMTP (127.0.0.1 only) / web UI + API http://localhost:8025                                         |
-| 1026 / 8026     | Test Mailpit (test/QA recipients only): SMTP / web UI + API http://localhost:8026                           |
-| 3096            | E-mail dispatcher: read-only delivery receipts (127.0.0.1)                                                  |
-| 5433            | Postgres (`siampark_demo` database, admin `ontos_admin`)                                                    |
-| 50051 / 8443    | SpiceDB gRPC / HTTP (TLS)                                                                                   |
+| Port            | Service                                                                           |
+| --------------- | --------------------------------------------------------------------------------- |
+| 3020            | Shell: http://localhost:3020/cs                                                   |
+| 3041            | Development composition (`/active`).                                              |
+| 4125 / 4126     | CRM / facility operations                                                         |
+| 4101            | commerce-customer-context (API only)                                              |
+| 4102            | party-registry                                                                    |
+| 4117            | work-tasks                                                                        |
+| 4118            | finance-billing                                                                   |
+| 4114–4116, 4119 | Property Portfolio, Property Leasing, Legal Agreements, and CRM Activities        |
+| 1025 / 8025     | Mailpit: SMTP (127.0.0.1 only) / web UI + API http://localhost:8025               |
+| 1026 / 8026     | Test Mailpit (test/QA recipients only): SMTP / web UI + API http://localhost:8026 |
+| 3096            | E-mail dispatcher: read-only delivery receipts (127.0.0.1)                        |
+| 5433            | Postgres (`siampark_demo` database, admin `ontos_admin`)                          |
+| 50051 / 8443    | SpiceDB gRPC / HTTP (TLS)                                                         |
 
 ## Real e-mail (SMTP, Mailpit)
 

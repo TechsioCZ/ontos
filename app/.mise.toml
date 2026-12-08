@@ -17,3 +17,7 @@ env = { GIT_CEILING_DIRECTORIES = "{{config_root}}/..", pnpm_config_verify_deps_
 [tasks."demo:down"]
 description = "Stop the local Sales CRM demo; use --containers to stop Docker services too"
 run = "node scripts/demo/local-stack.mts down"
+
+[tasks."demo:verify"]
+description = "Check that all reference owners are active and the original demo fixtures exist"
+run = "node --env-file=.env scripts/demo/verify-local-module-coverage.mts"

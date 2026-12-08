@@ -54,6 +54,10 @@ import { DatabaseConfig, parseDatabaseConfig } from '../../packages/core-runtime
 import { legalEntities, principals, tenants } from '../../packages/core-runtime/src/db/schema.ts';
 import type { AccessCatalogModule } from '@app/core-runtime';
 import { AccessCatalogModulesSchema } from '@app/core-runtime/access/catalog';
+import {
+  ActiveApplicationCompositionSnapshotSchema,
+  checkActiveApplicationCompositionSnapshot,
+} from '@app/core-runtime/modules/active-application-composition';
 import { AuthDatabase, AuthDatabaseFromDatabaseConfigLive } from '../../apps/shell-super-app/api/auth/db/client.ts';
 import { account, apikey, user } from '../../apps/shell-super-app/api/auth/db/schema.ts';
 import { readAccessCatalogArtifact } from '../authorization-catalog-artifact.mts';
@@ -62,7 +66,15 @@ import type { DemoResetChildEnvironment } from '../siampark/reset-configuration.
 import { policyReleaseEntries, policyRoleCellRows, policyRoleMemberships } from './access-policy.mts';
 import type { PolicyMembershipRow } from './access-policy.mts';
 import { verificationAccount, verificationContext } from './verification-context.mts';
-import { demoId, demoLegalEntityId, demoTenantId, eshopDemoLegalEntityId } from './fixture-ids.mts';
+import {
+  demoId,
+  demoLegalEntityId,
+  demoTenantId,
+  eshopDemoLegalEntityId,
+  localDemoOperatorEmail,
+} from './fixture-ids.mts';
+import { validateLocalFixtureTarget } from './local-demo-fixtures.mts';
+import { ownerPlans } from './local-stack-config.mts';
 import {
   akrosStorefrontPrincipal,
   agentBotPrincipal,
@@ -71,6 +83,7 @@ import {
   demoHumanAccounts,
   demoLegalEntityIds,
   demoModuleIds,
+  demoShellRoutingRoleKey,
   demoTenantMemberships,
   reviewedDemoAssignments,
   reviewedMachinePrincipals,
@@ -109,19 +122,14 @@ const facilityOperationsModuleState = {
   moduleId: 'facility.operations',
   stateId: '78000000-0000-4000-8000-000000000202',
 } as const;
-const privacyModuleState = {
-  moduleId: 'privacy.core',
-  stateId: demoId('core.tenant-module-state', 'privacy.core'),
-} as const;
 /**
  * The module states the sales demo installs: every module the demo's reviewed Roles name, so the release
- * the seed publishes declares every capability they grant. The three named states keep their fixed ids and
+ * the seed publishes declares every capability they grant. The named states keep their fixed ids and
  * the rest derive theirs from the module key, so a re-run resumes the row it wrote instead of adding one.
  */
 const namedModuleStates: ReadonlyMap<string, string> = new Map([
   [crmModuleState.moduleId, crmModuleState.stateId],
   [facilityOperationsModuleState.moduleId, facilityOperationsModuleState.stateId],
-  [privacyModuleState.moduleId, privacyModuleState.stateId],
 ]);
 const demoModuleStates = demoModuleIds.map((moduleId) => ({
   moduleId,
@@ -134,6 +142,13 @@ const unlimitedKeyNames = [
   akrosStorefrontPrincipal.displayName,
 ];
 const [headOfSales] = demoHumanAccounts;
+const localOperator = {
+  authBindingId: demoId('local-demo.auth-binding', 'operator'),
+  authUserId: demoId('local-demo.auth-user', 'operator'),
+  displayName: 'Správce místního dema',
+  email: localDemoOperatorEmail,
+  principalId: demoId('local-demo.principal', 'operator'),
+};
 
 const workspaceRoot = new URL('../..', import.meta.url);
 
@@ -145,7 +160,7 @@ const demoAgentConfig = Config.all({
 });
 
 /** Better Auth users + the bot principal row, through the admin connection. */
-const upsertIdentityRows = Effect.gen(function* upsertIdentityRows() {
+const upsertIdentityRows = Effect.fn('DemoPermissions.upsertIdentities')(function* upsertIdentityRows(local: boolean) {
   const { executor } = yield* AuthDatabase;
   const now = yield* DateTime.nowAsDate;
   const credential = yield* demoPassword;
@@ -164,7 +179,7 @@ const upsertIdentityRows = Effect.gen(function* upsertIdentityRows() {
       for (const company of demoBootstrapCompanyRows) {
         yield* transaction.insert(legalEntities).values(company).onConflictDoNothing();
       }
-      for (const row of [...allHumanAccounts, verificationAccount]) {
+      for (const row of [...allHumanAccounts, verificationAccount, ...(local ? [localOperator] : [])]) {
         yield* transaction
           .insert(user)
           .values({ banned: false, email: row.email, emailVerified: true, id: row.authUserId, name: row.displayName })
@@ -391,25 +406,88 @@ const reviewedDemoAccess = (
   });
 };
 
+const localOperatorAccess = (
+  access: (typeof ContextFixtureSchema.Type)['access'],
+  accessModules: readonly AccessCatalogModule[],
+  moduleIds: readonly string[],
+) =>
+  Effect.gen(function* localAccess() {
+    const release = yield* Effect.fromResult(policyReleaseEntries(accessModules, moduleIds)).pipe(
+      Effect.mapError(fail),
+    );
+    const installed = new Set(moduleIds);
+    const entries = release.filter(
+      ({ baseline, ephemeral, moduleKey }) => installed.has(moduleKey) && !baseline && !ephemeral,
+    );
+    const modules: Record<string, 'write'> = {};
+    for (const { moduleKey } of entries) {
+      modules[moduleKey] = 'write';
+    }
+    const label = 'Správce místního dema';
+    const cells = yield* Effect.fromResult(policyRoleCellRows({ label, modules }, entries)).pipe(Effect.mapError(fail));
+    const roles = [
+      { cells, key: 'local-demo-operator-tenant', label },
+      ...demoLegalEntityIds.map((legalEntityId) => ({
+        cells,
+        key: `local-demo-operator-${legalEntityId}`,
+        label,
+        legalEntityId,
+      })),
+    ];
+    const assignments: (typeof ContextFixtureSchema.Type)['access']['assignments'] = roles.map(({ key, ...role }) => {
+      const assignment = { principalId: localOperator.principalId, roleKey: key };
+      return 'legalEntityId' in role ? { ...assignment, legalEntityId: role.legalEntityId } : assignment;
+    });
+    return {
+      ...access,
+      assignments: [
+        ...access.assignments,
+        { principalId: localOperator.principalId, roleKey: demoShellRoutingRoleKey },
+        ...assignments,
+      ],
+      memberships: [
+        ...access.memberships,
+        ...assignments.map(({ roleKey: _roleKey, ...scope }) => ({ ...scope, kind: 'member' as const })),
+      ],
+      roles: [...access.roles, ...roles],
+    };
+  });
+
 /** One canonical bootstrap of the demo tenant's identities, memberships and reviewed access. */
 export const bootstrapDemoPermissionContexts = Effect.fn('DemoPermissions.contexts')(
   function* bootstrapDemoPermissionContexts<E, R>(
     accessModules: readonly AccessCatalogModule[],
     bootstrap: (context: typeof ContextFixtureSchema.Type) => Effect.Effect<void, E, R>,
+    localModules?: readonly string[],
   ) {
     const access = reviewedDemoAccess(accessModules);
     if (Result.isFailure(access)) {
       return yield* fail(access.failure);
     }
+    const extendedAccess =
+      localModules === undefined
+        ? access.success
+        : yield* localOperatorAccess(access.success, accessModules, localModules);
     const demoContext = {
-      access: access.success,
-      accounts: allHumanAccounts.map(({ authBindingId, authUserId, displayName, principalId }) => ({
-        authBindingId,
-        authUserId,
-        displayName,
-        principalId,
-      })),
-      companyMemberships: demoCompanyMemberships,
+      access: extendedAccess,
+      accounts: [...allHumanAccounts, ...(localModules === undefined ? [] : [localOperator])].map(
+        ({ authBindingId, authUserId, displayName, principalId }) => ({
+          authBindingId,
+          authUserId,
+          displayName,
+          principalId,
+        }),
+      ),
+      companyMemberships: [
+        ...demoCompanyMemberships,
+        ...(localModules === undefined
+          ? []
+          : demoLegalEntityIds.map((legalEntityId) => ({
+              affiliation: 'employee' as const,
+              legalEntityId,
+              principalId: localOperator.principalId,
+            }))),
+      ],
       legalEntity: {
         legalEntityId: demoLegalEntityId,
         legalName: 'Obchodní firma',
@@ -419,12 +497,20 @@ export const bootstrapDemoPermissionContexts = Effect.fn('DemoPermissions.contex
       // Every module the sales demo serves is installed in the demo tenant, so the release the reviewed
       // Roles compile against declares every capability they name. The three named states keep their fixed
       // ids; the rest are derived from the module key, so a re-run resumes the row it wrote.
-      modules: demoModuleStates,
+      modules: [
+        ...demoModuleStates,
+        ...(localModules ?? [])
+          .filter((id) => !demoModuleStates.some(({ moduleId }) => id === moduleId))
+          .map((moduleId) => ({
+            moduleId,
+            stateId: demoId('core.tenant-module-state', moduleId),
+          })),
+      ],
       tenant: { defaultLocale: 'cs', displayName: 'OntOS DEMO', slug: 'siampark-demo', tenantId: demoTenantId },
     };
     yield* bootstrap(demoContext);
     yield* bootstrap(yield* verificationContext(accessModules));
-    return access.success;
+    return extendedAccess;
   },
 );
 
@@ -436,6 +522,7 @@ export const bootstrapDemoPermissionContexts = Effect.fn('DemoPermissions.contex
 const runBootstrapPort = Effect.fn('DemoPermissions.bootstrap')(function* runBootstrapPort(
   root: string,
   environment: DemoResetChildEnvironment,
+  localModules?: readonly string[],
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -465,7 +552,7 @@ const runBootstrapPort = Effect.fn('DemoPermissions.bootstrap')(function* runBoo
       yield* fail('Core development bootstrap port failed');
     }
   });
-  const access = yield* bootstrapDemoPermissionContexts(accessModules, bootstrap);
+  const access = yield* bootstrapDemoPermissionContexts(accessModules, bootstrap, localModules);
   return yield* Console.log(
     `sales-demo permissions: ${allHumanAccounts.length} accounts + agent-bot + storefront, ${access.roles.length} reviewed roles, ${access.assignments.length} assignments`,
   );
@@ -756,18 +843,43 @@ const ensureBotKey = Effect.fn('DemoPermissions.ensureBotKey')(function* ensureB
   );
 });
 
-const main = (
-  skipBot: boolean,
-  suppliedKeys?: ReadonlyMap<string, string>,
-  configuration?: Readonly<Record<string, string>>,
-) =>
+const main = ({
+  configuration,
+  local = false,
+  skipBot,
+  suppliedKeys,
+}: {
+  readonly configuration?: Readonly<Record<string, string>>;
+  readonly local?: boolean;
+  readonly skipBot: boolean;
+  readonly suppliedKeys?: ReadonlyMap<string, string>;
+}) =>
   Effect.gen(function* resetSalesDemoPermissions() {
     const path = yield* Path.Path;
     const root = yield* path.fromFileUrl(workspaceRoot);
     const environment = { ...configuration, ...resetChildEnvironment(yield* resetEnvironment) };
-    yield* validateResetEnvironment(environment);
-    yield* upsertIdentityRows;
-    yield* runBootstrapPort(root, environment);
+    const localModules = yield* Effect.gen(function* readLocalModules() {
+      if (!local) {
+        yield* validateResetEnvironment(environment);
+        return Option.none<readonly string[]>();
+      }
+      const { composition } = yield* validateLocalFixtureTarget(environment);
+      const http = yield* HttpClient.HttpClient;
+      const response = yield* http.get(composition.href).pipe(Effect.timeout(readinessTimeout));
+      const { snapshot } = yield* HttpClientResponse.schemaBodyJson(ActiveApplicationCompositionSnapshotSchema)(
+        response,
+      ).pipe(Effect.flatMap(checkActiveApplicationCompositionSnapshot));
+      const { modules } = snapshot.composition;
+      const { modules: expected } = yield* ownerPlans(root);
+      const published = new Set(modules.map(({ deployment }) => deployment.appId));
+      const missing = expected.filter(({ id }) => !published.has(id)).map(({ id }) => id);
+      if (missing.length > 0) {
+        return yield* fail(`The full local composition is missing: ${missing.join(', ')}`);
+      }
+      return Option.some(modules.map(({ moduleId }) => moduleId));
+    });
+    yield* upsertIdentityRows(local);
+    yield* runBootstrapPort(root, environment, Option.getOrUndefined(localModules));
     const { shellUrl } = yield* demoAgentConfig;
     yield* ensureDemoCompanies(shellUrl);
     if (skipBot) {
@@ -810,9 +922,11 @@ export const resetDemoPermissions = (
   Layer.build(
     Layer.effect(
       DemoPermissionReset,
-      main(options.skipKeys ?? false, options.existingKeys ?? new Map<string, string>(), environment).pipe(
-        Effect.map((keys) => ({ keys })),
-      ),
+      main({
+        configuration: environment,
+        skipBot: options.skipKeys ?? false,
+        suppliedKeys: options.existingKeys ?? new Map<string, string>(),
+      }).pipe(Effect.map((keys) => ({ keys }))),
     ).pipe(Layer.provide(servicesLive), Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(environment)))),
   ).pipe(
     Effect.map((context) => Context.get(context, DemoPermissionReset).keys),
@@ -821,14 +935,19 @@ export const resetDemoPermissions = (
 
 const command = Command.make(
   'sales-demo-permissions',
-  { skipBot: Flag.Boolean('skip-bot').pipe(Flag.withDefault(false)) },
-  ({ skipBot }) =>
-    Layer.build(Layer.effectDiscard(main(skipBot).pipe(Effect.scoped)).pipe(Layer.provide(servicesLive))).pipe(
+  {
+    local: Flag.Boolean('local-installed-modules').pipe(Flag.withDefault(false)),
+    skipBot: Flag.Boolean('skip-bot').pipe(Flag.withDefault(false)),
+  },
+  ({ local, skipBot }) =>
+    Layer.build(
+      Layer.effectDiscard(main({ local, skipBot }).pipe(Effect.scoped)).pipe(Layer.provide(servicesLive)),
+    ).pipe(
       Effect.scoped,
       Effect.asVoid,
       Effect.tapError((failure) =>
         Console.error(
-          Schema.is(DemoPermissionsError)(failure)
+          'reason' in failure && Schema.is(Schema.String)(failure.reason)
             ? `Sales demo permissions failed: ${failure.reason}`
             : `Sales demo permissions failed (${failure._tag})`,
         ),

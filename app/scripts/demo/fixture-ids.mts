@@ -16,7 +16,9 @@ export const rentalDemoLegalEntityId = rentalDemoCompany.legalEntityId;
 /** CRM demo company „Velkoobchod Hanák s.r.o.“ and e-shop company „Kavárna Doma s.r.o.“ (same tenant). */
 export const crmDemoLegalEntityId = crmDemoCompany.legalEntityId;
 export const akrosDemoLegalEntityId = '71000000-0000-4000-8000-000000000024' as const;
+export const akrosDemoStorefrontAppId = 'sroubshop-storefront';
 export const eshopDemoLegalEntityId = eshopDemoCompany.legalEntityId;
+export const localDemoOperatorEmail = 'operator@local-demo.example';
 
 /** RFC 9562 UUIDv5 of `name` inside `namespace`. */
 export const uuidV5 = (namespace: string, name: string): string => v5(name, namespace);
