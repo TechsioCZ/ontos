@@ -6,6 +6,7 @@ import type { PortalAuthSubmission } from './communication-request-submitter.ts'
 import type { PortalAuthCommunicationUnavailable } from './communication-unavailable.ts';
 import { CommercePortalAuthCommunicationStore } from './communication-store.ts';
 import { encodeOutcome, leavesNoMessage } from './request-relay.ts';
+import { requestOfStored, storedRequestOf } from './request.ts';
 
 /**
  * The completion callback of the Portal Auth relay path (#1406 D4). The relay hands a committed request on as RELAYED; the
@@ -24,6 +25,22 @@ export interface CommunicationDecisionReporterService {
     submission: PortalAuthSubmission,
   ) => Effect.Effect<void, PortalAuthCommunicationUnavailable>;
   /**
+   * The body this request's FIRST submission pinned on Auth's outbox row (T3-17, #1752), when there is one and it is still this
+   * request (same occurrence and idempotency key). A redelivery resubmits it unchanged, so Communications replays its stored
+   * decision instead of answering an already-submitted conflict for a body whose Privacy references were learned anew.
+   */
+  readonly pinnedSubmission: (
+    request: CommunicationRequestEncoded,
+  ) => Effect.Effect<Option.Option<CommunicationRequestEncoded>, PortalAuthCommunicationUnavailable>;
+  /**
+   * Pins `body` as the request's submitted body before it is first submitted and answers the body to submit: `body`, or the one
+   * a concurrent delivery pinned first. A request without an Auth outbox row (or an unreadable pin) is submitted as `body`.
+   */
+  readonly pinSubmission: (
+    request: CommunicationRequestEncoded,
+    body: CommunicationRequestEncoded,
+  ) => Effect.Effect<CommunicationRequestEncoded, PortalAuthCommunicationUnavailable>;
+  /**
    * Communications refused the request itself for good (#1406 D5): the row ends REFUSED with the closed refusal code and the
    * sealed value is erased now, because no message can ever leave for it.
    */
@@ -41,6 +58,23 @@ export class CommercePortalAuthCommunicationDecisionReporter extends Context.Ser
 ) {}
 
 const decodeIssuanceRef = Schema.decodeUnknownOption(PortalAuthIssuanceRefSchema);
+
+/** The pinned text read back through the published contract, and only while it is still the same request. */
+const pinnedOf = (request: CommunicationRequestEncoded, stored: Option.Option<string>) =>
+  Option.match(stored, {
+    onNone: () => Effect.succeedNone,
+    onSome: (text) =>
+      requestOfStored(text).pipe(
+        Effect.option,
+        Effect.map(
+          Option.filter(
+            (pinned) =>
+              pinned.idempotency.key === request.idempotency.key &&
+              pinned.occurrence.occurrenceId === request.occurrence.occurrenceId,
+          ),
+        ),
+      ),
+  });
 /** The safe summary of a refused request: the closed code Communications refused it with, nothing else. */
 const encodeRefusal = Schema.encodeEffect(
   Schema.fromJsonString(Schema.Struct({ code: Schema.String, outcome: Schema.Literal('REFUSED') })),
@@ -69,6 +103,31 @@ export const communicationDecisionReporterLayer = Layer.effect(
           state: submission.outcome,
         });
       }),
+      pinnedSubmission: Effect.fn('CommercePortalAuthCommunicationDecisionReporter.pinnedSubmission')(
+        function* pinnedSubmission(request: CommunicationRequestEncoded) {
+          const issuanceRef = decodeIssuanceRef(request.occurrence.occurrenceId);
+          if (Option.isNone(issuanceRef)) {
+            return Option.none();
+          }
+          return yield* pinnedOf(request, yield* store.submittedRequestOf(issuanceRef.value));
+        },
+      ),
+      pinSubmission: Effect.fn('CommercePortalAuthCommunicationDecisionReporter.pinSubmission')(function* pinSubmission(
+        request: CommunicationRequestEncoded,
+        body: CommunicationRequestEncoded,
+      ) {
+        const issuanceRef = decodeIssuanceRef(request.occurrence.occurrenceId);
+        const text = yield* storedRequestOf(body).pipe(Effect.option);
+        if (Option.isNone(issuanceRef) || Option.isNone(text)) {
+          return body;
+        }
+        const pinned = yield* store.pinSubmittedRequest({
+          issuanceRef: issuanceRef.value,
+          now: yield* DateTime.now,
+          request: text.value,
+        });
+        return Option.getOrElse(yield* pinnedOf(request, pinned), () => body);
+      }),
       refused: Effect.fn('CommercePortalAuthCommunicationDecisionReporter.refused')(function* refused(
         request: CommunicationRequestEncoded,
         code: string,
@@ -90,10 +149,12 @@ export const communicationDecisionReporterLayer = Layer.effect(
 );
 
 /**
- * A worker host without the Portal Auth relay: there is no Auth store to report to, so nothing is recorded and a protected
- * value is cleared at its expiry as before.
+ * A worker host without the Portal Auth relay: there is no Auth store to report to, so nothing is recorded or pinned (every
+ * delivery submits the body it builds) and a protected value is cleared at its expiry as before.
  */
 export const unreportedCommunicationDecisionLayer = Layer.succeed(CommercePortalAuthCommunicationDecisionReporter, {
   decided: () => Effect.void,
+  pinnedSubmission: () => Effect.succeedNone,
+  pinSubmission: (_request, body) => Effect.succeed(body),
   refused: () => Effect.void,
 });

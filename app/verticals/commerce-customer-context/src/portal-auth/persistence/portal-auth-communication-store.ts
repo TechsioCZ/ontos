@@ -247,6 +247,32 @@ export const makeCommercePortalAuthCommunicationStore = (
       );
   };
 
+  /** One statement under the row lock: the first submission pins its body, a later one reads the pin it lost to. */
+  const pinSubmittedRequest: PortalAuthCommunicationStoreService['pinSubmittedRequest'] = (input) =>
+    database
+      .update(communicationRequestOutbox)
+      .set({
+        submittedRequest: sql`coalesce(${communicationRequestOutbox.submittedRequest}, ${input.request}::text)`,
+        updatedAt: dateOf(input.now),
+      })
+      .where(eq(communicationRequestOutbox.issuanceRef, input.issuanceRef))
+      .returning({ submittedRequest: communicationRequestOutbox.submittedRequest })
+      .pipe(
+        Effect.map((rows) => Option.fromNullishOr(rows[0]?.submittedRequest)),
+        Effect.mapError(outboxUnavailable('request-pin')),
+      );
+
+  const submittedRequestOf: PortalAuthCommunicationStoreService['submittedRequestOf'] = (issuanceRef) =>
+    database
+      .select({ submittedRequest: communicationRequestOutbox.submittedRequest })
+      .from(communicationRequestOutbox)
+      .where(eq(communicationRequestOutbox.issuanceRef, issuanceRef))
+      .limit(1)
+      .pipe(
+        Effect.map((rows) => Option.fromNullishOr(rows[0]?.submittedRequest)),
+        Effect.mapError(outboxUnavailable('request-pin')),
+      );
+
   const settle = (issuanceRef: PortalAuthIssuanceRef, state: IssuanceSettlement) =>
     DateTime.nowAsDate.pipe(
       Effect.flatMap((now) =>
@@ -416,10 +442,12 @@ export const makeCommercePortalAuthCommunicationStore = (
     forgetExpired,
     holdsRequest,
     pinReleasedContent,
+    pinSubmittedRequest,
     record,
     recordDecision,
     release,
     settle: ({ issuanceRef, state }) => settle(issuanceRef, state),
+    submittedRequestOf,
   };
 };
 

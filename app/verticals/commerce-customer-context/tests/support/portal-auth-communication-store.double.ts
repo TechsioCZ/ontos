@@ -40,6 +40,8 @@ interface OutboxRow {
   readonly outcome: Option.Option<string>;
   readonly request: string;
   readonly state: string;
+  /** The body the source worker first submitted (T3-17): pinned once, never replaced. */
+  readonly submittedRequest: Option.Option<string>;
   readonly tenantId: string;
 }
 
@@ -99,6 +101,7 @@ const freshRow = (input: {
   outcome: Option.none(),
   request: input.request,
   state: 'PENDING',
+  submittedRequest: Option.none(),
   tenantId: input.tenantId,
 });
 
@@ -270,10 +273,25 @@ export const makeCommunicationStoreDouble = (): CommunicationStoreDouble => {
           return [true, new Map([...pinned, [key, templateContentDigest]])] as const;
         });
       }),
+    pinSubmittedRequest: ({ issuanceRef, request }) =>
+      Ref.modify(outbox, (rows) => {
+        const row = rows.get(issuanceRef);
+        if (row === undefined) {
+          return [Option.none<string>(), rows] as const;
+        }
+        const pinned = Option.orElseSome(row.submittedRequest, () => request);
+        return [pinned, withRow(rows, { ...row, submittedRequest: pinned })] as const;
+      }),
     record,
     recordDecision,
     release,
     settle: ({ issuanceRef, state }) => updateIssuance(issuanceRef, (stored) => settled(stored, state)),
+    submittedRequestOf: (issuanceRef) =>
+      Ref.get(outbox).pipe(
+        Effect.map((rows) =>
+          Option.fromNullishOr(rows.get(issuanceRef)).pipe(Option.flatMap((row) => row.submittedRequest)),
+        ),
+      ),
   };
   return { failNextRecord, issuances, outbox, releasedContent, service };
 };

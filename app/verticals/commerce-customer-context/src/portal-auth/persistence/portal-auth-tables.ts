@@ -346,6 +346,13 @@ export const communicationRequestOutbox = commercePortalAuthSchema.table(
     outcome: text('outcome'),
     request: text('request').notNull(),
     state: text('state').notNull().default('PENDING'),
+    /**
+     * The exact body the module's source worker FIRST submitted to Communications for this request (T3-17, #1752): `request`
+     * plus the Privacy references of its first bind, in the published contract's JSON form. Every redelivery resubmits it, so
+     * Communications replays its stored decision instead of answering an already-submitted conflict. Secret-free like
+     * `request` (no address, token, link or code). Absent until the first submission, and on every row relayed before it.
+     */
+    submittedRequest: text('submitted_request'),
     tenantId: text('tenant_id').notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
