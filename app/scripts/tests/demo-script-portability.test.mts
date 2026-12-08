@@ -45,14 +45,15 @@ fi
       path.join(bin, 'docker'),
       `#!/bin/bash
 printf '%s\n' "$*" "$DOCKER_CONTEXT" "$TMPDIR" > docker-called
+if [[ "$*" == *' stop' ]]; then exit 0; fi
 exit 1
 `,
       { mode: 0o700 },
     );
     const tmp = path.join(root, 'tmp');
     const dockerTrace = path.join(root, 'docker-called');
-    const up = (status: string) =>
-      ChildProcess.make(process.execPath, [new URL('scripts/demo/local-stack.mts', app).pathname, 'up'], {
+    const launch = (args: readonly string[], status = '0') =>
+      ChildProcess.make(process.execPath, [new URL('scripts/demo/local-stack.mts', app).pathname, ...args], {
         cwd: root,
         env: {
           DEMO_RESET: '0',
@@ -65,16 +66,16 @@ exit 1
         stderr: 'pipe',
         stdout: 'pipe',
       });
-    const run = (status: string) =>
+    const run = (args: readonly string[], status?: string) =>
       Effect.scoped(
         Effect.gen(function* runUp() {
-          const process = yield* spawner.spawn(up(status));
+          const process = yield* spawner.spawn(launch(args, status));
           return yield* Effect.all([process.exitCode, process.all.pipe(Stream.decodeText, Stream.mkString)], {
             concurrency: 'unbounded',
           });
         }),
       );
-    const [rejected, error] = yield* run('23');
+    const [rejected, error] = yield* run(['up'], '23');
     expect(rejected).toBe(1);
     expect(error).toContain('demo-reset-validate failed');
     expect(error).toContain('DATABASE_URL must use loopback');
@@ -85,11 +86,20 @@ exit 1
     expect(environment).toMatch(/^POSTGRES_DB=siampark_demo$/mu);
     expect(environment).toMatch(/^DATABASE_URL=postgresql:\/\/ontos_runtime:[^@]+@localhost:5433\/siampark_demo$/mu);
     expect(environment).toMatch(/^BETTER_AUTH_SECRET=[0-9a-f]{48}$/mu);
-    const [stoppedAtDocker] = yield* run('0');
+    const [stoppedAtDocker] = yield* run(['up']);
     expect(stoppedAtDocker).toBe(1);
     expect(yield* fs.readFileString(path.join(root, '.scratch/demo-verticals'))).toContain(commerce);
     expect(yield* fs.readFileString(dockerTrace)).toBe(
       `compose -f docker-compose.yml -f scripts/demo/compose.demo.yml up -d --wait\nlocal-engine\n${tmp}\n`,
+    );
+    yield* fs.remove(dockerTrace);
+    const [stopped] = yield* run(['down']);
+    expect(stopped).toBe(0);
+    expect(yield* fs.exists(dockerTrace)).toBe(false);
+    const [containersStopped] = yield* run(['down', '--containers']);
+    expect(containersStopped).toBe(0);
+    expect(yield* fs.readFileString(dockerTrace)).toBe(
+      `compose -f docker-compose.yml -f scripts/demo/compose.demo.yml stop\nlocal-engine\n${tmp}\n`,
     );
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

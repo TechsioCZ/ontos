@@ -345,7 +345,9 @@ const down = (containers: boolean) =>
 const command = Command.make('local-stack').pipe(
   Command.withSubcommands([
     Command.make('up', {}, () => up),
-    Command.make('down', { containers: Flag.Boolean('containers') }, ({ containers }) => down(containers)),
+    Command.make('down', { containers: Flag.Boolean('containers').pipe(Flag.withDefault(false)) }, ({ containers }) =>
+      down(containers),
+    ),
   ]),
 );
 
