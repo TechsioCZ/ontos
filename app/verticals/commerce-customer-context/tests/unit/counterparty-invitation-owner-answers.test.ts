@@ -5,8 +5,16 @@ import {
 } from '@app/counterparty-invitation-contracts/counterparty-invitation-release';
 import { ReadHandlerUnavailable } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
-import { Effect, Exit, Match, Option, Redacted, Result, Schema, Tracer } from 'effect';
+import { NodeCrypto } from '@effect/platform-node';
+import { Effect, Exit, Layer, Match, Option, Redacted, Result, Schema, Tracer } from 'effect';
+import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
+
+import {
+  counterpartyInvitationMessageFactsLive,
+  InvitationContactTieTransportOverride,
+  readContactTieUnder,
+} from '../../src/integrations/invitation-message-facts.ts';
 
 import {
   counterpartyInvitationAssessmentAnswer,
@@ -15,6 +23,7 @@ import {
 import type { CounterpartyInvitationReadServices } from '../../src/services/counterparty-invitation-owner-answers.service.ts';
 import { CounterpartyAccessUnavailable } from '../../shared/domain/counterparty-access-unavailable.ts';
 import { InvitationClaimProofReferenceSchema } from '../../shared/domain/invitation-contract.ts';
+import { CounterpartyInvitationMessageFacts } from '../../shared/domain/invitation-release-owner-ports.ts';
 import type { CounterpartyInvitationMessageFactsService } from '../../shared/domain/invitation-release-owner-ports.ts';
 
 const owner = {
@@ -337,5 +346,99 @@ it.effect(
       expect(yield* counterpartyInvitationAssessmentAnswer(request, portal)).toEqual(notTied);
       expect(yield* counterpartyInvitationReleaseAnswer(request, portal)).toEqual(notTied);
       expect(portalAsked).toEqual(['tie', 'tie']);
+    }),
+);
+
+const TIE_CONTACT = '80000000-0000-4000-8000-000000000001';
+const TIE_COUNTERPARTY = '80000000-0000-4000-8000-000000000002';
+const tieRequest = Schema.decodeUnknownSync(CounterpartyInvitationReleaseRequestSchema)({
+  ...Schema.encodeSync(CounterpartyInvitationReleaseRequestSchema)(request),
+  counterpartyId: TIE_COUNTERPARTY,
+});
+const tieReference = `${TIE_CONTACT}:1`;
+/** A portal-admitted proof whose contact is a real Contact Point revision, so its tie is asked of Party Registry. */
+const tieAsked = (contactTied: CounterpartyInvitationMessageFactsService['contactTied']) =>
+  services(noCalls(), {
+    decide: () =>
+      Effect.succeed({
+        ...releasable,
+        sealBinding: {
+          ...releasable.sealBinding,
+          counterpartyResourceId: TIE_COUNTERPARTY,
+          deliveryReference: tieReference,
+        },
+      }),
+    facts: facts(noCalls(), { contactTied }),
+    release: () => Effect.succeed({ ...released, deliveryReference: tieReference }),
+  });
+
+/** Party Registry's link Read at a fake HTTP peer, answering every ask with `answer`. */
+const partyRegistryAnswering = (answer: () => Response) => {
+  const asked: string[] = [];
+  const fetch: typeof globalThis.fetch = (input, init) => {
+    asked.push(new URL(new Request(input, init).url).pathname);
+    return Promise.resolve(answer());
+  };
+  return { asked, fetch };
+};
+const forbidden = () =>
+  Response.json(
+    {
+      _tag: 'ContactPointCounterpartyLinkForbiddenProblem',
+      detail: 'FICTIONAL refusal of the asking Read',
+      status: 403,
+      title: 'Forbidden',
+      type: 'about:blank',
+    },
+    { headers: { 'content-type': 'application/problem+json' }, status: 403 },
+  );
+const notTied = () => Response.json({ outcome: 'NOT_TIED' });
+
+/**
+ * The deployed `contactTied` fact over the real Party Registry client, under an already issued authority: the transport
+ * seam is read when the fact is asked, so it is provided around each ask.
+ */
+const deployedTie = (peer: ReturnType<typeof partyRegistryAnswering>) =>
+  CounterpartyInvitationMessageFacts.pipe(
+    Effect.provide(counterpartyInvitationMessageFactsLive.pipe(Layer.provide(NodeCrypto.layer))),
+    Effect.map(
+      ({ contactTied }): CounterpartyInvitationMessageFactsService['contactTied'] =>
+        (binding) =>
+          contactTied(binding).pipe(
+            Effect.provideService(
+              InvitationContactTieTransportOverride,
+              Option.some((tie, asking) =>
+                readContactTieUnder(
+                  {
+                    apiBaseUrl: 'https://party.fixture.test/party-registry-api',
+                    authorization: 'Bearer FICTIONAL-tie-authority',
+                    compositionRevision: 'd'.repeat(64),
+                  },
+                  tie,
+                  asking,
+                ).pipe(Effect.provideService(FetchHttpClient.Fetch, peer.fetch)),
+              ),
+            ),
+          ),
+    ),
+  );
+
+it.effect(
+  'keeps a release retryable when Party Registry refuses the tie Read itself (403), never CONTACT_NOT_TIED',
+  () =>
+    Effect.gen(function* refusedTieRead() {
+      const refusing = partyRegistryAnswering(forbidden);
+      const contactTied = yield* deployedTie(refusing);
+      const answer = yield* counterpartyInvitationReleaseAnswer(tieRequest, tieAsked(contactTied)).pipe(Effect.result);
+      expect(isUnavailable(answer)).toBe(true);
+      expect(refusing.asked).toStrictEqual(['/party-registry-api/reads/contact-point-counterparty-link']);
+
+      // the same transport does refuse for good once Party Registry answers that the contact is not tied
+      const answering = partyRegistryAnswering(notTied);
+      const untiedRelease = yield* counterpartyInvitationReleaseAnswer(
+        tieRequest,
+        tieAsked(yield* deployedTie(answering)),
+      );
+      expect(untiedRelease).toEqual({ kind: 'REFUSED', reason: 'CONTACT_NOT_TIED' });
     }),
 );

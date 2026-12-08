@@ -249,6 +249,23 @@ const tieRequirementOf = (operation: OperationalScope) => {
   );
 };
 
+type IssuedTieAuthority = Effect.Success<ReturnType<typeof acquireDelegatedGatewayContext>>;
+
+/**
+ * Party Registry's tie Read under an authority already issued for it. Every failed answer, Party Registry's own refusal of
+ * the asking Read (403) included, proves nothing about the tie: it is unavailable and asked again, never "not tied". A
+ * failed answer can repeat what it carried, so only its kind is kept.
+ */
+export const readContactTieUnder = (
+  authority: Pick<IssuedTieAuthority, 'apiBaseUrl' | 'authorization' | 'compositionRevision'>,
+  request: ContactPointCounterpartyLinkRequest,
+  operation: OperationalScope,
+): Effect.Effect<ContactPointCounterpartyLinkResponse, CounterpartyAccessUnavailable> =>
+  executeContactPointCounterpartyLinkWithAuthorization(request, authority.authorization, operation.correlationId, {
+    baseUrl: new URL(authority.apiBaseUrl),
+    compositionRevision: authority.compositionRevision,
+  }).pipe(Effect.mapError(unavailable));
+
 const askPartyRegistryForTie = (crypto: SecureRandom.SecureRandom['Service']): InvitationContactTieTransport =>
   Effect.fn('CounterpartyInvitationMessageFacts.askPartyRegistryForTie')(function* ask(request, operation) {
     const requirement = yield* Effect.fromOption(tieRequirementOf(operation)).pipe(Effect.mapError(unavailable));
@@ -267,13 +284,7 @@ const askPartyRegistryForTie = (crypto: SecureRandom.SecureRandom['Service']): I
       },
       crypto,
     ).pipe(Effect.mapError(unavailable));
-    return yield* executeContactPointCounterpartyLinkWithAuthorization(
-      request,
-      issued.authorization,
-      operation.correlationId,
-      { baseUrl: new URL(issued.apiBaseUrl), compositionRevision: issued.compositionRevision },
-      // a failed answer can repeat what it carried, so only its kind is kept
-    ).pipe(Effect.mapError(unavailable));
+    return yield* readContactTieUnder(issued, request, operation);
   });
 
 const PARTY_REF = { moduleId: 'party.registry' } as const;
