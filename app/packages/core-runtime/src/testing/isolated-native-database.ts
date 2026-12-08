@@ -178,7 +178,10 @@ type IsolatedNativeDatabaseInput = (
         | 'stabilization-1272-party-controller'
         | 'stabilization-1225-whole-candidate'
         | 'stabilization-1225-cart-population'
-        | 'stabilization-1280-person-owner';
+        | 'stabilization-1280-person-owner'
+        | 'implementation-1633-owner-read-admission'
+        | 'implementation-1752-privacy-admission'
+        | 'implementation-1618-owner-admission';
     }
   | {
       readonly mode: 'empty';
@@ -201,6 +204,7 @@ type IsolatedNativeDatabaseInput = (
         | 'stabilization-1248-price-group-effective-period'
         | 'stabilization-1281-party-legacy'
         | 'party-verification-removal'
+        | 'github-325-portal-permission-backfill'
         | typeof exactDeadlinePurpose;
     }
 ) & {
@@ -284,6 +288,9 @@ const supportsPurpose = (input: IsolatedNativeDatabaseInput) =>
         'stabilization-1225-whole-candidate',
         'stabilization-1225-cart-population',
         'stabilization-1280-person-owner',
+        'implementation-1633-owner-read-admission',
+        'implementation-1752-privacy-admission',
+        'implementation-1618-owner-admission',
       ].includes(input.purpose)
     : input.mode === 'empty' &&
       [
@@ -305,6 +312,7 @@ const supportsPurpose = (input: IsolatedNativeDatabaseInput) =>
         'stabilization-1248-price-group-effective-period',
         'stabilization-1281-party-legacy',
         'party-verification-removal',
+        'github-325-portal-permission-backfill',
         exactDeadlinePurpose,
       ].includes(input.purpose);
 

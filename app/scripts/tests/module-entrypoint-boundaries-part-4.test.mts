@@ -466,7 +466,7 @@ for (const [binding, disconnected] of [
   );
 }
 
-it.effect('accepts exactly the three issuer classifications regardless of declaration order', () =>
+it.effect('accepts exactly the four issuer classifications regardless of declaration order', () =>
   validateGatewayIssuerEntrypoints(EffectArray.reverse(gatewayContextAuthorizationEntrypoints)),
 );
 
@@ -571,6 +571,7 @@ it.live('publishes the CCC recovery read from its package and rejects every owne
           'packages/customer-payment-term-contracts',
           // the Portal Auth issuance source Read is published through its own contracts package
           'packages/portal-auth-contracts',
+          'packages/counterparty-invitation-contracts',
           // customer-price-group-resolution calls the Catalog's operation reference from this package.
           'packages/price-group-catalog-contracts',
           // Both payment-terms resolutions call the Payment Term Catalog's operation reference from this package.

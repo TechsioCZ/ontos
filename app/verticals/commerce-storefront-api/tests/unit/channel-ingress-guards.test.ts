@@ -1,0 +1,194 @@
+import { Effect, Exit, Schema, Struct } from 'effect';
+import { describe, expect, it } from 'effect-rstest';
+import { Headers, HttpServerRequest } from 'effect/http';
+
+import {
+  ChannelAdmissionRejected,
+  admitChannelBodyLength,
+  admitChannelRequestHeaders,
+  channelBodyLimitLayer,
+} from '../../api/ingress/channel-admission.ts';
+import { ChannelRequestIdentity } from '../../api/ingress/request-identity-seam.ts';
+import { sanitizeChannelDefect } from '../../api/ingress/http-error-seam.ts';
+import {
+  ChannelRouteLimitsSchema,
+  channelRouteOwnerAttempts,
+  channelRoutes,
+} from '../../api/ingress/channel-routes.ts';
+import type { ChannelRouteKey } from '../../api/ingress/channel-routes.ts';
+
+const routeKeys = Struct.keys(channelRoutes);
+
+const rejection = <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
+  effect.pipe(
+    Effect.flip,
+    Effect.map((failure) => (Schema.is(ChannelAdmissionRejected)(failure) ? failure.code : failure)),
+  );
+
+const rejectsLimits = (input: Schema.Json) =>
+  Effect.exit(Schema.decodeUnknownEffect(ChannelRouteLimitsSchema)(input, { onExcessProperty: 'error' })).pipe(
+    Effect.map(Exit.isFailure),
+  );
+
+describe('Commerce Storefront route table', () => {
+  it('declares a Channel and a bounded owner fan-out for every route', () => {
+    for (const routeKey of routeKeys) {
+      const { channels, ownerCalls } = channelRoutes[routeKey];
+      expect(channels.length).toBeGreaterThan(0);
+      expect(ownerCalls[0]).toBe('commerce.storefront-registry.api.current-storefront-application');
+      // The routes about an exact purchase also ask for its purchasing context, availability or price.
+      const exactPurchase = routeKey === 'products.detail' || routeKey === 'retail-product-price.read';
+      expect(ownerCalls.length).toBeLessThanOrEqual(exactPurchase ? 7 : 4);
+    }
+  });
+
+  it('keeps Retail profile and anonymous Product routes B2C only and Counterparty routes B2B only', () => {
+    for (const routeKey of routeKeys) {
+      const { channels, form } = channelRoutes[routeKey];
+      if (routeKey.startsWith('retail-') || routeKey.startsWith('products.')) {
+        expect(channels).toEqual(['B2C']);
+      } else if (routeKey.startsWith('counterparty')) {
+        expect(channels).toEqual(['B2B']);
+      } else {
+        // The market context and the signed-in customer's own subjects answer both Channels, and change nothing.
+        expect(channels).toEqual(['B2C', 'B2B']);
+        expect(form).not.toBe('customerAction');
+      }
+    }
+  });
+
+  it.effect('requires configured limits for every route and offers no default', () =>
+    Effect.gen(function* requiredLimits() {
+      const limits = Object.fromEntries(
+        routeKeys.map((routeKey) => [
+          routeKey,
+          { deadlineMillis: 1, maxBodyBytes: 0, maxOwnerAttempts: channelRouteOwnerAttempts(routeKey) },
+        ]),
+      );
+      const { 'me.read': mine, ...withoutOne } = limits;
+      expect(yield* rejectsLimits(limits)).toBe(false);
+      expect(yield* rejectsLimits(withoutOne)).toBe(true);
+      expect(yield* rejectsLimits({ ...limits, 'unknown.read': { ...limits['context.read'] } })).toBe(true);
+      expect(yield* rejectsLimits({ ...limits, 'me.read': { ...mine, deadlineMillis: 0 } })).toBe(true);
+      expect(yield* rejectsLimits({ ...limits, 'me.read': { ...mine, maxBodyBytes: -1 } })).toBe(true);
+      // The attempt budget cannot be smaller than the declared owner calls of the route.
+      expect(yield* rejectsLimits({ ...limits, 'me.read': { ...mine, maxOwnerAttempts: 1 } })).toBe(true);
+      // The Product list's budget covers its whole candidate scan, not one call of each declared owner.
+      const list = { ...limits['products.list'], maxOwnerAttempts: channelRouteOwnerAttempts('products.list') - 1 };
+      expect(yield* rejectsLimits({ ...limits, 'products.list': list })).toBe(true);
+    }),
+  );
+});
+
+const admit = (routeKey: ChannelRouteKey, headers: Readonly<Record<string, string>>) =>
+  admitChannelRequestHeaders(routeKey, Headers.fromInput(headers));
+
+/** A streamed body that records how many chunks were pulled from it. */
+const streamedRequest = (chunks: number, headers: Readonly<Record<string, string>> = {}) => {
+  const pulled = { count: 0 };
+  const body = new ReadableStream<Uint8Array>(
+    {
+      pull: (controller) => {
+        if (pulled.count === chunks) {
+          controller.close();
+          return;
+        }
+        pulled.count += 1;
+        controller.enqueue(new Uint8Array(4));
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  const init: RequestInit & { readonly duplex: 'half' } = { body, duplex: 'half', headers, method: 'POST' };
+  return { pulled, request: HttpServerRequest.fromWeb(new Request('https://edge.invalid/probe', init)) };
+};
+
+const readBody = Effect.gen(function* readBodyLength() {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  return (yield* request.arrayBuffer).byteLength;
+});
+
+const declaredLength = (declared: string) =>
+  admitChannelBodyLength(8, Headers.fromInput({ 'content-length': declared }));
+
+const limited = <Value, Failure>(
+  request: HttpServerRequest.HttpServerRequest,
+  read: Effect.Effect<Value, Failure, HttpServerRequest.HttpServerRequest>,
+) =>
+  read.pipe(
+    sanitizeChannelDefect('me.read'),
+    Effect.provide(channelBodyLimitLayer(8)),
+    Effect.provideService(HttpServerRequest.HttpServerRequest, request),
+    Effect.provideService(ChannelRequestIdentity, { correlationId: 'support-42' }),
+  );
+
+describe('Commerce Storefront header admission', () => {
+  it.effect('selects only a Channel the route declares', () =>
+    Effect.gen(function* channelSelection() {
+      expect(yield* admit('retail-profile.read', { 'ontos-channel': 'B2C' })).toEqual({ channel: 'B2C' });
+      expect(yield* rejection(admit('retail-profile.read', { 'ontos-channel': 'B2B' }))).toBe(
+        'STOREFRONT_CHANNEL_FORBIDDEN',
+      );
+      expect(yield* rejection(admit('counterparty-profile.read', { 'ontos-channel': 'B2C' }))).toBe(
+        'STOREFRONT_CHANNEL_FORBIDDEN',
+      );
+      for (const headers of [{}, { 'ontos-channel': 'b2c' }, { 'ontos-channel': 'B2C, B2B' }]) {
+        expect(yield* rejection(admit('context.read', headers))).toBe('REQUEST_INVALID');
+      }
+    }),
+  );
+
+  it.effect('requires a usable idempotency key for a change only', () =>
+    Effect.gen(function* idempotencyKey() {
+      const action = 'retail-address-book.add';
+      expect(yield* admit(action, { 'idempotency-key': 'intent-1', 'ontos-channel': 'B2C' })).toEqual({
+        channel: 'B2C',
+        idempotencyKey: 'intent-1',
+      });
+      expect(yield* rejection(admit(action, { 'ontos-channel': 'B2C' }))).toBe('ACTION_IDEMPOTENCY_KEY_REQUIRED');
+      expect(yield* rejection(admit(action, { 'idempotency-key': 'x'.repeat(201), 'ontos-channel': 'B2C' }))).toBe(
+        'REQUEST_INVALID',
+      );
+      expect(yield* admit('context.read', { 'idempotency-key': 'ignored', 'ontos-channel': 'B2B' })).toEqual({
+        channel: 'B2B',
+      });
+    }),
+  );
+});
+
+describe('Commerce Storefront body limit', () => {
+  it.effect('admits a body within the limit', () =>
+    Effect.gen(function* withinLimit() {
+      const { request } = streamedRequest(2);
+      expect(yield* limited(request, readBody)).toBe(8);
+    }),
+  );
+
+  it.effect('refuses a declared oversize or unreadable length from the headers alone', () =>
+    Effect.gen(function* declaredLengthOnly() {
+      expect(yield* rejection(declaredLength('9'))).toBe('REQUEST_TOO_LARGE');
+      expect(yield* rejection(declaredLength('-1'))).toBe('REQUEST_INVALID');
+      expect(yield* declaredLength('8')).toBeUndefined();
+      expect(yield* admitChannelBodyLength(8, Headers.empty)).toBeUndefined();
+    }),
+  );
+
+  it.effect('does not pull a body whose declared length is over the limit', () =>
+    Effect.gen(function* declaredOversize() {
+      const { pulled, request } = streamedRequest(100, { 'content-length': '400' });
+      const problem = yield* Effect.flip(limited(request, Effect.orDie(readBody)));
+      expect(problem).toMatchObject({ code: 'REQUEST_TOO_LARGE', status: 413 });
+      expect(pulled.count).toBe(0);
+    }),
+  );
+
+  it.effect('stops an undeclared oversize body before buffering it all', () =>
+    Effect.gen(function* streamedOversize() {
+      const { pulled, request } = streamedRequest(100);
+      // HttpApi payload decoding turns a body failure into a defect.
+      const problem = yield* Effect.flip(limited(request, Effect.orDie(readBody)));
+      expect(problem).toMatchObject({ code: 'REQUEST_TOO_LARGE', correlationId: 'support-42', status: 413 });
+      expect(pulled.count).toBeLessThanOrEqual(3);
+    }),
+  );
+});

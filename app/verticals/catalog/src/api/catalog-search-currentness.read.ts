@@ -6,7 +6,6 @@ import {
   readVerifiedGatewayActor,
 } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
-import { STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { readAnswer } from '@app/core-runtime/sdk/read';
 import type { NoAccessQuestions, NoReadCalls, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { Data, Effect, Match, Option, Schema } from 'effect';
@@ -41,9 +40,7 @@ export type CatalogSearchCurrentnessBinding = Effect.Success<ReturnType<typeof c
 /** Only Search, relaying an admitted storefront client, tenant-wide and without a seller. */
 const admitsRelayedSearch = (scope: OperationalScope): boolean =>
   readVerifiedGatewayActor(scope)?.appId === searchApp &&
-  scope.authMethod === 'oauth_client' &&
-  scope.authenticationNamespaceId === STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID &&
-  scope.authBindingId !== undefined &&
+  scope.authMethod === 'api_key' &&
   scope.legalEntityId === undefined;
 
 class OwnerUnavailable extends Data.TaggedError('OwnerUnavailable') {}
@@ -90,7 +87,7 @@ export const catalogSearchCurrentnessRead = defineRead(
       callers: [searchApp],
       reason: 'Commerce Search verifies the Catalog basis of a discovery answer for an admitted storefront client',
       subject: 'identity',
-      subjectWorkloads: ['commerce.storefront.guest-discovery'],
+      subjectWorkloads: ['commerce.storefront-client'],
     },
     accessDeclaration: {
       key: 'commerce.catalog.catalog-search-currentness.read',

@@ -1,17 +1,19 @@
 import type { OperationalScope } from '@app/core-runtime';
-import { PersistenceFailure, ReadPermissionDenied, ScopedRoutineInvocationError } from '@app/core-runtime';
-import { STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import type { RegisteredGatewayWorkload } from '@app/core-runtime/auth/system-principal-context-provenance';
 import {
   RegisteredGatewayRecoverySchema,
   RegisteredGatewayWorkloadSchema,
   trustVerifiedGatewayPrincipalContext,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
-import { CurrentStorefrontClientBindingResponseSchema } from '@app/storefront-registry-contracts/current-storefront-client-binding';
+import { PersistenceFailure, ReadPermissionDenied, ScopedRoutineInvocationError } from '@app/core-runtime';
 import {
   CurrentStorefrontApplicationRequestSchema,
   CurrentStorefrontApplicationResponseSchema,
 } from '@app/storefront-registry-contracts';
+import {
+  CurrentStorefrontApplicationApi,
+  currentStorefrontApplicationOperation,
+} from '@app/storefront-registry-contracts/current-storefront-application';
 import { describe, expect, it } from 'effect-rstest';
 import { Effect, Option, Schema } from 'effect';
 import {
@@ -37,7 +39,7 @@ const scope: OperationalScope = {
   principalId: '22222222-2222-4222-8222-222222222222',
   tenantId,
 };
-const active = {
+const active: CurrentStorefrontApplicationSnapshot = {
   allowedChannels: ['B2C', 'B2B'],
   effectiveFrom: '2026-09-01T00:00:00.000Z',
   effectiveTo: '2026-10-01T00:00:00.000Z',
@@ -45,25 +47,20 @@ const active = {
   lifecycle: 'ACTIVE',
   observedAt: '2026-09-22T09:59:59.000Z',
   revision: 3,
-} satisfies CurrentStorefrontApplicationSnapshot;
+};
 const persistence = (
   snapshot: Option.Option<CurrentStorefrontApplicationSnapshot>,
 ): CurrentStorefrontApplicationPersistence => ({
   load: () => Effect.succeed({ generation: 7, observedAt: active.observedAt, snapshot }),
 });
-const staffAdmission = {
-  buildAdmitted: false,
-  currentBinding: () => Effect.die('Unexpected binding lookup'),
-  guestAdmitted: false,
-};
 const context = (
   services: CurrentStorefrontApplicationPersistence,
   scopeOverride: OperationalScope = scope,
-  admission: Partial<Omit<Parameters<typeof handleCurrentStorefrontApplication>[1]['services'], 'load'>> = {},
+  buildAdmitted = false,
 ) => ({
   readKey: 'commerce.storefront-registry.api.current-storefront-application',
   scope: scopeOverride,
-  services: { ...services, ...staffAdmission, ...admission },
+  services: { ...services, buildAdmitted },
 });
 
 const buildWorkload = Schema.decodeUnknownSync(RegisteredGatewayWorkloadSchema)({
@@ -102,7 +99,6 @@ const workloadScope = (
     workload,
   );
 };
-const buildAdmission = { buildAdmitted: true };
 const recovery = Schema.decodeUnknownSync(RegisteredGatewayRecoverySchema)({
   originalActionInvocationId: buildWorkload.admissionInvocationId,
   originalActionKey: 'commerce.search.run-projection',
@@ -113,57 +109,8 @@ const recovery = Schema.decodeUnknownSync(RegisteredGatewayRecoverySchema)({
   requestHash: 'b'.repeat(64),
 });
 
-const actorScope = (appId: string, storefrontAppId: string = request.storefrontAppId): OperationalScope =>
-  trustVerifiedGatewayPrincipalContext(
-    {
-      ...scope,
-      authBindingId: '33333333-3333-4333-8333-333333333333',
-      authContextRef: 'better-auth-oauth-client:unit-fixture',
-      authenticationNamespaceId: STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID,
-      authMethod: 'oauth_client',
-      legalEntityId: '44444444-4444-4444-8444-444444444444',
-      trustedStorefrontChannel: 'B2C',
-      trustedStorefrontId: storefrontAppId,
-    },
-    'c'.repeat(64),
-    undefined,
-    { appId, buildMarker: 'caller-build', principalId: '55555555-5555-4555-8555-555555555555' },
-  );
-
-const currentBinding = (
-  effectiveInterval: { effectiveFrom: string; effectiveTo?: string },
-  observedAt = active.observedAt,
-) =>
-  Schema.decodeUnknownEffect(CurrentStorefrontClientBindingResponseSchema)({
-    fact: {
-      allowedChannels: ['B2C'],
-      applicationRevision: active.revision,
-      bindingRevision: 1,
-      effectiveAt: observedAt,
-      effectiveInterval,
-      observedAt,
-      principalRef: { principalId: scope.principalId, tenantId },
-      requestedChannel: request.requestedChannel,
-      storefrontAppId: request.storefrontAppId,
-      storefrontApplicationId: '66666666-6666-4666-8666-666666666666',
-    },
-    outcome: 'CURRENT',
-  });
-
 describe('Current Storefront Application governed owner read', () => {
-  it.effect('adds build access without changing OAuth callers, subjects or the fixture workload', () =>
-    Effect.sync(() => {
-      const { accessActor, accessWorkload } = currentStorefrontApplicationRead.descriptor;
-      expect(accessWorkload?.workloads).toEqual([
-        'commerce.assortment.symmy-fixture-currentness',
-        buildWorkload.workloadKey,
-      ]);
-      expect(accessActor?.callers).toEqual(['commerce-market-catalog', 'commerce-customer-context', 'assortment']);
-      expect(accessActor?.subjectWorkloads).toEqual(['commerce.storefront.guest-discovery']);
-    }),
-  );
-
-  it.effect('reads application applicability for a build without a client binding or pinned identity', () =>
+  it.effect('reads application applicability for a projection build without a pinned identity', () =>
     Effect.gen(function* buildApplicationApplicability() {
       const loads: unknown[] = [];
       const application: CurrentStorefrontApplicationPersistence = {
@@ -172,36 +119,21 @@ describe('Current Storefront Application governed owner read', () => {
           return persistence(Option.some(active)).load(input);
         },
       };
-      let bindingReads = 0;
-      const admission = {
-        ...buildAdmission,
-        currentBinding: () => {
-          bindingReads += 1;
-          return staffAdmission.currentBinding();
-        },
-      };
-      const missing = yield* handleCurrentStorefrontApplication(
-        request,
-        context(application, buildScope, admission),
-      ).pipe(Effect.flip);
+      const missing = yield* handleCurrentStorefrontApplication(request, context(application, buildScope, true)).pipe(
+        Effect.flip,
+      );
       expect(missing).toBeInstanceOf(ReadPermissionDenied);
       expect(loads).toEqual([]);
-      expect(bindingReads).toBe(0);
-      const result = yield* handleCurrentStorefrontApplication(
-        request,
-        context(application, workloadScope(), admission),
-      );
-      expect(bindingReads).toBe(0);
+      const result = yield* handleCurrentStorefrontApplication(request, context(application, workloadScope(), true));
       expect(result.result).toMatchObject({
         effectiveInterval: { effectiveFrom: active.effectiveFrom, effectiveTo: active.effectiveTo },
         nextApplicabilityBoundary: active.effectiveTo,
         outcome: 'CURRENT',
       });
       expect(loads).toEqual([request]);
-      expect(request.expectedStorefrontApplicationId).toBeUndefined();
       const disallowed = yield* handleCurrentStorefrontApplication(
         request,
-        context(persistence(Option.some({ ...active, allowedChannels: ['B2B'] })), workloadScope(), buildAdmission),
+        context(persistence(Option.some({ ...active, allowedChannels: ['B2B'] })), workloadScope(), true),
       );
       expect(disallowed.result.outcome).toBe('CHANNEL_NOT_ALLOWED');
     }),
@@ -229,7 +161,7 @@ describe('Current Storefront Application governed owner read', () => {
       yield* Effect.forEach(
         inputs,
         ({ input, scope: invalidScope }) =>
-          handleCurrentStorefrontApplication(input, context(application, invalidScope, buildAdmission)).pipe(
+          handleCurrentStorefrontApplication(input, context(application, invalidScope, true)).pipe(
             Effect.flip,
             Effect.tap((failure) => Effect.sync(() => expect(failure).toBeInstanceOf(ReadPermissionDenied))),
           ),
@@ -238,43 +170,6 @@ describe('Current Storefront Application governed owner read', () => {
     }),
   );
 
-  it.effect('retains the exact pinned worker-only Assortment fixture branch without binding lookup', () =>
-    Effect.gen(function* fixtureApplicationApplicability() {
-      const fixtureWorkload = {
-        jobKey: 'integration.symmy.execute-symmy-job',
-        sourceAppId: 'assortment',
-        workloadKey: 'commerce.assortment.symmy-fixture-currentness',
-      };
-      const fixtureScope = workloadScope(fixtureWorkload);
-      const fixtureRequest = {
-        ...request,
-        expectedStorefrontApplicationId: '66666666-6666-4666-8666-666666666666',
-      };
-      const application = persistence(Option.some(active));
-      const current = yield* handleCurrentStorefrontApplication(fixtureRequest, context(application, fixtureScope));
-      expect(current.result.outcome).toBe('CURRENT');
-      const deniedApplication = {
-        load: () => Effect.die('Invalid fixture must not load application facts'),
-      };
-      yield* Effect.forEach(
-        [
-          { input: request, scope: fixtureScope },
-          {
-            input: fixtureRequest,
-            scope: workloadScope({ ...fixtureWorkload, sourceAppId: buildWorkload.sourceAppId }),
-          },
-          { input: fixtureRequest, scope: workloadScope({ ...fixtureWorkload, sourceMode: 'admission' }) },
-          { input: fixtureRequest, scope: workloadScope({ ...fixtureWorkload, recovery }) },
-        ],
-        ({ input, scope: invalidScope }) =>
-          handleCurrentStorefrontApplication(input, context(deniedApplication, invalidScope)).pipe(
-            Effect.flip,
-            Effect.tap((failure) => Effect.sync(() => expect(failure).toBeInstanceOf(ReadPermissionDenied))),
-          ),
-        { concurrency: 1 },
-      );
-    }),
-  );
   it.effect('returns owner revision, currentness boundary, and channel applicability evidence', () =>
     Effect.gen(function* returnCurrentApplicationEvidence() {
       const output = yield* Option.some(active).pipe(persistence, context, (readContext) =>
@@ -354,111 +249,92 @@ describe('Current Storefront Application governed owner read', () => {
     }),
   );
 
-  it.effect('rejects an OAuth request without a Core seal before loading the application', () =>
-    Effect.gen(function* rejectUnsealedOAuth() {
-      const failure = yield* handleCurrentStorefrontApplication(
-        request,
-        context(persistence(Option.some(active)), {
-          ...scope,
-          authMethod: 'oauth_client',
-          trustedStorefrontChannel: 'B2C',
-          trustedStorefrontId: request.storefrontAppId,
-        }),
-      ).pipe(Effect.flip);
-      expect(failure).toBeInstanceOf(ReadPermissionDenied);
-    }),
-  );
-
-  it.effect('requires the CCC relay, exact scope and a current binding on each guest read', () =>
-    Effect.gen(function* guestAdmission() {
-      const binding = yield* currentBinding({ effectiveFrom: active.effectiveFrom, effectiveTo: active.effectiveTo });
-      let revoked = false;
-      let bindingReads = 0;
-      const admission = {
-        currentBinding: () =>
-          Effect.sync(() => {
-            bindingReads += 1;
-            return revoked ? { outcome: 'NOT_CURRENT' as const } : binding;
-          }),
-        guestAdmitted: true,
+  it.effect('answers a trusted Storefront only about its own application, before owner persistence access', () =>
+    Effect.gen(function* requireTrustedStorefront() {
+      const services = persistence(Option.some(active));
+      const storefrontScope: OperationalScope = {
+        authBindingId: '44444444-4444-4444-8444-444444444444',
+        authContextRef: 'better-auth-api-key:storefront',
+        authMethod: 'api_key',
+        correlationId: scope.correlationId,
+        legalEntityId: '55555555-5555-4555-8555-555555555555',
+        principalId: scope.principalId,
+        tenantId,
       };
-      const application = persistence(Option.some(active));
-      const ccc = actorScope('commerce-customer-context');
-      for (const invalid of [actorScope('commerce-market-catalog'), actorScope('commerce-customer-context', 'other')]) {
-        const refusal = yield* handleCurrentStorefrontApplication(
-          request,
-          context(application, invalid, admission),
-        ).pipe(Effect.flip);
-        expect(refusal).toBeInstanceOf(ReadPermissionDenied);
+      const own = yield* handleCurrentStorefrontApplication(
+        request,
+        context(services, { ...storefrontScope, trustedStorefrontId: 'shop-cz' }),
+      );
+      expect(own.result.outcome).toBe('CURRENT');
+
+      // The Storefront API edge always relays the storefront it verified; without one nothing is answered.
+      const throughEdge = (relayedScope: OperationalScope) =>
+        trustVerifiedGatewayPrincipalContext(relayedScope, 'a'.repeat(64), undefined, {
+          appId: 'commerce-storefront-api',
+          buildMarker: 'edge-build',
+          principalId: scope.principalId,
+        });
+      const relayed = yield* handleCurrentStorefrontApplication(
+        request,
+        context(services, throughEdge({ ...storefrontScope, trustedStorefrontId: 'shop-cz' })),
+      );
+      expect(relayed.result.outcome).toBe('CURRENT');
+      for (const [label, refused] of [
+        ['another storefront', { ...storefrontScope, trustedStorefrontId: 'shop-sk' }],
+        ['edge, another storefront', throughEdge({ ...storefrontScope, trustedStorefrontId: 'shop-sk' })],
+        ['edge, no storefront', throughEdge(storefrontScope)],
+      ] as const) {
+        const outcome = yield* handleCurrentStorefrontApplication(request, context(services, refused)).pipe(
+          Effect.map(() => 'answered'),
+          Effect.catch((error) => Effect.succeed(Schema.is(ReadPermissionDenied)(error) ? 'denied' : 'failed')),
+        );
+        expect(`${label}: ${outcome}`).toBe(`${label}: denied`);
       }
-      expect(bindingReads).toBe(0);
-      const current = yield* handleCurrentStorefrontApplication(request, context(application, ccc, admission));
-      expect(current.result.outcome).toBe('CURRENT');
-      const changed = persistence(Option.some({ ...active, revision: active.revision + 1 }));
-      const skew = yield* handleCurrentStorefrontApplication(request, context(changed, ccc, admission));
-      expect(skew.result.outcome).toBe('UNAVAILABLE');
-      revoked = true;
-      const refusal = yield* handleCurrentStorefrontApplication(request, context(application, ccc, admission)).pipe(
-        Effect.flip,
-      );
-      expect(refusal).toBeInstanceOf(ReadPermissionDenied);
-      expect(bindingReads).toBe(3);
     }),
   );
 
-  it.effect('caps guest applicability without changing the application material interval or revision', () =>
-    Effect.gen(function* guestBoundary() {
-      const bindingEnd = '2026-09-23T00:00:00.000Z';
-      const binding = yield* currentBinding(
-        { effectiveFrom: request.effectiveAt, effectiveTo: bindingEnd },
-        request.effectiveAt,
-      );
-      const admission = { currentBinding: () => Effect.succeed(binding), guestAdmitted: true };
-      const ccc = actorScope('commerce-customer-context');
-      const closed = yield* handleCurrentStorefrontApplication(
-        request,
-        context(persistence(Option.some(active)), ccc, admission),
-      );
-      const { effectiveTo, ...open } = active;
-      const openApplication = persistence(Option.some(open));
-      const capped = yield* handleCurrentStorefrontApplication(request, context(openApplication, ccc, admission));
-      const expected = {
-        nextApplicabilityBoundary: bindingEnd,
-        observedAt: active.observedAt,
-        outcome: 'CURRENT',
-        ownerRevision: `storefront-application:${request.storefrontAppId}:r${active.revision}:g${active.generation}`,
+  it.effect('states the owner identity of a Current application', () =>
+    Effect.gen(function* stateOwnerIdentity() {
+      const storefrontApplicationId = '66666666-6666-4666-8666-666666666666';
+      const services = persistence(Option.some({ ...active, storefrontApplicationId }));
+      const output = yield* handleCurrentStorefrontApplication(request, context(services));
+      expect(output.result).toMatchObject({ outcome: 'CURRENT', storefrontApplicationId });
+      expect(Schema.is(CurrentStorefrontApplicationResponseSchema)(output.result)).toBe(true);
+    }),
+  );
+
+  it.effect('admits Assortment as a caller and refuses it without the Storefront it serves', () =>
+    Effect.gen(function* admitAssortmentCaller() {
+      expect(currentStorefrontApplicationRead.descriptor.accessActor).toMatchObject({
+        callers: expect.arrayContaining(['assortment']),
+        subjectWorkloads: ['commerce.storefront-client'],
+      });
+      const services = persistence(Option.some(active));
+      const storefrontScope: OperationalScope = {
+        authBindingId: '44444444-4444-4444-8444-444444444444',
+        authContextRef: 'better-auth-api-key:storefront',
+        authMethod: 'api_key',
+        correlationId: scope.correlationId,
+        legalEntityId: '55555555-5555-4555-8555-555555555555',
+        principalId: scope.principalId,
+        tenantId,
       };
-      expect(closed.result).toMatchObject(expected);
-      expect(closed.result).toHaveProperty('effectiveInterval', { effectiveFrom: active.effectiveFrom, effectiveTo });
-      expect(capped.result).toMatchObject(expected);
-      expect(capped.result).toHaveProperty('effectiveInterval', { effectiveFrom: active.effectiveFrom });
-
-      const openBinding = yield* currentBinding({ effectiveFrom: active.effectiveFrom });
-      const unbounded = yield* handleCurrentStorefrontApplication(
+      const throughAssortment = (relayedScope: OperationalScope) =>
+        trustVerifiedGatewayPrincipalContext(relayedScope, 'a'.repeat(64), undefined, {
+          appId: 'assortment',
+          buildMarker: 'assortment-build',
+          principalId: scope.principalId,
+        });
+      const relayed = yield* handleCurrentStorefrontApplication(
         request,
-        context(openApplication, ccc, { ...admission, currentBinding: () => Effect.succeed(openBinding) }),
+        context(services, throughAssortment({ ...storefrontScope, trustedStorefrontId: 'shop-cz' })),
       );
-      expect(unbounded.result.outcome).toBe('CURRENT');
-      expect(unbounded.result).not.toHaveProperty('nextApplicabilityBoundary');
-    }),
-  );
-
-  it.effect('denies guest requests outside the binding interval before loading the application', () =>
-    Effect.gen(function* guestOutsideBindingInterval() {
-      const later = '2026-09-22T10:00:01.000Z';
-      const future = yield* currentBinding({ effectiveFrom: later }, later);
-      const expired = yield* currentBinding({ effectiveFrom: active.effectiveFrom, effectiveTo: request.effectiveAt });
-      const ccc = actorScope('commerce-customer-context');
-      const application = { load: () => Effect.die('Inapplicable binding must not load application facts') };
-      yield* Effect.forEach([future, expired], (binding) =>
-        handleCurrentStorefrontApplication(
-          request,
-          context(application, ccc, { currentBinding: () => Effect.succeed(binding), guestAdmitted: true }),
-        ).pipe(
-          Effect.flip,
-          Effect.tap((failure) => Effect.sync(() => expect(failure).toBeInstanceOf(ReadPermissionDenied))),
-        ),
-      );
+      expect(relayed.result.outcome).toBe('CURRENT');
+      const refused = yield* handleCurrentStorefrontApplication(
+        request,
+        context(services, throughAssortment(storefrontScope)),
+      ).pipe(Effect.flip);
+      expect(Schema.is(ReadPermissionDenied)(refused)).toBe(true);
     }),
   );
 
@@ -479,4 +355,38 @@ describe('Current Storefront Application governed owner read', () => {
       expect(failure.cause).toBe(driverError);
     }),
   );
+
+  it('is relayed by the Assortment, Market, customer, Storefront API edge and Content modules only', () => {
+    const { accessActor, accessWorkload } = currentStorefrontApplicationRead.descriptor;
+    expect({
+      callers: accessActor?.callers,
+      relaysWorkloads: accessActor?.subjectWorkloads !== undefined,
+      subject: accessActor?.subject,
+      workloads: accessWorkload?.workloads,
+    }).toEqual({
+      // Content confirms a Storefront context or target for the person using it.
+      callers: [
+        'assortment',
+        'commerce-market-catalog',
+        'commerce-customer-context',
+        'commerce-storefront-api',
+        'content',
+      ],
+      relaysWorkloads: true,
+      subject: 'identity',
+      workloads: ['commerce.assortment.symmy-fixture-currentness', 'commerce.customer-context.discovery-build-facts'],
+    });
+  });
+
+  it('publishes the operation reference of exactly this read for another module to call', () => {
+    const { entrypoint, schemaVersion } = currentStorefrontApplicationRead.descriptor;
+    const { path } = CurrentStorefrontApplicationApi.groups.currentStorefrontApplication.endpoints.execute;
+    expect(currentStorefrontApplicationOperation).toMatchObject({
+      kind: 'read',
+      provider: { entrypointKey: entrypoint.entrypointKey, moduleId: entrypoint.moduleKey, schemaVersion },
+      route: { path },
+    });
+    expect(currentStorefrontApplicationOperation.request).toBe(CurrentStorefrontApplicationRequestSchema);
+    expect(currentStorefrontApplicationOperation.response).toBe(CurrentStorefrontApplicationResponseSchema);
+  });
 });

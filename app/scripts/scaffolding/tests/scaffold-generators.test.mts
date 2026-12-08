@@ -1466,6 +1466,8 @@ it.live(
         const serverNames = ownerFiles.filter((name) => /-(?:read|search)-server\.ts$/u.test(name));
         expect(serverNames.toSorted()).toEqual([
           'ares-lookup-read-server.ts',
+          'contact-point-counterparty-link-read-server.ts',
+          'contact-point-original-email-read-server.ts',
           'counterparties-search-server.ts',
           'counterparty-migration-correlation-read-server.ts',
           'counterparty-organization-ico-facts-read-server.ts',

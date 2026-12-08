@@ -533,6 +533,7 @@ export const catalogMcpContribution = defineOntosMcpContribution({
     'assert-size-equivalence-recovery': 'hidden',
     'assign-catalog-media-recovery': 'hidden',
     'assign-sku-recovery': 'hidden',
+    'assortment-product-classification-batch-v1': OntosMcpHidden,
     'assortment-product-classification-v1': 'hidden',
     'assortment-product-current': 'hidden',
     'assortment-selection-assessment-v1': 'hidden',
@@ -607,6 +608,9 @@ export const catalogMcpContribution = defineOntosMcpContribution({
     'create-product-unit-recovery': 'hidden',
     'create-set-composition-recovery': 'hidden',
     'create-variant-recovery': 'hidden',
+    // Commerce Storefront API edge reads for an authenticated Storefront Client; never a general agent tool.
+    'customer-product-detail': OntosMcpHidden,
+    'customer-product-page': OntosMcpHidden,
     'decide-product-type-unnecessary-recovery': 'hidden',
     // Owner-to-owner build/verifier read; never a general agent tool.
     'discovery-classifications': OntosMcpHidden,

@@ -4,14 +4,21 @@ import {
   CatalogProductInventoryRequestSchema,
   CatalogProductInventoryResponseSchema,
 } from '@app/catalog-selection-contracts/catalog-product-inventory';
-import { Effect, Schema } from 'effect';
-import { ReadPermissionDenied, ReadHandlerUnavailable } from '@app/core-runtime';
+import { DateTime, Effect, Option, Schema } from 'effect';
+import { ReadHandlerUnavailable, ReadPermissionDenied, TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { makeAccessDecisionService } from '@app/core-runtime/access/enforcement';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import {
+  RegisteredGatewayWorkloadSchema,
+  trustVerifiedGatewayPrincipalContext,
+} from '@app/core-runtime/auth/system-principal-context-provenance';
 import { expect, it } from 'effect-rstest';
 
 import {
   catalogProductInventoryRead,
   readCatalogProductInventory,
 } from '../../src/api/catalog-product-inventory.read.ts';
+import { productDetailRead } from '../../src/api/product-detail.read.ts';
 import { catalogProductInventoryUnavailable } from '../../src/persistence/catalog-product-inventory.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
@@ -152,11 +159,135 @@ it.effect('refuses a foreign cursor before querying and never turns owner outage
   }),
 );
 
-it('publishes a protected tenant read with only the registered Search projection workload', () => {
+const gatewayAt = DateTime.toDateUtc(DateTime.makeUnsafe('2026-12-02T18:00:00Z'));
+const principalId = '55555555-5555-4555-8555-555555555555';
+const retiredWorkload = 'commerce.search.product-title-projection';
+const storefrontWorkload = 'commerce.storefront-client';
+const searchAppId = 'commerce-search';
+const titleJobKey = 'commerce.search.rebuild-product-title-projection-worker';
+const carriers = [catalogProductInventoryRead.descriptor, productDetailRead.descriptor];
+const denied = 'DENIED';
+
+const gateWith = (keys: readonly string[], kind: 'service' | 'system') =>
+  makeAccessDecisionService({
+    authorityFor: () => ({
+      readCells: () => Effect.die('a retired machine caller must not read human grants'),
+      readConnection: () => Effect.succeedNone,
+      readScope: () => Effect.succeedNone,
+      readTeamIds: () => Effect.succeed([]),
+    }),
+    check: { checkBulk: () => Effect.die('a retired machine caller must not check human grants') },
+    decisionLog: { record: () => Effect.void },
+    legalEntities: { listCandidateIds: () => Effect.succeed([]) },
+    principalKinds: { readKind: () => Effect.succeed(Option.some(kind)) },
+    workloadBindings: {
+      readActiveWorkloadKeys: (query) =>
+        Effect.succeed(new Set(query.principalId === principalId && query.tenantId === tenantId ? keys : [])),
+    },
+  });
+
+const titleWorkerScope = (declarationKey: string, entrypointKey: string) =>
+  trustVerifiedGatewayPrincipalContext(
+    {
+      ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+        authContextRef: `job:${titleJobKey}:run:1`,
+        authMethod: 'system',
+        principalId,
+        tenantId,
+      }),
+      correlationId: 'retired-title-worker',
+    },
+    'c'.repeat(64),
+    undefined,
+    undefined,
+    Schema.decodeUnknownSync(RegisteredGatewayWorkloadSchema)({
+      admissionInvocationId: '66666666-6666-4666-8666-666666666666',
+      bindingIncarnation: '77777777-7777-4777-8777-777777777777',
+      declarationKey,
+      entrypointKey,
+      jobKey: titleJobKey,
+      legalEntityScope: 'forbidden',
+      originalOwnerBindingIncarnation: '88888888-8888-4888-8888-888888888888',
+      originalPrincipalId: principalId,
+      originalWorkloadBindingIncarnation: '99999999-9999-4999-8999-999999999999',
+      originalWorkloadKey: retiredWorkload,
+      runReference: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      schemaVersion: '1',
+      sourceAppId: searchAppId,
+      sourceBuildMarker: 'test-build',
+      sourceMode: 'worker',
+      workerKey: titleJobKey,
+      workerModuleKey: 'commerce.search',
+      workloadKey: retiredWorkload,
+    }),
+  );
+
+const storefrontCallerScope = Effect.fn('storefrontCallerScope')(function* storefrontCallerScope() {
+  const principal = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+    authBindingId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    authContextRef: 'better-auth-api-key:retired-storefront-title',
+    authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+    authMethod: 'api_key',
+    principalId,
+    tenantId,
+  });
+  return trustVerifiedGatewayPrincipalContext(
+    { ...principal, correlationId: 'retired-storefront-title' },
+    'c'.repeat(64),
+    undefined,
+    { appId: searchAppId, buildMarker: 'caller-build', principalId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' },
+  );
+});
+
+it('keeps the human access declarations and declares no workload or Commerce Search caller admission', () => {
   expect(catalogProductInventoryRead.descriptor.legalEntityScope).toBe('forbidden');
   expect(catalogProductInventoryRead.descriptor.entrypoint.authorization.kind).toBe('protected');
-  expect(catalogProductInventoryRead.descriptor.accessDeclaration?.selectors).toEqual([]);
-  expect(catalogProductInventoryRead.descriptor.accessWorkload?.workloads).toEqual([
-    'commerce.search.product-title-projection',
-  ]);
+  expect(catalogProductInventoryRead.descriptor.accessDeclaration).toEqual({
+    key: 'commerce.catalog.catalog-product-inventory.read',
+    kind: 'read',
+    modes: ['run'],
+    placement: { group: 'catalog-product-inventory', level: 'basic' },
+    risk: 'sensitive',
+    selectors: [],
+  });
+  expect(productDetailRead.descriptor.accessDeclaration).toEqual({
+    key: 'commerce.catalog.product-detail.read',
+    kind: 'read',
+    modes: ['run'],
+    placement: { group: 'product', level: 'basic' },
+    risk: 'routine',
+    selectors: [],
+  });
+  for (const carrier of carriers) {
+    expect(carrier.accessWorkload).toBeUndefined();
+    expect(carrier.accessActor).toBeUndefined();
+  }
 });
+
+it.effect('refuses the retired title worker and the per-request Commerce Search caller', () =>
+  Effect.gen(function* retiredCallers() {
+    const storefrontScope = yield* storefrontCallerScope();
+    const decisions = yield* Effect.all(
+      carriers.flatMap((carrier) => {
+        const declarationKey = carrier.accessDeclaration?.key ?? '';
+        const decide = (scope: typeof storefrontScope, gate: ReturnType<typeof gateWith>) =>
+          gate.decide({ carrier, legalEntityScope: carrier.legalEntityScope, now: gatewayAt, scope });
+        return [
+          decide(
+            titleWorkerScope(declarationKey, carrier.entrypoint.entrypointKey),
+            gateWith([retiredWorkload], 'system'),
+          ),
+          decide(storefrontScope, gateWith([storefrontWorkload], 'service')),
+        ];
+      }),
+    );
+    const titleWorkerRefusal = [denied, 'deny.workload_unbound'];
+    const searchCallerRefusal = [denied, 'deny.actor_forbidden'];
+    expect(decisions.map(({ outcome, reasons }) => [outcome, ...reasons.map(({ code }) => code)])).toEqual([
+      titleWorkerRefusal,
+      searchCallerRefusal,
+      titleWorkerRefusal,
+      searchCallerRefusal,
+    ]);
+  }),
+);

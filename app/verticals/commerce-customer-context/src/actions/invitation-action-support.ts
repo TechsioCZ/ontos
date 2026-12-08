@@ -1,7 +1,10 @@
 import { Effect } from 'effect';
 import type { CounterpartyAccessInvitation } from '../../shared/domain/invitation-contract.ts';
 import { invitationHasUniquePermissions } from '../../shared/domain/invitation-contract.ts';
+import { invitationContactPointOf } from '../../shared/domain/invitation-contact-reference.ts';
+import type { InvitationContactPoint } from '../../shared/domain/invitation-contact-reference.ts';
 import { CounterpartyAccessContractViolation } from '../../shared/domain/access-port.ts';
+import type { CounterpartyInvitationDeliveryRequest } from '../../shared/domain/access-port.ts';
 import { permissionAllowsScope, permissionDescriptor } from '../../shared/domain/permission-catalog.ts';
 
 export const validateInvitationIntent = (
@@ -30,4 +33,47 @@ export const validateInvitationIntent = (
     );
   }
   return Effect.void;
+};
+
+/**
+ * Create and Resend refuse a delivery binding no message could ever be sent to (#1405), so none is queued for it, and
+ * name the one contact the inviter must be allowed to read. A Resend keeps the stored binding: an invitation with an
+ * unusable one is revoked and replaced.
+ */
+export const validateInvitationDelivery = (
+  delivery: Pick<CounterpartyAccessInvitation, 'deliveryMethod' | 'deliveryReference'>,
+): Effect.Effect<InvitationContactPoint, CounterpartyAccessContractViolation> =>
+  Effect.fromOption(invitationContactPointOf(delivery)).pipe(
+    Effect.catchTag('NoSuchElementError', () =>
+      Effect.fail(
+        new CounterpartyAccessContractViolation({
+          code: 'invitation_invalid',
+          reason:
+            'An invitation is delivered to one e-mail Contact Point revision: VERIFIED_CONTACT_POINT with the reference <contact point id>:<revision>',
+        }),
+      ),
+    ),
+  );
+
+/** This module's own worker takes the delivery reference to Communications (#1405). */
+export const INVITATION_DELIVERY_COMPLETION = { consumerModuleKey: 'commerce.customer-context' } as const;
+
+/** The reference-only content of the owner's delivery message: nothing of the proof, address or Permissions. */
+export const invitationDeliveryRequestedPayload = (input: {
+  readonly deliveryRequest: CounterpartyInvitationDeliveryRequest;
+  readonly invitation: CounterpartyAccessInvitation;
+  readonly issueActionInvocationId: string;
+  readonly legalEntityId: string;
+}) => {
+  const { counterpartyRef, expiresAt, invitationRef, scope } = input.invitation;
+  const payload = {
+    counterpartyRef,
+    expiresAt,
+    invitationRef,
+    issueActionInvocationId: input.issueActionInvocationId,
+    issuedAt: input.deliveryRequest.issuedAt,
+    legalEntityId: input.legalEntityId,
+    proofReference: input.deliveryRequest.proofReference,
+  };
+  return scope.kind === 'storefront' ? { ...payload, storefrontId: scope.storefrontKey } : payload;
 };

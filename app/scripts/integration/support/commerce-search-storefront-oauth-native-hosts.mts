@@ -203,10 +203,6 @@ export const makeNativeSearchIngress = Effect.fn('CommerceSearchStorefrontOAuth.
         environment: { ...environment, ONTOS_GATEWAY_MODULE_API_KEY: Redacted.value(projectionKey) },
       },
       realm,
-      search: (init: RequestInit) =>
-        Effect.tryPromise(
-          async () => await fetch(`${shell.baseUrl}/shell-super-app-api/oauth/storefront/search`, init),
-        ),
       shell,
       staff,
     };

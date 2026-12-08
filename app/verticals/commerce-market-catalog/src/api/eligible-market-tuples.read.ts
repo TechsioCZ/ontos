@@ -25,8 +25,6 @@ import { marketResolutionPersistenceForScope } from '../persistence/market-resol
 import type { MarketSubjectRestrictionSnapshot } from '../integrations/market-subject-restrictions.ts';
 import { currentSubjectRestrictionSnapshot } from '../integrations/market-subject-restrictions.ts';
 
-import { guestDiscoveryWorkload, validateGuestDiscoveryScope } from './guest-discovery-scope.ts';
-
 const commerceMarketCatalogModuleKey = 'commerce.market-catalog';
 
 export const eligibleMarketTuplesCalls = {
@@ -105,7 +103,6 @@ export const runEligibleMarketTuples = Effect.fn('EligibleMarketTuplesRead.run')
   input: EligibleMarketTuplesRequest,
   context: EligibleMarketTuplesRunContext,
 ) {
-  yield* validateGuestDiscoveryScope(input, context.scope);
   yield* validateTrustedScope(input, context.scope);
   let subjectRestrictions = Option.none<MarketSubjectRestrictionSnapshot>();
   if (input.subject !== undefined && input.subject.kind !== 'GUEST') {
@@ -137,7 +134,7 @@ export const eligibleMarketTuplesRead = defineRead(
       reason:
         'Commerce Customer Context resolves eligible Market tuples for a verified purchasing subject during order and bootstrap reads.',
       subject: 'identity',
-      subjectWorkloads: [guestDiscoveryWorkload],
+      subjectWorkloads: ['commerce.storefront-client'],
     },
     accessDeclaration: {
       key: 'commerce.market-catalog.market-eligibility.list',

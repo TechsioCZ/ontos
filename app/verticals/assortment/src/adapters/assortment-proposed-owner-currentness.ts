@@ -159,8 +159,10 @@ const matchesSharedB2CScope = (binding: CreateApplicabilityBindingPayload, scope
     binding.audience.kind === 'SHARED' &&
     scope.legalEntityId !== undefined &&
     sellingLegalEntityRef.resourceId === scope.legalEntityId &&
-    sellingLegalEntityRef.moduleId === 'core.identity' &&
-    sellingLegalEntityRef.resourceType === 'core.identity.legal-entity' &&
+    ((sellingLegalEntityRef.moduleId === 'core.identity' &&
+      sellingLegalEntityRef.resourceType === 'core.identity.legal-entity') ||
+      (sellingLegalEntityRef.moduleId === 'party.registry' &&
+        sellingLegalEntityRef.resourceType === 'party.registry.legal-entity')) &&
     channelRef.moduleId === 'commerce.channel' &&
     channelRef.resourceType === 'commerce.channel.channel' &&
     channelRef.resourceId === 'B2C' &&
@@ -189,12 +191,6 @@ export const proveProposedBindingScope = Effect.fn('Assortment.proveProposedBind
     ) {
       return false;
     }
-    const registryRequest = yield* Schema.decodeUnknownEffect(CurrentStorefrontApplicationRequestSchema)({
-      effectiveAt: DateTime.formatIso(at),
-      requestedChannel: channelRef.resourceId,
-      storefrontAppId: storefrontRef.resourceId,
-      tenantId: storefrontRef.tenantId,
-    });
     const marketClient = yield* ownerClient(
       CurrentMarketCatalogApi,
       { appId: 'commerce-market-catalog', legalEntityScope: 'subject', scope },
@@ -223,32 +219,45 @@ export const proveProposedBindingScope = Effect.fn('Assortment.proveProposedBind
     if (definitions.length !== 1 || definition === undefined) {
       return false;
     }
-    const matchingAssociations = market.associations.filter(
+    // A Market association names its storefront by the external app id; the Binding names the Registry application.
+    // Each candidate app id is resolved by Registry, which must answer the exact application the Binding names.
+    const candidates = market.associations.filter(
       (association) =>
         sameRef(association.marketRef, commerceMarketRef) &&
         sameRef(association.marketDefinitionRevisionRef, definition.definitionRevisionRef) &&
         sameRef(association.sellingLegalEntityRef, sellingLegalEntityRef) &&
         association.channel === 'B2C' &&
-        association.storefrontRef.appId === storefrontRef.resourceId &&
         association.storefrontRef.tenantId === storefrontRef.tenantId &&
         includesAt(association.effectivePeriod, at),
     );
-    if (matchingAssociations.length !== 1) {
-      return false;
-    }
-    const registryClient = yield* ownerClient(
-      CurrentStorefrontApplicationApi,
-      { appId: 'storefront-registry', legalEntityScope: 'subject', scope },
-      crypto,
+    const proved = yield* Effect.forEach(
+      candidates,
+      Effect.fnUntraced(function* proveCandidate(association) {
+        const registryRequest = yield* Schema.decodeUnknownEffect(CurrentStorefrontApplicationRequestSchema)({
+          effectiveAt: DateTime.formatIso(at),
+          expectedStorefrontApplicationId: storefrontRef.resourceId,
+          requestedChannel: channelRef.resourceId,
+          storefrontAppId: association.storefrontRef.appId,
+          tenantId: storefrontRef.tenantId,
+        });
+        const registryClient = yield* ownerClient(
+          CurrentStorefrontApplicationApi,
+          { appId: 'storefront-registry', legalEntityScope: 'subject', scope },
+          crypto,
+        );
+        const storefront = yield* registryClient.currentStorefrontApplication.execute({ payload: registryRequest });
+        return (
+          storefront.outcome === 'CURRENT' &&
+          storefront.storefrontApplicationId === storefrontRef.resourceId &&
+          storefront.storefrontAppId === registryRequest.storefrontAppId &&
+          storefront.tenantId === storefrontRef.tenantId &&
+          storefront.requestedChannel === channelRef.resourceId &&
+          storefront.effectiveAt === registryRequest.effectiveAt
+        );
+      }),
+      { concurrency: 1 },
     );
-    const storefront = yield* registryClient.currentStorefrontApplication.execute({ payload: registryRequest });
-    return (
-      storefront.outcome === 'CURRENT' &&
-      storefront.storefrontAppId === registryRequest.storefrontAppId &&
-      storefront.tenantId === storefrontRef.tenantId &&
-      storefront.requestedChannel === channelRef.resourceId &&
-      storefront.effectiveAt === registryRequest.effectiveAt
-    );
+    return proved.filter(Boolean).length === 1;
   },
   Effect.orElseSucceed(() => false),
 );

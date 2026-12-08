@@ -3,7 +3,7 @@
 // @ontos-outbox-topic commerce.customer-context.retail-payment-term-preference-changed.v1
 import { Schema } from 'effect';
 import { PaymentTermReferenceSchema, PaymentTermsTimestampSchema } from '../domain/payment-term-contracts.ts';
-import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-customer-profile';
+import { RetailCustomerProfileRefSchema } from '../resources/retail-customer-profile.ts';
 
 export const OutboxPayloadSchema = Schema.Struct({
   action: Schema.Literals(['SET_PREFERENCE', 'CLEAR_PREFERENCE']),

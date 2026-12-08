@@ -2,9 +2,15 @@ import { AuthenticationNamespaceIdSchema } from '@app/core-runtime/auth/external
 import { GatewayAudienceSchema } from '@app/shared-contracts';
 import { Context, Schema } from 'effect';
 
-/** The six operations are part of workload grant configuration, not request authority. */
+/**
+ * The operations are part of workload grant configuration, not request authority. `delegation-revalidate` has no HTTP
+ * route: it is the per-Tenant opt-in under which Shell itself asks the authentication owner about a customer session
+ * before it delegates that customer's request to the grant's `targetAudience`. `sourceAudience` names the calling module
+ * on such a grant where the relay of that module needs an opt-in of its own (ADR-0036); no other operation reads it.
+ */
 const ExternalIdentityWorkloadOperationSchema = Schema.Literals([
   'activate',
+  'delegation-revalidate',
   'gateway-context',
   'read',
   'resolve',
@@ -16,6 +22,7 @@ export type ExternalIdentityWorkloadOperation = typeof ExternalIdentityWorkloadO
 const ExternalIdentityWorkloadGrantSchema = Schema.Struct({
   operation: ExternalIdentityWorkloadOperationSchema,
   receivingAudience: GatewayAudienceSchema,
+  sourceAudience: Schema.optionalKey(GatewayAudienceSchema),
   targetAudience: Schema.optionalKey(GatewayAudienceSchema),
   targetAuthenticationNamespaceId: Schema.optionalKey(AuthenticationNamespaceIdSchema),
   tenantId: Schema.String.check(Schema.isUUID()).pipe(Schema.brand('TenantId')),

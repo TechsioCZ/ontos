@@ -71,6 +71,7 @@ const loadCustomerContractSources = Effect.fn(function* customerContractSources(
     // The module's other contract package: a seam reads every contract package its module owns.
     'packages/customer-market-retirement-contracts',
     'packages/portal-auth-contracts',
+    'packages/counterparty-invitation-contracts',
     publicContractPackagePath,
   ]);
   const valueContracts = yield* readValueContractPackage(appRoot, 'packages/commerce-customer-context-contracts');
@@ -83,13 +84,17 @@ const otherPackageReads = [
   'market-subject-restrictions-current',
   'market-retirement-reservation-recovery',
   'portal-auth-issuance-source',
+  'portal-auth-protected-release',
+  'counterparty-invitation-assessment',
+  'counterparty-invitation-history-visibility',
+  'counterparty-invitation-release',
 ];
 
 const focusOnCustomerAffectedUseSeam = (sources: ReadonlyMap<string, string>): ReadonlyMap<string, string> => {
   const manifestApiStart = '// <generated-module-manifest-apis>';
   const kept = ['payment-term-affected-use-assessment', ...otherPackageReads];
   const keptBindings =
-    /[Pp]aymentTermAffectedUseAssessment|[Mm]arketAffectedUseAssessment|[Mm]arketSubjectRestrictionsCurrent|[Mm]arketRetirementReservationRecovery|[Pp]ortalAuthIssuanceSource|ActionApi/u;
+    /[Pp]aymentTermAffectedUseAssessment|[Mm]arketAffectedUseAssessment|[Mm]arketSubjectRestrictionsCurrent|[Mm]arketRetirementReservationRecovery|[Pp]ortalAuthIssuanceSource|[Pp]ortalAuthProtectedRelease|[Cc]ounterpartyInvitation(?:Assessment|HistoryVisibility|Release)|ActionApi/u;
   const manifestApiEnd = '// </generated-module-manifest-apis>';
   // Only the owner's read contracts leave; its Action contracts stay, since the code beyond the slots still uses them.
   const focused = new Map(

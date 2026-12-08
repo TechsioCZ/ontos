@@ -1,5 +1,5 @@
 import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
-import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-customer-profile';
+import { RetailCustomerProfileViewRefSchema } from '@app/commerce-customer-context-contracts/retail-address-book';
 import { RetailPortalProfileBindingRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-portal-profile-binding';
 import { PrincipalRefSchema } from '@app/core-runtime/permissions/principal-ref';
 import { LegalEntityRefSchema } from '@app/core-runtime/resources/legal-entity';
@@ -16,7 +16,7 @@ export const CommerceSearchCustomerClaimsSchema = Schema.Union([
     kind: Schema.Literal('retail'),
     principal: PrincipalRefSchema,
     profileBindingRef: RetailPortalProfileBindingRefSchema,
-    profileRef: RetailCustomerProfileRefSchema,
+    profileRef: RetailCustomerProfileViewRefSchema,
   }),
   Schema.Struct({
     counterpartyRef: CounterpartyRefSchema,

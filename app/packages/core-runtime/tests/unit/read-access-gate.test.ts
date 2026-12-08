@@ -1,5 +1,4 @@
-import { NodeCrypto } from '@effect/platform-node';
-import { Cause, DateTime, Effect, Exit, Layer, Option, Redacted, Ref, Schema } from 'effect';
+import { Cause, DateTime, Effect, Exit, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import type { AccessDecision } from '../../src/access/decision/contract.ts';
@@ -18,23 +17,15 @@ import type {
   AccessDeclarationInput,
   AccessFieldGroupInput,
 } from '../../src/authorization/access-declaration.ts';
-import {
-  staffAuthenticationNamespaceRegistryLayer,
-  STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID,
-} from '../../src/auth/staff-authentication-namespace.ts';
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
-import { ModuleStateDeniedError } from '../../src/modules/module-state-denied-error.ts';
 import { defineSystemModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
 import type { BoundAccessGate } from '../../src/operations/access-gate.ts';
 import { bindAccessGate } from '../../src/operations/access-gate.ts';
-import { admitDirectWorkloadRead, makeOperationalScopeResolver } from '../../src/operations/context.ts';
-import type { OperationalScope, OperationalScopeResolverService } from '../../src/operations/context.ts';
-import { OperationAuthenticationRequired, OperationContextDenied } from '../../src/operations/errors.ts';
-import type { PersistedScopeRecord } from '../../src/operations/repository-context.ts';
+import type { OperationalScope } from '../../src/operations/context.ts';
 import type { ReadHandlerContext } from '../../src/reads/context.ts';
 import { defineRead } from '../../src/reads/definition.ts';
 import type { ReadRegistration } from '../../src/reads/definition.ts';
-import { ReadInputValidationError, ReadPermissionDenied, ReadPermissionUnavailable } from '../../src/reads/errors.ts';
+import { ReadPermissionDenied, ReadPermissionUnavailable } from '../../src/reads/errors.ts';
 import { makeReadRuntime } from '../../src/reads/runtime.ts';
 import { makeTestBoundAccessGate } from '../../src/testing/access-gate.ts';
 import { makeTestDatabase } from '../support/database.ts';
@@ -224,7 +215,7 @@ const personRead = (input: {
   );
 
 /** The real gate over faked ports: the engine resolves the predicate, nothing is scripted. */
-const liveGate = (spec: AuthoritySpec, workloads?: readonly string[]): BoundAccessGate => {
+const liveGate = (spec: AuthoritySpec): BoundAccessGate => {
   const authority = makeAuthority(spec);
   const check = makeCheck({
     authority: spec,
@@ -235,14 +226,7 @@ const liveGate = (spec: AuthoritySpec, workloads?: readonly string[]): BoundAcce
     check: check.port,
     decisionLog: { record: () => Effect.void },
     intent: { authorityFor: () => authority.port },
-    principalKinds: {
-      readKind: () => Effect.succeed(Option.some(workloads === undefined ? ('human' as const) : ('service' as const))),
-    },
-    ...withOptional(
-      {},
-      'workloadBindings',
-      workloads === undefined ? undefined : { readActiveWorkloadKeys: () => Effect.succeed(new Set(workloads)) },
-    ),
+    principalKinds: { readKind: () => Effect.succeed(Option.some('human' as const)) },
   };
   const seam = makeAccessDecisionService({
     authorityFor: ports.intent.authorityFor,
@@ -250,7 +234,6 @@ const liveGate = (spec: AuthoritySpec, workloads?: readonly string[]): BoundAcce
     decisionLog: ports.decisionLog,
     legalEntities: ports.candidates,
     principalKinds: ports.principalKinds,
-    ...withOptional({}, 'workloadBindings', ports.workloadBindings),
   });
   return bindAccessGate(seam, ports);
 };
@@ -273,15 +256,9 @@ const makeRuntime = Effect.fn('ReadAccessGateSuite.makeRuntime')(function* makeR
   accessDecision: BoundAccessGate | undefined,
   evidence: { readonly parameterRows: unknown[][] },
   readScope: OperationalScope = scope,
-  ownerRegistration = shellOwner,
-  resolver?: OperationalScopeResolverService,
-  gateway = openModuleEntrypointGateway,
 ) {
   const database = {
     executor: yield* makeTestDatabase((text, values) => {
-      if (text.includes('application_composition_authority')) {
-        return Effect.succeed([{ phase: 'active', revision: 'a'.repeat(64), subscriptionsJson: [], unexpired: true }]);
-      }
       if (text.includes("current_setting('transaction_isolation')")) {
         return Effect.succeed([{ isolation: 'read committed' }]);
       }
@@ -296,14 +273,14 @@ const makeRuntime = Effect.fn('ReadAccessGateSuite.makeRuntime')(function* makeR
         return Effect.succeed([]);
       }
       return text.includes('current_setting')
-        ? Effect.succeed([{ legal_entity_id: readScope.legalEntityId ?? '', role: 'ontos_runtime', tenant_id: tenant }])
+        ? Effect.succeed([{ legal_entity_id: '', role: 'ontos_runtime', tenant_id: tenant }])
         : Effect.succeed([]);
     }),
   };
   return makeReadRuntime(
     database,
-    gateway,
-    resolver ?? { resolve: () => Effect.succeed(readScope) },
+    openModuleEntrypointGateway,
+    { resolve: () => Effect.succeed(readScope) },
     {
       legalEntities: () => Effect.succeed([]),
       modules: () => Effect.succeed([]),
@@ -312,7 +289,7 @@ const makeRuntime = Effect.fn('ReadAccessGateSuite.makeRuntime')(function* makeR
     },
     {
       ownerAuthorizationOverlay: { authorize: () => Effect.succeed('allowed' as const) },
-      ownerRegistration,
+      ownerRegistration: shellOwner,
       ...withOptional({}, 'accessDecision', accessDecision),
     },
   );
@@ -706,244 +683,3 @@ it('refuses a record-scoped read that declares field groups without the record t
   // Negative control: a row-scoped read has no single record, and is accepted as declared.
   expect(() => listRead({})).not.toThrow();
 });
-
-const assertDirectOAuthWorkloadRead = Effect.fn('ReadAccessGateSuite.assertDirectOAuthWorkloadRead')(
-  function* assertDirectOAuthWorkloadRead() {
-    const audience = 'core-shell-test-owner';
-    const workload = 'core.shell.guest-browse';
-    const legalEntityId = '00000000-0000-4000-8000-000000000022';
-    const direct = yield* Schema.decodeEffect(TrustedPrincipalContextSchema, { onExcessProperty: 'ignore' })({
-      ...scope,
-      authenticationNamespaceId: STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID,
-      authMethod: 'oauth_client',
-      legalEntityId,
-      trustedStorefrontChannel: 'B2C',
-      trustedStorefrontId: 'shop',
-    });
-    const verified = trustVerifiedGatewayPrincipalContext(direct, 'a'.repeat(64), {
-      assertion: Redacted.make('verified test gateway assertion'),
-      audience,
-    });
-    const active: PersistedScopeRecord = {
-      bindingAuthenticationNamespaceId: STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID,
-      bindingPrincipalId: direct.principalId,
-      bindingRevokedAt: null,
-      bindingStatus: 'active',
-      bindingSubjectType: 'oauth_client',
-      bindingTenantId: tenant,
-      legalEntityStatus: 'active',
-      legalEntityTenantId: tenant,
-      principalKind: 'service',
-      principalStatus: 'active',
-      principalTenantId: tenant,
-      tenantStatus: 'active',
-    };
-    let executions = 0;
-    let targetCalls = 0;
-    let ownerFactsCalls = 0;
-    const key = 'core.shell.fixture-direct-workload.read';
-    const registration = (callbacks = false, workloadCarrier = true) =>
-      defineRead(
-        {
-          ...withOptional(
-            {},
-            'accessWorkload',
-            workloadCarrier ? { reason: 'Fixture workload', workloads: [workload] as const } : undefined,
-          ),
-          ...withOptional(
-            {},
-            'accessTarget',
-            callbacks
-              ? () => {
-                  targetCalls += 1;
-                  return { moduleKey: RECORD_MODULE, recordKey: RECORD_KEY };
-                }
-              : undefined,
-          ),
-          ...withOptional(
-            {},
-            'accessOwnerFacts',
-            callbacks
-              ? () => {
-                  ownerFactsCalls += 1;
-                  return {};
-                }
-              : undefined,
-          ),
-          accessDeclaration: declarationOf(key, { selectors: callbacks ? ['all'] : [] }),
-          accessKind: 'detail',
-          entrypoint: entrypointFor(key),
-          evidencePolicy: { captureMode: 'metadata_only', policyKey: `${key}.v1` },
-          inputSchema: Schema.Struct({}),
-          legalEntityScope: 'required',
-          owningModuleKey: 'core.shell',
-          policies: [],
-          readKey: key,
-          resultSchema: Schema.Struct({ seller: Schema.String }),
-          schemaVersion: '1',
-        },
-        (_input, context) =>
-          Effect.sync(() => {
-            executions += 1;
-            return { evidence: { resultCount: 1 }, result: { seller: context.scope.legalEntityId ?? '' } };
-          }),
-        () => Effect.succeed({}),
-      );
-    const read = registration();
-    const exactOwner = makeTestOperationOwner({ moduleId: 'core.shell', reads: [read] }).ownerRegistration;
-    const run = Effect.fn('ReadAccessGateSuite.runOAuthRead')(function* runOAuthRead(input: {
-      readonly gate: BoundAccessGate;
-      readonly gateway?: typeof openModuleEntrypointGateway;
-      readonly owner?: typeof exactOwner;
-      readonly read?: typeof read;
-      readonly record?: PersistedScopeRecord;
-      readonly requester?: typeof direct;
-    }) {
-      const resolver = yield* makeOperationalScopeResolver(
-        { load: () => Effect.succeed(input.record ?? active) },
-        input.gate,
-      );
-      const runtime = yield* makeRuntime(
-        input.gate,
-        evidenceCapture(),
-        { ...direct, correlationId: 'oauth-workload' },
-        input.owner ?? exactOwner,
-        resolver,
-        input.gateway,
-      );
-      return yield* runtime.runRead({
-        audience,
-        input: {},
-        principal: input.requester ?? verified,
-        registration: input.read ?? read,
-        transport: { correlationId: 'oauth-workload' },
-      });
-    });
-    const gate = liveGate({ cells: [] }, [workload]);
-    const noBindingResolver = yield* makeOperationalScopeResolver(
-      { load: () => Effect.succeed(active) },
-      liveGate({ cells: [] }, []),
-    );
-    const request = {
-      audience,
-      correlationId: 'oauth-workload',
-      legalEntityScope: 'required' as const,
-      principal: verified,
-    };
-    const ordinaryWithExtraRegistration = { ...request, proposedWorkloadRead: read };
-    const ordinaryDenied = yield* noBindingResolver.resolve(ordinaryWithExtraRegistration).pipe(Effect.flip);
-    expect(Schema.is(OperationContextDenied)(ordinaryDenied)).toBe(true);
-    const atomicDenied = yield* admitDirectWorkloadRead(noBindingResolver, {
-      owner: exactOwner,
-      registration: read,
-      request,
-    }).pipe(Effect.flip);
-    expect(Schema.is(ReadPermissionDenied)(atomicDenied)).toBe(true);
-    // Shell's tenant relay strips all three scope claims before it signs a new Catalog assertion.
-    const {
-      legalEntityId: _seller,
-      trustedStorefrontChannel: _channel,
-      trustedStorefrontId: _app,
-      ...tenantOnly
-    } = verified;
-    const attenuated = preserveSystemPrincipalContextTrust(verified, tenantOnly);
-    expect(
-      yield* noBindingResolver.resolve({ ...request, legalEntityScope: 'forbidden', principal: attenuated }),
-    ).toMatchObject({ authMethod: 'oauth_client' });
-    expect(() =>
-      preserveSystemPrincipalContextTrust(attenuated, {
-        ...attenuated,
-        legalEntityId,
-        trustedStorefrontChannel: 'B2C',
-        trustedStorefrontId: 'shop',
-      }),
-    ).toThrow();
-    expect(() =>
-      preserveSystemPrincipalContextTrust(verified, { ...tenantOnly, legalEntityId, trustedStorefrontChannel: 'B2C' }),
-    ).toThrow();
-    const previousDecision = yield* Ref.make(Option.none<AccessDecision>());
-    const recordingGate: BoundAccessGate = {
-      ...gate,
-      decide: (...args) =>
-        gate.decide(...args).pipe(Effect.tap((decision) => Ref.set(previousDecision, Option.some(decision)))),
-    };
-    expect(yield* run({ gate: recordingGate })).toEqual({ seller: legalEntityId });
-    const reused = Option.getOrThrow(yield* Ref.get(previousDecision));
-    expect(reused.outcome).toBe('ALLOWED');
-    yield* Ref.set(previousDecision, Option.none());
-    const blockedModule = yield* run({
-      gate: recordingGate,
-      gateway: {
-        ...openModuleEntrypointGateway,
-        check: () =>
-          Ref.get(previousDecision).pipe(
-            Effect.flatMap((decision) => {
-              expect(Option.isSome(decision)).toBe(true);
-              return Effect.fail(
-                new ModuleStateDeniedError({ code: 'module_state_denied', reason: 'Inactive fixture module' }),
-              );
-            }),
-          ),
-      },
-    }).pipe(Effect.flip);
-    expect(Schema.is(ModuleStateDeniedError)(blockedModule)).toBe(true);
-    const replayGate: BoundAccessGate = { ...gate, decide: () => Effect.succeed(reused) };
-    const callbacksRead = registration(true);
-    const noCarrier = registration(false, false);
-    for (const [input, error] of [
-      [{ gate, owner: shellOwner }, OperationContextDenied],
-      [
-        {
-          gate,
-          owner: makeTestOperationOwner({ moduleId: 'core.shell', reads: [callbacksRead] }).ownerRegistration,
-          read: callbacksRead,
-        },
-        OperationContextDenied,
-      ],
-      [
-        {
-          gate,
-          owner: makeTestOperationOwner({ moduleId: 'core.shell', reads: [noCarrier] }).ownerRegistration,
-          read: noCarrier,
-        },
-        OperationContextDenied,
-      ],
-      [{ gate: liveGate({ cells: [] }, ['core.shell.other-workload']) }, ReadPermissionDenied],
-      [{ gate: liveGate({ cells: [] }, []) }, ReadPermissionDenied],
-      [{ gate: answerOf('ALLOWED') }, ReadPermissionDenied],
-      [{ gate: replayGate }, ReadPermissionDenied],
-      [
-        {
-          gate,
-          requester: trustVerifiedGatewayPrincipalContext(direct, 'a'.repeat(64), {
-            assertion: Redacted.make('verified for a different audience'),
-            audience: 'another-owner',
-          }),
-        },
-        OperationContextDenied,
-      ],
-      [{ gate, record: { ...active, bindingAuthenticationNamespaceId: null } }, OperationAuthenticationRequired],
-      [{ gate, requester: direct }, ReadInputValidationError],
-      [{ gate, record: { ...active, bindingStatus: 'revoked' } }, OperationAuthenticationRequired],
-      [{ gate, record: { ...active, legalEntityTenantId: legalEntityId } }, OperationContextDenied],
-      [{ gate, record: { ...active, legalEntityStatus: 'archived' } }, OperationContextDenied],
-    ] as const) {
-      const refusal = yield* run(input).pipe(Effect.flip);
-      expect(Schema.is(error)(refusal), `received ${refusal._tag}`).toBe(true);
-    }
-    expect(() => preserveSystemPrincipalContextTrust(verified, { ...verified, legalEntityId: tenant })).toThrow();
-    expect(executions).toBe(1);
-    expect(targetCalls).toBe(0);
-    expect(ownerFactsCalls).toBe(0);
-  },
-);
-
-it.layer(Layer.merge(NodeCrypto.layer, staffAuthenticationNamespaceRegistryLayer(['core-shell-test-owner'])))(
-  'direct OAuth workload',
-  (suite) => {
-    suite.effect(
-      'admits only an exact sealed direct OAuth workload read in its current seller scope',
-      assertDirectOAuthWorkloadRead,
-    );
-  },
-);

@@ -38,7 +38,7 @@ const SOURCE_TOPICS = [
   'commerce.customer-context.counterparty-access-granted.v1',
 ] as const;
 const OWN_TOPIC = 'communications.core.message-intent-prepared.v1';
-const OWN_WORKER = 'communications.core.prepare-message-handoff';
+const OWN_WORKER = 'communications.core.request-message-handoff';
 
 type AdminCore = Effect.Success<ReturnType<typeof publishComposition>>['core'];
 

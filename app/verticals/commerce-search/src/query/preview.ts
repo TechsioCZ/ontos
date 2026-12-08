@@ -140,11 +140,7 @@ export const previewDiscovery = Effect.fnUntraced(function* previewDiscovery<E, 
   }
   const context = authorized.value;
   const { scope } = context;
-  if (
-    !isVerifiedGatewayPrincipalContext(scope) ||
-    scope.authMethod !== 'oauth_client' ||
-    scope.trustedStorefrontChannel !== 'B2C'
-  ) {
+  if (!isVerifiedGatewayPrincipalContext(scope) || scope.authMethod !== 'api_key') {
     return yield* denied();
   }
   if (scope.tenantId !== tenantId || scope.trustedStorefrontId !== request.storefrontAppId) {

@@ -44,7 +44,6 @@ import {
   issuePrivacyDispatchGatewayContextAssertion,
   issueOrganizationGovernanceReadGatewayContextAssertion,
   issueOrganizationProcessingReadGatewayContextAssertion,
-  issueStorefrontOAuthRelay,
 } from './gateway-issuer.ts';
 import {
   admitOrganizationGovernanceRead,
@@ -52,6 +51,8 @@ import {
 } from './gateway-organization-governance-evidence.ts';
 import { admitPrivacyDispatch, readAdmittedPrivacyDispatch } from './gateway-privacy-dispatch-evidence.ts';
 import { GatewayDelegationExchangeLedger } from './gateway-delegation-exchanges.service.ts';
+import { admitExternalSessionDelegation } from './gateway-delegation-external-session.ts';
+import type { RevalidatedSubjectContext } from './external-identity/delegated-session.ts';
 import { gatewayPublishedOperationAccess, loadGatewayModuleBindings } from './gateway-delegation-policy.ts';
 import type { GatewayModuleBinding } from './gateway-delegation-policy.ts';
 import { GatewayOriginatorEvidence } from './gateway-originator-evidence.ts';
@@ -114,6 +115,8 @@ interface AdmittedSubject {
   readonly expiresAtEpochSeconds: number;
   /** The subject principal the new context names. */
   readonly principal: TrustedPrincipalContext;
+  /** Set only for a just revalidated external session: its namespace is registered for this one scope resolution. */
+  readonly revalidatedContext?: RevalidatedSubjectContext | undefined;
   /** The principal the scope resolver is asked about; a live request's scope is established from its verified assertion. */
   readonly scopePrincipal: TrustedPrincipalContext;
   /** Exchange ledger key: the source token identity for `Assertion`, the invocation for `Originator`. */
@@ -127,12 +130,7 @@ interface AdmittedSubject {
  * exists only inside a Legal Entity, so it is dropped with it.
  */
 const tenantScopedPrincipal = (principal: TrustedPrincipalContext): TrustedPrincipalContext => {
-  const {
-    legalEntityId: _legalEntityId,
-    trustedStorefrontChannel: _trustedStorefrontChannel,
-    trustedStorefrontId: _trustedStorefrontId,
-    ...tenantPrincipal
-  } = principal;
+  const { legalEntityId: _legalEntityId, trustedStorefrontId: _trustedStorefrontId, ...tenantPrincipal } = principal;
   return preserveSystemPrincipalContextTrust(principal, tenantPrincipal);
 };
 
@@ -609,6 +607,14 @@ export const issueDelegatedGatewayContextAssertion = Effect.fn('GatewayDelegatio
           assertion: assertion.sourceAssertion,
           binding,
           currentDate,
+          externalSession: admitExternalSessionDelegation({
+            audience: payload.audience,
+            binding,
+            compositionRevision: payload.compositionRevision,
+            installed,
+            legalEntityScope: payload.legalEntityScope,
+            now,
+          }),
           now,
           requestedCompositionRevision: payload.compositionRevision,
         }),
@@ -652,7 +658,7 @@ export const issueDelegatedGatewayContextAssertion = Effect.fn('GatewayDelegatio
     }
 
     const resolver = yield* OperationalScopeResolver;
-    yield* resolver
+    const scopeResolution = resolver
       .resolve({
         audience: binding.sourceAppId,
         correlationId: input.requestCorrelation,
@@ -660,6 +666,11 @@ export const issueDelegatedGatewayContextAssertion = Effect.fn('GatewayDelegatio
         principal: moduleCallSubject(scopePrincipal, payload.compositionRevision, actor),
       })
       .pipe(Effect.mapError(scopeFailure));
+    // The endpoint's registry knows staff alone. An external namespace is added for a session just revalidated and for
+    // nothing else, so no recorded invocation (`Originator`) can act for an external subject.
+    yield* subject.revalidatedContext === undefined
+      ? scopeResolution
+      : scopeResolution.pipe(Effect.provideContext(subject.revalidatedContext));
 
     const moduleStates = yield* TenantModuleStateService;
     const moduleKeys = [sourceContract.manifest.module.id, ...destinationModules];
@@ -693,20 +704,6 @@ export const issueDelegatedGatewayContextAssertion = Effect.fn('GatewayDelegatio
             : delegationUnavailable(cause),
         ),
       );
-
-    if (subject.principal.authMethod === 'oauth_client') {
-      if (subject.sourceValidity === undefined) {
-        return yield* delegationForbidden();
-      }
-      return yield* issueStorefrontOAuthRelay({
-        actor,
-        audience: payload.audience,
-        compositionRevision: payload.compositionRevision,
-        scope: payload.legalEntityScope,
-        source: subject.scopePrincipal,
-        sourceValidity: subject.sourceValidity,
-      });
-    }
 
     const issuer = yield* GatewayIssuer;
     return yield* issuer.issue({

@@ -29,7 +29,7 @@ import {
 } from '../../shared/domain/profile-contracts.ts';
 import type { ReconciliationOwnerOutcome } from '../../shared/domain/profile-contracts.ts';
 import { ProfileReconciliationCaseRefSchema } from '../../shared/resources/profile-reconciliation-case.ts';
-import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-customer-profile';
+import { RetailCustomerProfileRefSchema } from '../../shared/resources/retail-customer-profile.ts';
 
 const workerKey = 'commerce.customer-context.reconcile-party-merge' as const;
 const PositiveEventVersionSchema = Schema.BigInt.check(Schema.isGreaterThanBigInt(0n));

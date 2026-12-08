@@ -1,0 +1,16 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "declaration": true,
+    "declarationMap": false,
+    "emitDeclarationOnly": true,
+    "incremental": true,
+    "noEmit": false,
+    "outDir": "../../node_modules/.cache/tsgo/declarations/packages__commerce-storefront-api-contracts",
+    "tsBuildInfoFile": "../../node_modules/.cache/tsgo/packages__commerce-storefront-api-contracts.tsbuildinfo",
+    "types": ["node"]
+  },
+  "include": ["src", "tests", "examples/*.json", "*.config.ts"],
+  "references": [{ "path": "../shared-contracts" }]
+}

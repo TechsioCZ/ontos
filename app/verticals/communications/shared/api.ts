@@ -7,6 +7,8 @@ import {
 import type { MicroVerticalOperationContext } from '@modern-js/bff-effect/microvertical-api';
 import { identity } from 'effect';
 
+import { ProviderWebhookApi } from './provider-webhook-api.ts';
+
 // <generated-governed-http-api-imports>
 import { ActivateTemplateRevisionActionApi } from './apis/activate-template-revision-action.ts';
 import { BuiltInTemplateDefaultsApi } from './apis/built-in-template-defaults.ts';
@@ -21,6 +23,7 @@ import { PrepareTemplateRevisionActionApi } from './apis/prepare-template-revisi
 import { PrivacyOwnerCoverageApi } from '@app/communications-contracts/privacy-owner-coverage';
 import { PrivacyOwnerExecutionOutcomeApi } from '@app/communications-contracts/privacy-owner-execution-outcome';
 import { RecordOwnerExecutionEvidenceActionApi } from './apis/record-owner-execution-evidence-action.ts';
+import { RelayMessageHandoffActionApi } from './apis/relay-message-handoff-action.ts';
 import { SetLanguagePolicyActionApi } from './apis/set-language-policy-action.ts';
 import { SubmitCommunicationRequestActionApi } from './apis/submit-communication-request-action.ts';
 import { TemplateRevisionListApi } from './apis/template-revision-list.ts';
@@ -48,6 +51,8 @@ export const communicationsFoundationApi = HttpApi.make('CommunicationsApiFounda
 );
 export const communicationsApi = HttpApi.make('CommunicationsApi')
   .addHttpApi(communicationsFoundationApi)
+  // the approved public provider webhook: hand-written, outside the governed API
+  .addHttpApi(ProviderWebhookApi)
   // <generated-governed-http-api-additions>
   .addHttpApi(ActivateTemplateRevisionActionApi)
   .addHttpApi(BuiltInTemplateDefaultsApi)
@@ -62,6 +67,7 @@ export const communicationsApi = HttpApi.make('CommunicationsApi')
   .addHttpApi(PrivacyOwnerCoverageApi)
   .addHttpApi(PrivacyOwnerExecutionOutcomeApi)
   .addHttpApi(RecordOwnerExecutionEvidenceActionApi)
+  .addHttpApi(RelayMessageHandoffActionApi)
   .addHttpApi(SetLanguagePolicyActionApi)
   .addHttpApi(SubmitCommunicationRequestActionApi)
   .addHttpApi(TemplateRevisionListApi)

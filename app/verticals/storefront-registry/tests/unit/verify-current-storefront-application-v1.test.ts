@@ -87,12 +87,7 @@ const persistence = (
 const context = (services: CurrentStorefrontApplicationPersistence, scope: OperationalScope = trustedScope) => ({
   readKey: 'commerce.storefront-registry.api.verify-current-storefront-application-v1',
   scope,
-  services: {
-    ...services,
-    buildAdmitted: false,
-    currentBinding: () => Effect.die('Unexpected binding lookup'),
-    guestAdmitted: false,
-  },
+  services: { ...services, buildAdmitted: false },
 });
 const currentContext = activeOption.pipe(persistence, context);
 const revisedContext = revisedOption.pipe(persistence, context);
@@ -161,16 +156,6 @@ describe('Verify Current Storefront Application v1', () => {
       );
       expect(failure.result).toMatchObject({ retryable: true, state: 'UNAVAILABLE' });
     }),
-  );
-
-  it.effect('denies guest admission without the verified Storefront OAuth requester', () =>
-    handleVerifyCurrentStorefrontApplicationV1(
-      { observedProof: currentProof, originalRequest },
-      { ...currentContext, services: { ...currentContext.services, guestAdmitted: true } },
-    ).pipe(
-      Effect.flip,
-      Effect.tap((failure) => Effect.sync(() => expect(Schema.is(ReadPermissionDenied)(failure)).toBe(true))),
-    ),
   );
 
   it.effect('requires the exact trusted Storefront before owner access', () =>

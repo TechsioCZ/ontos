@@ -2,6 +2,7 @@ import { ReadHandlerUnavailable, ReadPermissionDenied } from '@app/core-runtime'
 import type { OwnerAccessFacts, ReadHandlerContext, ReadHandlerResult } from '@app/core-runtime';
 import { Effect } from 'effect';
 import { counterpartyOwnerFacts, retailOwnerFacts } from '../actions/owner-access-facts.ts';
+import type { TrustedStorefrontScope } from './read-owner-facts.ts';
 import type {
   PurchaseResolutionContextClaim,
   PurchaseResolutionSubject,
@@ -19,13 +20,16 @@ type PurchaseResolutionReadInput = Readonly<{
  * against the counterparty's own grant or the Retail Portal profile capability, and a guest subject
  * needs no owner record. The v2 declaration gates the read itself.
  */
-export const purchaseResolutionOwnerFacts = (input: PurchaseResolutionReadInput): OwnerAccessFacts => {
+export const purchaseResolutionOwnerFacts = (
+  input: PurchaseResolutionReadInput,
+  scope: TrustedStorefrontScope,
+): OwnerAccessFacts => {
   const { subject } = input;
   if (subject.kind === 'GUEST') {
     return {};
   }
   return subject.profile.kind === 'COUNTERPARTY'
-    ? counterpartyOwnerFacts(subject.profile.counterpartyRef.resourceId)
+    ? counterpartyOwnerFacts(subject.profile.counterpartyRef.resourceId, scope.trustedStorefrontId)
     : retailOwnerFacts(subject.profile.profileRef.resourceId, 'retail.address_book.use');
 };
 

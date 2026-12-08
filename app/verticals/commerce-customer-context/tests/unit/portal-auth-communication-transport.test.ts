@@ -1,5 +1,6 @@
 import type { CommunicationRequestEncoded } from '@app/communications-contracts/communication-request';
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
+import { BindPreVerificationSubjectResultSchema } from '@app/privacy-contracts/bind-pre-verification-subject';
 import { getActionHandler } from '@app/core-runtime/testing/actions';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { OutboxWorkerDeferred } from '@app/core-runtime/outbox/worker';
@@ -41,6 +42,7 @@ import { PortalAuthRelayTransportLive } from '../../src/portal-auth/communicatio
 import { CommercePortalAuthTrustedScope } from '../../src/portal-auth/communications/trusted-scope.ts';
 import { PortalAuthTrustedScopeUnavailable } from '../../src/portal-auth/communications/trusted-scope-unavailable.ts';
 import { portalAuthCommunicationRequest, storedRequestOf } from '../../src/portal-auth/communications/request.ts';
+import { PortalAuthCommunicationRequestAlreadySubmitted } from '../../src/workers/portal-auth-communication-request-already-submitted.ts';
 import { PortalAuthCommunicationRequestRefused } from '../../src/workers/portal-auth-communication-request-refused.ts';
 import { PortalAuthCommunicationSourceGateway } from '../../src/workers/portal-auth-communication-source-gateway.ts';
 import { PortalAuthPreVerificationPrivacyGateway } from '../../src/workers/portal-auth-pre-verification-privacy-gateway.ts';
@@ -146,9 +148,14 @@ const NO_MESSAGE_DECISION = {
 const gatewayDouble = (
   answer: () => Effect.Effect<
     PortalAuthSubmission,
-    PortalAuthCommunicationRequestRefused | SubmitPortalAuthCommunicationRequestRejected
+    | PortalAuthCommunicationRequestAlreadySubmitted
+    | PortalAuthCommunicationRequestRefused
+    | SubmitPortalAuthCommunicationRequestRejected
   > = () => Effect.succeed(NO_MESSAGE_DECISION),
-  privacyAnswer: () => Effect.Effect<void, SubmitPortalAuthCommunicationRequestRejected> = () => Effect.void,
+  privacyAnswer: () => Effect.Effect<
+    Option.Option<typeof BindPreVerificationSubjectResultSchema.Type>,
+    SubmitPortalAuthCommunicationRequestRejected
+  > = () => Effect.succeedNone,
   reportAnswer: () => Effect.Effect<void, PortalAuthCommunicationUnavailable> = () => Effect.void,
 ) => {
   const calls: { readonly context: OutboxWorkerHandlerContext; readonly request: CommunicationRequestEncoded }[] = [];
@@ -460,7 +467,7 @@ describe('The Portal Auth source worker ends a request Communications refused fo
       yield* TestClock.setTime(ISSUED_AT.epochMilliseconds);
       const request = yield* requestOf('pa-transport-refused-store');
       const gateway = gatewayDouble(
-        () => Effect.fail(new PortalAuthCommunicationRequestRefused({ code: 'action_request_hash_conflict' })),
+        () => Effect.fail(new PortalAuthCommunicationRequestRefused({ code: 'action_policy_denied' })),
         undefined,
         storeDown,
       );
@@ -470,6 +477,96 @@ describe('The Portal Auth source worker ends a request Communications refused fo
       );
       expect(failure).toMatchObject({ code: 'AUTH_STORE_UNAVAILABLE', retryable: true });
     }).pipe(Effect.provide(TestClock.layer())),
+  );
+});
+
+/** A FICTIONAL binding in the shape of Privacy's published bind result, for the account of the fixture issuance. */
+const boundBy = (version: string) =>
+  Schema.decodeUnknownSync(BindPreVerificationSubjectResultSchema)({
+    bindingRef: '00000000-0000-4000-8000-00000000b1d0',
+    policy: { policyRef: 'fictional-policy', revision: version },
+    scope: {
+      controllerRef: 'fictional-controller',
+      dataCategoryRefs: ['fictional:contact'],
+      operation: 'FICTIONAL_SEND_AUTH_MESSAGE',
+      processingScopeRef: { scopeId: 'fictional-scope', scopeType: 'privacy.processing-scope' },
+      purposeRef: 'fictional-purpose',
+      purposeVersionId: 'fictional-v1',
+      recipientRefs: ['fictional.communications'],
+      subjectRef: {
+        moduleId: 'privacy.core',
+        resourceId: '00000000-0000-4000-8000-00000000b1d0',
+        resourceType: 'privacy.core.privacy-subject',
+        tenantId: TENANT,
+      },
+    },
+    status: 'ACTIVE',
+    validUntil: '2099-01-01T00:00:00.000Z',
+  });
+
+const PrivacyOfRequestSchema = Schema.Struct({
+  originalRecipients: Schema.Array(Schema.Struct({ privacy: Schema.optionalKey(Schema.Unknown) })),
+});
+const privacyOf = (request: CommunicationRequestEncoded | undefined) =>
+  Schema.decodeUnknownSync(PrivacyOfRequestSchema)(request).originalRecipients.map(({ privacy }) => privacy);
+
+describe('The Portal Auth source worker submits Privacy references and never erases on a changed body (#1752)', () => {
+  it.effect('adds the intended use and subject binding Privacy gave, and none of the resolved scope', () =>
+    Effect.gen(function* references() {
+      const request = yield* requestOf('pa-transport-privacy-1');
+      const gateway = gatewayDouble(undefined, () => Effect.succeedSome(boundBy('fictional-r1')));
+      yield* handleSubmitPortalAuthCommunicationRequest({ request }, deliveryOf()).pipe(Effect.provide(gateway.layer));
+      const submitted = gateway.calls[0]?.request;
+      expect(privacyOf(submitted)).toStrictEqual([
+        {
+          intendedUse: { ref: 'fictional-policy', version: 'fictional-r1' },
+          subject: { bindingRef: '00000000-0000-4000-8000-00000000b1d0', kind: 'PRIVACY_BINDING' },
+        },
+      ]);
+      expect(JSON.stringify(submitted)).not.toContain('fictional-controller');
+      expect(submitted?.idempotency).toStrictEqual(request.idempotency);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect('submits a request Privacy bound nothing for without any reference', () =>
+    Effect.gen(function* unbound() {
+      const request = yield* requestOf('pa-transport-privacy-2');
+      const gateway = gatewayDouble();
+      yield* handleSubmitPortalAuthCommunicationRequest({ request }, deliveryOf()).pipe(Effect.provide(gateway.layer));
+      expect(gateway.calls[0]?.request).toStrictEqual(request);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect(
+    'reports and erases nothing when Communications already holds the request, whatever the body now says',
+    () =>
+      Effect.gen(function* committedBefore() {
+        yield* TestClock.setTime(ISSUED_AT.epochMilliseconds);
+        const request = yield* requestOf('pa-transport-privacy-3');
+        // the answer to the first submission was lost; the redelivery learns another version (or binding outcome)
+        const hashConflict = gatewayDouble(
+          () => Effect.fail(new PortalAuthCommunicationRequestAlreadySubmitted()),
+          () => Effect.succeedSome(boundBy('fictional-r2')),
+        );
+        // another submitting principal: Communications' own request identity reports a conflict instead of Core's key
+        const identityConflict = gatewayDouble(() =>
+          Effect.succeed({
+            originalDecisionId: '5d000000-0000-4000-8000-0000000000c1',
+            outcome: 'CONFLICT',
+            requestId: '5d000000-0000-4000-8000-0000000000c2',
+          }),
+        );
+        for (const gateway of [hashConflict, identityConflict]) {
+          for (const attemptNumber of [1, 5]) {
+            yield* handleSubmitPortalAuthCommunicationRequest({ request }, deliveryOf({ attemptNumber })).pipe(
+              Effect.provide(gateway.layer),
+            );
+          }
+          expect(gateway.calls).toHaveLength(2);
+          expect(gateway.reported).toStrictEqual([]);
+          expect(gateway.order.filter((step) => step.startsWith('refused:'))).toStrictEqual([]);
+        }
+      }).pipe(Effect.provide(TestClock.layer())),
   );
 });
 

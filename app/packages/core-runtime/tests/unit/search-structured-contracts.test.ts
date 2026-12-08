@@ -1218,13 +1218,10 @@ it('restricts slice readability by tenant, storefront, or legal entity', () => {
     const fields = {
       ...scope,
       authenticationNamespaceId: '50000000-0000-4000-8000-000000000003',
-      authMethod: 'oauth_client',
+      authMethod: 'api_key',
       legalEntityId: entity,
     };
-    const input =
-      storefront === undefined
-        ? fields
-        : { ...fields, trustedStorefrontChannel: 'B2C', trustedStorefrontId: storefront };
+    const input = storefront === undefined ? fields : { ...fields, trustedStorefrontId: storefront };
     return { ...scope, ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)(input) };
   };
   const ontos = { actualLanguage: 'cs', consumer: 'ontos-search', consumerScope: 'catalog', tenantId };

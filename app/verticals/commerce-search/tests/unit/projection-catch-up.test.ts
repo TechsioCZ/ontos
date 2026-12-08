@@ -30,7 +30,7 @@ import {
   makeInMemoryCoreSearchProjectionStore,
   trustVerifiedGatewayPrincipalContext,
 } from '@app/core-runtime';
-import { STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { LexicalScopeSchema } from '@app/core-runtime/search/lexical/contracts';
 import {
   CoreSearchStructuredStore,
@@ -353,18 +353,17 @@ const gatewayScope = trustVerifiedGatewayPrincipalContext(
   {
     authBindingId: uuid('eeeeeeee', 1),
     authContextRef: 'unit:shop',
-    authenticationNamespaceId: STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID,
-    authMethod: 'oauth_client',
+    authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+    authMethod: 'api_key',
     correlationId: uuid('eeeeeeee', 2),
     legalEntityId,
     principalId: uuid('eeeeeeee', 3),
     tenantId,
-    trustedStorefrontChannel: 'B2C',
     trustedStorefrontId: storefrontId,
   },
   'a'.repeat(64),
   undefined,
-  { appId: 'commerce-search', buildMarker: 'catch-up-test', principalId: uuid('eeeeeeee', 3) },
+  { appId: 'commerce-storefront-api', buildMarker: 'catch-up-test', principalId: uuid('eeeeeeee', 3) },
 );
 
 /** Real Core memory stores, the real discovery registration and controllable owners. */

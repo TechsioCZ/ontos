@@ -44,6 +44,17 @@ export const SourceStopReasonSchema = Schema.Literals([
 ]);
 
 /**
+ * Every reason a type may declare for a source state it cannot be sent in: the lifecycle reasons above, and two answers an
+ * owner gives that are not lifecycle facts (#1405). `SOURCE_NO_LONGER_VALID`: the owner no longer stands behind the
+ * occurrence (the inviting administrator lost the authority). `SOURCE_CONTENT_NOT_APPROVED`: the owner has no approved
+ * value for a required part of the message (the name of the inviting company), so nothing is put in its place.
+ */
+export const DeclaredSourceStopReasonSchema = Schema.Union([
+  SourceStopReasonSchema,
+  Schema.Literals(['SOURCE_CONTENT_NOT_APPROVED', 'SOURCE_NO_LONGER_VALID']),
+]);
+
+/**
  * The closed reasons the SOURCE OWNER could not state the current facts of the occurrence at the decision (#1401 I-07, #1400 LC-05).
  * A missing source authority is no legal Message Intent, so the request is decided as a durable `NO_MESSAGE` with this reason
  * instead of nothing at all: the owner was unreachable (SOURCE_AUTHORITY_UNAVAILABLE) or answered nothing about the occurrence

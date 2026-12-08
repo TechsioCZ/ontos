@@ -350,9 +350,20 @@ type ProposedCurrentnessCheck = (
   target: AssortmentCurrentnessTarget,
 ) => Effect.Effect<OwnerAuthorizationDecision> | null;
 
+/** The owner's ordinary Current assessment of a target, used whenever no proposed-owner proof applies. */
+const ordinaryOwnerDecision = (
+  transaction: ScopedTransactionExecutor,
+  input: OwnerAuthorizationInput,
+  target: AssortmentCurrentnessTarget,
+) =>
+  assortmentAuthorizationCurrentForTransaction(transaction)
+    .assess({ operationAt: input.operationAt, scope: input.scope, target })
+    .pipe(Effect.map((result) => ownerDecisionFor(result.status)));
+
 const proposedOwnerCheck = Effect.gen(function* proposedOwnerCheck() {
   const { bindingScope, product } = yield* AssortmentProposedOwnerCurrentness;
-  const check: ProposedCurrentnessCheck = (transaction, { operation, operationAt, operationKey, scope }, target) => {
+  const check: ProposedCurrentnessCheck = (transaction, input, target) => {
+    const { operation, operationAt, operationKey, scope } = input;
     if (operation !== 'action') {
       return null;
     }
@@ -382,9 +393,24 @@ const proposedOwnerCheck = Effect.gen(function* proposedOwnerCheck() {
       return null;
     }
     const binding = target.proposal;
+    const { channelRef, commerceMarketRef, storefrontRef } = binding.commercialScope;
+    // Only a SHARED B2C Binding of one Market and storefront needs the owners' proof; every other Binding keeps the
+    // ordinary assessment.
+    if (
+      binding.audience.kind !== 'SHARED' ||
+      channelRef.resourceId !== 'B2C' ||
+      commerceMarketRef === undefined ||
+      storefrontRef === undefined
+    ) {
+      return null;
+    }
     return Effect.gen(function* proveProposedBinding() {
       const selected = yield* proposedBindingProduct(transaction, scope, operationAt, binding);
-      if (Option.isNone(selected) || !(yield* bindingScope(scope, operationAt, binding))) {
+      if (Option.isNone(selected)) {
+        // Not a Current VISIBILITY PRODUCT revision: the ordinary assessment decides.
+        return yield* ordinaryOwnerDecision(transaction, input, target);
+      }
+      if (!(yield* bindingScope(scope, operationAt, binding))) {
         return 'unavailable' as const;
       }
       return (yield* product(scope, operationAt, selected.value)) ? ('allowed' as const) : ('unavailable' as const);
@@ -426,10 +452,7 @@ const makeAssortmentOwnerAuthorizationOverlay = (
     if (proposal !== undefined && proposal !== null) {
       return proposal;
     }
-    const currentService = assortmentAuthorizationCurrentForTransaction(transaction);
-    return currentService
-      .assess({ operationAt: input.operationAt, scope: input.scope, target })
-      .pipe(Effect.map((result) => ownerDecisionFor(result.status)));
+    return ordinaryOwnerDecision(transaction, input, target);
   },
 });
 

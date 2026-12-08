@@ -36,6 +36,7 @@ export const ASSORTMENT_TABLE_INVENTORY = [
   'assortment_decision_set_fences',
   'assortment_decision_evidence',
   'assortment_commitment_confirmations',
+  'assortment_guest_browse_contexts',
 ] as const;
 
 export const DECISION_SET_FENCE_SOURCE_TABLES = [
@@ -601,10 +602,18 @@ export const decisionEvidence = assortmentSchema.table.withRLS(
     outcome: text('outcome').notNull(),
     requestJson: jsonb('request_json').$type<Schema.Json>().notNull(),
     decisionJson: jsonb('decision_json').$type<Schema.Json>().notNull(),
+    /** Identity of the decision facts apart from the operation time; set where equal facts share one record. */
+    materialFingerprint: text('material_fingerprint'),
     recordedAt: timestamp('recorded_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
     scopeIdentity('assortment_decision_evidence_scope_id_uk', table, table.decisionEvidenceId),
+    unique('assortment_decision_evidence_material_uk').on(
+      table.tenantId,
+      table.legalEntityId,
+      table.materialFingerprint,
+    ),
+    check('assortment_decision_evidence_material_ck', sql`${table.materialFingerprint} ~ '^[0-9a-f]{64}$'`),
     index('assortment_decision_evidence_lookup_idx').on(table.tenantId, table.legalEntityId, table.requestFingerprint),
     check('assortment_decision_evidence_fingerprint_ck', sql`${table.requestFingerprint} ~ '^[0-9a-f]{64}$'`),
     check('assortment_decision_evidence_outcome_ck', sql`${table.outcome} in ('ELIGIBLE', 'INELIGIBLE')`),
@@ -910,6 +919,38 @@ export const guestCoverageMembers = assortmentSchema.table.withRLS(
   ],
 );
 
+/**
+ * Immutable Assortment-issued Guest Purchase Context of one anonymous browse: the owner facts it verified, never a
+ * visitor. The id is derived from the facts, so repeated browsing under unchanged facts adds no row.
+ */
+export const guestBrowseContexts = assortmentSchema.table.withRLS(
+  'assortment_guest_browse_contexts',
+  {
+    guestBrowseContextId: text('guest_browse_context_id').notNull(),
+    ...scopeColumns(),
+    channelResourceId: text('channel_resource_id').notNull(),
+    marketAssociationRevision: integer('market_association_revision').notNull(),
+    marketDefinitionRevisionResourceId: text('market_definition_revision_resource_id').notNull(),
+    marketOwnerRevision: text('market_owner_revision').notNull(),
+    marketResourceId: text('market_resource_id').notNull(),
+    storefrontAppId: text('storefront_app_id').notNull(),
+    storefrontOwnerRevision: text('storefront_owner_revision').notNull(),
+    storefrontResourceId: text('storefront_resource_id').notNull(),
+    recordedAt: timestamp('recorded_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.tenantId, table.legalEntityId, table.guestBrowseContextId],
+      name: 'assortment_guest_browse_contexts_pk',
+    }),
+    check('assortment_guest_browse_contexts_id_ck', sql`${table.guestBrowseContextId} ~ '^v1-[0-9a-f]{64}$'`),
+    check('assortment_guest_browse_contexts_channel_ck', sql`${table.channelResourceId} = 'B2C'`),
+    check('assortment_guest_browse_contexts_association_ck', sql`${table.marketAssociationRevision} > 0`),
+    // Reached only through its owner routines: the released shared-runtime policies, no request-role policy.
+    ...tenantLegalEntityRlsPolicies('assortment_guest_browse_contexts_scope', table.tenantId, table.legalEntityId),
+  ],
+);
+
 const databaseSchema = {
   admissionSetEntries,
   admissionSets,
@@ -922,6 +963,7 @@ const databaseSchema = {
   decisionSetFences,
   decisionEvidence,
   gatewayAssertionRedemptions,
+  guestBrowseContexts,
   guestCoverageBuilds,
   guestCoverageMembers,
   guestCoveragePages,
@@ -945,6 +987,7 @@ export const ASSORTMENT_TABLES = [
   decisionSetFences,
   decisionEvidence,
   commitmentConfirmations,
+  guestBrowseContexts,
 ] as const;
 
 export const GUEST_COVERAGE_TABLES = [

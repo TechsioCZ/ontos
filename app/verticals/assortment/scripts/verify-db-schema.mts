@@ -40,6 +40,22 @@ interface InfrastructureRow extends Readonly<Record<string, boolean | number>> {
   readonly table_count: number;
 }
 
+/** The owner routines the runtime role reaches policy, browse contexts and Decision Evidence through. */
+const runtimeRoutines = [
+  'lock_decision_set_fence(uuid)',
+  'read_guest_visibility_candidates(uuid,uuid,jsonb)',
+  'record_guest_browse_context(uuid,uuid,jsonb)',
+  'record_guest_visibility_decision_evidence(uuid,uuid,jsonb)',
+].map((signature) => `${ASSORTMENT_SCHEMA_NAME}.${signature}`);
+
+/**
+ * Every policy table has four shared-runtime policies; the fence routine and the three fixture writers add one each.
+ * Every table also has a select and an insert policy for the Assortment request identity, except the fence and the
+ * Guest browse contexts, which are reached only through owner routines; the stable Rules add one lock policy.
+ */
+const routineOnlyTables = 2;
+const expectedPolicyCount = ASSORTMENT_TABLES.length * 4 + 4 + (ASSORTMENT_TABLES.length - routineOnlyTables) * 2 + 1;
+
 const redemptionTable = getTableConfig(gatewayAssertionRedemptions).name;
 const permitsTable = getTableConfig(c14RuleFixturePermits).name;
 const permitUsingExpression =
@@ -313,6 +329,40 @@ const verifyFixtureInfrastructure = Effect.gen(function* verifyAssortmentFixture
   return yield* Effect.void;
 });
 
+/**
+ * Each is SECURITY DEFINER under the table owner, pins its search path and is executable by exactly the owner and the
+ * Assortment request identity, each once, without grant option, and never by PUBLIC or the shared runtime role.
+ */
+const verifyRuntimeRoutines = Effect.gen(function* verifyAssortmentRuntimeRoutines() {
+  const database = yield* AssortmentDatabase;
+  const [routines] = yield* database.executor.execute<
+    Readonly<Record<string, number>> & { readonly valid_count: number }
+  >(
+    sql`select count(*)::integer as valid_count
+    from (values ${sql.join(
+      runtimeRoutines.map((signature) => sql`(${signature})`),
+      sql`, `,
+    )}) as expected(signature)
+    join pg_catalog.pg_proc as routine on routine.oid = to_regprocedure(expected.signature)
+    join pg_catalog.pg_class as governed on governed.oid = 'assortment.assortment_stable_rules'::regclass
+    where routine.prosecdef
+      and routine.proowner = governed.relowner
+      and 'search_path=pg_catalog, assortment, pg_temp' = any(routine.proconfig)
+      and (select count(*) = 2
+        and count(*) filter (where acl.grantee = routine.proowner) = 1
+        and count(*) filter (where acl.grantee = 'assortment_runtime'::regrole) = 1
+        and bool_and(acl.grantor = routine.proowner and acl.privilege_type = 'EXECUTE' and not acl.is_grantable)
+        from pg_catalog.aclexplode(
+          coalesce(routine.proacl, pg_catalog.acldefault('f', routine.proowner))
+        ) as acl)`,
+    'objects',
+  );
+  if (routines?.valid_count !== runtimeRoutines.length) {
+    return yield* new AssortmentVerificationError({ reason: 'Assortment runtime routine privileges mismatch' });
+  }
+  return yield* Effect.void;
+});
+
 const verification = Effect.gen(function* verifyAssortmentDatabase() {
   const connections = yield* loadDatabaseConnectionPair();
   const database = yield* AssortmentDatabase;
@@ -350,6 +400,7 @@ const verification = Effect.gen(function* verifyAssortmentDatabase() {
   }
 
   yield* verifyFixtureInfrastructure;
+  yield* verifyRuntimeRoutines;
   yield* verifyGuestCoverage;
 
   const [infrastructure] = yield* database.executor
@@ -374,7 +425,7 @@ const verification = Effect.gen(function* verifyAssortmentDatabase() {
     infrastructure === undefined ||
     infrastructure.table_count !== ASSORTMENT_TABLES.length ||
     infrastructure.force_rls_count !== ASSORTMENT_TABLES.length ||
-    infrastructure.policy_count !== ASSORTMENT_TABLES.length * 4 + 4 + (ASSORTMENT_TABLES.length - 1) * 2 + 1 ||
+    infrastructure.policy_count !== expectedPolicyCount ||
     infrastructure.append_only_trigger_count !== ASSORTMENT_TABLES.length - 1 ||
     fenceTriggers[0]?.trigger_count !== DECISION_SET_FENCE_SOURCE_TABLES.length ||
     infrastructure.journal_count !== 1 ||

@@ -1,5 +1,12 @@
 import { createHmac } from 'node:crypto';
 
+import {
+  EmailDeliveryAcceptanceIndeterminate,
+  EmailDeliveryInvalidMessage,
+  EmailDeliveryRejected,
+  EmailDeliveryUnavailable,
+} from '@app/email-delivery/server';
+
 import { HttpApi, HttpApiBuilder, HttpRouter, HttpServer } from '@modern-js/bff-effect/effect-edge';
 import { Context, DateTime, Effect, Layer, Option, Redacted, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
@@ -133,6 +140,9 @@ const makeMemoryRecoveryStore = (
     readEmailVerificationIssuanceState: () => Effect.succeed('NOT_LOCATED' as const),
     readOtpIssuanceState: () => Effect.succeed('NOT_LOCATED' as const),
     readPasswordResetIssuanceState: () => Effect.succeed('NOT_LOCATED' as const),
+    recordVerificationRefusal: () => Effect.void,
+    recordVerificationSubmission: () => Effect.void,
+    withdrawVerificationSubmission: () => Effect.void,
     // This fixture keeps no reset ledger (`peekPasswordResetLedger` answers none), so there is
     // never a row to claim — the provider stays the authority on the token, as it is in
     // production for a token this realm has no row for.
@@ -501,6 +511,69 @@ it.effect('propagates a verification delivery failure after recording its bindin
     ),
   );
 });
+
+for (const [name, failure, expected] of [
+  ['an accepted message', undefined, ['counted', 'delivered']],
+  ['an unknown answer', new EmailDeliveryAcceptanceIndeterminate({ reason: 'timeout' }), ['counted', 'delivered']],
+  [
+    'a server error',
+    new EmailDeliveryUnavailable({ reason: 'provider_unavailable', status: 500 }),
+    ['counted', 'delivered'],
+  ],
+  [
+    'a refusal',
+    new EmailDeliveryRejected({ reason: 'provider_rejected', status: 422 }),
+    ['counted', 'delivered', 'refusal recorded'],
+  ],
+  ['an unclassified failure', new Error('delivery failed'), ['counted', 'delivered']],
+  [
+    'a transport that is not configured',
+    new EmailDeliveryUnavailable({ reason: 'configuration' }),
+    ['counted', 'delivered', 'taken back'],
+  ],
+  [
+    'a message no provider can be asked to send',
+    new EmailDeliveryInvalidMessage({ field: 'to', reason: 'invalid_format' }),
+    ['counted', 'delivered', 'taken back'],
+  ],
+] as const) {
+  it.effect(`[#1616] ${name} is counted before the hand-over and taken back only when nothing was submitted`, () => {
+    const events: string[] = [];
+    const note = (event: string) =>
+      Effect.sync(() => {
+        events.push(event);
+      });
+    const raw: CommercePortalAuthEmailDelivery = {
+      sendOTP: () => Promise.resolve(),
+      sendResetPassword: () => Promise.resolve(),
+      sendVerificationEmail: () => {
+        events.push('delivered');
+        return failure === undefined ? Promise.resolve() : Promise.reject(failure);
+      },
+    };
+    const store: CommercePortalAuthRecoveryStore = {
+      ...makeMemoryRecoveryStore().store,
+      recordVerificationRefusal: () => note('refusal recorded'),
+      recordVerificationSubmission: () => note('counted'),
+      withdrawVerificationSubmission: () => note('taken back'),
+    };
+    return makeCommercePortalAuthEmailDelivery(raw).pipe(
+      Effect.provideService(CommercePortalAuthRecoveryStoreService, store),
+      Effect.flatMap((delivery) =>
+        Effect.tryPromise({
+          catch: (cause) => cause,
+          try: () => delivery.sendVerificationEmail(verificationEmailData),
+        }).pipe(Effect.result),
+      ),
+      Effect.tap((result) =>
+        Effect.sync(() => {
+          expect(Result.isFailure(result)).toBe(failure !== undefined);
+          expect(events).toStrictEqual(expected);
+        }),
+      ),
+    );
+  });
+}
 
 it.effect('stops verification delivery when ledger registration fails', () => {
   let providerCalls = 0;

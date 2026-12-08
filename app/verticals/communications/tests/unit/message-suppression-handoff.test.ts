@@ -23,6 +23,7 @@ import {
 } from './support/catalog-fixtures.ts';
 import {
   currentSource,
+  FIXTURE_MARKETING_PURPOSE,
   handoffItem,
   privacyAllowed,
   privacyAnswersFor,
@@ -53,7 +54,7 @@ const owner = (response: typeof PrivacySourceEligibilityResponseSchema.Encoded) 
   Schema.decodeUnknownSync(PrivacySourceEligibilityResponseSchema)(response);
 
 const ownerAnswered = (response: typeof PrivacySourceEligibilityResponseSchema.Encoded) =>
-  privacyVerdict(eligibilityVerdictOf(owner(response), processingScope('recipient-a')));
+  privacyVerdict(eligibilityVerdictOf(owner(response)));
 
 const decide = (
   recipient: RecipientEvaluationInput,
@@ -204,7 +205,7 @@ describe('#1396 Rule: eligibility is exact and Current for every recipient', () 
         const keys = [...JSON.stringify(query).matchAll(/"(?<key>(?:[^"\\]|\\.)*)":/gu)].map(
           (match) => match.groups?.['key'] ?? '',
         );
-        expect(keys).toContain('purposeVersionId');
+        expect(keys).toContain('intendedUse');
         expect(
           keys.filter((key) => /notif|prefer|opt[-_]?in|opt[-_]?out|subscri|switch|toggle|enabled/iu.test(key)),
         ).toEqual([]);
@@ -216,7 +217,7 @@ describe('#1396 Rule: eligibility is exact and Current for every recipient', () 
       const { first } = decideOne({
         privacy: {
           'recipient-a': privacyAnswersFor(
-            (scope) => ({ ...scope, purposeRef: 'fixture-marketing-purpose' }),
+            () => processingScope('recipient-a', { catalogPurposeRef: FIXTURE_MARKETING_PURPOSE }),
             'ALLOWED',
           ),
         },
@@ -293,12 +294,12 @@ describe('#1396 Rule: eligibility is exact and Current for every recipient', () 
 });
 
 describe('#1396 Rule: a retired purpose and protected material stop under their own reasons', () => {
-  it.effect('Scenario: an absent or retired Privacy purpose stops as its own cause, not as missing evidence', () =>
+  it.effect('Scenario: an intended use that is no longer current stops as its own cause, not as missing evidence', () =>
     Effect.gen(function* retiredPurpose() {
       const { first } = decideOne({
         privacy: {
           'recipient-a': ownerAnswered({
-            eligibility: { outcome: 'NOT_EVALUATED', reasonCode: 'PURPOSE_NOT_CURRENT' },
+            eligibility: { outcome: 'NOT_EVALUATED', reasonCode: 'INTENDED_USE_NOT_CURRENT' },
             evaluatedAt: '2026-11-19T10:00:00.000Z',
             outcome: 'DENIED',
             reason: 'PROCESSING_NOT_ALLOWED',

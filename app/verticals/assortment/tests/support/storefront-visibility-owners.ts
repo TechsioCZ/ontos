@@ -1,0 +1,280 @@
+import { randomUUID } from 'node:crypto';
+
+import { AssortmentProductClassificationBatchV1ResponseSchema } from '@app/catalog/api/assortment-product-classification-batch-v1';
+import type { AssortmentProductClassificationBatchV1Request } from '@app/catalog/api/assortment-product-classification-batch-v1';
+import { ResolveCommerceMarketResponseSchema } from '@app/commerce-market-catalog/api/resolve-commerce-market';
+import type { ResolveCommerceMarketRequest } from '@app/commerce-market-catalog/api/resolve-commerce-market';
+import { CallUnavailableSchema } from '@app/core-runtime/sdk';
+import type { CallOutcome } from '@app/core-runtime/sdk';
+import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
+import { CurrentStorefrontApplicationResponseSchema } from '@app/storefront-registry-contracts/current-storefront-application';
+import type { CurrentStorefrontApplicationRequest } from '@app/storefront-registry-contracts/current-storefront-application';
+import { DateTime, Effect, Schema } from 'effect';
+
+import { storefrontProductListingCalls } from '../../src/api/storefront-product-listing.read.ts';
+import { storefrontVisibilityServicesForTransaction } from '../../src/services/storefront-decision-source.ts';
+import type {
+  StorefrontVisibilityContext,
+  StorefrontVisibilityServices,
+} from '../../src/services/storefront-decision-source.ts';
+import type { GuestVisibilityFixture } from './guest-visibility-fixture.ts';
+
+/** What Catalog knows of one Product: its direct categories, an unclassifiable state, or nothing. */
+export type CatalogProductFact = 'ABSENT' | 'UNCLASSIFIABLE' | readonly string[];
+
+/**
+ * The three foreign owners of an anonymous visibility request, answering through their public contracts. A test
+ * changes their facts between calls; the Assortment side stays the real owner on real PostgreSQL.
+ */
+export interface OwnerWorld {
+  readonly applicationChannels: readonly ('B2B' | 'B2C')[];
+  readonly applicationRevision: number;
+  /** Child Category id to parent Category id. */
+  readonly categoryParents: ReadonlyMap<string, string>;
+  readonly categoryRevision: number;
+  readonly classificationProven: boolean;
+  readonly marketOutcome: 'MARKET_RESOLVED' | 'MARKET_SELECTION_REQUIRED' | 'MARKET_NOT_ACTIVE';
+  readonly marketRevision: number;
+  readonly products: ReadonlyMap<string, CatalogProductFact>;
+  readonly unavailable?: 'application' | 'classification' | 'market';
+}
+
+export const ownerWorld = (overrides: Partial<OwnerWorld> = {}): OwnerWorld => ({
+  applicationChannels: ['B2C'],
+  applicationRevision: 1,
+  categoryParents: new Map(),
+  categoryRevision: 1,
+  classificationProven: true,
+  marketOutcome: 'MARKET_RESOLVED',
+  marketRevision: 1,
+  products: new Map(),
+  ...overrides,
+});
+
+const down = Effect.succeed(CallUnavailableSchema.make({ reason: 'owner unavailable', retryable: true }));
+
+/** A provider answer decoded by its own public response schema, as Core's route decodes it. */
+const answered = <A, I, Wire>(schema: Schema.Codec<A, I>, wire: Wire): Effect.Effect<CallOutcome<A>> =>
+  Schema.decodeUnknownEffect(schema)(wire).pipe(
+    Effect.orDie,
+    Effect.map((value) => ({ _tag: 'Ok', value })),
+  );
+
+const applicationAnswer = (
+  world: OwnerWorld,
+  fixture: GuestVisibilityFixture,
+  request: CurrentStorefrontApplicationRequest,
+) => {
+  const identity = {
+    effectiveAt: request.effectiveAt,
+    requestedChannel: request.requestedChannel,
+    storefrontAppId: request.storefrontAppId,
+    tenantId: request.tenantId,
+  };
+  const ownerRevision = `storefront-application:guest-shop:r${world.applicationRevision}:g1`;
+  if (!world.applicationChannels.includes(request.requestedChannel)) {
+    return answered(CurrentStorefrontApplicationResponseSchema, {
+      ...identity,
+      allowedChannels: world.applicationChannels,
+      outcome: 'CHANNEL_NOT_ALLOWED',
+      ownerRevision,
+      reason: 'Channel not allowed',
+    });
+  }
+  return answered(CurrentStorefrontApplicationResponseSchema, {
+    ...identity,
+    allowedChannels: world.applicationChannels,
+    effectiveInterval: { effectiveFrom: '2020-01-01T00:00:00.000Z' },
+    lifecycle: 'ACTIVE',
+    observedAt: request.effectiveAt,
+    outcome: 'CURRENT',
+    ownerRevision,
+    storefrontApplicationId: fixture.storefrontApplicationId,
+  });
+};
+
+const compositionRevision = 'composition-revision-1';
+const marketIds = { association: randomUUID(), definitionRevision: randomUUID() };
+
+const marketAnswer = (world: OwnerWorld, fixture: GuestVisibilityFixture, request: ResolveCommerceMarketRequest) => {
+  const { tenantId } = fixture;
+  const ref = (resourceType: string, resourceId: string) => ({
+    moduleId: 'commerce.market-catalog' as const,
+    resourceId,
+    resourceType,
+    tenantId,
+  });
+  const at = DateTime.formatIso(request.effectiveAt);
+  const completenessEvidence = {
+    observedAt: at,
+    ownerRevision: `market-eligibility:v1:${world.marketRevision}`,
+    scope: { kind: 'EXACT_PREDICATE' as const, predicateRef: 'market-eligibility:v1:guest-shop:B2C' },
+  };
+  if (world.marketOutcome === 'MARKET_NOT_ACTIVE') {
+    return answered(ResolveCommerceMarketResponseSchema, { outcome: 'MARKET_NOT_ACTIVE', reason: 'Not active' });
+  }
+  const tuple = (marketId: string) => ({
+    associationRef: ref('commerce.market-catalog.storefront-association', marketIds.association),
+    associationRevision: 1,
+    channel: 'B2C',
+    marketDefinitionRevisionRef: ref(
+      'commerce.market-catalog.market-definition-revision',
+      marketIds.definitionRevision,
+    ),
+    marketRef: ref('commerce.market-catalog.market', marketId),
+    sellingLegalEntityRef: {
+      moduleId: 'core.identity',
+      resourceId: fixture.legalEntityId,
+      resourceType: 'core.identity.legal-entity',
+      tenantId,
+    },
+  });
+  const base = { completenessEvidence, effectiveAt: at, evaluatedAt: at };
+  const response =
+    world.marketOutcome === 'MARKET_SELECTION_REQUIRED'
+      ? { ...base, choices: [tuple(fixture.marketId), tuple(randomUUID())], outcome: 'MARKET_SELECTION_REQUIRED' }
+      : {
+          ...base,
+          associationRevision: 1,
+          marketDefinitionRevisionRef: tuple(fixture.marketId).marketDefinitionRevisionRef,
+          outcome: 'MARKET_RESOLVED',
+          selectedTuple: tuple(fixture.marketId),
+          selectionSource: 'SOLE_ELIGIBLE',
+        };
+  return answered(ResolveCommerceMarketResponseSchema, response);
+};
+
+const classificationAnswer = (
+  world: OwnerWorld,
+  tenantId: string,
+  { request }: AssortmentProductClassificationBatchV1Request,
+) => {
+  const ownerRevision = `assignments:${world.categoryRevision};hierarchy:1`;
+  if (request.operation === 'VERIFY_CURRENT') {
+    const { classification } = request.observation;
+    const current =
+      classification.state === 'PROVEN'
+        ? classification.completeness.ownerRevision === ownerRevision
+        : !world.classificationProven;
+    return answered(AssortmentProductClassificationBatchV1ResponseSchema, {
+      operation: 'VERIFY_CURRENT',
+      status: current ? 'CURRENT' : 'STALE',
+    });
+  }
+  const category = (resourceId: string) => ({
+    moduleId: 'commerce.catalog',
+    resourceId,
+    resourceType: 'commerce.catalog.product-category',
+    tenantId,
+  });
+  const chain = (id: string): readonly string[] => {
+    const parent = world.categoryParents.get(id);
+    return parent === undefined ? [] : [parent, ...chain(parent)];
+  };
+  const products = request.productIds.map((productId) => {
+    const productRef = {
+      moduleId: 'commerce.catalog',
+      resourceId: productId,
+      resourceType: 'commerce.catalog.product',
+      tenantId,
+    };
+    const fact = world.products.get(productId) ?? [];
+    if (fact === 'ABSENT') {
+      return { productRef, status: 'NOT_FOUND' };
+    }
+    if (fact === 'UNCLASSIFIABLE' || !world.classificationProven) {
+      return { productRef, status: 'UNAVAILABLE' };
+    }
+    const referenced = [...new Set(fact.flatMap((id) => [id, ...chain(id)]))];
+    return {
+      ancestries: referenced.map((id) => ({ ancestors: chain(id).map(category), categoryRef: category(id) })),
+      directCategories: fact.map(category),
+      productRef,
+      status: 'CLASSIFIED',
+    };
+  });
+  const at = DateTime.formatIso(request.effectiveAt);
+  const classification = world.classificationProven
+    ? {
+        completeness: {
+          observedAt: at,
+          ownerRevision,
+          scope: { declaredScopeRef: 'tenant', kind: 'SAFELY_BROADER_SCOPE', predicateRef: 'batch' },
+        },
+        revision: { assignments: world.categoryRevision, hierarchy: 1 },
+        state: 'PROVEN',
+      }
+    : { state: 'UNPROVEN' };
+  return answered(AssortmentProductClassificationBatchV1ResponseSchema, {
+    observation: { classification, effectiveAt: at, observedAt: at, products },
+    operation: 'OBSERVE',
+  });
+};
+
+export const OwnerCallSchema = Schema.Literals([
+  'application',
+  'classification-observe',
+  'classification-verify',
+  'market',
+]);
+type OwnerCall = typeof OwnerCallSchema.Type;
+
+export interface VisibilityContextOptions {
+  /** Called before each foreign call is answered, with the number of calls already answered for that owner. */
+  readonly onCall?: (owner: OwnerCall, previous: number) => Effect.Effect<void>;
+  /** The owners' facts; read again for every call so a test can change them mid-request. */
+  readonly world: () => OwnerWorld;
+}
+
+/** One real transaction of the Assortment request login over the real Assortment owner services; a failed body rolls back. */
+const ownerTransaction = <A, E, R>(
+  fixture: GuestVisibilityFixture,
+  body: (services: StorefrontVisibilityServices) => Effect.Effect<A, E, R>,
+) =>
+  fixture
+    .asRuntime((scoped) =>
+      storefrontVisibilityServicesForTransaction(scoped, fixture.scope, compositionRevision).pipe(Effect.flatMap(body)),
+    )
+    .pipe(Effect.catchTag(['SqlError', 'OperationContextUnavailable'], Effect.die));
+
+/**
+ * The read's capabilities: Core's own stand-in rules (no call inside a transaction, none undeclared) around real
+ * transactions of the Assortment request login against the real Assortment owner services.
+ */
+export const visibilityContext = (
+  fixture: GuestVisibilityFixture,
+  { onCall, world }: VisibilityContextOptions,
+): StorefrontVisibilityContext => {
+  const counts = new Map<string, number>();
+  /** Runs the test's hook, then answers from the owners' facts as they are at that moment. */
+  const owner = <A>(
+    name: OwnerCall,
+    outage: OwnerWorld['unavailable'],
+    answer: () => Effect.Effect<CallOutcome<A>>,
+  ): Effect.Effect<CallOutcome<A>> => {
+    const previous = counts.get(name) ?? 0;
+    counts.set(name, previous + 1);
+    const hook = onCall === undefined ? Effect.void : onCall(name, previous);
+    return hook.pipe(Effect.andThen(Effect.suspend(() => (world().unavailable === outage ? down : answer()))));
+  };
+  const standIn = makeExecutionStandIn(storefrontProductListingCalls, {
+    answers: {
+      application: (request) => owner('application', 'application', () => applicationAnswer(world(), fixture, request)),
+      classification: (request) =>
+        owner(
+          request.request.operation === 'OBSERVE' ? 'classification-observe' : 'classification-verify',
+          'classification',
+          () => classificationAnswer(world(), fixture.tenantId, request),
+        ),
+      market: (request) => owner('market', 'market', () => marketAnswer(world(), fixture, request)),
+    },
+    operationAt: DateTime.makeUnsafe('2030-01-01T00:00:00.000Z'),
+    services: () => null,
+  });
+  return {
+    call: standIn.call,
+    scope: fixture.scope,
+    transaction: (body) =>
+      standIn.transaction((_none, facts) => ownerTransaction(fixture, (services) => body(services, facts))),
+  };
+};

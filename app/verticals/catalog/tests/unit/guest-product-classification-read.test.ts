@@ -1,7 +1,7 @@
 import { GuestProductClassificationRequestSchema } from '@app/catalog-selection-contracts/guest-product-classification';
 import { ReadPermissionDenied, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { makeAccessDecisionService } from '@app/core-runtime/access/enforcement';
-import { STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { Effect, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
@@ -12,7 +12,7 @@ import {
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const principalId = '22222222-2222-4222-8222-222222222222';
-const workload = 'commerce.storefront.guest-discovery';
+const workload = 'commerce.storefront-client';
 const request = Schema.decodeUnknownSync(GuestProductClassificationRequestSchema)({
   channel: 'B2C',
   request: {
@@ -33,13 +33,12 @@ const scopeFor = (appId?: string) =>
     {
       ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
         authBindingId: '44444444-4444-4444-8444-444444444444',
-        authContextRef: 'better-auth-oauth-client:test-client',
-        authenticationNamespaceId: STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID,
-        authMethod: 'oauth_client',
+        authContextRef: 'better-auth-api-key:test-storefront-client',
+        authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+        authMethod: 'api_key',
         legalEntityId: '55555555-5555-4555-8555-555555555555',
         principalId,
         tenantId,
-        trustedStorefrontChannel: request.channel,
         trustedStorefrontId: request.storefrontAppId,
       }),
       correlationId: 'guest-classification-test',
@@ -63,7 +62,7 @@ const decide = (appId: string | undefined, keys: readonly string[]) =>
       readScope: () => Effect.succeedNone,
       readTeamIds: () => Effect.succeed([]),
     }),
-    check: { checkBulk: () => Effect.die('OAuth subjects must not request human grants') },
+    check: { checkBulk: () => Effect.die('Storefront client subjects must not request human grants') },
     decisionLog: { record: () => Effect.void },
     legalEntities: { listCandidateIds: () => Effect.succeed([]) },
     principalKinds: { readKind: () => Effect.succeed(Option.some('service' as const)) },
@@ -81,7 +80,7 @@ const decide = (appId: string | undefined, keys: readonly string[]) =>
 const facts = { ancestors: [], directCategories: [], revision: { assignments: 43, hierarchy: 17 } };
 
 describe('Guest Product classification', () => {
-  it.effect('admits only the persisted Guest workload as Assortment’s delegated subject', () =>
+  it.effect('admits only the storefront client workload as Assortment’s delegated subject', () =>
     Effect.gen(function* guestWorkloadAdmission() {
       expect((yield* decide('assortment', [workload])).outcome).toBe('ALLOWED');
       expect((yield* decide('assortment', [])).outcome).toBe('DENIED');
@@ -125,14 +124,13 @@ describe('Guest Product classification', () => {
     }),
   );
 
-  it.effect('rejects unsealed actor, app, and channel mismatches before accessing Catalog facts', () =>
+  it.effect('rejects unsealed actor and storefront mismatches before accessing Catalog facts', () =>
     Effect.gen(function* rejectsUnsealedScope() {
       const source = { read: () => Effect.die('must not read classification outside the sealed scope') };
       for (const [input, scope] of [
         [request, scopeFor()],
         [request, scopeFor('commerce-search')],
         [{ ...request, storefrontAppId: 'another-storefront' }, scopeFor('assortment')],
-        [{ ...request, channel: 'B2B' as const }, scopeFor('assortment')],
       ] as const) {
         const failure = yield* Effect.flip(readGuestProductClassification(input, scope, source));
         expect(Schema.is(ReadPermissionDenied)(failure)).toBe(true);

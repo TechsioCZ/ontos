@@ -5,8 +5,8 @@ import {
   RetailPortalBindingStateSchema,
   SellingLegalEntityRefSchema,
 } from '../domain/profile-contracts.ts';
-import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-customer-profile';
-import { RetailPortalProfileBindingRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-portal-profile-binding';
+import { RetailCustomerProfileRefSchema } from '../resources/retail-customer-profile.ts';
+import { RetailPortalProfileBindingRefSchema } from '../resources/retail-portal-profile-binding.ts';
 
 const PrincipalIdSchema = Schema.String.check(Schema.isUUID()).pipe(Schema.brand('PrincipalId'));
 const TenantIdSchema = Schema.String.check(Schema.isUUID()).pipe(Schema.brand('TenantId'));

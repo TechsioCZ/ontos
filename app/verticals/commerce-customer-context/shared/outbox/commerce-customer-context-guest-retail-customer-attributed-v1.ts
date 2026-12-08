@@ -4,7 +4,7 @@
 import { Schema } from 'effect';
 import { PartyRefSchema } from '@app/party-registry/resources/party';
 import { ProfileInstantSchema, SellingLegalEntityRefSchema } from '../domain/profile-contracts.ts';
-import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-customer-profile';
+import { RetailCustomerProfileRefSchema } from '../resources/retail-customer-profile.ts';
 
 export const OutboxPayloadSchema = Schema.Struct({
   attributedAt: ProfileInstantSchema,

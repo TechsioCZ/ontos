@@ -1,16 +1,8 @@
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { Effect } from 'effect';
 import { MarketBootstrapDependencyUnavailable } from '../../shared/domain/market-bootstrap-dependency.ts';
-import type { MarketBootstrapPolicyBatchCurrentResponse } from '../../shared/domain/customer-commerce-policy-administration.ts';
 import { customerCommercePolicyRepositoryForScope } from '../persistence/customer-commerce-policy-persistence.ts';
-
-/** Owner services over the scoped transaction only: the Current bootstrap policy candidates. */
-export interface MarketBootstrapResolutionServices {
-  readonly loadPolicyCandidates: (
-    eligibleSellingLegalEntityIds: readonly string[],
-    at: string,
-  ) => Effect.Effect<MarketBootstrapPolicyBatchCurrentResponse, MarketBootstrapDependencyUnavailable>;
-}
+import type { MarketBootstrapResolutionServices } from './market-bootstrap-resolution.read.ts';
 
 export const marketBootstrapResolutionServicesForTransaction = Effect.fn(
   'MarketBootstrapResolutionRead.serviceFactory',

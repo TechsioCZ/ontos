@@ -4,8 +4,8 @@ import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { ProfileReadProvenanceSchema } from '../domain/profile-contracts.ts';
 import { ProfileReconciliationCaseRefSchema } from '../resources/profile-reconciliation-case.ts';
-import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-customer-profile';
-import { RetailPortalProfileBindingRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-portal-profile-binding';
+import { RetailCustomerProfileRefSchema } from '../resources/retail-customer-profile.ts';
+import { RetailPortalProfileBindingRefSchema } from '../resources/retail-portal-profile-binding.ts';
 
 export const RetailPrincipalResolutionRequestSchema = Schema.Struct({
   profileRef: RetailCustomerProfileRefSchema,

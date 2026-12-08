@@ -1,0 +1,297 @@
+import { NodeCrypto } from '@effect/platform-node';
+import { and, eq, sql } from 'drizzle-orm';
+import { Effect, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
+import { expect, it } from 'effect-rstest';
+
+import { PrincipalIdSchema, TenantIdSchema } from '../../src/access/ids.ts';
+import { makeDrizzleAccessWorkloadBindings } from '../../src/access/workloads/bindings.ts';
+import {
+  StorefrontClientEnrollmentError,
+  changeStorefrontClientEnrollment,
+  previewStorefrontClientRegistration,
+} from '../../src/access/workloads/storefront-client-enrollment-store.ts';
+import type { StorefrontClientEnrollmentCommand } from '../../src/access/workloads/storefront-client-enrollment-store.ts';
+import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
+import { loadDatabaseConnectionPair } from '../../src/db/config.ts';
+import {
+  accessWorkloadBindings,
+  auditEvents,
+  coreRelations,
+  principalAuthBindings,
+  principals,
+  tenants,
+} from '../../src/db/schema.ts';
+import type { PrincipalKind } from '../../src/db/schema.ts';
+import { makeTestDatabaseFromClient, makeTestPgClient } from '../support/database.ts';
+
+/*
+ * The operator's Storefront Client enrollment on the real Core schema: written over the administrative connection and
+ * read back by the gate's own workload reader over the runtime connection, so what the command binds is what a request
+ * is admitted by. Access intent is append-only (D27), so this run's Tenants and Principals stay behind under random ids.
+ */
+const CLIENT = 'commerce.storefront-client';
+const LOOKUP = 'commerce.storefront-registry.storefront-client';
+const IDENTITY = 'core.identity-provider';
+const operator = 'ops@example.test';
+const reason = 'A new shop of the Tenant goes live';
+const nextUuid = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
+
+const refusalCodes = <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
+  Effect.flip(effect).pipe(
+    Effect.map((failure) => (Schema.is(StorefrontClientEnrollmentError)(failure) ? failure.refusals : [failure])),
+  );
+
+const fixture = Effect.gen(function* storefrontClientFixture() {
+  const connections = yield* loadDatabaseConnectionPair();
+  const admin = yield* makeTestDatabaseFromClient(
+    yield* makeTestPgClient(connections.admin.connectionString),
+    coreRelations,
+  );
+  const runtime = yield* makeTestDatabaseFromClient(
+    yield* makeTestPgClient(connections.runtime.connectionString),
+    coreRelations,
+  );
+  const tenantId = yield* nextUuid;
+  const foreignTenantId = yield* nextUuid;
+  yield* admin.insert(tenants).values(
+    [tenantId, foreignTenantId].map((id) => ({
+      defaultLocale: 'en',
+      name: 'Storefront client enrollment tenant',
+      slug: `storefront-client-enrollment-${id}`,
+      status: 'active' as const,
+      tenantId: id,
+    })),
+  );
+  const principal = Effect.fn('StorefrontClientEnrollmentTest.principal')(function* seedPrincipal(
+    kind: PrincipalKind = 'service',
+  ) {
+    const principalId = yield* nextUuid;
+    yield* admin
+      .insert(principals)
+      .values({ displayName: 'Storefront client', kind, principalId, status: 'active', tenantId });
+    return principalId;
+  });
+  const reader = makeDrizzleAccessWorkloadBindings({ executor: runtime });
+  const admitted = Effect.fn('StorefrontClientEnrollmentTest.admitted')(function* admittedKeys(principalId: string) {
+    const context = yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
+      authBindingId: yield* nextUuid,
+      authContextRef: 'better-auth-api-key:storefront-client-enrollment',
+      authMethod: 'api_key',
+      principalId,
+      tenantId,
+    });
+    const keys = yield* reader.readActiveWorkloadKeys({
+      principalId: PrincipalIdSchema.make(principalId),
+      scope: { ...context, correlationId: 'storefront-client-enrollment' },
+      tenantId: TenantIdSchema.make(tenantId),
+    });
+    return [...keys].toSorted((left, right) => left.localeCompare(right));
+  });
+  const rows = (principalId: string) =>
+    admin
+      .select({
+        incarnation: accessWorkloadBindings.incarnation,
+        status: accessWorkloadBindings.status,
+        workloadKey: accessWorkloadBindings.workloadKey,
+      })
+      .from(accessWorkloadBindings)
+      .where(and(eq(accessWorkloadBindings.tenantId, tenantId), eq(accessWorkloadBindings.principalId, principalId)));
+  const audited = (principalId: string) =>
+    admin
+      .select({ eventType: auditEvents.eventType, evidence: auditEvents.evidenceJson })
+      .from(auditEvents)
+      .where(and(eq(auditEvents.tenantId, tenantId), eq(auditEvents.targetResourceId, principalId)))
+      .orderBy(auditEvents.occurredAt);
+  const register = (
+    principalId: string,
+    options: Partial<{ identityProvider: boolean; rebindRevoked: boolean; tenantId: string }> = {},
+  ) =>
+    changeStorefrontClientEnrollment(admin, {
+      action: 'register',
+      identityProvider: false,
+      operator,
+      principalId,
+      reason,
+      rebindRevoked: false,
+      tenantId,
+      ...options,
+    } satisfies StorefrontClientEnrollmentCommand);
+  const revoke = (principalId: string) =>
+    changeStorefrontClientEnrollment(admin, { action: 'revoke', operator, principalId, reason, tenantId });
+  const preview = (principalId: string) =>
+    previewStorefrontClientRegistration(admin, { identityProvider: false, principalId, tenantId });
+
+  return { admin, admitted, audited, foreignTenantId, preview, principal, register, revoke, rows, tenantId };
+});
+
+it.layer(NodeCrypto.layer, { excludeTestServices: true })('storefront client enrollment', (suite) => {
+  suite.effect('registers, repeats without a write, revokes, and binds again only when told to', () =>
+    Effect.gen(function* storefrontClientLifecycle() {
+      const world = yield* fixture;
+      const client = yield* world.principal();
+
+      expect(yield* world.register(client)).toEqual({
+        activeWorkloads: [CLIENT, LOOKUP],
+        changedWorkloads: [CLIENT, LOOKUP],
+      });
+      expect(yield* world.admitted(client)).toEqual([CLIENT, LOOKUP]);
+      expect(yield* world.register(client)).toEqual({ activeWorkloads: [CLIENT, LOOKUP], changedWorkloads: [] });
+      // Customer sessions are added later to the same client.
+      expect(yield* world.register(client, { identityProvider: true })).toEqual({
+        activeWorkloads: [CLIENT, LOOKUP, IDENTITY],
+        changedWorkloads: [IDENTITY],
+      });
+      expect(yield* world.admitted(client)).toEqual([CLIENT, LOOKUP, IDENTITY]);
+      const first = yield* world.rows(client);
+      expect(first).toHaveLength(3);
+
+      expect(yield* world.revoke(client)).toEqual({
+        activeWorkloads: [],
+        changedWorkloads: [CLIENT, LOOKUP, IDENTITY],
+      });
+      expect(yield* world.admitted(client)).toEqual([]);
+      expect(yield* world.revoke(client)).toEqual({ activeWorkloads: [], changedWorkloads: [] });
+
+      expect(yield* refusalCodes(world.register(client))).toEqual(['revoked_binding_not_confirmed']);
+      expect(yield* world.admitted(client)).toEqual([]);
+      expect(yield* world.register(client, { rebindRevoked: true })).toEqual({
+        activeWorkloads: [CLIENT, LOOKUP],
+        changedWorkloads: [CLIENT, LOOKUP],
+      });
+      // The revoked rows stay as history and the new binding is a new incarnation.
+      const after = yield* world.rows(client);
+      expect(after.map(({ status }) => status).toSorted((left, right) => left.localeCompare(right))).toEqual([
+        'active',
+        'active',
+        'revoked',
+        'revoked',
+        'revoked',
+      ]);
+      expect(new Set(after.map(({ incarnation }) => incarnation)).size).toBe(5);
+
+      // One audit event per run that changed something, none for a repeated or refused run.
+      const events = yield* world.audited(client);
+      expect(events.map(({ eventType }) => eventType)).toEqual(
+        ['registered', 'registered', 'revoked', 'registered'].map(
+          (verb) => `core.identity.storefront-client-workloads.${verb}`,
+        ),
+      );
+      for (const { evidence } of events) {
+        expect(evidence).toMatchObject({ operator, reason });
+        expect(evidence).toHaveProperty('databaseSessionUser');
+      }
+    }),
+  );
+
+  suite.effect('writes nothing for a Principal that may not become a client', () =>
+    Effect.gen(function* storefrontClientRefusals() {
+      const world = yield* fixture;
+      const human = yield* world.principal('human');
+      const other = yield* world.principal();
+      yield* world.admin.insert(accessWorkloadBindings).values({
+        bindingId: yield* nextUuid,
+        incarnation: yield* nextUuid,
+        principalId: other,
+        status: 'active',
+        tenantId: world.tenantId,
+        workloadKey: 'party.registry.source-read',
+      });
+      const keyed = yield* world.principal();
+      const authBindingId = yield* nextUuid;
+      yield* world.admin.insert(principalAuthBindings).values({
+        authenticationNamespaceId: 'test.staff.better-auth.v1',
+        principalAuthBindingId: authBindingId,
+        principalId: keyed,
+        provider: 'better_auth',
+        providerSubjectId: `storefront-client-enrollment-${authBindingId}`,
+        status: 'active',
+        subjectType: 'api_key',
+        tenantId: world.tenantId,
+      });
+      const client = yield* world.principal();
+      const absent = yield* nextUuid;
+
+      expect(yield* refusalCodes(world.register(human))).toEqual(['principal_not_service']);
+      expect(yield* refusalCodes(world.register(other))).toEqual(['conflicting_workload']);
+      expect(yield* refusalCodes(world.register(keyed))).toEqual(['principal_has_api_key']);
+      expect(yield* refusalCodes(world.register(absent))).toEqual(['principal_unknown']);
+      // The Principal of one Tenant is unknown to another.
+      expect(yield* refusalCodes(world.register(client, { tenantId: world.foreignTenantId }))).toEqual([
+        'principal_unknown',
+      ]);
+      expect(yield* refusalCodes(world.revoke(client))).toEqual(['not_a_storefront_client']);
+      yield* world.admin.update(tenants).set({ status: 'suspended' }).where(eq(tenants.tenantId, world.tenantId));
+      expect(yield* refusalCodes(world.register(client))).toEqual(['tenant_not_active']);
+
+      for (const principalId of [human, keyed, client]) {
+        expect(yield* world.rows(principalId)).toEqual([]);
+        expect(yield* world.audited(principalId)).toEqual([]);
+      }
+      expect(yield* world.rows(other)).toHaveLength(1);
+    }),
+  );
+
+  suite.effect('binds a revoked client again only after its key is revoked', () =>
+    Effect.gen(function* rebindingWithAKey() {
+      const world = yield* fixture;
+      const client = yield* world.principal();
+      yield* world.register(client);
+      const authBindingId = yield* nextUuid;
+      yield* world.admin.insert(principalAuthBindings).values({
+        authenticationNamespaceId: 'test.staff.better-auth.v1',
+        principalAuthBindingId: authBindingId,
+        principalId: client,
+        provider: 'better_auth',
+        providerSubjectId: `storefront-client-enrollment-${authBindingId}`,
+        status: 'active',
+        subjectType: 'api_key',
+        tenantId: world.tenantId,
+      });
+      yield* world.revoke(client);
+
+      expect(yield* refusalCodes(world.register(client, { rebindRevoked: true }))).toEqual(['principal_has_api_key']);
+      expect(yield* world.admitted(client)).toEqual([]);
+
+      yield* world.admin
+        .update(principalAuthBindings)
+        .set({ revokedAt: sql`now()`, status: 'revoked' })
+        .where(eq(principalAuthBindings.principalAuthBindingId, authBindingId));
+      expect(yield* world.register(client, { rebindRevoked: true })).toEqual({
+        activeWorkloads: [CLIENT, LOOKUP],
+        changedWorkloads: [CLIENT, LOOKUP],
+      });
+    }),
+  );
+
+  suite.effect('previews a registration without writing anything, and refuses what a run would refuse', () =>
+    Effect.gen(function* previewsRegistration() {
+      const world = yield* fixture;
+      const client = yield* world.principal();
+      const human = yield* world.principal('human');
+      expect(yield* world.preview(client)).toEqual([CLIENT, LOOKUP]);
+      expect(yield* world.rows(client)).toEqual([]);
+      expect(yield* world.audited(client)).toEqual([]);
+      expect(yield* refusalCodes(world.preview(human))).toEqual(['principal_not_service']);
+      yield* world.register(client);
+      expect(yield* world.preview(client)).toEqual([]);
+    }),
+  );
+
+  suite.effect('binds once when two operators register the same client at the same time', () =>
+    Effect.gen(function* concurrentRegistration() {
+      const world = yield* fixture;
+      const client = yield* world.principal();
+
+      const receipts = yield* Effect.all([world.register(client), world.register(client)], {
+        concurrency: 'unbounded',
+      });
+
+      expect(
+        receipts.map(({ changedWorkloads }) => changedWorkloads.length).toSorted((left, right) => left - right),
+      ).toEqual([0, 2]);
+      expect(yield* world.rows(client)).toHaveLength(2);
+      expect(yield* world.audited(client)).toHaveLength(1);
+    }),
+  );
+});

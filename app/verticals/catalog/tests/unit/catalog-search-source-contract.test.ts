@@ -16,7 +16,7 @@ import type {
 } from '@app/catalog-selection-contracts/catalog-search-source-contract';
 import { ReadPermissionDenied, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
-import { STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import {
   RegisteredGatewayWorkloadSchema,
   trustVerifiedGatewayPrincipalContext,
@@ -268,15 +268,15 @@ const staffScope: OperationalScope = {
   tenantId,
 };
 
-/** A storefront OAuth client relayed by Search, as Core seals it for an admitted Guest. */
+/** A storefront client relayed by Search, as Core seals it for an admitted Guest. */
 const relayedGuest = (sellerScope: { readonly legalEntityId?: string } = {}) =>
   trustVerifiedGatewayPrincipalContext(
     {
       ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
         authBindingId: uuid('a8888888', 1),
-        authContextRef: 'better-auth-oauth-client:storefront',
-        authenticationNamespaceId: STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID,
-        authMethod: 'oauth_client',
+        authContextRef: 'better-auth-api-key:storefront',
+        authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+        authMethod: 'api_key',
         principalId,
         tenantId,
         ...sellerScope,

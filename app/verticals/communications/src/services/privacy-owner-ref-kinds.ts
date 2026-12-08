@@ -1,0 +1,20 @@
+/** The stable public name of each kind of record in a content reference; private table names never reach Privacy. */
+export const REF_KIND = {
+  attempt: 'attempt',
+  conflict: 'request-conflict',
+  conflictResolution: 'provider-observation-conflict-resolution',
+  decision: 'decision',
+  documentPin: 'document-pin',
+  handoffStop: 'handoff-stop',
+  intent: 'intent',
+  observation: 'provider-observation',
+  observationConflict: 'provider-observation-conflict',
+  originalRecipient: 'original-recipient',
+  providerCorrelation: 'provider-correlation',
+  providerDisclosure: 'provider-disclosure',
+  recoveryEvaluation: 'recovery-evaluation',
+  request: 'request',
+  resendLink: 'resend-link',
+  retryLink: 'retry-link',
+  templatePin: 'template-pin',
+} as const;

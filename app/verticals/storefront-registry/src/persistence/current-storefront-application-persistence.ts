@@ -1,5 +1,5 @@
 /* oxlint-disable effect-native/no-string-timestamp-schema -- The owner routine returns already encoded canonical UTC instants; expires: 2027-03-31. */
-import type { ScopedRoutineInvocationError, ScopedRoutineInvoker } from '@app/core-runtime';
+import type { ReadServiceFactory, ScopedRoutineInvocationError, ScopedRoutineInvoker } from '@app/core-runtime';
 import { PersistenceFailure, defineScopedRoutine } from '@app/core-runtime';
 import type { CurrentStorefrontApplicationRequest } from '@app/storefront-registry-contracts';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
@@ -45,6 +45,7 @@ export interface CurrentStorefrontApplicationSnapshot {
   readonly lifecycle: 'ACTIVE' | 'DRAFT' | 'RETIRED' | 'SUSPENDED';
   readonly observedAt: string;
   readonly revision: number;
+  readonly storefrontApplicationId?: string;
 }
 
 export interface CurrentStorefrontApplicationPersistenceResult {
@@ -82,9 +83,13 @@ const decodeCurrentSnapshot = Effect.fn('CurrentStorefrontApplicationPersistence
       observedAt: yield* canonicalInstant(current.observedAt),
       revision: current.revision,
     };
+    const identified =
+      current.storefrontApplicationId === undefined
+        ? snapshotBase
+        : { ...snapshotBase, storefrontApplicationId: current.storefrontApplicationId };
     const snapshot: CurrentStorefrontApplicationSnapshot = yield* Option.match(current.effectiveTo, {
-      onNone: () => Effect.succeed(snapshotBase),
-      onSome: (value) => canonicalInstant(value).pipe(Effect.map((effectiveTo) => ({ ...snapshotBase, effectiveTo }))),
+      onNone: () => Effect.succeed(identified),
+      onSome: (value) => canonicalInstant(value).pipe(Effect.map((effectiveTo) => ({ ...identified, effectiveTo }))),
     });
     return {
       generation: current.generation,
@@ -146,3 +151,7 @@ export const currentStorefrontApplicationPersistence = (
       }),
     ),
 });
+
+export const currentStorefrontApplicationPersistenceForScope: ReadServiceFactory<
+  CurrentStorefrontApplicationPersistence
+> = (transaction, scope) => Effect.succeed(currentStorefrontApplicationPersistence(transaction, scope.tenantId));

@@ -3,7 +3,7 @@ import { PartyContactPointRefSchema } from '@app/party-registry/resources/party-
 import { PartyRefSchema } from '@app/party-registry/resources/party';
 import { CounterpartyRefSchema } from '@app/party-registry-contracts/resources/counterparty';
 import { CounterpartyPurchasingProfileRefSchema } from '../resources/counterparty-purchasing-profile.ts';
-import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-customer-profile';
+import { RetailCustomerProfileRefSchema } from '../resources/retail-customer-profile.ts';
 import { SavedAddressRefSchema } from '../resources/saved-address.ts';
 
 const NonEmptyText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300));

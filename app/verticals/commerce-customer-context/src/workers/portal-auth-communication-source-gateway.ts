@@ -12,6 +12,12 @@ import {
   GatewayHttpUrlSchema,
   PORTAL_AUTH_COMMUNICATION_RELAY_VARIABLES,
 } from '../portal-auth/communications/relay-configuration.ts';
+import {
+  INVITATION_SOURCE_REQUIREMENT,
+  INVITATION_SOURCE_WORKER_KEY,
+  PORTAL_AUTH_SOURCE_REQUIREMENTS,
+} from '../portal-auth/communications/requirement-keys.ts';
+import { PortalAuthCommunicationRequestAlreadySubmitted } from './portal-auth-communication-request-already-submitted.ts';
 import { PortalAuthCommunicationRequestRefused } from './portal-auth-communication-request-refused.ts';
 import type { PortalAuthCommunicationRefusalCode } from './portal-auth-communication-request-refused.ts';
 import { SubmitPortalAuthCommunicationRequestRejected } from './submit-portal-auth-communication-request-rejected.ts';
@@ -25,7 +31,7 @@ const configuration = Config.schema(
 );
 
 /**
- * The last hop of the Portal Auth transport (#1406 D1): the module's own source worker, inside its genuine Core delivery,
+ * The last hop of this module's source transports (#1406 D1, #1405): the module's own source worker, inside its genuine Core delivery,
  * acquires a fresh registered-workload assertion for the public `submit-communication-request` Action and submits the request
  * there. The Shell seals this module as the verified caller of that exact delivery, which is what Communications binds the
  * request's claimed source to. The idempotency key is the request's own replay identity, so a redelivery lands on the stored
@@ -38,15 +44,18 @@ const configuration = Config.schema(
  */
 export interface PortalAuthCommunicationSourceGatewayService {
   /**
-   * Communications' stored decision of the request (or the conflict it recorded), as its public Action answered it; or its
-   * final refusal of the request itself (`PortalAuthCommunicationRequestRefused`), which no redelivery can change.
+   * Communications' stored decision of the request (or the conflict it recorded), as its public Action answered it; its
+   * final refusal of the request itself (`PortalAuthCommunicationRequestRefused`), which no redelivery can change; or the
+   * fact that it already holds a request under this key (`PortalAuthCommunicationRequestAlreadySubmitted`).
    */
   readonly submit: (
     request: CommunicationRequestEncoded,
     context: OutboxWorkerHandlerContext,
   ) => Effect.Effect<
     PortalAuthSubmission,
-    PortalAuthCommunicationRequestRefused | SubmitPortalAuthCommunicationRequestRejected
+    | PortalAuthCommunicationRequestAlreadySubmitted
+    | PortalAuthCommunicationRequestRefused
+    | SubmitPortalAuthCommunicationRequestRejected
   >;
 }
 
@@ -76,14 +85,17 @@ const CodedRefusalProblemSchema = Schema.Union([
   Schema.TaggedStruct('SubmitCommunicationRequestActionForbiddenProblem', {
     code: Schema.Literals(['communication_request_scope_mismatch', 'communication_request_source_mismatch']),
   }),
-  Schema.TaggedStruct('SubmitCommunicationRequestActionConflictProblem', {
-    code: Schema.Literal('action_request_hash_conflict'),
-  }),
   Schema.TaggedStruct('SubmitCommunicationRequestActionIneligibleProblem', {
     code: Schema.Literal('action_policy_denied'),
   }),
 ]);
 const isInvalidRequestProblem = Schema.is(InvalidRequestProblemSchema);
+/** Core's answer that this idempotency key already carried another body of the request: nothing is refused by it. */
+const isAlreadySubmittedProblem = Schema.is(
+  Schema.TaggedStruct('SubmitCommunicationRequestActionConflictProblem', {
+    code: Schema.Literal('action_request_hash_conflict'),
+  }),
+);
 const decodeCodedRefusal = Schema.decodeUnknownOption(CodedRefusalProblemSchema);
 const refused = (code: PortalAuthCommunicationRefusalCode) => new PortalAuthCommunicationRequestRefused({ code });
 
@@ -93,12 +105,25 @@ const makeGateway = (
 ): PortalAuthCommunicationSourceGatewayService => ({
   submit: Effect.fn('PortalAuthCommunicationSourceGateway.submit')(function* submit(request, context) {
     const requestCorrelation = context.correlationId ?? context.messageId;
+    // each source worker names the requirement of its own entrypoint
+    const requirement =
+      context.workerKey === INVITATION_SOURCE_WORKER_KEY
+        ? INVITATION_SOURCE_REQUIREMENT
+        : PORTAL_AUTH_SOURCE_REQUIREMENTS.SUBMIT_REQUEST;
+    const subject = {
+      _tag: 'RegisteredWorkload' as const,
+      context,
+      declarationKey: SUBMIT_DECLARATION_KEY,
+      operationRequirementKey: requirement.key,
+    };
+    const { legalEntityId } = request.scope;
     const issued = yield* acquireDelegatedGatewayContext(
       {
         audience: COMMUNICATIONS_AUDIENCE,
         legalEntityScope: 'subject',
         requestCorrelation,
-        subject: { _tag: 'RegisteredWorkload', context, declarationKey: SUBMIT_DECLARATION_KEY },
+        // a company's request is submitted for that company or not at all: the Shell refuses a company it cannot prove
+        subject: legalEntityId === undefined ? subject : { ...subject, legalEntityId },
       },
       crypto,
     ).pipe(Effect.mapError(unavailable));
@@ -117,6 +142,9 @@ const makeGateway = (
       },
     ).pipe(
       Effect.mapError((cause) => {
+        if (isAlreadySubmittedProblem(cause)) {
+          return new PortalAuthCommunicationRequestAlreadySubmitted();
+        }
         // a refusal of the request itself is final; anything else (an outage, a missing registration) is delivered again
         const code = isInvalidRequestProblem(cause)
           ? Option.some('communication_request_invalid' as const)

@@ -2,7 +2,7 @@ import { OfficialIdentifierInputSchema } from '@app/party-registry/domain/identi
 import { SourceProcessingIdentityWireSchema } from '@app/privacy-contracts/source-processing-identity';
 import { LegacyIcoInventoryAssertionSchema } from '@app/party-registry/apis/legacy-ico-inventory';
 import { Schema } from 'effect';
-import { CustomerProfileReadRequestSchema } from '../apis/customer-profile-read.ts';
+import { exactCustomerProfileFields } from '../apis/customer-profile-read.ts';
 import { ProfileBoundedKeySchema, ProfileInstantSchema } from '../domain/profile-contracts.ts';
 
 const RevisionSchema = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
@@ -15,7 +15,7 @@ const ProvenanceSchema = Schema.Struct({
   sourceRevision: ProfileBoundedKeySchema,
 });
 const changeFields = {
-  ...CustomerProfileReadRequestSchema.fields,
+  ...exactCustomerProfileFields,
   effectId: ProfileBoundedKeySchema,
   effectiveAt: ProfileInstantSchema,
   expectedRevision: RevisionSchema,
@@ -63,7 +63,7 @@ export const CustomerProfileIcoAssertionSchema = Schema.Struct({
 export const ChangeCustomerProfileIcoResultSchema = Schema.Struct({
   assertion: CustomerProfileIcoAssertionSchema,
   outcome: Schema.Literals(['APPLIED', 'REPLAY']),
-  profileRef: CustomerProfileReadRequestSchema.fields.profileRef,
+  profileRef: exactCustomerProfileFields.profileRef,
 });
 export class CustomerProfileIcoRejected extends Schema.TaggedError<CustomerProfileIcoRejected>()(
   'CustomerProfileIcoRejected',

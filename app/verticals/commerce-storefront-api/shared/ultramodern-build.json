@@ -1,0 +1,31 @@
+{
+  "deliveryUnit": {
+    "appId": "commerce-storefront-api",
+    "deployProfile": "cloudflare-ssr-mf-effect-v1",
+    "kind": "microvertical-delivery-unit",
+    "packageName": "@app/commerce-storefront-api",
+    "schemaVersion": 1,
+    "sourceRevision": "workspace",
+    "unitId": "app/commerce-storefront-api",
+    "version": "0.1.0",
+    "buildMarker": "2f4c94eff1dc339d",
+    "build": "2f4c94eff1dc339d"
+  },
+  "kind": "ultramodern-build-artifact",
+  "schemaVersion": 2,
+  "surfaces": {
+    "api": {
+      "appId": "commerce-storefront-api",
+      "deployProfile": "cloudflare-ssr-mf-effect-v1",
+      "kind": "microvertical-delivery-unit",
+      "packageName": "@app/commerce-storefront-api",
+      "schemaVersion": 1,
+      "sourceRevision": "workspace",
+      "unitId": "app/commerce-storefront-api",
+      "version": "0.1.0",
+      "buildMarker": "2f4c94eff1dc339d",
+      "build": "2f4c94eff1dc339d",
+      "surface": "api"
+    }
+  }
+}

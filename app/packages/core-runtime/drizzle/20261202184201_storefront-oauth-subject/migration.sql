@@ -1,3 +1,0 @@
-CREATE UNIQUE INDEX "core_auth_bindings_oauth_client_subject_global_uk" ON "core"."principal_auth_bindings" ("provider","provider_subject_id") WHERE "subject_type" = 'oauth_client';--> statement-breakpoint
-ALTER TABLE "core"."action_invocations" DROP CONSTRAINT "core_action_invocations_auth_method_ck", ADD CONSTRAINT "core_action_invocations_auth_method_ck" CHECK ("auth_method" is null or "auth_method" in ('session', 'api_key', 'system', 'support_impersonation', 'oauth_client'));--> statement-breakpoint
-ALTER TABLE "core"."principal_auth_bindings" DROP CONSTRAINT "core_auth_bindings_subject_type_ck", ADD CONSTRAINT "core_auth_bindings_subject_type_ck" CHECK ("subject_type" in ('user', 'api_key', 'oauth_client'));

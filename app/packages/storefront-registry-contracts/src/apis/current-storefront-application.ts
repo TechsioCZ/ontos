@@ -83,6 +83,8 @@ export const CurrentStorefrontApplicationCurrentSchema = Schema.Struct({
   observedAt: StorefrontRegistryInstantSchema,
   outcome: Schema.Literal('CURRENT'),
   ownerRevision: boundedText,
+  /** The Registry's own identity of this application. Owner configuration that names a Storefront stores it. */
+  storefrontApplicationId: Schema.optionalKey(StorefrontRegistryResourceIdSchema),
 }).check(
   Schema.makeFilter(({ allowedChannels: channels, requestedChannel }) =>
     channels.includes(requestedChannel) ? undefined : 'Current application must allow the requested channel',
@@ -159,6 +161,7 @@ export const CurrentStorefrontApplicationResponseSchema = Schema.Union([
 ]);
 export type CurrentStorefrontApplicationResponse = typeof CurrentStorefrontApplicationResponseSchema.Type;
 
+/** The typed operation reference a consumer passes to the Core SDK's `call`. */
 export const currentStorefrontApplicationOperation = moduleOperation({
   kind: 'read',
   path: '/reads/current-storefront-application',

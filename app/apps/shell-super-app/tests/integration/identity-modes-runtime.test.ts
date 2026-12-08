@@ -45,7 +45,7 @@ import {
   makeTestPgClient,
 } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { purgeFixtureRows } from '../../../../packages/core-runtime/tests/support/fixture-cleanup.ts';
-import { makeApiKeyService } from '../../api/auth/api-key-service.ts';
+import { ApiKeyProviderUnavailableError, makeApiKeyService } from '../../api/auth/api-key-service.ts';
 import { AuthConfig, loadAuthConfig } from '../../api/auth/config.ts';
 import { AuthDatabase, makeAuthDatabase } from '../../api/auth/db/client.ts';
 import { account, apikey, session, supportImpersonationRecovery, user } from '../../api/auth/db/schema.ts';
@@ -475,6 +475,50 @@ it.live.each([
     );
     expect(crossAdminDisabled.enabled).toBe(false);
     expect(crossAdminDisabled.cleanupPending).toBe(false);
+    // Rotation closes the old binding in the Core transaction that installs the new one, so the old secret is refused
+    // although its provider key was never disabled (here the provider cannot be reached at all).
+    const rotatedFrom = yield* provideAuthenticationNamespaceRegistry(
+      lifecycle.issue({
+        correlationId: randomUUID(),
+        idempotencyKey: randomUUID(),
+        managedPrincipalId: managedPrincipal.principalId,
+        name: 'Key to rotate',
+        principal: resolvedOriginal.principal,
+        requestHeaders: originalHeaders,
+      }),
+    );
+    const rotatedFromKey = yield* keys.verify(Redacted.value(rotatedFrom.secret));
+    expect((yield* resolver.resolveBetterAuthApiKey(rotatedFromKey.providerKeyId)).principalId).toBe(
+      managedPrincipal.principalId,
+    );
+    const providerDown = new ApiKeyProviderUnavailableError({
+      code: 'api_key_provider_unavailable',
+      reason: 'The provider is unavailable',
+    });
+    const rotation = yield* provideAuthenticationNamespaceRegistry(
+      makeIdentityLifecycleService(
+        actionRuntime,
+        { ...keys, setEnabled: () => Effect.fail(providerDown) },
+        resolver,
+      ).rotate({
+        correlationId: randomUUID(),
+        idempotencyKey: randomUUID(),
+        managedPrincipalId: managedPrincipal.principalId,
+        oldAuthBindingId: rotatedFrom.authBindingId,
+        principal: resolvedOriginal.principal,
+        reason: 'Integration proof of atomic rotation',
+        requestHeaders: originalHeaders,
+      }),
+    );
+    expect(rotation.cleanupPending).toBe(true);
+    const stillEnabled = yield* keys.verify(Redacted.value(rotatedFrom.secret));
+    expect(stillEnabled.providerKeyId).toBe(rotatedFromKey.providerKeyId);
+    const refusedOldSecret = yield* Effect.flip(resolver.resolveBetterAuthApiKey(rotatedFromKey.providerKeyId));
+    expect(Predicate.isTagged(refusedOldSecret, 'PrincipalBindingInactiveError')).toBe(true);
+    const replacementKey = yield* keys.verify(Redacted.value(rotation.secret));
+    expect((yield* resolver.resolveBetterAuthApiKey(replacementKey.providerKeyId)).principalId).toBe(
+      managedPrincipal.principalId,
+    );
     const supportRecoveryPrincipal = makeSupportRecoveryPrincipalContextResolver(
       {
         executor: coreDatabase,

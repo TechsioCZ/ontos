@@ -1,7 +1,14 @@
-import { PrincipalBindingMissingError, PrincipalResolver, PrincipalResolverUnavailableError } from '@app/core-runtime';
+import {
+  PrincipalBindingAmbiguousError,
+  PrincipalBindingInactiveError,
+  PrincipalBindingMissingError,
+  PrincipalInactiveError,
+  PrincipalResolver,
+  PrincipalResolverUnavailableError,
+  TenantInactiveError,
+} from '@app/core-runtime';
 import type { PrincipalResolverService } from '@app/core-runtime';
 import { makeEffectDrizzleAuthAdapter } from '@app/better-auth-effect-drizzle/server';
-import { CoreDatabase, testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { PgClient } from '@effect/sql-pg';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { Cause, Effect, Exit, Schema } from 'effect';
@@ -44,7 +51,6 @@ const authenticate = Effect.fn('DelegationAuthenticationTest.authenticate')(func
   const executor = yield* makeWithDefaults({ relations: authRelations }).pipe(
     Effect.provideService(PgClient.PgClient, controlledPgClient(sql)),
   );
-  const coreExecutor = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, controlledPgClient(sql)));
   const adapter = yield* makeEffectDrizzleAuthAdapter(executor, authDatabaseSchema);
   const resolver = makePrincipalResolverDouble({
     resolveBetterAuthApiKey: () => Effect.succeed(delegationUnitIdentity),
@@ -54,7 +60,6 @@ const authenticate = Effect.fn('DelegationAuthenticationTest.authenticate')(func
   const result = yield* Effect.exit(
     validateDelegationAuthentication(principal, delegationUnitNow).pipe(
       Effect.provideService(AuthDatabase, { adapter, executor }),
-      Effect.provideService(CoreDatabase, { executor: coreExecutor }),
       Effect.provideService(PrincipalResolver, resolver),
     ),
   );
@@ -269,4 +274,49 @@ it.effect(
         'unavailable',
       );
     }),
+);
+
+/** A Symmy or Payment relay principal: an integration API key that names no Legal Entity of its own. */
+const integrationKeyPrincipal = Schema.decodeUnknownSync(GatewayTrustedPrincipalContextSchema)({
+  authBindingId: delegationUnitIdentity.authBindingId,
+  authContextRef: 'better-auth-api-key:integration-key',
+  authenticationNamespaceId: 'ontos.staff.better-auth.v1',
+  authMethod: 'api_key',
+  principalId: delegationUnitIdentity.principalId,
+  tenantId: delegationUnitIdentity.tenantId,
+});
+
+for (const [label, failure, code] of [
+  ['resolver outage', new PrincipalResolverUnavailableError({ reason: 'Controlled outage' }), 'unavailable'],
+  ['ambiguous binding', new PrincipalBindingAmbiguousError(), 'forbidden'],
+  ['inactive binding', new PrincipalBindingInactiveError(), 'forbidden'],
+  ['missing binding', new PrincipalBindingMissingError(), 'forbidden'],
+  ['inactive Principal', new PrincipalInactiveError(), 'forbidden'],
+  ['inactive Tenant', new TenantInactiveError(), 'forbidden'],
+] as const) {
+  it.effect(`answers ${code} for an integration API-key subject with a ${label}`, () =>
+    Effect.gen(function* integrationSubject() {
+      const { result } = yield* authenticate(integrationKeyPrincipal, [[[true, null]]], {
+        resolveBetterAuthApiKey: () => Effect.fail(failure),
+      });
+      assertRejected(result, code);
+    }),
+  );
+}
+
+it.effect('reports an impersonator lookup outage as unavailable, never as a denial', () =>
+  Effect.gen(function* unavailableImpersonator() {
+    const { result } = yield* authenticate(
+      impersonated,
+      [[Object.values(supportSession)], [Object.values(originalSession)]],
+      {
+        ...supportResolver,
+        resolveBetterAuthUserForTenant: (id) =>
+          id === 'support-user'
+            ? Effect.fail(new PrincipalResolverUnavailableError({ reason: 'Controlled outage' }))
+            : Effect.succeed(delegationUnitIdentity),
+      },
+    );
+    assertRejected(result, 'unavailable');
+  }),
 );

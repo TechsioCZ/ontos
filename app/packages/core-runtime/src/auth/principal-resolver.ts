@@ -16,8 +16,6 @@ import {
   TenantInactiveError,
 } from './principal-resolver-errors.ts';
 
-import { STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID } from './staff-authentication-namespace.ts';
-
 export interface AvailableTenant {
   readonly name: string;
   readonly tenantId: string;
@@ -46,13 +44,13 @@ const ProviderSubjectIdSchema = Schema.String.check(Schema.isMinLength(1), Schem
 export const ProviderSubjectSchema = Schema.Struct({
   provider: Schema.Literal('better_auth'),
   providerSubjectId: ProviderSubjectIdSchema,
-  subjectType: Schema.Literals(['user', 'api_key', 'oauth_client']),
+  subjectType: Schema.Literals(['user', 'api_key']),
 });
 
 export interface ProviderSubject {
   readonly provider: 'better_auth';
   readonly providerSubjectId: string;
-  readonly subjectType: 'api_key' | 'user' | 'oauth_client';
+  readonly subjectType: 'api_key' | 'user';
 }
 
 const EvidencePrincipalIdSchema = Schema.String.pipe(Schema.brand('PrincipalId'));
@@ -225,6 +223,12 @@ export const classifyApiKeyPrincipal = Effect.fn('PrincipalResolver.classifyApiK
   },
 );
 
+/** One active managed API key binding of a Current service Principal in this resolver's namespace. */
+export interface ServicePrincipalApiKey {
+  readonly authBindingId: string;
+  readonly providerKeyId: string;
+}
+
 export interface PrincipalResolverService {
   /** The staff namespace is supplied by trusted deployment composition. */
   readonly authenticationNamespaceId: string;
@@ -255,10 +259,24 @@ export interface PrincipalResolverService {
   readonly resolveDefaultBetterAuthUser: (
     betterAuthUserId: string,
   ) => Effect.Effect<ResolvedPrincipalIdentity, PrincipalResolutionError>;
+  /**
+   * The provider subject recorded on one exact external user binding, only while the binding, its human Principal
+   * and the Tenant are active. The caller names the external namespace the binding must belong to.
+   */
+  readonly resolveExternalUserBindingSubject: (input: {
+    readonly authBindingId: string;
+    readonly authenticationNamespaceId: string;
+    readonly principalId: string;
+    readonly tenantId: string;
+  }) => Effect.Effect<string, PrincipalResolutionError>;
   readonly resolveProviderSubject: (
     subject: ProviderSubject,
     tenantId?: string,
   ) => Effect.Effect<ResolvedPrincipalIdentity, PrincipalResolutionError>;
+  readonly resolveServicePrincipalApiKeys: (input: {
+    readonly principalId: string;
+    readonly tenantId: string;
+  }) => Effect.Effect<readonly ServicePrincipalApiKey[], PrincipalResolutionError>;
   readonly verifySupportImpersonationStarted: (input: {
     readonly actionId: string;
     readonly originalPrincipalId: string;
@@ -348,6 +366,64 @@ export const makePrincipalResolver = (
         Effect.mapError((cause) => unavailable('Unable to resolve the API key binding', cause)),
         Effect.map(([record]) => record),
       );
+
+  /** The binding, Principal and Tenant facts of the bindings of one exact Principal in one namespace. */
+  const loadPrincipalBindings = (input: {
+    readonly authenticationNamespaceId: string;
+    readonly principalId: string;
+    readonly subjectType: ProviderSubject['subjectType'];
+    readonly tenantId: string;
+  }) =>
+    database.executor
+      .select({
+        authBindingId: principalAuthBindings.principalAuthBindingId,
+        bindingRevokedAt: principalAuthBindings.revokedAt,
+        bindingStatus: principalAuthBindings.status,
+        principalKind: principals.kind,
+        principalStatus: principals.status,
+        providerSubjectId: principalAuthBindings.providerSubjectId,
+        tenantStatus: tenants.status,
+      })
+      .from(principalAuthBindings)
+      .innerJoin(
+        principals,
+        and(
+          eq(principals.principalId, principalAuthBindings.principalId),
+          eq(principals.tenantId, principalAuthBindings.tenantId),
+        ),
+      )
+      .innerJoin(tenants, eq(tenants.tenantId, principalAuthBindings.tenantId))
+      .where(
+        and(
+          eq(principalAuthBindings.tenantId, input.tenantId),
+          eq(principalAuthBindings.principalId, input.principalId),
+          eq(principalAuthBindings.authenticationNamespaceId, input.authenticationNamespaceId),
+          eq(principalAuthBindings.subjectType, input.subjectType),
+        ),
+      )
+      .pipe(Effect.mapError((cause) => unavailable('Unable to resolve the principal bindings', cause)));
+
+  /** The bindings of a Principal of one kind that are active together with the Principal and the Tenant. */
+  const currentBindingsOf = Effect.fn('PrincipalResolver.currentBindings')(function* currentBindings(
+    input: Parameters<typeof loadPrincipalBindings>[0],
+    principalKind: PrincipalKind,
+  ) {
+    const records = yield* loadPrincipalBindings(input);
+    if (records.length === 0) {
+      return yield* new PrincipalBindingMissingError();
+    }
+    const active = records.filter((record) => record.bindingStatus === 'active' && record.bindingRevokedAt === null);
+    if (active.length === 0) {
+      return yield* new PrincipalBindingInactiveError();
+    }
+    if (active.some((record) => record.principalStatus !== 'active' || record.principalKind !== principalKind)) {
+      return yield* new PrincipalInactiveError();
+    }
+    if (active.some((record) => record.tenantStatus !== 'active')) {
+      return yield* new TenantInactiveError();
+    }
+    return active;
+  });
 
   return {
     authenticationNamespaceId,
@@ -451,17 +527,18 @@ export const makePrincipalResolver = (
         providerSubjectId: betterAuthUserId,
         subjectType: 'user',
       }).pipe(Effect.flatMap(classifyDefaultPrincipal)),
+    resolveExternalUserBindingSubject: (input) =>
+      currentBindingsOf({ ...input, subjectType: 'user' }, 'human').pipe(
+        Effect.flatMap((records) => {
+          const bound = records.find((record) => record.authBindingId === input.authBindingId);
+          return bound === undefined
+            ? Effect.fail(new PrincipalBindingInactiveError())
+            : Effect.succeed(bound.providerSubjectId);
+        }),
+      ),
     resolveProviderSubject: (subject, tenantId) =>
       loadRecords(subject, tenantId).pipe(
         Effect.flatMap((records) => {
-          if (subject.subjectType === 'oauth_client') {
-            return classifyApiKeyPrincipal(records).pipe(
-              Effect.filterOrFail(
-                (identity) => identity.principalKind === 'service',
-                () => new PrincipalInactiveError(),
-              ),
-            );
-          }
           if (subject.subjectType === 'api_key') {
             return classifyApiKeyPrincipal(records);
           }
@@ -470,6 +547,15 @@ export const makePrincipalResolver = (
           }
           return classifySelectedPrincipal(records, tenantId);
         }),
+      ),
+    resolveServicePrincipalApiKeys: (input) =>
+      currentBindingsOf({ ...input, authenticationNamespaceId, subjectType: 'api_key' }, 'service').pipe(
+        Effect.map((records) =>
+          records.map((record) => ({
+            authBindingId: record.authBindingId,
+            providerKeyId: record.providerSubjectId,
+          })),
+        ),
       ),
     verifySupportImpersonationStarted: (input) =>
       database.executor
@@ -520,16 +606,3 @@ const principalResolverLive = (configuration: PrincipalResolverConfiguration) =>
   );
 
 export { principalResolverLive as PrincipalResolverLive };
-
-export const resolveStorefrontOAuthClient = Effect.fn('Core.resolveStorefrontOAuthClient')(
-  function* resolveStorefrontOAuthClient(providerSubjectId: string) {
-    const database = yield* CoreDatabase;
-    return yield* makePrincipalResolver(database, {
-      authenticationNamespaceId: STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID,
-    }).resolveProviderSubject({
-      provider: 'better_auth',
-      providerSubjectId,
-      subjectType: 'oauth_client',
-    });
-  },
-);

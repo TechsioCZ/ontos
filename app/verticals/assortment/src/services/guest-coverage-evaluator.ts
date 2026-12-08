@@ -35,9 +35,9 @@ import {
 import { discoveryClassificationFromObservation } from '../adapters/discovery-category-classification.ts';
 import { GuestBuildOwnerUnavailable, isGuestBuildCatalogBasis } from '../adapters/guest-build-owner-calls.ts';
 import type { GuestBuildOwnerCalls, GuestBuildSliceBasis } from '../adapters/guest-build-owner-calls.ts';
-import type { DecisionSetReadTransaction, GuestPolicyContext } from './decision-set-reader.ts';
+import type { DecisionSetReadTransaction } from './decision-set-reader.ts';
 import { evaluateGuestBuildBatch, readGuestPolicyValidity } from './discovery-build-decisions.ts';
-import type { GuestBuildProduct } from './discovery-build-decisions.ts';
+import type { GuestBuildProduct, GuestPolicyContext } from './discovery-build-decisions.ts';
 import { publishedGuestCoverageRejection } from './guest-coverage-basis.ts';
 import type { GuestCoverageBuildBasis } from './guest-coverage-basis.ts';
 import {

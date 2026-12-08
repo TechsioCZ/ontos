@@ -1,9 +1,5 @@
 import type { OperationalScope } from '@app/core-runtime';
-import {
-  ReadPermissionDenied,
-  TrustedPrincipalContextSchema,
-  trustVerifiedGatewayPrincipalContext,
-} from '@app/core-runtime';
+import { ReadPermissionDenied, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import {
   CallForbiddenSchema,
   CallUnavailableSchema,
@@ -269,68 +265,6 @@ const readsUnderTest = [
   },
 ] as const;
 
-const oauthScope = (appId = 'commerce-customer-context', channel: 'B2B' | 'B2C' = 'B2C') =>
-  trustVerifiedGatewayPrincipalContext(
-    {
-      ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
-        authBindingId: '77777777-7777-4777-8777-777777777777',
-        authContextRef: 'oauth-client:storefront',
-        authenticationNamespaceId: 'storefront',
-        authMethod: 'oauth_client',
-        legalEntityId: sellerId,
-        principalId,
-        tenantId,
-        trustedStorefrontChannel: channel,
-        trustedStorefrontId: storefrontRef.appId,
-      }),
-      correlationId: 'market-guest-test',
-    },
-    'd'.repeat(64),
-    undefined,
-    { appId, buildMarker: 'ccc-build', principalId },
-  );
-
-for (const read of readsUnderTest) {
-  it.effect(`${read.name} bounds OAuth discovery to the signed Guest seller and B2C Storefront`, () =>
-    Effect.gen(function* guestDiscovery() {
-      const request = {
-        channel: 'B2C',
-        effectiveAt: at,
-        sellingLegalEntityRestriction: sellerRef,
-        storefrontRef,
-        subject: { kind: 'GUEST', subjectRef: 'guest-discovery' },
-      } as const;
-      const persistence = withSnapshot(
-        { ...snapshot, facts: [{ lifecycle: 'ACTIVE', tuple: { ...eligibleTuple, channel: 'B2C' } }] },
-        7,
-      );
-      const admitted = read.run(request, { persistence, scope: oauthScope() });
-      expect(yield* admitted.outcome).toBe(
-        read.name === 'eligible-market-tuples' ? 'ELIGIBLE_MARKET_TUPLES' : 'MARKET_RESOLVED',
-      );
-      expect(admitted.probe.calledWith()).toEqual([]);
-
-      const { sellingLegalEntityRestriction: _seller, ...noSeller } = request;
-      const { subject: _guest, ...noSubject } = request;
-      for (const [invalid, principal] of [
-        [noSubject, oauthScope()],
-        [noSeller, oauthScope()],
-        [{ ...request, subject: retailSubject }, oauthScope()],
-        [{ ...request, subject: counterpartySubject }, oauthScope()],
-        [{ ...request, channel: 'B2B' }, oauthScope()],
-        [request, oauthScope('commerce-customer-context', 'B2B')],
-        [{ ...request, storefrontRef: { ...storefrontRef, appId: 'other-shop' } }, oauthScope()],
-        [{ ...request, sellingLegalEntityRestriction: { ...sellerRef, resourceId: profileId } }, oauthScope()],
-        [request, oauthScope('wrong-module')],
-      ] satisfies readonly (readonly [typeof EligibleMarketTuplesRequestSchema.Encoded, OperationalScope])[]) {
-        const denied = read.run(invalid, { persistence, scope: principal });
-        expect(Schema.is(ReadPermissionDenied)(yield* Effect.flip(denied.outcome))).toBe(true);
-        expect(denied.probe.loadedWith()).toEqual([]);
-      }
-    }),
-  );
-}
-
 const eligible = (input: Parameters<typeof runEligibleMarketTuples>[0], fixture: Fixture) =>
   runEligibleMarketTuples(
     input,
@@ -369,6 +303,22 @@ describe('Commerce Market governed resolution reads', () => {
         storefrontRef: { ...storefrontRef, appId: 'untrusted-shop' },
       });
       const error = yield* Effect.flip(eligible(input, { persistence: available }));
+      expect(Schema.is(ReadPermissionDenied)(error)).toBe(true);
+    }),
+  );
+
+  it.effect('refuses a relayed workload subject that carries no trusted Storefront', () =>
+    Effect.gen(function* relayedWithoutStorefront() {
+      const input = Schema.decodeUnknownSync(ResolveCommerceMarketRequestSchema)({
+        channel: 'B2C',
+        effectiveAt: at,
+        sellingLegalEntityRestriction: sellerRef,
+        storefrontRef,
+      });
+      const { trustedStorefrontId: _trustedStorefrontId, ...withoutStorefront } = scope;
+      const error = yield* Effect.flip(
+        resolve(input, { persistence: available, scope: { ...withoutStorefront, authMethod: 'api_key' } }),
+      );
       expect(Schema.is(ReadPermissionDenied)(error)).toBe(true);
     }),
   );

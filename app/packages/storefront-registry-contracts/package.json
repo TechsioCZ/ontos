@@ -6,11 +6,10 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./storefront-client-binding": "./src/storefront-client-binding.ts",
-    "./current-storefront-client-binding": "./src/apis/current-storefront-client-binding.ts",
-    "./current-storefront-client-binding/client": "./src/api/current-storefront-client-binding-client.ts",
     "./current-storefront-application": "./src/apis/current-storefront-application.ts",
     "./current-storefront-application/client": "./src/api/current-storefront-application-client.ts",
+    "./resolve-storefront-client-binding": "./src/apis/resolve-storefront-client-binding.ts",
+    "./resolve-storefront-client-binding/client": "./src/api/resolve-storefront-client-binding-client.ts",
     "./verify-current-storefront-application-v1": "./src/apis/verify-current-storefront-application-v1.ts",
     "./verify-current-storefront-application-v1/client": "./src/api/verify-current-storefront-application-v1-client.ts"
   },
@@ -31,8 +30,8 @@
   "ontosContractOwner": {
     "appId": "storefront-registry",
     "moduleApis": [
-      "current-storefront-client-binding",
       "current-storefront-application",
+      "resolve-storefront-client-binding",
       "verify-current-storefront-application-v1"
     ],
     "moduleId": "commerce.storefront-registry",

@@ -19,6 +19,8 @@
     "./api/storefront-product-search-client": "./src/api/storefront-product-search-client.ts",
     "./api/storefront-search": "./shared/apis/storefront-search.ts",
     "./api/storefront-search-client": "./src/api/storefront-search-client.ts",
+    "./api/storefront-search-suggestions": "./shared/apis/storefront-search-suggestions.ts",
+    "./api/storefront-search-suggestions-client": "./src/api/storefront-search-suggestions-client.ts",
     "./contracts": "./shared/search-contracts.ts",
     "./contracts/context": "./shared/domain/context.ts",
     "./contracts/identity": "./shared/domain/identity.ts",

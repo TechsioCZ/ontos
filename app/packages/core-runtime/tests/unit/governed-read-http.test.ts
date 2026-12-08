@@ -57,6 +57,9 @@ const capturedLoggerLayer = (entries: string[]) =>
     }),
   ]);
 
+/** Every entry but the one record each Read leaves: what else its failure was diagnosed with. */
+const diagnosticsOf = (entries: readonly string[]) => entries.filter((entry) => !entry.includes('A governed Read '));
+
 const reason = 'safe reason';
 const coreFailures: readonly [ReadCoreError, ReturnType<(typeof problems)[keyof typeof problems]>][] = [
   [
@@ -457,6 +460,159 @@ it.effect('passes only payload, trusted principal, registration, and correlation
   }),
 );
 
+it.effect('names the request on every log written while its Read runs', () =>
+  Effect.gen(function* identifyReadLogs() {
+    // What an owner's handler or routine logs while the Read runs.
+    const loggingRuntime: ReadRuntimeService = {
+      ...readRuntime,
+      runRead: () =>
+        Effect.logWarning('An owner routine invocation failed').pipe(
+          Effect.andThen(
+            Effect.fail(new ReadHandlerUnavailable({ code: 'read_handler_unavailable', reason: 'unavailable' })),
+          ),
+        ),
+    };
+    const handler = makeGovernedReadHttpHandler({
+      authenticatePrincipal: () => Effect.succeed(principal),
+      problems,
+      registration,
+    });
+    const logEntries: string[] = [];
+    yield* handler({
+      payload: { query: 'fixture' },
+      request: { headers: Headers.fromInput({ 'x-correlation-id': 'correlation-read' }) },
+    }).pipe(
+      Effect.exit,
+      Effect.provideService(ReadRuntime, loggingRuntime),
+      Effect.provideService(HttpServerRequest.HttpServerRequest, requestService),
+      Effect.provide(capturedLoggerLayer(logEntries)),
+    );
+    expect(logEntries).toHaveLength(2);
+    for (const entry of logEntries) {
+      expect(entry).toContain('"correlationId":"correlation-read"');
+    }
+  }),
+);
+
+it.effect('records what became of every Read under its correlation, without any value of it', () =>
+  Effect.gen(function* recordEveryRead() {
+    const unavailable = new ReadHandlerUnavailable({ code: 'read_handler_unavailable', reason: 'PRIVATE_REASON' });
+    const runtimes = [
+      { ...readRuntime, runRead: readRuntime.runRead },
+      { ...readRuntime, runRead: () => Effect.fail(unavailable) },
+    ];
+    const logEntries: string[] = [];
+    for (const runtime of runtimes) {
+      const handler = makeGovernedReadHttpHandler({
+        authenticatePrincipal: () => Effect.succeed(principal),
+        problems,
+        registration,
+      });
+      yield* handler({
+        payload: { query: 'PRIVATE_PAYLOAD' },
+        request: { headers: Headers.fromInput({ 'x-correlation-id': 'correlation-record' }) },
+      }).pipe(
+        Effect.exit,
+        Effect.provideService(ReadRuntime, runtime),
+        Effect.provideService(HttpServerRequest.HttpServerRequest, requestService),
+        Effect.provide(capturedLoggerLayer(logEntries)),
+      );
+    }
+    const records = yield* Schema.decodeUnknownEffect(
+      Schema.Array(
+        Schema.fromJsonString(
+          Schema.Struct({
+            annotations: Schema.Record(Schema.String, Schema.Unknown),
+            level: Schema.String,
+            message: Schema.Unknown,
+          }),
+        ),
+      ),
+    )(logEntries);
+    const { readKey } = registration.descriptor;
+    expect(records).toEqual([
+      {
+        annotations: { correlationId: 'correlation-record' },
+        level: 'INFO',
+        message: ['A governed Read was served', { readKey }],
+      },
+      {
+        annotations: { correlationId: 'correlation-record' },
+        level: 'WARN',
+        message: [
+          'A governed Read did not succeed',
+          { failures: [{ code: 'read_handler_unavailable', tag: 'ReadHandlerUnavailable' }], readKey },
+        ],
+      },
+    ]);
+    expect(logEntries.join('\n')).not.toMatch(/PRIVATE_/u);
+  }),
+);
+
+it.effect(
+  'records a Read refused at principal authentication under its correlation and trace, without its credential',
+  () =>
+    Effect.gen(function* recordRefusedAuthentication() {
+      const logEntries: string[] = [];
+      let runtimeCalls = 0;
+      const countingRuntime: ReadRuntimeService = {
+        ...readRuntime,
+        runRead: (input) => {
+          runtimeCalls += 1;
+          return readRuntime.runRead(input);
+        },
+      };
+      const answers: unknown[] = [];
+      for (const refusal of [problems.authentication(), problems.unavailable()]) {
+        const handler = makeGovernedReadHttpHandler({
+          authenticatePrincipal: () => Effect.fail(refusal),
+          problems,
+          registration,
+        });
+        const exit = yield* handler({
+          payload: { query: 'PRIVATE_PAYLOAD' },
+          request: {
+            headers: Headers.fromInput({
+              authorization: 'Bearer PRIVATE_CREDENTIAL',
+              'x-correlation-id': 'correlation-refused',
+              'x-trace-id': 'trace-refused',
+            }),
+          },
+        }).pipe(
+          Effect.exit,
+          Effect.provideService(ReadRuntime, countingRuntime),
+          Effect.provideService(HttpServerRequest.HttpServerRequest, requestService),
+          Effect.provide(capturedLoggerLayer(logEntries)),
+        );
+        answers.push(Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined);
+      }
+      // The answer is the owner's declared problem, as before, and the Read did not run.
+      expect(answers).toEqual([problems.authentication(), problems.unavailable()]);
+      expect(runtimeCalls).toBe(0);
+      const records = yield* Schema.decodeUnknownEffect(
+        Schema.Array(
+          Schema.fromJsonString(
+            Schema.Struct({
+              annotations: Schema.Record(Schema.String, Schema.Unknown),
+              level: Schema.String,
+              message: Schema.Unknown,
+            }),
+          ),
+        ),
+      )(logEntries);
+      const { owningModuleKey, readKey } = registration.descriptor;
+      const annotations = { correlationId: 'correlation-refused', traceId: 'trace-refused' };
+      expect(records).toEqual(
+        ['unauthenticated', 'unavailable'].map((refusal) => ({
+          annotations,
+          level: 'WARN',
+          message: ['A governed Read was refused at principal authentication', { owningModuleKey, readKey, refusal }],
+        })),
+      );
+      expect(logEntries.join('\n')).not.toMatch(/PRIVATE_/u);
+    }),
+);
+
 it.effect('sanitizes unexpected defects at the complete governed handler boundary', () =>
   Effect.gen(function* sanitizeHandlerDefects() {
     // SAFETY: This test double exercises only the handler's runRead call and deliberately omits no
@@ -492,9 +648,10 @@ it.effect('sanitizes unexpected defects at the complete governed handler boundar
         /private database connection detail/u,
       );
     }
-    expect(logEntries.length).toBe(1);
+    const diagnostics = diagnosticsOf(logEntries);
+    expect(diagnostics.length).toBe(1);
     expect(logEntries.join('\n')).not.toMatch(/private database connection detail/u);
-    expect(logEntries[0] ?? '').toMatch(/correlation-defect/u);
+    expect(diagnostics[0] ?? '').toMatch(/correlation-defect/u);
   }),
 );
 
@@ -541,7 +698,8 @@ it.effect('logs only fixed classifications for internal Core read failures', () 
       if (Exit.isFailure(exit)) {
         expect(Cause.squash(exit.cause)).toEqual(problems.internal());
       }
-      expect(logEntries).toHaveLength(1);
+      const diagnostics = diagnosticsOf(logEntries);
+      expect(diagnostics).toHaveLength(1);
       const captured = yield* Schema.decodeUnknownEffect(
         Schema.fromJsonString(
           Schema.Struct({
@@ -549,53 +707,16 @@ it.effect('logs only fixed classifications for internal Core read failures', () 
             message: Schema.String,
           }),
         ),
-      )(logEntries[0]);
+      )(diagnostics[0]);
       expect(captured.annotations).toEqual({ failureCategory, reasonCode });
       expect(captured.message).toBe('Governed-read HTTP Core failure');
-      expect(logEntries.join('\n')).not.toMatch(/PRIVATE_|lastStage|reason"|cause"|readKey|principalId/u);
+      expect(diagnostics.join('\n')).not.toMatch(/readKey/u);
+      expect(logEntries.join('\n')).not.toMatch(/PRIVATE_|lastStage|reason"|cause"|principalId/u);
     }
   }),
 );
 
-it.effect('logs only a correlated static classification for an OAuth 503', () =>
-  Effect.gen(function* oauthUnavailableDiagnostic() {
-    const uuid = '00000000-0000-4000-8000-000000000010';
-    const failingRuntime: ReadRuntimeService = {
-      ...readRuntime,
-      runRead: () => Effect.fail(new ReadHandlerUnavailable({ code: 'read_handler_unavailable', reason: 'PRIVATE' })),
-    };
-    const handler = makeGovernedReadHttpHandler({
-      authenticatePrincipal: () => Effect.succeed({ ...principal, authMethod: 'oauth_client' as const }),
-      problems,
-      registration,
-    });
-    for (const correlation of [uuid, 'untrusted-correlation']) {
-      const entries: string[] = [];
-      const exit = yield* handler({
-        payload: { query: 'PRIVATE' },
-        request: { headers: Headers.fromInput({ 'x-correlation-id': correlation }) },
-      }).pipe(
-        Effect.exit,
-        Effect.provideService(ReadRuntime, failingRuntime),
-        Effect.provideService(HttpServerRequest.HttpServerRequest, requestService),
-        Effect.provide(capturedLoggerLayer(entries)),
-      );
-      expect(Exit.isFailure(exit)).toBe(true);
-      if (Exit.isFailure(exit)) {
-        expect(Cause.squash(exit.cause)).toEqual(problems.unavailable());
-      }
-      if (correlation === uuid) {
-        expect(entries).toHaveLength(1);
-        expect(entries.join('')).toContain(`storefront-read-failure ${uuid} ReadHandlerUnavailable`);
-        expect(entries.join('')).not.toContain('PRIVATE');
-      } else {
-        expect(entries).toEqual([]);
-      }
-    }
-  }),
-);
-
-it.effect('does not add logs for denied or unavailable Core read failures', () =>
+it.effect('adds no diagnostic beyond the Read record for denied or unavailable Core read failures', () =>
   Effect.gen(function* preserveExpectedReadFailures() {
     for (const [failure, expected] of coreFailures) {
       if (expected.kind !== 'forbidden' && expected.kind !== 'unavailable') {
@@ -621,7 +742,7 @@ it.effect('does not add logs for denied or unavailable Core read failures', () =
       if (Exit.isFailure(exit)) {
         expect(Cause.squash(exit.cause)).toEqual(expected);
       }
-      expect(logEntries).toEqual([]);
+      expect(diagnosticsOf(logEntries)).toEqual([]);
     }
   }),
 );

@@ -65,7 +65,7 @@ const tenantId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const legalEntityId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const trustedStorefrontId = 'kitchen-shop';
 const scope = {
-  authMethod: 'oauth_client' as const,
+  authMethod: 'api_key' as const,
   correlationId: 'query-release',
   legalEntityId,
   principalId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',

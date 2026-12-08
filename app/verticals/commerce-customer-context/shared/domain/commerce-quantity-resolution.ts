@@ -3,7 +3,7 @@ import { Schema } from 'effect';
 import { OwnerVerifiableSetCompletenessEvidenceSchema } from '@app/shared-contracts';
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
 import { CounterpartyPurchasingProfileRefSchema } from '../resources/counterparty-purchasing-profile.ts';
-import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-customer-profile';
+import { RetailCustomerProfileRefSchema } from '../resources/retail-customer-profile.ts';
 import type {
   CurrentCommerceQuantityAssignment,
   CurrentCommerceQuantityPolicySet,

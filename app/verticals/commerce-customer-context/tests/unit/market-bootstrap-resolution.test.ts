@@ -8,7 +8,7 @@ import {
   validateActiveApplicationCompositionSnapshot,
 } from '@app/core-runtime';
 import {
-  STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID,
+  STAFF_AUTHENTICATION_NAMESPACE_ID,
   staffAuthenticationNamespaceRegistryLayer,
 } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeActiveApplicationCompositionService } from '@app/core-runtime/modules/active-application-composition';
@@ -58,8 +58,10 @@ import {
   marketBootstrapResolutionCalls,
   runMarketBootstrapResolution,
 } from '../../src/api/market-bootstrap-resolution.read.ts';
-import type { MarketBootstrapResolutionRunContext } from '../../src/api/market-bootstrap-resolution.read.ts';
-import type { MarketBootstrapResolutionServices } from '../../src/api/market-bootstrap-resolution-services.ts';
+import type {
+  MarketBootstrapResolutionRunContext,
+  MarketBootstrapResolutionServices,
+} from '../../src/api/market-bootstrap-resolution.read.ts';
 
 /* oxlint-disable anti-slop/no-conditional-empty-object-spread -- Test fixtures preserve exact optional schema fields. */
 
@@ -762,9 +764,8 @@ const storefrontScopeForGuest = (revision = 'a'.repeat(64)) =>
       ...scope,
       authBindingId: '55555555-5555-4555-8555-555555555555',
       authContextRef: 'unit:shop-service',
-      authenticationNamespaceId: STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID,
-      authMethod: 'oauth_client',
-      trustedStorefrontChannel: 'B2C',
+      authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+      authMethod: 'api_key',
     },
     revision,
     undefined,
@@ -1195,8 +1196,6 @@ it.layer(NodeCrypto.layer)('Guest discovery through Core admission and declared 
         ownerAuthorizationDecision: 'allowed',
         ownerRegistration: host,
         permissionDecision: 'denied',
-        persistedBindingSubjectType: 'oauth_client',
-        persistedPrincipalKind: 'service',
         scope: callContext,
         scopeAccess: 'allowed',
       });
@@ -1222,7 +1221,7 @@ it.layer(NodeCrypto.layer)('Guest discovery through Core admission and declared 
       expect(harness.snapshot().routedCalls).toHaveLength(4);
       for (const call of harness.snapshot().routedCalls) {
         expect(call.execution.callerSource.principal).toMatchObject({
-          authMethod: 'oauth_client',
+          authMethod: 'api_key',
           legalEntityId: sellerOneId,
           principalId: principal.principalId,
           trustedStorefrontId: storefrontId,

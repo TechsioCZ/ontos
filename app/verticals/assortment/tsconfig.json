@@ -24,9 +24,9 @@
   ],
   "references": [
     { "path": "../../packages/assortment-contracts" },
+    { "path": "../../packages/assortment-storefront-contracts" },
     { "path": "../../packages/catalog-selection-contracts" },
-    {
-      "path": "../../packages/shared-contracts"
-    },
+    { "path": "../../packages/commerce-customer-context-contracts" },
+    { "path": "../../packages/shared-contracts" }
   ]
 }

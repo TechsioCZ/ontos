@@ -73,12 +73,6 @@ const catalogProductInventoryEntrypoint = defineTenantModuleEntrypoint({
 
 export const catalogProductInventoryRead = defineRead(
   {
-    accessActor: {
-      callers: ['commerce-search'],
-      reason: 'Commerce Search enumerates Product identities for its currently bound Storefront requester',
-      subject: 'identity',
-      subjectWorkloads: ['commerce.storefront.guest-discovery'],
-    },
     accessDeclaration: {
       key: 'commerce.catalog.catalog-product-inventory.read',
       kind: 'read',
@@ -88,10 +82,6 @@ export const catalogProductInventoryRead = defineRead(
       selectors: [],
     },
     accessKind: 'detail',
-    accessWorkload: {
-      reason: 'The registered Commerce Search title projection enumerates the current Catalog Product inventory',
-      workloads: ['commerce.search.product-title-projection'],
-    },
     entrypoint: catalogProductInventoryEntrypoint,
     evidencePolicy: {
       captureMode: 'metadata_only',

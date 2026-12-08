@@ -1,0 +1,90 @@
+import type { ContentDocument } from '@app/content-contracts/document';
+import type { ReadHandlerUnavailable } from '@app/core-runtime';
+import { Effect, Option } from 'effect';
+import type { Schema } from 'effect';
+
+import { PUBLISHED_ANSWER_MAX_BYTES } from '../domain/answer-size.ts';
+import { unpublishedBlock } from '../domain/public-projection.ts';
+import type { PlacedBlockVariant } from '../domain/public-projection.ts';
+import { storedDocument } from '../domain/stored-document.ts';
+import { referencedBlockVariantIds } from '../domain/wording.ts';
+import type { PublishedContentQueries } from '../services/published-content-query.service.ts';
+import { publicReadRefused } from './public-read.ts';
+import { answerableOrUnavailable, contentReadUnavailable } from './read-failures.ts';
+
+export { PUBLISHED_ANSWER_MAX_BYTES } from '../domain/answer-size.ts';
+
+/** The publication stands and no part of it is answered. */
+export const publishedContentTooLarge = () =>
+  publicReadRefused('published_content_too_large', 422, 'The published text is too large to answer');
+
+/** The document of a stored revision, or the read stays unavailable: no partial or empty text stands in. */
+const readableDocument = (
+  formatVersion: number,
+  document: Schema.Json,
+): Effect.Effect<ContentDocument, ReadHandlerUnavailable> =>
+  Option.match(storedDocument(formatVersion, document), {
+    onNone: () => Effect.fail(contentReadUnavailable()),
+    onSome: (read) => Effect.succeed(read),
+  });
+
+/** The documents of the named revisions by revision id, all read together. */
+export const documentsByRevision = Effect.fnUntraced(function* documentsByRevision(
+  services: Pick<PublishedContentQueries, 'documents'>,
+  revisionIds: readonly string[],
+) {
+  if (revisionIds.length === 0) {
+    return new Map<string, ContentDocument>();
+  }
+  const rows = yield* answerableOrUnavailable(services.documents(revisionIds));
+  const documents = yield* Effect.forEach(
+    rows,
+    ({ document, formatVersion, revisionId }) =>
+      readableDocument(formatVersion, document).pipe(Effect.map((read) => [revisionId, read] as const)),
+    { concurrency: 1 },
+  );
+  return new Map(documents);
+});
+
+/**
+ * The page's document and, for each block it places, what that block publishes now. All blocks are read together, so
+ * the number of statements does not grow with the number of places.
+ */
+export const readPublishedDocuments = Effect.fnUntraced(function* readDocuments(
+  page: { readonly bytes: number; readonly document: Schema.Json; readonly formatVersion: number },
+  services: Pick<PublishedContentQueries, 'blockVariants' | 'documents'>,
+) {
+  const document = yield* readableDocument(page.formatVersion, page.document);
+  const placedIds = referencedBlockVariantIds(document);
+  const variants = placedIds.length === 0 ? [] : yield* answerableOrUnavailable(services.blockVariants(placedIds));
+  const bytesOf = new Map(
+    variants.map(({ bytes, publication, variantId }) => [variantId, publication.state === 'PUBLISHED' ? bytes : 0]),
+  );
+  let stated = page.bytes;
+  for (const block of document.blocks) {
+    if (block.type === 'blockReference') {
+      stated += bytesOf.get(block.blockVariantRef.resourceId) ?? 0;
+    }
+  }
+  if (stated > PUBLISHED_ANSWER_MAX_BYTES) {
+    return yield* publishedContentTooLarge();
+  }
+  const texts = yield* documentsByRevision(
+    services,
+    variants.flatMap(({ publication }) => (publication.state === 'PUBLISHED' ? [publication.revisionId] : [])),
+  );
+  const placed = new Map<string, PlacedBlockVariant>();
+  for (const { contentId, publication, variantId } of variants) {
+    if (publication.state !== 'PUBLISHED') {
+      placed.set(variantId, unpublishedBlock(contentId, publication.state));
+      continue;
+    }
+    const { revisionId } = publication;
+    const text = texts.get(revisionId);
+    if (text === undefined) {
+      return yield* contentReadUnavailable();
+    }
+    placed.set(variantId, { contentId, document: text, revisionId, state: 'PUBLISHED' });
+  }
+  return { blockDocuments: [...texts.values()], document, placed };
+});

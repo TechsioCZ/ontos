@@ -70,7 +70,7 @@ it.effect('the real gate rejects a human, an unbound integration and an integrat
     for (const row of [
       { kind: 'human', workloads: [productTitleProjectionWorkload] },
       { kind: 'integration', workloads: [] },
-      { kind: 'integration', workloads: ['commerce.storefront.guest-discovery'] },
+      { kind: 'integration', workloads: ['commerce.storefront-client'] },
     ] as const) {
       const ports = {
         ...inertAccessEnforcementPorts(),

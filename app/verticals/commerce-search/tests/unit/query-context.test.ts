@@ -5,7 +5,7 @@ import {
   guestStorefrontDiscoveryContextOperation,
 } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import { ReadPermissionDenied, trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
-import { STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import type { TransactionAborted } from '@app/core-runtime/sdk';
 import { declaredCall } from '@app/core-runtime/sdk';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
@@ -37,18 +37,17 @@ const scope = trustVerifiedGatewayPrincipalContext(
   {
     authBindingId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
     authContextRef: 'unit:kitchen-shop',
-    authenticationNamespaceId: STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID,
-    authMethod: 'oauth_client',
+    authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+    authMethod: 'api_key',
     correlationId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
     legalEntityId: sellerId,
     principalId,
     tenantId,
-    trustedStorefrontChannel: 'B2C',
     trustedStorefrontId: storefrontAppId,
   },
   'a'.repeat(64),
   undefined,
-  { appId: 'commerce-search', buildMarker: 'search-test', principalId },
+  { appId: 'commerce-storefront-api', buildMarker: 'search-test', principalId },
 );
 const calls = {
   guest: declaredCall(guestStorefrontDiscoveryContextOperation, 'commerce.search.requirement.guest-discovery-context'),

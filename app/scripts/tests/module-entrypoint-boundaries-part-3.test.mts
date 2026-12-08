@@ -52,6 +52,7 @@ import {
   PROTECTED_AUTHORIZATION_SOURCE,
   STOCK_LIST_STEM,
   GATEWAY_CONTRACT_FILE,
+  STOREFRONT_TOKEN_CONTRACT_FILE,
   INVENTORY_CONTRACT_IMPORT,
   OPTIONS_CALL_TAIL,
   AUTHORIZATION_VALUE,
@@ -438,6 +439,31 @@ for (const [before, after] of [
       );
       expect(gatewaySource.replace(before, after)).not.toBe(gatewaySource);
       yield* write(root, gatewayFile, gatewaySource.replace(before, after));
+      yield* Effect.matchCause(checkModuleEntrypointBoundaries(root), {
+        onFailure: (cause) => expect(String(Cause.squash(cause))).toMatch(/mounted gateway contract/u),
+        onSuccess: () => {
+          throw new Error(EXPECTED_EFFECT_FAILURE);
+        },
+      });
+    }),
+  );
+}
+
+for (const [before, after] of [
+  [/post\(\s*'issueStorefrontClientToken'/u, UNMOUNTED_ISSUER_ENDPOINT],
+  ["'/auth/oauth2/token'", UNRECOGNIZED_ISSUER_PATH],
+  ["make('storefrontClientToken')", "make('unrelated')"],
+  ['export const StorefrontClientTokenApiGroup =', 'export const UnmountedApiGroup ='],
+] as const) {
+  it.live(
+    `rejects storefront token issuer binding tampering: ${before}`,
+    Effect.fn(function* storefrontIssuerTampering() {
+      const root = yield* makeFixture();
+      const contractSource = yield* Effect.promise(() =>
+        readFile(new URL(`../../${STOREFRONT_TOKEN_CONTRACT_FILE}`, import.meta.url), 'utf-8'),
+      );
+      expect(contractSource.replace(before, after)).not.toBe(contractSource);
+      yield* write(root, STOREFRONT_TOKEN_CONTRACT_FILE, contractSource.replace(before, after));
       yield* Effect.matchCause(checkModuleEntrypointBoundaries(root), {
         onFailure: (cause) => expect(String(Cause.squash(cause))).toMatch(/mounted gateway contract/u),
         onSuccess: () => {

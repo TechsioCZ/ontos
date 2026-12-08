@@ -1,5 +1,5 @@
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
-import { STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { RequestExecutionSchema } from '@app/core-runtime/sdk';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
 import {
@@ -15,7 +15,7 @@ import {
   runGuestStorefrontDiscoveryContext,
 } from '../../src/api/guest-storefront-discovery-context.read.ts';
 import type { GuestStorefrontDiscoveryContextRunContext } from '../../src/api/guest-storefront-discovery-context.read.ts';
-import type { MarketBootstrapResolutionServices } from '../../src/api/market-bootstrap-resolution-services.ts';
+import type { MarketBootstrapResolutionServices } from '../../src/api/market-bootstrap-resolution.read.ts';
 import { assessGuestProjectionBasis } from '../../src/services/guest-projection-basis.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
@@ -229,13 +229,12 @@ const fixture = ({
       {
         authBindingId: '88888888-8888-4888-8888-888888888888',
         authContextRef: 'unit:shop-service',
-        authenticationNamespaceId: STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID,
-        authMethod: 'oauth_client',
+        authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+        authMethod: 'api_key',
         correlationId: 'guest-basis-test',
         legalEntityId: sellerId,
         principalId,
         tenantId,
-        trustedStorefrontChannel: channel,
         trustedStorefrontId: storefrontAppId,
       },
       compositionRevision,

@@ -305,17 +305,33 @@ Stage bootstrap does not issue these keys. `stage-accounts-file.ts` declares onl
 
 Local development sets `ONTOS_GATEWAY_MODULE_BINDINGS=[]` (`pnpm env:local:ensure`), so local module-to-module calls stay unprovisioned and fail closed.
 
-| Module (deployment)         | Module credential (sensitive, `migrator` secret)         | Other values                                                                                                                                              |
-| --------------------------- | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `catalog`                   | `ONTOS_GATEWAY_MODULE_API_KEY_CATALOG`                   |                                                                                                                                                           |
-| `commerce-cart`             | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_CART`             |                                                                                                                                                           |
-| `commerce-customer-context` | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_CUSTOMER_CONTEXT` |                                                                                                                                                           |
-| `commerce-market-catalog`   | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_MARKET_CATALOG`   |                                                                                                                                                           |
-| `commerce-order`            | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_ORDER`            |                                                                                                                                                           |
-| `party-registry`            | `ONTOS_GATEWAY_MODULE_API_KEY_PARTY_REGISTRY`            |                                                                                                                                                           |
-| `payment`                   | `ONTOS_GATEWAY_MODULE_API_KEY_PAYMENT`                   | `ONTOS_PAYMENT_PROVIDER_CREDENTIALS`, `ONTOS_PAYMENT_RECONCILIATION_CREDENTIALS` (secrets, see below); `ONTOS_PAYMENT_NOTIFICATION_BASE_URL`              |
-| `pricing`                   | `ONTOS_GATEWAY_MODULE_API_KEY_PRICING`                   | `ONTOS_PRICING_CONFIRMATION_SIGNING_SECRET` (secret); `ONTOS_PRICING_CONFIRMATION_KEY_{REF,VERSION,LINEAGE_REF}`                                          |
-| `shell-super-app`           |                                                          | `ONTOS_GATEWAY_MODULE_BINDINGS` (JSON array, one binding per module credential above); `ONTOS_PAYMENT_NOTIFICATION_RELAY_CREDENTIALS` (secret, see below) |
+| Module (deployment)         | Module credential (sensitive, `migrator` secret)         | Other values                                                                                                                                                                                                                                                                                                                                                         |
+| --------------------------- | -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `assortment`                | `ONTOS_GATEWAY_MODULE_API_KEY_ASSORTMENT`                |                                                                                                                                                                                                                                                                                                                                                                      |
+| `availability`              | `ONTOS_GATEWAY_MODULE_API_KEY_AVAILABILITY`              | `ONTOS_AVAILABILITY_CUSTOMER_CONFIGURATIONS` (JSON, one `{tenantId, customerConfigurationId}` per tenant; see the Storefront Client runbook)                                                                                                                                                                                                                         |
+| `catalog`                   | `ONTOS_GATEWAY_MODULE_API_KEY_CATALOG`                   |                                                                                                                                                                                                                                                                                                                                                                      |
+| `commerce-cart`             | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_CART`             |                                                                                                                                                                                                                                                                                                                                                                      |
+| `commerce-customer-context` | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_CUSTOMER_CONTEXT` | `COMMERCE_INVITATION_PROOF_SEAL_KEY`, `ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS` (secrets), `ONTOS_COMMERCE_INVITATION_COMPANY_NAMES`, `ONTOS_COMMERCE_INVITATION_CLAIM_LINK_TEMPLATES` (see below); `COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS` (JSON, see the Storefront Client runbook); `ONTOS_PURCHASING_CONTEXT_KEY` (secret, 32 random bytes in base64) |
+| `commerce-market-catalog`   | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_MARKET_CATALOG`   |                                                                                                                                                                                                                                                                                                                                                                      |
+| `commerce-order`            | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_ORDER`            |                                                                                                                                                                                                                                                                                                                                                                      |
+| `commerce-storefront-api`   | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_STOREFRONT_API`   | `ONTOS_STOREFRONT_ROUTE_LIMITS` (JSON, every declared route) and `ONTOS_STOREFRONT_CURSOR_KEY` (secret, 32 random bytes in base64); see the Storefront Client runbook                                                                                                                                                                                                |
+| `communications`            | `ONTOS_GATEWAY_MODULE_API_KEY_COMMUNICATIONS`            | `ONTOS_COMMUNICATIONS_HANDOFF_CREDENTIALS`, `ONTOS_COMMUNICATIONS_PROVIDER_SENDERS`, `ONTOS_COMMUNICATIONS_CONTENT_DIGEST_KEY`, `ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS` (secrets, see below)                                                                                                                                                                        |
+| `content`                   | `ONTOS_GATEWAY_MODULE_API_KEY_CONTENT`                   | Verify the Core Media integrity principal per Tenant ([Core Media](CORE_MEDIA.md#enrolling-the-integrity-principal)); Content does not create it                                                                                                                                                                                                                     |
+| `party-registry`            | `ONTOS_GATEWAY_MODULE_API_KEY_PARTY_REGISTRY`            |                                                                                                                                                                                                                                                                                                                                                                      |
+| `payment`                   | `ONTOS_GATEWAY_MODULE_API_KEY_PAYMENT`                   | `ONTOS_PAYMENT_PROVIDER_CREDENTIALS`, `ONTOS_PAYMENT_RECONCILIATION_CREDENTIALS` (secrets, see below); `ONTOS_PAYMENT_NOTIFICATION_BASE_URL`                                                                                                                                                                                                                         |
+| `pricing`                   | `ONTOS_GATEWAY_MODULE_API_KEY_PRICING`                   | `ONTOS_PRICING_CONFIRMATION_SIGNING_SECRET` (secret); `ONTOS_PRICING_CONFIRMATION_KEY_{REF,VERSION,LINEAGE_REF}`                                                                                                                                                                                                                                                     |
+| `shell-super-app`           |                                                          | `ONTOS_GATEWAY_MODULE_BINDINGS` (JSON array, one binding per module credential above); `ONTOS_PAYMENT_NOTIFICATION_RELAY_CREDENTIALS` (secret, see below)                                                                                                                                                                                                            |
+
+The Storefront API edge also reads two optional limits that `zerops.yaml` does not declare, so a
+deployment runs on their defaults until they are set on the edge service:
+`ONTOS_STOREFRONT_REQUEST_RATE_PER_CLIENT` and `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT`, both per
+client and per instance; see the Storefront Client runbook.
+
+A release that adds edge routes needs their keys in `ONTOS_STOREFRONT_ROUTE_LIMITS` before or with
+it, because a route without its key answers 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE` (the other routes keep serving). The uncertain change resolution routes add
+`retail-change-resolution.resolve`, `counterparty-change-resolution.profile` and
+`counterparty-change-resolution.access`
+([runbook](../../../docs/runbooks/commerce-storefront-client-credentials.md#uncertain-change-resolution)).
 
 `party-registry` is the one worker-only unit: only its Outbox Worker makes delegated module calls, so its request service receives no module credential and none of the internal API bases its worker calls (`ONTOS_PARTY_REGISTRY_API_BASE_URL`, `ONTOS_PRIVACY_API_BASE_URL`, `ONTOS_SHELL_GATEWAY_BASE_URL`). `party-registry-worker` alone holds `ONTOS_GATEWAY_MODULE_API_KEY_PARTY_REGISTRY`.
 
@@ -338,6 +354,30 @@ Before a tenant uses a payment gateway, a human operator, never an agent, provis
 4. Add the relay key to `ONTOS_PAYMENT_NOTIFICATION_RELAY_CREDENTIALS` and the driver key to `ONTOS_PAYMENT_RECONCILIATION_CREDENTIALS`, each under the tenant's ID.
 
 Rotating a relay or driver key changes only that secret; notification URLs stay the same. Revoking a key or a workload binding makes that tenant's relay or driver fail closed, and the providers retry within their own limits.
+
+**Communications handoff and Messaging Adapter (#1618, #1619, #1622).** A decided Message Intent reaches a provider only through `communications.core.request-message-handoff` (asks the relay Action under an integration key), `communications.core.prepare-message-handoff` (asks Auth and Privacy, then submits) and the deployment's provider variables. Nothing is sent without all of the following, and each missing one stops the message before a provider request.
+
+- `ONTOS_COMMUNICATIONS_HANDOFF_CREDENTIALS` (secret): `[{ "tenantId": "<tenant uuid>", "apiKey": "<managed API key>" }]`, one entry per tenant, read at every delivery. With `ONTOS_SHELL_GATEWAY_BASE_URL` and `ONTOS_COMMUNICATIONS_API_BASE_URL` it lets the relay worker call this module's own relay Action. An absent or unusable value, or no single entry for the tenant, fails the delivery, which Core redelivers and then holds `dead` and redrivable.
+- `ONTOS_COMMUNICATIONS_PROVIDER_SENDERS` and `ONTOS_COMMUNICATIONS_CONTENT_DIGEST_KEY` (secrets): the Messaging Adapter's sender per tenant and content digest key ([their shape](./MESSAGING_ADAPTER.md#configuration-1638)). A deployment with none of the adapter's variables records `NOT_ATTEMPTED` / `NO_ADAPTER_CONFIGURED`, which is final. An empty or partial configuration, and a reference that resolves to nothing, records `UNAVAILABLE` / `configuration` and keeps the message redrivable. The adapter reads the process environment when the worker starts, so a change needs a restart.
+- `ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS` (secret): the provider callback route list ([its shape](./MESSAGING_ADAPTER.md#route-configuration)). Zerops always references it, so until someone creates the secret the services receive the reference's own text, which counts as unset: no route, and sending is not affected (`PROVIDER_WEBHOOKS_UNSET_REFERENCE`). **From the moment it exists, every sender needs an entry with its tenant, account and environment**, and until it has one nothing is sent for that tenant (`PROVIDER_SENDER_WITHOUT_WEBHOOK`, redrivable). An empty or unreadable value stops every sender. The API reads it for every callback; the worker reads it when it starts.
+- **Provider webhook.** Resend calls `POST <communications public origin>/communications-api/communications/provider-notifications/resend/<routeKey>` ([the route](./MESSAGING_ADAPTER.md#the-public-route)). Before registering it: put request size, header size, rate, concurrency and slow-body limits in front of the Communications service (none exists in this repository, and the framework buffers a JSON body before the route's 64 KiB cap applies), enrol the tenant (step 1 below), and add its route entry. No Resend endpoint has been registered or called.
+- **Suppression cause (HR-35): migrate Communications before the adapter.** An adapter that records `dropCause: PROVIDER_SUPPRESSION_LIST` running before Communications migration `20261205124136_observation-drop-cause` is refused by the observation evidence check, so every suppression drop is refused until the migration runs and the provider retries the callback (Resend retries a failed webhook); nothing is lost while the provider still retries. In the reverse mixed-version case, an adapter of the previous release that delivers again a suppression event already recorded with its cause is answered `CONFLICT` (an observation conflict to resolve), not `DUPLICATE`: migration `20261205140742_observation-replay-drop-cause` accepts only the cause added, never one removed.
+- **Outbox poll interval and the message backlog (#1660, #1672).** The message history calls a Core delivery of the handoff workers stalled when it is due, or past its 30-second lease, for more than one minute (the workers' longest backoff), and lists its message under `NEEDS_REEVALUATION`. Keep the worker host's `OUTBOX_WORKER_POLL_INTERVAL_MS` well under a minute (the default is 1 second). The history Read cannot see the host's interval, so a slower host shows deliveries that only wait for the next poll as stalled until it runs ([the stuck rule](../integrations/resend.md)).
+- `COMMERCE_PORTAL_AUTH_TRUSTED_TENANT_ID` on the `commerce-customer-context` request service: both Portal Auth Reads answer only for the realm's trusted tenant. Unset or wrong, they are unavailable and the message is redelivered, then `dead`.
+
+Before a tenant's messages can be prepared, a human operator, never an agent, binds the identities. Activate `communications.core`, `commerce.customer-context` and `privacy.core` (and `party.registry` for invitation messages), and set the module credentials and bindings above. Then:
+
+1. A tenant administrator runs `core.identity.change-system-workload-enrollment` with `ENROLL` for (`communications.core`, `communications.core.message-handoff`), for (`communications.core`, `communications.core.messaging-adapter`; the provider callback's evidence is ingested under this principal, which holds that key alone) and for (`commerce.customer-context`, `commerce.customer-context.submit-portal-auth-communication-request`). `pending` must be empty. Never give any of the keys they bind to a second system principal: two holders refuse every call.
+2. Create the integration principals and their managed API keys as above: the handoff relay (its key goes to `ONTOS_COMMUNICATIONS_HANDOFF_CREDENTIALS`), the Portal Auth relay, and the invitation communication relay (its key goes to `ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS`).
+3. Bind each integration principal's workloads:
+
+| Integration principal           | Workloads                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Communications handoff relay    | `communications.core.handoff-relay`, `commerce.customer-context.communications-source-assessment`, `commerce.customer-context.communications-protected-release`, `privacy.core.communications-pre-verification-check`, `commerce.customer-context.communications-invitation-assessment`, `commerce.customer-context.communications-invitation-release`, `party.registry.invitation-original-address-read` |
+| Portal Auth communication relay | `commerce.customer-context.portal-auth-communication-relay`, `communications.core.request-source`, `privacy.core.pre-verification-subject-source`, `commerce.customer-context.communications-source-assessment`, `privacy.core.communications-pre-verification-check`                                                                                                                                     |
+| Invitation communication relay  | `commerce.customer-context.counterparty-invitation-communication-relay`, `communications.core.request-source`, `commerce.customer-context.communications-invitation-assessment`, `privacy.core.pre-verification-subject-source`, `privacy.core.communications-pre-verification-check`, `party.registry.invitation-original-address-read`                                                                  |
+
+**Step 3 is blocked in production.** Core has no supported writer of an integration principal's workload binding: its writers are stage bootstrap (whose accounts are people), local initialization and system workload enrollment. Until Core provides one, the relay Action refuses its key, every relay delivery ends `dead` and no message is prepared. The same holds for the Portal Auth relay and for ingest. An integration API key also cannot select a Legal Entity, so a company-scoped intent has no originator the Shell accepts and its owner calls are refused, except on the reviewed Counterparty invitation chain ([Authorization](./AUTHORIZATION.md#registered-workload-gateway-authority)). Portal Auth messages are tenant-wide and unaffected.
 
 **Payment evidence workers.** Payment's notification and recovery Outbox Workers submit provider evidence through Payment's own public `accept-payment-observation` Action with a registered-workload assertion. Payment's manifest declares both calls (`verticals/payment/src/registered-workload-calls.ts`), one per worker; the Payment binding in `ONTOS_GATEWAY_MODULE_BINDINGS` carries only the usual four keys. The Shell admits a request only for a live claim of that worker's delivery whose original invocation came from an active integration principal through one of Payment's `originatorActions`, in that invocation's own company. Each tenant needs exactly one active system principal bound to `payment.source-ingress`; it is the A8 executor. The Payment Outbox Worker reads `ONTOS_GATEWAY_MODULE_API_KEY` and `ONTOS_SHELL_GATEWAY_BASE_URL` like the request service. The issuer admits the `payment` audience only while Payment is in the installed composition.
 
@@ -449,7 +489,7 @@ Use expand/deploy/contract. During a rolling overlap, both previous and candidat
 
 ### Commerce applications
 
-Follow [Commerce Application Boundaries](./COMMERCE_APPLICATIONS.md). Storefront Applications and their local BFF/proxies deploy independently from OntOS. Promotion must verify each tenant-bound Storefront Client, the separate Portal Account realm, native Commerce Storefront API contracts, and any declared Medusa compatibility subset. Commerce Operations deploys as a purpose-built staff consumer of public module contracts, not as Shell/Core business behavior.
+Follow [Commerce Application Boundaries](./COMMERCE_APPLICATIONS.md). Storefront Applications and their local BFF/proxies deploy independently from OntOS. Promotion must verify each tenant-bound Storefront Client, the separate Portal Account realm, and the native Commerce Storefront API contracts. Commerce Operations deploys as a purpose-built staff consumer of public module contracts, not as Shell/Core business behavior.
 
 ### Module Federation and CSS
 
@@ -842,7 +882,7 @@ Provider readiness alone is insufficient. The post-deploy release gate exercises
 - isolation of staff and Commerce Portal BetterAuth cookies/sessions;
 - one Storefront Client plus anonymous, B2C, and B2B customer-context checks when Commerce is affected;
 - contract/build-skew rejection and, once supported, explicit implementation-selection rejection;
-- native Commerce Storefront API and declared Medusa compatibility-route checks when present;
+- native Commerce Storefront API checks when present;
 - basic responsive layout/CSS geometry;
 - absence of unexpected browser errors and HTTP 5xx responses.
 
@@ -862,7 +902,7 @@ Every deploy and smoke record includes:
 
 Automatically collect failed-service logs. Alert if the administrative migrator remains running after the migration phase.
 
-Never log credentials, signing material, cookies, raw assertions, complete tenant/composition payloads, or unbounded schema diagnostics. Unexpected defects keep full internal Effect causes at the owning server boundary with correlation context; public errors remain typed and sanitized.
+Never log credentials, signing material, cookies, raw assertions, complete tenant/composition payloads, or unbounded schema diagnostics. Unexpected defects keep full internal Effect causes at the owning server boundary with correlation context, except in a process on a storefront request path, which logs the reduced cause [Errors](./ERRORS.md) states; public errors remain typed and sanitized.
 
 ## Rollback
 
@@ -976,6 +1016,215 @@ An existing base-schema authority first receives the additive opt-in Core comple
 
 Core acquires its exclusive authority fence before requesting owner leases, matching the authority-before-owner order of public Actions. The owner lock remains held through the actual Core commit. A later owner connection/finalizer failure does not undo an already committed Core transition: retain the exact failure and independently inspect native authority before recovery, as for provider settlement failures.
 
+## Portal Auth e-mail route
+
+`COMMERCE_PORTAL_AUTH_EMAIL_ROUTE` declares where the three Portal Auth e-mails (verification,
+password reset, one-time code) go: `DIRECT` or `COMMUNICATIONS`. Set the same value for the Customer
+Context API and for the host that runs its Outbox Workers. It is not a secret. No credential, key or
+peer selects or changes the route (#1681). Nothing here approves a production switch.
+
+| Declared         | Relay credential | API                                   | Worker host                                  |
+| ---------------- | ---------------- | ------------------------------------- | -------------------------------------------- |
+| `DIRECT`         | named            | sends directly                        | relays what was committed, sweeps            |
+| `DIRECT`         | none             | sends directly                        | sweeps expired protected values only         |
+| `COMMUNICATIONS` | named            | commits issuance and request, no send | relays, sweeps                               |
+| `COMMUNICATIONS` | none             | commits issuance and request, no send | relays nothing, logs the missing key, sweeps |
+| not set          | none             | direct while Auth's outbox is empty   | composes nothing                             |
+| not set          | named            | blocked                               | blocked, logs the variable                   |
+| any other value  | any              | blocked                               | blocked, logs the variable                   |
+
+Without the realm nothing of this is composed. "Blocked" sends no e-mail, replays no enrollment and
+creates no enrollment account. "Auth's outbox is empty" means `commerce_auth.communication_request_outbox`
+has no row of `COMMERCE_PORTAL_AUTH_TRUSTED_TENANT_ID` (of any Tenant when that is not set); it is
+asked at every send. Do not rely on "not set": create the variable before the deploy (below).
+
+An enrollment operation keeps the route it started on. The realm writes it to `commerce_auth."user".email_route`
+in the insert that creates the account. A replay or the enrollment continuation on another route sends
+nothing and reports the operation unavailable; return to the original route to continue it. An account
+from before this column counts as `COMMUNICATIONS` when Auth holds its issuance and as `DIRECT`
+otherwise. Password reset and one-time code are new user decisions each time and follow the current
+route. On its own route an enrollment sends no second verification e-mail while an earlier one may have
+left; it stays unresolved until the user verifies the address. The user asks for a new one at
+`POST /api/portal-auth/send-verification-email`, which sends nothing for an account that started on the
+other route
+([the Messaging Adapter](./MESSAGING_ADAPTER.md#the-enrollment-sends-no-second-verification-e-mail)).
+
+**Before the deploy.** Create `COMMERCE_PORTAL_AUTH_EMAIL_ROUTE` explicitly in every environment,
+also where Communications is not used: set `DIRECT` there. A deployment that already names the relay
+credential, or has rows in the outbox, sets `COMMUNICATIONS`, or `DIRECT` if it has left it: the
+running release ignores the variable, the new one blocks without it. On Zerops it is a `migrator`
+service variable (not a secret) that `commerce-customer-context`, `commerce-customer-context-worker`
+and `outbox-worker-host` reference as `${migrator_COMMERCE_PORTAL_AUTH_EMAIL_ROUTE}`; create it
+before the first deploy that carries the reference. This repository does not show what Zerops passes
+for a reference to a variable that does not exist, and any value other than blank, `DIRECT` or
+`COMMUNICATIONS` blocks Portal Auth e-mail and enrollment account creation. Apply the Auth migrations
+that add `email_route`, `verification_possible_submissions`, `verification_refused_submissions` and
+`verification_send_claimed` before the new API starts. An account the previous release created has no
+count, so no enrollment verification e-mail is sent again for it automatically.
+
+**Mixed versions.** "No second automatic verification e-mail" holds only once no instance of a release
+without the send record is running. Such an instance keeps sending again, and it counts and claims
+nothing, so an account still at zero can be sent again later by a new instance. A rollback voids the
+guarantee for accounts still at zero, also after rolling forward again.
+
+**Prove every Privacy key before the Portal Auth relay is switched on.** With `privacy.core` active,
+prove `privacy.core.pre-verification-subject-source` for the Portal Auth relay's integration principal,
+and `privacy.core.communications-pre-verification-check` for that principal, for the handoff relay's and
+for the system principal Communications enrolled (its enrollment's `pending` list must be empty: one run
+while `privacy.core` was inactive lacks the key). While the Privacy question fails at intake nothing is
+decided or erased and Auth's relay asks again: repairing the key before the issuance expires sends the
+message. After the expiry the link or code is gone, so an unrepaired key still loses every message of
+that time.
+
+**Turning Communications on.** Confirm that Communications, Privacy and the relay's four bases and
+credential are configured for the flows you mean to send. Set `COMMUNICATIONS` on the worker host,
+then on the API. Nothing historical is sent: no account, earlier issuance or source event is
+backfilled. Today Communications submits nothing in production (see
+[the Messaging Adapter](./MESSAGING_ADAPTER.md)), so this route sends no e-mail yet.
+
+**Turning it off.** Set `DIRECT` on the API, then on the worker host. Keep the relay credential until
+the outbox has no `PENDING` row and the source worker has no delivery left, so committed requests are
+drained; removing it earlier leaves them pending until their issuance expires. Nothing pending or
+unknown is resent directly. Do not clear outbox, issuance or `email_route` rows.
+
+While the API and the worker disagree, nothing is sent twice: only the API writes the outbox, and a
+worker on either declared route only drains it.
+
+Proof, in process and without Communications or a provider:
+`verticals/commerce-customer-context/tests/integration/portal-auth-route-pinning.test.ts` and
+`tests/unit/portal-auth-email-route.test.ts`. No deployment was switched.
+
+## Counterparty invitation proof seal key
+
+`COMMERCE_INVITATION_PROOF_SEAL_KEY` seals the one-time proof of a Counterparty Access Invitation
+(#1661). It is a secret of at least 32 characters and its own: never reuse the Portal Auth realm's or
+another seal's. On Zerops it is a sensitive `migrator` service secret that `commerce-customer-context`,
+`commerce-customer-context-worker` and `outbox-worker-host` reference as
+`${migrator_COMMERCE_INVITATION_PROOF_SEAL_KEY}`. Only the API uses it; the two worker setups receive
+it because the repository gives a module's credentials to all of them. A human operator, never an agent,
+creates it.
+
+**Leave it unset until the owner decision OD-6 below is closed and the relay credential is
+bound.** Until then no invitation message can be sent, and every Create or Resend would leave an Outbox delivery
+that ends `dead` and blocks release publication until an operator resolves it. Creating or resending an
+invitation publishes `commerce.customer-context.counterparty-invitation-delivery-requested.v1` in the same
+transaction, and Core does not backfill a message published before a consumer subscribed, so the consumer, the
+Customer Context Outbox Worker `commerce.customer-context.request-counterparty-invitation-communication`
+(#1405), must also be deployed first.
+
+The consumer needs `ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS` (secret):
+`[{ "tenantId": "<tenant uuid>", "apiKey": "<managed API key>" }]`, one entry per tenant, read at every
+delivery, with `ONTOS_SHELL_GATEWAY_BASE_URL` and `ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL`. The key
+belongs to an `integration` principal of the tenant bound to
+`commerce.customer-context.counterparty-invitation-communication-relay`, `communications.core.request-source`,
+`commerce.customer-context.communications-invitation-assessment`,
+`privacy.core.pre-verification-subject-source`, `privacy.core.communications-pre-verification-check` and
+`party.registry.invitation-original-address-read`. The tenant's `ENROLL` of
+(`commerce.customer-context`, `commerce.customer-context.submit-portal-auth-communication-request`) covers the
+invitation source worker too; it must not get a second system principal.
+
+Neither invitation worker defers. A missing credential, binding or authorization, a wrong configuration or an
+outage longer than Core's retry budget (five attempts, 1, 2, 4 and 8 seconds apart) ends the delivery `dead`.
+Repair the cause and redrive it, see [Dead Outbox deliveries](#dead-outbox-deliveries-during-a-composition-drain).
+While a publication has closed durable admission, the relay cannot record its message, so a redrive fails again:
+release that delivery and, if the invitation is still wanted, Resend it once the new release is active.
+
+**No production invitation message is possible yet.** No supported production writer binds the workloads
+above to an integration principal (OD-6), so both relay Actions refuse their keys. The company scope of the
+chain (OD-5, decided as a reviewed Shell route scope) is in place: for these deliveries alone the Shell issues
+company calls, and only for the company Core recorded on the Action that issued the invitation
+([Authorization](./AUTHORIZATION.md#registered-workload-gateway-authority)). Nothing is submitted without the
+company.
+
+A message also needs, per tenant, all of the following. Each missing one releases nothing; none has a default.
+What a missing one does to the delivery is [below](#what-stops-an-invitation-message-and-what-recovers-it).
+
+- `ONTOS_COMMERCE_INVITATION_COMPANY_NAMES` (not secret):
+  `[{ "tenantId": "<uuid>", "legalEntityId": "<uuid>", "displayName": "<approved name>" }]`. Exactly one entry
+  per company. The legal name and Party display names are never used instead.
+- `ONTOS_COMMERCE_INVITATION_CLAIM_LINK_TEMPLATES` (not secret):
+  `[{ "tenantId": "<uuid>", "legalEntityId": "<uuid>", "storefrontId": "<key>", "template": "https://…#{proof}" }]`,
+  one entry per company and Storefront; omit `storefrontId` for Counterparty-wide invitations. `{proof}` stands
+  exactly once, after the `#`; `{invitationId}` and `{proofReference}` are optional. **No claim page exists yet**
+  (D24/D25), so do not set a template before one does.
+- Both variables are read by the `commerce-customer-context` request service; a value that is unset, unreadable
+  or an unresolved `${...}` reference counts as not set.
+- The invitation's `deliveryMethod` is `VERIFIED_CONTACT_POINT` and its `deliveryReference` is
+  `<contact point id>:<revision>` of an e-mail Contact Point that is still Current at that revision.
+  `APPROVED_RECIPIENT_DISCOVERY` has no supplier.
+- Who may name which contact is decided by Party Registry, asked with the inviter's own relayed identity (no
+  permission is added, the module never asks as itself). A person who holds `counterparty.access.manage` for the
+  Counterparty, a customer administrator, may use only a contact Party Registry ties to that Counterparty's
+  company, through its Read `party.registry.api.contact-point-counterparty-link`: the Counterparty's own Party,
+  or a Party with a Current ACTIVE `CONTACT_PERSON_OF` relationship to it, after alias and merge resolution, and
+  an ACTIVE Current e-mail at the named revision. They need **no** Party permission, and holding one does not widen
+  this. Anyone else must be allowed to read the contact (`party.registry.contact-point.read` and
+  `party.registry.contact-point-value.read`). Every other answer (unrelated, another company's or Tenant's,
+  unknown, ended, replaced, not an e-mail) is the same `invitation_invalid`, so a refusal does not say whether a
+  contact exists. Party Registry that cannot answer makes the Action unavailable and writes nothing. Today every
+  principal that can run Create or Resend holds `counterparty.access.manage` (the owner rule requires it of all),
+  so the second rule is the fallback only.
+- The tie is asked again whenever the message is assessed and released, so an invitation ends with it: if the person
+  leaves the company (the `CONTACT_PERSON_OF` ends), or their Party is archived, nothing is released and nothing is
+  sent (`CONTACT_NOT_TIED`, final). It is not stored which rule admitted the contact: a proof is releasable only while
+  its inviter still holds `counterparty.access.manage`, and the holder of that is held to the tie, so every releasable
+  invitation is asked. An archived Party, the contact's or the person's, is never tied.
+- `party.registry` active, and the tenant's `ENROLL` of (`communications.core`,
+  `communications.core.message-handoff`) run after it, so its system principal also holds
+  `party.registry.invitation-original-address-read`.
+- A Current Privacy policy in `ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES` for the tenant, the company,
+  source purpose `commerce.customer-context.counterparty-access-invitation` and resource type
+  `commerce.customer-context.counterparty-invitation-recipient`. Its values are the Privacy owner's.
+- Approved CS/EN wording: it is still `PENDING-APPROVER` and never activates itself.
+
+Until the secret is set, both Actions answer unavailable and create nothing, as production did before:
+it composed no proof delivery. A value shorter than 32 characters, and a reference that nothing resolved
+(`${...}`), count as not set. A value sealed under a replaced secret can no longer be opened, so it is
+never released. No deployment was changed. See the
+[Customer Context README](../../verticals/commerce-customer-context/README.md#counterparty-invitation-proof-delivery--commerce_invitation_proof_seal_key).
+
+### Open handoff to the Party Registry owner: which contacts belong to a company
+
+`contact-point-counterparty-link` is built and tested, but three points are the Party Registry owner's to confirm
+before production relies on it. Until then the rule below is **PROPOSED**:
+
+1. **Both ties count.** A contact is the Counterparty's when its Party is the Counterparty's own Party, or a Party
+   with a Current ACTIVE `CONTACT_PERSON_OF` relationship (person to the Counterparty's organization) to it, aliases
+   and merges resolved on both sides. If only the organization's own contacts should count, the second tie goes.
+2. **Staff keep maintaining `CONTACT_PERSON_OF`.** The Read trusts that relationship as Party Registry's own record,
+   and a customer administrator can invite exactly the people it lists. Party Registry's relationship Actions are
+   the only writers; if that is not the owner's intent, the colleague-address case has no source.
+3. **The purpose of the contact is not asked.** The tie is by Party: every Current ACTIVE e-mail contact of a tied
+   Party counts, whatever its purpose or privacy classification, a tied person's private (`PERSONAL`) e-mail
+   included. The administrator never sees the address, and the message still passes the invitee's Privacy binding.
+   This is **accepted** for the PROPOSED rule; if only business contacts should be invitable, the Read must
+   limit the tie by purpose.
+
+The Read is declared for `commerce-customer-context` with the verified identity relayed (`subject: identity`, as
+`counterparty-read`) and for the invitation workload that assesses and releases the message, and its handler refuses any
+other caller. It answers `TIED` or one `NOT_TIED`, and never an address.
+
+### What stops an invitation message, and what recovers it
+
+Create and Resend already refuse an unusable delivery contact. These can still happen after one was accepted.
+They are final answers of the invitation owner: Communications records the message as not sent, the delivery
+completes, and nothing is left `dead` to block a publication.
+
+| Cause                                                        | Recorded reason               | Recovery                                                   |
+| ------------------------------------------------------------ | ----------------------------- | ---------------------------------------------------------- |
+| The Contact Point revision is no longer Current              | `SOURCE_NO_LONGER_VALID`      | Revoke, then create a new invitation with the new revision |
+| The contact no longer belongs to the company (person left)   | `SOURCE_NO_LONGER_VALID`      | Revoke; a new invitation needs a contact the company owns  |
+| No company display name is configured                        | `SOURCE_CONTENT_NOT_APPROVED` | Configure it, then Resend                                  |
+| No usable claim-link template for the company and Storefront | `SOURCE_CONTENT_NOT_APPROVED` | Configure it, then Resend                                  |
+
+**Resend keeps the invitation's stored `deliveryReference`.** It cannot repair a changed Contact Point, a
+preference change included: only Revoke and a new invitation recovers. A new invitation is a new Privacy
+subject, so **it does not inherit an objection, restriction or withdrawal** recorded for the earlier one.
+
+An owner that cannot answer (an outage, Party Registry inactive or not yet enrolled, a missing binding) proves
+nothing: the delivery is retried and ends `dead`. Repair the cause and redrive it, or release it, see
+[Dead Outbox deliveries](#dead-outbox-deliveries-during-a-composition-drain).
+
 ## Dead Outbox deliveries during a composition drain
 
 A dead delivery never finishes by itself. While publication drains the old release, a dead delivery that carries completion debt blocks the durable-work phase, and any dead delivery blocks the final Outbox phase. The publisher keeps waiting so an operator can act. It logs a warning that names each blocking delivery as the exact command arguments, for example `--tenant-id <uuid> --message-id <uuid> --worker-key commerce.order.finalize-order-work (attempts 60)`. If the drain does not finish within its freshness lease (at most 20 minutes), the publisher fails, and the timeout error names the same deliveries. Durable admission stays closed, and the old release keeps running.
@@ -999,3 +1248,17 @@ mise exec -- pnpm outbox:dead-delivery release --tenant-id <uuid> --message-id <
 Order finalization retries for about 24.5 hours, so a dead finalization delivery means a lasting owner refusal. When Customer Context refused PROOF revalidation while the approval request was still valid, redrive the delivery once the owner is available. When CONSUME died after commit because the approval was cancelled or revised, the Order already exists and no automatic terminal outcome is safe. First reconcile the buyer-facing Order by hand, then release the delivery with a reason that records that reconciliation.
 
 Privacy still verifies its own successful measure outcome before publication, so a released Privacy delivery does not satisfy the Privacy legacy-completion gate. Redrive Privacy work instead.
+
+A delivery of `communications.core.prepare-message-handoff` can end `dead` although that delivery sent nothing, after Core has redelivered it under the worker's retry policy. A delivery of `communications.core.reconcile-provider-evidence` asks no owner and calls no transport; it can end `dead` only because it could not ask the handoff relay for a continuation (the relay's credential, binding or address, as for `request-message-handoff` below), because of the PREPARED attempt described below, or because the store could not be read. Two causes belong to this release. A source owner that cannot be asked for the protected release stops a message that passes every other Current gate, unproven, and reads `PROTECTED_RELEASE_UNAVAILABLE`. A provider configuration that is present but unusable records every delivery as an attempt `UNAVAILABLE` with `configuration`; the Message Intent then reads as in progress with the reason `configuration`, `responsibleCapability: MESSAGING_ADAPTER` and `permittedNextStep: REPAIR_PROVIDER_CONFIGURATION`, also once the delivery is `dead`. The message history shows the `dead` delivery (`CORE_DELIVERY_DEAD`, `coreDeliveries`, `attention: NEEDS_REEVALUATION`) to every caller who may read the history; the redrive itself is still the Core dead-delivery command, which lists the deliveries of every Tenant through the administrative database identity, which a Tenant operator does not hold. Like every dead delivery these block the final Outbox phase. `redrive` is not a send approval: it evaluates the message again from the start. Redrive only after the cause is repaired; with an unrepaired cause the delivery is `dead` again after the backoffs and blocks again. `release` ends the delivery for good. A Message Intent without a submitted attempt is then delivered by nothing else, so it has no route to a send. One with an earlier submitted attempt is looked at again if a later provider observation of it queues a reconciliation delivery: that delivery settles what the evidence settles and, only where the intent's history and its type's approved recovery rule allow another attempt, asks the relay to queue an evaluation, which the pre-handoff worker makes with every Current gate and a new release.
+
+A message whose source owner answered that it holds no such occurrence (an issuance Auth has no record of) is stopped for good, with the proven reason `SOURCE_OCCURRENCE_UNKNOWN`. Its delivery completes, nothing is `dead` and there is nothing to `redrive`: the relay refuses it and every later delivery skips it. Only a new source request recovers it. An Auth that cannot be asked, or that answers about another issuance, is the unproven kind above and is redelivered.
+
+The same two workers also end a delivery `dead` when its Message Intent has a `PREPARED` Delivery Attempt without evidence that the provider had it, and the window of that attempt has passed. The failure says which kind it is. `PreparedWithoutCallPermit`: no call was ever permitted, because a worker stopped, or lost an acknowledgement, between recording the attempt and permitting its call. An attempt recorded by the release before the call permit existed has no permit either, although that release may have asked the provider, so this name proves nothing about such a row. `PreparedCallUnresolved`: a call was permitted and no answer is recorded, so the provider may have the message. The delivery waits for the window first, without spending its retry budget. No code treats either as proof of anything: nothing is called, a `redrive` fails the same way while the attempt stays `PREPARED`, and `release` leaves the attempt unresolved. It moves only if the holder of the attempt still records its answer or that it never called (then `redrive` continues the intent), or if provider evidence arrives: an acceptance completes the delivery, and a reconciled non-acceptance closes the attempt. A third failure, `HandoffHistoryMoved`, means the attempts changed while the delivery was about to complete; the redelivery reads them afresh.
+
+The wait ends at the database time the attempt was prepared plus the worker lease, and Core compares it with the application clock and allows at most that same lease. A database clock ahead of the application clock by more than the time since the attempt was begun therefore makes the wait an ordinary failed delivery that spends one retry. Nothing is lost or repeated; keep both clocks synchronized.
+
+A dead `communications.core.request-message-handoff` delivery leaves no evaluation in the message history, because none ran; the history shows it as Core's delivery of the message (`CORE_DELIVERY_DEAD`, step `REDRIVE_CORE_DELIVERY`, `attention: NEEDS_REEVALUATION`) to every caller who may read the history, and the dead-delivery list shows it to the operator. Redrive it once the relay's credential, binding or address is repaired; it sends nothing itself.
+
+This release moves the pre-handoff worker from `message-intent-prepared` to `message-handoff-requested`. Let pending `prepare-message-handoff` deliveries finish before the drain. One left pending or redriven afterwards is still claimed by the worker, but its invocation is the source worker's system principal, so no owner is asked and nothing is sent: `release` such dead deliveries, do not redrive them. The relay queues an evaluation only for an intent that was never evaluated, or whose history under its type's approved recovery rule allows another attempt and has no proven stop. A pre-upgrade intent with a proven stop therefore has no route to a send; no backfill creates one. A holder of the relay's key can ask for such an evaluation at once, without Core's redelivery backoff; the rule's maximum number of submitted attempts still binds, and no second send of an accepted or unknown effect is possible.
+
+Apply the Communications migrations before deploying the worker that uses them: the new worker calls routines the old schema does not have, so every handoff fails until then, and the old worker runs unchanged on the new schema.

@@ -202,7 +202,7 @@ it.effect('declines stale and mismatched Product verification responses', () =>
 
 const marketRef = {
   moduleId: 'commerce.market-catalog',
-  resourceId: 'market-cz',
+  resourceId: '50000000-0000-4000-8000-000000000001',
   resourceType: 'commerce.market-catalog.market',
   tenantId,
 } as const;
@@ -213,6 +213,7 @@ const sellingLegalEntityRef = {
   tenantId,
 } as const;
 const storefrontAppId = 'shop-cz';
+const storefrontApplicationId = '60000000-0000-4000-8000-000000000001';
 const binding = Schema.decodeUnknownSync(CreateApplicabilityBindingPayloadSchema)({
   audience: { kind: 'SHARED' },
   commercialScope: {
@@ -221,7 +222,7 @@ const binding = Schema.decodeUnknownSync(CreateApplicabilityBindingPayloadSchema
     sellingLegalEntityRef,
     storefrontRef: {
       moduleId: 'commerce.storefront-registry',
-      resourceId: storefrontAppId,
+      resourceId: storefrontApplicationId,
       resourceType: 'commerce.storefront-registry.storefront-application',
       tenantId,
     },
@@ -234,7 +235,7 @@ const binding = Schema.decodeUnknownSync(CreateApplicabilityBindingPayloadSchema
     revision: '1',
     sourceRef: {
       moduleId: 'commerce.assortment',
-      resourceId: 'rule-revision-1',
+      resourceId: '70000000-0000-4000-8000-000000000001',
       resourceType: 'commerce.assortment.rule-revision',
       tenantId,
     },
@@ -311,15 +312,23 @@ const marketRead = (response: typeof CurrentMarketCatalogResponseSchema.Encoded)
   request: { at: effectiveAt },
   response,
 });
-const registryRequest = { effectiveAt, requestedChannel: 'B2C', storefrontAppId, tenantId } as const;
+const registryRequest = {
+  effectiveAt,
+  expectedStorefrontApplicationId: storefrontApplicationId,
+  requestedChannel: 'B2C',
+  storefrontAppId,
+  tenantId,
+} as const;
+const { expectedStorefrontApplicationId: _expected, ...registryAnswer } = registryRequest;
 const registryCurrent = {
-  ...registryRequest,
+  ...registryAnswer,
   allowedChannels: ['B2C'],
   effectiveInterval: { effectiveFrom: '2026-09-01T00:00:00.000Z' },
   lifecycle: 'ACTIVE',
   observedAt: earlier,
   outcome: 'CURRENT',
   ownerRevision: 'storefront-application:shop-cz:r3:g7',
+  storefrontApplicationId,
 } as const;
 const registryRead = (response: typeof CurrentStorefrontApplicationResponseSchema.Encoded): OwnerRead => ({
   audience: 'storefront-registry',
@@ -387,7 +396,6 @@ it.effect('does not ask Registry to resolve a mismatched Market snapshot', () =>
         ...market,
         markets: [{ ...definition, sellingLegalEntityRef: { ...sellingLegalEntityRef, resourceId: otherId } }],
       },
-      store: { ...market, associations: [{ ...association, storefrontRef: { appId: 'other-shop', tenantId } }] },
     } as const satisfies Record<string, typeof CurrentMarketCatalogResponseSchema.Encoded>;
     for (const [mismatch, snapshot] of Object.entries(mismatches)) {
       const result = yield* exercise([marketRead(snapshot)], proveBinding);
@@ -399,8 +407,9 @@ it.effect('does not ask Registry to resolve a mismatched Market snapshot', () =>
 it.effect('declines non-Current or mismatched Registry application evidence', () =>
   Effect.gen(function* denyRegistryResponses() {
     for (const response of [
-      { ...registryRequest, lifecycle: 'SUSPENDED', outcome: 'NOT_CURRENT', ownerRevision: 'r3', reason: 'Suspended' },
+      { ...registryAnswer, lifecycle: 'SUSPENDED', outcome: 'NOT_CURRENT', ownerRevision: 'r3', reason: 'Suspended' },
       { ...registryCurrent, storefrontAppId: 'other-shop' },
+      { ...registryCurrent, storefrontApplicationId: otherId },
       { ...registryCurrent, allowedChannels: ['B2B'], requestedChannel: 'B2B' },
       { ...registryCurrent, effectiveAt: earlier },
     ] as const) {

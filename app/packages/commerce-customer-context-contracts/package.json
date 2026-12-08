@@ -2,16 +2,32 @@
   "name": "@app/commerce-customer-context-contracts",
   "version": "0.1.0",
   "private": true,
-  "description": "Commerce Customer Context-owned schema-only Retail profile and portal binding ResourceRef kernel.",
+  "description": "Commerce Customer Context-owned consumer views of the operations a channel consumer calls, and their clients.",
   "type": "module",
   "exports": {
+    "./counterparty-access": "./src/counterparty-access.ts",
+    "./counterparty-profile": "./src/counterparty-profile.ts",
+    "./counterparty-refs": "./src/counterparty-refs.ts",
+    "./customer-change-commits": "./src/customer-change-commits.ts",
+    "./customer-payment-terms": "./src/customer-payment-terms.ts",
     "./guest-discovery-slice-basis": "./src/apis/guest-discovery-slice-basis.ts",
     "./guest-discovery-slice-basis/client": "./src/api/guest-discovery-slice-basis-client.ts",
     "./guest-projection-basis": "./src/domain/guest-projection-basis.ts",
     "./guest-storefront-discovery-context": "./src/apis/guest-storefront-discovery-context.ts",
     "./guest-storefront-discovery-context/client": "./src/api/guest-storefront-discovery-context-client.ts",
-    "./resources/retail-customer-profile": "./src/resources/retail-customer-profile.ts",
-    "./resources/retail-portal-profile-binding": "./src/resources/retail-portal-profile-binding.ts"
+    "./market-bootstrap-context": "./src/market-bootstrap-context.ts",
+    "./market-bootstrap-context/client": "./src/market-bootstrap-context-client.ts",
+    "./portal-access-subjects": "./src/portal-access-subjects.ts",
+    "./portal-counterparty-subjects": "./src/portal-counterparty-subjects.ts",
+    "./portal-session": "./src/portal-session.ts",
+    "./portal-session/client": "./src/portal-session-client.ts",
+    "./purchasing-context": "./src/purchasing-context.ts",
+    "./purchasing-context/client": "./src/purchasing-context-client.ts",
+    "./resources/retail-portal-profile-binding": "./src/resources/retail-portal-profile-binding.ts",
+    "./retail-address-book": "./src/retail-address-book.ts",
+    "./retail-address-changes": "./src/retail-address-changes.ts",
+    "./retail-profile": "./src/retail-profile.ts",
+    "./retail-customer/client": "./src/retail-customer-client.ts"
   },
   "scripts": {
     "test:unit": "rstest --project unit",
@@ -20,9 +36,11 @@
   "dependencies": {
     "@app/core-runtime": "workspace:*",
     "@app/shared-contracts": "workspace:*",
+    "@modern-js/bff-effect": "catalog:ultramodern",
     "effect": "4.1.4"
   },
   "devDependencies": {
+    "@effect/opentelemetry": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/effect-opentelemetry-4.1.4.tgz",
     "@rstest/core": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz",
     "@types/node": "^26.6.6",
     "effect-rstest": "1.0.0"

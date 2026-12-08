@@ -16,8 +16,11 @@ import { CommerceEnrollmentOwnerEffectUnavailable } from '../../src/enrollment/o
 import type { RetailPortalBindingOwnerExecutors } from '../../src/enrollment/journeys/retail-self-enrollment-profile-owners.ts';
 import { CommerceEnrollmentOwnerTransitionSchema } from '../../src/enrollment/orchestration/owner-transition-driver.ts';
 import { RetailPortalBindingResultSchema } from '../../shared/actions/bind-retail-portal-profile.ts';
-import { SellingLegalEntityRefSchema } from '../../shared/domain/profile-contracts.ts';
-import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-customer-profile';
+import {
+  RETAIL_PORTAL_SELF_SERVICE_BASELINE,
+  SellingLegalEntityRefSchema,
+} from '../../shared/domain/profile-contracts.ts';
+import { RetailCustomerProfileRefSchema } from '../../shared/resources/retail-customer-profile.ts';
 import { RetailPortalPrincipalRefSchema } from '../../shared/resources/retail-portal-profile-binding.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000032';
@@ -199,6 +202,7 @@ const currentProjection = {
     bindingId,
     createdAt: at,
     enrollmentEvidenceRef: input.enrollmentEvidenceRef,
+    grantedPermissions: [...RETAIL_PORTAL_SELF_SERVICE_BASELINE],
     principalId,
     profileId,
     reason: input.reason,
@@ -250,6 +254,7 @@ for (const control of [
   'different-evidence',
   'revoked-binding',
   'revoke-operation',
+  'revoked-permission',
 ] as const) {
   it.effect(`observes only the exact original Retail enrollment binding: ${control}`, () =>
     Effect.gen(function* exactRetailCurrentReader() {
@@ -271,6 +276,9 @@ for (const control of [
       }
       if (control === 'revoke-operation') {
         payload.authorizationOperation = 'revoke';
+      }
+      if (control === 'revoked-permission') {
+        payload.grantedPermissions = RETAIL_PORTAL_SELF_SERVICE_BASELINE.slice(1);
       }
       const transaction: ProfileScopedRoutineInvoker = {
         invoke: (routine) => {

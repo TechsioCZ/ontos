@@ -12,7 +12,7 @@ import type {
   DsrDeliveryEvidence,
   TemporaryDsrExport,
 } from '../../shared/domain/dsr-delivery-access.ts';
-import type { ExternalObligation } from '../../shared/domain/external-obligations.ts';
+import type { ExternalObligation, ExternalObligationInvariantError } from '../../shared/domain/external-obligations.ts';
 import type { OwnerContribution } from '../../shared/domain/owner-contribution.ts';
 import type {
   PrivacyApplicabilityDecision,
@@ -319,7 +319,7 @@ export interface PrivacyOperationRepositoryService {
     legalEntityId: string,
     actionInvocationId: string,
     obligation: ExternalObligation,
-  ) => Effect.Effect<ExternalObligation, PrivacyOperationPersistenceError>;
+  ) => Effect.Effect<ExternalObligation, ExternalObligationInvariantError | PrivacyOperationPersistenceError>;
   readonly recordLegalHold: (
     tenantId: string,
     legalEntityId: string,

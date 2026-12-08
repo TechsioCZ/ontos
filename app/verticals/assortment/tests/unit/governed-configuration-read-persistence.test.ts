@@ -125,27 +125,44 @@ it.effect('loads each exact configuration resource and only its lifecycle eviden
   }),
 );
 
-const readBindingScopeVersion = (fixtureScopeVersion: 'C14_CANONICAL_V1' | null) =>
+/** One scoped Binding as stored, with the invocations that wrote it and its Rule Revision. */
+const readStoredBindingScope = (fixtureScopeVersion: 'C14_CANONICAL_V1' | null, bindingInvocationId: string) =>
   assortmentConfigurationReadSourceForScope(
     transaction([
       [
         {
           ...bindingRow,
+          actionInvocationId: bindingInvocationId,
           channelResourceId: 'B2C',
           fixtureScopeVersion,
           marketResourceId: 'market-1',
           storefrontResourceId: 'storefront-1',
         },
       ],
-      [revisionRow],
+      [{ ...revisionRow, actionInvocationId: 'rule-invocation' }],
       [],
     ]),
     scope,
   ).resolve(resource('commerce.assortment.applicability-binding', 'binding-1'), scope);
 
-it.effect('retains each persisted binding scope owner representation', () =>
+const canonicalMarketAndStorefront = {
+  commerceMarketRef: { moduleId: 'commerce.market-catalog', resourceType: 'commerce.market-catalog.market' },
+  storefrontRef: {
+    moduleId: 'commerce.storefront-registry',
+    resourceType: 'commerce.storefront-registry.storefront-application',
+  },
+};
+
+it.effect('answers the identities writes require, except for a historical fixture', () =>
   Effect.gen(function* bindingScopeOwnerRepresentation() {
-    const historical = yield* readBindingScopeVersion(null);
+    const ordinary = yield* readStoredBindingScope(null, 'binding-invocation');
+    expect(ordinary.configuration.value).toMatchObject({
+      commercialScope: {
+        ...canonicalMarketAndStorefront,
+        sellingLegalEntityRef: { moduleId: 'party.registry', resourceType: 'party.registry.legal-entity' },
+      },
+    });
+    const historical = yield* readStoredBindingScope(null, 'rule-invocation');
     expect(historical.configuration.value).toMatchObject({
       commercialScope: {
         commerceMarketRef: { moduleId: 'commerce.market', resourceType: 'commerce.market.market' },
@@ -153,15 +170,11 @@ it.effect('retains each persisted binding scope owner representation', () =>
         storefrontRef: { moduleId: 'commerce.storefront', resourceType: 'commerce.storefront.storefront' },
       },
     });
-    const canonical = yield* readBindingScopeVersion('C14_CANONICAL_V1');
+    const canonical = yield* readStoredBindingScope('C14_CANONICAL_V1', 'rule-invocation');
     expect(canonical.configuration.value).toMatchObject({
       commercialScope: {
-        commerceMarketRef: { moduleId: 'commerce.market-catalog', resourceType: 'commerce.market-catalog.market' },
+        ...canonicalMarketAndStorefront,
         sellingLegalEntityRef: { moduleId: 'core.identity', resourceType: 'core.identity.legal-entity' },
-        storefrontRef: {
-          moduleId: 'commerce.storefront-registry',
-          resourceType: 'commerce.storefront-registry.storefront-application',
-        },
       },
     });
   }),

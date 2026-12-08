@@ -10,6 +10,7 @@ import { COMMERCE_PORTAL_AUTH_POLICY } from './provider/config.ts';
 import { CommercePortalAuthRecoveryRateLimitService } from './rate-limit-service.ts';
 import { CommercePortalAuthRecoveryProviderFailure } from './provider/recovery/provider-failure.ts';
 import { CommercePortalAuthRecoveryService } from './provider/recovery/service.ts';
+import { CommercePortalAuthVerificationResendService } from './provider/recovery/verification-resend.ts';
 import { CommercePortalAuthRecoveryUnavailable } from './provider/recovery/unavailable.ts';
 import { CommercePortalAuthMfaService, commercePortalAuthMfaProviderUnavailable } from './provider/mfa/service.ts';
 import { CommercePortalAuthStepUpService } from './provider/step-up/step-up-service.ts';
@@ -18,6 +19,8 @@ import { CommercePortalAuthStepUpHttpProviderUnavailableLive } from './provider/
 import { CommercePortalAuthSessionLifecycle } from './session/lifecycle-service.ts';
 import { CommercePortalAuthProviderUnavailable, CommercePortalAuthSessionUnavailable } from './session/errors.ts';
 import { CommercePortalAuthService } from './session/http.ts';
+import { CommercePortalAuthVerificationCallerUnavailable } from './provider/verification-caller-unavailable.ts';
+import { CommercePortalAuthVerificationService } from './provider/verification.ts';
 
 /**
  * The Commerce portal realm is optional, and `assembleEffectBffRuntime` requires a handler Layer
@@ -112,6 +115,10 @@ const unavailableRecoveryService: CommercePortalAuthRecoveryService['Service'] =
   verifyEmail: recoveryRefusal('verify-email'),
 };
 
+const unavailableVerificationResend: CommercePortalAuthVerificationResendService['Service'] = {
+  request: recoveryRefusal('send-verification-email'),
+};
+
 const stepUpRefusal = unavailableService(stepUpUnavailable);
 const unavailableStepUpService: CommercePortalAuthStepUpService['Service'] = {
   issue: stepUpRefusal('issue'),
@@ -166,7 +173,13 @@ const unavailableAccountCreation: CommercePortalAuthAccountCreationService['Serv
   )('create-account'),
 };
 
-/** Exactly the tags the five portal-auth groups read, with no provider, database or transport. */
+/** Without a realm no session can be verified, which is unavailable rather than a rejected session. */
+const unavailableVerification: CommercePortalAuthVerificationService['Service'] = {
+  verifyExternalAuthentication: () =>
+    Effect.fail(new CommercePortalAuthVerificationCallerUnavailable({ reason: UNAVAILABLE_REASON })),
+};
+
+/** Exactly the tags the portal-auth groups read, with no provider, database or transport. */
 export type CommercePortalAuthHandlerServices =
   | CommercePortalAuthAccountCreationService
   | CommercePortalAuthConfig
@@ -176,6 +189,8 @@ export type CommercePortalAuthHandlerServices =
   | CommercePortalAuthService
   | CommercePortalAuthSessionLifecycle
   | CommercePortalAuthStepUpService
+  | CommercePortalAuthVerificationService
+  | CommercePortalAuthVerificationResendService
   | Layer.Success<typeof CommercePortalAuthStepUpHttpProviderUnavailableLive>;
 
 export const commercePortalAuthRealmUnavailableLive = (
@@ -190,5 +205,7 @@ export const commercePortalAuthRealmUnavailableLive = (
     Layer.succeed(CommercePortalAuthService, { api: unavailableProviderApi }),
     Layer.succeed(CommercePortalAuthSessionLifecycle, unavailableSessionLifecycle),
     Layer.succeed(CommercePortalAuthStepUpService, unavailableStepUpService),
+    Layer.succeed(CommercePortalAuthVerificationService, unavailableVerification),
+    Layer.succeed(CommercePortalAuthVerificationResendService, unavailableVerificationResend),
     CommercePortalAuthStepUpHttpProviderUnavailableLive,
   );

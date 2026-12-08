@@ -1,4 +1,6 @@
-import { Config, ConfigProvider, Effect } from 'effect';
+import { readFileSync } from 'node:fs';
+
+import { Config, ConfigProvider, Effect, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -6,7 +8,10 @@ import {
   localModuleValues,
   localPublicClientValues,
   localSpiceDbValues,
+  localStorefrontValues,
 } from './local-environment-values.mts';
+import { loadStorefrontClientTokenLimits } from '../apps/shell-super-app/api/auth/storefront-client/limits.ts';
+import { ChannelRouteLimitsSchema } from '../verticals/commerce-storefront-api/api/ingress/channel-routes.ts';
 
 const spiceDbGrpcPort = '50052';
 const spiceDbHttpPort = '8444';
@@ -50,12 +55,15 @@ it('applies explicit local port overrides as one consistent endpoint', () => {
 it('derives local public-client URLs from configured Shell identity/port and owner API URLs', () => {
   expect(
     localPublicClientValues([], {
+      commerceCustomerContextApiBaseUrl: 'http://localhost:4198/commerce-customer-context-api',
       partyRegistryApiBaseUrl: 'http://localhost:4199/party-api',
       priceGroupCatalogApiBaseUrl: 'http://localhost:4200/price-group-catalog-api',
       shellId: 'staff-shell',
       shellPort: 3099,
     }),
   ).toEqual({
+    // The Storefront API edge reads customer sessions at this base.
+    ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: 'http://localhost:4198/commerce-customer-context-api',
     ONTOS_PARTY_REGISTRY_API_BASE_URL: 'http://localhost:4199/party-api',
     ONTOS_PRICE_GROUP_CATALOG_BASE_URL: 'http://localhost:4200/price-group-catalog-api',
     ONTOS_SHELL_GATEWAY_BASE_URL: 'http://localhost:3099/staff-shell-api',
@@ -71,6 +79,7 @@ it('preserves explicitly configured public-client URLs', () => {
         'ONTOS_PRICE_GROUP_CATALOG_BASE_URL=https://pricing.example.test/price-group-catalog-api',
       ],
       {
+        commerceCustomerContextApiBaseUrl: 'http://localhost:4101/commerce-customer-context-api',
         partyRegistryApiBaseUrl: 'http://localhost:4102/party-registry-api',
         priceGroupCatalogApiBaseUrl: 'http://localhost:4108/price-group-catalog-api',
         shellId: 'shell-super-app',
@@ -78,6 +87,7 @@ it('preserves explicitly configured public-client URLs', () => {
       },
     ),
   ).toEqual({
+    ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: 'http://localhost:4101/commerce-customer-context-api',
     ONTOS_PARTY_REGISTRY_API_BASE_URL: 'https://party.example.test/party-registry-api',
     ONTOS_PRICE_GROUP_CATALOG_BASE_URL: 'https://pricing.example.test/price-group-catalog-api',
     ONTOS_SHELL_GATEWAY_BASE_URL: 'https://gateway.example.test/shell-super-app-api',
@@ -173,4 +183,52 @@ it('defaults the Shell module bindings to an empty list and keeps a configured v
   expect(localModuleValues([])).toEqual({ ONTOS_GATEWAY_MODULE_BINDINGS: '[]' });
   expect(localModuleValues(['ONTOS_GATEWAY_MODULE_BINDINGS=[]'])).toEqual({});
   expect(localModuleValues(['ONTOS_GATEWAY_MODULE_BINDINGS=[{"sourceAppId":"commerce-order"}]'])).toEqual({});
+});
+
+it.effect('writes storefront defaults the Shell reads back from dotenv, and keeps configured values', () =>
+  Effect.gen(function* storefrontDefaults() {
+    const values = localStorefrontValues([]);
+    const provider = ConfigProvider.fromDotEnvContents(
+      Object.entries(values)
+        .map(([key, value]) => `${key}=${value}`)
+        .join('\n'),
+    );
+    // The enrolled clients are Storefront Registry records: no local value names one.
+    expect(Object.keys(values)).not.toContain('ONTOS_STOREFRONT_CLIENT_BINDINGS');
+    const limits = yield* loadStorefrontClientTokenLimits.pipe(
+      Effect.provideService(ConfigProvider.ConfigProvider, provider),
+    );
+    expect(limits.forwardedForHops).toBe(1);
+    // The edge reads one entry per declared route and has no unlimited default.
+    const routeLimits = yield* Config.schema(
+      Schema.fromJsonString(ChannelRouteLimitsSchema),
+      'ONTOS_STOREFRONT_ROUTE_LIMITS',
+    ).pipe(Effect.provideService(ConfigProvider.ConfigProvider, provider));
+    expect(routeLimits['context.read'].maxOwnerAttempts).toBe(2);
+    // The Product list repeats its Catalog and Assortment calls, and its summary batches, within a fixed scan budget.
+    expect(routeLimits['products.list'].maxOwnerAttempts).toBe(49);
+    // The Product cursor key is 32 random bytes, never a shared constant.
+    const cursorKey = yield* Config.String('ONTOS_STOREFRONT_CURSOR_KEY').pipe(
+      Effect.provideService(ConfigProvider.ConfigProvider, provider),
+    );
+    expect(Buffer.from(cursorKey, 'base64')).toHaveLength(32);
+    expect(localStorefrontValues([])['ONTOS_STOREFRONT_CURSOR_KEY']).not.toBe(cursorKey);
+    expect(
+      localStorefrontValues([
+        'ONTOS_PURCHASING_CONTEXT_KEY=kept',
+        'ONTOS_STOREFRONT_CURSOR_KEY=kept',
+        'ONTOS_STOREFRONT_ROUTE_LIMITS={}',
+        'ONTOS_STOREFRONT_TOKEN_LIMITS={}',
+      ]),
+    ).toEqual({});
+  }),
+);
+
+it('keeps the route limits of the environment template complete, because a missing key stops every route', () => {
+  const line = readFileSync(new URL('../.env.example', import.meta.url), 'utf-8')
+    .split('\n')
+    .find((candidate) => candidate.startsWith('ONTOS_STOREFRONT_ROUTE_LIMITS='));
+  expect(line).toBeDefined();
+  const value = line?.slice('ONTOS_STOREFRONT_ROUTE_LIMITS='.length) ?? '';
+  expect(Option.isSome(Schema.decodeUnknownOption(Schema.fromJsonString(ChannelRouteLimitsSchema))(value))).toBe(true);
 });

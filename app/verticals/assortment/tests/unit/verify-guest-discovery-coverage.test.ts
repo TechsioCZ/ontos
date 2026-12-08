@@ -6,7 +6,7 @@ import {
 import { guestStorefrontDiscoveryContextOperation } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import { ReadHandlerUnavailable, ReadPermissionDenied } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
-import { STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import {
   RegisteredGatewayWorkloadSchema,
   trustVerifiedGatewayPrincipalContext,
@@ -91,14 +91,13 @@ const admissionContext = {
 };
 const seller: OperationalScope = {
   authBindingId: '018f8b4e-35a2-7b51-8d56-91a4f37d6a14',
-  authContextRef: 'better-auth-oauth-client:test-client',
-  authenticationNamespaceId: STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID,
-  authMethod: 'oauth_client',
+  authContextRef: 'storefront-key',
+  authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+  authMethod: 'api_key',
   correlationId: 'test-coverage-verification',
   legalEntityId: scope.legalEntityId,
   principalId: '018f8b4e-35a2-7b51-8d56-91a4f37d6a13',
   tenantId: scope.tenantId,
-  trustedStorefrontChannel: slice.channel,
   trustedStorefrontId: scope.storefrontAppId,
 };
 const { descriptor } = verifyGuestDiscoveryCoverageRead;
@@ -150,7 +149,7 @@ it('requires a Search actor with a Guest identity in a selling legal entity', ()
   expect(descriptor.accessActor).toMatchObject({
     callers: [searchApp],
     subject: 'identity',
-    subjectWorkloads: ['commerce.storefront.guest-discovery'],
+    subjectWorkloads: ['commerce.storefront-client'],
   });
   expect(descriptor.accessWorkload).toBeUndefined();
   expect(descriptor.legalEntityScope).toBe('required');
@@ -312,8 +311,8 @@ const { legalEntityId: _legalEntityId, ...withoutLegalEntity } = seller;
 it.effect.each([
   ['verified projection worker', worker()],
   ['wrong relay', relay({ ...seller }, 'assortment')],
-  ['direct storefront OAuth', seller],
-  ['wrong trusted channel', relay({ ...seller, trustedStorefrontChannel: 'B2B' })],
+  ['direct storefront client', seller],
+  ['staff session', relay({ ...seller, authMethod: 'session' })],
   ['missing legal entity', relay(withoutLegalEntity)],
 ] as const)('refuses %s before invoking an owner or repository', ([, subject]) =>
   Effect.gen(function* check() {

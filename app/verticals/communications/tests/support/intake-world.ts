@@ -16,6 +16,7 @@ import {
   privacyOwnerDouble,
   recipientOwnerDouble,
   recipientLanguageDouble,
+  releaseDouble,
   scopeDeclarationDouble,
   sourceAuthorityDouble,
   originalRecipient,
@@ -53,6 +54,8 @@ export const intakeWorld = Effect.fn('CommunicationIntakeTest.world')(function* 
   const privacy = privacyOwnerDouble(privacyAnswers(recipients));
   // the labelled double of Core Media V1 / the document owner (#1443, #1446): asked only for a request that names documents
   const documents = documentOwnerDouble();
+  // the labelled double of the source owner's protected release: asked only by the pre-handoff step
+  const release = releaseDouble();
   const portsFor = (types: readonly ReturnType<typeof fixtureType>[]) =>
     Layer.mergeAll(
       catalogOf(...types),
@@ -62,6 +65,7 @@ export const intakeWorld = Effect.fn('CommunicationIntakeTest.world')(function* 
       recipientAuthority.layer,
       privacy.layer,
       documents.layer,
+      release.layer,
       NodeCrypto.layer,
     );
   const types = options.types ?? [fixtureType()];
@@ -79,6 +83,7 @@ export const intakeWorld = Effect.fn('CommunicationIntakeTest.world')(function* 
     privacy,
     read,
     recipientAuthority,
+    release,
     runner,
     scope,
     source,

@@ -9,6 +9,8 @@ import {
   STOREFRONT_REGISTRY_TABLES,
   storefrontApplicationRevisions,
   storefrontApplications,
+  storefrontClientBindingRevisions,
+  storefrontClientBindings,
 } from '../../src/database/schema.ts';
 
 describe('Storefront Registry database contract', () => {
@@ -58,6 +60,57 @@ describe('Storefront Registry database contract', () => {
       ]),
     );
     expect(revision.foreignKeys.map((key) => key.getName())).toContain('storefront_registry_revisions_application_fk');
+  });
+
+  it('keeps one final client binding per Principal and one active client per application', () => {
+    const binding = getTableConfig(storefrontClientBindings);
+    const revision = getTableConfig(storefrontClientBindingRevisions);
+    expect(binding.uniqueConstraints.map(({ name }) => name)).toContain(
+      'storefront_registry_client_bindings_principal_uk',
+    );
+    expect(binding.indexes.map(({ config }) => config.name)).toContain(
+      'storefront_registry_client_bindings_active_application_uk',
+    );
+    expect(binding.foreignKeys.map((key) => key.getName())).toContain(
+      'storefront_registry_client_bindings_application_fk',
+    );
+    expect(binding.enableRLS).toBe(true);
+    expect(revision.uniqueConstraints.map(({ name }) => name)).toEqual(
+      expect.arrayContaining([
+        'storefront_registry_client_binding_revisions_number_uk',
+        'storefront_registry_client_binding_revisions_invocation_uk',
+      ]),
+    );
+    expect(revision.checks.map(({ name }) => name)).toEqual(
+      expect.arrayContaining([
+        'storefront_registry_client_binding_revisions_lifecycle_ck',
+        'storefront_registry_client_binding_revisions_entities_ck',
+      ]),
+    );
+    expect(revision.enableRLS).toBe(true);
+  });
+
+  it('publishes the client binding routines as least-privilege security definers over append-only history', () => {
+    const migration = readFileSync(
+      new URL('../../drizzle/20261202173656_storefront_client_binding_routines/migration.sql', import.meta.url),
+      'utf-8',
+    );
+    for (const routine of [
+      'register_storefront_client_binding',
+      'revoke_storefront_client_binding',
+      'read_storefront_client_binding',
+    ]) {
+      expect(migration).toContain(
+        `grant execute on function storefront_registry.${routine}(uuid, jsonb) to ontos_runtime`,
+      );
+    }
+    expect(migration).toContain('Storefront client binding revision history is append-only');
+    expect(migration).toContain("'_tag', 'revision_conflict'");
+    expect(migration).toContain("'_tag', 'principal_already_bound'");
+    expect(migration).toContain("'_tag', 'application_already_bound'");
+    expect(migration).toContain("'_tag', 'binding_revoked'");
+    expect(migration).toContain('security definer');
+    expect(migration).not.toMatch(/grant\s+(?:select|insert|update|delete)\s+on/iu);
   });
 
   it('publishes one least-privilege currentness routine over append-only history', () => {

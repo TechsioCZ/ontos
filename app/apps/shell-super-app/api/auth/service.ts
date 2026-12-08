@@ -13,10 +13,6 @@ import {
 } from '@app/core-runtime';
 import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
 import { apiKey } from '@better-auth/api-key';
-import { jwt } from 'better-auth/plugins';
-import type { StorefrontOAuthIssuerContract } from './storefront-oauth-issuer.ts';
-import { StorefrontOAuthIssuer } from './storefront-oauth-issuer.ts';
-import { STOREFRONT_OAUTH_BASE_PATH, storefrontOAuthProvider } from './storefront-oauth-provider.ts';
 import { APIError, betterAuth } from 'better-auth';
 import { isAPIError } from 'better-auth/api';
 import { getCookies } from 'better-auth/cookies';
@@ -423,7 +419,6 @@ const fallbackClearingCookies = (configuration: AuthConfigValue): readonly strin
       },
       useSecureCookies: configuration.secureCookies,
     },
-    basePath: STOREFRONT_OAUTH_BASE_PATH,
     baseURL: configuration.baseUrl,
   });
   const cookieOptions = {
@@ -450,7 +445,7 @@ const assembleAuthenticationService = (
     resolver: (typeof PrincipalResolver)['Service'],
     options: AuthenticationAssemblyOptions,
   ]
-) => {
+): AuthenticationServiceContract => {
   const prepareCreatedSession = <Session extends { readonly userId: string }>(session: Session) =>
     resolver.resolveDefaultBetterAuthUser(session.userId).pipe(
       Effect.map((principal) => ({
@@ -472,7 +467,6 @@ const assembleAuthenticationService = (
       },
       useSecureCookies: configuration.secureCookies,
     },
-    basePath: STOREFRONT_OAUTH_BASE_PATH,
     baseURL: configuration.baseUrl,
     database: databaseAdapter,
     databaseHooks: {
@@ -491,26 +485,6 @@ const assembleAuthenticationService = (
       disabled: true,
     },
     plugins: [
-      jwt({ disableSettingJwtHeader: true }),
-      ...storefrontOAuthProvider(({ session, user }): boolean | Promise<boolean> => {
-        const tenantId = session?.['activeTenantId'];
-        if (
-          user === undefined ||
-          !configuration.supportUserIds.includes(user.id) ||
-          user['banned'] === true ||
-          Predicate.isString(session?.['impersonatedBy']) ||
-          Predicate.isString(session?.['impersonationOriginalPrincipalId']) ||
-          !Predicate.isString(tenantId)
-        ) {
-          return false;
-        }
-        return options.runResolverEffect(
-          resolver.resolveBetterAuthUserForTenant(user.id, tenantId).pipe(
-            Effect.map((identity) => identity.principalKind === 'human'),
-            Effect.orElseSucceed(() => false),
-          ),
-        );
-      }, options.runResolverEffect),
       apiKey({
         enableMetadata: true,
         enableSessionForAPIKeys: false,
@@ -939,7 +913,7 @@ const assembleAuthenticationService = (
     },
   );
 
-  const service: AuthenticationServiceContract = {
+  return {
     availableTenants: (requestHeaders) =>
       authenticatedSession(requestHeaders).pipe(
         Effect.flatMap((resolved) =>
@@ -1099,14 +1073,6 @@ const assembleAuthenticationService = (
         ),
       ),
   };
-  const oauth: StorefrontOAuthIssuerContract = {
-    adminCreateOAuthClient: auth.api.adminCreateOAuthClient,
-    adminUpdateOAuthClient: auth.api.adminUpdateOAuthClient,
-    handler: auth.handler,
-    inspectStorefrontBearerForGateway: auth.api.inspectStorefrontBearerForGateway,
-    introspectStorefrontBearer: auth.api.introspectStorefrontBearer,
-  };
-  return { oauth, service };
 };
 
 export interface AuthenticationServiceOptions {
@@ -1118,7 +1084,7 @@ export interface AuthenticationServiceOptions {
  * caller's Effect context. Better Auth invokes its session hooks as Promises, so the resolver bridge
  * is captured here and never leaves this module.
  */
-const makeAuthenticationRuntime = Effect.fn('AuthenticationService.makeRuntime')(
+export const makeAuthenticationService = Effect.fn('AuthenticationService.make')(
   function* makeAuthenticationServiceEffect(options: AuthenticationServiceOptions = {}) {
     const configuration = yield* AuthConfig;
     const database = yield* AuthDatabase;
@@ -1131,15 +1097,4 @@ const makeAuthenticationRuntime = Effect.fn('AuthenticationService.makeRuntime')
   },
 );
 
-export const makeAuthenticationService = (options?: AuthenticationServiceOptions) =>
-  makeAuthenticationRuntime(options).pipe(Effect.map(({ service }) => service));
-
-export { StorefrontOAuthIssuer } from './storefront-oauth-issuer.ts';
-
-export const AuthenticationServiceLive = Layer.effectContext(
-  makeAuthenticationRuntime().pipe(
-    Effect.map(({ oauth, service }) =>
-      Context.make(AuthenticationService, service).pipe(Context.add(StorefrontOAuthIssuer, oauth)),
-    ),
-  ),
-);
+export const AuthenticationServiceLive = Layer.effect(AuthenticationService, makeAuthenticationService());

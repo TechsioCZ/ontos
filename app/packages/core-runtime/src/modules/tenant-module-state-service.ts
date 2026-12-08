@@ -126,7 +126,7 @@ export const resolveTenantModuleStateChangeSource = (
     Match.when('session', () => Effect.succeed('user' as const)),
     Match.when('support_impersonation', () => Effect.succeed('support' as const)),
     Match.when('system', () => Effect.succeed('system' as const)),
-    Match.whenOr('api_key', 'oauth_client', () =>
+    Match.when('api_key', () =>
       Effect.fail(
         new TenantModuleStateUnsupportedChangeSourceError({
           code: 'tenant_module_state_change_source_unsupported',

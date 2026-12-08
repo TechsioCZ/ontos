@@ -125,14 +125,12 @@ it('launches package and root suites with the assigned lane and propagates failu
       '2',
       'exec -- pnpm --filter ./verticals/pricing run test:integration --pool.maxWorkers 1 --exclude tests/integration/market-revision-whole-current-pricing-postgres.test.ts',
     ]);
-    execFileSync(
-      '/bin/bash',
-      [script, '--task', 'root:scripts/integration/commerce-search-storefront-oauth.test.mts'],
-      { env: launchEnvironment },
-    );
+    execFileSync('/bin/bash', [script, '--task', 'root:scripts/integration/trusted-gateway-scope.test.mts'], {
+      env: launchEnvironment,
+    });
     expect(readFileSync(output, 'utf-8').trim().split('\n')).toEqual([
       '2',
-      'exec -- pnpm exec rstest --project integration --pool.maxWorkers 1 --include scripts/integration/commerce-search-storefront-oauth.test.mts',
+      'exec -- pnpm exec rstest --project integration --pool.maxWorkers 1 --include scripts/integration/trusted-gateway-scope.test.mts',
     ]);
     execFileSync('/bin/bash', [script, '--task', './verticals/commerce-customer-context#2/4'], {
       env: launchEnvironment,

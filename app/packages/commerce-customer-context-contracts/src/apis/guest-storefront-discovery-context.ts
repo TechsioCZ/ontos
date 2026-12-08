@@ -91,7 +91,7 @@ export const guestStorefrontDiscoveryContextOperation = moduleOperation({
   path: '/reads/guest-storefront-discovery-context',
   provider: {
     entrypointKey: 'commerce.customer-context.api.guest-storefront-discovery-context',
-    moduleId: guestDiscoveryOwner,
+    moduleId: 'commerce.customer-context',
     schemaVersion: '1',
   },
   request: GuestStorefrontDiscoveryContextRequestSchema,

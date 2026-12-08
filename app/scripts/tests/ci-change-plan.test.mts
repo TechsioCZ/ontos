@@ -344,6 +344,30 @@ it('runs the Core Media proof only when the Shell, Core runtime or Catalog is af
   expect(selectsCoreMediaProof('app/verticals/promotion/src/service.ts')).toBe(false);
 });
 
+const selectsContentAcceptance = (changedPath: string) =>
+  planCiChecks({ changedPaths: [changedPath], packages: workspacePackages, templates })
+    .integration.flatMap((entry) => entry.tasks ?? [])
+    .includes('whole:content-acceptance');
+
+it('runs the Content acceptance when Content or an owner it composes is affected', () => {
+  expect(selectsContentAcceptance('app/verticals/content/src/services/content-publication.service.ts')).toBe(true);
+  // The composed case of Content's Core Media call lives here, and so does what it depends on in Core.
+  expect(selectsContentAcceptance('app/verticals/content/src/integrations/core-media-owner.ts')).toBe(true);
+  expect(selectsContentAcceptance('app/packages/core-runtime/src/generated-reads/asset-current.ts')).toBe(true);
+  expect(selectsContentAcceptance('app/verticals/privacy/vertical.manifest.ts')).toBe(true);
+  // The composed case of Content's Storefront Registry call runs against that owner.
+  expect(
+    selectsContentAcceptance('app/verticals/storefront-registry/src/api/current-storefront-application.read.ts'),
+  ).toBe(true);
+  expect(selectsContentAcceptance('app/packages/storefront-registry-contracts/src/index.ts')).toBe(true);
+  for (const owner of ['commerce-customer-context', 'communications', 'party-registry', 'symmy-integration']) {
+    expect(selectsContentAcceptance(`app/verticals/${owner}/vertical.manifest.ts`)).toBe(true);
+  }
+  expect(selectsContentAcceptance('app/apps/shell-super-app/src/service.ts')).toBe(true);
+  expect(selectsContentAcceptance('app/packages/core-runtime/src/outbox/runtime.ts')).toBe(true);
+  expect(selectsContentAcceptance('app/verticals/inventory/src/service.ts')).toBe(false);
+});
+
 it('keeps the build-proof row in every affected plan so the node artifact gate never disappears', () => {
   const proof = { name: 'Node Artifact Proof', suite: 'bootstrap' } as const;
   expect(Schema.is(CiTemplatesSchema)({ ...templates, integration: [proof] })).toBe(true);

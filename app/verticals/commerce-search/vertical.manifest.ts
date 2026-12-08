@@ -11,6 +11,7 @@ import {
   productTitleCatalogWorkloadCalls,
   productTitleCatalogWorkloadRequirements,
 } from './src/workers/product-title-catalog-workload-calls.ts';
+import { discoveryQueryRequirements } from './src/requirements/query-calls.ts';
 // <generated-module-manifest-imports>
 import { activateStorefrontSearchConfigurationAction } from './src/actions/activate-storefront-search-configuration.action.ts';
 import { activateTenantSearchConfigurationAction } from './src/actions/activate-tenant-search-configuration.action.ts';
@@ -35,6 +36,8 @@ import { StorefrontProductSearchApi } from './shared/apis/storefront-product-sea
 import { storefrontProductSearchRead } from './src/api/storefront-product-search.read.ts';
 import { StorefrontSearchApi } from './shared/apis/storefront-search.ts';
 import { storefrontSearchRead } from './src/api/storefront-search.read.ts';
+import { StorefrontSearchSuggestionsApi } from './shared/apis/storefront-search-suggestions.ts';
+import { storefrontSearchSuggestionsRead } from './src/api/storefront-search-suggestions.read.ts';
 import { validateSearchConfigurationAction } from './src/actions/validate-search-configuration.action.ts';
 // </generated-module-manifest-imports>
 
@@ -59,6 +62,7 @@ interface CommerceSearchManifest extends OntosModuleManifestInput {
       readonly 'search-projection-status': typeof SearchProjectionStatusApi;
       readonly 'storefront-product-search': typeof StorefrontProductSearchApi;
       readonly 'storefront-search': typeof StorefrontSearchApi;
+      readonly 'storefront-search-suggestions': typeof StorefrontSearchSuggestionsApi;
     };
   };
 }
@@ -99,6 +103,7 @@ export const commerceSearchManifest: CommerceSearchManifest = defineOntosModuleM
       'search-projection-status': SearchProjectionStatusApi,
       'storefront-product-search': StorefrontProductSearchApi,
       'storefront-search': StorefrontSearchApi,
+      'storefront-search-suggestions': StorefrontSearchSuggestionsApi,
       // </generated-module-manifest-apis>
     },
     components: {
@@ -128,6 +133,7 @@ export const commerceSearchManifest: CommerceSearchManifest = defineOntosModuleM
         'search-projection-status': OntosMcpHidden,
         'storefront-product-search': OntosMcpHidden,
         'storefront-search': OntosMcpHidden,
+        'storefront-search-suggestions': OntosMcpHidden,
       },
     },
     operationContracts: [
@@ -161,6 +167,11 @@ export const commerceSearchManifest: CommerceSearchManifest = defineOntosModuleM
         apiKey: 'storefront-product-search',
         operationKey: 'storefrontProductSearch.execute',
         registration: storefrontProductSearchRead,
+      },
+      {
+        apiKey: 'storefront-search-suggestions',
+        operationKey: 'storefrontSearchSuggestions.execute',
+        registration: storefrontSearchSuggestionsRead,
       },
       { apiKey: 'storefront-search', operationKey: 'storefrontSearch.execute', registration: storefrontSearchRead },
       // </generated-module-manifest-operation-contracts>
@@ -209,66 +220,9 @@ export const commerceSearchManifest: CommerceSearchManifest = defineOntosModuleM
     intrinsic: [],
     operations: [
       ...productTitleCatalogWorkloadRequirements,
-      {
-        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
-        condition: 'commerce.search.condition.guest-discovery-context-required',
-        entrypointKey: 'commerce.search.api.storefront-search',
-        evidence: ['commerce.customer-context.evidence.guest-storefront-discovery-context-current'],
-        key: 'commerce.search.requirement.full-search-guest-discovery-context',
-        provider: {
-          entrypointKey: 'commerce.customer-context.api.guest-storefront-discovery-context',
-          moduleId: 'commerce.customer-context',
-          schemaVersion: '1',
-        },
-      },
-      {
-        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
-        condition: 'commerce.search.condition.guest-discovery-context-required',
-        entrypointKey: storefrontProductSearchRead.descriptor.entrypoint.entrypointKey,
-        evidence: ['commerce.customer-context.evidence.guest-storefront-discovery-context-current'],
-        key: 'commerce.search.requirement.guest-discovery-context',
-        provider: {
-          entrypointKey: 'commerce.customer-context.api.guest-storefront-discovery-context',
-          moduleId: 'commerce.customer-context',
-          schemaVersion: '1',
-        },
-      },
-      {
-        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
-        condition: 'commerce.search.condition.discovery-disclosure-required',
-        entrypointKey: storefrontProductSearchRead.descriptor.entrypoint.entrypointKey,
-        evidence: ['commerce.assortment.evidence.discovery-disclosure-current'],
-        key: 'commerce.search.requirement.discovery-disclosure',
-        provider: {
-          entrypointKey: 'commerce.assortment.api.discovery-disclosure',
-          moduleId: 'commerce.assortment',
-          schemaVersion: '1',
-        },
-      },
-      {
-        callers: [{ kind: 'person', legalEntityScope: 'tenant' }],
-        condition: 'commerce.search.condition.product-detail-required',
-        entrypointKey: storefrontProductSearchRead.descriptor.entrypoint.entrypointKey,
-        evidence: ['commerce.catalog.evidence.product-detail-current'],
-        key: 'commerce.search.requirement.product-detail',
-        provider: {
-          entrypointKey: 'commerce.catalog.api.product-detail',
-          moduleId: 'commerce.catalog',
-          schemaVersion: '1',
-        },
-      },
-      {
-        callers: [{ kind: 'person', legalEntityScope: 'tenant' }],
-        condition: 'commerce.search.condition.product-inventory-required',
-        entrypointKey: storefrontProductSearchRead.descriptor.entrypoint.entrypointKey,
-        evidence: ['commerce.catalog.evidence.catalog-product-inventory-current'],
-        key: 'commerce.search.requirement.product-inventory',
-        provider: {
-          entrypointKey: 'commerce.catalog.api.catalog-product-inventory',
-          moduleId: 'commerce.catalog',
-          schemaVersion: '1',
-        },
-      },
+      ...discoveryQueryRequirements('commerce.search.api.storefront-product-search'),
+      ...discoveryQueryRequirements('commerce.search.api.storefront-search'),
+      ...discoveryQueryRequirements('commerce.search.api.storefront-search-suggestions'),
     ],
     schemaVersion: '1',
   },

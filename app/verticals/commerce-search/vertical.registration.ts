@@ -18,6 +18,7 @@ import { searchConfigurationRevisionsRead } from './src/api/search-configuration
 import { searchProjectionStatusRead } from './src/api/search-projection-status.read.ts';
 import { storefrontProductSearchRead } from './src/api/storefront-product-search.read.ts';
 import { storefrontSearchRead } from './src/api/storefront-search.read.ts';
+import { storefrontSearchSuggestionsRead } from './src/api/storefront-search-suggestions.read.ts';
 import { validateSearchConfigurationAction } from './src/actions/validate-search-configuration.action.ts';
 // </generated-module-registration-imports>
 
@@ -44,6 +45,7 @@ export const commerceSearchRegistration = defineVerticalRuntimeRegistration({
       'search-projection-status': () => import('./src/api/search-projection-status-client.ts'),
       'storefront-product-search': () => import('./src/api/storefront-product-search-client.ts'),
       'storefront-search': () => import('./src/api/storefront-search-client.ts'),
+      'storefront-search-suggestions': () => import('./src/api/storefront-search-suggestions-client.ts'),
       // </generated-module-registration-apis>
     },
     components: {
@@ -78,6 +80,7 @@ export const commerceSearchRegistration = defineVerticalRuntimeRegistration({
     searchProjectionStatusRead,
     storefrontProductSearchRead,
     storefrontSearchRead,
+    storefrontSearchSuggestionsRead,
     // </generated-module-registration-reads>
   ],
 });

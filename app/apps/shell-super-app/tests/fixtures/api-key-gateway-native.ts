@@ -113,6 +113,8 @@ export const ShellNativeModuleAppIdSchema = Schema.Literals([
   'pricing',
   'price-group-catalog',
   'catalog',
+  'commerce-storefront-api',
+  'content',
   marketAppId,
 ]);
 export const ShellNativeAdditionalRelaySourceSchema = Schema.Struct({
@@ -286,6 +288,8 @@ export const ShellNativeGatewayDiagnosticSchema = Schema.Struct({
 export const ShellNativeGatewayDiagnosticsCommandSchema = Schema.TaggedStruct(gatewayDiagnosticsTag, {});
 export const ShellNativeGatewayDiagnosticsResponseSchema = Schema.TaggedStruct(gatewayDiagnosticsTag, {
   outcomes: Schema.Array(ShellNativeGatewayDiagnosticSchema).check(Schema.isMaxLength(32)),
+  /** Every delegation outcome since the Shell started; the window above keeps only the last 32. */
+  total: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
 });
 export const ShellNativeIssuerCauseTagSchema = Schema.Literals([
   'InstalledModuleCatalogUnavailableError',
@@ -904,6 +908,15 @@ export const makeApiKeyGatewayNativeFixture = Effect.fn('ApiKeyGatewayNativeFixt
         Math.min(MAX_DISPATCH_DEADLINE_SECONDS, options.requestDeadlineSeconds ?? 20),
       ),
       ONTOS_SHELL_NATIVE_SOCKET: privateChannel.socketPath,
+      // The token endpoint of a storefront client answers unavailable without limits. These are far above any suite.
+      ONTOS_STOREFRONT_TOKEN_LIMITS: JSON.stringify({
+        failedAttemptsPerSource: 1000,
+        forwardedForHops: 1,
+        maxBodyBytes: 4096,
+        requestsPerSource: 1_000_000,
+        requestsTotal: 10_000_000,
+        windowSeconds: 3600,
+      }),
     };
     const issuerConnectionString =
       options.productionGate === true
@@ -1059,6 +1072,19 @@ export const makeApiKeyGatewayNativeFixture = Effect.fn('ApiKeyGatewayNativeFixt
           ? response.outcomes
           : yield* unavailable();
       }),
+      /** How many delegation outcomes the Shell has recorded in all, which a full window cannot show. */
+      gatewayDiagnosticTotal: Effect.fn('ApiKeyGatewayNativeFixture.gatewayDiagnosticTotal')(
+        function* gatewayDiagnosticTotal() {
+          yield* ensureOpen;
+          if (options.productionGate !== true) {
+            return yield* unavailable();
+          }
+          const response = yield* exchange({ _tag: gatewayDiagnosticsTag });
+          return Schema.is(ShellNativeGatewayDiagnosticsResponseSchema)(response) && response.total !== undefined
+            ? response.total
+            : yield* unavailable();
+        },
+      ),
       issueAndBind: Effect.fn('ApiKeyGatewayNativeFixture.issueAndBind')(function* issueAndBind(
         principal: TrustedPrincipalContext,
       ) {

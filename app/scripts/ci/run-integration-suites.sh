@@ -41,6 +41,8 @@ if [[ "${1:-}" == --execute ]]; then
         scripts/integration/symmy-c14-customer-roundtrip-conformance.test.mts --pool.maxWorkers 1 ;;
     whole:core-media)
       exec bash scripts/ci/run-core-media-proof.sh ;;
+    whole:content-acceptance)
+      exec bash scripts/ci/run-content-acceptance.sh ;;
     whole:pricing-routes)
       exec mise exec -- pnpm exec rstest --project integration \
         scripts/integration/symmy-c14-pricing-routes-conformance.test.mts --pool.maxWorkers 1 ;;

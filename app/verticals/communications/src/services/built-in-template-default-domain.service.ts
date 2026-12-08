@@ -8,7 +8,6 @@ import type {
 } from '../../shared/template-revision.ts';
 import { allBuiltInTemplateDefaults } from '../domain/catalog/built-in-template-defaults.ts';
 import type { BuiltInTemplateDefault } from '../domain/catalog/built-in-template-defaults.ts';
-import { PORTAL_AUTH_DEFAULT_COPY_APPROVAL } from '../domain/catalog/portal-auth-copy-draft.ts';
 import { lifecycleOf } from './template-revision-domain.service.ts';
 import type { TemplateRevisionPortContract, TemplateRevisionRecord } from './template-revision-port.service.ts';
 
@@ -83,7 +82,7 @@ const reviewEntry = Effect.fn('BuiltInTemplateDefault.reviewEntry')(function* re
   const revisions = Option.isNone(type) ? [] : yield* reviewRevisions(port, type.value.templateTypeId);
   const entry: BuiltInTemplateDefaultEntry = yield* decodeEntry({
     builtInDefault: {
-      approval: PORTAL_AUTH_DEFAULT_COPY_APPROVAL,
+      approval: builtIn.approval,
       body: builtIn.body,
       contentDigest: builtIn.contentDigest,
       optionalPlaceholders: builtIn.optionalPlaceholders,

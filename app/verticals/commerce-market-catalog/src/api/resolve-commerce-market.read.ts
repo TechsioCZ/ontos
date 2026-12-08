@@ -23,8 +23,6 @@ import { marketResolutionPersistenceForScope } from '../persistence/market-resol
 import type { MarketSubjectRestrictionSnapshot } from '../integrations/market-subject-restrictions.ts';
 import { currentSubjectRestrictionSnapshot } from '../integrations/market-subject-restrictions.ts';
 
-import { guestDiscoveryWorkload, validateGuestDiscoveryScope } from './guest-discovery-scope.ts';
-
 const commerceMarketCatalogModuleKey = 'commerce.market-catalog';
 
 export const resolveCommerceMarketCalls = {
@@ -130,7 +128,6 @@ export const runResolveCommerceMarket = Effect.fn('ResolveCommerceMarketRead.run
   input: ResolveCommerceMarketRequest,
   context: ResolveCommerceMarketRunContext,
 ) {
-  yield* validateGuestDiscoveryScope(input, context.scope);
   yield* validateTrustedScope(input, context.scope);
   let subjectRestrictions = Option.none<MarketSubjectRestrictionSnapshot>();
   if (input.subject !== undefined && input.subject.kind !== 'GUEST') {
@@ -153,10 +150,11 @@ export const runResolveCommerceMarket = Effect.fn('ResolveCommerceMarketRead.run
 export const resolveCommerceMarketRead = defineRead(
   {
     accessActor: {
-      callers: ['commerce-customer-context'],
-      reason: "Commerce Customer Context resolves the Market for the buyer it relays, under that buyer's own rights.",
+      callers: ['assortment', 'commerce-customer-context'],
+      reason:
+        "Commerce Customer Context and Assortment resolve the Market for the requester they relay, under that requester's own rights.",
       subject: 'rights',
-      subjectWorkloads: [guestDiscoveryWorkload],
+      subjectWorkloads: ['commerce.storefront-client'],
     },
     accessDeclaration: {
       key: 'commerce.market-catalog.market.resolve',

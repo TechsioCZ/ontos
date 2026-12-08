@@ -753,11 +753,6 @@ interface AllowedCompositionSeam {
 }
 
 const orderApprovalOwnerGateway = 'verticals/commerce-order/src/services/approval-owner-gateway.ts';
-const privacyConsentProfileAuthority =
-  'verticals/privacy/src/integrations/commerce-customer-context/commerce-customer-context-consent-withdrawal.service.ts';
-const privacyNoticeProfileAuthority =
-  'verticals/privacy/src/integrations/commerce-customer-context/commerce-customer-context-notice-subject-authority.service.ts';
-
 const allowedCompositionSeams: readonly AllowedCompositionSeam[] = [
   {
     importer: 'apps/shell-super-app/api/symmy/membership-customer-facts.ts',
@@ -815,52 +810,11 @@ const allowedCompositionSeams: readonly AllowedCompositionSeam[] = [
     specifier: `${commercePackageSpecifierPrefix}/api/source-profile-subject/client`,
   },
   {
-    importer: privacyConsentProfileAuthority,
+    importer:
+      'verticals/privacy/src/integrations/commerce-customer-context/commerce-customer-context-consent-binding.ts',
     reason:
-      'Privacy Consent withdrawal verifies the exact customer profile through its existing governed Customer Context integration boundary.',
-    specifier: `${commercePackageSpecifierPrefix}/api/customer-profile-read/client`,
-  },
-  {
-    importer: privacyConsentProfileAuthority,
-    reason:
-      'Privacy Consent withdrawal verifies the profile-bound Principal through its existing governed Customer Context integration boundary.',
-    specifier: `${commercePackageSpecifierPrefix}/api/retail-principal-resolution/client`,
-  },
-  {
-    importer: privacyConsentProfileAuthority,
-    reason:
-      'Privacy Consent withdrawal verifies the exact portal profile binding through its existing governed Customer Context integration boundary.',
-    specifier: `${commercePackageSpecifierPrefix}/api/retail-portal-profile-binding-read/client`,
-  },
-  {
-    importer: privacyConsentProfileAuthority,
-    reason:
-      'Privacy Consent withdrawal verifies current Consent authority through its existing governed Customer Context integration boundary.',
-    specifier: `${commercePackageSpecifierPrefix}/api/retail-access-decision/client`,
-  },
-  {
-    importer: privacyNoticeProfileAuthority,
-    reason:
-      'Privacy Notice acknowledgement verifies the exact customer profile through its existing governed Customer Context integration boundary.',
-    specifier: `${commercePackageSpecifierPrefix}/api/customer-profile-read/client`,
-  },
-  {
-    importer: privacyNoticeProfileAuthority,
-    reason:
-      'Privacy Notice acknowledgement verifies the profile-bound Principal through its existing governed Customer Context integration boundary.',
-    specifier: `${commercePackageSpecifierPrefix}/api/retail-principal-resolution/client`,
-  },
-  {
-    importer: privacyNoticeProfileAuthority,
-    reason:
-      'Privacy Notice acknowledgement verifies the exact portal profile binding through its existing governed Customer Context integration boundary.',
-    specifier: `${commercePackageSpecifierPrefix}/api/retail-portal-profile-binding-read/client`,
-  },
-  {
-    importer: privacyNoticeProfileAuthority,
-    reason:
-      'Privacy Notice acknowledgement verifies current Consent authority through its existing governed Customer Context integration boundary.',
-    specifier: `${commercePackageSpecifierPrefix}/api/retail-access-decision/client`,
+      'Privacy Consent withdrawal and Notice acknowledgement verify the profile-bound Principal and its Consent authority through the narrow governed Customer Context read.',
+    specifier: `${commercePackageSpecifierPrefix}/api/retail-consent-binding/client`,
   },
   {
     importer: 'verticals/commerce-cart/src/services/final-cart-candidate-owners.service.ts',

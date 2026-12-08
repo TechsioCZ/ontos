@@ -2,23 +2,34 @@ import {
   DiscoveryDisclosureRequestSchema,
   DiscoveryDisclosureResponseSchema,
   MAX_DISCOVERY_DISCLOSURE_PRODUCTS,
+  discoveryDisclosureOperation,
 } from '@app/assortment-contracts/discovery-disclosure';
 import type { DiscoveryDisclosureResponse } from '@app/assortment-contracts/discovery-disclosure';
+import { productDetailOperation } from '@app/catalog-selection-contracts/product-detail';
 import type { ProductDetailResponse } from '@app/catalog-selection-contracts/product-detail';
+import { catalogProductInventoryOperation } from '@app/catalog-selection-contracts/catalog-product-inventory';
 import type { CatalogProductInventoryItem } from '@app/catalog-selection-contracts/catalog-product-inventory';
 import type { ProductRef } from '@app/catalog-selection-contracts/resources/product';
+import { guestStorefrontDiscoveryContextOperation } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import type { GuestStorefrontDiscoveryContext } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
+import { declaredCall } from '@app/core-runtime/sdk';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { representationResourceKey } from '@app/core-runtime/search/representations/contracts';
 import { Array as Arr, DateTime, Effect, Option, Schema } from 'effect';
 
-import type { productSearchCalls } from '../api/storefront-product-search.read.ts';
 import {
   describeProductSearchCallFailure,
   logProductSearchFailure,
   productSearchUnavailable,
 } from './guest-admission.ts';
 import { traverseProductInventory } from './product-inventory.ts';
+
+const productSearchCalls = {
+  disclosure: declaredCall(discoveryDisclosureOperation, 'commerce.search.requirement.discovery-disclosure'),
+  guest: declaredCall(guestStorefrontDiscoveryContextOperation, 'commerce.search.requirement.guest-discovery-context'),
+  inventory: declaredCall(catalogProductInventoryOperation, 'commerce.search.requirement.product-inventory'),
+  product: declaredCall(productDetailOperation, 'commerce.search.requirement.product-detail'),
+};
 
 export type ProductSearchRunContext = ReadRunContext<unknown, typeof productSearchCalls, NoAccessQuestions>;
 

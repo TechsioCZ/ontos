@@ -2,7 +2,6 @@
 // @ontos-resource-owner commerce.customer-context
 // @ontos-resource-slug retail-portal-profile-binding
 import type { OntosResourceType } from '@app/core-runtime';
-import { RetailPortalProfileBindingRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-portal-profile-binding';
 import { Schema } from 'effect';
 import {
   ProfileBoundedKeySchema,
@@ -13,9 +12,22 @@ import {
   RetailPortalBindingStateSchema,
   SellingLegalEntityRefSchema,
 } from '../domain/profile-contracts.ts';
-import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-customer-profile';
+import { RetailCustomerProfileRefSchema } from './retail-customer-profile.ts';
 
+const ResourceIdSchema = Schema.toEncoded(
+  Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300)).pipe(
+    Schema.brand('RetailPortalProfileBindingResourceId'),
+  ),
+);
 const TenantIdSchema = Schema.toEncoded(Schema.String.check(Schema.isUUID()).pipe(Schema.brand('TenantId')));
+
+export const RetailPortalProfileBindingRefSchema = Schema.Struct({
+  moduleId: Schema.Literal('commerce.customer-context'),
+  resourceId: ResourceIdSchema,
+  resourceType: Schema.Literal('commerce.customer-context.retail-portal-profile-binding'),
+  tenantId: TenantIdSchema,
+});
+export type RetailPortalProfileBindingRef = typeof RetailPortalProfileBindingRefSchema.Type;
 
 export const RetailPortalPrincipalRefSchema = Schema.Struct({
   moduleId: Schema.Literal('core.identity'),

@@ -257,6 +257,7 @@ it.effect(
         'party-registry-contacts',
         'party-registry',
         'payment-term-catalog',
+        'availability',
         'price-group-catalog',
         'assortment',
         'commerce-customer-context',
@@ -274,6 +275,7 @@ it.effect(
         'payment',
         'promotion',
         'communications',
+        'content',
         commerceSearchOwner,
       ]);
       // Controller metadata is asserted at its actual source inventory, rather than its former inline location.
@@ -285,6 +287,7 @@ it.effect(
       ).toEqual([
         'assortment',
         'auth',
+        'availability',
         'catalog',
         'commerce_cart',
         'commerce_customer_context',
@@ -293,6 +296,7 @@ it.effect(
         'commerce_search',
         'communications',
         'contacts',
+        'content',
         'core',
         'inventory',
         'party',
@@ -406,17 +410,13 @@ it.effect(
       expect(inventory.find((owner) => owner.ownerId === 'promotion')?.prerequisites).toEqual([
         { migrate: true, ownerId: coreOwner, verify: true },
       ]);
-      for (const [ownerId, name] of [
-        [coreOwner, '20261202184201_storefront-oauth-subject'],
-        ['shell-super-app', '20261202183722_storefront-oauth'],
-        [commerceSearchOwner, '20261202184428_gateway_assertion_redemptions'],
-      ]) {
-        expect(
-          inventory
-            .filter((owner) => owner.migrations.some((migration) => migration.name === name))
-            .map((owner) => owner.ownerId),
-        ).toEqual([ownerId]);
-      }
+      expect(
+        inventory
+          .filter((owner) =>
+            owner.migrations.some((migration) => migration.name === '20261202184428_gateway_assertion_redemptions'),
+          )
+          .map((owner) => owner.ownerId),
+      ).toEqual([commerceSearchOwner]);
       const coreStreams = inventory.filter((owner) => owner.ownerId === coreOwner);
       expect(coreStreams).toHaveLength(1);
       for (const core of coreStreams) {

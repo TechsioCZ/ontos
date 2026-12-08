@@ -497,7 +497,9 @@ export const pinnedTemplateText = (port: Pick<TemplateReadPortContract, 'loadRev
 
 /**
  * Pin contract, step two: the Current gate before every stoppable handoff, retry included. A retry reuses its stored
- * pin and never resolves again. The gate returns the very same pin or blocks; it never offers another revision.
+ * pin and never resolves again. The gate returns the very same pin or blocks; it never offers another revision. The
+ * content is held to its digest (#1631): the digest computed from the loaded subject, text and declarations must be the
+ * one stored beside them and, when the pin carries one, the pinned one. A pin without a digest is never given one.
  */
 export const verifyTemplatePinForHandoff = Effect.fn('TemplateRevision.verifyPin')(function* verifyPin(
   port: TemplateReadPortContract,
@@ -533,6 +535,14 @@ export const verifyTemplatePinForHandoff = Effect.fn('TemplateRevision.verifyPin
     return yield* new TemplatePinBlocked({
       code: 'pinned_template_revision_invalidated_unsafe',
       reason: 'The pinned Template Revision was invalidated as unsafe; no further stoppable handoff is allowed',
+      revisionId: pin.revisionId,
+    });
+  }
+  const digest = yield* templateContentDigest(revision.value);
+  if (digest !== revision.value.contentDigest || (pin.contentDigest !== undefined && pin.contentDigest !== digest)) {
+    return yield* new TemplatePinBlocked({
+      code: 'pinned_template_content_mismatch',
+      reason: 'The content of the pinned Template Revision does not match its digest; nothing is handed off',
       revisionId: pin.revisionId,
     });
   }

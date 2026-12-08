@@ -286,6 +286,7 @@ it.live(
         'party-registry-contacts',
         'party-registry',
         'payment-term-catalog',
+        'availability',
         retainedCatalogOwner,
         'assortment',
         'commerce-customer-context',
@@ -303,6 +304,7 @@ it.live(
         'payment',
         'promotion',
         'communications',
+        'content',
         'commerce-search',
       ]);
       const baseline = yield* observeNative(native.selectedEnvironment);

@@ -11,6 +11,10 @@ import {
   AssortmentOwnerResourceRefSchema,
   CatalogProductRefSchema,
 } from '../domain/decision-contracts.ts';
+import {
+  hasCanonicalAssortmentScopeReferences,
+  hasCanonicalAssortmentSelectorReference,
+} from '../domain/canonical-references.ts';
 import { assortmentMeaningFingerprint, ruleMeaning } from '../domain/policy-fingerprint.ts';
 
 const ReasonSchema = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(500));
@@ -35,6 +39,11 @@ export const AssortmentBindingAudienceSchema = Schema.Union([
 ]);
 export type AssortmentBindingAudience = typeof AssortmentBindingAudienceSchema.Type;
 
+// These check the whole payload, not its fields: the atomic Symmy fixture reuses the fields with its own identities.
+const nonCanonicalSelector = 'The selector must name the Catalog identity of its target by its canonical id';
+const nonCanonicalScope =
+  'Channel, Market and Storefront must name their owner identities by their canonical ids (Channel B2C or B2B)';
+
 export const CreateRulePayloadSchema = Schema.Struct({
   effect: AssortmentEffectSchema,
   provenanceRef: ProvenanceRefSchema,
@@ -42,7 +51,11 @@ export const CreateRulePayloadSchema = Schema.Struct({
   reason: ReasonSchema,
   selector: AssortmentCatalogSelectorSchema,
   stableCode: Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9._-]{0,127}$/u)),
-});
+}).check(
+  Schema.makeFilter(({ selector }) =>
+    hasCanonicalAssortmentSelectorReference(selector) ? undefined : nonCanonicalSelector,
+  ),
+);
 export type CreateRulePayload = typeof CreateRulePayloadSchema.Type;
 export const CreateRuleResultSchema = Schema.Struct({
   created: Schema.Boolean,
@@ -58,7 +71,11 @@ export const CreateRuleRevisionPayloadSchema = Schema.Struct({
   reason: ReasonSchema,
   selector: AssortmentCatalogSelectorSchema,
   stableRuleRef: AssortmentStableRuleRefSchema,
-});
+}).check(
+  Schema.makeFilter(({ selector }) =>
+    hasCanonicalAssortmentSelectorReference(selector) ? undefined : nonCanonicalSelector,
+  ),
+);
 export type CreateRuleRevisionPayload = typeof CreateRuleRevisionPayloadSchema.Type;
 export const CreateRuleRevisionResultSchema = Schema.Struct({
   created: Schema.Boolean,
@@ -86,7 +103,11 @@ export const CreateApplicabilityBindingPayloadSchema = Schema.Struct({
   provenanceRef: ProvenanceRefSchema,
   reason: ReasonSchema,
   ruleRevisionRef: AssortmentRuleRevisionReferenceSchema,
-});
+}).check(
+  Schema.makeFilter(({ commercialScope }) =>
+    hasCanonicalAssortmentScopeReferences(commercialScope) ? undefined : nonCanonicalScope,
+  ),
+);
 export type CreateApplicabilityBindingPayload = typeof CreateApplicabilityBindingPayloadSchema.Type;
 export const CreateApplicabilityBindingResultSchema = Schema.Struct({
   applicabilityBindingRef: AssortmentApplicabilityBindingRefSchema,
@@ -268,6 +289,9 @@ export const ReplaceApplicabilityBindingPayloadSchema = Schema.Struct({
     DateTime.formatIso(payload.effectiveAt) === DateTime.formatIso(payload.proposedEffectiveFrom)
       ? undefined
       : 'A Binding replacement must end and create at one trusted effective time',
+  ),
+  Schema.makeFilter(({ proposedCommercialScope }) =>
+    hasCanonicalAssortmentScopeReferences(proposedCommercialScope) ? undefined : nonCanonicalScope,
   ),
 );
 export type ReplaceApplicabilityBindingPayload = typeof ReplaceApplicabilityBindingPayloadSchema.Type;

@@ -26,10 +26,16 @@ import {
 import { configurationRead } from '../../src/api/configuration.read.ts';
 import { decisionExplanationRead } from '../../src/api/decision-explanation.read.ts';
 import { discoveryDisclosureRead } from '../../src/api/discovery-disclosure.read.ts';
+import { purchaseRead } from '../../src/api/purchase.read.ts';
+import { visibilityRead } from '../../src/api/visibility.read.ts';
 import { verifyGuestDiscoveryCoverageRead } from '../../src/api/verify-guest-discovery-coverage.read.ts';
 import { sealGuestDiscoveryCoverageRead } from '../../src/api/seal-guest-discovery-coverage.read.ts';
+import { storefrontProductListingRead } from '../../src/api/storefront-product-listing.read.ts';
+import { storefrontProductVisibilityRead } from '../../src/api/storefront-product-visibility.read.ts';
 import { assortmentDecisionExplanationReadService } from '../../src/services/decision-explanation-read.service.ts';
 import { assortmentManifest } from '../../vertical.manifest.ts';
+import { assortmentRegistration } from '../../vertical.registration.ts';
+import { getVerticalRuntimeReads } from '../../../../packages/core-runtime/src/modules/runtime-registration.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const legalEntityId = '30000000-0000-4000-8000-000000000001';
@@ -147,16 +153,26 @@ it('publishes exactly the governed Assortment reads, each seller-scoped', () => 
     configurationRead,
     decisionExplanationRead,
     discoveryDisclosureRead,
+    purchaseRead,
     sealGuestDiscoveryCoverageRead,
+    storefrontProductListingRead,
+    storefrontProductVisibilityRead,
     verifyGuestDiscoveryCoverageRead,
+    visibilityRead,
   ];
+  // Exactly these reads, in this order, are what the governed runtime registers.
+  expect(getVerticalRuntimeReads(assortmentRegistration)).toStrictEqual(reads);
   expect(reads.map(({ descriptor }) => [descriptor.readKey, descriptor.legalEntityScope])).toStrictEqual(
     [
       'commerce.assortment.api.configuration',
       'commerce.assortment.api.decision-explanation',
       'commerce.assortment.api.discovery-disclosure',
+      'commerce.assortment.api.purchase',
       'commerce.assortment.api.seal-guest-discovery-coverage',
+      'commerce.assortment.api.storefront-product-listing',
+      'commerce.assortment.api.storefront-product-visibility',
       'commerce.assortment.api.verify-guest-discovery-coverage',
+      'commerce.assortment.api.visibility',
     ].map((readKey) => [readKey, 'required']),
   );
   const { api, operationContracts } = assortmentManifest.publicSurface;
@@ -167,6 +183,8 @@ it('publishes exactly the governed Assortment reads, each seller-scoped', () => 
     'import-symmy-rule-action',
     'purchase',
     'seal-guest-discovery-coverage',
+    'storefront-product-listing',
+    'storefront-product-visibility',
     'verify-guest-discovery-coverage',
     'visibility',
   ]);
@@ -174,6 +192,8 @@ it('publishes exactly the governed Assortment reads, each seller-scoped', () => 
     ['discovery-disclosure', discoveryDisclosureRead],
     ['import-symmy-rule-action', importSymmyRuleAction],
     ['seal-guest-discovery-coverage', sealGuestDiscoveryCoverageRead],
+    ['storefront-product-listing', storefrontProductListingRead],
+    ['storefront-product-visibility', storefrontProductVisibilityRead],
     ['verify-guest-discovery-coverage', verifyGuestDiscoveryCoverageRead],
   ]);
 });

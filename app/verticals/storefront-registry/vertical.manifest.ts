@@ -4,13 +4,14 @@
 import { defineOntosModuleManifest, ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY } from '@app/core-runtime';
 import type { OntosModuleManifestInput } from '@app/core-runtime';
 // <generated-module-manifest-imports>
-import { configureStorefrontClientBindingAction } from './src/actions/configure-storefront-client-binding.action.ts';
 import { CurrentStorefrontApplicationApi } from '@app/storefront-registry-contracts/current-storefront-application';
 import { currentStorefrontApplicationRead } from './src/api/current-storefront-application.read.ts';
-import { CurrentStorefrontClientBindingApi } from '@app/storefront-registry-contracts/current-storefront-client-binding';
-import { currentStorefrontClientBindingRead } from './src/api/current-storefront-client-binding.read.ts';
 import { registerStorefrontApplicationAction } from './src/actions/register-storefront-application.action.ts';
+import { registerStorefrontClientBindingAction } from './src/actions/register-storefront-client-binding.action.ts';
+import { ResolveStorefrontClientBindingApi } from '@app/storefront-registry-contracts/resolve-storefront-client-binding';
+import { resolveStorefrontClientBindingRead } from './src/api/resolve-storefront-client-binding.read.ts';
 import { reviseStorefrontApplicationAction } from './src/actions/revise-storefront-application.action.ts';
+import { revokeStorefrontClientBindingAction } from './src/actions/revoke-storefront-client-binding.action.ts';
 import { storefrontApplicationResourceDescriptor } from './shared/resources/storefront-application.ts';
 import { VerifyCurrentStorefrontApplicationV1Api } from '@app/storefront-registry-contracts/verify-current-storefront-application-v1';
 // </generated-module-manifest-imports>
@@ -32,15 +33,16 @@ export const storefrontRegistryManifest: OntosModuleManifestInput = defineOntosM
   publicSurface: {
     actions: [
       // <generated-module-manifest-actions>
-      configureStorefrontClientBindingAction,
       registerStorefrontApplicationAction,
+      registerStorefrontClientBindingAction,
       reviseStorefrontApplicationAction,
+      revokeStorefrontClientBindingAction,
       // </generated-module-manifest-actions>
     ],
     api: {
       // <generated-module-manifest-apis>
       'current-storefront-application': CurrentStorefrontApplicationApi,
-      'current-storefront-client-binding': CurrentStorefrontClientBindingApi,
+      'resolve-storefront-client-binding': ResolveStorefrontClientBindingApi,
       'verify-current-storefront-application-v1': VerifyCurrentStorefrontApplicationV1Api,
       // </generated-module-manifest-apis>
     },
@@ -61,9 +63,9 @@ export const storefrontRegistryManifest: OntosModuleManifestInput = defineOntosM
         registration: currentStorefrontApplicationRead,
       },
       {
-        apiKey: 'current-storefront-client-binding',
-        operationKey: 'currentStorefrontClientBinding.execute',
-        registration: currentStorefrontClientBindingRead,
+        apiKey: 'resolve-storefront-client-binding',
+        operationKey: 'resolveStorefrontClientBinding.execute',
+        registration: resolveStorefrontClientBindingRead,
       },
       // </generated-module-manifest-operation-contracts>
     ],

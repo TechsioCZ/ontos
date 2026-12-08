@@ -28,7 +28,7 @@ import type {
 } from '@app/catalog-selection-contracts/discovery-classifications-contract';
 import { OperationContextUnavailable, ReadPermissionDenied, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
-import { STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import {
   RegisteredGatewayWorkloadSchema,
   trustVerifiedGatewayPrincipalContext,
@@ -81,7 +81,7 @@ const assortmentApp = 'assortment';
 const searchApp = 'commerce-search';
 const assortmentBuild = 'commerce.assortment.discovery-build-facts';
 const searchBuild = 'commerce.search.discovery-projection';
-const guestDiscovery = 'commerce.storefront.guest-discovery';
+const storefrontClient = 'commerce.storefront-client';
 const jobKey = 'commerce.search.run-search-projection-work';
 const active = 'ACTIVE';
 const compositionRevision = 'c'.repeat(64);
@@ -306,15 +306,15 @@ const staffScope: OperationalScope = {
   tenantId,
 };
 
-/** A storefront OAuth client relayed by a verified app, as Core seals it for an admitted Guest. */
+/** A storefront client relayed by a verified app, as Core seals it for an admitted Guest. */
 const relayedScope = (appId: string, scope: Partial<OperationalScope> = {}) =>
   trustVerifiedGatewayPrincipalContext(
     {
       ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
         authBindingId: uuid('a8888888', 1),
-        authContextRef: 'better-auth-oauth-client:storefront',
-        authenticationNamespaceId: STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID,
-        authMethod: 'oauth_client',
+        authContextRef: 'better-auth-api-key:storefront',
+        authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+        authMethod: 'api_key',
         principalId,
         tenantId,
         ...scope,
@@ -425,7 +425,7 @@ describe('discovery read descriptors', () => {
       callers: [searchApp],
       reason: expect.any(String),
       subject: 'identity',
-      subjectWorkloads: [guestDiscovery],
+      subjectWorkloads: [storefrontClient],
     });
     expect(currentness.accessWorkload).toBeUndefined();
     expect(currentness.legalEntityScope).toBe('forbidden');
@@ -786,7 +786,6 @@ const guestFenceRequest = Schema.decodeUnknownSync(GuestProductClassificationReq
 const guestScope = (scope: Partial<OperationalScope> = {}) =>
   relayedScope(assortmentApp, {
     legalEntityId: seller,
-    trustedStorefrontChannel: 'B2C',
     trustedStorefrontId: storefrontAppId,
     ...scope,
   });
@@ -863,9 +862,9 @@ it.effect('rejects fence calls across Guest and build authorities before executi
       ReadPermissionDenied,
     );
     expect(yield* Effect.flip(guestFenceRead(workloadScope(), script))).toBeInstanceOf(ReadPermissionDenied);
-    expect(yield* Effect.flip(guestFenceRead(guestScope({ trustedStorefrontChannel: 'B2B' }), script))).toBeInstanceOf(
-      ReadPermissionDenied,
-    );
+    expect(
+      yield* Effect.flip(guestFenceRead(guestScope({ trustedStorefrontId: 'another-storefront' }), script)),
+    ).toBeInstanceOf(ReadPermissionDenied);
     expect(script.statements).toEqual([]);
   }),
 );

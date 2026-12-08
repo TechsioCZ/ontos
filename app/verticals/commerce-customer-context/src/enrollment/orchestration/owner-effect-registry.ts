@@ -25,7 +25,7 @@ import type {
   EnrollmentResourceIdSchema,
   ReconcileEnrollmentResolution,
 } from '../../../shared/enrollment-contracts.ts';
-import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-customer-profile';
+import { RetailCustomerProfileRefSchema } from '../../../shared/resources/retail-customer-profile.ts';
 import {
   readEnrollmentInvitationClaimCurrent,
   readCounterpartyInvitationClaimability,
@@ -563,8 +563,9 @@ const bindProfileEntry = (
  * Reconcile-only: the credential-carrying dispatch belongs to the enrollment start route alone, and
  * so does the Existing-account ownership proof — only the start request holds the caller's portal
  * session. Existing-account verification reconciles through the exact-subject provider lookup;
- * account creation additionally reissues verification to the account correlated to the original
- * owner invocation, because its provider commit is not usable evidence of successful delivery.
+ * account creation additionally reconciles the verification message of the account correlated to
+ * the original owner invocation, because its provider commit is not usable evidence of delivery:
+ * it sends one only when none ever left, and stays unresolved while an earlier one is unknown.
  */
 const portalAccountEntry =
   (

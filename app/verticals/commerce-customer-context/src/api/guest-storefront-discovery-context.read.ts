@@ -9,7 +9,6 @@ import {
   CurrentStorefrontApplicationRequestSchema,
   currentStorefrontApplicationOperation,
 } from '@app/storefront-registry-contracts/current-storefront-application';
-import { STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
 import { DateTime, Effect, Match, Option, Predicate, Schema } from 'effect';
@@ -29,7 +28,7 @@ import { MarketBootstrapResolutionRequestSchema } from '../../shared/apis/market
 import { assessGuestProjectionBasis } from '../services/guest-projection-basis.ts';
 import { runMarketBootstrapResolution } from './market-bootstrap-resolution.read.ts';
 import { marketBootstrapResolutionServicesForTransaction } from './market-bootstrap-resolution-services.ts';
-import type { MarketBootstrapResolutionServices } from './market-bootstrap-resolution-services.ts';
+import type { MarketBootstrapResolutionServices } from './market-bootstrap-resolution.read.ts';
 
 export const guestStorefrontDiscoveryContextCalls = {
   currentStorefront: declaredCall(
@@ -77,7 +76,7 @@ const logGuestFailure = (
     | 'CccRegistryFactUnavailable'
     | 'CccRegistryFactUnverifiable',
 ) =>
-  scope.authMethod === 'oauth_client' && Schema.is(GuestCorrelationSchema)(scope.correlationId)
+  Schema.is(GuestCorrelationSchema)(scope.correlationId)
     ? Effect.logWarning(`storefront-read-failure ${scope.correlationId} ${stage}`)
     : Effect.void;
 
@@ -250,21 +249,10 @@ const admitScope = (
   scope: GuestStorefrontDiscoveryContextRunContext['scope'],
 ) => {
   const sellerId = scope.legalEntityId;
-  if (
-    !isVerifiedGatewayPrincipalContext(scope) ||
-    scope.trustedStorefrontId === undefined ||
-    scope.trustedStorefrontChannel === undefined ||
-    sellerId === undefined
-  ) {
+  if (!isVerifiedGatewayPrincipalContext(scope) || scope.trustedStorefrontId === undefined || sellerId === undefined) {
     return { kind: 'UNAVAILABLE' } as const;
   }
-  if (
-    scope.authMethod !== 'oauth_client' ||
-    scope.authenticationNamespaceId !== STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID ||
-    scope.trustedStorefrontChannel !== input.channel ||
-    scope.tenantId !== input.tenantId ||
-    scope.trustedStorefrontId !== input.storefrontAppId
-  ) {
+  if (scope.tenantId !== input.tenantId || scope.trustedStorefrontId !== input.storefrontAppId) {
     return { kind: 'DENIED' } as const;
   }
 
@@ -522,7 +510,7 @@ export const guestStorefrontDiscoveryContextRead = defineRead(
       reason:
         'Permits exact public Guest discovery for the relayed and enrolled storefront client, never shopper rights.',
       subject: 'identity',
-      subjectWorkloads: ['commerce.storefront.guest-discovery'],
+      subjectWorkloads: ['commerce.storefront-client'],
     },
     accessKind: 'detail',
     calls: guestStorefrontDiscoveryContextCalls,

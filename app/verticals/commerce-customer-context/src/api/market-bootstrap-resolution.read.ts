@@ -29,11 +29,20 @@ import {
   resolveMarketBootstrapPolicy,
 } from '../../shared/domain/market-bootstrap-resolution.ts';
 import type { MarketBootstrapPolicyResolutionEvidence } from '../../shared/domain/market-bootstrap-resolution.ts';
+import type { MarketBootstrapDependencyUnavailable } from '../../shared/domain/market-bootstrap-dependency.ts';
+import type { MarketBootstrapPolicyBatchCurrentResponse } from '../../shared/domain/customer-commerce-policy-administration.ts';
 import { marketBootstrapResolutionServicesForTransaction } from './market-bootstrap-resolution-services.ts';
-import type { MarketBootstrapResolutionServices } from './market-bootstrap-resolution-services.ts';
 
 const moduleKey = 'commerce.customer-context';
 const marketUnavailableReason = 'The Current Commerce Market owner is unavailable';
+
+/** Owner services over the scoped transaction only: the Current bootstrap policy candidates. */
+export interface MarketBootstrapResolutionServices {
+  readonly loadPolicyCandidates: (
+    eligibleSellingLegalEntityIds: readonly string[],
+    at: string,
+  ) => Effect.Effect<MarketBootstrapPolicyBatchCurrentResponse, MarketBootstrapDependencyUnavailable>;
+}
 
 export const marketBootstrapResolutionCalls = {
   eligibleTuples: declaredCall(
@@ -218,6 +227,13 @@ const marketBootstrapResolutionEntrypoint = defineTenantModuleEntrypoint({
 
 export const marketBootstrapResolutionRead = defineRead(
   {
+    accessActor: {
+      callers: ['commerce-storefront-api'],
+      reason:
+        "The Commerce Storefront API edge resolves the Market context for the storefront application it admits, under that storefront's own Channel and Selling Legal Entity.",
+      subject: 'rights',
+      subjectWorkloads: ['commerce.storefront-client'],
+    },
     accessDeclaration: {
       key: 'commerce.customer-context.market-bootstrap.resolve',
       kind: 'read',

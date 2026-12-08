@@ -15,6 +15,7 @@ import { SearchConfigurationRevisionsApi } from './apis/search-configuration-rev
 import { SearchProjectionStatusApi } from './apis/search-projection-status.ts';
 import { StorefrontProductSearchApi } from './apis/storefront-product-search.ts';
 import { StorefrontSearchApi } from './apis/storefront-search.ts';
+import { StorefrontSearchSuggestionsApi } from './apis/storefront-search-suggestions.ts';
 import { ValidateSearchConfigurationActionApi } from './apis/validate-search-configuration-action.ts';
 // </generated-governed-http-api-imports>
 
@@ -46,6 +47,7 @@ export const commerceSearchApi = HttpApi.make('CommerceSearchApi')
   .addHttpApi(SearchProjectionStatusApi)
   .addHttpApi(StorefrontProductSearchApi)
   .addHttpApi(StorefrontSearchApi)
+  .addHttpApi(StorefrontSearchSuggestionsApi)
   .addHttpApi(ValidateSearchConfigurationActionApi)
   // </generated-governed-http-api-additions>
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })

@@ -1,10 +1,19 @@
+import {
+  CommunicationPurposeKeySchema,
+  CommunicationResourceRefSchema,
+} from '@app/communications-contracts/communication-request';
+import { ObservationTenantIdSchema } from '@app/communications-contracts/message-handoff';
 import { NodeCrypto } from '@effect/platform-node';
-import { DateTime, Effect, Exit, Layer, Option, Redacted } from 'effect';
+import { DateTime, Effect, Exit, Layer, Option, Redacted, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
+import { FetchHttpClient } from 'effect/http';
 
 import { DeliveryAttemptIdSchema, MessageIntentIdSchema } from '../../shared/communication-intake.ts';
 import { OutboxPayloadSchema } from '../../shared/outbox/communications-core-message-intent-prepared-v1.ts';
-import { communicationsProductionOwnerPortsLive } from '../../src/composition/owner-ports.ts';
+import {
+  communicationsProductionOwnerPortsLive,
+  communicationsWorkerOwnerPortsLive,
+} from '../../src/composition/owner-ports.ts';
 import { CommunicationDecisionService } from '../../src/domain/catalog/decision-service.ts';
 import {
   AudienceSlotKeySchema,
@@ -12,6 +21,8 @@ import {
   RecipientRoleSchema,
 } from '../../src/domain/catalog/vocabulary.ts';
 import { MessageHandoff, unavailableMessageHandoffLayer } from '../../src/domain/handoff/message-handoff.ts';
+import { ProtectedRelease } from '../../src/domain/handoff/protected-release.ts';
+import { ProtectedReleaseUnavailable } from '../../src/domain/handoff/protected-release-errors.ts';
 import { MessageTypeCatalog, productionCatalogLayer } from '../../src/domain/intake/message-type-catalog.ts';
 import {
   notEstablishedRecipientLanguageLayer,
@@ -19,24 +30,32 @@ import {
 } from '../../src/domain/intake/recipient-language.ts';
 import {
   ProcessingScopeDeclaration,
-  undeclaredProcessingScopeLayer,
+  sourceDeclaredProcessingScopeLayer,
 } from '../../src/domain/intake/scope-declaration.ts';
 import {
   SourceOccurrenceAuthority,
   unavailableSourceOccurrenceAuthorityLayer,
 } from '../../src/domain/intake/source-authority.ts';
 import { assessPrivacyEligibility, PrivacyAssessment } from '../../src/domain/privacy/assess-privacy.ts';
-import { unavailableProcessingEligibilityGateLayer } from '../../src/domain/privacy/eligibility-gate.ts';
+import {
+  ProcessingEligibilityGate,
+  ProcessingEligibilityVerdict,
+  unavailableProcessingEligibilityGateLayer,
+} from '../../src/domain/privacy/eligibility-gate.ts';
 import type { ProcessingEligibilityQuery } from '../../src/domain/privacy/eligibility-gate.ts';
 import { assessRecipients } from '../../src/domain/recipient/assess-recipients.ts';
 import { unavailableRecipientCurrentGateLayer } from '../../src/domain/recipient/current-gate.ts';
 import { RecipientAssessment } from '../../src/domain/recipient/recipient-assessment.ts';
-import { privacyRequestOf } from '../../src/integrations/privacy-eligibility-gate.ts';
+import {
+  privacyProcessingEligibilityGateOver,
+  privacyQuestionOf,
+} from '../../src/integrations/privacy-eligibility-gate.ts';
 import { languagePolicyPortOverRoutines } from '../../src/persistence/snapshot-ports.ts';
 import { readLanguagePolicySnapshot } from '../../src/services/language-policy-domain.service.ts';
 import { pinOf } from '../support/language-fixtures.ts';
 import { fixtureRequest, fixtureType } from './support/catalog-fixtures.ts';
-import { processingScope } from './support/privacy-fixtures.ts';
+import { communicationRequest } from '../support/intake-fixtures.ts';
+import { FIXTURE_INTENDED_USE, fixtureBindingRef, processingScope } from './support/privacy-fixtures.ts';
 import { binding, fixtureScope } from './support/recipient-fixtures.ts';
 
 /**
@@ -130,6 +149,9 @@ describe('The production composition fails closed (#1401)', () => {
             binding: binding('original-recipient', 'r-1'),
             request,
             slotKey: AudienceSlotKeySchema.make('primary'),
+            // the source published no Privacy references about its recipient
+            sourceRecipients: communicationRequest({ bindings: [binding('original-recipient', 'r-1')] })
+              .originalRecipients,
             type: fixtureType(),
           })
           .pipe(Effect.match({ onFailure: ({ reason }) => reason, onSuccess: () => 'DECLARED' }));
@@ -140,7 +162,7 @@ describe('The production composition fails closed (#1401)', () => {
         Effect.provide(
           Layer.mergeAll(
             unavailableSourceOccurrenceAuthorityLayer,
-            undeclaredProcessingScopeLayer,
+            sourceDeclaredProcessingScopeLayer,
             notEstablishedRecipientLanguageLayer,
           ),
         ),
@@ -187,35 +209,84 @@ describe('The production composition fails closed (#1401)', () => {
     ),
   );
 
-  it.effect(
-    'the handoff port is the explicit unavailable adapter: it answers that nothing was submitted, never "accepted"',
-    () =>
+  for (const [name, composition] of [
+    ['the explicit unavailable adapter', unavailableMessageHandoffLayer],
+    // [#1619] the production worker is composed with the real adapter, which finds no provider variable here
+    ['what the production worker is composed with', communicationsWorkerOwnerPortsLive],
+  ] as const) {
+    it.effect(`the handoff port of ${name} answers that nothing was submitted, never "accepted"`, () =>
       Effect.gen(function* handoff() {
         const port = yield* MessageHandoff;
         const attemptId = DeliveryAttemptIdSchema.make('00000000-0000-4000-8000-0000000000e1');
         const intentId = MessageIntentIdSchema.make('00000000-0000-4000-8000-0000000000e2');
-        const evidence = yield* port.handoff({
+        const tenantId = ObservationTenantIdSchema.make(fixtureRequest().tenantId);
+        const bound = yield* port.bind({
           attemptId,
-          endpoint: {
-            channel: 'email',
-            contactRef: binding('original-recipient', 'r-1').recipientRef,
-            mask: 'x***',
-            value: Redacted.make('x@example.test'),
+          channel: 'email',
+          documents: [],
+          intentId,
+          purpose: CommunicationPurposeKeySchema.make('fixture.single'),
+          recipientRef: Schema.decodeSync(CommunicationResourceRefSchema)({
+            moduleId: 'fixture.party',
+            resourceId: 'r-1',
+            resourceType: 'fixture.recipient',
+          }),
+          recipientRole: binding('original-recipient', 'r-1').role,
+          subject: Redacted.make('[FICTIONAL] subject'),
+          template: {
+            contentDigest: 'fixture-digest',
+            language: 'cs',
+            revisionId: pinOf('cs').revisionId,
+            revisionNumber: 1,
           },
-          intentId,
-          language: 'cs',
-          purpose: 'fixture.single',
-          recipientRef: binding('original-recipient', 'r-1').recipientRef,
-          template: pinOf('cs'),
-          tenantId: fixtureRequest().tenantId,
+          tenantId,
+          text: Redacted.make('[FICTIONAL] text'),
+          to: Redacted.make('x@example.test'),
+          typeId: 'fixture.single-message',
         });
-        expect(evidence).toEqual({
-          attemptId,
-          intentId,
-          outcome: { kind: 'NOT_ATTEMPTED', reason: 'NO_ADAPTER_CONFIGURED' },
-          tenantId: fixtureRequest().tenantId,
+        expect(bound).toEqual({
+          kind: 'NOT_SUBMITTED',
+          result: {
+            attemptId,
+            intentId,
+            outcome: { kind: 'NOT_ATTEMPTED', reason: 'NO_ADAPTER_CONFIGURED' },
+            tenantId,
+          },
         });
-      }).pipe(Effect.provide(unavailableMessageHandoffLayer)),
+      }).pipe(Effect.provide(composition), Effect.provide(NodeCrypto.layer), Effect.provide(FetchHttpClient.layer)),
+    );
+  }
+
+  it.effect(
+    'the production worker has no release owner: every release is unavailable, so nothing is prepared (#1617)',
+    () =>
+      Effect.gen(function* release() {
+        const port = yield* ProtectedRelease;
+        const failure = yield* Effect.flip(
+          port.release({
+            binding: { attemptId: 'a', intentId: 'i', templateContentDigest: 'd' },
+            boundEndpoint: {
+              channel: 'email',
+              contactRef: binding('original-recipient', 'r-1').recipientRef,
+              mask: 'x***',
+            },
+            occurrence: fixtureRequest().occurrence,
+            ownerSlots: [],
+            ownerValueNames: [],
+            purpose: fixtureRequest().purpose,
+            recipientRef: binding('original-recipient', 'r-1').recipientRef,
+            recipientScope: fixtureScope(),
+            sourceModule: fixtureRequest().source.moduleKey,
+            tenantId: fixtureRequest().tenantId,
+            typeId: MessageTypeIdSchema.make('fixture.single-message'),
+          }),
+        );
+        expect(failure).toBeInstanceOf(ProtectedReleaseUnavailable);
+      }).pipe(
+        Effect.provide(communicationsWorkerOwnerPortsLive),
+        Effect.provide(NodeCrypto.layer),
+        Effect.provide(FetchHttpClient.layer),
+      ),
   );
 
   it('composes the production ports without a provider adapter, an EmailDeliveryService or a real recipient owner', () => {
@@ -237,38 +308,63 @@ const queryOf = (scope: ProcessingEligibilityQuery['scope']): ProcessingEligibil
 
 describe('The Privacy question asked for one declared scope', () => {
   it.effect(
-    'names the Communications consumer, the declared activity and the located source record, and nothing else',
+    'names the Communications consumer, the intended use, the binding and the message facts, and nothing else',
     () =>
       Effect.gen(function* request() {
-        const asked = yield* privacyRequestOf(queryOf(processingScope('customer-1')));
-        expect(asked).toMatchObject({
+        const scope = processingScope('customer-1');
+        const asked = yield* privacyQuestionOf(queryOf(scope), fixtureBindingRef('customer-1'));
+        expect(asked.request).toEqual({
+          bindingRef: fixtureBindingRef('customer-1'),
+          channel: 'email',
           consumerModuleId: 'communications.core',
-          operation: 'FIXTURE_SEND_MESSAGE',
-          source: { issuer: 'fixture:auth', occurrenceId: 'fixture-occurrence:customer-1' },
-          target: null,
+          intendedUse: FIXTURE_INTENDED_USE,
+          recipientRef: scope.recipient,
+          sourcePurposeRef: scope.catalogPurposeRef,
         });
-        // no purpose, controller, legal basis or address is put to Privacy: Privacy resolves its own context
-        expect(Object.keys(asked).toSorted((left, right) => left.localeCompare(right))).toEqual([
+        // no controller, activity, purpose version, legal basis or address is put to Privacy: Privacy resolves them
+        expect(Object.keys(asked.request).toSorted((left, right) => left.localeCompare(right))).toEqual([
+          'bindingRef',
+          'channel',
           'consumerModuleId',
-          'operation',
-          'source',
-          'target',
+          'intendedUse',
+          'recipientRef',
+          'sourcePurposeRef',
         ]);
       }),
   );
 
-  it.effect('locates a Party subject by its Party target', () =>
-    Effect.gen(function* party() {
-      const scope = processingScope('customer-1', {
-        subject: {
+  it.effect('never asks Privacy about a source record or a Party target: the context is not supported', () =>
+    Effect.gen(function* unsupported() {
+      const asked: unknown[] = [];
+      const gate = privacyProcessingEligibilityGateOver({ checkTimeout: '1 second' }, (question) =>
+        Effect.sync(() => {
+          asked.push(question);
+          return {};
+        }),
+      );
+      for (const subject of [
+        {
           kind: 'PARTY_TARGET',
           partyRef: { moduleId: 'party.registry', resourceId: 'party-1', resourceType: 'party.registry.party' },
         },
-      });
-      expect(yield* privacyRequestOf(queryOf(scope))).toMatchObject({
-        source: null,
-        target: { kind: 'PARTY', resourceId: 'party-1' },
-      });
+        {
+          kind: 'SOURCE_ASSERTED',
+          source: {
+            issuer: 'fixture:auth',
+            namespace: 'fixture-occurrences',
+            occurrenceId: 'fixture-occurrence',
+            recordId: 'fixture-record',
+            recordType: 'fixture-verification',
+            routeRef: 'fixture:route',
+          },
+        },
+      ]) {
+        const verdict = yield* Effect.flatMap(Effect.service(ProcessingEligibilityGate), (service) =>
+          service.check(queryOf(processingScope('customer-1', { subject }))),
+        ).pipe(Effect.provide(gate));
+        expect(verdict).toEqual(ProcessingEligibilityVerdict.Indeterminate({ cause: 'CONTEXT_NOT_SUPPORTED' }));
+      }
+      expect(asked).toEqual([]);
     }),
   );
 });

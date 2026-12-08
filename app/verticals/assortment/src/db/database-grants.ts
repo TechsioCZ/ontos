@@ -46,6 +46,10 @@ export const ASSORTMENT_REQUEST_DATABASE_GRANTS: DatabaseRoleGrants = {
     ),
     'assortment.lock_decision_set_fence(uuid)',
     'assortment.import_c14_rule_fixture(uuid,uuid,uuid,uuid,uuid,uuid,uuid,jsonb)',
+    // The storefront browse routines: the only way to read Guest candidates and append browse and decision evidence.
+    'assortment.read_guest_visibility_candidates(uuid,uuid,jsonb)',
+    'assortment.record_guest_browse_context(uuid,uuid,jsonb)',
+    'assortment.record_guest_visibility_decision_evidence(uuid,uuid,jsonb)',
   ],
   schemas: ['assortment', 'core', 'trust', 'public'],
   sequences: [

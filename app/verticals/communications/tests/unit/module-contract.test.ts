@@ -2,7 +2,11 @@ import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
 import { Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
+import { coreOperations } from '@app/core-runtime/sdk/core';
+
 import { communicationsApiContract } from '../../shared/api.ts';
+import { messageHistoryDetailOperation } from '../../shared/apis/message-history-detail.ts';
+import { messageHistoryListOperation } from '../../shared/apis/message-history-list.ts';
 import { builtInTemplateDefaultsOperation } from '../../shared/apis/built-in-template-defaults.ts';
 import { templateRevisionListOperation } from '../../shared/apis/template-revision-list.ts';
 import { communicationOutcomeFeedOperation } from '@app/communications-contracts/communication-outcome-feed';
@@ -15,9 +19,12 @@ import { ingestProviderObservationAction } from '../../src/actions/ingest-provid
 import { invalidateTemplateRevisionAction } from '../../src/actions/invalidate-template-revision.action.ts';
 import { prepareTemplateRevisionAction } from '../../src/actions/prepare-template-revision.action.ts';
 import { recordOwnerExecutionEvidenceAction } from '../../src/actions/record-owner-execution-evidence.action.ts';
+import { relayMessageHandoffAction } from '../../src/actions/relay-message-handoff.action.ts';
 import { setLanguagePolicyAction } from '../../src/actions/set-language-policy.action.ts';
 import { submitCommunicationRequestAction } from '../../src/actions/submit-communication-request.action.ts';
 import { privacyOwnerCoverageRead } from '../../src/api/privacy-owner-coverage.read.ts';
+import { messageHistoryDetailCalls, messageHistoryDetailRead } from '../../src/api/message-history-detail.read.ts';
+import { messageHistoryListCalls, messageHistoryListRead } from '../../src/api/message-history-list.read.ts';
 import { OWNER_ASK_CONSUMERS, OWNER_ASKS, ownerAskRequirementKey } from '../../src/handoff/requirement-keys.ts';
 import type { OwnerAsk } from '../../src/handoff/requirement-keys.ts';
 import { workerOwnerCall } from '../../src/integrations/owner-call.ts';
@@ -49,6 +56,7 @@ describe('Communications module contract', () => {
       'communications.core.invalidate-template-revision',
       'communications.core.prepare-template-revision',
       'communications.core.record-owner-execution-evidence',
+      'communications.core.relay-message-handoff',
       'communications.core.set-language-policy',
       'communications.core.submit-communication-request',
     ]);
@@ -60,6 +68,8 @@ describe('Communications module contract', () => {
       'message-history-list',
       'privacy-owner-coverage',
       'privacy-owner-execution-outcome',
+      // published so a source workload's declared requirement on it can be checked before the call leaves (#1618)
+      'submit-communication-request-action',
       'template-revision-list',
     ]);
     expect(communicationsManifest.publicSurface.operationContracts?.map((contract) => contract.operationKey)).toEqual([
@@ -70,6 +80,7 @@ describe('Communications module contract', () => {
       'messageHistoryList.execute',
       'privacyOwnerCoverage.execute',
       'privacyOwnerExecutionOutcome.execute',
+      'submitCommunicationRequestAction.execute',
       'templateRevisionList.execute',
     ]);
     expect(communicationsRegistration.moduleId).toBe('communications.core');
@@ -171,7 +182,11 @@ describe('Communications module contract', () => {
     });
     // the dispatch consumer declares exactly the Privacy dispatch it receives and the one report it makes, from the
     // take-over worker and from the continuation worker of a later human-recorded confirmation, to the same Action only
-    expect(communicationsManifest.originatorActions).toEqual(['privacy.core.dispatch-privacy-measure']);
+    // the handoff relay (#1618) is the other originator: its Action's delivery is what the pre-handoff step runs in
+    expect(communicationsManifest.originatorActions).toEqual([
+      'communications.core.relay-message-handoff',
+      'privacy.core.dispatch-privacy-measure',
+    ]);
     const outcomeProvider = {
       entrypointKey: 'privacy.core.record-owner-execution-outcome',
       moduleId: 'privacy.core',
@@ -198,22 +213,62 @@ describe('Communications module contract', () => {
     ]);
   });
 
+  it('[#1677] lets no provider observation or transport fact reach a Privacy obligation or measure outcome', () => {
+    // an accepted or delivered observation records exactly one Communications fact for its own reconciliation
+    expect(Object.keys(ingestProviderObservationAction.descriptor.domainEvents)).toEqual([
+      'communications.core.provider-observation-recorded.v1',
+    ]);
+    // the only Privacy write Communications declares is the report of a human-confirmed owner outcome
+    const privacyWrites = (communicationsManifest.requirements?.operations ?? [])
+      .filter(({ provider }) => provider.moduleId === 'privacy.core' && !provider.entrypointKey.includes('.api.'))
+      .map(({ entrypointKey, provider }) => `${entrypointKey} -> ${provider.entrypointKey}`);
+    expect(privacyWrites.toSorted((left, right) => left.localeCompare(right))).toEqual([
+      'communications.core.receive-privacy-measure -> privacy.core.record-owner-execution-outcome',
+      'communications.core.report-privacy-owner-outcome -> privacy.core.record-owner-execution-outcome',
+    ]);
+  });
+
   it('[D-2] declares one operation requirement per consuming entrypoint and owner Read it asks, with the keys the adapters send', () => {
     const operations = communicationsManifest.requirements?.operations ?? [];
     const consumers = Object.values(OWNER_ASK_CONSUMERS);
     const asks = [
       'AUTH_ISSUANCE_SOURCE',
+      'INVITATION_ASSESSMENT',
       'PRIVACY_PRE_VERIFICATION',
-      'PRIVACY_SOURCE_PROCESSING',
     ] as const satisfies readonly OwnerAsk[];
     expect(communicationsManifest.requirements?.coreCapabilities).toEqual([
       { id: 'ontos.module-dependency-contracts', version: '1' },
     ]);
-    expect(operations).toHaveLength(2 + asks.length * consumers.length);
+    // plus the two protected releases, which only the handoff worker may ask (#1632, #1405)
+    const releases = ['AUTH_PROTECTED_RELEASE', 'INVITATION_RELEASE'] as const satisfies readonly OwnerAsk[];
+    // plus the two Privacy owner outcome reports and Core's delivery state of each history Read (#1660, #1672)
+    expect(operations).toHaveLength(4 + asks.length * consumers.length + releases.length);
+    for (const release of releases) {
+      expect(ownerAskRequirementKey(OWNER_ASK_CONSUMERS.SUBMIT, release)).toBeUndefined();
+      expect(ownerAskRequirementKey(OWNER_ASK_CONSUMERS.RECONCILE_EVIDENCE, release)).toBeUndefined();
+    }
+    expect(operations.filter(({ key }) => key.includes('invitation-release'))).toEqual([
+      expect.objectContaining({
+        entrypointKey: 'communications.core.prepare-message-handoff',
+        provider: OWNER_ASKS.INVITATION_RELEASE.provider,
+      }),
+    ]);
+    expect(operations.filter(({ key }) => key.includes('protected-release'))).toEqual([
+      expect.objectContaining({
+        entrypointKey: 'communications.core.prepare-message-handoff',
+        key: 'communications.core.requirement.prepare-handoff-auth-protected-release',
+        provider: {
+          entrypointKey: 'commerce.customer-context.api.portal-auth-protected-release',
+          moduleId: 'commerce.customer-context',
+          schemaVersion: '1',
+        },
+      }),
+    ]);
     for (const ask of asks) {
       const { condition, provider } = OWNER_ASKS[ask];
       for (const consumer of consumers) {
         const key = ownerAskRequirementKey(consumer, ask);
+        expect(key).toBeDefined();
         expect(operations.filter((operation) => operation.key === key)).toEqual([
           expect.objectContaining({ condition, entrypointKey: consumer, provider }),
         ]);
@@ -225,10 +280,43 @@ describe('Communications module contract', () => {
         left.localeCompare(right),
       ),
     ).toEqual([
+      'commerce.customer-context.api.counterparty-invitation-assessment',
       'commerce.customer-context.api.portal-auth-issuance-source',
       'privacy.core.api.pre-verification-eligibility',
-      'privacy.core.api.source-processing-eligibility',
     ]);
+  });
+
+  it('[#1660, #1672] each history Read asks Core for its own Outbox delivery state under its own requirement', () => {
+    const operations = communicationsManifest.requirements?.operations ?? [];
+    const asked = operations.filter(({ provider }) => provider.moduleId === 'core.outbox');
+    expect(asked).toEqual([
+      expect.objectContaining({
+        entrypointKey: messageHistoryListRead.descriptor.entrypoint.entrypointKey,
+        key: 'communications.core.requirement.history-list-outbox-delivery-state',
+        provider: coreOperations.outboxDeliveryState.provider,
+      }),
+      expect.objectContaining({
+        entrypointKey: messageHistoryDetailRead.descriptor.entrypoint.entrypointKey,
+        key: 'communications.core.requirement.history-detail-outbox-delivery-state',
+        provider: coreOperations.outboxDeliveryState.provider,
+      }),
+    ]);
+    // in-process Core: no callers, and the call each Read declares names exactly its own requirement
+    expect(asked.every((requirement) => !('callers' in requirement))).toBe(true);
+    expect(messageHistoryListCalls.deliveryState.requirementKey).toBe(asked[0]?.key);
+    expect(messageHistoryDetailCalls.deliveryState.requirementKey).toBe(asked[1]?.key);
+    // the response grew Core facts and closed values a strict decoder of schema 1 refuses: both ends say schema 2 (D7)
+    for (const [read, operation] of [
+      [messageHistoryListRead, messageHistoryListOperation],
+      [messageHistoryDetailRead, messageHistoryDetailOperation],
+    ] as const) {
+      expect(read.descriptor.schemaVersion).toBe('2');
+      expect(operation.provider).toEqual({
+        entrypointKey: read.descriptor.entrypoint.entrypointKey,
+        moduleId: 'communications.core',
+        schemaVersion: '2',
+      });
+    }
   });
 
   it('[D-2] names the requirement of the asking worker itself, never one of another entrypoint', () => {
@@ -274,6 +362,7 @@ describe('Communications module contract', () => {
       invalidateTemplateRevisionAction,
       prepareTemplateRevisionAction,
       recordOwnerExecutionEvidenceAction,
+      relayMessageHandoffAction,
       setLanguagePolicyAction,
       submitCommunicationRequestAction,
     ];

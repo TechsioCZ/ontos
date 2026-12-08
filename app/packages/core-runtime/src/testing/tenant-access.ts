@@ -65,6 +65,8 @@ export interface TestTenantAccessHuman {
 export interface TestTenantAccessHolder {
   readonly capabilityKeys: readonly string[];
   readonly principalId: string;
+  /** Capabilities among them held in every mode but `run`, so that executing one needs an approval. */
+  readonly withoutRun?: readonly string[];
 }
 
 export interface TestTenantOwnerAccessInput extends TestTenantAccessTarget {
@@ -381,7 +383,12 @@ export const grantTestTenantRoleAccess = Effect.fn('TestTenantAccess.roles')(
           )
           .map(({ scopeId }) => scopeId),
       );
-      const cells = releaseCells.filter((cell) => holder.capabilityKeys.includes(cell.capabilityKey));
+      const withoutRun = new Set(holder.withoutRun);
+      const cells = releaseCells.filter(
+        (cell) =>
+          holder.capabilityKeys.includes(cell.capabilityKey) &&
+          !(cell.mode === 'run' && withoutRun.has(cell.capabilityKey)),
+      );
       yield* installation.changes.recordRole({
         revision: {
           catalogSnapshotId: release.id,

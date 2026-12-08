@@ -1085,12 +1085,6 @@ const EXPECTED_AUTH_INDEXES = [
     unique: true,
   },
   {
-    columns: ['provider', 'provider_subject_id'],
-    name: 'core_auth_bindings_oauth_client_subject_global_uk',
-    predicate: `subject_type = 'oauth_client'`,
-    unique: true,
-  },
-  {
     columns: ['principal_id'],
     name: 'core_auth_bindings_principal_idx',
     predicate: null,

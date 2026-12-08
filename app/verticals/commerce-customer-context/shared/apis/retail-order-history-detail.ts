@@ -4,7 +4,7 @@ import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { CustomerOrderHistoryDetailSchema } from '../domain/history-contracts.ts';
 import { HistoricalRecordRefSchema } from '../domain/record-visibility-contracts.ts';
-import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-customer-profile';
+import { RetailCustomerProfileRefSchema } from '../resources/retail-customer-profile.ts';
 
 export const RetailOrderHistoryDetailRequestSchema = Schema.Struct({
   orderRef: HistoricalRecordRefSchema,

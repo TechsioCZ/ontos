@@ -148,24 +148,6 @@
       }
     },
     {
-      "id": "commerce-customer-context-contracts",
-      "package": "@app/commerce-customer-context-contracts",
-      "path": "packages/commerce-customer-context-contracts",
-      "ownership": {
-        "team": "super-app-platform",
-        "slack": "#super-app-platform",
-        "pagerDuty": "pd-super-app-platform",
-        "runbookRef": "runbooks/verticals/commerce-customer-context.md",
-        "adrRef": "docs/super-app-rfc-adr/verticals.md#commerce-customer-context",
-        "blastRadius": {
-          "tier": "tier-1-shared-contract",
-          "references": [
-            "docs/super-app-rfc-adr/blast-radius.md#commerce-customer-context"
-          ]
-        }
-      }
-    },
-    {
       "id": "email-delivery",
       "package": "@app/email-delivery",
       "path": "packages/email-delivery",
@@ -179,6 +161,24 @@
           "tier": "tier-0-core-infrastructure",
           "references": [
             "docs/super-app-rfc-adr/wave2/blast-radius.md#shared-packages"
+          ]
+        }
+      }
+    },
+    {
+      "id": "messaging-adapter",
+      "package": "@app/messaging-adapter",
+      "path": "packages/messaging-adapter",
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/verticals/communications.md",
+        "adrRef": "docs/super-app-rfc-adr/verticals.md#communications",
+        "blastRadius": {
+          "tier": "tier-2-vertical",
+          "references": [
+            "docs/super-app-rfc-adr/blast-radius.md#communications"
           ]
         }
       }
@@ -215,6 +215,42 @@
           "tier": "tier-1-shared-contract",
           "references": [
             "docs/super-app-rfc-adr/blast-radius.md#pricing"
+          ]
+        }
+      }
+    },
+    {
+      "id": "commerce-storefront-api-contracts",
+      "package": "@app/commerce-storefront-api-contracts",
+      "path": "packages/commerce-storefront-api-contracts",
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/verticals/commerce-storefront-api.md",
+        "adrRef": "docs/super-app-rfc-adr/verticals.md#commerce-storefront-api",
+        "blastRadius": {
+          "tier": "tier-1-shared-contract",
+          "references": [
+            "docs/super-app-rfc-adr/blast-radius.md#commerce-storefront-api"
+          ]
+        }
+      }
+    },
+    {
+      "id": "commerce-customer-context-contracts",
+      "package": "@app/commerce-customer-context-contracts",
+      "path": "packages/commerce-customer-context-contracts",
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/verticals/commerce-customer-context.md",
+        "adrRef": "docs/super-app-rfc-adr/verticals.md#commerce-customer-context",
+        "blastRadius": {
+          "tier": "tier-1-shared-contract",
+          "references": [
+            "docs/super-app-rfc-adr/blast-radius.md#commerce-customer-context"
           ]
         }
       }
@@ -526,6 +562,60 @@
       }
     },
     {
+      "id": "availability-contracts",
+      "package": "@app/availability-contracts",
+      "path": "packages/availability-contracts",
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/verticals/availability.md",
+        "adrRef": "docs/super-app-rfc-adr/verticals.md#availability",
+        "blastRadius": {
+          "tier": "tier-1-shared-contract",
+          "references": [
+            "docs/super-app-rfc-adr/blast-radius.md#availability"
+          ]
+        }
+      }
+    },
+    {
+      "id": "assortment-storefront-contracts",
+      "package": "@app/assortment-storefront-contracts",
+      "path": "packages/assortment-storefront-contracts",
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/verticals/assortment.md",
+        "adrRef": "docs/super-app-rfc-adr/verticals.md#assortment",
+        "blastRadius": {
+          "tier": "tier-1-shared-contract",
+          "references": [
+            "docs/super-app-rfc-adr/blast-radius.md#assortment"
+          ]
+        }
+      }
+    },
+    {
+      "id": "catalog-customer-product-contracts",
+      "package": "@app/catalog-customer-product-contracts",
+      "path": "packages/catalog-customer-product-contracts",
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/verticals/catalog.md",
+        "adrRef": "docs/super-app-rfc-adr/verticals.md#catalog",
+        "blastRadius": {
+          "tier": "tier-1-shared-contract",
+          "references": [
+            "docs/super-app-rfc-adr/blast-radius.md#catalog"
+          ]
+        }
+      }
+    },
+    {
       "id": "assortment-contracts",
       "package": "@app/assortment-contracts",
       "path": "packages/assortment-contracts",
@@ -688,6 +778,24 @@
       }
     },
     {
+      "id": "counterparty-invitation-contracts",
+      "package": "@app/counterparty-invitation-contracts",
+      "path": "packages/counterparty-invitation-contracts",
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/verticals/commerce-customer-context.md",
+        "adrRef": "docs/super-app-rfc-adr/verticals.md#commerce-customer-context",
+        "blastRadius": {
+          "tier": "tier-1-shared-contract",
+          "references": [
+            "docs/super-app-rfc-adr/blast-radius.md#commerce-customer-context"
+          ]
+        }
+      }
+    },
+    {
       "id": "payment",
       "package": "@app/payment",
       "path": "verticals/payment",
@@ -755,6 +863,60 @@
           "tier": "tier-2-vertical",
           "references": [
             "docs/super-app-rfc-adr/blast-radius.md#communications"
+          ]
+        }
+      }
+    },
+    {
+      "id": "commerce-storefront-api",
+      "package": "@app/commerce-storefront-api",
+      "path": "verticals/commerce-storefront-api",
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/verticals/commerce-storefront-api.md",
+        "adrRef": "docs/super-app-rfc-adr/verticals.md#commerce-storefront-api",
+        "blastRadius": {
+          "tier": "tier-2-vertical",
+          "references": [
+            "docs/super-app-rfc-adr/blast-radius.md#commerce-storefront-api"
+          ]
+        }
+      }
+    },
+    {
+      "id": "content-contracts",
+      "package": "@app/content-contracts",
+      "path": "packages/content-contracts",
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/verticals/content.md",
+        "adrRef": "docs/super-app-rfc-adr/verticals.md#content",
+        "blastRadius": {
+          "tier": "tier-1-shared-contract",
+          "references": [
+            "docs/super-app-rfc-adr/blast-radius.md#content"
+          ]
+        }
+      }
+    },
+    {
+      "id": "content",
+      "package": "@app/content",
+      "path": "verticals/content",
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/verticals/content.md",
+        "adrRef": "docs/super-app-rfc-adr/verticals.md#content",
+        "blastRadius": {
+          "tier": "tier-2-vertical",
+          "references": [
+            "docs/super-app-rfc-adr/blast-radius.md#content"
           ]
         }
       }

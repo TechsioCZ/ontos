@@ -115,6 +115,7 @@ const orderedSources: readonly OwnerStreamSource[] = [
   ...(
     [
       ['payment-term-catalog', 'payment_term_catalog'],
+      ['availability', 'availability'],
       ['price-group-catalog', 'price_group_catalog'],
       ['assortment', 'assortment'],
       ['commerce-customer-context', 'commerce_customer_context'],

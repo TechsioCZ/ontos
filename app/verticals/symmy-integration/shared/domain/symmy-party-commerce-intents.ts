@@ -30,7 +30,7 @@ import { PartySourceContactResultSchema } from '@app/party-registry/apis/party-s
 import { CounterpartyRefSchema } from '@app/party-registry-contracts/resources/counterparty';
 import { PartyContactPointRefSchema } from '@app/party-registry/resources/party-contact-point';
 import { PartyRefSchema } from '@app/party-registry/resources/party';
-import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-customer-profile';
+import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context/resources/retail-customer-profile';
 import { CounterpartyPurchasingProfileRefSchema } from '@app/commerce-customer-context/resources/counterparty-purchasing-profile';
 
 const dependencyKey = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/u));

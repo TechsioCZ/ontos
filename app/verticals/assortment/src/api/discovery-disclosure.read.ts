@@ -35,6 +35,7 @@ import {
   guestDiscoveryNeedsClassification,
   produceDiscoveryDisclosure,
 } from '../services/discovery-disclosure.service.ts';
+import { readAssortmentGuestVisibilityPopulationV1 } from '../services/guest-visibility-candidates.ts';
 
 const moduleKey = 'commerce.assortment';
 const discoveryDisclosureEntrypoint = defineTenantModuleEntrypoint({
@@ -203,8 +204,7 @@ const runDiscoveryDisclosure = Effect.fn('AssortmentDiscoveryDisclosureRead.run'
   const { legalEntityId, tenantId, trustedStorefrontId } = scope;
   if (
     !isVerifiedGatewayPrincipalContext(scope) ||
-    scope.authMethod !== 'oauth_client' ||
-    scope.trustedStorefrontChannel !== input.channel ||
+    scope.authMethod !== 'api_key' ||
     legalEntityId === undefined ||
     trustedStorefrontId === undefined ||
     input.productRefs.some(
@@ -251,6 +251,19 @@ const runDiscoveryDisclosure = Effect.fn('AssortmentDiscoveryDisclosureRead.run'
           [admittedContext(admitted, operationAt), readDecisionSetFenceToken(transaction)],
           { concurrency: 1 },
         );
+        // Customer Context attests the storefront by its app slug, never by the Storefront Registry application id a
+        // Binding stores. The same SHARED population the storefront read checks must therefore contain no Binding this
+        // request cannot compare, a storefront-narrowed DENY above all; otherwise nothing is disclosed.
+        const population = yield* readAssortmentGuestVisibilityPopulationV1(transaction, {
+          channelResourceId: admitted.channel,
+          includeScheduled: false,
+          marketResourceId: admitted.marketId,
+          operationTime: operationAt,
+          storefrontResourceId: Option.none(),
+        });
+        if (population.generation !== generation) {
+          return yield* discoveryDisclosureUnavailable();
+        }
         const disclosure = yield* produceDiscoveryDisclosure(transaction, scope, resolved, products);
         return { policyGeneration: generation, result: disclosure };
       }),
@@ -310,7 +323,7 @@ export const discoveryDisclosureRead = defineRead(
       callers: ['commerce-search'],
       reason: 'Evaluate only Current product disclosure for the relayed public Guest shop request.',
       subject: 'identity',
-      subjectWorkloads: ['commerce.storefront.guest-discovery'],
+      subjectWorkloads: ['commerce.storefront-client'],
     },
     accessDeclaration: {
       key: 'commerce.assortment.discovery-disclosure.read',

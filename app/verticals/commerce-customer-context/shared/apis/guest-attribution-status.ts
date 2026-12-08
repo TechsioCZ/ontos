@@ -10,7 +10,7 @@ import {
 } from '../domain/profile-contracts.ts';
 import { GuestAttributionOutcomeSchema } from '../domain/profile-decisions.ts';
 import { PartyRefSchema } from '@app/party-registry/resources/party';
-import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-customer-profile';
+import { RetailCustomerProfileRefSchema } from '../resources/retail-customer-profile.ts';
 
 const CorrelationIdSchema = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(200)).pipe(
   Schema.brand('GuestAttributionCorrelationId'),

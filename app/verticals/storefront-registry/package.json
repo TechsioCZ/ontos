@@ -55,7 +55,7 @@
   },
   "modernjs": {
     "preset": "presetUltramodern",
-    "role": "api-only",
+    "role": "module-federation-remote",
     "appId": "storefront-registry",
     "topology": "../../topology/reference-topology.json",
     "apiRuntime": "effect",

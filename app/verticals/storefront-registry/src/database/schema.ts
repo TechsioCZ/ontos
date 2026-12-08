@@ -8,10 +8,10 @@ import {
   integer,
   jsonb,
   pgSchema,
-  primaryKey,
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
 
@@ -20,9 +20,9 @@ export const STOREFRONT_REGISTRY_TABLE_INVENTORY = [
   'gateway_assertion_redemptions',
   'storefront_applications',
   'storefront_application_revisions',
-  'storefront_registry_generations',
-  'storefront_client_bindings',
   'storefront_client_binding_revisions',
+  'storefront_client_bindings',
+  'storefront_registry_generations',
 ] as const;
 
 export const storefrontRegistrySchema = pgSchema(STOREFRONT_REGISTRY_SCHEMA_NAME);
@@ -116,6 +116,78 @@ export const storefrontApplicationRevisions = storefrontRegistrySchema.table.wit
   ],
 );
 
+/** The enrolled client Principal of one Storefront application. A revoked binding is final: a new client is a new row. */
+export const storefrontClientBindings = storefrontRegistrySchema.table.withRLS(
+  'storefront_client_bindings',
+  {
+    storefrontClientBindingId: uuid('storefront_client_binding_id').defaultRandom().primaryKey(),
+    tenantId: uuid('tenant_id').notNull(),
+    principalId: uuid('principal_id').notNull(),
+    storefrontApplicationId: uuid('storefront_application_id').notNull(),
+    lifecycle: text('lifecycle').notNull(),
+    currentRevision: integer('current_revision').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique('storefront_registry_client_bindings_scope_id_uk').on(table.tenantId, table.storefrontClientBindingId),
+    unique('storefront_registry_client_bindings_principal_uk').on(table.tenantId, table.principalId),
+    uniqueIndex('storefront_registry_client_bindings_active_application_uk')
+      .on(table.tenantId, table.storefrontApplicationId)
+      .where(sql`${table.lifecycle} = 'ACTIVE'`),
+    foreignKey({
+      columns: [table.tenantId, table.storefrontApplicationId],
+      foreignColumns: [storefrontApplications.tenantId, storefrontApplications.storefrontApplicationId],
+      name: 'storefront_registry_client_bindings_application_fk',
+    }).onDelete('restrict'),
+    check('storefront_registry_client_bindings_revision_ck', sql`${table.currentRevision} > 0`),
+    check('storefront_registry_client_bindings_lifecycle_ck', sql`${table.lifecycle} in ('ACTIVE', 'REVOKED')`),
+    ...tenantRlsPolicies('storefront_registry_client_bindings_tenant', table.tenantId),
+  ],
+);
+
+export const storefrontClientBindingRevisions = storefrontRegistrySchema.table.withRLS(
+  'storefront_client_binding_revisions',
+  {
+    storefrontClientBindingRevisionId: uuid('storefront_client_binding_revision_id').defaultRandom().primaryKey(),
+    tenantId: uuid('tenant_id').notNull(),
+    storefrontClientBindingId: uuid('storefront_client_binding_id').notNull(),
+    revisionNumber: integer('revision_number').notNull(),
+    lifecycle: text('lifecycle').notNull(),
+    sellingLegalEntityIds: jsonb('selling_legal_entity_ids').$type<readonly string[]>().notNull(),
+    reason: text('reason').notNull(),
+    actionInvocationId: uuid('action_invocation_id').notNull(),
+    actingPrincipalId: uuid('acting_principal_id').notNull(),
+    recordedAt: timestamp('recorded_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique('storefront_registry_client_binding_revisions_number_uk').on(
+      table.tenantId,
+      table.storefrontClientBindingId,
+      table.revisionNumber,
+    ),
+    unique('storefront_registry_client_binding_revisions_invocation_uk').on(table.tenantId, table.actionInvocationId),
+    foreignKey({
+      columns: [table.tenantId, table.storefrontClientBindingId],
+      foreignColumns: [storefrontClientBindings.tenantId, storefrontClientBindings.storefrontClientBindingId],
+      name: 'storefront_registry_client_binding_revisions_binding_fk',
+    }).onDelete('restrict'),
+    check('storefront_registry_client_binding_revisions_number_ck', sql`${table.revisionNumber} > 0`),
+    check(
+      'storefront_registry_client_binding_revisions_lifecycle_ck',
+      sql`${table.lifecycle} in ('ACTIVE', 'REVOKED')`,
+    ),
+    check(
+      'storefront_registry_client_binding_revisions_entities_ck',
+      sql`jsonb_typeof(${table.sellingLegalEntityIds}) = 'array' and jsonb_array_length(${table.sellingLegalEntityIds}) > 0`,
+    ),
+    check(
+      'storefront_registry_client_binding_revisions_reason_ck',
+      sql`${table.reason} = btrim(${table.reason}) and length(${table.reason}) between 1 and 500`,
+    ),
+    ...tenantRlsPolicies('storefront_registry_client_binding_revisions_tenant', table.tenantId),
+  ],
+);
+
 export const storefrontRegistryGenerations = storefrontRegistrySchema.table.withRLS(
   'storefront_registry_generations',
   {
@@ -130,73 +202,11 @@ export const storefrontRegistryGenerations = storefrontRegistrySchema.table.with
   ],
 );
 
-export const storefrontClientBindings = storefrontRegistrySchema.table.withRLS(
-  'storefront_client_bindings',
-  {
-    tenantId: uuid('tenant_id').notNull(),
-    principalId: uuid('principal_id').notNull(),
-    currentRevision: integer('current_revision').notNull(),
-  },
-  (table) => [
-    primaryKey({ columns: [table.tenantId, table.principalId] }),
-    check('storefront_client_bindings_revision_ck', sql`${table.currentRevision} > 0`),
-    ...tenantRlsPolicies('storefront_client_bindings_tenant', table.tenantId),
-  ],
-);
-
-export const storefrontClientBindingRevisions = storefrontRegistrySchema.table.withRLS(
-  'storefront_client_binding_revisions',
-  {
-    tenantId: uuid('tenant_id').notNull(),
-    principalId: uuid('principal_id').notNull(),
-    revisionNumber: integer('revision_number').notNull(),
-    storefrontApplicationId: uuid('storefront_application_id').notNull(),
-    allowedChannels: jsonb('allowed_channels').$type<readonly ('B2B' | 'B2C')[]>().notNull(),
-    status: text('status').notNull(),
-    effectiveFrom: timestamp('effective_from', { withTimezone: true }).notNull(),
-    effectiveTo: timestamp('effective_to', { withTimezone: true }),
-    reason: text('reason').notNull(),
-    actionInvocationId: uuid('action_invocation_id').notNull(),
-    actingPrincipalId: uuid('acting_principal_id').notNull(),
-    recordedAt: timestamp('recorded_at', { withTimezone: true }).notNull(),
-    command: jsonb('command').notNull(),
-  },
-  (table) => [
-    primaryKey({ columns: [table.tenantId, table.principalId, table.revisionNumber] }),
-    unique('storefront_client_binding_invocation_uk').on(table.tenantId, table.actionInvocationId),
-    foreignKey({
-      columns: [table.tenantId, table.principalId],
-      foreignColumns: [storefrontClientBindings.tenantId, storefrontClientBindings.principalId],
-      name: 'storefront_client_binding_head_fk',
-    }).onDelete('restrict'),
-    foreignKey({
-      columns: [table.tenantId, table.storefrontApplicationId],
-      foreignColumns: [storefrontApplications.tenantId, storefrontApplications.storefrontApplicationId],
-      name: 'storefront_client_binding_application_fk',
-    }).onDelete('restrict'),
-    check('storefront_client_binding_revision_ck', sql`${table.revisionNumber} > 0`),
-    check('storefront_client_binding_status_ck', sql`${table.status} in ('ACTIVE', 'REVOKED')`),
-    check(
-      'storefront_client_binding_period_ck',
-      sql`${table.effectiveTo} is null or ${table.effectiveTo} > ${table.effectiveFrom}`,
-    ),
-    check(
-      'storefront_client_binding_reason_ck',
-      sql`${table.reason} = btrim(${table.reason}) and length(${table.reason}) between 1 and 500`,
-    ),
-    check(
-      'storefront_client_binding_channels_ck',
-      sql`jsonb_typeof(${table.allowedChannels}) = 'array' and jsonb_array_length(${table.allowedChannels}) between 1 and 2`,
-    ),
-    ...tenantRlsPolicies('storefront_client_binding_revisions_tenant', table.tenantId),
-  ],
-);
-
 export const STOREFRONT_REGISTRY_TABLES = [
   gatewayAssertionRedemptions,
   storefrontApplicationRevisions,
   storefrontApplications,
-  storefrontRegistryGenerations,
-  storefrontClientBindings,
   storefrontClientBindingRevisions,
+  storefrontClientBindings,
+  storefrontRegistryGenerations,
 ] as const;

@@ -29,6 +29,8 @@ import { assignCatalogMediaAction } from './src/actions/assign-catalog-media.act
 import { AssignCatalogMediaRecoveryApi } from './shared/apis/assign-catalog-media-recovery.ts';
 import { assignSkuAction } from './src/actions/assign-sku.action.ts';
 import { AssignSkuRecoveryApi } from './shared/apis/assign-sku-recovery.ts';
+import { AssortmentProductClassificationBatchV1Api } from './shared/apis/assortment-product-classification-batch-v1.ts';
+import { assortmentProductClassificationBatchV1Read } from './src/api/assortment-product-classification-batch-v1.read.ts';
 import { AssortmentProductClassificationV1Api } from '@app/catalog-selection-contracts/assortment-product-classification-v1';
 import { assortmentProductClassificationV1Read } from './src/api/assortment-product-classification-v1.read.ts';
 import { AssortmentProductCurrentApi } from '@app/catalog-selection-contracts/assortment-product-current';
@@ -109,6 +111,10 @@ import { createVariantAction } from './src/actions/create-variant.action.ts';
 import { CreateVariantActionApi } from './shared/apis/create-variant-action.ts';
 import { CreateVariantRecoveryApi } from './shared/apis/create-variant-recovery.ts';
 import { createVariantRecoveryRead } from './src/api/create-variant-recovery.read.ts';
+import { CustomerProductDetailApi } from '@app/catalog-customer-product-contracts/customer-product-detail';
+import { customerProductDetailRead } from './src/api/customer-product-detail.read.ts';
+import { CustomerProductPageApi } from '@app/catalog-customer-product-contracts/customer-product-page';
+import { customerProductPageRead } from './src/api/customer-product-page.read.ts';
 import { decideProductTypeUnnecessaryAction } from './src/actions/decide-product-type-unnecessary.action.ts';
 import { DecideProductTypeUnnecessaryActionApi } from './shared/apis/decide-product-type-unnecessary-action.ts';
 import { DecideProductTypeUnnecessaryRecoveryApi } from './shared/apis/decide-product-type-unnecessary-recovery.ts';
@@ -403,6 +409,7 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'assert-size-equivalence-recovery': AssertSizeEquivalenceRecoveryApi,
       'assign-catalog-media-recovery': AssignCatalogMediaRecoveryApi,
       'assign-sku-recovery': AssignSkuRecoveryApi,
+      'assortment-product-classification-batch-v1': AssortmentProductClassificationBatchV1Api,
       'assortment-product-classification-v1': AssortmentProductClassificationV1Api,
       'assortment-product-current': AssortmentProductCurrentApi,
       'assortment-selection-assessment-v1': AssortmentSelectionAssessmentV1Api,
@@ -447,6 +454,8 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'create-set-composition-recovery': CreateSetCompositionRecoveryApi,
       'create-variant-action': CreateVariantActionApi,
       'create-variant-recovery': CreateVariantRecoveryApi,
+      'customer-product-detail': CustomerProductDetailApi,
+      'customer-product-page': CustomerProductPageApi,
       'decide-product-type-unnecessary-action': DecideProductTypeUnnecessaryActionApi,
       'decide-product-type-unnecessary-recovery': DecideProductTypeUnnecessaryRecoveryApi,
       'discovery-classifications': DiscoveryClassificationsApi,
@@ -552,6 +561,11 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         registration: addProductCategoryAssignmentRecoveryRead,
       },
       {
+        apiKey: 'assortment-product-classification-batch-v1',
+        operationKey: 'assortmentProductClassificationBatchV1.execute',
+        registration: assortmentProductClassificationBatchV1Read,
+      },
+      {
         apiKey: 'assortment-product-classification-v1',
         operationKey: 'assortmentProductClassificationV1.execute',
         registration: assortmentProductClassificationV1Read,
@@ -641,6 +655,16 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         apiKey: 'create-variant-recovery',
         operationKey: 'createVariantRecovery.execute',
         registration: createVariantRecoveryRead,
+      },
+      {
+        apiKey: 'customer-product-detail',
+        operationKey: 'customerProductDetail.execute',
+        registration: customerProductDetailRead,
+      },
+      {
+        apiKey: 'customer-product-page',
+        operationKey: 'customerProductPage.execute',
+        registration: customerProductPageRead,
       },
       {
         apiKey: 'decide-product-type-unnecessary-action',
@@ -846,6 +870,7 @@ export const catalogRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
   reads: [
     // <generated-module-registration-reads>
     addProductCategoryAssignmentRecoveryRead,
+    assortmentProductClassificationBatchV1Read,
     assortmentProductClassificationV1Read,
     assortmentProductCurrentRead,
     bindInitialVariantSourceRecoveryRead,
@@ -860,6 +885,8 @@ export const catalogRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     correctProductRecoveryRead,
     createProductRecoveryRead,
     createVariantRecoveryRead,
+    customerProductDetailRead,
+    customerProductPageRead,
     decideProductTypeUnnecessaryRecoveryRead,
     discoveryClassificationsRead,
     governDiscoveryAuthorityRecoveryRead,

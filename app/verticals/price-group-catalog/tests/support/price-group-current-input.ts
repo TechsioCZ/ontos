@@ -2,7 +2,7 @@ export const catalogInputFrameLimitStage = 'CATALOG_INPUT_FRAME_LIMIT' as const;
 
 /** Emits only complete LF-terminated frames, bounded in UTF-8 bytes including the LF. */
 export const priceGroupCurrentInputGuard = () => {
-  const frame = new Uint8Array(262_144);
+  const frame = new Uint8Array(524_288);
   let frameBytes = 0;
   return function* guardChunk(chunk: Uint8Array) {
     for (const byte of chunk) {

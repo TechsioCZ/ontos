@@ -12,10 +12,7 @@ import {
   makeInMemoryCoreSearchProjectionStore,
   trustVerifiedGatewayPrincipalContext,
 } from '@app/core-runtime';
-import {
-  STAFF_AUTHENTICATION_NAMESPACE_ID,
-  STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID,
-} from '@app/core-runtime/auth/staff-authentication-namespace';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { LexicalTooComplex } from '@app/core-runtime/search/lexical/too-complex';
 import {
   CoreSearchStructuredStore,
@@ -60,32 +57,27 @@ const digest = `v1:${'a'.repeat(64)}`;
 const wrongTenant = id('9');
 const untilMs = 60_000;
 const clockStart = 1_800_000_000_000;
-const principal = (
-  authMethod: 'oauth_client' | 'session',
-  trustedStorefrontChannel: 'B2B' | 'B2C' = 'B2C',
-  tenant = tenantId,
-  storefront = storefrontAppId,
-) =>
-  trustVerifiedGatewayPrincipalContext(
-    {
-      authBindingId: id('e'),
-      authContextRef: 'unit:kitchen-shop',
-      authenticationNamespaceId:
-        authMethod === 'session' ? STAFF_AUTHENTICATION_NAMESPACE_ID : STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID,
-      authMethod,
-      correlationId: id('f'),
-      legalEntityId: sellerId,
-      principalId,
-      tenantId: tenant,
-      trustedStorefrontChannel,
-      trustedStorefrontId: storefront,
-    },
-    'a'.repeat(64),
-    undefined,
-    { appId: 'commerce-search', buildMarker: 'preview-test', principalId },
-  );
+const principalFields = (authMethod: 'api_key' | 'session', tenant: string, storefront: string) => ({
+  authBindingId: id('e'),
+  authContextRef: 'unit:kitchen-shop',
+  authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+  authMethod,
+  correlationId: id('f'),
+  legalEntityId: sellerId,
+  principalId,
+  tenantId: tenant,
+  trustedStorefrontId: storefront,
+});
+const principal = (authMethod: 'api_key' | 'session', tenant = tenantId, storefront = storefrontAppId) =>
+  trustVerifiedGatewayPrincipalContext(principalFields(authMethod, tenant, storefront), 'a'.repeat(64), undefined, {
+    appId: 'commerce-storefront-api',
+    buildMarker: 'preview-test',
+    principalId,
+  });
 const staffScope = principal('session');
-const guestScope = principal('oauth_client');
+const guestScope = principal('api_key');
+/** The same storefront API key fields without the Shell-verified gateway provenance. */
+const unverifiedApiKeyScope = principalFields('api_key', tenantId, storefrontAppId);
 const calls = discoveryQueryCalls('commerce.search.api.storefront-product-search');
 const previewLayer = commerceSearchCapabilitiesLayer({
   ...commerceSearchCapabilityStates,
@@ -466,10 +458,10 @@ describe('Guest configuration preview', () => {
     }),
   );
 
-  it.effect('rejects separately verified staff and non-B2C OAuth scopes without admission', () =>
+  it.effect('rejects verified staff and unverified storefront API-key scopes without admission', () =>
     Effect.gen(function* invalidGuest() {
       yield* Effect.all(
-        [staffScope, principal('oauth_client', 'B2B')].map((authorizedScope) =>
+        [staffScope, unverifiedApiKeyScope].map((authorizedScope) =>
           Effect.gen(function* check() {
             const test = yield* fixture({ authorizedScope });
             expect(yield* Effect.flip(test.run())).toBeInstanceOf(ReadPermissionDenied);
@@ -551,8 +543,8 @@ describe('Guest configuration preview', () => {
   it.effect('rejects unbound or stale comparisons before any query plan runs', () =>
     Effect.gen(function* failClosed() {
       const cases: readonly Settings[] = [
-        { authorizedScope: principal('oauth_client', 'B2C', wrongTenant) },
-        { authorizedScope: principal('oauth_client', 'B2C', tenantId, 'wrong-shop') },
+        { authorizedScope: principal('api_key', wrongTenant) },
+        { authorizedScope: principal('api_key', tenantId, 'wrong-shop') },
         { candidate: 'absent' },
         { candidate: 'expired' },
         { candidate: 'future' },

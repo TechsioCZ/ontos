@@ -3,23 +3,27 @@
 // @ontos-module-id commerce.assortment
 import { defineVerticalRuntimeRegistration } from '@app/core-runtime';
 import { assortmentManifest } from './vertical.manifest.ts';
-import { configurationRead } from './src/api/configuration.read.ts';
-import { decisionExplanationRead } from './src/api/decision-explanation.read.ts';
 // <generated-module-registration-imports>
+import { configurationRead } from './src/api/configuration.read.ts';
 import { createApplicabilityBindingAction } from './src/actions/create-applicability-binding.action.ts';
 import { createClosedAssortmentBoundaryAction } from './src/actions/create-closed-assortment-boundary.action.ts';
 import { createRuleAction } from './src/actions/create-rule.action.ts';
 import { createRuleRevisionAction } from './src/actions/create-rule-revision.action.ts';
+import { decisionExplanationRead } from './src/api/decision-explanation.read.ts';
 import { discoveryDisclosureRead } from './src/api/discovery-disclosure.read.ts';
 import { endApplicabilityBindingAction } from './src/actions/end-applicability-binding.action.ts';
 import { endClosedAssortmentBoundaryAction } from './src/actions/end-closed-assortment-boundary.action.ts';
 import { importSymmyRuleAction } from './src/actions/import-symmy-rule.action.ts';
 import { issueAssortmentCommitmentConfirmationAction } from './src/actions/issue-assortment-commitment-confirmation.action.ts';
+import { purchaseRead } from './src/api/purchase.read.ts';
 import { replaceApplicabilityBindingAction } from './src/actions/replace-applicability-binding.action.ts';
 import { replaceClosedAssortmentBoundaryAction } from './src/actions/replace-closed-assortment-boundary.action.ts';
 import { retireRuleAction } from './src/actions/retire-rule.action.ts';
 import { sealGuestDiscoveryCoverageRead } from './src/api/seal-guest-discovery-coverage.read.ts';
+import { storefrontProductListingRead } from './src/api/storefront-product-listing.read.ts';
+import { storefrontProductVisibilityRead } from './src/api/storefront-product-visibility.read.ts';
 import { verifyGuestDiscoveryCoverageRead } from './src/api/verify-guest-discovery-coverage.read.ts';
+import { visibilityRead } from './src/api/visibility.read.ts';
 // </generated-module-registration-imports>
 
 export const assortmentRegistration = defineVerticalRuntimeRegistration({
@@ -46,6 +50,10 @@ export const assortmentRegistration = defineVerticalRuntimeRegistration({
       'discovery-disclosure': () => import('@app/assortment-contracts/discovery-disclosure/client'),
       purchase: () => import('./src/api/purchase-client.ts'),
       'seal-guest-discovery-coverage': () => import('@app/assortment-contracts/seal-guest-discovery-coverage/client'),
+      'storefront-product-listing': () =>
+        import('@app/assortment-storefront-contracts/storefront-product-listing/client'),
+      'storefront-product-visibility': () =>
+        import('@app/assortment-storefront-contracts/storefront-product-visibility/client'),
       'verify-guest-discovery-coverage': () =>
         import('@app/assortment-contracts/verify-guest-discovery-coverage/client'),
       visibility: () => import('./src/api/visibility-client.ts'),
@@ -78,8 +86,12 @@ export const assortmentRegistration = defineVerticalRuntimeRegistration({
     configurationRead,
     decisionExplanationRead,
     discoveryDisclosureRead,
+    purchaseRead,
     sealGuestDiscoveryCoverageRead,
+    storefrontProductListingRead,
+    storefrontProductVisibilityRead,
     verifyGuestDiscoveryCoverageRead,
+    visibilityRead,
     // </generated-module-registration-reads>
   ],
 });

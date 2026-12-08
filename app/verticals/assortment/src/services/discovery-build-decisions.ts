@@ -1,15 +1,133 @@
 import { MAX_GUEST_COVERAGE_PAGE_PRODUCTS } from '@app/assortment-contracts/guest-discovery-coverage';
-import { Effect, Schema } from 'effect';
-import type { CatalogProductRef } from '../../shared/domain/decision-contracts.ts';
+import { DateTime, Effect, Option, Schema } from 'effect';
+import {
+  AssortmentGuestPurchaseContextSchema,
+  AssortmentTrustedCommerceContextSchema,
+} from '../../shared/domain/decision-contracts.ts';
+import type { AssortmentTrustedCommerceContext, CatalogProductRef } from '../../shared/domain/decision-contracts.ts';
+import { AssortmentOrdinaryCandidateQueryV1Schema } from '../../shared/domain/decision-set-query.ts';
 import { GuestCoverageProductRefSchema } from '../../shared/domain/guest-coverage-set.ts';
 import {
   AssortmentOrdinaryResolutionInputSchema,
   resolveAssortmentOrdinary,
 } from '../../shared/domain/ordinary-resolution.ts';
 import type { AssortmentCategoryClassification } from '../../shared/domain/ports/owner-evidence.ts';
-import { readGuestDecisionSetSnapshot } from './decision-set-reader.ts';
-import type { DecisionSetReadTransaction, GuestPolicyContext } from './decision-set-reader.ts';
+import { readDecisionSetFenceToken } from './decision-set-proof.ts';
+import {
+  assertQueryScope,
+  isSellingLegalEntityOwner,
+  materializeOrdinaryCandidate,
+  ordinaryDecisionSet,
+  proofRefFor,
+  unavailable as decisionSetUnavailable,
+} from './decision-set-reader.ts';
+import type {
+  DecisionSetReadTransaction,
+  OrdinaryCandidateRow,
+  OrdinaryCandidateScope,
+} from './decision-set-reader.ts';
 import { discoveryDisclosureUnavailable } from './discovery-disclosure.service.ts';
+import { readAssortmentGuestVisibilityPopulationV1 } from './guest-visibility-candidates.ts';
+
+const GuestPolicyContextSchema = Schema.Struct({
+  subject: AssortmentGuestPurchaseContextSchema,
+  trustedContext: AssortmentTrustedCommerceContextSchema,
+});
+export type GuestPolicyContext = typeof GuestPolicyContextSchema.Type & {
+  readonly trustedContext: AssortmentTrustedCommerceContext &
+    Required<Pick<AssortmentTrustedCommerceContext, 'commerceMarketRef' | 'storefrontRef'>>;
+};
+
+const earliestPolicyBoundary = (rows: readonly OrdinaryCandidateRow[], operationAt: number) => {
+  let earliest = Number.POSITIVE_INFINITY;
+  for (const { bindingEnd, effectiveFrom, stableRuleRetiredAt } of rows) {
+    for (const edge of [effectiveFrom, bindingEnd, stableRuleRetiredAt]) {
+      if (edge !== null && edge.getTime() > operationAt) {
+        earliest = Math.min(earliest, edge.getTime());
+      }
+    }
+  }
+  return earliest;
+};
+
+/**
+ * One locked read of the Guest candidate population for a slice: the fence lock first, then the same SHARED population
+ * the storefront read uses, including the Bindings scheduled to start later. The candidate rows are shared across the
+ * slice; every exact Product gets its own ordinary decision set and proof through the released reader.
+ *
+ * The slice names its storefront by the external app slug, not by the Storefront Registry application id a Binding
+ * stores, so the population is read without an attested storefront: a slice with any storefront-narrowed Binding in
+ * its Channel is unprovable and never seals.
+ */
+export const readGuestDecisionSetSnapshot = Effect.fn('AssortmentDiscoveryBuild.readGuestSnapshot')(
+  function* readGuestSnapshot(transaction: DecisionSetReadTransaction, input: GuestPolicyContext) {
+    const { subject, trustedContext } = yield* Schema.decodeUnknownEffect(Schema.toType(GuestPolicyContextSchema), {
+      onExcessProperty: 'error',
+    })(input).pipe(Effect.mapError(decisionSetUnavailable));
+    const { operationTime, sellingLegalEntityRef, tenantId } = trustedContext;
+    const { legalEntityId } = transaction.scope;
+    if (
+      trustedContext.commerceMarketRef === undefined ||
+      trustedContext.storefrontRef === undefined ||
+      legalEntityId === undefined ||
+      transaction.scope.tenantId !== tenantId ||
+      String(sellingLegalEntityRef.resourceId) !== legalEntityId ||
+      !isSellingLegalEntityOwner(sellingLegalEntityRef) ||
+      subject.guestEvidence.evidenceRef.tenantId !== tenantId
+    ) {
+      return yield* decisionSetUnavailable();
+    }
+    const scope = {
+      decisionPurpose: 'VISIBILITY',
+      kind: 'ORDINARY_CANDIDATES',
+      legalEntityId: yield* Schema.decodeUnknownEffect(AssortmentOrdinaryCandidateQueryV1Schema.fields.legalEntityId)(
+        legalEntityId,
+      ).pipe(Effect.mapError(decisionSetUnavailable)),
+      operationTime,
+      subject,
+      tenantId,
+      trustedContext,
+      version: 1,
+    } as const satisfies OrdinaryCandidateScope;
+    const population = {
+      channelResourceId: String(trustedContext.channelRef.resourceId),
+      includeScheduled: true,
+      marketResourceId: String(trustedContext.commerceMarketRef.resourceId),
+      operationTime,
+      storefrontResourceId: Option.none(),
+    };
+    const { policyEpoch, rows } = yield* readDecisionSetFenceToken(transaction).pipe(
+      Effect.flatMap((lockedGeneration) =>
+        readAssortmentGuestVisibilityPopulationV1(transaction, population).pipe(
+          Effect.filterOrFail(
+            ({ generation }) => generation === lockedGeneration,
+            () => decisionSetUnavailable(),
+          ),
+          Effect.map(({ rows: populationRows }) => ({ policyEpoch: lockedGeneration, rows: populationRows })),
+        ),
+      ),
+      Effect.mapError(decisionSetUnavailable),
+    );
+    const operationAt = DateTime.toEpochMillis(operationTime);
+    const materialized = yield* Effect.forEach(
+      rows.filter(({ effectiveFrom }) => effectiveFrom.getTime() <= operationAt),
+      (row) => materializeOrdinaryCandidate(scope, row),
+      { concurrency: 1 },
+    );
+    const materialRows = materialized.map(({ materialRow }) => materialRow);
+    const firstBoundary = earliestPolicyBoundary(rows, operationAt);
+    const validUntil = Number.isFinite(firstBoundary) ? DateTime.makeUnsafe(firstBoundary) : undefined;
+    const proveProduct = Effect.fnUntraced(function* proveProduct(productRef: CatalogProductRef) {
+      const query = yield* Schema.decodeUnknownEffect(Schema.toType(AssortmentOrdinaryCandidateQueryV1Schema), {
+        onExcessProperty: 'error',
+      })({ ...scope, target: { kind: 'PRODUCT', productRef } }).pipe(Effect.mapError(decisionSetUnavailable));
+      yield* assertQueryScope(transaction, query);
+      const proofRef = yield* proofRefFor(policyEpoch, query, materialRows);
+      return yield* ordinaryDecisionSet(query, proofRef, materialized);
+    });
+    return { policyEpoch, proveProduct, validUntil };
+  },
+);
 
 export interface GuestBuildProduct {
   readonly categoryClassification?: AssortmentCategoryClassification;

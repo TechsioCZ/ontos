@@ -1,3 +1,4 @@
+import { defineScopedRoutine } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { Context, DateTime, Effect, Option, Result, Schema } from 'effect';
 import { and, eq } from 'drizzle-orm';
@@ -199,14 +200,11 @@ const persistencePortForTransaction = (
       ),
 });
 
-export const assortmentDecisionEvidenceRepositoryFromPort = (
-  persistence: AssortmentDecisionEvidencePersistencePort,
+/** The append side alone, for a writer whose database access cannot read evidence back. */
+export const assortmentDecisionEvidenceStoreFromInsert = (
+  insert: AssortmentDecisionEvidencePersistencePort['insert'],
   scope: OperationalScope,
-): AssortmentDecisionEvidenceStore & {
-  readonly resolve: (
-    reference: AssortmentOwnerResourceRef,
-  ) => Effect.Effect<AssortmentPersistedDecisionEvidence, AssortmentOwnerFailure>;
-} => ({
+): AssortmentDecisionEvidenceStore => ({
   persist: Effect.fn('assortmentDecisionEvidenceRepositoryForScope.persist')(function* persistDecisionEvidence(input) {
     const request = requestOf(input);
     const decision = evidenceOf(input);
@@ -225,7 +223,7 @@ export const assortmentDecisionEvidenceRepositoryFromPort = (
     const [decisionJson, requestJson] = yield* Effect.all([encodeDecision(decision), encodeRequest(request)], {
       concurrency: 2,
     });
-    const insertedId = yield* persistence.insert({
+    const insertedId = yield* insert({
       decisionJson,
       legalEntityId,
       outcome: decision.outcome,
@@ -240,6 +238,17 @@ export const assortmentDecisionEvidenceRepositoryFromPort = (
       decisionEvidenceReference(scope.tenantId, insertedId.value),
     ).pipe(Effect.mapError(unavailable));
   }),
+});
+
+export const assortmentDecisionEvidenceRepositoryFromPort = (
+  persistence: AssortmentDecisionEvidencePersistencePort,
+  scope: OperationalScope,
+): AssortmentDecisionEvidenceStore & {
+  readonly resolve: (
+    reference: AssortmentOwnerResourceRef,
+  ) => Effect.Effect<AssortmentPersistedDecisionEvidence, AssortmentOwnerFailure>;
+} => ({
+  ...assortmentDecisionEvidenceStoreFromInsert(persistence.insert, scope),
   resolve: Effect.fn('assortmentDecisionEvidenceRepositoryForScope.resolve')(
     function* resolveDecisionEvidence(reference) {
       if (
@@ -275,6 +284,73 @@ export const assortmentDecisionEvidenceRepositoryForScope = (
     AssortmentDecisionEvidencePersistence.of(persistencePortForTransaction(transaction)),
     scope,
   );
+
+const DecisionEvidenceIdSchema = Schema.String.check(Schema.isUUID()).pipe(
+  Schema.brand('AssortmentDecisionEvidenceId'),
+);
+
+const recordGuestVisibilityDecisionEvidence = defineScopedRoutine({
+  name: 'record_guest_visibility_decision_evidence',
+  ownerModuleKey: MODULE_ID,
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'legalEntityId', type: 'uuid' },
+    { source: 'input', type: 'jsonb' },
+  ],
+  resultSchema: Schema.Struct({ payload: Schema.Struct({ decisionEvidenceId: DecisionEvidenceIdSchema }) }),
+  routineKey: 'guest-visibility.record-decision-evidence',
+  schema: 'assortment',
+});
+
+const withoutOperationTime = <Context extends { readonly operationTime: DateTime.Utc }>({
+  operationTime: _operationTime,
+  ...rest
+}: Context) => rest;
+
+/**
+ * The identity of everything a decision rests on and states, apart from the instant it was asked at: request, outcome,
+ * candidates and every fact and set proof. Any change among them is another identity.
+ */
+const decisionFactsFingerprint = (request: AssortmentDecisionRequest, decision: AssortmentGovernedDecision) => {
+  const { evidence } = decision;
+  return assortmentMeaningFingerprint({
+    decision:
+      evidence === undefined
+        ? decision
+        : {
+            ...decision,
+            evidence: {
+              ...withoutOperationTime(evidence),
+              trustedContext: withoutOperationTime(evidence.trustedContext),
+            },
+          },
+    request: { ...request, trustedContext: withoutOperationTime(request.trustedContext) },
+  });
+};
+
+/**
+ * Records anonymous VISIBILITY evidence through the owner routine, inside the caller's own transaction. The ledger
+ * holds one record per distinct decision facts: deciding the same facts again answers the existing record, which keeps
+ * the operation time and `recorded_at` of the first such decision. Later repeats are not recorded.
+ */
+export const assortmentGuestVisibilityEvidenceStoreForScope = (
+  transaction: ScopedTransactionExecutor,
+  scope: OperationalScope,
+): AssortmentDecisionEvidenceStore => ({
+  persist: (input) =>
+    assortmentDecisionEvidenceStoreFromInsert(
+      (record) =>
+        transaction
+          .invoke(recordGuestVisibilityDecisionEvidence, [
+            { ...record, materialFingerprint: decisionFactsFingerprint(requestOf(input), evidenceOf(input)) },
+          ])
+          .pipe(
+            Effect.map((rows) => Option.fromUndefinedOr(rows[0]?.payload.decisionEvidenceId)),
+            Effect.mapError(unavailable),
+          ),
+      scope,
+    ).persist(input),
+});
 
 export const assortmentDecisionEvaluationForScope = (transaction: ScopedTransactionExecutor, scope: OperationalScope) =>
   makeAssortmentDecisionEvaluation({

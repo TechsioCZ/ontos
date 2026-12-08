@@ -2,12 +2,14 @@
   "name": "@app/portal-auth-contracts",
   "version": "0.1.0",
   "private": true,
-  "description": "Portal Auth-owned public contract of the issuance source Read and the issuance vocabulary that Communications consumes.",
+  "description": "Portal Auth-owned public contracts of the issuance source and protected release Reads and the issuance vocabulary that Communications consumes.",
   "type": "module",
   "exports": {
     "./portal-auth-issuance": "./src/portal-auth-issuance.ts",
     "./portal-auth-issuance-source": "./src/apis/portal-auth-issuance-source.ts",
-    "./portal-auth-issuance-source/client": "./src/api/portal-auth-issuance-source-client.ts"
+    "./portal-auth-issuance-source/client": "./src/api/portal-auth-issuance-source-client.ts",
+    "./portal-auth-protected-release": "./src/apis/portal-auth-protected-release.ts",
+    "./portal-auth-protected-release/client": "./src/api/portal-auth-protected-release-client.ts"
   },
   "scripts": {
     "test:unit": "rstest --project unit",
@@ -26,7 +28,8 @@
   "ontosContractOwner": {
     "appId": "commerce-customer-context",
     "moduleApis": [
-      "portal-auth-issuance-source"
+      "portal-auth-issuance-source",
+      "portal-auth-protected-release"
     ],
     "moduleId": "commerce.customer-context",
     "packageName": "@app/commerce-customer-context"

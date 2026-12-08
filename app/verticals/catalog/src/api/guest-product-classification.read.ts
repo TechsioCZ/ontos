@@ -6,7 +6,6 @@ import {
   readVerifiedGatewayActor,
 } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
-import { STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { readAnswer } from '@app/core-runtime/sdk/read';
 import type { NoAccessQuestions, NoReadCalls, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { Data, Effect, Option } from 'effect';
@@ -32,14 +31,12 @@ const guestProductClassificationEntrypoint = defineTenantModuleEntrypoint({
   role: 'api',
 });
 
+/** Only Assortment, relaying the storefront client the Shell token names, with its seller. */
 const admitsGuestClassification = (input: GuestProductClassificationRequest, scope: OperationalScope): boolean =>
   readVerifiedGatewayActor(scope)?.appId === assortmentAppId &&
-  scope.authMethod === 'oauth_client' &&
-  scope.authenticationNamespaceId === STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID &&
-  scope.authBindingId !== undefined &&
+  scope.authMethod === 'api_key' &&
   scope.legalEntityId !== undefined &&
-  scope.trustedStorefrontId === input.storefrontAppId &&
-  scope.trustedStorefrontChannel === input.channel;
+  scope.trustedStorefrontId === input.storefrontAppId;
 
 const denied = () =>
   new ReadPermissionDenied({
@@ -120,7 +117,7 @@ export const guestProductClassificationRead = defineRead(
       callers: [assortmentAppId],
       reason: 'Assortment checks Current Catalog classification for an admitted storefront discovery client',
       subject: 'identity',
-      subjectWorkloads: ['commerce.storefront.guest-discovery'],
+      subjectWorkloads: ['commerce.storefront-client'],
     },
     accessDeclaration: {
       key: 'commerce.catalog.guest-product-classification.read',

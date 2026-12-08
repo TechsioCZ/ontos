@@ -894,7 +894,7 @@ const startCatalog = Effect.fn('PriceGroupTemporal.startCatalog')(function* star
   });
   const bootstrapByteLength = new TextEncoder().encode(`${bootstrapLine}\n`).byteLength;
   yield* Effect.logInfo('PriceGroup catalog bootstrap byte count', { byteLength: bootstrapByteLength });
-  yield* requireCondition(bootstrapByteLength <= 262_144, 'catalog-bootstrap-byte-budget');
+  yield* requireCondition(bootstrapByteLength <= 524_288, 'catalog-bootstrap-byte-budget');
   yield* diagnosticStage('C_CATALOG_BOOTSTRAP_SEND_BEGIN');
   // Process exit can prevent connection, but cannot supersede a connected peer's final reply.
   yield* Effect.raceFirst(channel.awaitPeer, exited);

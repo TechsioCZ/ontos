@@ -408,23 +408,36 @@ const harness = Effect.fnUntraced(function* makeHarness(policyEnd?: string) {
     verify: () => record('verify', () => script.verify),
   };
   let policyReads = 0;
-  const connection = testSqlConnection(() =>
-    Effect.suspend(() => {
-      policyReads += 1;
-      if (localOnly) {
-        return Effect.die('Unexpected policy SELECT');
-      }
-      return Effect.succeed(
-        policyEnd === undefined
-          ? policyRows
-          : policyRows.map((row) => ({ ...row, bindingEnd: DateTime.toDateUtc(DateTime.makeUnsafe(policyEnd)) })),
-      );
-    }),
-  );
+  // The build reads policy only through the owner routines, never through the generic SQL reader.
+  const connection = testSqlConnection(() => Effect.die('Unexpected policy SELECT'));
   const database = yield* makeWithDefaults().pipe(
     Effect.provide(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))),
   );
-  /** The decision-set fence answers the next scripted policy epoch on every lock. */
+  /**
+   * The decision-set fence answers the next scripted policy epoch on every lock; the SHARED population read that follows
+   * the lock answers the rows under that same generation.
+   */
+  let lockedEpoch = '12';
+  const routineBindings = () =>
+    policyRows.map((row) => ({
+      bindingEnd: policyEnd ?? null,
+      bindingId: row.bindingId,
+      channelResourceId: row.channelResourceId,
+      effectiveFrom: row.effectiveFrom.toISOString(),
+      marketResourceId: row.marketResourceId,
+      revisionEffect: row.revisionEffect,
+      revisionId: row.revisionId,
+      revisionNumber: row.revisionNumber,
+      revisionPurpose: row.revisionPurpose,
+      selectorKind: row.selectorKind,
+      selectorOwnerModuleId: row.selectorOwnerModuleId,
+      selectorResourceId: row.selectorResourceId,
+      selectorResourceType: row.selectorResourceType,
+      semanticFingerprint: row.semanticFingerprint,
+      stableRuleId: row.stableRuleId,
+      stableRuleRetiredAt: row.stableRuleRetiredAt,
+      storefrontResourceId: row.storefrontResourceId,
+    }));
   const transaction: DecisionSetReadTransaction = {
     invoke: (routine) =>
       Effect.suspend(() => {
@@ -432,8 +445,14 @@ const harness = Effect.fnUntraced(function* makeHarness(policyEnd?: string) {
         if (localOnly) {
           return Effect.die('Unexpected policy routine invocation');
         }
+        if (routine.name === 'lock_decision_set_fence') {
+          lockedEpoch = script.epochs.shift() ?? '12';
+          return Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))([{ generation: lockedEpoch }]).pipe(
+            Effect.orDie,
+          );
+        }
         return Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))([
-          { generation: script.epochs.shift() ?? '12' },
+          { payload: { bindings: routineBindings(), generation: lockedEpoch } },
         ]).pipe(Effect.orDie);
       }),
     scope: { legalEntityId, tenantId },

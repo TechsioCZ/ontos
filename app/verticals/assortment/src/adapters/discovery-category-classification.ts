@@ -1,7 +1,7 @@
 import { AssortmentProductClassificationFactsV1Schema } from '@app/catalog-selection-contracts/assortment-product-classification-v1';
 import type { AssortmentProductClassificationObservationV1 } from '@app/catalog-selection-contracts/assortment-product-classification-v1';
 import { DateTime, Effect, Schema } from 'effect';
-import { CategoryCompletenessPredicate, CategoryCompletenessScope } from '../../shared/domain/ordinary-resolution.ts';
+import { ASSORTMENT_CATEGORY_CLASSIFICATION_SET } from '../../shared/domain/ordinary-resolution.ts';
 import type { CatalogProductRef } from '../../shared/domain/decision-contracts.ts';
 import { AssortmentCategoryClassificationSchema } from '../../shared/domain/ports/owner-evidence.ts';
 import { discoveryDisclosureUnavailable } from '../services/discovery-disclosure.service.ts';
@@ -77,12 +77,7 @@ export const discoveryClassificationFromObservation = (
       categoryRef,
     })),
     classifications: facts.directCategories,
-    completeness: {
-      predicate: CategoryCompletenessPredicate,
-      proof,
-      scope: CategoryCompletenessScope,
-      state: 'COMPLETE',
-    },
+    completeness: { ...ASSORTMENT_CATEGORY_CLASSIFICATION_SET, proof, state: 'COMPLETE' },
     currentness: [{ factRef: productRef, proof, state: 'CURRENT' }],
     productRef,
   }).pipe(Effect.mapError(discoveryDisclosureUnavailable));

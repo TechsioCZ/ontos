@@ -1,0 +1,61 @@
+import type { AssortmentCatalogSelector, AssortmentCommercialScope } from './decision-contracts.ts';
+
+/** Lower-case hyphenated UUID, the only spelling an owner identity is compared in. */
+export const isCanonicalAssortmentOwnerId = (id: string): boolean =>
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(id);
+
+export const isCanonicalAssortmentChannelId = (id: string): boolean => id === 'B2C' || id === 'B2B';
+
+const catalogModule = 'commerce.catalog';
+
+/** The identity spaces whose ids a Binding and a Rule selector store: only the id is kept, so these must be exact. */
+export const ASSORTMENT_CANONICAL_REFERENCES = {
+  category: { moduleId: catalogModule, resourceType: 'commerce.catalog.product-category' },
+  channel: { moduleId: 'commerce.channel', resourceType: 'commerce.channel.channel' },
+  market: { moduleId: 'commerce.market-catalog', resourceType: 'commerce.market-catalog.market' },
+  product: { moduleId: catalogModule, resourceType: 'commerce.catalog.product' },
+  storefront: {
+    moduleId: 'commerce.storefront-registry',
+    resourceType: 'commerce.storefront-registry.storefront-application',
+  },
+  variant: { moduleId: catalogModule, resourceType: 'commerce.catalog.variant' },
+} as const;
+
+interface OwnerRef {
+  readonly moduleId: string;
+  readonly resourceId: string;
+  readonly resourceType: string;
+}
+
+const isRefOf = (
+  ref: OwnerRef,
+  space: keyof typeof ASSORTMENT_CANONICAL_REFERENCES,
+  isId: (id: string) => boolean = isCanonicalAssortmentOwnerId,
+): boolean =>
+  ref.moduleId === ASSORTMENT_CANONICAL_REFERENCES[space].moduleId &&
+  ref.resourceType === ASSORTMENT_CANONICAL_REFERENCES[space].resourceType &&
+  isId(ref.resourceId);
+
+/** Whether Channel, Market and Storefront name their owners' identities as every decision compares them. */
+export const hasCanonicalAssortmentScopeReferences = ({
+  channelRef,
+  commerceMarketRef,
+  storefrontRef,
+}: AssortmentCommercialScope): boolean =>
+  isRefOf(channelRef, 'channel', isCanonicalAssortmentChannelId) &&
+  (commerceMarketRef === undefined || isRefOf(commerceMarketRef, 'market')) &&
+  (storefrontRef === undefined || isRefOf(storefrontRef, 'storefront'));
+
+/**
+ * Whether a selector names its Catalog identity as every decision compares it. Catalog publishes no Package Option
+ * reference identity, so a PACKAGE_OPTION selector, which no VISIBILITY rule may use, is not constrained here.
+ */
+export const hasCanonicalAssortmentSelectorReference = (selector: AssortmentCatalogSelector): boolean => {
+  if (selector.kind === 'PRODUCT') {
+    return isRefOf(selector.productRef, 'product');
+  }
+  if (selector.kind === 'CATEGORY') {
+    return isRefOf(selector.categoryRef, 'category');
+  }
+  return selector.kind !== 'VARIANT' || isRefOf(selector.variantRef, 'variant');
+};

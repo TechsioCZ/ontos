@@ -761,7 +761,7 @@ it.effect('requires the exact unretired local revision and its stored Current Pr
         },
         commerceMarketRef: {
           moduleId: 'commerce.market-catalog',
-          resourceId: 'market',
+          resourceId: '50000000-0000-4000-8000-000000000001',
           resourceType: 'commerce.market-catalog.market',
           tenantId,
         },
@@ -773,7 +773,7 @@ it.effect('requires the exact unretired local revision and its stored Current Pr
         },
         storefrontRef: {
           moduleId: 'commerce.storefront-registry',
-          resourceId: 'example',
+          resourceId: '70000000-0000-4000-8000-000000000001',
           resourceType: 'commerce.storefront-registry.storefront-application',
           tenantId,
         },

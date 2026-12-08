@@ -26,9 +26,29 @@ describe('A typed unavailable error keeps only the safe kind of its cause', () =
     expect(safeCauseOf('p***@example.test')).toEqual({ kind: 'unknown' });
   });
 
+  it('keeps no tag, name, SQLSTATE or constraint that is text of its thrower rather than an error class', () => {
+    const address = 'puvodni@example.test';
+    for (const hostile of [
+      { _tag: `LEAK-TAG ${address}` },
+      { _tag: 'LEAK-ONE-TIME-CODE' },
+      { _tag: 'Code123456Error' },
+      Object.assign(new Error('x'), { name: address }),
+      Object.assign(new Error('x'), { name: '493021' }),
+      { name: `${'a'.repeat(200)}Error` },
+    ]) {
+      expect(safeCauseOf(hostile)).toEqual({ kind: 'unknown' });
+    }
+    expect(safeCauseOf({ _tag: 'ProtectedReleaseUnavailable' })).toEqual({ kind: 'ProtectedReleaseUnavailable' });
+    expect(safeCauseOf({ code: address, constraint: address })).toEqual({ kind: 'unknown' });
+    expect(safeCauseOf({ code: '23505', constraint: `LEAK ${address}` })).toEqual({
+      kind: 'unknown',
+      sqlState: '23505',
+    });
+  });
+
   it('summarizes a whole Cause by the safe kind of each reason, never by what a defect or failure holds', () => {
     const secret = 'p***@example.test customer-1 Bearer-secret-token';
-    const defect = Object.assign(new Error(`adapter failed for ${secret}`), { name: 'OwnerAdapterDefect' });
+    const defect = Object.assign(new Error(`adapter failed for ${secret}`), { name: 'OwnerAdapterError' });
     const summary = safeCauseSummaryOf(
       Cause.combine(
         Cause.die(defect),
@@ -37,7 +57,7 @@ describe('A typed unavailable error keeps only the safe kind of its cause', () =
     );
 
     expect(summary.reasons.map(({ kind, type }) => [type, kind])).toEqual([
-      ['Die', 'OwnerAdapterDefect'],
+      ['Die', 'OwnerAdapterError'],
       ['Fail', 'OwnerFailure'],
       ['Interrupt', 'interrupt'],
     ]);

@@ -31,14 +31,15 @@ import {
   AssortmentCommerceMembershipScopeTokenJsonSchema,
   AssortmentCustomerGroupMembershipSetSchema,
 } from './ports/owner-evidence.ts';
+import { ASSORTMENT_ORDINARY_CANDIDATE_SET } from './decision-set-query.ts';
 import type { AssortmentCategoryClassification, AssortmentCustomerGroupMembershipSet } from './ports/owner-evidence.ts';
 
 const InstantSchema = Schema.DateTimeUtcFromString;
-export const OrdinaryCompletenessPredicate =
-  'all current Candidate-producing bindings and immutable revisions for this exact decision';
-export const OrdinaryCompletenessScope = 'commerce.assortment.ordinary-candidates';
-export const CategoryCompletenessPredicate = 'all current Catalog classifications and ancestry for the exact product';
-export const CategoryCompletenessScope = 'catalog.category-classification';
+/** The vocabulary of a complete Catalog classification and ancestry set for one Product. */
+export const ASSORTMENT_CATEGORY_CLASSIFICATION_SET = {
+  predicate: 'all current Catalog classifications and ancestry for the exact product',
+  scope: 'catalog.category-classification',
+} as const;
 const MembershipCompletenessPredicate = 'all current customer-group memberships';
 const MembershipCompletenessScope = 'customer-context.memberships';
 
@@ -55,7 +56,7 @@ const OrdinaryTargetSchema = Schema.Union([
 ]);
 type OrdinaryTarget = typeof OrdinaryTargetSchema.Type;
 
-export const OrdinaryCompletenessScopeSchema = Schema.Struct({
+const OrdinaryCompletenessScopeSchema = Schema.Struct({
   commercialScope: AssortmentCommercialScopeSchema,
   decisionPurpose: AssortmentDecisionPurposeSchema,
   kind: Schema.Literal('ORDINARY_CANDIDATES'),
@@ -450,8 +451,8 @@ const categoryEvidenceIsComplete = (
 ): boolean =>
   classification !== undefined &&
   classification.completeness.state === 'COMPLETE' &&
-  classification.completeness.predicate === CategoryCompletenessPredicate &&
-  classification.completeness.scope === CategoryCompletenessScope &&
+  classification.completeness.predicate === ASSORTMENT_CATEGORY_CLASSIFICATION_SET.predicate &&
+  classification.completeness.scope === ASSORTMENT_CATEGORY_CLASSIFICATION_SET.scope &&
   classification.completeness.proof.ownerModuleId === classification.productRef.moduleId &&
   refEquals(classification.productRef, targetProductRef(target)) &&
   classification.productRef.tenantId === tenantId &&
@@ -635,8 +636,8 @@ const completenessIsForInput = (input: AssortmentOrdinaryResolutionInput): boole
   })();
   return (
     scope.kind === 'ORDINARY_CANDIDATES' &&
-    evidence.predicate === OrdinaryCompletenessPredicate &&
-    evidence.scope === OrdinaryCompletenessScope &&
+    evidence.predicate === ASSORTMENT_ORDINARY_CANDIDATE_SET.predicate &&
+    evidence.scope === ASSORTMENT_ORDINARY_CANDIDATE_SET.scope &&
     scope.tenantId === input.tenantId &&
     scope.decisionPurpose === input.decisionPurpose &&
     subjectMatches &&

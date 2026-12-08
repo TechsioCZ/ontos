@@ -1,7 +1,7 @@
 import { Schema } from 'effect';
 
 /**
- * The attempt outcome is unknown. A timeout, transport failure, or malformed success response
+ * The attempt outcome is unknown. A timeout, transport failure, malformed success response or redirect
  * may occur after the provider accepted the submission; callers must not blindly retry it.
  */
 export class EmailDeliveryAcceptanceIndeterminate extends Schema.TaggedError<EmailDeliveryAcceptanceIndeterminate>()(

@@ -59,9 +59,9 @@ export type RejectionClass = typeof RejectionClassSchema.Type;
 /**
  * The classification of a provider REFUSAL. It is keyed by the provider vocabulary of `@app/email-delivery`, so a new refusal
  * reason fails to compile until it is classified. Only a refusal that names itself a rate limit is read as TEMPORARY. The
- * generic `provider_rejected` is not documented as final (it also carries a provider's own server error), so it stays
- * INDETERMINATE until an owner approves a mapping, and any reason that cannot be read is INDETERMINATE too: an unknown
- * refusal never becomes a PERMANENT stop by default.
+ * generic `provider_rejected` is a documented refusal status of the provider that no approved rule calls final, so it
+ * stays INDETERMINATE until an owner approves a mapping, and any reason that cannot be read is INDETERMINATE too: an
+ * unknown refusal never becomes a PERMANENT stop by default.
  */
 const REJECTION_CLASS_BY_REASON = {
   provider_rejected: 'INDETERMINATE',

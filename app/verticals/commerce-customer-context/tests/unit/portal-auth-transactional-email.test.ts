@@ -1,4 +1,8 @@
-import { EmailDeliveryAcceptanceIndeterminate, EmailDeliveryService } from '@app/email-delivery/server';
+import {
+  EmailDeliveryAcceptanceIndeterminate,
+  EmailDeliveryService,
+  EmailDeliveryUnavailable,
+} from '@app/email-delivery/server';
 import type { EmailDeliveryMessage, EmailDeliveryServiceContract } from '@app/email-delivery/server';
 import { Effect, Redacted, Result } from 'effect';
 import { expect, it } from 'effect-rstest';
@@ -100,5 +104,46 @@ it.effect('propagates injected delivery failure through the Better Auth Promise 
       expect(result.failure).toBe(deliveryFailure);
     }
     expect(messages).toHaveLength(1);
+  });
+});
+
+// [#1616] ONLY the direct sender's callbacks: one callback is one `send`, and an unknown outcome reaches its caller. This says
+// nothing about how often a callback is invoked. The enrollment continuation invokes the verification one again after an
+// unknown outcome, which is an open gap (`docs/architecture/MESSAGING_ADAPTER.md`).
+const unknownOutcomes = [
+  new EmailDeliveryUnavailable({ reason: 'provider_unavailable', status: 500 }),
+  new EmailDeliveryAcceptanceIndeterminate({ reason: 'response_invalid' }),
+  new EmailDeliveryAcceptanceIndeterminate({ reason: 'timeout' }),
+  new EmailDeliveryAcceptanceIndeterminate({ reason: 'transport' }),
+] as const;
+
+it.effect.each(unknownOutcomes)('one callback is one send and surfaces the unknown outcome $reason', (failure) => {
+  const messages: EmailDeliveryMessage[] = [];
+  const delivery: EmailDeliveryServiceContract = {
+    send: (message) => {
+      messages.push(message);
+      return Effect.fail(failure);
+    },
+  };
+
+  return Effect.gen(function* unknownOutcome() {
+    const callbacks = yield* makeCallbacks(delivery);
+    const sends = [
+      () => callbacks.sendVerificationEmail(verificationEmailData),
+      () => callbacks.sendResetPassword(resetPasswordData),
+      () => callbacks.sendOTP(otpData),
+    ];
+    const results = yield* Effect.forEach(
+      sends,
+      (send) => Effect.tryPromise({ catch: (cause) => cause, try: send }).pipe(Effect.result),
+      { concurrency: 1 },
+    );
+
+    expect(results.map((result) => Result.isFailure(result) && result.failure === failure)).toStrictEqual([
+      true,
+      true,
+      true,
+    ]);
+    expect(messages).toHaveLength(sends.length);
   });
 });

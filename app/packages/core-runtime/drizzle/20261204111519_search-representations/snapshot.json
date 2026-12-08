@@ -10339,34 +10339,6 @@
       "nameExplicit": true,
       "columns": [
         {
-          "value": "provider",
-          "isExpression": false,
-          "asc": true,
-          "nullsFirst": false,
-          "opclass": null
-        },
-        {
-          "value": "provider_subject_id",
-          "isExpression": false,
-          "asc": true,
-          "nullsFirst": false,
-          "opclass": null
-        }
-      ],
-      "isUnique": true,
-      "where": "\"subject_type\" = 'oauth_client'",
-      "with": "",
-      "method": "btree",
-      "concurrently": false,
-      "name": "core_auth_bindings_oauth_client_subject_global_uk",
-      "entityType": "indexes",
-      "schema": "core",
-      "table": "principal_auth_bindings"
-    },
-    {
-      "nameExplicit": true,
-      "columns": [
-        {
           "value": "principal_id",
           "isExpression": false,
           "asc": true,
@@ -15216,7 +15188,7 @@
       "table": "access_workload_bindings"
     },
     {
-      "value": "\"auth_method\" is null or \"auth_method\" in ('session', 'api_key', 'system', 'support_impersonation', 'oauth_client')",
+      "value": "\"auth_method\" is null or \"auth_method\" in ('session', 'api_key', 'system', 'support_impersonation')",
       "name": "core_action_invocations_auth_method_ck",
       "entityType": "checks",
       "schema": "core",
@@ -15468,7 +15440,7 @@
       "table": "principal_auth_bindings"
     },
     {
-      "value": "\"subject_type\" in ('user', 'api_key', 'oauth_client')",
+      "value": "\"subject_type\" in ('user', 'api_key')",
       "name": "core_auth_bindings_subject_type_ck",
       "entityType": "checks",
       "schema": "core",

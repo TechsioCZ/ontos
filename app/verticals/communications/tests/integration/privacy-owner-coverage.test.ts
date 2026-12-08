@@ -1,12 +1,9 @@
 import { loadDatabaseConnectionPair } from '@app/core-runtime';
-import type { OperationalScope } from '@app/core-runtime';
 import { PgClient } from '@effect/sql-pg';
 import { eq } from 'drizzle-orm';
 import { DateTime, Effect, Exit, Option, Redacted, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { PrivacyOwnerCoverageRequestSchema } from '@app/communications-contracts/privacy-owner-coverage';
-import type { PrivacyOwnerCoverageRequest } from '@app/communications-contracts/privacy-owner-coverage';
 import { scopePartRefs } from '../../shared/privacy-owner/inventory.ts';
 import type { SuppliedPrivacyReferences } from '../../shared/privacy-owner/inventory.ts';
 import { evaluateCommunicationsOwnerMeasure, handoffRecordOf } from '../../shared/privacy-owner/outcome.ts';
@@ -33,11 +30,13 @@ import { baseIdentity, seedLanguages } from '../support/language-fixtures.ts';
 import { decideOne, ingest, intentIdAt, minutesFromNow, step, targetOf } from '../support/history-world.ts';
 import type { World } from '../support/history-world.ts';
 import { communicationRequest, handoffDouble, originalRecipient } from '../support/intake-fixtures.ts';
+import { documentType, documentWorld } from '../support/document-world.spec.ts';
 import { assetRef } from '../support/document-owner-double.ts';
 import { answers, attemptsOf, reconcileThenStep, resolutionsOf, stepWith } from '../support/recovery-world.ts';
 import { step22Double } from '../support/step22-observation-double.ts';
 import { decided, intakeWorld, requestFor } from '../support/intake-world.ts';
 import { makeRuntimeDatabase, nativeServices, nextId } from '../support/persistence.fixture.ts';
+import { coverageOf, decodeRequest, operationalScope, subject } from '../support/privacy-coverage-world.ts';
 import { measureOf, ownerScope } from '../unit/support/privacy-owner-fixtures.ts';
 
 /**
@@ -50,17 +49,6 @@ import { measureOf, ownerScope } from '../unit/support/privacy-owner-fixtures.ts
 
 const setup = (options: Parameters<typeof intakeWorld>[1] = {}) =>
   makeRuntimeDatabase().pipe(Effect.flatMap((database) => intakeWorld(database, options)));
-
-const operationalScope = (tenantId: string, legalEntityId?: string): OperationalScope => {
-  const scope: OperationalScope = {
-    authContextRef: 'job:communications-privacy-coverage-tests:run:1',
-    authMethod: 'system',
-    correlationId: 'communications-privacy-coverage-tests',
-    principalId: '00000000-0000-4000-8000-0000000000b1',
-    tenantId,
-  };
-  return legalEntityId === undefined ? scope : { ...scope, legalEntityId };
-};
 
 const PrivilegeRowsSchema = Schema.Array(
   Schema.Struct({ can_delete: Schema.Boolean, can_truncate: Schema.Boolean, name: Schema.String }),
@@ -80,44 +68,6 @@ const withBackup = (supplied: SuppliedPrivacyReferences = {}): PrivacyOwnerCover
   supplied,
 });
 const withoutBackup: PrivacyOwnerCoverageOptions = { backup: { kind: 'UNAVAILABLE' }, eligibility: {}, supplied: {} };
-
-const subject = (resourceId: string) =>
-  ({
-    _tag: 'SUBJECT_REFERENCE',
-    lookupRef: `lookup-${resourceId}`,
-    moduleId: 'fixture.party',
-    resourceId,
-    resourceType: 'fixture.recipient',
-  }) as const;
-
-type RawLookups = (typeof PrivacyOwnerCoverageRequestSchema.Encoded)['trustedLookups'];
-const decodeRequest = Schema.decodeUnknownSync(PrivacyOwnerCoverageRequestSchema);
-
-const requestOf = (
-  tenantId: string,
-  lookups: RawLookups,
-  right?: NonNullable<PrivacyOwnerCoverageRequest['right']>,
-): PrivacyOwnerCoverageRequest => {
-  const raw = {
-    scope: ownerScope({ tenantId, trustedLookupRefs: lookups.map(({ lookupRef }) => lookupRef) }),
-    trustedLookups: lookups,
-  };
-  return decodeRequest(right === undefined ? raw : { ...raw, right });
-};
-
-const coverageOf = (
-  world: World,
-  lookups: RawLookups,
-  options: PrivacyOwnerCoverageOptions,
-  tenantId = world.tenantId,
-  right?: NonNullable<PrivacyOwnerCoverageRequest['right']>,
-  legalEntityId?: string,
-) =>
-  world.database.inTenant(world.tenantId, (transaction) =>
-    privacyOwnerCoverageForScope(transaction, operationalScope(world.tenantId, legalEntityId), options).coverage(
-      requestOf(tenantId, lookups, right),
-    ),
-  );
 
 /** A frozen picture of every owner table of the Tenant, to prove that observing changes nothing. */
 const snapshotOf = (world: World) =>
@@ -152,7 +102,13 @@ describe('Communications Owner Coverage on native PostgreSQL (AC-08 AC-15)', () 
       const world = yield* setup();
       const { intentId, requestId } = yield* decideOne(world);
       yield* step(world, handoffDouble(), intentId);
-      const answer = yield* coverageOf(world, [subject('customer-1')], withBackup());
+      // a FICTIONAL relationship: without one the holder of the copy stays open and the copy part partial (#1670)
+      const answer = yield* coverageOf(world, [subject('customer-1')], {
+        ...withBackup(),
+        externalRelationships: [
+          { processingRelationshipRef: 'FICTIONAL-relationship', providerKey: 'fixture-provider', validFromMillis: 0 },
+        ],
+      });
       const { configuration, coverage, ownerMutationBoundary } = yield* Option.match(answer, {
         onNone: () => Effect.die('the owner answered not found'),
         onSome: Effect.succeed,
@@ -288,7 +244,6 @@ describe('Communications Owner Coverage on native PostgreSQL (AC-08 AC-15)', () 
     () =>
       Effect.gen(function* providerChange() {
         const world = yield* setup();
-        const unknown = handoffDouble(() => Effect.succeed({ kind: 'INDETERMINATE', reason: 'timeout' } as const));
         const observedAt = yield* minutesFromNow(0);
         // the same subject was served by provider A under one request and, after an adapter swap, by provider B under a later one
         const ingestFor = Effect.fn('ProviderChange.ingestFor')(function* ingestOne(
@@ -296,7 +251,12 @@ describe('Communications Owner Coverage on native PostgreSQL (AC-08 AC-15)', () 
           providerKey: string,
         ) {
           const { intentId } = yield* decideOne(world, 'customer-1', occurrence);
-          yield* step(world, unknown, intentId);
+          // the adapter composed at that time binds the attempt to its own provider
+          const adapter = handoffDouble(
+            () => Effect.succeed({ kind: 'INDETERMINATE', reason: 'timeout' } as const),
+            providerKey,
+          );
+          yield* step(world, adapter, intentId);
           const [attempt] = yield* world.read((tx) =>
             tx
               .select({ id: deliveryAttempts.attemptId })
@@ -367,7 +327,7 @@ describe('Communications Owner Coverage on native PostgreSQL (AC-08 AC-15)', () 
         expect(externalCopies.map(({ holderRef, relationship }) => [holderRef, relationship])).toEqual([
           ['step-22-provider:fixture-provider', 'PRIOR_PROVIDER'],
         ]);
-        // a rejected or unavailable provider never accepted anything, so it is not a holder
+        // a refused submission is no accepted copy, but the message did reach the provider: never an absence (#1670)
         const refused = yield* setup();
         const second = yield* decideOne(refused);
         yield* step(
@@ -379,9 +339,10 @@ describe('Communications Owner Coverage on native PostgreSQL (AC-08 AC-15)', () 
         expect(
           yield* Option.match(refusedAnswer, {
             onNone: () => Effect.die('not found'),
-            onSome: ({ externalCopies: copies }) => Effect.succeed(copies),
+            onSome: ({ externalCopies: copies }) =>
+              Effect.succeed(copies.flatMap(({ disclosures }) => disclosures ?? []).map(({ certainty }) => certainty)),
           }),
-        ).toEqual([]);
+        ).toEqual(['TRANSMITTED_NOT_ACCEPTED']);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
@@ -687,20 +648,12 @@ describe('Observing, evaluating and handing over change nothing (AC-05 AC-12 AC-
 });
 
 /** The tables of the recovery, reconciliation and document lanes are read by the same owner coverage (#1403, #1409). */
-const documentPolicy = {
-  attachment: { kind: 'NOT_ALLOWED' },
-  classification: 'fixture.classification.customer',
-  documentOwner: 'fixture.documents',
-  link: 'ALLOWED',
-  recipientScope: 'ORIGINAL_RECIPIENT',
-} as const;
-
 describe('Communications Owner Coverage finds the recovery, reconciliation and document records (#1403 #1409 #1410)', () => {
   it.live(
     'finds a document pin as an attachment-link reference, the part is evidenced and the pin is a reference only',
     () =>
       Effect.gen(function* documentPin() {
-        const world = yield* setup({ types: [fixtureType({ documents: documentPolicy })] });
+        const world = yield* documentWorld([documentType()]);
         world.documents.assign('doc-1', assetRef('asset-1'));
         const run = yield* world.runner.submit(
           world.tenantId,

@@ -5,7 +5,7 @@ import {
   TrustedPrincipalContextSchema,
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime';
-import { STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import {
   RegisteredGatewayWorkloadSchema,
   trustVerifiedGatewayPrincipalContext,
@@ -53,12 +53,12 @@ const storefrontAppId = 'catalog-recovery-storefront';
 const jobKey = 'commerce.search.run-search-projection-work';
 const observeFence = 'OBSERVE_FENCE';
 const unavailable = 'UNAVAILABLE';
-const authMethod = 'oauth_client';
-const namespace = STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID;
+const authMethod = 'api_key';
+const namespace = STAFF_AUTHENTICATION_NAMESPACE_ID;
 const inOrder = { concurrency: 1, discard: true } as const;
 
 const buildAuthRef = (correlation: string) => `job:catalog-build:run:${correlation}`;
-const oauthAuthRef = (correlation: string) => `better-auth-oauth-client:${correlation}`;
+const clientAuthRef = (correlation: string) => `better-auth-api-key:${correlation}`;
 
 it.live(
   'rolls back Catalog statement failures before committing the governed allowed-read evidence',
@@ -90,7 +90,7 @@ it.live(
       const runtimeClient = yield* makeTestPgClient(isolated.connections.runtime.connectionString);
       const executor = yield* makeTestDatabaseFromClient(runtimeClient, coreRelations);
       const adminDb = yield* makeTestDatabaseFromClient(admin, coreRelations);
-      const [tenantId, legalEntityId, systemId, oauthId, authBindingId, admissionInvocationId, runReference] =
+      const [tenantId, legalEntityId, systemId, clientId, authBindingId, admissionInvocationId, runReference] =
         yield* Effect.all([uuid, uuid, uuid, uuid, uuid, uuid, uuid]);
       const { revision } = snapshot.composition;
       yield* adminDb.transaction(
@@ -121,7 +121,7 @@ it.live(
             {
               displayName: 'Catalog storefront principal',
               kind: 'integration',
-              principalId: oauthId,
+              principalId: clientId,
               status: 'active',
               tenantId,
             },
@@ -129,9 +129,9 @@ it.live(
           yield* tx.insert(principalAuthBindings).values({
             authenticationNamespaceId: namespace,
             principalAuthBindingId: authBindingId,
-            principalId: oauthId,
+            principalId: clientId,
             provider: 'better_auth',
-            providerSubjectId: oauthId,
+            providerSubjectId: clientId,
             status: 'active',
             subjectType: authMethod,
             tenantId,
@@ -178,23 +178,21 @@ it.live(
           undefined,
           buildWorkload,
         );
-      const oauthPrincipal = (appId: string, correlation: string, seller: boolean) => {
+      const clientPrincipal = (appId: string, correlation: string, seller: boolean) => {
         const identity = {
           authBindingId,
-          authContextRef: oauthAuthRef(correlation),
+          authContextRef: clientAuthRef(correlation),
           authenticationNamespaceId: namespace,
           authMethod,
-          principalId: oauthId,
+          principalId: clientId,
           tenantId,
         };
-        const caller = seller
-          ? { ...identity, legalEntityId, trustedStorefrontChannel: 'B2C', trustedStorefrontId: storefrontAppId }
-          : identity;
+        const caller = seller ? { ...identity, legalEntityId, trustedStorefrontId: storefrontAppId } : identity;
         return trustVerifiedGatewayPrincipalContext(
           Schema.decodeUnknownSync(TrustedPrincipalContextSchema)(caller),
           revision,
           undefined,
-          { appId, buildMarker: 'fixture-build', principalId: oauthId },
+          { appId, buildMarker: 'fixture-build', principalId: clientId },
         );
       };
       const runtime = makeReadRuntime(
@@ -225,7 +223,7 @@ it.live(
       const guestRead = (correlationId: string, appId = assortment) =>
         runtime.runRead({
           input: guestFenceInput,
-          principal: oauthPrincipal(appId, correlationId, true),
+          principal: clientPrincipal(appId, correlationId, true),
           registration: guestProductClassificationRead,
           transport: { correlationId },
         });
@@ -253,7 +251,7 @@ it.live(
               tenantId,
             },
           },
-          principal: oauthPrincipal('commerce-search', correlationId, false),
+          principal: clientPrincipal('commerce-search', correlationId, false),
           registration: catalogSearchCurrentnessRead,
           transport: { correlationId },
         });
@@ -292,7 +290,7 @@ it.live(
       expect(failedGuest).toEqual({ operation: observeFence, status: unavailable });
       yield* assertEvidence(buildAuthRef(buildFailure), buildDescriptor.evidencePolicy.policyKey);
       yield* assertEvidence(
-        oauthAuthRef(guestFailure),
+        clientAuthRef(guestFailure),
         guestProductClassificationRead.descriptor.evidencePolicy.policyKey,
       );
       const denied = yield* guestRead(yield* uuid, 'commerce-search').pipe(Effect.flip);
@@ -302,7 +300,7 @@ it.live(
       const failedCurrentness = yield* currentnessRead(currentnessFailure);
       expect({ failedCurrentness }).toEqual({ failedCurrentness: { _tag: unavailable } });
       yield* assertEvidence(
-        oauthAuthRef(currentnessFailure),
+        clientAuthRef(currentnessFailure),
         catalogSearchCurrentnessRead.descriptor.evidencePolicy.policyKey,
       );
       yield* admin.unsafe('alter table core.data_access_events rename to recovery_hidden_evidence');

@@ -343,15 +343,12 @@ const memoryStore = () => {
   return { pages, repo, seals };
 };
 
-/** One ALLOW rule for the Product, effective before the build instant. */
-const policyRow = {
+/** One SHARED ALLOW Binding for the Product, effective before the build instant, as the owner routine states it. */
+const policyBinding = {
   bindingEnd: null,
   bindingId: '018f8b4e-35a2-7b51-8d56-000000000100',
-  bindingKind: 'SHARED',
   channelResourceId: slice.channel,
-  customerGroupResourceId: null,
-  effectiveFrom: DateTime.toDateUtc(DateTime.makeUnsafe('2026-09-22T09:00:00.000Z')),
-  legalEntityId,
+  effectiveFrom: '2026-09-22T09:00:00.000Z',
   marketResourceId: null,
   revisionEffect: 'ALLOW',
   revisionId: '018f8b4e-35a2-7b51-8d56-000000000101',
@@ -365,9 +362,6 @@ const policyRow = {
   stableRuleId: '018f8b4e-35a2-7b51-8d56-000000000102',
   stableRuleRetiredAt: null,
   storefrontResourceId: null,
-  subjectKind: null,
-  subjectResourceId: null,
-  tenantId,
 };
 
 /** Owners that attest the page, the slice and a current classification of every requested Product. */
@@ -440,7 +434,7 @@ it.effect('refuses every caller but the verified Search worker before any owner 
   Effect.gen(function* refused() {
     const staff: OperationalScope = { ...scope, authContextRef: 'session-1', authMethod: 'session' };
     const storefrontActor = trustVerifiedGatewayPrincipalContext(
-      { ...scope, authContextRef: 'oauth-client-1', authMethod: 'oauth_client' },
+      { ...scope, authBindingId: principalId, authContextRef: 'storefront-key', authMethod: 'api_key' },
       'c'.repeat(64),
       undefined,
       { appId: 'commerce-search', buildMarker: 'test-build', principalId },
@@ -501,13 +495,17 @@ it.effect('stages a page through the read, yet nothing is usable before SEAL', (
   Effect.gen(function* unsealed() {
     yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(at)));
     const store = memoryStore();
-    const connection = testSqlConnection(() => Effect.succeed([policyRow]));
+    const connection = testSqlConnection(() => Effect.die('Unexpected policy SELECT'));
     const database = yield* makeWithDefaults().pipe(
       Effect.provide(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))),
     );
     const transaction: DecisionSetReadTransaction = {
       invoke: (routine) =>
-        Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))([{ generation: '12' }]).pipe(Effect.orDie),
+        Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))([
+          routine.name === 'lock_decision_set_fence'
+            ? { generation: '12' }
+            : { payload: { bindings: [policyBinding], generation: '12' } },
+        ]).pipe(Effect.orDie),
       scope: { legalEntityId, tenantId },
       select: database.select.bind(database),
     };

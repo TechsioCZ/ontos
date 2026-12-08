@@ -26,6 +26,7 @@ import {
   ActiveApplicationCompositionService,
 } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
+import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import { GatewayPrincipalVerifierConfiguration } from '@app/gateway-principal-verifier/server';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
@@ -62,11 +63,12 @@ import { searchConfigurationRevisionsReadApiLive } from './search-configuration-
 import { searchProjectionStatusReadApiLive } from './search-projection-status-read-server.ts';
 import { storefrontProductSearchReadApiLive } from './storefront-product-search-read-server.ts';
 import { storefrontSearchReadApiLive } from './storefront-search-read-server.ts';
+import { storefrontSearchSuggestionsReadApiLive } from './storefront-search-suggestions-read-server.ts';
 import { validateSearchConfigurationActionApiLive } from './validate-search-configuration-action-server.ts';
 // </generated-governed-http-handler-imports>
 
 const runtimeObservabilityLive = Layer.mergeAll(
-  Logger.layer([Logger.defaultLogger, Logger.tracerLogger]),
+  Logger.layer(redactingRuntimeLoggers),
   Layer.succeed(Tracer.Tracer, Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
 );
@@ -195,6 +197,7 @@ export const makeCommerceSearchApiRuntime = (...args: CommerceSearchApiRuntimeAr
     searchProjectionStatusReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     storefrontProductSearchReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     storefrontSearchReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    storefrontSearchSuggestionsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     validateSearchConfigurationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     // </generated-governed-http-handler-layers>
   ).pipe(

@@ -17,7 +17,8 @@ import {
 } from '../../shared/domain/ordinary-resolution.ts';
 import { AssortmentPolicyPersistenceUnavailable } from '../../shared/domain/policy-errors.ts';
 import { readAssortmentDecisionSetV1 } from '../../src/services/decision-set-reader.ts';
-import type { DecisionSetReadTransaction, GuestPolicyContext } from '../../src/services/decision-set-reader.ts';
+import type { DecisionSetReadTransaction } from '../../src/services/decision-set-reader.ts';
+import type { GuestPolicyContext } from '../../src/services/discovery-build-decisions.ts';
 import { evaluateGuestBuildBatch, readGuestPolicyValidity } from '../../src/services/discovery-build-decisions.ts';
 
 const id = (sequence: number) => `018f8b4e-35a2-7b51-8d56-${String(sequence).padStart(12, '0')}`;
@@ -58,7 +59,7 @@ const queryFor = (productRef: typeof firstProduct) =>
     target: { kind: 'PRODUCT', productRef },
     tenantId,
     trustedContext: {
-      channelRef: ownerRef('commerce.channel', 'commerce.channel.channel', id(3)),
+      channelRef: ownerRef('commerce.channel', 'commerce.channel.channel', 'B2C'),
       commerceMarketRef: ownerRef('commerce.market-catalog', 'commerce.market-catalog.market', id(5)),
       operationTime: at,
       sellingLegalEntityRef: ownerRef('core.identity', 'core.identity.legal-entity', legalEntityId),
@@ -97,7 +98,7 @@ const row = (
   bindingEnd: null,
   bindingId: id(sequence),
   bindingKind: 'SHARED',
-  channelResourceId: id(3),
+  channelResourceId: 'B2C',
   customerGroupResourceId: null,
   effectiveFrom: toDbTime(effectiveFrom),
   legalEntityId,
@@ -124,33 +125,69 @@ const rows = [
   row(120, firstProduct, 'DENY', scheduled),
   row(130, deniedProduct, 'DENY', at),
 ];
-type StoredRow = Omit<ReturnType<typeof row>, 'bindingEnd' | 'stableRuleRetiredAt'> & {
+type StoredRow = Omit<
+  ReturnType<typeof row>,
+  'bindingEnd' | 'marketResourceId' | 'stableRuleRetiredAt' | 'storefrontResourceId'
+> & {
   readonly bindingEnd: Date | null;
+  readonly marketResourceId: string | null;
   readonly stableRuleRetiredAt: Date | null;
+  readonly storefrontResourceId: string | null;
 };
-const fakeTransaction = Effect.fnUntraced(function* makeTransaction(stored: readonly StoredRow[] = rows) {
+const operationAt = DateTime.toEpochMillis(DateTime.makeUnsafe(at));
+const isCurrent =
+  (includesScheduled: boolean) =>
+  ({ bindingEnd, effectiveFrom }: StoredRow) =>
+    (includesScheduled || effectiveFrom.getTime() <= operationAt) &&
+    (bindingEnd === null || bindingEnd.getTime() > operationAt);
+const instant = (value: Date | null) => (value === null ? null : value.toISOString());
+/** A Binding as the owner routine `read_guest_visibility_candidates` states it. */
+const routineBinding = (stored: StoredRow) => ({
+  bindingEnd: instant(stored.bindingEnd),
+  bindingId: stored.bindingId,
+  channelResourceId: stored.channelResourceId,
+  effectiveFrom: stored.effectiveFrom.toISOString(),
+  marketResourceId: stored.marketResourceId,
+  revisionEffect: stored.revisionEffect,
+  revisionId: stored.revisionId,
+  revisionNumber: stored.revisionNumber,
+  revisionPurpose: stored.revisionPurpose,
+  selectorKind: stored.selectorKind,
+  selectorOwnerModuleId: stored.selectorOwnerModuleId,
+  selectorResourceId: stored.selectorResourceId,
+  selectorResourceType: stored.selectorResourceType,
+  semanticFingerprint: stored.semanticFingerprint,
+  stableRuleId: stored.stableRuleId,
+  stableRuleRetiredAt: instant(stored.stableRuleRetiredAt),
+  storefrontResourceId: stored.storefrontResourceId,
+});
+const fakeTransaction = Effect.fnUntraced(function* makeTransaction(
+  stored: readonly StoredRow[] = rows,
+  populationGeneration = generation,
+) {
   const calls: string[] = [];
   const connection = testSqlConnection((statement) =>
     Effect.sync(() => {
       calls.push(statement);
-      const operationAt = DateTime.toEpochMillis(DateTime.makeUnsafe(at));
-      const includesScheduled = !statement.includes('"effective_from" <=');
-      return stored.filter(
-        ({ bindingEnd, effectiveFrom }) =>
-          (includesScheduled || effectiveFrom.getTime() <= operationAt) &&
-          (bindingEnd === null || bindingEnd.getTime() > operationAt),
-      );
+      return stored.filter(isCurrent(!statement.includes('"effective_from" <=')));
     }),
   );
   const database = yield* makeWithDefaults().pipe(
     Effect.provide(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))),
   );
   const transaction: DecisionSetReadTransaction = {
-    invoke: (routine) =>
-      Effect.sync(() => calls.push('lock')).pipe(
-        Effect.andThen(Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))([{ generation }])),
-        Effect.orDie,
-      ),
+    invoke: (routine, values) => {
+      if (routine.name === 'lock_decision_set_fence') {
+        calls.push('lock');
+        return Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))([{ generation }]).pipe(Effect.orDie);
+      }
+      const includesScheduled = JSON.stringify(values).includes('"includeScheduled":true');
+      calls.push(includesScheduled ? 'population:scheduled' : 'population');
+      const bindings = stored.filter(isCurrent(includesScheduled)).map(routineBinding);
+      return Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))([
+        { payload: { bindings, generation: populationGeneration } },
+      ]).pipe(Effect.orDie);
+    },
     scope: { legalEntityId, tenantId },
     select: database.select.bind(database),
   };
@@ -166,9 +203,8 @@ it.effect('matches per-Product ordinary decisions and proof identities with only
       context(),
       products.map((productRef) => ({ productRef })),
     );
-    expect(calls).toHaveLength(2);
-    expect(calls[0]).toBe('lock');
-    expect(calls[1]).not.toContain('"effective_from" <=');
+    // The fence lock first, then the SHARED population the storefront read uses, with the scheduled Bindings.
+    expect(calls).toEqual(['lock', 'population:scheduled']);
     expect(batch.policyEpoch).toBe(generation);
     expect(batch.validUntil).toEqual(DateTime.makeUnsafe(scheduled));
     const ordinary = yield* Effect.forEach(
@@ -232,7 +268,7 @@ const assertEmptyCoverBoundary = Effect.fnUntraced(function* checkValidity(bindi
   ]);
   const validity = yield* readGuestPolicyValidity(transaction, context());
   expect(validity).toEqual({ policyEpoch: generation, validUntil: DateTime.makeUnsafe(earlyBoundary) });
-  expect(calls).toHaveLength(2);
+  expect(calls).toEqual(['lock', 'population:scheduled']);
 });
 
 it.effect('clips empty-cover validity when retirement precedes binding end', () =>
@@ -297,3 +333,31 @@ it.effect('fails the whole batch when required Catalog classification is unavail
     expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
   }),
 );
+
+const assertUnprovable = Effect.fnUntraced(function* checkUnprovable(
+  stored: readonly StoredRow[],
+  populationGeneration = generation,
+) {
+  const { transaction } = yield* fakeTransaction(stored, populationGeneration);
+  const buildFailure = yield* Effect.flip(
+    evaluateGuestBuildBatch(transaction, context(), [{ productRef: firstProduct }]),
+  );
+  const validityFailure = yield* Effect.flip(readGuestPolicyValidity(transaction, context()));
+  expect(Schema.is(AssortmentPolicyPersistenceUnavailable)(buildFailure)).toBe(true);
+  expect(Schema.is(AssortmentPolicyPersistenceUnavailable)(validityFailure)).toBe(true);
+});
+
+it.effect('never seals a slice with a storefront-narrowed Binding it cannot compare with the slice storefront', () =>
+  // The slice names its storefront by app slug, never by the Registry application id the Binding stores.
+  assertUnprovable([...rows, { ...row(140, firstProduct, 'DENY', at), storefrontResourceId: id(6) }]),
+);
+
+it.effect('fails the whole batch for a Binding of the Seller stored in a form it cannot compare', () =>
+  assertUnprovable([...rows, { ...row(140, firstProduct, 'DENY', at), channelResourceId: 'b2c' }]),
+);
+
+it.effect('fails a future Binding stored in a form it cannot compare instead of skipping it', () =>
+  assertUnprovable([...rows, { ...row(140, firstProduct, 'DENY', scheduled), marketResourceId: 'market-cz' }]),
+);
+
+it.effect('refuses a population read under another fence generation than the lock', () => assertUnprovable(rows, '13'));

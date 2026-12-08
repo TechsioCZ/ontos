@@ -96,6 +96,7 @@ import { externalTargetResolutionRead } from '../../src/api/external-target-reso
 import { selectionEvidenceRead } from '../../src/api/selection-evidence.read.ts';
 import { assortmentSelectionAssessmentV1Read } from '../../src/api/assortment-selection-assessment-v1.read.ts';
 import { assortmentSetCompositionV1Read } from '../../src/api/assortment-set-composition-v1.read.ts';
+import { assortmentProductClassificationBatchV1Read } from '../../src/api/assortment-product-classification-batch-v1.read.ts';
 import { assortmentProductClassificationV1Read } from '../../src/api/assortment-product-classification-v1.read.ts';
 import { assortmentProductCurrentRead } from '../../src/api/assortment-product-current.read.ts';
 import { createProductRecoveryRead } from '../../src/api/create-product-recovery.read.ts';
@@ -145,6 +146,8 @@ import { setCompositionCurrentRead } from '../../src/api/set-composition-current
 import { setCompositionHistoryRead } from '../../src/api/set-composition-history.read.ts';
 
 import { catalogSourceProductPageRead } from '../../src/api/catalog-source-product-page.read.ts';
+import { customerProductDetailRead } from '../../src/api/customer-product-detail.read.ts';
+import { customerProductPageRead } from '../../src/api/customer-product-page.read.ts';
 import { catalogSourceProductsRead } from '../../src/api/catalog-source-products.read.ts';
 
 import { bindInitialVariantSourceRecoveryRead } from '../../src/api/bind-initial-variant-source-recovery.read.ts';
@@ -152,6 +155,8 @@ import { bindInitialVariantSourceRecoveryRead } from '../../src/api/bind-initial
 const reads = [
   bindInitialVariantSourceRecoveryRead,
   catalogSourceProductPageRead,
+  customerProductDetailRead,
+  customerProductPageRead,
   catalogSourceProductsRead,
   activateLocalOverrideRecoveryRead,
   activatePackageDefinitionRecoveryRead,
@@ -232,6 +237,7 @@ const reads = [
   selectionEvidenceRead,
   assortmentSelectionAssessmentV1Read,
   assortmentSetCompositionV1Read,
+  assortmentProductClassificationBatchV1Read,
   assortmentProductClassificationV1Read,
   assortmentProductCurrentRead,
   createProductRecoveryRead,

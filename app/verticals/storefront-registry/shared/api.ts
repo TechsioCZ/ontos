@@ -7,9 +7,10 @@ import type { MicroVerticalOperationContext } from '@modern-js/bff-effect/microv
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, Schema } from '@modern-js/bff-effect/effect-client';
 import { identity } from 'effect';
 // <generated-governed-http-api-imports>
-import { ConfigureStorefrontClientBindingActionApi } from './apis/configure-storefront-client-binding-action.ts';
 import { CurrentStorefrontApplicationApi } from '@app/storefront-registry-contracts/current-storefront-application';
-import { CurrentStorefrontClientBindingApi } from '@app/storefront-registry-contracts/current-storefront-client-binding';
+import { RegisterStorefrontClientBindingActionApi } from './apis/register-storefront-client-binding-action.ts';
+import { ResolveStorefrontClientBindingApi } from '@app/storefront-registry-contracts/resolve-storefront-client-binding';
+import { RevokeStorefrontClientBindingActionApi } from './apis/revoke-storefront-client-binding-action.ts';
 import { VerifyCurrentStorefrontApplicationV1Api } from '@app/storefront-registry-contracts/verify-current-storefront-application-v1';
 // </generated-governed-http-api-imports>
 
@@ -39,9 +40,10 @@ export const storefrontRegistryFoundationApi = HttpApi.make('StorefrontRegistryA
 export const storefrontRegistryApi = HttpApi.make('StorefrontRegistryApi')
   .addHttpApi(storefrontRegistryFoundationApi)
   // <generated-governed-http-api-additions>
-  .addHttpApi(ConfigureStorefrontClientBindingActionApi)
   .addHttpApi(CurrentStorefrontApplicationApi)
-  .addHttpApi(CurrentStorefrontClientBindingApi)
+  .addHttpApi(RegisterStorefrontClientBindingActionApi)
+  .addHttpApi(ResolveStorefrontClientBindingApi)
+  .addHttpApi(RevokeStorefrontClientBindingActionApi)
   .addHttpApi(VerifyCurrentStorefrontApplicationV1Api)
   // </generated-governed-http-api-additions>
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })

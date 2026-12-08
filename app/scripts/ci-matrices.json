@@ -30,7 +30,7 @@
       "name": "Workspace Unit and Component Tests (4/4)",
       "node-artifacts": true,
       "fetch_depth": 512,
-      "commands": "pnpm -r --no-sort --workspace-concurrency=4 --if-present --filter ./verticals/payment --filter ./verticals/communications --filter ./packages/communications-contracts --filter ./packages/privacy-contracts --filter ./verticals/commerce-market-catalog --filter ./verticals/commerce-search --filter ./verticals/price-group-catalog --filter ./verticals/payment-term-catalog --filter ./verticals/storefront-registry --filter ./verticals/commerce-cart --filter ./packages/commerce-cart-contracts --filter ./packages/commerce-cart-finalization-contracts --filter ./packages/storefront-registry-contracts --filter ./verticals/projects --filter ./verticals/promotion --filter ./packages/price-group-catalog-contracts --filter ./packages/email-delivery --filter ./packages/better-auth-effect-drizzle --filter ./packages/commerce-order-contracts --filter ./packages/pricing-contracts --filter ./verticals/commerce-order --filter ./verticals/assortment --filter ./packages/assortment-contracts --filter ./verticals/availability --filter ./packages/shared-contracts --filter ./packages/gateway-principal-verifier --filter ./packages/payment-term-catalog-contracts --filter ./packages/catalog-selection-contracts --filter ./packages/commerce-customer-context-contracts --filter ./packages/party-registry-contracts --filter ./packages/customer-market-retirement-contracts --filter ./packages/customer-payment-term-contracts --filter ./packages/portal-auth-contracts run test:unit --pool.maxWorkers 1\npnpm -r --no-sort --workspace-concurrency=4 --if-present --filter ./verticals/payment --filter ./verticals/communications --filter ./packages/communications-contracts --filter ./packages/privacy-contracts --filter ./verticals/commerce-market-catalog --filter ./verticals/commerce-search --filter ./verticals/price-group-catalog --filter ./verticals/payment-term-catalog --filter ./verticals/storefront-registry --filter ./verticals/commerce-cart --filter ./packages/commerce-cart-contracts --filter ./packages/commerce-cart-finalization-contracts --filter ./packages/storefront-registry-contracts --filter ./verticals/projects --filter ./verticals/promotion --filter ./packages/price-group-catalog-contracts --filter ./packages/email-delivery --filter ./packages/better-auth-effect-drizzle --filter ./packages/commerce-order-contracts --filter ./packages/pricing-contracts --filter ./verticals/commerce-order --filter ./verticals/assortment --filter ./packages/assortment-contracts --filter ./verticals/availability --filter ./packages/shared-contracts --filter ./packages/gateway-principal-verifier --filter ./packages/payment-term-catalog-contracts --filter ./packages/catalog-selection-contracts --filter ./packages/commerce-customer-context-contracts --filter ./packages/party-registry-contracts --filter ./packages/customer-market-retirement-contracts --filter ./packages/customer-payment-term-contracts --filter ./packages/portal-auth-contracts run test:component --pool.maxWorkers 1\n",
+      "commands": "pnpm -r --no-sort --workspace-concurrency=4 --if-present --filter ./verticals/payment --filter ./verticals/communications --filter ./packages/communications-contracts --filter ./verticals/content --filter ./packages/content-contracts --filter ./packages/privacy-contracts --filter ./verticals/commerce-market-catalog --filter ./verticals/commerce-search --filter ./verticals/price-group-catalog --filter ./verticals/payment-term-catalog --filter ./verticals/storefront-registry --filter ./verticals/commerce-cart --filter ./packages/commerce-cart-contracts --filter ./packages/commerce-cart-finalization-contracts --filter ./packages/storefront-registry-contracts --filter ./packages/commerce-storefront-api-contracts --filter ./packages/commerce-customer-context-contracts --filter ./verticals/projects --filter ./verticals/promotion --filter ./packages/price-group-catalog-contracts --filter ./packages/email-delivery --filter ./packages/better-auth-effect-drizzle --filter ./packages/commerce-order-contracts --filter ./packages/pricing-contracts --filter ./verticals/commerce-order --filter ./verticals/assortment --filter ./packages/assortment-contracts --filter ./verticals/availability --filter ./verticals/commerce-storefront-api --filter ./packages/shared-contracts --filter ./packages/gateway-principal-verifier --filter ./packages/payment-term-catalog-contracts --filter ./packages/catalog-selection-contracts --filter ./packages/catalog-customer-product-contracts --filter ./packages/assortment-storefront-contracts --filter ./packages/availability-contracts --filter ./packages/party-registry-contracts --filter ./packages/customer-market-retirement-contracts --filter ./packages/customer-payment-term-contracts --filter ./packages/portal-auth-contracts --filter ./packages/messaging-adapter --filter ./packages/counterparty-invitation-contracts run test:unit --pool.maxWorkers 1\npnpm -r --no-sort --workspace-concurrency=4 --if-present --filter ./verticals/payment --filter ./verticals/communications --filter ./packages/communications-contracts --filter ./verticals/content --filter ./packages/content-contracts --filter ./packages/privacy-contracts --filter ./verticals/commerce-market-catalog --filter ./verticals/commerce-search --filter ./verticals/price-group-catalog --filter ./verticals/payment-term-catalog --filter ./verticals/storefront-registry --filter ./verticals/commerce-cart --filter ./packages/commerce-cart-contracts --filter ./packages/commerce-cart-finalization-contracts --filter ./packages/storefront-registry-contracts --filter ./packages/commerce-storefront-api-contracts --filter ./packages/commerce-customer-context-contracts --filter ./verticals/projects --filter ./verticals/promotion --filter ./packages/price-group-catalog-contracts --filter ./packages/email-delivery --filter ./packages/better-auth-effect-drizzle --filter ./packages/commerce-order-contracts --filter ./packages/pricing-contracts --filter ./verticals/commerce-order --filter ./verticals/assortment --filter ./packages/assortment-contracts --filter ./verticals/availability --filter ./verticals/commerce-storefront-api --filter ./packages/shared-contracts --filter ./packages/gateway-principal-verifier --filter ./packages/payment-term-catalog-contracts --filter ./packages/catalog-selection-contracts --filter ./packages/catalog-customer-product-contracts --filter ./packages/assortment-storefront-contracts --filter ./packages/availability-contracts --filter ./packages/party-registry-contracts --filter ./packages/customer-market-retirement-contracts --filter ./packages/customer-payment-term-contracts --filter ./packages/portal-auth-contracts --filter ./packages/messaging-adapter --filter ./packages/counterparty-invitation-contracts run test:component --pool.maxWorkers 1\n",
       "after-check": "tooling"
     }
   ],
@@ -40,7 +40,7 @@
     {"shard": 3, "units": "verticals/inventory verticals/commerce-cart verticals/pricing verticals/privacy"},
     {"shard": 4, "units": "verticals/commerce-customer-context apps/shell-super-app verticals/storefront-registry"},
     {"shard": 5, "units": "verticals/commerce-market-catalog verticals/promotion verticals/projects verticals/price-group-catalog"},
-    {"shard": 6, "units": "verticals/catalog verticals/communications verticals/commerce-search"}
+    {"shard": 6, "units": "verticals/catalog verticals/communications verticals/commerce-storefront-api verticals/content verticals/commerce-search"}
   ],
   "integration": [
     {
@@ -57,6 +57,7 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
+        "root:scripts/integration/invitation-contact-authority.test.mts",
         "./verticals/pricing#3/4",
         "./verticals/commerce-order#1/2",
         "whole:customer-readback",
@@ -72,6 +73,7 @@
         "./verticals/commerce-customer-context#31/56",
         "root:scripts/integration/auth-communications-privacy-blocked.test.mts",
         "root:scripts/integration/access-approvals-canonical-owner.test.mts",
+        "./apps/shell-super-app#18/21",
         "./verticals/commerce-search"
       ]
     },
@@ -81,9 +83,9 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
+        "root:scripts/integration/invitation-history-visibility.test.mts",
         "whole:core-media",
         "whole:pricing-routes",
-        "root:scripts/integration/commerce-search-storefront-oauth.test.mts",
         "./packages/core-runtime#3/4",
         "./verticals/pricing#4/4",
         "./packages/core-runtime#1/4",
@@ -95,7 +97,9 @@
         "root:scripts/integration/lean-core-modularity-proof.test.mts",
         "root:scripts/integration/scoped-migration-recovery.test.mts",
         "root:scripts/integration/application-composition-authority-publication.test.mts",
-        "root:scripts/integration/auth-communications-contract.test.mts"
+        "root:scripts/integration/auth-communications-contract.test.mts",
+        "root:scripts/integration/invitation-communication-outcome-reading.test.mts",
+        "./apps/shell-super-app#19/21"
       ]
     },
     {
@@ -104,7 +108,7 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "./apps/shell-super-app#3/17",
+        "./apps/shell-super-app#3/21",
         "whole:organization",
         "root:scripts/integration/symmy-c14-saved-address-owner-conformance.test.mts",
         "./verticals/commerce-customer-context#56/56",
@@ -113,15 +117,17 @@
         "./verticals/commerce-order#2/2",
         "./verticals/commerce-customer-context#8/56",
         "./verticals/commerce-customer-context#20/56",
-        "./apps/shell-super-app#13/17",
-        "./apps/shell-super-app#14/17",
+        "./apps/shell-super-app#13/21",
+        "./apps/shell-super-app#14/21",
         "./verticals/privacy#7/8",
         "./verticals/price-group-catalog#1/4",
         "./verticals/commerce-customer-context#7/56",
         "./verticals/projects#1/1",
         "./verticals/communications",
+        "./verticals/content",
+        "whole:content-acceptance",
         "root:scripts/integration/auth-communications-route.test.mts",
-        "./apps/shell-super-app#17/17"
+        "./apps/shell-super-app#17/21"
       ]
     },
     {
@@ -144,7 +150,10 @@
         "./verticals/commerce-customer-context#19/56",
         "./verticals/payment-term-catalog#2/3",
         "root:scripts/integration/auth-communications-verify-email.test.mts",
-        "root:scripts/integration/symmy-c14-assortment-owner-conformance.test.mts"
+        "root:scripts/integration/symmy-c14-assortment-owner-conformance.test.mts",
+        "root:scripts/integration/communications-worker-host.test.mts",
+        "./apps/shell-super-app#20/21",
+        "./apps/shell-super-app#21/21"
       ]
     },
     {
@@ -189,18 +198,18 @@
       "lanes": 2,
       "tasks": [
         "whole:privacy",
-        "./apps/shell-super-app#5/17",
-        "./apps/shell-super-app#6/17",
+        "./apps/shell-super-app#5/21",
+        "./apps/shell-super-app#6/21",
         "./packages/core-runtime#2/4",
         "./verticals/party-registry#1/4",
-        "./apps/shell-super-app#1/17",
-        "./apps/shell-super-app#2/17",
+        "./apps/shell-super-app#1/21",
+        "./apps/shell-super-app#2/21",
         "./verticals/symmy-integration#2/4",
         "./verticals/pricing#1/4",
         "./verticals/tax#2/4",
         "root:scripts/integration/symmy-c14-tax-owner-conformance.test.mts",
-        "./apps/shell-super-app#7/17",
-        "./apps/shell-super-app#8/17",
+        "./apps/shell-super-app#7/21",
+        "./apps/shell-super-app#8/21",
         "./verticals/catalog#4/4",
         "./verticals/privacy#8/8",
         "./verticals/commerce-customer-context#45/56",
@@ -210,7 +219,8 @@
         "./verticals/commerce-customer-context#27/56",
         "./verticals/commerce-customer-context#9/56",
         "./verticals/price-group-catalog#2/4",
-        "./verticals/commerce-customer-context#54/56"
+        "./verticals/commerce-customer-context#54/56",
+        "root:scripts/integration/auth-communications-adapter.test.mts"
       ]
     },
     {
@@ -256,8 +266,8 @@
         "root:scripts/integration/symmy-c14-product-owner-conformance.test.mts",
         "./verticals/commerce-market-catalog#3/4",
         "./verticals/commerce-customer-context#5/56",
-        "./apps/shell-super-app#15/17",
-        "./apps/shell-super-app#16/17",
+        "./apps/shell-super-app#15/21",
+        "./apps/shell-super-app#16/21",
         "./verticals/pricing#2/4",
         "./verticals/commerce-customer-context#23/56",
         "./verticals/promotion",
@@ -291,8 +301,8 @@
         "root:scripts/integration/outbox-dead-delivery-drain.test.mts",
         "./verticals/commerce-customer-context#29/56",
         "./verticals/payment#3/4",
-        "./apps/shell-super-app#9/17",
-        "./apps/shell-super-app#10/17",
+        "./apps/shell-super-app#9/21",
+        "./apps/shell-super-app#10/21",
         "./verticals/party-registry#3/4",
         "./verticals/commerce-customer-context#46/56",
         "./verticals/commerce-customer-context#50/56",
@@ -303,7 +313,8 @@
         "./verticals/inventory#4/4",
         "./verticals/commerce-customer-context#14/56",
         "./verticals/commerce-customer-context#53/56",
-        "./verticals/assortment#4/4"
+        "./verticals/assortment#4/4",
+        "root:scripts/integration/communications-owner-admission.test.mts"
       ]
     },
     {
@@ -312,17 +323,18 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "./apps/shell-super-app#4/17",
+        "./apps/shell-super-app#4/21",
         "whole:pricing",
         "root:scripts/integration/organization-profile-ico-owner-conformance.test.mts",
         "root:scripts/integration/symmy-c14-membership-owner-conformance.test.mts",
         "root:scripts/integration/bootstrap-runtime-role.test.mts",
         "root:scripts/integration/application-migration-publication-cli-lifecycle.test.mts",
         "./verticals/catalog#3/4",
-        "./apps/shell-super-app#11/17",
-        "./apps/shell-super-app#12/17",
+        "./apps/shell-super-app#11/21",
+        "./apps/shell-super-app#12/21",
         "./verticals/symmy-integration#1/4",
         "root:scripts/integration/migrator-runtime-owner-access.test.mts",
+        "root:scripts/integration/invitation-communications-transport.test.mts",
         "whole:party-worker",
         "./verticals/tax#1/4",
         "./verticals/tax#3/4",

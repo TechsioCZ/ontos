@@ -65,6 +65,7 @@ export const CATALOG_VERTICAL_PATH = 'verticals/catalog';
 export const CATALOG_SELECTION_CONTRACT_SUBPATH = 'catalog-selection-evidence';
 
 const CATALOG_SELECTION_PACKAGE_PATH = 'packages/catalog-selection-contracts';
+const CATALOG_CUSTOMER_PRODUCT_PACKAGE_PATH = 'packages/catalog-customer-product-contracts';
 const CUSTOMER_CONTEXT_VALUE_PACKAGES = [CATALOG_SELECTION_PACKAGE_PATH] as const;
 
 /**
@@ -78,6 +79,8 @@ const CUSTOMER_CONTEXT_REACH = [
   'packages/payment-term-catalog-contracts',
   // the Portal Auth issuance source Read is published through its own contracts package
   'packages/portal-auth-contracts',
+  // the Counterparty invitation assessment and release Reads are published through their own contracts package
+  'packages/counterparty-invitation-contracts',
   // customer-price-group-resolution calls the Catalog's operation reference from this package.
   'packages/price-group-catalog-contracts',
   'verticals/payment-term-catalog',
@@ -505,6 +508,8 @@ export const STOCK_LIST_STEM = 'stock-list';
 
 export const GATEWAY_CONTRACT_FILE = 'packages/shared-contracts/src/gateway-context.ts';
 
+export const STOREFRONT_TOKEN_CONTRACT_FILE = 'packages/shared-contracts/src/storefront-client-token.ts';
+
 export const STOCK_LIST_READ_BINDING = 'registration: stockListRead';
 
 export const STOCK_LIST_READ_FILE = 'verticals/inventory-stock/src/api/stock-list.read.ts';
@@ -860,7 +865,8 @@ import { routeMeta as route1 } from './[lang]/$/route.meta';`,
     root,
     'apps/shell-super-app/shared/api.ts',
     `import { GatewayContextApiGroup } from '@app/shared-contracts';
-export const ShellAuthenticationApi = HttpApi.make('shell').add(GatewayContextApiGroup);
+import { StorefrontClientTokenApiGroup } from '@app/shared-contracts/storefront-client-token';
+export const ShellAuthenticationApi = HttpApi.make('shell').add(GatewayContextApiGroup).add(StorefrontClientTokenApiGroup.middleware(StorefrontClientTokenBoundary));
 export const paths = ['/shell-super-app-api/auth/gateway-context', '/shell-super-app-api/auth/api-key/gateway-context', '/shell-super-app-api/auth/delegated/gateway-context'];`,
   );
   yield* write(
@@ -869,7 +875,9 @@ export const paths = ['/shell-super-app-api/auth/gateway-context', '/shell-super
     `export const gatewayContextLive = HttpApiBuilder.group(ShellAuthenticationApi, 'gatewayContext', (handlers) => handlers
   .handle('issueGatewayContext', () => Effect.void)
   .handle('issueApiKeyGatewayContext', () => Effect.void)
-  .handle('issueDelegatedGatewayContext', () => Effect.void));`,
+  .handle('issueDelegatedGatewayContext', () => Effect.void));
+export const storefrontClientTokenLive = HttpApiBuilder.group(ShellAuthenticationApi, 'storefrontClientToken', (handlers) => handlers
+  .handle('issueStorefrontClientToken', () => Effect.void));`,
   );
   yield* write(
     root,
@@ -891,6 +899,13 @@ export const routeMeta = { moduleId: 'inventory.stock', ownerAppId: 'inventory-s
     root,
     GATEWAY_CONTRACT_FILE,
     yield* Effect.promise(async () => await readFile(path.join(WORKSPACE_ROOT, GATEWAY_CONTRACT_FILE), 'utf-8')),
+  );
+  yield* write(
+    root,
+    STOREFRONT_TOKEN_CONTRACT_FILE,
+    yield* Effect.promise(
+      async () => await readFile(path.join(WORKSPACE_ROOT, STOREFRONT_TOKEN_CONTRACT_FILE), 'utf-8'),
+    ),
   );
   return root;
 });
@@ -1724,6 +1739,18 @@ export const makeActualQuantityClientFixture = Effect.fn(function* actualQuantit
   for (const [file, source] of yield* readPricingSourceTree(workspace, CATALOG_SELECTION_PACKAGE_PATH)) {
     yield* write(root, file, source);
   }
+  // Catalog's API seam also mounts the customer Product reads from its second contracts package.
+  for (const [file, source] of yield* readPricingSourceTree(workspace, CATALOG_CUSTOMER_PRODUCT_PACKAGE_PATH)) {
+    yield* write(root, file, source);
+  }
+  yield* Effect.promise(
+    async () =>
+      await symlink(
+        path.join(root, CATALOG_CUSTOMER_PRODUCT_PACKAGE_PATH),
+        path.join(root, APP_PACKAGE_LINK_DIRECTORY, path.basename(CATALOG_CUSTOMER_PRODUCT_PACKAGE_PATH)),
+        'dir',
+      ),
+  );
   yield* writeNamedModuleManifests(root, [INVENTORY_VERTICAL_PATH, CATALOG_VERTICAL_PATH]);
   // The Catalog selection fixture already links @app/shared-contracts; the generated client needs these leaves.
   for (const file of [SHARED_PROBLEM_DETAILS_SOURCE_PATH, SHARED_CLIENT_RUNTIME_SOURCE_PATH]) {

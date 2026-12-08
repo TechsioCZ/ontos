@@ -104,7 +104,7 @@ const matchesGuestScope = (
   admitted.tenantId === scope.tenantId &&
   admitted.sellingLegalEntityId === scope.legalEntityId &&
   admitted.storefrontAppId === scope.trustedStorefrontId &&
-  admitted.channel === scope.trustedStorefrontChannel &&
+  admitted.channel === 'B2C' &&
   admitted.languageTag === Intl.getCanonicalLocales(languageTag)[0] &&
   (requestedMarketId === undefined || admitted.marketId === requestedMarketId);
 
@@ -116,8 +116,7 @@ export const admitStorefrontGuest = Effect.fn('CommerceSearch.admitStorefrontGue
   const { scope } = context;
   if (
     !isVerifiedGatewayPrincipalContext(scope) ||
-    scope.authMethod !== 'oauth_client' ||
-    scope.trustedStorefrontChannel !== 'B2C' ||
+    scope.authMethod !== 'api_key' ||
     scope.trustedStorefrontId === undefined ||
     scope.legalEntityId === undefined
   ) {

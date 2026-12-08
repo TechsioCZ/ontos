@@ -29,6 +29,7 @@ const isSameCurrentFact = (observed: CurrentProof, fresh: CurrentProof): boolean
   observed.storefrontAppId === fresh.storefrontAppId &&
   observed.tenantId === fresh.tenantId &&
   observed.ownerRevision === fresh.ownerRevision &&
+  observed.storefrontApplicationId === fresh.storefrontApplicationId &&
   observed.lifecycle === fresh.lifecycle &&
   observed.allowedChannels.length === fresh.allowedChannels.length &&
   observed.allowedChannels.every((channel, index) => channel === fresh.allowedChannels[index]) &&

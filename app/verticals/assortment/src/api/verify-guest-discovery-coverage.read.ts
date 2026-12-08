@@ -57,9 +57,8 @@ const runVerifyGuestDiscoveryCoverage = Effect.fn('AssortmentVerifyGuestDiscover
   const { scope } = context;
   const { legalEntityId, tenantId, trustedStorefrontId } = scope;
   if (
-    scope.authMethod !== 'oauth_client' ||
+    scope.authMethod !== 'api_key' ||
     readVerifiedGatewayActor(scope)?.appId !== searchApp ||
-    scope.trustedStorefrontChannel !== input.channel ||
     legalEntityId === undefined ||
     trustedStorefrontId === undefined
   ) {
@@ -113,7 +112,7 @@ export const verifyGuestDiscoveryCoverageRead = defineRead(
       callers: ['commerce-search'],
       reason: 'Verify coverage only for the relayed public Guest storefront subject',
       subject: 'identity',
-      subjectWorkloads: ['commerce.storefront.guest-discovery'],
+      subjectWorkloads: ['commerce.storefront-client'],
     },
     accessDeclaration: {
       key: 'commerce.assortment.verify-guest-discovery-coverage.read',

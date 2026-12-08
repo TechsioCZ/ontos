@@ -187,7 +187,7 @@ it.effect('accepts only the workloads a carrier declares, and refuses module-to-
       buildFactsWorkloadKey,
       'commerce.assortment.discovery-build-facts',
       'commerce.storefront-client',
-      'commerce.storefront.guest-discovery',
+      'commerce.storefront-registry.storefront-client',
       'commerce.search.discovery-projection',
       'commerce.search.product-title-projection',
       'core.identity-provider',
@@ -203,6 +203,7 @@ it.effect('accepts only the workloads a carrier declares, and refuses module-to-
     expect(reason).toMatch(/documented schema/u);
     expect(reason).not.toContain(undeclaredKey);
     expect(yield* rejectionReason(withWorkload('commerce.order-approval-consumer'))).toMatch(/documented schema/u);
+    expect(yield* rejectionReason(withWorkload('commerce.storefront.guest-discovery'))).toMatch(/documented schema/u);
   }),
 );
 

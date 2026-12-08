@@ -67,7 +67,7 @@ it('bounds exact reference batches to public Guest and admits only the Search ca
   ).toBe(true);
   expect(discoveryDisclosureRead.descriptor.accessActor).toMatchObject({
     callers: ['commerce-search'],
-    subjectWorkloads: ['commerce.storefront.guest-discovery'],
+    subjectWorkloads: ['commerce.storefront-client'],
   });
 });
 

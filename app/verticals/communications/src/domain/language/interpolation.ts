@@ -41,7 +41,7 @@ export interface RenderInput {
   readonly values: Readonly<Record<string, GenericValue>>;
 }
 
-const RENDER_REFUSAL_CODES = [
+export const RENDER_REFUSAL_CODES = [
   // the contract does not match what the revision declares, or the text uses a name it does not declare
   'contract_mismatch',
   'content_not_equivalent',

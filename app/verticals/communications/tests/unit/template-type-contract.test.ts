@@ -55,7 +55,11 @@ const productionActivation = (messageType: keyof typeof SLOT, overrides: Paramet
 
 describe('Activation compares a revision with its approved message type (T2-04)', () => {
   it('declares exactly one required owner-rendered slot per Portal Auth type', () => {
-    expect(approvedMessageTypes.map(({ typeId }) => typeId).toSorted()).toEqual(Object.keys(SLOT).toSorted());
+    expect(
+      approvedMessageTypes
+        .flatMap(({ purpose, typeId }) => (purpose.includes('.portal-auth.') ? [typeId] : []))
+        .toSorted(),
+    ).toEqual(Object.keys(SLOT).toSorted());
     for (const [typeId, name] of Object.entries(SLOT)) {
       const type = approvedMessageTypes.find((candidate) => candidate.typeId === typeId);
       expect(type === undefined ? undefined : templateContractOf(type).placeholders).toEqual([
@@ -147,6 +151,10 @@ describe('Activation compares a revision with its approved message type (T2-04)'
         decoded({ placeholders: [{ kind: 'owner-rendered', name: 'a', omission: 'omit-paragraph', required: false }] }),
       ),
     ).toBe(true);
+    // the source owner supplies a generic text value only: a secret slot is already its own, the other kinds are not stood in
+    const supplied = (kind: string) =>
+      Result.isSuccess(decoded({ placeholders: [{ kind, name: 'a', ownerSupplied: true, required: true }] }));
+    expect(['text', 'date', 'link', 'money', 'owner-rendered'].filter(supplied)).toEqual(['text']);
   });
 });
 

@@ -1,18 +1,6 @@
-import { OperationalScopeResolver } from './direct-read-admission.ts';
-import type {
-  DirectReadAdmission,
-  DirectWorkloadReadAdmission,
-  DirectWorkloadReadRequest,
-  OperationalScopeResolverService,
-} from './direct-read-admission.ts';
-import { withOptional } from '../access/decision/optional.ts';
-import type { GateCarrier } from '../access/enforcement/contract.ts';
-import { readSelectedWorkloadDecision } from '../access/enforcement/selected-workload-decision-seal.ts';
-import { getVerticalRuntimeReads } from '../modules/runtime-registration.ts';
-import { ReadPermissionDenied, ReadPermissionUnavailable } from '../reads/errors.ts';
 import { and, eq } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
-import { DateTime, Effect, Layer, Option, Predicate } from 'effect';
+import { Context, DateTime, Effect, Layer, Option } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import type { TrustedPrincipalContext } from '../actions/principal-context.ts';
@@ -23,19 +11,12 @@ import {
   PrincipalIdSchema,
   TenantIdSchema,
 } from '../auth/external-identity-contracts.ts';
-import { STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID } from '../auth/staff-authentication-namespace.ts';
 import { assertAuthenticationAdmission, AuthenticationNamespaceRegistry } from '../auth/external-identity/verifier.ts';
 import {
   isTrustedSupportRecoveryPrincipalContext,
   isTrustedSystemPrincipalContext,
-  isVerifiedGatewayPrincipalContext,
   preserveSystemPrincipalContextTrust,
   readVerifiedGatewayScopeAssertion,
-  readVerifiedGatewayActor,
-  readVerifiedGatewayPrivacyDispatch,
-  readVerifiedGatewayOrganizationGovernanceRead,
-  readVerifiedGatewayRecovery,
-  readVerifiedGatewayOrganizationProcessingRead,
   readVerifiedGatewayWorkload,
   readVerifiedGatewayRouteScope,
 } from '../auth/system-principal-context-provenance.ts';
@@ -59,7 +40,6 @@ import { OperationalScopeRepositoryContext } from './repository-context.ts';
 import { ExternalOperationAuthentication } from './external-authentication.ts';
 import type { ExternalOperationAuthenticationRequest } from './external-authentication.ts';
 import type { LegalEntityScope } from './legal-entity-scope.ts';
-import { isReadRegistration } from '../reads/definition.ts';
 
 export type { OperationalScopeRepository } from './repository-context.ts';
 
@@ -93,68 +73,14 @@ export interface ResolveOperationalScopeInput extends Readonly<OperationalScopeR
   readonly principal: TrustedPrincipalContext;
 }
 
-const isDirectStorefrontRequester = (principal: TrustedPrincipalContext): boolean =>
-  readVerifiedGatewayActor(principal) === undefined &&
-  readVerifiedGatewayWorkload(principal) === undefined &&
-  readVerifiedGatewayRouteScope(principal) === undefined &&
-  readVerifiedGatewayPrivacyDispatch(principal) === undefined &&
-  readVerifiedGatewayOrganizationGovernanceRead(principal) === undefined &&
-  readVerifiedGatewayOrganizationProcessingRead(principal) === undefined &&
-  readVerifiedGatewayRecovery(principal) === undefined &&
-  principal.authMethod === 'oauth_client' &&
-  principal.authenticationNamespaceId === STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID &&
-  principal.authBindingId !== undefined &&
-  principal.legalEntityId !== undefined &&
-  principal.trustedStorefrontId !== undefined &&
-  principal.trustedStorefrontChannel === 'B2C';
-
-const isDirectWorkloadRead = ({ owner, registration, request }: DirectWorkloadReadRequest): boolean => {
-  if (!isReadRegistration(registration) || !getVerticalRuntimeReads(owner).includes(registration)) {
-    return false;
-  }
-  const { descriptor } = registration;
-  const { audience, principal } = request;
-  return (
-    descriptor.entrypoint.authorization.kind === 'protected' &&
-    descriptor.accessWorkload !== undefined &&
-    descriptor.accessKind === 'detail' &&
-    !('accessTarget' in descriptor) &&
-    !('accessOwnerFacts' in descriptor) &&
-    descriptor.legalEntityScope === 'required' &&
-    request.legalEntityScope === 'required' &&
-    audience !== undefined &&
-    readVerifiedGatewayScopeAssertion(principal)?.audience === audience &&
-    isDirectStorefrontRequester(principal)
-  );
-};
-
-type OperationalScopeResolverCandidate = Pick<OperationalScopeResolverService, 'resolve'>;
-
-// A plain scope resolver only has `resolve`. Atomic admission is private to the composed resolver.
-class ComposedOperationalScopeResolver implements OperationalScopeResolverService {
-  readonly resolve: OperationalScopeResolverService['resolve'];
-  readonly #admit: DirectReadAdmission;
-
-  constructor(resolve: OperationalScopeResolverService['resolve'], admit: DirectReadAdmission) {
-    this.resolve = resolve;
-    this.#admit = admit;
-    Object.freeze(this);
-  }
-
-  static readonly admit = (
-    resolver: OperationalScopeResolverCandidate,
-    input: DirectWorkloadReadRequest,
-    transaction?: CoreTransaction,
-  ) =>
-    Predicate.isObject(resolver) && #admit in resolver
-      ? resolver.#admit(input, transaction)
-      : Effect.succeed(Option.none<DirectWorkloadReadAdmission>());
+export interface OperationalScopeResolverService {
+  readonly resolve: (input: ResolveOperationalScopeInput) => Effect.Effect<OperationalScope, OperationContextError>;
 }
 
-export const admitDirectWorkloadRead = ComposedOperationalScopeResolver.admit;
-
-export type { OperationalScopeResolverService } from './direct-read-admission.ts';
-export { OperationalScopeResolver } from './direct-read-admission.ts';
+export class OperationalScopeResolver extends Context.Service<
+  OperationalScopeResolver,
+  OperationalScopeResolverService
+>()('@app/core-runtime/operations/context/OperationalScopeResolver') {}
 
 const operationContextUnavailable = (cause?: unknown) => {
   const failure = new OperationContextUnavailable({
@@ -210,7 +136,6 @@ export const makeOperationalScopeRepository = (database: {
           impersonatorTenantId: impersonators.tenantId,
           legalEntityStatus: legalEntities.status,
           legalEntityTenantId: legalEntities.tenantId,
-          principalKind: principals.kind,
           principalStatus: principals.status,
           principalTenantId: principals.tenantId,
           tenantStatus: tenants.status,
@@ -303,12 +228,6 @@ const validateRequestedScope = (
       reason: 'The system principal context is not trusted',
     });
   }
-  if (principal.authMethod === 'oauth_client' && !isVerifiedGatewayPrincipalContext(principal)) {
-    return new OperationAuthenticationRequired({
-      code: 'operation_authentication_required',
-      reason: 'The OAuth client scope must originate at the Core gateway',
-    });
-  }
   if (principal.authMethod !== 'system' && principal.authBindingId === undefined) {
     return new OperationAuthenticationRequired({
       code: 'operation_authentication_required',
@@ -335,12 +254,7 @@ const hasInvalidPersistedBinding = (
   );
 };
 
-const subjectTypeForPrincipal = (
-  principal: TrustedPrincipalContext,
-): 'user' | 'api_key' | 'oauth_client' | undefined => {
-  if (principal.authMethod === 'oauth_client') {
-    return 'oauth_client';
-  }
+const subjectTypeForPrincipal = (principal: TrustedPrincipalContext): 'user' | 'api_key' | undefined => {
   if (principal.authMethod === 'api_key') {
     return 'api_key';
   }
@@ -369,15 +283,6 @@ const validatePersistedPrincipal = (
     return new OperationAuthenticationRequired({
       code: 'operation_authentication_required',
       reason: 'The authenticated principal binding is no longer valid',
-    });
-  }
-  if (
-    principal.authMethod === 'oauth_client' &&
-    (persisted.principalKind !== 'service' || persisted.bindingSubjectType !== 'oauth_client')
-  ) {
-    return new OperationAuthenticationRequired({
-      code: 'operation_authentication_required',
-      reason: 'The OAuth client must bind an active tenant service principal',
     });
   }
   const expectedSubjectType = subjectTypeForPrincipal(principal);
@@ -472,8 +377,7 @@ const validateLegalEntity = Effect.fn('OperationalScopeResolver.validateLegalEnt
     access: OperationalScopeAccess,
     principal: TrustedPrincipalContext,
     persisted: PersistedScopeRecord,
-    request: ResolveOperationalScopeInput,
-    admission: 'direct-workload-read' | 'ordinary',
+    request: OperationalScopeRequest,
   ) {
     const { legalEntityId } = principal;
     if (legalEntityId === undefined) {
@@ -484,10 +388,6 @@ const validateLegalEntity = Effect.fn('OperationalScopeResolver.validateLegalEnt
         code: 'operation_context_denied',
         reason: 'The selected legal entity is unavailable in this tenant',
       });
-    }
-
-    if (admission === 'direct-workload-read') {
-      return yield* Effect.void;
     }
 
     // Registered workload scope was bound by Shell to this original admission; its exact owner capability
@@ -635,7 +535,6 @@ export const makeOperationalScopeResolver = Effect.fnUntraced(function* makeOper
 
   const resolveOperationalScope = Effect.fn('OperationalScopeResolver.resolve')(function* resolveOperationalScopeEffect(
     input: ResolveOperationalScopeInput,
-    admission: 'direct-workload-read' | 'ordinary',
   ) {
     const workload = readVerifiedGatewayWorkload(input.principal);
     const principal =
@@ -687,7 +586,7 @@ export const makeOperationalScopeResolver = Effect.fnUntraced(function* makeOper
     }
 
     yield* validateSupportImpersonation(access, principal, persisted, input);
-    yield* validateLegalEntity(access, principal, persisted, input, admission);
+    yield* validateLegalEntity(access, principal, persisted, input);
     return preserveSystemPrincipalContextTrust(
       principal,
       Object.freeze(
@@ -705,51 +604,7 @@ export const makeOperationalScopeResolver = Effect.fnUntraced(function* makeOper
     );
   });
 
-  const admit = Effect.fn('OperationalScopeResolver.admitDirectWorkloadRead')(function* admit(
-    input: DirectWorkloadReadRequest,
-    transaction: CoreTransaction | undefined,
-  ) {
-    if (!isDirectWorkloadRead(input)) {
-      return Option.none<DirectWorkloadReadAdmission>();
-    }
-    const scope = yield* resolveOperationalScope(input.request, 'direct-workload-read');
-    const { descriptor } = input.registration;
-    const carrier: GateCarrier = Object.freeze(
-      withOptional(
-        withOptional(
-          withOptional(
-            { entrypoint: descriptor.entrypoint, schemaVersion: descriptor.schemaVersion },
-            'accessDeclaration',
-            descriptor.accessDeclaration,
-          ),
-          'accessWorkload',
-          descriptor.accessWorkload,
-        ),
-        'accessActor',
-        descriptor.accessActor,
-      ),
-    );
-    const decidedAt = yield* DateTime.nowAsDate;
-    const decision = yield* access.decide(
-      { carrier, legalEntityScope: 'required', now: decidedAt, scope },
-      transaction,
-    );
-    if (decision.outcome === 'UNAVAILABLE') {
-      return yield* new ReadPermissionUnavailable({
-        code: 'read_permission_unavailable',
-        reason: 'Read authorization is temporarily unavailable',
-      });
-    }
-    const sealed = readSelectedWorkloadDecision(decision);
-    if (decision.outcome !== 'ALLOWED' || sealed?.scope !== scope || sealed.carrier !== carrier) {
-      return yield* new ReadPermissionDenied({
-        code: 'read_permission_denied',
-        reason: 'The principal is not permitted to perform this read',
-      });
-    }
-    return Option.some<DirectWorkloadReadAdmission>({ carrier, decidedAt, decision, scope });
-  });
-  return new ComposedOperationalScopeResolver((input) => resolveOperationalScope(input, 'ordinary'), admit);
+  return { resolve: resolveOperationalScope };
 });
 
 export const OperationalScopeRepositoryLive = Layer.effect(

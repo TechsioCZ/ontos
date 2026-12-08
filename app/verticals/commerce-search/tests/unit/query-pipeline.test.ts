@@ -14,7 +14,7 @@ import {
   trustVerifiedGatewayPrincipalContext,
 } from '@app/core-runtime';
 import type { CoreSearchProjectionRegistration } from '@app/core-runtime';
-import { STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { LexicalScopeSchema } from '@app/core-runtime/search/lexical/contracts';
 import { LexicalTooComplex } from '@app/core-runtime/search/lexical/too-complex';
 import { LexicalUnsupported } from '@app/core-runtime/search/lexical/unsupported';
@@ -84,18 +84,17 @@ const scope = trustVerifiedGatewayPrincipalContext(
   {
     authBindingId: id('e'),
     authContextRef: 'unit:shop',
-    authenticationNamespaceId: STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID,
-    authMethod: 'oauth_client',
+    authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+    authMethod: 'api_key',
     correlationId: id('f'),
     legalEntityId,
     principalId,
     tenantId,
-    trustedStorefrontChannel: 'B2C',
     trustedStorefrontId: storefrontAppId,
   },
   'a'.repeat(64),
   undefined,
-  { appId: 'commerce-search', buildMarker: 'pipeline-test', principalId },
+  { appId: 'commerce-storefront-api', buildMarker: 'pipeline-test', principalId },
 );
 const tuple = {
   channel: 'B2C',

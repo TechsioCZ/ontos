@@ -2,7 +2,7 @@
 import { DateTime, Option, Schema, SchemaGetter } from 'effect';
 import { CustomerPriceGroupAssignmentRefSchema } from '../resources/customer-price-group-assignment.ts';
 import { CounterpartyPurchasingProfileRefSchema } from '../resources/counterparty-purchasing-profile.ts';
-import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-customer-profile';
+import { RetailCustomerProfileRefSchema } from '../resources/retail-customer-profile.ts';
 import { CounterpartyRefSchema } from './access-contract.ts';
 import { CommerceCustomerProfileRefSchema } from './profile-decisions.ts';
 

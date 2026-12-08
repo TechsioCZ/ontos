@@ -8,7 +8,12 @@ import type {
   ScopedRoutineParameter,
 } from '@app/core-runtime';
 import { accessPortalWritesForTransaction } from '@app/core-runtime/access/portal';
-import type { AccessPortalError, AccessPortalTransaction, AccessPortalWrites } from '@app/core-runtime/access/portal';
+import type {
+  AccessPortalError,
+  AccessPortalGrantInput,
+  AccessPortalTransaction,
+  AccessPortalWrites,
+} from '@app/core-runtime/access/portal';
 import { Effect, Option, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { CommerceAuthSha256 } from '../portal-auth/sha256.ts';
@@ -20,7 +25,7 @@ import type {
   PrincipalRef,
 } from '../../shared/domain/access-contract.ts';
 import {
-  CounterpartyInvitationProofDelivery,
+  CounterpartyInvitationProofSealer,
   CounterpartyAccessContractViolation,
   CounterpartyAccessUnavailable,
 } from '../../shared/domain/access-port.ts';
@@ -45,7 +50,9 @@ import type {
 } from '../../shared/domain/invitation-contract.ts';
 import { CounterpartyPermissionCodeSchema } from '../../shared/domain/permission-catalog.ts';
 import { counterpartyInvitationClaimServicesForTransaction } from './invitation-claim-authority-persistence.ts';
+import { PRICING_CUSTOMER_PORTAL_ROLE } from '@app/pricing-contracts/portal-roles';
 import { COUNTERPARTY_CUSTOMER_PORTAL_ROLE, COUNTERPARTY_INVITEE_PORTAL_ROLE } from '../portal-access/portal-roles.ts';
+import { grantOwnerRole } from '../portal-access/retail-binding-portal-access.ts';
 import {
   counterpartyAccessGrantSource,
   counterpartyInvitationRedemptionSource,
@@ -460,6 +467,14 @@ const grantFromRow = (tenantId: string, row: AccessGrantRow): CounterpartyAccess
   state: row.state,
 });
 
+/** A replayed registration sealed nothing new, so it asks for no second delivery. */
+const deliveryRequestOf = (
+  proof: Effect.Success<ReturnType<CounterpartyInvitationProofLifecycleService['issueAndStageDelivery']>>,
+) =>
+  proof.state === 'DELIVERY_STAGED'
+    ? { deliveryRequest: { issuedAt: proof.issuedAt, proofReference: proof.proofReference } }
+    : {};
+
 const invitationFromRow = (tenantId: string, row: InvitationRow): CounterpartyAccessInvitation => ({
   catalogVersion: '1',
   claimProofVersion: invitationProofVersion,
@@ -774,27 +789,46 @@ const verifyOrPersistClaimRejection = (
     },
   );
 
-/** The grantee holds the Counterparty portal role while this grant row is ACTIVE (one source per row). */
+const counterpartyGrantAccess = (
+  dependencies: CounterpartyAccessPersistenceContext,
+  row: AccessGrantRow,
+  role: AccessPortalGrantInput['role'],
+): AccessPortalGrantInput => ({
+  legalEntityId: dependencies.scope.legalEntityId,
+  principalId: row.principal_id,
+  role,
+  source: counterpartyAccessGrantSource(row.grant_id),
+});
+
+/**
+ * The grantee holds the Counterparty portal role, and Pricing's customer role where a release carries it (ADR-0036),
+ * while this grant row is ACTIVE (one source per row).
+ */
 const followActiveGrant = (dependencies: CounterpartyAccessPersistenceContext, row: AccessGrantRow) =>
   dependencies.portalAccess
-    .grant({
-      legalEntityId: dependencies.scope.legalEntityId,
-      principalId: row.principal_id,
-      role: COUNTERPARTY_CUSTOMER_PORTAL_ROLE,
-      source: counterpartyAccessGrantSource(row.grant_id),
-    })
-    .pipe(Effect.mapError(portalAccessUnavailable), Effect.asVoid);
+    .grant(counterpartyGrantAccess(dependencies, row, COUNTERPARTY_CUSTOMER_PORTAL_ROLE))
+    .pipe(
+      Effect.andThen(
+        grantOwnerRole(
+          dependencies.portalAccess,
+          counterpartyGrantAccess(dependencies, row, PRICING_CUSTOMER_PORTAL_ROLE),
+        ),
+      ),
+      Effect.mapError(portalAccessUnavailable),
+      Effect.asVoid,
+    );
 
-/** A REVOKED grant row ends exactly the portal assignment it stood for. */
+/** A REVOKED grant row ends exactly the portal assignments it stood for. */
 const followRevokedGrant = (dependencies: CounterpartyAccessPersistenceContext, row: AccessGrantRow) =>
   dependencies.portalAccess
-    .revoke({
-      legalEntityId: dependencies.scope.legalEntityId,
-      principalId: row.principal_id,
-      role: COUNTERPARTY_CUSTOMER_PORTAL_ROLE,
-      source: counterpartyAccessGrantSource(row.grant_id),
-    })
-    .pipe(Effect.mapError(portalAccessUnavailable), Effect.asVoid);
+    .revoke(counterpartyGrantAccess(dependencies, row, PRICING_CUSTOMER_PORTAL_ROLE))
+    .pipe(
+      Effect.andThen(
+        dependencies.portalAccess.revoke(counterpartyGrantAccess(dependencies, row, COUNTERPARTY_CUSTOMER_PORTAL_ROLE)),
+      ),
+      Effect.mapError(portalAccessUnavailable),
+      Effect.asVoid,
+    );
 
 const grantAccess = (
   dependencies: CounterpartyAccessPersistenceContext,
@@ -849,6 +883,24 @@ const grantAccess = (
   });
 };
 
+/**
+ * The revoke routine can only fail for a grant that is none of the Counterparty's, which would answer as an
+ * unavailable owner. Grants are never deleted, so such a name is refused for good first, unknown or foreign alike.
+ */
+const requireCounterpartyGrant = Effect.fn('AccessPersistence.requireCounterpartyGrant')(function* requireGrant(
+  dependencies: CounterpartyAccessPersistenceContext,
+  counterpartyRef: CounterpartyRef,
+  grantId: string,
+): Effect.fn.Return<void, CounterpartyAccessDomainError> {
+  const rows = yield* dependencies.transaction
+    .invoke(listAccessGrantsRoutine, [counterpartyRef.resourceId, null])
+    .pipe(Effect.mapError(accessUnavailable));
+  if (!rows.some((row) => row.grant_id === grantId.toLowerCase())) {
+    return yield* violation('counterparty_scope_mismatch', 'The Counterparty access grant is unavailable in scope');
+  }
+  return yield* Effect.void;
+});
+
 const revokeAccess = (
   dependencies: CounterpartyAccessPersistenceContext,
   input: RevokeCounterpartyAccessInput,
@@ -867,6 +919,9 @@ const revokeAccess = (
     );
   }
   return Effect.gen(function* persistAccessRevoke() {
+    if (input.grantRef !== undefined) {
+      yield* requireCounterpartyGrant(dependencies, input.counterpartyRef, input.grantRef.resourceId);
+    }
     const rows = yield* dependencies.transaction
       .invoke(revokeAccessRoutine, [
         input.counterpartyRef.resourceId,
@@ -1381,7 +1436,7 @@ export const counterpartyAccessPortForTransaction = (
       if (row.operation_outcome === 'ALREADY_PENDING') {
         return { invitation, outcome: 'ALREADY_PENDING' };
       }
-      yield* dependencies.proofLifecycle.issueAndStageDelivery({
+      const proof = yield* dependencies.proofLifecycle.issueAndStageDelivery({
         actionInvocationId: input.actionInvocationId,
         counterpartyRef: invitation.counterpartyRef,
         deliveryMethod: invitation.deliveryMethod,
@@ -1393,7 +1448,7 @@ export const counterpartyAccessPortForTransaction = (
         legalEntityId: input.legalEntityId,
         scope: invitation.scope,
       });
-      return { invitation, outcome: 'CREATED' };
+      return { ...deliveryRequestOf(proof), invitation, outcome: 'CREATED' };
     }),
     getInvitation: (input) =>
       exactScope(dependencies.scope, {
@@ -1441,7 +1496,7 @@ export const counterpartyAccessPortForTransaction = (
       if (row.operation_outcome === 'ALREADY_SENT') {
         return { invitation, outcome: 'ALREADY_SENT' };
       }
-      yield* dependencies.proofLifecycle.rotateAndStageDelivery({
+      const proof = yield* dependencies.proofLifecycle.rotateAndStageDelivery({
         actionInvocationId: input.actionInvocationId,
         counterpartyRef: invitation.counterpartyRef,
         deliveryMethod: invitation.deliveryMethod,
@@ -1455,7 +1510,7 @@ export const counterpartyAccessPortForTransaction = (
       });
       // The rotation revoked the earlier proof, so the invitee access its redemption admitted ends with it.
       yield* endInvitationRedemptions(dependencies, input.invitationRef.resourceId);
-      return { invitation, outcome: 'RESENT' };
+      return { ...deliveryRequestOf(proof), invitation, outcome: 'RESENT' };
     }),
     revoke: (input) => revokeAccess(dependencies, input),
     revokeInvitation: (input) =>
@@ -1485,13 +1540,13 @@ export const counterpartyAccessPortForOwnerTransaction = Effect.fn(
   const crypto = yield* SecureRandom.SecureRandom;
   const digest = yield* CommerceAuthSha256;
   const eligibility = yield* PrincipalEligibility;
-  const proofDelivery = yield* CounterpartyInvitationProofDelivery;
+  const sealer = yield* CounterpartyInvitationProofSealer;
   const currentOwnerAccess = lockingCurrentOwnerAccessForTransaction(transaction, scope);
   const { claimAuthority, proofLifecycle } = counterpartyInvitationClaimServicesForTransaction(
     transaction,
     crypto,
     digest,
-    proofDelivery,
+    sealer,
     currentOwnerAccess,
   );
   return counterpartyAccessPortForTransaction({

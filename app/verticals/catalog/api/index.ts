@@ -2,6 +2,7 @@ import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-cal
 import { catalogBackendRegistration } from '../vertical.runtime-declaration.ts';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
+import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import {
   ContextAccessLive,
   CorePersistenceLive,
@@ -27,7 +28,7 @@ import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import type { EffectBffRuntimeAssembly } from '@modern-js/bff-effect/assembly';
 import { Effect, HttpApiBuilder, HttpRouter, Layer } from '@modern-js/bff-effect/effect-edge';
 import type { EffectBffDefinition, EffectBffRuntime } from '@modern-js/bff-effect/effect-edge';
-import { Layer as GovernedReadLayer, Logger, References, Schema, Tracer } from 'effect';
+import { Layer as GovernedReadLayer, References, Schema, Tracer, Logger } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { microVerticalOperationAttributes } from '@app/shared-contracts';
 import { catalogImportAcceptanceServiceFactoryLive } from '../src/persistence/catalog-import-acceptance-service.ts';
@@ -58,6 +59,7 @@ import { assignCatalogMediaActionApiLive } from './assign-catalog-media-action-s
 import { assignCatalogMediaRecoveryReadApiLive } from './assign-catalog-media-recovery-read-server.ts';
 import { assignSkuActionApiLive } from './assign-sku-action-server.ts';
 import { assignSkuRecoveryReadApiLive } from './assign-sku-recovery-read-server.ts';
+import { assortmentProductClassificationBatchV1ReadApiLive } from './assortment-product-classification-batch-v1-read-server.ts';
 import { assortmentProductClassificationV1ReadApiLive } from './assortment-product-classification-v1-read-server.ts';
 import { assortmentProductCurrentReadApiLive } from './assortment-product-current-read-server.ts';
 import { assortmentSelectionAssessmentV1ReadApiLive } from './assortment-selection-assessment-v1-read-server.ts';
@@ -118,6 +120,8 @@ import { createSetCompositionActionApiLive } from './create-set-composition-acti
 import { createSetCompositionRecoveryReadApiLive } from './create-set-composition-recovery-read-server.ts';
 import { createVariantActionApiLive } from './create-variant-action-server.ts';
 import { createVariantRecoveryReadApiLive } from './create-variant-recovery-read-server.ts';
+import { customerProductDetailReadApiLive } from './customer-product-detail-read-server.ts';
+import { customerProductPageReadApiLive } from './customer-product-page-read-server.ts';
 import { decideProductTypeUnnecessaryActionApiLive } from './decide-product-type-unnecessary-action-server.ts';
 import { decideProductTypeUnnecessaryRecoveryReadApiLive } from './decide-product-type-unnecessary-recovery-read-server.ts';
 import { discoveryClassificationsReadApiLive } from './discovery-classifications-read-server.ts';
@@ -305,7 +309,7 @@ const readShellOrigin = () => {
 };
 
 const runtimeObservabilityLayers = [
-  Logger.layer([Logger.defaultLogger, Logger.tracerLogger]),
+  Logger.layer(redactingRuntimeLoggers),
   Layer.effect(Tracer.Tracer, Tracer.Tracer),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
 ] as const;
@@ -415,6 +419,7 @@ export const makeCatalogApiRuntime = (
     assignCatalogMediaRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     assignSkuActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     assignSkuRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    assortmentProductClassificationBatchV1ReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     assortmentProductClassificationV1ReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     assortmentProductCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     assortmentSelectionAssessmentV1ReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -478,6 +483,8 @@ export const makeCatalogApiRuntime = (
     createSetCompositionRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     createVariantActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     createVariantRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    customerProductDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    customerProductPageReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     decideProductTypeUnnecessaryActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     decideProductTypeUnnecessaryRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     discoveryClassificationsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

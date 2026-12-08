@@ -69,10 +69,12 @@ it('owns only the private, tenant/legal-entity-scoped Assortment policy catalog'
     const legacy = regularPolicies.filter((policy) => policy.to === 'ontos_runtime');
     const request = regularPolicies.filter((policy) => policy.to === 'assortment_runtime');
     const isFence = config.name === 'assortment_decision_set_fences';
+    // The fence and the Guest browse contexts are reached only through owner routines, never by the request role.
+    const isRoutineOnly = isFence || config.name === 'assortment_guest_browse_contexts';
     expect(legacy.map((policy) => policy.for)).toEqual(['select', 'insert', 'update', 'delete']);
     const requestCommands =
       config.name === 'assortment_stable_rules' ? ['select', 'insert', 'update'] : ['select', 'insert'];
-    expect(request.map((policy) => policy.for)).toEqual(isFence ? [] : requestCommands);
+    expect(request.map((policy) => policy.for)).toEqual(isRoutineOnly ? [] : requestCommands);
     expect(regularPolicies).toHaveLength(legacy.length + request.length + (isFence ? 1 : 0));
   }
 });
@@ -240,6 +242,22 @@ it('uses a tenant fence whose database triggers invalidate exact sets atomically
   }
 });
 
+it('reaches anonymous visibility only through scoped owner routines, never raw table privileges', () => {
+  const sql = migrations();
+  for (const routine of [
+    'read_guest_visibility_candidates',
+    'record_guest_browse_context',
+    'record_guest_visibility_decision_evidence',
+  ]) {
+    expect(sql).toContain(`REVOKE ALL ON FUNCTION "assortment"."${routine}"(uuid, uuid, jsonb) FROM PUBLIC`);
+    expect(sql).toContain(`GRANT EXECUTE ON FUNCTION "assortment"."${routine}"(uuid, uuid, jsonb) TO "ontos_runtime"`);
+  }
+  expect(sql).toContain("current_setting('ontos.legal_entity_id', true)");
+  expect(sql).toContain('assortment_guest_browse_contexts_append_only');
+  expect(sql).toContain('ALTER TABLE "assortment"."assortment_guest_browse_contexts" FORCE ROW LEVEL SECURITY');
+  expect(sql).not.toMatch(/GRANT (?:SELECT|INSERT|UPDATE).*"assortment"\."assortment_/u);
+});
+
 it('keeps the tenant-owned Rule lineage reusable across Selling Legal Entities', () => {
   for (const table of [getTableConfig(stableRules), getTableConfig(ruleRevisions)]) {
     expect(table.columns.some(({ name }) => name === 'legal_entity_id')).toBe(false);
@@ -263,10 +281,35 @@ const primaryKeyOf = (table: (typeof GUEST_COVERAGE_TABLES)[number]) => {
   const composite = config.primaryKeys.map((key) => key.columns.map(({ name }) => name));
   return composite.length > 0 ? composite : [config.columns.filter(({ primary }) => primary).map(({ name }) => name)];
 };
-const coverageMigration = () => {
-  const folder = readdirSync(migrationRoot).find((name) => name.endsWith('_guest-coverage-set'));
-  return readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
+/** The one migration folder with this suffix; none or several is a failure. */
+const onlyMigration = (suffix: string) => {
+  const folders = readdirSync(migrationRoot).filter((name) => name.endsWith(suffix));
+  expect(folders, suffix).toHaveLength(1);
+  return readFileSync(new URL(`${folders[0]}/migration.sql`, migrationRoot), 'utf-8');
 };
+/** The statements of the schema and routine migrations that touch a Guest coverage table. */
+const coverageStatements = () =>
+  [onlyMigration('_guest-coverage-set'), onlyMigration('_guest-coverage-routines')]
+    .flatMap((sql) => sql.split('--> statement-breakpoint'))
+    .filter((statement) => statement.includes('"guest_coverage_'));
+const coverageMigration = () => coverageStatements().join('\n--> statement-breakpoint\n');
+
+it('leaves the scoped Assortment routines to the Assortment request identity alone', () => {
+  // The Assortment BFF is the only caller: after the delivery, the shared runtime role executes none of them.
+  const routines = onlyMigration('_guest-coverage-routines');
+  for (const signature of [
+    'lock_decision_set_fence"(uuid)',
+    'read_guest_visibility_candidates"(uuid, uuid, jsonb)',
+    'record_guest_browse_context"(uuid, uuid, jsonb)',
+    'record_guest_visibility_decision_evidence"(uuid, uuid, jsonb)',
+  ]) {
+    expect(routines).toContain(`REVOKE EXECUTE ON FUNCTION "assortment"."${signature} FROM ontos_runtime;`);
+  }
+  expect(routines).not.toMatch(/GRANT EXECUTE[^;]*TO "?ontos_runtime/u);
+  // Scheduled Bindings are read only when the caller asks for them; the storefront read never does.
+  expect(routines).toContain("coalesce(p_payload->'includeScheduled' = 'true'::jsonb, false)");
+  expect(routines).toContain('AND (binding.effective_from <= v_at OR v_include_scheduled)');
+});
 const scopedPredicate = (table: string, join: string) =>
   `"assortment"."${table}"."tenant_id" = (select trust.current_tenant_id()) ${join} "assortment"."${table}"."legal_entity_id" = (select trust.current_legal_entity_id())`;
 const checkNames = (table: (typeof GUEST_COVERAGE_TABLES)[number]) =>
