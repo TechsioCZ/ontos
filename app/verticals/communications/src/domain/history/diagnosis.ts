@@ -36,6 +36,7 @@ const DOCUMENT_OWNER_ANSWERS: ReadonlySet<string> = new Set([
   'DOCUMENT_OWNER_MISMATCH',
   'DOCUMENT_OWNER_UNAVAILABLE',
   'DOCUMENT_PIN_NOT_CURRENT',
+  'DOCUMENT_RECIPIENT_MISMATCH',
   'DOCUMENT_RECIPIENT_SCOPE_MISMATCH',
   'DOCUMENT_REVISION_NOT_CURRENT',
 ]);
@@ -49,7 +50,13 @@ const ownerOfReason = (code: string | undefined): ResponsibleCapability => {
   if (code === 'SOURCE_PROTECTED' || code.startsWith('PRIVACY_')) {
     return 'PRIVACY';
   }
-  if (isStaleSourceReason(code) || code.startsWith('SOURCE_') || code.startsWith('PROTECTED_RELEASE_')) {
+  // a link slot omitted is the release of the source owner leaving out the paragraph the link travels in
+  if (
+    isStaleSourceReason(code) ||
+    code.startsWith('SOURCE_') ||
+    code.startsWith('PROTECTED_RELEASE_') ||
+    code === 'DOCUMENT_LINK_SLOT_OMITTED'
+  ) {
     return 'SOURCE_OWNER';
   }
   if (code.startsWith('RECIPIENT_')) {
