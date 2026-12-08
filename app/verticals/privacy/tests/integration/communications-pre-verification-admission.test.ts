@@ -327,6 +327,7 @@ const asThemselves = (tenant: Tenant, caller: Principal, authMethod: 'api_key' |
 
 /** A FICTIONAL Privacy owner policy of one Tenant: test data, never a product value. */
 const fictionalPolicy = (tenantId: string) => ({
+  channelRefs: ['email'],
   effectiveFrom: '2026-01-01T00:00:00.000Z',
   legalBasisRef: 'fictional-legal-basis:contract',
   policyRef: 'fictional-policy:admission',
