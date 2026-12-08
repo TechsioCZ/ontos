@@ -1,9 +1,10 @@
 import { fileURLToPath } from 'node:url';
 
 import { loadDatabaseConnectionPair } from '@app/core-runtime';
+import { PgClient } from '@effect/sql-pg';
 import { makeCoreDatabase } from '@app/core-runtime/db/client';
 import { eq, sql } from 'drizzle-orm';
-import { Cause, DateTime, Effect, Exit, FileSystem } from 'effect';
+import { Cause, DateTime, Effect, Exit, FileSystem, Redacted } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { providerObservations } from '../../src/database/schema.ts';
@@ -51,6 +52,19 @@ const present = <Value>(value: Value | undefined, reason: string) =>
 
 const OBSERVATIONS = sql`"communications"."provider_observations"`;
 
+/** The evidence check as the database holds it now, so the test can prove it leaves the shared database as it found it. */
+const evidenceCheck = loadDatabaseConnectionPair().pipe(
+  Effect.flatMap(({ admin }) => PgClient.makeClient({ url: Redacted.make(admin.connectionString) })),
+  Effect.flatMap((admin) =>
+    admin.unsafe<{ readonly definition: string }>(
+      `select pg_catalog.pg_get_constraintdef(k.oid) as definition from pg_catalog.pg_constraint k
+       where k.conrelid = 'communications.provider_observations'::regclass
+         and k.conname = 'communications_observations_evidence_ck'`,
+    ),
+  ),
+  Effect.map(([row]) => row?.definition),
+);
+
 describe('the drop cause leaves the stored evidence (20261208220400)', () => {
   it.live(
     'a row stored with dropCause comes out stripped; the closed check and the append-only guard hold afterwards',
@@ -83,6 +97,7 @@ describe('the drop cause leaves the stored evidence (20261208220400)', () => {
         const row = sql`"observation_id" = ${observation.observationId}`;
 
         // the row as the release of 20261205124136 wrote it, then the rewrite as shipped
+        const checkBefore = yield* evidenceCheck;
         const earlier = yield* statementsOf('20261205124136_observation-drop-cause');
         const rewrite = yield* statementsOf('20261208220400_drop-observation-drop-cause');
         yield* asOwner([
@@ -125,6 +140,8 @@ describe('the drop cause leaves the stored evidence (20261208220400)', () => {
           expect(Cause.pretty(rewritten.cause)).toContain('append-only');
         }
         expect((yield* stored())[0]?.evidence).toEqual(before);
+        // the shared database keeps the check every later migration left, not the one of 20261208220400
+        expect(yield* evidenceCheck).toEqual(checkBefore);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 });

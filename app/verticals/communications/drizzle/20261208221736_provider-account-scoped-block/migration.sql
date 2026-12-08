@@ -51,7 +51,10 @@ $$;
 -- that a bounce ingested after the step read the blocks would otherwise miss. After the earlier BLOCKED checks it refuses with
 -- BLOCKED and `providerBlockRef` when, for the original endpoint of the intent, the latest DELIVERY_PROVEN or BOUNCED_PERMANENT
 -- observation reported through the BINDING's `provider_key` is the bounce; no permit is written. The lock order of D22 is kept:
--- the intent lock, then the observation lock of the attempt, then the attempt row.
+-- the intent lock, then the observation lock of the attempt, then the attempt row. That observation lock is keyed on THIS
+-- attempt, so it orders the check only against observations of this same attempt: a bounce ingested on another intent's attempt
+-- that commits after the block SELECT and before this permit commits is not seen. Closing that window would need a lock per
+-- endpoint; it is a known, accepted gap.
 CREATE OR REPLACE FUNCTION "communications"."worker_authorize_call"(p_tenant_id uuid, p_intent_id uuid, p_attempt_id uuid, p_lease_ms integer)
 RETURNS TABLE(result jsonb)
 LANGUAGE plpgsql SECURITY DEFINER
