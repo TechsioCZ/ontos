@@ -14,8 +14,9 @@ import {
 } from '../resources/retail-portal-profile-binding.ts';
 
 /**
- * The profile the caller is bound to and, optionally, the Party the caller expects that profile to belong to. Without
- * a Party the answer names the profile's own Party, so Privacy can serve a signed-in customer their own Consent (#332).
+ * The profile the caller is bound to and, optionally, the Party the caller expects that profile to belong to. Every
+ * answer names the profile's own Party, so Privacy can serve a signed-in customer their own Consent (#332); with a
+ * Party the profile must be that Party's.
  */
 export const RetailConsentBindingRequestSchema = Schema.Struct({
   partyRef: Schema.optionalKey(PartyRefSchema),
@@ -30,7 +31,8 @@ export const RetailConsentBindingRequestSchema = Schema.Struct({
 export type RetailConsentBindingRequest = typeof RetailConsentBindingRequestSchema.Type;
 /**
  * The caller's own Active binding to that profile while it may manage Consent: the relation, the profile's Party and
- * the freshness, and no other profile or Permission data.
+ * the freshness, and no other profile or Permission data. Any admitted caller, relayed by Privacy or direct, is the
+ * person bound to the profile and learns only their own Party.
  */
 export const RetailConsentBindingResponseSchema = Schema.Struct({
   bindingRef: RetailPortalProfileBindingRefSchema,
