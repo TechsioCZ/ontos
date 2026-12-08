@@ -249,8 +249,13 @@ it.effect(
         ['commerce.catalog', 'commerce.availability'],
       );
       expect(active).toEqual(expect.arrayContaining(['commerce.catalog', 'commerce.availability']));
-      expect(local.roles.filter(({ key }) => !key.startsWith('local-demo-operator-'))).toEqual(baseline.roles);
+      expect(local.roles.filter(({ key }) => !key.startsWith('local-demo-'))).toEqual(baseline.roles);
       expect(local.workloads).toEqual(baseline.workloads);
+      expect(local.memberships).toContainEqual({
+        kind: 'access_admin',
+        legalEntityId: akrosDemoLegalEntityId,
+        principalId,
+      });
       const assignment = local.assignments.find(
         (row) => row.principalId === principalId && row.legalEntityId === akrosDemoLegalEntityId,
       );

@@ -45,6 +45,11 @@ The standalone storefront still uses the original ŠroubShop merchandise data. I
 `LOCAL-*` SKUs, a Czech market and storefront registration, a 14-day term, and a wholesale price group.
 The commerce fixtures do not submit real payments, send verification mail, or run a Symmy sync.
 
+Commerce Order is installed, but this seed does not commit an order. The storefront's example orders
+belong to Merchandise. A native Commerce Order needs a buyer-approved cart, a quotation, and tax
+evidence. Availability computes a decision from a buyer context and current owner records; opening
+stock alone does not count as an Availability decision.
+
 Order-customer conversion and agent operator assignment are separate operator commands. Startup does not
 change customer bindings or operator assignments through those commands.
 
@@ -61,12 +66,12 @@ Every step and server writes a log to `app/.scratch/demo-logs/<name>.log` (gitig
 
 ### Options
 
-| Variable                | Default                                             | Effect                                                                                                                                                                                  |
-| ----------------------- | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DEMO_VERTICALS`        | All verticals in `topology/reference-topology.json` | Override the vertical IDs to build, serve, and compose, separated by spaces or commas. Omit the override to run the full business and commerce fixture set.                             |
-| `DEMO_REBUILD=1`        | off                                                 | Rebuilds every selected app.                                                                                                                                                            |
-| `DEMO_RESET=0`          | on                                                  | Skips data resets and fixture seeds; re-applies demo account grants and AI profiles. Use the default reset after a fresh in-memory SpiceDB restart to restore baseline resource grants. |
-| `DEMO_COMPOSITION_PORT` | `3041`                                              | Composition publisher port.                                                                                                                                                             |
+| Variable                | Default                                             | Effect                                                                                                                                                                   |
+| ----------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `DEMO_VERTICALS`        | All verticals in `topology/reference-topology.json` | Override the vertical IDs to build, serve, and compose, separated by spaces or commas. Omit the override to run the full business and commerce fixture set.              |
+| `DEMO_REBUILD=1`        | off                                                 | Rebuilds every selected app.                                                                                                                                             |
+| `DEMO_RESET`            | `1`                                                 | Set to `0` to keep existing data and skip the extra fixtures. The launcher still reconciles grants, AI profiles, and the storefront markets needed for the stack to run. |
+| `DEMO_COMPOSITION_PORT` | `3041`                                              | Composition publisher port.                                                                                                                                              |
 
 Example: `DEMO_VERTICALS="party-registry work-tasks finance-billing commerce-customer-context workforce tagging" mise run demo:up`.
 The composition publisher reads the same list through `ONTOS_DEMO_VERTICALS`.

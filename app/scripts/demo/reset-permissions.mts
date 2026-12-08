@@ -67,6 +67,7 @@ import { policyReleaseEntries, policyRoleCellRows, policyRoleMemberships } from 
 import type { PolicyMembershipRow } from './access-policy.mts';
 import { verificationAccount, verificationContext } from './verification-context.mts';
 import {
+  akrosDemoLegalEntityId,
   demoId,
   demoLegalEntityId,
   demoTenantId,
@@ -425,6 +426,23 @@ const localOperatorAccess = (
     }
     const label = 'Správce místního dema';
     const cells = yield* Effect.fromResult(policyRoleCellRows({ label, modules }, entries)).pipe(Effect.mapError(fail));
+    const integrationAdmin = yield* Effect.fromResult(
+      policyRoleCellRows(
+        {
+          capabilityKeys: {
+            'core.identity': [
+              'core.identity.principal.list-managed',
+              'core.identity.principal.read-authentication-metadata',
+            ],
+          },
+          label,
+          modules: { 'core.identity': 'read' },
+          restrictedModules: ['core.identity'],
+        },
+        release,
+      ),
+    ).pipe(Effect.mapError(fail));
+    const integrationAdminRole = 'local-demo-symmy-read-credentials';
     const roles = [
       { cells, key: 'local-demo-operator-tenant', label },
       ...demoLegalEntityIds.map((legalEntityId) => ({
@@ -443,13 +461,20 @@ const localOperatorAccess = (
       assignments: [
         ...access.assignments,
         { principalId: localOperator.principalId, roleKey: demoShellRoutingRoleKey },
+        { principalId: headOfSales.principalId, roleKey: integrationAdminRole },
         ...assignments,
       ],
       memberships: [
         ...access.memberships,
         ...assignments.map(({ roleKey: _roleKey, ...scope }) => ({ ...scope, kind: 'member' as const })),
+        // Shell admits a company access administrator to the tenant selector without tenant management authority.
+        {
+          kind: 'access_admin' as const,
+          legalEntityId: akrosDemoLegalEntityId,
+          principalId: localOperator.principalId,
+        },
       ],
-      roles: [...access.roles, ...roles],
+      roles: [...access.roles, ...roles, { cells: integrationAdmin, key: integrationAdminRole, label }],
     };
   });
 
