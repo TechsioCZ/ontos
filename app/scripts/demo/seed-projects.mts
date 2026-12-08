@@ -121,7 +121,7 @@ const ownerPrincipalId = (spec: ProjectSpec) => {
     : Effect.succeed(principalId);
 };
 
-const seedProjects = Effect.fn('SeedProjects.seed')(function* seedProjects(
+export const seedProjects = Effect.fn('SeedProjects.seed')(function* seedProjects(
   shellUrl: string,
   password: Redacted.Redacted,
   apply: boolean,
