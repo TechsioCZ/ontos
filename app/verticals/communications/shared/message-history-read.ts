@@ -1,7 +1,6 @@
 import { CommunicationResourceRefSchema } from '@app/communications-contracts/communication-request';
 import {
   FailureClassSchema,
-  ProviderDropCauseSchema,
   ProviderKeySchema,
   ProviderRefSchema,
 } from '@app/communications-contracts/message-handoff';
@@ -85,8 +84,9 @@ export type ResponsibleCapability = typeof ResponsibleCapabilitySchema.Type;
  * effect is unresolved": it means the message needs attention (`attention` other than NO_FAILURE). Schema 2 (D7, #1660,
  * #1672) is the version both history Reads and their operation references declare since their responses carry what a strict
  * decoder of schema 1 refuses: new closed values (the two Core delivery steps, the timeline kind `CORE_DELIVERY_STATE`, the
- * `CORE_DELIVERY_*` and `PROVIDER_SUPPRESSION_LIST` reasons) and optional fields (`coreDeliveries`, a timeline entry's
- * `coreDelivery`, `lastObservation.dropCause`). A caller pinned to schema 1 is answered "no such operation", never a response
+ * `CORE_DELIVERY_*` reasons) and optional fields (`coreDeliveries`, a timeline entry's `coreDelivery`). The
+ * `PROVIDER_SUPPRESSION_LIST` reason and `lastObservation.dropCause` that schema 2 once carried are no longer said (AD-5):
+ * a schema 2 reader never needed them, so dropping them changes no version. A caller pinned to schema 1 is answered "no such operation", never a response
  * it cannot read.
  * - RECORD_QUALIFIED_EVIDENCE: further qualified evidence about the original attempt;
  * - CURRENT_GATES_REEVALUATION: only a new evaluation of every Current gate may continue a message that is held unproven;
@@ -255,8 +255,8 @@ export const MessageHistoryHeadlineSchema = Schema.Struct({
   providerAccepted: Schema.Boolean,
   /**
    * Closed reasons of a suppression, of a held or stopped handoff, of an answer or bounce that left the message unfinished
-   * (a provider drop is `DROPPED_BY_PROVIDER`, followed by `PROVIDER_SUPPRESSION_LIST` when the provider said its own
-   * suppression list held the address), in the order they were recorded. `HANDOFF_NOT_EVALUATED` means no evaluation is
+   * (a provider drop is `DROPPED_BY_PROVIDER`, whatever the provider's own subtype said, AD-5), in the order they were
+   * recorded. `HANDOFF_NOT_EVALUATED` means no evaluation is
    * recorded at all; `CORE_DELIVERY_<STATE>` replaces it when Core's delivery of the message waits, is deferred, runs, died
    * or was released, followed by `CORE_DELIVERY_STALLED` when it has not moved when Core's own policy says it should have, and
    * `CORE_DELIVERY_DEAD` follows another reason when Core's delivery died meanwhile.
@@ -340,8 +340,6 @@ const MessageHistoryProviderCorrelationSchema = Schema.Struct({
   environment: Schema.optionalKey(ProviderBindingSchema.fields.environment),
   lastObservation: Schema.optionalKey(
     Schema.Struct({
-      /** Why the provider dropped it, when its event said (HR-35, #1672); only with `DROPPED_BY_PROVIDER`. */
-      dropCause: Schema.optionalKey(ProviderDropCauseSchema),
       failureClass: Schema.optionalKey(FailureClassSchema),
       kind: TimelineObservationKindSchema,
       observedAt: Schema.DateTimeUtcFromString,

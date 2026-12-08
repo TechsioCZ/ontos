@@ -236,8 +236,8 @@ describe('the one attempt comes from the tags, inside the route Tenant (#1652)',
 });
 
 const failedWith = (failureClass: string) => ({ basis: 'PROVIDER_EVENT', failureClass, kind: 'DELIVERY_FAILED' });
-/** HR-35 (#1672): a drop by the provider's own suppression list says so, beside the drop class it still is. */
-const suppressedDrop = { ...failedWith('DROPPED_BY_PROVIDER'), dropCause: 'PROVIDER_SUPPRESSION_LIST' };
+/** AD-5 (T3-27): a drop by the provider's own suppression list is the drop it is, and names no cause. */
+const suppressedDrop = failedWith('DROPPED_BY_PROVIDER');
 const bounced = (bounce: Readonly<Record<string, string>>) => eventBody('email.bounced', { bounce });
 
 describe('an event says only what it proves (#1653)', () => {

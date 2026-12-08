@@ -229,7 +229,7 @@ describe('The public history Reads over native PostgreSQL (#1409)', () => {
   );
 
   it.live(
-    "[HR-35 #1672] a drop by the provider's suppression list after the send is stored and read as that, not as any other drop",
+    "[AD-5 T3-27] a drop by the provider's suppression list after the send is stored and read as a drop, naming no cause",
     () =>
       Effect.gen(function* suppressionListDrop() {
         const { client, world } = yield* setup();
@@ -246,20 +246,18 @@ describe('The public history Reads over native PostgreSQL (#1409)', () => {
         const [stored] = yield* world.read((tx) => tx.select().from(providerObservations));
         expect(stored?.evidence).toEqual({
           basis: 'PROVIDER_EVENT',
-          dropCause: 'PROVIDER_SUPPRESSION_LIST',
           failureClass: 'DROPPED_BY_PROVIDER',
           kind: 'DELIVERY_FAILED',
         });
         const reads = yield* readsOf(client, world, { access: { ...allowed, [READ_CORRELATION]: 'allowed' } });
         const detail = yield* reads.detail({ intentId }).pipe(Effect.provide(visibleToAll().layer));
-        expect(detail.message.headline.reasonCodes).toEqual(['DROPPED_BY_PROVIDER', 'PROVIDER_SUPPRESSION_LIST']);
+        expect(detail.message.headline.reasonCodes).toEqual(['DROPPED_BY_PROVIDER']);
         expect(detail.message.providerCorrelation?.[0]?.lastObservation).toMatchObject({
-          dropCause: 'PROVIDER_SUPPRESSION_LIST',
           failureClass: 'DROPPED_BY_PROVIDER',
         });
+        expect(detail.message.providerCorrelation?.[0]?.lastObservation).not.toHaveProperty('dropCause');
         expect(detail.timeline.find(({ kind }) => kind === 'PROVIDER_OBSERVED')?.reasonCodes).toEqual([
           'DROPPED_BY_PROVIDER',
-          'PROVIDER_SUPPRESSION_LIST',
         ]);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );

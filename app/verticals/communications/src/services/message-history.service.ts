@@ -44,12 +44,7 @@ import type {
   RecoveryFacts,
   StopFacts,
 } from '../domain/history/timeline.ts';
-import {
-  FailureClassSchema,
-  ProviderDropCauseSchema,
-  ProviderKeySchema,
-  ProviderRefSchema,
-} from '../domain/history/vocabulary.ts';
+import { FailureClassSchema, ProviderKeySchema, ProviderRefSchema } from '../domain/history/vocabulary.ts';
 import { safeCauseOf } from '../domain/intake/safe-cause.ts';
 import type { TemplatePin, TemplateTextSource } from '../../shared/template-revision.ts';
 import { LanguageDecisionSchema } from '../domain/language/vocabulary.ts';
@@ -164,7 +159,6 @@ const EvidenceProviderSchema = Schema.Struct({
   providerRef: Schema.optional(ProviderRefSchema),
 });
 const ObservationEvidenceFailureSchema = Schema.Struct({
-  dropCause: Schema.optional(ProviderDropCauseSchema),
   failureClass: Schema.optional(FailureClassSchema),
 });
 const StopReasonsSchema = Schema.Array(Schema.Struct({ category: Schema.String, cause: Schema.String }));
@@ -373,7 +367,6 @@ const attemptFactOf = (row: AttemptRow): AttemptFacts => ({
 
 const observationFactOf = (row: ObservationRow): ObservationFacts => ({
   attemptId: row.attemptId,
-  dropCause: Option.getOrUndefined(readFailureClass(row.evidence))?.dropCause,
   failureClass: Option.getOrUndefined(readFailureClass(row.evidence))?.failureClass,
   kind: row.kind,
   observationId: row.observationId,

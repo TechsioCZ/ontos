@@ -267,13 +267,8 @@ type Evidence = ProviderObservationInput['evidence'];
 const failedWith = (failureClass: 'BOUNCED_PERMANENT' | 'BOUNCED_TRANSIENT' | 'DROPPED_BY_PROVIDER') =>
   Option.some<Evidence>({ basis: 'PROVIDER_EVENT', failureClass, kind: 'DELIVERY_FAILED' });
 
-/** A drop by the provider's own suppression list says so (HR-35, #1672): it is not any other drop. */
-const droppedBySuppressionList = Option.some<Evidence>({
-  basis: 'PROVIDER_EVENT',
-  dropCause: 'PROVIDER_SUPPRESSION_LIST',
-  failureClass: 'DROPPED_BY_PROVIDER',
-  kind: 'DELIVERY_FAILED',
-});
+/** A drop by the provider's own suppression list is a drop like any other (AD-5); its subtype stays with the provider. */
+const droppedBySuppressionList = failedWith('DROPPED_BY_PROVIDER');
 
 /** The permanent bounce subtypes that name the provider's suppression list (the official example is `Suppressed`). */
 const SUPPRESSION_LIST_SUBTYPES: ReadonlySet<string> = new Set(['OnAccountSuppressionList', 'Suppressed']);
