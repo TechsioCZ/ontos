@@ -4,8 +4,9 @@ import { describe, expect, it } from 'effect-rstest';
 import { parseResendEmailDeliveryConfig, ResendEmailDeliveryConfigurationError } from '../../src/resend.ts';
 import type { ResendEmailDeliveryConfigValue, ResendEmailDeliveryEnvironment } from '../../src/resend.ts';
 import { EmailDeliveryInvalidMessage, EmailDeliveryRejected, EmailDeliveryUnavailable } from '../../src/server.ts';
-import type { EmailDeliveryMessage } from '../../src/server.ts';
+import type { EmailDeliveryError, EmailDeliveryMessage } from '../../src/server.ts';
 import { configuration, json, message, providerDouble, sendOnce } from '../support/resend-fixture.ts';
+import type { Respond } from '../support/resend-fixture.ts';
 
 /**
  * [#1613] The contract D22 takes over from `@app/email-delivery`: one `send` is at most one provider submission, a receipt
@@ -15,6 +16,12 @@ import { configuration, json, message, providerDouble, sendOnce } from '../suppo
 
 const failureOf = <Value, Failure>(result: Result.Result<Value, Failure>) =>
   Option.getOrThrow(Result.getFailure(result));
+
+/** The declared fields an error carries, so a test also proves which optional ones it does NOT carry. */
+const fieldsOf = (failure: EmailDeliveryError) =>
+  Object.keys(failure)
+    .filter((key) => key !== '_tag')
+    .toSorted();
 
 describe('one submission and its receipt (#1613)', () => {
   it.live('keeps only the acceptance and the provider reference, whatever else the provider claims', () =>
@@ -105,6 +112,65 @@ describe('a documented provider refusal (#1613)', () => {
       const result = yield* sendOnce(provider);
       expect(Schema.is(EmailDeliveryRejected)(failureOf(result))).toBe(true);
       expect(failureOf(result)).toMatchObject({ reason, status });
+      expect(provider.requests).toHaveLength(1);
+    }),
+  );
+});
+
+/** A provider that answers 429 with Resend's error name and, when given, a `retry-after` header. */
+const tooMany =
+  (name: string, retryAfter?: string): Respond =>
+  () =>
+    Effect.succeed(
+      Response.json(
+        { message: 'too many', name },
+        { headers: retryAfter === undefined ? {} : { 'retry-after': retryAfter }, status: 429 },
+      ),
+    );
+
+// [#1659 GOLD F7, #1649 GOLD F3] a 429 is read by Resend's error name: a quota halts, a per-second limit is a rate limit
+describe('a 429 is told apart by what Resend names (#1659)', () => {
+  const answers: readonly (readonly [string, Respond, Readonly<Record<string, number | string>>])[] = [
+    [
+      'a daily quota halts and is no rate limit',
+      tooMany('daily_quota_exceeded', '3600'),
+      { quota: 'daily', reason: 'provider_rejected', status: 429 },
+    ],
+    [
+      'a monthly quota halts and is no rate limit',
+      tooMany('monthly_quota_exceeded'),
+      { quota: 'monthly', reason: 'provider_rejected', status: 429 },
+    ],
+    [
+      'a rate limit keeps its retry-after',
+      tooMany('rate_limit_exceeded', '2'),
+      { reason: 'rate_limited', retryAfterSeconds: 2, status: 429 },
+    ],
+    ['a rate limit without retry-after', tooMany('rate_limit_exceeded'), { reason: 'rate_limited', status: 429 }],
+    [
+      'a rate limit with an unreadable retry-after',
+      tooMany('rate_limit_exceeded', 'soon'),
+      { reason: 'rate_limited', status: 429 },
+    ],
+    [
+      'an unknown name keeps the status mapping',
+      tooMany('something_else', '5'),
+      { reason: 'rate_limited', status: 429 },
+    ],
+    [
+      'a body that is not JSON keeps the status mapping',
+      () => Effect.succeed(new Response('slow down', { status: 429 })),
+      { reason: 'rate_limited', status: 429 },
+    ],
+  ];
+
+  it.live.each(answers)('%s', ([, respond, expected]) =>
+    Effect.gen(function* tooManyRequests() {
+      const provider = providerDouble(respond);
+      const failure = failureOf(yield* sendOnce(provider));
+      expect(Schema.is(EmailDeliveryRejected)(failure)).toBe(true);
+      expect(failure).toMatchObject(expected);
+      expect(fieldsOf(failure)).toStrictEqual(Object.keys(expected).toSorted());
       expect(provider.requests).toHaveLength(1);
     }),
   );

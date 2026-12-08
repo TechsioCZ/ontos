@@ -77,7 +77,8 @@ describe('a provider answer is read by what it proves (#1649)', () => {
         ] as const,
     ),
     ['429 rate limit', answering(429, { name: 'rate_limit_exceeded' }), rejected('rate_limited')],
-    ['429 daily quota', answering(429, { name: 'daily_quota_exceeded' }), rejected('rate_limited')],
+    ['429 daily quota halts', answering(429, { name: 'daily_quota_exceeded' }), rejected('provider_rejected')],
+    ['429 monthly quota halts', answering(429, { name: 'monthly_quota_exceeded' }), rejected('provider_rejected')],
     [
       '409 another request with the key is in progress',
       answering(409, { name: 'concurrent_idempotent_requests' }),
@@ -97,7 +98,8 @@ describe('a provider answer is read by what it proves (#1649)', () => {
     ['2xx that is not JSON', body('<html></html>'), indeterminate('response_invalid')],
     ['2xx that names no submission', body('{}'), indeterminate('response_invalid')],
     ['2xx with an empty id', body('{"id":""}'), indeterminate('response_invalid')],
-    ['2xx with an id of 257 characters', body(`{"id":"${'a'.repeat(257)}"}`), indeterminate('response_invalid')],
+    // over the 4 KiB bound the id is no reference: the effect stays unknown, never 'not sent'
+    ['2xx with an id of 4097 characters', body(`{"id":"${'a'.repeat(4097)}"}`), indeterminate('response_invalid')],
     [
       'a lost connection',
       (request) =>
@@ -130,6 +132,8 @@ describe('an accepted submission keeps its acceptance whatever its id looks like
     ['200 characters', 'a'.repeat(200), 'a'.repeat(200)],
     ['201 characters', 'a'.repeat(201), undefined],
     ['256 characters', 'a'.repeat(256), undefined],
+    ['257 characters', 'a'.repeat(257), undefined],
+    ['4096 characters', 'a'.repeat(4096), undefined],
     ['characters outside the safe alphabet', '<0102@example.com>', undefined],
   ] as const;
 
