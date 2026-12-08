@@ -1477,6 +1477,7 @@ const planAttempt = Effect.fnUntraced(function* decideAttempt(
     boundEndpoint: reading.cleared.endpoint,
     content,
     documents: links.value,
+    pins: [...documents.existing, ...documents.toPin],
     release,
     slotValues: confirmed.slotValues,
   } satisfies SubmissionPreparation;
