@@ -10,7 +10,7 @@ import {
   localCommerceProducts,
   scopeLocalCatalogClient,
   seedLocalCommerceCatalog,
-  verifiedLocalOpeningStock,
+  verifiedLocalInventorySetup,
 } from './local-commerce-catalog-fixtures.mts';
 import { DemoSeedError } from './seed-client.mts';
 import type { SeedClient } from './seed-client.mts';
@@ -54,7 +54,7 @@ it.effect('starts with the Catalog Unit under tenant scope and does not seed oth
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer))),
 );
 
-it.effect('requires owner-recorded stock for the exact seeded variant, not an unknown or wrong quantity', () =>
+it.effect('verifies the exact Inventory setup without treating unknown on-hand as quantity', () =>
   Effect.gen(function* stockReadback() {
     const variantId = '70000000-0000-4000-8000-000000000098';
     const ref = (moduleId: string, resourceType: string, resourceId = variantId) => ({
@@ -72,8 +72,6 @@ it.effect('requires owner-recorded stock for the exact seeded variant, not an un
       stockItemRef: ref(inventory, 'commerce.inventory.stock-item'),
       unitRef,
     };
-    const quantity = { amount: '24', unitRef };
-    const observed = '2026-10-02T00:00:00.000Z';
     const position = {
       positionRef: ref(inventory, 'commerce.inventory.stock-position'),
       stockLocation: {
@@ -88,21 +86,6 @@ it.effect('requires owner-recorded stock for the exact seeded variant, not an un
       purpose: 'INFORMATIONAL_DISPLAY',
       sharingEligibility: 'NOT_EVALUATED',
     };
-    const proof = yield* decode({
-      ...page,
-      items: [
-        {
-          outcome: 'ON_HAND',
-          positions: [{ ...position, onHand: { _tag: 'OWNER_RECORDED', observedAt: observed, quantity } }],
-          stockItem,
-          total: quantity,
-          variantRef,
-        },
-      ],
-    });
-    expect(verifiedLocalOpeningStock(proof, variantId, '24')).toBe('24');
-    expect(verifiedLocalOpeningStock(proof, variantId, '7')).toBeUndefined();
-    expect(verifiedLocalOpeningStock(proof, 'wrong-variant', '24')).toBeUndefined();
     const unknown = yield* decode({
       ...page,
       items: [
@@ -114,13 +97,22 @@ it.effect('requires owner-recorded stock for the exact seeded variant, not an un
         },
       ],
     });
-    expect(verifiedLocalOpeningStock(unknown, variantId, '24')).toBeUndefined();
+    const expected = {
+      bindingId: variantId,
+      locationId: variantId,
+      positionId: variantId,
+      stockItemId: variantId,
+      unitId: variantId,
+      variantId,
+    };
+    expect(verifiedLocalInventorySetup(unknown, expected)).toBe('ON_HAND_UNKNOWN');
+    expect(verifiedLocalInventorySetup(unknown, { ...expected, bindingId: 'wrong-binding' })).toBeNull();
+    expect(verifiedLocalInventorySetup(unknown, { ...expected, locationId: 'wrong-location' })).toBeNull();
   }),
 );
 
-it('seeds at least six distinct products with varied prices and opening stock', () => {
+it('seeds at least six distinct products with varied prices', () => {
   expect(localCommerceProducts.length).toBeGreaterThanOrEqual(6);
   expect(new Set(localCommerceProducts.map(({ sku }) => sku)).size).toBe(localCommerceProducts.length);
   expect(new Set(localCommerceProducts.map(({ netCzk }) => netCzk)).size).toBeGreaterThan(3);
-  expect(new Set(localCommerceProducts.map(({ onHand }) => onHand)).size).toBeGreaterThan(3);
 });

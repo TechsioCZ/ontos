@@ -36,6 +36,7 @@ import {
   Option,
   Predicate,
   Redacted,
+  Result,
   Schedule,
   Schema,
 } from 'effect';
@@ -127,10 +128,6 @@ import {
   EstablishStockPositionResultSchema,
 } from '../../verticals/inventory/shared/actions/establish-stock-position.ts';
 import {
-  StockReceiptPayloadSchema,
-  StockReceiptResultSchema,
-} from '../../verticals/inventory/shared/actions/stock-receipt.ts';
-import {
   CatalogVariantOnHandPageRequestSchema,
   CatalogVariantOnHandPageResponseSchema,
 } from '../../verticals/inventory/shared/apis/catalog-variant-on-hand-page.ts';
@@ -188,42 +185,36 @@ export const localCommerceProducts = [
     description: 'Olejovaná police z jasanového dřeva s ukrytými konzolami.',
     name: 'Jasanová nástěnná police 40 cm',
     netCzk: '690',
-    onHand: '24',
     sku: 'LOCAL-JASAN-400',
   },
   {
     description: 'Skládací košík z přírodního lnu s vyjímatelnou výztuhou.',
     name: 'Lněný úložný košík 30 cm',
     netCzk: '320',
-    onHand: '7',
     sku: 'LOCAL-LEN-30',
   },
   {
     description: 'Kameninový hrnek s matnou šalvějovou glazurou, objem 350 ml.',
     name: 'Kameninový hrnek 350 ml – šalvěj',
     netCzk: '215',
-    onHand: '48',
     sku: 'LOCAL-HRNEK-350',
   },
   {
     description: 'Tři ocelové věšáky s práškovou barvou v odstínu grafit.',
     name: 'Nástěnné háčky – sada 3 ks',
     netCzk: '285',
-    onHand: '35',
     sku: 'LOCAL-HACEK-3',
   },
   {
     description: 'Oboustranné bukové prkénko s drážkou na odkapávání.',
     name: 'Bukové servírovací prkénko 32 cm',
     netCzk: '365',
-    onHand: '18',
     sku: 'LOCAL-BUK-320',
   },
   {
     description: 'Stolní květináč z probarvené kameniny s odkapávací miskou.',
     name: 'Květináč s miskou 14 cm – terakota',
     netCzk: '245',
-    onHand: '11',
     sku: 'LOCAL-KVETINAC-140',
   },
 ];
@@ -276,20 +267,43 @@ const action = <P extends Schema.Top, R extends Schema.Top>(
 const seedMarket = (client: SeedClient) =>
   Effect.gen(function* establishMarket() {
     const storefront = 'storefront-registry';
-    yield* action(
-      client,
-      storefront,
-      'register-storefront-application',
-      RegisterStorefrontApplicationPayloadSchema,
-      {
-        allowedChannels: ['B2C'],
-        effectiveInterval: { effectiveFrom },
-        lifecycle: 'ACTIVE',
-        reason,
-        storefrontAppId,
-      },
-      RegisterStorefrontApplicationResultSchema,
+    const readApps = now.pipe(
+      Effect.flatMap((at) =>
+        read(
+          client,
+          storefront,
+          'storefront-applications',
+          StorefrontApplicationsRequestSchema,
+          { at },
+          StorefrontApplicationsResponseSchema,
+        ),
+      ),
     );
+    const existing = (yield* readApps).applications.find((app) => app.storefrontAppId === storefrontAppId);
+    if (existing === undefined) {
+      yield* action(
+        client,
+        storefront,
+        'register-storefront-application',
+        RegisterStorefrontApplicationPayloadSchema,
+        {
+          allowedChannels: ['B2C'],
+          effectiveInterval: { effectiveFrom },
+          lifecycle: 'ACTIVE',
+          reason,
+          storefrontAppId,
+        },
+        RegisterStorefrontApplicationResultSchema,
+      );
+    } else if (
+      existing.lifecycle !== 'ACTIVE' ||
+      existing.allowedChannels.length !== 1 ||
+      !existing.allowedChannels.includes('B2C') ||
+      existing.effectiveInterval.effectiveFrom !== effectiveFrom ||
+      existing.effectiveInterval.effectiveTo !== undefined
+    ) {
+      return yield* fail('Existing local storefront registration differs from the active B2C fixture.');
+    }
     const { definitionRevisionRef } = yield* action(
       client,
       marketAudience,
@@ -334,14 +348,7 @@ const seedMarket = (client: SeedClient) =>
       }),
     );
     const at = yield* now;
-    const apps = yield* read(
-      client,
-      storefront,
-      'storefront-applications',
-      StorefrontApplicationsRequestSchema,
-      { at },
-      StorefrontApplicationsResponseSchema,
-    );
+    const apps = yield* readApps;
     const catalog = yield* read(
       client,
       marketAudience,
@@ -414,13 +421,18 @@ const seedPriceGroup = (client: SeedClient, checkpointDirectory: string) =>
   Effect.gen(function* establishPriceGroup() {
     const fs = yield* FileSystem.FileSystem;
     const audience = 'price-group-catalog';
-    const file = path.join(checkpointDirectory, 'price-group-revision.json');
-    const fence = Schema.fromJsonString(PriceGroupCatalogHeadResponseSchema);
-    let head;
+    const file = path.join(checkpointDirectory, 'price-group-activation.json');
+    const checkpoint = Schema.fromJsonString(
+      Schema.Struct({
+        catalogRevision: PriceGroupCatalogHeadResponseSchema.fields.catalogRevision,
+        startsAt: Schema.toEncoded(Schema.DateTimeUtcFromString),
+      }),
+    );
+    let intent;
     if (yield* fs.exists(file)) {
-      head = yield* fs.readFileString(file).pipe(Effect.flatMap(Schema.decodeUnknownEffect(fence)));
+      intent = yield* fs.readFileString(file).pipe(Effect.flatMap(Schema.decodeUnknownEffect(checkpoint)));
     } else {
-      head = yield* read(
+      const head = yield* read(
         client,
         audience,
         'price-group-catalog-head',
@@ -429,7 +441,8 @@ const seedPriceGroup = (client: SeedClient, checkpointDirectory: string) =>
         PriceGroupCatalogHeadResponseSchema,
       );
       yield* fs.makeDirectory(checkpointDirectory, { mode: 0o700, recursive: true });
-      yield* fs.writeFileString(file, yield* Schema.encodeEffect(fence)(head), { flag: 'wx', mode: 0o600 });
+      intent = { ...head, startsAt: DateTime.formatIso(DateTime.add(yield* DateTime.now, { seconds: 5 })) };
+      yield* fs.writeFileString(file, yield* Schema.encodeEffect(checkpoint)(intent), { flag: 'wx', mode: 0o600 });
     }
     const businessCode = 'LOCAL_WORKSHOP';
     const { identity } = yield* action(
@@ -443,13 +456,18 @@ const seedPriceGroup = (client: SeedClient, checkpointDirectory: string) =>
         compatibilityContracts: [{ contractId: 'commerce.customer-price-group-assignment', version: 1 }],
         description: 'Fiktivní cenová skupina místního dema',
         displayName: 'Partnerské dílny',
-        effectiveFrom,
+        effectiveFrom: intent.startsAt,
         effectiveTo: null,
-        expectedCatalogRevision: head.catalogRevision,
+        expectedCatalogRevision: intent.catalogRevision,
         reason,
       },
       CreatePriceGroupResultSchema,
     );
+    const delay =
+      DateTime.toEpochMillis(DateTime.makeUnsafe(intent.startsAt)) - DateTime.toEpochMillis(yield* DateTime.now);
+    if (delay > 0) {
+      yield* Effect.sleep(delay);
+    }
     const observed = yield* read(
       client,
       audience,
@@ -632,19 +650,38 @@ const seedProduct = (client: SeedClient, spec: (typeof localCommerceProducts)[nu
   });
 type Selection = Effect.Success<ReturnType<typeof seedProduct>>;
 
-export const verifiedLocalOpeningStock = (
+interface InventorySetupIdentity {
+  readonly bindingId: string;
+  readonly locationId: string;
+  readonly positionId: string;
+  readonly stockItemId: string;
+  readonly unitId: string;
+  readonly variantId: string;
+}
+
+export const verifiedLocalInventorySetup = (
   { items }: typeof CatalogVariantOnHandPageResponseSchema.Encoded,
-  variantId: string,
-  expectedAmount: string,
+  expected: InventorySetupIdentity,
 ) => {
   const [item] = items;
-  return items.length === 1 &&
-    item?.variantRef.resourceId === variantId &&
-    item.outcome === 'ON_HAND' &&
-    item.total.amount === expectedAmount &&
-    item.positions.every(({ onHand }) => Predicate.isTagged(onHand, 'OWNER_RECORDED'))
-    ? item.total.amount
-    : undefined;
+  if (
+    items.length !== 1 ||
+    item?.variantRef.resourceId !== expected.variantId ||
+    (item.outcome !== 'ON_HAND_UNKNOWN' && item.outcome !== 'ON_HAND') ||
+    item.stockItem.bindingRef.resourceId !== expected.bindingId ||
+    item.stockItem.stockItemRef.resourceId !== expected.stockItemId ||
+    item.stockItem.unitRef.resourceId !== expected.unitId ||
+    item.stockItem.exactSelectionMeaning.kind !== 'PRODUCT_VARIANT' ||
+    item.stockItem.exactSelectionMeaning.id !== `catalog-variant:${expected.variantId}` ||
+    !item.positions.some(
+      (position) =>
+        position.positionRef.resourceId === expected.positionId &&
+        position.stockLocation.ref.resourceId === expected.locationId,
+    )
+  ) {
+    return null;
+  }
+  return item.outcome;
 };
 
 const seedPrice = (client: SeedClient, spec: (typeof localCommerceProducts)[number], catalogSelection: Selection) =>
@@ -749,13 +786,14 @@ const seedStock = (
       { exactSelectionMeaning, unitRef },
       RegisterStockItemResultSchema,
     );
+    const bindingId = id(`binding:${spec.sku}`);
     yield* action(
       client,
       inventory,
       'establish-catalog-to-stock-binding',
       EstablishCatalogToStockBindingPayloadSchema,
       {
-        bindingRef: ref(inventoryModule, 'commerce.inventory.catalog-to-stock-binding', id(`binding:${spec.sku}`)),
+        bindingRef: ref(inventoryModule, 'commerce.inventory.catalog-to-stock-binding', bindingId),
         candidate: { catalogSelection: selection, exactSelectionMeaning, stockItem },
         evidence: { authority: 'INVENTORY_BINDING_OWNER', ownerEvidenceRef: `${source}:${spec.sku}` },
       },
@@ -777,45 +815,34 @@ const seedStock = (
       },
       EstablishStockPositionResultSchema,
     );
-    yield* action(
-      client,
-      inventory,
-      'stock-receipt',
-      StockReceiptPayloadSchema,
-      {
-        customerConfigurationId,
-        effectId: id(`receipt:${spec.sku}`),
-        positionRef: stockPosition.ref,
-        quantity: { amount: spec.onHand, unitRef },
-        reason: { code: 'LOCAL_DEMO_OPENING_STOCK', reference: spec.sku },
-        stockItemRef: stockItem.stockItemRef,
-      },
-      StockReceiptResultSchema,
-    );
-    return yield* read(
+    const page = yield* read(
       client,
       inventory,
       'catalog-variant-on-hand-page',
       CatalogVariantOnHandPageRequestSchema,
       { customerConfigurationId, variantRefs: [selection.variantRef] },
       CatalogVariantOnHandPageResponseSchema,
-    ).pipe(
-      Effect.flatMap((observed) => {
-        const amount = verifiedLocalOpeningStock(observed, selection.variantRef.resourceId, spec.onHand);
-        return amount === undefined
-          ? Effect.fail(
-              fail(
-                `Inventory has not confirmed ${spec.onHand} on hand for ${spec.sku}. Check the receipt worker and current position.`,
-              ),
-            )
-          : Effect.succeed(amount);
-      }),
-      Effect.retry({
-        schedule: Schedule.spaced('2 seconds'),
-        times: 15,
-        while: (error) => Schema.is(DemoSeedError)(error) && error.reason.startsWith('Inventory has not confirmed'),
-      }),
     );
+    const expected = {
+      bindingId,
+      locationId: stockLocationRef,
+      positionId: stockPosition.ref.resourceId,
+      stockItemId: stockItem.stockItemRef.resourceId,
+      unitId: unitRef.resourceId,
+      variantId: selection.variantRef.resourceId,
+    };
+    const stockState = verifiedLocalInventorySetup(page, expected);
+    if (
+      stockState === null ||
+      page.customerConfigurationId !== customerConfigurationId ||
+      page.backend.kind !== 'ontos_wms' ||
+      page.backend.backendId !== source
+    ) {
+      return yield* fail(
+        `Inventory setup readback did not match ${spec.sku} (${page.items[0]?.outcome ?? 'NO_RESULT'}).`,
+      );
+    }
+    return { ...expected, stockState };
   });
 
 const seedAssortment = (client: SeedClient, spec: (typeof localCommerceProducts)[number], { productRef }: Selection) =>
@@ -885,34 +912,22 @@ const seedAssortment = (client: SeedClient, spec: (typeof localCommerceProducts)
     return applicabilityBindingRef.resourceId;
   });
 
-export const seedLocalCommerceCatalog = (client: SeedClient, checkpointDirectory: string) =>
-  Effect.gen(function* seedCommerce() {
-    yield* action(
-      client,
-      catalogAudience,
-      'create-product-unit',
-      CreateProductUnitPayloadSchema,
-      {
-        code: 'LOCAL-KS',
-        evidenceRefs: [source],
-        label: 'Kus (lokální demo)',
-        reason,
-        rule: { rounding: 'DOWN', step: '1' },
-        unitRef,
-      },
-      CreateProductUnitResultSchema,
-    );
-    const catalogProducts = [];
-    for (const spec of localCommerceProducts) {
-      const selection = yield* seedProduct(client, spec);
-      catalogProducts.push({ selection, spec });
-      yield* Console.log({ ...selection, sku: spec.sku });
+const observeFixture = <A, E, R>(failures: string[], label: string, operation: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* observe() {
+    const result = yield* Effect.result(operation);
+    if (Result.isFailure(result)) {
+      const error = result.failure;
+      const message = Schema.is(DemoSeedError)(error) ? error.reason : String(error);
+      failures.push(`${label}: ${message}`);
+      return null;
     }
-    yield* Console.log(`Catalog readback: ${catalogProducts.length} active products with current SKUs.`);
-    const marketReport = yield* seedMarket(client);
-    const paymentTerm = yield* seedPaymentTerm(client);
-    const priceGroup = yield* seedPriceGroup(client, checkpointDirectory);
-    yield* action(
+    yield* Console.log(`${label}: verified`, result.success);
+    return result.success;
+  });
+
+const establishCurrencies = (client: SeedClient) =>
+  Effect.gen(function* setupCurrencies() {
+    return yield* action(
       client,
       pricingAudience,
       'set-supported-currencies',
@@ -927,6 +942,10 @@ export const seedLocalCommerceCatalog = (client: SeedClient, checkpointDirectory
       },
       SetSupportedCurrenciesResultSchema,
     );
+  });
+
+const establishInventory = (client: SeedClient) =>
+  Effect.gen(function* setupInventory() {
     const configured = yield* action(
       client,
       inventory,
@@ -959,27 +978,66 @@ export const seedLocalCommerceCatalog = (client: SeedClient, checkpointDirectory
       },
       CreateStockLocationResultSchema,
     );
-    const products = [];
-    for (const { selection, spec } of catalogProducts) {
-      const price = yield* seedPrice(client, spec, selection);
-      const onHand = yield* seedStock(
-        client,
-        spec,
-        selection,
-        stockLocation.ref.resourceId,
-        configured.configuration.configurationId,
-      );
-      const assortmentBinding = yield* seedAssortment(client, spec, selection);
-      products.push({ ...selection, assortmentBinding, netCzk: spec.netCzk, onHand, price, sku: spec.sku });
+    return { configuration: configured.configuration.configurationId, location: stockLocation.ref.resourceId };
+  });
+
+export const seedLocalCommerceCatalog = (client: SeedClient, checkpointDirectory: string) =>
+  Effect.gen(function* seedCommerce() {
+    yield* action(
+      client,
+      catalogAudience,
+      'create-product-unit',
+      CreateProductUnitPayloadSchema,
+      {
+        code: 'LOCAL-KS',
+        evidenceRefs: [source],
+        label: 'Kus (lokální demo)',
+        reason,
+        rule: { rounding: 'DOWN', step: '1' },
+        unitRef,
+      },
+      CreateProductUnitResultSchema,
+    );
+    const catalogProducts = [];
+    for (const spec of localCommerceProducts) {
+      const selection = yield* seedProduct(client, spec);
+      catalogProducts.push({ selection, spec });
+      yield* Console.log({ ...selection, sku: spec.sku });
     }
-    return {
-      ...marketReport,
-      availability:
-        'Derived: POST /availability-api/reads/current-availability with a verified purchasing-context resolution, exact Product/Variant and quantity Unit; check owner-current Catalog and Inventory evidence and the promise decision. On-hand is not a promise.',
-      paymentTerm,
-      priceGroup,
-      products,
-    };
+    yield* Console.log(`Catalog readback: ${catalogProducts.length} active products with current SKUs.`);
+    const failures: string[] = [];
+    const marketReport = yield* observeFixture(failures, 'Market / Storefront', seedMarket(client));
+    yield* observeFixture(failures, 'Payment terms', seedPaymentTerm(client));
+    yield* observeFixture(failures, 'Price Group', seedPriceGroup(client, checkpointDirectory));
+    if (marketReport === null) {
+      failures.push('Pricing and Assortment skipped: local Market was not verified.');
+    } else {
+      const currencies = yield* observeFixture(failures, 'Pricing currencies', establishCurrencies(client));
+      for (const { selection, spec } of catalogProducts) {
+        if (currencies !== null) {
+          yield* observeFixture(
+            failures,
+            `Pricing ${spec.sku} (${spec.netCzk} CZK net)`,
+            seedPrice(client, spec, selection),
+          );
+        }
+        yield* observeFixture(failures, `Assortment ${spec.sku}`, seedAssortment(client, spec, selection));
+      }
+    }
+    const stock = yield* observeFixture(failures, 'Inventory setup', establishInventory(client));
+    if (stock !== null) {
+      for (const { selection, spec } of catalogProducts) {
+        yield* observeFixture(
+          failures,
+          `Inventory ${spec.sku}`,
+          seedStock(client, spec, selection, stock.location, stock.configuration),
+        );
+      }
+    }
+    yield* Console.log(
+      'Physical stock not seeded: the selected Inventory backend effect adapter is unavailable (#806). No receipts were enqueued.',
+    );
+    return failures;
   });
 
 const tenantOperations = new Set([
@@ -991,6 +1049,7 @@ const tenantOperations = new Set([
   '/inventory/actions/select-inventory-backend',
   '/price-group-catalog/actions/create-price-group',
   '/pricing/actions/set-supported-currencies',
+  '/storefront-registry/actions/register-storefront-application',
 ]);
 
 export const scopeLocalCatalogClient = (
@@ -1039,19 +1098,31 @@ const program = Effect.gen(function* runLocalCommerce() {
   );
   const tenantSession = yield* openCommerceSession(shellOrigin, password, email);
   const scopedClient = scopeLocalCatalogClient(client, tenantSession.tenantCall, composition);
-  const report = yield* seedLocalCommerceCatalog(
+  const failures = yield* seedLocalCommerceCatalog(
     scopedClient,
     path.join('.scratch', source, environment.ONTOS_DEMO_DATABASE_NAME, new URL(shellOrigin).host),
   );
-  const tenant = yield* connectHttpTenant(shellOrigin, TenantIdSchema.make(demoTenantId), email, password);
-  const company = tenant.companies.find(({ legalEntityId }) => legalEntityId === akrosDemoLegalEntityId);
-  if (company === undefined) {
-    return yield* fail('Local fixture owner cannot select the existing Akros company.');
+  yield* observeFixture(
+    failures,
+    'Tax',
+    Effect.gen(function* seedAkrosTax() {
+      const tenant = yield* connectHttpTenant(shellOrigin, TenantIdSchema.make(demoTenantId), email, password);
+      const company = tenant.companies.find(({ legalEntityId }) => legalEntityId === akrosDemoLegalEntityId);
+      if (company === undefined) {
+        return yield* fail('Local fixture owner cannot select the existing Akros company.');
+      }
+      const akros = { ...tenant, companies: [company] };
+      const taxPlan = yield* runTaxBaseline('dry-run', akros, Option.none());
+      const tax = yield* runTaxBaseline('apply', akros, Option.some(taxPlan.fingerprint), { companiesExpected: 1 });
+      return tax.reports;
+    }),
+  );
+  if (failures.length > 0) {
+    return yield* fail(`Local commerce fixture failures:\n${failures.join('\n')}`);
   }
-  const akros = { ...tenant, companies: [company] };
-  const taxPlan = yield* runTaxBaseline('dry-run', akros, Option.none());
-  const tax = yield* runTaxBaseline('apply', akros, Option.some(taxPlan.fingerprint), { companiesExpected: 1 });
-  return yield* Console.log({ ...report, tax: tax.reports });
+  return yield* Console.log(
+    'All writable local commerce fixture owners verified. Availability is derived and is not seeded.',
+  );
 });
 
 if (import.meta.main) {
