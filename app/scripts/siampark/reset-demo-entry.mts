@@ -15,7 +15,7 @@ import {
 import type { DemoResetChildEnvironment } from './reset-configuration.mts';
 
 const workspaceRoot = path.resolve(import.meta.dirname, '../..');
-const ResetStepSchema = Schema.Literals(['migrate', 'reset', 'validate']);
+const ResetStepSchema = Schema.Literals(['migrate', 'activate', 'reset', 'validate']);
 type ResetStep = typeof ResetStepSchema.Type;
 export const makeDemoResetCommand = (environment: DemoResetChildEnvironment, step: ResetStep) => {
   const options = {
@@ -29,6 +29,13 @@ export const makeDemoResetCommand = (environment: DemoResetChildEnvironment, ste
   if (step === 'migrate') {
     return ChildProcess.make('pnpm', ['db:migrate'], options);
   }
+  if (step === 'activate') {
+    return ChildProcess.make(
+      process.execPath,
+      [path.join(workspaceRoot, 'scripts/activate-access-catalog-release.mts')],
+      options,
+    );
+  }
   return ChildProcess.make(
     process.execPath,
     [path.join(workspaceRoot, 'scripts/siampark/reset-demo.mts'), ...(step === 'validate' ? ['--validate-only'] : [])],
@@ -40,15 +47,12 @@ export const executeDemoReset = Effect.fn('NajemparkDemo.executeGuardedReset')(f
   validateOnly: boolean,
   execute: (step: ResetStep) => Effect.Effect<void, DemoResetConfigurationError>,
 ) {
-  yield* validateResetEnvironment(environment).pipe(
-    Effect.mapError(
-      () => new DemoResetConfigurationError({ reason: 'Only validated local development configuration is permitted' }),
-    ),
-  );
+  yield* validateResetEnvironment(environment);
   if (validateOnly) {
     return yield* execute('validate');
   }
   yield* execute('migrate');
+  yield* execute('activate');
   return yield* execute('reset');
 });
 

@@ -1,5 +1,5 @@
 import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../database/identity-enrollment.ts';
-import { makeDatabaseIdentityEnrollmentLive } from '@app/core-runtime';
+import { makeDatabaseIdentityEnrollmentLive, SHARED_RUNTIME_IDENTITY } from '@app/core-runtime';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -14,15 +14,15 @@ import { Config, ConfigProvider, Console, DateTime, Effect, FileSystem, Layer, P
 import { isSqlError } from 'effect/sql/SqlError';
 
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '../packages/core-runtime/src/auth/staff-authentication-namespace.ts';
-import { AuthConfig } from '../apps/shell-super-app/api/auth/config.ts';
-import { AuthDatabase, AuthDatabaseLive } from '../apps/shell-super-app/api/auth/db/client.ts';
+import { AuthDatabase, AuthDatabaseFromDatabaseConfigLive } from '../apps/shell-super-app/api/auth/db/client.ts';
 import { account, user } from '../apps/shell-super-app/api/auth/db/schema.ts';
 import { CoreDatabase, CoreDatabaseLive } from '../packages/core-runtime/src/db/client.ts';
 import {
   DatabaseConfig,
-  parseDatabaseConfig,
   parseDatabaseConnectionPair,
+  targetsSameDatabase,
 } from '../packages/core-runtime/src/db/config.ts';
+import type { DatabaseConnectionPair } from '../packages/core-runtime/src/db/config.ts';
 import type { DatabaseConnectionError } from '../packages/core-runtime/src/db/connection-error.ts';
 import { LegalEntityIdSchema, PrincipalIdSchema, TenantIdSchema } from '../packages/core-runtime/src/access/ids.ts';
 import {
@@ -117,7 +117,7 @@ export const LOCAL_DEVELOPMENT_VERTICALS = Object.freeze([
 export interface LocalDevelopmentConfiguration {
   readonly authBaseUrl: string;
   readonly authSecret: Redacted.Redacted;
-  readonly databaseAdminUrl: string;
+  readonly databases: DatabaseConnectionPair;
   readonly email: string;
   readonly password: Redacted.Redacted;
   readonly principalDisplayName: string;
@@ -261,12 +261,27 @@ const parseLocalDevelopmentConfigurationFromProvider = (provider: ConfigProvider
     if (Redacted.value(authSecret).length < 32) {
       return yield* failure('local_configuration_invalid', 'BETTER_AUTH_SECRET must contain at least 32 characters');
     }
-    const databasePair = yield* parseDatabaseConnectionPair({
-      DATABASE_ADMIN_URL: source.databaseAdminUrl,
-      DATABASE_URL: source.databaseUrl,
-    }).pipe(Effect.mapError((error) => failure('local_configuration_invalid', error.reason)));
+    const databasePair = yield* parseDatabaseConnectionPair(
+      {
+        DATABASE_ADMIN_URL: source.databaseAdminUrl,
+        DATABASE_URL: source.databaseUrl,
+      },
+      { rejectIdentityOverrides: true },
+    ).pipe(Effect.mapError((error) => failure('local_configuration_invalid', error.reason)));
     if (!loopbackHosts.has(databasePair.admin.host) || !loopbackHosts.has(databasePair.runtime.host)) {
       return yield* failure('local_configuration_invalid', 'Both PostgreSQL endpoints must be local');
+    }
+    if (!targetsSameDatabase(databasePair.admin, databasePair.runtime)) {
+      return yield* failure(
+        'local_configuration_invalid',
+        'DATABASE_URL and DATABASE_ADMIN_URL must name the same PostgreSQL server, port and database',
+      );
+    }
+    if (databasePair.runtime.user !== SHARED_RUNTIME_IDENTITY.role) {
+      return yield* failure(
+        'local_configuration_invalid',
+        `DATABASE_URL must connect as the ${SHARED_RUNTIME_IDENTITY.role} role`,
+      );
     }
     const spiceDbPreSharedKey = Redacted.make(Redacted.value(source.spiceDbPreSharedKey).trim());
     const spiceDb = yield* parseSpiceDbConfig({
@@ -283,7 +298,7 @@ const parseLocalDevelopmentConfigurationFromProvider = (provider: ConfigProvider
     return {
       authBaseUrl,
       authSecret,
-      databaseAdminUrl: databasePair.admin.connectionString,
+      databases: databasePair,
       email: LOCAL_DEVELOPMENT_CONTEXT.email,
       password: LOCAL_DEVELOPMENT_CONTEXT.password,
       principalDisplayName: LOCAL_DEVELOPMENT_CONTEXT.principalDisplayName,
@@ -696,6 +711,18 @@ const localInstallationRuntime = (
   >;
 };
 
+/** Auth, Core and every scoped access writer use the enrolled runtime login, never the migration admin. */
+export const makeLocalDevelopmentRuntime = (
+  configuration: Pick<LocalDevelopmentConfiguration, 'databases' | 'spiceDb'>,
+) => {
+  const runtimeConfiguration = Layer.succeed(DatabaseConfig, configuration.databases.runtime);
+  const database = CoreDatabaseLive.pipe(Layer.provide(runtimeConfiguration));
+  return Layer.mergeAll(
+    AuthDatabaseFromDatabaseConfigLive.pipe(Layer.provide(runtimeConfiguration)),
+    localInstallationRuntime(database, configuration.spiceDb),
+  );
+};
+
 export const initializeLocalDevelopment = (
   environmentEffect?: Effect.Effect<LocalDevelopmentEnvironment, LocalDevelopmentInitializationError>,
 ): Effect.Effect<
@@ -722,34 +749,10 @@ export const initializeLocalDevelopment = (
       Effect.mapError(() => failure('local_contract_invalid', 'The pinned access catalog artifact could not be read')),
     );
     const installedModuleKeys = installedModuleKeysOf(moduleIds, accessModules);
-    const authUser = yield* ensureAuthUser(configuration).pipe(
-      Effect.provide(
-        AuthDatabaseLive.pipe(
-          Layer.provide(
-            Layer.succeed(AuthConfig, {
-              baseUrl: configuration.authBaseUrl,
-              connectionString: configuration.databaseAdminUrl,
-              secret: Redacted.value(configuration.authSecret),
-              secureCookies: false,
-              supportUserIds: [],
-              trustedOrigins: [configuration.authBaseUrl],
-            }),
-          ),
-        ),
-      ),
-      Effect.catchTag('AuthDatabaseConnectionError', () =>
-        failure('local_persistence_failed', 'The local authentication database could not be opened'),
-      ),
-    );
-    const databaseConfiguration = yield* parseDatabaseConfig({
-      DATABASE_URL: configuration.databaseAdminUrl,
-    }).pipe(
-      Effect.mapError(() => failure('local_configuration_invalid', 'The local Core database configuration is invalid')),
-    );
-    const databaseLayers = CoreDatabaseLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, databaseConfiguration)));
-    yield* Effect.gen(function* initializeCore() {
+    const authUser = yield* Effect.gen(function* initializeContext() {
+      const ensuredAuthUser = yield* ensureAuthUser(configuration);
       const database = yield* CoreDatabase;
-      yield* reconcileCoreContext(database.executor, authUser.userId, installedModuleKeys);
+      yield* reconcileCoreContext(database.executor, ensuredAuthUser.userId, installedModuleKeys);
       // One bootstrap of the local tenant: its scopes, its owner's memberships, the release and the role
       // "Plný přístup" — projected by the single Core writer, which is what the local gate reads.
       const scope = yield* stageScopeOf({
@@ -826,8 +829,12 @@ export const initializeLocalDevelopment = (
           },
         ],
       }).pipe(Effect.mapError((error) => failure('local_persistence_failed', `${error.code}: ${error.reason}`)));
+      return ensuredAuthUser;
     }).pipe(
-      Effect.provide(localInstallationRuntime(databaseLayers, configuration.spiceDb)),
+      Effect.provide(makeLocalDevelopmentRuntime(configuration)),
+      Effect.catchTag('AuthDatabaseConnectionError', () =>
+        failure('local_persistence_failed', 'The local authentication database could not be opened'),
+      ),
       // A pool that cannot be opened is this seed's failure, reported with the reason it recorded.
       Effect.catchTag('DatabaseConnectionError', () =>
         failure('local_persistence_failed', 'The local Core database could not be opened'),

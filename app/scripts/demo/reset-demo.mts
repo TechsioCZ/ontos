@@ -13,7 +13,12 @@ import { ConfigProvider, Console, Effect, Exit, FileSystem, Layer, Path, Schema 
 import { Command, Flag } from 'effect/cli';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 
-import { resetChildEnvironment, resetEnvironment, validateResetEnvironment } from '../siampark/reset-configuration.mts';
+import {
+  DemoResetConfigurationError,
+  resetChildEnvironment,
+  resetEnvironment,
+  validateResetEnvironment,
+} from '../siampark/reset-configuration.mts';
 
 class SalesDemoResetError extends Schema.TaggedError<SalesDemoResetError>()('SalesDemoResetError', {
   reason: Schema.String,
@@ -112,7 +117,13 @@ const command = Command.make(
   { validateOnly: Flag.Boolean('validate-only').pipe(Flag.withDefault(false)) },
   ({ validateOnly }) =>
     main(validateOnly).pipe(
-      Effect.tapError((failure) => Console.error(`Sales demo reset failed (${failure._tag}).`)),
+      Effect.tapError((failure) =>
+        Console.error(
+          Schema.is(DemoResetConfigurationError)(failure)
+            ? `Sales demo reset failed (${failure._tag}): ${failure.reason}; no configuration values are logged.`
+            : `Sales demo reset failed (${failure._tag}).`,
+        ),
+      ),
       Effect.scoped,
     ),
 );

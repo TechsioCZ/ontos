@@ -3,7 +3,10 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { NodeServices } from '@effect/platform-node';
-import { Effect, Exit, Schema } from 'effect';
+import { PgClient } from '@effect/sql-pg';
+import { sql as sqlStatement } from 'drizzle-orm';
+import { ConfigProvider, Context, Effect, Exit, Layer, Redacted, Schema } from 'effect';
+import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 import { ConnectionError, SqlError } from 'effect/sql/SqlError';
 
@@ -14,6 +17,19 @@ import { defineTenantModuleEntrypoint } from '../../packages/core-runtime/src/mo
 import { makeModuleContractFixture } from '../../packages/core-runtime/src/testing/module-contract.ts';
 import { makeTestDatabase } from '../../packages/core-runtime/tests/support/database.ts';
 import { SPICEDB_TEST_CERTIFICATE } from '../../packages/core-runtime/tests/support/spicedb-test-certificate.ts';
+import { AuthDatabase } from '../../apps/shell-super-app/api/auth/db/client.ts';
+import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../../database/identity-enrollment.ts';
+import {
+  AccessMembershipStore,
+  makeAccessMembershipDrizzleStore,
+} from '../../packages/core-runtime/src/access/intent/memberships.ts';
+import { CoreDatabase } from '../../packages/core-runtime/src/db/client.ts';
+import { DatabasePools } from '../../packages/core-runtime/src/db/database-client.ts';
+import { stageScopeOf } from '../../packages/core-runtime/src/install/stage-context-bootstrap.ts';
+import {
+  scriptedPgClientLayer,
+  testSqlConnection,
+} from '../../packages/core-runtime/src/testing/scripted-pg-client.ts';
 import type { deriveOntosModuleDeploymentContract } from '../generate-ontos-module-contract.mts';
 import {
   LOCAL_DEVELOPMENT_VERTICALS,
@@ -22,6 +38,7 @@ import {
   classifyExactLocalRecord,
   classifyLocalModuleState,
   deriveActivatedModuleIds,
+  makeLocalDevelopmentRuntime,
   moduleStateIdFor,
   parseLocalDevelopmentConfiguration,
   reconcileCoreContext,
@@ -69,7 +86,12 @@ it.effect('accepts only a development configuration with local service endpoints
   Effect.gen(function* testEffect1() {
     const configuration = yield* parseLocalDevelopmentConfiguration(localEnvironment);
     expect(configuration.email).toBe(LOCAL_DEVELOPMENT_CONTEXT.email);
-    expect(configuration.databaseAdminUrl).toBe(localEnvironment.DATABASE_ADMIN_URL);
+    expect(configuration).toMatchObject({
+      databases: {
+        admin: { connectionString: localEnvironment.DATABASE_ADMIN_URL, expectedRole: 'ontos_admin' },
+        runtime: { connectionString: localEnvironment.DATABASE_URL, expectedRole: 'ontos_runtime' },
+      },
+    });
 
     yield* Effect.all(
       [
@@ -93,6 +115,106 @@ it.effect('accepts only a development configuration with local service endpoints
         }),
       ),
     );
+  }),
+);
+
+it.effect('the initializer composition uses only the runtime login for Auth, Core and scoped access', () =>
+  Effect.scoped(
+    Effect.gen(function* verifyInitializerIdentities() {
+      const queries: { readonly role: string; readonly statement: string }[] = [];
+      const poolFor = (role: string) =>
+        Layer.build(
+          scriptedPgClientLayer(
+            Effect.succeed(
+              testSqlConnection((statement, params) => {
+                queries.push({ role, statement });
+                if (statement.includes("set_config('ontos.tenant_id'")) {
+                  return Effect.succeed([{ legal_entity_id: params[1], role, tenant_id: params[0] }]);
+                }
+                return Effect.succeed(
+                  statement === 'select session_user::text as role' || statement === 'select current_user::text as role'
+                    ? [{ role }]
+                    : [],
+                );
+              }),
+            ),
+          ).pipe(Layer.provide(Reactivity.layer)),
+        ).pipe(Effect.map((context) => Context.get(context, PgClient.PgClient)));
+      const runtime = yield* poolFor('ontos_runtime');
+      const configuration = yield* parseLocalDevelopmentConfiguration(localEnvironment);
+      const context = yield* Layer.build(makeLocalDevelopmentRuntime(configuration)).pipe(
+        Effect.provideService(DatabasePools, {
+          acquire: (pool) =>
+            Effect.sync(() => {
+              const url = Redacted.value(pool.url ?? Redacted.make(''));
+              expect(url).toBe(localEnvironment.DATABASE_URL);
+              return runtime;
+            }),
+        }),
+        Effect.provide(
+          ConfigProvider.layerAdd(ConfigProvider.fromEnvRecord({ ONTOS_DATABASE_POOL_SHARED: 'true' }), {
+            asPrimary: true,
+          }),
+        ),
+      );
+      const sessionRole = sqlStatement`select session_user::text as role`;
+      expect(yield* Context.get(context, AuthDatabase).executor.execute(sessionRole, 'objects')).toEqual([
+        { role: 'ontos_runtime' },
+      ]);
+      expect(yield* Context.get(context, CoreDatabase).executor.execute(sessionRole, 'objects')).toEqual([
+        { role: 'ontos_runtime' },
+      ]);
+      const scope = yield* stageScopeOf(LOCAL_DEVELOPMENT_CONTEXT);
+      expect(yield* Context.get(context, AccessMembershipStore).loadTenantMemberships(scope)).toEqual([]);
+      expect(
+        queries.filter(({ statement }) => statement.includes("set_config('ontos.tenant_id'")).map(({ role }) => role),
+      ).toEqual(['ontos_runtime']);
+      expect(queries.some(({ statement }) => statement.includes('from "core"."access_memberships"'))).toBe(true);
+    }),
+  ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect('an administrative connection still cannot install tenant access scope', () =>
+  Effect.gen(function* refuseAdministrativeScope() {
+    const queries: string[] = [];
+    const executor = yield* makeTestDatabase(
+      (statement) =>
+        Effect.sync(() => {
+          queries.push(statement);
+          return [];
+        }),
+      { currentRole: 'ontos_admin' },
+    );
+    const memberships = makeAccessMembershipDrizzleStore({ enrollment: APP_DATABASE_IDENTITY_ENROLLMENT, executor });
+    const scope = yield* stageScopeOf(LOCAL_DEVELOPMENT_CONTEXT);
+    const error = yield* memberships.loadTenantMemberships(scope).pipe(Effect.flip);
+    expect(error.code).toBe('access_intent_unavailable');
+    expect(queries.some((statement) => statement.includes('from "core"."access_memberships"'))).toBe(false);
+    expect(queries.at(-1)).toBe('ROLLBACK');
+  }),
+);
+
+it.effect('refuses mismatched databases and runtime identity overrides before opening either pool', () =>
+  Effect.gen(function* rejectInvalidDatabasePairs() {
+    for (const databaseUrl of [
+      localEnvironment.DATABASE_ADMIN_URL,
+      'postgres://party_registry_worker:runtime@localhost:5432/ontos',
+      'postgres://ontos_runtime:runtime@localhost:5433/ontos',
+      'postgres://ontos_runtime:runtime@localhost:5432/another_database',
+      'postgres://ontos_runtime:runtime@localhost:5432/ontos?user=ontos_admin',
+      'postgres://ontos_runtime:runtime@localhost:5432/ontos?host=remote.example.com',
+    ]) {
+      const error = yield* parseLocalDevelopmentConfiguration({
+        ...localEnvironment,
+        DATABASE_URL: databaseUrl,
+      }).pipe(Effect.flip);
+      expect(error.code).toBe('local_configuration_invalid');
+    }
+    const adminOverride = yield* parseLocalDevelopmentConfiguration({
+      ...localEnvironment,
+      DATABASE_ADMIN_URL: `${localEnvironment.DATABASE_ADMIN_URL}?host=remote.example.com`,
+    }).pipe(Effect.flip);
+    expect(adminOverride.code).toBe('local_configuration_invalid');
   }),
 );
 
