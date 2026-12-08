@@ -1,7 +1,7 @@
 {
   "version": "8",
   "dialect": "postgres",
-  "id": "327e50ca-3206-4589-8c31-14463726d917",
+  "id": "8a967faf-28c7-46a0-8424-0a83e99c1f67",
   "prevIds": [
     "86040a72-9757-49b4-9420-66234feb637d"
   ],
@@ -370,6 +370,19 @@
       "generated": null,
       "identity": null,
       "name": "provider_subject_id",
+      "entityType": "columns",
+      "schema": "commerce_auth",
+      "table": "communication_issuance"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "released_content_digest",
       "entityType": "columns",
       "schema": "commerce_auth",
       "table": "communication_issuance"

@@ -27,7 +27,7 @@ const portalAuthProtectedReleaseEntrypoint = defineTenantModuleEntrypoint({
 
 /** A deployment that composes no protected handoff releases nothing: typed unavailable, never a refusal. */
 export interface PortalAuthProtectedReleaseServices {
-  readonly handoff: Option.Option<Pick<ProtectedHandoffService, 'release'>>;
+  readonly handoff: Option.Option<Pick<ProtectedHandoffService, 'bindRelease' | 'release'>>;
 }
 
 const unavailable = (cause?: unknown) => {

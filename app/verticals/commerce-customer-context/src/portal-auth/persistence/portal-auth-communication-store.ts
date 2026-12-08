@@ -214,6 +214,36 @@ export const makeCommercePortalAuthCommunicationStore = (
         Effect.mapError(outboxUnavailable('request-presence')),
       );
 
+  const decisionOf: PortalAuthCommunicationStoreService['decisionOf'] = (issuanceRef) =>
+    database
+      .select({ outcome: communicationRequestOutbox.outcome })
+      .from(communicationRequestOutbox)
+      .where(eq(communicationRequestOutbox.issuanceRef, issuanceRef))
+      .limit(1)
+      .pipe(
+        Effect.map((rows) => Option.fromNullishOr(rows[0]?.outcome)),
+        Effect.mapError(stateUnavailable),
+      );
+
+  const pinReleasedContent: PortalAuthCommunicationStoreService['pinReleasedContent'] = (input) =>
+    database
+      .update(communicationIssuance)
+      .set({ releasedContentDigest: input.templateContentDigest, updatedAt: dateOf(input.now) })
+      .where(
+        and(
+          eq(communicationIssuance.issuanceRef, input.issuanceRef),
+          or(
+            isNull(communicationIssuance.releasedContentDigest),
+            eq(communicationIssuance.releasedContentDigest, input.templateContentDigest),
+          ),
+        ),
+      )
+      .returning({ issuanceRef: communicationIssuance.issuanceRef })
+      .pipe(
+        Effect.map((rows) => rows.length > 0),
+        Effect.mapError(stateUnavailable),
+      );
+
   const settle = (issuanceRef: PortalAuthIssuanceRef, state: IssuanceSettlement) =>
     DateTime.nowAsDate.pipe(
       Effect.flatMap((now) =>
@@ -377,10 +407,12 @@ export const makeCommercePortalAuthCommunicationStore = (
   return {
     claimDue,
     complete,
+    decisionOf,
     find,
     forget,
     forgetExpired,
     holdsRequest,
+    pinReleasedContent,
     record,
     recordDecision,
     release,

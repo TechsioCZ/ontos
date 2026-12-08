@@ -112,6 +112,28 @@ export const encodeOutcome = (submission: PortalAuthTransportAnswer) =>
     Effect.flatMap(Schema.encodeEffect(Schema.fromJsonString(StoredOutcomeSchema))),
   );
 
+const decodeStoredOutcome = Schema.decodeUnknownOption(Schema.fromJsonString(StoredOutcomeSchema));
+/**
+ * The intents Auth's own recorded decision lets a protected release serve: those Communications decided PENDING_HANDOFF.
+ * `None` while nothing is decided yet (the row is pending or only RELAYED) or the stored text does not read as a decision; a
+ * conflict, NO_MESSAGE or a decision without such an intent serves none.
+ */
+export const releasableIntentsOf = (outcome: Option.Option<string>): Option.Option<readonly string[]> =>
+  outcome.pipe(
+    Option.flatMap(decodeStoredOutcome),
+    Option.flatMap((stored): Option.Option<readonly string[]> => {
+      if (stored.outcome === 'RELAYED') {
+        return Option.none();
+      }
+      if (stored.outcome === 'CONFLICT' || stored.decision.kind === 'NO_MESSAGE') {
+        return Option.some([]);
+      }
+      return Option.some(
+        stored.decision.intents.flatMap(({ intentId, status }) => (status === 'PENDING_HANDOFF' ? [intentId] : [])),
+      );
+    }),
+  );
+
 /** Whether any message can still leave for this decision: a stop is final and is never repaired by reissuing. */
 export const leavesNoMessage = (submission: PortalAuthTransportAnswer): boolean => {
   if (submission.outcome === 'RELAYED') {
