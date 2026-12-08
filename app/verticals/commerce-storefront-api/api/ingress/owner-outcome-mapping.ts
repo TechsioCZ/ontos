@@ -166,6 +166,11 @@ const ownerCodeCauses = {
   administrative_scope_exceeded: permissionDenied,
   grantor_not_authorized: permissionDenied,
   privacy_action_rejected: { code: 'CONSENT_UPDATE_REJECTED' },
+  /** Privacy's refusals of a customer's own Consent change (#332); a stale revision stays the conflict it is. */
+  privacy_own_consent_denied: permissionDenied,
+  privacy_own_consent_not_found: { code: 'CONSENT_NOT_FOUND' },
+  privacy_own_consent_notice_invalid: { code: 'CONSENT_NOTICE_INVALID' },
+  privacy_own_consent_stale: revisionConflict,
   saved_address_reconciliation_required: { code: 'SAVED_ADDRESS_RECONCILIATION_REQUIRED' },
 } as const satisfies Record<string, StorefrontProblemCause>;
 
@@ -191,6 +196,7 @@ const uncommittedUnavailableCodes: ReadonlySet<string> = new Set([
   'counterparty_access_unavailable',
   'module_state_check_unavailable',
   'operation_context_unavailable',
+  'privacy_own_consent_unavailable',
 ]);
 
 type OwnerActionProblem =

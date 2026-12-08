@@ -52,6 +52,9 @@
       "path": "../../packages/pricing-contracts"
     },
     {
+      "path": "../../packages/privacy-contracts"
+    },
+    {
       "path": "../../packages/shared-contracts"
     },
     {

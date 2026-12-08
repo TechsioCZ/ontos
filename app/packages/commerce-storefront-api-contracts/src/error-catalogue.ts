@@ -149,6 +149,20 @@ export const storefrontProblemCatalogue = {
     retry: 'yes',
     statuses: [503],
   }),
+  CONSENT_NOT_FOUND: proposed({
+    csCZ: 'Tento souhlas nelze změnit.',
+    messageKey: 'storefront.consent.notFound',
+    recovery: 'REFRESH_GOVERNED_READS',
+    retry: 'no',
+    statuses: [404],
+  }),
+  CONSENT_NOTICE_INVALID: proposed({
+    csCZ: 'Souhlas lze udělit jen s aktuálním poučením. Načtěte souhlasy znovu.',
+    messageKey: 'storefront.consent.noticeInvalid',
+    recovery: 'REFRESH_GOVERNED_READS',
+    retry: 'no',
+    statuses: [422],
+  }),
   CONSENT_UPDATE_REJECTED: problem({
     csCZ: 'Tento souhlas se nepodařilo změnit. Zkontrolujte jeho aktuální stav.',
     messageKey: 'storefront.consent.updateRejected',

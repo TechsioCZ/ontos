@@ -234,6 +234,18 @@ export const channelRoutes = {
     form: 'customerAction',
     ownerCalls: [currentApplication, `${customerContext}.revoke-counterparty-access-invitation`],
   },
+  /** Privacy decides the list by the customer's own binding, which it asks Customer Context for itself (#332). */
+  'retail-consents.list': {
+    channels: retailOnly,
+    form: 'customerRead',
+    ownerCalls: [currentApplication, 'privacy.core.api.own-consents'],
+  },
+  /** Privacy compares the revision in `If-Match` and answers a repeat itself; no change record covers Consent. */
+  'retail-consent-change.change': {
+    channels: retailOnly,
+    form: 'customerAction',
+    ownerCalls: [currentApplication, 'privacy.core.consent-self-service'],
+  },
   /**
    * The revision in `If-Match` is the payment terms revision: Customer Context's read says whether a preference is
    * held at all, so a repeat after a committed clear answers `204` too, and only then is the change forwarded.

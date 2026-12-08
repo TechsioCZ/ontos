@@ -2927,6 +2927,139 @@
           }
         }
       ]
+    },
+    "retail-consents.list": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/consents",
+            "query": {
+              "language": "cs-CZ"
+            },
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "consents": [
+                {
+                  "channel": "EMAIL",
+                  "consentId": "marketing-email-1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d",
+                  "decisionId": "consent-self-service:dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+                  "effectiveAt": "2026-12-08T10:00:00.000Z",
+                  "purposeMeaning": "Zasílání obchodních sdělení",
+                  "revision": 1,
+                  "state": "GIVEN"
+                },
+                {
+                  "channel": "SMS",
+                  "consentId": "marketing-sms-0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c",
+                  "notice": {
+                    "language": "cs-CZ",
+                    "noticeId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+                    "wording": "Souhlasím se zasíláním obchodních sdělení formou SMS."
+                  },
+                  "purposeMeaning": "Zasílání obchodních sdělení",
+                  "revision": 0,
+                  "state": "NOT_GIVEN"
+                }
+              ],
+              "profileId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/consents",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "_tag": "StorefrontForbiddenProblem",
+              "detail": "K požadovaným údajům nemáte oprávnění.",
+              "status": 403,
+              "title": "profile access denied",
+              "type": "https://ontos.dev/problems/commerce-storefront/profile-access-denied",
+              "code": "PROFILE_ACCESS_DENIED",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.profile.accessDenied",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "retail-consent-change.change": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/consents/marketing-sms-0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1",
+              "if-match": "\"0\""
+            },
+            "body": {
+              "noticeId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+              "state": "GIVEN"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "consentId": "marketing-sms-0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c",
+              "decisionId": "consent-self-service:ffffffff-ffff-4fff-8fff-ffffffffffff",
+              "effectiveAt": "2026-12-08T10:05:00.000Z",
+              "state": "GIVEN"
+            },
+            "headers": {
+              "etag": "\"1\""
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/consents/marketing-sms-0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1",
+              "if-match": "\"0\""
+            },
+            "body": {
+              "state": "WITHDRAWN"
+            }
+          },
+          "response": {
+            "status": 412,
+            "body": {
+              "_tag": "StorefrontPreconditionFailedProblem",
+              "detail": "Údaje se mezitím změnily. Načtěte aktuální verzi a zkuste to znovu.",
+              "status": 412,
+              "title": "action revision conflict",
+              "type": "https://ontos.dev/problems/commerce-storefront/action-revision-conflict",
+              "code": "ACTION_REVISION_CONFLICT",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.action.revisionConflict",
+              "severity": "error"
+            }
+          }
+        }
+      ]
     }
   }
 }

@@ -48,6 +48,8 @@ import { retailProductPriceChannelIngressLive } from './ingress/retail-product-p
 import { retailProfileChannelIngressLive } from './ingress/retail-profile-ingress.ts';
 import { contentsChannelIngressLive } from './ingress/contents-ingress.ts';
 import { counterpartyInvitationChannelIngressLive } from './ingress/counterparty-invitation-ingress.ts';
+import { retailConsentChangeChannelIngressLive } from './ingress/retail-consent-change-ingress.ts';
+import { retailConsentsChannelIngressLive } from './ingress/retail-consents-ingress.ts';
 import { retailPaymentTermPreferenceChannelIngressLive } from './ingress/retail-payment-term-preference-ingress.ts';
 // </generated-governed-http-handler-imports>
 
@@ -134,6 +136,8 @@ const apiHandlersLive = Layer.mergeAll(
   retailProfileChannelIngressLive,
   contentsChannelIngressLive,
   counterpartyInvitationChannelIngressLive,
+  retailConsentsChannelIngressLive,
+  retailConsentChangeChannelIngressLive,
   retailPaymentTermPreferenceChannelIngressLive,
   // </generated-governed-http-handler-layers>
 );

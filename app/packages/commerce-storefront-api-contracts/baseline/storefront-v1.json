@@ -3047,6 +3047,173 @@
         }
       }
     },
+    "retail-consent-change.change": {
+      "method": "PUT",
+      "path": "/storefront/v1/retail-profiles/{profileId}/consents/{consentId}",
+      "request": {
+        "body": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "body.noticeId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.state": {
+          "enum": [
+            "GIVEN",
+            "WITHDRAWN"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "path.consentId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "path.profileId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.consentId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.decisionId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.effectiveAt": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.state": {
+          "enum": [
+            "GIVEN",
+            "WITHDRAWN"
+          ],
+          "required": true,
+          "type": "string"
+        }
+      }
+    },
+    "retail-consents.list": {
+      "method": "GET",
+      "path": "/storefront/v1/retail-profiles/{profileId}/consents",
+      "request": {
+        "path.profileId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "query.language": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.consents": {
+          "enum": [],
+          "required": true,
+          "type": "array"
+        },
+        "200.consents[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.consents[].channel": {
+          "enum": [
+            "EMAIL",
+            "PHONE",
+            "PUSH",
+            "SMS"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.consents[].consentId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.consents[].decisionId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.consents[].effectiveAt": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.consents[].notice": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.consents[].notice.language": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.consents[].notice.noticeId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.consents[].notice.wording": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.consents[].purposeMeaning": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.consents[].revision": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.consents[].state": {
+          "enum": [
+            "GIVEN",
+            "NOT_GIVEN",
+            "UNRESOLVED",
+            "WITHDRAWN"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.profileId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        }
+      }
+    },
     "retail-payment-term-preference.clear": {
       "method": "DELETE",
       "path": "/storefront/v1/retail-profiles/{profileId}/payment-term-preference",
