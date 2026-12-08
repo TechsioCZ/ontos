@@ -551,9 +551,9 @@ For a leaked secret, revoke the key first, then rotate.
 
 Off by default ([ADR-0035](../adr/0035-delegation-for-signed-in-shop-customers.md)). Its published uses
 are the signed-in customer's [display price](#display-price-pricing-to-customer-context-catalog-and-market-catalog),
-a Retail [payment term preference](#payment-term-preference-customer-context-to-payment-term-catalog) and a
-Counterparty [invitation's contact](#invitation-contact-customer-context-to-party-registry), and each
-needs the security review named in the ADR before it is switched on. Each pair is switched on by itself: a
+a Retail [payment term preference](#payment-term-preference-customer-context-to-payment-term-catalog), a
+Counterparty [invitation's contact](#invitation-contact-customer-context-to-party-registry) and a Retail
+customer's [own Consent](#own-consent-privacy-to-customer-context), and each needs the security review named in the ADR before it is switched on. Each pair is switched on by itself: a
 `delegation-revalidate` entry admits only the source module it names in `sourceAudience`, and an entry that
 names no source admits no relay. Each Tenant then needs all of the following; each missing part fails closed.
 
@@ -639,3 +639,24 @@ Without the entry the Shell refuses the relay, Customer Context cannot ask Party
 or a new delivery answers `503` `ACTION_SERVICE_UNAVAILABLE`. Removing the entry switches the relay off
 again and leaves Pricing's entries as they are.
 
+### Own Consent: Privacy to Customer Context
+
+Off until an operator switches it on by name (ADR-0035,
+[amendment of 8 December 2026](../adr/0035-delegation-for-signed-in-shop-customers.md#amendment-8-december-2026-privacy-to-customer-context)),
+**after** a security review of the relay. It serves the storefront's own Consent routes
+(`GET retail-profiles/{profileId}/consents` and `PUT …/consents/{consentId}`): Privacy asks Customer Context, as the
+signed-in customer, for their own Retail binding to the profile and its `retail.consent.manage` permission. Beside
+the list above:
+
+- one `delegation-revalidate` entry with `"sourceAudience": "privacy"` and
+  `"targetAudience": "commerce-customer-context"`; an entry for `commerce-customer-context` that names no source, or
+  Pricing, never admits Privacy;
+- the storefront's `gateway-context` entry with `"targetAudience": "privacy"`;
+- Privacy's module credential (`ONTOS_GATEWAY_MODULE_API_KEY`) and its entry in `ONTOS_GATEWAY_MODULE_BINDINGS`;
+- a published release that carries Privacy's portal role `privacy.core.consent-subject`. A Retail binding activated
+  before that has no role until an operator holding `commerce.customer-context.consent-portal-roles.assign` runs
+  Customer Context's `commerce.customer-context.assign-consent-portal-roles` page by page
+  ([rollout](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#own-marketing-consent)).
+
+Without the entry the Shell refuses the relay, Privacy cannot confirm the customer's binding, and both routes refuse
+and change nothing. Removing the entry switches the relay off again and leaves the other entries as they are.

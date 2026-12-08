@@ -37,6 +37,8 @@ const outcomeClasses = {
   ACTION_SERVICE_UNAVAILABLE: 'owner_unavailable',
   ASSORTMENT_VERIFICATION_UNAVAILABLE: 'owner_unavailable',
   AUTHORIZATION_UNAVAILABLE: 'owner_unavailable',
+  CONSENT_NOT_FOUND: 'rejected',
+  CONSENT_NOTICE_INVALID: 'rejected',
   CONSENT_UPDATE_REJECTED: 'rejected',
   CONTENT_CHANGES_RESTART_REQUIRED: 'rejected',
   CONTENT_LANGUAGE_MISSING: 'rejected',
@@ -122,6 +124,7 @@ const ownerCapabilityPrefixes = {
   content: 'commerce.content.',
   'payment-term-catalog': 'payment.term-catalog.',
   pricing: 'commerce.pricing.',
+  privacy: 'privacy.core.',
   'storefront-registry': 'commerce.storefront-registry.',
 } as const;
 

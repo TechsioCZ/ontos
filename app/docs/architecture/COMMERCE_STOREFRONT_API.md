@@ -608,12 +608,74 @@ entitlement, `change-customer-payment-terms`, takes Counterparty profiles only, 
 to a Retail profile. Until one exists, every set answers `422` `ACTION_INVALID_INPUT` in production, and the read
 lists no term. The composed test seeds the entitlement directly in Customer Context's store.
 
+### Own marketing Consent
+
+_Implemented_, by the Product Owner's order of 8 December 2026 ([#332](https://github.com/TechsioCZ/ontos/issues/332),
+[#1412](https://github.com/TechsioCZ/ontos/issues/1412)). Route groups `retail-consents` (read) and
+`retail-consent-change` (change), both `B2C`. Privacy owns both answers; the edge implements no Consent rule.
+
+| Route                                                  | Owner operation                                      | Capability                          |
+| ------------------------------------------------------ | ---------------------------------------------------- | ----------------------------------- |
+| `GET retail-profiles/{profileId}/consents?language=`   | Privacy's Read `privacy.core.api.own-consents`       | `privacy.core.own-consent.read`     |
+| `PUT retail-profiles/{profileId}/consents/{consentId}` | Privacy's Action `privacy.core.consent-self-service` | `privacy.core.consent.self-service` |
+
+**Actor path.** The edge relays the signed-in customer to Privacy, the way it relays them to Customer Context.
+Privacy refuses anyone but a customer signed in through a storefront: a support impersonation, a staff session or an
+API key is denied. Privacy then asks Customer Context, as the customer, through the Shell pair of the
+[ADR-0035 amendment](../../../docs/adr/0035-delegation-for-signed-in-shop-customers.md#amendment-8-december-2026-privacy-to-customer-context).
+Customer Context answers with the customer's own Active binding to the profile, its revision and the profile's
+Party, while the binding holds `retail.consent.manage`. Privacy matches its Data Subjects of that Party itself, and
+Party Registry is not asked. Both capabilities come from Privacy's portal role `privacy.core.consent-subject`, which
+Customer Context assigns with each Retail binding activation and ends with it. Neither is the broad
+`privacy.core.consent.read`. The Consent Self-Service Action authorizes through Customer Context only a change it
+built itself from the customer's own request; a stated `CURRENT_PROFILE_BINDING` request stays unavailable to every
+caller.
+
+**Rollout.** A binding activated before Privacy's role was assigned at activation, or while no published release
+carried Privacy's capabilities (Customer Context binds the customer without the role then), has no assignment. After
+Privacy is released, an operator holding `commerce.customer-context.consent-portal-roles.assign` runs Customer
+Context's Action `commerce.customer-context.assign-consent-portal-roles` per Selling Legal Entity, page by page
+(`{ "limit": 1..100 }`, then `afterBindingId` from the previous answer's `nextAfterBindingId` until it is absent).
+Each page assigns the role to the ACTIVE bindings listed under the source of their current activation, so ending
+the activation ends it too, and a repeated page assigns nothing again. While Privacy is unreleased the page is
+refused with `CONSENT_ROLE_UNRELEASED`.
+
+**List.** One item per marketing scope of the customer's own Data Subjects, and one `NOT_GIVEN` item, revision `0`,
+for each offered channel they have decided nothing on. Each item has `consentId`, `channel`, `purposeMeaning`,
+`state` (`GIVEN`, `WITHDRAWN`, `NOT_GIVEN` or `UNRESOLVED`) and `revision`, plus `decisionId` and `effectiveAt` once
+given or withdrawn. A Consent the customer refused is `NOT_GIVEN` with neither, exactly like one never decided. Where
+the item can be given now, it also has the `notice` to show (`noticeId`, `language`, `wording`). Without `language`,
+a Notice is shown only where the shop has it in one language. Every other own Consent (another purpose, or more than
+a channel) is listed without `channel` and `notice` while it is `GIVEN` or `UNRESOLVED`, only to withdraw. An
+`UNRESOLVED` Consent Privacy could not record a withdrawal for is not listed. `consentId` is an opaque id Privacy
+derives from the scope; no Subject, Party, Controller, scope reference, scope dimension or evidence is published. A
+foreign or unknown profile is `403` `PROFILE_ACCESS_DENIED`.
+
+**Change.** `{ "state": "GIVEN", "noticeId" }` or `{ "state": "WITHDRAWN" }`, with `If-Match: "<revision>"` and an
+`Idempotency-Key`. The edge forwards it once with that key, and Privacy answers a repeat itself with the committed
+answer. Privacy holds the scope and compares the revision again just before it appends, so of two changes made on one
+revision exactly one is recorded and the other is `412`.
+
+| Situation                                                               | Answer                                                |
+| ----------------------------------------------------------------------- | ----------------------------------------------------- |
+| No `If-Match`                                                           | `428` `ACTION_REVISION_REQUIRED`                      |
+| A revision Privacy no longer holds                                      | `412` `ACTION_REVISION_CONFLICT`                      |
+| A give whose Notice is not the scope's current marketing Consent Notice | `422` `CONSENT_NOTICE_INVALID` (Czech text proposed)  |
+| A foreign, unknown, already given or not giveable scope                 | `404` `CONSENT_NOT_FOUND` alike (Czech text proposed) |
+| A profile the customer is not bound to                                  | `403` `ACTION_PERMISSION_DENIED`                      |
+
+A give records the Notice Provision of the Notice shown, in the same transaction as the decision, and the decision
+cites it. A withdrawal cites the evidence of the decision it withdraws. The answer is
+`{ "consentId", "decisionId", "effectiveAt", "state" }` with `ETag` the new revision. Communications is not told and
+not changed.
+
 ### Delegating a signed-in customer
 
 _Implemented in Shell, dormant_ ([ADR-0035](../../../docs/adr/0035-delegation-for-signed-in-shop-customers.md)).
 No deployment grants it. Its published users are the signed-in [price](#price), the Retail
-[payment term preference set](#payment-terms) and the [invitation](#counterparty-invitations) create and new delivery.
-No person has security-reviewed any of these relays; a Product Owner security review is required before release.
+[payment term preference set](#payment-terms), the [invitation](#counterparty-invitations) create and new delivery,
+and the customer's [own marketing Consent](#own-marketing-consent). No person has security-reviewed any of these
+relays; a Product Owner security review is required before release.
 
 An owner that calls another owner while serving a customer relays the customer assertion through
 `POST /auth/delegated/gateway-context`. For a Commerce-namespace session subject, `Assertion` only,
@@ -627,14 +689,18 @@ Shell (`api/auth/gateway-delegation-external-session.ts`) requires, in this orde
    [payment term preference set](#payment-terms) (ADR-0035 amendment of 8 December 2026),
    `commerce-customer-context` to `payment-term-catalog`, whose only operation admitting Customer Context is the
    Current read `current-payment-terms`; for an [invitation](#counterparty-invitations)'s contact,
-   `commerce-customer-context` to `party-registry` (ADR-0035 amendment of 8 December 2026). No other pair exists.
+   `commerce-customer-context` to `party-registry` (ADR-0035 amendment of 8 December 2026); for the customer's
+   [own marketing Consent](#own-marketing-consent), `privacy` to `commerce-customer-context` (ADR-0035 amendment of
+   8 December 2026). No other pair exists.
 3. Exactly one `delegation-revalidate` grant for that Tenant with `targetAudience` equal to the
    destination and `sourceAudience` equal to the calling module: `"pricing"` for Pricing's pairs
    ([operator step](../../../docs/runbooks/commerce-storefront-client-credentials.md#display-price-pricing-to-customer-context-catalog-and-market-catalog)),
    `"commerce-customer-context"` for the Payment Term Catalog pair
    ([operator step](../../../docs/runbooks/commerce-storefront-client-credentials.md#payment-term-preference-customer-context-to-payment-term-catalog))
    and the Party Registry pair
-   ([operator step](../../../docs/runbooks/commerce-storefront-client-credentials.md#invitation-contact-customer-context-to-party-registry)).
+   ([operator step](../../../docs/runbooks/commerce-storefront-client-credentials.md#invitation-contact-customer-context-to-party-registry)),
+   and `"privacy"` for the Privacy pair
+   ([operator step](../../../docs/runbooks/commerce-storefront-client-credentials.md#own-consent-privacy-to-customer-context)).
    A grant that names no source, or another source, admits no relay, so an unnamed grant left from an earlier
    release switches no pair on.
 4. The trusted Storefront still Current for the company: client binding, workload binding, company,

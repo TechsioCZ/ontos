@@ -45,7 +45,9 @@ import { OrganizationIcoApplicabilityApi } from './shared/apis/organization-ico-
 import { organizationIcoApplicabilityRead } from './src/api/organization-ico-applicability.read.ts';
 import { OrganizationProfileIcoApplicabilityApi } from './shared/apis/organization-profile-ico-applicability.ts';
 import { organizationProfileIcoApplicabilityRead } from './src/api/organization-profile-ico-applicability.read.ts';
+import { OwnConsentsApi } from './shared/apis/own-consents.ts';
 import { OwnerInventoryApi } from './shared/apis/owner-inventory.ts';
+import { ownConsentsRead } from './src/api/own-consents.read.ts';
 import { ownerInventoryRead } from './src/api/owner-inventory.read.ts';
 import { PreVerificationBindingsApi } from './shared/apis/pre-verification-bindings.ts';
 import { preVerificationBindingsRead } from './src/api/pre-verification-bindings.read.ts';
@@ -184,6 +186,7 @@ export const privacyRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'organization-business-applicability': OrganizationBusinessApplicabilityApi,
       'organization-ico-applicability': OrganizationIcoApplicabilityApi,
       'organization-profile-ico-applicability': OrganizationProfileIcoApplicabilityApi,
+      'own-consents': OwnConsentsApi,
       'owner-inventory': OwnerInventoryApi,
       'pre-verification-bindings': PreVerificationBindingsApi,
       'pre-verification-eligibility': PreVerificationEligibilityApi,
@@ -229,6 +232,7 @@ export const privacyRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         operationKey: 'organizationProfileIcoApplicability.execute',
         registration: organizationProfileIcoApplicabilityRead,
       },
+      { apiKey: 'own-consents', operationKey: 'ownConsents.execute', registration: ownConsentsRead },
       { apiKey: 'owner-inventory', operationKey: 'ownerInventory.execute', registration: ownerInventoryRead },
       {
         apiKey: 'pre-verification-bindings',
@@ -554,6 +558,7 @@ export const privacyRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     organizationBusinessApplicabilityRead,
     organizationIcoApplicabilityRead,
     organizationProfileIcoApplicabilityRead,
+    ownConsentsRead,
     ownerInventoryRead,
     preVerificationBindingsRead,
     preVerificationEligibilityRead,

@@ -82,6 +82,7 @@ export const StorefrontNotFoundProblemSchema = problemSchema(
   'StorefrontNotFoundProblem',
   404,
   extensions([
+    'CONSENT_NOT_FOUND',
     'CONTENT_LANGUAGE_MISSING',
     'CONTENT_NOT_FOUND',
     'CUSTOMER_DATA_NOT_FOUND',
@@ -139,6 +140,7 @@ export const StorefrontIneligibleProblemSchema = problemSchema(
   extensions([
     'ACTION_IDEMPOTENCY_CONFLICT',
     'ACTION_INVALID_INPUT',
+    'CONSENT_NOTICE_INVALID',
     'CONSENT_UPDATE_REJECTED',
     'INVITATION_EXPIRED',
     'MARKET_UNAVAILABLE_FOR_SELECTION',

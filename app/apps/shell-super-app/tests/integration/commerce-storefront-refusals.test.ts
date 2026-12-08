@@ -76,6 +76,7 @@ const bodyOf = (routeKey: string, { addressId, id, principalId }: Targets) => {
   return new Map<string, Schema.JsonObject>([
     ['counterparty-access-change.grant', access],
     ['counterparty-invitation.create', invitation],
+    ['retail-consent-change.change', { state: 'WITHDRAWN' }],
     ['retail-payment-term-preference.set', { paymentTermId: id }],
   ]).get(routeKey);
 };
@@ -112,6 +113,7 @@ const pathOf = (route: Route, targets: Targets) => {
       route.path.includes('/counterparties/') ? targets.counterpartyProfileId : targets.retailProfileId,
     )
     .replace(':addressId', targets.addressId)
+    .replace(':consentId', targets.id)
     .replace(':counterpartyId', targets.counterpartyId)
     .replace(':grantId', targets.grantId)
     .replace(':invitationId', targets.id)
@@ -401,7 +403,8 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
                   makeInstalledModuleCatalogLoader,
                   makeShellAuthenticationApiRuntime,
                 },
-                { paymentTerms: true, routeDeadlineMillis: 60_000 },
+                // Privacy serves the customer's own Consent routes, so their refusals are its own too.
+                { paymentTerms: true, privacy: true, routeDeadlineMillis: 60_000 },
               );
               const followed = yield* refusesEveryPublishedRoute(world);
               const logs = yield* logsOf(world, shellLog);

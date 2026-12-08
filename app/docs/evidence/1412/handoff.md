@@ -3,7 +3,7 @@
 The route list is the [Storefront API definition](../../../packages/commerce-storefront-api-contracts/src/storefront-api.ts)
 and the OpenAPI document generated from it,
 [`openapi/storefront-v1.json`](../../../packages/commerce-storefront-api-contracts/openapi/storefront-v1.json), served by
-the edge at `/storefront/v1/openapi.json`: 42 published operations (41 after the REST rework of 7 December 2026, plus the preference set of 8 December)
+the edge at `/storefront/v1/openapi.json`: 46 published operations (41 after the REST rework of 7 December 2026; on 8 December the preference set, invitation create and new delivery, and the own Consent read and change)
 ([ADR-0037](../../../../docs/adr/0037-storefront-api-is-rest-defined-by-effect-httpapi.md)). Before the rework the list
 was a route inventory of 35 routes. Test revisions are those of the [acceptance evidence](acceptance.md), and what ran
 on the final tree of the rework is stated by its [run output](run-output/2026-12-07.md). Development input only: no
@@ -18,14 +18,16 @@ configuration name. The document holds `GET /storefront/v1/context`; the anonymo
 `/products/{productId}/variants/{variantId}/price` and `.../availability`; the anonymous `B2C` Content reads (a text
 by use key, a Product's and a Variant's text, the list of uses and the change feed); and `GET /storefront/v1/me`. For a
 signed-in Retail customer it holds profile and saved address reads and changes, the display price read, the payment
-term read and the payment term preference set and clear. For a signed-in B2B representative it holds the Counterparty
+term read, the payment term preference set and clear, and the list and change of their own marketing Consent (since
+8 December 2026). For a signed-in B2B representative it holds the Counterparty
 profile, shared address book, access list, grant and revocation, the payment term read, and an invitation's create,
 new delivery and revoke (create and delivery since 8 December 2026).
 
 The rework removed the three `change-resolutions` routes: a client that lost an answer repeats the change with the
 same `Idempotency-Key`
-([design](../../architecture/COMMERCE_STOREFRONT_API.md#repeating-a-change)). Three designed operations are not
-published, and nothing serves them: invitation acceptance, and the Consent read and change (#326, #332). The payment
+([design](../../architecture/COMMERCE_STOREFRONT_API.md#repeating-a-change)). One designed operation is not
+published, and nothing serves it: invitation acceptance (#326). The Consent read and change were published on
+8 December 2026 ([acceptance](acceptance.md#own-marketing-consent-8-december-2026)). The payment
 term preference set was published on 8 December 2026, but no owner Action grants a Retail profile a payment term
 (`change-customer-payment-terms` takes Counterparty profiles only), so in production every set answers `422`
 `ACTION_INVALID_INPUT` until a staff or owner path for that exists. The
@@ -86,7 +88,9 @@ Mechanics: [Commerce Storefront API](../../architecture/COMMERCE_STOREFRONT_API.
 On 3 December 2026 the Product Owner (the user, in chat) decided that scope owned by other issues does not block D24
 acceptance: ID-06, the Guest half of RD-04, RD-05 (#874), RD-07 and the Content part of RD-03 (#1460/#1462), ACT-02
 (#332), ACT-06 (#326/#1405) and the owner-backed Guest reader (#895/#1419). Each stays BLOCKED in the
-[acceptance evidence](acceptance.md#acceptance-of-d24) and re-enters acceptance only when its owner delivers. The same
+[acceptance evidence](acceptance.md#acceptance-of-d24) and re-enters acceptance only when its owner delivers. On
+8 December 2026 the Product Owner ordered the customer's own Consent (ACT-02) built, and it is implemented
+([acceptance](acceptance.md#own-marketing-consent-8-december-2026)); its status awaits a re-grade. The same
 day RD-10, SEC-03 and SEC-04 were accepted without a deployment; the handoff link from #1427 is a GitHub write left to
 the user.
 

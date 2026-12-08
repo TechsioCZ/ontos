@@ -11,7 +11,9 @@ Proposed for [D24 / #1412](https://github.com/TechsioCZ/ontos/issues/1412), and 
 on record), to the one use a published route has: the signed-in customer's own display price
 ([ADR-0036](0036-display-price-before-a-cart.md)). The pairs built for the customer's own Consent and for the
 Retail payment-term preference left with the routes that needed them; that code is kept on the local branch
-`d24/customer-delegation`. The rule was checked on 2 December 2026 against its code
+`d24/customer-delegation`. On 8 December 2026 the Retail payment-term preference and the customer's own Consent came
+back by Product Owner orders, each with one pair, and an invitation's contact check added a third; each pair has its
+own amendment below. The rule was checked on 2 December 2026 against its code
 (`gateway-delegation-external-session.ts`) by an agent, and by an independent agent review of the whole
 branch; it matches: the pairs are fixed in code and checked against the installed catalog, only a single-hop
 customer assertion is relayed, the opt-in is per Tenant and destination, and every missing fact is refused.
@@ -40,8 +42,10 @@ storefront's client with Core and Shell's own configuration.**
   ([ADR-0036](0036-display-price-before-a-cart.md)); since the amendment of 8 December 2026 every pair's
   grant must name its source.
 - **Reviewed pairs in code:** for a display price ([ADR-0036](0036-display-price-before-a-cart.md)),
-  `pricing` to `commerce-customer-context`, `catalog` and `commerce-market-catalog`. Configuration cannot
-  add a pair.
+  `pricing` to `commerce-customer-context`, `catalog` and `commerce-market-catalog`; since the amendments of
+  8 December 2026, `commerce-customer-context` to `payment-term-catalog` (a Retail payment term preference) and to
+  `party-registry` (an invitation's contact), and `privacy` to `commerce-customer-context` (the customer's own
+  Consent). Configuration cannot add a pair.
 - **Single hop.** Only the customer's own `Assertion` is relayed, with its company and trusted
   Storefront. A delegated assertion, a tenant-only scope, asynchronous work (`Originator`) and
   registered workload evidence are refused.
@@ -116,7 +120,8 @@ srest-07: restore the Shell customer-delegation pair Customer Context → Paymen
   `sourceAudience: "commerce-customer-context"`, as every pair's opt-in names its source (see the next amendment).
   Every other rule above applies unchanged.
 - **Why:** the preference is a customer's own choice among terms it holds, which the owner validates against the
-  catalog; without the relay the route could only refuse. The Consent pairs (Privacy) stay removed.
+  catalog; without the relay the route could only refuse. The Consent pairs (Privacy) stayed removed by this
+  amendment; Privacy to Customer Context came back by [its own amendment](#amendment-8-december-2026-privacy-to-customer-context).
 
 ## Amendment, 8 December 2026: Customer Context to Party Registry, for an invitation's contact
 
@@ -155,3 +160,32 @@ this pair.
   `sourceAudience`; a grant that names no source admits no relay. An unnamed `party-registry` grant left from an
   earlier release therefore switches neither this pair nor any later pair into Party Registry on, and an operator's
   decision for one source never opens another.
+
+## Amendment, 8 December 2026: Privacy to Customer Context
+
+> **Status: proposed.** Added for lane srest-10 of the REST rework on branch `srest/10-own-consents`. The Product
+> Owner ordered the customer's own Consent on 8 December 2026 and allowed a new Shell pair only if strictly required,
+> with an amendment to this ADR. No person has reviewed the amendment; it needs the same named security review as the
+> Pricing relay before any `delegation-revalidate` grant naming Privacy is configured.
+
+**Why the pair is required.** Privacy owns the customer's own marketing Consent
+([#332](https://github.com/TechsioCZ/ontos/issues/332)) and must decide, on every request, that the signed-in
+customer is bound to the named Retail profile and holds its Retail grant `retail.consent.manage`. Only Customer
+Context knows that. The edge cannot ask in Privacy's place: Privacy would then trust the edge's word about who the
+customer is, and Privacy's own decision would rest on a fact it never observed.
+
+**What changes.**
+
+- One more reviewed pair in code: `privacy` to `commerce-customer-context`.
+- It is dormant until opted in by name, as every pair is (see the previous amendment): Shell relays a customer from
+  Privacy only under a `delegation-revalidate` grant for Customer Context that names `sourceAudience: "privacy"`
+  ([runbook](../runbooks/commerce-storefront-client-credentials.md#own-consent-privacy-to-customer-context)).
+- Customer Context admits the relayed customer at exactly one operation, its Retail consent binding Read, under
+  `rights`: the customer's own `commerce.customer-context.retail-consent-binding.read` capability and the bound
+  profile's `retail.consent.manage` decide, as in a direct call. The operations that name Privacy as a caller are
+  pinned by a test in Customer Context.
+
+**Residual risk added.** Everything listed above for a relay holds for this pair. In addition, a module that holds
+Privacy's module credential can learn, for a customer whose assertion it was handed, whether that customer is bound
+to a profile and which Party the profile belongs to. Privacy uses this only to match its own Data Subjects and
+publishes neither.

@@ -32,6 +32,7 @@ import { API_KEY_REFERENCE_PREFIX, optionalStorefrontClientAdmission } from './s
 
 const CUSTOMER_CONTEXT = { appId: 'commerce-customer-context', moduleId: 'commerce.customer-context' } as const;
 const PRICING = { appId: 'pricing', moduleId: 'commerce.pricing' } as const;
+const PRIVACY = { appId: 'privacy', moduleId: 'privacy.core' } as const;
 
 /** The only owner pairs a customer may be relayed over. Reviewed code, never deployment configuration. */
 const CUSTOMER_DELEGATION_PAIRS = [
@@ -40,6 +41,12 @@ const CUSTOMER_DELEGATION_PAIRS = [
   {
     destination: { appId: 'payment-term-catalog', moduleId: 'payment.term-catalog' },
     source: CUSTOMER_CONTEXT,
+  },
+  // A signed-in customer's own Consent (#332, ADR-0035 amendment of 8 December 2026): Privacy asks Customer Context
+  // for the customer's own binding and its `retail.consent.manage` permission, and nothing else.
+  {
+    destination: CUSTOMER_CONTEXT,
+    source: PRIVACY,
   },
   // A signed-in customer's own display price (ADR-0036): the owners one Pricing decision asks, and no other.
   {

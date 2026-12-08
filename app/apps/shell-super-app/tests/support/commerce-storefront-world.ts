@@ -114,8 +114,7 @@ export const availability = 'availability';
 export const pricing = 'pricing';
 export const content = 'content';
 export const partyRegistry = 'party-registry';
-/** Installed beside Party Registry, whose release names it as a provider; no proof here runs it. */
-const privacy = 'privacy';
+export const privacy = 'privacy';
 export const owners = [registry, customerContext, marketCatalog, catalog, assortment, edge] as const;
 export type Unit =
   | (typeof owners)[number]
@@ -124,7 +123,8 @@ export type Unit =
   | typeof content
   | typeof partyRegistry
   | typeof paymentTermCatalog
-  | typeof pricing;
+  | typeof pricing
+  | typeof privacy;
 const prefixes = {
   [assortment]: '/assortment-api',
   [availability]: '/availability-api',
@@ -137,6 +137,7 @@ const prefixes = {
   [partyRegistry]: '/party-registry-api',
   [paymentTermCatalog]: '/payment-term-catalog-api',
   [pricing]: '/pricing-api',
+  [privacy]: '/privacy-api',
   [registry]: '/storefront-registry-api',
 } as const;
 const moduleKeys = [
@@ -285,6 +286,11 @@ export interface WorldOptions {
    */
   readonly paymentTerms?: boolean;
   readonly pricing?: PricingOption;
+  /**
+   * Privacy as a real process, the storefront's customer context for it, and the operator's opt-in that lets the Shell
+   * relay that customer from Privacy to Customer Context by name.
+   */
+  readonly privacy?: boolean;
   /** The deadline of every route, for a suite whose proof is not about time and must hold on a loaded machine. */
   readonly routeDeadlineMillis?: number;
   /** A suite's own fault or limit setting of one process, applied over the environment the world gives it. */
@@ -321,7 +327,7 @@ interface ConfiguredStorefront {
 const revalidation = 'delegation-revalidate';
 
 interface DelegationSetup {
-  /** An opt-in for a customer relay names its source module (ADR-0035). */
+  /** An opt-in for a customer relay names its source module in `sourceAudience` (ADR-0035). */
   readonly grants: readonly (ReturnType<typeof externalIdentityGrant> & { readonly sourceAudience?: string })[];
   readonly installedApps: readonly string[];
   readonly moduleKeys: readonly string[];
@@ -440,6 +446,12 @@ const withPricing = (
   };
 };
 
+/** A list with the given entries appended once, so that worlds which each install a module may be combined. */
+const adding = (list: readonly string[], ...entries: readonly string[]): readonly string[] => [
+  ...list,
+  ...entries.filter((entry) => !list.includes(entry)),
+];
+
 /**
  * Party Registry installed, with the opt-in for the one pair that reaches it: Customer Context asks it, as the inviting
  * customer, whether a contact belongs to the Counterparty's company. The opt-in names Customer Context as its source.
@@ -459,8 +471,9 @@ const withInvitations = (
             sourceAudience: customerContext,
           },
         ],
-        installedApps: [...setup.installedApps, partyRegistry, privacy],
-        moduleKeys: [...setup.moduleKeys, 'party.registry'],
+        // Privacy is installed beside Party Registry, whose release names it as a provider.
+        installedApps: adding(setup.installedApps, partyRegistry, privacy),
+        moduleKeys: adding(setup.moduleKeys, 'party.registry'),
         units: [...setup.units, partyRegistry],
         verifiers: [revalidator],
       }
@@ -502,6 +515,50 @@ const preparePartyRegistry = Effect.fn(function* preparePartyRegistry(
   const url = new URL(Redacted.value(yield* Config.Redacted(request.identity.urlKey)));
   url.pathname = new URL(accessCase.databases.admin.connectionString).pathname;
   return { [request.identity.urlKey]: url.href };
+});
+
+/** Privacy installed, the storefront's customer context for it, and the one destination its relay reaches. */
+const withPrivacy = (
+  setup: ReturnType<typeof withPaymentTerms>,
+  options: WorldOptions,
+  input: {
+    readonly privacyModule: { readonly providerKeyId: string };
+    readonly revalidator: { readonly principalId: string; readonly tenantId: string };
+    readonly storefrontPrincipalId: string;
+  },
+): ReturnType<typeof withPaymentTerms> => {
+  if (options.privacy !== true) {
+    return setup;
+  }
+  const { principalId, tenantId } = input.revalidator;
+  return {
+    ...setup,
+    grants: [
+      ...setup.grants,
+      externalIdentityGrant(storefrontContext, input.storefrontPrincipalId, tenantId, privacy),
+      { ...externalIdentityGrant(revalidation, principalId, tenantId, customerContext), sourceAudience: privacy },
+    ],
+    // Party Registry is installed beside Privacy, whose Subject Actions require it.
+    installedApps: adding(setup.installedApps, privacy, partyRegistry),
+    moduleKeys: adding(setup.moduleKeys, 'privacy.core', 'party.registry'),
+    relayingModules: [...setup.relayingModules, { appId: privacy, key: input.privacyModule }],
+    units: [...setup.units, privacy],
+    verifiers: [...setup.verifiers.filter((verifier) => verifier.principalId !== principalId), input.revalidator],
+  };
+};
+
+/** Privacy's own migrations and the runtime role's grants, when a suite runs Privacy. */
+const preparePrivacy = Effect.fn(function* preparePrivacy(accessCase: AccessAdminCase, options: WorldOptions) {
+  if (options.privacy !== true) {
+    return yield* Effect.void;
+  }
+  const sql = sqlOf(accessCase);
+  yield* applyMigrations(accessCase, `${c14AppRoot}/verticals/${privacy}/drizzle`);
+  yield* sql('grant usage on schema privacy to ontos_runtime');
+  yield* sql('grant select, insert, update, delete on all tables in schema privacy to ontos_runtime');
+  yield* sql('grant usage, select on all sequences in schema privacy to ontos_runtime');
+  yield* sql('grant execute on all functions in schema privacy to ontos_runtime');
+  return yield* Effect.void;
 });
 
 const preparePricing = Effect.fn(function* preparePricing(accessCase: AccessAdminCase, options: WorldOptions) {
@@ -845,9 +902,18 @@ export const makeWorld = Effect.fn(function* makeWorld(
   // A service Principal that exists only so the Shell can ask Commerce about a customer session.
   const revalidator = yield* principal(tenantA, 'module');
   const pricingModule = yield* principal(tenantA, 'module');
+  const privacyModule = yield* principal(tenantA, 'module');
   const delegation = withInvitations(
     withPricing(
-      withContent(withPaymentTerms(delegationSetupOf(), worldOptions, revalidator), worldOptions),
+      withPrivacy(
+        withContent(withPaymentTerms(delegationSetupOf(), worldOptions, revalidator), worldOptions),
+        worldOptions,
+        {
+          privacyModule,
+          revalidator,
+          storefrontPrincipalId: storefront.principalId,
+        },
+      ),
       worldOptions,
       {
         revalidator,
@@ -859,6 +925,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
   );
   yield* preparePricing(accessCase, worldOptions);
   const partyDatabase = yield* preparePartyRegistry(accessCase, worldOptions);
+  yield* preparePrivacy(accessCase, worldOptions);
   yield* prepareContent(accessCase, worldOptions);
   const stock = yield* prepareStockOwners(accessCase, worldOptions, yield* principal(tenantA, 'module'));
   for (const tenant of [tenantA, tenantB]) {
@@ -1125,7 +1192,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
     localStorefrontValues([]);
   const routeLimits = withDeadlines(localLimits, worldOptions);
   expect(routeLimits).not.toBe(localLimits);
-  /** Only the three modules that call other modules hold a module credential. */
+  /** Only the modules that call other modules hold a module credential. */
   const environmentOf = (unit: Unit) => {
     if (unit === edge) {
       return {
@@ -1144,6 +1211,9 @@ export const makeWorld = Effect.fn(function* makeWorld(
     }
     if (unit === partyRegistry) {
       return { ...ownerEnvironment, ...partyDatabase };
+    }
+    if (unit === privacy) {
+      return { ...ownerEnvironment, ONTOS_GATEWAY_MODULE_API_KEY: privacyModule.secret };
     }
     return unit === customerContext
       ? {
