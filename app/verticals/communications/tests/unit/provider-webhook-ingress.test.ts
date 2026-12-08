@@ -12,6 +12,7 @@ import { makeCommunicationsApiRuntime } from '../../api/index.ts';
 import { providerWebhookApiLive } from '../../api/provider-webhook/handlers.ts';
 import {
   PROVIDER_WEBHOOK_ENABLED_VARIABLE,
+  isProviderWebhookUrl,
   leaveProviderWebhookBodyToRoute,
   providerWebhookUntracedLive,
 } from '../../api/provider-webhook/ingress.ts';
@@ -266,6 +267,9 @@ describe('the route is mounted only when the deployment turns it on (AD-10)', ()
     ['unset', {}],
     ['false', { [PROVIDER_WEBHOOK_ENABLED_VARIABLE]: 'false' }],
     ['unreadable', { [PROVIDER_WEBHOOK_ENABLED_VARIABLE]: 'maybe' }],
+    ['yes', { [PROVIDER_WEBHOOK_ENABLED_VARIABLE]: 'yes' }],
+    ['1', { [PROVIDER_WEBHOOK_ENABLED_VARIABLE]: '1' }],
+    ['on', { [PROVIDER_WEBHOOK_ENABLED_VARIABLE]: 'on' }],
   ] as const)('with the flag %s the route is absent (404) and nothing is read', ([, flag]) =>
     Effect.gen(function* absent() {
       const served = serve({ configuration: ConfigProvider.fromEnvRecord({ ...webhookVariables(route), ...flag }) });
@@ -369,5 +373,22 @@ describe('a failed server span keeps no signature or body (#1651 AC5/F6, T2-2)',
 describe('the production assembly serves the route this way', () => {
   it('runs the webhook hook before the framework reads a body', () => {
     expect(makeCommunicationsApiRuntime().interceptRequest).toBe(leaveProviderWebhookBodyToRoute);
+  });
+});
+
+describe('only the webhook route shape is the webhook path', () => {
+  it.each([
+    ['/api/communications/provider-notifications/resend/route-a', true],
+    ['/api/communications/provider-notifications/resend/route-a/', true],
+    ['/API//Communications/Provider-Notifications/Resend/route-a', true],
+    ['/api/communications/provider-notifications/resend/route-a;x', true],
+    ['/api/communications/provider-notifications/resend/route-a?x=1', true],
+    ['/api/communications/provider-notifications/resend/r%6Fute-a', true],
+    ['/api/other/x%2Fcommunications%2Fprovider-notifications%2Fresend%2Fr', false],
+    ['/api/other/communications/provider-notifications/resend/route-a/more', false],
+    ['/api/communications/provider-notifications/resend', false],
+    ['/api/communications/provider-notifications/resend/a%2Fb', true],
+  ])('%s is the webhook path: %s', (path, expected) => {
+    expect(isProviderWebhookUrl(`https://bff.test${path}`)).toBe(expected);
   });
 });

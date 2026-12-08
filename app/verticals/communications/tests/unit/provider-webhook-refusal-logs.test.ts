@@ -15,8 +15,8 @@ const captured = () => {
   return { layer: Logger.layer([logger]), lines };
 };
 
-const refused = (reason: string) =>
-  Effect.logWarning('PROVIDER_CALLBACK_REFUSED').pipe(Effect.annotateLogs({ reason, routeKey: 'route-x' }));
+const refused = (reason: string, routeKey = 'route-x') =>
+  Effect.logWarning('PROVIDER_CALLBACK_REFUSED').pipe(Effect.annotateLogs({ reason, routeKey }));
 
 describe('the refusal log throttle', () => {
   it.effect('says each refusal reason once per window, then how many it left out', () =>
@@ -35,6 +35,20 @@ describe('the refusal log throttle', () => {
       expect(sink.lines).toHaveLength(3);
       expect(sink.lines[2]).toContain('leftOutSinceLastLine: 999');
       expect(sink.lines[2]).toContain('SIGNATURE_MISMATCH');
+    }),
+  );
+
+  it.effect('a flood on one route never hides a refusal on another configured route', () =>
+    Effect.gen(function* perRoute() {
+      const sink = captured();
+      yield* Effect.gen(function* flood() {
+        for (let index = 0; index < 1000; index += 1) {
+          yield* refused('SIGNATURE_MISMATCH', 'route-flooded');
+        }
+        yield* refused('SIGNATURE_MISMATCH', 'route-rotating');
+      }).pipe(Effect.provide(refusalLogThrottleLive), Effect.provide(sink.layer));
+      expect(sink.lines).toHaveLength(2);
+      expect(sink.lines[1]).toContain('route-rotating');
     }),
   );
 
