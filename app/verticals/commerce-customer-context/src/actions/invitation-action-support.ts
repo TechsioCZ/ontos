@@ -7,20 +7,27 @@ import { CounterpartyAccessContractViolation } from '../../shared/domain/access-
 import type { CounterpartyInvitationDeliveryRequest } from '../../shared/domain/access-port.ts';
 import { permissionAllowsScope, permissionDescriptor } from '../../shared/domain/permission-catalog.ts';
 
-/** An invitation that lapses no later than now is no invitation: refused as invalid input, never as unavailable. */
-const requireFutureExpiry = (expiresAt: string): Effect.Effect<void, CounterpartyAccessContractViolation> =>
+/** Product-owner decision of 8 December 2026: an invitation lives at most this long from the moment it is created. */
+const INVITATION_MAX_LIFETIME = { days: 7 } as const;
+
+const invalidExpiry = (reason: string) =>
+  Effect.fail(new CounterpartyAccessContractViolation({ code: 'invitation_invalid', reason }));
+
+/**
+ * An invitation lapses after now and no later than 7 days from now. Any other expiry is refused as invalid input,
+ * never as unavailable.
+ */
+const requireExpiryWithinLifetime = (expiresAt: string): Effect.Effect<void, CounterpartyAccessContractViolation> =>
   DateTime.now.pipe(
-    Effect.flatMap((now) =>
-      // both are canonical UTC instants (`2026-12-15T10:00:00.000Z`), so they order as strings, as the owner's own checks do
-      DateTime.formatIso(now) < expiresAt
-        ? Effect.void
-        : Effect.fail(
-            new CounterpartyAccessContractViolation({
-              code: 'invitation_invalid',
-              reason: 'An invitation must expire in the future',
-            }),
-          ),
-    ),
+    Effect.flatMap((now) => {
+      // all are canonical UTC instants (`2026-12-15T10:00:00.000Z`), so they order as strings, as the owner's own checks do
+      if (expiresAt <= DateTime.formatIso(now)) {
+        return invalidExpiry('An invitation must expire in the future');
+      }
+      return expiresAt > DateTime.formatIso(DateTime.add(now, INVITATION_MAX_LIFETIME))
+        ? invalidExpiry('An invitation must expire no later than 7 days from now')
+        : Effect.void;
+    }),
   );
 
 const validatePermissionIntent = (
@@ -54,7 +61,7 @@ const validatePermissionIntent = (
 export const validateInvitationIntent = (
   invitation: Pick<CounterpartyAccessInvitation, 'expiresAt' | 'intendedPermissions' | 'scope'>,
 ): Effect.Effect<void, CounterpartyAccessContractViolation> =>
-  validatePermissionIntent(invitation).pipe(Effect.andThen(requireFutureExpiry(invitation.expiresAt)));
+  validatePermissionIntent(invitation).pipe(Effect.andThen(requireExpiryWithinLifetime(invitation.expiresAt)));
 
 /**
  * Create and Resend refuse a delivery binding no message could ever be sent to (#1405), so none is queued for it, and

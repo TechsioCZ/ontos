@@ -203,9 +203,26 @@ describe('Counterparty delegation rules (#328)', () => {
       yield* TestClock.setTime(Date.parse('2026-12-08T10:00:00.000Z'));
       for (const expiresAt of ['2026-12-08T09:59:59.999Z', '2026-12-08T10:00:00.000Z', '2020-01-01T00:00:00.000Z']) {
         const failure = yield* Effect.flip(intent(expiresAt));
-        expect(failure.code).toBe('invitation_invalid');
+        expect(failure).toMatchObject({
+          code: 'invitation_invalid',
+          reason: 'An invitation must expire in the future',
+        });
       }
       yield* intent('2026-12-08T10:00:00.001Z');
+    }),
+  );
+
+  it.effect('keeps an invitation at most 7 days: exactly 7 days is accepted, a millisecond more is refused', () =>
+    Effect.gen(function* lifetimeBounded() {
+      yield* TestClock.setTime(Date.parse('2026-12-08T10:00:00.000Z'));
+      yield* intent('2026-12-15T10:00:00.000Z');
+      for (const expiresAt of ['2026-12-15T10:00:00.001Z', '2026-12-16T10:00:00.000Z', '2099-01-01T00:00:00.000Z']) {
+        const failure = yield* Effect.flip(intent(expiresAt));
+        expect(failure).toMatchObject({
+          code: 'invitation_invalid',
+          reason: 'An invitation must expire no later than 7 days from now',
+        });
+      }
     }),
   );
 
