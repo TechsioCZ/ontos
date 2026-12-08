@@ -781,6 +781,7 @@ export const afterApp = async ({ apply, bundle, config, deps, log }) => {
  *     "modules": { "<slug of one of these tenants>": ["<module key>", …] } }
  */
 export const EXTRA_ACCOUNTS_KIND = 'ontos.dev.extra-accounts';
+const PLATFORM_TENANT_SLUG = 'ontos-platform';
 
 /**
  * The bundle's accounts file with the DEV tenants added after its own: every bundle tenant and account entry is kept
@@ -800,6 +801,9 @@ export const mergeExtraAccounts = (base, text) => {
     if (!Array.isArray(tenant.accounts) || tenant.accounts.length === 0 || !tenant.accounts.every(isRecord)) {
       fail(`DEV_EXTRA_ACCOUNTS_JSON tenant ${tenant.slug} needs its accounts`);
     }
+    // Core creates the platform tenant itself (core-runtime auth/platform-tenant.ts); only its commit, never the
+    // dry run, meets that row, so the slug is refused here.
+    if (tenant.slug === PLATFORM_TENANT_SLUG) fail(`DEV_EXTRA_ACCOUNTS_JSON tenant slug ${tenant.slug} is Core's own platform tenant`);
   }
   const merged = { ...base, tenants: [...base.tenants, ...tenants] };
   const once = (label, values) => {

@@ -542,7 +542,7 @@ const platformTenant = {
   legalEntity: { legalEntityId: '00000000-0000-4000-8000-000000000701', legalName: 'OntOS Platform', registrationCountry: 'CZ', registrationNumber: 'DEV-ONTOS-PLATFORM' },
   moduleKey: 'party.registry',
   moduleStateId: '00000000-0000-4000-8000-000000000702',
-  slug: 'ontos-platform',
+  slug: 'ontos-platform-admin',
   tenantId: '00000000-0000-4000-8000-000000000703',
 };
 const extraText = (overrides = {}) =>
@@ -594,6 +594,7 @@ test('extra accounts refuse a second use of an email or identifier', () => {
   assert.match(mergeRefusal(withAccount({ ...extraAccount('x@ontos.example', 3), principalId: existing.principalId })), /a principal id more than once/u);
   assert.match(mergeRefusal(withAccount({ ...extraAccount('x@ontos.example', 3), authBindingId: existing.authBindingId })), /an auth binding id more than once/u);
   assert.match(mergeRefusal(extraText({ tenantAccounts: {} })), /unknown keys tenantAccounts/u);
+  assert.match(mergeRefusal(extraText({ tenants: [{ ...platformTenant, slug: 'ontos-platform' }] })), /Core's own platform tenant/u);
   assert.match(mergeRefusal(extraText({ kind: 'other' })), /must be schemaVersion 1/u);
   assert.match(mergeRefusal(extraText({ extra: true })), /unknown keys extra/u);
   assert.match(mergeRefusal(undefined), /DEV_EXTRA_ACCOUNTS_JSON is required/u);
@@ -671,7 +672,7 @@ test('reconciliation backs up db18 before the commit and runs the native bootstr
   assert.deepEqual(result, { applied: true, backup: '2026-12-08 01:00:00', created: ['superadmin@ontos.example'], kept: 5 });
   calls.length = 0;
   committed = false;
-  const activations = extraModuleActivations(extraText({ modules: { 'ontos-platform': ['party.registry', 'finance.billing'] } }), { catalog: loadCatalog() });
+  const activations = extraModuleActivations(extraText({ modules: { 'ontos-platform-admin': ['party.registry', 'finance.billing'] } }), { catalog: loadCatalog() });
   await reconcileAccounts({ activations, apply: false, accounts: merged, config, deps, log: () => {} });
   assert.deepEqual(calls, ['dry run'], 'a dry run activates nothing');
   calls.length = 0;
@@ -688,15 +689,15 @@ test('reconciliation backs up db18 before the commit and runs the native bootstr
 test('extra module activations name only extra tenants, shipped modules and the tenant owner', () => {
   const catalog = loadCatalog();
   assert.deepEqual(extraModuleActivations(extraText(), { catalog }), []);
-  const [activation] = extraModuleActivations(extraText({ modules: { 'ontos-platform': ['finance.billing'] } }), { catalog });
+  const [activation] = extraModuleActivations(extraText({ modules: { 'ontos-platform-admin': ['finance.billing'] } }), { catalog });
   assert.equal(activation.email, 'superadmin@ontos.example');
   assert.equal(activation.tenantId, platformTenant.tenantId);
-  assert.ok(mergeExtraAccounts(accounts, extraText({ modules: { 'ontos-platform': ['finance.billing'] } })));
+  assert.ok(mergeExtraAccounts(accounts, extraText({ modules: { 'ontos-platform-admin': ['finance.billing'] } })));
   const refusal = (modules) => assert.throws(() => extraModuleActivations(extraText({ modules }), { catalog }));
   refusal({ akros: ['finance.billing'] });
-  refusal({ 'ontos-platform': [] });
-  refusal({ 'ontos-platform': ['finance.billing', 'finance.billing'] });
-  refusal({ 'ontos-platform': ['nowhere.module'] });
+  refusal({ 'ontos-platform-admin': [] });
+  refusal({ 'ontos-platform-admin': ['finance.billing', 'finance.billing'] });
+  refusal({ 'ontos-platform-admin': ['nowhere.module'] });
 });
 
 test('the db18 backup is waited for until a new native backup is listed', async () => {
