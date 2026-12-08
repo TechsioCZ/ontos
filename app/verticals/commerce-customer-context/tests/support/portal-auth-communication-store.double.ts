@@ -48,6 +48,8 @@ export interface CommunicationStoreDouble {
   readonly failNextRecord: Ref.Ref<boolean>;
   readonly issuances: Ref.Ref<ReadonlyMap<string, StoredIssuance>>;
   readonly outbox: Ref.Ref<ReadonlyMap<string, OutboxRow>>;
+  /** The template content digest each issuance's first protected release pinned. */
+  readonly releasedContent: Ref.Ref<ReadonlyMap<string, string>>;
   readonly service: PortalAuthCommunicationStoreService;
 }
 
@@ -107,6 +109,7 @@ export const makeCommunicationStoreDouble = (): CommunicationStoreDouble => {
   const issuances = Ref.makeUnsafe<ReadonlyMap<string, StoredIssuance>>(new Map());
   const outbox = Ref.makeUnsafe<ReadonlyMap<string, OutboxRow>>(new Map());
   const failNextRecord = Ref.makeUnsafe(false);
+  const releasedContent = Ref.makeUnsafe<ReadonlyMap<string, string>>(new Map());
 
   const updateIssuance = (issuanceRef: string, update: (stored: StoredIssuance) => StoredIssuance) =>
     Ref.update(issuances, (all) =>
@@ -240,6 +243,10 @@ export const makeCommunicationStoreDouble = (): CommunicationStoreDouble => {
   const service: PortalAuthCommunicationStoreService = {
     claimDue,
     complete,
+    decisionOf: (issuanceRef) =>
+      Ref.get(outbox).pipe(
+        Effect.map((rows) => Option.fromNullishOr(rows.get(issuanceRef)).pipe(Option.flatMap((row) => row.outcome))),
+      ),
     find: (issuanceRef) => Ref.get(issuances).pipe(Effect.map((all) => Option.fromNullishOr(all.get(issuanceRef)))),
     forget: (issuanceRef) => updateIssuance(issuanceRef, cleared),
     forgetExpired: (now) =>
@@ -249,12 +256,25 @@ export const makeCommunicationStoreDouble = (): CommunicationStoreDouble => {
         return [expired.length, new Map([...all, ...replaced])] as const;
       }),
     holdsRequest: (tenantId) => Ref.get(outbox).pipe(Effect.map(holdsRequestOf(tenantId))),
+    pinReleasedContent: ({ issuanceRef, templateContentDigest }) =>
+      Effect.gen(function* pin() {
+        if (!(yield* Ref.get(issuances)).has(issuanceRef)) {
+          return false;
+        }
+        return yield* Ref.modify(releasedContent, (pinned) => {
+          const earlier = pinned.get(issuanceRef);
+          if (earlier !== undefined) {
+            return [earlier === templateContentDigest, pinned] as const;
+          }
+          return [true, new Map([...pinned, [issuanceRef, templateContentDigest]])] as const;
+        });
+      }),
     record,
     recordDecision,
     release,
     settle: ({ issuanceRef, state }) => updateIssuance(issuanceRef, (stored) => settled(stored, state)),
   };
-  return { failNextRecord, issuances, outbox, service };
+  return { failNextRecord, issuances, outbox, releasedContent, service };
 };
 
 /** A FICTIONAL realm secret for the sealer; never a deployment value. */
@@ -274,6 +294,40 @@ export const communicationStoreDoubleLayer = Layer.merge(
 );
 
 export const FICTIONAL_TENANT = '7e000000-0000-4000-8000-000000000001';
+
+/**
+ * The safe summary Auth records when Communications DECIDED the issuance's request with these intents PENDING_HANDOFF (the
+ * relay's in-process decision, or the source worker's report): what a protected release is checked against.
+ */
+export const decidedOutcome = (intentIds: readonly string[]) =>
+  JSON.stringify({
+    decision: {
+      intents: intentIds.map((intentId) => ({ intentId, status: 'PENDING_HANDOFF' })),
+      kind: 'MESSAGE_INTENTS',
+    },
+    decisionId: 'fictional-decision',
+    outcome: 'DECIDED',
+    replayed: false,
+    requestId: 'fictional-request',
+  });
+
+/** Records Communications' decision for the issuance's request in the double, as the source worker reports it. */
+export const recordDecided = (
+  store: PortalAuthCommunicationStoreService,
+  issuanceRef: PortalAuthIssuanceRef,
+  intentIds: readonly string[],
+) =>
+  DateTime.now.pipe(
+    Effect.flatMap((now) =>
+      store.recordDecision({
+        forget: false,
+        issuanceRef,
+        now,
+        outcome: Option.some(decidedOutcome(intentIds)),
+        state: 'DECIDED',
+      }),
+    ),
+  );
 
 /** Holds an issuance the way the delivery does: together with its Communication Request, in the fictional Tenant. */
 export const holdWithRequest = (handoff: ProtectedHandoffService, held: HeldIssuance, supersede: boolean) =>

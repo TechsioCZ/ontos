@@ -67,6 +67,10 @@ export interface PortalAuthCommunicationStoreService {
     readonly outcome: Option.Option<string>;
     readonly state: CommunicationRequestCompletion;
   }) => Effect.Effect<boolean, PortalAuthCommunicationUnavailable>;
+  /** The safe outcome summary Auth recorded for the issuance's request; absent while its row has not ended. */
+  readonly decisionOf: (
+    issuanceRef: PortalAuthIssuanceRef,
+  ) => Effect.Effect<Option.Option<string>, PortalAuthIssuanceStateUnavailable>;
   readonly find: (
     issuanceRef: PortalAuthIssuanceRef,
   ) => Effect.Effect<Option.Option<StoredIssuance>, PortalAuthIssuanceStateUnavailable>;
@@ -78,6 +82,15 @@ export interface PortalAuthCommunicationStoreService {
   readonly holdsRequest: (
     tenantId: Option.Option<string>,
   ) => Effect.Effect<boolean, PortalAuthCommunicationUnavailable>;
+  /**
+   * Pins the digest of the template content the issuance's value is released into, at its first release. Answers whether the
+   * issuance now serves exactly that content: false when an earlier release pinned other content (or no issuance exists).
+   */
+  readonly pinReleasedContent: (input: {
+    readonly issuanceRef: PortalAuthIssuanceRef;
+    readonly now: DateTime.Utc;
+    readonly templateContentDigest: string;
+  }) => Effect.Effect<boolean, PortalAuthIssuanceStateUnavailable>;
   /**
    * ONE Auth transaction: the issuance with its sealed value, its Communication Request in the Auth-local outbox and, when the
    * flow replaces earlier issuances, the SUPERSEDED settlement of every earlier unsettled issuance of the same flow and subject

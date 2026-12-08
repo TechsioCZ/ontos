@@ -289,6 +289,8 @@ export const communicationIssuance = commercePortalAuthSchema.table(
     issuedAt: timestamp('issued_at', { withTimezone: true }).notNull(),
     protectedValue: text('protected_value'),
     providerSubjectId: text('provider_subject_id').notNull(),
+    /** The template content digest the first protected release served; every later release must serve the same content. */
+    releasedContentDigest: text('released_content_digest'),
     settledState: text('settled_state'),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },

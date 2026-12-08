@@ -1,5 +1,5 @@
 import type { CommunicationRequestEncoded } from '@app/communications-contracts/communication-request';
-import { Context, DateTime, Effect, HashMap, Layer, Option, Ref } from 'effect';
+import { Context, DateTime, Effect, HashMap, Layer, Option, Ref, Schema } from 'effect';
 import type { Redacted } from 'effect';
 
 import { withSafeCause } from '../../../api/portal-auth/provider/safe-failure.ts';
@@ -8,10 +8,11 @@ import type { PortalAuthEmailFlow, PortalAuthIssuanceRef } from '../../../shared
 import { CommercePortalAuthCommunicationStore } from './communication-store.ts';
 import type { StoredIssuance } from './communication-store.ts';
 import { PortalAuthCommunicationUnavailable } from './communication-unavailable.ts';
-import type { PortalAuthIssuanceStateUnavailable } from './issuance-state-unavailable.ts';
 import type { HeldIssuance, IssuanceCurrentness, PortalAuthIssuance } from './issuance.ts';
+import { PortalAuthIssuanceStateUnavailable } from './issuance-state-unavailable.ts';
 import { OwnerSlotStop } from './owner-slot-stop.ts';
 import { CommercePortalAuthProtectedValueSealer } from './protected-value.ts';
+import { releasableIntentsOf } from './request-relay.ts';
 import { storedRequestOf } from './request.ts';
 
 /**
@@ -65,11 +66,29 @@ export interface ReleasedIssuance {
   readonly secret: Redacted.Redacted;
 }
 
+/**
+ * Whether Auth's own record lets one release serve the named intent with the named content: BOUND when Communications decided
+ * that intent PENDING_HANDOFF for the issuance's request and the content is the one the first release pinned (or this is the
+ * first); FOREIGN_INTENT for any other intent; CONTENT_DIFFERS when an earlier release served other content.
+ */
+export const ReleaseBindingSchema = Schema.Literals(['BOUND', 'CONTENT_DIFFERS', 'FOREIGN_INTENT']);
+export type ReleaseBinding = typeof ReleaseBindingSchema.Type;
+
 export interface ProtectedHandoffService {
   /** The safe facts, state and original address of the issuance from ONE reading of Auth's lifecycle. */
   readonly assess: (
     issuanceRef: PortalAuthIssuanceRef,
   ) => Effect.Effect<IssuanceAssessment, PortalAuthIssuanceStateUnavailable>;
+  /**
+   * Checks the binding of one release against Auth's own record instead of echoing it. While Auth has not recorded
+   * Communications' decision for the request yet, it cannot tell: unavailable (retryable), never a release. Delivery Attempt
+   * ids are Communications' own; Auth records none, so an attempt is bound only through its intent.
+   */
+  readonly bindRelease: (input: {
+    readonly intentId: string;
+    readonly issuanceRef: PortalAuthIssuanceRef;
+    readonly templateContentDigest: string;
+  }) => Effect.Effect<ReleaseBinding, PortalAuthIssuanceStateUnavailable>;
   readonly currentness: (
     issuanceRef: PortalAuthIssuanceRef,
   ) => Effect.Effect<IssuanceCurrentness, PortalAuthIssuanceStateUnavailable>;
@@ -125,6 +144,8 @@ export class CommercePortalAuthProtectedHandoff extends Context.Service<
 const reservationKey = (flow: PortalAuthEmailFlow, providerSubjectId: string) => `${flow}|${providerSubjectId}`;
 
 const RECORD_OPERATION = 'issuance-record';
+/** The closed flow label of a release Auth cannot bind yet: its request's decision is not recorded. */
+const BINDING_FLOW = 'release-binding';
 
 const issuanceOfStored = (stored: StoredIssuance) => stored.issuance;
 const endpointOfHeld = (held: HeldIssuance) => held.endpoint;
@@ -251,8 +272,30 @@ const makeProtectedHandoff = Effect.fn('CommercePortalAuthProtectedHandoff.make'
     return { endpoint: held.value.endpoint, issuance: held.value.issuance, secret: held.value.secret };
   });
 
+  const bindRelease = Effect.fn('CommercePortalAuthProtectedHandoff.bindRelease')(function* bindReleaseOf(input: {
+    readonly intentId: string;
+    readonly issuanceRef: PortalAuthIssuanceRef;
+    readonly templateContentDigest: string;
+  }): Effect.fn.Return<ReleaseBinding, PortalAuthIssuanceStateUnavailable> {
+    const intents = releasableIntentsOf(yield* store.decisionOf(input.issuanceRef));
+    if (Option.isNone(intents)) {
+      return yield* new PortalAuthIssuanceStateUnavailable({ flow: BINDING_FLOW });
+    }
+    if (!intents.value.includes(input.intentId)) {
+      return 'FOREIGN_INTENT';
+    }
+    const now = yield* DateTime.now;
+    const pinned = yield* store.pinReleasedContent({
+      issuanceRef: input.issuanceRef,
+      now,
+      templateContentDigest: input.templateContentDigest,
+    });
+    return pinned ? 'BOUND' : 'CONTENT_DIFFERS';
+  });
+
   return {
     assess,
+    bindRelease,
     currentness,
     forget: store.forget,
     hold,
