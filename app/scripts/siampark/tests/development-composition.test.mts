@@ -146,7 +146,13 @@ it.effect('observes Commerce and Privacy through real HTTP, rejecting stale byte
         unitId: owner.deliveryUnit.unitId,
         workspaceRoot,
       });
-      const bytes = moduleContractBytes(id, identity.buildMarker);
+      const buildMarker =
+        identity.sourceRevision === 'workspace' && id === privacyId ? 'b'.repeat(64) : identity.buildMarker;
+      const metadataName = 'ultramodern-build.json';
+      const metadata = JSON.stringify({
+        deliveryUnit: { ...identity, appId: id, build: buildMarker, buildMarker, unitId: owner.deliveryUnit.unitId },
+      });
+      const bytes = moduleContractBytes(id, buildMarker);
       const requests: string[] = [];
       let contractAvailable = true;
       const context = yield* Layer.build(
@@ -178,24 +184,35 @@ it.effect('observes Commerce and Privacy through real HTTP, rejecting stale byte
           : { ...owner, backendFederation, moduleFederation: { manifestUrl: new URL(federationManifestPath, origin) } };
       const files: string[] = [];
       const fs = FileSystem.makeNoop({
+        exists: () => Effect.succeed(true),
         readFile: (file) =>
           Effect.sync(() => {
             files.push(file);
             return bytes;
+          }),
+        readFileString: (file) =>
+          Effect.sync(() => {
+            files.push(file);
+            return metadata;
           }),
       });
       const observed = yield* observeDevelopmentModule(localOwner).pipe(
         Effect.provideService(FileSystem.FileSystem, fs),
       );
       expect(observed.backend).toEqual({ baseUrl: `${origin}/`, transport: 'node-http' });
-      expect(files).toEqual([path.join(workspaceRoot, owner.path, 'dist/public', ONTOS_MODULE_CONTRACT_PATH)]);
+      expect(files).toEqual([
+        path.join(workspaceRoot, owner.path, 'dist', metadataName),
+        path.join(workspaceRoot, owner.path, 'dist/public', ONTOS_MODULE_CONTRACT_PATH),
+      ]);
       expect(requests).toEqual([ONTOS_MODULE_CONTRACT_PATH, ...(id === privacyId ? [federationManifestPath] : [])]);
       expect('federationManifest' in observed).toBe(id === privacyId);
       const mismatched = yield* observeDevelopmentModule(localOwner).pipe(
         Effect.provideService(
           FileSystem.FileSystem,
           FileSystem.makeNoop({
+            exists: () => Effect.succeed(true),
             readFile: () => Effect.succeed(new TextEncoder().encode('{}')),
+            readFileString: () => Effect.succeed(metadata),
           }),
         ),
         Effect.flip,

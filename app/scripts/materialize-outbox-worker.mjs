@@ -105,6 +105,7 @@ const OwnerBuildIdentitySchema = Schema.Struct({
   sourceRevision: Schema.String,
   unitId: UnitIdSchema,
 });
+const CompiledWorkerOwnerSchema = Schema.fromJsonString(Schema.Struct({ deliveryUnit: OwnerBuildIdentitySchema }));
 
 /** A promotable Git object id: the only revision a kept owner's build identity can name. */
 const PROMOTABLE_REVISION = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
@@ -138,6 +139,24 @@ class OutboxWorkerMaterializationError extends Error {
 
 /** @param {string} message Error detail. */
 const failure = (message) => new OutboxWorkerMaterializationError(message);
+
+/** @param {{ file: string, ownerId: string, sourceRevision: string, unitId: string }} input The owner metadata path and expected delivery identity. */
+const readNodeWorkspaceWorkerIdentity = (input) =>
+  Effect.gen(function* readNodeWorkspaceWorkerIdentityEffect() {
+    const fs = yield* FileSystem.FileSystem;
+    const { deliveryUnit } = yield* fs
+      .readFileString(input.file)
+      .pipe(Effect.flatMap(Schema.decodeEffect(CompiledWorkerOwnerSchema)));
+    if (
+      input.sourceRevision !== 'workspace' ||
+      deliveryUnit.sourceRevision !== 'workspace' ||
+      deliveryUnit.appId !== input.ownerId ||
+      deliveryUnit.unitId !== input.unitId
+    ) {
+      return yield* Effect.fail(failure(`Invalid compiled Node workspace identity for ${input.ownerId}`));
+    }
+    return { buildMarker: deliveryUnit.buildMarker, sourceRevision: deliveryUnit.sourceRevision };
+  });
 
 /**
  * One bundle, one module credential store: the host program's claim (`holdOwnStoreCopy`) and every worker's reader must
@@ -413,6 +432,7 @@ const collectProductionDependency = (importedPath, packages, dependencies, defau
 /**
  * @typedef {{
  *   appId: string,
+ *   nodeWorkspaceBuilds?: boolean,
  *   ownerRevisions?: string | undefined,
  *   packageDir: string,
  *   packageName: string,
@@ -497,6 +517,7 @@ export const resolveOutboxWorker = (identity) => nodeRuntime.runPromise(resolveO
  */
 const materializeOutboxWorkerEffect = ({
   appId,
+  nodeWorkspaceBuilds = false,
   ownerRevisions,
   packageDir,
   packageName,
@@ -546,13 +567,20 @@ const materializeOutboxWorkerEffect = ({
         Option.flatMap((byOwner) => Option.fromUndefinedOr(byOwner[owner.ownerId])),
         Option.filter((revision) => revision !== sourceRevision),
       );
-      const releaseIdentity = yield* resolveOwnerReleaseIdentity({
-        declared,
-        keptRevision,
-        ownerId: owner.ownerId,
-        sourceRevision,
-        workspaceRoot,
-      });
+      const releaseIdentity = yield* nodeWorkspaceBuilds
+        ? readNodeWorkspaceWorkerIdentity({
+            file: path.join(workspaceRoot, owner.path, 'dist/ultramodern-build.json'),
+            ownerId: owner.ownerId,
+            sourceRevision,
+            unitId: declared.unitId,
+          })
+        : resolveOwnerReleaseIdentity({
+            declared,
+            keptRevision,
+            ownerId: owner.ownerId,
+            sourceRevision,
+            workspaceRoot,
+          });
       recordBuiltRevision(builtRevisions, keptRevision, releaseIdentity.sourceRevision);
       markers.set(markerPath, {
         identity: {

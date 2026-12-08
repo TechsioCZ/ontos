@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 
 import { NodeServices } from '@effect/platform-node';
 import { resolveUltramodernReleaseIdentity } from '@modern-js/app-tools-extensions/release-identity';
-import { Effect, Exit, FileSystem, ManagedRuntime, Path, Predicate, Schema, Stream } from 'effect';
+import { Effect, Exit, FileSystem, ManagedRuntime, Option, Path, Predicate, Schema, Stream } from 'effect';
 import { Command, Flag } from 'effect/cli';
 import { HttpApi } from 'effect/http-api';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
@@ -42,6 +42,7 @@ import {
   toCamelCase,
   toPascalCase,
 } from './scaffolding/shared.mts';
+import { readCompiledNodeDeliveryIdentity } from './ontos-shell-runtime-contract.ts';
 import { deriveOntosMcpContribution } from './ontos-mcp-contribution.mts';
 
 const MODULE_MANIFEST_FILE = 'vertical.manifest.ts';
@@ -618,7 +619,7 @@ const deriveContract = (workspaceRoot: string, vertical: string, owner: LoadedOw
     const decoded = yield* Schema.decodeUnknownEffect(OntosModuleDeploymentContractSchema, {
       onExcessProperty: 'error',
     })(contract).pipe(Effect.mapError((cause) => failure('derived OntOS module contract is invalid', cause)));
-    return { contract: decoded, mcpToolCatalog: mcp?.toolCatalog };
+    return { contract: decoded, mcpToolCatalog: mcp?.toolCatalog, sourceRevision: releaseIdentity.sourceRevision };
   });
 
 /** The owner manifest and registration of one vertical, loaded once its generated owner slots are checked. */
@@ -684,7 +685,19 @@ export const generateOntosModuleContract = (input: GenerateInput) =>
       Effect.mapError(() => failure('target must be dist or cloudflare-dist')),
     );
     const verticalDirectory = platformPath.join(workspaceRoot, 'verticals', vertical);
-    const { contract, mcpToolCatalog } = yield* deriveOntosModuleRelease({ vertical, workspaceRoot });
+    const derived = yield* deriveOntosModuleRelease({ vertical, workspaceRoot });
+    const compiled =
+      target === 'dist' && derived.sourceRevision === 'workspace'
+        ? yield* readCompiledNodeDeliveryIdentity(verticalDirectory, derived.contract.deployment.appId)
+        : Option.none();
+    const contract =
+      Option.isSome(compiled) && compiled.value.sourceRevision === 'workspace'
+        ? {
+            ...derived.contract,
+            deployment: { ...derived.contract.deployment, buildMarker: compiled.value.buildMarker },
+          }
+        : derived.contract;
+    const { mcpToolCatalog } = derived;
     const encodedContract = yield* Schema.encodeEffect(ContractJsonTextSchema)(contract).pipe(
       Effect.mapError((cause) => failure('unable to encode the OntOS module contract', cause)),
     );

@@ -156,7 +156,7 @@ needs_build() {
   [ "${DEMO_REBUILD:-0}" = 1 ] && return 0
   [ "${DEMO_SKIP_BUILD:-0}" = 1 ] && return 1
   [ -f "$stamp" ] || return 0
-  [ -n "$(find "$dir" packages pnpm-lock.yaml -newer "$stamp" -type f \
+  [ -n "$(find "$dir" packages pnpm-lock.yaml scripts/generate-ontos-module-contract.mts scripts/generate-ontos-shell-runtime-contract.mts scripts/ontos-shell-runtime-contract.ts -newer "$stamp" -type f \
     -not -path '*/node_modules/*' -not -path '*/dist/*' -not -path '*/.dev-public/*' \
     -not -path '*/cloudflare-dist/*' -not -path '*/.output/*' -not -path '*/.modern/*' \
     -not -path '*/.modern-js/*' -not -path '*/src/modern-tanstack/*' -not -name '.tsgo.*.resolved.json' \
@@ -307,11 +307,18 @@ MODULE_CREDENTIALS="$(ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL="http://127.0.0.1
 for id in "${VERTICALS[@]}"; do
   if is_caller "$id"; then hand_over_credential "$id" || true; fi
 done
+# Bundle only the served owners and pin each worker to that owner's compiled Node marker.
+WORKER_DIR="$SCRATCH/demo-worker"
+step outbox-worker-build "${NO_GIT[@]}" "${WITH_ENV[@]}" node --input-type=module -e '
+  import { materializeOutboxWorker } from "./scripts/materialize-outbox-worker.mjs";
+  const [runtimeDir, ...servedUnits] = process.argv.slice(1);
+  await materializeOutboxWorker({ appId: "outbox-worker-host", nodeWorkspaceBuilds: true, packageDir: ".",
+    packageName: "app", runtimeDir, servedUnits, workspaceRoot: process.cwd() });
+' "$WORKER_DIR" "${APPS[@]}"
 say "starting the outbox worker host"
-# It hosts every owner's workers, so it receives their keys on its private channel and holds each in its owner's slot.
 ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL="http://127.0.0.1:$COMPOSITION_PORT/active" \
   ONTOS_DEMO_VERTICALS="$(IFS=,; echo "${VERTICALS[*]}")" ONTOS_MODULE_CREDENTIAL_HANDOVER=fd3 \
-  nohup "${WITH_ENV[@]}" node --experimental-strip-types ./scripts/outbox-worker-host.generated.mts \
+  nohup "${WITH_ENV[@]}" node "$WORKER_DIR/worker.mjs" \
   >"$LOG_DIR/outbox-worker-host.log" 2>&1 </dev/null \
   3< <(printf '%s' "$MODULE_CREDENTIALS" | "${WITH_ENV[@]}" node scripts/zerops/module-credential-handover.mts handover) &
 echo $! >"$PID_DIR/outbox-worker-host.pid"

@@ -47,7 +47,7 @@ import {
   ApplicationCompositionAuthorityAdminDatabaseLive,
   publishApplicationCompositionAuthoritySnapshot,
 } from '../application-composition-authority-publication.mts';
-import { readCompiledNodeShellIdentity } from '../ontos-shell-runtime-contract.ts';
+import { readCompiledNodeDeliveryIdentity, readCompiledNodeShellIdentity } from '../ontos-shell-runtime-contract.ts';
 import { ApplicationCompositionLegacyOwnersLive } from '../application-composition-legacy-owners.mts';
 import type { ObservedArtifact } from '../active-application-composition.mts';
 
@@ -259,11 +259,16 @@ export const observeDevelopmentModule = Effect.fn('NajemparkComposition.observeM
   const contract = yield* observeArtifact(new URL(ONTOS_MODULE_CONTRACT_PATH, base));
   const text = yield* decodeDevelopmentArtifactText(contract);
   const document = yield* Schema.decodeEffect(moduleJson)(text);
-  const identity = yield* releaseIdentity(owner.deliveryUnit);
-  const local = yield* fs.readFile(path.join(workspaceRoot, owner.path, 'dist/public', ONTOS_MODULE_CONTRACT_PATH));
+  const directory = path.join(workspaceRoot, owner.path);
+  const compiled = yield* readCompiledNodeDeliveryIdentity(directory, owner.id);
+  const release = yield* releaseIdentity(owner.deliveryUnit);
+  const local = yield* fs.readFile(path.join(directory, 'dist/public', ONTOS_MODULE_CONTRACT_PATH));
   if (
+    Option.isNone(compiled) ||
+    compiled.value.sourceRevision !== release.sourceRevision ||
+    (release.sourceRevision !== 'workspace' && compiled.value.buildMarker !== release.buildMarker) ||
     document.deployment.appId !== owner.id ||
-    document.deployment.buildMarker !== identity.buildMarker ||
+    document.deployment.buildMarker !== compiled.value.buildMarker ||
     !Buffer.from(local).equals(Buffer.from(contract.bytes))
   ) {
     return yield* fail(`Observed ${owner.id} does not match its current local native build`);
