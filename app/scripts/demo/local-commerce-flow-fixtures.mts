@@ -9,7 +9,7 @@ import {
   RegisterIntegrationWorkloadsResponseSchema,
 } from '../../apps/shell-super-app/shared/browser-api.ts';
 import { NodeServices } from '@effect/platform-node';
-import { Config, Console, Effect, Exit, Redacted, Schema } from 'effect';
+import { Config, Console, Effect, Exit, Redacted, Result, Schema } from 'effect';
 import { FetchHttpClient, HttpClientResponse } from 'effect/http';
 
 import { SkuLookupRequestSchema, SkuLookupResponseSchema } from '../../verticals/catalog/shared/apis/sku-lookup.ts';
@@ -196,7 +196,7 @@ type ShellSession = Effect.Success<ReturnType<typeof openCommerceSession>>;
 type CartEntry = (typeof CreateCartDraftPayloadSchema.Encoded.entries)[number];
 
 const catalogModule = 'commerce.catalog';
-const readCatalogSelection = (client: SeedClient, operator: ShellSession, sku: string) =>
+const readCatalogSelection = (client: SeedClient, operator: ShellSession, composition: URL, sku: string) =>
   Effect.gen(function* observeCatalogSelection() {
     const request = yield* Schema.decodeUnknownEffect(SkuLookupRequestSchema)({ code: sku });
     const lookup = yield* client.call(
@@ -232,6 +232,7 @@ const readCatalogSelection = (client: SeedClient, operator: ShellSession, sku: s
       VariantHistoryRequestSchema,
       historyRequest,
       VariantHistoryResponseSchema,
+      composition,
     );
     return {
       productRef: {
@@ -258,19 +259,25 @@ export const cartFixturePayload = (
     })),
   });
 
-const seedCart = (client: SeedClient, operator: ShellSession, cart: typeof CreateCartDraftPayloadSchema.Type) =>
-  Effect.gen(function* populateCart() {
+const initializeCart = (operator: ShellSession, composition: URL) =>
+  Effect.gen(function* initializePopulation() {
     const authority = yield* operator.tenantCall(
       'commerce-cart',
       '/commerce-cart/actions/initialize-population-authority',
       InitializePopulationAuthorityPayloadSchema,
       {},
       InitializePopulationAuthorityResultSchema,
+      composition,
       demoId('local-commerce-flow.tenant-cart', 'initialize-population-authority'),
     );
     if (authority.tenantId !== demoTenantId) {
       return yield* fail('Cart population authority returned a different tenant.');
     }
+    return yield* Effect.void;
+  });
+
+const seedCart = (client: SeedClient, cart: typeof CreateCartDraftPayloadSchema.Type) =>
+  Effect.gen(function* populateCart() {
     const { cart: stored } = yield* client.call(
       'commerce-cart',
       '/commerce-cart/actions/create-cart-draft',
@@ -447,7 +454,7 @@ const seedSymmy = (client: SeedClient, admin: ShellSession) =>
 
 export const seedLocalCommerceFlow = Effect.gen(function* seedLocalCommerce() {
   const environment = resetChildEnvironment(yield* resetEnvironment);
-  const { shellOrigin } = yield* validateLocalFixtureTarget(environment);
+  const { composition, shellOrigin } = yield* validateLocalFixtureTarget(environment);
   const target = { ...commerceFlowFixtureScope, shellUrl: shellOrigin };
   const password = yield* Config.Redacted('ONTOS_DEMO_PASSWORD').pipe(
     Config.withDefault(Redacted.make('password1234')),
@@ -456,30 +463,66 @@ export const seedLocalCommerceFlow = Effect.gen(function* seedLocalCommerce() {
     connectSeedClient(target, localCommerceOperator, password, localCommerceActionKey),
     (session) => Effect.ignore(session.signOut),
   );
-  const operator = yield* openCommerceSession(shellOrigin, password, localCommerceOperator);
-  const products = [];
-  for (const { sku } of localCommerceProducts) {
-    products.push(yield* readCatalogSelection(client, operator, sku));
+  const stages = [
+    [
+      'Promotion',
+      seedPromotion(client, demoId(catalogFixtureNamespace, 'market-cz')).pipe(Effect.map((id) => `draft ${id}`)),
+    ],
+    ['Communications', seedTemplates(client).pipe(Effect.map((ids) => `inactive drafts ${ids.join(', ')}`))],
+    [
+      'Payment',
+      seedPayment(client, `${catalogFixtureNamespace}:${akrosDemoLegalEntityId}`).pipe(
+        Effect.map((id) => `${id}: deferred invoice enabled (no payment created)`),
+      ),
+    ],
+    [
+      'Symmy',
+      Effect.gen(function* enrollLocalSymmy() {
+        const admin = yield* openCommerceSession(shellOrigin, password, localCommerceCoreAdmin);
+        return `read-only product route ${yield* seedSymmy(client, admin)} (no sync admitted)`;
+      }),
+    ],
+    [
+      'Cart',
+      Effect.gen(function* createLocalCart() {
+        const operator = yield* openCommerceSession(shellOrigin, password, localCommerceOperator);
+        yield* initializeCart(operator, composition);
+        yield* Console.log('Cart: tenant population authority initialized.');
+        const products = [];
+        for (const { sku } of localCommerceProducts) {
+          products.push(yield* readCatalogSelection(client, operator, composition, sku));
+        }
+        const cart = yield* cartFixturePayload(
+          { products },
+          {
+            moduleId: catalogModule,
+            resourceId: demoId(catalogFixtureNamespace, 'unit-piece'),
+            resourceType: 'commerce.catalog.product-unit',
+            tenantId: demoTenantId,
+          },
+        );
+        return `open draft ${yield* seedCart(client, cart)}`;
+      }),
+    ],
+  ] as const;
+  const failures = [];
+  for (const [owner, seed] of stages) {
+    const result = yield* Effect.result(seed);
+    if (Result.isFailure(result)) {
+      const detail = Schema.is(DemoSeedError)(result.failure) ? result.failure.reason : String(result.failure);
+      failures.push(owner);
+      yield* Console.error(`${owner}: ${detail}`);
+    } else {
+      yield* Console.log(`${owner}: ${result.success}`);
+    }
   }
-  const cart = yield* cartFixturePayload(
-    { products },
-    {
-      moduleId: catalogModule,
-      resourceId: demoId(catalogFixtureNamespace, 'unit-piece'),
-      resourceType: 'commerce.catalog.product-unit',
-      tenantId: demoTenantId,
-    },
-  );
-  yield* Console.log(`Promotion draft: ${yield* seedPromotion(client, demoId(catalogFixtureNamespace, 'market-cz'))}`);
-  yield* Console.log(`Communications drafts (not activated): ${(yield* seedTemplates(client)).join(', ')}`);
-  yield* Console.log(`Open cart draft: ${yield* seedCart(client, operator, cart)}`);
-  const paymentConfiguration = yield* seedPayment(client, `${catalogFixtureNamespace}:${akrosDemoLegalEntityId}`);
-  yield* Console.log(`Payment configuration ${paymentConfiguration}: deferred invoice enabled (no payment created).`);
-  const admin = yield* openCommerceSession(shellOrigin, password, localCommerceCoreAdmin);
-  yield* Console.log(`Symmy read-only product route: ${yield* seedSymmy(client, admin)} (no sync admitted).`);
   yield* Console.log(
     'Commerce order not seeded: commerce-cart/finalize-cart-candidate needs a buyer-owned purchase approval request; commerce-order/prepare-order-commitment also requires the owner quotation and tax candidate.',
   );
+  if (failures.length > 0) {
+    return yield* fail(`Local commerce fixtures failed: ${failures.join(', ')}.`);
+  }
+  return yield* Effect.void;
 });
 
 if (import.meta.main) {

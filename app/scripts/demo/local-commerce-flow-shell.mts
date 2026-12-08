@@ -19,7 +19,9 @@ import { DemoSeedError } from './seed-client.mts';
 export const localCommerceOperator = 'operator@local-demo.example';
 export const localCommerceCoreAdmin = 'obchod@demo.ontos';
 const Empty = Schema.Struct({});
-const Composition = Schema.Struct({ compositionRevision: GatewayContextRequestSchema.fields.compositionRevision });
+const PublishedRevision = Schema.Struct({
+  composition: Schema.Struct({ revision: GatewayContextRequestSchema.fields.compositionRevision }),
+});
 
 /** Cart authority must be initialized with a tenant-only assertion, rather than a company assertion with the ID omitted. */
 export const openCommerceSession = (
@@ -68,9 +70,6 @@ export const openCommerceSession = (
         reason: 'The local commerce session must be in the authenticated sales-demo tenant context.',
       });
     }
-    const { compositionRevision } = yield* send(HttpClientRequest.get(`${root}/shell/composition`)).pipe(
-      Effect.flatMap(HttpClientResponse.schemaBodyJson(Composition)),
-    );
     const selectCompany = Schema.decodeUnknownEffect(SwitchLegalEntityPayloadSchema)({
       legalEntityId: akrosDemoLegalEntityId,
     }).pipe(Effect.flatMap((company) => post('/auth/legal-entity/switch', SwitchLegalEntityPayloadSchema, company)));
@@ -80,10 +79,21 @@ export const openCommerceSession = (
       input: P,
       payload: P['Type'],
       output: R,
+      compositionUrl: URL,
       idempotencyKey?: string,
     ) =>
       Effect.gen(function* callTenantOwner() {
-        const body = yield* Schema.decodeUnknownEffect(GatewayContextRequestSchema)({ audience, compositionRevision });
+        const published = yield* http
+          .get(compositionUrl)
+          .pipe(
+            Effect.timeout('10 seconds'),
+            Effect.flatMap(HttpClientResponse.filterStatusOk),
+            Effect.flatMap(HttpClientResponse.schemaBodyJson(PublishedRevision)),
+          );
+        const body = yield* Schema.decodeUnknownEffect(GatewayContextRequestSchema)({
+          audience,
+          compositionRevision: published.composition.revision,
+        });
         const assertion = yield* post('/auth/gateway-context', GatewayContextRequestSchema, body).pipe(
           Effect.flatMap(HttpClientResponse.schemaBodyJson(GatewayContextResponseSchema)),
         );
