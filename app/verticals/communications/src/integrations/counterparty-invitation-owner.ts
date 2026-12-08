@@ -60,7 +60,8 @@ import { askOncePerReading, CurrentOwnerReading, OwnerAnswerUnavailable } from '
  * The owner alone judges commit, lifecycle, expiry and the inviter's authority: Communications maps its closed answers to
  * stop reasons and repeats none of its rules. An operation the owner cannot yet see as committed (`UNCONFIRMED`) and an
  * owner that cannot answer are both unavailable, asked again, never an invalid invitation; they keep different reasons
- * (`SOURCE_UNCONFIRMED`, `OWNER_UNAVAILABLE`) so history tells them apart (#1663).
+ * (`SOURCE_UNCONFIRMED`, `OWNER_UNAVAILABLE`): the release stop in the history names each (T3-34), and at intake, where nothing
+ * is stored, the answer to the source does (#1663).
  */
 
 const ASSESSMENT_DECLARATION_KEY = 'commerce.customer-context.counterparty-invitation-assessment.read';
