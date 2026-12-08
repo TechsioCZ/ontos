@@ -187,7 +187,7 @@ export const updatePartyOfficialIdentifierAction = defineAction(
   },
   handleUpdatePartyOfficialIdentifier,
   (transaction, scope) =>
-    Effect.map(partyStaffIndexForTransaction(transaction, scope), (indexParty): Services => ({
+    Effect.map(partyStaffIndexForTransaction(transaction, scope), (indexParty) => ({
       update: Effect.fn('updatePartyOfficialIdentifierAction.update')(function* update(
         payload: UpdatePartyOfficialIdentifierPayload,
       ) {

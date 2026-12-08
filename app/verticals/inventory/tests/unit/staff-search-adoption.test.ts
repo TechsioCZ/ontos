@@ -1,12 +1,13 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { CoreSearchStructuredBinding, OperationalScope } from '@app/core-runtime';
-import { admitCoreSearchStaffUnit, CoreSearchStaffWriter } from '@app/core-runtime/search/foundation/contracts';
+import { admitCoreSearchStaffUnit } from '@app/core-runtime/search/foundation/contracts';
 import type {
   CoreSearchStaffAuthorization,
   CoreSearchStaffUnitRegistration,
   CoreSearchStaffWriteFailure,
-  CoreSearchStaffWriterService,
 } from '@app/core-runtime/search/foundation/contracts';
+import { CoreSearchStaffWriter } from '@app/core-runtime/search/foundation/staff-writer';
+import type { CoreSearchStaffWriterService } from '@app/core-runtime/search/foundation/staff-writer';
 import { LexicalScopeSchema } from '@app/core-runtime/search/lexical/contracts';
 import type { LexicalRequestInput } from '@app/core-runtime/search/lexical/contracts';
 import {

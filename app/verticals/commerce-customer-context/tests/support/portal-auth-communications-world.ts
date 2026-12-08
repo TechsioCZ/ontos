@@ -1,4 +1,4 @@
-import { BindPreVerificationSubjectResultSchema } from '@app/privacy-contracts/bind-pre-verification-subject';
+import { BindPreVerificationSubjectResultSchema } from '@app/privacy/actions/bind-pre-verification-subject';
 import { NodeCrypto } from '@effect/platform-node';
 import { commercePortalAuthPlatformCryptoLive } from '../../api/portal-auth/deployment.ts';
 import { splitSetCookieHeader, applySetCookies } from 'better-auth/cookies';

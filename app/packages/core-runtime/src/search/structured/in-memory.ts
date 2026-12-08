@@ -23,12 +23,10 @@ import {
   coreSearchStaffAuthorizationDigest,
   coreSearchStaffEffectiveAuthorization,
   coreSearchStaffLegalEntityFits,
-  CoreSearchStaffNotProvisioned,
   coreSearchStaffUnitKey,
   coreSearchStaffVisibleDocuments,
 } from '../foundation/contracts.ts';
 import type {
-  CoreSearchStaffCorpusService,
   CoreSearchStaffEntryWrite,
   CoreSearchStaffEntryWriteInput,
   CoreSearchStaffEpochCommandInput,
@@ -38,8 +36,10 @@ import type {
   CoreSearchStaffUnit,
   CoreSearchStaffUnitRegistration,
   CoreSearchStaffVisibility,
-  CoreSearchStaffWriterService,
 } from '../foundation/contracts.ts';
+import type { CoreSearchStaffCorpusService } from '../foundation/staff-corpus-service.ts';
+import { CoreSearchStaffNotProvisioned } from '../foundation/staff-not-provisioned.ts';
+import type { CoreSearchStaffWriterService } from '../foundation/staff-writer.ts';
 import { MorphologyDictionary, MorphologyReadinessSchema } from '../lexical/contracts.ts';
 import { sameMorphologyIdentity } from '../lexical/prepare.ts';
 import {

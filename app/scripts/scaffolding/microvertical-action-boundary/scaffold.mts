@@ -306,13 +306,14 @@ export const renderGatewayAssertionRedemptionRuntime = (
   return `${ACTION_BOUNDARY_GENERATOR_HEADER}
 // @ontos-action-boundary-owner ${vertical.appId}
 import {
+  DATABASE_POOLS,
   DatabaseConfig,
   GatewayAssertionRedemptionService,
   GatewayAssertionRedemptionUnavailableError,
   GatewayAssertionReplayError,
+  openDatabasePool,
 } from '@app/core-runtime';
 import type { GatewayAssertionRedemption, GatewayAssertionRedemptionInput } from '@app/core-runtime';
-import { DATABASE_POOLS, openDatabasePool } from '@app/core-runtime/db/client';
 import { GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS } from '@app/shared-contracts';
 import { PgClient } from '@effect/sql-pg';
 import { Clock, Context, Duration, Effect, Layer, Redacted, Schedule, Schema } from 'effect';

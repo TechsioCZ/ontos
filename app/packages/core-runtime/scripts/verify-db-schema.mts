@@ -42,10 +42,19 @@ import {
   searchRepresentations,
   searchStructuredCodes,
   searchStructuredEntries,
+  searchStructuredKeyedSetSegments,
+  searchStructuredKeyedSets,
   searchStructuredKeys,
+  searchStructuredMemberPostings,
   searchStructuredMembers,
+  searchStructuredOccurrences,
   searchStructuredScopes,
+  searchStructuredStaffVersions,
+  searchStructuredTextSegments,
   searchStructuredTypoTerms,
+  searchStructuredUnits,
+  searchStructuredValueSegments,
+  searchStructuredValueSummaries,
   tenantModuleStateChanges,
   tenantModuleStates,
   tenantThemeAttachments,
@@ -53,11 +62,6 @@ import {
   tenants,
   workerCheckpoints,
 } from '../src/db/schema.ts';
-import {
-  STRUCTURED_MAX_RESOURCE_ID_BYTES,
-  STRUCTURED_MAX_TITLE_BYTES,
-  STRUCTURED_MAX_TITLE_KEY_BYTES,
-} from '../src/search/structured/model.ts';
 import {
   BTREE,
   DatabaseVerificationError,
@@ -124,7 +128,30 @@ const workerSearchPolicies = (table: string): readonly ExpectedPolicy[] => [
   { command: 'UPDATE', name: `core_${table}_party_registry_worker_update`, roles: [WORKER_ROLE] },
 ];
 
-/** Tables whose RLS is enabled but not forced so the admin-owned migrations keep owner access. */
+/**
+ * Structured search tables the Core definer routines read or write as their owner: row security binds
+ * every other role, and is not forced so that it does not bind the owner as well.
+ */
+const STRUCTURED_SEARCH_OWNER_TABLES = [
+  'search_structured_codes',
+  'search_structured_entries',
+  'search_structured_keyed_set_segments',
+  'search_structured_keyed_sets',
+  'search_structured_keys',
+  'search_structured_members',
+  'search_structured_occurrences',
+  'search_structured_staff_versions',
+  'search_structured_text_segments',
+  'search_structured_typo_terms',
+  'search_structured_units',
+  'search_structured_value_segments',
+  'search_structured_value_summaries',
+] as const;
+
+/**
+ * Tables whose RLS is enabled but not forced so the admin-owned migrations and the Core definer
+ * routines keep owner access.
+ */
 const DEDICATED_IDENTITY_RLS_TABLES = [
   'tenants',
   'tenant_module_states',
@@ -136,8 +163,19 @@ const DEDICATED_IDENTITY_RLS_TABLES = [
   'data_access_events',
   'domain_events',
   'outbox_messages',
-  'search_structured_entries',
-  'search_structured_typo_terms',
+  ...STRUCTURED_SEARCH_OWNER_TABLES,
+] as const;
+
+/** Search tables no definer routine touches: row security is forced, so it binds their owner too. */
+const FORCED_SEARCH_RLS_TABLES = [
+  'search_index_entries',
+  'search_projection_generations',
+  'search_projection_invalidations',
+  'search_projection_rebuilds',
+  'search_representation_sources',
+  'search_representations',
+  'search_structured_member_postings',
+  'search_structured_scopes',
 ] as const;
 
 const STRUCTURED_SEARCH_OPERATIONS = ['select', 'insert', 'update', 'delete'] as const;
@@ -362,10 +400,34 @@ const EXPECTED_CORE_POLICIES: ReadonlyMap<string, readonly ExpectedPolicy[]> = n
     search_representations: sharedSearchPolicies('search_representations', ['select', 'insert', 'update']),
     search_structured_codes: sharedSearchPolicies('search_structured_codes', STRUCTURED_SEARCH_OPERATIONS),
     search_structured_entries: sharedSearchPolicies('search_structured_entries', STRUCTURED_SEARCH_OPERATIONS),
+    search_structured_keyed_set_segments: sharedSearchPolicies(
+      'search_structured_keyed_set_segments',
+      STRUCTURED_SEARCH_OPERATIONS,
+    ),
+    search_structured_keyed_sets: sharedSearchPolicies('search_structured_keyed_sets', STRUCTURED_SEARCH_OPERATIONS),
     search_structured_keys: sharedSearchPolicies('search_structured_keys', STRUCTURED_SEARCH_OPERATIONS),
+    search_structured_member_postings: sharedSearchPolicies(
+      'search_structured_member_postings',
+      STRUCTURED_SEARCH_OPERATIONS,
+    ),
     search_structured_members: sharedSearchPolicies('search_structured_members', STRUCTURED_SEARCH_OPERATIONS),
+    search_structured_occurrences: sharedSearchPolicies('search_structured_occurrences', STRUCTURED_SEARCH_OPERATIONS),
     search_structured_scopes: sharedSearchPolicies('search_structured_scopes', STRUCTURED_SEARCH_OPERATIONS),
+    search_structured_staff_versions: sharedSearchPolicies('search_structured_staff_versions', ['select', 'delete']),
+    search_structured_text_segments: sharedSearchPolicies(
+      'search_structured_text_segments',
+      STRUCTURED_SEARCH_OPERATIONS,
+    ),
     search_structured_typo_terms: sharedSearchPolicies('search_structured_typo_terms', STRUCTURED_SEARCH_OPERATIONS),
+    search_structured_units: sharedSearchPolicies('search_structured_units', ['select', 'insert', 'delete']),
+    search_structured_value_segments: sharedSearchPolicies(
+      'search_structured_value_segments',
+      STRUCTURED_SEARCH_OPERATIONS,
+    ),
+    search_structured_value_summaries: sharedSearchPolicies(
+      'search_structured_value_summaries',
+      STRUCTURED_SEARCH_OPERATIONS,
+    ),
     tenant_module_states: [
       sharedRuntimeAll('tenant_module_states'),
       {
@@ -454,18 +516,7 @@ const verifyRuntimeRole = Effect.gen(function* verifyRuntimeRoleEffect() {
 
 const verifySearchIsolation = Effect.gen(function* verifySearchIsolationEffect() {
   const database = yield* CoreDatabase;
-  for (const tableName of [
-    'search_index_entries',
-    'search_projection_generations',
-    INVALIDATION_LEDGER,
-    'search_projection_rebuilds',
-    'search_representation_sources',
-    'search_representations',
-    'search_structured_codes',
-    'search_structured_keys',
-    'search_structured_members',
-    'search_structured_scopes',
-  ]) {
+  for (const tableName of FORCED_SEARCH_RLS_TABLES) {
     const searchIsolation = yield* database.executor
       .execute<{
         policy_names: string[];
@@ -634,49 +685,91 @@ const verifyDurableWorkRoutine = Effect.gen(function* verifyDurableWorkRoutineEf
   return yield* Effect.void;
 });
 
-const STRUCTURED_SEARCH_ROUTINES = [
-  'core.search_structured_candidates(uuid,bigint,tsquery)',
-  'core.search_structured_typo_lookup(uuid,bigint,bigint[])',
-] as const;
-/** Tables the definer routines read as their owner; row security there is enabled but not forced. */
-const STRUCTURED_SEARCH_DEFINER_TABLES = ['search_structured_entries', 'search_structured_typo_terms'] as const;
-/** Identities outside the routines' contract: they must not reach EXECUTE by grant or membership. */
-const STRUCTURED_SEARCH_DENIED_ROLES = [REQUEST_ROLE, WORKER_ROLE, ASSORTMENT_ROLE];
+interface StructuredSearchRoutine {
+  /** The roles besides the owner that hold EXECUTE, exactly. */
+  readonly executors: readonly string[];
+  readonly securityDefiner: boolean;
+  readonly signature: string;
+  /** pg_proc.provolatile: 's' stable, 'v' volatile. */
+  readonly volatility: 's' | 'v';
+}
+
+/** The runtime and the dedicated owner logins write their own staff units through these routines. */
+const STAFF_WRITER_ROLES = [SHARED_ROLE, REQUEST_ROLE, WORKER_ROLE, ASSORTMENT_ROLE];
+const readRoutine = (signature: string): StructuredSearchRoutine => ({
+  executors: [SHARED_ROLE],
+  securityDefiner: true,
+  signature,
+  volatility: 's',
+});
+const staffRoutine = (signature: string, volatility: 's' | 'v'): StructuredSearchRoutine => ({
+  executors: STAFF_WRITER_ROLES,
+  securityDefiner: true,
+  signature,
+  volatility,
+});
+/** Called only by the staff routines, as their owner: not definer, and nobody else may execute them. */
+const internalStaffRoutine = (signature: string, volatility: 's' | 'v'): StructuredSearchRoutine => ({
+  executors: [],
+  securityDefiner: false,
+  signature,
+  volatility,
+});
+const STRUCTURED_SEARCH_ROUTINES: readonly StructuredSearchRoutine[] = [
+  readRoutine('core.search_structured_candidates(uuid,bigint,tsquery)'),
+  readRoutine('core.search_structured_segment_candidates(uuid,bigint,tsquery)'),
+  readRoutine('core.search_structured_typo_lookup(uuid,bigint,bigint[])'),
+  staffRoutine('core.search_structured_staff_scope(uuid,text,text)', 's'),
+  staffRoutine('core.search_structured_staff_keys(uuid,bigint,text,text,text,jsonb)', 'v'),
+  staffRoutine(
+    'core.search_structured_staff_prepare(uuid,bigint,text,text,text,text,bigint,text,bigint,text,uuid)',
+    'v',
+  ),
+  staffRoutine('core.search_structured_staff_write(uuid,bigint,text,text,text,bigint,text,bigint,jsonb)', 'v'),
+  staffRoutine('core.search_structured_staff_change_epoch(uuid,bigint,text,text,text,text,bigint,bigint)', 'v'),
+  internalStaffRoutine('core.search_structured_staff_admit(uuid,text)', 's'),
+  internalStaffRoutine(
+    'core.search_structured_staff_judge(uuid,bigint,text,text,text,text,bigint,text,bigint,text,uuid)',
+    'v',
+  ),
+];
 
 /**
- * The structured index reads its two GIN indexes only through tenant-checked definer routines. Each
- * routine must be owned by the owner of both definer tables (otherwise row security applies to it
- * and every structured query returns an empty set), the runtime must execute it without being able
- * to become that owner, and nobody but the owner and the shared runtime may hold EXECUTE.
+ * The structured index reads its GIN indexes and the owners write their staff units only through
+ * tenant-checked Core routines. Each routine must be owned by the owner of every table the routines
+ * read or write (otherwise row security applies to it: a read returns an empty set and a staff write
+ * is refused), pin its search path, never be executable by PUBLIC, the verifying runtime must not be
+ * able to become that owner, and exactly its contracted roles besides the owner hold EXECUTE, while
+ * every other database identity reaches it neither by grant nor by membership.
  */
 const verifyStructuredSearchRoutines = Effect.gen(function* verifyStructuredSearchRoutinesEffect() {
   const database = yield* CoreDatabase;
-  const routines = yield* database.executor
-    .execute<{ hardened: boolean; signature: string }>(
-      sql`
-        select signature,
-          coalesce(routine.prosecdef
-            and routine.provolatile = 's'
+  const unhardened: string[] = [];
+  for (const { executors, securityDefiner, signature, volatility } of STRUCTURED_SEARCH_ROUTINES) {
+    const deniedRoles = COMPOSITION_AUTHORITY_ROLES.filter((role) => !executors.includes(role));
+    const [routine] = yield* database.executor
+      .execute<{ hardened: boolean }>(
+        sql`
+        select coalesce(routine.prosecdef = ${securityDefiner}
+            and routine.provolatile = ${volatility}
             and routine.proconfig = array['search_path=pg_catalog, pg_temp']::text[]
-            and has_function_privilege(current_user, routine.oid, 'EXECUTE')
             and not has_function_privilege('public', routine.oid, 'EXECUTE')
             and not (
               pg_has_role(current_user, routine.proowner, 'USAGE')
               or pg_has_role(current_user, routine.proowner, 'SET')
             )
             and routine.proacl is not null
-            and not exists (
-              select 1
+            and array(
+              select grantee.rolname::text
               from aclexplode(routine.proacl) as grant_record
+              inner join pg_catalog.pg_roles as grantee on grantee.oid = grant_record.grantee
               where grant_record.privilege_type = 'EXECUTE'
                 and grant_record.grantee <> routine.proowner
-                and grant_record.grantee is distinct from (
-                  select role.oid from pg_catalog.pg_roles as role where role.rolname = ${SHARED_ROLE}
-                )
-            )
+              order by 1
+            ) = ${sqlTextArray(executors.toSorted())}
             and not exists (
               select 1
-              from unnest(${sqlTextArray(STRUCTURED_SEARCH_DENIED_ROLES)}) as denied_role(role_name)
+              from unnest(${sqlTextArray(deniedRoles)}) as denied_role(role_name)
               where has_function_privilege(denied_role.role_name::name, routine.oid, 'EXECUTE')
             )
             and (
@@ -684,25 +777,26 @@ const verifyStructuredSearchRoutines = Effect.gen(function* verifyStructuredSear
               from pg_catalog.pg_class as relation
               inner join pg_catalog.pg_namespace as namespace on namespace.oid = relation.relnamespace
               where namespace.nspname = ${CORE_SCHEMA_NAME}
-                and relation.relname = any(${sqlTextArray(STRUCTURED_SEARCH_DEFINER_TABLES)})
+                and relation.relname = any(${sqlTextArray(STRUCTURED_SEARCH_OWNER_TABLES)})
                 and relation.relowner = routine.proowner
-            ) = ${STRUCTURED_SEARCH_DEFINER_TABLES.length}, false) as hardened
-        from unnest(${sqlTextArray(STRUCTURED_SEARCH_ROUTINES)}) as signature
-        left join pg_catalog.pg_proc as routine on routine.oid = to_regprocedure(signature)
+            ) = ${STRUCTURED_SEARCH_OWNER_TABLES.length}, false) as hardened
+        from (select to_regprocedure(${signature}) as oid) as target
+        left join pg_catalog.pg_proc as routine on routine.oid = target.oid
       `,
-      'objects',
-    )
-    .pipe(
-      Effect.mapError(
-        () => new DatabaseVerificationError({ reason: 'Unable to verify Core structured search routines' }),
-      ),
-    );
-  const unhardened = STRUCTURED_SEARCH_ROUTINES.filter(
-    (signature) => routines.find((routine) => routine.signature === signature)?.hardened !== true,
-  );
+        'objects',
+      )
+      .pipe(
+        Effect.mapError(
+          () => new DatabaseVerificationError({ reason: 'Unable to verify Core structured search routines' }),
+        ),
+      );
+    if (routine?.hardened !== true) {
+      unhardened.push(signature);
+    }
+  }
   if (unhardened.length > 0) {
     return yield* new DatabaseVerificationError({
-      reason: `Core structured search routines must be stable, security definer, search-path pinned, owned by the owner of their tables, and executable by the owner and ${SHARED_ROLE} only: ${unhardened.join(', ')}`,
+      reason: `Core structured search routines must have their declared volatility and security mode, pin their search path, be owned by the owner of their tables, and be executable by the owner and their contracted roles only: ${unhardened.join(', ')}`,
     });
   }
   return yield* Effect.void;
@@ -1113,15 +1207,95 @@ const STRUCTURED_MEMBERS_TABLE = 'search_structured_members';
 const STRUCTURED_KEYS_TABLE = 'search_structured_keys';
 const STRUCTURED_CODES_TABLE = 'search_structured_codes';
 const STRUCTURED_TYPO_TERMS_TABLE = 'search_structured_typo_terms';
+const STRUCTURED_UNITS_TABLE = 'search_structured_units';
+const STRUCTURED_STAFF_VERSIONS_TABLE = 'search_structured_staff_versions';
+const STRUCTURED_TEXT_SEGMENTS_TABLE = 'search_structured_text_segments';
+const STRUCTURED_OCCURRENCES_TABLE = 'search_structured_occurrences';
+const STRUCTURED_VALUE_SUMMARIES_TABLE = 'search_structured_value_summaries';
+const STRUCTURED_VALUE_SEGMENTS_TABLE = 'search_structured_value_segments';
+const STRUCTURED_KEYED_SETS_TABLE = 'search_structured_keyed_sets';
+const STRUCTURED_KEYED_SET_SEGMENTS_TABLE = 'search_structured_keyed_set_segments';
+const STRUCTURED_MEMBER_POSTINGS_TABLE = 'search_structured_member_postings';
 const SEARCH_INDEX_ENTRIES_TABLE = 'search_index_entries';
-const STRUCTURED_TABLE_PREDICATES: ReadonlyMap<string, string> = new Map([
-  [STRUCTURED_CODES_TABLE, STRUCTURED_TENANT_PREDICATE],
-  [STRUCTURED_ENTRIES_TABLE, STRUCTURED_TENANT_PREDICATE],
-  [STRUCTURED_KEYS_TABLE, STRUCTURED_TENANT_PREDICATE],
-  [STRUCTURED_MEMBERS_TABLE, STRUCTURED_TENANT_PREDICATE],
-  [STRUCTURED_SCOPES_TABLE, STRUCTURED_SCOPE_PREDICATE],
-  [STRUCTURED_TYPO_TERMS_TABLE, STRUCTURED_TENANT_PREDICATE],
+const LEGAL_ENTITIES_TABLE = 'legal_entities';
+
+type StructuredPolicyOperation = (typeof STRUCTURED_SEARCH_OPERATIONS)[number];
+/** The predicate of each policy of a table, by operation; an operation without a predicate has no policy. */
+type StructuredTablePolicies = Partial<Record<StructuredPolicyOperation, string>>;
+
+/** The runtime writes only rows of a public corpus: staff rows are written by the Core staff routines. */
+const publicCorpusPredicate = (table: string): string =>
+  `${STRUCTURED_TENANT_PREDICATE} and exists (select 1 from core.${STRUCTURED_SCOPES_TABLE} s where s.tenant_id = ${table}.tenant_id and s.scope_id = ${table}.scope_id and s.corpus_kind = 'public')`;
+const publicCorpusWrites = (table: string) => {
+  const write = publicCorpusPredicate(table);
+  return {
+    delete: write,
+    insert: write,
+    select: STRUCTURED_TENANT_PREDICATE,
+    update: write,
+  } satisfies StructuredTablePolicies;
+};
+const PUBLIC_ENTRY_PREDICATE = `${STRUCTURED_TENANT_PREDICATE} and unit_id is null`;
+/** The runtime retires only ledger rows of an epoch its unit neither serves nor builds. */
+const RETIRED_STAFF_VERSION_PREDICATE = `${STRUCTURED_TENANT_PREDICATE} and exists (select 1 from core.${STRUCTURED_UNITS_TABLE} u where u.tenant_id = ${STRUCTURED_STAFF_VERSIONS_TABLE}.tenant_id and u.scope_id = ${STRUCTURED_STAFF_VERSIONS_TABLE}.scope_id and u.unit_id = ${STRUCTURED_STAFF_VERSIONS_TABLE}.unit_id and u.serving_epoch <> ${STRUCTURED_STAFF_VERSIONS_TABLE}.unit_epoch and u.building_epoch is distinct from ${STRUCTURED_STAFF_VERSIONS_TABLE}.unit_epoch)`;
+const STRUCTURED_TABLE_PREDICATES: ReadonlyMap<string, StructuredTablePolicies> = new Map<
+  string,
+  StructuredTablePolicies
+>([
+  [STRUCTURED_CODES_TABLE, publicCorpusWrites(STRUCTURED_CODES_TABLE)],
+  [
+    STRUCTURED_ENTRIES_TABLE,
+    {
+      delete: PUBLIC_ENTRY_PREDICATE,
+      insert: PUBLIC_ENTRY_PREDICATE,
+      select: STRUCTURED_TENANT_PREDICATE,
+      update: PUBLIC_ENTRY_PREDICATE,
+    },
+  ],
+  [STRUCTURED_KEYED_SET_SEGMENTS_TABLE, publicCorpusWrites(STRUCTURED_KEYED_SET_SEGMENTS_TABLE)],
+  [STRUCTURED_KEYED_SETS_TABLE, publicCorpusWrites(STRUCTURED_KEYED_SETS_TABLE)],
+  [STRUCTURED_KEYS_TABLE, publicCorpusWrites(STRUCTURED_KEYS_TABLE)],
+  [
+    STRUCTURED_MEMBER_POSTINGS_TABLE,
+    {
+      delete: STRUCTURED_TENANT_PREDICATE,
+      insert: STRUCTURED_TENANT_PREDICATE,
+      select: STRUCTURED_TENANT_PREDICATE,
+      update: STRUCTURED_TENANT_PREDICATE,
+    },
+  ],
+  [STRUCTURED_MEMBERS_TABLE, publicCorpusWrites(STRUCTURED_MEMBERS_TABLE)],
+  [STRUCTURED_OCCURRENCES_TABLE, publicCorpusWrites(STRUCTURED_OCCURRENCES_TABLE)],
+  [
+    STRUCTURED_SCOPES_TABLE,
+    {
+      delete: STRUCTURED_SCOPE_PREDICATE,
+      insert: STRUCTURED_SCOPE_PREDICATE,
+      select: STRUCTURED_SCOPE_PREDICATE,
+      update: STRUCTURED_SCOPE_PREDICATE,
+    },
+  ],
+  [STRUCTURED_STAFF_VERSIONS_TABLE, { delete: RETIRED_STAFF_VERSION_PREDICATE, select: STRUCTURED_TENANT_PREDICATE }],
+  [STRUCTURED_TEXT_SEGMENTS_TABLE, publicCorpusWrites(STRUCTURED_TEXT_SEGMENTS_TABLE)],
+  [STRUCTURED_TYPO_TERMS_TABLE, publicCorpusWrites(STRUCTURED_TYPO_TERMS_TABLE)],
+  [
+    STRUCTURED_UNITS_TABLE,
+    {
+      delete: STRUCTURED_TENANT_PREDICATE,
+      insert: `${STRUCTURED_TENANT_PREDICATE} and serving_epoch = 0 and building_epoch is null`,
+      select: STRUCTURED_TENANT_PREDICATE,
+    },
+  ],
+  [STRUCTURED_VALUE_SEGMENTS_TABLE, publicCorpusWrites(STRUCTURED_VALUE_SEGMENTS_TABLE)],
+  [STRUCTURED_VALUE_SUMMARIES_TABLE, publicCorpusWrites(STRUCTURED_VALUE_SUMMARIES_TABLE)],
 ]);
+const STRUCTURED_POLICY_COUNT = [...STRUCTURED_TABLE_PREDICATES.values()].reduce(
+  (count, predicates) =>
+    count + STRUCTURED_SEARCH_OPERATIONS.filter((operation) => predicates[operation] !== undefined).length,
+  0,
+);
+const policyOperation = (command: string): StructuredPolicyOperation | undefined =>
+  STRUCTURED_SEARCH_OPERATIONS.find((operation) => SEARCH_POLICY_COMMANDS[operation] === command);
 const SCOPE_COLUMN = 'scope_id';
 const ENTRY_COLUMN = 'entry_id';
 const TSVECTOR_TYPE = 'tsvector';
@@ -1129,11 +1303,19 @@ const NUMERIC_ARRAY_TYPE = 'numeric[]';
 const GIN = 'gin';
 const RESOURCE_COLUMN = 'resource_id';
 const TITLE_KEY_COLUMN = 'title_key';
-const TITLE_SORT_COLUMN = 'title_sort';
+const UNIT_COLUMN = 'unit_id';
+const UNIT_EPOCH_COLUMN = 'unit_epoch';
+const ENTRY_ORDINAL_COLUMN = 'entry_ordinal';
+const CORPUS_KIND_COLUMN = 'corpus_kind';
+const CODE_ORDINAL_COLUMN = 'code_ordinal';
 const STRUCTURED_SCOPE_COLUMN = 'structured_scope_id';
 const SEARCH_INDEX_ENTRY_COLUMN = 'search_index_entry_id';
 const TENANT_SCOPE_COLUMNS = [TENANT_COLUMN, SCOPE_COLUMN];
 const TENANT_SCOPE_ENTRY_COLUMNS = [TENANT_COLUMN, SCOPE_COLUMN, ENTRY_COLUMN];
+const TENANT_SCOPE_UNIT_COLUMNS = [TENANT_COLUMN, SCOPE_COLUMN, UNIT_COLUMN];
+const STAFF_RESOURCE_COLUMNS = [...TENANT_SCOPE_UNIT_COLUMNS, UNIT_EPOCH_COLUMN, RESOURCE_COLUMN];
+const TENANT_SCOPE_ORDINAL_COLUMNS = [TENANT_COLUMN, SCOPE_COLUMN, ENTRY_ORDINAL_COLUMN];
+const TENANT_SCOPE_CORPUS_COLUMNS = [TENANT_COLUMN, SCOPE_COLUMN, CORPUS_KIND_COLUMN];
 /** Projection unit and generation, as both the scope and the index row carry them. */
 const UNIT_GENERATION_COLUMNS = [
   'source_module_key',
@@ -1147,16 +1329,46 @@ const UNIT_GENERATION_COLUMNS = [
 const INDEX_KEY_COLLATION_SEPARATOR = ' collate ';
 const DEFAULT_COLLATION = 'default';
 const byteOrderKey = (column: string): string => [column, 'C'].join(INDEX_KEY_COLLATION_SEPARATOR);
+/** The title prefix the listing order reads, in characters, as the expression index stores it. */
+const TITLE_PREFIX_CHARACTERS = 128;
 const FOREIGN_KEY_CASCADE = 'c';
 const FOREIGN_KEY_NO_ACTION = 'a';
-const ORDER_KEY_CHECK = 'core_search_structured_entries_order_key_ck';
-const ORDER_KEY_CHECK_DEFINITION = `check (octet_length(${TITLE_KEY_COLUMN}) <= ${STRUCTURED_MAX_TITLE_KEY_BYTES.toString()} and octet_length(${TITLE_SORT_COLUMN}) <= ${STRUCTURED_MAX_TITLE_BYTES.toString()} and octet_length(${RESOURCE_COLUMN}) <= ${STRUCTURED_MAX_RESOURCE_ID_BYTES.toString()})`;
+const FOREIGN_KEY_RESTRICT = 'r';
+
+/**
+ * The shape checks of a structured entry, as PostgreSQL deparses them (a between is two comparisons):
+ * the text vectors are either inline or segmented, segmented values leave the inline arrays empty,
+ * a public entry carries an ordinal and no staff column while a staff entry carries its unit, epoch,
+ * record key and teams, and the list-access projection columns come in complete pairs.
+ */
+const STRUCTURED_ENTRY_CHECKS = [
+  {
+    definition:
+      'check (member_count >= 1 and member_count <= 1000 and segmented = (lex_full is null) and segmented = (lex_short is null))',
+    name: 'core_search_structured_entries_shape_ck',
+  },
+  {
+    definition:
+      'check (not values_segmented or (cardinality(product_value_ids) = 0 and cardinality(product_num_ids) = 0 and cardinality(product_num_values) = 0))',
+    name: 'core_search_structured_entries_values_ck',
+  },
+  {
+    definition:
+      'check ((unit_id is null and entry_ordinal is not null and entry_ordinal >= 0 and unit_epoch is null and legal_entity_id is null and record_key is null and assigned_kind is null and entrusted_kind is null and team_ids is null and amount_currency is null and source_revision is null) or (unit_id is not null and entry_ordinal is null and unit_epoch is not null and unit_epoch > 0 and record_key is not null and (length(record_key) >= 1 and length(record_key) <= 500) and team_ids is not null and cardinality(team_ids) <= 256 and array_position(team_ids, null::uuid) is null and (source_revision is null or (length(source_revision) >= 1 and length(source_revision) <= 300))))',
+    name: 'core_search_structured_entries_corpus_ck',
+  },
+  {
+    definition:
+      "check ((assigned_kind is null) = (assigned_id is null) and (assigned_kind is null or assigned_kind = any (array['Principal', 'Agent'])) and (entrusted_kind is null) = (entrusted_id is null) and (entrusted_kind is null or entrusted_kind = any (array['Principal', 'Agent'])) and (amount_currency is null) = (amount_minor is null) and (amount_currency is null or amount_currency ~ '^[A-Z]{3}$'))",
+    name: 'core_search_structured_entries_list_access_ck',
+  },
+] as const;
 
 const ROLE_SPANS_COLUMN = 'role_spans';
 const INTEGER_ARRAY_TYPE = 'integer[]';
 const STRUCTURED_COLUMNS = [
-  { column: 'lex_short', notNull: true, table: STRUCTURED_ENTRIES_TABLE, type: TSVECTOR_TYPE },
-  { column: 'lex_full', notNull: true, table: STRUCTURED_ENTRIES_TABLE, type: TSVECTOR_TYPE },
+  { column: 'lex_short', notNull: false, table: STRUCTURED_ENTRIES_TABLE, type: TSVECTOR_TYPE },
+  { column: 'lex_full', notNull: false, table: STRUCTURED_ENTRIES_TABLE, type: TSVECTOR_TYPE },
   { column: TITLE_KEY_COLUMN, notNull: true, table: STRUCTURED_ENTRIES_TABLE, type: 'text' },
   { column: STRUCTURED_SCOPE_COLUMN, notNull: false, table: SEARCH_INDEX_ENTRIES_TABLE, type: 'bigint' },
   { column: 'product_metrics', notNull: true, table: STRUCTURED_ENTRIES_TABLE, type: NUMERIC_ARRAY_TYPE },
@@ -1165,15 +1377,19 @@ const STRUCTURED_COLUMNS = [
   { column: 'metrics', notNull: true, table: STRUCTURED_MEMBERS_TABLE, type: NUMERIC_ARRAY_TYPE },
   { column: ROLE_SPANS_COLUMN, notNull: true, table: STRUCTURED_MEMBERS_TABLE, type: INTEGER_ARRAY_TYPE },
   { column: 'delete_keys', notNull: true, table: STRUCTURED_TYPO_TERMS_TABLE, type: 'bigint[]' },
+  { column: 'lexemes', notNull: true, table: STRUCTURED_TEXT_SEGMENTS_TABLE, type: TSVECTOR_TYPE },
+  { column: 'member_bits', notNull: true, table: STRUCTURED_MEMBER_POSTINGS_TABLE, type: 'bit varying' },
 ] as const;
 
 const COVERED_LEDGER_CHECK = 'core_search_projection_invalidations_covered_ck';
 
+/** Index keys in order, with the partial-index predicate as PostgreSQL deparses it (null = total). */
 const STRUCTURED_INDEXES = [
   {
     columns: [TENANT_COLUMN, ...UNIT_GENERATION_COLUMNS.slice(0, -1), 'revision'],
     method: BTREE,
     name: 'core_search_projection_invalidations_revision_idx',
+    predicate: null,
     table: INVALIDATION_LEDGER,
     unique: false,
   },
@@ -1181,6 +1397,7 @@ const STRUCTURED_INDEXES = [
     columns: [TENANT_COLUMN, ...UNIT_GENERATION_COLUMNS],
     method: BTREE,
     name: 'core_search_index_entries_generation_idx',
+    predicate: null,
     table: SEARCH_INDEX_ENTRIES_TABLE,
     unique: false,
   },
@@ -1188,13 +1405,15 @@ const STRUCTURED_INDEXES = [
     columns: [TENANT_COLUMN, SEARCH_INDEX_ENTRY_COLUMN, STRUCTURED_SCOPE_COLUMN, 'source_resource_id'],
     method: BTREE,
     name: 'core_search_index_entries_structured_uk',
+    predicate: null,
     table: SEARCH_INDEX_ENTRIES_TABLE,
     unique: true,
   },
   {
-    columns: [...TENANT_SCOPE_COLUMNS, 'code_value'],
+    columns: [...TENANT_SCOPE_COLUMNS, 'code_value', 'state', ENTRY_COLUMN, 'member_ordinal'],
     method: BTREE,
     name: 'core_search_structured_codes_lookup_idx',
+    predicate: null,
     table: STRUCTURED_CODES_TABLE,
     unique: false,
   },
@@ -1202,25 +1421,23 @@ const STRUCTURED_INDEXES = [
     columns: ['lex_full'],
     method: GIN,
     name: 'core_search_structured_entries_lex_gin',
+    predicate: null,
     table: STRUCTURED_ENTRIES_TABLE,
     unique: false,
   },
   {
-    columns: [
-      ...TENANT_SCOPE_COLUMNS,
-      byteOrderKey(TITLE_KEY_COLUMN),
-      byteOrderKey(TITLE_SORT_COLUMN),
-      byteOrderKey(RESOURCE_COLUMN),
-    ],
+    columns: TENANT_SCOPE_ORDINAL_COLUMNS,
     method: BTREE,
-    name: 'core_search_structured_entries_order_idx',
+    name: 'core_search_structured_entries_ordinal_uk',
+    predicate: null,
     table: STRUCTURED_ENTRIES_TABLE,
-    unique: false,
+    unique: true,
   },
   {
     columns: [...TENANT_SCOPE_COLUMNS, RESOURCE_COLUMN],
     method: BTREE,
     name: 'core_search_structured_entries_resource_uk',
+    predicate: `${UNIT_COLUMN} is null`,
     table: STRUCTURED_ENTRIES_TABLE,
     unique: true,
   },
@@ -1228,27 +1445,98 @@ const STRUCTURED_INDEXES = [
     columns: TENANT_SCOPE_ENTRY_COLUMNS,
     method: BTREE,
     name: 'core_search_structured_entries_scope_entry_uk',
+    predicate: null,
     table: STRUCTURED_ENTRIES_TABLE,
     unique: true,
+  },
+  {
+    columns: STAFF_RESOURCE_COLUMNS,
+    method: BTREE,
+    name: 'core_search_structured_entries_staff_uk',
+    predicate: `${UNIT_COLUMN} is not null`,
+    table: STRUCTURED_ENTRIES_TABLE,
+    unique: true,
+  },
+  {
+    columns: [
+      ...TENANT_SCOPE_COLUMNS,
+      byteOrderKey(`"left"(${TITLE_KEY_COLUMN}, ${TITLE_PREFIX_CHARACTERS.toString()})`),
+    ],
+    method: BTREE,
+    name: 'core_search_structured_entries_title_prefix_idx',
+    predicate: null,
+    table: STRUCTURED_ENTRIES_TABLE,
+    unique: false,
+  },
+  {
+    columns: TENANT_SCOPE_ENTRY_COLUMNS,
+    method: BTREE,
+    name: 'core_search_structured_keyed_set_segments_scope_idx',
+    predicate: null,
+    table: STRUCTURED_KEYED_SET_SEGMENTS_TABLE,
+    unique: false,
+  },
+  {
+    columns: TENANT_SCOPE_ENTRY_COLUMNS,
+    method: BTREE,
+    name: 'core_search_structured_keyed_sets_scope_idx',
+    predicate: null,
+    table: STRUCTURED_KEYED_SETS_TABLE,
+    unique: false,
   },
   {
     columns: [...TENANT_SCOPE_COLUMNS, 'kind', 'facet_key', 'value_key', 'unit_key'],
     method: BTREE,
     name: 'core_search_structured_keys_uk',
+    predicate: null,
     table: STRUCTURED_KEYS_TABLE,
     unique: true,
+  },
+  {
+    columns: TENANT_SCOPE_ORDINAL_COLUMNS,
+    method: BTREE,
+    name: 'core_search_structured_member_postings_entry_idx',
+    predicate: null,
+    table: STRUCTURED_MEMBER_POSTINGS_TABLE,
+    unique: false,
   },
   {
     columns: TENANT_SCOPE_ENTRY_COLUMNS,
     method: BTREE,
     name: 'core_search_structured_members_scope_idx',
+    predicate: null,
     table: STRUCTURED_MEMBERS_TABLE,
     unique: false,
+  },
+  {
+    columns: TENANT_SCOPE_ENTRY_COLUMNS,
+    method: BTREE,
+    name: 'core_search_structured_occurrences_scope_idx',
+    predicate: null,
+    table: STRUCTURED_OCCURRENCES_TABLE,
+    unique: false,
+  },
+  {
+    columns: TENANT_SCOPE_CORPUS_COLUMNS,
+    method: BTREE,
+    name: 'core_search_structured_scopes_corpus_uk',
+    predicate: null,
+    table: STRUCTURED_SCOPES_TABLE,
+    unique: true,
   },
   {
     columns: [...TENANT_SCOPE_COLUMNS, ...UNIT_GENERATION_COLUMNS],
     method: BTREE,
     name: 'core_search_structured_scopes_generation_uk',
+    predicate: null,
+    table: STRUCTURED_SCOPES_TABLE,
+    unique: true,
+  },
+  {
+    columns: [...TENANT_SCOPE_CORPUS_COLUMNS, 'profile_fingerprint'],
+    method: BTREE,
+    name: 'core_search_structured_scopes_profile_uk',
+    predicate: null,
     table: STRUCTURED_SCOPES_TABLE,
     unique: true,
   },
@@ -1256,6 +1544,7 @@ const STRUCTURED_INDEXES = [
     columns: TENANT_SCOPE_COLUMNS,
     method: BTREE,
     name: 'core_search_structured_scopes_tenant_uk',
+    predicate: null,
     table: STRUCTURED_SCOPES_TABLE,
     unique: true,
   },
@@ -1263,13 +1552,39 @@ const STRUCTURED_INDEXES = [
     columns: [TENANT_COLUMN, ...UNIT_GENERATION_COLUMNS],
     method: BTREE,
     name: 'core_search_structured_scopes_unit_uk',
+    predicate: null,
     table: STRUCTURED_SCOPES_TABLE,
     unique: true,
+  },
+  {
+    columns: [ENTRY_COLUMN],
+    method: BTREE,
+    name: 'core_search_structured_staff_versions_entry_uk',
+    predicate: null,
+    table: STRUCTURED_STAFF_VERSIONS_TABLE,
+    unique: true,
+  },
+  {
+    columns: ['lexemes'],
+    method: GIN,
+    name: 'core_search_structured_text_segments_lex_gin',
+    predicate: 'vector_kind = 1',
+    table: STRUCTURED_TEXT_SEGMENTS_TABLE,
+    unique: false,
+  },
+  {
+    columns: TENANT_SCOPE_ENTRY_COLUMNS,
+    method: BTREE,
+    name: 'core_search_structured_text_segments_scope_idx',
+    predicate: null,
+    table: STRUCTURED_TEXT_SEGMENTS_TABLE,
+    unique: false,
   },
   {
     columns: ['delete_keys'],
     method: GIN,
     name: 'core_search_structured_typo_terms_gin',
+    predicate: null,
     table: STRUCTURED_TYPO_TERMS_TABLE,
     unique: false,
   },
@@ -1277,17 +1592,56 @@ const STRUCTURED_INDEXES = [
     columns: [...TENANT_SCOPE_COLUMNS, 'term'],
     method: BTREE,
     name: 'core_search_structured_typo_terms_uk',
+    predicate: null,
     table: STRUCTURED_TYPO_TERMS_TABLE,
     unique: true,
   },
+  {
+    columns: [...TENANT_SCOPE_COLUMNS, 'source_module_key', 'source_resource_type', 'writer_module_key'],
+    method: BTREE,
+    name: 'core_search_structured_units_writer_uk',
+    predicate: null,
+    table: STRUCTURED_UNITS_TABLE,
+    unique: true,
+  },
+  {
+    columns: TENANT_SCOPE_ENTRY_COLUMNS,
+    method: BTREE,
+    name: 'core_search_structured_value_segments_scope_idx',
+    predicate: null,
+    table: STRUCTURED_VALUE_SEGMENTS_TABLE,
+    unique: false,
+  },
+  {
+    columns: TENANT_SCOPE_ENTRY_COLUMNS,
+    method: BTREE,
+    name: 'core_search_structured_value_summaries_scope_idx',
+    predicate: null,
+    table: STRUCTURED_VALUE_SUMMARIES_TABLE,
+    unique: false,
+  },
 ] as const;
+
+/** A structured child row cascades with the entry of its own tenant and scope. */
+const entryChildForeignKey = (table: string) => ({
+  columns: TENANT_SCOPE_ENTRY_COLUMNS,
+  deleteAction: FOREIGN_KEY_CASCADE,
+  name: `core_${table}_tenant_entry_fk`,
+  parent: STRUCTURED_ENTRIES_TABLE,
+  parentColumns: TENANT_SCOPE_ENTRY_COLUMNS,
+  table,
+});
 
 /**
  * Every structured parent link carries the tenant, and the scope where the parent has one. An index
- * row names its scope together with its own projection unit and generation, and a structured entry
- * names its index row together with that scope and the resource id: a structured row can only join
- * an index row of the generation of its scope. The scope link of the index row does not cascade, so
- * a scope cannot be deleted under index rows that still name it.
+ * row names its scope together with its own projection unit and generation, and a public structured
+ * entry names its index row together with that scope and the resource id (public_resource_id is null
+ * for a staff entry, so only a public entry needs an index row): a structured row can only join an
+ * index row of the generation of its scope. An entry names its scope with the corpus kind, and a unit
+ * its scope with the corpus kind and index profile, so neither a staff unit nor an entry can sit in a
+ * scope of the other corpus. A staff entry cascades with its version ledger row, and the ledger row
+ * with its unit. The scope link of the index row does not cascade, so a scope cannot be deleted under
+ * index rows that still name it, and a legal entity cannot be deleted under the entries that name it.
  */
 const STRUCTURED_FOREIGN_KEYS = [
   {
@@ -1298,16 +1652,25 @@ const STRUCTURED_FOREIGN_KEYS = [
     parentColumns: [...TENANT_SCOPE_COLUMNS, ...UNIT_GENERATION_COLUMNS],
     table: SEARCH_INDEX_ENTRIES_TABLE,
   },
+  entryChildForeignKey(STRUCTURED_CODES_TABLE),
   {
-    columns: TENANT_SCOPE_ENTRY_COLUMNS,
-    deleteAction: FOREIGN_KEY_CASCADE,
-    name: 'core_search_structured_codes_tenant_entry_fk',
-    parent: STRUCTURED_ENTRIES_TABLE,
-    parentColumns: TENANT_SCOPE_ENTRY_COLUMNS,
-    table: STRUCTURED_CODES_TABLE,
+    columns: [TENANT_COLUMN, LEGAL_ENTITY_COLUMN],
+    deleteAction: FOREIGN_KEY_RESTRICT,
+    name: 'core_search_structured_entries_legal_entity_fk',
+    parent: LEGAL_ENTITIES_TABLE,
+    parentColumns: [TENANT_COLUMN, LEGAL_ENTITY_COLUMN],
+    table: STRUCTURED_ENTRIES_TABLE,
   },
   {
-    columns: [TENANT_COLUMN, ENTRY_COLUMN, SCOPE_COLUMN, RESOURCE_COLUMN],
+    columns: STAFF_RESOURCE_COLUMNS,
+    deleteAction: FOREIGN_KEY_CASCADE,
+    name: 'core_search_structured_entries_staff_version_fk',
+    parent: STRUCTURED_STAFF_VERSIONS_TABLE,
+    parentColumns: STAFF_RESOURCE_COLUMNS,
+    table: STRUCTURED_ENTRIES_TABLE,
+  },
+  {
+    columns: [TENANT_COLUMN, ENTRY_COLUMN, SCOPE_COLUMN, 'public_resource_id'],
     deleteAction: FOREIGN_KEY_CASCADE,
     name: 'core_search_structured_entries_tenant_entry_fk',
     parent: SEARCH_INDEX_ENTRIES_TABLE,
@@ -1315,13 +1678,23 @@ const STRUCTURED_FOREIGN_KEYS = [
     table: STRUCTURED_ENTRIES_TABLE,
   },
   {
-    columns: TENANT_SCOPE_COLUMNS,
+    columns: TENANT_SCOPE_CORPUS_COLUMNS,
     deleteAction: FOREIGN_KEY_CASCADE,
     name: 'core_search_structured_entries_tenant_scope_fk',
     parent: STRUCTURED_SCOPES_TABLE,
-    parentColumns: TENANT_SCOPE_COLUMNS,
+    parentColumns: TENANT_SCOPE_CORPUS_COLUMNS,
     table: STRUCTURED_ENTRIES_TABLE,
   },
+  {
+    columns: [ENTRY_COLUMN, 'set_key'],
+    deleteAction: FOREIGN_KEY_CASCADE,
+    name: 'core_search_structured_keyed_set_segments_set_fk',
+    parent: STRUCTURED_KEYED_SETS_TABLE,
+    parentColumns: [ENTRY_COLUMN, 'set_key'],
+    table: STRUCTURED_KEYED_SET_SEGMENTS_TABLE,
+  },
+  entryChildForeignKey(STRUCTURED_KEYED_SET_SEGMENTS_TABLE),
+  entryChildForeignKey(STRUCTURED_KEYED_SETS_TABLE),
   {
     columns: TENANT_SCOPE_COLUMNS,
     deleteAction: FOREIGN_KEY_CASCADE,
@@ -1331,13 +1704,32 @@ const STRUCTURED_FOREIGN_KEYS = [
     table: STRUCTURED_KEYS_TABLE,
   },
   {
-    columns: TENANT_SCOPE_ENTRY_COLUMNS,
+    columns: TENANT_SCOPE_ORDINAL_COLUMNS,
     deleteAction: FOREIGN_KEY_CASCADE,
-    name: 'core_search_structured_members_tenant_entry_fk',
+    name: 'core_search_structured_member_postings_entry_fk',
     parent: STRUCTURED_ENTRIES_TABLE,
-    parentColumns: TENANT_SCOPE_ENTRY_COLUMNS,
-    table: STRUCTURED_MEMBERS_TABLE,
+    parentColumns: TENANT_SCOPE_ORDINAL_COLUMNS,
+    table: STRUCTURED_MEMBER_POSTINGS_TABLE,
   },
+  entryChildForeignKey(STRUCTURED_MEMBERS_TABLE),
+  {
+    columns: [ENTRY_COLUMN, CODE_ORDINAL_COLUMN],
+    deleteAction: FOREIGN_KEY_CASCADE,
+    name: 'core_search_structured_occurrences_code_fk',
+    parent: STRUCTURED_CODES_TABLE,
+    parentColumns: [ENTRY_COLUMN, CODE_ORDINAL_COLUMN],
+    table: STRUCTURED_OCCURRENCES_TABLE,
+  },
+  entryChildForeignKey(STRUCTURED_OCCURRENCES_TABLE),
+  {
+    columns: TENANT_SCOPE_UNIT_COLUMNS,
+    deleteAction: FOREIGN_KEY_CASCADE,
+    name: 'core_search_structured_staff_versions_unit_fk',
+    parent: STRUCTURED_UNITS_TABLE,
+    parentColumns: TENANT_SCOPE_UNIT_COLUMNS,
+    table: STRUCTURED_STAFF_VERSIONS_TABLE,
+  },
+  entryChildForeignKey(STRUCTURED_TEXT_SEGMENTS_TABLE),
   {
     columns: TENANT_SCOPE_COLUMNS,
     deleteAction: FOREIGN_KEY_CASCADE,
@@ -1346,7 +1738,25 @@ const STRUCTURED_FOREIGN_KEYS = [
     parentColumns: TENANT_SCOPE_COLUMNS,
     table: STRUCTURED_TYPO_TERMS_TABLE,
   },
-] as const;
+  {
+    columns: [...TENANT_SCOPE_CORPUS_COLUMNS, 'profile_fingerprint'],
+    deleteAction: FOREIGN_KEY_CASCADE,
+    name: 'core_search_structured_units_tenant_scope_fk',
+    parent: STRUCTURED_SCOPES_TABLE,
+    parentColumns: [...TENANT_SCOPE_CORPUS_COLUMNS, 'profile_fingerprint'],
+    table: STRUCTURED_UNITS_TABLE,
+  },
+  {
+    columns: [ENTRY_COLUMN, 'summary_kind', 'facet_key'],
+    deleteAction: FOREIGN_KEY_CASCADE,
+    name: 'core_search_structured_value_segments_summary_fk',
+    parent: STRUCTURED_VALUE_SUMMARIES_TABLE,
+    parentColumns: [ENTRY_COLUMN, 'summary_kind', 'summary_key'],
+    table: STRUCTURED_VALUE_SEGMENTS_TABLE,
+  },
+  entryChildForeignKey(STRUCTURED_VALUE_SEGMENTS_TABLE),
+  entryChildForeignKey(STRUCTURED_VALUE_SUMMARIES_TABLE),
+];
 
 // pg_get_expr can render the null-safe comparison as NOT (a IS DISTINCT FROM b).
 const REPRESENTATION_SESSION_ENTITY = `nullif(current_setting('ontos.legal_entity_id', true), '')::uuid`;
@@ -1414,7 +1824,12 @@ const verifyStructuredSearchStorage = Effect.gen(function* verifyStructuredSearc
     )
     .pipe(Effect.mapError(structuredStorageFailure('Unable to verify Core structured search policy predicates')));
   const openPolicies = policies.flatMap((policy) => {
-    const predicate = STRUCTURED_TABLE_PREDICATES.get(policy.tablename) ?? null;
+    const operation = policyOperation(policy.cmd);
+    const predicate =
+      operation === undefined ? undefined : STRUCTURED_TABLE_PREDICATES.get(policy.tablename)?.[operation];
+    if (predicate === undefined) {
+      return [policy.policyname];
+    }
     const reads = policy.cmd !== SEARCH_POLICY_COMMANDS.insert;
     const writes = policy.cmd === SEARCH_POLICY_COMMANDS.insert || policy.cmd === SEARCH_POLICY_COMMANDS.update;
     return hasStructuredPredicate(policy.qual, reads ? predicate : null) &&
@@ -1422,9 +1837,9 @@ const verifyStructuredSearchStorage = Effect.gen(function* verifyStructuredSearc
       ? []
       : [policy.policyname];
   });
-  if (openPolicies.length > 0 || policies.length !== tables.length * STRUCTURED_SEARCH_OPERATIONS.length) {
+  if (openPolicies.length > 0 || policies.length !== STRUCTURED_POLICY_COUNT) {
     return yield* new DatabaseVerificationError({
-      reason: `Core structured search policies must check the session tenant in USING and WITH CHECK: ${openPolicies.join(', ')}`,
+      reason: `Core structured search policies must check the session tenant, and the runtime may write public-corpus rows only, in USING and WITH CHECK: ${openPolicies.join(', ')}`,
     });
   }
 
@@ -1464,11 +1879,13 @@ const verifyStructuredSearchStorage = Effect.gen(function* verifyStructuredSearc
       index_name: string;
       is_unique: boolean;
       method: string;
+      predicate: string | null;
       table_name: string;
     }>(
       sql`
         select index_relation.relname::text as index_name, table_relation.relname::text as table_name,
           access_method.amname::text as method, index_record.indisunique as is_unique,
+          pg_catalog.pg_get_expr(index_record.indpred, index_record.indrelid) as predicate,
           array(
             select pg_catalog.pg_get_indexdef(index_record.indexrelid, index_key.ordinality::integer, false)
               || case
@@ -1488,7 +1905,6 @@ const verifyStructuredSearchStorage = Effect.gen(function* verifyStructuredSearc
         where namespace.nspname = ${CORE_SCHEMA_NAME}
           and index_record.indisvalid
           and index_record.indisready
-          and index_record.indpred is null
           and index_relation.relname = any(${sqlTextArray(STRUCTURED_INDEXES.map(({ name }) => name))})
       `,
       'objects',
@@ -1501,6 +1917,7 @@ const verifyStructuredSearchStorage = Effect.gen(function* verifyStructuredSearc
       actual.table_name !== expected.table ||
       actual.method !== expected.method ||
       actual.is_unique !== expected.unique ||
+      !hasStructuredPredicate(actual.predicate, expected.predicate) ||
       !sameList(actual.column_names, expected.columns)
     );
   });
@@ -1566,10 +1983,11 @@ const verifyStructuredSearchStorage = Effect.gen(function* verifyStructuredSearc
     });
   }
 
-  const orderKeyChecks = yield* database.executor
-    .execute<{ definition: string }>(
+  const entryChecks = yield* database.executor
+    .execute<{ constraint_name: string; definition: string }>(
       sql`
-        select pg_catalog.pg_get_constraintdef(constraint_record.oid) as definition
+        select constraint_record.conname::text as constraint_name,
+          pg_catalog.pg_get_constraintdef(constraint_record.oid) as definition
         from pg_catalog.pg_constraint as constraint_record
         inner join pg_catalog.pg_class as table_relation on table_relation.oid = constraint_record.conrelid
         inner join pg_catalog.pg_namespace as namespace on namespace.oid = table_relation.relnamespace
@@ -1577,14 +1995,21 @@ const verifyStructuredSearchStorage = Effect.gen(function* verifyStructuredSearc
           and table_relation.relname = ${STRUCTURED_ENTRIES_TABLE}
           and constraint_record.contype = 'c'
           and constraint_record.convalidated
-          and constraint_record.conname = ${ORDER_KEY_CHECK}
+          and constraint_record.conname = any(${sqlTextArray(STRUCTURED_ENTRY_CHECKS.map(({ name }) => name))})
       `,
       'objects',
     )
-    .pipe(Effect.mapError(structuredStorageFailure('Unable to verify the Core structured search order key bound')));
-  if (!orderKeyChecks.some(({ definition }) => hasStructuredPredicate(definition, ORDER_KEY_CHECK_DEFINITION))) {
+    .pipe(Effect.mapError(structuredStorageFailure('Unable to verify the Core structured search entry checks')));
+  const wrongEntryChecks = STRUCTURED_ENTRY_CHECKS.filter(
+    (expected) =>
+      !entryChecks.some(
+        ({ constraint_name, definition }) =>
+          constraint_name === expected.name && hasStructuredPredicate(definition, expected.definition),
+      ),
+  );
+  if (wrongEntryChecks.length > 0) {
     return yield* new DatabaseVerificationError({
-      reason: `Core structured search order keys must be bounded to fit one index tuple: ${ORDER_KEY_CHECK}`,
+      reason: `Core structured search entries must check their shape, values, corpus and list-access columns: ${wrongEntryChecks.map(({ name }) => name).join(', ')}`,
     });
   }
   return yield* Effect.void;
@@ -1831,10 +2256,19 @@ const verifyDatabase = Effect.gen(function* verifyDatabaseEffect() {
     searchRepresentations,
     searchStructuredCodes,
     searchStructuredEntries,
+    searchStructuredKeyedSetSegments,
+    searchStructuredKeyedSets,
     searchStructuredKeys,
+    searchStructuredMemberPostings,
     searchStructuredMembers,
+    searchStructuredOccurrences,
     searchStructuredScopes,
+    searchStructuredStaffVersions,
+    searchStructuredTextSegments,
     searchStructuredTypoTerms,
+    searchStructuredUnits,
+    searchStructuredValueSegments,
+    searchStructuredValueSummaries,
     workerCheckpoints,
   ].map((table) => verifyTypedQuery(getTableName(table), () => database.executor.select().from(table).limit(0)));
 

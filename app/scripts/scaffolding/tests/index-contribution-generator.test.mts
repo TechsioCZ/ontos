@@ -17,15 +17,15 @@ import {
   admitCoreSearchStaffUnit,
   CoreSearchStaffLegalEntityScopeSchema,
   CoreSearchStaffUnitSchema,
-  CoreSearchStaffWriter,
 } from '../../../packages/core-runtime/src/search/foundation/contracts.ts';
 import type {
   CoreSearchStaffAuthorization,
   CoreSearchStaffEntryWriteInput,
   CoreSearchStaffUnitDeclaration,
   CoreSearchStaffUnitInput,
-  CoreSearchStaffWriterService,
 } from '../../../packages/core-runtime/src/search/foundation/contracts.ts';
+import { CoreSearchStaffWriter } from '../../../packages/core-runtime/src/search/foundation/staff-writer.ts';
+import type { CoreSearchStaffWriterService } from '../../../packages/core-runtime/src/search/foundation/staff-writer.ts';
 import { LexicalScopeSchema } from '../../../packages/core-runtime/src/search/lexical/contracts.ts';
 import type { LexicalRequestInput } from '../../../packages/core-runtime/src/search/lexical/contracts.ts';
 import type { CoreSearchStructuredBinding } from '../../../packages/core-runtime/src/search/projection.ts';
@@ -345,8 +345,8 @@ export const upsertSupplying = (record: PartyAliasesRecord, supplied: PartyAlias
 /**
  * A workspace beside the app where the generated file and an owner caller of it resolve `effect`
  * and `@app/core-runtime` as an owner does: the Core Runtime package is the real package
- * directory, so only its own export map makes `operations/context`, `search/foundation/contracts`
- * and `search/structured/contracts` importable.
+ * directory, so only its own export map makes `operations/context`, `search/foundation/contracts`,
+ * `search/foundation/staff-writer` and `search/structured/contracts` importable.
  */
 /** The writers generated for an `optional` and a tenant-scoped (`forbidden`) unit, compiled beside the `required` one. */
 const OPTIONAL_FILE = 'optional.staff-index.ts';

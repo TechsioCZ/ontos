@@ -81,7 +81,7 @@ const english = 'en';
 const englishProfile = Schema.decodeSync(CoreSearchStructuredProfileSchema)({
   analyzer: { kind: 'none' },
   exactTitle: true,
-  formatVersion: 1,
+  formatVersion: 2,
   language: english,
   metrics: [price],
   roles: [{ key: title, typo: true, weightClass: 'A' }],

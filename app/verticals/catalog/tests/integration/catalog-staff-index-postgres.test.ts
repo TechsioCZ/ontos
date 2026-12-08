@@ -129,7 +129,7 @@ const acquireTenant = Effect.gen(function* acquireCatalogTenant() {
 
 /** Short owner transactions of the runtime role for the rebuild. */
 const transactOf =
-  (runtime: CoreTestDatabase): CatalogStaffIndexTransact<unknown> =>
+  (runtime: CoreTestDatabase): CatalogStaffIndexTransact<unknown, ScopedTransactionExecutor> =>
   (scope, work) =>
     runScoped(runtime, scope, work);
 

@@ -348,8 +348,7 @@ import type {
 import { InstalledOutboxMatcherLive } from './modules/installed-outbox-matcher.ts';
 import { ShellCompositionFactoryLive } from './modules/shell-composition.ts';
 import { OntosSearchRequestRejected } from './ontos-search/contracts.ts';
-import { OntosSearchCorpusLive } from './ontos-search/corpus.ts';
-import { OntosSearchFactoryLive } from './ontos-search/service.ts';
+import { OntosSearchCorpusLive, OntosSearchFactoryLive } from './ontos-search/service.ts';
 import { CapturedShellCompositionCatalog, narrowToCapturedRelease } from './modules/captured-shell-catalog.ts';
 import { ShellGovernedReadDefinitions } from './modules/shell-governed-read-definitions.ts';
 import { makeGovernedReadHttpHandler } from '@app/core-runtime/http/governed-read';

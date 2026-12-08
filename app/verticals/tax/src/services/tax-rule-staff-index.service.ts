@@ -1,7 +1,8 @@
 import type { OperationalScope } from '@app/core-runtime';
 import { LegalEntityCandidates } from '@app/core-runtime/access/enforcement';
-import { CoreSearchStaffWriter, CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
-import type { CoreSearchStaffWriterService } from '@app/core-runtime/search/foundation/contracts';
+import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import { CoreSearchStaffWriter } from '@app/core-runtime/search/foundation/staff-writer';
+import type { CoreSearchStaffWriterService } from '@app/core-runtime/search/foundation/staff-writer';
 import { CoreSearchStructuredDocumentSchema } from '@app/core-runtime/search/structured/contracts';
 import { and, asc, eq, gt, inArray, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';

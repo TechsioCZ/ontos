@@ -6,13 +6,13 @@ import type {
   CoreSearchStaffEntryWriteInput,
   CoreSearchStaffEpochCommandInput,
   CoreSearchStaffUnitRegistration,
-  CoreSearchStaffWriterService,
 } from '@app/core-runtime/search/foundation/contracts';
 import {
   ontosSearchCorpusDeployment,
   ontosSearchCorpusUnit,
   ontosSearchLexicalScope,
 } from '@app/core-runtime/search/foundation/staff-corpus';
+import type { CoreSearchStaffWriterService } from '@app/core-runtime/search/foundation/staff-writer';
 import { compareCoreSearchText } from '@app/core-runtime/search/structured/contracts';
 import type {
   CoreSearchStructuredPage,

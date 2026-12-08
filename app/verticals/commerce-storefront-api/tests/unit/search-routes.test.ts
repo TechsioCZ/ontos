@@ -1,13 +1,12 @@
-import {
-  STOREFRONT_SEARCH_PARSE_OPTIONS,
-  StorefrontFullSearchRequestSchema,
-  StorefrontFullSearchResponseSchema,
-  StorefrontListingRequestSchema,
-  StorefrontListingResponseSchema,
-  StorefrontSuggestionsRequestSchema,
-  StorefrontSuggestionsResponseSchema,
-} from '@app/commerce-search-contracts/domain/storefront-search';
 import { StorefrontChannelBoundary } from '@app/commerce-storefront-api-contracts/channel-boundary';
+import {
+  StorefrontProductSearchRequestSchema,
+  StorefrontProductSearchResponseSchema,
+  StorefrontSearchRequestSchema,
+  StorefrontSearchResponseSchema,
+  StorefrontSearchSuggestionsRequestSchema,
+  StorefrontSearchSuggestionsResponseSchema,
+} from '@app/commerce-storefront-api-contracts/search';
 import { ModuleStateGateLive, TenantModuleStateService, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import {
   ActiveApplicationCompositionService,
@@ -34,36 +33,39 @@ import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 /*
  * The three Commerce Search routes behind the whole edge boundary over HTTP: a signed storefront token, the required
  * route limits, Storefront Registry and Commerce Search behind one recording transport. The probe group has the
- * published route keys, the published request schemas with strict payload decoding and the published handlers.
+ * published route keys, the edge's public schemas with the edge API's strict decoding and the published handlers.
  */
 
 const issuer = 'https://shell.example.test';
 const shellBaseUrl = `${issuer}/shell-super-app-api`;
 const frozenMillis = 1_700_000_000_000;
 const maxBodyBytes = 1024;
-const languageTag = 'cs-CZ';
+const locale = 'cs-CZ';
+const tenantId = '50000000-0000-4000-8000-000000000001';
+const productId = '10000000-0000-4000-8000-000000000001';
+const variantId = '10000000-0000-4000-8000-000000000002';
+const brandId = '10000000-0000-4000-8000-000000000003';
 /** A synthetic question that is also a well-formed correlation id, so only the route's policy can refuse it. */
 const canary = 'canary-query-7f3a9c41';
 const searchAudience = 'commerce-search';
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 
-const strictPost = <const Name extends string, Payload extends Schema.Top, Success extends Schema.Top>(
+const post = <const Name extends string, Payload extends Schema.Top, Success extends Schema.Top>(
   name: Name,
   payload: Payload,
   success: Success,
-) =>
-  HttpApiEndpoint.post(name, `/search/${name}`, { payload, success }).annotate(
-    HttpApi.PayloadParseOptions,
-    STOREFRONT_SEARCH_PARSE_OPTIONS,
-  );
+) => HttpApiEndpoint.post(name, `/search/${name}`, { payload, success });
 
-const probeApi = HttpApi.make('SearchRoutesProbe').add(
-  HttpApiGroup.make('search')
-    .add(strictPost('list', StorefrontListingRequestSchema, StorefrontListingResponseSchema))
-    .add(strictPost('full', StorefrontFullSearchRequestSchema, StorefrontFullSearchResponseSchema))
-    .add(strictPost('suggestions', StorefrontSuggestionsRequestSchema, StorefrontSuggestionsResponseSchema))
-    .middleware(StorefrontChannelBoundary),
-);
+/** Strict as the edge's own API: an undeclared member is refused, never dropped. */
+const probeApi = HttpApi.make('SearchRoutesProbe')
+  .add(
+    HttpApiGroup.make('search')
+      .add(post('list', StorefrontProductSearchRequestSchema, StorefrontProductSearchResponseSchema))
+      .add(post('full', StorefrontSearchRequestSchema, StorefrontSearchResponseSchema))
+      .add(post('suggestions', StorefrontSearchSuggestionsRequestSchema, StorefrontSearchSuggestionsResponseSchema))
+      .middleware(StorefrontChannelBoundary),
+  )
+  .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' });
 
 const searchRouteKeys = ['search.list', 'search.full', 'search.suggestions'] as const;
 type SearchRouteKey = (typeof searchRouteKeys)[number];
@@ -98,6 +100,7 @@ interface Outbound {
 /** What Storefront Registry and Commerce Search answer; a test changes them before it sends. */
 interface OwnerAnswers {
   registry: 'CURRENT' | 'NOT_CURRENT';
+  search: Schema.JsonObject;
   searchStatus: number;
 }
 
@@ -106,7 +109,7 @@ const decodeExchange = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Str
 /** Shell, Storefront Registry and Commerce Search behind one transport that records every outbound call. */
 const makeOwners = (compositionRevision: string, issuedMillis: number) => {
   const calls: Outbound[] = [];
-  const answers: OwnerAnswers = { registry: 'CURRENT', searchStatus: 200 };
+  const answers: OwnerAnswers = { registry: 'CURRENT', search: { state: 'empty_query' }, searchStatus: 200 };
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
     const body = await request.text();
@@ -144,7 +147,7 @@ const makeOwners = (compositionRevision: string, issuedMillis: number) => {
     }
     calls.push({ ...sent, kind: 'search' });
     return answers.searchStatus === 200
-      ? json(200, { state: 'empty_query' })
+      ? json(200, answers.search)
       : json(answers.searchStatus, { retryable: true, status: answers.searchStatus, title: 'unavailable' });
   };
   return { answers, calls, transport: Layer.succeed(FetchHttpClient.Fetch, fetch) };
@@ -213,7 +216,7 @@ const makeEdge = Effect.fnUntraced(function* makeEdge() {
             authMethod: 'api_key',
             legalEntityId: '70000000-0000-4000-8000-000000000001',
             principalId,
-            tenantId: '50000000-0000-4000-8000-000000000001',
+            tenantId,
             trustedStorefrontId: 'shop-a',
           },
           targetBuildMarker: ultramodernApiMarker.buildMarker,
@@ -320,9 +323,31 @@ const makeEdge = Effect.fnUntraced(function* makeEdge() {
   return { logs, owners, send, spans, token };
 });
 
+const catalogRef = (resourceType: string, resourceId: string) => ({
+  moduleId: 'commerce.catalog',
+  resourceId,
+  resourceType: `commerce.catalog.${resourceType}`,
+  tenantId,
+});
+
 /** A valid question of each route; `query` is the free text the storefront's customer typed. */
 const questionOf = (routeKey: SearchRouteKey, query: string) =>
-  routeKey === 'search.list' ? { languageTag, query, sort: 'RELEVANCE' } : { languageTag, query };
+  routeKey === 'search.list'
+    ? { facets: true, filters: { brandIds: [brandId] }, limit: 12, locale, query, sort: 'RELEVANCE' }
+    : { locale, query };
+
+/** The same question as Commerce Search is asked it, member by member. */
+const ownerQuestionOf = (routeKey: SearchRouteKey, query: string) =>
+  routeKey === 'search.list'
+    ? {
+        facets: 'include',
+        filters: { brands: [catalogRef('brand', brandId)] },
+        languageTag: locale,
+        pageSize: 12,
+        query,
+        sort: 'RELEVANCE',
+      }
+    : { languageTag: locale, query };
 
 const recordsOf = (logs: ReturnType<typeof Logger.formatStructured.log>[]) =>
   logs.filter((entry) => entry.message === 'Commerce storefront request').map(({ annotations }) => annotations);
@@ -411,7 +436,7 @@ describe('Commerce Search routes: the question', () => {
         expect(holders.map(({ kind, url }) => [kind, url])).toEqual([
           ['search', `${issuer}/${searchAudience}-api/reads/${searchCapabilityOf(routeKey).split('.api.')[1] ?? ''}`],
         ]);
-        expect(JSON.parse(holders[0]?.body ?? '{}')).toEqual(questionOf(routeKey, canary));
+        expect(JSON.parse(holders[0]?.body ?? '{}')).toEqual(ownerQuestionOf(routeKey, canary));
         for (const { headers, url } of edge.owners.calls) {
           expect(url).not.toContain(canary);
           expect(JSON.stringify(headers)).not.toContain(canary);
@@ -456,22 +481,112 @@ describe('Commerce Search routes: the question', () => {
   );
 
   it.effect.each(searchRouteKeys)(
-    'answers a Search outage as unavailable Products and names Commerce Search as the failed owner (%s)',
+    'answers a Search outage as the retryable SEARCH_UNAVAILABLE and names Commerce Search as the failed owner (%s)',
     (routeKey) =>
       Effect.gen(function* searchOutage() {
         const edge = yield* makeEdge();
         edge.owners.answers.searchStatus = 503;
         const answered = yield* edge.send(routeKey, { body: questionOf(routeKey, 'drill') });
-        expect([answered.status, problemCode(answered.text)]).toEqual([503, 'PRODUCT_DATA_UNAVAILABLE']);
+        expect([answered.status, problemCode(answered.text)]).toEqual([503, 'SEARCH_UNAVAILABLE']);
+        expect(JSON.parse(answered.text)).toMatchObject({ retryable: true });
         expect(recordsOf(edge.logs)).toMatchObject([
           {
             failedOwner: searchAudience,
-            outcomeCode: 'PRODUCT_DATA_UNAVAILABLE',
+            outcomeCode: 'SEARCH_UNAVAILABLE',
             ownerCapability: searchCapabilityOf(routeKey),
             ownersCalled: ['storefront-registry', searchAudience],
             routeKey,
           },
         ]);
       }),
+  );
+});
+
+const productRef = catalogRef('product', productId);
+const variantRef = catalogRef('variant', variantId);
+
+describe('Commerce Search routes: the answer', () => {
+  it.effect.each(['search.list', 'search.full'] as const)(
+    'refuses a continuation Search no longer serves as SEARCH_RESTART_REQUIRED (%s)',
+    (routeKey) =>
+      Effect.gen(function* restartRequired() {
+        const edge = yield* makeEdge();
+        edge.owners.answers.search = { state: 'restart_required' };
+        const answered = yield* edge.send(routeKey, { body: { ...questionOf(routeKey, 'drill'), cursor: 'stale' } });
+        expect([answered.status, problemCode(answered.text)]).toEqual([409, 'SEARCH_RESTART_REQUIRED']);
+        expect(recordsOf(edge.logs)).toMatchObject([{ outcomeCode: 'SEARCH_RESTART_REQUIRED', routeKey }]);
+      }),
+  );
+
+  it.effect('projects a Product search answer field by field', () =>
+    Effect.gen(function* productSearch() {
+      const edge = yield* makeEdge();
+      edge.owners.answers.search = {
+        appliedSort: 'TITLE_ASC',
+        facets: [
+          {
+            key: { kind: 'brand' },
+            kind: 'values',
+            values: [{ count: 3, value: { brandRef: catalogRef('brand', brandId), kind: 'brand' } }],
+          },
+        ],
+        products: {
+          hits: [
+            {
+              identity: { kind: 'product', productRef },
+              matchReasons: [
+                { codeKind: 'sku', kind: 'current_code', target: { kind: 'variant', variantRef } },
+                { field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'prefix' },
+              ],
+              targetHint: { kind: 'variant', variantRef },
+              title: 'Drill',
+            },
+          ],
+          next: 'next-page',
+          total: { kind: 'exact', value: 7 },
+        },
+        state: 'results',
+      };
+      const answered = yield* edge.send('search.list', { body: questionOf('search.list', 'drill') });
+      expect(answered.status).toBe(200);
+      expect(JSON.parse(answered.text)).toEqual({
+        facets: [{ key: { kind: 'brand' }, kind: 'values', values: [{ count: 3, value: { brandId, kind: 'brand' } }] }],
+        items: [
+          {
+            matches: [
+              { code: 'SKU', historical: false, kind: 'code' },
+              { field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'PREFIX' },
+            ],
+            name: 'Drill',
+            productId,
+            target: { kind: 'variant', variantId },
+          },
+        ],
+        nextCursor: 'next-page',
+        sort: 'TITLE_ASC',
+        state: 'results',
+        total: 7,
+      });
+    }),
+  );
+
+  it.effect('keeps a group Search turned off as its typed disabled state', () =>
+    Effect.gen(function* fullSearch() {
+      const edge = yield* makeEdge();
+      edge.owners.answers.search = {
+        categories: { state: 'disabled' },
+        content: { hits: [], state: 'ready' },
+        products: { hits: [], state: 'ready' },
+        state: 'results',
+      };
+      const answered = yield* edge.send('search.full', { body: questionOf('search.full', 'drill') });
+      expect(answered.status).toBe(200);
+      expect(JSON.parse(answered.text)).toEqual({
+        categories: { state: 'disabled' },
+        content: { items: [], state: 'ready' },
+        products: { items: [] },
+        state: 'results',
+      });
+    }),
   );
 });

@@ -1,4 +1,3 @@
-import type { WithdrawPreVerificationBindingPayload } from '../../shared/actions/pre-verification-binding-operations.ts';
 import type { OperationalScope } from '@app/core-runtime';
 import { OperationContextUnavailable } from '@app/core-runtime';
 import {
@@ -12,8 +11,8 @@ import { PreVerificationBindingRejected } from '../../shared/actions/pre-verific
 import type {
   BindPreVerificationSubjectPayload,
   BindPreVerificationSubjectResult,
-  PreVerificationSourceSubject,
-} from '@app/privacy-contracts/bind-pre-verification-subject';
+  WithdrawPreVerificationBindingPayload,
+} from '../../shared/actions/pre-verification-binding-operations.ts';
 import type {
   PreVerificationEligibilityRequest,
   PreVerificationEligibilityResponse,
@@ -28,7 +27,10 @@ import {
   resolvePreVerificationIntendedUse,
   resolvePreVerificationPolicy,
 } from '../../shared/domain/pre-verification-binding.ts';
-import type { PreVerificationBindingPolicy } from '../../shared/domain/pre-verification-binding.ts';
+import type {
+  PreVerificationBindingPolicy,
+  PreVerificationSourceSubject,
+} from '../../shared/domain/pre-verification-binding.ts';
 import { createPrivacyEligibilityEvidence } from '../../shared/domain/privacy-processing-eligibility.ts';
 import { isPrivacyInstantAfter } from '../../shared/domain/privacy-subject.ts';
 import type { PrivacyOperationPersistenceError } from '../persistence/privacy-operation-persistence-error.ts';

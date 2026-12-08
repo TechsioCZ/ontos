@@ -12,8 +12,11 @@ import {
   storefrontFullSearchQueryOptions,
 } from '../../api/query-live.ts';
 import type { DiscoveryQueryServices } from '../../api/query-live.ts';
-import type { StorefrontSearchRequest } from '../../shared/apis/storefront-search.ts';
-import { StorefrontSearchRequestSchema, StorefrontSearchResponseSchema } from '../../shared/apis/storefront-search.ts';
+import type { StorefrontSearchRequest } from '@app/commerce-search-contracts/storefront-search';
+import {
+  StorefrontSearchRequestSchema,
+  StorefrontSearchResponseSchema,
+} from '@app/commerce-search-contracts/storefront-search';
 import { runFullSearch } from '../query/full-search.ts';
 
 const entrypointKey = 'commerce.search.api.storefront-search';

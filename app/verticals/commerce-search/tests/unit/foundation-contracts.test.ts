@@ -10,9 +10,9 @@ import {
   CommerceSearchProductIdentitySchema,
 } from '../../shared/domain/identity.ts';
 import { CommerceSearchSourceRevisionSchema } from '../../shared/domain/owner-evidence.ts';
-import { storefrontProductSearchOperation } from '../../shared/apis/storefront-product-search.ts';
-import { storefrontSearchSuggestionsOperation } from '../../shared/apis/storefront-search-suggestions.ts';
-import { storefrontSearchOperation } from '../../shared/apis/storefront-search.ts';
+import { storefrontProductSearchOperation } from '@app/commerce-search-contracts/storefront-product-search';
+import { storefrontSearchSuggestionsOperation } from '@app/commerce-search-contracts/storefront-search-suggestions';
+import { storefrontSearchOperation } from '@app/commerce-search-contracts/storefront-search';
 import { storefrontProductSearchRead } from '../../src/api/storefront-product-search.read.ts';
 import { storefrontSearchSuggestionsRead } from '../../src/api/storefront-search-suggestions.read.ts';
 import { storefrontSearchRead } from '../../src/api/storefront-search.read.ts';

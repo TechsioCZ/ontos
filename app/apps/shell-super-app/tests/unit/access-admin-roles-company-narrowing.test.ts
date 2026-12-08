@@ -22,7 +22,7 @@ import type {
 } from '@app/core-runtime/access/changes/role-revision';
 import type { AccessDecision } from '@app/core-runtime/access/decision/contract';
 import type { AccessDecisionService, GateInput } from '@app/core-runtime/access/enforcement';
-import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
+import { AccessDecisionGate, listManyOverList } from '@app/core-runtime/access/enforcement';
 import type { TenantIntentLoaderService } from '@app/core-runtime/access/intent/tenant-intent-loader';
 import { TenantIntentLoader } from '@app/core-runtime/access/intent/tenant-intent-loader';
 import type { AccessProjectionWriterService } from '@app/core-runtime/access/intent/projection-writer';
@@ -312,6 +312,10 @@ const decisionOf = (answer: Answer): AccessDecision => {
     : allowed;
 };
 
+/** The Role editor reads no list predicate, so a list question is a fixture fault. */
+const noListRead: AccessDecisionService['list'] = () =>
+  Effect.die(new FixtureInvalid({ reason: 'the Role editor reads no list predicate' }));
+
 /**
  * The gate a suite provides: it decides nothing and proves nothing, it answers the declaration keys
  * the suite scripted for the scope it was asked in. Two seam rules are reproduced so a suite can never
@@ -334,7 +338,8 @@ const gateOf = (script: Script) => {
       return Effect.succeed(decisionOf(answerFor(input)));
     },
     decideMany: () => Effect.die(new FixtureInvalid({ reason: 'this suite asks one declaration at a time' })),
-    list: () => Effect.die(new FixtureInvalid({ reason: 'the Role editor reads no list predicate' })),
+    list: noListRead,
+    listMany: listManyOverList(noListRead),
     selectableLegalEntities: () => Effect.succeed([]),
   };
   return { asked, service };

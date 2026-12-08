@@ -536,8 +536,8 @@ export const renderStaffIndexContribution = (vertical: OntosVerticalMetadata, pl
     : '';
   return `${STAFF_INDEX_GENERATED_HEADER}
 import type { OperationalScope } from '@app/core-runtime/operations/context';
-import { CoreSearchStaffWriter } from '@app/core-runtime/search/foundation/contracts';
-import type { CoreSearchStaffEntryWriteInput } from '@app/core-runtime/search/foundation/contracts';${orderImport}
+import type { CoreSearchStaffEntryWriteInput } from '@app/core-runtime/search/foundation/contracts';
+import { CoreSearchStaffWriter } from '@app/core-runtime/search/foundation/staff-writer';${orderImport}
 import { Effect${fields.identifiers.length > 0 ? ', Schema' : ''} } from 'effect';
 
 /** The staff search unit \`${resourceType}\`; Core admits only \`${vertical.moduleId}\` to write its entries. */

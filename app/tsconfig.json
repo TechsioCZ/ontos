@@ -14,6 +14,9 @@
       "path": "packages/commerce-storefront-api-contracts"
     },
     {
+      "path": "packages/commerce-search-contracts"
+    },
+    {
       "path": "packages/customer-payment-term-contracts"
     },
     {

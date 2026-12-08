@@ -266,6 +266,7 @@ packageExtensionsChecksum: sha256-f4Kr5Acv4dm1qyHYKapVV3u0EBaVn/8M20P60tQ6+g0=
 patchedDependencies:
   drizzle-orm@1.0.0-rc.5-ab785fc: bbddba81996ca4b2cc7b90ce3f34474c3a59b03d0e8d340a0f593a38af34f54a
   ndepe@0.1.13: 563a940a997bdc9ea40de49c60fbab7fabddca51be92fde6bbaba73a7073ace2
+  oxc-parser@0.147.0: 100c7dd1b5768d34d8dbb6f85de21335254a66712b3fca4d1fd0f3e95d4808f7
 
 importers:
 
@@ -457,7 +458,7 @@ importers:
         version: 5.20261113.0-beta(@types/node@26.6.6)
       oxc-parser:
         specifier: 0.147.0
-        version: 0.147.0
+        version: 0.147.0(patch_hash=100c7dd1b5768d34d8dbb6f85de21335254a66712b3fca4d1fd0f3e95d4808f7)
       oxfmt:
         specifier: 0.79.0
         version: 0.79.0
@@ -2312,6 +2313,9 @@ importers:
       '@app/commerce-customer-context-contracts':
         specifier: workspace:*
         version: link:../../packages/commerce-customer-context-contracts
+      '@app/commerce-search-contracts':
+        specifier: workspace:*
+        version: link:../../packages/commerce-search-contracts
       '@app/core-runtime':
         specifier: workspace:*
         version: link:../../packages/core-runtime
@@ -19624,7 +19628,7 @@ snapshots:
       formatly: 0.7.1
       get-tsconfig: 4.14.3
       jiti: 2.7.0
-      oxc-parser: 0.147.0
+      oxc-parser: 0.147.0(patch_hash=100c7dd1b5768d34d8dbb6f85de21335254a66712b3fca4d1fd0f3e95d4808f7)
       oxc-resolver: 11.24.2
       picomatch: 4.0.7
       smol-toml: 1.9.1
@@ -20250,7 +20254,7 @@ snapshots:
       object-keys: 1.1.1
       safe-push-apply: 1.0.0
 
-  oxc-parser@0.147.0:
+  oxc-parser@0.147.0(patch_hash=100c7dd1b5768d34d8dbb6f85de21335254a66712b3fca4d1fd0f3e95d4808f7):
     dependencies:
       '@oxc-project/types': 0.147.0
     optionalDependencies:

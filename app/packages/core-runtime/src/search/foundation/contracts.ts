@@ -8,7 +8,6 @@ import { AgentIdSchema, LegalEntityIdSchema, PrincipalIdSchema, RecordKeySchema 
 import type { ScopedTransactionExecutor } from '../../db/scoped-transaction.ts';
 import type { OperationalScope } from '../../operations/context.ts';
 import { LEGAL_ENTITY_SCOPES } from '../../operations/legal-entity-scope.ts';
-import type { LexicalFailure } from '../lexical/contracts.ts';
 import { tokenizeLexicalText } from '../lexical/text.ts';
 import { CoreSearchProjectionInvalid } from '../projection.ts';
 import type { CoreSearchProjectionUnavailableError } from '../projection.ts';
@@ -34,7 +33,6 @@ import type {
   CoreSearchStructuredOccurrenceDecision,
   CoreSearchStructuredOccurrenceTarget,
   CoreSearchStructuredPage,
-  CoreSearchStructuredPageRequestInput,
   CoreSearchStructuredProfile,
   CoreSearchWeightClass,
 } from '../structured/contracts.ts';
@@ -62,6 +60,8 @@ import type {
   TsQueryNode,
 } from '../structured/model.ts';
 import { simplifyTsQuery } from '../structured/tsquery.ts';
+import type { CoreSearchStaffNotProvisioned } from './staff-not-provisioned.ts';
+import type { CoreSearchStaffWriterService } from './staff-writer.ts';
 
 /*
  * The shared Core Search foundation contract. Both consumers (Commerce Search over sealed public
@@ -1202,21 +1202,6 @@ export interface CoreSearchStaffEpochState {
   /** `CORE_SEARCH_STAFF_NO_EPOCH` until the first flip. */
   readonly servingEpoch: string;
 }
-/**
- * The typed refusal of a staff write or epoch command before Core provisioned what it addresses:
- * the tenant's OntOS Search corpus scope (no `unit`) or the unit row of the written unit (`unit`).
- * Core provisions both when the contributing module is activated for the tenant
- * (`provisionOntosSearchStaffCorpus`), never on a business write; the owner surfaces this refusal
- * to the operator and never treats it as an applied or skipped write.
- */
-export class CoreSearchStaffNotProvisioned extends Schema.TaggedError<CoreSearchStaffNotProvisioned>()(
-  'CoreSearchStaffNotProvisioned',
-  {
-    code: Schema.Literal('core_search_staff_not_provisioned'),
-    reason: Schema.String,
-    unit: Schema.optionalKey(CoreSearchStaffUnitSchema),
-  },
-) {}
 
 export interface CoreSearchStaffWriteResult {
   /**
@@ -1227,19 +1212,6 @@ export interface CoreSearchStaffWriteResult {
 }
 
 /**
- * The staff corpus read port. The registered units are exactly the admitted ones
- * (`admitCoreSearchStaffUnit` is `indexed`); any other unit serves nothing, even when an
- * authorization names it. `queryPage` reads the corpus under the caller's authorization
- * intersected with the scope's legal entity (`coreSearchStaffEffectiveAuthorization`):
- * visibility and the hidden field parts are applied before matching, typo statistics, ordering,
- * counting and limiting, and a caller sees the same answer whatever hidden entries or hidden text
- * exist. Nothing derived from an entry, unit, epoch or text the caller may not see enters a page,
- * its basis, its occurrence evidence or its cursor. The cursor binds the request, the
- * authorization and the serving epoch of every authorized unit, as one snapshot with the hits: a
- * continuation survives row writes (a keyset seek over the current visible population) and stops
- * only when the authorization or such a serving epoch changes.
- */
-/**
  * One page of the staff corpus. `unavailableUnits` are the effectively authorized units (in
  * `coreSearchStaffUnitKey` order, once each) that serve nothing yet: no registration, or a
  * registration without a serving epoch. Nothing of a unit outside the effective authorization is
@@ -1249,57 +1221,11 @@ export interface CoreSearchStaffPage extends CoreSearchStructuredPage {
   readonly unavailableUnits: readonly CoreSearchStaffUnitInput[];
 }
 
-export interface CoreSearchStaffCorpusService {
-  readonly queryPage: (
-    request: CoreSearchStructuredPageRequestInput,
-    authorization: CoreSearchStaffAuthorization,
-    scope: OperationalScope,
-  ) => Effect.Effect<
-    CoreSearchStaffPage,
-    CoreSearchProjectionInvalid | CoreSearchProjectionUnavailableError | LexicalFailure
-  >;
-}
-
-export class CoreSearchStaffCorpus extends Context.Service<CoreSearchStaffCorpus, CoreSearchStaffCorpusService>()(
-  '@app/core-runtime/search/foundation/contracts/CoreSearchStaffCorpus',
-) {}
-
-/**
- * The staff corpus write port of one owner. A writer service is bound at composition to exactly
- * one writer module key that no caller can put in a payload; it refuses with
- * `CoreSearchProjectionInvalid` every write, tombstone, `begin` and `flip` whose
- * `unit.writerModuleKey` differs from the bound key, and with `CoreSearchStaffNotProvisioned`
- * every one for a unit the corpus has not provisioned (the provisioned set is the admitted set).
- * An upsert whose legal entity presence contradicts its unit's company scope
- * (`coreSearchStaffLegalEntityFits`) is `CoreSearchProjectionInvalid`. The legal entity is the
- * scope's, never the payload's authority: under a company-scoped scope an upsert must name the
- * scope's legal entity or none, and every live entry a write or tombstone replaces in any target
- * epoch must belong to it or to none; `begin` and `flip` affect every legal entity of the unit and
- * need a tenant-wide scope. Every target is checked before any epoch changes; a tenant-wide scope
- * may reassign an entry to another legal entity. `begin` is serialized against the unit's owner
- * writes: a write is either wholly before the epoch opens (the backfill then reads it from the
- * owner) or lands in both epochs.
- */
-export interface CoreSearchStaffWriterService {
-  readonly changeEpoch: (
-    command: CoreSearchStaffEpochCommandInput,
-    scope: OperationalScope,
-  ) => Effect.Effect<CoreSearchStaffEpochState, CoreSearchStaffWriteFailure>;
-  readonly write: (
-    input: CoreSearchStaffEntryWriteInput,
-    scope: OperationalScope,
-  ) => Effect.Effect<CoreSearchStaffWriteResult, CoreSearchStaffWriteFailure>;
-}
-
 /** What a staff write or epoch command can fail with. */
 export type CoreSearchStaffWriteFailure =
   | CoreSearchProjectionInvalid
   | CoreSearchProjectionUnavailableError
   | CoreSearchStaffNotProvisioned;
-
-export class CoreSearchStaffWriter extends Context.Service<CoreSearchStaffWriter, CoreSearchStaffWriterService>()(
-  '@app/core-runtime/search/foundation/contracts/CoreSearchStaffWriter',
-) {}
 
 /**
  * The owner business transaction a staff writer runs on (`ScopedTransactionExecutor`): it only

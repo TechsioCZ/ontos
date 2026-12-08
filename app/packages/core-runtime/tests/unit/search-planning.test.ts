@@ -168,7 +168,7 @@ const OwnerReadResponseSchema = Schema.Struct({
 const EvidenceRequestSchema = Schema.Struct({
   consumer: PlanningConsumerSchema,
   consumerScope: Schema.String,
-  evidence: PlanningEvidenceSchema,
+  evidence: Schema.Array(PlanningEvidenceSchema),
   purpose: Schema.String,
   use: Schema.Union([
     Schema.Struct({ kind: Schema.Literal('result') }),
@@ -296,7 +296,7 @@ const owner = Effect.fn('SearchPlanningTest.owner')(function* makePlanningTestOw
         !(input.use.kind === 'model-input' && !state.modelAllowed) &&
         !(
           input.use.kind === 'result' &&
-          (!state.resultAllowed || input.evidence.ref.resourceId === state.revocation.resource)
+          (!state.resultAllowed || input.evidence.some(({ ref }) => ref.resourceId === state.revocation.resource))
         ) &&
         !(input.use.kind === 'owner-read' && !state.dependencyAllowed);
       return { _tag: 'Ok', value: { allowed } } satisfies CallOutcome<unknown>;
@@ -454,13 +454,11 @@ it.effect('executes a typed owner read without a model, retaining hard predicate
     expect(result.steps[0]?.result.appliedPredicateIds).toEqual(['maximum-price', 'stock']);
     expect(fixture.state.contexts[0]?.scope).toBe(trusted.context.scope);
     expect(fixture.state.contexts[0]?.scope.legalEntityId).toBe(legalEntityId);
-    expect(fixture.state.callRequests.map(({ name }) => name)).toEqual([
-      'read',
-      'authorize',
-      'authorize',
-      'authorize',
-      'authorize',
-    ]);
+    // The whole output is authorized for the result use in one owner call, once, at release.
+    expect(fixture.state.callRequests.map(({ name }) => name)).toEqual(['read', 'authorize']);
+    const authorized = yield* Schema.decodeUnknownEffect(EvidenceRequestSchema)(fixture.state.callRequests[1]?.input);
+    expect(authorized.evidence.map(({ ref }) => ref.resourceId)).toEqual(['D', 'A']);
+    expect(authorized.use).toEqual({ kind: 'result' });
     expect(fixture.state.callRequests.every((call) => call.execution.scope === trusted.context.scope)).toBe(true);
   }).pipe(Effect.scoped),
 );
@@ -531,7 +529,8 @@ it.effect('treats document injection as untrusted data and preserves provenance 
     expect(sources[0]?.evidence.locator).toBe('catalog:product:D');
     expect(sources[0]?.evidence.ref.tenantId).toBe(tenantId);
     expect(sources[0]?.evidence.fields[0]?.value).toBe(fixture.state.text);
-    expect(fixture.state.uses.filter(({ kind }) => kind === 'model-input')).toHaveLength(2);
+    // Both sources are authorized for model input together, in one owner call.
+    expect(fixture.state.uses.filter(({ kind }) => kind === 'model-input')).toHaveLength(1);
     expect(trusted.context.scope.tenantId).toBe(tenantId);
     expect(fixture.state.reads).toBe(1);
   }).pipe(Effect.scoped),
@@ -774,9 +773,10 @@ it.effect('binds immutable validated receipts and execution evidence to their ru
     const fixture = yield* owner({
       toEvidenceRequest: ({ context: current, evidence, use }) => {
         expect(Object.isFrozen(evidence)).toBe(true);
-        expect(Object.isFrozen(evidence.ref)).toBe(true);
-        expect(Object.isFrozen(evidence.fields)).toBe(true);
-        expect(evidence.fields.every((field) => Object.isFrozen(field))).toBe(true);
+        expect(evidence.every((item) => Object.isFrozen(item))).toBe(true);
+        expect(evidence.every(({ ref }) => Object.isFrozen(ref))).toBe(true);
+        expect(evidence.every(({ fields }) => Object.isFrozen(fields))).toBe(true);
+        expect(evidence.every(({ fields }) => fields.every((field) => Object.isFrozen(field)))).toBe(true);
         return {
           consumer: current.consumer,
           consumerScope: current.consumerScope,
@@ -853,11 +853,12 @@ it.effect('charges result and model field-authorization calls to the same bounde
   Effect.gen(function* planningScenario20() {
     const fixture = yield* owner();
     const runtime = yield* makeSearchPlanningRuntime([fixture.read]);
-    const receipt = yield* validateProposal(runtime, proposal({ budget: { ...budget, subqueries: 5 } }), request());
+    // One read and one result authorization spend the whole budget; model authorization has none left.
+    const receipt = yield* validateProposal(runtime, proposal({ budget: { ...budget, subqueries: 2 } }), request());
     const result = yield* runtime.executePlan(receipt);
-    expect(fixture.state.callRequests).toHaveLength(5);
+    expect(fixture.state.callRequests.map(({ name }) => name)).toEqual(['read', 'authorize']);
     expect(yield* Effect.flip(runtime.prepareModelInput(result))).toBeInstanceOf(SearchPlanningBudgetExceeded);
-    expect(fixture.state.callRequests).toHaveLength(5);
+    expect(fixture.state.callRequests).toHaveLength(2);
   }).pipe(Effect.scoped),
 );
 
@@ -877,7 +878,7 @@ it.effect('fails closed when the governed execution that owns a validated plan h
   }).pipe(Effect.scoped),
 );
 
-it.effect('does not release earlier authorized result A after later read B revokes it', () =>
+it.effect('does not release result A after later read B revokes it', () =>
   Effect.gen(function* revalidateAccumulatedResults() {
     const fixture = yield* owner();
     fixture.state.revokeAfterSecondRead = true;
@@ -895,16 +896,11 @@ it.effect('does not release earlier authorized result A after later read B revok
     const failure = yield* Effect.flip(runtime.executePlan(receipt));
     expect(failure).toBeInstanceOf(SearchPlanningDenied);
     expect(fixture.state.queries).toEqual(['A', 'D']);
-    expect(fixture.state.callRequests.map(({ name }) => name)).toEqual([
-      'read',
-      'authorize',
-      'read',
-      'authorize',
-      'authorize',
-    ]);
+    // Result use is decided only at release, after the last owner read, so A is checked after B revoked it.
+    expect(fixture.state.callRequests.map(({ name }) => name)).toEqual(['read', 'read', 'authorize']);
     const last = fixture.state.callRequests.at(-1);
     const recheck = yield* Schema.decodeUnknownEffect(EvidenceRequestSchema)(last?.input);
-    expect(recheck.evidence.ref.resourceId).toBe('A');
+    expect(recheck.evidence.map(({ ref }) => ref.resourceId)).toEqual(['A']);
     expect(recheck.use).toEqual({ kind: 'result' });
   }).pipe(Effect.scoped),
 );
@@ -1037,7 +1033,7 @@ it.effect('shares one monotonic deadline between owner execution and model autho
           yield* Effect.sleep('400 millis');
         } else {
           const input = yield* Schema.decodeUnknownEffect(EvidenceRequestSchema)(call.input).pipe(Effect.orDie);
-          const duration = input.use.kind === 'model-input' ? 600 : 100;
+          const duration = input.use.kind === 'model-input' ? 600 : 200;
           yield* Queue.offer(sleeping, duration);
           yield* Effect.sleep(duration);
         }
@@ -1052,7 +1048,8 @@ it.effect('shares one monotonic deadline between owner execution and model autho
       request(),
     );
     const executionFiber = yield* Effect.forkChild(runtime.executePlan(receipt));
-    for (const duration of [400, 100, 100]) {
+    // One owner read and one result authorization at release spend 600 of the 1000 ms.
+    for (const duration of [400, 200]) {
       expect(yield* Queue.take(sleeping)).toBe(duration);
       yield* TestClock.adjust(duration);
     }

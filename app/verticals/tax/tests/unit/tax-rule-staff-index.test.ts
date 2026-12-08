@@ -2,12 +2,10 @@ import type { OperationalScope } from '@app/core-runtime/operations/context';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/principal-context';
 import { LegalEntityCandidates } from '@app/core-runtime/access/enforcement';
 import { LegalEntityIdSchema } from '@app/core-runtime/access/ids';
-import {
-  admitCoreSearchStaffUnit,
-  CoreSearchStaffNotProvisioned,
-  CoreSearchStaffWriter,
-} from '@app/core-runtime/search/foundation/contracts';
-import type { CoreSearchStaffWriterService } from '@app/core-runtime/search/foundation/contracts';
+import { admitCoreSearchStaffUnit } from '@app/core-runtime/search/foundation/contracts';
+import { CoreSearchStaffNotProvisioned } from '@app/core-runtime/search/foundation/staff-not-provisioned';
+import { CoreSearchStaffWriter } from '@app/core-runtime/search/foundation/staff-writer';
+import type { CoreSearchStaffWriterService } from '@app/core-runtime/search/foundation/staff-writer';
 import { getActionServiceFactory, installOperationalScope } from '@app/core-runtime/testing/actions';
 import { Array as EffectArray, DateTime, Effect, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';

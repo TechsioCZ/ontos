@@ -1,17 +1,15 @@
 import type { OperationalScope } from '@app/core-runtime';
-import {
-  CoreSearchStaffNotProvisioned,
-  CoreSearchStaffWriter,
-  CoreSearchStaffWriters,
-} from '@app/core-runtime/search/foundation/contracts';
+import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import type {
   CoreSearchStaffEntryWriteInput,
   CoreSearchStaffEpochState,
   CoreSearchStaffUnitInput,
   CoreSearchStaffWriteFailure,
-  CoreSearchStaffWriterService,
   CoreSearchStaffWritersService,
 } from '@app/core-runtime/search/foundation/contracts';
+import { CoreSearchStaffNotProvisioned } from '@app/core-runtime/search/foundation/staff-not-provisioned';
+import { CoreSearchStaffWriter } from '@app/core-runtime/search/foundation/staff-writer';
+import type { CoreSearchStaffWriterService } from '@app/core-runtime/search/foundation/staff-writer';
 import type { CoreSearchStructuredDocumentInput } from '@app/core-runtime/search/structured/contracts';
 import { Array as EffectArray, Context, Effect, Order, Schema } from 'effect';
 

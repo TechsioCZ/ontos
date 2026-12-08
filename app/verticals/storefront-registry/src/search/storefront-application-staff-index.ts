@@ -6,9 +6,9 @@ import type {
   CoreSearchStaffEpochCommandInput,
   CoreSearchStaffEpochState,
   CoreSearchStaffWriteFailure,
-  CoreSearchStaffWriterService,
   CoreSearchStaffWriterTransaction,
 } from '@app/core-runtime/search/foundation/contracts';
+import type { CoreSearchStaffWriterService } from '@app/core-runtime/search/foundation/staff-writer';
 import { StorefrontApplicationIdSchema, StorefrontChannelSchema } from '@app/storefront-registry-contracts';
 import { Effect, Schema } from 'effect';
 

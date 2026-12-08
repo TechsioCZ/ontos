@@ -13,9 +13,9 @@ import { SearchConfigurationCapabilitiesApi } from './apis/search-configuration-
 import { SearchConfigurationCurrentApi } from './apis/search-configuration-current.ts';
 import { SearchConfigurationRevisionsApi } from './apis/search-configuration-revisions.ts';
 import { SearchProjectionStatusApi } from './apis/search-projection-status.ts';
-import { StorefrontProductSearchApi } from './apis/storefront-product-search.ts';
-import { StorefrontSearchApi } from './apis/storefront-search.ts';
-import { StorefrontSearchSuggestionsApi } from './apis/storefront-search-suggestions.ts';
+import { StorefrontProductSearchApi } from '@app/commerce-search-contracts/storefront-product-search';
+import { StorefrontSearchApi } from '@app/commerce-search-contracts/storefront-search';
+import { StorefrontSearchSuggestionsApi } from '@app/commerce-search-contracts/storefront-search-suggestions';
 import { ValidateSearchConfigurationActionApi } from './apis/validate-search-configuration-action.ts';
 // </generated-governed-http-api-imports>
 

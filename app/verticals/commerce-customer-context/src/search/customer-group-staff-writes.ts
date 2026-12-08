@@ -1,9 +1,8 @@
 import type { OperationalScope } from '@app/core-runtime/operations/context';
-import { CoreSearchStaffWriter, CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
-import type {
-  CoreSearchStaffWriterService,
-  CoreSearchStaffWriterTransaction,
-} from '@app/core-runtime/search/foundation/contracts';
+import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import type { CoreSearchStaffWriterTransaction } from '@app/core-runtime/search/foundation/contracts';
+import { CoreSearchStaffWriter } from '@app/core-runtime/search/foundation/staff-writer';
+import type { CoreSearchStaffWriterService } from '@app/core-runtime/search/foundation/staff-writer';
 import { Context, Effect, Match } from 'effect';
 import type { CommerceCustomerGroup } from '../../shared/domain/group-contract.ts';
 import { CustomerGroupPersistenceUnavailable } from '../../shared/domain/group-errors.ts';

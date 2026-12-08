@@ -1168,7 +1168,16 @@ it('refuses duplicate, foreign, foreign-written, undeclared and widened staff se
       ...emptyManifestInput(),
       publicSurface: {
         ...searchableUnitSurface('property.registry.unit.search'),
-        staffSearch: [{ ...staffSearchRegistration(ownUnit), listRead: {} }],
+        staffSearch: [
+          {
+            ...staffSearchRegistration(ownUnit),
+            listRead: {
+              accessDeclaration: fixtureReadAccess('property.registry'),
+              accessFieldGroups: [],
+              fieldGates: [{ field: '', gates: [] }],
+            },
+          },
+        ],
       },
     }),
   ).toThrow();

@@ -14,7 +14,6 @@ import {
   CoreSearchStaffEntryWriteSchema,
   CoreSearchStaffEpochCommandSchema,
   coreSearchStaffLegalEntityFits,
-  CoreSearchStaffNotProvisioned,
   decideCoreSearchEntryTerms,
   evaluateCoreSearchSegmentedQuery,
   joinCoreSearchSlots,
@@ -32,6 +31,7 @@ import type {
   CoreSearchStaffUnitInput,
   CoreSearchStaffUnitRegistration,
 } from '../../src/search/foundation/contracts.ts';
+import { CoreSearchStaffNotProvisioned } from '../../src/search/foundation/staff-not-provisioned.ts';
 import { LexicalScopeSchema } from '../../src/search/lexical/contracts.ts';
 import type { LexicalRequestInput } from '../../src/search/lexical/contracts.ts';
 import {

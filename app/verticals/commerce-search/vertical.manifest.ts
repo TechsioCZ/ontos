@@ -32,11 +32,11 @@ import { SearchConfigurationRevisionsApi } from './shared/apis/search-configurat
 import { searchConfigurationRevisionsRead } from './src/api/search-configuration-revisions.read.ts';
 import { SearchProjectionStatusApi } from './shared/apis/search-projection-status.ts';
 import { searchProjectionStatusRead } from './src/api/search-projection-status.read.ts';
-import { StorefrontProductSearchApi } from './shared/apis/storefront-product-search.ts';
+import { StorefrontProductSearchApi } from '@app/commerce-search-contracts/storefront-product-search';
 import { storefrontProductSearchRead } from './src/api/storefront-product-search.read.ts';
-import { StorefrontSearchApi } from './shared/apis/storefront-search.ts';
+import { StorefrontSearchApi } from '@app/commerce-search-contracts/storefront-search';
 import { storefrontSearchRead } from './src/api/storefront-search.read.ts';
-import { StorefrontSearchSuggestionsApi } from './shared/apis/storefront-search-suggestions.ts';
+import { StorefrontSearchSuggestionsApi } from '@app/commerce-search-contracts/storefront-search-suggestions';
 import { storefrontSearchSuggestionsRead } from './src/api/storefront-search-suggestions.read.ts';
 import { validateSearchConfigurationAction } from './src/actions/validate-search-configuration.action.ts';
 // </generated-module-manifest-imports>

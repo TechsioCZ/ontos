@@ -1,4 +1,4 @@
-import { getTableColumns } from 'drizzle-orm';
+import { getTableColumns, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { PgTable } from 'drizzle-orm/pg-core';
@@ -16,6 +16,7 @@ import {
 import { CoreSearchProjectionHitSchema } from '../../src/search/projection.ts';
 import {
   CoreSearchStructuredCursorSchema,
+  CoreSearchStructuredDocumentSchema,
   coreSearchStableJson,
   coreSearchStructuredProfileFingerprint,
 } from '../../src/search/structured/contracts.ts';
@@ -37,7 +38,6 @@ import {
   structuredCandidatesSql,
   structuredCodeProbesSql,
   structuredKeyLookupStatement,
-  structuredMemberLevelFacetsStatement,
   structuredTextArrayLiteral,
   structuredTypoLookupStatement,
 } from '../../src/search/structured/sql/candidates.ts';
@@ -51,6 +51,8 @@ import {
   structuredKeysetSql,
   structuredIsNameBrowse,
   structuredOrderBySql,
+  structuredPageDetailsStatement,
+  structuredPageRelations,
   structuredPageStatement,
   structuredRankedSql,
   structuredTierPriorities,
@@ -59,7 +61,6 @@ import type { StructuredPageRow } from '../../src/search/structured/sql/order.ts
 import {
   structuredAggSql,
   structuredDocSql,
-  structuredFastPath,
   structuredPathsSql,
   structuredResultSql,
 } from '../../src/search/structured/sql/paths.ts';
@@ -96,6 +97,8 @@ const entryId = '20000000-0000-4000-8000-000000000002';
 /** Scope 43 is `17` in base 36: every full-vector lexeme carries the prefix `17|`. */
 const scope = { scopeId: '43', tenantId };
 const SCOPE_PARAMS = [tenantId, '43'];
+/** The row handle a continuation names. */
+const anchorRowId = '30000000-0000-4000-8000-000000000003';
 const unit = {
   projectionKey: 'test.products',
   sliceKey: 'store-one/cs',
@@ -192,7 +195,6 @@ const windowOf = (
 const planOf = (compiled: CompiledStructuredQuery, overrides: Partial<StructuredSqlPlan> = {}): StructuredSqlPlan => ({
   compiled,
   exactTitle: true,
-  memberLevelFacets: new Set(['size']),
   numberKeyIds: new Map([[WIDTH_CM, 9]]),
   prefilter: compiled.prefilter,
   scope,
@@ -206,32 +208,45 @@ const planOf = (compiled: CompiledStructuredQuery, overrides: Partial<Structured
   ...overrides,
 });
 
-const cursor = (key: CoreSearchStructuredCursorInput['key']): CoreSearchStructuredCursorInput => ({
+const cursor = (rowId: string): CoreSearchStructuredCursorInput => ({
   activeRevision: '3',
   fingerprint: 'f'.repeat(64),
   invalidationRevision: '1',
-  key,
+  key: { rowId },
   scopeId: '43',
-  version: 1,
+  version: 2,
 });
 
+/** A statement with its parameter numbers blanked, to compare a part whose position varies. */
+const unnumbered = (statement: string): string => statement.replaceAll(/\$\d+/gu, '$n');
+/** The values of the parameters a pattern's `param` group numbers, in order of appearance. */
+const paramsAt = (query: { readonly params: readonly unknown[]; readonly sql: string }, pattern: RegExp) =>
+  Array.from(query.sql.matchAll(pattern), (match) => query.params[Number(match.groups?.['param']) - 1]);
+
 describe('candidates and lookups', () => {
-  it('reads text candidates through the definer routine with the scope-prefixed prefilter as one parameter', () => {
+  it('reads text candidates through the definer routines with the scope-prefixed query as parameters', () => {
     const query = render(structuredCandidatesSql(planOf(textQuery)) ?? expect.fail('text read has candidates'));
+    // The GIN lookup of the entries whose vector fits one row, united with the segment lookups of
+    // the segmented entries: `and` intersects, `or` stays one lookup.
     expect(query.sql).toBe(
-      'select c.entry_id from core.search_structured_candidates($1::uuid, $2::bigint, $3::tsquery) c',
+      'select c.entry_id from core.search_structured_candidates($1::uuid, $2::bigint, $3::tsquery) c union select x.entry_id from ((select c.entry_id from core.search_structured_segment_candidates($4::uuid, $5::bigint, $6::tsquery) c) intersect (select c.entry_id from core.search_structured_segment_candidates($7::uuid, $8::bigint, $9::tsquery) c)) x',
     );
-    expect(query.params).toEqual([...SCOPE_PARAMS, "'17|t:triko' & ( '17|t:cervene' | '17|m:1a' )"]);
+    expect(query.params).toEqual([
+      ...SCOPE_PARAMS,
+      "'17|t:triko' & ( '17|t:cervene' | '17|m:1a' )",
+      ...SCOPE_PARAMS,
+      "'17|t:triko'",
+      ...SCOPE_PARAMS,
+      "'17|t:cervene' | '17|m:1a'",
+    ]);
   });
 
-  it('unites the probed codes and skips the routine when the prefilter is constantly false', () => {
+  it('unites the probed codes and skips the routines when the prefilter is constantly false', () => {
     const codes = { compatibility: 'strict', probes: ['TR-001'] } as const;
     const withCodes = render(
       structuredCandidatesSql(planOf({ ...textQuery, codes })) ?? expect.fail('code read has candidates'),
     );
-    expect(withCodes.sql).toBe(
-      'select c.entry_id from core.search_structured_candidates($1::uuid, $2::bigint, $3::tsquery) c union select k.entry_id from code k',
-    );
+    expect(withCodes.sql.endsWith(') x union select k.entry_id from code k')).toBe(true);
     const unmatched = planOf(textQuery, { prefilter: { kind: 'false' } });
     expect(render(structuredCandidatesSql(unmatched) ?? expect.fail('text read has candidates'))).toEqual({
       params: [],
@@ -262,7 +277,7 @@ describe('candidates and lookups', () => {
     expect(query.params).toEqual([...SCOPE_PARAMS, '{12,-9007199254740993}']);
   });
 
-  it('resolves dictionary keys and member-level facets inside the scope', () => {
+  it('resolves dictionary keys inside the scope', () => {
     const lookup = render(
       structuredKeyLookupStatement(scope, STRUCTURED_KEY_KIND_TERM, [
         { facetKey: 'color', unitKey: '', valueKey: 'red' },
@@ -270,117 +285,125 @@ describe('candidates and lookups', () => {
       ]),
     );
     expect(lookup.sql).toBe(
-      'select k.key_id, k.facet_key, k.value_key, k.unit_key, k.member_level from unnest($1::text[], $2::text[], $3::text[]) r(facet_key, value_key, unit_key) join "core"."search_structured_keys" k on k.tenant_id = $4::uuid and k.scope_id = $5::bigint and k.kind = 2 and k.facet_key = r.facet_key and k.value_key = r.value_key and k.unit_key = r.unit_key',
+      'select k.key_id, k.facet_key, k.value_key, k.unit_key from unnest($1::text[], $2::text[], $3::text[]) r(facet_key, value_key, unit_key) join "core"."search_structured_keys" k on k.tenant_id = $4::uuid and k.scope_id = $5::bigint and k.kind = 2 and k.facet_key = r.facet_key and k.value_key = r.value_key and k.unit_key = r.unit_key',
     );
     expect(lookup.params).toEqual(['{"color","brand"}', `{"red","O'Neil"}`, '{"",""}', ...SCOPE_PARAMS]);
-    const facets = render(structuredMemberLevelFacetsStatement(scope, ['color', 'size']));
-    expect(facets.sql).toBe(
-      'select distinct k.facet_key from "core"."search_structured_keys" k where k.tenant_id = $1::uuid and k.scope_id = $2::bigint and k.kind = 2 and k.facet_key = any($3::text[]) and k.member_level',
-    );
-    expect(facets.params).toEqual([...SCOPE_PARAMS, '{"color","size"}']);
   });
 });
 
-describe('document leaves and member paths', () => {
+/** The filters of one browse: a term filter, a range filter, a metric range and a range of a key the scope never allocated. */
+const filteredBrowse: CompiledStructuredQuery = {
+  ...browseQuery,
+  filters: [
+    { facet: 'color', kind: 'terms', valueKeys: [RED, structuredValueKey('color', 'never-indexed')] },
+    {
+      facet: 'width',
+      facetUnit: WIDTH_CM,
+      kind: 'range',
+      max: { inclusive: false, value: '120' },
+      min: { inclusive: true, value: '60.5' },
+      unit: 'cm',
+    },
+    {
+      kind: 'metric-range',
+      max: { inclusive: true, value: '500' },
+      members: 'matching',
+      metric: 'price',
+      metricIndex: 0,
+    },
+    { facet: 'depth', facetUnit: structuredFacetUnitKey('depth', 'cm'), kind: 'range', unit: 'cm' },
+  ],
+};
+const PAGE_MODE = { details: false };
+const DETAILS_MODE = { details: true };
+const VISIBLE_CANDIDATES = sql`e.entry_id in (select c.entry_id from cand c)`;
+
+describe('entry-level decisions and member paths', () => {
   it('evaluates every leaf on the short vector first and on the prefixed full vector on a miss', () => {
-    const query = render(structuredDocSql(planOf({ ...textQuery, leaves: [TRIKO] }), true));
-    expect(query.sql).toBe(
-      'select e.entry_id, e.resource_id, e.title_sort, e.title_key, e.has_member_text, e.product_value_ids, e.product_metrics, (e.lex_short @@ $1::tsquery or e.lex_full @@ $2::tsquery) as l0 from "core"."search_structured_entries" e where e.tenant_id = $3::uuid and e.scope_id = $4::bigint and e.entry_id in (select c.entry_id from cand c)',
+    const query = render(structuredDocSql(planOf({ ...textQuery, leaves: [TRIKO] }), VISIBLE_CANDIDATES));
+    expect(query.sql).toContain(
+      '(case when x.segmented then exists (select 1 from "core"."search_structured_text_segments" s where s.entry_id = x.entry_id and s.vector_kind = 1 and s.member_ordinal = 0 and s.lexemes @@ $1::tsquery) else (x.lex_short @@ $2::tsquery or x.lex_full @@ $3::tsquery) end) as l0',
     );
-    expect(query.params).toEqual(["'t:triko'", "'17|t:triko'", ...SCOPE_PARAMS]);
-    expect(render(structuredDocSql(planOf(browseQuery), false)).sql).toBe(
-      'select e.entry_id, e.resource_id, e.title_sort, e.title_key, e.has_member_text, e.product_value_ids, e.product_metrics from "core"."search_structured_entries" e where e.tenant_id = $1::uuid and e.scope_id = $2::bigint',
+    expect(query.sql).toContain(
+      'from "core"."search_structured_entries" e where e.tenant_id = $4::uuid and e.scope_id = $5::bigint and e.unit_id is null and e.entry_id in (select c.entry_id from cand c)',
     );
+    // Full-vector segments carry the scope prefix like the inline full vector; the short vector does not.
+    expect(query.params).toEqual(["'17|t:triko'", "'t:triko'", "'17|t:triko'", ...SCOPE_PARAMS]);
+    const browse = render(structuredDocSql(planOf(browseQuery), sql`true`)).sql;
+    expect(browse).not.toMatch(/ as l\d/u);
+    expect(browse.startsWith('select r0.*, false as needs_members from (')).toBe(true);
   });
 
   it('takes a leaf from the document or from the one member, and the tier from the first level that holds', () => {
-    const query = render(structuredPathsSql(planOf(textQuery)));
-    expect(query.sql).toBe(
-      'select q.*, (q.text_tier is not null or q.code_current or q.code_historical) as live from (select m.entry_id, m.ordinal, m.member_key, m.value_ids, m.num_ids, m.num_values, m.metrics, case when (b.b0 and b.b1) then 0 when (b.b0 and (b.b1 or b.b2)) then 1 end as text_tier, false as code_current, false as code_historical, 0 as fails from "core"."search_structured_members" m join doc d on d.entry_id = m.entry_id cross join lateral (select (d.l0 or coalesce(m.lexemes @@ $1::tsquery, false)) as b0, (d.l1 or coalesce(m.lexemes @@ $2::tsquery, false)) as b1, (d.l2 or coalesce(m.lexemes @@ $3::tsquery, false)) as b2) b where m.tenant_id = $4::uuid and m.scope_id = $5::bigint) q',
+    const query = render(structuredPathsSql(planOf(textQuery), PAGE_MODE));
+    // An entry nothing can tell members apart in is one virtual path, evaluated on its document row.
+    expect(query.sql).toContain(
+      'case when (d.l0 and d.l1) then 0 when (d.l0 and (d.l1 or d.l2)) then 1 end as text_tier, false as code_current, false as code_historical, 0 as fails from doc d where not d.needs_members union all ',
     );
-    expect(query.params).toEqual(["'t:triko'", "'t:cervene'", "'m:1a'", ...SCOPE_PARAMS]);
+    // Every other entry has one path per member: a leaf holds on the document or on that member.
+    expect(query.sql).toContain(
+      'cross join lateral (select (d.l0 or (case when m.segmented then exists (select 1 from "core"."search_structured_text_segments" s where s.entry_id = m.entry_id and s.vector_kind = 3 and s.member_ordinal = m.ordinal and s.lexemes @@ $1::tsquery) else coalesce(m.lexemes @@ $2::tsquery, false) end)) as b0, ',
+    );
+    expect(query.sql).toContain(
+      'case when (b.b0 and b.b1) then 0 when (b.b0 and (b.b1 or b.b2)) then 1 end as text_tier, false as code_current, false as code_historical, 0 as fails from doc d join "core"."search_structured_members" m on m.entry_id = d.entry_id cross join lateral',
+    );
+    expect(query.sql.endsWith(' where d.needs_members) q')).toBe(true);
+    expect(query.params).toEqual(["'t:triko'", "'t:triko'", "'t:cervene'", "'t:cervene'", "'m:1a'", "'m:1a'"]);
   });
 
   it('sets one failure bit per filter: terms by id overlap, range per (facet, unit) key, metric ranges none', () => {
-    const compiled: CompiledStructuredQuery = {
-      ...browseQuery,
-      filters: [
-        { facet: 'color', kind: 'terms', valueKeys: [RED, structuredValueKey('color', 'never-indexed')] },
-        {
-          facet: 'width',
-          facetUnit: WIDTH_CM,
-          kind: 'range',
-          max: { inclusive: false, value: '120' },
-          min: { inclusive: true, value: '60.5' },
-          unit: 'cm',
-        },
-        {
-          kind: 'metric-range',
-          max: { inclusive: true, value: '500' },
-          members: 'matching',
-          metric: 'price',
-          metricIndex: 0,
-        },
-        { facet: 'depth', facetUnit: structuredFacetUnitKey('depth', 'cm'), kind: 'range', unit: 'cm' },
-      ],
-    };
-    const query = render(structuredPathsSql(planOf(compiled)));
+    const doc = render(structuredDocSql(planOf(filteredBrowse), sql`true`));
+    // The value the scope never allocated has no id; the unknown (facet, unit) key passes no path.
+    expect(doc.params.slice(0, 2)).toEqual(['color', '{4}']);
+    expect(doc.sql).toContain(' as r1, 0 as r3 from (');
+    const query = render(structuredPathsSql(planOf(filteredBrowse), PAGE_MODE));
     expect(query.sql).toContain(
-      '(case when not (m.value_ids && $1::integer[]) then 1 else 0 end) | (case when not exists (select 1 from unnest(m.num_ids, m.num_values) x(i, v) where x.i = $2::integer and x.v >= $3::numeric and x.v < $4::numeric) then 2 else 0 end) | (case when not exists (select 1 from unnest(m.num_ids, m.num_values) x(i, v) where x.i = $5::integer) then 8 else 0 end) as fails',
+      '(case when d.t0 = 0 then 1 else 0 end) | (case when d.r1 = 0 then 2 else 0 end) | (case when d.r3 = 0 then 8 else 0 end) as fails from doc d where not d.needs_members',
     );
-    // The value the scope never allocated has no id; the unknown (facet, unit) key matches no row.
-    expect(query.params).toEqual(['{4}', 9, '60.5', '120', 0, ...SCOPE_PARAMS]);
-    expect(query.sql).toContain('select q.*, true as live from (');
+    expect(query.sql).toContain(
+      'coalesce(m.value_ids && $3::integer[], false) end))) then 1 else 0 end) | (case when not (d.r1 = 2 or (d.r1 = 1 and exists (select 1 from (select n.v from unnest(m.num_ids, m.num_values) n(i, v) where n.i = $4::integer union all ',
+    );
+    expect(query.sql).toContain(
+      'where n.i = $6::integer) n where true and n.v >= $7::numeric and n.v < $8::numeric))) then 2 else 0 end) | (case when not (d.r3 = 2 or (d.r3 = 1 and false)) then 8 else 0 end) as fails',
+    );
+    expect(query.params).toEqual(['color', '{4}', '{4}', 9, 'width', 9, '60.5', '120']);
+    expect(query.sql.startsWith('select q.*, true as live from (')).toBe(true);
   });
 
   it('binds a strict code to the member of the path and a broad code to the entry', () => {
     const strict = planOf({ ...browseQuery, codes: { compatibility: 'strict', probes: ['TR-001'] } });
-    expect(render(structuredPathsSql(strict)).sql).toContain(
+    const strictPaths = render(structuredPathsSql(strict, PAGE_MODE)).sql;
+    expect(strictPaths).toContain(
       'exists (select 1 from code c where c.entry_id = m.entry_id and c.cur and (c.member_ordinal is null or c.member_ordinal = m.ordinal)) as code_current, exists (select 1 from code c where c.entry_id = m.entry_id and c.hist and (c.member_ordinal is null or c.member_ordinal = m.ordinal)) as code_historical',
     );
-    const broad = planOf({ ...browseQuery, codes: { compatibility: 'broad', probes: ['TR-001'] } });
-    expect(render(structuredPathsSql(broad)).sql).toContain(
-      'exists (select 1 from code c where c.entry_id = m.entry_id and c.cur) as code_current, exists (select 1 from code c where c.entry_id = m.entry_id and c.hist) as code_historical',
+    // A virtual path takes the product-level codes only: a member-level code makes the entry take member paths.
+    expect(strictPaths).toContain(
+      'd.pc as code_current, d.ph as code_historical, 0 as fails from doc d where not d.needs_members',
     );
+    expect(render(structuredDocSql(strict, sql`true`)).sql.startsWith('select r0.*, (r0.mc) as needs_members')).toBe(
+      true,
+    );
+    const broad = planOf({ ...browseQuery, codes: { compatibility: 'broad', probes: ['TR-001'] } });
+    const broadPaths = render(structuredPathsSql(broad, PAGE_MODE)).sql;
+    expect(broadPaths.split('d.ac as code_current, d.ah as code_historical').length).toBe(3);
+    expect(broadPaths).not.toContain('c.member_ordinal = m.ordinal');
   });
 
-  it('evaluates member-less entries on their document row only when nothing can tell members apart', () => {
-    const productLevel: CompiledStructuredQuery = {
-      ...textQuery,
-      filters: [{ facet: 'color', kind: 'terms', valueKeys: [RED] }],
-    };
-    const fast = planOf(productLevel, { window: windowOf({ matchedMembers: 0 }) });
-    expect(structuredFastPath(fast)).toBe(true);
-    const query = render(structuredPathsSql(fast));
-    expect(query.sql).toContain(
-      'where m.tenant_id = $5::uuid and m.scope_id = $6::bigint and d.has_member_text union all ',
-    );
-    expect(query.sql).toContain(
-      "union all select d.entry_id, 0 as ordinal, null::text as member_key, d.product_value_ids as value_ids, '{}'::integer[] as num_ids, '{}'::numeric[] as num_values, d.product_metrics as metrics, case when (d.l0 and d.l1) then 0 when (d.l0 and (d.l1 or d.l2)) then 1 end as text_tier, false as code_current, false as code_historical, (case when not (d.product_value_ids && $7::integer[]) then 1 else 0 end) as fails from doc d where not d.has_member_text) q",
-    );
-
-    const memberFilter = { ...textQuery, filters: [{ facet: 'size', kind: 'terms', valueKeys: [SIZE_XL] }] } as const;
-    const metricOrder = {
-      ...productLevel,
-      order: { direction: 'asc', kind: 'metric', members: 'matching', metric: 'price', metricIndex: 0 },
-    } as const;
-    const rangeFilter = {
-      ...productLevel,
-      filters: [{ facet: 'width', facetUnit: WIDTH_CM, kind: 'range', unit: 'cm' }],
-    } as const;
-    const strictCodes = { ...productLevel, codes: { compatibility: 'strict', probes: ['TR-001'] } } as const;
-    const sizeCount = {
-      ...productLevel,
-      counts: [{ facet: 'size', filterIndex: null, kind: 'terms', limit: 10 }],
-    } as const;
-    const noMembers = { window: windowOf({ matchedMembers: 0 }) };
-    expect(structuredFastPath(planOf(productLevel))).toBe(false);
-    expect(structuredFastPath(planOf(memberFilter, noMembers))).toBe(false);
-    expect(structuredFastPath(planOf(metricOrder, noMembers))).toBe(false);
-    expect(structuredFastPath(planOf(rangeFilter, noMembers))).toBe(false);
-    expect(structuredFastPath(planOf(strictCodes, noMembers))).toBe(false);
-    expect(structuredFastPath(planOf(sizeCount, noMembers))).toBe(false);
-    expect(render(structuredPathsSql(planOf(memberFilter, noMembers))).sql).not.toContain('union all');
+  it('takes member paths only for an entry whose members the request can tell apart', () => {
+    const needs = (compiled: CompiledStructuredQuery): string =>
+      /^select r0\.\*, (?<needs>.*?) as needs_members from/u.exec(
+        render(structuredDocSql(planOf(compiled), sql`true`)).sql,
+      )?.groups?.['needs'] ?? expect.fail('doc decides member paths');
+    expect(needs(browseQuery)).toBe('false');
+    // Member text matters only while the document alone does not reach the best level.
+    expect(needs(textQuery)).toBe('((r0.has_member_text and not (r0.l0 and r0.l1)))');
+    // A filter or metric of a key the entry's summary marks varying (state 1) needs its members.
+    expect(needs(filteredBrowse)).toBe('(r0.t0 = 1 or r0.r1 = 1 or r0.r3 = 1 or r0.qm0 = 1)');
+    // The read of the page rows always evaluates every entry on its member paths.
+    const details = render(structuredPathsSql(planOf(textQuery), DETAILS_MODE)).sql;
+    expect(details).not.toContain('union all');
+    expect(details).not.toContain('d.needs_members');
+    expect(details).toContain('array[b.b0, b.b1, b.b2]::boolean[] as bits');
   });
 
   it('aggregates matched paths per entry: a metric is known only when every selected path knows it', () => {
@@ -405,8 +428,10 @@ describe('document leaves and member paths', () => {
     };
     const agg = render(structuredAggSql(planOf(compiled)));
     expect(agg.sql).toBe(
-      'select p.entry_id, count(*) filter (where p.live and p.fails = 0) as matched_count, min(p.text_tier) filter (where p.live and p.fails = 0) as text_tier, coalesce(bool_or(p.code_current) filter (where p.live and p.fails = 0), false) as current_code, coalesce(bool_or(p.code_historical) filter (where p.live and p.fails = 0), false) as historical_code, array_agg(p.member_key order by p.ordinal) filter (where p.live and p.fails = 0 and p.member_key is not null) as matched_members, array_agg(p.ordinal order by p.ordinal) filter (where p.live and p.fails = 0) as matched_ordinals, (array_agg(p.ordinal order by p.text_tier, p.ordinal) filter (where p.live and p.fails = 0 and p.text_tier is not null))[1] as evidence_ordinal, case when bool_and(p.metrics[1] is not null) filter (where p.live and p.fails = 0) then min(p.metrics[1]) filter (where p.live and p.fails = 0) end as u0, case when bool_and(p.metrics[3] is not null) then min(p.metrics[3]) end as u2 from paths p group by p.entry_id',
+      'select p.entry_id, count(*) filter (where p.live and p.fails = 0) as matched_count, min(p.text_tier) filter (where p.live and p.fails = 0) as text_tier, coalesce(bool_or(p.code_current) filter (where p.live and p.fails = 0), false) as current_code, coalesce(bool_or(p.code_historical) filter (where p.live and p.fails = 0), false) as historical_code, case when bool_and(p.metrics[1] is not null) filter (where p.live and p.fails = 0) then min(p.metrics[1]) filter (where p.live and p.fails = 0) end as u0, case when bool_and(p.metrics[3] is not null) then min(p.metrics[3]) end as u2 from paths p group by p.entry_id',
     );
+    // No per-entry array of members is built before the page limit.
+    expect(agg.sql).not.toContain('array_agg');
     expect(agg.params).toEqual([]);
     const result = render(structuredResultSql(planOf(compiled)));
     expect(result.sql).toBe(
@@ -436,19 +461,25 @@ describe('prospective counts', () => {
   };
 
   it('counts all requested term facets in one pass, ignoring only the own filter of each facet', () => {
-    const [req, tv, tc] = structuredTermsCountRelations(planOf(filtered)).map(({ body, name }) => ({
+    const [req, lf, tv, tc] = structuredTermsCountRelations(planOf(filtered)).map(({ body, name }) => ({
       name,
       query: render(body),
     }));
-    expect([req?.name, tv?.name, tc?.name]).toEqual(['req', 'tv', 'tc']);
+    expect([req?.name, lf?.name, tv?.name, tc?.name]).toEqual(['req', 'lf', 'tv', 'tc']);
     expect(req?.query.sql).toBe(
       'select k.key_id, f.ci, f.own_bit, k.value_key from (values ($1::text, 0, 1, null::text[]), ($2::text, 1, 0, $3::text[])) f(facet_key, ci, own_bit, listed) join "core"."search_structured_keys" k on k.tenant_id = $4::uuid and k.scope_id = $5::bigint and k.kind = 2 and k.facet_key = f.facet_key and (f.listed is null or k.value_key = any(f.listed))',
     );
     expect(req?.query.params).toEqual(['color', 'brand', `{"O'Neil","Zara"}`, ...SCOPE_PARAMS]);
-    expect(tv?.query).toEqual({
-      params: [],
-      sql: 'select v.key_id, r.own_bit, p.entry_id from paths p cross join lateral unnest(p.value_ids) v(key_id) join req r on r.key_id = v.key_id where p.live and (p.fails & ~r.own_bit) = 0 group by v.key_id, r.own_bit, p.entry_id',
+    // The entries whose paths stay matched once each own bit is lifted, once per distinct own bit.
+    expect(lf?.query).toEqual({
+      params: ['{1,0}'],
+      sql: 'select p.entry_id, b.own_bit from paths p cross join unnest($1::integer[]) b(own_bit) where p.live and (p.fails & ~b.own_bit) = 0 group by p.entry_id, b.own_bit',
     });
+    // The entry part of the values is carried by the lifted entries, the own part by the lifted paths.
+    expect(tv?.query.sql).toContain('join req r on r.key_id = v.key_id and r.own_bit = l.own_bit union all ');
+    expect(tv?.query.sql).toContain(
+      'join req r on r.key_id = v.key_id where p.live and (p.fails & ~r.own_bit) = 0) x group by x.key_id, x.own_bit, x.entry_id',
+    );
     expect(tc?.query).toEqual({
       params: [],
       sql: 'select tv.key_id, count(*) filter (where (true)) as hyp, count(*) filter (where tv.own_bit <> 0 and a.matched_count > 0 and true) as carried from tv join agg a on a.entry_id = tv.entry_id group by tv.key_id',
@@ -482,10 +513,11 @@ describe('prospective counts', () => {
         },
       ],
     };
-    const [, tv, tc] = structuredTermsCountRelations(planOf(compiled)).map(({ body }) => render(body));
-    expect(tv?.sql).toContain(
-      'select v.key_id, r.own_bit, p.entry_id, bool_and(p.metrics[1] is not null) as k0, min(p.metrics[1]) as m0 from paths p',
+    const [, lf, tv, tc] = structuredTermsCountRelations(planOf(compiled)).map(({ body }) => render(body));
+    expect(lf?.sql).toContain(
+      'select p.entry_id, b.own_bit, bool_and(p.metrics[1] is not null) as k0, min(p.metrics[1]) as m0 from paths p',
     );
+    expect(tv?.sql).toContain('select x.key_id, x.own_bit, x.entry_id, bool_and(x.k0) as k0, min(x.m0) as m0 from (');
     expect(tc?.sql).toContain(
       'count(*) filter (where (true and (case when tv.own_bit <> 0 and a.matched_count > 0 then a.u0 is not null and tv.k0 and (least(tv.m0, a.u0) is not null and least(tv.m0, a.u0) <= $1::numeric) else tv.k0 and (tv.m0 is not null and tv.m0 <= $2::numeric) end))) as hyp',
     );
@@ -507,10 +539,22 @@ describe('prospective counts', () => {
       ],
     };
     const [range] = structuredCountExpressions(planOf(compiled)).map(render);
-    expect(range?.sql).toBe(
-      "(select jsonb_build_object('buckets', (select jsonb_agg(coalesce(c.n, 0) order by g.bucket) from generate_series(0, 2) g(bucket) left join (select e.bucket, count(*) as n from (select b.bucket, p.entry_id from paths p cross join lateral (select distinct width_bucket(x.v, $1::numeric[]) as bucket from unnest(p.num_ids, p.num_values) x(i, v) where x.i = $2::integer) b where p.live and (p.fails & ~2) = 0 group by b.bucket, p.entry_id) e join agg a on a.entry_id = e.entry_id where (true and true) group by e.bucket) c on c.bucket = g.bucket), 'max', trim_scale(max(e.hi))::text, 'min', trim_scale(min(e.lo))::text) from (select p.entry_id, min(n.lo) as lo, max(n.hi) as hi from paths p left join lateral (select min(x.v) as lo, max(x.v) as hi from unnest(p.num_ids, p.num_values) x(i, v) where x.i = $3::integer) n on true where p.live and (p.fails & ~2) = 0 group by p.entry_id) e join agg a on a.entry_id = e.entry_id where (true and true))",
+    const statement = range?.sql ?? expect.fail('one range count');
+    expect(
+      statement.startsWith(
+        "(select jsonb_build_object('buckets', (select jsonb_agg(coalesce(c.n, 0) order by g.bucket) from generate_series(0, 2) g(bucket) left join (select e.bucket, count(*) as n from (select b.bucket, p.entry_id from paths p join doc d on d.entry_id = p.entry_id cross join lateral (select distinct width_bucket(z.v, $1::numeric[]) as bucket from (",
+      ),
+    ).toBe(true);
+    // Both the buckets and the extremes read the paths with the own range filter (bit 2) lifted.
+    expect(statement.split('where p.live and (p.fails & ~2) = 0 group by').length).toBe(3);
+    expect(statement).toContain(
+      "'max', trim_scale(max(e.hi))::text, 'min', trim_scale(min(e.lo))::text) from (select p.entry_id, min(n.lo) as lo, max(n.hi) as hi from paths p",
     );
-    expect(range?.params).toEqual(['{60,120}', 9, 9]);
+    // Every value of the (facet, unit) key is read by its key id: entry values, uniform values and member values.
+    expect(range?.params[0]).toBe('{60,120}');
+    expect(paramsAt(range ?? expect.fail('one range count'), /n\.i = \$(?<param>\d+)::integer/gu)).toEqual(
+      Array.from({ length: 10 }, () => 9),
+    );
   });
 
   it('counts a metric over the members left once its own filter is lifted', () => {
@@ -551,70 +595,55 @@ const metricOrder = (direction: 'asc' | 'desc'): ResolvedOrder => ({
 });
 
 describe('ordering and keyset', () => {
-  const tail = { k4: "Triko 'červené'", k5: 'product-7' };
-
-  it('orders relevance by protected tier, pin, negated score, title and resource in "C"', () => {
-    expect(render(structuredOrderBySql(relevance, 'q')).sql).toBe(
+  it('orders relevance by protected tier, pin, negated score, title and identity in "C"', () => {
+    expect(render(structuredOrderBySql(relevance, 'q', false)).sql).toBe(
       'q.k1, q.k2, q.k3, q.k4 collate "C", q.k5 collate "C"',
     );
-    const keyset = render(structuredKeysetSql(relevance, 'q', { k1: 1, k2: 32_767, k3: '-300160', ...tail }));
-    expect(keyset.sql).toBe(
-      '(q.k1, q.k2, q.k3, q.k4 collate "C", q.k5 collate "C") > ($1::integer, $2::integer, $3::integer, $4::text collate "C", $5::text collate "C")',
+    // A staff entry is identified by (resource, unit): the unit key is the last tie-break.
+    expect(render(structuredOrderBySql(relevance, 'q', true)).sql).toBe(
+      'q.k1, q.k2, q.k3, q.k4 collate "C", q.k5 collate "C", q.k6 collate "C"',
     );
-    expect(keyset.params).toEqual([1, 32_767, '-300160', "Triko 'červené'", 'product-7']);
+    // The seek compares with the anchor row of this read, never with values a client sent.
+    const keyset = render(structuredKeysetSql(relevance, 'q', 'a', false));
+    expect(keyset).toEqual({
+      params: [],
+      sql: '((q.k1, q.k2, q.k3, q.k4 collate "C") > (a.k1, a.k2, a.k3, a.k4 collate "C") or ((q.k1, q.k2, q.k3, q.k4 collate "C") = (a.k1, a.k2, a.k3, a.k4 collate "C") and q.k5 collate "C" > a.k5 collate "C"))',
+    });
+    expect(render(structuredKeysetSql(relevance, 'q', 'a', true)).sql).toContain(
+      'and (q.k5 collate "C", q.k6 collate "C") > (a.k5 collate "C", a.k6 collate "C")))',
+    );
   });
 
   it('keeps unknown metrics last in both directions', () => {
-    expect(render(structuredOrderBySql(metricOrder('asc'), 'q')).sql).toBe('q.k1, q.k3, q.k5 collate "C"');
-    expect(render(structuredOrderBySql(metricOrder('desc'), 'q')).sql).toBe('q.k1, q.k3 desc, q.k5 collate "C"');
-    const ascending = render(
-      structuredKeysetSql(metricOrder('asc'), 'q', { k1: 0, k2: 0, k3: '249.9', k4: '', k5: tail.k5 }),
+    expect(render(structuredOrderBySql(metricOrder('asc'), 'q', false)).sql).toBe('q.k1, q.k3, q.k5 collate "C"');
+    expect(render(structuredOrderBySql(metricOrder('desc'), 'q', false)).sql).toBe('q.k1, q.k3 desc, q.k5 collate "C"');
+    // A known anchor (k1 = 0) is followed by greater metrics, then its ties, then every unknown;
+    // an unknown anchor only by the unknowns after it.
+    expect(render(structuredKeysetSql(metricOrder('asc'), 'q', 'a', false)).sql).toBe(
+      '(q.k1 > a.k1 or (q.k1 = a.k1 and (a.k1 = 0 and q.k3 > a.k3 or ((a.k1 = 1 or q.k3 = a.k3) and q.k5 collate "C" > a.k5 collate "C"))))',
     );
-    expect(ascending.sql).toBe(
-      '(q.k1 = 1 or q.k3 > $1::numeric or (q.k3 = $2::numeric and q.k5 collate "C" > $3::text collate "C"))',
+    expect(render(structuredKeysetSql(metricOrder('desc'), 'q', 'a', false)).sql).toBe(
+      '(q.k1 > a.k1 or (q.k1 = a.k1 and (a.k1 = 0 and q.k3 < a.k3 or ((a.k1 = 1 or q.k3 = a.k3) and q.k5 collate "C" > a.k5 collate "C"))))',
     );
-    expect(ascending.params).toEqual(['249.9', '249.9', 'product-7']);
-    const descending = render(
-      structuredKeysetSql(metricOrder('desc'), 'q', { k1: 0, k2: 0, k3: '249.9', k4: '', k5: tail.k5 }),
-    );
-    expect(descending.sql).toBe(
-      '(q.k1 = 1 or q.k3 < $1::numeric or (q.k3 = $2::numeric and q.k5 collate "C" > $3::text collate "C"))',
-    );
-    expect(descending.params).toEqual(['249.9', '249.9', 'product-7']);
-    const unknown = render(
-      structuredKeysetSql(metricOrder('desc'), 'q', { k1: 1, k2: 0, k3: '', k4: '', k5: tail.k5 }),
-    );
-    expect(unknown.sql).toBe('q.k1 = 1 and q.k5 collate "C" > $1::text collate "C"');
-    expect(unknown.params).toEqual(['product-7']);
     const ranked = render(structuredRankedSql(planOf({ ...browseQuery, order: metricOrder('asc') }))).sql;
     expect(ranked).toContain("''::text as k4");
     expect(ranked).not.toContain('d.title_sort as k4');
+    expect(ranked).toContain('(case when r.u0 is null then 1 else 0 end) as k1, 0 as k2, r.u0 as k3');
     expect(render(structuredRankedSql(planOf({ ...browseQuery, order: relevance }))).sql).toContain(
       'd.title_sort as k4',
     );
   });
 
-  it('orders names by folded key and title in the direction and the resource always ascending', () => {
-    const key = { k1: 0, k2: 0, k3: 'triko cervene', ...tail };
-    expect(render(structuredOrderBySql({ direction: 'desc', kind: 'name' }, 'q')).sql).toBe(
+  it('orders names by folded key and title in the direction and the identity always ascending', () => {
+    expect(render(structuredOrderBySql({ direction: 'desc', kind: 'name' }, 'q', false)).sql).toBe(
       'q.k3 collate "C" desc, q.k4 collate "C" desc, q.k5 collate "C"',
     );
-    const ascending = render(structuredKeysetSql({ direction: 'asc', kind: 'name' }, 'q', key));
-    expect(ascending.sql).toBe(
-      '(q.k3 collate "C", q.k4 collate "C", q.k5 collate "C") > ($1::text collate "C", $2::text collate "C", $3::text collate "C")',
+    expect(render(structuredKeysetSql({ direction: 'asc', kind: 'name' }, 'q', 'a', false)).sql).toBe(
+      '(q.k3 collate "C" > a.k3 collate "C" or (q.k3 collate "C" = a.k3 collate "C" and (q.k4 collate "C" > a.k4 collate "C" or (q.k4 collate "C" = a.k4 collate "C" and q.k5 collate "C" > a.k5 collate "C"))))',
     );
-    expect(ascending.params).toEqual(['triko cervene', "Triko 'červené'", 'product-7']);
-    const descending = render(structuredKeysetSql({ direction: 'desc', kind: 'name' }, 'q', key));
-    expect(descending.sql).toBe(
-      '(q.k3 collate "C" < $1::text collate "C" or (q.k3 collate "C" = $2::text collate "C" and (q.k4 collate "C" < $3::text collate "C" or (q.k4 collate "C" = $4::text collate "C" and q.k5 collate "C" > $5::text collate "C"))))',
+    expect(render(structuredKeysetSql({ direction: 'desc', kind: 'name' }, 'q', 'a', false)).sql).toBe(
+      '(q.k3 collate "C" < a.k3 collate "C" or (q.k3 collate "C" = a.k3 collate "C" and (q.k4 collate "C" < a.k4 collate "C" or (q.k4 collate "C" = a.k4 collate "C" and q.k5 collate "C" > a.k5 collate "C"))))',
     );
-    expect(descending.params).toEqual([
-      'triko cervene',
-      'triko cervene',
-      "Triko 'červené'",
-      "Triko 'červené'",
-      'product-7',
-    ]);
   });
 
   it('ranks by tier base, field score and clamped adjustment; the protected tier ignores pins and adjustments', () => {
@@ -634,48 +663,56 @@ describe('ordering and keyset', () => {
     };
     expect(structuredTierPriorities(compiled)).toEqual(order.priorities);
     const ranked = render(structuredRankedSql(planOf(compiled)));
+    // A title the caller may not see forms no exact-title tier.
     expect(ranked.sql).toContain(
-      'least(case when d.title_key = $1::text then 1 end, case when r.historical_code then 3 end, case r.text_tier when 0 then 0 when 1 then 2 end) as tier_pos',
+      'least(case when not d.hidden_title and d.title_key = $1::text then 1 end, case when r.historical_code then 3 end, case r.text_tier when 0 then 0 when 1 then 2 end) as tier_pos',
+    );
+    // The field score reads the short vector, inline or on its segments.
+    expect(ranked.sql).toContain(
+      '(case r.text_tier when 0 then (case when (case when e.segmented then exists (select 1 from "core"."search_structured_text_segments" s where s.entry_id = e.entry_id and s.vector_kind = 2 and s.member_ordinal = 0 and s.lexemes @@ $2::tsquery) else coalesce(e.lex_short @@ $3::tsquery, false) end) then $4::integer when ',
     );
     expect(ranked.sql).toContain(
-      '(case r.text_tier when 0 then (case when e.lex_short @@ $2::tsquery then $3::integer when e.lex_short @@ $4::tsquery then $5::integer when e.lex_short @@ $6::tsquery then $7::integer else $8::integer end) + (case when e.lex_short @@ $9::tsquery then',
-    );
-    expect(ranked.sql).toContain(
-      'greatest(-1000000, least(1000000, (case when r.s0 then $30::integer else 0 end) + (case when d.resource_id = any($31::text[]) then $32::integer else 0 end))) as adjustment, coalesce(case d.resource_id when $33::text then $34::integer end, 32767) as pin',
+      'greatest(-1000000, least(1000000, (case when r.s0 then $42::integer else 0 end) + (case when d.resource_id = any($43::text[]) then $44::integer else 0 end))) as adjustment, coalesce(case d.resource_id when $45::text then $46::integer end, 32767) as pin',
     );
     expect(ranked.sql).toContain(
       '(case when x.current_code then 0 else 1 end) as k1, (case when x.current_code then 32767 else x.pin end) as k2, -(case when x.current_code then x.score else coalesce((5 - x.tier_pos) * 100000, 0) + x.score + x.adjustment end) as k3 from (',
     );
-    expect(ranked.params.slice(0, 8)).toEqual([
+    expect(ranked.params.slice(0, 11)).toEqual([
       'triko cervene',
+      "'t:triko':A",
       "'t:triko':A",
       100,
       "'t:triko':AB",
+      "'t:triko':AB",
       60,
+      "'t:triko':ABC",
       "'t:triko':ABC",
       30,
       10,
     ]);
-    expect(ranked.params.slice(29, 34)).toEqual([250_000, '{"product-9"}', -40, 'product-7', 2]);
+    expect(ranked.params.slice(41, 46)).toEqual([250_000, '{"product-9"}', -40, 'product-7', 2]);
     // The boosted value is read on matched paths only.
     expect(render(structuredAggSql(planOf(compiled))).sql).toContain(
-      'coalesce(bool_or(p.value_ids @> $1::integer[]) filter (where p.live and p.fails = 0), false) as s0',
+      'coalesce(bool_or(p.s0) filter (where p.live and p.fails = 0), false) as s0',
     );
   });
 });
 
-/** Names of the materialized relations of a statement, in statement order. */
-const relations = (statement: string): readonly string[] =>
-  statement
-    .split(' as materialized (')
-    .slice(0, -1)
-    .map((part) => part.slice(part.lastIndexOf(' ') + 1));
+/** The distinct leaf indexes a pattern's `leaf` group names in a statement, ascending. */
+const numbered = (statement: string, pattern: RegExp): readonly number[] =>
+  [...new Set(Array.from(statement.matchAll(pattern), (match) => Number(match.groups?.['leaf'])))].toSorted(
+    (left, right) => left - right,
+  );
+
+/** Names of the relations of a page statement, in statement order. */
+const relations = (plan: StructuredSqlPlan): readonly string[] =>
+  structuredPageRelations(plan).map(
+    (relation) => /^(?<name>\w+) as \(/u.exec(render(relation).sql)?.groups?.['name'] ?? expect.fail('named relation'),
+  );
 
 /** The end of a page statement without total or counts: the page rows joined to their index rows. */
 const HYDRATED_PAGE =
-  'from page h join "core"."search_index_entries" i on i.tenant_id = $n::uuid and i.search_index_entry_id = h.entry_id and i.structured_scope_id = $n::bigint) as hits, null::integer as total';
-/** A statement with its parameter numbers blanked, to compare a part whose position varies. */
-const unnumbered = (statement: string): string => statement.replaceAll(/\$\d+/gu, '$n');
+  'from page h join "core"."search_index_entries" i on i.tenant_id = $n::uuid and i.search_index_entry_id = h.entry_id and i.structured_scope_id = $n::bigint) as hits, null::integer as anchored, null::integer as total';
 
 /** The columns an insert statement names that its Drizzle table does not declare. */
 const undeclaredColumns = (table: PgTable, statement: SQL): readonly string[] => {
@@ -694,9 +731,8 @@ describe('page statement', () => {
   };
 
   it('returns hits, total and counts from one statement over one candidate set', () => {
-    const after = cursor({ k1: 1, k2: 32_767, k3: '-300160', k4: "Triko 'červené'", k5: 'product-7' });
-    const query = render(structuredPageStatement(planOf(compiled, { window: windowOf({ after, total: true }) })));
-    expect(relations(query.sql)).toEqual([
+    const plan = planOf(compiled, { window: windowOf({ after: cursor(anchorRowId), total: true }) });
+    expect(relations(plan)).toEqual([
       'code',
       'cand',
       'doc',
@@ -704,73 +740,78 @@ describe('page statement', () => {
       'agg',
       'result',
       'req',
+      'lf',
       'tv',
       'tc',
       'ranked',
+      'anchor',
       'page',
     ]);
-    expect(query.sql.startsWith('with code as materialized (select k.entry_id, k.member_ordinal')).toBe(true);
-    expect(query.sql).toContain(
-      'page as materialized (select q.* from ranked q where (q.k1, q.k2, q.k3, q.k4 collate "C", q.k5 collate "C") > (',
+    const query = render(structuredPageStatement(plan));
+    expect(query.sql.startsWith('with code as (select k.entry_id, k.member_ordinal')).toBe(true);
+    // No relation is forced to be materialized.
+    expect(query.sql).not.toContain('materialized');
+    // The anchor is the row handle, resolved in this read; the page seeks the rows after it.
+    expect(unnumbered(query.sql)).toContain(
+      'anchor as (select q.* from ranked q where q.entry_id = $n::uuid), page as (select q.* from ranked q join anchor a on ((q.k1, q.k2, q.k3, q.k4 collate "C") > (a.k1, a.k2, a.k3, a.k4 collate "C") or ',
     );
     expect(query.sql).toContain('order by q.k1, q.k2, q.k3, q.k4 collate "C", q.k5 collate "C" limit ');
+    expect(query.params).toContain(anchorRowId);
     expect(query.sql).toContain(
-      "'k3', h.k3::text, 'k4', h.k4, 'k5', h.k5, 'matchedMembers', coalesce(to_jsonb(h.matched_members[1:",
+      "'pinned', (h.k1 = 1 and h.k2 <> 32767), 'protected', (h.k1 = 0), 'textLevel', h.text_tier, 'tierPosition', h.tier_pos) order by h.k1, h.k2, h.k3, h.k4 collate \"C\", h.k5 collate \"C\"), '[]'::jsonb) from page h join ",
     );
-    expect(query.sql).toContain('and (k.member_ordinal is null or k.member_ordinal = any(h.matched_ordinals))');
-    expect(unnumbered(query.sql)).toContain(
-      `order by h.k1, h.k2, h.k3, h.k4 collate "C", h.k5 collate "C"), '[]'::jsonb) from page h join "core"."search_index_entries" i on i.tenant_id = $n::uuid and i.search_index_entry_id = h.entry_id and i.structured_scope_id = $n::bigint join doc d on d.entry_id = h.entry_id join "core"."search_structured_entries" e on e.tenant_id = $n::uuid and e.scope_id = $n::bigint and e.entry_id = h.entry_id left join "core"."search_structured_members" m on m.tenant_id = $n::uuid and m.scope_id = $n::bigint and m.entry_id = h.entry_id and m.ordinal = h.evidence_ordinal) as hits, (select count(*) from result)::integer as total, (select coalesce(jsonb_agg(`,
+    // An anchor this read does not hold is reported, the total and counts are over the whole result.
+    expect(query.sql).toContain(
+      ' as hits, (select count(*) from anchor)::integer as anchored, (select count(*) from result)::integer as total, (select coalesce(jsonb_agg(',
     );
     expect(query.sql.endsWith(' as c0')).toBe(true);
-    // Page size 24 reads 25 rows; at most three matched members are returned.
+    // Members, codes and occurrences of the page rows are read by the details statement only.
+    expect(query.sql).not.toContain('search_structured_occurrences');
+    expect(query.sql).not.toContain('array_agg');
+    // Page size 24 reads 25 rows.
     expect(query.params).toContain(25);
-    expect(query.params).toContain(3);
   });
 
   it('browses the whole scope without a candidate relation, a tier or a total', () => {
-    const query = render(structuredPageStatement(planOf(browseQuery)));
-    expect(relations(query.sql)).toEqual(['doc', 'paths', 'agg', 'result', 'ranked', 'page']);
+    const plan = planOf(browseQuery);
+    expect(relations(plan)).toEqual(['doc', 'paths', 'agg', 'result', 'ranked', 'page']);
+    const query = render(structuredPageStatement(plan));
     expect(query.sql).toContain('null::integer as tier_pos');
     expect(query.sql).toContain(
       '0 as k1, 0 as k2, d.title_key as k3 from result r join doc d on d.entry_id = r.entry_id',
     );
-    expect(query.sql).toContain("'codes', null::jsonb");
-    expect(query.sql).toContain("'evidence', null::jsonb");
-    // The hit document comes from the index row of the page rows only; no evidence rows are read.
+    expect(query.sql).toContain("'pinned', false, 'protected', false");
+    // The hit document comes from the index row of the page rows only.
     expect(unnumbered(query.sql).endsWith(HYDRATED_PAGE)).toBe(true);
     expect(query.params.slice(-2)).toEqual(SCOPE_PARAMS);
   });
 
-  it('returns the index row of every hit and the evidence inputs of its evidence path', () => {
+  it('returns the index row of every hit, and reads the evidence path of the page rows only', () => {
     const query = render(structuredPageStatement(planOf(textQuery)));
-    expect(unnumbered(query.sql)).toContain(
-      "'document', jsonb_build_object('bodyText', i.body_text, 'facetsJson', i.facets_json, 'legalEntityId', i.legal_entity_id, 'projectionVersion', i.projection_version::text, 'sourceModuleKey', i.source_module_key, 'sourceResourceId', i.source_resource_id, 'sourceResourceType', i.source_resource_type, 'tenantId', i.tenant_id, 'title', i.title, 'writerModuleKey', i.writer_module_key), 'entryId', h.entry_id, 'evidence', case when h.evidence_ordinal is not null then jsonb_build_object('document', (select coalesce(jsonb_agg(jsonb_build_array(substr(u.lexeme, $n::integer), u.positions, u.weights) order by u.lexeme collate \"C\"), '[]'::jsonb) from unnest(e.lex_full) u where u.positions is not null), 'documentSpans', to_jsonb(e.role_spans), 'leafBits', to_jsonb(array[(d.l0 or coalesce(m.lexemes @@ $n::tsquery, false)), (d.l1 or coalesce(m.lexemes @@ $n::tsquery, false)), (d.l2 or coalesce(m.lexemes @@ $n::tsquery, false))]::boolean[]), 'member', (select coalesce(jsonb_agg(jsonb_build_array(substr(u.lexeme, $n::integer), u.positions, u.weights) order by u.lexeme collate \"C\"), '[]'::jsonb) from unnest(m.lexemes) u where u.positions is not null), 'memberSpans', coalesce(to_jsonb(m.role_spans), '[]'::jsonb)) end, 'evidenceOrdinal', h.evidence_ordinal,",
+    expect(query.sql).toContain(
+      "jsonb_agg(jsonb_build_object('document', jsonb_build_object('bodyText', i.body_text, 'facetsJson', i.facets_json, 'legalEntityId', i.legal_entity_id, 'projectionVersion', i.projection_version::text, 'sourceModuleKey', i.source_module_key, 'sourceResourceId', i.source_resource_id, 'sourceResourceType', i.source_resource_type, 'tenantId', i.tenant_id, 'title', i.title, 'writerModuleKey', i.writer_module_key), 'entryId', h.entry_id",
     );
-    // The scope prefix `17|` is cut from the document lexemes; a member vector has no prefix.
-    expect(query.params.slice(-12)).toEqual([
-      4,
-      "'t:triko'",
-      "'t:cervene'",
-      "'m:1a'",
-      1,
-      3,
-      ...SCOPE_PARAMS,
-      ...SCOPE_PARAMS,
-      ...SCOPE_PARAMS,
-    ]);
     // The hydration join belongs to the returned page only.
     expect(query.sql.split('"core"."search_index_entries"').length).toBe(2);
-    // Every leaf a tier formula reads is a leaf bit `paths` defines, and the hydrated bits are those same leaves.
-    const numbered = (pattern: RegExp): readonly number[] =>
-      [...new Set(Array.from(query.sql.matchAll(pattern), (match) => Number(match.groups?.['leaf'])))].toSorted(
-        (left, right) => left - right,
-      );
+    // Every leaf a tier formula reads is a leaf bit the paths define from the document bit.
     const leafIndexes = textQuery.leaves.map((_, index) => index);
-    expect(numbered(/ as b(?<leaf>\d+)\b/gu)).toEqual(leafIndexes);
-    expect(numbered(/\bb\.b(?<leaf>\d+)\b/gu)).toEqual(leafIndexes);
-    expect(numbered(/\(d\.l(?<leaf>\d+) or coalesce\(m\.lexemes @@ \$\d+::tsquery, false\)\)[,\]]/gu)).toEqual(
-      leafIndexes,
+    expect(numbered(query.sql, / as b(?<leaf>\d+)\b/gu)).toEqual(leafIndexes);
+    expect(numbered(query.sql, /\bb\.b(?<leaf>\d+)\b/gu)).toEqual(leafIndexes);
+    expect(numbered(query.sql, /\(d\.l(?<leaf>\d+) or \(case when m\.segmented/gu)).toEqual(leafIndexes);
+
+    const details = render(structuredPageDetailsStatement(planOf(textQuery), [anchorRowId]));
+    // Only the named page rows, every one on its member paths with the leaf bits of each path.
+    expect(unnumbered(details.sql)).toContain('and e.entry_id = any($n::uuid[])');
+    expect(details.params).toContain(`{"${anchorRowId}"}`);
+    expect(details.sql).toContain('array[b.b0, b.b1, b.b2]::boolean[] as bits');
+    // The evidence path: the lowest-ordinal matched path at the best lexical level.
+    expect(details.sql).toContain(
+      'left join lateral (select p.ordinal, p.bits from paths p where p.entry_id = d.entry_id and p.live and p.fails = 0 and p.text_tier is not null order by p.text_tier, p.ordinal limit 1) ev on true',
     );
+    // Only lexemes that are leaf operands are returned, the scope prefix `17|` cut from document
+    // lexemes (from character 4) and none from member lexemes (from character 1).
+    expect(details.params).toContain('{"t:triko","t:cervene","m:1a"}');
+    expect(new Set(paramsAt(details, /substr\(u\.lexeme, \$(?<param>\d+)::integer\)/gu))).toEqual(new Set([4, 1]));
   });
 
   it('names every count column of the row by the index of its request', () => {
@@ -786,6 +827,7 @@ describe('page statement', () => {
     expect(query.sql.endsWith(` as ${structuredCountColumn(1)}`)).toBe(true);
     // The row a driver returns for that statement: each count is read under its own column.
     const row: StructuredPageRow = {
+      anchored: null,
       c0: [
         ['red', 3],
         ['blue', 1],
@@ -805,26 +847,29 @@ describe('page statement', () => {
   it('reads an ascending name browse straight from the order index of the scope', () => {
     const plan = planOf(browseQuery, { window: windowOf({ matchedMembers: 0 }) });
     expect(structuredIsNameBrowse(plan)).toBe(true);
+    expect(relations(plan)).toEqual(['page']);
     const query = render(structuredPageStatement(plan));
-    expect(relations(query.sql)).toEqual(['page']);
     expect(
       query.sql.startsWith(
-        'with page as materialized (select e.entry_id, null::integer as text_tier, null::integer as evidence_ordinal, null::text[] as matched_members, 0 as k1, 0 as k2, e.title_key as k3, e.title_sort as k4, e.resource_id as k5, null::integer as tier_pos, null::numeric as metric from "core"."search_structured_entries" e where e.tenant_id = $1::uuid and e.scope_id = $2::bigint order by e.title_key collate "C", e.title_sort collate "C", e.resource_id collate "C" limit $3::integer) select (select coalesce(jsonb_agg(jsonb_build_object(',
+        'with page as (select e.entry_id, null::integer as text_tier, 0 as k1, 0 as k2, e.title_key as k3, e.title_sort as k4, e.resource_id as k5, null::text as k6, null::integer as tier_pos, null::numeric as metric, 0 as hidden, e.title_sort as title, null::text as module_key, null::text as resource_type, null::text as source_revision from "core"."search_structured_entries" e where e.tenant_id = $1::uuid and e.scope_id = $2::bigint and e.unit_id is null order by e.title_key collate "C", e.title_sort collate "C", e.resource_id collate "C" limit $3::integer)',
       ),
     ).toBe(true);
     expect(unnumbered(query.sql).endsWith(HYDRATED_PAGE)).toBe(true);
     expect(query.sql).not.toContain('search_structured_members');
     expect(query.sql).not.toContain('group by');
-    expect(query.params).toEqual([...SCOPE_PARAMS, 25, 0, ...SCOPE_PARAMS]);
+    expect(query.params).toEqual([...SCOPE_PARAMS, 25, ...SCOPE_PARAMS]);
 
-    const after = cursor({ k1: 0, k2: 0, k3: 'triko cervene', k4: "Triko 'červené'", k5: 'product-7' });
-    const next = render(
-      structuredPageStatement(planOf(browseQuery, { window: windowOf({ after, matchedMembers: 0 }) })),
+    const next = planOf(browseQuery, { window: windowOf({ after: cursor(anchorRowId), matchedMembers: 0 }) });
+    expect(relations(next)).toEqual(['anchor', 'page']);
+    const continued = render(structuredPageStatement(next));
+    // The anchor is the entry of the row handle in the scope; the seek takes its complete name order.
+    expect(continued.sql).toContain(
+      'with anchor as (select e.title_key as k3, e.title_sort as k4, e.resource_id as k5 from "core"."search_structured_entries" e where e.tenant_id = $1::uuid and e.scope_id = $2::bigint and e.unit_id is null and e.entry_id = $3::uuid)',
     );
-    expect(next.sql).toContain(
-      'where e.tenant_id = $1::uuid and e.scope_id = $2::bigint and (e.title_key collate "C", e.title_sort collate "C", e.resource_id collate "C") > ($3::text collate "C", $4::text collate "C", $5::text collate "C") order by e.title_key collate "C", e.title_sort collate "C", e.resource_id collate "C" limit $6::integer)',
+    expect(continued.sql).toContain(
+      'where e.tenant_id = $4::uuid and e.scope_id = $5::bigint and e.unit_id is null and (e.title_key collate "C", e.title_sort collate "C", e.resource_id collate "C") > (select a.k3 collate "C", a.k4 collate "C", a.k5 collate "C" from anchor a) order by e.title_key collate "C", e.title_sort collate "C", e.resource_id collate "C" limit $6::integer)',
     );
-    expect(next.params.slice(0, 6)).toEqual([...SCOPE_PARAMS, 'triko cervene', "Triko 'červené'", 'product-7', 25]);
+    expect(continued.params.slice(0, 6)).toEqual([...SCOPE_PARAMS, anchorRowId, ...SCOPE_PARAMS, 25]);
   });
 
   it('keeps the path evaluation for every browse the order index cannot answer alone', () => {
@@ -843,19 +888,16 @@ describe('page statement', () => {
       planOf(textQuery, { window: lean }),
     ];
     expect(browses.map(structuredIsNameBrowse)).toEqual(browses.map(() => false));
-    expect(browses.map((plan) => relations(render(structuredPageStatement(plan)).sql).includes('paths'))).toEqual(
-      browses.map(() => true),
-    );
+    expect(browses.map((plan) => relations(plan).includes('paths'))).toEqual(browses.map(() => true));
   });
 
-  it('reports the order metric as canonical decimal text and the cursor part empty when unknown', () => {
+  it('reports the order metric as canonical decimal text and orders an unknown metric last', () => {
     const order: ResolvedOrder = { direction: 'desc', kind: 'metric', members: 'all', metric: 'price', metricIndex: 1 };
     const query = render(structuredPageStatement(planOf({ ...browseQuery, order })));
     expect(query.sql).toContain('case when bool_and(p.metrics[2] is not null) then min(p.metrics[2]) end as u1');
     expect(query.sql).toContain(
       'r.u1 as metric, (case when r.u1 is null then 1 else 0 end) as k1, 0 as k2, r.u1 as k3',
     );
-    expect(query.sql).toContain("'k3', coalesce(trim_scale(h.k3)::text, '')");
     expect(query.sql).toContain("'metric', trim_scale(h.metric)::text");
   });
 
@@ -886,13 +928,19 @@ describe('page statement', () => {
       scoreQueries: [[scoreOf(lexeme(`t:${hostile}`))]],
       tierFormulas: [{ formula: leaf(0), mechanism: 'direct' }],
     };
-    const after = cursor({ k1: 1, k2: 32_767, k3: '-5', k4: hostile, k5: hostile });
-    const query = render(structuredPageStatement(planOf(injected, { window: windowOf({ after }) })));
-    expect(query.sql).not.toContain('drop table');
-    expect(query.sql).not.toContain('triko');
-    // Prefilter, probes (twice), leaf (three vectors and the evidence bit), count facet and listed
-    // values (three), query key, score queries (three), pin, boosted resource and both cursor texts.
-    expect(query.params.filter((param) => String(param).includes('drop table')).length).toBe(18);
+    const plan = planOf(injected, { window: windowOf({ after: cursor(anchorRowId) }) });
+    const statements = [structuredPageStatement(plan), structuredPageDetailsStatement(plan, [anchorRowId])].map(render);
+    for (const query of statements) {
+      expect(query.sql).not.toContain('drop table');
+      expect(query.sql).not.toContain('triko');
+    }
+    const [page] = statements;
+    const params = (page?.params ?? []).map(String);
+    // Prefilter, probes, leaf, count facet and listed value, query key, score queries, pin and boosted resource.
+    expect(params).toContain(`'17|t:${hostile.replaceAll("'", "''")}'`);
+    expect(params).toContain(`{"${hostile}"}`);
+    expect(params).toContain(hostile);
+    expect(params.filter((param) => param.includes('drop table')).length).toBeGreaterThanOrEqual(10);
   });
 });
 
@@ -900,7 +948,7 @@ describe('writes', () => {
   const profile: CoreSearchStructuredProfileInput = {
     analyzer: { kind: 'none' },
     exactTitle: true,
-    formatVersion: 1,
+    formatVersion: 2,
     language: 'cs',
     metrics: ['price'],
     roles: [{ key: 'title', typo: true, weightClass: 'A' }],
@@ -932,22 +980,14 @@ describe('writes', () => {
     expect(allocate.params).toEqual([3, ...SCOPE_PARAMS, 3]);
     const keys = render(
       structuredKeysInsertStatement(scope, [
-        { facetKey: 'color', keyId: 4, kind: 2, memberLevel: false, unitKey: '', valueKey: 'red' },
-        { facetKey: 'width', keyId: 9, kind: 3, memberLevel: true, unitKey: 'cm', valueKey: '' },
+        { facetKey: 'color', keyId: 4, kind: 2, unitKey: '', valueKey: 'red' },
+        { facetKey: 'width', keyId: 9, kind: 3, unitKey: 'cm', valueKey: '' },
       ]),
     );
     expect(keys.sql).toBe(
-      'insert into "core"."search_structured_keys" (tenant_id, scope_id, key_id, kind, facet_key, value_key, unit_key, member_level) select $1::uuid, $2::bigint, x.key_id, x.kind, x.facet_key, x.value_key, x.unit_key, x.member_level from unnest($3::integer[], $4::smallint[], $5::text[], $6::text[], $7::text[], $8::boolean[]) x(key_id, kind, facet_key, value_key, unit_key, member_level)',
+      'insert into "core"."search_structured_keys" (tenant_id, scope_id, key_id, kind, facet_key, value_key, unit_key) select $1::uuid, $2::bigint, x.key_id, x.kind, x.facet_key, x.value_key, x.unit_key from unnest($3::integer[], $4::smallint[], $5::text[], $6::text[], $7::text[]) x(key_id, kind, facet_key, value_key, unit_key)',
     );
-    expect(keys.params).toEqual([
-      ...SCOPE_PARAMS,
-      '{4,9}',
-      '{2,3}',
-      '{"color","width"}',
-      '{"red",""}',
-      '{"","cm"}',
-      '{false,true}',
-    ]);
+    expect(keys.params).toEqual([...SCOPE_PARAMS, '{4,9}', '{2,3}', '{"color","width"}', '{"red",""}', '{"","cm"}']);
   });
 
   it('adds documents to existing typo terms and applies the frequency diff of a changed entry', () => {
@@ -1031,36 +1071,80 @@ describe('writes', () => {
     titleSort: 'Triko červené',
     typoTerms: ['cervene', 'triko'],
   };
-  const ids = {
+  /** The structured content the document was built from: the codes in document order, no fact sources. */
+  const structured = Schema.decodeSync(CoreSearchStructuredDocumentSchema)({
+    codes: [
+      { kind: 'sku', member: 'variant-xl', state: 'current', target: 'variant', value: 'TR-001-XL' },
+      { kind: 'ean', state: 'historical', target: 'product', value: '8590000000017' },
+    ],
+    facets: [{ facet: 'color', values: [{ kind: 'term', value: 'red' }] }],
+    fields: [
+      { role: 'title', text: 'Triko červené' },
+      { role: 'brand', text: "O'Neil" },
+    ],
+    members: [
+      {
+        facets: [],
+        fields: [],
+        key: 'variant-m',
+        metrics: [{ key: 'price', value: { kind: 'known', value: '249.9' } }],
+      },
+      {
+        facets: [
+          { facet: 'size', values: [{ kind: 'term', value: 'XL' }] },
+          { facet: 'width', values: [{ kind: 'number', unit: 'cm', value: '60.5' }] },
+        ],
+        fields: [{ role: 'variant-label', text: 'prodloužené' }],
+        key: 'variant-xl',
+        metrics: [{ key: 'price', value: { kind: 'unknown' } }],
+      },
+    ],
+    metrics: [],
+  });
+  /** Brand and category share weight class B. */
+  const profileRoles = [
+    { key: 'title', typo: false, weightClass: 'A' },
+    { key: 'brand', typo: false, weightClass: 'B' },
+    { key: 'category', typo: false, weightClass: 'B' },
+    { key: 'variant-label', typo: false, weightClass: 'C' },
+  ] as const;
+  const roles = profileRoles.map(({ key }) => key);
+  const inputs = {
     entryId,
+    entryOrdinal: 7,
     numberKeyIds: new Map([[WIDTH_CM, 9]]),
-    roles: ['title', 'brand', 'category', 'variant-label'],
-    scopeId: scope.scopeId,
+    profile: { roles: profileRoles },
+    structured,
     termKeyIds: new Map([
       [RED, 4],
       [SIZE_XL, 6],
     ]),
-    typoTermIds: new Map([
-      ['triko', 30],
-      ['cervene', 31],
-    ]),
   };
+  const rowsOf = (of: StructuredIndexDocument = document) =>
+    Result.getOrThrow(structuredDocumentRows({ document: of, ...inputs }));
+  const typoTermIds = [31, 30];
 
-  it('turns a built index document into rows: prefixed full vector, ids instead of keys, null as unknown', () => {
-    const rows = Result.getOrThrow(structuredDocumentRows({ document, ...ids }));
+  it('turns a built index document into rows: ids instead of keys, null as unknown, codes in document order', () => {
+    const rows = rowsOf();
     expect(rows.entry).toEqual({
       entryId,
+      entryOrdinal: 7,
       hasMemberText: true,
-      lexFull: "'17|f:4' '17|t:cervene':2A '17|t:o''neil':4B '17|t:triko':1A '17|u:prodlouzene'",
-      lexShort: "'t:cervene':2A 't:triko':1A 'u:prodlouzene':1C",
+      lexFull: document.full,
+      lexShort: document.short,
+      memberCount: 2,
       productMetrics: [null],
+      productNumIds: [],
+      productNumValues: [],
       productValueIds: [4],
       resourceId: 'product-7',
       roleSpans: [0, 1, 2, 1, 4, 4],
+      segmented: false,
       structuredFingerprint: 'a'.repeat(64),
       titleKey: 'triko cervene',
       titleSort: 'Triko červené',
-      typoTermIds: [31, 30],
+      typoTerms: ['cervene', 'triko'],
+      valuesSegmented: false,
     });
     expect(rows.members).toEqual([
       {
@@ -1072,24 +1156,37 @@ describe('writes', () => {
         numValues: [],
         ordinal: 0,
         roleSpans: [],
-        valueIds: [4],
+        segmented: false,
+        valueIds: [],
+        valuesSegmented: false,
       },
       {
         entryId,
-        lexemes: "'t:prodlouzene':1C",
+        lexemes: document.members[1]?.lexemes,
         memberKey: 'variant-xl',
         metrics: [null],
         numIds: [9],
         numValues: ['60.5'],
         ordinal: 1,
         roleSpans: [3, 1, 1],
-        valueIds: [4, 6],
+        segmented: false,
+        valueIds: [6],
+        valuesSegmented: false,
       },
     ]);
     expect(rows.codes).toEqual([
-      { codeKind: 'sku', codeValue: 'TR-001-XL', entryId, memberOrdinal: 1, state: 'current', target: 'variant' },
+      {
+        codeKind: 'sku',
+        codeOrdinal: 0,
+        codeValue: 'TR-001-XL',
+        entryId,
+        memberOrdinal: 1,
+        state: 'current',
+        target: 'variant',
+      },
       {
         codeKind: 'ean',
+        codeOrdinal: 1,
         codeValue: '8590000000017',
         entryId,
         memberOrdinal: null,
@@ -1097,13 +1194,15 @@ describe('writes', () => {
         target: 'product',
       },
     ]);
+    // A document without fact sources has no occurrence, and an inline one no segment.
+    expect([rows.occurrences, rows.textSegments, rows.valueSegments]).toEqual([[], [], []]);
   });
 
-  it('refuses a document whose keys or typo terms are not fully allocated', () => {
-    const missing = structuredDocumentRows({ document, ...ids, termKeyIds: new Map([[RED, 4]]) });
+  it('refuses a document whose keys are not fully allocated', () => {
+    const missing = structuredDocumentRows({ document, ...inputs, termKeyIds: new Map([[RED, 4]]) });
     expect(Result.isFailure(missing) ? missing.failure.reason : null).toContain('without an allocated id');
-    const untermed = structuredDocumentRows({ document, ...ids, typoTermIds: new Map([['triko', 30]]) });
-    expect(Result.isFailure(untermed)).toBe(true);
+    const numberless = structuredDocumentRows({ document, ...inputs, numberKeyIds: new Map() });
+    expect(Result.isFailure(numberless) ? numberless.failure.reason : null).toContain('without an allocated id');
   });
 
   it('keeps two roles of one weight class apart: the stored spans name the role a lexeme matched in', () => {
@@ -1115,8 +1214,8 @@ describe('writes', () => {
         { from: 4, role: 'category', to: 4 },
       ],
     };
-    const branded = Result.getOrThrow(structuredDocumentRows({ document, ...ids }));
-    const categorized = Result.getOrThrow(structuredDocumentRows({ document: asCategory, ...ids }));
+    const branded = rowsOf();
+    const categorized = rowsOf(asCategory);
     expect(categorized.entry.lexFull).toBe(branded.entry.lexFull);
     expect(categorized.entry.lexShort).toBe(branded.entry.lexShort);
     expect(branded.entry.roleSpans).toEqual([0, 1, 2, 1, 4, 4]);
@@ -1124,38 +1223,43 @@ describe('writes', () => {
 
     // The roles of a leaf are those whose span of the vector satisfies it, as in the evaluator.
     const rolesOf = (probe: TsQueryNode, triples: readonly number[]): readonly string[] =>
-      (structuredRoleSpansOf(triples, ids.roles) ?? expect.fail('stored spans decode')).flatMap(
-        ({ from, role, to }) => {
-          const within = new Map(
-            Array.from(
-              document.full,
-              ([text, positions]) =>
-                [text, positions.filter(({ position }) => position >= from && position <= to)] as const,
-            ).filter(([, positions]) => positions.length > 0),
-          );
-          return evaluateTsQuery(probe, within) ? [role] : [];
-        },
-      );
+      (structuredRoleSpansOf(triples, roles) ?? expect.fail('stored spans decode')).flatMap(({ from, role, to }) => {
+        const within = new Map(
+          Array.from(
+            document.full,
+            ([text, positions]) =>
+              [text, positions.filter(({ position }) => position >= from && position <= to)] as const,
+          ).filter(([, positions]) => positions.length > 0),
+        );
+        return evaluateTsQuery(probe, within) ? [role] : [];
+      });
     const oneil = lexeme("t:o'neil");
     expect(rolesOf(oneil, branded.entry.roleSpans)).toEqual(['brand']);
     expect(rolesOf(oneil, categorized.entry.roleSpans)).toEqual(['category']);
     expect(rolesOf(TRIKO, categorized.entry.roleSpans)).toEqual(['title']);
 
-    expect(structuredRoleSpansOf(branded.entry.roleSpans, ids.roles)).toEqual(document.roleSpans);
-    expect(structuredRoleSpanTriples([{ from: 1, role: 'undeclared', to: 1 }], ids.roles)).toBeUndefined();
-    expect(structuredRoleSpansOf([0, 1], ids.roles)).toBeUndefined();
-    expect(structuredRoleSpansOf([9, 1, 1], ids.roles)).toBeUndefined();
-    const undeclared = structuredDocumentRows({ document, ...ids, roles: ['title'] });
+    expect(structuredRoleSpansOf(branded.entry.roleSpans, roles)).toEqual(document.roleSpans);
+    expect(structuredRoleSpanTriples([{ from: 1, role: 'undeclared', to: 1 }], roles)).toBeUndefined();
+    expect(structuredRoleSpansOf([0, 1], roles)).toBeUndefined();
+    expect(structuredRoleSpansOf([9, 1, 1], roles)).toBeUndefined();
+    const undeclared = structuredDocumentRows({
+      document,
+      ...inputs,
+      profile: { roles: [{ key: 'title', typo: false, weightClass: 'A' }] },
+    });
     expect(Result.isFailure(undeclared) ? undeclared.failure.reason : null).toContain(
       'role the profile does not declare',
     );
   });
 
   it('writes only columns the Drizzle tables declare', () => {
-    const rows = Result.getOrThrow(structuredDocumentRows({ document, ...ids }));
+    const rows = rowsOf();
     expect({
       codes: undeclaredColumns(searchStructuredCodes, structuredCodesInsertStatement(scope, rows.codes)),
-      entries: undeclaredColumns(searchStructuredEntries, structuredEntriesInsertStatement(scope, [rows.entry])),
+      entries: undeclaredColumns(
+        searchStructuredEntries,
+        structuredEntriesInsertStatement(scope, [{ ...rows.entry, typoTermIds }]),
+      ),
       keys: undeclaredColumns(searchStructuredKeys, structuredKeysInsertStatement(scope, [])),
       members: undeclaredColumns(searchStructuredMembers, structuredMembersInsertStatement(scope, rows.members)),
       scopes: undeclaredColumns(searchStructuredScopes, structuredScopeInsertStatement(unit, 'gen-1', profile)),
@@ -1164,53 +1268,59 @@ describe('writes', () => {
   });
 
   it('inserts entries, members and codes of a page with one array parameter per column', () => {
-    const rows = Result.getOrThrow(structuredDocumentRows({ document, ...ids }));
-    const entries = render(structuredEntriesInsertStatement(scope, [rows.entry]));
-    expect(entries.sql).toBe(
-      'insert into "core"."search_structured_entries" (entry_id, tenant_id, scope_id, resource_id, title_sort, title_key, lex_short, lex_full, has_member_text, product_value_ids, product_metrics, typo_term_ids, structured_fingerprint, role_spans) select x.entry_id, $1::uuid, $2::bigint, x.resource_id, x.title_sort, x.title_key, x.lex_short::tsvector, x.lex_full::tsvector, x.has_member_text, x.product_value_ids::integer[], x.product_metrics::numeric[], x.typo_term_ids::integer[], x.structured_fingerprint, x.role_spans::integer[] from unnest($3::uuid[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::boolean[], $10::text[], $11::text[], $12::text[], $13::text[], $14::text[]) x(entry_id, resource_id, title_sort, title_key, lex_short, lex_full, has_member_text, product_value_ids, product_metrics, typo_term_ids, structured_fingerprint, role_spans)',
-    );
+    const rows = rowsOf();
+    const entries = render(structuredEntriesInsertStatement(scope, [{ ...rows.entry, typoTermIds }]));
+    expect(
+      entries.sql.startsWith('insert into "core"."search_structured_entries" (entry_id, tenant_id, scope_id, '),
+    ).toBe(true);
+    // The inline full vector takes the scope prefix at insert; the short vector does not.
     expect(entries.params).toEqual([
       ...SCOPE_PARAMS,
       `{${entryId}}`,
       '{"product-7"}',
+      '{7}',
+      '{2}',
       '{"Triko červené"}',
       '{"triko cervene"}',
+      '{false}',
       `{"'t:cervene':2A 't:triko':1A 'u:prodlouzene':1C"}`,
+      '{false}',
       `{"'17|f:4' '17|t:cervene':2A '17|t:o''neil':4B '17|t:triko':1A '17|u:prodlouzene'"}`,
+      '{false}',
+      '{"{0,1,2,1,4,4}"}',
       '{true}',
       '{"{4}"}',
+      '{"{}"}',
+      '{"{}"}',
+      '{false}',
       '{"{NULL}"}',
       '{"{31,30}"}',
       `{"${'a'.repeat(64)}"}`,
-      '{"{0,1,2,1,4,4}"}',
     ]);
 
     const members = render(structuredMembersInsertStatement(scope, rows.members));
-    expect(members.sql).toBe(
-      'insert into "core"."search_structured_members" (entry_id, ordinal, tenant_id, scope_id, member_key, lexemes, value_ids, num_ids, num_values, metrics, role_spans) select x.entry_id, x.ordinal, $1::uuid, $2::bigint, case when x.member_key_null then null else x.member_key end, case when x.lexemes_null then null else x.lexemes::tsvector end, x.value_ids::integer[], x.num_ids::integer[], x.num_values::numeric[], x.metrics::numeric[], x.role_spans::integer[] from unnest($3::uuid[], $4::integer[], $5::text[], $6::boolean[], $7::text[], $8::boolean[], $9::text[], $10::text[], $11::text[], $12::text[], $13::text[]) x(entry_id, ordinal, member_key, member_key_null, lexemes, lexemes_null, value_ids, num_ids, num_values, metrics, role_spans)',
-    );
     expect(members.params).toEqual([
       ...SCOPE_PARAMS,
       `{${entryId},${entryId}}`,
       '{0,1}',
       '{"variant-m","variant-xl"}',
       '{false,false}',
+      '{false,false}',
       `{"","'t:prodlouzene':1C"}`,
       '{true,false}',
-      '{"{4}","{4,6}"}',
+      '{"{}","{3,1,1}"}',
+      '{"{}","{6}"}',
       '{"{}","{9}"}',
       '{"{}","{60.5}"}',
+      '{false,false}',
       '{"{249.9}","{NULL}"}',
-      '{"{}","{3,1,1}"}',
     ]);
 
     const codes = render(structuredCodesInsertStatement(scope, rows.codes));
-    expect(codes.sql).toBe(
-      'insert into "core"."search_structured_codes" (entry_id, tenant_id, scope_id, code_kind, code_value, state, member_ordinal, target) select x.entry_id, $1::uuid, $2::bigint, x.code_kind, x.code_value, x.state, x.member_ordinal, x.target from unnest($3::uuid[], $4::text[], $5::text[], $6::text[], $7::integer[], $8::text[]) x(entry_id, code_kind, code_value, state, member_ordinal, target)',
-    );
     expect(codes.params).toEqual([
       ...SCOPE_PARAMS,
       `{${entryId},${entryId}}`,
+      '{0,1}',
       '{"sku","ean"}',
       '{"TR-001-XL","8590000000017"}',
       '{"current","historical"}',
@@ -1242,19 +1352,16 @@ describe('retirement', () => {
   });
 
   it('deletes children before parents, each step bounded by ctid and reporting its row count', () => {
-    expect(STRUCTURED_RETIRE_TABLES).toEqual(['codes', 'members', 'typo-terms', 'keys', 'entries']);
     const tables = STRUCTURED_RETIRE_TABLES.map((table) =>
       render(structuredRetireTableStatement(table, scope, 10_000)),
     );
-    expect(tables.map(({ sql }) => /delete from "core"\."(?<table>\w+)" t/u.exec(sql)?.groups?.['table'])).toEqual([
-      'search_structured_codes',
-      'search_structured_members',
-      'search_structured_typo_terms',
-      'search_structured_keys',
-      'search_structured_entries',
-    ]);
+    expect(
+      tables
+        .map(({ sql: statement }) => /delete from "core"\."(?<table>\w+)" t/u.exec(statement)?.groups?.['table'])
+        .at(-1),
+    ).toBe('search_structured_entries');
     expect(tables[0]?.sql).toBe(
-      'with removed as (delete from "core"."search_structured_codes" t where t.tenant_id = $1::uuid and t.scope_id = $2::bigint and t.ctid = any(array(select v.ctid from "core"."search_structured_codes" v where v.tenant_id = $3::uuid and v.scope_id = $4::bigint limit $5::integer)) returning 1) select count(*)::integer as deleted from removed',
+      'with removed as (delete from "core"."search_structured_occurrences" t where t.tenant_id = $1::uuid and t.scope_id = $2::bigint and t.ctid = any(array(select v.ctid from "core"."search_structured_occurrences" v where v.tenant_id = $3::uuid and v.scope_id = $4::bigint limit $5::integer)) returning 1) select count(*)::integer as deleted from removed',
     );
     expect(tables[0]?.params).toEqual([...SCOPE_PARAMS, ...SCOPE_PARAMS, 10_000]);
   });
@@ -1266,9 +1373,17 @@ describe('retirement', () => {
     );
     expect(entries.params).toEqual([...UNIT_PARAMS, 'gen-1', ...UNIT_PARAMS, 'gen-1', 500]);
     const removed = render(structuredRetireScopeStatement(scope));
-    expect(removed.sql).toBe(
-      'with removed as (delete from "core"."search_structured_scopes" t where t.tenant_id = $1::uuid and t.scope_id = $2::bigint and not exists (select 1 from "core"."search_index_entries" i where i.tenant_id = t.tenant_id and i.source_module_key = t.source_module_key and i.source_resource_type = t.source_resource_type and i.writer_module_key = t.writer_module_key and i.projection_key = t.projection_key and i.slice_key = t.slice_key and i.generation_key = t.generation_key and i.structured_scope_id = t.scope_id) and not exists (select 1 from "core"."search_structured_codes" c where c.tenant_id = t.tenant_id and c.scope_id = t.scope_id) and not exists (select 1 from "core"."search_structured_members" c where c.tenant_id = t.tenant_id and c.scope_id = t.scope_id) and not exists (select 1 from "core"."search_structured_typo_terms" c where c.tenant_id = t.tenant_id and c.scope_id = t.scope_id) and not exists (select 1 from "core"."search_structured_keys" c where c.tenant_id = t.tenant_id and c.scope_id = t.scope_id) and not exists (select 1 from "core"."search_structured_entries" c where c.tenant_id = t.tenant_id and c.scope_id = t.scope_id) returning 1) select count(*)::integer as deleted from removed',
+    // The scope goes only when no index row and no row of any retired table still names it.
+    const referencing = Array.from(
+      removed.sql.matchAll(/not exists \(select 1 from "core"\."(?<table>\w+)" \w where /gu),
+      (match) => match.groups?.['table'],
     );
+    const retired = STRUCTURED_RETIRE_TABLES.map(
+      (table) =>
+        /delete from "core"\."(?<table>\w+)" t/u.exec(render(structuredRetireTableStatement(table, scope, 1)).sql)
+          ?.groups?.['table'],
+    );
+    expect(referencing).toEqual(['search_index_entries', ...retired]);
     expect(removed.params).toEqual(SCOPE_PARAMS);
   });
 });

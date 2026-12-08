@@ -16,7 +16,6 @@ import { TrustedPrincipalContextSchema } from '../../src/actions/principal-conte
 import {
   coreSearchDocumentOccurrences,
   CoreSearchStaffEntryWriteColumnsSchema,
-  CoreSearchStaffNotProvisioned,
   joinCoreSearchSlots,
 } from '../../src/search/foundation/contracts.ts';
 import type {
@@ -25,8 +24,9 @@ import type {
   CoreSearchStaffEntryWriteInput,
   CoreSearchStaffLegalEntityScope,
   CoreSearchStaffUnitRegistration,
-  CoreSearchStaffWriterService,
 } from '../../src/search/foundation/contracts.ts';
+import { CoreSearchStaffNotProvisioned } from '../../src/search/foundation/staff-not-provisioned.ts';
+import type { CoreSearchStaffWriterService } from '../../src/search/foundation/staff-writer.ts';
 import { ontosSearchCorpusDeployment } from '../../src/search/foundation/staff-corpus.ts';
 import { provisionOntosSearchStaffCorpus } from '../../src/search/foundation/staff-provisioning.ts';
 import { LexicalScopeSchema } from '../../src/search/lexical/contracts.ts';

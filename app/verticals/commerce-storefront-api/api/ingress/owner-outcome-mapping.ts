@@ -330,17 +330,8 @@ const productReadCause = <Failure>(failure: Failure, otherwise: StorefrontProble
 export const mapAssortmentReadFailure = <Failure>(failure: Failure): OwnerCause =>
   productReadCause(failure, { code: 'ASSORTMENT_VERIFICATION_UNAVAILABLE' });
 
-const productDataUnavailable: StorefrontProblemCause = { code: 'PRODUCT_DATA_UNAVAILABLE' };
-
 export const mapCatalogProductPageFailure = <Failure>(failure: Failure): OwnerCause =>
-  productReadCause(failure, productDataUnavailable);
-
-/**
- * A Commerce Search discovery read that did not answer: a stale or unverifiable result is discarded whole by Search,
- * so anything but a refusal of the request itself is the retryable unavailability of the Products, never an empty page.
- */
-export const mapSearchReadFailure = <Failure>(failure: Failure): OwnerCause =>
-  productReadCause(failure, productDataUnavailable);
+  productReadCause(failure, { code: 'PRODUCT_DATA_UNAVAILABLE' });
 
 /** Catalog's not-found, asked only for a disclosable Product, is the same public answer as a hidden one. */
 export const mapCatalogProductDetailFailure = <Failure>(failure: Failure): OwnerCause =>

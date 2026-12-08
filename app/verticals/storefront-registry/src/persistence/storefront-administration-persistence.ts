@@ -1,7 +1,7 @@
 import type { ActionServiceFactory, ScopedRoutineInvocationError, ScopedRoutineInvoker } from '@app/core-runtime';
 import { PersistenceFailure, defineScopedRoutine } from '@app/core-runtime';
-import { CoreSearchStaffNotProvisioned } from '@app/core-runtime/search/foundation/contracts';
 import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import { CoreSearchStaffNotProvisioned } from '@app/core-runtime/search/foundation/staff-not-provisioned';
 import type {
   RegisterStorefrontApplicationPayload,
   ReviseStorefrontApplicationPayload,

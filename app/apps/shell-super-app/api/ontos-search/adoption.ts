@@ -1,21 +1,11 @@
-import {
-  AccessDeclarationSchema,
-  AccessFieldGroupSchema,
-  AccessKeySchema,
-  LEGAL_ENTITY_SCOPES,
-} from '@app/core-runtime';
 import type { AccessDeclaration, AccessFieldGroup, InstalledModuleCatalog, LegalEntityScope } from '@app/core-runtime';
 import { LIST_ACCESS_DIMENSIONS, ListAccessDimensionSchema } from '@app/core-runtime/access/enforcement';
 import type { ListAccessDimension } from '@app/core-runtime/access/enforcement';
-import {
-  admitCoreSearchStaffUnit,
-  CoreSearchStaffUnitSchema,
-  coreSearchStaffUnitKey,
-} from '@app/core-runtime/search/foundation/contracts';
+import { admitCoreSearchStaffUnit, coreSearchStaffUnitKey } from '@app/core-runtime/search/foundation/contracts';
 import type { CoreSearchStaffUnitInput } from '@app/core-runtime/search/foundation/contracts';
 import { compareCoreSearchText, coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
 import type { CoreSearchWeightClass } from '@app/core-runtime/search/structured/contracts';
-import { Result, Schema } from 'effect';
+import { Schema } from 'effect';
 
 /*
  * The adoption registry of OntOS Search (F-4). Every installed MicroVertical takes part in staff
@@ -37,49 +27,12 @@ import { Result, Schema } from 'effect';
 
 type InstalledContract = InstalledModuleCatalog['contracts'][number];
 
-const STRICT = { onExcessProperty: 'error' } as const;
-const IGNORE_EXCESS = { onExcessProperty: 'ignore' } as const;
-
-/** The field read gates of one mapped field of the list read. */
-const FieldGatesSchema = Schema.Struct({
-  field: Schema.String.check(Schema.isMinLength(1)),
-  gates: Schema.Array(AccessKeySchema),
-});
-
+/** One owner registration of a unit, as Core decoded it from the installed manifest. */
+export type OntosSearchStaffRegistration = NonNullable<
+  InstalledContract['manifest']['publicSurface']['staffSearch']
+>[number];
 /** The governed list read a unit is listed under, bound in the owner registration; its company scope is the declaration's. */
-const ListReadBindingSchema = Schema.Struct({
-  accessDeclaration: AccessDeclarationSchema,
-  accessFieldGroups: Schema.Array(AccessFieldGroupSchema),
-  fieldGates: Schema.Array(FieldGatesSchema),
-});
-type ListReadBinding = typeof ListReadBindingSchema.Type;
-
-/** One owner registration of a unit, as the staff index contribution writes it. */
-const StaffSearchRegistrationSchema = Schema.Struct({
-  declaration: Schema.Struct({
-    dimensions: Schema.Array(Schema.String),
-    exactLookup: Schema.Boolean,
-    fieldGrantsInexpressible: Schema.Boolean,
-    legalEntityScope: Schema.Literals(LEGAL_ENTITY_SCOPES),
-    searchable: Schema.Boolean,
-  }),
-  fields: Schema.Struct({
-    body: Schema.Array(Schema.String),
-    identifiers: Schema.Array(Schema.String),
-    secondary: Schema.Array(Schema.String),
-    title: Schema.String,
-  }),
-  listRead: Schema.optionalKey(ListReadBindingSchema),
-  unit: CoreSearchStaffUnitSchema,
-});
-export type OntosSearchStaffRegistration = typeof StaffSearchRegistrationSchema.Type;
-
-/** Only the registration slot of a public surface is read here; every other key belongs to the manifest. */
-const decodeRegistrationSlot = Schema.decodeUnknownResult(
-  Schema.Struct({ staffSearch: Schema.optionalKey(Schema.Unknown) }),
-  IGNORE_EXCESS,
-);
-const decodeRegistrations = Schema.decodeUnknownResult(Schema.Array(StaffSearchRegistrationSchema), STRICT);
+type ListReadBinding = NonNullable<OntosSearchStaffRegistration['listRead']>;
 
 /** The weight class of each text role of the neutral profile: title A, secondary B, body C. */
 const ROLE_CLASSES = { body: 'C', secondary: 'B', title: 'A' } as const satisfies Record<string, CoreSearchWeightClass>;
@@ -135,7 +88,6 @@ export interface OntosSearchAdoption {
 }
 
 export const NO_REGISTRATION = 'the module declares no staff search registration';
-export const UNREADABLE_REGISTRATION = 'the staff search registration of the module is not readable';
 export const UNREGISTERED_RESOURCE = 'the module does not register this resource type for staff search';
 export const FOREIGN_UNIT = 'the unit is not the module’s own resource written by the module';
 export const UNDECLARED_RESOURCE = 'the unit names a resource type the module does not declare';
@@ -301,15 +253,10 @@ const adoptUnit = (
  */
 const adoptModule = (contract: InstalledContract): readonly UnitAdoption[] => {
   const moduleId = contract.manifest.module.id;
-  const slot = decodeRegistrationSlot(contract.manifest.publicSurface);
-  if (Result.isFailure(slot) || slot.success.staffSearch === undefined) {
+  const registrations = contract.manifest.publicSurface.staffSearch;
+  if (registrations === undefined) {
     return [report(blocked(moduleId, NO_REGISTRATION))];
   }
-  const decoded = decodeRegistrations(slot.success.staffSearch);
-  if (Result.isFailure(decoded)) {
-    return [report(blocked(moduleId, UNREADABLE_REGISTRATION))];
-  }
-  const registrations: readonly OntosSearchStaffRegistration[] = decoded.success;
   const declared = contract.manifest.publicSurface.resourceTypes.map(({ key }) => key);
   if (registrations.length === 0 && declared.length === 0) {
     return [report({ moduleId, state: NOTHING_TO_SEARCH })];

@@ -1,4 +1,4 @@
-import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import type { OperationalScope } from '@app/core-runtime';
 import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import type {
   CoreSearchStaffEntryWriteInput,
@@ -115,7 +115,7 @@ export const catalogStaffWriter = Effect.fn('CatalogStaffIndex.writer')(function
 });
 
 /** The records of one rebuild page: at most `limit`, identifiers strictly ascending after `after`. */
-export type CatalogStaffIndexSource<Failure, Transaction = ScopedTransactionExecutor> = (
+export type CatalogStaffIndexSource<Failure, Transaction> = (
   transaction: Transaction,
   after: string | null,
   limit: number,
@@ -125,11 +125,7 @@ export type CatalogStaffIndexSource<Failure, Transaction = ScopedTransactionExec
  * Opens one owner transaction under `scope` (Core's scope opener over the Catalog database), runs
  * `work` on its scoped executor and commits only when `work` succeeds.
  */
-export type CatalogStaffIndexTransact<OpenError, Transaction = ScopedTransactionExecutor> = <
-  Value,
-  Failure,
-  Requirements,
->(
+export type CatalogStaffIndexTransact<OpenError, Transaction> = <Value, Failure, Requirements>(
   scope: OperationalScope,
   work: (transaction: Transaction) => Effect.Effect<Value, Failure, Requirements>,
 ) => Effect.Effect<Value, Failure | OpenError, Requirements>;
@@ -141,7 +137,7 @@ export type CatalogStaffIndexTransact<OpenError, Transaction = ScopedTransaction
 export interface CatalogStaffIndexRebuildInput<
   SourceFailure,
   OpenError,
-  Transaction extends CoreSearchStaffWriterTransaction = ScopedTransactionExecutor,
+  Transaction extends CoreSearchStaffWriterTransaction,
 > {
   /** The records of one page, read in the page transaction. */
   readonly page: CatalogStaffIndexSource<SourceFailure, Transaction>;

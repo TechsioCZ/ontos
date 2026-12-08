@@ -12,7 +12,7 @@ import {
   StorefrontSearchPolicyConflictProblemSchema,
   StorefrontSearchPolicyProblemSchema,
   StorefrontSearchUnavailableProblemSchema,
-} from '../shared/apis/storefront-search.ts';
+} from '@app/commerce-search-contracts/storefront-search';
 import { storefrontSearchRead } from '../src/api/storefront-search.read.ts';
 import { authenticateOperationPrincipal } from './auth/action-principal.ts';
 

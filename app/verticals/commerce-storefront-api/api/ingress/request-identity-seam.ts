@@ -32,18 +32,16 @@ export class ChannelRequestIdentity extends Context.Service<
 
 /**
  * The identity of one request: the supplied correlation when it is a safe short token that repeats no credential,
- * otherwise a generated one. A route whose correlation is `generated` (its question is free text a caller could repeat
- * in the header) always gets a generated one. An invalid trace context is ignored.
+ * otherwise a generated one. A route whose body is a `question` (free text a caller could repeat in the header) always
+ * gets a generated one. An invalid trace context is ignored.
  */
 export const resolveChannelRequestIdentity = Effect.fn('ChannelCorrelation.resolve')(function* resolveIdentity(
   headers: Headers.Headers,
-  correlation?: 'generated',
+  body?: 'question',
 ) {
   const supplied = headers['x-correlation-id'];
   const correlationId =
-    correlation !== 'generated' &&
-    Schema.is(StorefrontCorrelationIdSchema)(supplied) &&
-    !repeatsCredential(supplied, headers)
+    body !== 'question' && Schema.is(StorefrontCorrelationIdSchema)(supplied) && !repeatsCredential(supplied, headers)
       ? supplied
       : yield* (yield* SecureRandom.SecureRandom).uuidV4();
   const { traceparent } = headers;

@@ -112,3 +112,7 @@ patchedDependencies:
   # upstream: https://github.com/drizzle-team/drizzle-orm/pull/6429 (Effect 4.0.0 SqlError path and Schema.isBetweenLength; merged on rc5, unreleased)
   # TS 7.1: https://github.com/microsoft/TypeScript/pull/64307; share the unchanged distributive returning conditional across base/derived declarations.
   drizzle-orm@1.0.0-rc.5-ab785fc: patches/drizzle-orm-rc5-declarations.patch
+  # upstream: oxc-parser src-js/visit/visitor.js, unfixed in 0.147.0 and 0.148.0 (no upstream issue yet):
+  # the `Visitor` class never resets its shared `{ enter, exit }` cache, so every visit function and its closure
+  # live for the whole process; repository proofs that build visitors per file exhaust the heap.
+  oxc-parser@0.147.0: patches/oxc-parser@0.147.0.patch

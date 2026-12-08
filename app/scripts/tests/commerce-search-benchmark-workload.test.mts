@@ -201,7 +201,7 @@ const recordedReason = 'recorded owner fact';
 const seller = {
   legalEntityId: '5b0c3a52-6f0e-4f43-9a4e-0d1f6c3e2a10',
   marketId: '6c1d4b63-7a1f-4b54-8b5f-1e2a7d4f3b21',
-  storefrontAppId: 'benchmark-storefront',
+  storefrontApplicationId: '7d2e5c74-8b2f-4c65-9c6f-2f3b8e5f4c32',
   tenantId,
 };
 const allocated = (family: string, index: number) =>
@@ -1030,7 +1030,7 @@ const measuredScope = {
   },
   storefrontRef: {
     moduleId: 'commerce.storefront-registry',
-    resourceId: seller.storefrontAppId,
+    resourceId: seller.storefrontApplicationId,
     resourceType: 'commerce.storefront-registry.storefront-application',
     tenantId,
   },

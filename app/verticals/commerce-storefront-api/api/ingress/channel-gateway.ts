@@ -58,7 +58,7 @@ import { HttpApiError } from 'effect/http-api';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { admitChannelBodyLength, admitChannelRequestHeaders, channelBodyLimit } from './channel-admission.ts';
 import { ChannelClientSlots, clientInFlightLimit, clientRequestRate } from './channel-concurrency.ts';
-import { channelRouteCorrelation, channelRouteKeys, channelRouteLimits, channelRoutes } from './channel-routes.ts';
+import { channelRouteBody, channelRouteKeys, channelRouteLimits, channelRoutes } from './channel-routes.ts';
 import type { ChannelRouteKey } from './channel-routes.ts';
 import { answeredOutcome, ownerFactsOf, recordChannelRequest } from './channel-telemetry.ts';
 import type { ChannelRequestRecord, OwnerTrail } from './channel-telemetry.ts';
@@ -611,7 +611,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
   const routeKey = Option.getOrUndefined(decodeRouteKey(operationName));
   const identity = yield* resolveChannelRequestIdentity(
     request.headers,
-    routeKey === undefined ? undefined : channelRouteCorrelation(routeKey),
+    routeKey === undefined ? undefined : channelRouteBody(routeKey),
   ).pipe(Effect.orDie);
   const { correlationId } = identity;
   const propagation = yield* channelTracePropagation;

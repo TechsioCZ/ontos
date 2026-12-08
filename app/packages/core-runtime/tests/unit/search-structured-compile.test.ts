@@ -99,7 +99,7 @@ const identity = Schema.decodeSync(MorphologyIdentitySchema)(identityInput);
 const plainProfileInput: CoreSearchStructuredProfileInput = {
   analyzer: { kind: 'none' },
   exactTitle: true,
-  formatVersion: 1,
+  formatVersion: 2,
   language: 'cs',
   metrics: ['price', 'rating'],
   roles: [
@@ -132,12 +132,15 @@ const typoSource = (vocabulary: ReadonlyMap<string, number> = new Map()): TypoCa
     term,
   }));
   return {
-    lookup: (keys) =>
-      Effect.succeed(
-        rows
-          .filter((row) => keys.some((key) => row.keys.has(key)))
-          .map(({ documentFrequency, term }): TypoCandidate => ({ documentFrequency, term })),
-      ),
+    mode: 'public',
+    source: {
+      lookup: (keys) =>
+        Effect.succeed(
+          rows
+            .filter((row) => keys.some((key) => row.keys.has(key)))
+            .map(({ documentFrequency, term }): TypoCandidate => ({ documentFrequency, term })),
+        ),
+    },
   };
 };
 
@@ -831,10 +834,13 @@ it.effect('fails instead of matching without the morphology the policy asks for'
     expect(Schema.is(LexicalUnsupported)(unsupported) && unsupported.code).toBe('morphology-language');
 
     const down: TypoCandidateSource = {
-      lookup: () =>
-        Effect.fail(
-          new CoreSearchProjectionUnavailable({ code: 'core_search_projection_unavailable', reason: 'typo lookup' }),
-        ),
+      mode: 'public',
+      source: {
+        lookup: () =>
+          Effect.fail(
+            new CoreSearchProjectionUnavailable({ code: 'core_search_projection_unavailable', reason: 'typo lookup' }),
+          ),
+      },
     };
     const unavailable = yield* failure(compile({ lexical: lexicalOf('telefno', { typo: true }) }, { typo: down }));
     expect(Schema.is(CoreSearchProjectionUnavailable)(unavailable)).toBe(true);
@@ -862,11 +868,14 @@ const ontos = (entity: string) => ({ ...ontosTenantWide, legalEntityId: entity }
 const watchedTypoSource = () => {
   const state = { probed: false };
   const source: TypoCandidateSource = {
-    lookup: () =>
-      Effect.sync(() => {
-        state.probed = true;
-        return [];
-      }),
+    mode: 'public',
+    source: {
+      lookup: () =>
+        Effect.sync(() => {
+          state.probed = true;
+          return [];
+        }),
+    },
   };
   return { source, state };
 };
@@ -996,9 +1005,20 @@ it.effect('keeps the marker of a selected facet off the candidates a prospective
     const unknown = yield* plan({ filters: [{ ...selected, values: ['green'] }] });
     expect(unknown.query).toEqual({ kind: 'false' });
 
-    // Browse has no text prefilter to restrict.
+    // A filtered browse has no text prefilter, yet its candidates are only the documents carrying
+    // a selected value; a browse with nothing mandatory reads the whole scope.
     const browse = yield* compile({ filters: [selected], order: { kind: 'name' } });
-    expect(Result.getOrThrow(finalizeStructuredPrefilter({ compiled: browse, keyIds }))).toBeUndefined();
+    const browsed = Result.getOrThrow(finalizeStructuredPrefilter({ compiled: browse, keyIds }));
+    expect(browsed === undefined ? null : renderTsQuery(browsed, structuredScopePrefix(scopeId))).toBe(
+      `'7|f:${redId.toString(36)}'`,
+    );
+    expect([admits(browsed, red), admits(browsed, blue)]).toEqual([true, false]);
+    const counting = yield* compile({
+      counts: [{ facet: 'color', kind: 'terms', limit: 10 }],
+      filters: [selected],
+      order: { kind: 'name' },
+    });
+    expect(Result.getOrThrow(finalizeStructuredPrefilter({ compiled: counting, keyIds }))).toBeUndefined();
   }),
 );
 

@@ -4,16 +4,17 @@ import type { ListAccessPredicate } from '@app/core-runtime/access/decision/list
 import { makeTestAccessDecision } from '@app/core-runtime/access/enforcement';
 import type { AccessDecisionService, TestGateAnswer } from '@app/core-runtime/access/enforcement';
 import type {
-  CoreSearchStaffCorpusService,
   CoreSearchStaffEntryWriteInput,
   CoreSearchStaffUnitInput,
 } from '@app/core-runtime/search/foundation/contracts';
 import { ontosSearchCorpusDeployment } from '@app/core-runtime/search/foundation/staff-corpus';
+import type { CoreSearchStaffCorpusService } from '@app/core-runtime/search/foundation/staff-corpus-service';
 import { compareCoreSearchText } from '@app/core-runtime/search/structured/contracts';
 import { makeInMemoryCoreSearchStaffCorpus } from '@app/core-runtime/search/structured/in-memory';
 import type { InMemoryCoreSearchStaffCorpus } from '@app/core-runtime/search/structured/in-memory';
-import { Effect, Schema } from 'effect';
+import { Cause, Deferred, Duration, Effect, Exit, Fiber, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
+import { TestClock } from 'effect/testing';
 
 import { FOREIGN_UNIT, NO_LIST_READ, NO_REGISTRATION, ontosSearchAdoption } from '../../api/ontos-search/adoption.ts';
 import {
@@ -21,6 +22,8 @@ import {
   OntosSearchResponseSchema,
   ontosSearchReadResult,
 } from '../../api/ontos-search/contracts.ts';
+import type { OntosSearchDependencies } from '../../api/ontos-search/discovery.ts';
+import { ShellProviderUnavailableError } from '../../api/ontos-search/provider-contracts.ts';
 import { makeOntosSearch } from '../../api/ontos-search/service.ts';
 import { makeInstalledModuleCatalogLoader } from '../../api/modules/installed-module-catalog.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
@@ -321,12 +324,26 @@ const predicateOf = (input: typeof ListAccessConditionSchema.Encoded): ListAcces
 const assignedToMe = predicateOf({ _tag: 'AssignedTo', holder: { _tag: 'Principal', principalId: me } });
 const inTeam = predicateOf({ _tag: 'TeamMemberOf', teamIds: ['50000000-0000-4000-8000-000000000001'] });
 
+/** Every module the discovery asks about is active. */
+const allActive: OntosSearchDependencies['moduleStates'] = {
+  getTenantModuleStates: (_tenant: string, moduleIds: readonly string[]) =>
+    Effect.succeed(moduleIds.map((moduleKey) => ({ moduleKey, state: 'active' as const }))),
+};
+
+/** What a scenario replaces in the recording world: the catalog, the module states or Core's page. */
+interface WorldOptions {
+  readonly catalog?: OntosSearchDependencies['catalog'];
+  readonly moduleStates?: OntosSearchDependencies['moduleStates'];
+  readonly queryPage?: CoreSearchStaffCorpusService['queryPage'];
+}
+
 /** Recording ports: what one discovery asks of the database, the gate and Core. */
 const recordingWorld = (
   store: InMemoryCoreSearchStaffCorpus,
   answers: Readonly<Record<string, TestGateAnswer>>,
-  catalog = installedCatalog,
+  options: WorldOptions = {},
 ) => {
+  const { catalog = installedCatalog, moduleStates = allActive, queryPage = store.queryPage } = options;
   const counts = { accessDecisions: 0, moduleStateStatements: 0, pageStatements: 0 };
   const gate = makeTestAccessDecision({ answers });
   const access: Pick<AccessDecisionService, 'listMany'> = {
@@ -340,7 +357,7 @@ const recordingWorld = (
     queryPage: (request, authorization, readScope) =>
       Effect.suspend(() => {
         counts.pageStatements += 1;
-        return store.queryPage(request, authorization, readScope);
+        return queryPage(request, authorization, readScope);
       }),
   };
   const search = makeOntosSearch({
@@ -348,10 +365,10 @@ const recordingWorld = (
     catalog,
     corpus: { forTenant: () => Effect.succeed(corpus) },
     moduleStates: {
-      getTenantModuleStates: (_tenant: string, moduleIds: readonly string[]) =>
-        Effect.sync(() => {
+      getTenantModuleStates: (tenant, moduleIds) =>
+        Effect.suspend(() => {
           counts.moduleStateStatements += 1;
-          return moduleIds.map((moduleKey) => ({ moduleKey, state: 'active' as const }));
+          return moduleStates.getTenantModuleStates(tenant, moduleIds);
         }),
     },
   });
@@ -474,7 +491,7 @@ it.effect('a tenant-scoped unit is searched under its tenant-wide decision, with
     const tenantWorld = recordingWorld(
       store,
       { [CATALOG_LIST]: needsCompany, [CONTENT_LIST]: { outcome: 'ALLOWED' }, [PARTY_LIST]: needsCompany },
-      tenantScopedCatalog,
+      { catalog: tenantScopedCatalog },
     );
     const tenantResponse = yield* discover(tenantWorld, tenantWide, 'kancelar');
     expect(hitIds(tenantResponse.results)).toEqual(['content-tenant']);
@@ -492,7 +509,7 @@ it.effect('a tenant-scoped unit is searched under its tenant-wide decision, with
         [CONTENT_LIST]: { outcome: 'ALLOWED' },
         [PARTY_LIST]: { outcome: 'ALLOWED', predicate: assignedToMe },
       },
-      tenantScopedCatalog,
+      { catalog: tenantScopedCatalog },
     );
     const companyResponse = yield* discover(companyWorld, scope, 'kancelar');
     expect(hitIds(companyResponse.results)).toEqual(['content-tenant', 'party-mine', 'product-visible']);
@@ -502,11 +519,121 @@ it.effect('a tenant-scoped unit is searched under its tenant-wide decision, with
     const deniedWorld = recordingWorld(
       store,
       { [CATALOG_LIST]: { outcome: 'ALLOWED' }, [PARTY_LIST]: { outcome: 'ALLOWED', predicate: assignedToMe } },
-      tenantScopedCatalog,
+      { catalog: tenantScopedCatalog },
     );
     expect(hitIds((yield* discover(deniedWorld, scope, 'kancelar')).results)).toEqual([
       'party-mine',
       'product-visible',
     ]);
+  }),
+);
+
+const allowedLists = {
+  [CATALOG_LIST]: { outcome: 'ALLOWED' },
+  [PARTY_LIST]: { outcome: 'ALLOWED', predicate: assignedToMe },
+} as const;
+
+const NO_COST = { accessDecisions: 0, moduleStateStatements: 0, pageStatements: 0 };
+
+it.effect('mandatory predicates in the query text are refused unread, ordinary mentions stay text', () =>
+  Effect.gen(function* mandatoryPredicatesAreRefused() {
+    const store = yield* staffCorpus;
+    const world = recordingWorld(store, allowedLists);
+    const refusal = (request: {
+      readonly cursor?: string;
+      readonly includeArchived?: boolean;
+      readonly query: string;
+    }) =>
+      world.search.search({ now, scope }, request).pipe(
+        Effect.flip,
+        Effect.map((failure) => (Schema.is(OntosSearchRequestRejected)(failure) ? failure.code : failure._tag)),
+      );
+    // The unified corpus evaluates no role or archive predicate: a request that carries one is refused.
+    expect(yield* refusal({ query: 'kancelar customers only' })).toBe('filter');
+    expect(yield* refusal({ query: 'kancelar Role:customer' })).toBe('filter');
+    expect(yield* refusal({ query: 'kancelar include archived' })).toBe('filter');
+    // A predicate without one supported value, or two that contradict each other, is a conflict.
+    expect(yield* refusal({ query: 'kancelar role:' })).toBe('conflict');
+    expect(yield* refusal({ query: 'kancelar archived only' })).toBe('conflict');
+    expect(yield* refusal({ includeArchived: true, query: 'kancelar exclude archived' })).toBe('conflict');
+    // A continuation that is not Core's cursor of this request restarts from the first page.
+    expect(yield* refusal({ cursor: 'not-a-continuation', query: 'kancelar' })).toBe('cursor');
+    expect(world.counts).toEqual(NO_COST);
+    // An ordinary mention of a role is searched as text.
+    expect((yield* discover(world, scope, 'kancelar customers')).results).toEqual([]);
+    expect(world.counts).toEqual({ accessDecisions: 1, moduleStateStatements: 1, pageStatements: 1 });
+  }),
+);
+
+it.effect('an access answer Core Access cannot give makes the discovery unavailable, never an empty success', () =>
+  Effect.gen(function* unavailableAccessFailsClosed() {
+    const store = yield* staffCorpus;
+    const world = recordingWorld(store, { ...allowedLists, [CATALOG_LIST]: { outcome: 'UNAVAILABLE' } });
+    const failure = yield* discover(world, scope, 'kancelar').pipe(Effect.flip);
+    expect(Schema.is(ShellProviderUnavailableError)(failure)).toBe(true);
+    expect(world.counts).toEqual({ accessDecisions: 1, moduleStateStatements: 1, pageStatements: 0 });
+  }),
+);
+
+it.effect('an expired composition authority searches nothing despite granted list access', () =>
+  Effect.gen(function* expiredCompositionSearchesNothing() {
+    const store = yield* staffCorpus;
+    const snapshot = yield* makeCompositionSnapshot(installedModules.map(contractOf), 1);
+    yield* TestClock.adjust(Duration.millis(2));
+    const world = recordingWorld(store, allowedLists, {
+      catalog: makeInstalledModuleCatalogLoader(Effect.succeed(snapshot)),
+    });
+    const failure = yield* discover(world, scope, 'kancelar').pipe(Effect.flip);
+    expect(Schema.is(ShellProviderUnavailableError)(failure)).toBe(true);
+    expect(world.counts).toEqual(NO_COST);
+  }),
+);
+
+it.effect('a module without a tenant state record is hidden, not an authorization uncertainty', () =>
+  Effect.gen(function* missingModuleStateIsHidden() {
+    const store = yield* staffCorpus;
+    const world = recordingWorld(store, allowedLists, {
+      moduleStates: { getTenantModuleStates: () => Effect.succeed([]) },
+    });
+    const response = yield* discover(world, scope, 'kancelar');
+    expect(response.results).toEqual([]);
+    expect(response.total).toBe(0);
+    expect(world.counts).toEqual({ accessDecisions: 0, moduleStateStatements: 1, pageStatements: 0 });
+  }),
+);
+
+for (const failure of ['defect', 'interruption'] as const) {
+  it.effect(`a Core page ${failure} propagates instead of becoming an ordinary answer`, () =>
+    Effect.gen(function* corePageFailurePropagates() {
+      const store = yield* staffCorpus;
+      const marker = new Error('Core page invariant failed');
+      const world = recordingWorld(store, allowedLists, {
+        queryPage: () => (failure === 'defect' ? Effect.die(marker) : Effect.interrupt),
+      });
+      const exit = yield* discover(world, scope, 'kancelar').pipe(Effect.exit);
+      expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(failure === 'defect');
+      expect(Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause)).toBe(failure === 'interruption');
+    }),
+  );
+}
+
+it.effect('interrupting a discovery cancels its in-flight Core page', () =>
+  Effect.gen(function* interruptedDiscoveryCancelsThePage() {
+    const store = yield* staffCorpus;
+    const started = yield* Deferred.make<true>();
+    const cancelled = yield* Deferred.make<true>();
+    const world = recordingWorld(store, allowedLists, {
+      queryPage: () =>
+        Deferred.succeed(started, true).pipe(
+          Effect.andThen(Effect.never),
+          Effect.onInterrupt(() => Deferred.succeed(cancelled, true)),
+        ),
+    });
+    const fiber = yield* discover(world, scope, 'kancelar').pipe(Effect.forkChild);
+    yield* Deferred.await(started);
+    yield* Fiber.interrupt(fiber);
+    expect(yield* Deferred.isDone(cancelled)).toBe(true);
+    expect(Exit.hasInterrupts(yield* Fiber.join(fiber).pipe(Effect.exit))).toBe(true);
+    expect(world.counts).toEqual({ accessDecisions: 1, moduleStateStatements: 1, pageStatements: 1 });
   }),
 );

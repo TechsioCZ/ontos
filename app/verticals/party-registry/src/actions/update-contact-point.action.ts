@@ -259,7 +259,7 @@ export const updateContactPointAction = defineAction(
   },
   handleUpdateContactPoint,
   (transaction, scope) =>
-    Effect.map(partyStaffIndexForTransaction(transaction, scope), (indexParty): Services => ({
+    Effect.map(partyStaffIndexForTransaction(transaction, scope), (indexParty) => ({
       update: (command: UpdateContactPointCommand) =>
         requireAdmittedPartySourceReference(transaction, scope, command.sourceReference).pipe(
           Effect.andThen(updateContactPointSourceRecord(transaction, scope, command)),

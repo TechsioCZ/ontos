@@ -1,7 +1,8 @@
 import type { OperationalScope } from '@app/core-runtime';
 import { defineScopedRoutine } from '@app/core-runtime';
-import { CoreSearchStaffWriter, CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import type { CoreSearchStaffWriterTransaction } from '@app/core-runtime/search/foundation/contracts';
+import { CoreSearchStaffWriter } from '@app/core-runtime/search/foundation/staff-writer';
 import { Context, Effect, Schema } from 'effect';
 
 import { MarketDefinitionSchema, SellingLegalEntityRefSchema } from '../../shared/market-contracts.ts';

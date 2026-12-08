@@ -178,7 +178,7 @@ export const endPartyOfficialIdentifierAction = defineAction(
   },
   handle,
   (transaction, scope) =>
-    Effect.map(partyStaffIndexForTransaction(transaction, scope), (indexParty): Services => ({
+    Effect.map(partyStaffIndexForTransaction(transaction, scope), (indexParty) => ({
       end: (payload) =>
         Effect.tap(makeEndService(transaction, scope.tenantId)(payload), ({ partyRef }) =>
           indexParty(partyRef.resourceId),

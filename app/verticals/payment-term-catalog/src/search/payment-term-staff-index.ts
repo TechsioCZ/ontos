@@ -4,10 +4,10 @@ import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/cont
 import type {
   CoreSearchStaffEntryWriteInput,
   CoreSearchStaffWriteFailure,
-  CoreSearchStaffWriterService,
   CoreSearchStaffWritersService,
   CoreSearchStaffWriterTransaction,
 } from '@app/core-runtime/search/foundation/contracts';
+import type { CoreSearchStaffWriterService } from '@app/core-runtime/search/foundation/staff-writer';
 import { Effect, Match } from 'effect';
 import type { PaymentTermDefinition } from '../../shared/domain/payment-term.ts';
 import { paymentTermResourceDescriptor } from '../../shared/resources/payment-term.ts';

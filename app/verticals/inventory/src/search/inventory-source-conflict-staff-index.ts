@@ -1,9 +1,8 @@
-import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
-import { CoreSearchStaffWriter, CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
-import type {
-  CoreSearchStaffEntryWriteInput,
-  CoreSearchStaffWriterService,
-} from '@app/core-runtime/search/foundation/contracts';
+import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import type { CoreSearchStaffEntryWriteInput } from '@app/core-runtime/search/foundation/contracts';
+import { CoreSearchStaffWriter } from '@app/core-runtime/search/foundation/staff-writer';
+import type { CoreSearchStaffWriterService } from '@app/core-runtime/search/foundation/staff-writer';
 import {
   compareCoreSearchText,
   CoreSearchStructuredDocumentSchema,
@@ -28,6 +27,8 @@ import {
 } from '../persistence/inventory-source-conflict-repository.ts';
 import type { InventorySourceConflictStaffSource } from '../persistence/inventory-source-conflict-repository.ts';
 import type { InventorySourceConflictPersistence } from '../services/inventory-source-conflict.service.ts';
+
+type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
 
 /*
  * The Inventory Source Conflict unit of the OntOS Search staff corpus (F-3, F-8). A conflict is a
@@ -246,7 +247,7 @@ export const indexInventorySourceConflictWrites = (
  * transaction (`CoreSearchStaffWriters`).
  */
 export const inventorySourceConflictWritePersistenceForScope = (
-  transaction: ScopedTransactionExecutor,
+  transaction: ScopedTransaction,
   scope: OperationalScope,
 ): Effect.Effect<InventorySourceConflictPersistence, never, CoreSearchStaffWriters> =>
   CoreSearchStaffWriters.pipe(
@@ -265,7 +266,7 @@ export const inventorySourceConflictWritePersistenceForScope = (
  */
 export const inInventorySourceConflictStaffTransaction = Effect.fn('InventorySourceConflictStaffIndex.inTransaction')(
   function* inInventorySourceConflictStaffTransaction<Value, Failure>(
-    transaction: ScopedTransactionExecutor,
+    transaction: ScopedTransaction,
     scope: OperationalScope,
     work: (source: InventorySourceConflictStaffSource) => Effect.Effect<Value, Failure, CoreSearchStaffWriter>,
   ) {

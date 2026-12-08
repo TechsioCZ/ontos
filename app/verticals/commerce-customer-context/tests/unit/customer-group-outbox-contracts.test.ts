@@ -1,6 +1,11 @@
 import { expect, it } from 'effect-rstest';
 import { Effect, Schema } from 'effect';
 import { createActionCollector } from '../../../../packages/core-runtime/src/actions/collector.ts';
+import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import type {
+  CoreSearchStaffWritersService,
+  CoreSearchStaffWriterTransaction,
+} from '@app/core-runtime/search/foundation/contracts';
 import { getActionHandler } from '@app/core-runtime/testing/actions';
 import {
   CommerceCustomerGroupMembershipSchema,
@@ -223,8 +228,26 @@ const unavailablePersistence: CustomerGroupPersistence = {
   update: () => Effect.fail(persistenceUnavailable()),
 };
 
+/**
+ * Staff writers that record every transaction asking for a writer. The handler writes the staff
+ * index only through the persistence its service factory builds, so a handler given persistence
+ * directly must never ask for one.
+ */
+const recordingStaffWriters = () => {
+  const executors: CoreSearchStaffWriterTransaction[] = [];
+  const writers: CoreSearchStaffWritersService = {
+    forTransaction: (transaction) =>
+      Effect.suspend(() => {
+        executors.push(transaction);
+        return Effect.die('The Action handler asked for a staff writer outside its persistence');
+      }),
+  };
+  return { executors, writers };
+};
+
 it.effect('records bounded audit evidence for a maximum-size valid group definition', () =>
   Effect.gen(function* maximumCustomerGroupDefinitionAudit() {
+    const staff = recordingStaffWriters();
     const maximumText = 'x'.repeat(4000);
     const maximumDefinition = {
       changeKind: 'CREATED' as const,
@@ -278,7 +301,8 @@ it.effect('records bounded audit evidence for a maximum-size valid group definit
         ...unavailablePersistence,
         create: () => Effect.succeed({ _tag: 'created', group: maximumGroup }),
       },
-    });
+    }).pipe(Effect.provideService(CoreSearchStaffWriters, staff.writers));
+    expect(staff.executors).toStrictEqual([]);
     const evidence = collector.snapshot();
     expect(JSON.stringify(evidence.auditEvidence).length).toBeLessThan(4096);
     expect(evidence.auditEvidence).toMatchObject({

@@ -1,10 +1,8 @@
-import { CoreDatabase } from '@app/core-runtime/db/client';
-import type { CoreSearchStaffCorpusService } from '@app/core-runtime/search/foundation/contracts';
-import { ontosSearchCorpusDeployment } from '@app/core-runtime/search/foundation/staff-corpus';
-import { makePostgresCoreSearchStaffCorpus } from '@app/core-runtime/search/structured/live';
-import { Context, Effect, Layer } from 'effect';
+import type { CoreSearchStaffCorpusService } from '@app/core-runtime/search/foundation/staff-corpus-service';
+import { Context } from 'effect';
+import type { Effect } from 'effect';
 
-import { ShellProviderUnavailableError } from './provider-contracts.ts';
+import type { ShellProviderUnavailableError } from './provider-contracts.ts';
 
 /*
  * The staff corpus of one tenant, read in-process by the Shell: Core's structured store over the
@@ -19,18 +17,3 @@ export interface OntosSearchCorpusService {
 export class OntosSearchCorpus extends Context.Service<OntosSearchCorpus, OntosSearchCorpusService>()(
   '@app/shell-super-app/api/ontos-search/corpus/OntosSearchCorpus',
 ) {}
-
-/** The corpus of each tenant over the Core database; a tenant outside the Core domains has none. */
-export const OntosSearchCorpusLive = Layer.effect(
-  OntosSearchCorpus,
-  Effect.gen(function* makeOntosSearchCorpus() {
-    const database = yield* CoreDatabase;
-    return {
-      forTenant: (tenantId: string) =>
-        ontosSearchCorpusDeployment(tenantId).pipe(
-          Effect.map((deployment) => makePostgresCoreSearchStaffCorpus(database, deployment)),
-          Effect.mapError((failure) => new ShellProviderUnavailableError({ cause: { kind: failure._tag } })),
-        ),
-    };
-  }),
-);

@@ -6,8 +6,6 @@ import { SecureRandom } from 'effect/crypto';
 import {
   BindPreVerificationSubjectPayloadSchema,
   BindPreVerificationSubjectResultSchema,
-} from '@app/privacy-contracts/bind-pre-verification-subject';
-import {
   WithdrawPreVerificationBindingPayloadSchema,
   WithdrawPreVerificationBindingResultSchema,
 } from '../../shared/actions/pre-verification-binding-operations.ts';

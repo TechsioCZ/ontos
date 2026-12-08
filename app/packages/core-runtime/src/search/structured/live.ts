@@ -39,12 +39,10 @@ import type {
   CoreSearchProjectionUnit,
   CoreSearchStructuredBinding,
 } from '../projection.ts';
-import { CoreSearchStaffCorpus, coreSearchStaffEffectiveAuthorization } from '../foundation/contracts.ts';
-import type {
-  CoreSearchStaffAuthorization,
-  CoreSearchStaffCorpusService,
-  CoreSearchStaffPage,
-} from '../foundation/contracts.ts';
+import { coreSearchStaffEffectiveAuthorization } from '../foundation/contracts.ts';
+import type { CoreSearchStaffAuthorization, CoreSearchStaffPage } from '../foundation/contracts.ts';
+import { CoreSearchStaffCorpus } from '../foundation/staff-corpus-service.ts';
+import type { CoreSearchStaffCorpusService } from '../foundation/staff-corpus-service.ts';
 import { coreSearchStableJson, CoreSearchStructuredPageRequestSchema, CoreSearchStructuredStore } from './contracts.ts';
 import type {
   CoreSearchStructuredPageRequest,

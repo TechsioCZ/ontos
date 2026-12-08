@@ -9,9 +9,9 @@ import type {
   CoreSearchStaffEntryWriteInput,
   CoreSearchStaffEpochCommandInput,
   CoreSearchStaffWritersService,
-  CoreSearchStaffWriterService,
   CoreSearchStaffWriterTransaction,
 } from '@app/core-runtime/search/foundation/contracts';
+import type { CoreSearchStaffWriterService } from '@app/core-runtime/search/foundation/staff-writer';
 import { LexicalScopeSchema } from '@app/core-runtime/search/lexical/contracts';
 import type { LexicalRequestInput } from '@app/core-runtime/search/lexical/contracts';
 import {

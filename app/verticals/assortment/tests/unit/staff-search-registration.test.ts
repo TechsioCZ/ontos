@@ -1,12 +1,13 @@
 import { getReadOwnerFactsResolver, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { CoreSearchStructuredBinding, OperationalScope, OwnerAuthorizationInput } from '@app/core-runtime';
 import { ListAccessConditionSchema } from '@app/core-runtime/access/decision/list-access';
-import { admitCoreSearchStaffUnit, CoreSearchStaffNotProvisioned } from '@app/core-runtime/search/foundation/contracts';
+import { admitCoreSearchStaffUnit } from '@app/core-runtime/search/foundation/contracts';
 import type {
   CoreSearchStaffAuthorization,
   CoreSearchStaffEntryWriteInput,
   CoreSearchStaffUnitInput,
 } from '@app/core-runtime/search/foundation/contracts';
+import { CoreSearchStaffNotProvisioned } from '@app/core-runtime/search/foundation/staff-not-provisioned';
 import { LexicalScopeSchema } from '@app/core-runtime/search/lexical/contracts';
 import {
   CoreSearchProjectionUnitSchema,

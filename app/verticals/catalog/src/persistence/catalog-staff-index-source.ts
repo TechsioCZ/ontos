@@ -1,3 +1,4 @@
+import type { ReadServiceFactory } from '@app/core-runtime';
 import { and, asc, eq, gt } from 'drizzle-orm';
 import { Effect } from 'effect';
 
@@ -11,8 +12,10 @@ import { CatalogPersistenceUnavailable } from './errors.ts';
  * backfills in. Every record carries exactly what its live entry is written from.
  */
 
+type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
+
 /** One page of the records of a unit after `after` (exclusive), at most `limit` of them. */
-type CatalogStaffIndexPage = CatalogStaffIndexSource<CatalogPersistenceUnavailable>;
+type CatalogStaffIndexPage = CatalogStaffIndexSource<CatalogPersistenceUnavailable, ScopedTransaction>;
 
 const unavailable = (cause: Error): CatalogPersistenceUnavailable => {
   const failure = new CatalogPersistenceUnavailable({

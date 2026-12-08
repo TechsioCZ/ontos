@@ -2,6 +2,7 @@
 // @ontos-deployment-app-id content
 // @ontos-module-id commerce.content
 import { ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY, defineOntosModuleManifest } from '@app/core-runtime';
+import type { OntosModuleManifestInput } from '@app/core-runtime';
 // <generated-module-manifest-imports>
 import { changeExternalDomainAction } from './src/actions/change-external-domain.action.ts';
 import { changeSelectionAction } from './src/actions/change-selection.action.ts';
@@ -58,7 +59,7 @@ const storefrontCurrentRequirement = (entrypointKey: string, name: string) => ({
 /** The Content module: its manifest identity and the writer of its staff search units. */
 const contentModuleId = 'commerce.content';
 
-export const contentManifest = defineOntosModuleManifest({
+export const contentManifest: OntosModuleManifestInput = defineOntosModuleManifest({
   activation: {
     defaultState: 'inactive',
     preservesHistoryWhenInactive: true,

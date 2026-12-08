@@ -17,8 +17,8 @@ import {
   BindPreVerificationSubjectActionPreconditionProblemSchema,
   BindPreVerificationSubjectActionSchemaErrorMiddleware,
   BindPreVerificationSubjectActionUnavailableProblemSchema,
-} from '@app/privacy-contracts/bind-pre-verification-subject/api';
-import type { BindPreVerificationSubjectActionProblem } from '@app/privacy-contracts/bind-pre-verification-subject/api';
+} from '../shared/apis/bind-pre-verification-subject-action.ts';
+import type { BindPreVerificationSubjectActionProblem } from '../shared/apis/bind-pre-verification-subject-action.ts';
 import { bindPreVerificationSubjectAction } from '../src/actions/bind-pre-verification-subject.action.ts';
 
 type DomainError = typeof bindPreVerificationSubjectAction.descriptor.domainErrorSchema.Type;

@@ -1,4 +1,4 @@
-import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import type {
   CoreSearchStaffEntryWriteInput,
@@ -11,6 +11,8 @@ import { Effect } from 'effect';
 import type { ContentUnavailable } from '../../shared/content-errors.ts';
 import { contentPersistenceUnavailable, withContentPersistenceFailure } from '../database/persistence-failure.ts';
 import { contents } from '../database/schema.ts';
+
+type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
 
 /*
  * The Content unit (`commerce.content.content`) of the OntOS Search staff corpus (F-3, F-8). A
@@ -111,16 +113,14 @@ const asContentFailure = <Value, Requirements>(
   );
 
 /** The Core staff writer composition binds to `transaction`: its writes commit or roll back with the transaction. */
-const staffWriterOf = Effect.fn('ContentStaffIndex.writer')(function* staffWriterOf(
-  transaction: ScopedTransactionExecutor,
-) {
+const staffWriterOf = Effect.fn('ContentStaffIndex.writer')(function* staffWriterOf(transaction: ScopedTransaction) {
   const writers = yield* CoreSearchStaffWriters;
   return yield* asContentFailure(writers.forTransaction(transaction));
 });
 
 /** Writes the entry of one Content in the business transaction that changed it. */
 export const writeContentStaffEntry = Effect.fn('ContentStaffIndex.write')(function* writeContentStaffEntry(
-  transaction: ScopedTransactionExecutor,
+  transaction: ScopedTransaction,
   state: ContentStaffState,
   scope: OperationalScope,
 ) {
@@ -133,7 +133,7 @@ export const CONTENT_STAFF_REBUILD_PAGE_SIZE = 200;
 
 /** The Content of the transaction's Tenant after `afterContentId` in id order, at most `limit`. */
 export const readContentStaffPage = Effect.fn('ContentStaffIndex.page')(function* readContentStaffPage(
-  transaction: ScopedTransactionExecutor,
+  transaction: ScopedTransaction,
   afterContentId: string | undefined,
   limit: number,
 ) {
@@ -161,7 +161,7 @@ export const readContentStaffPage = Effect.fn('ContentStaffIndex.page')(function
  * when it succeeds.
  */
 export type ContentStaffRebuildTransactions = <Value>(
-  body: (transaction: ScopedTransactionExecutor) => Effect.Effect<Value, ContentStaffFailure, CoreSearchStaffWriters>,
+  body: (transaction: ScopedTransaction) => Effect.Effect<Value, ContentStaffFailure, CoreSearchStaffWriters>,
 ) => Effect.Effect<Value, ContentStaffFailure, CoreSearchStaffWriters>;
 
 /** One rebuild page: where it starts, the epoch it fills and the tenant-wide scope it writes under. */
@@ -174,7 +174,7 @@ interface BackfillPage {
 
 /** Reads one page of Content and writes it into the rebuild epoch in the same transaction. */
 const backfillPage = Effect.fn('ContentStaffIndex.backfillPage')(function* backfillPage(
-  transaction: ScopedTransactionExecutor,
+  transaction: ScopedTransaction,
   { afterContentId, rebuildEpoch, scope }: BackfillPage,
 ) {
   const [writer, states] = yield* Effect.all(

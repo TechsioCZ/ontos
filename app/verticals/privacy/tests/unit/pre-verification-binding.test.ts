@@ -4,7 +4,7 @@ import { RegisteredGatewayWorkloadSchema } from '@app/core-runtime/auth/system-p
 import { Effect, Exit, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { BindPreVerificationSubjectPayloadSchema } from '@app/privacy-contracts/bind-pre-verification-subject';
+import { BindPreVerificationSubjectPayloadSchema } from '../../shared/actions/pre-verification-binding-operations.ts';
 import { PreVerificationBindingRejected } from '../../shared/actions/pre-verification-binding-rejected.ts';
 import {
   PreVerificationEligibilityRequestSchema,

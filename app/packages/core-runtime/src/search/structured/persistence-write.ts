@@ -18,7 +18,6 @@ import type { OperationalScope } from '../../operations/context.ts';
 import {
   CoreSearchStaffEntryWriteSchema,
   CoreSearchStaffEpochCommandSchema,
-  CoreSearchStaffNotProvisioned,
   CoreSearchStaffWriters,
 } from '../foundation/contracts.ts';
 import type {
@@ -27,11 +26,12 @@ import type {
   CoreSearchStaffUnit,
   CoreSearchStaffWriteFailure,
   CoreSearchStaffWriteResult,
-  CoreSearchStaffWriterService,
   CoreSearchStaffWritersService,
   CoreSearchStaffWriterTransaction,
 } from '../foundation/contracts.ts';
 import { ontosSearchCorpusDeployment } from '../foundation/staff-corpus.ts';
+import { CoreSearchStaffNotProvisioned } from '../foundation/staff-not-provisioned.ts';
+import type { CoreSearchStaffWriterService } from '../foundation/staff-writer.ts';
 import { CoreSearchProjectionDocumentSchema, validateCoreSearchStructuredDocument } from '../projection.ts';
 import type {
   CoreSearchProjectionDocument,

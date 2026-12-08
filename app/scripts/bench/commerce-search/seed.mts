@@ -148,7 +148,8 @@ import {
   DiscoveryCatalogProductRefSchema,
   DiscoveryCatalogVariantRefSchema,
 } from '../../../verticals/commerce-search/shared/domain/target-hint.ts';
-import type { makeNativeSearchIngress } from '../../integration/support/commerce-search-storefront-oauth-native-hosts.mts';
+
+import { BenchmarkOwnerFailure } from './owner-failure.mts';
 
 const BenchmarkSeedSchema = Schema.Int.check(Schema.isBetween({ maximum: 4_294_967_295, minimum: 0 }));
 export const decodeBenchmarkSeed = Schema.decodeUnknownResult(BenchmarkSeedSchema);
@@ -240,7 +241,8 @@ export interface BenchmarkSeedTarget {
   readonly legalEntityId: string;
   readonly marketId: string;
   readonly seed: number;
-  readonly storefrontAppId: string;
+  /** The Storefront Registry application UUID, the storefront identity Assortment scopes compare (not the app slug). */
+  readonly storefrontApplicationId: string;
   readonly tenantId: string;
 }
 
@@ -328,13 +330,7 @@ export class BenchmarkPopulationMismatch extends Schema.TaggedError<BenchmarkPop
   { fact: Schema.String },
 ) {}
 
-/** A governed owner call was refused, unreachable or answered outside its declared success schema. */
-export const BenchmarkOwnerFailureSchema = Schema.TaggedStruct('BenchmarkOwnerFailure', {
-  path: Schema.String,
-  reason: Schema.String,
-});
-export type BenchmarkOwnerFailure = typeof BenchmarkOwnerFailureSchema.Type;
-const ownerFailure = (path: string, reason: string) => BenchmarkOwnerFailureSchema.make({ path, reason });
+const ownerFailure = (path: string, reason: string) => new BenchmarkOwnerFailure({ path, reason });
 const refused = (path: string, reason: string) => Effect.fail(ownerFailure(path, reason));
 
 const mismatch = (fact: string) => new BenchmarkPopulationMismatch({ fact });
@@ -1048,7 +1044,7 @@ interface ProductLedger {
   readonly ruleRevisionRef: typeof CreateRuleResultSchema.Type.initialRuleRevisionRef;
 }
 
-const commercialScopeOf = ({ legalEntityId, marketId, storefrontAppId, tenantId }: BenchmarkSeedTarget) => ({
+const commercialScopeOf = ({ legalEntityId, marketId, storefrontApplicationId, tenantId }: BenchmarkSeedTarget) => ({
   channelRef: { moduleId: 'commerce.channel', resourceId: 'B2C', resourceType: 'commerce.channel.channel', tenantId },
   commerceMarketRef: {
     moduleId: 'commerce.market-catalog',
@@ -1064,7 +1060,7 @@ const commercialScopeOf = ({ legalEntityId, marketId, storefrontAppId, tenantId 
   },
   storefrontRef: {
     moduleId: 'commerce.storefront-registry',
-    resourceId: storefrontAppId,
+    resourceId: storefrontApplicationId,
     resourceType: 'commerce.storefront-registry.storefront-application',
     tenantId,
   },
@@ -1922,17 +1918,20 @@ export const runBenchmarkSeed = Effect.fn('CommerceSearchBenchmark.runSeed')(fun
   return yield* verifyBenchmarkPopulation({ seed, tenantId: target.tenantId }, binding, snapshot);
 });
 
-type NativeSearchIngress = Effect.Success<ReturnType<typeof makeNativeSearchIngress>>;
-type SetupGatewayRequest = Parameters<NativeSearchIngress['shell']['issueFixtureSetupGateway']>[0];
-
 /**
- * The owner audiences the native setup gateway declares; the gateway call below checks them
- * against its request type. An audience the gateway does not declare (today: the Cart
+ * The owner audiences the native setup gateway declares; a setup gateway request names only
+ * them. An audience the gateway does not declare (today: the Cart
  * open-selection population owner) has no authorized setup route; adding one is a provider
  * change, never a local credential.
  */
 const SetupGatewayAudienceSchema = Schema.Literals([assortmentAudience, catalogAudience]);
 const isSetupGatewayAudience = Schema.is(SetupGatewayAudienceSchema);
+type SetupGatewayAudience = typeof SetupGatewayAudienceSchema.Type;
+
+/** One setup gateway request: the owner audience, with the seller exactly for seller-scoped owner definitions. */
+type SetupGatewayRequest =
+  | { readonly audience: SetupGatewayAudience }
+  | { readonly audience: SetupGatewayAudience; readonly legalEntityId: string };
 
 /** The part of the native ingress the setup transport addresses. */
 export interface BenchmarkNativeGateway {
@@ -2007,7 +2006,7 @@ const nativeTransport =
  * Seeds one measured tenant: 100,000 Products × five real Variants through the native ingress.
  * The bench run supplies the configured tenant, seller, storefront, B2C market and authorized ingress.
  */
-export const seedBenchmarkTenant = (target: BenchmarkSeedTarget, ingress: NativeSearchIngress) =>
+export const seedBenchmarkTenant = (target: BenchmarkSeedTarget, ingress: BenchmarkNativeGateway) =>
   runBenchmarkSeed(target, nativeTransport(ingress), benchmarkFixture.products);
 
 export const benchmarkCohorts = {

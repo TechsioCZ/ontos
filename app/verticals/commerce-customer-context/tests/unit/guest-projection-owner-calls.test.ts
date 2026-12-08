@@ -83,6 +83,8 @@ const verified = (sourceAppId: SourceApp, workloadKey: string) =>
 
 type Ports = NonNullable<Parameters<typeof readGuestProjectionOwnerFacts>[2]>;
 const boundary = '2099-01-02T00:00:00.000Z';
+const storefrontApplicationId = '99999999-aaaa-4bbb-8ccc-dddddddddddd';
+const otherStorefrontApplicationId = '99999999-aaaa-4bbb-8ccc-eeeeeeeeeeee';
 const laterBoundary = '2099-01-03T00:00:00.000Z';
 const initialClock = DateTime.makeUnsafe('2099-01-01T00:00:00.000Z');
 
@@ -95,6 +97,7 @@ const harness = ({
   marketOffset = 1,
   mismatchedMarketId = false,
   negative = false,
+  registryApplication = 'stable',
   registryBoundary = boundary,
   registryChannelDenied = false,
   registryEnd = boundary,
@@ -109,6 +112,7 @@ const harness = ({
   marketOffset?: number;
   mismatchedMarketId?: boolean;
   negative?: boolean;
+  registryApplication?: 'absent' | 'changed' | 'stable';
   registryBoundary?: string | null;
   registryChannelDenied?: boolean;
   registryEnd?: string;
@@ -239,6 +243,14 @@ const harness = ({
         if (registryBoundary !== null) {
           Object.assign(response, { nextApplicabilityBoundary: registryBoundary });
         }
+        if (registryApplication !== 'absent') {
+          Object.assign(response, {
+            storefrontApplicationId:
+              registryApplication === 'changed' && registryReads > 1
+                ? otherStorefrontApplicationId
+                : storefrontApplicationId,
+          });
+        }
         return Schema.decodeUnknownSync(CurrentStorefrontApplicationResponseSchema)(response);
       }),
   };
@@ -263,7 +275,11 @@ const testPermittedSource = (app: SourceApp, workload: string) =>
       kind: 'ELIGIBLE',
       unchangedUntil: DateTime.makeUnsafe(boundary),
     });
-    expect(facts.registry).toMatchObject({ effectiveAt: facts.evaluatedAt, ownerRevision: 'storefront-r1' });
+    expect(facts.registry).toMatchObject({
+      effectiveAt: facts.evaluatedAt,
+      ownerRevision: 'storefront-r1',
+      storefrontApplicationId,
+    });
     expect(facts.market).not.toHaveProperty('effectiveFrom');
     expect(facts.registry).not.toHaveProperty('effectiveFrom');
     for (const request of requests) {
@@ -304,6 +320,22 @@ it.effect('fails the read if the Registry revision changes around Market', () =>
     expect(Result.isFailure(result)).toBe(true);
     expect(result).toMatchObject({ failure: { reason: 'Registry applicability changed around the Market read' } });
     expect(calls.at(-1)).toBe('registry:Bearer assertion-3');
+  }),
+);
+
+it.effect('fails the read unless Registry returns one Storefront application identity around Market', () =>
+  Effect.gen(function* testApplicationIdentity() {
+    const cases = [{ registryApplication: 'absent' }, { registryApplication: 'changed' }] as const;
+    yield* Effect.forEach([...cases], (settings) =>
+      Effect.gen(function* rejectApplicationIdentity() {
+        const { calls, ports } = harness(settings);
+        const source = verified('commerce-search', searchWorkload);
+        const failure = yield* Effect.flip(readGuestProjectionOwnerFacts(source, tuple, ports));
+        expect(Schema.is(GuestProjectionOwnerFactsUnavailable)(failure)).toBe(true);
+        expect(failure).toMatchObject({ reason: 'Registry did not return the Storefront application identity' });
+        expect(calls.at(-1)).toBe('registry:Bearer assertion-3');
+      }),
+    );
   }),
 );
 

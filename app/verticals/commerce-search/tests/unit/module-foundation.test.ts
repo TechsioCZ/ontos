@@ -74,8 +74,8 @@ import {
 import { discoveryQueryCalls, discoveryQueryRequirements } from '../../src/requirements/query-calls.ts';
 import { getReadCalls, getReadRun } from '../../../../packages/core-runtime/src/reads/definition.ts';
 import type { DiscoveryQueryServices } from '../../api/query-live.ts';
-import { storefrontProductSearchOperation } from '../../shared/apis/storefront-product-search.ts';
-import { storefrontSearchOperation } from '../../shared/apis/storefront-search.ts';
+import { storefrontProductSearchOperation } from '@app/commerce-search-contracts/storefront-product-search';
+import { storefrontSearchOperation } from '@app/commerce-search-contracts/storefront-search';
 import type { SearchOptionsPatch } from '../../shared/configuration/policy.ts';
 import { buildDiscoveryDocument } from '../../src/projection/document/build.ts';
 import { discoveryProjectionUnit, discoveryProjectionWorker } from '../../src/projection/run/registration.ts';

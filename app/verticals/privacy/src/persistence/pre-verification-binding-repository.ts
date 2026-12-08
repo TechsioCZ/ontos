@@ -1,4 +1,3 @@
-import type { PreVerificationSourceSubject } from '@app/privacy-contracts/bind-pre-verification-subject';
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { and, desc, eq, isNull } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
@@ -10,7 +9,10 @@ import {
   preVerificationSourceSubjectKey,
   rebindPreVerificationSubject,
 } from '../../shared/domain/pre-verification-binding.ts';
-import type { PreVerificationBindingRecord } from '../../shared/domain/pre-verification-binding.ts';
+import type {
+  PreVerificationBindingRecord,
+  PreVerificationSourceSubject,
+} from '../../shared/domain/pre-verification-binding.ts';
 import { PrivacyProcessingInterventionSchema } from '../../shared/domain/privacy-processing-eligibility.ts';
 import type { PrivacyProcessingIntervention } from '../../shared/domain/privacy-processing-eligibility.ts';
 import { preVerificationBindings, processingInterventions } from '../database/schema.ts';

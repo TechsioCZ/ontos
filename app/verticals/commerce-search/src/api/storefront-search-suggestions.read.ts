@@ -12,11 +12,11 @@ import {
   storefrontSuggestionsQueryOptions,
 } from '../../api/query-live.ts';
 import type { DiscoveryQueryServices } from '../../api/query-live.ts';
-import type { StorefrontSearchSuggestionsRequest } from '../../shared/apis/storefront-search-suggestions.ts';
+import type { StorefrontSearchSuggestionsRequest } from '@app/commerce-search-contracts/storefront-search-suggestions';
 import {
   StorefrontSearchSuggestionsRequestSchema,
   StorefrontSearchSuggestionsResponseSchema,
-} from '../../shared/apis/storefront-search-suggestions.ts';
+} from '@app/commerce-search-contracts/storefront-search-suggestions';
 import { runSuggestions } from '../query/suggestions.ts';
 
 const entrypointKey = 'commerce.search.api.storefront-search-suggestions';

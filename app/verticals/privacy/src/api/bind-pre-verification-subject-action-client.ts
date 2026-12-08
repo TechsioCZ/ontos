@@ -6,8 +6,8 @@ import { Effect, Redacted, Schema } from 'effect';
 import {
   BindPreVerificationSubjectActionApi,
   BindPreVerificationSubjectPayloadSchema,
-} from '../apis/bind-pre-verification-subject-action.ts';
-import type { BindPreVerificationSubjectPayload } from '../actions/bind-pre-verification-subject.ts';
+} from '../../shared/apis/bind-pre-verification-subject-action.ts';
+import type { BindPreVerificationSubjectPayload } from '../../shared/actions/bind-pre-verification-subject.ts';
 import { operationGateway } from './action-gateway.ts';
 
 const traceIdOption = 'traceId' as const;

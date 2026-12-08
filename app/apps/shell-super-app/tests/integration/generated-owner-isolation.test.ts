@@ -96,8 +96,7 @@ import {
   ShellInstalledModuleCatalog,
 } from '../../api/modules/installed-module-catalog.ts';
 import { ShellCompositionFactoryLive } from '../../api/modules/shell-composition.ts';
-import { OntosSearchCorpusLive } from '../../api/ontos-search/corpus.ts';
-import { OntosSearchFactoryLive } from '../../api/ontos-search/service.ts';
+import { OntosSearchCorpusLive, OntosSearchFactoryLive } from '../../api/ontos-search/service.ts';
 import {
   ShellGovernedReads,
   createShellGovernedReadDefinitionsLayer,

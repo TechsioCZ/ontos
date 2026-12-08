@@ -554,6 +554,9 @@ const catchUpExecutor = (
     if (sql.includes('search_structured_entries') && sql.startsWith('delete')) {
       return Option.some(write('remove').pipe(Effect.as(options.resource === null ? [] : [{ typo_term_ids: [8] }])));
     }
+    if (sql.includes('next_entry_ordinal')) {
+      return Option.some(write('entry-ordinals').pipe(Effect.as([{ first_ordinal: 0 }])));
+    }
     if (sql.startsWith('insert')) {
       return Option.some(write('structured-insert'));
     }
@@ -1134,7 +1137,7 @@ const profileOf = (weightClass: 'A' | 'B', morphology = false) =>
   Schema.decodeUnknownSync(CoreSearchStructuredProfileSchema)({
     analyzer: morphology ? { identity: identityInput, kind: 'morphology' } : { kind: 'none' },
     exactTitle: true,
-    formatVersion: 1,
+    formatVersion: 2,
     language: 'cs',
     metrics: ['price'],
     roles: [{ key: 'title', typo: false, weightClass }],

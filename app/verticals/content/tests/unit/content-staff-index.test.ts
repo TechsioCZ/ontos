@@ -1,17 +1,14 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { CoreSearchStructuredBinding, OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
-import {
-  admitCoreSearchStaffUnit,
-  CoreSearchStaffNotProvisioned,
-  CoreSearchStaffWriters,
-} from '@app/core-runtime/search/foundation/contracts';
+import { admitCoreSearchStaffUnit, CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import type {
   CoreSearchStaffAuthorization,
   CoreSearchStaffEntryWriteInput,
   CoreSearchStaffEpochCommandInput,
-  CoreSearchStaffWriterService,
   CoreSearchStaffWritersService,
 } from '@app/core-runtime/search/foundation/contracts';
+import { CoreSearchStaffNotProvisioned } from '@app/core-runtime/search/foundation/staff-not-provisioned';
+import type { CoreSearchStaffWriterService } from '@app/core-runtime/search/foundation/staff-writer';
 import { LexicalScopeSchema } from '@app/core-runtime/search/lexical/contracts';
 import {
   CoreSearchProjectionUnitSchema,
@@ -111,7 +108,7 @@ const corpusInput = {
   tenantId,
 } as const;
 
-const registrations = contentManifest.publicSurface.staffSearch;
+const registrations = contentManifest.publicSurface.staffSearch ?? [];
 const makeCorpus = makeInMemoryCoreSearchStaffCorpus({
   binding,
   corpus: Schema.decodeSync(CoreSearchProjectionUnitSchema)(corpusInput),

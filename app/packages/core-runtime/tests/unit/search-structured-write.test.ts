@@ -21,16 +21,13 @@ import {
   coreSearchDocumentOccurrences,
   CoreSearchStaffEntryWriteColumnsSchema,
   CoreSearchStaffEntryWriteSchema,
-  CoreSearchStaffNotProvisioned,
   evaluateCoreSearchSegmentedQuery,
   joinCoreSearchSlots,
   joinCoreSearchVectorSegments,
 } from '../../src/search/foundation/contracts.ts';
-import type {
-  CoreSearchStaffEntryWriteInput,
-  CoreSearchStaffWriterService,
-  CoreSearchVectorSegment,
-} from '../../src/search/foundation/contracts.ts';
+import type { CoreSearchStaffEntryWriteInput, CoreSearchVectorSegment } from '../../src/search/foundation/contracts.ts';
+import { CoreSearchStaffNotProvisioned } from '../../src/search/foundation/staff-not-provisioned.ts';
+import type { CoreSearchStaffWriterService } from '../../src/search/foundation/staff-writer.ts';
 import { LexicalScopeSchema } from '../../src/search/lexical/contracts.ts';
 import {
   CoreSearchApplyChangeSchema,

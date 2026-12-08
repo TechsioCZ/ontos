@@ -74,7 +74,7 @@ const scope = {
 const profileInput = {
   analyzer: { kind: 'none' },
   exactTitle: true,
-  formatVersion: 1,
+  formatVersion: 2,
   language: 'cs',
   metrics: [],
   roles: [{ key: 'title', typo: false, weightClass: 'A' }],

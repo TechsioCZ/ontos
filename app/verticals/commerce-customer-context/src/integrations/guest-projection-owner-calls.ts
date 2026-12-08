@@ -174,6 +174,45 @@ const answersGuestMarketPredicate = (
   evidence.scope.kind === 'EXACT_PREDICATE' &&
   evidence.scope.predicateRef === guestMarketPredicateRef(request, effectiveAt);
 
+type CurrentStorefrontApplication = Extract<CurrentStorefrontApplicationResponse, { outcome: typeof current }>;
+
+/** The Registry fact of a Storefront the owner confirmed as current before and after the Market read. */
+const mapCurrentRegistry = Effect.fn('GuestProjectionOwnerFacts.registryFact')(function* mapCurrent(
+  answeredAt: DateTime.Utc,
+  before: CurrentStorefrontApplication,
+  after: CurrentStorefrontApplication,
+) {
+  const registryBoundary = after.nextApplicabilityBoundary;
+  const horizon = registryHorizon(after);
+  if (
+    before.nextApplicabilityBoundary !== registryBoundary ||
+    !sameEnd(registryHorizon(before), horizon) ||
+    (registryBoundary !== undefined && registryBoundary <= after.effectiveAt)
+  ) {
+    return yield* unavailable('Registry applicability boundary changed around the Market read');
+  }
+  if (hasExpired(horizon, answeredAt)) {
+    return yield* unavailable('Registry projection facts expired before the answer');
+  }
+  const { storefrontApplicationId } = after;
+  if (storefrontApplicationId === undefined || storefrontApplicationId !== before.storefrontApplicationId) {
+    return yield* unavailable('Registry did not return the Storefront application identity');
+  }
+  const registry: Extract<GuestProjectionRegistryFact, { kind: typeof current }> & { unchangedUntil?: DateTime.Utc } = {
+    channel: after.requestedChannel,
+    effectiveAt: DateTime.makeUnsafe(after.effectiveAt),
+    kind: current,
+    ownerRevision: after.ownerRevision,
+    storefrontAppId: after.storefrontAppId,
+    storefrontApplicationId,
+    tenantId: after.tenantId,
+  };
+  if (horizon !== undefined) {
+    registry.unchangedUntil = horizon;
+  }
+  return registry;
+});
+
 const mapOwnerFacts = Effect.fn('GuestProjectionOwnerFacts.map')(function* mapFacts(
   tuple: GuestProjectionRequestedTuple,
   answeredAt: DateTime.Utc,
@@ -210,29 +249,7 @@ const mapOwnerFacts = Effect.fn('GuestProjectionOwnerFacts.map')(function* mapFa
     }
     return yield* unavailable('Registry could not confirm the requested Storefront');
   }
-  const registryBoundary = after.nextApplicabilityBoundary;
-  const horizon = registryHorizon(after);
-  if (
-    before.nextApplicabilityBoundary !== registryBoundary ||
-    !sameEnd(registryHorizon(before), horizon) ||
-    (registryBoundary !== undefined && registryBoundary <= after.effectiveAt)
-  ) {
-    return yield* unavailable('Registry applicability boundary changed around the Market read');
-  }
-  if (hasExpired(horizon, answeredAt)) {
-    return yield* unavailable('Registry projection facts expired before the answer');
-  }
-  const registry: Extract<GuestProjectionRegistryFact, { kind: typeof current }> & { unchangedUntil?: DateTime.Utc } = {
-    channel: after.requestedChannel,
-    effectiveAt: DateTime.makeUnsafe(after.effectiveAt),
-    kind: current,
-    ownerRevision: after.ownerRevision,
-    storefrontAppId: after.storefrontAppId,
-    tenantId: after.tenantId,
-  };
-  if (horizon !== undefined) {
-    registry.unchangedUntil = horizon;
-  }
+  const registry = yield* mapCurrentRegistry(answeredAt, before, after);
   return { evaluatedAt: effectiveAt, market: marketFact, registry, tuple } satisfies GuestProjectionBasisFacts;
 });
 

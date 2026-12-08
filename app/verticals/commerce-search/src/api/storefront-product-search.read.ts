@@ -12,11 +12,11 @@ import {
   storefrontListingQueryOptions,
 } from '../../api/query-live.ts';
 import type { DiscoveryQueryServices } from '../../api/query-live.ts';
-import type { StorefrontProductSearchRequest } from '../../shared/apis/storefront-product-search.ts';
+import type { StorefrontProductSearchRequest } from '@app/commerce-search-contracts/storefront-product-search';
 import {
   StorefrontProductSearchRequestSchema,
   StorefrontProductSearchResponseSchema,
-} from '../../shared/apis/storefront-product-search.ts';
+} from '@app/commerce-search-contracts/storefront-product-search';
 import { runProductListing } from '../query/listing.ts';
 
 const entrypointKey = 'commerce.search.api.storefront-product-search';

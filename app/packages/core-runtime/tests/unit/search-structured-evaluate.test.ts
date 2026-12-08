@@ -25,7 +25,7 @@ import type {
   CoreSearchStructuredPage,
   CoreSearchTierMechanism,
 } from '../../src/search/structured/contracts.ts';
-import { evaluateStructuredPage } from '../../src/search/structured/evaluate.ts';
+import { evaluateStructuredPage, structuredMemoryRowId } from '../../src/search/structured/evaluate.ts';
 import type { StructuredPageWindow } from '../../src/search/structured/evaluate.ts';
 import {
   STRUCTURED_VALUE_POSITION_GAP,
@@ -68,7 +68,7 @@ const tenantId = '10000000-0000-4000-8000-000000000001';
 const profile = Schema.decodeSync(CoreSearchStructuredProfileSchema)({
   analyzer: { kind: 'none' },
   exactTitle: true,
-  formatVersion: 1,
+  formatVersion: 2,
   language: 'cs',
   metrics: ['price'],
   roles: [
@@ -371,6 +371,11 @@ const run = (
 ): CoreSearchStructuredPage => Result.getOrThrow(evaluateStructuredPage(snapshot, compiled, window(parts)));
 const ids = (page: CoreSearchStructuredPage): readonly string[] =>
   page.hits.map(({ document }) => document.ref.resourceId);
+/** The opaque keyset position of a resource's entry: its row handle, never its rank. */
+const rowKey = (snapshot: StructuredScopeSnapshot, resourceId: string) => {
+  const document = snapshot.documents.find((candidate) => candidate.resourceId === resourceId);
+  return document === undefined ? undefined : { rowId: structuredMemoryRowId(snapshot.scopeId, document) };
+};
 const after = (cursor: CoreSearchStructuredCursorInput | undefined) =>
   cursor === undefined ? undefined : Schema.decodeSync(CoreSearchStructuredCursorSchema)(cursor);
 /** Reads every page of `pageSize` and returns the resource ids of each page. */
@@ -985,9 +990,12 @@ describe('metric ties', () => {
     expect(ids(page)).toEqual(pairs.flat());
     expect(readAll(snapshot, compiled, 1)).toEqual(pairs.flat().map((id) => [id]));
     expect(readAll(snapshot, compiled, 2)).toEqual(pairs);
-    const keyOf = (id: string) => page.hits.find(({ document }) => document.ref.resourceId === id)?.key;
-    expect(keyOf('t1')).toEqual({ k1: 0, k2: 0, k3: '100', k4: '', k5: 't1' });
-    expect(keyOf('t3')).toEqual({ k1: 1, k2: 0, k3: '', k4: '', k5: 't3' });
+    const hitOf = (id: string) => page.hits.find(({ document }) => document.ref.resourceId === id);
+    // The key names the entry, never its rank: the metric that orders it is reported beside it.
+    expect(hitOf('t1')?.key).toEqual(rowKey(snapshot, 't1'));
+    expect(hitOf('t1')?.metric).toEqual({ key: 'price', value: '100' });
+    expect(hitOf('t3')?.key).toEqual(rowKey(snapshot, 't3'));
+    expect(hitOf('t3')?.metric).toEqual({ key: 'price' });
   });
 });
 
@@ -1166,23 +1174,24 @@ describe('relevance order', () => {
     const page = run(stands, standQuery(relevance()));
     expect(page.total).toBe(6);
     expect(
-      page.hits.map(({ document, key, protected: isProtected, tier }) => ({
+      page.hits.map(({ document, pinned, protected: isProtected, tier }) => ({
         id: document.ref.resourceId,
         isProtected,
-        k3: key.k3,
+        pinned,
         tier: tier ?? null,
       })),
     ).toEqual([
-      // Protected: no tier base, only the field score (none here, the code is not text).
-      { id: 'r5', isProtected: true, k3: '0', tier: null },
-      { id: 'r1', isProtected: false, k3: '-500008', tier: 'exact_title' },
-      { id: 'r6', isProtected: false, k3: '-400000', tier: 'historical_code' },
+      // Protected: no tier, ahead of every ordinary tier.
+      { id: 'r5', isProtected: true, pinned: false, tier: null },
+      { id: 'r1', isProtected: false, pinned: false, tier: 'exact_title' },
+      { id: 'r6', isProtected: false, pinned: false, tier: 'historical_code' },
       // Same tier: the title (class A, weight 8) outranks the description (class D, weight 1).
-      { id: 'r2', isProtected: false, k3: '-300008', tier: 'direct' },
-      { id: 'r3', isProtected: false, k3: '-300001', tier: 'direct' },
-      { id: 'r4', isProtected: false, k3: '-8', tier: 'typo' },
+      { id: 'r2', isProtected: false, pinned: false, tier: 'direct' },
+      { id: 'r3', isProtected: false, pinned: false, tier: 'direct' },
+      { id: 'r4', isProtected: false, pinned: false, tier: 'typo' },
     ]);
-    expect(page.hits[0]?.key).toEqual({ k1: 0, k2: 32_767, k3: '0', k4: 'Lampa', k5: 'r5' });
+    // The key is the opaque row handle of the entry; the rank stays private to Core.
+    expect(page.hits[0]?.key).toEqual(rowKey(stands, 'r5'));
     expect(page.hits[0]?.codeMatches).toEqual([{ kind: 'sku', state: 'current', target: 'product' }]);
     expect(page.hits[2]?.codeMatches).toEqual([{ kind: 'sku', state: 'historical', target: 'product' }]);
   });
@@ -1231,8 +1240,9 @@ describe('rank adjustments', () => {
     const page = run(stands, standQuery(relevance([{ kind: 'pin', order: 0, resourceId: 'r4' }])));
     // The typo hit jumps over exact title, historical code and direct; the protected hit stays first.
     expect(ids(page)).toEqual(['r5', 'r4', 'r1', 'r6', 'r2', 'r3']);
-    expect(page.hits[1]?.key).toEqual({ k1: 1, k2: 0, k3: '-8', k4: 'Stojen kovovy', k5: 'r4' });
+    expect(page.hits[1]?.pinned).toBe(true);
     expect(page.hits[1]?.tier).toBe('typo');
+    expect(page.hits.filter(({ pinned }) => pinned)).toHaveLength(1);
   });
 
   it('orders pins by their position and never pins the protected hit', () => {
@@ -1247,7 +1257,14 @@ describe('rank adjustments', () => {
       ),
     );
     expect(ids(page)).toEqual(['r5', 'r3', 'r4', 'r1', 'r6', 'r2']);
-    expect(page.hits[0]?.key.k2).toBe(32_767);
+    expect(page.hits.map(({ pinned, protected: isProtected }) => ({ isProtected, pinned }))).toEqual([
+      { isProtected: true, pinned: false },
+      { isProtected: false, pinned: true },
+      { isProtected: false, pinned: true },
+      { isProtected: false, pinned: false },
+      { isProtected: false, pinned: false },
+      { isProtected: false, pinned: false },
+    ]);
   });
 
   it('lets boost and bury cross ordinary tiers but never the protected tier', () => {
@@ -1265,9 +1282,27 @@ describe('rank adjustments', () => {
         ]),
       ),
     );
-    // r3 is boosted twice and clamped to one million; r1 is buried below the typo hit.
+    // r3 crosses exact title and historical code; r1 is buried below the typo hit.
     expect(ids(page)).toEqual(['r5', 'r3', 'r6', 'r2', 'r4', 'r1']);
-    expect(page.hits.map(({ key }) => key.k3)).toEqual(['0', '-1300001', '-400000', '-300008', '-8', '499992']);
+    expect(page.hits.some(({ pinned }) => pinned)).toBe(false);
+  });
+
+  it('clamps the summed adjustment of a hit to one million', () => {
+    const page = run(
+      stands,
+      standQuery(
+        relevance([
+          {
+            amount: 1_000_000,
+            kind: 'boost',
+            selector: { kind: 'term', valueKey: structuredValueKey('brand', 'acme') },
+          },
+          { amount: 1_000_000, kind: 'boost', selector: { kind: 'resources', resourceIds: ['r3', 'r1'] } },
+        ]),
+      ),
+    );
+    // Direct r3 is boosted twice and exact-title r1 once: unclamped, r3 would outrank r1.
+    expect(ids(page)).toEqual(['r5', 'r1', 'r3', 'r6', 'r2', 'r4']);
   });
 
   it('never changes membership, total or counts', () => {
@@ -1535,7 +1570,6 @@ describe('exact codes', () => {
     expect(page.hits[0]?.protected).toBe(false);
     expect(page.hits[0]?.tier).toBe('historical_code');
     expect(page.hits[0]?.matchedMembers).toEqual(['m2']);
-    expect(page.hits[0]?.key.k3).toBe('-400000');
   });
 });
 
@@ -1564,9 +1598,9 @@ describe('keyset continuation', () => {
       activeRevision: '3',
       fingerprint: 'f'.repeat(64),
       invalidationRevision: '1',
-      key: { k1: 1, k2: 32_767, k3: '-400000', k4: 'Kabel', k5: 'r6' },
+      key: rowKey(stands, 'r6'),
       scopeId: '7',
-      version: 1,
+      version: 2,
     });
     const cursor = after(first.next);
     const second = run(stands, compiled, cursor === undefined ? {} : { after: cursor, pageSize: 4 });
@@ -1628,7 +1662,7 @@ const identityInput = {
 const morphologyProfile = Schema.decodeSync(CoreSearchStructuredProfileSchema)({
   analyzer: { identity: identityInput, kind: 'morphology' },
   exactTitle: true,
-  formatVersion: 1,
+  formatVersion: 2,
   language: 'cs',
   metrics: ['price'],
   roles: [
@@ -1726,12 +1760,15 @@ const typoSourceOf = (snapshot: StructuredScopeSnapshot): TypoCandidateSource =>
     term,
   }));
   return {
-    lookup: (keys) =>
-      Effect.succeed(
-        rows
-          .filter((row) => keys.some((key) => row.keys.has(key)))
-          .map(({ documentFrequency, term }): TypoCandidate => ({ documentFrequency, term })),
-      ),
+    mode: 'public',
+    source: {
+      lookup: (keys) =>
+        Effect.succeed(
+          rows
+            .filter((row) => keys.some((key) => row.keys.has(key)))
+            .map(({ documentFrequency, term }): TypoCandidate => ({ documentFrequency, term })),
+        ),
+    },
   };
 };
 

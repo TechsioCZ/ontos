@@ -1,5 +1,5 @@
-import { BindPreVerificationSubjectResultSchema } from '@app/privacy-contracts/bind-pre-verification-subject';
-import type { BindPreVerificationSubjectPayloadSchema } from '@app/privacy-contracts/bind-pre-verification-subject';
+import { BindPreVerificationSubjectResultSchema } from '@app/privacy/actions/bind-pre-verification-subject';
+import type { BindPreVerificationSubjectPayloadSchema } from '@app/privacy/actions/bind-pre-verification-subject';
 import type { CommunicationRequestEncoded } from '@app/communications-contracts/communication-request';
 import { COUNTERPARTY_INVITATION_COMMUNICATION } from '@app/counterparty-invitation-contracts/counterparty-invitation-communication';
 import { Context, DateTime, Effect, Layer, Option, Schema } from 'effect';

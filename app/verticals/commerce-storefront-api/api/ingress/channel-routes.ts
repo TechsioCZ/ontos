@@ -7,12 +7,13 @@ import { Config, Effect, Schema, Struct } from 'effect';
  * nothing.
  */
 interface ChannelRouteDeclaration {
-  readonly channels: readonly [StorefrontChannel, ...StorefrontChannel[]];
   /**
-   * `generated` on a route whose question is free text: the request never keeps a caller's correlation, so nothing the
-   * caller sends can travel on in a header or a log line.
+   * `question` on a public read whose whole question is the JSON body of a POST, because it is free text a customer
+   * typed. Such a request never keeps a caller's correlation, so nothing the caller sends can travel on in a header or
+   * a log line.
    */
-  readonly correlation?: 'generated';
+  readonly body?: 'question';
+  readonly channels: readonly [StorefrontChannel, ...StorefrontChannel[]];
   readonly form: 'customerAction' | 'customerRead' | 'publicRead';
   /**
    * The most owner attempts one request makes, where it calls a declared owner more than once, or only some of the
@@ -85,8 +86,8 @@ const currentPricingDecision = 'commerce.pricing.api.current-pricing-decision';
  * Commerce Search answers the whole question in one call. The question is the strict JSON body of a POST.
  */
 const searchRead = (capability: string) => ({
+  body: 'question' as const,
   channels: retailOnly,
-  correlation: 'generated' as const,
   form: 'publicRead' as const,
   ownerCalls: [currentApplication, `commerce.search.api.${capability}`] as const,
 });
@@ -215,10 +216,10 @@ export const channelRouteOwnerAttempts = (routeKey: ChannelRouteKey): number => 
   return ownerAttempts ?? ownerCalls.length;
 };
 
-/** How a route's correlation is resolved: `generated` when it never keeps a caller's correlation. */
-export const channelRouteCorrelation = (routeKey: ChannelRouteKey): ChannelRouteDeclaration['correlation'] => {
-  const { correlation }: ChannelRouteDeclaration = channelRoutes[routeKey];
-  return correlation;
+/** What a route's body is: `question` when the body is the whole free-text question of a public read. */
+export const channelRouteBody = (routeKey: ChannelRouteKey): ChannelRouteDeclaration['body'] => {
+  const { body }: ChannelRouteDeclaration = channelRoutes[routeKey];
+  return body;
 };
 
 const positive = Schema.Int.check(Schema.isGreaterThan(0));

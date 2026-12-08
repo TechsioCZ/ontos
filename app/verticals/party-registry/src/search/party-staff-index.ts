@@ -1,10 +1,11 @@
 import type { OperationalScope } from '@app/core-runtime/operations/context';
-import { CoreSearchStaffNotProvisioned, CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import type {
   CoreSearchStaffEntryWriteInput,
   CoreSearchStaffEpochCommandInput,
   CoreSearchStaffWriterTransaction,
 } from '@app/core-runtime/search/foundation/contracts';
+import { CoreSearchStaffNotProvisioned } from '@app/core-runtime/search/foundation/staff-not-provisioned';
 import { compareCoreSearchText } from '@app/core-runtime/search/structured/contracts';
 import { and, asc, eq, gt, inArray, notExists, sql } from 'drizzle-orm';
 import { Effect, Schema } from 'effect';

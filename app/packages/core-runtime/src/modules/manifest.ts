@@ -5,6 +5,7 @@ import { HttpApi } from 'effect/http-api';
 import {
   AccessDeclarationSchema,
   AccessFieldGroupSchema,
+  AccessKeySchema,
   AccessKeySyntaxSchema,
   AccessActorSchema,
   AccessWorkloadSchema,
@@ -210,6 +211,11 @@ export const OntosOutboxSubscriptionContractSchema = Schema.Struct({
  * company scope of the unit's entries, provisioned on the Core unit row when the module is
  * activated. A `forbidden` (tenant-scoped) unit's visibility never depends on the `legal-entity`
  * dimension; a `required` or `optional` unit's always does.
+ *
+ * `listRead` binds the governed staff LIST read the unit's records are listed under: the owner's
+ * own read declaration, its field read gates, and for every mapped field the field read gates that
+ * govern it (an empty list attests no additional gate). A unit without one is never searched as
+ * indexed.
  */
 export const OntosStaffSearchRegistrationSchema = Schema.Struct({
   declaration: Schema.Struct({
@@ -225,6 +231,18 @@ export const OntosStaffSearchRegistrationSchema = Schema.Struct({
     secondary: Schema.Array(Schema.String),
     title: Schema.String,
   }),
+  listRead: Schema.optionalKey(
+    Schema.Struct({
+      accessDeclaration: AccessDeclarationSchema,
+      accessFieldGroups: Schema.Array(AccessFieldGroupSchema),
+      fieldGates: Schema.Array(
+        Schema.Struct({
+          field: nonEmptyString,
+          gates: Schema.Array(AccessKeySchema),
+        }),
+      ),
+    }),
+  ),
   unit: CoreSearchStaffUnitSchema,
 });
 
@@ -852,8 +870,8 @@ export const defineOntosModuleManifest = <const Input extends OntosModuleManifes
   if (staffSearch !== undefined) {
     Object.assign(publicSurface, {
       staffSearch: Object.freeze(
-        staffSearch.map(({ declaration, fields, unit }) =>
-          freezePlain({
+        staffSearch.map(({ declaration, fields, listRead, unit }) => {
+          const registration = {
             declaration: { ...declaration, dimensions: [...declaration.dimensions] },
             fields: {
               ...fields,
@@ -862,8 +880,18 @@ export const defineOntosModuleManifest = <const Input extends OntosModuleManifes
               secondary: [...fields.secondary],
             },
             unit: { ...unit },
-          }),
-        ),
+          };
+          if (listRead !== undefined) {
+            Object.assign(registration, {
+              listRead: {
+                accessDeclaration: listRead.accessDeclaration,
+                accessFieldGroups: [...listRead.accessFieldGroups],
+                fieldGates: listRead.fieldGates.map(({ field, gates }) => ({ field, gates: [...gates] })),
+              },
+            });
+          }
+          return freezePlain(registration);
+        }),
       ),
     });
   }

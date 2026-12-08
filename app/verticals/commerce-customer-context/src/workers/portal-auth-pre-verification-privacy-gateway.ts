@@ -1,9 +1,9 @@
 import type { CommunicationRequestEncoded } from '@app/communications-contracts/communication-request';
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
 import { computeCanonicalValueHash } from '@app/core-runtime/access/enforcement';
-import type { BindPreVerificationSubjectResultSchema } from '@app/privacy-contracts/bind-pre-verification-subject';
-import { BindPreVerificationSubjectPayloadSchema } from '@app/privacy-contracts/bind-pre-verification-subject';
-import { executeBindPreVerificationSubjectWithAuthorization } from '@app/privacy-contracts/bind-pre-verification-subject/client';
+import type { BindPreVerificationSubjectResultSchema } from '@app/privacy/actions/bind-pre-verification-subject';
+import { BindPreVerificationSubjectPayloadSchema } from '@app/privacy/api/bind-pre-verification-subject-action';
+import { executeBindPreVerificationSubjectWithAuthorization } from '@app/privacy/api/bind-pre-verification-subject-action/client';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
 import { Config, Context, Effect, Layer, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';

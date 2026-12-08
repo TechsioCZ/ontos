@@ -90,12 +90,6 @@ export const STRUCTURED_MAX_VECTOR_BYTES = 1_048_575;
 export const STRUCTURED_MAX_SCOPE_PREFIX_BYTES = 14;
 /** Longest facet marker: `f:` plus base 36 of the largest integer key id. */
 export const STRUCTURED_MAX_FACET_MARKER_BYTES = 8;
-/** UTF-8 bound of the resource id for the name-order index. */
-export const STRUCTURED_MAX_RESOURCE_ID_BYTES = 840;
-/** UTF-8 bound of the normalized title for the name-order index. */
-export const STRUCTURED_MAX_TITLE_KEY_BYTES = 900;
-/** UTF-8 bound of the title for the name-order index. */
-export const STRUCTURED_MAX_TITLE_BYTES = 900;
 /** Each field value starts this many positions after the previous value; no phrase crosses values. */
 export const STRUCTURED_VALUE_POSITION_GAP = 2;
 /**

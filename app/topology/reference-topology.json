@@ -8356,6 +8356,12 @@
       "description": "Commerce Storefront API-owned public error catalogue, Problem Details, partial notices and request headers."
     },
     {
+      "id": "commerce-search-contracts",
+      "package": "@app/commerce-search-contracts",
+      "path": "packages/commerce-search-contracts",
+      "description": "Commerce Search-owned public storefront discovery contracts and generated clients."
+    },
+    {
       "id": "commerce-customer-context-contracts",
       "package": "@app/commerce-customer-context-contracts",
       "path": "packages/commerce-customer-context-contracts",

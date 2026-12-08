@@ -89,7 +89,7 @@ const identityInput = {
 const profileInput: CoreSearchStructuredProfileInput = {
   analyzer: { identity: identityInput, kind: 'morphology' },
   exactTitle: true,
-  formatVersion: 1,
+  formatVersion: 2,
   language: 'cs',
   metrics: ['price'],
   roles: [

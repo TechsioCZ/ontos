@@ -43,9 +43,10 @@ export const commerceSearchRegistration = defineVerticalRuntimeRegistration({
       'search-configuration-current': () => import('./src/api/search-configuration-current-client.ts'),
       'search-configuration-revisions': () => import('./src/api/search-configuration-revisions-client.ts'),
       'search-projection-status': () => import('./src/api/search-projection-status-client.ts'),
-      'storefront-product-search': () => import('./src/api/storefront-product-search-client.ts'),
-      'storefront-search': () => import('./src/api/storefront-search-client.ts'),
-      'storefront-search-suggestions': () => import('./src/api/storefront-search-suggestions-client.ts'),
+      'storefront-product-search': () => import('@app/commerce-search-contracts/storefront-product-search/client'),
+      'storefront-search': () => import('@app/commerce-search-contracts/storefront-search/client'),
+      'storefront-search-suggestions': () =>
+        import('@app/commerce-search-contracts/storefront-search-suggestions/client'),
       // </generated-module-registration-apis>
     },
     components: {

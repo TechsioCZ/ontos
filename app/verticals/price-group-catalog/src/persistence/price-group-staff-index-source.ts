@@ -1,4 +1,4 @@
-import type { ScopedTransactionExecutor } from '@app/core-runtime';
+import type { CoreSearchStaffWriterTransaction } from '@app/core-runtime/search/foundation/contracts';
 import { Effect, Schema } from 'effect';
 
 import { PriceGroupPersistenceUnavailable } from '../../shared/domain/price-group-errors.ts';
@@ -50,7 +50,7 @@ type PriceGroupStaffIndexSelection =
   | { readonly priceGroupIds: readonly string[] };
 
 /** The transaction the source reads in: the owner routine invoker of one Tenant transaction. */
-export type PriceGroupStaffIndexSourceTransaction = Pick<ScopedTransactionExecutor, 'invoke' | 'scope'>;
+export type PriceGroupStaffIndexSourceTransaction = CoreSearchStaffWriterTransaction;
 
 export interface PriceGroupStaffIndexSource {
   /** The next Price Groups of the Tenant after `after` in Price Group id order, at most `limit`. */
