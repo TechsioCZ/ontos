@@ -593,6 +593,16 @@ Commerce Portal Account/Principal enrollment and then invoke explicit Counterpar
 The invitation is not a Permission or Current access. Delivery endpoint, email domain, Party
 Relationship, account existence, or invitation delivery alone never grant authority.
 
+**Counterparty Access Invitation acceptance** — A customer already signed in to the Commerce
+Portal accepts an invitation without enrolling again: with the invitation secret, and only when the
+customer's own verified email address, normalised, is the address the invitation was released to.
+The secret is checked first: an unknown, revoked, already used or wrongly stated invitation is one
+neutral answer, and only the holder of the secret learns that it expired or was sent to another
+address. A Counterparty-wide invitation is accepted on any Storefront of the inviting Selling Legal
+Entity, a Storefront invitation only on its own Storefront. Accepting grants only the missing
+invited Permissions, leaves every other grant and any Retail profile unchanged, and repeating it is
+the same acceptance. A customer cannot recover an invitation; the inviter sends a new one.
+
 ## Catalog language and exact selection
 
 Catalog terms describe shared Commerce semantics, not customer-specific implementations. Product,

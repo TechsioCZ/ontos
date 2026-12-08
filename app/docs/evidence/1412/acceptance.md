@@ -37,6 +37,25 @@ re-grade, and none is made. What the rework changes in the evidence:
 Run output of the rework: [run output of 7 December 2026](run-output/2026-12-07.md). The dated sections and matrix
 cells below describe the tree they name.
 
+### Invitation acceptance, 8 December 2026
+
+One more operation is published: `invitation-acceptance.accept`,
+`PUT /storefront/v1/invitations/{invitationId}/acceptance` (lane srest-09, branch `srest/09-invitation-acceptance`,
+product owner decision of 8 December 2026). The signed-in customer an invitation was sent to accepts it with the secret
+its link carried. A composed suite proves it over the real owners:
+
+- accept, then read the Counterparty;
+- another signed-in customer holding the right secret is refused as another address;
+- a wrong secret and an invitation already used are one neutral `404`;
+- a repeat under the same key is replayed;
+- the Retail profile stays;
+- a storefront invitation is accepted only on its own storefront.
+
+The refusals suite covers the route as it covers every published route. **No row status changes.** ACT-06 is invitation
+delivery, which stays BLOCKED on #1405 and #326. The invitation in the composed proof is seeded through Customer
+Context's own routines, because creating one needs Party Registry's contact reads. Run output:
+[invitation acceptance, 8 December 2026](run-output/2026-12-08-invitation-acceptance.md).
+
 ### Status changes in this re-grade
 
 | Row    | Was      | Now     | Gate                                                                                                                                                                   |

@@ -521,9 +521,30 @@ Context decides whether the customer may administer the Counterparty in that sco
 answers `204`, a claimed or expired one is refused. No lookup covers invitations, so the owner Action answers a
 repeat itself ([Repeating a change](#repeating-a-change)).
 
-Not published: create, resend and acceptance. Creating and resending need a Shell pair from Customer Context to
-Party Registry that does not exist (an ADR-0035 amendment and a security review), and no owner Action redeems a
-claim proof for a signed-in customer (#326, #1405).
+_Implemented_: accepting an invitation as the signed-in customer it was sent to,
+`PUT /storefront/v1/invitations/{invitationId}/acceptance` (`B2B`, product owner, 8 December 2026). The path is not
+under `/counterparties/{id}`: the customer holds no Counterparty access before it succeeds, and may hold only a
+Retail profile, which stays as it is. The storefront's claim page sends what the invitation link carried,
+`{ "proofReference", "claimProof" }`, with an `Idempotency-Key`; the edge forwards it once to Customer Context's
+`accept-counterparty-access-invitation` under the customer's own assertion and answers `200`
+`{ "counterpartyId", "invitationId", "permissions", "scope" }`.
+
+- Customer Context redeems the secret for the customer, compares the customer's own verified email address with the
+  address the proof was released to, and runs its claim Action as the customer. Only missing Permissions are granted;
+  other grants stay.
+- Every invitation the secret does not open (unknown, revoked, used by someone else, wrong secret) is one `404`
+  `INVITATION_NOT_FOUND`. Only with the right secret: `422` `INVITATION_EXPIRED`, or `403`
+  `INVITATION_RECIPIENT_MISMATCH` for another address. Attempts are throttled per customer as the enrollment claim
+  is (`429` `ACTION_RATE_LIMITED`).
+- A Counterparty-wide invitation is accepted on any storefront of the inviting company, a storefront invitation
+  only on its own storefront (`404` elsewhere).
+- Accepting again with the same secret answers the same acceptance, marked `Idempotent-Replayed` under the same key.
+- The secret is never logged, stored by the edge, answered or named in a problem.
+- Open point: the Shell answers a gateway context only for a portal member of the company. A signed-in account with
+  no portal role there is refused (`403`) before Customer Context is asked, so it cannot accept yet.
+
+Not published: create and resend. They need a Shell pair from Customer Context to Party Registry that does not
+exist (an ADR-0035 amendment and a security review) (#326, #1405).
 
 ### Payment terms
 
