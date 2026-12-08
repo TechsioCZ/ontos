@@ -6,6 +6,9 @@
 //   ZEROPS_TOKEN=… STABLE_BOOTSTRAP_JSON=… \
 //     node ops/zerops-stable/gha-bootstrap.mjs after-app --config STABLE.json --tag TAG [--apply]
 //
+//   ZEROPS_TOKEN=… STABLE_BOOTSTRAP_JSON=… DEV_EXTRA_ACCOUNTS_JSON=… \
+//     node ops/zerops-stable/gha-bootstrap.mjs accounts --config DEV.json [--apply]
+//
 // Without --apply each phase only reads and prints what it would do. The runner must be on the project's VPN
 // (database and `ssh app`). The app workspace must be installed and checked out cleanly at TAG.
 //
@@ -22,6 +25,10 @@
 //   each selling tenant's VAT baseline (seed-tax-baseline.mts), then each storefront tenant's sales setup: storefront
 //   registration, Czech B2C market, association and market settings, plus the synthetic products of the tenants the
 //   bundle names in `salesData`, all through native Actions over the public Shell.
+// accounts (any time on a running project; the first install is not repeated): the bundle's accounts file, unchanged,
+//   plus the extra accounts of DEV_EXTRA_ACCOUNTS_JSON (mergeExtraAccounts), through the same native bootstrap on the
+//   app container: dry run, a plan check that refuses a replaced password or anybody leaving, a native db18 backup,
+//   the commit and the verifying dry run, then each extra tenant's modules, activated by its owner.
 // Every step is idempotent and no issued key exists only in memory, so after-app reruns until it completes (the
 // workflow runs it again on a `bootstrap-fronts` install).
 //
@@ -88,20 +95,42 @@ const isRecord = (value) => typeof value === 'object' && value !== null && !Arra
  * Parses STABLE_BOOTSTRAP_JSON against the stable config. Errors name fields, never values. Returns the parts each
  * phase uses, with every account password keyed by email.
  */
-export const parseBootstrapBundle = (text, { catalog, config }) => {
-  if (typeof text !== 'string' || text.length === 0) fail('STABLE_BOOTSTRAP_JSON is required');
+const parseJsonSecret = (name, text) => {
+  if (typeof text !== 'string' || text.length === 0) fail(`${name} is required`);
   let value;
   try {
     value = JSON.parse(text);
   } catch {
-    fail('STABLE_BOOTSTRAP_JSON is not JSON');
+    fail(`${name} is not JSON`);
   }
-  if (!isRecord(value)) fail('STABLE_BOOTSTRAP_JSON must be an object');
+  if (!isRecord(value)) fail(`${name} must be an object`);
+  return value;
+};
+
+/** The bundle's envelope and its accounts file, as every phase reads them. */
+const bundleEnvelope = (text, config) => {
+  const value = parseJsonSecret('STABLE_BOOTSTRAP_JSON', text);
   const allowed = ['schemaVersion', 'kind', 'projectId', 'databaseAdminUrl', 'secrets', 'spec', 'accounts', 'modules', 'salesData'];
   const unknown = Object.keys(value).filter((key) => !allowed.includes(key));
   if (unknown.length > 0) fail(`STABLE_BOOTSTRAP_JSON has unknown keys ${unknown.join(', ')}`);
   if (value.schemaVersion !== 1 || value.kind !== BUNDLE_KIND) fail(`STABLE_BOOTSTRAP_JSON must be schemaVersion 1 of kind ${BUNDLE_KIND}`);
   if (value.projectId !== config.projectId) fail('STABLE_BOOTSTRAP_JSON names another project than the stable config');
+  const accounts = value.accounts;
+  if (!isRecord(accounts) || accounts.schemaVersion !== 2 || !Array.isArray(accounts.tenants)) {
+    fail('STABLE_BOOTSTRAP_JSON accounts must be the schemaVersion 2 accounts file');
+  }
+  if (Object.keys(accounts).some((key) => !ACCOUNT_KEYS.includes(key))) fail('STABLE_BOOTSTRAP_JSON accounts has unknown keys');
+  return value;
+};
+
+/**
+ * Only the accounts file of STABLE_BOOTSTRAP_JSON: what account reconciliation applies. The rest of the bundle is
+ * first-install input and is not checked against today's topology here.
+ */
+export const parseBundleAccounts = (text, { config }) => bundleEnvelope(text, config).accounts;
+
+export const parseBootstrapBundle = (text, { catalog, config }) => {
+  const value = bundleEnvelope(text, config);
   parseAdminUrl(value.databaseAdminUrl);
   try {
     validateSecretBundle(value.secrets, config);
@@ -115,10 +144,6 @@ export const parseBootstrapBundle = (text, { catalog, config }) => {
     fail('STABLE_BOOTSTRAP_JSON spec storefront services must exactly match the configured topology');
   }
   const accounts = value.accounts;
-  if (!isRecord(accounts) || accounts.schemaVersion !== 2 || !Array.isArray(accounts.tenants)) {
-    fail('STABLE_BOOTSTRAP_JSON accounts must be the schemaVersion 2 accounts file');
-  }
-  if (Object.keys(accounts).some((key) => !ACCOUNT_KEYS.includes(key))) fail('STABLE_BOOTSTRAP_JSON accounts has unknown keys');
   const passwords = new Map();
   for (const tenant of spec.tenants) {
     const written = accounts.tenants.filter(({ slug }) => slug === tenant.slug);
@@ -213,16 +238,28 @@ export const REMOTE_PREAMBLE = [
 /** Writes `text` to a private file on the container from inside the script; the content never reaches an argument. */
 const remoteFile = (name, text) => `printf %s ${quoted(base64(text))} | base64 -d >"$private/${name}"`;
 
-/** The native accounts bootstrap: dry run, then (apply) commit and the verifying dry run. */
-export const accountsScript = (accounts, apply) =>
+const ACCOUNTS_DRY_RUN = 'node scripts/bootstrap-stage-accounts.mts';
+const ACCOUNTS_COMMIT = 'node scripts/bootstrap-stage-accounts.mts --commit';
+
+/** The native accounts bootstrap on the app container: the private accounts file, then the given runs of it. */
+const accountsRuns = (accounts, commands) =>
   [
     ...REMOTE_PREAMBLE,
     remoteFile('accounts.json', JSON.stringify(accounts)),
     'cd apps/shell-super-app',
     'export ONTOS_STAGE_ACCOUNTS_FILE="$private/accounts.json"',
-    'node scripts/bootstrap-stage-accounts.mts',
-    ...(apply ? ['node scripts/bootstrap-stage-accounts.mts --commit', 'node scripts/bootstrap-stage-accounts.mts'] : []),
+    ...commands,
   ].join('\n');
+
+/** The native accounts bootstrap: dry run, then (apply) commit and the verifying dry run. */
+export const accountsScript = (accounts, apply) =>
+  accountsRuns(accounts, [ACCOUNTS_DRY_RUN, ...(apply ? [ACCOUNTS_COMMIT, ACCOUNTS_DRY_RUN] : [])]);
+
+/** One run of the native accounts bootstrap: `dry-run` writes nothing, `commit` reconciles the file. */
+export const accountsRunScript = (accounts, run) => {
+  if (run !== 'dry-run' && run !== 'commit') fail(`unknown accounts run ${run}`);
+  return accountsRuns(accounts, [run === 'commit' ? ACCOUNTS_COMMIT : ACCOUNTS_DRY_RUN]);
+};
 
 /** One tenant's module activation as its owner (activate-tenant-modules.mts). */
 export const modulesScript = ({ email, moduleKeys, password, tenantId }, apply) =>
@@ -255,9 +292,10 @@ export const workloadsScript = (registrations, apply) =>
 /**
  * `ssh app` over the project VPN; the script (with its secrets) is ssh's stdin, its output goes to this stderr. The
  * runner has no SSH identity of its own, so each call presents a fresh throwaway key. The script is POSIX sh: the
- * container's Alpine image guarantees `sh`, not bash.
+ * container's Alpine image guarantees `sh`, not bash. With `capture`, the script's stdout is also returned, for a
+ * plan check.
  */
-export const runRemote = (script, { run = spawnSync } = {}) => {
+export const runRemote = (script, { capture = false, run = spawnSync } = {}) => {
   const directory = mkdtempSync(path.join(tmpdir(), 'ontos-stable-ssh-'));
   try {
     const identity = path.join(directory, 'id_ed25519');
@@ -278,9 +316,11 @@ export const runRemote = (script, { run = spawnSync } = {}) => {
         'app',
         'sh -l -s',
       ],
-      { encoding: 'utf8', input: script, maxBuffer: 64 * 1024 * 1024, stdio: ['pipe', 2, 2] },
+      { encoding: 'utf8', input: script, maxBuffer: 64 * 1024 * 1024, stdio: ['pipe', capture ? 'pipe' : 2, 2] },
     );
+    if (capture && typeof result.stdout === 'string') process.stderr.write(result.stdout);
     if (result.error || result.status !== 0) fail('a step on the app container failed (its output is above)');
+    return capture ? result.stdout : undefined;
   } finally {
     rmSync(directory, { force: true, recursive: true });
   }
@@ -733,22 +773,211 @@ export const afterApp = async ({ apply, bundle, config, deps, log }) => {
   return { applied: true, sales };
 };
 
-const USAGE = 'Usage: gha-bootstrap.mjs before-app|after-app --config STABLE.json --tag TAG [--apply]';
+/**
+ * DEV_EXTRA_ACCOUNTS_JSON (a private GitHub secret; parsed here, never printed or written): the DEV-only tenants and
+ * their accounts beyond the bundle's, in the accounts file's own tenant and account shapes, and the modules each of
+ * those tenants runs (activated by its owner after the commit, as the bundle's `modules` are).
+ *   { "schemaVersion": 1, "kind": "ontos.dev.extra-accounts", "tenants": [<a new tenant of the accounts file>],
+ *     "modules": { "<slug of one of these tenants>": ["<module key>", …] } }
+ */
+export const EXTRA_ACCOUNTS_KIND = 'ontos.dev.extra-accounts';
+const PLATFORM_TENANT_SLUG = 'ontos-platform';
+
+/**
+ * The bundle's accounts file with the DEV tenants added after its own: every bundle tenant and account entry is kept
+ * exactly as it is (so no existing password changes). An email appears once in the whole file, and no identifier of a new tenant or account is one the file already uses.
+ * Errors name fields and emails, never passwords.
+ */
+export const mergeExtraAccounts = (base, text) => {
+  const extra = parseJsonSecret('DEV_EXTRA_ACCOUNTS_JSON', text);
+  const unknown = Object.keys(extra).filter((key) => !['schemaVersion', 'kind', 'tenants', 'modules'].includes(key));
+  if (unknown.length > 0) fail(`DEV_EXTRA_ACCOUNTS_JSON has unknown keys ${unknown.join(', ')}`);
+  if (extra.schemaVersion !== 1 || extra.kind !== EXTRA_ACCOUNTS_KIND) {
+    fail(`DEV_EXTRA_ACCOUNTS_JSON must be schemaVersion 1 of kind ${EXTRA_ACCOUNTS_KIND}`);
+  }
+  const tenants = extra.tenants;
+  if (!Array.isArray(tenants) || !tenants.every(isRecord)) fail('DEV_EXTRA_ACCOUNTS_JSON tenants must be a list of tenants');
+  for (const tenant of tenants) {
+    if (!Array.isArray(tenant.accounts) || tenant.accounts.length === 0 || !tenant.accounts.every(isRecord)) {
+      fail(`DEV_EXTRA_ACCOUNTS_JSON tenant ${tenant.slug} needs its accounts`);
+    }
+    // Core creates the platform tenant itself (core-runtime auth/platform-tenant.ts); only its commit, never the
+    // dry run, meets that row, so the slug is refused here.
+    if (tenant.slug === PLATFORM_TENANT_SLUG) fail(`DEV_EXTRA_ACCOUNTS_JSON tenant slug ${tenant.slug} is Core's own platform tenant`);
+  }
+  const merged = { ...base, tenants: [...base.tenants, ...tenants] };
+  const once = (label, values) => {
+    const seen = new Set();
+    for (const value of values) {
+      const key = String(value).toLowerCase();
+      if (seen.has(key)) fail(`the merged accounts file holds ${label === 'email' ? `the email ${value}` : label} more than once`);
+      seen.add(key);
+    }
+  };
+  const accounts = merged.tenants.flatMap((tenant) => tenant.accounts);
+  once('email', [...accounts.map(({ email }) => email), ...(base.retiredAccountEmails ?? [])]);
+  once('a tenant slug', merged.tenants.map(({ slug }) => slug));
+  once('a tenant id', [...merged.tenants.map(({ tenantId }) => tenantId), ...(base.retiredTenants ?? []).map(({ tenantId }) => tenantId)]);
+  once('a legal entity id', [
+    ...merged.tenants.map(({ legalEntity }) => legalEntity?.legalEntityId),
+    ...(base.retiredTenants ?? []).map(({ legalEntityId }) => legalEntityId),
+  ]);
+  once('a module state id', merged.tenants.map(({ moduleStateId }) => moduleStateId));
+  once('a principal id', [...accounts.map(({ principalId }) => principalId), ...(base.retiredTenants ?? []).flatMap(({ principalIds }) => principalIds)]);
+  once('an auth binding id', accounts.map(({ authBindingId }) => authBindingId));
+  return merged;
+};
+
+/**
+ * The module activations of DEV_EXTRA_ACCOUNTS_JSON: per tenant of its own, the shipped module keys, in order, and the
+ * owner who activates them. Errors name fields and slugs, never passwords.
+ */
+export const extraModuleActivations = (text, { catalog }) => {
+  const extra = parseJsonSecret('DEV_EXTRA_ACCOUNTS_JSON', text);
+  const modules = extra.modules ?? {};
+  if (!isRecord(modules)) fail('DEV_EXTRA_ACCOUNTS_JSON modules must map tenant slugs to module keys');
+  return Object.entries(modules).map(([slug, moduleKeys]) => {
+    const tenant = (extra.tenants ?? []).find((candidate) => candidate.slug === slug);
+    if (tenant === undefined) fail(`DEV_EXTRA_ACCOUNTS_JSON modules names ${slug}, which is not one of its tenants`);
+    if (!Array.isArray(moduleKeys) || moduleKeys.length === 0 || new Set(moduleKeys).size !== moduleKeys.length) {
+      fail(`DEV_EXTRA_ACCOUNTS_JSON modules.${slug} must be a non-empty list of unique module keys`);
+    }
+    const unshipped = moduleKeys.filter((key) => !catalog.moduleIds.has(key));
+    if (unshipped.length > 0) fail(`DEV_EXTRA_ACCOUNTS_JSON modules.${slug} names modules the catalog does not ship: ${unshipped.join(', ')}`);
+    const owner = tenant.accounts.find(({ grants }) => grants?.owner === true);
+    if (owner === undefined) fail(`DEV_EXTRA_ACCOUNTS_JSON tenant ${slug} has no owner to activate its modules`);
+    return { email: owner.email, moduleKeys, password: owner.password, slug, tenantId: tenant.tenantId };
+  });
+};
+
+const ACCOUNT_PLAN_LINE =
+  /^Dry run skipped the Better Auth account (?<email>\S+): the run would (?<action>create it|leave its password|replace its password and end its sessions)(?: and mark its email verified)?$/u;
+/** Dry run lines of a change to somebody who already signs in: a departure, an ended app, a revocation. */
+const DISRUPTIVE_PLAN_LINES = [
+  /^Would retire /u,
+  /^The Principal of /u,
+  /^Would end connected app /u,
+  /which somebody leaves$/u,
+  /connected apps of the people it retires$/u,
+  /connected apps whose departure an earlier run completed$/u,
+];
+
+/**
+ * Checks a dry run of the merged file before it is committed: every account of the file is planned once, nobody's
+ * password is replaced, nobody leaves and no session ends. After the commit (`committed`), the verifying dry run must
+ * leave every account as it is. Returns the planned emails by action.
+ */
+export const checkAccountsPlan = (output, accounts, { committed = false } = {}) => {
+  const lines = output.split('\n').map((line) => line.trim());
+  if (!lines.some((line) => line.startsWith('Nothing was written.'))) fail('the accounts dry run printed no complete plan');
+  const disruptive = lines.filter((line) => DISRUPTIVE_PLAN_LINES.some((pattern) => pattern.test(line)));
+  const revocations = lines.map((line) => /^Would write (\d+) audit events/u.exec(line)?.[1]).filter((count) => count !== undefined);
+  if (disruptive.length > 0 || revocations.some((count) => count !== '0')) {
+    fail('the accounts plan would end somebody\'s access or sessions; refusing (the plan is above)');
+  }
+  const planned = new Map();
+  for (const line of lines) {
+    const match = ACCOUNT_PLAN_LINE.exec(line);
+    if (match === null) continue;
+    const email = match.groups.email.toLowerCase();
+    if (planned.has(email)) fail(`the accounts plan names ${email} twice`);
+    planned.set(email, match.groups.action);
+  }
+  const emails = accounts.tenants.flatMap((tenant) => tenant.accounts.map(({ email }) => email.toLowerCase()));
+  const unplanned = emails.filter((email) => !planned.has(email));
+  if (unplanned.length > 0 || planned.size !== emails.length) fail(`the accounts plan does not match the file (${unplanned.join(', ') || 'extra accounts'})`);
+  const byAction = (action) => emails.filter((email) => planned.get(email) === action);
+  const reset = byAction('replace its password and end its sessions');
+  if (reset.length > 0) fail(`the accounts plan would replace the password of ${reset.join(', ')}; refusing`);
+  const created = byAction('create it');
+  if (committed && created.length > 0) fail(`after the commit, ${created.join(', ')} still do not exist`);
+  return { created, kept: byAction('leave its password') };
+};
+
+/**
+ * A native Zerops backup of the service, before a write: triggered, then waited for until a backup taken after the
+ * trigger is listed. Returns its name.
+ */
+export const backupService = async ({ client, log, pollMs = 10_000, serviceId, timeoutMs = 30 * 60_000 }) => {
+  const before = new Set((await client.listBackups(serviceId)).map(({ name }) => name));
+  const triggered = await client.backupService(serviceId);
+  log(`db18 backup triggered${triggered.async ? '; it runs in the background' : ''}`);
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const taken = (await client.listBackups(serviceId)).filter(({ name }) => !before.has(name));
+    if (taken.length > 0) return taken.at(-1).name;
+    if (Date.now() > deadline) fail('the db18 backup did not appear in time; nothing was committed');
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+  }
+};
+
+/**
+ * DEV account reconciliation, repeatable on a running project: the bundle's accounts file merged with the extra
+ * accounts, then on the app container the native bootstrap's dry run, the plan check, (apply) a db18 backup, the
+ * commit and the verifying dry run, with exactly the environment the first install runs it with; then each extra
+ * tenant's owner activates its modules (idempotent: active modules are skipped).
+ */
+export const reconcileAccounts = async ({ activations = [], apply, accounts, config, deps, log }) => {
+  const services = await deps.assertServices(config);
+  if (services.app.status !== 'ACTIVE') fail(`app is ${services.app.status}; start DEV before reconciling accounts`);
+  for (const tenant of accounts.tenants) {
+    const people = tenant.accounts.map(({ email, grants }) => `${email}${grants?.owner ? ' (owner)' : ''}`);
+    log(`tenant ${tenant.slug} ${tenant.tenantId}: ${people.join(', ')}`);
+  }
+  log('accounts: dry run of the merged file on the app container');
+  const plan = checkAccountsPlan(deps.remote(accountsRunScript(accounts, 'dry-run'), { capture: true }), accounts);
+  log(`plan: create ${plan.created.join(', ') || 'nothing'}; keep ${plan.kept.length} existing accounts unchanged`);
+  for (const { moduleKeys, slug } of activations) log(`modules ${slug} (after the commit): ${moduleKeys.join(', ')}`);
+  if (!apply) {
+    log('dry run only: rerun with --apply to back up db18 and commit');
+    return { applied: false, ...plan };
+  }
+  const backup = await deps.backup(config.services.db18);
+  log(`db18 backup ${backup} is listed`);
+  log('accounts: commit');
+  deps.remote(accountsRunScript(accounts, 'commit'), { capture: true });
+  log('accounts: verifying dry run');
+  const verified = checkAccountsPlan(deps.remote(accountsRunScript(accounts, 'dry-run'), { capture: true }), accounts, { committed: true });
+  log(`verified: all ${verified.kept.length} accounts exist and keep their passwords`);
+  for (const { email, moduleKeys, password, slug, tenantId } of activations) {
+    log(`modules ${slug}: ${moduleKeys.join(', ')}`);
+    deps.remote(modulesScript({ email, moduleKeys, password, tenantId }, true));
+  }
+  return { applied: true, backup, created: plan.created, kept: verified.kept.length };
+};
+
+const USAGE =
+  'Usage: gha-bootstrap.mjs before-app|after-app --config STABLE.json --tag TAG [--apply] | accounts --config DEV.json [--apply]';
 
 export const main = async (argv, { env = process.env, log = (line) => process.stderr.write(`${line}\n`) } = {}) => {
   const [phase, ...rest] = argv;
-  if (!['before-app', 'after-app'].includes(phase)) fail(USAGE);
+  if (!['before-app', 'after-app', 'accounts'].includes(phase)) fail(USAGE);
   const { values } = parseArgs({
     args: rest,
     options: { apply: { default: false, type: 'boolean' }, config: { type: 'string' }, tag: { type: 'string' } },
     strict: true,
   });
-  if (!values.config || !values.tag) fail(USAGE);
+  if (!values.config || (phase === 'accounts') === Boolean(values.tag)) fail(USAGE);
   if (!env.ZEROPS_TOKEN) fail('ZEROPS_TOKEN is required');
   const config = await loadStableConfig(values.config);
-  const bundle = parseBootstrapBundle(env.STABLE_BOOTSTRAP_JSON, { catalog: loadCatalog(), config });
   const client = createZeropsClient({ token: env.ZEROPS_TOKEN });
   const assertServices = (stable) => assertProjectServices(stable, { client });
+  if (phase === 'accounts') {
+    const accounts = mergeExtraAccounts(parseBundleAccounts(env.STABLE_BOOTSTRAP_JSON, { config }), env.DEV_EXTRA_ACCOUNTS_JSON);
+    return reconcileAccounts({
+      activations: extraModuleActivations(env.DEV_EXTRA_ACCOUNTS_JSON, { catalog: loadCatalog() }),
+      apply: values.apply,
+      accounts,
+      config,
+      deps: {
+        assertServices,
+        backup: (serviceId) => backupService({ client, log, serviceId }),
+        remote: (script, options) => runRemote(script, options),
+      },
+      log,
+    });
+  }
+  const bundle = parseBootstrapBundle(env.STABLE_BOOTSTRAP_JSON, { catalog: loadCatalog(), config });
   if (phase === 'before-app') {
     const store = createSecretStore({ token: env.ZEROPS_TOKEN });
     const live = await liveDependencies({ config, token: env.ZEROPS_TOKEN });
