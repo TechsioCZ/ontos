@@ -141,7 +141,7 @@ describe('two workers deliver the same intent (#1656 AC2)', () => {
       const [binding] = yield* bindingsOf(world, intentId);
       expect(binding).toMatchObject({
         accountRef: 'fixture-account',
-        idempotencyKey: `ontos-attempt-${handoff.calls[0]?.attemptId ?? ''}`,
+        idempotencyKey: `ontos-fixture-attempt-${handoff.calls[0]?.attemptId ?? ''}`,
         providerKey: 'fixture-provider',
       });
       const [stored] = yield* world.database.inTenant(world.tenantId, (invoker) =>

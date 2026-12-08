@@ -19,7 +19,8 @@ import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } fr
 /** The sole production endpoint used by the initial Resend adapter. */
 export const RESEND_EMAILS_ENDPOINT = 'https://api.resend.com/emails';
 
-const DEFAULT_RESEND_TIMEOUT: Duration.Input = '10 seconds';
+/** The bound of one submission request when the configuration states none. */
+export const DEFAULT_RESEND_TIMEOUT: Duration.Input = '10 seconds';
 const MAX_API_KEY_LENGTH = 512;
 const MAX_CONTENT_LENGTH = 1_000_000;
 const MAX_EMAIL_ADDRESS_LENGTH = 320;

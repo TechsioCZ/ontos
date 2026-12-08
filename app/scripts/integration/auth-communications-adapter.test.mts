@@ -297,7 +297,7 @@ describe('A Portal Auth message through the composed Messaging Adapter (#1619)',
         const [request] = adapter.requests;
         expect([request?.method, request?.headers['idempotency-key']]).toEqual([
           'POST',
-          `ontos-attempt-${sent?.attemptId ?? ''}`,
+          `ontos-production-attempt-${sent?.attemptId ?? ''}`,
         ]);
         const body = sentOf(adapter);
         expect([body.to, body.from]).toEqual([[realm.email], 'no-reply@x.example.test']);
@@ -325,7 +325,7 @@ describe('each Portal Auth e-mail, from its real issuance to the provider edge (
           const [attempt, ...moreAttempts] = yield* world.attemptRows;
           expect([attempt?.state, moreAttempts.length]).toEqual(['ACCEPTED', 0]);
           expect(adapter.requests.map(({ headers, method }) => [method, headers['idempotency-key']])).toEqual([
-            ['POST', `ontos-attempt-${attempt?.attemptId ?? ''}`],
+            ['POST', `ontos-production-attempt-${attempt?.attemptId ?? ''}`],
           ]);
           const body = sentOf(adapter);
           expect([body.to, body.from]).toEqual([[owner.email], 'no-reply@x.example.test']);

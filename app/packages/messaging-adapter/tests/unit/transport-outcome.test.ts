@@ -182,7 +182,16 @@ describe('a message the transport cannot send is refused when it is bound, befor
   );
 });
 
-const CONTENT = [RECIPIENT, SUBJECT, TEXT, HTML, 'LEAK-', senderA.apiKey, 'ontos-attempt-', 'api.resend.com'];
+const CONTENT = [
+  RECIPIENT,
+  SUBJECT,
+  TEXT,
+  HTML,
+  'LEAK-',
+  senderA.apiKey,
+  'ontos-production-attempt-',
+  'api.resend.com',
+];
 const contentIn = (text: string) => CONTENT.filter((value) => text.includes(value));
 
 const LoggedLinesSchema = Schema.fromJsonString(Schema.Unknown);
@@ -207,6 +216,31 @@ describe('a refusal of the provider leaves its cause behind (#1649)', () => {
       expect(contentIn(text)).toStrictEqual([]);
       expect(text).not.toContain('leak_name');
     }),
+  );
+
+  it.effect('a quota refusal says which quota halted it, and nothing of the provider text', () =>
+    Effect.gen(function* quota() {
+      const { kind, lines } = yield* loggedUnder(
+        answering(429, { message: `LEAK-PROVIDER-TEXT ${RECIPIENT}`, name: 'daily_quota_exceeded' }),
+      );
+      expect(kind).toBe('REJECTED');
+      expect(lines).toStrictEqual([
+        ['Error', ['PROVIDER_SUBMISSION_REFUSED'], { attemptId: ATTEMPT, quota: 'daily', status: 429 }],
+      ]);
+    }),
+  );
+
+  it.effect.each(['concurrent_idempotent_requests', 'invalid_idempotent_request'] as const)(
+    'a 409 %s stays unknown and says which conflict answered',
+    (conflict) =>
+      Effect.gen(function* idempotencyConflict() {
+        const { kind, lines, text } = yield* loggedUnder(
+          answering(409, { message: `LEAK-PROVIDER-TEXT ${RECIPIENT}`, name: conflict }),
+        );
+        expect(kind).toBe('UNAVAILABLE');
+        expect(lines).toStrictEqual([['Warn', ['PROVIDER_SUBMISSION_CONFLICT'], { attemptId: ATTEMPT, conflict }]]);
+        expect(contentIn(text)).toStrictEqual([]);
+      }),
   );
 
   const others: readonly (readonly [string, Respond])[] = [
@@ -288,7 +322,7 @@ describe('the call leaves nothing of the message in a span or a log (#1636)', ()
           HttpClientRequest.setHeader(
             HttpClientRequest.post('https://api.resend.com/emails'),
             'idempotency-key',
-            'ontos-attempt-x',
+            'ontos-production-attempt-x',
           ),
         )
         .pipe(Effect.withTracer(spans.tracer));

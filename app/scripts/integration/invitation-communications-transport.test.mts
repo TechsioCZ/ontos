@@ -462,7 +462,7 @@ describe('The real invitation owner and Communications, composed to the provider
           const [attempt, ...otherAttempts] = yield* attemptsOf(intentId);
           expect([attempt?.state, otherAttempts.length]).toEqual(['ACCEPTED', 0]);
           expect(adapter.requests.map(({ headers, method }) => [method, headers['idempotency-key']])).toEqual([
-            ['POST', `ontos-attempt-${attempt?.attemptId ?? ''}`],
+            ['POST', `ontos-production-attempt-${attempt?.attemptId ?? ''}`],
           ]);
           const [body] = adapter.sent();
           assert(body !== undefined);
@@ -1044,7 +1044,7 @@ describe('The real invitation owner and Communications, composed to the provider
                 const [attempt] = yield* attemptsOf([handedOff, interrupted][index]?.intentId ?? '');
                 expect([request?.to, request?.idempotencyKey]).toEqual([
                   invitation.address,
-                  `ontos-attempt-${attempt?.attemptId ?? ''}`,
+                  `ontos-production-attempt-${attempt?.attemptId ?? ''}`,
                 ]);
                 expect(yield* owner.isProofDigestOf(invitation.delivery, request?.proofDigest ?? '')).toBe(true);
               }
