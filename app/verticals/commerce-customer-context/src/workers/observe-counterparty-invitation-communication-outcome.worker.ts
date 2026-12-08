@@ -16,6 +16,7 @@ import {
 import type { OutboxPayload } from '@app/commerce-customer-context/outbox/commerce-customer-context-counterparty-invitation-communication-observation-requested-v1';
 
 import {
+  INVITATION_NOT_SUBMITTED_BY_EXPIRY,
   invitationCommunicationObservationOf,
   invitationCommunicationOutcomeQuestion,
   recordInvitationCommunicationOutcome,
@@ -249,15 +250,19 @@ export const handleObserveCounterpartyInvitationCommunicationOutcome = Effect.fn
     }),
     Effect.option,
   );
+  const now = yield* Clock.currentTimeMillis;
+  const atHardStop = now >= schedule.value.endMs;
   if (Option.isSome(answer)) {
-    const observation = invitationCommunicationObservationOf(answer.value);
+    const reading = invitationCommunicationObservationOf(answer.value);
+    // no request by the hard stop is final: the invitation expired before any hop reached Communications
+    const observation =
+      atHardStop && reading.outcome === 'NOT_SUBMITTED' ? INVITATION_NOT_SUBMITTED_BY_EXPIRY : reading;
     // a final reading ends the delivery only once it is recorded; an unrecorded one is asked again
     if ((yield* recordOrDefer(payload, context, observation)) && observation.final) {
       return yield* reportFinal(payload, observation);
     }
   }
-  const now = yield* Clock.currentTimeMillis;
-  if (now >= schedule.value.endMs) {
+  if (atHardStop) {
     return yield* Effect.logWarning('The invitation outcome observation ended after the invitation expired').pipe(
       Effect.annotateLogs({
         answered: Option.isSome(answer),

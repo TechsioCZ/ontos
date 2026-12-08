@@ -45,6 +45,17 @@ export interface InvitationCommunicationObservation {
   readonly outcome: InvitationCommunicationOutcome;
 }
 
+/**
+ * The closed code the owner records when its observation reaches the hard stop and Communications still holds no request
+ * of the proof: a hop waited on an owner outage until the invitation expired, so the message was lost, never refused. It
+ * keeps that apart from a proof whose message was never asked for (no record at all).
+ */
+export const INVITATION_NOT_SUBMITTED_BY_EXPIRY = {
+  codes: ['NOT_SUBMITTED_BY_EXPIRY'],
+  final: true,
+  outcome: 'NOT_SUBMITTED',
+} as const satisfies InvitationCommunicationObservation;
+
 const MAX_CODES = 32;
 const decodeQuestion = Schema.decodeUnknownEffect(CommunicationOutcomeFeedRequestSchema, { onExcessProperty: 'error' });
 
