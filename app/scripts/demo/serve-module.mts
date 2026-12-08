@@ -11,12 +11,12 @@
  * The local demo opens the channel on a private FIFO and writes that module's handover to it once the platform
  * issued the keys for the published local composition (scripts/demo/up.sh).
  */
-import { createRequire } from 'node:module';
+import { createRequire, findPackageJSON } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
-import { Effect, FileSystem, Layer, Schema } from 'effect';
+import { Console, Effect, FileSystem, Layer, Schema } from 'effect';
 import { Argument, Command } from 'effect/cli';
 
 import { API_BUNDLE, BUNDLE_CLAIM_EXPORT } from '../zerops/hosted-credential-claim.mts';
@@ -52,18 +52,33 @@ const bundleClaimOf = Effect.fn('ServeModule.bundleClaim')(function* bundleClaim
   return decoded[BUNDLE_CLAIM_EXPORT];
 });
 
-/** Runs the module's own `modern serve` in this process; it loads the API bundle whose copy was claimed above. */
-const serveInProcess = (directory: string) =>
-  Effect.try({
-    catch: () => new ServeModuleError({ reason: `modern serve could not start in ${directory}` }),
+const ModernPackage = Schema.fromJsonString(Schema.Struct({ bin: Schema.Struct({ modern: Schema.NonEmptyString }) }));
+
+/** Runs the installed CLI in the same process as the claimed API bundle. */
+const serveInProcess = Effect.fn('ServeModule.serveInProcess')(function* serveInProcess(directory: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const moduleRoot = path.resolve(workspaceRoot, directory);
+  const modulePackage = pathToFileURL(path.join(moduleRoot, 'package.json'));
+  const unavailable = () => new ServeModuleError({ reason: `modern serve could not start in ${directory}` });
+  // Package bin entries are independent of exports. Resolving the bin as a package subpath can reject it.
+  const manifest = yield* Effect.try({
+    catch: unavailable,
+    try: () => findPackageJSON('@modern-js/app-tools', modulePackage),
+  });
+  if (manifest === undefined) {
+    return yield* unavailable();
+  }
+  const metadata = yield* fs.readFileString(manifest).pipe(Effect.flatMap(Schema.decodeEffect(ModernPackage)));
+  const modern = path.resolve(path.dirname(manifest), metadata.bin.modern);
+  return yield* Effect.try({
+    catch: unavailable,
     try: () => {
-      const moduleRoot = path.resolve(workspaceRoot, directory);
-      const modern = createRequire(path.join(moduleRoot, 'package.json')).resolve('@modern-js/app-tools/bin/modern.js');
       process.chdir(moduleRoot);
       process.argv = [process.execPath, modern, 'serve'];
       createRequire(modern)(modern);
     },
   });
+});
 
 const command = Command.make(
   'serve-module',
@@ -73,7 +88,9 @@ const command = Command.make(
       // Before the module serves: its bundle's own copy is claimed for it and filled later on the private channel.
       const holders = yield* receiveModuleCredentialHandover([appId]);
       yield* holdUnitStoreCopy(holders, appId, yield* bundleClaimOf(directory));
-      yield* serveInProcess(directory);
+      yield* serveInProcess(directory).pipe(
+        Effect.tapError(() => Console.error(`modern serve could not start in ${directory}`)),
+      );
       return yield* Effect.never;
     }),
 );

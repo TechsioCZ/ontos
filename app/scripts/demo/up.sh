@@ -159,7 +159,7 @@ needs_build() {
   [ -n "$(find "$dir" packages pnpm-lock.yaml -newer "$stamp" -type f \
     -not -path '*/node_modules/*' -not -path '*/dist/*' -not -path '*/.dev-public/*' \
     -not -path '*/cloudflare-dist/*' -not -path '*/.output/*' -not -path '*/.modern/*' \
-    -not -path '*/.modern-js/*' -not -name '.tsgo.*.resolved.json' \
+    -not -path '*/.modern-js/*' -not -path '*/src/modern-tanstack/*' -not -name '.tsgo.*.resolved.json' \
     -not -path '*/tsconfig.tsbuildinfo' -print -quit 2>/dev/null)" ]
 }
 # Use the package build up to deployment. The local server needs dist/, not the release envelope or packaging.
