@@ -17,11 +17,7 @@ import {
   enrollmentVerificationIssuanceRef,
   verificationReplayLayer,
 } from '../../src/portal-auth/communications/verification-replay.ts';
-import {
-  handoffOverDouble,
-  holdWithRequest,
-  verificationSendStoreDoubleLayer,
-} from '../support/portal-auth-communication-store.double.ts';
+import { handoffOverDouble, holdWithRequest } from '../support/portal-auth-communication-store.double.ts';
 
 /**
  * #1681: what the route declaration, the worker host and the enrollment replay rule decide. Pure decisions over the store and
@@ -92,9 +88,7 @@ const replayOf = (options: {
         : Effect.die('an issuance Auth never held has no request whose outcome could be asked'),
   });
   const replayLive = verificationReplayLayer.pipe(
-    Layer.provide(
-      Layer.mergeAll(route, handoff, reader, commercePortalAuthPlatformCryptoLive, verificationSendStoreDoubleLayer),
-    ),
+    Layer.provide(Layer.mergeAll(route, handoff, reader, commercePortalAuthPlatformCryptoLive)),
   );
   return Effect.gen(function* replayed() {
     const replay = yield* CommercePortalAuthVerificationReplay;
@@ -119,11 +113,11 @@ const replayOf = (options: {
     }
     const decision = yield* replay
       .begin({
+        emailVerified: false,
         ownerInvocationId: INVOCATION,
         pinnedRoute: Option.fromNullishOr(options.pin),
         providerSubjectId: SUBJECT,
         replay: true,
-        submissionRecord: 'NEVER_SUBMITTED',
       })
       .pipe(Effect.match({ onFailure: ({ reason }) => reason, onSuccess: (value) => value }));
     const reserved = yield* store.takeReservation('verify-email', SUBJECT);

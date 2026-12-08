@@ -8,9 +8,9 @@ interface CommercePortalAuthAccountCreationReconciliationResult {
 }
 
 /**
- * Reconciles one exact governed account-creation invocation with the provider. A correlated account is returned once its
- * address is verified, or once this call sent its verification email because no earlier one had ever left. It never sends
- * a second one: while an earlier message may exist the reconciliation stays unavailable (#1616).
+ * Observes the account of one exact governed account-creation invocation, read-only (OD-4, #1616). A correlated account is
+ * returned once its address is verified; until then the reconciliation is unavailable. It never calls the provider and
+ * never sends a verification e-mail.
  */
 export interface CommercePortalAuthAccountCreationReconciliation {
   readonly settleCreatedAccount: (input: {

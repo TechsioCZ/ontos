@@ -59,13 +59,10 @@ const makeReconciliationStore = (input: {
         Effect.sync(() => {
           recorded.push(conflict);
         }),
-      recordVerificationRefusal: unusedRequiredMethod,
-      recordVerificationSubmission: unusedRequiredMethod,
       registerEmailVerificationToken: unusedRequiredMethod,
       registerPasswordResetToken: unusedRequiredMethod,
       releasePasswordResetLedger: unusedRequiredMethod,
       reserveEmailVerificationSubject: unusedRequiredMethod,
-      withdrawVerificationSubmission: unusedRequiredMethod,
     },
   };
 };
@@ -285,13 +282,10 @@ const makeIndeterminateStore = (input: {
         Effect.sync(() => {
           recorded.push(conflict);
         }),
-      recordVerificationRefusal: unusedRequiredMethod,
-      recordVerificationSubmission: unusedRequiredMethod,
       registerEmailVerificationToken: unusedRequiredMethod,
       registerPasswordResetToken: unusedRequiredMethod,
       releasePasswordResetLedger: unusedRequiredMethod,
       reserveEmailVerificationSubject: unusedRequiredMethod,
-      withdrawVerificationSubmission: unusedRequiredMethod,
     },
   };
 };

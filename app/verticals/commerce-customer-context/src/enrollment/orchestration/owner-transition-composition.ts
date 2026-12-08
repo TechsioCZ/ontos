@@ -208,8 +208,8 @@ export const providerObservationFor = Effect.fn('CommerceEnrollmentPortalAuthOwn
 );
 
 /**
- * Account creation is complete only once the correlated account is verified or its first verification email left. An
- * earlier message whose outcome is unknown leaves the transition unresolved; nothing is sent again (#1616).
+ * Account creation is complete only once the correlated account is verified (OD-4). Until then the transition stays
+ * unresolved; reconciliation is a read-only observation and sends nothing (#1616).
  */
 export const providerAccountCreationObservationFor = Effect.fn(
   'CommerceEnrollmentPortalAuthOwnerPreparation.providerAccountCreationObservation',
@@ -230,9 +230,9 @@ export const providerAccountCreationObservationFor = Effect.fn(
         }),
     ),
   );
-  // Keep provider delivery behind the local Attempt decode: malformed durable evidence must fail
-  // closed before reconciliation performs an externally visible email send.
-  // oxlint-disable-next-line effect-native/no-sequential-independent-yields -- Evidence validation intentionally gates verification delivery and fixes their failure ordering.
+  // Keep the account observation behind the local Attempt decode: malformed durable evidence must
+  // fail closed before anything about the provider account is read.
+  // oxlint-disable-next-line effect-native/no-sequential-independent-yields -- Evidence validation intentionally gates the account observation and fixes their failure ordering.
   const reconciled = yield* reconciliation
     .settleCreatedAccount({ ownerInvocationId })
     .pipe(

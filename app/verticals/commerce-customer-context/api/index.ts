@@ -489,17 +489,17 @@ const commercePortalAuthCommunicationStoreLive = CommercePortalAuthCommunication
 const commercePortalAuthProtectedHandoffLive = commercePortalAuthCommunicationsIssuanceStateLive.pipe(
   Layer.provide(Layer.merge(commercePortalAuthCommunicationStoreLive, CommercePortalAuthProtectedValueSealerLive)),
 );
+/** The account read of a user's own request for a new verification e-mail. */
+const commercePortalAuthVerificationSendStoreLive = CommercePortalAuthVerificationSendStoreLive.pipe(
+  Layer.provide(CommercePortalAuthDatabaseLive),
+);
 /**
  * What the enrollment replay rule reads on EVERY route (#1681): Auth's own issuance state and the reader of what
  * Communications proves about a message. The reader's transport is the typed unavailable form in the API process (see
  * `communication-outcome-transport-unavailable.ts`).
  */
-const commercePortalAuthVerificationSendStoreLive = CommercePortalAuthVerificationSendStoreLive.pipe(
-  Layer.provide(CommercePortalAuthDatabaseLive),
-);
 const commercePortalAuthReplayPartsLive = Layer.mergeAll(
   commercePortalAuthProtectedHandoffLive,
-  commercePortalAuthVerificationSendStoreLive,
   communicationOutcomeReaderLayer.pipe(Layer.provide(communicationOutcomeTransportUnavailableLayer)),
 );
 /**
@@ -655,17 +655,11 @@ const commerceEnrollmentOwnerTransactionRunnerProductionLive = CommerceEnrollmen
 const commercePortalAuthAccountLookupRealmLive = CommercePortalAuthAccountLookupLive.pipe(
   Layer.provide(CommercePortalAuthDatabaseLive),
 );
+// OD-4: a read-only observation of the account row; it never reaches the provider
 const commercePortalAuthAccountCreationReconciliationRealmLive =
   CommercePortalAuthAccountCreationReconciliationLive.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        CommercePortalAuthDatabaseLive,
-        CommercePortalAuthAccountCreationProviderLive.pipe(Layer.provide(commercePortalAuthProviderRealmLive)),
-      ),
-    ),
-    // the replay rule of the realm's own route, and the account directory the pin and the send record are read from
-    Layer.provide(Layer.merge(commercePortalAuthAccountLookupRealmLive, commercePortalAuthProviderRealmLive)),
-    Layer.provide(Layer.mergeAll(CommercePortalAuthConfigLive, ResendEmailDeliveryConfigLive)),
+    Layer.provide(CommercePortalAuthDatabaseLive),
+    Layer.provide(CommercePortalAuthConfigLive),
   );
 /**
  * The private provider account-creation capability the enrollment start route dispatches through.
@@ -1065,10 +1059,10 @@ const commercePortalAuthAccountDirectoryUnavailable = () =>
   );
 const commercePortalAuthAccountLookupUnavailableLive = Layer.succeed(CommercePortalAuthAccountLookupService, {
   emailRouteOfSubject: commercePortalAuthAccountDirectoryUnavailable,
+  emailVerifiedOfSubject: commercePortalAuthAccountDirectoryUnavailable,
   existsByEmail: commercePortalAuthAccountDirectoryUnavailable,
   existsByProviderSubject: commercePortalAuthAccountDirectoryUnavailable,
   subjectForOwnerInvocation: commercePortalAuthAccountDirectoryUnavailable,
-  verificationRecordOfSubject: commercePortalAuthAccountDirectoryUnavailable,
 });
 const deploymentEnrollmentAccountLookupLive = Layer.unwrap(
   portalAuthRealmConfigured.pipe(
