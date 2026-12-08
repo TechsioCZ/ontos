@@ -51,6 +51,7 @@ import {
   workerBeginAttemptRoutine,
   workerBeginRetryAttemptRoutine,
   workerBindAttemptRoutine,
+  workerCloseUnpermittedAttemptRoutine,
   workerFinishAttemptRoutine,
   workerPinDocumentRoutine,
   workerReadIntentRoutine,
@@ -100,8 +101,10 @@ import { pinnedTemplateText } from '../services/template-revision-domain.service
  *    (`CallNotAuthorizedRetryDue`). The holder that fails or is shut down before it asked the transport records the same
  *    (`recordNeverCalled`);
  * 7. no delivery completes over a PREPARED attempt without evidence of a presence, with or without a permit: it is deferred
- *    until the window of the attempt passed and then fails (`PreparedWithoutCallPermit`, `PreparedCallUnresolved`), and one
- *    whose attempts changed while it was deciding is redelivered (`HandoffHistoryMoved`).
+ *    until the window of the attempt passed. Then a bound attempt that holds no permit is closed as not attempted by the
+ *    database, which alone can tell that no permit was ever written (#1658), and the delivery is redelivered; any other fails
+ *    (`PreparedWithoutCallPermit`, `PreparedCallUnresolved`). One whose attempts changed while it was deciding is redelivered
+ *    (`HandoffHistoryMoved`).
  *
  * RECOVERY (#1403). The same step is the only entry of Technical Retry, and every delivery of it is a fresh evaluation, so
  * nothing runs on a clock: Core redelivering the message (also its technical redrive, which is not a new send approval) or
@@ -913,11 +916,59 @@ const assessDocument = Effect.fnUntraced(function* assess(document: IntentDocume
 const attemptStatesOf = ({ attempts }: IntentDocument) =>
   attempts.map(({ attemptId, state }) => `${attemptId}:${state}`).join(' ');
 
+const CloseUnpermittedAnswerSchema = Schema.Struct({
+  outcome: Schema.Literals(['CLOSED', 'IN_FLIGHT', 'MISSING', 'NOT_PREPARED', 'PERMITTED', 'UNBOUND']),
+});
+
+/**
+ * A bound PREPARED attempt that holds no call permit after its window closed is closed NOT_ATTEMPTED / CALL_NOT_AUTHORIZED
+ * (#1656, #1658), decided by the database from the durable permit table and its own clock only, never from what this worker
+ * knows or from the name PREPARED. The intent then continues as after any refused call. Any other answer changes nothing.
+ */
+const closeUnpermitted = Effect.fnUntraced(function* close(
+  invoker: ScopedRoutineInvoker,
+  {
+    attemptId,
+    intentId,
+    leaseMs,
+    tenantId,
+  }: {
+    readonly attemptId: string;
+    readonly intentId: typeof MessageIntentIdSchema.Type;
+    readonly leaseMs: number;
+    readonly tenantId: string;
+  },
+) {
+  const rows = yield* invoker
+    .invoke(workerCloseUnpermittedAttemptRoutine, [intentId, attemptId, leaseMs])
+    .pipe(Effect.mapError((cause) => storeUnavailable('The unpermitted attempt could not be closed', cause)));
+  const { outcome } = yield* documentOf(
+    rows,
+    CloseUnpermittedAnswerSchema,
+    'The unpermitted attempt answer was unreadable',
+  );
+  if (outcome !== 'CLOSED') {
+    return Option.none<HandoffProcessing>();
+  }
+  const evidence = yield* Schema.decodeUnknownEffect(MessageHandoffResultSchema)({
+    attemptId,
+    intentId,
+    outcome: { kind: 'NOT_ATTEMPTED', reason: 'CALL_NOT_AUTHORIZED' },
+    tenantId,
+  }).pipe(Effect.mapError((cause) => storeUnavailable('The closed attempt was unreadable', cause)));
+  yield* Effect.logWarning('CALL_REFUSED' satisfies HandoffLogCode).pipe(
+    Effect.annotateLogs({ attemptId, refusal: 'WINDOW_CLOSED' }),
+  );
+  return Option.some({ evidence, followUp: 'CALL_DUE', intentId, kind: 'HANDED_OFF' } satisfies HandoffProcessing);
+});
+
 /**
  * Whether a delivery may complete with `processing`, decided over the history as it stands NOW (#1656), whatever the step
  * learned it from:
- * - a PREPARED attempt without evidence of a presence never completes a delivery, with or without a call permit, also under
- *   a stop or a halt: its holder may still record that it never called, and nothing else would then continue the intent;
+ * - a bound PREPARED attempt that never got its call permit is closed as not attempted once its window has closed on the
+ *   database clock (`closeUnpermitted`): no permit can follow, so no provider was asked;
+ * - any other PREPARED attempt without evidence of a presence never completes a delivery, with or without a call permit, also
+ *   under a stop or a halt: its holder may still record that it never called, and nothing else would then continue the intent;
  * - a skip or a halt over attempts that changed since this step read them (`seen`), when the history now allows or records
  *   something more, is not the last word either.
  */
@@ -928,10 +979,12 @@ const settledOutcome = Effect.fn('Communications.settledOutcome')(function* sett
     intentId,
     leaseMs,
     seen,
+    tenantId,
   }: {
     readonly intentId: typeof MessageIntentIdSchema.Type;
     readonly leaseMs: number;
     readonly seen: IntentDocument | undefined;
+    readonly tenantId: string;
   },
 ) {
   const found = yield* readIntentDocument(invoker, intentId);
@@ -947,6 +1000,12 @@ const settledOutcome = Effect.fn('Communications.settledOutcome')(function* sett
       ),
   );
   if (unanswered !== undefined) {
+    if (unanswered.authorizedAt === undefined) {
+      const closed = yield* closeUnpermitted(invoker, { attemptId: unanswered.attemptId, intentId, leaseMs, tenantId });
+      if (Option.isSome(closed)) {
+        return closed.value;
+      }
+    }
     return {
       intentId,
       kind: unanswered.authorizedAt === undefined ? 'PREPARED_WITHOUT_PERMIT' : 'PREPARED_CALL_UNRESOLVED',
@@ -1672,7 +1731,9 @@ const handOffIntent = Effect.fn('Communications.processIntentHandoff')(function*
   if (!restsOnHistory(processing)) {
     return processing;
   }
-  return yield* scoped((invoker) => settledOutcome(invoker, processing, { intentId, leaseMs, seen: loaded.document }));
+  return yield* scoped((invoker) =>
+    settledOutcome(invoker, processing, { intentId, leaseMs, seen: loaded.document, tenantId: input.tenantId }),
+  );
 });
 
 /** The pre-handoff step of one Message Intent; every line it logs names its Tenant and intent (#1636). */

@@ -6,11 +6,7 @@ import { describe, expect, it } from 'effect-rstest';
 
 import { deliveryAttemptBindings, deliveryAttemptCalls, deliveryAttempts } from '../../src/database/schema.ts';
 import { ProtectedReleaseAnswer } from '../../src/domain/handoff/protected-release.ts';
-import {
-  CallNotAuthorizedRetryDue,
-  PreparedWithoutCallPermit,
-  requireRedeliveryWhenRetryDue,
-} from '../../src/handoff/process-intent-handoff.ts';
+import { CallNotAuthorizedRetryDue, requireRedeliveryWhenRetryDue } from '../../src/handoff/process-intent-handoff.ts';
 import { reconcileAndEvaluate, reconcileProviderEvidence } from '../../src/recovery/reconcile-provider-evidence.ts';
 import { ingestProviderObservation } from '../../src/history/provider-observations.ts';
 import { StoredIntentFactsSchema } from '../../src/history/stored-intent-facts.ts';
@@ -28,6 +24,7 @@ import {
 } from '../../src/services/template-revision-domain.service.ts';
 import {
   ackLost,
+  ackLostThenDies,
   ANSWER,
   around,
   BEGIN,
@@ -182,18 +179,16 @@ describe('a stalled owner (#1656 AC3: a stale worker never starts a call)', () =
         });
         expect(yield* deliveryAfter(early)).toBe('OutboxWorkerDeferred');
         yield* Effect.sleep(PAST_SHORT_LEASE);
+        // after the window no permit can be written any more: the permit table proves the attempt was never called
         const late = yield* stepOf(world, handoff, intentId, { callLeaseMs: SHORT_LEASE_MS });
-        expect(late.kind).toBe('PREPARED_WITHOUT_PERMIT');
+        expect(late).toMatchObject({ evidence: { outcome: refusedEvidence }, followUp: 'CALL_DUE' });
         expect(yield* Effect.flip(requireRedeliveryWhenRetryDue(late))).toEqual(
-          new PreparedWithoutCallPermit({ intentId }),
-        );
-        // the owner wakes with the whole message in hand: the window is closed on the database clock
-        yield* stall.release;
-        const woke = yield* Fiber.join(stalled);
-        expect(woke).toMatchObject({ evidence: { outcome: refusedEvidence }, followUp: 'CALL_DUE' });
-        expect(yield* Effect.flip(requireRedeliveryWhenRetryDue(woke))).toEqual(
           new CallNotAuthorizedRetryDue({ intentId }),
         );
+        // the owner wakes with the whole message in hand: its attempt is closed, so it touches nothing and calls nothing
+        yield* stall.release;
+        const woke = yield* Fiber.join(stalled);
+        expect(woke.kind).toBe('HISTORY_MOVED');
         expect(handoff.calls).toEqual([]);
         expect(yield* permitsOf(world, intentId)).toEqual([]);
         expect(yield* statesOf(world, intentId)).toEqual(['NOT_ATTEMPTED']);
@@ -257,28 +252,65 @@ describe('a lost acknowledgement, a crash and an interrupt (#1656 AC2 AC3)', () 
   it.live.each([
     ['a lost acknowledgement of the begin', ackLost, BEGIN],
     ['a crash before the call permit', diesBefore, PERMIT],
-  ] as const)('%s leaves an unpermitted attempt: no call, no no-request claim, never done', ([, fault, at]) =>
-    Effect.gen(function* unpermitted() {
+  ] as const)(
+    '%s leaves an unpermitted attempt: unknown inside its window, closed as not attempted from the permit table after it',
+    ([, fault, at]) =>
+      Effect.gen(function* unpermitted() {
+        const world = yield* setup();
+        const handoff = handoffDouble();
+        const { intentId, requestId } = yield* decideOne(world);
+        const lease = { callLeaseMs: SHORT_LEASE_MS };
+        expect(
+          Exit.isFailure(yield* Effect.exit(stepOf(world, handoff, intentId, { ...lease, scoped: fault(world, at) }))),
+        ).toBe(true);
+        expect(yield* statesOf(world, intentId)).toEqual(['PREPARED']);
+        expect(yield* bindingsOf(world, intentId)).toHaveLength(1);
+        expect(yield* permitsOf(world, intentId)).toEqual([]);
+        // inside the window a permit may still be written: no no-request claim, the delivery waits
+        const redelivered = yield* stepOf(world, handoff, intentId, lease);
+        expect(yield* deliveryAfter(redelivered)).toBe('OutboxWorkerDeferred');
+        // the reconciliation worker runs the same step, so it applies the same rule
+        const reconciled = yield* reconcileAndEvaluate(
+          { evidence: [], intentId, tenantId: world.tenantId },
+          scopedIn(world),
+        ).pipe(Effect.provide(Layer.mergeAll(world.portsFor(world.types), handoff.layer, NodeCrypto.layer)));
+        expect(yield* deliveryAfter(reconciled.processing)).toBe('OutboxWorkerDeferred');
+        expect(yield* statesOf(world, intentId)).toEqual(['PREPARED']);
+        // after the window no permit can ever be written: the durable permit table proves nothing was asked
+        yield* Effect.sleep(PAST_SHORT_LEASE);
+        const closed = yield* stepOf(world, handoff, intentId, lease);
+        expect(closed).toMatchObject({ evidence: { outcome: refusedEvidence }, followUp: 'CALL_DUE' });
+        expect(yield* deliveryAfter(closed)).toBe('CallNotAuthorizedRetryDue');
+        expect(yield* statesOf(world, intentId)).toEqual(['NOT_ATTEMPTED']);
+        expect(yield* stopsOf(world, intentId)).toEqual([]);
+        // never a submission fact for an attempt that held no permit
+        expect((yield* historyOf(world, requestId)).feed.messages).toMatchObject([{ status: 'PREPARED' }]);
+        // the next delivery begins attempt 2 through PRIOR_NOT_ATTEMPTED with the Current gates: one call in total
+        expect(kindOf(yield* stepOf(world, handoff, intentId))).toBe('HANDED_OFF');
+        expect(handoff.calls).toHaveLength(1);
+        expect(yield* statesOf(world, intentId)).toEqual(['NOT_ATTEMPTED', 'ACCEPTED']);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('a permit whose acknowledgement was lost keeps the attempt an unknown effect, also after its window', () =>
+    Effect.gen(function* permittedThenLost() {
       const world = yield* setup();
       const handoff = handoffDouble();
       const { intentId } = yield* decideOne(world);
-      expect(Exit.isFailure(yield* Effect.exit(stepOf(world, handoff, intentId, { scoped: fault(world, at) })))).toBe(
-        true,
-      );
+      const lease = { callLeaseMs: SHORT_LEASE_MS };
+      expect(
+        Exit.isFailure(
+          yield* Effect.exit(stepOf(world, handoff, intentId, { ...lease, scoped: ackLostThenDies(world, PERMIT) })),
+        ),
+      ).toBe(true);
+      expect(yield* permitsOf(world, intentId)).toHaveLength(1);
+      yield* Effect.sleep(PAST_SHORT_LEASE);
+      const late = yield* stepOf(world, handoff, intentId, lease);
+      expect(late.kind).toBe('PREPARED_CALL_UNRESOLVED');
+      expect(yield* deliveryAfter(late)).toBe('PreparedCallUnresolved');
+      // a permit may have been followed by a request: never closed as not sent, never called again
       expect(yield* statesOf(world, intentId)).toEqual(['PREPARED']);
-      expect(yield* bindingsOf(world, intentId)).toHaveLength(1);
-      expect(yield* permitsOf(world, intentId)).toEqual([]);
-      const redelivered = yield* stepOf(world, handoff, intentId);
-      expect(yield* deliveryAfter(redelivered)).toBe('OutboxWorkerDeferred');
-      // the reconciliation worker runs the same step, so it applies the same rule
-      const reconciled = yield* reconcileAndEvaluate(
-        { evidence: [], intentId, tenantId: world.tenantId },
-        scopedIn(world),
-      ).pipe(Effect.provide(Layer.mergeAll(world.portsFor(world.types), handoff.layer, NodeCrypto.layer)));
-      expect(yield* deliveryAfter(reconciled.processing)).toBe('OutboxWorkerDeferred');
       expect(handoff.calls).toEqual([]);
-      expect(yield* statesOf(world, intentId)).toEqual(['PREPARED']);
-      expect(yield* stopsOf(world, intentId)).toEqual([]);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 

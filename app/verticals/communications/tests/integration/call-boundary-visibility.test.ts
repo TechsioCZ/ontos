@@ -3,8 +3,8 @@ import { DateTime, Effect, Fiber, Layer } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
+  CallNotAuthorizedRetryDue,
   PreparedCallUnresolved,
-  PreparedWithoutCallPermit,
   requireRedeliveryWhenRetryDue,
 } from '../../src/handoff/process-intent-handoff.ts';
 import { reconcileAndEvaluate } from '../../src/recovery/reconcile-provider-evidence.ts';
@@ -33,7 +33,8 @@ import { step22Double } from '../support/step22-observation-double.ts';
 
 /**
  * [#1656, design 2.3] No delivery is ever completed while an attempt is PREPARED without evidence of a presence, whether or
- * not it holds a call permit: it waits inside the window and fails after it. Native PostgreSQL, the real step and routines;
+ * not it holds a call permit: it waits inside the window. After it, a permitted one fails, and a bound one that holds no
+ * permit is closed as not attempted, because no permit can be written after the window (#1658). Native PostgreSQL, the real step and routines;
  * the Messaging Adapter (which counts every call that reaches it), the owners and the provider evidence are LABELLED doubles.
  */
 
@@ -119,10 +120,16 @@ describe('stops and halts over a PREPARED attempt never complete a delivery (#16
       expect((yield* recoveriesOf(world, intentId)).map(({ outcome, proven }) => [outcome, proven])).toEqual([
         ['STOPPED', true],
       ]);
+      // after its window the permit table proves the attempt was never called: it is closed as not attempted, never sent
       const late = yield* stepOf(world, handoff, intentId, { callLeaseMs: 0 });
       expect(yield* Effect.flip(requireRedeliveryWhenRetryDue(late))).toEqual(
-        new PreparedWithoutCallPermit({ intentId }),
+        new CallNotAuthorizedRetryDue({ intentId }),
       );
+      expect(yield* statesOf(world, intentId)).toEqual(['NOT_ATTEMPTED']);
+      // and the proven stop stays final
+      const after = yield* stepOf(world, handoff, intentId);
+      expect(kindOf(after)).toBe('SKIPPED:ALREADY_STOPPED');
+      expect(yield* deliveryAfter(after)).toBe('done');
       expect(handoff.calls).toEqual([]);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
