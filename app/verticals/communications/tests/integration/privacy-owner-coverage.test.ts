@@ -302,6 +302,14 @@ describe('Communications Owner Coverage on native PostgreSQL (AC-08 AC-15)', () 
             ({ providerSideDispositionEvidence }) => providerSideDispositionEvidence === 'NOT_HELD_BY_COMMUNICATIONS',
           ),
         ).toBe(true);
+        // every holder reaches Privacy as an OPEN obligation the Communications module answers for (#1677, AD-11)
+        for (const { providerSideObligation } of externalCopies) {
+          expect(providerSideObligation).toMatchObject({
+            processOwner: 'privacy.core',
+            responsibleOwner: 'communications.core',
+            status: 'OPEN',
+          });
+        }
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 

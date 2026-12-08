@@ -95,8 +95,34 @@ const OwnerExternalCopySchema = Schema.Struct({
   holderRef: Text,
   lastObservedAt: Timestamp,
   processingRelationshipRef: Schema.optionalKey(Text),
+  /** What the holder documents it can do about a Privacy request on its copies (#1677); never a result. */
+  providerMeasureCapability: Schema.optionalKey(
+    Schema.Literals(['MANUAL_REQUEST_NO_PROOF_DOCUMENTED', 'NONE_DOCUMENTED']),
+  ),
   providerSideDispositionEvidence: Schema.Literal('NOT_HELD_BY_COMMUNICATIONS'),
-  relationship: Schema.Literals(['CURRENT_TRANSPORT', 'HISTORICAL_TRANSPORT', 'PRIOR_PROVIDER']),
+  /**
+   * The open obligation for the holder's copies the owner hands over (AD-11): Privacy stays the process owner and records it
+   * as an External Obligation naming the responsible owner; only an execution effect in that ledger ever closes it.
+   */
+  providerSideObligation: Schema.optionalKey(
+    Schema.Struct({
+      nextStep: Schema.Literals([
+        'RESPONSIBLE_OWNER_ESTABLISHES_A_PROVIDER_PROCEDURE',
+        'RESPONSIBLE_OWNER_REQUESTS_THE_PROVIDER_MEASURE_MANUALLY',
+      ]),
+      processOwner: Schema.Literal('privacy.core'),
+      recordedThrough: Schema.Literal('privacy.core.record-external-obligation'),
+      requiredResult: Schema.Literal('PROVIDER_SIDE_COPY_MEASURE_EVIDENCED'),
+      responsibleOwner: Schema.Literal('communications.core'),
+      status: Schema.Literal('OPEN'),
+    }),
+  ),
+  relationship: Schema.Literals([
+    'CURRENT_TRANSPORT',
+    'HISTORICAL_TRANSPORT',
+    'PRIOR_ACCOUNT_SAME_PROVIDER',
+    'PRIOR_PROVIDER',
+  ]),
   unresolvedHolder: Schema.optionalKey(Schema.Boolean),
 });
 const OwnerAnswerDetailFields = {
