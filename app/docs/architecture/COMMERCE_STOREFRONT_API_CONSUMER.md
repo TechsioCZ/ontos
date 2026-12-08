@@ -90,23 +90,24 @@ or format (#1415).
 
 ## What is published
 
-| Customer function                                       | State                                                        |
-| ------------------------------------------------------- | ------------------------------------------------------------ |
-| Business context (Seller, Channel, Market)              | Published                                                    |
-| Product list and detail                                 | Published for anonymous `B2C` visitors only                  |
-| Product browsing of a signed-in customer                | Not published; visibility for it is undecided                |
-| Display price (before Tax, no Quotation)                | Routes published, `B2C` only; owner gate #895 open; no `B2B` |
-| Guest Quotation                                         | Not published                                                |
-| Availability                                            | On Product detail, on request; production is `INDETERMINATE` |
-| Content and media                                       | Not published; no owner contract is consumed (#1460, #1462)  |
-| The signed-in customer's subjects (`/me`)               | Published                                                    |
-| Retail profile and saved addresses                      | Published, including the seven address changes               |
-| Retail Consent                                          | Not published; blocked on the Privacy owner Action (#332)    |
-| Payment terms                                           | Read published for `B2C` and `B2B`                           |
-| Counterparty profile, address book and access           | Published, including access grant and revocation             |
-| What happened to an unconfirmed change                  | Published for every published change                         |
-| Counterparty invitations: create, resend, revoke, claim | Not published; blocked on delivery (#326, #1405)             |
-| Cart, Checkout, Order, Approval, history, Search        | Not part of this API version; later roadmap steps            |
+| Customer function                                | State                                                        |
+| ------------------------------------------------ | ------------------------------------------------------------ |
+| Business context (Seller, Channel, Market)       | Published                                                    |
+| Product list and detail                          | Published for anonymous `B2C` visitors only                  |
+| Product browsing of a signed-in customer         | Not published; visibility for it is undecided                |
+| Display price (before Tax, no Quotation)         | Routes published, `B2C` only; owner gate #895 open; no `B2B` |
+| Guest Quotation                                  | Not published                                                |
+| Availability                                     | On Product detail, on request; production is `INDETERMINATE` |
+| Content and media                                | Not published; no owner contract is consumed (#1460, #1462)  |
+| The signed-in customer's subjects (`/me`)        | Published                                                    |
+| Retail profile and saved addresses               | Published, including the seven address changes               |
+| Retail Consent                                   | Not published; blocked on the Privacy owner Action (#332)    |
+| Payment terms                                    | Read published for `B2C` and `B2B`                           |
+| Counterparty profile, address book and access    | Published, including access grant and revocation             |
+| What happened to an unconfirmed change           | Published for every published change                         |
+| Counterparty invitations: revoke and acceptance  | Published                                                    |
+| Counterparty invitations: create and resend      | Not published; blocked on delivery (#326, #1405)             |
+| Cart, Checkout, Order, Approval, history, Search | Not part of this API version; later roadmap steps            |
 
 Published does not mean released. Publication decision (AD-11): all routes stay mounted; per-Tenant
 module activation (inactive by default) is the publication gate; approved by the user on 2026-12-02
@@ -180,8 +181,6 @@ Operations a storefront may need that have no route, and what each waits on:
 - Counterparty invitation create (`POST counterparties/{counterpartyId}/invitations`) and resend
   (`POST .../invitations/{invitationId}/deliveries`): Customer Context has no Shell pair to Party Registry to
   read the invited contact; adding one needs an ADR-0035 amendment and a security review (#326, #1405).
-- Invitation acceptance (`PUT invitations/{invitationId}/acceptance`): no owner Action redeems a claim proof for
-  a signed-in customer.
 - Setting the Retail payment term preference (`PUT retail-profiles/{profileId}/payment-term-preference`):
   Customer Context has no Shell pair to Payment Term Catalog to verify the term. Clearing it is published.
 - Retail consent list and change (`GET retail-profiles/{profileId}/consents`,

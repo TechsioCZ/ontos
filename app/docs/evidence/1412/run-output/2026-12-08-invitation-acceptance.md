@@ -59,3 +59,41 @@ has no build output for them. Their typings were updated for the recipient recor
 4. **No owner record for a refusal.** The refusals suite found that the owner did not record a refused acceptance under
    the correlation id (SEC-03). The acceptance now records it at its own request-identity seam, with the failure's tag
    and code only.
+
+## Review fixes, 8 December 2026 (branch `srest/09-fixes`)
+
+The review findings and two product-owner decisions were fixed on `srest/09-fixes`, which branches from `e33291e66f`. The
+runs used a fresh private PostgreSQL 18.6 (`localhost:5545`) and SpiceDB v1.57.0 (gRPC 50545, HTTP 8545, memory
+datastore) in containers `ontos-srest09f-db` and `ontos-srest09f-spicedb`. They were migrated with the tree's own
+migrations (`pnpm db:migrate`) and removed afterwards. `ontos_postgres_data` and other sessions' containers were not
+touched. The settings were the same as above, and SpiceDB was restarted before each file.
+
+### Composed suites
+
+| File                                      | Result | Passed / failed | Seconds | Adds                                                                                                                                                                                                                                                                                                                                                                                     |
+| ----------------------------------------- | ------ | --------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| commerce-storefront-invitation-acceptance | pass   | 1 / 0           | 110     | a signed-in person with no portal role gets `403` `PROFILE_ACCESS_DENIED` on `/me`, accepts (`200`), then `/me` shows the Counterparty; the customer, already a member of one Counterparty, accepts a second company's invitation and the first company's grants are unchanged; an account whose verification was withdrawn is refused at the session (`401` `CUSTOMER_SESSION_EXPIRED`) |
+| commerce-storefront-refusals              | pass   | 1 / 0           | 96      | unchanged                                                                                                                                                                                                                                                                                                                                                                                |
+| commerce-storefront-counterparty          | pass   | 1 / 0           | 120     | unchanged: every other Counterparty route still needs a portal role                                                                                                                                                                                                                                                                                                                      |
+
+The acceptance file failed once, on its first run of this branch. The new case expected `403`
+`INVITATION_EMAIL_UNVERIFIED` from an account whose `email_verified` was set to false after sign-in. The Commerce portal
+keeps no session for an unverified account (`provider/verification.ts`, `session/lifecycle.ts`), so the edge answers
+`401` `CUSTOMER_SESSION_EXPIRED` before Customer Context is asked. The case now asserts that `401`. Customer Context's
+`invitation_email_unverified` and the edge's mapping to `403` `INVITATION_EMAIL_UNVERIFIED` are proven by unit tests,
+and the document states the order.
+
+### Unit, boundary and contract checks
+
+| Check                                                                                          | Result                                                                     |
+| ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| Customer Context unit                                                                          | 1764 passed, 11 failed: the known failures that need compiled build output |
+| Storefront API edge unit                                                                       | 342 passed                                                                 |
+| Storefront API contracts unit                                                                  | 180 passed                                                                 |
+| Gateway principal verifier unit                                                                | 34 passed                                                                  |
+| Shared contracts unit                                                                          | 167 passed                                                                 |
+| Core runtime unit                                                                              | 2259 passed                                                                |
+| Shell gateway, external identity and Legal Entity selection unit                               | 216 passed                                                                 |
+| Typecheck of every touched project and its tests (`ultramodern typecheck --build`)             | clean                                                                      |
+| `channel-ingress-boundary`, `check-module-entrypoint-boundaries`, `check-ontos-api-boundaries` | passed                                                                     |
+| OpenAPI document, contract baseline, examples and consumer route table                         | regenerated, then compared equal                                           |

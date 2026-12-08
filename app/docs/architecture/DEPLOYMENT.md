@@ -1143,7 +1143,7 @@ What a missing one does to the delivery is [below](#what-stops-an-invitation-mes
   `[{ "tenantId": "<uuid>", "legalEntityId": "<uuid>", "displayName": "<approved name>" }]`. Exactly one entry
   per company. The legal name and Party display names are never used instead.
 - `ONTOS_COMMERCE_INVITATION_CLAIM_LINK_TEMPLATES` (not secret):
-  `[{ "tenantId": "<uuid>", "legalEntityId": "<uuid>", "storefrontId": "<key>", "template": "https://…#{proof}" }]`,
+  `[{ "tenantId": "<uuid>", "legalEntityId": "<uuid>", "storefrontId": "<key>", "template": "https://…/{invitationId}#reference={proofReference}&proof={proof}" }]`,
   one entry per company and Storefront; omit `storefrontId` for Counterparty-wide invitations. `{proof}` stands
   exactly once, after the `#`; `{invitationId}` and `{proofReference}` stand exactly once each, because a signed-in
   customer accepts with all three (`PUT /storefront/v1/invitations/{invitationId}/acceptance`). A template without

@@ -48,6 +48,9 @@ platform's internal transport and were never meant for a storefront.
    change the owner never recorded, or holds open with no commit yet, is sent under the same key; the owner's
    idempotency runs it at most once, and a repeat that meets a first send still running waits for it. The
    `change-resolutions` routes are removed.
+   Invitation acceptance deviates (8 December 2026): the body carries the invitation secret, which the edge never
+   hashes or keeps, so the owner checks the secret before the key and a reused key with another body is a `404` or
+   a `422` ([Counterparty invitations](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#counterparty-invitations)).
 5. **Only the outside connection changes.** The storefront reaches only the token endpoint and `/storefront/v1`;
    its credential is refused by Shell's gateway issuance and by every owner. The edge keeps calling owners with a
    Shell-issued assertion per call. The internal endpoints of D22 Communications, D23 Content and every other

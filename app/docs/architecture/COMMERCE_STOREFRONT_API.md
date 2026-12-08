@@ -533,15 +533,39 @@ Retail profile, which stays as it is. The storefront's claim page sends what the
   address the proof was released to, and runs its claim Action as the customer. Only missing Permissions are granted;
   other grants stay.
 - Every invitation the secret does not open (unknown, revoked, used by someone else, wrong secret) is one `404`
-  `INVITATION_NOT_FOUND`. Only with the right secret: `422` `INVITATION_EXPIRED`, or `403`
-  `INVITATION_RECIPIENT_MISMATCH` for another address. Attempts are throttled per customer as the enrollment claim
-  is (`429` `ACTION_RATE_LIMITED`).
+  `INVITATION_NOT_FOUND`. Only with the right secret: `422` `INVITATION_EXPIRED`; `403`
+  `INVITATION_EMAIL_UNVERIFIED` when the customer has no verified email address, or its verification expired
+  (product owner, 8 December 2026; the Czech text is `proposed`); `403` `INVITATION_RECIPIENT_MISMATCH` for another
+  verified address. Attempts are throttled per customer as the enrollment claim is (`429` `ACTION_RATE_LIMITED`).
+  Today the Commerce portal keeps no session for an account without a verified address, so such a customer is
+  refused first with `401` `CUSTOMER_SESSION_EXPIRED`; `INVITATION_EMAIL_UNVERIFIED` is Customer Context's own check
+  behind that, for a verification withdrawn while a request is under way.
+- Both addresses are compared after trimming and lower-casing, the portal's own normalisation; no Unicode (NFC)
+  normalisation is applied. An address written in another Unicode form therefore does not match, and the acceptance
+  fails closed (`403` `INVITATION_RECIPIENT_MISMATCH`), never open.
 - A Counterparty-wide invitation is accepted on any storefront of the inviting company, a storefront invitation
   only on its own storefront (`404` elsewhere).
-- Accepting again with the same secret answers the same acceptance, marked `Idempotent-Replayed` under the same key.
+- A signed-in person with no portal role in the inviting company yet may accept (product owner, 8 December 2026;
+  [ADR-0034 amendment](../../../docs/adr/0034-commerce-storefront-api-edge.md)). For this route only, the edge asks
+  Shell for a customer assertion restricted to this one owner operation; Shell then checks only that the company is
+  active, not that the customer may select it, and every other route and owner refuses that assertion. The secret and
+  the verified address still decide.
+- Accepting again with the same secret answers `200` with the same acceptance. Only the same request again under the
+  Idempotency-Key whose claim committed is marked `Idempotent-Replayed`; the same acceptance under a new key is not.
+  Two requests sent at the same time with the same secret both answer the acceptance: the one that lost the race
+  finds the committed acceptance in the same transaction, and no failed attempt is counted.
+- Same Idempotency-Key, different body (a deviation from [Repeating a change](#repeating-a-change), which
+  compares the whole body first). The edge cannot hash the body before the owner call without keeping the secret, so
+  the owner decides in this order: a body whose secret opens no invitation answers `404` `INVITATION_NOT_FOUND`; a
+  verified secret of another invitation, under a key whose claim already committed, answers `422`
+  `ACTION_IDEMPOTENCY_CONFLICT` before anything stays redeemed. A key whose first claim is still running (not yet
+  committed) is caught only by Core's request-hash check on the claim, with the same `422`: the second invitation's
+  secret then stays redeemed for this customer alone, unclaimed, and the customer completes it by accepting again
+  under a new key.
 - The secret is never logged, stored by the edge, answered or named in a problem.
-- Open point: the Shell answers a gateway context only for a portal member of the company. A signed-in account with
-  no portal role there is refused (`403`) before Customer Context is asked, so it cannot accept yet.
+- Accepted leftover: the throttle tells an existing invitation from an unknown one. Five wrong secrets for an
+  existing invitation answer `429`, while an unknown invitation id answers `404` forever. The signal costs five
+  attempts per customer and reveals only that an id exists, never its company or recipient.
 
 Not published: create and resend. They need a Shell pair from Customer Context to Party Registry that does not
 exist (an ADR-0035 amendment and a security review) (#326, #1405).
