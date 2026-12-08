@@ -447,7 +447,7 @@ export const akros: Brand = {
   copy: akrosCopy,
   id: "akros",
   legalName: "AKROS, s.r.o.",
-  logo: { footer: "/akros/footer/logo.png", header: "/akros/logo-akros.png" },
+  logo: { footer: "/akros/logo-akros.svg", header: "/akros/logo-akros.svg" },
   metadata: {
     defaultTitle: {
       cs: "AKROS | Nerezový a spojovací materiál",
