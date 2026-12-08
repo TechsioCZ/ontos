@@ -31,7 +31,6 @@ import {
   requireAccessLegalEntity,
 } from './access-action-support.ts';
 import {
-  INVITATION_DELIVERY_COMPLETION,
   invitationDeliveryRequestedPayload,
   invitationMessageContactOf,
   recordInvitationMessageNotDeliverable,
@@ -145,7 +144,6 @@ const handle = Effect.fn('ResendCounterpartyAccessInvitation.handle')(function* 
             legalEntityId,
           }),
         ),
-        INVITATION_DELIVERY_COMPLETION,
       );
     }
   }

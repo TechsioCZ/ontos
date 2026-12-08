@@ -15,6 +15,10 @@ import type { OutboxPayload } from '@app/commerce-customer-context/outbox/commer
 
 import { InvitationCommunicationRelay } from '../invitation-communications/relay-transport.ts';
 import { InvitationCommunicationRelayUnavailable } from '../invitation-communications/relay-unavailable.ts';
+import {
+  INVITATION_HOP_RETRY_STEP_MS,
+  waitWhileInvitationValid,
+} from '../invitation-communications/wait-while-valid.ts';
 import { OUTBOX_WORKER_GENERATED_DEFAULTS } from '../portal-auth/communications/outbox-worker-defaults.ts';
 
 const OWNER = 'commerce.customer-context';
@@ -30,8 +34,8 @@ const deliveryMatches = (payload: OutboxPayload, context: OutboxWorkerHandlerCon
 /**
  * The first hop of the invitation communication (#1405): the committed, secret-free reference to a newly sealed proof is
  * handed to this module's relay Action. It reads no invitation data, asks no other owner and sends nothing. The reference
- * exists only once its proof is committed, so no failure here is waited out: one that outlasts Core's retry budget ends the
- * delivery `dead`, for an operator to redrive or release.
+ * exists only once its proof is committed. An unreachable or unconfigured relay is asked again while the invitation is
+ * valid and the delivery ends at its expiry (`waitWhileInvitationValid`); only a delivery Core cannot verify fails.
  */
 export const handleRequestCounterpartyInvitationCommunication = Effect.fn(
   'RequestCounterpartyInvitationCommunicationWorker.handle',
@@ -43,7 +47,12 @@ export const handleRequestCounterpartyInvitationCommunication = Effect.fn(
     });
   }
   const relay = yield* InvitationCommunicationRelay;
-  return yield* relay.relay(payload, context);
+  return yield* relay.relay(payload, context).pipe(
+    Effect.catchIf(
+      ({ code }) => code !== 'WORKER_CONTEXT_INVALID',
+      ({ code }) => waitWhileInvitationValid(payload, code),
+    ),
+  );
 });
 
 export const requestCounterpartyInvitationCommunicationWorker = defineOutboxWorker(
@@ -59,6 +68,7 @@ export const requestCounterpartyInvitationCommunicationWorker = defineOutboxWork
     leaseDurationMs: OUTBOX_WORKER_GENERATED_DEFAULTS.leaseDurationMs,
     // Tenant-wide: the relay Action it calls cannot be company-scoped, and the reference carries its company.
     legalEntityScope: 'forbidden',
+    maxDeferralMs: INVITATION_HOP_RETRY_STEP_MS,
     payloadSchema: OutboxPayloadSchema,
     producerModuleKey: outboxProducerModuleKey,
     retryPolicy: OUTBOX_WORKER_GENERATED_DEFAULTS.retryPolicy,

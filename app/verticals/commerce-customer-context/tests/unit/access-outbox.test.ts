@@ -728,11 +728,8 @@ it.effect('publishes a reference-only delivery request with each newly sealed in
     for (const material of [createCollector.snapshot(), resendCollector.snapshot()]) {
       const delivery = material.outboxMessages.find(({ message }) => message.topic === deliveryTopic);
       expect(delivery?.message.payloadJson).toEqual(deliveryReferences);
-      // this module's own worker is the declared consumer that takes the reference to Communications (#1405)
-      expect(delivery?.completion).toEqual({
-        consumerModuleKey: 'commerce.customer-context',
-        originalRevision: compositionRevision,
-      });
+      // no completion debt: the reference may wait within the invitation's validity and holds no release drain (T3-31)
+      expect(delivery?.completion).toBeUndefined();
       expect(delivery?.domainEventIndex).toBe(0);
       expect(material.outboxMessages).toHaveLength(2);
     }
