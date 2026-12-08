@@ -12,6 +12,7 @@ import { StorefrontContentSchema } from '@app/commerce-storefront-api-contracts/
 import { PublishedContentSetCursorSchema } from '@app/content-contracts/published-content-set';
 import { PublishedContentSchema } from '@app/content-contracts/published-projection';
 import { Context, Effect, Layer, Option, Redacted, Ref, Schema } from 'effect';
+import { TestClock } from 'effect/testing';
 import { Aead, SecureRandom } from 'effect/crypto';
 import { describe, expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
@@ -267,10 +268,13 @@ const channelOf = (expectedRevision?: number): StorefrontChangeChannelContext =>
   tenantId,
 });
 
+/** Owners scripted by path. */
+type Owners = Readonly<Record<string, (sent: string) => Response>>;
+
 /** Runs one route against owners scripted by path and records every question that reached them. */
 const run = <Answer, Failure, Requirements>(
   route: (channel: StorefrontChangeChannelContext) => Effect.Effect<Answer, Failure, Requirements>,
-  owners: Readonly<Record<string, (sent: string) => Response>>,
+  owners: Owners,
   expectedRevision?: number,
 ) =>
   Effect.gen(function* runRoute() {
@@ -466,6 +470,60 @@ describe('Counterparty invitation revoke', () => {
 });
 
 const entitlementRead = '/commerce-customer-context-api/reads/customer-payment-term-entitlement-read';
+const preferenceAction = '/actions/change-retail-payment-term-preference';
+const heldTerm = contentId;
+const otherTerm = shownProduct;
+const storedFrom = '2026-12-01T08:00:00.000Z';
+
+const hashConflict = ownerProblem(
+  'ChangeRetailPaymentTermPreferenceActionConflictProblem',
+  409,
+  'action_request_hash_conflict',
+);
+
+/**
+ * Core under the storefront's one Idempotency-Key: the first send binds the key to its content and records its outcome;
+ * a repeat of that content is answered with that outcome (Core waits on a first send still running, and answers a
+ * recorded reply or refusal); other content is refused as Core refuses a reused key.
+ */
+const coreUnderOneKey = (recorded: () => Response) => {
+  const sends: string[] = [];
+  const owner = (sent: string) => {
+    sends.push(sent);
+    return sent === sends[0] ? recorded() : hashConflict();
+  };
+  return { owner, sends };
+};
+
+/** The same request sent twice at once, the second stated 5 seconds later by the edge's clock. */
+const repeatWhileRunning = <Answer, Failure, Requirements>(
+  route: (channel: StorefrontChangeChannelContext) => Effect.Effect<Answer, Failure, Requirements>,
+  owners: Owners,
+  expectedRevision: number,
+) =>
+  Effect.all(
+    [
+      run(route, owners, expectedRevision),
+      TestClock.adjust('5 seconds').pipe(Effect.andThen(run(route, owners, expectedRevision))),
+    ],
+    { concurrency: 'unbounded' },
+  );
+
+/** The same request sent again a minute after the owner answered the first. */
+const repeatAfterAnswer = <Answer, Failure, Requirements>(
+  route: (channel: StorefrontChangeChannelContext) => Effect.Effect<Answer, Failure, Requirements>,
+  owners: Owners,
+  expectedRevision: number,
+) =>
+  Effect.gen(function* repeat() {
+    const first = yield* run(route, owners, expectedRevision);
+    yield* TestClock.adjust('1 minute');
+    return [first, yield* run(route, owners, expectedRevision)] as const;
+  });
+
+const preferenceRefusal = () =>
+  ownerProblem('ChangeRetailPaymentTermPreferenceActionIneligibleProblem', 422, 'PROFILE_INELIGIBLE')();
+
 const clear = (channel: StorefrontChangeChannelContext) => answerClear({ params: { profileId } }, channel);
 const termsOf = (revision: number, preference: boolean) => () => {
   const terms = { _tag: 'CUSTOMER_PAYMENT_TERMS', currentEntitlements: [], state: { revision } };
@@ -474,9 +532,10 @@ const termsOf = (revision: number, preference: boolean) => () => {
 };
 
 describe('Retail payment term preference clear', () => {
-  it('states a CLEAR_PREFERENCE the owner view accepts', () => {
-    const payload = clearPreferencePayload(channelOf(2), { profileId }, 2, '2026-12-07T10:00:00.000Z');
+  it('states a CLEAR_PREFERENCE the owner view accepts, with no instant of the edge', () => {
+    const payload = clearPreferencePayload(channelOf(2), { profileId }, 2);
     expect(Schema.is(ClearRetailPaymentTermPreferenceViewRequestSchema)(payload)).toBe(true);
+    expect(Object.keys(payload.change)).toStrictEqual(['_tag']);
   });
 
   it.effect('answers 204 without a change when no preference is held, also on a repeat', () =>
@@ -500,9 +559,8 @@ describe('Retail payment term preference clear', () => {
       const { calls, result } = yield* run(
         clear,
         {
-          '/actions/change-retail-payment-term-preference': () =>
-            Response.json({ changed: true, state: { preferences: [], revision: 4 } }),
           [entitlementRead]: termsOf(3, true),
+          [preferenceAction]: () => Response.json({ changed: true, state: { preferences: [], revision: 4 } }),
         },
         3,
       );
@@ -510,20 +568,45 @@ describe('Retail payment term preference clear', () => {
         expect.stringMatching(/reads\/customer-payment-term-entitlement-read$/u),
         expect.stringMatching(/actions\/change-retail-payment-term-preference$/u),
       ]);
-      expect(calls[1]?.body).toMatchObject({ change: { _tag: 'CLEAR_PREFERENCE' }, expectedRevision: 3 });
+      expect(calls[1]?.body).toStrictEqual(clearPreferencePayload(channelOf(3), { profileId }, 3));
       expect(result).toStrictEqual({ answer: yield* answerRemoved });
+    }),
+  );
+
+  it.effect('sends a repeat while the first clear still runs as the same content, so it waits for its answer', () =>
+    Effect.gen(function* repeatWhileClearing() {
+      const core = coreUnderOneKey(() => Response.json({ changed: true, state: { preferences: [], revision: 4 } }));
+      const [first, second] = yield* repeatWhileRunning(
+        clear,
+        { [entitlementRead]: termsOf(3, true), [preferenceAction]: core.owner },
+        3,
+      );
+      expect(core.sends[1]).toBe(core.sends[0]);
+      expect(first.result).toStrictEqual({ answer: yield* answerRemoved });
+      expect(second.result).toStrictEqual(first.result);
+    }),
+  );
+
+  it.effect('answers a repeat after the owner refused the clear with the recorded refusal', () =>
+    Effect.gen(function* repeatRefusedClear() {
+      const core = coreUnderOneKey(preferenceRefusal);
+      const [first, second] = yield* repeatAfterAnswer(
+        clear,
+        { [entitlementRead]: termsOf(3, true), [preferenceAction]: core.owner },
+        3,
+      );
+      expect(core.sends).toHaveLength(2);
+      expect(core.sends[1]).toBe(core.sends[0]);
+      expect(first.result).toMatchObject({ problem: { status: 422 } });
+      expect(second.result).toStrictEqual(first.result);
     }),
   );
 });
 
-const preferenceAction = '/actions/change-retail-payment-term-preference';
-const heldTerm = contentId;
-const otherTerm = shownProduct;
-const storedFrom = '2026-12-01T08:00:00.000Z';
 const set = (paymentTermId: string) => (channel: StorefrontChangeChannelContext) =>
   answerSet({ params: { profileId }, payload: { paymentTermId } }, channel);
 /** The profile holds `heldTerm` and `otherTerm`; `preferred` is its stored preference, if any. */
-const holding = (revision: number, preferred?: string) => () => {
+const holding = (revision: number, preferred?: string, preferredTo?: string) => (): Response => {
   const terms = {
     _tag: 'CUSTOMER_PAYMENT_TERMS',
     currentEntitlements: [heldTerm, otherTerm].map((resourceId) => ({
@@ -533,33 +616,33 @@ const holding = (revision: number, preferred?: string) => () => {
     })),
     state: { revision },
   };
-  return Response.json(
-    preferred === undefined
-      ? terms
-      : { ...terms, currentPreference: { effectiveFrom: storedFrom, paymentTermRef: { resourceId: preferred } } },
-  );
+  if (preferred === undefined) {
+    return Response.json(terms);
+  }
+  const stored = { effectiveFrom: storedFrom, paymentTermRef: { resourceId: preferred } };
+  return Response.json({
+    ...terms,
+    currentPreference: preferredTo === undefined ? stored : { ...stored, effectiveTo: preferredTo },
+  });
 };
 /** An owner answer that states no preference. */
 const answered = (changed: boolean, revision: number) => () =>
   Response.json({ changed, state: { preferences: [], revision } });
-/** The owner stores the preference from the instant the edge sent. */
-const echoing = (changed: boolean, revision: number) => (sent: string) => {
-  const { change } = Schema.decodeUnknownSync(Schema.fromJsonString(SetRetailPaymentTermPreferenceViewRequestSchema))(
-    sent,
-  );
-  return Response.json({
-    changed,
-    state: {
-      preferences: [{ effectiveFrom: change.effectiveFrom, paymentTermRef: { resourceId: heldTerm } }],
-      revision,
-    },
-  });
-};
+/** The owner's answer: the stored preferences, `heldTerm` open from `from`. */
+const ownerAnswer =
+  (changed: boolean, revision: number, from: string, ended: readonly object[] = []) =>
+  (): Response =>
+    Response.json({
+      changed,
+      state: { preferences: [...ended, { effectiveFrom: from, paymentTermRef: { resourceId: heldTerm } }], revision },
+    });
+const committedFrom = '2026-12-08T09:00:00.000Z';
 
 describe('Retail payment term preference set', () => {
-  it('states a SET_PREFERENCE of a catalog term the owner view accepts, and nothing the storefront chose', () => {
-    const payload = setPreferencePayload(channelOf(2), { profileId }, { paymentTermId: heldTerm }, 2, storedFrom);
+  it('states a SET_PREFERENCE of a catalog term the owner view accepts, and nothing the storefront or the edge chose', () => {
+    const payload = setPreferencePayload(channelOf(2), { profileId }, { paymentTermId: heldTerm }, 2);
     expect(Schema.is(SetRetailPaymentTermPreferenceViewRequestSchema)(payload)).toBe(true);
+    expect(Object.keys(payload.change).toSorted()).toStrictEqual(['_tag', 'paymentTermRef']);
     expect(payload.change.paymentTermRef).toStrictEqual({
       moduleId: 'payment.term-catalog',
       resourceId: heldTerm,
@@ -608,32 +691,66 @@ describe('Retail payment term preference set', () => {
     Effect.gen(function* setOnce() {
       const { calls, replayed, result } = yield* run(
         set(heldTerm),
-        { [entitlementRead]: holding(2, otherTerm), [preferenceAction]: echoing(true, 3) },
+        { [entitlementRead]: holding(2, otherTerm), [preferenceAction]: ownerAnswer(true, 3, committedFrom) },
         2,
       );
       expect(calls.map(({ url }) => new URL(url).pathname)).toStrictEqual([
         entitlementRead,
         expect.stringMatching(/actions\/change-retail-payment-term-preference$/u),
       ]);
-      const sent = Schema.decodeUnknownSync(SetRetailPaymentTermPreferenceViewRequestSchema)(calls[1]?.body);
-      expect(sent).toMatchObject({ change: { _tag: 'SET_PREFERENCE' }, expectedRevision: 2 });
-      expect(sent.change.effectiveFrom).not.toBe(storedFrom);
+      expect(calls[1]?.body).toStrictEqual(
+        setPreferencePayload(channelOf(2), { profileId }, { paymentTermId: heldTerm }, 2),
+      );
       expect(replayed).toBe(false);
-      expect(result).toMatchObject({ answer: { body: { outcome: 'SET', preference: { paymentTermId: heldTerm } } } });
+      expect(result).toStrictEqual({
+        answer: answerChanged(
+          { outcome: 'SET', preference: { effectiveFrom: committedFrom, paymentTermId: heldTerm } },
+          3,
+        ),
+      });
     }),
   );
 
-  it.effect('restates a repeat from the stored preference and marks the owner’s saved reply as replayed', () =>
-    Effect.gen(function* repeat() {
-      const { calls, replayed, result } = yield* run(
+  it.effect('sends a repeat while the first set still runs as the same content, so it waits for its answer', () =>
+    Effect.gen(function* repeatWhileSetting() {
+      const core = coreUnderOneKey(ownerAnswer(true, 3, committedFrom));
+      const [first, second] = yield* repeatWhileRunning(
         set(heldTerm),
-        { [entitlementRead]: holding(3, heldTerm), [preferenceAction]: echoing(true, 3) },
+        { [entitlementRead]: holding(2, otherTerm), [preferenceAction]: core.owner },
         2,
       );
-      expect(calls[1]?.body).toMatchObject({
-        change: { _tag: 'SET_PREFERENCE', effectiveFrom: storedFrom },
-        expectedRevision: 2,
-      });
+      expect(core.sends[1]).toBe(core.sends[0]);
+      expect(first.result).toMatchObject({ answer: { body: { outcome: 'SET' } } });
+      expect(second.result).toStrictEqual(first.result);
+    }),
+  );
+
+  it.effect('answers a repeat after the owner refused the set with the recorded refusal', () =>
+    Effect.gen(function* repeatRefusedSet() {
+      const core = coreUnderOneKey(preferenceRefusal);
+      const [first, second] = yield* repeatAfterAnswer(
+        set(heldTerm),
+        { [entitlementRead]: holding(2, otherTerm), [preferenceAction]: core.owner },
+        2,
+      );
+      expect(core.sends).toHaveLength(2);
+      expect(core.sends[1]).toBe(core.sends[0]);
+      expect(first.result).toMatchObject({ problem: { status: 422 } });
+      expect(second.result).toStrictEqual(first.result);
+    }),
+  );
+
+  it.effect('forwards a repeat of a committed set past the read revision and marks the saved reply as replayed', () =>
+    Effect.gen(function* repeatCommitted() {
+      // The first send committed revision 3 with `heldTerm` preferred: the repeat reads that and still sends If-Match 2.
+      const { calls, replayed, result } = yield* run(
+        set(heldTerm),
+        { [entitlementRead]: holding(3, heldTerm), [preferenceAction]: ownerAnswer(true, 3, storedFrom) },
+        2,
+      );
+      expect(calls[1]?.body).toStrictEqual(
+        setPreferencePayload(channelOf(2), { profileId }, { paymentTermId: heldTerm }, 2),
+      );
       expect(replayed).toBe(true);
       expect(result).toStrictEqual({
         answer: answerChanged(
@@ -648,11 +765,52 @@ describe('Retail payment term preference set', () => {
     Effect.gen(function* unchanged() {
       const { replayed, result } = yield* run(
         set(heldTerm),
-        { [entitlementRead]: holding(3, heldTerm), [preferenceAction]: echoing(false, 3) },
+        { [entitlementRead]: holding(3, heldTerm), [preferenceAction]: ownerAnswer(false, 3, storedFrom) },
         3,
       );
       expect(replayed).toBe(false);
       expect(result).toMatchObject({ answer: { body: { outcome: 'UNCHANGED' } } });
+    }),
+  );
+
+  it.effect('never marks a new set of a preferred term that ends as a replay', () =>
+    Effect.gen(function* endingPreference() {
+      // The stored preference ends, so the owner starts the term again at its commit: a change at a new revision.
+      const ended = { effectiveFrom: storedFrom, effectiveTo: committedFrom, paymentTermRef: { resourceId: heldTerm } };
+      const { replayed, result } = yield* run(
+        set(heldTerm),
+        {
+          [entitlementRead]: holding(3, heldTerm, '2027-01-01T00:00:00.000Z'),
+          [preferenceAction]: ownerAnswer(true, 4, committedFrom, [ended]),
+        },
+        3,
+      );
+      expect(replayed).toBe(false);
+      expect(result).toStrictEqual({
+        answer: answerChanged(
+          { outcome: 'SET', preference: { effectiveFrom: committedFrom, paymentTermId: heldTerm } },
+          4,
+        ),
+      });
+    }),
+  );
+
+  it.effect('leaves a stale If-Match for a term already preferred to the owner, whose 412 it answers', () =>
+    Effect.gen(function* staleRepeat() {
+      const { calls, result } = yield* run(
+        set(heldTerm),
+        {
+          [entitlementRead]: holding(3, heldTerm),
+          [preferenceAction]: ownerProblem(
+            'ChangeRetailPaymentTermPreferenceActionConflictProblem',
+            409,
+            'REVISION_CONFLICT',
+          ),
+        },
+        2,
+      );
+      expect(calls).toHaveLength(2);
+      expect(result).toMatchObject({ problem: { code: 'ACTION_REVISION_CONFLICT', status: 412 } });
     }),
   );
 

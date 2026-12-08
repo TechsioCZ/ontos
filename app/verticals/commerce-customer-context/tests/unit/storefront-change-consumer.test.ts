@@ -99,7 +99,7 @@ it.effect('sends each owner only change requests it accepts', () =>
       ClearRetailPaymentTermPreferenceViewRequestSchema,
       ChangeRetailPaymentTermPreferencePayloadSchema,
       {
-        change: { _tag: 'CLEAR_PREFERENCE', effectiveAt: '2026-12-07T10:00:00.000Z' },
+        change: { _tag: 'CLEAR_PREFERENCE' },
         expectedRevision: 2,
         profileRef: retailProfileRef,
       },
@@ -110,7 +110,6 @@ it.effect('sends each owner only change requests it accepts', () =>
       {
         change: {
           _tag: 'SET_PREFERENCE',
-          effectiveFrom: '2026-12-08T10:00:00.000Z',
           paymentTermRef: ref('payment.term-catalog', 'payment.term-catalog.payment-term', paymentTermId),
         },
         expectedRevision: 2,

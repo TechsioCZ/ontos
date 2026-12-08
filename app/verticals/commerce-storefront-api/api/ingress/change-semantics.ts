@@ -104,9 +104,11 @@ export const repeatOrForwardChange = Effect.fnUntraced(function* repeatOrForward
  * One change whose owner Action no lookup covers: Counterparty invitations and the Retail payment-term preference at
  * Customer Context, consent self-service at Privacy. Every one of them requires an Idempotency-Key, so the owner Action
  * answers a repeat itself: the same key and content is its saved reply (or ACTION_ALREADY_COMMITTED once that is gone),
- * other content `422`, and a commit it cannot settle ACTION_COMMIT_UNCONFIRMED. Nothing tells the edge that an answer
- * is a repeat, so it never carries `Idempotent-Replayed`; a repeat while the first send still runs waits on the owner's
- * invocation lock.
+ * other content `422`, and a commit it cannot settle ACTION_COMMIT_UNCONFIRMED. Core does not tell the edge that an
+ * answer is a repeat, so it carries `Idempotent-Replayed` only where the owner's answer shows it (the payment term
+ * preference set: a change committed at a revision the edge's own read already held); a repeat while the first send
+ * still runs waits on the owner's invocation lock. The request must state the same content on every repeat, so it
+ * carries nothing the edge chooses per send, such as its own clock.
  */
 export const forwardOwnerIdempotentChange = <Value, Failure, Requirements>(
   channel: StorefrontChangeChannelContext,

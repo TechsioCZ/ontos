@@ -3,7 +3,7 @@
  * clearing the signed-in Retail customer's payment term preference, and the preference facts of the committed result.
  * Proposals and the entitlement list are not part of this view. The owner asserts that its own schemas conform to these.
  */
-import { DateTime, Schema, SchemaGetter } from 'effect';
+import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 import { CustomerPaymentTermPreferenceViewSchema } from './customer-payment-terms.ts';
@@ -11,13 +11,6 @@ import { ownerActionProblems } from './owner-problems.ts';
 import { RetailCustomerProfileViewRefSchema } from './retail-address-book.ts';
 
 const revision = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
-/** An instant, published as the ISO-8601 UTC text the consumer view is written with. */
-const instant = Schema.String.pipe(
-  Schema.decode({
-    decode: SchemaGetter.dateTimeUtcFromInput<string>().pipe(SchemaGetter.map(DateTime.formatIso)),
-    encode: SchemaGetter.dateTimeUtcFromInput<string>().pipe(SchemaGetter.map(DateTime.formatIso)),
-  }),
-);
 const resourceId = Schema.toEncoded(
   Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300)).pipe(Schema.brand('ResourceId')),
 );
@@ -31,17 +24,19 @@ const PaymentTermViewRefSchema = Schema.Struct({
   tenantId,
 });
 
+/*
+ * A channel states no instant: the owner takes its own commit instant, so a repeat under the same Idempotency-Key states
+ * the same content and the owner's idempotency answers it (ADR-0037 decision 4).
+ */
 export const SetRetailPaymentTermPreferenceViewRequestSchema = Schema.Struct({
-  change: Schema.TaggedStruct('SET_PREFERENCE', { effectiveFrom: instant, paymentTermRef: PaymentTermViewRefSchema }),
+  change: Schema.TaggedStruct('SET_PREFERENCE', { paymentTermRef: PaymentTermViewRefSchema }),
   expectedRevision: revision,
   profileRef: RetailCustomerProfileViewRefSchema,
 });
 export type SetRetailPaymentTermPreferenceViewRequest = typeof SetRetailPaymentTermPreferenceViewRequestSchema.Type;
 
 export const ClearRetailPaymentTermPreferenceViewRequestSchema = Schema.Struct({
-  change: Schema.TaggedStruct('CLEAR_PREFERENCE', {
-    effectiveAt: instant,
-  }),
+  change: Schema.TaggedStruct('CLEAR_PREFERENCE', {}),
   expectedRevision: revision,
   profileRef: RetailCustomerProfileViewRefSchema,
 });
