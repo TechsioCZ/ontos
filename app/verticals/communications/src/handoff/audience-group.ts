@@ -107,6 +107,8 @@ const GROUP_INCOMPLETE: SuppressionReason = {
  * The stop a message bound to `providerKey` meets (AD-4 / T2-6): a permanent bounce reported through THAT account stops it as
  * provider-suppressed, exactly as the decision reads a provider block; a member of an indivisible group whose other member is so
  * blocked stops the whole group, as the decision does for a member that cannot proceed. A block of another account is none.
+ * Assumes every member of a group sends through the same account as this one: the sender is chosen per tenant
+ * (resend-submission.service.ts). A sender chosen per channel or per member would need each sibling's own bound key here.
  */
 export const providerStopOf = (
   group: {
