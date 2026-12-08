@@ -1,0 +1,42 @@
+import { getTableConfig } from 'drizzle-orm/pg-core';
+import { describe, expect, it } from 'effect-rstest';
+
+import { COMMERCE_CUSTOMER_CONTEXT_TABLES } from '../../src/database/schema.ts';
+import {
+  SEALED_PROOF_RETENTION_OBLIGATION,
+  SEALED_PROOF_RETENTION_PENDING_INPUTS,
+} from '../../src/database/sealed-proof-retention.ts';
+
+describe('The retention handoff of sealed invitation proof material (AD-12)', () => {
+  it('reports the obligation open, owned by this module and handed to the Privacy owner', () => {
+    expect(SEALED_PROOF_RETENTION_OBLIGATION).toMatchObject({
+      category: 'SEALED_INVITATION_PROOF_MATERIAL',
+      handedTo: 'PRIVACY_OWNER',
+      owner: 'commerce.customer-context',
+      state: 'OPEN',
+    });
+    // every input is still pending: nothing is defaulted, so no period, purpose or disposition owner is chosen here
+    expect(SEALED_PROOF_RETENTION_OBLIGATION.pendingInputs).toStrictEqual(SEALED_PROOF_RETENTION_PENDING_INPUTS);
+    expect(Object.keys(SEALED_PROOF_RETENTION_OBLIGATION)).not.toContain('retentionPeriod');
+  });
+
+  it('allows no automatic destruction, even of material that can no longer be released', () => {
+    expect(SEALED_PROOF_RETENTION_OBLIGATION.disposition).toBe('NO_AUTOMATIC_DESTRUCTION');
+    expect(SEALED_PROOF_RETENTION_OBLIGATION.unusableWhen).toStrictEqual([
+      'EXPIRED',
+      'REVOKED',
+      'CLAIMED',
+      'SUPERSEDED',
+    ]);
+  });
+
+  it('names the table and column that really hold the material', () => {
+    const table = COMMERCE_CUSTOMER_CONTEXT_TABLES.map((candidate) => getTableConfig(candidate)).find(
+      ({ name }) => name === SEALED_PROOF_RETENTION_OBLIGATION.stored.table,
+    );
+    const columns = new Set(table?.columns.map(({ name }) => name));
+    for (const column of SEALED_PROOF_RETENTION_OBLIGATION.stored.columns) {
+      expect(columns.has(column)).toBe(true);
+    }
+  });
+});
