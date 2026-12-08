@@ -154,7 +154,8 @@ describe('the binding of one attempt (#1641, #1643)', () => {
 const digestOf = (message: PreparedSubmission, variables?: ProviderVariables) =>
   boundOf(providerDouble(), message, variables).pipe(Effect.map(({ binding }) => binding.contentDigest));
 
-const RELAY_ENDPOINT = 'https://relay.example.test/emails';
+/** Another path of the one allowed origin: an endpoint on any other host is refused when the configuration is read. */
+const RELAY_ENDPOINT = 'https://api.resend.com/relay-path/emails';
 const WITH_DOCUMENT = preparedMessage({ documents: [documentLink()] });
 const { template } = preparedMessage();
 
@@ -230,8 +231,8 @@ describe('the content digest covers what the provider is given (#1643)', () => {
         submitted(provider, preparedMessage(), twoSenders([{ ...senderA, endpoint: RELAY_ENDPOINT }])),
       );
       expect(provider.received().map(({ url }) => url)).toStrictEqual([RELAY_ENDPOINT]);
-      expect(inspect([binding, result])).not.toContain('relay.example.test');
-      expect(logs.text()).not.toContain('relay.example.test');
+      expect(inspect([binding, result])).not.toContain('relay-path');
+      expect(logs.text()).not.toContain('relay-path');
     }),
   );
 

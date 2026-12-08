@@ -29,18 +29,34 @@ export const isUnsetReference = (variable: Redacted.Redacted) =>
 
 const { accountRef: AccountRefSchema, environment: EnvironmentSchema } = ProviderBindingSchema.fields;
 
+/** One secret in use and one being retired: the overlap Resend's own secret rotation gives. */
+const MAXIMUM_SIGNING_SECRETS = 2;
+
 const RouteEntrySchema = Schema.Struct({
   accountRef: AccountRefSchema,
   environment: EnvironmentSchema,
   /** The opaque path segment of the endpoint: the same closed alphabet and length as an account reference. */
   routeKey: AccountRefSchema,
-  signingSecrets: Schema.NonEmptyArray(Schema.RedactedFromValue(Schema.String)),
+  /** The current secret and, while it is rotated, the previous one (#1651 GOLD F7): never an open list of old secrets. */
+  signingSecrets: Schema.NonEmptyArray(Schema.RedactedFromValue(Schema.String)).check(
+    Schema.isMaxLength(MAXIMUM_SIGNING_SECRETS),
+  ),
   tenantId: ObservationTenantIdSchema,
 });
 export type ResendWebhookRoute = typeof RouteEntrySchema.Type;
 
+/** The usable routes of the variable, and the Tenants in lower case that an unusable entry names. */
+export interface ResendWebhookConfiguration {
+  readonly refusedTenants: ReadonlySet<string>;
+  readonly routes: readonly ResendWebhookRoute[];
+}
+
+const NO_ROUTES: ResendWebhookConfiguration = { refusedTenants: new Set(), routes: [] };
+
 const decodeDocument = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(Schema.Json)));
 const decodeEntry = Schema.decodeUnknownOption(RouteEntrySchema, { onExcessProperty: 'error' });
+/** The Tenant an entry names, read apart from the rest of it, so an entry that is unusable still says whose it is. */
+const decodeNamedTenant = Schema.decodeUnknownOption(Schema.Struct({ tenantId: ObservationTenantIdSchema }));
 
 const report = (code: string) =>
   Effect.logError(code).pipe(Effect.annotateLogs({ variable: PROVIDER_WEBHOOKS_VARIABLE }));
@@ -59,25 +75,37 @@ const secretsOfSeveralAccounts = (routes: readonly ResendWebhookRoute[]): Readon
   return new Set([...accounts].flatMap(([secret, of]) => (of.size > 1 ? [secret] : [])));
 };
 
-/** The routes the variable's text gives; none of an unreadable one. */
-export const resendWebhookRoutesIn = Effect.fnUntraced(function* routesIn(variable: Redacted.Redacted) {
+/**
+ * The routes the variable's text gives, and the Tenants an unusable entry names in lower case. An entry that cannot be used
+ * stops only the Tenant it names (AD-9); one that names none stops nobody. A text that is no list at all gives no route.
+ */
+export const resendWebhookConfigurationIn = Effect.fnUntraced(function* configurationIn(
+  variable: Redacted.Redacted,
+): Effect.fn.Return<ResendWebhookConfiguration> {
   if (isUnsetReference(variable)) {
-    return [];
+    return NO_ROUTES;
   }
   const document = decodeDocument(Redacted.value(variable));
   if (Option.isNone(document)) {
     yield* report('PROVIDER_WEBHOOKS_UNREADABLE');
-    return [];
+    return NO_ROUTES;
   }
-  const decoded = document.value.map((entry) =>
-    Option.filter(decodeEntry(entry), (route) =>
+  const decoded = document.value.map((entry) => ({
+    entry,
+    route: Option.filter(decodeEntry(entry), (route) =>
       route.signingSecrets.every((secret) => signingKeyOf(secret).length > 0),
     ),
-  );
-  if (decoded.some(Option.isNone)) {
+  }));
+  const unusable = decoded.filter(({ route }) => Option.isNone(route));
+  if (unusable.length > 0) {
     yield* report('PROVIDER_WEBHOOK_UNUSABLE');
   }
-  const routes = decoded.flatMap(Option.toArray);
+  const refusedTenants = new Set(
+    unusable.flatMap(({ entry }) =>
+      Option.toArray(decodeNamedTenant(entry)).map(({ tenantId }) => tenantId.toLowerCase()),
+    ),
+  );
+  const routes = decoded.flatMap(({ route }) => Option.toArray(route));
   const shared = secretsOfSeveralAccounts(routes);
   if (shared.size > 0) {
     yield* report('PROVIDER_WEBHOOK_SECRET_SHARED');
@@ -86,9 +114,16 @@ export const resendWebhookRoutesIn = Effect.fnUntraced(function* routesIn(variab
   if ([...byKey.values()].some((own) => own.length > 1)) {
     yield* report('PROVIDER_WEBHOOK_AMBIGUOUS');
   }
-  return routes.filter(
-    (route) =>
-      byKey.get(route.routeKey)?.length === 1 &&
-      !route.signingSecrets.some((secret) => shared.has(Redacted.value(secret))),
-  );
+  return {
+    refusedTenants,
+    routes: routes.filter(
+      (route) =>
+        byKey.get(route.routeKey)?.length === 1 &&
+        !route.signingSecrets.some((secret) => shared.has(Redacted.value(secret))),
+    ),
+  };
 });
+
+/** The routes the variable's text gives; none of an unreadable one. */
+export const resendWebhookRoutesIn = (variable: Redacted.Redacted) =>
+  resendWebhookConfigurationIn(variable).pipe(Effect.map(({ routes }) => routes));
