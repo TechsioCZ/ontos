@@ -16,6 +16,7 @@ export const digestKeyEntry = { key: DIGEST_KEY, ref: 'digest-key-1' };
 export const senderA = {
   accountRef: 'account-a',
   apiKey: 're_fictional_secret_a',
+  apiKeyAccountRef: 'account-a',
   configurationRef: 'sender-a-1',
   environment: 'production',
   from: 'Company A <no-reply@a.example.test>',
@@ -24,6 +25,7 @@ export const senderA = {
 export const senderB = {
   accountRef: 'account-b',
   apiKey: 're_fictional_secret_b',
+  apiKeyAccountRef: 'account-b',
   configurationRef: 'sender-b-1',
   environment: 'production',
   from: 'Company B <no-reply@b.example.test>',

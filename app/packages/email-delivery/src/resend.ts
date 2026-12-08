@@ -12,7 +12,7 @@ import {
   EmailDeliveryUnavailable,
 } from './server.ts';
 import { ResendEmailDeliveryConfigurationError } from './configuration-error.ts';
-import { Config, ConfigProvider, Context, Effect, Layer, Match, Option, Redacted, Schema } from 'effect';
+import { Config, ConfigProvider, Context, Effect, Layer, Match, Option, Redacted, Ref, Schema } from 'effect';
 import type { Duration } from 'effect';
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http';
 
@@ -307,6 +307,45 @@ const errorNameOf = (response: HttpClientResponse.HttpClientResponse): Effect.Ef
       )
     : Effect.succeedNone;
 
+const submitWith = (
+  httpClient: HttpClient.HttpClient,
+  configuration: ResendEmailDeliveryConfigValue,
+  request: HttpClientRequest.HttpClientRequest,
+  provenByStatus: Ref.Ref<Option.Option<EmailDeliveryError>>,
+): Effect.Effect<EmailDeliveryReceipt, EmailDeliveryError> =>
+  httpClient.execute(request).pipe(
+    Effect.flatMap((response) => {
+      if (response.status >= 200 && response.status < 300) {
+        return HttpClientResponse.schemaBodyJson(ResendResponseSchema, { onExcessProperty: 'ignore' })(response).pipe(
+          Effect.catchTags({
+            HttpClientError: invalidResponseFailure,
+            SchemaError: invalidResponseFailure,
+          }),
+          Effect.map(({ id }) => ({ accepted: true as const, id })),
+        );
+      }
+      // A redirect says neither that the submission was accepted nor that it was refused. An opaque one has status 0.
+      if (response.status < 400) {
+        return Effect.fail(
+          new EmailDeliveryAcceptanceIndeterminate({ reason: 'response_invalid', status: response.status }),
+        );
+      }
+      const retryAfter = response.headers['retry-after'];
+      return Ref.set(provenByStatus, Option.some(classifyRefused(response.status, undefined, retryAfter))).pipe(
+        Effect.flatMap(() => errorNameOf(response)),
+        Effect.flatMap((name) =>
+          Effect.fail(classifyRefused(response.status, Option.getOrUndefined(name), retryAfter)),
+        ),
+      );
+    }),
+    Effect.catchTag('HttpClientError', () => Effect.fail(transportFailure())),
+    Effect.timeoutOrElse({
+      duration: configuration.timeout ?? DEFAULT_RESEND_TIMEOUT,
+      orElse: () =>
+        Ref.get(provenByStatus).pipe(Effect.flatMap((proven) => Effect.fail(Option.getOrElse(proven, timedOut)))),
+    }),
+  );
+
 const sendWithResend = (
   httpClient: HttpClient.HttpClient,
   configuration: ResendEmailDeliveryConfigValue,
@@ -330,34 +369,10 @@ const sendWithResend = (
   if (message.idempotencyKey !== undefined) {
     request = HttpClientRequest.setHeader(request, 'idempotency-key', message.idempotencyKey);
   }
-  return httpClient.execute(request).pipe(
-    Effect.flatMap((response) => {
-      if (response.status >= 200 && response.status < 300) {
-        return HttpClientResponse.schemaBodyJson(ResendResponseSchema, { onExcessProperty: 'ignore' })(response).pipe(
-          Effect.catchTags({
-            HttpClientError: invalidResponseFailure,
-            SchemaError: invalidResponseFailure,
-          }),
-          Effect.map(({ id }) => ({ accepted: true as const, id })),
-        );
-      }
-      // A redirect says neither that the submission was accepted nor that it was refused. An opaque one has status 0.
-      if (response.status < 400) {
-        return Effect.fail(
-          new EmailDeliveryAcceptanceIndeterminate({ reason: 'response_invalid', status: response.status }),
-        );
-      }
-      return errorNameOf(response).pipe(
-        Effect.flatMap((name) =>
-          Effect.fail(classifyRefused(response.status, Option.getOrUndefined(name), response.headers['retry-after'])),
-        ),
-      );
-    }),
-    Effect.catchTag('HttpClientError', () => Effect.fail(transportFailure())),
-    Effect.timeoutOrElse({
-      duration: configuration.timeout ?? DEFAULT_RESEND_TIMEOUT,
-      orElse: () => Effect.fail(timedOut()),
-    }),
+  // Once a refusal status has arrived it is proven by the status alone: if its body then stalls past the timeout, the
+  // refusal the status proves is answered, never an unknown outcome.
+  return Ref.make(Option.none<EmailDeliveryError>()).pipe(
+    Effect.flatMap((provenByStatus) => submitWith(httpClient, configuration, request, provenByStatus)),
   );
 };
 

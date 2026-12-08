@@ -174,6 +174,20 @@ describe('a 429 is told apart by what Resend names (#1659)', () => {
       expect(provider.requests).toHaveLength(1);
     }),
   );
+
+  // The status line already proves the refusal: a body that never finishes must not turn it into an unknown outcome.
+  it.live('a 429 whose body never finishes is still the refusal its status proves', () =>
+    Effect.gen(function* stalledRefusalBody() {
+      const stalled = new ReadableStream<Uint8Array>({ start: () => {} });
+      const provider = providerDouble(() => Effect.succeed(new Response(stalled, { status: 429 })));
+      const failure = failureOf(
+        yield* sendOnce(provider, { configuration: { ...configuration, timeout: '20 millis' } }),
+      );
+      expect(Schema.is(EmailDeliveryRejected)(failure)).toBe(true);
+      expect(failure).toMatchObject({ reason: 'rate_limited', status: 429 });
+      expect(provider.requests).toHaveLength(1);
+    }),
+  );
 });
 
 describe('nothing is submitted without a usable configuration and message (#1613)', () => {

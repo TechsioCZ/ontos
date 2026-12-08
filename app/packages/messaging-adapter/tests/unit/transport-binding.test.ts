@@ -205,7 +205,7 @@ describe('the content digest covers what the provider is given (#1643)', () => {
   const configurations: readonly (readonly [string, ProviderVariables])[] = [
     ['the sender', twoSenders([{ ...senderA, from: 'Other <no-reply@a.example.test>' }])],
     ['the endpoint', twoSenders([{ ...senderA, endpoint: RELAY_ENDPOINT }])],
-    ['the account', twoSenders([{ ...senderA, accountRef: 'account-c' }])],
+    ['the account', twoSenders([{ ...senderA, accountRef: 'account-c', apiKeyAccountRef: 'account-c' }])],
     ['the environment', twoSenders([{ ...senderA, environment: 'staging' }])],
     ['the digest key', twoSenders(undefined, { digestKey: json({ ...digestKeyEntry, key: `${DIGEST_KEY}!` }) })],
   ];
