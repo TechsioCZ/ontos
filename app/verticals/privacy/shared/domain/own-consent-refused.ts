@@ -15,5 +15,3 @@ export class OwnConsentRefused extends Schema.TaggedError<OwnConsentRefused>()('
   ]),
   reason: Schema.String,
 }) {}
-
-export type OwnConsentRefusalCode = OwnConsentRefused['code'];

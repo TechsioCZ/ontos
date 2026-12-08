@@ -47,8 +47,9 @@ Of the 15 sub-issues #1413 to #1427, one is done: the #1415 decision. The other 
   Anonymous public Product reads and the anonymous display price are proven; owner-verified Guest purchasing is
   not. Rows ID-01–09: eight PASS (ID-06 BLOCKED, out of D24 scope: #895, #1419).
 - **#1421 — reads and changes.** Anonymous Product list and detail with availability and display price, Retail
-  and Counterparty profile, address book and payment term reads, Counterparty access changes. No invitation operation
-  can be used. The customer's own marketing Consent was implemented on 8 December 2026 by the Product Owner's order
+  and Counterparty profile, address book and payment term reads, Counterparty access changes. Since 8 December 2026 a
+  Counterparty invitation can be created, sent again, revoked and accepted; no owner read confirms a delivery, and no
+  message is sent before #1405 runs. The customer's own marketing Consent was implemented on 8 December 2026 by the Product Owner's order
   ([acceptance](acceptance.md#own-marketing-consent-8-december-2026)); ACT-02's status awaits a re-grade. Rows RD-01–07: three PASS (RD-01, RD-02, RD-06; RD-03, RD-04, RD-05 and RD-07 BLOCKED, out of D24 scope in whole or in
   part: #874, #895/#1419, #1460/#1462); ACT-01–07: five PASS (ACT-02 and ACT-06 BLOCKED, out of D24 scope: #332, #326/#1405).
 - **#1424 — errors, data protection, takeover.** The mechanisms exist and are proven in part; of RD-08–10 and

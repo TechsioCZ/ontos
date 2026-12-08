@@ -108,13 +108,13 @@ or format (#1415).
 | Display price (before Tax, no Quotation)         | Routes published, `B2C` only; owner gate #895 open; no `B2B`                                                                                         |
 | Guest Quotation                                  | Not published                                                                                                                                        |
 | Availability                                     | On Product detail, on request; production is `INDETERMINATE`                                                                                         |
-| Content and media                                | Not published; no owner contract is consumed (#1460, #1462)                                                                                          |
+| Content and media                                | Content reads published for anonymous `B2C` visitors (a text by use key, a Product's and a Variant's text, uses, changes); no media                  |
 | The signed-in customer's subjects (`/me`)        | Published                                                                                                                                            |
 | Retail profile and saved addresses               | Published, including the seven address changes                                                                                                       |
 | Retail Consent                                   | The customer's own marketing Consent: list and change published (`B2C`); Privacy owns both                                                           |
 | Payment terms                                    | Read published for `B2C` and `B2B`; Retail preference set and clear published (`B2C`); no Retail profile can hold a term yet, so a set answers `422` |
 | Counterparty profile, address book and access    | Published, including access grant and revocation                                                                                                     |
-| What happened to an unconfirmed change           | Published for every published change                                                                                                                 |
+| What happened to an unconfirmed change           | No route: repeat the change with the same `Idempotency-Key` (ADR-0037 removed the `change-resolutions` routes)                                       |
 | Counterparty invitations: create, resend, revoke | Published; delivery is never confirmed (notice)                                                                                                      |
 | Counterparty invitation acceptance (claim)       | Published (`B2B`); the signed-in customer the invitation was sent to                                                                                 |
 | Cart, Checkout, Order, Approval, history, Search | Not part of this API version; later roadmap steps                                                                                                    |
@@ -199,9 +199,6 @@ Operations a storefront may need that have no route, and what each waits on:
   answers `422` `ACTION_INVALID_INPUT`; the clear answers `204`.
 - The Contact Point ids an invitation names: no route publishes them, so a storefront that invites a person gets
   them from outside this API.
-- Retail consent list and change (`GET retail-profiles/{profileId}/consents`,
-  `PUT .../consents/{scopeId}`): Privacy has no portal role grant, narrowing or relay pair for a signed-in
-  customer (#332); until it does, a consent route would answer `403`.
 - Product visibility for a signed-in or B2B customer: deferred and undecided; only the anonymous B2C read
   exists.
 - A B2B price: deferred, waits on #895; a customer with an assigned price group has no amount.

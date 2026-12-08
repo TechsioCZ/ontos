@@ -3,7 +3,7 @@
 // @ontos-action-slug consent-self-service
 import type { ActionHandlerContext, OperationalScope } from '@app/core-runtime';
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
-import { Context, DateTime, Effect, Layer, Option, Schema } from 'effect';
+import { Context, DateTime, Effect, Option, Schema } from 'effect';
 
 import {
   ConsentSelfServicePayloadSchema,
@@ -129,11 +129,6 @@ export const consentSelfServiceAuthorityUnavailable = Object.freeze({
       ),
   },
 }) satisfies ConsentSelfServiceAuthorityService;
-
-export const ConsentSelfServiceAuthorityUnavailableLive = Layer.succeed(
-  ConsentSelfServiceAuthority,
-  consentSelfServiceAuthorityUnavailable,
-);
 
 export interface ConsentSelfServiceServices {
   readonly authority: ConsentSelfServiceAuthorityService;
