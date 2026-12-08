@@ -4,6 +4,7 @@ import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
 import { Effect } from 'effect';
 
 import { commerceStorefrontApiApi } from '../../shared/api.ts';
+import { answerVersionedRead } from './change-semantics.ts';
 import { customerRead, storefrontChannelBoundaryLive } from './channel-gateway.ts';
 import { readPaymentTerms } from './payment-terms-read.ts';
 import { retailProfileRef } from './retail-projection.ts';
@@ -27,7 +28,7 @@ const answerRead = Effect.fn('RetailPaymentTermsIngress.read')(function* readRet
     includeHistorical: false,
     profileRef: retailProfileRef(channel, params.profileId),
   }));
-  return { ...terms, profileId: params.profileId };
+  return answerVersionedRead({ ...terms, profileId: params.profileId }, terms.revision);
 });
 
 export const retailPaymentTermsChannelIngressLive = HttpApiBuilder.group(

@@ -2054,6 +2054,9 @@
               "profileId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
               "revision": 1,
               "terms": []
+            },
+            "headers": {
+              "etag": "\"1\""
             }
           }
         },
@@ -2306,6 +2309,9 @@
                 "effectiveFrom": "2026-01-01T00:00:00.000Z",
                 "paymentTermId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
               }
+            },
+            "headers": {
+              "etag": "\"1\""
             }
           }
         },

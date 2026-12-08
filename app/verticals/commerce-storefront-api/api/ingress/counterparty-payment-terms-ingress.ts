@@ -4,6 +4,7 @@ import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
 import { Effect } from 'effect';
 
 import { commerceStorefrontApiApi } from '../../shared/api.ts';
+import { answerVersionedRead } from './change-semantics.ts';
 import { customerRead, storefrontChannelBoundaryLive } from './channel-gateway.ts';
 import { counterpartyRef, purchasingProfileRef } from './counterparty-projection.ts';
 import type { CounterpartyProfileSelectors } from './counterparty-projection.ts';
@@ -31,7 +32,10 @@ const answerRead = Effect.fn('CounterpartyPaymentTermsIngress.read')(function* r
     includeHistorical: false,
     profileRef: purchasingProfileRef(channel, params.profileId),
   }));
-  return { ...terms, counterpartyId: params.counterpartyId, profileId: params.profileId };
+  return answerVersionedRead(
+    { ...terms, counterpartyId: params.counterpartyId, profileId: params.profileId },
+    terms.revision,
+  );
 });
 
 export const counterpartyPaymentTermsChannelIngressLive = HttpApiBuilder.group(

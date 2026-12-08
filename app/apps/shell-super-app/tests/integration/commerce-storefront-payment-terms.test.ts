@@ -258,6 +258,7 @@ const readsCounterpartyTerms = Effect.fn(function* readsCounterpartyTerms(
     Schema.fromJsonString(StorefrontCounterpartyPaymentTermsReadResponseSchema),
   );
   expect(answer.headers.get('cache-control')).toBe('no-store');
+  expect(answer.headers.get('etag')).toBe('"2"');
   expect({ ...terms, terms: terms.terms.toSorted((left, right) => left.kind.localeCompare(right.kind)) }).toStrictEqual(
     {
       counterpartyId: held.counterpartyId,
@@ -315,6 +316,7 @@ const clearsNoRetailPreference = Effect.fn(function* clearsNoRetailPreference(
   expect(
     yield* decoded(world, after, Schema.fromJsonString(StorefrontRetailPaymentTermsReadResponseSchema)),
   ).toStrictEqual({ profileId: world.customer.profileId, revision: 1, terms: [] });
+  expect(after.headers.get('etag')).toBe('"1"');
 });
 
 const RetailTermsSchema = Schema.fromJsonString(StorefrontRetailPaymentTermsReadResponseSchema);
@@ -323,8 +325,8 @@ const PreferenceSetSchema = Schema.fromJsonString(StorefrontRetailPaymentTermPre
 /**
  * Setting the Retail preference, end to end: the customer holds one term, prefers it against the revision it read, and
  * Customer Context asks the catalog for it as that customer over the Shell's relay. A repeat with the same key is the
- * owner's saved reply, marked replayed. The preference reads back, and a clear then really clears it through the owner
- * Action. A term the profile does not hold, a stale revision and another profile change nothing.
+ * owner's saved reply, marked replayed. The preference reads back, the same term as a new intent changes nothing, and a
+ * clear then really clears it through the owner Action. A term the profile does not hold, a stale revision and another profile change nothing.
  */
 const setsRetailPreference = Effect.fn(function* setsRetailPreference(
   world: World,
@@ -352,9 +354,10 @@ const setsRetailPreference = Effect.fn(function* setsRetailPreference(
     }),
   ).toBe('APPLIED');
   const preferencePath = `retail-profiles/${profileId}/payment-term-preference`;
+  /** The terms and their revision as `ETag`, which a change quotes as `If-Match`. */
   const read = Effect.fn(function* read() {
     const answer = yield* world.storefrontCall({ ...session, path: `retail-profiles/${profileId}/payment-terms` });
-    return yield* decoded(world, answer, RetailTermsSchema);
+    return { etag: answer.headers.get('etag') ?? undefined, terms: yield* decoded(world, answer, RetailTermsSchema) };
   });
   const put = (paymentTermId: string, idempotencyKey: string, ifMatch?: string) =>
     world.storefrontCall({
@@ -367,30 +370,37 @@ const setsRetailPreference = Effect.fn(function* setsRetailPreference(
     });
 
   const before = yield* read();
-  /* The read answers its revision in the body, which a change quotes as `If-Match`. */
-  expect(before).toMatchObject({ profileId, revision: 2 });
-  expect(before.terms.map(({ paymentTermId }) => paymentTermId)).toStrictEqual([terms.netId]);
-  expect(before.preference).toBeUndefined();
+  expect(before.etag).toBe('"2"');
+  expect(before.terms).toMatchObject({ profileId, revision: 2 });
+  expect(before.terms.terms.map(({ paymentTermId }) => paymentTermId)).toStrictEqual([terms.netId]);
+  expect(before.terms.preference).toBeUndefined();
 
   yield* expectProblem(world, yield* put(terms.netId, yield* uuid), 428, 'ACTION_REVISION_REQUIRED');
-  yield* expectProblem(world, yield* put(terms.immediateId, yield* uuid, '"2"'), 422, 'ACTION_INVALID_INPUT');
+  yield* expectProblem(world, yield* put(terms.immediateId, yield* uuid, before.etag), 422, 'ACTION_INVALID_INPUT');
   yield* expectProblem(world, yield* put(terms.netId, yield* uuid, '"1"'), 412, 'ACTION_REVISION_CONFLICT');
 
   const key = yield* uuid;
-  const first = yield* put(terms.netId, key, '"2"');
+  const first = yield* put(terms.netId, key, before.etag);
   const set = yield* decoded(world, first, PreferenceSetSchema);
   expect(set).toMatchObject({ outcome: 'SET', preference: { paymentTermId: terms.netId } });
   expect(first.headers.get('etag')).toBe('"3"');
   expect(first.headers.get('idempotent-replayed')).toBeNull();
 
   // The same request again, as a storefront that got no answer sends it: the owner's saved reply, marked replayed.
-  const again = yield* put(terms.netId, key, '"2"');
+  const again = yield* put(terms.netId, key, before.etag);
   expect(yield* decoded(world, again, PreferenceSetSchema)).toStrictEqual(set);
   expect(again.headers.get('etag')).toBe('"3"');
   expect(again.headers.get('idempotent-replayed')).toBe('true');
 
   const after = yield* read();
-  expect(after).toMatchObject({ preference: set.preference, profileId, revision: 3 });
+  expect(after.etag).toBe('"3"');
+  expect(after.terms).toMatchObject({ preference: set.preference, profileId, revision: 3 });
+
+  // The same term again as a new intent: the owner keeps the open preference and changes nothing.
+  const reselected = yield* put(terms.netId, yield* uuid, after.etag);
+  expect(yield* decoded(world, reselected, PreferenceSetSchema)).toStrictEqual({ ...set, outcome: 'UNCHANGED' });
+  expect(reselected.headers.get('etag')).toBe('"3"');
+  expect(reselected.headers.get('idempotent-replayed')).toBeNull();
 
   // Another profile of the company is refused by the owner's read, before any change.
   yield* expectProblem(
@@ -411,14 +421,15 @@ const setsRetailPreference = Effect.fn(function* setsRetailPreference(
   const cleared = yield* world.storefrontCall({
     ...session,
     idempotencyKey: yield* uuid,
-    ifMatch: '"3"',
+    ifMatch: after.etag,
     method: 'DELETE',
     path: preferencePath,
   });
   expect(cleared.status, cleared.text).toBe(204);
   const gone = yield* read();
-  expect(gone).toMatchObject({ profileId, revision: 4 });
-  expect(gone.preference).toBeUndefined();
+  expect(gone.etag).toBe('"4"');
+  expect(gone.terms).toMatchObject({ profileId, revision: 4 });
+  expect(gone.terms.preference).toBeUndefined();
 });
 
 /**

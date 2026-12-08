@@ -117,7 +117,7 @@ export const RetailPaymentTermPreferenceChannelApi = HttpApi.make('RetailPayment
           ownerOperations,
           permission,
           purpose:
-            'Sets the payment term preference of the signed-in customer’s own profile to a term it holds now, against the payment terms revision in `If-Match`; a term the profile does not hold is `422` before anything is sent. A repeat with the same Idempotency-Key is answered by Customer Context’s own idempotency: the edge restates the first request from the stored preference, so a repeat of a committed change answers its saved reply with `Idempotent-Replayed: true`.',
+            'Sets the payment term preference of the signed-in customer’s own profile to a term it holds now, against the payment terms revision in `If-Match` (the `ETag` of the payment terms read); a term the profile does not hold is `422` before anything is sent. Customer Context takes the instant from its own commit, so a repeat with the same Idempotency-Key states the same change and Customer Context’s idempotency answers it: a repeat while the first send runs waits for its answer, a repeat of a refused change answers the same refusal, and a repeat of a committed change answers its saved reply with `Idempotent-Replayed: true`. No owner Action grants a Retail profile a payment term yet, so until one does every set answers `422`.',
           waitingComponents: [],
         },
       }),
