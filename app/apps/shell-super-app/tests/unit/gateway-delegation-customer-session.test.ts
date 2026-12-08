@@ -152,6 +152,15 @@ const formerGrants: readonly Grant[] = [
   workloadGrant('delegation-revalidate', verifierPrincipalId, 'payment-term-catalog'),
 ];
 
+/**
+ * What a Counterparty Access Administrator who first reached Customer Context needs to invite a person: the storefront's
+ * grant there and the operator's opt-in for Party Registry, which names no source.
+ */
+const invitationGrants: readonly Grant[] = [
+  workloadGrant('gateway-context', storefrontPrincipalId, customerContext),
+  workloadGrant('delegation-revalidate', verifierPrincipalId, 'party-registry'),
+];
+
 const alsoGranting = (destination: string) => [
   ...operatorGrants,
   workloadGrant('delegation-revalidate', verifierPrincipalId, destination),
@@ -619,6 +628,7 @@ it.effect('relays a signed-in shop customer once, over each allowlisted owner pa
       { audience: customerContext, caller: 'pricing', grants: pricingGrants },
       { audience: 'catalog', caller: 'pricing', grants: pricingGrants },
       { audience: 'commerce-market-catalog', caller: 'pricing', grants: pricingGrants },
+      { audience: 'party-registry', caller: customerContext, grants: invitationGrants },
     ] as const;
     for (const { audience, caller, grants } of pairs) {
       const outcome = yield* customerCase({ audience, caller, grants });
@@ -685,6 +695,64 @@ it.effect('refuses the pairs withdrawn from the reviewed list although an operat
         },
         'Privacy to Customer Context': { audience: customerContext, caller: 'privacy', grants: formerGrants },
         'Privacy to Party Registry': { audience: 'party-registry', caller: 'privacy', grants: formerGrants },
+      },
+      'forbidden',
+      { commerceAsked: false },
+    );
+  }),
+);
+
+it.effect('relays Customer Context to Party Registry only, and to no other destination or from no other source', () =>
+  Effect.gen(function* invitationPair() {
+    const everyDestination = [
+      ...invitationGrants,
+      ...['catalog', 'commerce-market-catalog', 'payment-term-catalog', 'pricing', 'privacy'].map((destination) =>
+        workloadGrant('delegation-revalidate', verifierPrincipalId, destination),
+      ),
+    ];
+    yield* expectRefusals(
+      {
+        'Catalog to Party Registry': {
+          audience: 'party-registry',
+          caller: 'catalog',
+          grants: [...everyDestination, workloadGrant('gateway-context', storefrontPrincipalId, 'catalog')],
+        },
+        'Customer Context to Catalog': { audience: 'catalog', caller: customerContext, grants: everyDestination },
+        'Customer Context to Payment Term Catalog': {
+          audience: 'payment-term-catalog',
+          caller: customerContext,
+          grants: everyDestination,
+        },
+        'Customer Context to Pricing': { audience: 'pricing', caller: customerContext, grants: everyDestination },
+        'Customer Context to Privacy': { audience: 'privacy', caller: customerContext, grants: everyDestination },
+        'Pricing’s opt-in for Party Registry alone': {
+          audience: 'party-registry',
+          caller: customerContext,
+          grants: [invitationGrants[0] ?? storefrontGrant, pricingRevalidation('party-registry')],
+        },
+        'Privacy to Party Registry': {
+          audience: 'party-registry',
+          caller: 'privacy',
+          grants: [...everyDestination, workloadGrant('gateway-context', storefrontPrincipalId, 'privacy')],
+        },
+        'the storefront holds no grant for Customer Context': {
+          audience: 'party-registry',
+          caller: customerContext,
+          grants: invitationGrants.slice(1),
+        },
+      },
+      'forbidden',
+      { commerceAsked: false },
+    );
+    // Asynchronous work of Customer Context never relays a customer, whatever the operator granted.
+    yield* expectRefusals(
+      {
+        'an Originator of Customer Context': {
+          audience: 'party-registry',
+          caller: customerContext,
+          grants: invitationGrants,
+          originator: true,
+        },
       },
       'forbidden',
       { commerceAsked: false },

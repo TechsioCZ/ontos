@@ -97,3 +97,34 @@ storefront's client with Core and Shell's own configuration.**
    modules.
 4. **Register the external namespace in the delegation registry.** Rejected: asynchronous work could
    then act for a customer with no live session.
+
+## Amendment, 8 December 2026: Customer Context to Party Registry, for an invitation's contact
+
+Approved by the Product Owner on 8 December 2026, as relayed to the implementing lane (srest-08 of the
+[ADR-0037](0037-storefront-api-is-rest-defined-by-effect-httpapi.md) rework). No person has security-reviewed
+this pair.
+
+- **The pair.** `commerce-customer-context` to `party-registry` is added to the reviewed pairs in code
+  (`CUSTOMER_DELEGATION_PAIRS` in `gateway-delegation-external-session.ts`). Every other pair is unchanged, and a
+  Shell unit test proves that this one opens no other source or destination.
+- **Why.** The storefront routes that invite a person to a Counterparty and send the invitation again
+  (`POST …/counterparties/{counterpartyId}/invitations` and `…/invitations/{invitationId}/deliveries`) run Customer
+  Context's create and resend invitation Actions as the signed-in Counterparty Access Administrator. Before it
+  writes, Customer Context asks Party Registry, as that customer, whether the named e-mail Contact Point revision
+  belongs to the Counterparty's company. Asking as the customer leaves the answer to Party Registry and gives Customer
+  Context no Party Registry permission of its own.
+- **The read it needs.** Only `party.registry.api.contact-point-counterparty-link`. It answers `TIED` or `NOT_TIED`
+  with the contact's type and revision, and never the contact's value.
+- **What else the pair reaches.** Delegation is addressed to a module (see the consequences above), so a relayed
+  customer can also reach the other Party Registry operations that admit Customer Context by identity alone:
+  `party.registry.api.counterparty-read` (the Counterparty's company, Party reference, display name and current
+  roles, which Customer Context asks during profile, purchase limit and approval checks), and
+  `party.registry.api.party-match` and `party.registry.create-party`, which Customer Context asks only for an
+  enrolment Attempt as `Originator`, a subject Shell never relays for a customer.
+- **What stays refused.** The nine Party Registry operations that admit Customer Context by the subject's own rights
+  need a Party Registry Permission that a shop customer does not hold. These include Contact Point and Party
+  detail, organization facts, ICO facts and inventories, guest Party resolution, and source person admission.
+- **Pinned.** `verticals/party-registry/tests/unit/customer-context-delegation-surface.test.ts` lists every
+  operation the pair can reach. A change to that list needs the security review of this pair.
+- **Dormant until opted in.** The pair relays nothing until the operator grants `delegation-revalidate` for the
+  Tenant and the `party-registry` destination, without naming a source.

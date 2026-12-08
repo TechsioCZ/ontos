@@ -48,6 +48,16 @@ const CUSTOMER_DELEGATION_PAIRS = [
     destination: { appId: 'commerce-market-catalog', moduleId: 'commerce.market-catalog' },
     source: PRICING,
   },
+  /*
+   * A Counterparty Access Administrator invites a person or sends an invitation again (ADR-0035 amendment of
+   * 8 December 2026): Customer Context asks Party Registry, as that customer, whether the named e-mail contact belongs
+   * to the Counterparty's company (`party.registry.api.contact-point-counterparty-link`). Party Registry's
+   * `customer-context-delegation-surface` test pins every operation this relay can reach.
+   */
+  {
+    destination: { appId: 'party-registry', moduleId: 'party.registry' },
+    source: CUSTOMER_CONTEXT,
+  },
 ] as const;
 
 /** A person's session in the Commerce Portal namespace; every other subject keeps Shell's own revalidation. */
