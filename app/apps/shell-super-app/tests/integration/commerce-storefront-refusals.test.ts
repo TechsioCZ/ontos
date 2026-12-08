@@ -1,5 +1,5 @@
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
-import { Effect, Layer, Schema } from 'effect';
+import { DateTime, Effect, Layer, Schema } from 'effect';
 import type { Types } from 'effect';
 import { expect, it } from 'effect-rstest';
 
@@ -23,7 +23,7 @@ import {
   followedCorrelationId,
   logsOf,
 } from '../support/commerce-storefront-evidence.ts';
-import { expectProblem, makeWorld, signIn, uuid } from '../support/commerce-storefront-world.ts';
+import { expectProblem, instantAhead, makeWorld, signIn, uuid } from '../support/commerce-storefront-world.ts';
 import type { World } from '../support/commerce-storefront-world.ts';
 import { makeAuthenticationServiceDouble } from '../support/impersonation-service-doubles.ts';
 
@@ -54,8 +54,11 @@ type Route = (typeof publishedRoutes)[number];
 
 const postalAddress = { addressLine1: 'Dlouhá 1', city: 'Praha', countryCode: 'CZ', postalCode: '11000' };
 
-/** A well-formed body of each change that has one, so that nothing but the stated reason can refuse it. */
-const bodyOf = (routeKey: string, { addressId, id, principalId }: Targets) => {
+/**
+ * A well-formed body of each change that has one, so that nothing but the stated reason can refuse it. An invitation
+ * lapses at `lapse`, within the owner's 7-day lifetime.
+ */
+const bodyOf = (routeKey: string, { addressId, id, principalId }: Targets, lapse: DateTime.Utc) => {
   const addressBook = new Map<string, Schema.JsonObject>([
     ['add', { postalAddress, purposes: ['DELIVERY'] }],
     ['set-default-billing', { addressId }],
@@ -69,7 +72,7 @@ const bodyOf = (routeKey: string, { addressId, id, principalId }: Targets) => {
   const access = { permission: 'counterparty.profile.read', principalId, scope: 'COUNTERPARTY' };
   const invitation = {
     contactPoint: { contactPointId: id, revision: 1 },
-    expiresAt: '2099-01-01T00:00:00.000Z',
+    expiresAt: DateTime.formatIso(lapse),
     permissions: ['counterparty.profile.read'],
     scope: 'COUNTERPARTY',
   };
@@ -145,6 +148,8 @@ interface Attempt {
 interface Caller {
   readonly bearer: string;
   readonly cookie: string;
+  /** When an invitation the caller states lapses: within the owner's 7-day lifetime. */
+  readonly invitationLapse: DateTime.Utc;
   readonly targets: Targets;
   readonly world: World;
 }
@@ -181,7 +186,7 @@ const refused = Effect.fn(function* refused(
   if (isVersioned(route) && attempt.ifMatch !== null) {
     call.ifMatch = '"1"';
   }
-  const body = bodyOf(route.routeKey, targets);
+  const body = bodyOf(route.routeKey, targets, caller.invitationLapse);
   expect(body === undefined, `${route.routeKey} has a body exactly when its definition declares one`).toBe(
     !carriesBody(route),
   );
@@ -344,6 +349,7 @@ const refusesEveryPublishedRoute = Effect.fn(function* refusesEveryPublishedRout
   const caller: Caller = {
     bearer,
     cookie: yield* signIn(world),
+    invitationLapse: yield* instantAhead(world, '3 days'),
     targets: { ...foreign, id: yield* uuid, retailProfileId: world.otherProfile.profileId },
     world,
   };

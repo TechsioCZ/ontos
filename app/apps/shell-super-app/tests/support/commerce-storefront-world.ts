@@ -1348,6 +1348,23 @@ export const signIn = Effect.fn(function* signIn(world: World, email: string = w
 });
 export type Answer = Effect.Success<ReturnType<World['context']>>;
 
+const DatabaseInstantSchema = Schema.Struct({ instant: Schema.DateTimeUtcFromString });
+
+/**
+ * The instant `interval` after now by the database's clock: the owner bounds an invitation's expiry by its own clock,
+ * not the test's. A request states it with `DateTime.formatIso`, the canonical form the API takes.
+ */
+export const instantAhead = Effect.fn(function* instantAhead(world: World, interval: string) {
+  const rows = yield* world.accessCase.admin
+    .unsafe(
+      `select to_char((statement_timestamp() + interval '${interval}') at time zone 'UTC',
+         'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as "instant"`,
+    )
+    .pipe(Effect.orDie);
+  const [row] = yield* Schema.decodeUnknownEffect(Schema.Array(DatabaseInstantSchema))(rows).pipe(Effect.orDie);
+  return row?.instant ?? (yield* Effect.die('The database answered no instant'));
+});
+
 export const diagnostics = (world: World) =>
   Effect.forEach([...world.processes], ([unit, process]) =>
     process.diagnostic.pipe(Effect.map((text) => `--- ${unit}\n${text}`)),

@@ -526,10 +526,10 @@ that scope and delegate the permissions.
 - **Create.** `POST invitations` takes `{ "contactPoint": { "contactPointId", "revision" }, "expiresAt",
   "permissions", "scope" }` and an edge-fixed reason. The edge states the one delivery the owner supports,
   `VERIFIED_CONTACT_POINT` to that Contact Point revision, and the expiry as the owner's canonical instant; a date
-  that does not exist is `400` `REQUEST_INVALID` before any owner is asked. Customer Context refuses an `expiresAt`
-  that is not in the future as `422` `ACTION_INVALID_INPUT` before it writes. No maximum lifetime exists: neither the
-  edge nor the owner limits how far ahead `expiresAt` may be (owner gap, Product Owner decision pending). Customer
-  Context asks Party Registry, as the customer, whether the contact belongs to the Counterparty's company
+  that does not exist is `400` `REQUEST_INVALID` before any owner is asked. An invitation lives at most 7 days
+  (Product Owner decision of 8 December 2026): Customer Context refuses an `expiresAt` that is not in the future, or
+  that is more than 7 days from now, as `422` `ACTION_INVALID_INPUT` before it writes, and its database routine
+  refuses the same. Customer Context asks Party Registry, as the customer, whether the contact belongs to the Counterparty's company
   ([delegation](#delegating-a-signed-in-customer)). A contact it does not tie, or one that is not a Current e-mail
   revision, is `422` `ACTION_INVALID_INPUT`, the same answer whatever the reason. A new invitation answers `201`
   with `Location` (the invitation's path), `ETag` and `{ "invitation", "notices", "outcome": "CREATED" }`.
@@ -541,8 +541,8 @@ that scope and delegate the permissions.
   delivery or a revoke of it names its own `scope`.
 - **A new delivery.** `POST invitations/{invitationId}/deliveries?scope=COUNTERPARTY|STOREFRONT` with `If-Match`
   and no body sends the invitation again, with a new secret, to the stored contact, which Party Registry is asked
-  about again. It answers `201` with the invitation's new `ETag` and `outcome` `RESENT` or `ALREADY_SENT`. A delivery
-  has no address of its own, so `Location` names the invitation.
+  about again. The invitation keeps its expiry. It answers `201` with the invitation's new `ETag` and `outcome`
+  `RESENT` or `ALREADY_SENT`. A delivery has no address of its own, so `Location` names the invitation.
 - **Revoke.** `DELETE invitations/{invitationId}?scope=COUNTERPARTY|STOREFRONT` with `If-Match` answers `204`, also
   for an invitation already revoked; a claimed or expired one is refused. An invitation that the administered
   Counterparty does not have is `422` `ACTION_INVALID_INPUT`; one of a Counterparty that the customer does not

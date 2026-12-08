@@ -1,5 +1,5 @@
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
-import { Effect, Layer, Schema } from 'effect';
+import { DateTime, Effect, Layer, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -23,6 +23,7 @@ import {
   diagnostics,
   edge,
   expectProblem,
+  instantAhead,
   makeWorld,
   partyRegistry,
   registry,
@@ -161,9 +162,6 @@ const seedInvitationWorld = Effect.fn(function* seedInvitationWorld(world: World
   };
 });
 
-/** An expiry far ahead, in the canonical form the API states; the owner sets no latest expiry. */
-const expiresAt = '2099-01-01T00:00:00.000Z';
-
 /** What an answer may carry: never the address, the proof, the delivery reference or the inviter. */
 const keepsOwnerFactsBack = (answer: Answer, ...withheld: readonly string[]) => {
   for (const value of [inviteeAddress, strangerAddress, 'deliveryReference', 'invitedBy', ...withheld]) {
@@ -186,6 +184,8 @@ const createsResendsAndRevokes = Effect.fn(function* createsResendsAndRevokes(
 ) {
   const { administered, bought, inviteeContact, representative, strangerContact } = seeded;
   const invitations = `counterparties/${administered.counterpartyId}/invitations`;
+  // An expiry within the owner's 7-day lifetime.
+  const expiresAt = DateTime.formatIso(yield* instantAhead(world, '3 days'));
   const statement = { contactPoint: inviteeContact, expiresAt, permissions, scope: 'COUNTERPARTY' };
 
   // A Counterparty the representative only buys for is not theirs to invite to.
@@ -207,6 +207,17 @@ const createsResendsAndRevokes = Effect.fn(function* createsResendsAndRevokes(
   });
   yield* expectProblem(world, untied, 422, 'ACTION_INVALID_INPUT');
   keepsOwnerFactsBack(untied, strangerContact.contactPointId);
+  // The owner keeps an invitation at most 7 days: a later expiry is invalid input.
+  yield* expectProblem(
+    world,
+    yield* call(invitations, {
+      body: { ...statement, expiresAt: DateTime.formatIso(yield* instantAhead(world, '7 days 1 hour')) },
+      idempotencyKey: yield* uuid,
+      method: 'POST',
+    }),
+    422,
+    'ACTION_INVALID_INPUT',
+  );
 
   const creation = yield* uuid;
   const create = (body: Schema.JsonObject) => call(invitations, { body, idempotencyKey: creation, method: 'POST' });

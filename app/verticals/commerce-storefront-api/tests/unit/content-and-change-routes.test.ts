@@ -557,6 +557,20 @@ const keepsOwnerFactsBack = (text: string) => {
   }
 };
 
+/** The owner's refusal of an expiry outside the invitation's lifetime, before it writes anything. */
+const expiryRefusal = (detail: string) => () =>
+  Response.json(
+    {
+      _tag: 'CreateCounterpartyAccessInvitationActionIneligibleProblem',
+      code: 'invitation_invalid',
+      detail,
+      status: 422,
+      title: 'refused',
+      type: 'https://ontos.dev/problems/owner',
+    },
+    { headers: { 'content-type': 'application/problem+json' }, status: 422 },
+  );
+
 describe('Counterparty invitation create', () => {
   it('states the invitee as the one contact revision and the expiry as the owner instant, which the view accepts', () => {
     const payload = createInvitationPayload(channelOf(), { params: { counterpartyId }, payload: createBody });
@@ -627,7 +641,7 @@ describe('Counterparty invitation create', () => {
   );
 
   it.effect(
-    'answers the owner refusals: a foreign Counterparty, an untied contact, a past expiry, an unreachable Party Registry',
+    'answers the owner refusals: a foreign Counterparty, an untied contact, an expiry outside 7 days, an unreachable Party Registry',
     () =>
       Effect.gen(function* refusals() {
         const cases = [
@@ -649,18 +663,13 @@ describe('Counterparty invitation create', () => {
           ],
           [
             // an expiry that is not in the future, refused by the owner before it writes: input, never unavailable
-            () =>
-              Response.json(
-                {
-                  _tag: 'CreateCounterpartyAccessInvitationActionIneligibleProblem',
-                  code: 'invitation_invalid',
-                  detail: 'An invitation must expire in the future',
-                  status: 422,
-                  title: 'refused',
-                  type: 'https://ontos.dev/problems/owner',
-                },
-                { headers: { 'content-type': 'application/problem+json' }, status: 422 },
-              ),
+            expiryRefusal('An invitation must expire in the future'),
+            'ACTION_INVALID_INPUT',
+            422,
+          ],
+          [
+            // an expiry more than 7 days ahead, beyond the invitation's lifetime
+            expiryRefusal('An invitation must expire no later than 7 days from now'),
             'ACTION_INVALID_INPUT',
             422,
           ],
