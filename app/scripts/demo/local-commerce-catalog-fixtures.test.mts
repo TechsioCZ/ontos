@@ -8,6 +8,7 @@ import { demoTenantId } from './fixture-ids.mts';
 import {
   localCommerceActionKey,
   localCommerceProducts,
+  scopeLocalCatalogClient,
   seedLocalCommerceCatalog,
   verifiedLocalOpeningStock,
 } from './local-commerce-catalog-fixtures.mts';
@@ -25,36 +26,31 @@ it.effect('reuses the native key for exact retries but not for a different actio
   }),
 );
 
-it.effect('dispatches the local storefront as a native write and stops on owner refusal', () =>
+it.effect('starts with the Catalog Unit under tenant scope and does not seed other owners on refusal', () =>
   Effect.gen(function* refusal() {
     const refused = new DemoSeedError({ reason: 'Owner denied the write' });
-    const calls: unknown[] = [];
-    const client: SeedClient = {
+    const calls: { audience: string; key?: string; route: string }[] = [];
+    const company: SeedClient = {
       apply: () => Effect.die('Unexpected command'),
       authorize: () => Effect.die('Unexpected authorization request'),
-      call: (audience, route, _schema, payload, _result, write) => {
-        calls.push({ audience, payload, route, write });
-        return Effect.fail(refused);
-      },
+      call: () => Effect.die('Unexpected company call'),
       read: () => Effect.die('Unexpected read'),
       signOut: Effect.void,
     };
+    const client = scopeLocalCatalogClient(
+      company,
+      (audience, route, _schema, _payload, _result, _compositionUrl, key) => {
+        calls.push(key === undefined ? { audience, route } : { audience, key, route });
+        return Effect.fail(refused);
+      },
+      new URL('http://127.0.0.1:3041/active'),
+    );
     const outcome = yield* Effect.exit(seedLocalCommerceCatalog(client, '.unused'));
     expect(Exit.isFailure(outcome)).toBe(true);
-    expect(calls).toEqual([
-      {
-        audience: 'storefront-registry',
-        payload: {
-          allowedChannels: ['B2C'],
-          effectiveInterval: { effectiveFrom: '2026-10-01T00:00:00.000Z' },
-          lifecycle: 'ACTIVE',
-          reason: 'Fiktivní sortiment pro místní prodejní demo',
-          storefrontAppId: 'local-dilna-storefront',
-        },
-        route: '/storefront-registry/actions/register-storefront-application',
-        write: true,
-      },
+    expect(calls.map(({ audience, route }) => ({ audience, route }))).toEqual([
+      { audience: 'catalog', route: '/catalog/actions/create-product-unit' },
     ]);
+    expect(calls[0]?.key).toBeDefined();
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer))),
 );
 

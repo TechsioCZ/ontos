@@ -153,6 +153,7 @@ import {
 import { akrosDemoLegalEntityId, demoId, demoTenantId } from './fixture-ids.mts';
 import { validateLocalFixtureTarget } from './local-demo-fixtures.mts';
 import { resetChildEnvironment, resetEnvironment } from '../siampark/reset-configuration.mts';
+import { localCommerceOperator, openCommerceSession } from './local-commerce-flow-shell.mts';
 import { connectSeedClient, DemoSeedError } from './seed-client.mts';
 import type { SeedClient, SeedWriteCheckpoint } from './seed-client.mts';
 import { connectHttpTenant, runTaxBaseline } from './seed-tax-baseline.mts';
@@ -886,9 +887,6 @@ const seedAssortment = (client: SeedClient, spec: (typeof localCommerceProducts)
 
 export const seedLocalCommerceCatalog = (client: SeedClient, checkpointDirectory: string) =>
   Effect.gen(function* seedCommerce() {
-    const marketReport = yield* seedMarket(client);
-    const paymentTerm = yield* seedPaymentTerm(client);
-    const priceGroup = yield* seedPriceGroup(client, checkpointDirectory);
     yield* action(
       client,
       catalogAudience,
@@ -904,6 +902,16 @@ export const seedLocalCommerceCatalog = (client: SeedClient, checkpointDirectory
       },
       CreateProductUnitResultSchema,
     );
+    const catalogProducts = [];
+    for (const spec of localCommerceProducts) {
+      const selection = yield* seedProduct(client, spec);
+      catalogProducts.push({ selection, spec });
+      yield* Console.log({ ...selection, sku: spec.sku });
+    }
+    yield* Console.log(`Catalog readback: ${catalogProducts.length} active products with current SKUs.`);
+    const marketReport = yield* seedMarket(client);
+    const paymentTerm = yield* seedPaymentTerm(client);
+    const priceGroup = yield* seedPriceGroup(client, checkpointDirectory);
     yield* action(
       client,
       pricingAudience,
@@ -952,8 +960,7 @@ export const seedLocalCommerceCatalog = (client: SeedClient, checkpointDirectory
       CreateStockLocationResultSchema,
     );
     const products = [];
-    for (const spec of localCommerceProducts) {
-      const selection = yield* seedProduct(client, spec);
+    for (const { selection, spec } of catalogProducts) {
       const price = yield* seedPrice(client, spec, selection);
       const onHand = yield* seedStock(
         client,
@@ -975,10 +982,49 @@ export const seedLocalCommerceCatalog = (client: SeedClient, checkpointDirectory
     };
   });
 
+const tenantOperations = new Set([
+  '/assortment/actions/create-rule',
+  '/inventory/actions/create-stock-location',
+  '/inventory/actions/establish-catalog-to-stock-binding',
+  '/inventory/actions/establish-stock-position',
+  '/inventory/actions/register-stock-item',
+  '/inventory/actions/select-inventory-backend',
+  '/price-group-catalog/actions/create-price-group',
+  '/pricing/actions/set-supported-currencies',
+]);
+
+export const scopeLocalCatalogClient = (
+  company: SeedClient,
+  tenant: Effect.Success<ReturnType<typeof openCommerceSession>>['tenantCall'],
+  compositionUrl: URL,
+): SeedClient => ({
+  ...company,
+  call: (audience, route, input, payload, output, write, references) => {
+    const tenantScoped =
+      tenantOperations.has(route) ||
+      (audience === 'price-group-catalog' && route === '/reads/price-group-catalog-head') ||
+      (audience === catalogAudience && route !== '/reads/sku-lookup');
+    if (!tenantScoped) {
+      return company.call(audience, route, input, payload, output, write, references);
+    }
+    return Effect.gen(function* callTenant() {
+      const key =
+        write === true
+          ? yield* localCommerceActionKey(
+              audience,
+              route,
+              yield* Schema.encodeEffect(Schema.fromJsonString(input))(payload),
+            )
+          : undefined;
+      return yield* tenant(audience, route, input, payload, output, compositionUrl, key);
+    });
+  },
+});
+
 const program = Effect.gen(function* runLocalCommerce() {
   const environment = resetChildEnvironment(yield* resetEnvironment);
-  const { shellOrigin } = yield* validateLocalFixtureTarget(environment);
-  const email = 'operator@local-demo.example';
+  const { composition, shellOrigin } = yield* validateLocalFixtureTarget(environment);
+  const email = localCommerceOperator;
   const password = yield* Config.Redacted('ONTOS_DEMO_PASSWORD').pipe(
     Config.withDefault(Redacted.make('password1234')),
   );
@@ -991,6 +1037,12 @@ const program = Effect.gen(function* runLocalCommerce() {
     ),
     (session) => session.signOut.pipe(Effect.ignore),
   );
+  const tenantSession = yield* openCommerceSession(shellOrigin, password, email);
+  const scopedClient = scopeLocalCatalogClient(client, tenantSession.tenantCall, composition);
+  const report = yield* seedLocalCommerceCatalog(
+    scopedClient,
+    path.join('.scratch', source, environment.ONTOS_DEMO_DATABASE_NAME, new URL(shellOrigin).host),
+  );
   const tenant = yield* connectHttpTenant(shellOrigin, TenantIdSchema.make(demoTenantId), email, password);
   const company = tenant.companies.find(({ legalEntityId }) => legalEntityId === akrosDemoLegalEntityId);
   if (company === undefined) {
@@ -999,10 +1051,6 @@ const program = Effect.gen(function* runLocalCommerce() {
   const akros = { ...tenant, companies: [company] };
   const taxPlan = yield* runTaxBaseline('dry-run', akros, Option.none());
   const tax = yield* runTaxBaseline('apply', akros, Option.some(taxPlan.fingerprint), { companiesExpected: 1 });
-  const report = yield* seedLocalCommerceCatalog(
-    client,
-    path.join('.scratch', source, environment.ONTOS_DEMO_DATABASE_NAME, new URL(shellOrigin).host),
-  );
   return yield* Console.log({ ...report, tax: tax.reports });
 });
 
