@@ -1,7 +1,7 @@
 import { Array as EffectArray, DateTime, Match, Order, Schema } from 'effect';
 
 import type { HistoryStatus } from '../../../shared/communication-history.ts';
-import { RELEASE_INCOMPLETE, RELEASE_UNAVAILABLE } from '../handoff/release-checks.ts';
+import { RELEASE_INCOMPLETE, RELEASE_SOURCE_UNCONFIRMED, RELEASE_UNAVAILABLE } from '../handoff/release-checks.ts';
 import { attemptMayHaveLeft, effectAfterObservations, submissionFactOfAttempt } from './delivery-result.ts';
 import type {
   AttemptState,
@@ -85,7 +85,7 @@ const SHOWN_BY_CAUSE: ReadonlySet<string> = new Set(['LANGUAGE_GATE', 'TEMPLATE_
  * incomplete (`CONTENT_INCOMPLETE`) are each shown as their own cause: they are different facts for whoever has to act.
  */
 const SHOWN_RELEASE_CAUSES: ReadonlySet<string> = new Set(
-  [RELEASE_INCOMPLETE, RELEASE_UNAVAILABLE].map(({ cause }) => cause),
+  [RELEASE_INCOMPLETE, RELEASE_SOURCE_UNCONFIRMED, RELEASE_UNAVAILABLE].map(({ cause }) => cause),
 );
 
 /**

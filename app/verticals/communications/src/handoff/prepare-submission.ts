@@ -24,7 +24,12 @@ import { MessageHandoff } from '../domain/handoff/message-handoff.ts';
 import { ProtectedRelease, ProtectedReleaseAnswer, releaseSnapshot } from '../domain/handoff/protected-release.ts';
 import type { ProtectedReleaseCase, ProtectedReleaseRequest } from '../domain/handoff/protected-release.ts';
 import { ProtectedReleaseUnavailable } from '../domain/handoff/protected-release-errors.ts';
-import { RELEASE_INCOMPLETE, RELEASE_UNAVAILABLE, releaseStopOf } from '../domain/handoff/release-checks.ts';
+import {
+  RELEASE_INCOMPLETE,
+  RELEASE_UNAVAILABLE,
+  releaseStopOf,
+  releaseUnavailableStopOf,
+} from '../domain/handoff/release-checks.ts';
 import { ownerSuppliedNames, renderPinnedRevision } from '../domain/language/handoff-render.ts';
 import type { RenderRefusal } from '../domain/language/interpolation.ts';
 import { fillOwnerSlots } from '../domain/language/owner-slots.ts';
@@ -256,7 +261,7 @@ const preparedContentOf = ({
   RecoveryStopReason
 > => {
   if (Result.isFailure(answer)) {
-    return Result.fail(RELEASE_UNAVAILABLE);
+    return Result.fail(releaseUnavailableStopOf(answer.failure));
   }
   if (ProtectedReleaseAnswer.$is('Refused')(answer.success)) {
     const { reason } = answer.success;

@@ -152,7 +152,13 @@ const factsFor = Effect.fn('Communications.readSourceFacts')(function* readFacts
             source: echoFactsOf(request),
             unresolved: Option.some(SOURCE_UNRESOLVED_REASON),
           })
-        : Effect.fail(unavailable('The source owner could not be asked now')),
+        : Effect.fail(
+            unavailable(
+              reason === 'SOURCE_UNCONFIRMED'
+                ? 'The source owner cannot yet see the operation as committed'
+                : 'The source owner could not be asked now',
+            ),
+          ),
     ),
   );
 });

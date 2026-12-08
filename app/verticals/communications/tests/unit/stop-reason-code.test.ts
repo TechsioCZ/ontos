@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'effect-rstest';
 
-import { RELEASE_INCOMPLETE, RELEASE_UNAVAILABLE } from '../../src/domain/handoff/release-checks.ts';
+import { ProtectedReleaseUnavailable } from '../../src/domain/handoff/protected-release-errors.ts';
+import {
+  RELEASE_INCOMPLETE,
+  RELEASE_SOURCE_UNCONFIRMED,
+  RELEASE_UNAVAILABLE,
+  releaseUnavailableStopOf,
+} from '../../src/domain/handoff/release-checks.ts';
 import { stopReasonCodeOf } from '../../src/domain/history/timeline.ts';
 import { LanguageHandoffStopReasonSchema } from '../../src/domain/language/handoff.ts';
 import { RENDER_REFUSAL_CODES } from '../../src/domain/language/interpolation.ts';
@@ -23,6 +29,20 @@ describe('the shown code of a handoff stop', () => {
     const code = stopReasonCodeOf({ category, cause });
     expect(code).toBe(cause.toUpperCase());
     expect(code).toMatch(STORABLE);
+  });
+
+  it('keeps a source the owner cannot yet see as committed apart from an owner outage, both retryable (T3-34)', () => {
+    const unconfirmed = releaseUnavailableStopOf(new ProtectedReleaseUnavailable({ reason: 'SOURCE_UNCONFIRMED' }));
+    const outage = releaseUnavailableStopOf(new ProtectedReleaseUnavailable({ reason: 'OWNER_UNAVAILABLE' }));
+    expect(outage).toEqual(RELEASE_UNAVAILABLE);
+    expect(unconfirmed).toEqual(RELEASE_SOURCE_UNCONFIRMED);
+    expect([unconfirmed, outage].map(stopReasonCodeOf)).toEqual([
+      'PROTECTED_RELEASE_SOURCE_UNCONFIRMED',
+      'PROTECTED_RELEASE_UNAVAILABLE',
+    ]);
+    expect(
+      [unconfirmed, outage].every(({ category, proven }) => category === 'SOURCE_AUTHORITY_UNAVAILABLE' && !proven),
+    ).toBe(true);
   });
 
   it('keeps a release that could not answer apart from one that left the message incomplete', () => {
