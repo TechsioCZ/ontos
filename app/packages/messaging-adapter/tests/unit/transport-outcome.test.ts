@@ -20,6 +20,7 @@ import {
   SUBJECT,
   submitted,
   TEXT,
+  transportOver,
 } from '../support/transport-fixture.spec.ts';
 
 /**
@@ -148,7 +149,7 @@ describe('an accepted submission keeps its acceptance whatever its id looks like
   );
 });
 
-describe('a message the transport cannot send makes no request (#1649)', () => {
+describe('a message the transport cannot send is refused when it is bound, before any attempt is called (#1649, #1602)', () => {
   const invalid = [
     ['a recipient that is no address', { to: Redacted.make('not an address') }, 'to', 'invalid_format'],
     [
@@ -158,16 +159,25 @@ describe('a message the transport cannot send makes no request (#1649)', () => {
       'control_character',
     ],
     ['an empty text', { text: Redacted.make('') }, 'text', 'empty'],
+    ['a subject over the header limit', { subject: Redacted.make('s'.repeat(999)) }, 'subject', 'too_long'],
+    ['a control character in the subject', { subject: Redacted.make('a\u0000b') }, 'subject', 'control_character'],
   ] as const;
 
   it.effect.each(invalid)('%s', ([, override, field, reason]) =>
     Effect.gen(function* invalidMessage() {
-      expect(yield* outcomeOf(accepting, preparedMessage(override), 0)).toStrictEqual({
-        field,
-        kind: 'MESSAGE_INVALID',
-        proof: 'PROVIDER_NOT_ASKED',
-        reason,
+      const provider = providerDouble();
+      const transport = yield* transportOver(provider);
+      const message = preparedMessage(override);
+      expect(yield* transport.bind(message)).toStrictEqual({
+        kind: 'NOT_SUBMITTED',
+        result: {
+          attemptId: message.attemptId,
+          intentId: message.intentId,
+          outcome: { field, kind: 'MESSAGE_INVALID', proof: 'PROVIDER_NOT_ASKED', reason },
+          tenantId: message.tenantId,
+        },
       });
+      expect(provider.requests).toStrictEqual([]);
     }),
   );
 });
