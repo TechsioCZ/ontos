@@ -944,7 +944,7 @@
             "status": 503,
             "body": {
               "_tag": "StorefrontActionCommitUnconfirmedProblem",
-              "detail": "Výsledek změny se nepodařilo potvrdit. Ověřte stav původního požadavku.",
+              "detail": "Výsledek změny se nepodařilo potvrdit. Odešlete stejný požadavek znovu se stejným klíčem.",
               "status": 503,
               "title": "action commit unconfirmed",
               "type": "https://ontos.dev/problems/commerce-storefront/action-commit-unconfirmed",

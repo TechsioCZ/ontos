@@ -7,7 +7,8 @@ import {
   storefrontProposalAcceptance,
 } from '../../src/index.ts';
 
-// The cs-CZ texts are quoted from the GOLD tables of #1422, #1423 and #1425; they are contract, not copy.
+// The cs-CZ texts are quoted from the GOLD tables of #1422, #1423 and #1425, or were approved by the product owner on
+// 8 December 2026 for the REST Storefront API (ADR-0037); they are contract, not copy.
 const specifiedProblemTexts = {
   // #1422
   ASSORTMENT_VERIFICATION_UNAVAILABLE: 'Nabídku teď nelze ověřit. Zkuste to prosím později.',
@@ -20,7 +21,9 @@ const specifiedProblemTexts = {
   ACTION_ALREADY_COMMITTED: 'Změna již byla provedena. Obnovte si aktuální údaje.',
   ACTION_APPROVAL_REQUIRED: 'Tato změna vyžaduje schválení.',
   ACTION_AUTHENTICATION_REQUIRED: 'Pro tuto změnu se prosím přihlaste.',
-  ACTION_COMMIT_UNCONFIRMED: 'Výsledek změny se nepodařilo potvrdit. Ověřte stav původního požadavku.',
+  // Approved by the product owner on 8 December 2026: a change is repeated as the same request (ADR-0037).
+  ACTION_COMMIT_UNCONFIRMED:
+    'Výsledek změny se nepodařilo potvrdit. Odešlete stejný požadavek znovu se stejným klíčem.',
   ACTION_IDEMPOTENCY_CONFLICT: 'Tento požadavek už byl použit pro jinou změnu.',
   ACTION_INVALID_INPUT: 'Některé zadané údaje nejsou platné. Zkontrolujte je prosím.',
   ACTION_PERMISSION_DENIED: 'K provedení této změny nemáte oprávnění.',
@@ -41,6 +44,12 @@ const specifiedProblemTexts = {
   REQUEST_LIMIT_EXCEEDED: 'Bylo odesláno příliš mnoho požadavků. Zkuste to později.',
   REQUEST_TOO_LARGE: 'Požadavek překračuje povolenou velikost.',
   STOREFRONT_AUTHENTICATION_FAILED: 'E-shop se nyní nemůže připojit k obchodní službě.',
+  // Approved by the product owner on 8 December 2026 (ADR-0037)
+  ACTION_REVISION_REQUIRED: 'Změna musí uvádět verzi údajů, kterou mění. Načtěte aktuální údaje a zkuste to znovu.',
+  CONTENT_CHANGES_RESTART_REQUIRED: 'Změny obsahu je potřeba načíst znovu od začátku.',
+  CONTENT_LANGUAGE_MISSING: 'Tento obsah není v požadovaném jazyce k dispozici.',
+  CONTENT_NOT_FOUND: 'Požadovaný obsah není k dispozici.',
+  CONTENT_UNAVAILABLE: 'Obsah teď nelze načíst. Zkuste to prosím později.',
 };
 
 const specifiedNoticeTexts = {
@@ -78,7 +87,7 @@ describe('Commerce Storefront public error catalogue', () => {
     expect(storefrontProposalAcceptance.csCZ).toBe('Požadavek byl přijat k posouzení.');
   });
 
-  it('marks every code outside the three issues as proposed wording', () => {
+  it('marks every code neither the three issues nor the product owner specified as proposed wording', () => {
     const proposed = Object.entries(storefrontProblemCatalogue)
       .filter(([, entry]) => entry.wording === 'proposed')
       .map(([code]) => code)

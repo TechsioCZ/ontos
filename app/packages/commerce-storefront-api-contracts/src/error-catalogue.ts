@@ -4,8 +4,8 @@ import { Schema } from 'effect';
  * Versioned public error and notice catalogue of the Commerce Storefront API (#1422, #1423, #1425).
  *
  * `csCZ` and `statuses` are contract. A storefront localizes by `messageKey`; it never derives a
- * meaning from the HTTP status alone. `wording: 'proposed'` marks a code that none of the three
- * issues defines and whose text still needs product-owner approval.
+ * meaning from the HTTP status alone. `wording: 'specified'` is a text the three issues define or the
+ * product owner approved; `wording: 'proposed'` marks a code whose text still needs product-owner approval.
  */
 export const STOREFRONT_ERROR_CATALOGUE_VERSION = '1';
 
@@ -71,7 +71,7 @@ export const storefrontProblemCatalogue = {
     statuses: [401],
   }),
   ACTION_COMMIT_UNCONFIRMED: problem({
-    csCZ: 'Výsledek změny se nepodařilo potvrdit. Ověřte stav původního požadavku.',
+    csCZ: 'Výsledek změny se nepodařilo potvrdit. Odešlete stejný požadavek znovu se stejným klíčem.',
     messageKey: 'storefront.action.commitUnconfirmed',
     recovery: 'RETRY_READ',
     retry: 'yes',
@@ -121,7 +121,7 @@ export const storefrontProblemCatalogue = {
     retry: 'no',
     statuses: [409, 412],
   }),
-  ACTION_REVISION_REQUIRED: proposed({
+  ACTION_REVISION_REQUIRED: problem({
     csCZ: 'Změna musí uvádět verzi údajů, kterou mění. Načtěte aktuální údaje a zkuste to znovu.',
     messageKey: 'storefront.action.revisionRequired',
     recovery: 'REFRESH_GOVERNED_READS',
@@ -156,28 +156,28 @@ export const storefrontProblemCatalogue = {
     retry: 'no',
     statuses: [422],
   }),
-  CONTENT_CHANGES_RESTART_REQUIRED: proposed({
+  CONTENT_CHANGES_RESTART_REQUIRED: problem({
     csCZ: 'Změny obsahu je potřeba načíst znovu od začátku.',
     messageKey: 'storefront.content.changesRestartRequired',
     recovery: 'REFRESH_GOVERNED_READS',
     retry: 'no',
     statuses: [409],
   }),
-  CONTENT_LANGUAGE_MISSING: proposed({
+  CONTENT_LANGUAGE_MISSING: problem({
     csCZ: 'Tento obsah není v požadovaném jazyce k dispozici.',
     messageKey: 'storefront.content.languageMissing',
     recovery: 'NONE',
     retry: 'no',
     statuses: [404],
   }),
-  CONTENT_NOT_FOUND: proposed({
+  CONTENT_NOT_FOUND: problem({
     csCZ: 'Požadovaný obsah není k dispozici.',
     messageKey: 'storefront.content.notFound',
     recovery: 'NONE',
     retry: 'no',
     statuses: [404],
   }),
-  CONTENT_UNAVAILABLE: proposed({
+  CONTENT_UNAVAILABLE: problem({
     csCZ: 'Obsah teď nelze načíst. Zkuste to prosím později.',
     messageKey: 'storefront.content.readUnavailable',
     recovery: 'RETRY_READ',
