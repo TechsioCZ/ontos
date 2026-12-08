@@ -13,6 +13,7 @@ import type { KnipModelEvidence } from './knip-model.mts';
 const STOREFRONT_WORKSPACE = 'akros-storefront';
 const EFFECT_TSGO = '@effect/tsgo';
 const EFFECT_PLUGIN = '@effect/language-service';
+const DEMO_LAUNCHER = 'scripts/demo/local-stack.mts';
 const PACKAGE_MANIFEST = 'package.json';
 const Manifest = Schema.fromJsonString(
   Schema.Struct({
@@ -383,6 +384,9 @@ interface ShellLine {
   readonly offset: number;
   readonly text: string;
 }
+const isShellComment = (text: string, index: number) =>
+  text[index] === '#' && (index === 0 || /\s/u.test(text[index - 1] ?? ''));
+
 const shellLines = (source: string): readonly ShellLine[] => {
   // Keep offsets while joining native continuations. Function bodies are not invocations.
   const joined = source.replaceAll(/\\\r?\n/gu, (value) => ' '.repeat(value.length));
@@ -390,34 +394,31 @@ const shellLines = (source: string): readonly ShellLine[] => {
     value.replaceAll(/[^\n]/gu, ' '),
   );
   let offset = 0;
-  let quote: string | undefined;
-  let hereDocument: string | undefined;
+  let quote: string | null = null;
+  let hereDocument: string | null = null;
   return topLevel.split('\n').map((text) => {
-    const continuedQuote = quote !== undefined;
-    const inHereDocument = hereDocument !== undefined;
+    const continuedQuote = quote !== null;
+    const inHereDocument = hereDocument !== null;
     if (inHereDocument) {
       if (text.trim() === hereDocument) {
-        hereDocument = undefined;
+        hereDocument = null;
       }
     } else {
       for (let index = 0; index < text.length; index += 1) {
         const character = text[index];
         if (character === '\\' && quote !== "'") {
           index += 1;
-          continue;
-        }
-        if (quote === undefined && character === '#' && (index === 0 || /\s/u.test(text[index - 1] ?? ''))) {
+        } else if (quote === null && isShellComment(text, index)) {
           break;
-        }
-        if (character === quote) {
-          quote = undefined;
-        } else if (quote === undefined && (character === '"' || character === "'")) {
+        } else if (character === quote) {
+          quote = null;
+        } else if (quote === null && (character === '"' || character === "'")) {
           quote = character;
         }
       }
-      hereDocument = /(?:^|\s)<<-?["']?(?<delimiter>\w+)["']?(?:\s|$)/u.exec(text)?.groups?.delimiter;
+      hereDocument = /(?:^|\s)<<-?["']?(?<delimiter>\w+)["']?(?:\s|$)/u.exec(text)?.groups?.delimiter ?? null;
     }
-    const line = { offset, text: continuedQuote || inHereDocument || quote !== undefined ? '' : text };
+    const line = { offset, text: continuedQuote || inHereDocument || quote !== null ? '' : text };
     offset += text.length + 1;
     return line;
   });
@@ -425,7 +426,7 @@ const shellLines = (source: string): readonly ShellLine[] => {
 const shellWords = (line: string): readonly string[] => {
   const words: string[] = [];
   for (const match of line.matchAll(/(?:[^\s"'\\]|\\.|"(?:\\.|[^"\\])*"|'[^']*')+/gu)) {
-    const raw = match[0];
+    const [raw] = match;
     if (raw.startsWith('#')) {
       break;
     }
@@ -435,13 +436,17 @@ const shellWords = (line: string): readonly string[] => {
   }
   return words;
 };
-const literalNodeCommand = (words: readonly string[], withEnvironment: boolean): string | undefined => {
+const isNativeNodeFlag = (option: string) =>
+  option === '--experimental-strip-types' ||
+  option === '--enable-source-maps' ||
+  option === '--no-warnings' ||
+  option.startsWith('--env-file=');
+
+const literalNodeCommand = (words: readonly string[]): string | undefined => {
   let index = 0;
   while (index < words.length) {
     const word = words[index];
     if (word === 'env' || word === 'exec' || word === 'nohup' || /^[A-Z_][A-Z_\d]*=/u.test(word ?? '')) {
-      index += 1;
-    } else if (withEnvironment && word === '${WITH_ENV[@]}') {
       index += 1;
     } else if (word === 'mise' && words[index + 1] === 'exec' && words[index + 2] === '--') {
       index += 3;
@@ -454,17 +459,10 @@ const literalNodeCommand = (words: readonly string[], withEnvironment: boolean):
   }
   index += 1;
   while (words[index]?.startsWith('--')) {
-    const option = words[index];
-    if (
-      option === '--experimental-strip-types' ||
-      option === '--enable-source-maps' ||
-      option === '--no-warnings' ||
-      option?.startsWith('--env-file=')
-    ) {
-      index += 1;
-    } else {
+    if (!isNativeNodeFlag(words[index] ?? '')) {
       return undefined;
     }
+    index += 1;
   }
   const target = words[index]?.replace(/^\.\//u, '');
   return target !== undefined &&
@@ -473,21 +471,9 @@ const literalNodeCommand = (words: readonly string[], withEnvironment: boolean):
     ? target
     : undefined;
 };
-const scriptCommand = (words: readonly string[], withEnvironment: boolean): string | undefined => {
-  const target = literalNodeCommand(words, withEnvironment);
+const scriptCommand = (words: readonly string[]): string | undefined => {
+  const target = literalNodeCommand(words);
   return target?.startsWith('scripts/') === true ? target : undefined;
-};
-const forwardsArguments = (source: string, name: string): boolean => {
-  if ([...source.matchAll(new RegExp(String.raw`^${name}\(\)`, 'gmu'))].length !== 1) {
-    return false;
-  }
-  const body = new RegExp(String.raw`^${name}\(\)\s*\{[^\n]*\n(?<body>[\s\S]*?)^\}`, 'mu').exec(source)?.groups?.body;
-  return (
-    body !== undefined &&
-    /^\s*local name="\$1"\s*$/mu.test(body) &&
-    /^\s*shift\s*$/mu.test(body) &&
-    /^\s*(?:if ! |nohup )?"\$@"(?:\s|$)/mu.test(body)
-  );
 };
 const isImportMetaUrl = (node: Node | undefined): boolean =>
   node?.type === 'MemberExpression' &&
@@ -496,6 +482,21 @@ const isImportMetaUrl = (node: Node | undefined): boolean =>
   node.property.name === 'url' &&
   node.object.type === 'MetaProperty' &&
   node.object.meta.name === 'import';
+
+// These are local-stack.mts's app-root process wrappers, not general Node call evidence.
+const isLocalStackProcessCall = (callee: Node) => {
+  if (callee.type === 'Identifier') {
+    return callee.name === 'run' || callee.name === 'start';
+  }
+  return (
+    callee.type === 'MemberExpression' &&
+    !callee.computed &&
+    callee.object.type === 'Identifier' &&
+    callee.object.name === 'processes' &&
+    callee.property.type === 'Identifier' &&
+    ['run', 'start', 'captureFd3'].includes(callee.property.name)
+  );
+};
 
 const nativePackageUrls = (file: string, source: string): readonly NewExpression[] => {
   const parsed = parseSync(file, source);
@@ -1158,7 +1159,7 @@ export const buildKnipRuntimeEvidence = Effect.fn('QualityAudit.buildKnipRuntime
     const workflowNodeTarget = Effect.fn('QualityAudit.workflowNodeTarget')(function* workflowNodeTarget(
       words: readonly string[],
     ) {
-      const target = literalNodeCommand(words, false);
+      const target = literalNodeCommand(words);
       if (target === undefined || !(yield* fs.exists(path.join(appRoot, target)))) {
         return null;
       }
@@ -1232,36 +1233,88 @@ export const buildKnipRuntimeEvidence = Effect.fn('QualityAudit.buildKnipRuntime
         }
       }
     });
-    const demoShellScriptEvidence = Effect.fn('QualityAudit.demoShellScriptEvidence')(
-      function* demoShellScriptEvidence() {
-        const file = 'scripts/demo/up.sh';
-        const source = yield* read(file);
-        if (source === undefined || /^\s*node\s*\(\)/mu.test(source)) {
+    const localStackChildrenEvidence = Effect.fn('QualityAudit.localStackChildrenEvidence')(
+      function* localStackChildrenEvidence() {
+        const source = yield* read(DEMO_LAUNCHER);
+        if (source === undefined) {
           return;
         }
-        const lines = shellLines(source);
-        if (
-          !lines.some(({ text }) => text === 'APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"') ||
-          !lines.some(({ text }) => text === 'cd "$APP"')
-        ) {
+        const parsed = parseSync(DEMO_LAUNCHER, source);
+        if (parsed.errors.length > 0) {
           return;
         }
-        const wrappers = new Set(['step', 'start'].filter((name) => forwardsArguments(source, name)));
-        const withEnvironment =
-          /^WITH_ENV=\(mise exec --\)$/mu.test(source) && [...source.matchAll(/^WITH_ENV(?:\+)?=/gmu)].length === 1;
-        for (const line of lines) {
-          const words = shellWords(line.text);
-          const command = words[0] !== undefined && wrappers.has(words[0]) ? words.slice(2) : words;
+        const calls: { offset: number; script: string }[] = [];
+        new Visitor({
+          YieldExpression(node) {
+            const call = node.argument;
+            if (!node.delegate || call?.type !== 'CallExpression' || !isLocalStackProcessCall(call.callee)) {
+              return;
+            }
+            const [, executable, argv] = call.arguments;
+            if (executable?.type !== 'Identifier' || executable.name !== 'node' || argv?.type !== 'ArrayExpression') {
+              return;
+            }
+            const [script] = argv.elements;
+            if (script?.type === 'Literal' && Schema.is(Schema.String)(script.value)) {
+              calls.push({ offset: call.start, script: script.value });
+            }
+          },
+        }).visit(parsed.program);
+        for (const { offset, script } of calls) {
+          const target = yield* workflowNodeTarget(['node', script]);
           yield* nativeScriptFact(
-            file,
+            DEMO_LAUNCHER,
             source,
-            line.offset,
-            scriptCommand(command, withEnvironment),
-            'Native demo shell changes to app and forwards the invoked command through its proven wrapper',
+            offset,
+            target ?? undefined,
+            'Local demo launcher executes this literal Node source from app',
           );
         }
       },
     );
+    const miseDemoEvidence = Effect.fn('QualityAudit.miseDemoEvidence')(function* miseDemoEvidence() {
+      const file = '.mise.toml';
+      const source = yield* read(file);
+      // Recognize only literal task tables, not arbitrary TOML or embedded multiline examples.
+      if (source === undefined || source.includes('"""') || source.includes("'''")) {
+        return;
+      }
+      let hasStartup = false;
+      for (const section of source.matchAll(
+        /^\[tasks\.(?<quote>["'])(?<task>demo:(?:up|down))\k<quote>\][\t ]*(?:#[^\n]*)?\r?\n(?<body>[\s\S]*?)(?=^[\t ]*\[|(?![\s\S]))/gmu,
+      )) {
+        const { body = '', task } = section.groups ?? {};
+        // A task-local directory or another unsupported setting invalidates this narrow cwd proof.
+        const supported = body
+          .split('\n')
+          .every((line) =>
+            /^\s*(?:#.*|(?:description|run)\s*=\s*(?:"[^"\\]*"|'[^']*')\s*(?:#.*)?|env\s*=\s*\{\s*(?:[\w-]+\s*=\s*"[^"\\]*"\s*(?:,\s*[\w-]+\s*=\s*"[^"\\]*"\s*)*)?\}\s*(?:#.*)?)?$/u.test(
+              line,
+            ),
+          );
+        const runs = [
+          ...body.matchAll(/^\s*run\s*=\s*(?:"(?<command>[^"\\]*)"|'(?<literalCommand>[^']*)')\s*(?:#.*)?$/gmu),
+        ];
+        const [run] = runs;
+        const command = run?.groups?.command ?? run?.groups?.literalCommand;
+        const action = task?.slice('demo:'.length);
+        if (!supported || runs.length !== 1 || command !== `node ${DEMO_LAUNCHER} ${action}`) {
+          continue;
+        }
+        const target = yield* workflowNodeTarget(shellWords(command));
+        hasStartup ||= action === 'up' && target !== null;
+        yield* nativeScriptFact(
+          file,
+          source,
+          section.index,
+          target ?? undefined,
+          `Mise task demo:${action} invokes this Node source from app`,
+        );
+      }
+      if (hasStartup) {
+        yield* localStackChildrenEvidence();
+      }
+    });
     const storefrontDemoEvidence = Effect.fn('QualityAudit.storefrontDemoEvidence')(function* storefrontDemoEvidence() {
       const workspace = STOREFRONT_WORKSPACE;
       const file = `${workspace}/scripts/demo-restart.sh`;
@@ -1283,7 +1336,7 @@ export const buildKnipRuntimeEvidence = Effect.fn('QualityAudit.buildKnipRuntime
         if (words[0] === 'cd') {
           inWorkspace = words.length === 2 && words[1] === '$APP';
         }
-        const target = scriptCommand(words, false);
+        const target = scriptCommand(words);
         if (
           inWorkspace &&
           words[0] !== 'cd' &&
@@ -1673,7 +1726,7 @@ export const buildKnipRuntimeEvidence = Effect.fn('QualityAudit.buildKnipRuntime
     }
     yield* zeropsEvidence();
     yield* workflowScriptEvidence();
-    yield* demoShellScriptEvidence();
+    yield* miseDemoEvidence();
     yield* storefrontDemoEvidence();
     yield* tsgoEvidence();
     yield* readinessEvidence();

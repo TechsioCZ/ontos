@@ -9,7 +9,7 @@
  *   ONTOS_MODULE_CREDENTIAL_HANDOVER=fd3 node scripts/demo/serve-module.mts <app-id> <module directory> 3<>"$fifo"
  *
  * The local demo opens the channel on a private FIFO and writes that module's handover to it once the platform
- * issued the keys for the published local composition (scripts/demo/up.sh).
+ * issued the keys for the published local composition (mise run demo:up).
  */
 import { createRequire, findPackageJSON } from 'node:module';
 import path from 'node:path';

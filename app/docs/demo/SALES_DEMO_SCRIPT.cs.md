@@ -4,10 +4,10 @@ Lokální demo. Nic se nenasazuje. Všechny cesty jsou na `localhost:3020`.
 
 ## 1. Příprava
 
-- Z adresáře `app/` spusťte `./scripts/demo/up.sh` (první start i restart).
+- Z adresáře `app/` spusťte `mise run demo:up` (první start i restart).
 - Otevřete http://localhost:3020/cs/login.
 - Účty (heslo `password1234`): `obchod@demo.ontos` (vedoucí obchodu, vše), `obchodnik@demo.ontos` (obchodník), `ucetni@demo.ontos` (účetní), `sklad@demo.ontos` (skladník).
-- Reset dat: `up.sh` data při každém spuštění znovu naseeduje. Data ponechá `DEMO_RESET=0 ./scripts/demo/up.sh`. Zastavení: `./scripts/demo/down.sh`.
+- Reset dat: `mise run demo:up` data při každém spuštění znovu naseeduje. Data ponechá `DEMO_RESET=0 mise run demo:up`. Zastavení: `mise run demo:down`. Pro zastavení kontejnerů: `mise run demo:down -- --containers`.
 - MCP pro Claude: `claude mcp add --transport http ontos http://localhost:3020/mcp`, pak `/mcp` › Authenticate (OAuth přes OntOS).
 
 ## 2. Scénář

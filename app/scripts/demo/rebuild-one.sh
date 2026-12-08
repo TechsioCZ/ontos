@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Rebuild and restart selected apps inside a demo started by up.sh, without touching data or other servers.
+# Rebuild and restart selected apps inside a demo started by mise run demo:up, without touching data or other servers.
 #
 #   scripts/demo/rebuild-one.sh merchandise            # build + restart one vertical
 #   scripts/demo/rebuild-one.sh crm facility-operations        # new verticals are added to the served set
@@ -70,12 +70,6 @@ STUB_DIR="$SCRATCH/demo-bin"
 LOCK_ROOT="$SCRATCH/demo-build-locks"
 VERTICALS_FILE="$SCRATCH/demo-verticals"
 COMPOSITION_PORT="${DEMO_COMPOSITION_PORT:-3041}"
-mkdir -p "$LOG_DIR" "$PID_DIR" "$STAMP_DIR" "$STUB_DIR" "$LOCK_ROOT"
-# The composition publisher retains native legacy completion evidence for every authority transition.
-export ONTOS_LEGACY_COMPLETION_EVIDENCE_DIRECTORY="$SCRATCH/legacy-completion-evidence"
-install -d -m 700 "$ONTOS_LEGACY_COMPLETION_EVIDENCE_DIRECTORY"
-export pnpm_config_verify_deps_before_run=false
-
 say() { printf '\033[1m[rebuild]\033[0m %s\n' "$*"; }
 die() {
   printf '\033[31m[rebuild] %s\033[0m\n' "$*" >&2
@@ -87,6 +81,19 @@ if [ "$1" = --composition-only ]; then
   COMPOSITION_ONLY=1
   shift
 fi
+
+# Use the served set recorded by demo:up. Startup defaults cannot describe a running demo.
+SERVED=()
+if [ -f "$VERTICALS_FILE" ]; then
+  read -r -a SERVED <"$VERTICALS_FILE" || true
+fi
+[ "${#SERVED[@]}" -gt 0 ] || die "missing or empty $VERTICALS_FILE; start the demo from app/ with mise run demo:up first"
+
+mkdir -p "$LOG_DIR" "$PID_DIR" "$STAMP_DIR" "$STUB_DIR" "$LOCK_ROOT"
+# The composition publisher retains native legacy completion evidence for every authority transition.
+export ONTOS_LEGACY_COMPLETION_EVIDENCE_DIRECTORY="$SCRATCH/legacy-completion-evidence"
+install -d -m 700 "$ONTOS_LEGACY_COMPLETION_EVIDENCE_DIRECTORY"
+export pnpm_config_verify_deps_before_run=false
 
 load_env() {
   local line key value
@@ -166,12 +173,6 @@ acquire_app_lock() { # acquire_app_lock <app-id>
   HELD_LOCKS+=("$LOCK_ROOT/app-$1")
 }
 
-# Served vertical set: persisted by previous rebuilds, else up.sh's default list.
-if [ -f "$VERTICALS_FILE" ]; then
-  read -r -a SERVED <"$VERTICALS_FILE"
-else
-  read -r -a SERVED <<<"$(sed -n 's/^DEFAULT_VERTICALS="\(.*\)"$/\1/p' "$APP/scripts/demo/up.sh")"
-fi
 changed_set=0
 for id in "$@"; do
   [ "$id" = shell-super-app ] && continue

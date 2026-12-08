@@ -2,7 +2,7 @@
 # volume from the primary OntOS checkout (which uses ontos-db / ontos_postgres_data) while keeping
 # the same host ports (5433, 50051, 8443). It also runs Mailpit for real e-mail capture (SMTP 1025,
 # web UI and API 8025) and a second, separate Mailpit for test/QA recipients (SMTP 1026, UI and API 8026),
-# so test runs never land in the presented demo inbox. Use through scripts/demo/up.sh.
+# so test runs never land in the presented demo inbox. Start it from app/ with mise run demo:up.
 name: ontos-demo
 
 services:

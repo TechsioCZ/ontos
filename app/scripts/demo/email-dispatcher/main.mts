@@ -1,5 +1,5 @@
 // Local after-commit host. Receipts/provider reads use the Shell API in every runtime;
-// this loop keeps Mailpit SMTP and a loopback-only health endpoint for demo/up.sh.
+// this loop keeps Mailpit SMTP and a loopback-only health endpoint for the local demo launcher.
 import { createServer } from 'node:http';
 import { NodeHttpServer, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';

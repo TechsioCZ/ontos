@@ -182,7 +182,7 @@ const migrateDomainRegroup = Effect.fn('migrateDomainRegroup')(function* runMigr
   );
   if (sessions > 0 && !allowSessions) {
     yield* new MigrationFailure({
-      reason: `${sessions} other session(s) are connected to ${role.db}; stop the demo (scripts/demo/down.sh) or pass --allow-sessions`,
+      reason: `${sessions} other session(s) are connected to ${role.db}; stop the demo from app/ (mise run demo:down) or pass --allow-sessions`,
     });
   }
   const backupValid = Effect.gen(function* validateBackup() {

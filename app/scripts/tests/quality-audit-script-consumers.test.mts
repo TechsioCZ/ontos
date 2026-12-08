@@ -20,22 +20,8 @@ const fixture = Effect.gen(function* nativeScriptFixture() {
 const unusedModule = 'export const stillAudited = 1;';
 const calledScript = 'scripts/called.mts';
 const workflowFile = '../.github/workflows/proof.yml';
-const demoFile = 'scripts/demo/up.sh';
-const appDirectory = `APP="$(cd "$(dirname "\${BASH_SOURCE[0]}")/../.." && pwd)"
-cd "$APP"`;
-const wrappers = `step() {
-  local name="$1"
-  shift
-  if ! "$@" >"$name.log" 2>&1; then
-    exit 1
-  fi
-}
-start() {
-  local name="$1"
-  shift
-  nohup "$@" >"$name.log" 2>&1 &
-}
-WITH_ENV=(mise exec --)`;
+const miseFile = '.mise.toml';
+const launcher = 'scripts/demo/local-stack.mts';
 it.effect('workflow consumers require an actual run step in the app working directory', () =>
   Effect.gen(function* nativeWorkflowCommands() {
     const { root, write } = yield* fixture;
@@ -107,32 +93,85 @@ jobs:
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
-it.effect('demo wrappers must change to app and actually forward their shifted command arguments', () =>
-  Effect.gen(function* nativeDemoWrappers() {
+it.effect('Mise demo tasks provide source-backed launcher entries without reviving the deleted shell', () =>
+  Effect.gen(function* nativeMiseTasks() {
     const { root, write } = yield* fixture;
-    for (const file of ['scripts/seed.mts', 'scripts/server.mts', 'scripts/inert.mts']) {
+    yield* write(calledScript, unusedModule);
+    yield* write('scripts/demo/up.sh', `node ${calledScript}`);
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    yield* write(miseFile, yield* fs.readFileString(path.resolve(import.meta.dirname, '../../.mise.toml')));
+    expect(yield* buildKnipRuntimeEvidence(root)).toEqual([]);
+    yield* write(launcher, unusedModule);
+    const facts = yield* buildKnipRuntimeEvidence(root);
+    expect(facts.map(({ kind, source, target }) => ({ kind, source, target }))).toEqual([
+      { kind: 'file', source: miseFile, target: launcher },
+      { kind: 'file', source: miseFile, target: launcher },
+    ]);
+    expect(facts.map(({ reason }) => reason)).toEqual([
+      'Mise task demo:up invokes this Node source from app',
+      'Mise task demo:down invokes this Node source from app',
+    ]);
+    yield* write(miseFile, '[tools]\nnode = "26.13.1"\n');
+    expect(yield* buildKnipRuntimeEvidence(root)).toEqual([]);
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect('Mise evidence rejects inert commands, other directories, missing scripts and unsupported task shapes', () =>
+  Effect.gen(function* nativeMiseBoundaries() {
+    const { root, write } = yield* fixture;
+    yield* write(launcher, unusedModule);
+    for (const body of [
+      `# run = "node ${launcher} up"`,
+      `description = "node ${launcher} up"`,
+      `run = "echo node ${launcher} up"`,
+      `run = "node ${launcher} down"`,
+      `run = "node scripts/missing.mts up"`,
+      `run = ["node ${launcher} up"]`,
+      `dir = "../other"\nrun = "node ${launcher} up"`,
+      `run = "node ${launcher} up"\nrun = "echo duplicate"`,
+      `run = """\nnode ${launcher} up\n"""`,
+    ]) {
+      yield* write(miseFile, `[tasks."demo:up"]\n${body}\n`);
+      expect(yield* buildKnipRuntimeEvidence(root)).toEqual([]);
+    }
+    yield* write(miseFile, `[tasks."example"]\nrun = "node ${launcher} up"\n`);
+    expect(yield* buildKnipRuntimeEvidence(root)).toEqual([]);
+    yield* write(miseFile, `example = '''\n[tasks."demo:up"]\nrun = "node ${launcher} up"\n'''\n`);
+    expect(yield* buildKnipRuntimeEvidence(root)).toEqual([]);
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect('a registered demo launcher exposes only delegated literal Node child commands', () =>
+  Effect.gen(function* localStackChildren() {
+    const { root, write } = yield* fixture;
+    const seed = 'scripts/demo/seed-siampark-crm.mts';
+    const serve = 'scripts/demo/serve-module.mts';
+    const issue = 'scripts/zerops/provision-module-credentials.mts';
+    for (const file of [seed, serve, issue, calledScript]) {
       yield* write(file, unusedModule);
     }
-    const source = `${appDirectory}
-${wrappers}
-unused() {
-  node scripts/inert.mts
+    yield* write(
+      launcher,
+      `
+const node = process.execPath;
+function* demo() {
+  yield* run('seed', node, ['${seed}', ...args]);
+  yield* start('serve', node, ['${serve}'], true);
+  yield* processes.captureFd3('issue', node, ['${issue}', 'issue-installed']);
+  // yield* run('comment', node, ['${calledScript}']);
+  run('not executed as an Effect', node, ['${calledScript}']);
+  yield* other('unrelated', node, ['${calledScript}']);
+  yield* run('wrong executable', 'echo', ['${calledScript}']);
+  yield* run('not argv[0]', node, [dynamicPath, '${calledScript}']);
+  yield* run('missing', node, ['scripts/missing.mts']);
 }
-# step ignored node scripts/inert.mts
-examples=(node scripts/inert.mts)
-step seed env "FIXTURE=value" \\
-  "\${WITH_ENV[@]}" node scripts/seed.mts --apply
-start server "\${WITH_ENV[@]}" node scripts/server.mts
-`;
-    yield* write(demoFile, source);
-    expect((yield* buildKnipRuntimeEvidence(root)).map(({ target }) => target)).toEqual([
-      'scripts/seed.mts',
-      'scripts/server.mts',
-    ]);
-
-    yield* write(demoFile, source.replace('if ! "$@"', 'if ! echo "$@"').replace('nohup "$@"', 'echo "$@"'));
-    expect(yield* buildKnipRuntimeEvidence(root)).toEqual([]);
-    yield* write(demoFile, source.replace('cd "$APP"', 'cd /unrelated'));
-    expect(yield* buildKnipRuntimeEvidence(root)).toEqual([]);
+`,
+    );
+    yield* write(miseFile, `[tasks."demo:up"]\nrun = "node ${launcher} up"\n`);
+    const facts = yield* buildKnipRuntimeEvidence(root);
+    expect(facts.filter(({ source }) => source === launcher).map(({ target }) => target)).toEqual([seed, serve, issue]);
+    yield* write(miseFile, `[tasks."demo:down"]\nrun = "node ${launcher} down"\n`);
+    expect((yield* buildKnipRuntimeEvidence(root)).map(({ target }) => target)).toEqual([launcher]);
   }).pipe(Effect.provide(NodeServices.layer)),
 );

@@ -5,16 +5,16 @@ Local only. Nothing here deploys. Run everything from `app/`.
 ## Start / stop
 
 ```sh
-./scripts/demo/up.sh                 # cold start or restart (idempotent)
-./scripts/demo/down.sh               # stop the servers; containers keep running
-./scripts/demo/down.sh --containers  # also stop the containers
+mise run demo:up                     # cold start or restart
+mise run demo:down                   # stop the servers; containers keep running
+mise run demo:down -- --containers    # also stop the containers
 ```
 
 Install the pinned dependencies with `mise run deps` and start your Docker engine. The scripts use your
 current Docker context, or `DOCKER_CONTEXT` / `DOCKER_HOST` if you set one. Use a local Docker engine:
 Postgres and SpiceDB must be reachable over loopback.
 
-`up.sh` stops at the first failure:
+`mise run demo:up` stops at the first failure:
 
 1. Creates `app/.env` from `.env.example` if it is missing, with random auth secrets and database URLs
    pointing at `siampark_demo`. It prepares local SpiceDB TLS and validates reset settings before
@@ -27,32 +27,39 @@ Postgres and SpiceDB must be reachable over loopback.
    verticals such as `commerce-customer-context` contribute their backend contract, not a frontend manifest.
 5. Seeds Sales fixtures against the running composition, verifies the database, starts the worker and
    e-mail dispatcher, and configures accounts, grants, portal access and the standalone ŠroubShop storefront.
+6. Creates two additional local tenants, **Modrá dílna** and **Studio Papírovka**. Each has one company,
+   an owner, a task-only reader, and 24 example tasks. Missing tasks are added; existing tasks keep their edits.
+
+Sign in at <http://localhost:3020/cs>. Use `management@najempark.demo` for the rental demo,
+`obchod@demo.ontos` for Sales CRM, or `owner@local-demo-dilna.example` and
+`reader@local-demo-studio.example` to explore a separate tenant. Both new tenants have `owner@` and
+`reader@` accounts. The default local demo password is `password1234`.
 
 Order-customer conversion, agent operator assignment, and the extra Nájempark rental, cases, and company-content
 stories are separate operator commands. Startup does not change customer bindings or operator assignments through
 those commands. The baseline fixtures are loaded by `demo:reset` and `demo:reset:sales`.
 
-`up.sh` never replaces an existing `.env`. If you already have one for the regular `ontos` database,
-move it aside before starting the demo so the script can create a demo-specific file. To check a demo
+`mise run demo:up` does not replace existing database URLs. If your `.env` points to the regular `ontos` database,
+move it aside before starting the demo so Mise can create a demo-specific file. To check a demo
 `.env` without changing the database, run `mise exec -- pnpm demo:reset --validate-only`. It names the
 rejected setting without logging configured values.
 
-On the shared sales-demo machine, only the orchestrator runs `up.sh`/`down.sh`; contributors commit
-first and use `rebuild-one.sh <app>` instead.
+On the shared sales-demo machine, only the orchestrator runs `mise run demo:up` and `mise run demo:down`; contributors commit
+first and use `rebuild-one.sh <app>` instead. A module rebuild needs the served module list from a prior startup.
 
 Every step and server writes a log to `app/.scratch/demo-logs/<name>.log` (gitignored). PIDs go in
 `.scratch/demo-pids/` and build stamps in `.scratch/demo-build/`.
 
 ### Options
 
-| Variable                | Default                                                                                                                                                                                                                | Effect                                                                                                                                                                                                |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DEMO_VERTICALS`        | `party-registry privacy property-portfolio property-leasing legal-agreements work-tasks finance-billing commerce-customer-context workforce tagging sales-pipeline merchandise sales-insights crm facility-operations` | Verticals to build, serve and compose. Takes vertical IDs from `topology/reference-topology.json`, separated by spaces or commas.                                                                     |
-| `DEMO_REBUILD=1`        | off                                                                                                                                                                                                                    | Rebuilds every selected app.                                                                                                                                                                          |
-| `DEMO_RESET=0`          | on                                                                                                                                                                                                                     | Skips data resets and CRM/operations/e-shop seeds; re-applies demo account grants and AI profiles. Use the default reset after a fresh in-memory SpiceDB restart to restore baseline resource grants. |
-| `DEMO_COMPOSITION_PORT` | `3041`                                                                                                                                                                                                                 | Composition publisher port.                                                                                                                                                                           |
+| Variable                | Default                                                                                                                                                                                                                | Effect                                                                                                                                                                                  |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DEMO_VERTICALS`        | `party-registry privacy property-portfolio property-leasing legal-agreements work-tasks finance-billing commerce-customer-context workforce tagging sales-pipeline merchandise sales-insights crm facility-operations` | Verticals to build, serve and compose. Takes vertical IDs from `topology/reference-topology.json`, separated by spaces or commas.                                                       |
+| `DEMO_REBUILD=1`        | off                                                                                                                                                                                                                    | Rebuilds every selected app.                                                                                                                                                            |
+| `DEMO_RESET=0`          | on                                                                                                                                                                                                                     | Skips data resets and fixture seeds; re-applies demo account grants and AI profiles. Use the default reset after a fresh in-memory SpiceDB restart to restore baseline resource grants. |
+| `DEMO_COMPOSITION_PORT` | `3041`                                                                                                                                                                                                                 | Composition publisher port.                                                                                                                                                             |
 
-Example: `DEMO_VERTICALS="party-registry work-tasks finance-billing commerce-customer-context workforce tagging" ./scripts/demo/up.sh`.
+Example: `DEMO_VERTICALS="party-registry work-tasks finance-billing commerce-customer-context workforce tagging" mise run demo:up`.
 The composition publisher reads the same list through `ONTOS_DEMO_VERTICALS`.
 
 ## Ports
@@ -260,7 +267,7 @@ The company-specific personas below keep their restricted roles.
 (ADR-0030): who takes part in which company, and which declared capability each Role grants. It writes no
 SpiceDB relationship; `scripts/demo/reset-permissions.mts` hands the reviewed Roles, Assignments, memberships
 and workloads to `packages/core-runtime/scripts/bootstrap-development-context.mts`, which seeds them through
-the canonical Core path and lets the one Core writer project them. It runs at the end of `up.sh` and inside
+the canonical Core path and lets the one Core writer project them. It runs at the end of `mise run demo:up` and inside
 `pnpm demo:reset:sales` (after `workforce`). Re-run it alone at any time with
 `node --env-file=.env scripts/demo/reset-permissions.mts` (`--skip-bot` skips the API key). SpiceDB is
 in-memory, so re-run it after a container restart. A Role that names a capability the pinned release does not
@@ -435,7 +442,7 @@ caller `crm` and `subjectWorkloads: ['demo.crm.party-intake']`, with no human de
 marker or field groups. They contribute no human catalog entries or full-owner cells. The workload key
 belongs to producer module `demo.crm`; topology app ID `crm` is the caller, not a renamed workload
 namespace. No human Role or broad CRM/Party data grant belongs to this service. Nobody registers or keys it
-by hand: `up.sh` runs the platform's release step (`release-internal-workloads.mts`) right after the
+by hand: `mise run demo:up` runs the platform's release step (`release-internal-workloads.mts`) right after the
 permissions, which registers the workload once per company of the tenant, and module credential provisioning
 then issues, hands over on CRM's credential channel, rotates and retires each company's key beside CRM's
 module key (`MODULE_INTERNAL_WORKLOADS`). The bootstrap owner's
@@ -473,7 +480,7 @@ SpiceDB operator edges. MCP authority must remain bounded by actual roles, curre
 test needs an environment CI does not provision; prepare that environment first:
 
 - `scripts/integration/siampark-demo-http.test.mts` drives the running stack over HTTP at
-  `http://localhost:3020`. Start the stack with `./scripts/demo/up.sh` (or run `pnpm demo:reset` on a running
+  `http://localhost:3020`. Start the stack with `mise run demo:up` (or run `pnpm demo:reset` on a running
   stack) immediately before it: the test commits Nájempark changes and expects the reset golden fixture.
   Run it with `pnpm test:operator scripts/integration/siampark-demo-http.test.mts`.
   The old `agent-profile-replay.test.mts` is no longer shipped. The focused source tests are
@@ -685,7 +692,7 @@ directory. Deploying this code authorizes no apply.
   the supplied composition. Core no longer chooses a business module when the field is absent.
 
 - Authorization v2 retired the `provision-current-actions` command and the legacy scoped-role policy
-  (ADR-0030). The local `up.sh` seeds the reviewed demo policy through `reset-permissions.mts`; no blanket
+  (ADR-0030). The local `mise run demo:up` seeds the reviewed demo policy through `reset-permissions.mts`; no blanket
   `demo@test.com` Action grants are created.
 - The shell signs sessions into `__Secure-better-auth.session_token`, but the API-key Better Auth instance
   reads `better-auth.session_token` over plain http. Issuing an API key from a browser session on
