@@ -235,6 +235,15 @@ export const channelRoutes = {
     ownerCalls: [currentApplication, `${customerContext}.revoke-counterparty-access-invitation`],
   },
   /**
+   * The invited customer's own acceptance: Customer Context redeems the secret, compares the customer's verified address
+   * and runs its claim Action inside that one owner call, and answers a repeat with the same secret itself.
+   */
+  'invitation-acceptance.accept': {
+    channels: counterpartyOnly,
+    form: 'customerAction',
+    ownerCalls: [currentApplication, `${customerContext}.accept-counterparty-access-invitation`],
+  },
+  /**
    * The revision in `If-Match` is the payment terms revision: Customer Context's read says whether a preference is
    * held at all, so a repeat after a committed clear answers `204` too, and only then is the change forwarded.
    */

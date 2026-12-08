@@ -1,12 +1,11 @@
 /**
  * Counterparty access invitations (D21 #326 lifecycle, D22 #1405 delivery) as the storefront changes them.
  *
- * Only revoking a pending invitation is published. Creating one, sending it again and accepting one wait on owner
- * pieces this edge cannot supply:
+ * Only revoking a pending invitation is published here. Creating one and sending it again wait on owner pieces this
+ * edge cannot supply:
  * - create and resend: Customer Context relays the inviter's assertion to Party Registry for the invitee's contact
  *   point, and the Shell admits no Commerce customer delegation commerce-customer-context → party-registry (ADR-0035).
- * - acceptance: the raw `claimProof` is redeemed only inside Customer Context's portal enrollment journey; no owner
- *   Action redeems it for a signed-in customer.
+ * Acceptance by a signed-in customer is published in `invitation-acceptance.ts`.
  *
  * Rules the edge keeps:
  * - The invitation secret is never answered, logged or returned.

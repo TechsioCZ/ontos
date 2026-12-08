@@ -174,6 +174,9 @@ const invitationCodeCauses = {
   administrative_scope_exceeded: { code: 'INVITATION_NOT_AUTHORIZED' },
   grantor_not_authorized: { code: 'INVITATION_NOT_AUTHORIZED' },
   invitation_expired: { code: 'INVITATION_EXPIRED' },
+  /** Every invitation an accepting customer's secret does not open: one answer, whatever the reason. */
+  invitation_not_found: { code: 'INVITATION_NOT_FOUND' },
+  invitation_recipient_mismatch: { code: 'INVITATION_RECIPIENT_MISMATCH' },
   permission_not_delegable: { code: 'INVITATION_NOT_AUTHORIZED' },
 } as const satisfies Record<string, StorefrontProblemCause>;
 

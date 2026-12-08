@@ -71,6 +71,7 @@ export const StorefrontForbiddenProblemSchema = problemSchema(
     'ACTION_APPROVAL_REQUIRED',
     'ACTION_PERMISSION_DENIED',
     'INVITATION_NOT_AUTHORIZED',
+    'INVITATION_RECIPIENT_MISMATCH',
     'PROFILE_ACCESS_DENIED',
     'STOREFRONT_CHANNEL_FORBIDDEN',
     'STOREFRONT_NOT_CURRENT',
@@ -85,6 +86,7 @@ export const StorefrontNotFoundProblemSchema = problemSchema(
     'CONTENT_LANGUAGE_MISSING',
     'CONTENT_NOT_FOUND',
     'CUSTOMER_DATA_NOT_FOUND',
+    'INVITATION_NOT_FOUND',
     'PRODUCT_NOT_FOUND_OR_VISIBLE',
   ]),
 );

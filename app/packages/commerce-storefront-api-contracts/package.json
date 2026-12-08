@@ -38,6 +38,7 @@
     "./retail-product-price": "./src/retail-product-price.ts",
     "./contents": "./src/contents.ts",
     "./counterparty-invitation": "./src/counterparty-invitation.ts",
+    "./invitation-acceptance": "./src/invitation-acceptance.ts",
     "./product-content": "./src/product-content.ts",
     "./retail-payment-term-preference": "./src/retail-payment-term-preference.ts"
   },

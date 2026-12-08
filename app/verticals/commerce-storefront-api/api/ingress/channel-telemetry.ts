@@ -50,6 +50,8 @@ const outcomeClasses = {
   INTERNAL_ERROR: 'defect',
   INVITATION_EXPIRED: 'rejected',
   INVITATION_NOT_AUTHORIZED: 'rejected',
+  INVITATION_NOT_FOUND: 'rejected',
+  INVITATION_RECIPIENT_MISMATCH: 'rejected',
   MARKET_SELECTION_REQUIRED: 'rejected',
   MARKET_UNAVAILABLE_FOR_SELECTION: 'rejected',
   OWNER_SERVICE_TIMEOUT: 'limit',

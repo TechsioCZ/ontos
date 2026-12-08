@@ -17095,6 +17095,365 @@
         "x-ontos-permission": "commerce.customer-context.revoke-counterparty-access-invitation; Counterparty permission counterparty.access.manage for the Counterparty in the stated scope"
       }
     },
+    "/storefront/v1/invitations/{invitationId}/acceptance": {
+      "put": {
+        "tags": [
+          "invitation-acceptance"
+        ],
+        "operationId": "invitation-acceptance.accept",
+        "parameters": [
+          {
+            "name": "invitationId",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "counterpartyId": {
+                      "type": "string",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                      "format": "uuid"
+                    },
+                    "invitationId": {
+                      "type": "string",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                      "format": "uuid"
+                    },
+                    "permissions": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "counterparty.profile.read",
+                          "counterparty.purchase.prepare",
+                          "counterparty.purchase.submit",
+                          "counterparty.approval.decide",
+                          "counterparty.approval.request.manage",
+                          "counterparty.access.read",
+                          "counterparty.access.manage",
+                          "counterparty.settings.price_group.manage",
+                          "counterparty.settings.payment_terms.manage",
+                          "counterparty.address_book.use",
+                          "counterparty.address_book.manage",
+                          "counterparty.history.read_own",
+                          "counterparty.history.read_all",
+                          "counterparty.purchase_limit.manage",
+                          "counterparty.approval_hierarchy.manage"
+                        ]
+                      }
+                    },
+                    "scope": {
+                      "type": "string",
+                      "enum": [
+                        "COUNTERPARTY",
+                        "STOREFRONT"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "counterpartyId",
+                    "invitationId",
+                    "permissions",
+                    "scope"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "headers": {
+              "idempotent-replayed": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                },
+                "required": false
+              },
+              "etag": {
+                "schema": {
+                  "type": "string",
+                  "pattern": "^\"(?:0|[1-9]\\d{0,15})\"$"
+                },
+                "required": false
+              }
+            }
+          },
+          "400": {
+            "description": "StorefrontInvalidRequestProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "StorefrontAuthenticationProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontAuthenticationProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "StorefrontForbiddenProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "StorefrontNotFoundProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontNotFoundProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "StorefrontConflictProblem | StorefrontActionAlreadyCommittedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontConflictProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionAlreadyCommittedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "StorefrontPreconditionFailedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionFailedProblem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "StorefrontRequestTooLargeProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontRequestTooLargeProblem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "StorefrontIneligibleProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontIneligibleProblem"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "StorefrontPreconditionProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "StorefrontRateLimitedProblem | StorefrontRetryableRateLimitedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontRateLimitedProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontRetryableRateLimitedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "StorefrontInternalProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInternalProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "StorefrontUnavailableProblem | StorefrontActionUnavailableProblem | StorefrontActionCommitUnconfirmedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionCommitUnconfirmedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "StorefrontTimeoutProblem | StorefrontActionTimeoutProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontTimeoutProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionTimeoutProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "Accepts a Counterparty access invitation for the signed-in customer, with the proof reference and secret its link carried. A Counterparty-wide invitation is accepted on any storefront of the inviting company, a storefront invitation only on its storefront. Accepting again with the same secret answers the same acceptance.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "claimProof": {
+                    "type": "string",
+                    "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                    "minLength": 8,
+                    "maxLength": 200
+                  },
+                  "proofReference": {
+                    "type": "string",
+                    "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                    "minLength": 1,
+                    "maxLength": 200
+                  }
+                },
+                "required": [
+                  "claimProof",
+                  "proofReference"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        },
+        "x-ontos-acceptance": {
+          "negative": [
+            {
+              "file": "apps/shell-super-app/tests/integration/commerce-storefront-refusals.test.ts",
+              "rows": [
+                "ID-03",
+                "ID-04",
+                "RD-08"
+              ]
+            }
+          ],
+          "positive": [
+            {
+              "file": "apps/shell-super-app/tests/integration/commerce-storefront-invitation-acceptance.test.ts",
+              "rows": [
+                "ACT-06"
+              ]
+            }
+          ]
+        },
+        "x-ontos-audience": {
+          "actors": [
+            "b2b"
+          ],
+          "channels": [
+            "B2B"
+          ]
+        },
+        "x-ontos-availability": {
+          "ownerIssues": [
+            328
+          ],
+          "state": "blocked-on-owner",
+          "waitingComponents": []
+        },
+        "x-ontos-error-codes": [
+          "ACTION_ALREADY_COMMITTED",
+          "ACTION_AUTHENTICATION_REQUIRED",
+          "ACTION_COMMIT_UNCONFIRMED",
+          "ACTION_IDEMPOTENCY_CONFLICT",
+          "ACTION_IDEMPOTENCY_KEY_REQUIRED",
+          "ACTION_INVALID_INPUT",
+          "ACTION_PERMISSION_DENIED",
+          "ACTION_RATE_LIMITED",
+          "ACTION_REVISION_CONFLICT",
+          "ACTION_SERVICE_UNAVAILABLE",
+          "AUTHORIZATION_UNAVAILABLE",
+          "CUSTOMER_SESSION_EXPIRED",
+          "CUSTOMER_SESSION_INVALID",
+          "INTERNAL_ERROR",
+          "INVITATION_EXPIRED",
+          "INVITATION_NOT_AUTHORIZED",
+          "INVITATION_NOT_FOUND",
+          "INVITATION_RECIPIENT_MISMATCH",
+          "REQUEST_INVALID",
+          "REQUEST_LIMIT_EXCEEDED",
+          "REQUEST_TOO_LARGE",
+          "STOREFRONT_AUTHENTICATION_FAILED",
+          "STOREFRONT_CHANNEL_FORBIDDEN",
+          "STOREFRONT_CONFIGURATION_UNAVAILABLE",
+          "STOREFRONT_NOT_CURRENT",
+          "STOREFRONT_NOT_PERMITTED"
+        ],
+        "x-ontos-owner-operations": [
+          "commerce.storefront-registry.api.current-storefront-application",
+          "commerce.customer-context.accept-counterparty-access-invitation"
+        ],
+        "x-ontos-permission": "The customer holds the invitation secret, and the customer verified the address the invitation was sent to; the claim Action then runs as the customer"
+      }
+    },
     "/storefront/v1/retail-profiles/{profileId}/payment-term-preference": {
       "delete": {
         "tags": [
@@ -18352,6 +18711,7 @@
               "CONTENT_LANGUAGE_MISSING",
               "CONTENT_NOT_FOUND",
               "CUSTOMER_DATA_NOT_FOUND",
+              "INVITATION_NOT_FOUND",
               "PRODUCT_NOT_FOUND_OR_VISIBLE"
             ]
           },
@@ -18415,6 +18775,7 @@
               "ACTION_APPROVAL_REQUIRED",
               "ACTION_PERMISSION_DENIED",
               "INVITATION_NOT_AUTHORIZED",
+              "INVITATION_RECIPIENT_MISMATCH",
               "PROFILE_ACCESS_DENIED",
               "STOREFRONT_CHANNEL_FORBIDDEN",
               "STOREFRONT_NOT_CURRENT",
@@ -37095,6 +37456,9 @@
     },
     {
       "name": "counterparty-invitation"
+    },
+    {
+      "name": "invitation-acceptance"
     },
     {
       "name": "retail-payment-term-preference"

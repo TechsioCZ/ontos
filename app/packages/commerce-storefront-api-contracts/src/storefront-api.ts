@@ -14,6 +14,7 @@ import { RetailProductPriceChannelApi } from './retail-product-price.ts';
 import { RetailProfileChannelApi } from './retail-profile.ts';
 import { ContentsChannelApi } from './contents.ts';
 import { CounterpartyInvitationChannelApi } from './counterparty-invitation.ts';
+import { InvitationAcceptanceChannelApi } from './invitation-acceptance.ts';
 import { RetailPaymentTermPreferenceChannelApi } from './retail-payment-term-preference.ts';
 
 /**
@@ -35,4 +36,5 @@ export const StorefrontApi = HttpApi.make('StorefrontApi')
   .addHttpApi(RetailProfileChannelApi)
   .addHttpApi(ContentsChannelApi)
   .addHttpApi(CounterpartyInvitationChannelApi)
+  .addHttpApi(InvitationAcceptanceChannelApi)
   .addHttpApi(RetailPaymentTermPreferenceChannelApi);

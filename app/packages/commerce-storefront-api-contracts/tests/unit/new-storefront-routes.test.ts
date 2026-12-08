@@ -36,8 +36,21 @@ describe('Content, invitation and payment term preference routes', () => {
     expect(readStorefrontEndpoints(StorefrontApi).gaps).toStrictEqual([]);
   });
 
-  it('names no create, resend or acceptance of an invitation and no payment term set', () => {
-    expect(published.some(({ path }) => path.endsWith('/invitations') || path.endsWith('/acceptance'))).toBe(false);
+  it('names no create or resend of an invitation and no payment term set, and one acceptance outside the Counterparty', () => {
+    expect(published.some(({ path }) => path.endsWith('/invitations'))).toBe(false);
+    // The accepting customer has no Counterparty access yet, so the acceptance is not under `/counterparties/{id}`.
+    expect(
+      published
+        .filter(({ path }) => path.endsWith('/acceptance'))
+        .map(({ annotations, method, path }) => `${method} ${path} ${annotations.audience.actors.join(',')}`),
+    ).toStrictEqual(['PUT /storefront/v1/invitations/:invitationId/acceptance b2b']);
+    expect(routeOf('invitation-acceptance.accept')?.annotations.errorCodes).toEqual(
+      expect.arrayContaining([
+        'ACTION_IDEMPOTENCY_KEY_REQUIRED',
+        'INVITATION_NOT_FOUND',
+        'INVITATION_RECIPIENT_MISMATCH',
+      ]),
+    );
     expect(published.some(({ path }) => path.endsWith('/deliveries'))).toBe(false);
     expect(routeOf('retail-payment-term-preference.clear')?.method).toBe('DELETE');
     expect(Schema.is(StorefrontCounterpartyInvitationRevokeQuerySchema)({ scope: 'STOREFRONT' })).toBe(true);
