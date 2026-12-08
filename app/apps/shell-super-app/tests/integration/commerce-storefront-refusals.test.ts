@@ -40,7 +40,8 @@ import { makeAuthenticationServiceDouble } from '../support/impersonation-servic
 
 /** Every published endpoint as this suite calls it, from the Storefront API definition. */
 const publishedRoutes = readStorefrontEndpoints(StorefrontApi).endpoints.map(
-  ({ annotations, method, operationId, path }) => ({
+  ({ annotations, method, operationId, path, schemas }) => ({
+    carriesBody: schemas.payload.length > 0,
     channels: annotations.audience.channels,
     errorCodes: annotations.errorCodes,
     method,
@@ -54,7 +55,7 @@ type Route = (typeof publishedRoutes)[number];
 const postalAddress = { addressLine1: 'Dlouhá 1', city: 'Praha', countryCode: 'CZ', postalCode: '11000' };
 
 /** A well-formed body of each change that has one, so that nothing but the stated reason can refuse it. */
-const bodyOf = (routeKey: string, { addressId, principalId }: Targets) => {
+const bodyOf = (routeKey: string, { addressId, id, principalId }: Targets) => {
   const addressBook = new Map<string, Schema.JsonObject>([
     ['add', { postalAddress, purposes: ['DELIVERY'] }],
     ['set-default-billing', { addressId }],
@@ -66,14 +67,24 @@ const bodyOf = (routeKey: string, { addressId, principalId }: Targets) => {
     return addressBook.get(change);
   }
   const access = { permission: 'counterparty.profile.read', principalId, scope: 'COUNTERPARTY' };
-  return new Map<string, Schema.JsonObject>([['counterparty-access-change.grant', access]]).get(routeKey);
+  const invitation = {
+    contactPoint: { contactPointId: id, revision: 1 },
+    expiresAt: '2099-01-01T00:00:00.000Z',
+    permissions: ['counterparty.profile.read'],
+    scope: 'COUNTERPARTY',
+  };
+  return new Map<string, Schema.JsonObject>([
+    ['counterparty-access-change.grant', access],
+    ['counterparty-invitation.create', invitation],
+  ]).get(routeKey);
 };
 
 const isSigned = (route: Route) => route.signed;
 const isChange = (route: Route) => route.method !== 'GET';
 /** A change of a versioned resource states the revision it applies to in `If-Match`. */
 const isVersioned = (route: Route) => route.errorCodes.includes('ACTION_REVISION_REQUIRED');
-const carriesBody = (route: Route) => ['PATCH', 'POST', 'PUT'].includes(route.method);
+/** A request body is what the definition declares, not what the method allows: a new delivery is a `POST` of none. */
+const carriesBody = (route: Route) => route.carriesBody;
 const isCounterpartyOnly = (route: Route) => route.channels.every((channel) => channel === 'B2B');
 
 /** Existing records the signed-in customer holds nothing on. */
@@ -170,7 +181,7 @@ const refused = Effect.fn(function* refused(
     call.ifMatch = '"1"';
   }
   const body = bodyOf(route.routeKey, targets);
-  expect(body === undefined, `${route.routeKey} has a body exactly when its method carries one`).toBe(
+  expect(body === undefined, `${route.routeKey} has a body exactly when its definition declares one`).toBe(
     !carriesBody(route),
   );
   if (body !== undefined) {

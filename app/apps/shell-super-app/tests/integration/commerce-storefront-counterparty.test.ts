@@ -540,9 +540,10 @@ const unknownInvitation = (counterpartyId: string) =>
   );
 
 /**
- * Revoking an invitation (#326). Creating one needs Party Registry's contact reads, which this proof does not run, so
- * no pending invitation exists here: the revoke states its revision, reaches Customer Context, and is refused there for
- * an invitation the Counterparty does not have and for a Counterparty the representative may not administer.
+ * Revoking an invitation that does not exist (#326); creating, resending and revoking one is proven with Party Registry
+ * running (`commerce-storefront-invitations`). The revoke states its revision and reaches Customer Context, which
+ * refuses an invitation the administered Counterparty does not have as one it cannot change, and a Counterparty the
+ * representative may not administer as not theirs.
  */
 const revokesOnlyAnInvitationItHolds = Effect.fn(function* revokesOnlyAnInvitationItHolds(
   world: World,
@@ -556,15 +557,18 @@ const revokesOnlyAnInvitationItHolds = Effect.fn(function* revokesOnlyAnInvitati
     428,
     'ACTION_REVISION_REQUIRED',
   );
-  // An invitation the representative does not hold is refused as a foreign one is, revealing nothing.
-  for (const path of [unknown, yield* unknownInvitation(bought.counterpartyId)]) {
-    yield* expectProblem(
-      world,
-      yield* representative.change(path, { ifMatch: '"1"', method: 'DELETE' }),
-      403,
-      'ACTION_PERMISSION_DENIED',
-    );
-  }
+  yield* expectProblem(
+    world,
+    yield* representative.change(unknown, { ifMatch: '"1"', method: 'DELETE' }),
+    422,
+    'ACTION_INVALID_INPUT',
+  );
+  yield* expectProblem(
+    world,
+    yield* representative.change(yield* unknownInvitation(bought.counterpartyId), { ifMatch: '"1"', method: 'DELETE' }),
+    403,
+    'ACTION_PERMISSION_DENIED',
+  );
 });
 
 /** The Channel is part of every route, and a Retail request opens no Counterparty. */

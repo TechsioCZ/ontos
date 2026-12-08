@@ -3,11 +3,14 @@ import {
   ActiveApplicationCompositionSnapshotSchema,
   DatabaseConfig,
   ONTOS_SHELL_CONTRIBUTION_ABI,
+  PARTY_REGISTRY_REQUEST_IDENTITY,
+  TRUST_ROUTINES,
   applicationCompositionContentRevision,
   validateActiveApplicationCompositionSnapshot,
 } from '@app/core-runtime';
 import type { ActiveApplicationCompositionSnapshot } from '@app/core-runtime';
 import { CoreDatabase, CoreDatabaseLive } from '@app/core-runtime/db/client';
+import { makeGatewayScopeGrantRegistrar } from '@app/core-runtime/testing/actions';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { loadSpiceDbConfig } from '@app/core-runtime/access/spicedb-config';
 import {
@@ -18,6 +21,7 @@ import { createEffectBffTestHandler, defineEffectBff } from '@modern-js/bff-effe
 import { betterAuth } from 'better-auth';
 import {
   Clock,
+  Config,
   ConfigProvider,
   Context,
   DateTime,
@@ -26,6 +30,7 @@ import {
   Exit,
   FileSystem,
   Layer,
+  Redacted,
   Schema,
   Scope,
 } from 'effect';
@@ -45,6 +50,7 @@ import {
   publishApplicationCompositionAuthority,
 } from '../../../../packages/core-runtime/src/modules/application-composition-authority.ts';
 import { deriveOntosModuleDeploymentContract } from '../../../../scripts/generate-ontos-module-contract.mts';
+import { explicitEntries, grantExplicitRole } from '../../../../scripts/postgres/runtime-role-bootstrap.mts';
 import {
   buildProductOwner,
   c14AppRoot,
@@ -107,12 +113,16 @@ export const inventory = 'inventory';
 export const availability = 'availability';
 export const pricing = 'pricing';
 export const content = 'content';
+export const partyRegistry = 'party-registry';
+/** Installed beside Party Registry, whose release names it as a provider; no proof here runs it. */
+const privacy = 'privacy';
 export const owners = [registry, customerContext, marketCatalog, catalog, assortment, edge] as const;
 export type Unit =
   | (typeof owners)[number]
   | typeof availability
   | typeof inventory
   | typeof content
+  | typeof partyRegistry
   | typeof paymentTermCatalog
   | typeof pricing;
 const prefixes = {
@@ -124,6 +134,7 @@ const prefixes = {
   [edge]: '/commerce-storefront-api-api',
   [inventory]: '/inventory-api',
   [marketCatalog]: '/commerce-market-catalog-api',
+  [partyRegistry]: '/party-registry-api',
   [paymentTermCatalog]: '/payment-term-catalog-api',
   [pricing]: '/pricing-api',
   [registry]: '/storefront-registry-api',
@@ -263,6 +274,11 @@ export interface WorldOptions {
   readonly availability?: AvailabilityOption;
   /** Content as a real process, which the edge asks as the storefront workload for the Tenant context. */
   readonly content?: boolean;
+  /**
+   * Party Registry as a real process, and the operator's opt-in that lets the Shell relay a signed-in customer from
+   * Customer Context to it (ADR-0035, amendment of 8 December 2026): the contact check of an invitation.
+   */
+  readonly invitations?: boolean;
   /** Payment Term Catalog as a real process, which the edge asks as the storefront workload. */
   readonly paymentTerms?: boolean;
   readonly pricing?: PricingOption;
@@ -361,6 +377,12 @@ const prepareContent = Effect.fn(function* prepareContent(accessCase: AccessAdmi
   return yield* Effect.void;
 });
 
+/** The seal secret of invitation proofs, which only a world that creates invitations sets. */
+const invitationSealOf = (options: WorldOptions): Readonly<Record<string, string>> =>
+  options.invitations === true
+    ? { COMMERCE_INVITATION_PROOF_SEAL_KEY: `composed-seal-${globalThis.crypto.randomUUID()}` }
+    : {};
+
 /** Pricing calls other owners, so a world that runs it binds its module credential. */
 const pricingCallers = <Key>(options: WorldOptions, key: Key): readonly Key[] =>
   options.pricing === undefined ? [] : [key];
@@ -399,6 +421,67 @@ const withPricing = (
     verifiers: [input.revalidator],
   };
 };
+
+/**
+ * Party Registry installed, with the opt-in for the one pair that reaches it: Customer Context asks it, as the inviting
+ * customer, whether a contact belongs to the Counterparty's company. No `sourceAudience`: the pair is not Pricing's.
+ */
+const withInvitations = (
+  setup: ReturnType<typeof withPaymentTerms>,
+  options: WorldOptions,
+  revalidator: { readonly principalId: string; readonly tenantId: string },
+): ReturnType<typeof withPaymentTerms> =>
+  options.invitations === true
+    ? {
+        ...setup,
+        grants: [
+          ...setup.grants,
+          externalIdentityGrant(revalidation, revalidator.principalId, revalidator.tenantId, partyRegistry),
+        ],
+        installedApps: [...setup.installedApps, partyRegistry, privacy],
+        moduleKeys: [...setup.moduleKeys, 'party.registry'],
+        units: [...setup.units, partyRegistry],
+        verifiers: [revalidator],
+      }
+    : setup;
+
+/**
+ * Party Registry's own migrations, in the order its deployment applies them, and the least-privilege grants of its
+ * request identity as the production bootstrap gives them. Its process connects as that identity, to the case database.
+ */
+const preparePartyRegistry = Effect.fn(function* preparePartyRegistry(
+  accessCase: AccessAdminCase,
+  options: WorldOptions,
+) {
+  if (options.invitations !== true) {
+    return {};
+  }
+  const sql = sqlOf(accessCase);
+  yield* applyMigrations(accessCase, `${c14AppRoot}/verticals/${partyRegistry}/drizzle-contacts`);
+  yield* applyMigrations(accessCase, `${c14AppRoot}/verticals/${partyRegistry}/drizzle`);
+  const request = explicitEntries.find(({ identity }) => identity.id === PARTY_REGISTRY_REQUEST_IDENTITY.id);
+  if (request === undefined) {
+    return yield* new ComposedFixtureFailure({ reason: 'No grants of the Party Registry request identity' });
+  }
+  const { gatewayScopeAudiences, role } = request.identity;
+  yield* grantExplicitRole(accessCase.admin, request).pipe(Effect.orDie);
+  // The bootstrap's trust authority for this one identity, without its revokes from the shared runtime role.
+  yield* sql(`grant usage on schema trust to ${role}`);
+  for (const { executableBy, signature } of TRUST_ROUTINES) {
+    if (executableBy.includes(role)) {
+      yield* sql(`grant execute on function ${signature} to ${role}`);
+    }
+  }
+  for (const audience of gatewayScopeAudiences) {
+    yield* sql(
+      `insert into trust.gateway_audience_roles (audience, role_name) values ('${audience}', '${role}')
+       on conflict (audience) do update set role_name = excluded.role_name`,
+    );
+  }
+  const url = new URL(Redacted.value(yield* Config.Redacted(request.identity.urlKey)));
+  url.pathname = new URL(accessCase.databases.admin.connectionString).pathname;
+  return { [request.identity.urlKey]: url.href };
+});
 
 const preparePricing = Effect.fn(function* preparePricing(accessCase: AccessAdminCase, options: WorldOptions) {
   if (options.pricing === undefined) {
@@ -741,15 +824,16 @@ export const makeWorld = Effect.fn(function* makeWorld(
   // A service Principal that exists only so the Shell can ask Commerce about a customer session.
   const revalidator = yield* principal(tenantA, 'module');
   const pricingModule = yield* principal(tenantA, 'module');
-  const delegation = withPricing(
-    withContent(withPaymentTerms(delegationSetupOf(), worldOptions), worldOptions),
-    worldOptions,
-    {
+  const delegation = withInvitations(
+    withPricing(withContent(withPaymentTerms(delegationSetupOf(), worldOptions), worldOptions), worldOptions, {
       revalidator,
       storefrontPrincipalId: storefront.principalId,
-    },
+    }),
+    worldOptions,
+    revalidator,
   );
   yield* preparePricing(accessCase, worldOptions);
+  const partyDatabase = yield* preparePartyRegistry(accessCase, worldOptions);
   yield* prepareContent(accessCase, worldOptions);
   const stock = yield* prepareStockOwners(accessCase, worldOptions, yield* principal(tenantA, 'module'));
   for (const tenant of [tenantA, tenantB]) {
@@ -877,7 +961,9 @@ export const makeWorld = Effect.fn(function* makeWorld(
       }),
       loadConfig: Effect.succeed(issuerConfiguration),
     })
-    .pipe(Layer.provide(scopeGrantRegistrarLayer()));
+    // The scope grant the Shell registers for an assertion to a module with a request role of its own (Party
+    // Registry), on the case database; the deployed issuer registers it through its own `shell_gateway_issuer` pool.
+    .pipe(Layer.provide(scopeGrantRegistrarLayer(makeGatewayScopeGrantRegistrar(accessCase.admin))));
   const installed = yield* composed.makeInstalledModuleCatalogLoader(Effect.succeed(snapshot));
   const composition = makeActiveApplicationCompositionService(Effect.succeed(snapshot));
   // The production Commerce external-identity deployment, asking the real Customer Context process about sessions.
@@ -1031,6 +1117,9 @@ export const makeWorld = Effect.fn(function* makeWorld(
     if (unit === pricing) {
       return { ...ownerEnvironment, ONTOS_GATEWAY_MODULE_API_KEY: pricingModule.secret };
     }
+    if (unit === partyRegistry) {
+      return { ...ownerEnvironment, ...partyDatabase };
+    }
     return unit === customerContext
       ? {
           ...ownerEnvironment,
@@ -1041,6 +1130,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
           }),
           ONTOS_GATEWAY_MODULE_API_KEY: customerModule.secret,
           ONTOS_PURCHASING_CONTEXT_KEY: purchasingContextKeyOf(worldOptions),
+          ...invitationSealOf(worldOptions),
         }
       : ownerEnvironment;
   };
