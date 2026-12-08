@@ -126,11 +126,12 @@ const workloadGrant = (
 });
 type Grant = ReturnType<typeof workloadGrant> & { readonly sourceAudience?: string };
 
-/** Pricing's own opt-in names it as the source; the opt-in of a destination alone never admits it. */
-const pricingRevalidation = (destination: string): Grant => ({
+/** An operator's opt-in for one pair names its source; the opt-in of a destination alone never admits a relay. */
+const sourcedRevalidation = (destination: string, sourceAudience: string): Grant => ({
   ...workloadGrant('delegation-revalidate', verifierPrincipalId, destination),
-  sourceAudience: 'pricing',
+  sourceAudience,
 });
+const pricingRevalidation = (destination: string): Grant => sourcedRevalidation(destination, 'pricing');
 const storefrontGrant = workloadGrant('gateway-context', storefrontPrincipalId, 'pricing');
 /** What a customer who first reached Pricing needs: the storefront's grant there and the three destinations. */
 const pricingGrants: readonly Grant[] = [
@@ -154,11 +155,11 @@ const formerGrants: readonly Grant[] = [
 
 /**
  * What a Counterparty Access Administrator who first reached Customer Context needs to invite a person: the storefront's
- * grant there and the operator's opt-in for Party Registry, which names no source.
+ * grant there and the operator's opt-in for Party Registry, which names Customer Context as its source.
  */
 const invitationGrants: readonly Grant[] = [
   workloadGrant('gateway-context', storefrontPrincipalId, customerContext),
-  workloadGrant('delegation-revalidate', verifierPrincipalId, 'party-registry'),
+  sourcedRevalidation('party-registry', customerContext),
 ];
 
 const alsoGranting = (destination: string) => [
@@ -704,14 +705,32 @@ it.effect('refuses the pairs withdrawn from the reviewed list although an operat
 
 it.effect('relays Customer Context to Party Registry only, and to no other destination or from no other source', () =>
   Effect.gen(function* invitationPair() {
+    // Every destination opted in for Customer Context, and Party Registry for every other source: only the reviewed
+    // list refuses these. Payment Term Catalog keeps an opt-in that names no source, which admits no relay whichever
+    // pairs the list holds.
     const everyDestination = [
       ...invitationGrants,
-      ...['catalog', 'commerce-market-catalog', 'payment-term-catalog', 'pricing', 'privacy'].map((destination) =>
-        workloadGrant('delegation-revalidate', verifierPrincipalId, destination),
+      ...['catalog', 'commerce-market-catalog', 'pricing', 'privacy'].map((destination) =>
+        sourcedRevalidation(destination, customerContext),
       ),
+      workloadGrant('delegation-revalidate', verifierPrincipalId, 'payment-term-catalog'),
+      sourcedRevalidation('party-registry', 'catalog'),
+      sourcedRevalidation('party-registry', 'privacy'),
     ];
     yield* expectRefusals(
       {
+        'an opt-in for Party Registry that names another source': {
+          audience: 'party-registry',
+          caller: customerContext,
+          grants: [invitationGrants[0] ?? storefrontGrant, sourcedRevalidation('party-registry', 'privacy')],
+        },
+        // An opt-in left over from an earlier release names no source, so it would switch this pair on without a
+        // decision of its own.
+        'an opt-in for Party Registry that names no source': {
+          audience: 'party-registry',
+          caller: customerContext,
+          grants: formerGrants,
+        },
         'Catalog to Party Registry': {
           audience: 'party-registry',
           caller: 'catalog',

@@ -318,7 +318,8 @@ interface ConfiguredStorefront {
 const revalidation = 'delegation-revalidate';
 
 interface DelegationSetup {
-  readonly grants: readonly ReturnType<typeof externalIdentityGrant>[];
+  /** An opt-in for a customer relay names its source module (ADR-0035). */
+  readonly grants: readonly (ReturnType<typeof externalIdentityGrant> & { readonly sourceAudience?: string })[];
   readonly installedApps: readonly string[];
   readonly moduleKeys: readonly string[];
   readonly relayingModules: readonly { readonly appId: Unit; readonly key: { readonly providerKeyId: string } }[];
@@ -424,7 +425,7 @@ const withPricing = (
 
 /**
  * Party Registry installed, with the opt-in for the one pair that reaches it: Customer Context asks it, as the inviting
- * customer, whether a contact belongs to the Counterparty's company. No `sourceAudience`: the pair is not Pricing's.
+ * customer, whether a contact belongs to the Counterparty's company. The opt-in names Customer Context as its source.
  */
 const withInvitations = (
   setup: ReturnType<typeof withPaymentTerms>,
@@ -436,7 +437,10 @@ const withInvitations = (
         ...setup,
         grants: [
           ...setup.grants,
-          externalIdentityGrant(revalidation, revalidator.principalId, revalidator.tenantId, partyRegistry),
+          {
+            ...externalIdentityGrant(revalidation, revalidator.principalId, revalidator.tenantId, partyRegistry),
+            sourceAudience: customerContext,
+          },
         ],
         installedApps: [...setup.installedApps, partyRegistry, privacy],
         moduleKeys: [...setup.moduleKeys, 'party.registry'],
