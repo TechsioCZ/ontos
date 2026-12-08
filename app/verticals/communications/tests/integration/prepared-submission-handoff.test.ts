@@ -40,6 +40,7 @@ import {
   usableWithMask,
 } from '../unit/support/recipient-fixtures.ts';
 import { RecipientGateVerdict } from '../../src/domain/recipient/current-gate.ts';
+import { around, BEGIN, permitsOf } from '../support/call-boundary-world.spec.ts';
 import { activateDocumentText, documentPolicyOf, LINK_SLOT } from '../support/document-world.spec.ts';
 import { assetRef } from '../support/document-owner-double.ts';
 import { scopedIn } from '../support/history-world.ts';
@@ -832,26 +833,30 @@ const decideWithLink = Effect.fn('PreparedSubmissionTest.decideWithLink')(functi
 });
 
 describe('documents travel as pinned link references only, after one final reading (#1617 AC2, design 2.2)', () => {
-  it.live('every owner reading is its own: one for a message without documents', () =>
-    Effect.gen(function* oneReading() {
-      const world = yield* setup();
-      const handoff = handoffDouble();
-      const intentId = yield* decide(world);
-      const asked = readingsOf(world);
-      yield* stepWith(world, handoff, intentId);
-      expect(asked.map(([owner]) => owner).toSorted()).toEqual(['privacy', 'recipient']);
-      const [reading] = new Set(asked.map(([, value]) => value));
-      expect(new Set(asked.map(([, value]) => value)).size).toBe(1);
-      // the reading names the recipient and how the source bound it (#1405)
-      expect(reading).toMatchObject({
-        original: { recipientRef: originalRecipient('customer-1').recipientRef },
-        recipientRef: originalRecipient('customer-1').recipientRef,
-      });
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  it.live(
+    'every owner reading is its own: one, then the final one before the permit, for a message without documents',
+    () =>
+      Effect.gen(function* oneReading() {
+        const world = yield* setup();
+        const handoff = handoffDouble();
+        const intentId = yield* decide(world);
+        const asked = readingsOf(world);
+        yield* stepWith(world, handoff, intentId);
+        expect(asked.map(([owner]) => owner).toSorted()).toEqual(['privacy', 'privacy', 'recipient', 'recipient']);
+        const [reading] = new Set(asked.map(([, value]) => value));
+        expect(new Set(asked.slice(0, 2).map(([, value]) => value)).size).toBe(1);
+        expect(new Set(asked.slice(2).map(([, value]) => value)).size).toBe(1);
+        expect(new Set(asked.map(([, value]) => value)).size).toBe(2);
+        // the reading names the recipient and how the source bound it (#1405)
+        expect(reading).toMatchObject({
+          original: { recipientRef: originalRecipient('customer-1').recipientRef },
+          recipientRef: originalRecipient('customer-1').recipientRef,
+        });
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
   it.live(
-    'a message with documents is read twice, the second reading after the release, and carries the link tuples',
+    'a message with documents is read three times, after the release and after the begin, and carries the link tuples',
     () =>
       Effect.gen(function* twoReadings() {
         const world = yield* documentSetup();
@@ -864,10 +869,19 @@ describe('documents travel as pinned link references only, after one final readi
           return faithful(request);
         };
         expect(kindOf(yield* stepWith(world, handoff, intentId))).toBe('HANDED_OFF');
-        expect(asked.map(([owner]) => owner)).toEqual(['recipient', 'privacy', 'release', 'recipient', 'privacy']);
+        expect(asked.map(([owner]) => owner)).toEqual([
+          'recipient',
+          'privacy',
+          'release',
+          'recipient',
+          'privacy',
+          'recipient',
+          'privacy',
+        ]);
         expect(new Set([asked[0]?.[1], asked[1]?.[1]]).size).toBe(1);
         expect(new Set([asked[3]?.[1], asked[4]?.[1]]).size).toBe(1);
-        expect(asked[3]?.[1]).not.toBe(asked[0]?.[1]);
+        expect(new Set([asked[5]?.[1], asked[6]?.[1]]).size).toBe(1);
+        expect(new Set([asked[0]?.[1], asked[3]?.[1], asked[5]?.[1]]).size).toBe(3);
         expect(handoff.calls[0]?.documents).toEqual([
           {
             assetRef: assetRef('asset-1'),
@@ -929,6 +943,73 @@ describe('documents travel as pinned link references only, after one final readi
         reasons: [{ category: 'PRIVACY_NOT_ALLOWED', proven: true }],
       });
       yield* nothingSubmitted(world, handoff, intentId);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+});
+
+/** A runner that withdraws a right right after the transaction that begins the attempt committed. */
+const revokedAfterBegin = (world: World, revoke: () => void) =>
+  around(world, BEGIN, (transaction) => transaction.pipe(Effect.tap(() => Effect.sync(revoke))));
+
+describe('the final Current reading runs after the begin, right before the call permit (#1608 F, #1598 R5, #1667)', () => {
+  it.live('a Privacy prohibition that lands after the begin: no permit, no call, and the stop is Privacy’s own', () =>
+    Effect.gen(function* revokedPrivacy() {
+      const world = yield* setup();
+      const handoff = handoffDouble();
+      const intentId = yield* decide(world);
+      const refused = yield* stepWith(
+        world,
+        handoff,
+        intentId,
+        world.types,
+        undefined,
+        revokedAfterBegin(world, () => {
+          world.privacy.answers.set('customer-1', privacyNotAllowed());
+        }),
+      );
+      expect(refused).toMatchObject({
+        evidence: { outcome: { kind: 'NOT_ATTEMPTED', reason: 'CALL_NOT_AUTHORIZED' } },
+        followUp: 'CALL_DUE',
+      });
+      expect(handoff.calls).toEqual([]);
+      expect(yield* permitsOf(world, intentId)).toEqual([]);
+      expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toEqual(['NOT_ATTEMPTED']);
+      // the redelivered evaluation records the truthful stop; nothing is ever sent
+      expect(yield* stepWith(world, handoff, intentId)).toMatchObject({
+        kind: 'STOPPED',
+        reasons: [{ category: 'PRIVACY_NOT_ALLOWED', proven: true }],
+      });
+      expect(handoff.calls).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('a document right withdrawn after the begin: no permit and no call', () =>
+    Effect.gen(function* revokedDocument() {
+      const world = yield* documentSetup();
+      const handoff = handoffDouble();
+      const intentId = yield* decideWithLink(world);
+      const refused = yield* stepWith(
+        world,
+        handoff,
+        intentId,
+        world.types,
+        undefined,
+        revokedAfterBegin(world, () => world.documents.assign('doc-1', assetRef('asset-2'))),
+      );
+      expect(refused).toMatchObject({ followUp: 'CALL_DUE' });
+      expect(handoff.calls).toEqual([]);
+      expect(yield* permitsOf(world, intentId)).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('control: unchanged rights permit the one call', () =>
+    Effect.gen(function* unchanged() {
+      const world = yield* setup();
+      const handoff = handoffDouble();
+      const intentId = yield* decide(world);
+      expect(kindOf(yield* stepWith(world, handoff, intentId))).toBe('HANDED_OFF');
+      expect(handoff.calls).toHaveLength(1);
+      expect(yield* permitsOf(world, intentId)).toHaveLength(1);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 });

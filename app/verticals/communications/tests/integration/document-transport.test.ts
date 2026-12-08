@@ -232,8 +232,9 @@ describe('a document message on the wire of the composed Messaging Adapter (#168
       world.documents.assign('doc-1', assetRef('asset-9'));
       expect(kindOf(yield* step())).toBe('SKIPPED:RECONCILIATION_REQUIRED');
       expect(adapter.requests).toHaveLength(1);
-      // the owner is asked twice in one evaluation: when the message is composed and as the last question before the call
-      expect(world.documents.asked).toHaveLength(2);
+      // the owner is asked three times in one evaluation: when the message is composed, as the last question of the
+      // preparation and in the final reading after the begin, right before the call permit
+      expect(world.documents.asked).toHaveLength(3);
       expect(yield* pinnedAssets(world, intentId)).toEqual(['LINK:asset-1']);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );

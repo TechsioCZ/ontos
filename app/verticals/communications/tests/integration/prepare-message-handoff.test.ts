@@ -183,8 +183,10 @@ describe('Pre-handoff step of a Message Intent (#1401)', () => {
           yield* rowsOf(world, (tx) => tx.select().from(deliveryAttempts)),
         ]);
         expect(everything).not.toContain(ORIGINAL_ADDRESS);
-        // the Current gates were asked about the ORIGINAL contact only
+        // the Current gates were asked about the ORIGINAL contact only: at the decision, in the evaluation and in the final
+        // reading right before the call permit
         expect(world.recipientAuthority.queries.map((query) => query.contact.contactRef.resourceId)).toEqual([
+          'contact-customer-1',
           'contact-customer-1',
           'contact-customer-1',
         ]);
