@@ -38,7 +38,7 @@ import { ownerSuppliedNames, renderPinnedRevision } from '../domain/language/han
 import { SelectedLanguageDecisionSchema } from '../domain/language/vocabulary.ts';
 import { decideMessageHandoffs } from '../domain/privacy/handoff-decision.ts';
 import { ProcessingScopeSchema } from '../domain/privacy/processing-scope.ts';
-import { HandoffFact, MessageHandoffDecision, SourceCurrentness } from '../domain/privacy/suppression.ts';
+import { HandoffFact, MessageHandoffDecision, ProviderFact, SourceCurrentness } from '../domain/privacy/suppression.ts';
 import type { SourceCurrentnessCase, SuppressionReason } from '../domain/privacy/suppression.ts';
 import { OriginalRecipientBindingSchema } from '../domain/recipient/original-binding.ts';
 import type { BoundEndpoint } from '../domain/recipient/original-binding.ts';
@@ -61,7 +61,7 @@ import {
   workerRecordRecoveryEvaluationRoutine,
   workerRecordStopRoutine,
 } from '../persistence/communications-routines.ts';
-import { readHandoffGroup } from './audience-group.ts';
+import { providerStopOf, readHandoffGroup } from './audience-group.ts';
 import type { HandoffGroup } from './audience-group.ts';
 import { CallNotAuthorizedRetryDue } from './call-not-authorized-retry-due.ts';
 import { discloseDocuments, documentStopOf } from './document-disclosure-step.ts';
@@ -336,8 +336,10 @@ const BindAnswerSchema = Schema.Struct({
 });
 const AuthorizeAnswerSchema = Schema.Union([
   Schema.Struct({ outcome: Schema.Literal('AUTHORIZED'), remainingMs: Schema.Number }),
+  // `providerBlockRef`: the bound provider account evidenced a permanent bounce of the endpoint (AD-4 / T2-6)
+  Schema.Struct({ outcome: Schema.Literal('BLOCKED'), providerBlockRef: Schema.optionalKey(Schema.String) }),
   Schema.Struct({
-    outcome: Schema.Literals(['ALREADY_AUTHORIZED', 'BLOCKED', 'MISSING', 'NOT_PREPARED', 'UNBOUND', 'WINDOW_CLOSED']),
+    outcome: Schema.Literals(['ALREADY_AUTHORIZED', 'MISSING', 'NOT_PREPARED', 'UNBOUND', 'WINDOW_CLOSED']),
   }),
 ]);
 const FinishAnswerSchema = Schema.Struct({
@@ -651,7 +653,8 @@ const askOwners = Effect.fn('Communications.ownerGates')(function* gates(
             handoff: sibling.handoff,
             identity: { ...identity, recipient: sibling.binding.recipientRef, slotKey: sibling.slotKey },
             pin: sibling.pin,
-            provider: sibling.provider,
+            // a provider block is a fact of one provider account (AD-4): it is applied once the message is bound to one
+            provider: ProviderFact.Clear(),
             scope: sibling.scope,
           },
         ]
@@ -676,8 +679,10 @@ const askOwners = Effect.fn('Communications.ownerGates')(function* gates(
         handoff: HandoffFact.NotAttempted(),
         identity,
         pin: intent.handoffPin,
-        // What the provider evidenced about the ORIGINAL endpoint (an earlier permanent bounce), read from the stored observations.
-        provider: group.provider,
+        // What the provider evidenced about the ORIGINAL endpoint (an earlier permanent bounce) is a fact of the provider account
+        // that reported it (AD-4 / T2-6). Which account sends is known only once the message is bound: `beginAttempt` applies the
+        // blocks of that account (`providerStopOf`) before any attempt exists, and the call permit checks them again.
+        provider: ProviderFact.Clear(),
         scope,
       },
       ...members,
@@ -1213,6 +1218,30 @@ const refuseCall = Effect.fn('Communications.refuseCall')(function* refuse(
 });
 
 /**
+ * A permanent bounce reported through the bound provider account after the step read the endpoint's blocks (AD-4 / T2-6): the
+ * permit refused it, so the attempt is closed as never called, and in the same transaction the message is stopped as
+ * provider-suppressed, which the redelivered evaluation could not do before the account is bound again.
+ */
+const stopProviderBlocked = (
+  invoker: ScopedRoutineInvoker,
+  attempt: BoundAttempt,
+  intentId: typeof MessageIntentIdSchema.Type,
+) =>
+  // the stop is recorded over the history WITH the refused attempt, which `worker_record_stop` reads as never called
+  refuseCall(invoker, attempt, { intentId, refusal: 'BLOCKED' }).pipe(
+    Effect.flatMap((refused) =>
+      readIntentDocument(invoker, intentId).pipe(
+        Effect.flatMap(
+          Option.match({
+            onNone: () => Effect.succeed<HandoffProcessing>(refused),
+            onSome: (document) => stopIntent(invoker, document, [own('PROVIDER_SUPPRESSED', 'PROVIDER_BOUNCED', true)]),
+          }),
+        ),
+      ),
+    ),
+  );
+
+/**
  * Phase 2a (scoped, short): the last stoppable boundary. The pinned revision and the Current language mode are checked once
  * more, then the database decides over the history and the window of this delivery and, only if it allows the call, writes the
  * one permit. The call follows only after that transaction committed; a lost commit acknowledgement calls nothing and the
@@ -1252,6 +1281,9 @@ const authorizeCall = Effect.fn('Communications.authorizeCall')(function* author
       kind: 'CALL',
     } satisfies CallPermit;
   }
+  if (answer.outcome === 'BLOCKED' && answer.providerBlockRef !== undefined) {
+    return endingWith(yield* stopProviderBlocked(invoker, attempt, intentId));
+  }
   if (answer.outcome === 'BLOCKED' || answer.outcome === 'WINDOW_CLOSED') {
     return endingWith(yield* refuseCall(invoker, attempt, { intentId, refusal: answer.outcome }));
   }
@@ -1266,6 +1298,8 @@ const authorizeCall = Effect.fn('Communications.authorizeCall')(function* author
 interface AttemptPlan {
   readonly attemptNumber: number;
   readonly continuation: Extract<Continuation, { readonly kind: 'BEGIN_FIRST' | 'BEGIN_RETRY' }>;
+  /** The provider blocks of the endpoint per provider account, applied to the account the message is bound to. */
+  readonly group: HandoffGroup;
   readonly preparation: SubmissionPreparation;
   /** The documents whose first pin is stored together with the attempt. */
   readonly toPin: readonly DocumentPin[];
@@ -1295,6 +1329,12 @@ const beginAttempt = Effect.fn('Communications.beginAttempt')(function* begin(
     return (yield* stopIntent(invoker, document, [prepared.failure])) satisfies Prepared;
   }
   const { authorization, bound } = prepared.success;
+  // the provider account is known now: a permanent bounce reported through IT stops the message before any attempt or permit
+  // exists; a block reported through another account is none (AD-4 / T2-6)
+  const blocked = bound.kind === 'BOUND' ? providerStopOf(plan.group, bound.binding.providerKey) : Option.none();
+  if (Option.isSome(blocked)) {
+    return (yield* stopIntent(invoker, document, [asStopReason(blocked.value)])) satisfies Prepared;
+  }
   // the pins are committed together with the attempt, BEFORE the provider is asked, so no handoff names an unpinned document
   const pinning = yield* pinDocuments(invoker, intentId, plan.toPin);
   if (pinning.kind === 'DIVERGED') {
@@ -1487,7 +1527,13 @@ const planAttempt = Effect.fnUntraced(function* decideAttempt(
     release,
     slotValues: confirmed.slotValues,
   } satisfies SubmissionPreparation;
-  const plan = { attemptNumber, continuation, preparation, toPin: documents.toPin } satisfies AttemptPlan;
+  const plan = {
+    attemptNumber,
+    continuation,
+    group: loaded.group,
+    preparation,
+    toPin: documents.toPin,
+  } satisfies AttemptPlan;
   return { document, kind: 'PLANNED', plan } satisfies PlannedAttempt;
 });
 
