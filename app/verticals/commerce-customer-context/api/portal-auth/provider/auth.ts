@@ -335,7 +335,6 @@ const userCreateBeforeEffect = Effect.fn('CommercePortalAuth.userCreateBeforeEff
       readonly data: User & {
         readonly emailRoute?: string;
         readonly enrollmentOwnerInvocationId: string;
-        readonly verificationPossibleSubmissions: number;
       };
     },
   APIError
@@ -347,8 +346,6 @@ const userCreateBeforeEffect = Effect.fn('CommercePortalAuth.userCreateBeforeEff
   const enrolled = {
     ...newUser,
     enrollmentOwnerInvocationId: correlation.value.ownerInvocationId,
-    // nothing has been handed to the delivery for an account that is only being committed (#1616)
-    verificationPossibleSubmissions: 0,
   };
   if (currentEmailRoute === undefined) {
     return { data: enrolled };
@@ -636,12 +633,6 @@ const makeCommercePortalAuthOptionsWithAdapter = (
           required: false,
           returned: false,
           type: 'string',
-        },
-        verificationPossibleSubmissions: {
-          input: false,
-          required: false,
-          returned: false,
-          type: 'number',
         },
       },
       changeEmail: {

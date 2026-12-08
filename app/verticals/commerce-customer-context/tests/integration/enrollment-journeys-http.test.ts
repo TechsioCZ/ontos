@@ -71,10 +71,7 @@ import { CommercePortalAuthService } from '../../api/portal-auth/session/http.ts
 import { CommercePortalAuthSessionLifecycle } from '../../api/portal-auth/session/lifecycle-service.ts';
 import { PORTAL_ACCOUNT_VERIFICATION_TRANSITION_KEY } from '../../src/enrollment/journeys/existing-account.ts';
 import { CommercePortalAuthAccountCreationRejected } from '../../api/portal-auth/provider/account-creation-rejected.ts';
-import {
-  CommercePortalAuthAccountCreationProviderLive,
-  CommercePortalAuthAccountCreationService,
-} from '../../api/portal-auth/provider/account-create.ts';
+import { CommercePortalAuthAccountCreationService } from '../../api/portal-auth/provider/account-create.ts';
 import { CommercePortalAuthAccountCreationUnavailable } from '../../api/portal-auth/provider/account-creation-unavailable.ts';
 import { CommercePortalAuthConfig } from '../../api/portal-auth/provider/config-service.ts';
 import { COMMERCE_PORTAL_AUTH_POLICY, parseCommercePortalAuthConfig } from '../../api/portal-auth/provider/config.ts';
@@ -253,9 +250,7 @@ const portalAccountsFor = Effect.fnUntraced(function* portalAccountsFor(email: s
  * is configured but deliberately unreachable: these scenarios pin *which* port answers a Retail
  * transition, and every answer below is decided before any Core call is made.
  */
-const preparationAuthorityLive = Effect.fnUntraced(function* preparationAuthorityLive(
-  deliveryFetch: typeof fetch = acceptingResendFetch,
-) {
+const preparationAuthorityLive = Effect.fnUntraced(function* preparationAuthorityLive() {
   const databaseUrl = yield* providerDatabaseUrl;
   const configuration = yield* parseCommercePortalAuthConfig({
     COMMERCE_PORTAL_AUTH_DATABASE_URL: Redacted.value(databaseUrl),
@@ -283,17 +278,9 @@ const preparationAuthorityLive = Effect.fnUntraced(function* preparationAuthorit
     Layer.provide(Layer.succeed(CommercePortalAuthConfig, configuration)),
   );
   const accountLookupLive = CommercePortalAuthAccountLookupLive.pipe(Layer.provide(databaseLive));
-  const realmLive = yield* configuredRealmLive(deliveryFetch);
   const accountCreationReconciliationLive = CommercePortalAuthAccountCreationReconciliationLive.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        databaseLive,
-        accountLookupLive,
-        CommercePortalAuthAccountCreationProviderLive.pipe(Layer.provide(realmLive)),
-      ),
-    ),
-    // the replay rule of the realm's own route, as `api/index.ts` composes it
-    Layer.provide(realmLive),
+    // OD-4: a read-only observation of the account row, as `api/index.ts` composes it
+    Layer.provide(databaseLive),
   );
   const subjectResolverLive = CommerceEnrollmentPreparationSubjectResolverLive.pipe(
     Layer.provide(
@@ -416,9 +403,7 @@ it.live('still fails closed for an owner transition no installed port declares',
  * deployment that opted into both halves of the realm. The Core identity transport is configured
  * but deliberately unreachable here; the assertion below is decided before any Core call is made.
  */
-const continuationLive = Effect.fnUntraced(function* continuationLive(
-  deliveryFetch: typeof fetch = acceptingResendFetch,
-) {
+const continuationLive = Effect.fnUntraced(function* continuationLive() {
   const databaseUrl = yield* providerDatabaseUrl;
   const configuration = yield* parseCommercePortalAuthConfig({
     COMMERCE_PORTAL_AUTH_DATABASE_URL: Redacted.value(databaseUrl),
@@ -443,17 +428,9 @@ const continuationLive = Effect.fnUntraced(function* continuationLive(
     Layer.provide(Layer.succeed(CommercePortalAuthConfig, configuration)),
   );
   const accountLookupLive = CommercePortalAuthAccountLookupLive.pipe(Layer.provide(databaseLive));
-  const realmLive = yield* configuredRealmLive(deliveryFetch);
   const accountCreationReconciliationLive = CommercePortalAuthAccountCreationReconciliationLive.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        databaseLive,
-        accountLookupLive,
-        CommercePortalAuthAccountCreationProviderLive.pipe(Layer.provide(realmLive)),
-      ),
-    ),
-    // the replay rule of the realm's own route, as `api/index.ts` composes it
-    Layer.provide(realmLive),
+    // OD-4: a read-only observation of the account row, as `api/index.ts` composes it
+    Layer.provide(databaseLive),
   );
   const registryLive = CommerceEnrollmentOwnerEffectRegistryLive.pipe(
     Layer.provide(nodeCryptoLayer),
@@ -2494,7 +2471,7 @@ it.live(
           gateway,
           singleUseRedemptionLive,
           commerceCustomerContextActionRuntimeAwaitingOwnerPreparation.pipe(
-            Layer.provide(yield* preparationAuthorityLive(unavailableResendFetch)),
+            Layer.provide(yield* preparationAuthorityLive()),
           ),
         );
         const actorPrincipalId = Schema.decodeSync(EnrollmentPrincipalIdSchema)(subject.principalId);
@@ -2742,7 +2719,7 @@ it.live(
         // The continuation worker takes the same expired-lease reconciliation path as production.
         yield* expireEnrollmentAcceptanceLeases(fixture, attempt.portalEnrollmentAttemptId);
         const continuation = Context.get(
-          yield* Layer.buildWithScope(yield* continuationLive(deliveryFetch), scope),
+          yield* Layer.buildWithScope(yield* continuationLive(), scope),
           CommerceEnrollmentContinuation,
         );
         // the transport recovers at once; no pass uses it for this operation

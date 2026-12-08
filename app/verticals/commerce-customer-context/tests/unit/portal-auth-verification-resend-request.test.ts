@@ -36,7 +36,6 @@ describe('a requested verification e-mail that cannot be sent', () => {
       Layer.succeed(CommercePortalAuthVerificationReplay, {
         begin: () => Effect.die('a user request is not a replay'),
         release: () => Effect.void,
-        releaseUnsubmitted: () => Effect.void,
         requireOriginalRoute: () => Effect.void,
       }),
       Layer.succeed(CommercePortalAuthVerificationSendStore, {
@@ -46,8 +45,6 @@ describe('a requested verification e-mail that cannot be sent', () => {
             enrollmentOwnerInvocationId: Option.none(),
             pinnedRoute: Option.none(),
           }),
-        claim: () => Effect.die('a user request claims no automatic send'),
-        releaseClaim: () => Effect.void,
       }),
       Layer.succeed(CommercePortalAuthRecoveryProviderService, {
         requestPasswordReset: () => Effect.die('not asked'),
