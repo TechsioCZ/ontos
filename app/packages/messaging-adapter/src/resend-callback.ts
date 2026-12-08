@@ -363,11 +363,13 @@ const readingOf = (
   if (qualification.kind === 'UNQUALIFIED') {
     return { ...qualification, attemptId };
   }
-  // the same function as the receipt of the submission, so both name one e-mail by one reference; a long id is its hash
+  // the same function as the receipt of the submission, so both name one e-mail by one reference; a long id is its hash. An
+  // e-mail id no reference can stand for (empty, or over the bound) names nothing: the tags already name the attempt, so the
+  // event is still its observation, only without a reference
   const { email_id: emailId } = event.data;
   const providerRef = emailId === undefined ? Option.none<string>() : providerReferenceOf(emailId);
   const observationKey = providerReferenceOf(eventId);
-  if ((emailId !== undefined && Option.isNone(providerRef)) || Option.isNone(observationKey)) {
+  if (Option.isNone(observationKey)) {
     return unreadable('REFERENCE_UNREPRESENTABLE', event.type);
   }
   const observation: ProviderObservationInput = {
