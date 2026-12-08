@@ -1,16 +1,17 @@
 import {
   CreateNonHumanPrincipalPayloadSchema,
   IssueManagedApiKeyPayloadSchema,
-  ManagedApiKeyIssueResponseSchema,
-  ManagedApiKeyListPayloadSchema,
-  ManagedApiKeyListResponseSchema,
+  ApiKeyLifecycleResponseSchema,
   PrincipalMutationResponseSchema,
   RegisterIntegrationWorkloadsPayloadSchema,
   RegisterIntegrationWorkloadsResponseSchema,
 } from '../../apps/shell-super-app/shared/browser-api.ts';
 import { NodeServices } from '@effect/platform-node';
-import { Config, Console, Effect, Exit, Redacted, Result, Schema } from 'effect';
+import { Config, Console, Effect, Exit, FileSystem, Redacted, Result, Schema } from 'effect';
 import { FetchHttpClient, HttpClientResponse } from 'effect/http';
+import { randomBytes } from 'node:crypto';
+import path from 'node:path';
+import { SuppliedApiKeyValueSchema } from '../../packages/shared-contracts/src/integrations/connector-partners.ts';
 
 import { SkuLookupRequestSchema, SkuLookupResponseSchema } from '../../verticals/catalog/shared/apis/sku-lookup.ts';
 import {
@@ -337,42 +338,27 @@ const ensureSymmyKey = (
   principalId: typeof PrincipalMutationResponseSchema.Type.principalId & string,
 ) =>
   Effect.gen(function* ensureManagedKey() {
-    let offset = 0;
-    for (;;) {
-      const page = yield* admin
-        .post('/auth/identity/api-keys/managed/list', ManagedApiKeyListPayloadSchema, {
-          limit: 100,
-          offset,
-          scope: 'tenant-managed',
-        })
-        .pipe(Effect.flatMap(HttpClientResponse.schemaBodyJson(ManagedApiKeyListResponseSchema)));
-      const principal = page.items.find((item) => item.principalId === principalId);
-      if (principal !== undefined) {
-        if (principal.principalStatus !== 'active' || principal.integrationKind !== 'symmy') {
-          return yield* fail('Symmy fixture principal is not an active Symmy integration.');
-        }
-        if (principal.key !== null) {
-          if (!principal.key.enabled || principal.key.bindingStatus !== 'active') {
-            return yield* fail('Symmy fixture key was disabled; not replacing admin-managed state.');
-          }
-          return yield* Effect.void;
-        }
-        break;
-      }
-      if (page.nextOffset === null) {
-        return yield* fail('Core managed-key list did not show the newly created Symmy integration.');
-      }
-      offset = page.nextOffset;
+    const fs = yield* FileSystem.FileSystem;
+    const directory = path.resolve('.scratch', 'local-commerce-flow');
+    const file = path.join(directory, `${principalId}.key`);
+    if (!(yield* fs.exists(file))) {
+      yield* fs.makeDirectory(directory, { mode: 0o700, recursive: true });
+      yield* fs.writeFileString(file, randomBytes(32).toString('base64url'), { flag: 'wx', mode: 0o600 });
     }
-    // Route enrollment verifies an active binding. The one-time local secret is neither persisted nor used by the seed.
+    const secret = yield* fs.readFileString(file).pipe(
+      Effect.flatMap(Schema.decodeUnknownEffect(SuppliedApiKeyValueSchema)),
+      Effect.map(Redacted.make),
+      Effect.mapError(() => fail('The local Symmy fixture key could not be read or decoded.')),
+    );
+    // Register the same owned value through Core on reruns; never list, rotate or change another key.
     const issued = yield* admin
       .post(
         '/auth/identity/api-keys/managed',
         IssueManagedApiKeyPayloadSchema,
-        { name: 'Local Akros Symmy reader', principalId, scope: 'tenant-managed' },
+        { name: 'Local Akros Symmy reader', principalId, scope: 'tenant-managed', secret },
         demoId(symmyIdentityNamespace, `key:${principalId}`),
       )
-      .pipe(Effect.flatMap(HttpClientResponse.schemaBodyJson(ManagedApiKeyIssueResponseSchema)));
+      .pipe(Effect.flatMap(HttpClientResponse.schemaBodyJson(ApiKeyLifecycleResponseSchema)));
     if (!issued.enabled) {
       return yield* fail('Core did not enable the local Symmy API-key binding.');
     }
@@ -394,23 +380,24 @@ const seedSymmy = (client: SeedClient, admin: ShellSession) =>
     }
     yield* ensureSymmyKey(admin, principalId);
     yield* admin.selectCompany;
-    const workloadKey = 'commerce.catalog.symmy-product-read';
+    // Core can register the published admit carrier; Symmy admits only the read-only route enrolled below.
+    const workloadKeys = ['commerce.catalog.symmy-product-read', 'integration.symmy-admit'];
     const payload = yield* Schema.decodeUnknownEffect(RegisterIntegrationWorkloadsPayloadSchema)({
       principalId,
-      workloadKeys: [workloadKey],
+      workloadKeys,
     });
     const binding = yield* admin
       .post(
         '/auth/identity/integration-workloads',
         RegisterIntegrationWorkloadsPayloadSchema,
         payload,
-        demoId(symmyIdentityNamespace, `register:${principalId}`),
+        demoId(symmyIdentityNamespace, `register:${principalId}:${workloadKeys.join(',')}`),
       )
       .pipe(Effect.flatMap(HttpClientResponse.schemaBodyJson(RegisterIntegrationWorkloadsResponseSchema)));
     if (
       binding.legalEntityId !== akrosDemoLegalEntityId ||
       binding.principalId !== principalId ||
-      !binding.workloads.some((workload) => workload.workloadKey === workloadKey)
+      !workloadKeys.every((key) => binding.workloads.some((workload) => workload.workloadKey === key))
     ) {
       return yield* fail('Core did not register the read-only Symmy workload for Akros.');
     }
