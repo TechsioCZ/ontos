@@ -54,7 +54,7 @@ type Route = (typeof publishedRoutes)[number];
 const postalAddress = { addressLine1: 'Dlouhá 1', city: 'Praha', countryCode: 'CZ', postalCode: '11000' };
 
 /** A well-formed body of each change that has one, so that nothing but the stated reason can refuse it. */
-const bodyOf = (routeKey: string, { addressId, principalId }: Targets) => {
+const bodyOf = (routeKey: string, { addressId, id, principalId }: Targets) => {
   const addressBook = new Map<string, Schema.JsonObject>([
     ['add', { postalAddress, purposes: ['DELIVERY'] }],
     ['set-default-billing', { addressId }],
@@ -66,7 +66,10 @@ const bodyOf = (routeKey: string, { addressId, principalId }: Targets) => {
     return addressBook.get(change);
   }
   const access = { permission: 'counterparty.profile.read', principalId, scope: 'COUNTERPARTY' };
-  return new Map<string, Schema.JsonObject>([['counterparty-access-change.grant', access]]).get(routeKey);
+  return new Map<string, Schema.JsonObject>([
+    ['counterparty-access-change.grant', access],
+    ['retail-payment-term-preference.set', { paymentTermId: id }],
+  ]).get(routeKey);
 };
 
 const isSigned = (route: Route) => route.signed;

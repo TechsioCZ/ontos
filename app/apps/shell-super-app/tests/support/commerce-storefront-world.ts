@@ -263,7 +263,10 @@ export interface WorldOptions {
   readonly availability?: AvailabilityOption;
   /** Content as a real process, which the edge asks as the storefront workload for the Tenant context. */
   readonly content?: boolean;
-  /** Payment Term Catalog as a real process, which the edge asks as the storefront workload. */
+  /**
+   * Payment Term Catalog as a real process, which the edge asks as the storefront workload, and the operator's grant
+   * that lets the Shell relay a signed-in customer from Customer Context to it (the payment term preference).
+   */
   readonly paymentTerms?: boolean;
   readonly pricing?: PricingOption;
   /** The deadline of every route, for a suite whose proof is not about time and must hold on a loaded machine. */
@@ -318,18 +321,25 @@ const delegationSetupOf = (): DelegationSetup => ({
   verifiers: [],
 });
 
-/** The same setup with Payment Term Catalog installed. */
-const withPaymentTerms = (setup: ReturnType<typeof delegationSetupOf>, options: WorldOptions) => {
+/** The same setup with Payment Term Catalog installed and the customer's relay to it from Customer Context granted. */
+const withPaymentTerms = (
+  setup: ReturnType<typeof delegationSetupOf>,
+  options: WorldOptions,
+  revalidator: { readonly principalId: string; readonly tenantId: string },
+) => {
   const units: readonly Unit[] = owners;
   if (options.paymentTerms !== true) {
     return { ...setup, units };
   }
+  const { principalId, tenantId } = revalidator;
   const withCatalog: readonly Unit[] = [...units, paymentTermCatalog];
   return {
     ...setup,
+    grants: [...setup.grants, externalIdentityGrant(revalidation, principalId, tenantId, paymentTermCatalog)],
     installedApps: [...setup.installedApps, paymentTermCatalog],
     moduleKeys: [...setup.moduleKeys, 'payment.term-catalog'],
     units: withCatalog,
+    verifiers: [revalidator],
   };
 };
 
@@ -742,7 +752,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
   const revalidator = yield* principal(tenantA, 'module');
   const pricingModule = yield* principal(tenantA, 'module');
   const delegation = withPricing(
-    withContent(withPaymentTerms(delegationSetupOf(), worldOptions), worldOptions),
+    withContent(withPaymentTerms(delegationSetupOf(), worldOptions, revalidator), worldOptions),
     worldOptions,
     {
       revalidator,

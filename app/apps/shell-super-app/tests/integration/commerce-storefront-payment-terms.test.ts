@@ -3,6 +3,7 @@ import { Effect, Layer, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { StorefrontCounterpartyPaymentTermsReadResponseSchema } from '../../../../packages/commerce-storefront-api-contracts/src/counterparty-payment-terms.ts';
+import { StorefrontRetailPaymentTermPreferenceSetResponseSchema } from '../../../../packages/commerce-storefront-api-contracts/src/retail-payment-term-preference.ts';
 import { StorefrontRetailPaymentTermsReadResponseSchema } from '../../../../packages/commerce-storefront-api-contracts/src/retail-payment-terms.ts';
 import { GatewayContextResponseSchema } from '../../../../packages/shared-contracts/src/gateway-context.ts';
 import { CreatePaymentTermResultSchema } from '../../../../verticals/payment-term-catalog/shared/actions/create-payment-term.ts';
@@ -16,8 +17,10 @@ import { makeCompositionSnapshot } from '../fixtures/application-composition.ts'
 import { templateDatabaseLayer, withAccessAdminCase } from '../support/access-admin-real-gate-fixture.ts';
 import {
   grantCounterpartyPermission,
+  grantRetailPermission,
   seedCounterpartyProfile,
   seedCounterpartyRepresentative,
+  seedRetailPaymentTerm,
 } from '../support/commerce-storefront-customer.ts';
 import {
   customerContext,
@@ -52,8 +55,9 @@ import {
  * Shell, the edge, Customer Context and Payment Term Catalog. Payment terms and the Counterparty's entitlement are made
  * by staff through the owners' own Actions.
  *
- * No owner operation grants a Retail profile a payment term. No customer is relayed to the catalog: the edge asks it as
- * the storefront workload.
+ * No owner operation grants a Retail profile a payment term, so the Retail profile's term is written by the owner's own
+ * persistence routine. The edge asks the catalog as the storefront workload; setting the Retail preference makes
+ * Customer Context ask it as the signed-in customer, over the Shell's reviewed pair (ADR-0035, 8 December 2026).
  */
 
 const B2B_APP = 'shop-b2b';
@@ -225,7 +229,13 @@ const publishTerms = Effect.fn(function* publishTerms(world: World, secret: stri
     ]),
   );
   expect(yield* decoded(world, changed, ChangedSchema)).toStrictEqual({ changed: true, state: { revision: 2 } });
-  return { effectiveFrom, immediateId: immediate.paymentTermRef.resourceId, netId: net.paymentTermRef.resourceId };
+  return {
+    effectiveFrom,
+    immediate,
+    immediateId: immediate.paymentTermRef.resourceId,
+    net,
+    netId: net.paymentTermRef.resourceId,
+  };
 });
 
 type Terms = Effect.Success<ReturnType<typeof publishTerms>>;
@@ -307,11 +317,115 @@ const clearsNoRetailPreference = Effect.fn(function* clearsNoRetailPreference(
   ).toStrictEqual({ profileId: world.customer.profileId, revision: 1, terms: [] });
 });
 
+const RetailTermsSchema = Schema.fromJsonString(StorefrontRetailPaymentTermsReadResponseSchema);
+const PreferenceSetSchema = Schema.fromJsonString(StorefrontRetailPaymentTermPreferenceSetResponseSchema);
+
 /**
- * Retail: the bound profile reads its own terms, which no owner operation can fill yet, and clears the preference it
- * does not hold. Another profile of the company is refused.
+ * Setting the Retail preference, end to end: the customer holds one term, prefers it against the revision it read, and
+ * Customer Context asks the catalog for it as that customer over the Shell's relay. A repeat with the same key is the
+ * owner's saved reply, marked replayed. The preference reads back, and a clear then really clears it through the owner
+ * Action. A term the profile does not hold, a stale revision and another profile change nothing.
  */
-const readsRetailTerms = Effect.fn(function* readsRetailTerms(world: World) {
+const setsRetailPreference = Effect.fn(function* setsRetailPreference(
+  world: World,
+  session: { readonly bearer: string; readonly cookie: string },
+  terms: Terms,
+) {
+  const scope = { legalEntityId: world.companyA, tenantId: world.tenantA };
+  const { bindingId, principalId, profileId } = world.customer;
+  expect(
+    yield* grantRetailPermission(world.accessCase, {
+      actorPrincipalId: principalId,
+      bindingId,
+      permissionCode: 'retail.settings.payment_term_preference.manage',
+      ...scope,
+    }),
+  ).toBe('PERMISSION_GRANTED');
+  const heldFrom = yield* databaseNow(world);
+  expect(
+    yield* seedRetailPaymentTerm(world.accessCase, scope, {
+      actorPrincipalId: principalId,
+      effectiveFrom: heldFrom,
+      paymentTermRef: terms.net.paymentTermRef,
+      profileId,
+      semanticRevisionId: terms.net.semanticRevisionId,
+    }),
+  ).toBe('APPLIED');
+  const preferencePath = `retail-profiles/${profileId}/payment-term-preference`;
+  const read = Effect.fn(function* read() {
+    const answer = yield* world.storefrontCall({ ...session, path: `retail-profiles/${profileId}/payment-terms` });
+    return yield* decoded(world, answer, RetailTermsSchema);
+  });
+  const put = (paymentTermId: string, idempotencyKey: string, ifMatch?: string) =>
+    world.storefrontCall({
+      ...session,
+      body: { paymentTermId },
+      idempotencyKey,
+      ifMatch,
+      method: 'PUT',
+      path: preferencePath,
+    });
+
+  const before = yield* read();
+  /* The read answers its revision in the body, which a change quotes as `If-Match`. */
+  expect(before).toMatchObject({ profileId, revision: 2 });
+  expect(before.terms.map(({ paymentTermId }) => paymentTermId)).toStrictEqual([terms.netId]);
+  expect(before.preference).toBeUndefined();
+
+  yield* expectProblem(world, yield* put(terms.netId, yield* uuid), 428, 'ACTION_REVISION_REQUIRED');
+  yield* expectProblem(world, yield* put(terms.immediateId, yield* uuid, '"2"'), 422, 'ACTION_INVALID_INPUT');
+  yield* expectProblem(world, yield* put(terms.netId, yield* uuid, '"1"'), 412, 'ACTION_REVISION_CONFLICT');
+
+  const key = yield* uuid;
+  const first = yield* put(terms.netId, key, '"2"');
+  const set = yield* decoded(world, first, PreferenceSetSchema);
+  expect(set).toMatchObject({ outcome: 'SET', preference: { paymentTermId: terms.netId } });
+  expect(first.headers.get('etag')).toBe('"3"');
+  expect(first.headers.get('idempotent-replayed')).toBeNull();
+
+  // The same request again, as a storefront that got no answer sends it: the owner's saved reply, marked replayed.
+  const again = yield* put(terms.netId, key, '"2"');
+  expect(yield* decoded(world, again, PreferenceSetSchema)).toStrictEqual(set);
+  expect(again.headers.get('etag')).toBe('"3"');
+  expect(again.headers.get('idempotent-replayed')).toBe('true');
+
+  const after = yield* read();
+  expect(after).toMatchObject({ preference: set.preference, profileId, revision: 3 });
+
+  // Another profile of the company is refused by the owner's read, before any change.
+  yield* expectProblem(
+    world,
+    yield* world.storefrontCall({
+      ...session,
+      body: { paymentTermId: terms.netId },
+      idempotencyKey: yield* uuid,
+      ifMatch: '"1"',
+      method: 'PUT',
+      path: `retail-profiles/${world.otherProfile.profileId}/payment-term-preference`,
+    }),
+    403,
+    'ACTION_PERMISSION_DENIED',
+  );
+
+  // The clear now has a preference to clear: the owner Action clears it.
+  const cleared = yield* world.storefrontCall({
+    ...session,
+    idempotencyKey: yield* uuid,
+    ifMatch: '"3"',
+    method: 'DELETE',
+    path: preferencePath,
+  });
+  expect(cleared.status, cleared.text).toBe(204);
+  const gone = yield* read();
+  expect(gone).toMatchObject({ profileId, revision: 4 });
+  expect(gone.preference).toBeUndefined();
+});
+
+/**
+ * Retail: the bound profile reads its own terms, clears the preference it does not hold, then holds a term and sets,
+ * repeats and clears its preference. Another profile of the company is refused.
+ */
+const readsRetailTerms = Effect.fn(function* readsRetailTerms(world: World, terms: Terms) {
   const bearer = yield* world.accessToken(world.storefront);
   const cookie = yield* signIn(world);
   const call = (path: string) => world.storefrontCall({ bearer, cookie, path });
@@ -330,13 +444,14 @@ const readsRetailTerms = Effect.fn(function* readsRetailTerms(world: World) {
     'PROFILE_ACCESS_DENIED',
   );
   yield* clearsNoRetailPreference(world, { bearer, cookie });
+  yield* setsRetailPreference(world, { bearer, cookie }, terms);
 });
 
 it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 seconds' })(
   'payment terms on the Commerce Storefront API',
   (suite) => {
     suite.effect(
-      'reads the signed-in customer’s terms',
+      'reads the signed-in customer’s terms and sets, repeats and clears the Retail preference',
       () =>
         withAccessAdminCase((accessCase) =>
           Effect.scoped(
@@ -391,7 +506,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
               };
               remember(ledger, 'customer e-mail', counterparties.representative.email);
               yield* readsCounterpartyTerms(world, session, counterparties, terms);
-              yield* readsRetailTerms(world);
+              yield* readsRetailTerms(world, terms);
               const correlationId = yield* followedCorrelationId('terms');
               const path = counterpartyPath(counterparties.held, counterparties.held);
               yield* expectStatus(
@@ -399,7 +514,6 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
                 yield* world.storefrontCall({ ...session, channel: 'B2B', correlationId, path }),
                 200,
               );
-              // Last: it changes the preference and leaves the revalidation key disabled.
               const logs = yield* logsOf(world, shellLog);
               expectServedReads(logs, correlationId, [
                 { readKey: 'commerce.storefront-registry.api.current-storefront-application', unit: registry },
