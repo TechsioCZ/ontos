@@ -13,7 +13,7 @@ on record), to the one use a published route has: the signed-in customer's own d
 Retail payment-term preference left with the routes that needed them; that code is kept on the local branch
 `d24/customer-delegation`. On 8 December 2026 the Retail payment-term preference and the customer's own Consent came
 back by Product Owner orders, each with one pair, and an invitation's contact check added a third; each pair has its
-own amendment below. The rule was checked on 2 December 2026 against its code
+own amendment below, and the Product Owner signed off all three on 8 December 2026. The rule was checked on 2 December 2026 against its code
 (`gateway-delegation-external-session.ts`) by an agent, and by an independent agent review of the whole
 branch; it matches: the pairs are fixed in code and checked against the installed catalog, only a single-hop
 customer assertion is relayed, the opt-in is per Tenant and destination, and every missing fact is refused.
@@ -110,6 +110,9 @@ storefront's client with Core and Shell's own configuration.**
 
 Approved by the user as Product Owner on 8 December 2026 (chat instruction to the Storefront REST rework, lane
 srest-07: restore the Shell customer-delegation pair Customer Context → Payment Term Catalog removed on 2 December).
+**Security sign-off:** signed off by the Product Owner on 8 December 2026 (chat approval in the implementing session:
+"ok, I approve"). This is a Product Owner sign-off, not an independent security audit; the lane's change was reviewed
+by agents. The operator's opt-in grant below stays the production switch.
 
 - **Pair:** `commerce-customer-context` to `payment-term-catalog` is restored to the reviewed list in code, for the
   published route `PUT /storefront/v1/retail-profiles/{profileId}/payment-term-preference`. When a signed-in Retail
@@ -129,8 +132,10 @@ srest-07: restore the Shell customer-delegation pair Customer Context → Paymen
 ## Amendment, 8 December 2026: Customer Context to Party Registry, for an invitation's contact
 
 Approved by the Product Owner on 8 December 2026, as relayed to the implementing lane (srest-08 of the
-[ADR-0037](0037-storefront-api-is-rest-defined-by-effect-httpapi.md) rework). No person has security-reviewed
-this pair.
+[ADR-0037](0037-storefront-api-is-rest-defined-by-effect-httpapi.md) rework). **Security sign-off:** signed off by
+the Product Owner on 8 December 2026 (chat approval in the implementing session: "ok, I approve"). This is a Product
+Owner sign-off, not an independent security audit; the lane's change was reviewed by agents. The operator's opt-in
+grant below stays the production switch.
 
 - **The pair.** `commerce-customer-context` to `party-registry` is added to the reviewed pairs in code
   (`CUSTOMER_DELEGATION_PAIRS` in `gateway-delegation-external-session.ts`). Every other pair is unchanged, and a
@@ -166,10 +171,12 @@ this pair.
 
 ## Amendment, 8 December 2026: Privacy to Customer Context
 
-> **Status: proposed.** Added for lane srest-10 of the REST rework on branch `srest/10-own-consents`. The Product
+> **Status: accepted.** Added for lane srest-10 of the REST rework on branch `srest/10-own-consents`. The Product
 > Owner ordered the customer's own Consent on 8 December 2026 and allowed a new Shell pair only if strictly required,
-> with an amendment to this ADR. No person has reviewed the amendment; it needs the same named security review as the
-> Pricing relay before any `delegation-revalidate` grant naming Privacy is configured.
+> with an amendment to this ADR. **Security sign-off:** signed off by the Product Owner on 8 December 2026 (chat
+> approval in the implementing session: "ok, I approve"). This is a Product Owner sign-off, not an independent
+> security audit; the lane's change was reviewed by agents. The pair still relays nothing until the operator
+> configures a `delegation-revalidate` grant naming Privacy; that grant stays the production switch.
 
 **Why the pair is required.** Privacy owns the customer's own marketing Consent
 ([#332](https://github.com/TechsioCZ/ontos/issues/332)) and must decide, on every request, that the signed-in

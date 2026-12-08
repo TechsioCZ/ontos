@@ -93,7 +93,8 @@ acceptance: ID-06, the Guest half of RD-04, RD-05 (#874), RD-07 and the Content 
 (#332), ACT-06 (#326/#1405) and the owner-backed Guest reader (#895/#1419). Each stays BLOCKED in the
 [acceptance evidence](acceptance.md#acceptance-of-d24) and re-enters acceptance only when its owner delivers. On
 8 December 2026 the Product Owner ordered the customer's own Consent (ACT-02) built, and it is implemented
-([acceptance](acceptance.md#own-marketing-consent-8-december-2026)); its status awaits a re-grade. The same
+([acceptance](acceptance.md#own-marketing-consent-8-december-2026)); that order brought it back into D24's scope, and
+it was re-graded to PASS the same day. The same
 day RD-10, SEC-03 and SEC-04 were accepted without a deployment; the handoff link from #1427 is a GitHub write left to
 the user.
 
@@ -209,6 +210,14 @@ Landed after `06670481f4` on this branch; they replace the open items they touch
   (`2404a94436`, `7f6d2a87da`, `609ba02375`).
 - **ADR-0035 and ADR-0036 are `accepted`**: approved by the user as Product Owner on 3 December 2026. No separate
   security review of the Pricing relay is on record; its residual risks stay open.
+- **Shell changes of 8 December 2026 signed off.** The Product Owner signed off on 8 December 2026 (chat approval in
+  the implementing session) the customer-delegation pairs Customer Context to Payment Term Catalog, Customer Context to
+  Party Registry and Privacy to Customer Context
+  ([ADR-0035 amendments](../../../../docs/adr/0035-delegation-for-signed-in-shop-customers.md#amendment-8-december-2026-the-payment-term-preference-pair)),
+  and the operation-bound customer assertion for invitation acceptance
+  ([ADR-0034 amendment](../../../../docs/adr/0034-commerce-storefront-api-edge.md#amendment-8-december-2026-a-customer-with-no-portal-role-may-accept-an-invitation)).
+  It is a Product Owner sign-off, not an independent security audit; agents reviewed each lane's change. Each pair
+  stays off until the operator grants its `delegation-revalidate` entry.
 
 ## Residual security risks
 
@@ -261,8 +270,8 @@ Stated without reproduction detail; the repository is public.
 - A JSON body is read only after authentication, up to the route limit. Nothing bounds how slowly a
   client sends it except the server's own timeout.
 - The operator command for Storefront Client workload bindings was not run in this evidence.
-- No independent security review of the final revision is recorded here. Shell availability bounds
-  all public traffic.
+- No independent security review of the final revision is recorded here; the Product Owner's sign-off of the Shell
+  changes of 8 December 2026 (above) is not one. Shell availability bounds all public traffic.
 
 ## Questions for the Product Owner (answered by the requester)
 

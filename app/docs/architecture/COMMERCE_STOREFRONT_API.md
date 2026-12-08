@@ -585,7 +585,8 @@ Retail profile, which stays as it is. The storefront's claim page sends what the
   [ADR-0034 amendment](../../../docs/adr/0034-commerce-storefront-api-edge.md)). For this route only, the edge asks
   Shell for a customer assertion restricted to this one owner operation; Shell then checks only that the company is
   active, not that the customer may select it, and every other route and owner refuses that assertion. The secret and
-  the verified address still decide.
+  the verified address still decide. The Product Owner signed off this operation-bound assertion on 8 December 2026
+  (chat approval in the implementing session; a Product Owner sign-off, not an independent security audit).
 - Accepting again with the same secret answers `200` with the same acceptance. Only the same request again under the
   Idempotency-Key whose claim committed is marked `Idempotent-Replayed`; the same acceptance under a new key is not.
   Two requests sent at the same time with the same secret both answer the acceptance: the one that lost the race
@@ -720,8 +721,11 @@ not changed.
 _Implemented in Shell, dormant_ ([ADR-0035](../../../docs/adr/0035-delegation-for-signed-in-shop-customers.md)).
 No deployment grants it. Its published users are the signed-in [price](#price), the Retail
 [payment term preference set](#payment-terms), the [invitation](#counterparty-invitations) create and new delivery,
-and the customer's [own marketing Consent](#own-marketing-consent). No person has security-reviewed any of these
-relays; a Product Owner security review is required before release.
+and the customer's [own marketing Consent](#own-marketing-consent). The Product Owner signed off the three pairs of
+8 December 2026 (Customer Context to Payment Term Catalog, Customer Context to Party Registry, Privacy to Customer
+Context) on 8 December 2026, in a chat approval in the implementing session; that is a Product Owner sign-off, not an
+independent security audit, and agents reviewed each lane's change. No person has security-reviewed Pricing's relay;
+a Product Owner security review is required before its release. Each pair stays off until the operator grants it.
 
 An owner that calls another owner while serving a customer relays the customer assertion through
 `POST /auth/delegated/gateway-context`. For a Commerce-namespace session subject, `Assertion` only,

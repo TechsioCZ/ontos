@@ -93,7 +93,9 @@ refused (`403`) before Customer Context was asked.
 
 Residual risk: a person with no role in the company can now make Customer Context redeem a secret for them. The
 redemption is throttled per customer (five wrong secrets end in `429`), and every invitation the secret does not
-open is one neutral `404`. No person has security-reviewed this change.
+open is one neutral `404`. **Security sign-off:** signed off by the Product Owner on 8 December 2026 (chat approval
+in the implementing session: "ok, I approve"). This is a Product Owner sign-off, not an independent security audit;
+the lane's change was reviewed by agents.
 
 ## Settled by the product owner
 

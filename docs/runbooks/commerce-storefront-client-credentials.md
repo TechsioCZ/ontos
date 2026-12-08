@@ -553,7 +553,10 @@ Off by default ([ADR-0035](../adr/0035-delegation-for-signed-in-shop-customers.m
 are the signed-in customer's [display price](#display-price-pricing-to-customer-context-catalog-and-market-catalog),
 a Retail [payment term preference](#payment-term-preference-customer-context-to-payment-term-catalog), a
 Counterparty [invitation's contact](#invitation-contact-customer-context-to-party-registry) and a Retail
-customer's [own Consent](#own-consent-privacy-to-customer-context), and each needs the security review named in the ADR before it is switched on. Each pair is switched on by itself: a
+customer's [own Consent](#own-consent-privacy-to-customer-context). Pricing's relay needs the security review named in
+the ADR before it is switched on. The other three pairs were signed off by the Product Owner on 8 December 2026 (chat
+approval in the implementing session; a Product Owner sign-off, not an independent security audit), so the operator's
+grant is their only switch. Each pair is switched on by itself: a
 `delegation-revalidate` entry admits only the source module it names in `sourceAudience`, and an entry that
 names no source admits no relay. Each Tenant then needs all of the following; each missing part fails closed.
 
@@ -606,7 +609,7 @@ other entries as they are. An older Shell does not know `sourceAudience` and doe
 ### Payment term preference: Customer Context to Payment Term Catalog
 
 Restored on 8 December 2026 (ADR-0035 amendment) for `PUT retail-profiles/{profileId}/payment-term-preference`; off
-until an operator grants it, **after** the security review named in the ADR. Beside the list above, with the same
+until an operator grants it; the pair was signed off by the Product Owner on 8 December 2026 (chat approval in the implementing session; a Product Owner sign-off, not an independent security audit). Beside the list above, with the same
 revalidation Principal and its Customer Context realm entry:
 
 - one `delegation-revalidate` entry with `"targetAudience": "payment-term-catalog"` and
@@ -623,7 +626,7 @@ Removing the entry switches the relay off again.
 
 Off until an operator switches it on by name (ADR-0035,
 [amendment of 8 December 2026](../adr/0035-delegation-for-signed-in-shop-customers.md#amendment-8-december-2026-customer-context-to-party-registry-for-an-invitations-contact)),
-**after** a security review of the relay. It serves the storefront's invitation create and new delivery
+and signed off by the Product Owner on 8 December 2026 (chat approval in the implementing session; a Product Owner sign-off, not an independent security audit). It serves the storefront's invitation create and new delivery
 (`POST …/counterparties/{counterpartyId}/invitations` and `…/invitations/{invitationId}/deliveries`):
 Customer Context asks Party Registry, as the inviting customer, whether the named e-mail contact belongs to
 the Counterparty's company. Beside the list above:
@@ -643,7 +646,7 @@ again and leaves Pricing's entries as they are.
 
 Off until an operator switches it on by name (ADR-0035,
 [amendment of 8 December 2026](../adr/0035-delegation-for-signed-in-shop-customers.md#amendment-8-december-2026-privacy-to-customer-context)),
-**after** a security review of the relay. It serves the storefront's own Consent routes
+and signed off by the Product Owner on 8 December 2026 (chat approval in the implementing session; a Product Owner sign-off, not an independent security audit). It serves the storefront's own Consent routes
 (`GET retail-profiles/{profileId}/consents` and `PUT …/consents/{consentId}`): Privacy asks Customer Context, as the
 signed-in customer, for their own Retail binding to the profile and its `retail.consent.manage` permission. Beside
 the list above:
