@@ -44,7 +44,9 @@ const unavailable = (cause?: unknown) => {
 /**
  * Auth's PROTECTED release of one Delivery Attempt (#1632, #1633): the original address of the issuance and the one value of
  * its flow's slot, after a new check of Auth's own lifecycle and binding. The answer is protected content in memory: a Read
- * result is never stored, and its evidence holds metadata only. Nothing of the issuance is reissued, extended or changed.
+ * result is never stored, and its evidence holds metadata only. Nothing of the issuance is reissued or extended; the one write
+ * is the binding: an intent's first release pins its template content digest (`released_content_digests`), so a later release
+ * of that intent into other content is refused. Auth binds the intent and the content; the attempt is Communications' to bind.
  */
 export const portalAuthProtectedReleaseAnswer = (
   input: PortalAuthProtectedReleaseRequest,

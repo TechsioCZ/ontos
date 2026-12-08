@@ -1,7 +1,7 @@
 {
   "version": "8",
   "dialect": "postgres",
-  "id": "8a967faf-28c7-46a0-8424-0a83e99c1f67",
+  "id": "30aff3d9-8523-49cd-9b90-3c4473a96feb",
   "prevIds": [
     "86040a72-9757-49b4-9420-66234feb637d"
   ],
@@ -375,14 +375,14 @@
       "table": "communication_issuance"
     },
     {
-      "type": "text",
+      "type": "jsonb",
       "typeSchema": null,
       "notNull": false,
       "dimensions": 0,
       "default": null,
       "generated": null,
       "identity": null,
-      "name": "released_content_digest",
+      "name": "released_content_digests",
       "entityType": "columns",
       "schema": "commerce_auth",
       "table": "communication_issuance"
@@ -1371,6 +1371,45 @@
       "generated": null,
       "identity": null,
       "name": "updated_at",
+      "entityType": "columns",
+      "schema": "commerce_auth",
+      "table": "user"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "verification_possible_submissions",
+      "entityType": "columns",
+      "schema": "commerce_auth",
+      "table": "user"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "0",
+      "generated": null,
+      "identity": null,
+      "name": "verification_refused_submissions",
+      "entityType": "columns",
+      "schema": "commerce_auth",
+      "table": "user"
+    },
+    {
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "false",
+      "generated": null,
+      "identity": null,
+      "name": "verification_send_claimed",
       "entityType": "columns",
       "schema": "commerce_auth",
       "table": "user"

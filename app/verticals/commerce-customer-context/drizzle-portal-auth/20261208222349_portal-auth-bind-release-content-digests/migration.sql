@@ -1,0 +1,1 @@
+ALTER TABLE "commerce_auth"."communication_issuance" ADD COLUMN "released_content_digests" jsonb;
