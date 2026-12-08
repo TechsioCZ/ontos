@@ -54,6 +54,41 @@ it.effect('starts with the Catalog Unit under tenant scope and does not seed oth
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer))),
 );
 
+it.effect('uses tenant scope for Assortment rule creation and company scope for binding and configuration', () =>
+  Effect.gen(function* assortmentScope() {
+    const calls: string[] = [];
+    const company: SeedClient = {
+      apply: () => Effect.die('Unexpected command'),
+      authorize: () => Effect.die('Unexpected authorization request'),
+      call: (_audience, route, _schema, _payload, response) => {
+        calls.push(`company:${route}`);
+        return Schema.decodeUnknownEffect(response)({});
+      },
+      read: () => Effect.die('Unexpected read'),
+      signOut: Effect.void,
+    };
+    const client = scopeLocalCatalogClient(
+      company,
+      (_audience, route, _schema, _payload, response, _compositionUrl, key) => {
+        expect(key).toBeDefined();
+        calls.push(`tenant:${route}`);
+        return Schema.decodeUnknownEffect(response)({});
+      },
+      new URL('http://127.0.0.1:3041/active'),
+    );
+    const empty = Schema.Struct({});
+    const audience = 'assortment';
+    yield* client.call(audience, '/assortment/actions/create-rule', empty, {}, empty, true);
+    yield* client.call(audience, '/assortment/actions/create-applicability-binding', empty, {}, empty, true);
+    yield* client.call(audience, '/reads/configuration', empty, {}, empty);
+    expect(calls).toEqual([
+      'tenant:/assortment/actions/create-rule',
+      'company:/assortment/actions/create-applicability-binding',
+      'company:/reads/configuration',
+    ]);
+  }).pipe(Effect.provide(FetchHttpClient.layer)),
+);
+
 it.effect('verifies the exact Inventory setup without treating unknown on-hand as quantity', () =>
   Effect.gen(function* stockReadback() {
     const variantId = '70000000-0000-4000-8000-000000000098';
