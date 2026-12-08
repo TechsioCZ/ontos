@@ -35,6 +35,10 @@ export class OwnConsentAuthority extends Context.Service<
   }
 >()('@app/privacy/integrations/commerce-customer-context/own-consent-authority.service/OwnConsentAuthority') {}
 
+/** One evidence reference naming the exact binding, at its exact revision, an own change was authorized under. */
+export const ownBindingEvidenceRef = (binding: Pick<ConsentBinding, 'bindingRef' | 'bindingRevision'>): string =>
+  `retail-portal-binding:${binding.bindingRef.resourceId}@${String(binding.bindingRevision)}`;
+
 const withCause = (failure: OwnConsentRefused, cause: unknown): OwnConsentRefused =>
   cause === undefined ? failure : Object.defineProperty(failure, 'cause', { value: Redacted.make(cause) });
 

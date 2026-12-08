@@ -237,6 +237,12 @@ export interface PrivacyOperationRepositoryService {
     legalEntityId: string,
     controllerObligationRef: string,
   ) => Effect.Effect<readonly OwnerContribution[], PrivacyOperationPersistenceError>;
+  /** The Data Subjects of one Party in the Legal Entity. */
+  readonly listPartySubjects: (
+    tenantId: string,
+    legalEntityId: string,
+    partyId: string,
+  ) => Effect.Effect<readonly PrivacySubjectRecord[], PrivacyOperationPersistenceError>;
   readonly listRepresentations: (
     tenantId: string,
     legalEntityId: string,
@@ -253,6 +259,15 @@ export interface PrivacyOperationRepositoryService {
     tenantId: string,
     legalEntityId: string,
   ) => Effect.Effect<readonly PrivacySubjectRecord[], PrivacyOperationPersistenceError>;
+  /**
+   * Holds every write to the Consent scope until the transaction ends and answers its revision: the number of decisions
+   * retained for it. A decision recorded later in the same transaction is appended to exactly that revision.
+   */
+  readonly lockConsentScopeRevision: (
+    tenantId: string,
+    legalEntityId: string,
+    scopeRef: string,
+  ) => Effect.Effect<number, PrivacyOperationPersistenceError>;
   readonly readCurrentConsent: (
     tenantId: string,
     legalEntityId: string,

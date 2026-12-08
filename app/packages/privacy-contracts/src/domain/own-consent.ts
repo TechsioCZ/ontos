@@ -1,7 +1,8 @@
 /**
  * What a signed-in storefront customer sees, gives and withdraws of their own Consent (#332, #1412). The customer names
- * only their Retail profile, a Consent scope Privacy listed, the revision they saw and, to give, the Notice they were
- * shown. Privacy resolves the Subject, the full scope, the Purpose and the evidence itself; none of them is published.
+ * only their Retail profile, a Consent Privacy listed, the revision they saw and, to give, the Notice they were shown.
+ * Privacy resolves the Subject, the full scope, the Purpose and the evidence itself; none of them is published, and a
+ * Consent is named by an opaque id Privacy derives from its scope, never by the scope reference staff recorded.
  */
 import { Schema } from 'effect';
 
@@ -13,7 +14,8 @@ const UuidSchema = Schema.String.check(Schema.isUUID());
 export const OwnConsentRetailProfileIdSchema = Schema.toEncoded(
   UuidSchema.pipe(Schema.brand('OwnConsentRetailProfileId')),
 );
-export const OwnConsentScopeRefSchema = Ref;
+/** Privacy's opaque name of one own Consent: stable for the scope, and nothing of the scope can be read from it. */
+export const OwnConsentIdSchema = Schema.toEncoded(Ref.pipe(Schema.brand('OwnConsentId')));
 export const OwnConsentNoticeIdSchema = Schema.toEncoded(UuidSchema.pipe(Schema.brand('PrivacyNoticeVersionId')));
 export const OwnConsentLanguageSchema = Schema.String.check(Schema.isPattern(/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/u));
 
@@ -39,21 +41,27 @@ export type OwnConsentNotice = typeof OwnConsentNoticeSchema.Type;
 
 /**
  * - `GIVEN`, `WITHDRAWN`: the Current decision of the scope.
- * - `NOT_GIVEN`: no decision yet, or the customer refused it earlier; a scope the shop may offer.
- * - `UNRESOLVED`: the retained history has no single Current decision; the customer may withdraw it.
+ * - `NOT_GIVEN`: no decision yet, or the customer refused it earlier; a scope the shop may offer. A refusal shows
+ *   nothing of itself: no decision id and no time.
+ * - `UNRESOLVED`: the retained history has no single Current decision; the customer may withdraw it. An unresolved
+ *   scope they cannot withdraw is not listed.
  */
 export const OwnConsentStateSchema = Schema.Literals(['GIVEN', 'WITHDRAWN', 'NOT_GIVEN', 'UNRESOLVED']);
 export type OwnConsentState = typeof OwnConsentStateSchema.Type;
 
-/** One marketing Consent of the customer, per channel. `notice` is present only while the customer can give it. */
+/**
+ * One own Consent of the customer. A marketing Consent names its one `channel`; `notice` is present only while the
+ * customer can give it. Any other own Consent (another Purpose, or several dimensions) has no `channel` and no `notice`:
+ * it is listed only while `GIVEN` or `UNRESOLVED`, and the customer can only withdraw it.
+ */
 export const OwnConsentSchema = Schema.Struct({
-  channel: OwnConsentChannelSchema,
+  channel: Schema.optionalKey(OwnConsentChannelSchema),
+  consentId: OwnConsentIdSchema,
   decisionId: Schema.optionalKey(Schema.toEncoded(Ref.pipe(Schema.brand('PrivacyDecisionId')))),
   effectiveAt: Schema.optionalKey(PrivacyIsoTimestampSchema),
   notice: Schema.optionalKey(OwnConsentNoticeSchema),
   purposeMeaning: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2000)),
   revision: OwnConsentRevisionSchema,
-  scopeRef: OwnConsentScopeRefSchema,
   state: OwnConsentStateSchema,
 });
 export type OwnConsent = typeof OwnConsentSchema.Type;
@@ -77,12 +85,12 @@ export type OwnConsentsResponse = typeof OwnConsentsResponseSchema.Type;
  * a refusal is not a customer change here.
  */
 export const OwnConsentChangeSchema = Schema.Struct({
+  consentId: OwnConsentIdSchema,
   decision: Schema.Literals(['GRANTED', 'WITHDRAWN']),
   expectedRevision: OwnConsentRevisionSchema,
   kind: Schema.Literal('OWN_RETAIL_PROFILE'),
   noticeId: Schema.optionalKey(OwnConsentNoticeIdSchema),
   retailProfileId: OwnConsentRetailProfileIdSchema,
-  scopeRef: OwnConsentScopeRefSchema,
 });
 export type OwnConsentChange = typeof OwnConsentChangeSchema.Type;
 
@@ -92,7 +100,6 @@ export const OwnConsentChangeResultSchema = Schema.Struct({
     decision: Schema.Literals(['GRANTED', 'REFUSED', 'WITHDRAWN']),
     decisionId: Schema.toEncoded(Ref.pipe(Schema.brand('PrivacyDecisionId'))),
     effectiveAt: PrivacyIsoTimestampSchema,
-    scope: Schema.Struct({ scopeRef: OwnConsentScopeRefSchema }),
   }),
 });
 export type OwnConsentChangeResult = typeof OwnConsentChangeResultSchema.Type;

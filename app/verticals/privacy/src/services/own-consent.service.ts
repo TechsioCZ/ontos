@@ -9,6 +9,7 @@ import type {
 import { Effect, Option } from 'effect';
 
 import { OwnConsentRefused } from '../../shared/domain/own-consent-refused.ts';
+import { validateRetainedConsentWithdrawal } from '../../shared/domain/privacy-consent-decision.ts';
 import type { ConsentDecision } from '../../shared/domain/privacy-consent-decision.ts';
 import type { ConsentScope } from '../../shared/domain/privacy-consent-scope.ts';
 import type { ConsentSelfServiceRequest } from '../../shared/domain/privacy-consent-self-service.ts';
@@ -42,17 +43,21 @@ import type { ProcessingPurposeRepositoryService } from '../persistence/processi
  *   communication channel dimension and Consent, for which a marketing Consent Notice is effective now. Its Notice
  *   states the controller, the Purpose Version and the channel.
  *
- * The list shows the customer's own marketing scopes and, for an offered channel the customer has decided nothing on,
- * one scope still to give. The customer gives only an offered marketing scope after seeing its current Notice, and
- * withdraws any own scope whose Current decision is a grant or unresolved. Every scope that is not theirs, unknown or
- * not one they may give is refused with one answer.
+ * The list shows the customer's own marketing scopes, for an offered channel the customer has decided nothing on one
+ * scope still to give, and every other own scope they can withdraw (given, or unresolved) without a channel or Notice.
+ * The customer gives only an offered marketing scope that is not given, after seeing its current Notice, and withdraws
+ * any own scope whose Current decision is a grant or unresolved, wherever Privacy can record that withdrawal. Every
+ * scope that is not theirs, unknown or not one they may change that way is refused with one answer.
+ *
+ * A Consent is named by an opaque id derived from its scope reference, never by the reference itself: staff may type a
+ * reference that carries an identifier.
  */
 
 export interface OwnConsentServices {
   readonly authority: OwnConsentAuthority['Service'];
   readonly operations: Pick<
     PrivacyOperationRepositoryService,
-    'listConsentHistories' | 'listNoticeVersions' | 'listSubjects'
+    'listConsentHistories' | 'listNoticeVersions' | 'listPartySubjects'
   >;
   readonly purposes: Pick<ProcessingPurposeRepositoryService, 'list'>;
 }
@@ -69,6 +74,9 @@ const unavailable = (cause: unknown) =>
   });
 /** The one answer for a scope that is unknown, another person's or not one the customer may change that way. */
 const notFound = () => refused('privacy_own_consent_not_found', 'The customer holds no such Consent to change');
+/** The Consent changed since the customer saw it: `If-Match` names a revision Privacy no longer holds. */
+export const staleOwnConsent = () =>
+  refused('privacy_own_consent_stale', 'The Consent changed since the customer saw it');
 
 /** Only the person a storefront signed in, never an impersonation or support session and never another subject. */
 export const requireStorefrontCustomer = (scope: OperationalScope): Effect.Effect<Customer, OwnConsentRefused> => {
@@ -189,9 +197,24 @@ interface OwnWorld {
   readonly customer: Customer;
   readonly histories: readonly SubjectConsentHistory[];
   readonly offers: readonly Offer[];
+  readonly purposes: readonly ProcessingPurpose[];
   /** The customer's Data Subjects, the one new Consent is recorded for first. */
   readonly subjects: readonly PrivacySubjectRecord[];
 }
+
+interface PartyRefFields {
+  readonly moduleId: string;
+  readonly resourceId: string;
+  readonly resourceType: string;
+  readonly tenantId: string;
+}
+
+/** The exact Party: module, resource type, id and Tenant. */
+export const sameParty = (left: PartyRefFields, right: PartyRefFields): boolean =>
+  left.moduleId === right.moduleId &&
+  left.resourceType === right.resourceType &&
+  left.resourceId === right.resourceId &&
+  left.tenantId === right.tenantId;
 
 /** The binding comes first: without it no Subject is looked up and no Consent is read. */
 const observeOwnWorld = Effect.fn('OwnConsent.observe')(function* observeOwnWorld(
@@ -204,7 +227,7 @@ const observeOwnWorld = Effect.fn('OwnConsent.observe')(function* observeOwnWorl
   const binding = yield* services.authority.observeBinding(scope, retailProfileId);
   const [records, purposes, notices] = yield* Effect.all(
     [
-      services.operations.listSubjects(customer.tenantId, customer.legalEntityId),
+      services.operations.listPartySubjects(customer.tenantId, customer.legalEntityId, binding.partyRef.resourceId),
       services.purposes.list(customer.tenantId, customer.legalEntityId),
       services.operations.listNoticeVersions(customer.tenantId, customer.legalEntityId),
     ],
@@ -214,7 +237,7 @@ const observeOwnWorld = Effect.fn('OwnConsent.observe')(function* observeOwnWorl
     .filter(
       ({ subject, subjectRef }) =>
         subject.kind === 'DATA_SUBJECT' &&
-        subject.partyRef.resourceId === binding.partyRef.resourceId &&
+        sameParty(subject.partyRef, binding.partyRef) &&
         subject.partyRef.tenantId === customer.tenantId &&
         subjectRef.tenantId === customer.tenantId,
     )
@@ -233,7 +256,7 @@ const observeOwnWorld = Effect.fn('OwnConsent.observe')(function* observeOwnWorl
     ],
     { concurrency: 1 },
   );
-  return { binding, customer, histories, offers, subjects } satisfies OwnWorld;
+  return { binding, customer, histories, offers, purposes, subjects } satisfies OwnWorld;
 });
 
 /** The reference of an offered scope the customer has decided nothing on: stable, opaque, unique per Subject. */
@@ -286,28 +309,122 @@ const undecidedOffers = Effect.fn('OwnConsent.undecided')(function* undecidedOff
 
 const lastScope = (history: SubjectConsentHistory): ConsentScope | undefined => history.decisions.at(-1)?.scope;
 
-/** A refusal is not exposed: the customer sees a Consent they refused as not given. */
-const stateByDecision = {
-  GRANTED: 'GIVEN',
-  REFUSED: 'NOT_GIVEN',
-  WITHDRAWN: 'WITHDRAWN',
-} as const satisfies Record<ConsentDecision['decision'], OwnConsent['state']>;
-
+/** A refusal is not exposed: the customer sees a Consent they refused exactly as one never decided. */
 const stateOf = (history: SubjectConsentHistory): Pick<OwnConsent, 'decisionId' | 'effectiveAt' | 'state'> => {
   const { resolution } = history;
   if (resolution.outcome !== 'CURRENT') {
     return { state: resolution.outcome === 'CONFLICT' ? 'UNRESOLVED' : 'NOT_GIVEN' };
   }
   const { decision, decisionId, effectiveAt } = resolution.decision;
-  return { decisionId, effectiveAt, state: stateByDecision[decision] };
+  return decision === 'REFUSED'
+    ? { state: 'NOT_GIVEN' }
+    : { decisionId, effectiveAt, state: decision === 'GRANTED' ? 'GIVEN' : 'WITHDRAWN' };
 };
 
-const channelOrder = ['EMAIL', 'SMS', 'PHONE', 'PUSH'] as const;
-const byChannel = (left: OwnConsent, right: OwnConsent): number =>
-  channelOrder.indexOf(left.channel) - channelOrder.indexOf(right.channel) ||
-  left.scopeRef.localeCompare(right.scopeRef);
+const purposeVersionOf = (world: OwnWorld, scope: ConsentScope): PurposeVersion | undefined =>
+  world.purposes
+    .find(({ purposeRef }) => purposeRef.resourceId === scope.processingPurposeRef.resourceId)
+    ?.versions.find(({ versionId }) => versionId === scope.purposeVersionRef);
 
-/** The customer's own marketing Consent per channel, and the offered channels they decided nothing on. */
+/**
+ * The grant a withdrawal answers: the latest grant of a scope whose Current decision is that grant or unresolved,
+ * effective before now, and only where Privacy can record the withdrawal: the scope's decisions name one Subject, and
+ * after the Purpose Version ended its history is unambiguous (the same rule the decision store applies).
+ */
+const withdrawableGrant = (
+  world: OwnWorld,
+  history: SubjectConsentHistory,
+  now: string,
+): ConsentDecision | undefined => {
+  const { resolution } = history;
+  const answersGrant =
+    (resolution.outcome === 'CURRENT' && resolution.decision.decision === 'GRANTED') ||
+    (resolution.outcome === 'CONFLICT' && resolution.reason === 'SAME_EFFECTIVE_TIME');
+  const grant = history.decisions.findLast(({ decision }) => decision === 'GRANTED');
+  if (!answersGrant || grant === undefined || !isPrivacyInstantBefore(grant.effectiveAt, now)) {
+    return undefined;
+  }
+  const version = purposeVersionOf(world, grant.scope);
+  const withdrawal: ConsentDecision = { ...grant, decision: 'WITHDRAWN', effectiveAt: now, recordedAt: now };
+  return version !== undefined &&
+    validateRetainedConsentWithdrawal(withdrawal, version, history.decisions) === undefined
+    ? grant
+    : undefined;
+};
+
+/** The opaque id of an own Consent: stable for its scope, unique per Tenant and Legal Entity. */
+const consentIdOf = (world: OwnWorld, services: OwnConsentServices, scopeRef: string) =>
+  services.authority
+    .digest(
+      ['privacy.own-consent-id.v1', world.customer.tenantId, world.customer.legalEntityId, scopeRef].join('\u0000'),
+    )
+    .pipe(Effect.map((digest) => `consent-${digest.slice(0, 40)}`));
+
+/** One own Consent the customer may be listed or name in a change: a decided scope, or an offer not decided yet. */
+interface OwnItem {
+  readonly consentId: string;
+  readonly history?: SubjectConsentHistory;
+  /** Present for an offered channel the customer decided nothing on. */
+  readonly offer?: Offer;
+  readonly scope: ConsentScope;
+}
+
+const ownItemsOf = Effect.fn('OwnConsent.items')(function* ownItemsOf(world: OwnWorld, services: OwnConsentServices) {
+  const decided = yield* Effect.forEach(
+    world.histories.flatMap((history) => {
+      const scope = lastScope(history);
+      return scope === undefined ? [] : [{ history, scope }];
+    }),
+    ({ history, scope }) =>
+      consentIdOf(world, services, history.scopeRef).pipe(
+        Effect.map((consentId): OwnItem => ({ consentId, history, scope })),
+      ),
+    { concurrency: 1 },
+  );
+  const undecided = yield* Effect.forEach(
+    yield* undecidedOffers(world, services),
+    ({ offer, scope }) =>
+      consentIdOf(world, services, scope.scopeRef).pipe(
+        Effect.map((consentId): OwnItem => ({ consentId, offer, scope })),
+      ),
+    { concurrency: 1 },
+  );
+  return [...decided, ...undecided];
+});
+
+const channelOrder = ['EMAIL', 'SMS', 'PHONE', 'PUSH'] as const;
+const channelRank = ({ channel }: OwnConsent): number =>
+  channel === undefined ? channelOrder.length : channelOrder.indexOf(channel);
+const byChannel = (left: OwnConsent, right: OwnConsent): number =>
+  channelRank(left) - channelRank(right) || left.consentId.localeCompare(right.consentId);
+
+/** What the customer is listed of one decided scope, or nothing where they can neither see nor change it here. */
+const listedDecision = (
+  world: OwnWorld,
+  request: OwnConsentsRequest,
+  now: string,
+  { consentId, history, scope }: OwnItem & { readonly history: SubjectConsentHistory },
+): OwnConsent | undefined => {
+  const state = stateOf(history);
+  const channel = marketingScopeChannel(scope);
+  const withdrawable = withdrawableGrant(world, history, now) !== undefined;
+  const common = { ...state, consentId, purposeMeaning: scope.purposeMeaning, revision: history.decisions.length };
+  if (channel === undefined) {
+    // Any other own Consent only to withdraw: listed while given or unresolved and Privacy can record the withdrawal.
+    return (state.state === 'GIVEN' || state.state === 'UNRESOLVED') && withdrawable ? common : undefined;
+  }
+  if (state.state === 'UNRESOLVED' && !withdrawable) {
+    return undefined;
+  }
+  const offer = world.offers.find((candidate) => offerCovers(candidate, scope));
+  const giveable = offer !== undefined && (state.state === 'NOT_GIVEN' || state.state === 'WITHDRAWN');
+  return { ...common, channel, ...noticeView(giveable ? noticeIn(offer, request.language) : undefined) };
+};
+
+/**
+ * The customer's own marketing Consent per channel, the offered channels they decided nothing on, and every other own
+ * Consent they can withdraw.
+ */
 export const listOwnConsents = Effect.fn('OwnConsent.list')(function* listOwnConsents(
   scope: OperationalScope,
   request: OwnConsentsRequest,
@@ -315,40 +432,32 @@ export const listOwnConsents = Effect.fn('OwnConsent.list')(function* listOwnCon
   now: string,
 ) {
   const world = yield* observeOwnWorld(scope, request.retailProfileId, services, now);
-  const decided = world.histories.flatMap((history): OwnConsent[] => {
-    const scopeOfHistory = lastScope(history);
-    const channel = scopeOfHistory === undefined ? undefined : marketingScopeChannel(scopeOfHistory);
-    if (scopeOfHistory === undefined || channel === undefined) {
-      return [];
+  const consents = (yield* ownItemsOf(world, services)).flatMap((item): OwnConsent[] => {
+    if (item.history !== undefined) {
+      const listed = listedDecision(world, request, now, { ...item, history: item.history });
+      return listed === undefined ? [] : [listed];
     }
-    const state = stateOf(history);
-    const offer = world.offers.find((candidate) => offerCovers(candidate, scopeOfHistory));
-    const giveable = offer !== undefined && (state.state === 'NOT_GIVEN' || state.state === 'WITHDRAWN');
-    return [
-      {
-        ...state,
-        channel,
-        ...noticeView(giveable ? noticeIn(offer, request.language) : undefined),
-        purposeMeaning: scopeOfHistory.purposeMeaning,
-        revision: history.decisions.length,
-        scopeRef: history.scopeRef,
-      },
-    ];
+    return item.offer === undefined
+      ? []
+      : [
+          {
+            channel: item.offer.channel,
+            consentId: item.consentId,
+            ...noticeView(noticeIn(item.offer, request.language)),
+            purposeMeaning: item.offer.version.meaning,
+            revision: 0,
+            state: 'NOT_GIVEN',
+          },
+        ];
   });
-  const undecided = (yield* undecidedOffers(world, services)).map(({ offer, scope: offered }): OwnConsent => ({
-    channel: offer.channel,
-    ...noticeView(noticeIn(offer, request.language)),
-    purposeMeaning: offer.version.meaning,
-    revision: 0,
-    scopeRef: offered.scopeRef,
-    state: 'NOT_GIVEN',
-  }));
-  return { consents: [...decided, ...undecided].toSorted(byChannel) };
+  return { consents: consents.toSorted(byChannel) };
 });
 
 /** What the Consent Self-Service Action records for a customer's own change. */
 export interface PreparedOwnConsentChange {
   readonly binding: ConsentBinding;
+  /** The revision the customer saw; the Action holds the scope and checks it again just before it appends. */
+  readonly expectedRevision: number;
   readonly provision?: PrivacyNoticeProvision;
   readonly request: ConsentSelfServiceRequest;
 }
@@ -357,16 +466,6 @@ interface ChangeIdentity {
   readonly actionInvocationId: string;
   readonly now: string;
 }
-
-/** The grant a withdrawal answers: the latest grant of the scope, effective before now. */
-const withdrawableGrant = (history: SubjectConsentHistory, now: string): ConsentDecision | undefined => {
-  const { resolution } = history;
-  const withdrawable =
-    (resolution.outcome === 'CURRENT' && resolution.decision.decision === 'GRANTED') ||
-    (resolution.outcome === 'CONFLICT' && resolution.reason === 'SAME_EFFECTIVE_TIME');
-  const grant = history.decisions.findLast(({ decision }) => decision === 'GRANTED');
-  return withdrawable && grant !== undefined && isPrivacyInstantBefore(grant.effectiveAt, now) ? grant : undefined;
-};
 
 const selfServiceRequest = (
   change: OwnConsentChange,
@@ -431,16 +530,19 @@ const shownNoticeProvision = (
   };
 };
 
+/**
+ * Only an offered scope that is not given: giving a Consent already given is refused like any scope the customer may
+ * not give, so a repeat never appends a second grant.
+ */
 const prepareGive = (
   world: OwnWorld,
   change: OwnConsentChange,
-  target: { readonly history?: SubjectConsentHistory; readonly scope: ConsentScope },
+  item: OwnItem,
   identity: ChangeIdentity,
-): Effect.Effect<Omit<PreparedOwnConsentChange, 'binding'>, OwnConsentRefused> => {
-  const offer = world.offers.find((candidate) => offerCovers(candidate, target.scope));
-  const giveable =
-    target.history === undefined || ['NOT_GIVEN', 'WITHDRAWN', 'GIVEN'].includes(stateOf(target.history).state);
-  if (offer === undefined || !giveable) {
+): Effect.Effect<Omit<PreparedOwnConsentChange, 'binding' | 'expectedRevision'>, OwnConsentRefused> => {
+  const offer = world.offers.find((candidate) => offerCovers(candidate, item.scope));
+  const state = item.history === undefined ? 'NOT_GIVEN' : stateOf(item.history).state;
+  if (offer === undefined || (state !== 'NOT_GIVEN' && state !== 'WITHDRAWN')) {
     return Effect.fail(notFound());
   }
   const notice = offer.notices.find(({ versionId }) => versionId === change.noticeId);
@@ -452,19 +554,20 @@ const prepareGive = (
       ),
     );
   }
-  const provision = shownNoticeProvision(target.scope, notice, identity);
+  const provision = shownNoticeProvision(item.scope, notice, identity);
   return Effect.succeed({
     provision,
-    request: selfServiceRequest(change, target.scope, [provision.provisionId], identity),
+    request: selfServiceRequest(change, item.scope, [provision.provisionId], identity),
   });
 };
 
 const prepareWithdrawal = (
+  world: OwnWorld,
   change: OwnConsentChange,
-  history: SubjectConsentHistory | undefined,
+  item: OwnItem,
   identity: ChangeIdentity,
-): Effect.Effect<Omit<PreparedOwnConsentChange, 'binding'>, OwnConsentRefused> => {
-  const grant = history === undefined ? undefined : withdrawableGrant(history, identity.now);
+): Effect.Effect<Omit<PreparedOwnConsentChange, 'binding' | 'expectedRevision'>, OwnConsentRefused> => {
+  const grant = item.history === undefined ? undefined : withdrawableGrant(world, item.history, identity.now);
   return grant === undefined
     ? Effect.fail(notFound())
     : Effect.succeed({ request: selfServiceRequest(change, grant.scope, grant.noticeEvidenceRefs, identity) });
@@ -472,7 +575,7 @@ const prepareWithdrawal = (
 
 /**
  * The exact Self-Service request for the customer's own change, built from Privacy's own records: the customer states
- * a scope they were listed, the revision they saw and, to give, the Notice they were shown.
+ * a Consent they were listed, the revision they saw and, to give, the Notice they were shown.
  */
 export const prepareOwnConsentChange = Effect.fn('OwnConsent.prepareChange')(function* prepareOwnConsentChange(
   scope: OperationalScope,
@@ -481,21 +584,20 @@ export const prepareOwnConsentChange = Effect.fn('OwnConsent.prepareChange')(fun
   services: OwnConsentServices,
 ) {
   const world = yield* observeOwnWorld(scope, change.retailProfileId, services, identity.now);
-  const history = world.histories.find(({ scopeRef }) => scopeRef === change.scopeRef);
-  const offered =
-    history === undefined
-      ? (yield* undecidedOffers(world, services)).find(({ scope: candidate }) => candidate.scopeRef === change.scopeRef)
-      : undefined;
-  const target = history === undefined ? offered?.scope : lastScope(history);
-  if (target === undefined) {
+  const item = (yield* ownItemsOf(world, services)).find(({ consentId }) => consentId === change.consentId);
+  if (item === undefined) {
     return yield* notFound();
   }
-  if ((history?.decisions.length ?? 0) !== change.expectedRevision) {
-    return yield* refused('privacy_own_consent_stale', 'The Consent changed since the customer saw it');
+  if ((item.history?.decisions.length ?? 0) !== change.expectedRevision) {
+    return yield* staleOwnConsent();
   }
   const prepared =
     change.decision === 'GRANTED'
-      ? prepareGive(world, change, history === undefined ? { scope: target } : { history, scope: target }, identity)
-      : prepareWithdrawal(change, history, identity);
-  return { ...(yield* prepared), binding: world.binding } satisfies PreparedOwnConsentChange;
+      ? prepareGive(world, change, item, identity)
+      : prepareWithdrawal(world, change, item, identity);
+  return {
+    ...(yield* prepared),
+    binding: world.binding,
+    expectedRevision: change.expectedRevision,
+  } satisfies PreparedOwnConsentChange;
 });

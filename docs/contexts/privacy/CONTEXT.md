@@ -295,19 +295,24 @@ Each term below is decided by Privacy on every request.
   Consent Notice with wording is effective now.
 - The customer is listed their own marketing scopes, one per channel. They are also listed each offered channel
   they have decided nothing on, as not given. A scope whose decisions contradict each other is listed as
-  unresolved.
-- The customer gives only an offered scope, stating the Notice they were shown. That Notice must be the current
-  Marketing Consent Notice of the scope. Privacy records its Notice Provision with the decision, and the decision
-  cites it.
-- The customer may withdraw any own scope, also one that is no longer offered or is unresolved. The withdrawal cites
-  the evidence of the decision it withdraws.
-- A foreign or unknown scope is not listed, and changing one is refused exactly like an unknown one. A refusal is
-  never not given.
-- The storefront names a Consent by its scope and a revision, which is the number of retained decisions. A change
-  that names another revision is refused as stale.
+  unresolved. Every other own scope (another Purpose, or more than a channel) is listed without a channel while it
+  is given or unresolved, only to withdraw.
+- A scope the customer refused is shown exactly as one never decided: not given, with no decision or time.
+- The customer gives only an offered scope that is not given, stating the Notice they were shown. That Notice must
+  be the current Marketing Consent Notice of the scope. Privacy records its Notice Provision with the decision, and
+  the decision cites it. Giving a scope already given is refused like an unknown one, and appends nothing.
+- The customer may withdraw any own scope that is given or unresolved, also one that is no longer offered, wherever
+  Privacy can record the withdrawal. An unresolved scope it cannot record one for (its decisions name different
+  Subjects, or its Purpose Version ended over an ambiguous history) is not listed. The withdrawal cites the evidence
+  of the decision it withdraws.
+- A foreign or unknown scope is not listed, and changing one is refused exactly like an unknown one.
+- The storefront names a Consent by an opaque id Privacy derives from the scope reference, never the reference
+  itself, and by a revision, which is the number of retained decisions. A change that names another revision is
+  refused as stale, also when two changes race: Privacy holds the scope and checks the revision again just before it
+  appends.
 - Only a customer signed in through a storefront qualifies. Support impersonation, staff sessions and keys do not.
-_Avoid_: reading the list as a subscription or communication preference. Neither the list nor a change touches
-Communications.
+  _Avoid_: reading the list as a subscription or communication preference. Neither the list nor a change touches
+  Communications.
 
 ## Processing Eligibility
 

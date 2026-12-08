@@ -200,6 +200,8 @@ const failure = (
   return error;
 };
 
+const PRIVACY_SUBJECT_LABEL = 'Privacy Subject';
+
 const persistenceFailure = (reason: string, cause?: unknown): PrivacyOperationPersistenceError =>
   failure(privacyOperationPersistenceFailureCode(cause), reason, cause);
 
@@ -695,6 +697,31 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
     }));
   });
 
+  /** The Data Subjects of one Party, through the Party index rather than every Subject of the Legal Entity. */
+  const listPartySubjects: PrivacyOperationRepositoryService['listPartySubjects'] = Effect.fn(
+    'PrivacyOperationPostgresRepository.listPartySubjects',
+  )(function* listPartySubjectsEffect(tenantId, legalEntityId, partyId) {
+    yield* assertScope(tenantId, legalEntityId);
+    const rows = yield* transaction
+      .select({ record: privacySubjects.subjectRecord })
+      .from(privacySubjects)
+      .where(
+        and(
+          eq(privacySubjects.tenantId, tenantId),
+          eq(privacySubjects.legalEntityId, legalEntityId),
+          eq(privacySubjects.subjectKind, 'DATA_SUBJECT'),
+          eq(sql<string>`${privacySubjects.subjectRecord}->'subject'->'partyRef'->>'resourceId'`, partyId),
+        ),
+      )
+      .orderBy(asc(privacySubjects.createdAt))
+      .pipe(Effect.mapError((cause) => persistenceFailure('Privacy Subjects of the Party could not be listed', cause)));
+    return yield* decodeAll(
+      PrivacySubjectRecordSchema,
+      rows.map(({ record }) => record),
+      PRIVACY_SUBJECT_LABEL,
+    );
+  });
+
   const listSubjects: PrivacyOperationRepositoryService['listSubjects'] = Effect.fn(
     'PrivacyOperationPostgresRepository.listSubjects',
   )(function* listSubjectsEffect(tenantId, legalEntityId) {
@@ -708,7 +735,7 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
     return yield* decodeAll(
       PrivacySubjectRecordSchema,
       rows.map(({ record }) => record),
-      'Privacy Subject',
+      PRIVACY_SUBJECT_LABEL,
     );
   });
 
@@ -1163,6 +1190,22 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
       );
     },
   );
+
+  /**
+   * Serializes every write to one Consent scope until the owner transaction ends, so a revision read after the lock is
+   * the revision the next decision is appended to (#332, If-Match). The scope may have no row yet, hence the advisory
+   * lock rather than a row lock. The key is colon-joined, never NUL-joined (PostgreSQL text holds no NUL); only the last part, the scope, is free.
+   */
+  const lockConsentScopeWrites = (tenantId: string, legalEntityId: string, scopeRef: string) => {
+    const lockKey = ['privacy.consent-scope', tenantId, legalEntityId, scopeRef].join(':');
+    return transaction
+      .select({ lock: sql`pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))` })
+      .from(sql`(values (1)) as privacy_consent_scope_lock_anchor(value)`)
+      .pipe(
+        Effect.mapError((cause) => persistenceFailure('Consent scope could not be locked', cause)),
+        Effect.asVoid,
+      );
+  };
 
   const requireConsentPurpose = Effect.fn('PrivacyOperationPostgresRepository.requireConsentPurpose')(
     function* requireConsentPurposeEffect(tenantId: string, legalEntityId: string, decision: ConsentDecision) {
@@ -2199,7 +2242,7 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
         .pipe(Effect.mapError((cause) => persistenceFailure('Privacy Subject could not be loaded', cause)));
       const row = rows.at(0);
       if (row !== undefined) {
-        const current = yield* decode(PrivacySubjectRecordSchema, row.record, 'Privacy Subject');
+        const current = yield* decode(PrivacySubjectRecordSchema, row.record, PRIVACY_SUBJECT_LABEL);
         const { ownerAdmission: _retainedAdmission, ...retainedIntent } = current;
         const { ownerAdmission: _callerAdmission, ...proposedIntent } = subject;
         if (!subjectEquivalent(retainedIntent, proposedIntent)) {
@@ -2397,10 +2440,18 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
     listLegalBasisAssignments,
     listNoticeVersions,
     listOwnerContributions,
+    listPartySubjects,
     listRepresentations,
     listResponsibilities,
     listRetentionRules,
     listSubjects,
+    lockConsentScopeRevision: Effect.fn('PrivacyOperationPostgresRepository.lockConsentScopeRevision')(
+      function* lockConsentScopeRevisionEffect(tenantId, legalEntityId, scopeRef) {
+        yield* assertScope(tenantId, legalEntityId);
+        yield* lockConsentScopeWrites(tenantId, legalEntityId, scopeRef);
+        return (yield* loadConsentHistory(tenantId, legalEntityId, scopeRef)).length;
+      },
+    ),
     readCurrentConsent: Effect.fn('PrivacyOperationPostgresRepository.readCurrentConsent')(
       function* readCurrentConsentEffect(tenantId, legalEntityId, scopeRef) {
         return resolveCurrentConsent(yield* loadConsentHistory(tenantId, legalEntityId, scopeRef));
@@ -2536,6 +2587,7 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
             ? previous
             : yield* conflict('Consent Action invocation was replayed with a different decision');
         }
+        yield* lockConsentScopeWrites(tenantId, legalEntityId, decision.scope.scopeRef);
         const purposeVersion = yield* requireConsentPurpose(tenantId, legalEntityId, decision);
         yield* requireConsentSubject(tenantId, legalEntityId, decision);
         const validNoticeEvidence = yield* consentNoticeEvidenceIsValid(tenantId, legalEntityId, decision);
