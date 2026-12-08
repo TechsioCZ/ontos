@@ -192,7 +192,8 @@ describe('a document-bearing type end to end through the worker (#1409)', () => 
           attention: 'FAILURE',
           reason: 'DOCUMENT_ATTACHMENT_UNSUPPORTED',
         });
-        expect(world.documents.asked).toEqual([{ kind: 'resolve', subject: 'ATTACHMENT:doc-1' }]);
+        // no transport carries an attachment, so its owner is never asked (T3-36)
+        expect(world.documents.asked).toEqual([]);
         // a type that approved only the link never discloses an attachment, and never even asks the owner
         const linkOnly = yield* setup([linkType()]);
         linkOnly.documents.assign('doc-1', assetRef('asset-1'));

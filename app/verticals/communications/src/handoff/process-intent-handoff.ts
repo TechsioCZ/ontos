@@ -21,6 +21,8 @@ import { recoveryPolicyOf } from '../domain/catalog/message-type.ts';
 import { templateContractOf } from '../domain/catalog/template-contract.ts';
 import { DocumentPinSchema, samePin } from '../domain/documents/document-pin.ts';
 import type { DocumentPin } from '../domain/documents/document-pin.ts';
+import { formAllowedByPolicy } from '../domain/documents/document-policy.ts';
+import { formOfReference } from '../domain/documents/document-reference.ts';
 import type { DocumentReference } from '../domain/documents/document-reference.ts';
 import { attemptMayHaveLeft, evidencesPresence, NO_REQUEST_MADE_REASON } from '../domain/history/delivery-result.ts';
 import { stopReasonCodeOf } from '../domain/history/timeline.ts';
@@ -1366,8 +1368,9 @@ const documentLinkSlotOf = ({ language, revision, type }: OpenPins) => {
  * The document disclosure of the step (#1409): asked only when the request names documents, after the Current gates the step
  * has just cleared, and once more as the last question of the preparation, against what the first answers would pin
  * (`pinned`). The type's own `documents` policy decides; a type that has none stops a document the source named instead of
- * dropping it silently. The document owner is never asked for a message that names none. It reads no gate itself: the one
- * final reading of the evaluation follows the first question and its stop keeps the reason of whoever refused (#1667).
+ * dropping it silently. The document owner is never asked for a message that names none, nor for an approved attachment, which
+ * no transport carries. It reads no gate itself: the one final reading of the evaluation follows the first question and its
+ * stop keeps the reason of whoever refused (#1667).
  */
 const documentGate = Effect.fn('Communications.documentGate')(function* gate(
   pins: OpenPins,
@@ -1380,6 +1383,17 @@ const documentGate = Effect.fn('Communications.documentGate')(function* gate(
 ) {
   if (cleared.documentRefs.length === 0) {
     return { existing: [], kind: 'CLEARED', toPin: [] } satisfies DocumentVerdict;
+  }
+  // the prepared transport input carries links only: an attachment the type approved could never be handed off, so it stops
+  // as proven before the owner is asked, and an owner outage can never turn it into a redelivered unknown (T3-36)
+  if (
+    formAllowedByPolicy(pins.type.documents, 'ATTACHMENT') === 'ALLOWED' &&
+    cleared.documentRefs.some((reference) => formOfReference(reference) === 'ATTACHMENT')
+  ) {
+    return {
+      kind: 'STOPPED',
+      reasons: [documentStopOf('DOCUMENT_ATTACHMENT_UNSUPPORTED')],
+    } satisfies DocumentVerdict;
   }
   return yield* discloseDocuments({
     attemptId,

@@ -8,7 +8,7 @@ import { CommunicationRequestIdSchema } from '../../shared/communication-intake.
 import type { MessageIntentIdSchema } from '../../shared/communication-intake.ts';
 import { intentDocumentPins } from '../../src/database/schema.ts';
 import { approvedMessageTypes } from '../../src/domain/catalog/approved-registry.ts';
-import { processIntentHandoff } from '../../src/handoff/process-intent-handoff.ts';
+import { processIntentHandoff, requireRedeliveryWhenRetryDue } from '../../src/handoff/process-intent-handoff.ts';
 import { fixtureRecovery } from '../unit/support/catalog-fixtures.ts';
 import { privacyNotAllowed } from '../unit/support/privacy-fixtures.ts';
 import { ORIGINAL_ADDRESS } from '../unit/support/recipient-fixtures.ts';
@@ -223,6 +223,25 @@ describe('a document message on the wire of the composed Messaging Adapter (#168
       expect(yield* attemptsOf(world, intentId)).toEqual([]);
       expect(yield* pinnedAssets(world, intentId)).toEqual([]);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live(
+    'an approved attachment stops as unsupported before the owner is asked, also while the owner is down (T3-36)',
+    () =>
+      Effect.gen(function* attachmentWhileOwnerDown() {
+        const { adapter, intentId, step, world } = yield* messageNaming({ attachment: true });
+        world.documents.setOutage(true);
+        const processing = yield* step();
+        expect(processing).toMatchObject({
+          kind: 'STOPPED',
+          reasons: [{ category: 'DOCUMENT_ATTACHMENT_UNSUPPORTED', proven: true }],
+        });
+        // never an owner outage that Core would be asked to redeliver
+        yield* requireRedeliveryWhenRetryDue(processing);
+        expect(world.documents.asked).toEqual([]);
+        expect(adapter.requests).toEqual([]);
+        expect(yield* attemptsOf(world, intentId)).toEqual([]);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
   it.live('a lost provider answer leaves the document message unknown with one request and one owner evaluation', () =>
