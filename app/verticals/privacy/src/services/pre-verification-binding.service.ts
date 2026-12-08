@@ -230,6 +230,7 @@ export const evaluatePreVerificationEligibilityRequest = Effect.fn('PrivacyPreVe
     const resolved = resolvePreVerificationIntendedUse(
       services.policies,
       {
+        channel: request.channel,
         intendedUse: request.intendedUse,
         legalEntityId: scope.legalEntityId,
         sourceModuleId: binding.value.source.moduleId,

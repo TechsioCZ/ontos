@@ -57,6 +57,7 @@ const policyOf = (
   overrides: Partial<typeof PreVerificationBindingPolicySchema.Encoded> = {},
 ): PreVerificationBindingPolicy =>
   Schema.decodeUnknownSync(PreVerificationBindingPolicySchema)({
+    channelRefs: ['email'],
     effectiveFrom: '2026-11-01T00:00:00.000Z',
     legalBasisRef: 'fictional-legal-basis:contract',
     policyRef: 'fictional-policy:verify',
@@ -629,6 +630,32 @@ describe('#1752 Privacy resolves the intended use by its reference from the dyna
       expect(answer).toMatchObject(notEvaluatedFor('DATA_CATEGORY_OUTSIDE_USE'));
     }),
   );
+
+  it.live('evaluates the channel against the intended use: another channel is never covered (T3-41)', () =>
+    Effect.gen(function* channels() {
+      // the policy covers e-mail only: an SMS question is not an evaluation of that use, never an ALLOWED echoing `sms`
+      expect(yield* askAs('communications', requestOf({ channel: 'sms' }))).toMatchObject(
+        notEvaluatedFor('INTENDED_USE_NOT_CURRENT'),
+      );
+      expect(yield* askAs('communications', requestOf({ channel: 'email' }))).toMatchObject({
+        facts: { channel: 'email' },
+        outcome: 'ALLOWED',
+      });
+      // a policy that names SMS too covers both
+      const both = [policyOf({ channelRefs: ['email', 'sms'], validUntil: FAR })];
+      expect(
+        yield* askOver(scopeFrom('communications'), requestOf({ channel: 'sms' }), { policies: both }),
+      ).toMatchObject({ facts: { channel: 'sms' }, outcome: 'ALLOWED' });
+    }),
+  );
+
+  it('refuses a policy that names no channel: a channel is configured, never defaulted', () => {
+    expect(() => policyOf({ channelRefs: [] })).toThrow();
+    const { channelRefs: _absent, ...withoutChannels } = Schema.encodeSync(PreVerificationBindingPolicySchema)(
+      policyOf(),
+    );
+    expect(() => Schema.decodeUnknownSync(PreVerificationBindingPolicySchema)(withoutChannels)).toThrow();
+  });
 });
 
 describe('#1752 a registered workload, not the holder of its key, calls the pre-verification operations', () => {

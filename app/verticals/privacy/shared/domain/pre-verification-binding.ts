@@ -90,6 +90,11 @@ const PreVerificationPolicyScopeSchema = Schema.Struct({
  * its validity. Its values are product and legal decisions of the Privacy owner and are configured, never defaulted.
  */
 export const PreVerificationBindingPolicySchema = Schema.Struct({
+  /**
+   * The channels this use covers, for example `email` (#1752 D2). A message on any other channel is another scope and is
+   * never evaluated under this policy. Configured, never defaulted: a policy that names none is refused.
+   */
+  channelRefs: Schema.Array(Ref).check(Schema.isMinLength(1), Schema.isMaxLength(16)),
   effectiveFrom: PrivacyIsoTimestampSchema,
   legalBasisRef: Ref,
   /** Absent for a Tenant-wide realm; never invented. */
@@ -194,12 +199,12 @@ export const resolvePreVerificationPolicy = (
 
 /**
  * The policy a versioned intended-use reference names for an exact use (#1752). Only the configured version of that
- * reference for this Tenant, Legal Entity, source and purpose resolves: an unknown reference or any other version, older
+ * reference for this Tenant, Legal Entity, source, purpose and channel resolves: an unknown reference or any other version, older
  * or newer, is not current, so a stored reference never silently takes new meanings.
  */
 export const resolvePreVerificationIntendedUse = (
   policies: readonly PreVerificationBindingPolicy[],
-  query: PreVerificationPolicyQuery & { readonly intendedUse: PrivacyIntendedUseRef },
+  query: PreVerificationPolicyQuery & { readonly channel: string; readonly intendedUse: PrivacyIntendedUseRef },
   asOf: string,
 ):
   | { readonly kind: 'CURRENT'; readonly policy: PreVerificationBindingPolicy }
@@ -215,7 +220,8 @@ export const resolvePreVerificationIntendedUse = (
       reasonCode: resolved.reasonCode === 'NO_CONTEXT' ? 'INTENDED_USE_NOT_CURRENT' : resolved.reasonCode,
     };
   }
-  return resolved.policy.revision === query.intendedUse.version
+  // the channel is material: a use configured for e-mail is not this use on another channel (T3-41)
+  return resolved.policy.revision === query.intendedUse.version && resolved.policy.channelRefs.includes(query.channel)
     ? resolved
     : { kind: 'NOT_EVALUATED', reasonCode: 'INTENDED_USE_NOT_CURRENT' };
 };
