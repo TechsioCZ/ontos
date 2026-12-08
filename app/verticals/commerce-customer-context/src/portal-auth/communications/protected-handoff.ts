@@ -68,8 +68,10 @@ export interface ReleasedIssuance {
 
 /**
  * Whether Auth's own record lets one release serve the named intent with the named content: BOUND when Communications decided
- * that intent PENDING_HANDOFF for the issuance's request and the content is the one the first release pinned (or this is the
- * first); FOREIGN_INTENT for any other intent; CONTENT_DIFFERS when an earlier release served other content.
+ * that intent PENDING_HANDOFF for the issuance's request and the content is the one that intent's first release pinned (or this
+ * is its first); FOREIGN_INTENT for any other intent; CONTENT_DIFFERS when an earlier release of the same intent served other
+ * content. Auth binds the intent and the content only; which Delivery Attempt of a decided intent asks is Communications' own
+ * to bind (Auth records no attempt).
  */
 export const ReleaseBindingSchema = Schema.Literals(['BOUND', 'CONTENT_DIFFERS', 'FOREIGN_INTENT']);
 export type ReleaseBinding = typeof ReleaseBindingSchema.Type;
@@ -286,6 +288,7 @@ const makeProtectedHandoff = Effect.fn('CommercePortalAuthProtectedHandoff.make'
     }
     const now = yield* DateTime.now;
     const pinned = yield* store.pinReleasedContent({
+      intentId: input.intentId,
       issuanceRef: input.issuanceRef,
       now,
       templateContentDigest: input.templateContentDigest,

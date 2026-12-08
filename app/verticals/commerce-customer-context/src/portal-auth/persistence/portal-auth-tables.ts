@@ -1,5 +1,16 @@
 import { defineRelations, sql } from 'drizzle-orm';
-import { bigint, boolean, index, integer, pgSchema, smallint, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
+import {
+  bigint,
+  boolean,
+  index,
+  integer,
+  jsonb,
+  pgSchema,
+  smallint,
+  text,
+  timestamp,
+  uniqueIndex,
+} from 'drizzle-orm/pg-core';
 
 import { portalAuthAuditEvent } from '../audit/audit-tables.ts';
 
@@ -62,6 +73,15 @@ export const user = commercePortalAuthSchema.table(
     name: text('name').notNull(),
     twoFactorEnabled: boolean('two_factor_enabled').default(false),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+    /**
+     * RETIRED by AD-3 (the OD-4 continuation is a read-only observation): no code of this release reads or writes these three
+     * columns. They stay only so an instance of the previous release still runs against this schema during a rolling deploy
+     * and after a rollback (Auth migrations run before the new API starts). A later release drops them, once no instance of
+     * the previous release runs. Their defaults keep every insert of this release valid.
+     */
+    verificationPossibleSubmissions: integer('verification_possible_submissions'),
+    verificationRefusedSubmissions: integer('verification_refused_submissions').default(0).notNull(),
+    verificationSendClaimed: boolean('verification_send_claimed').default(false).notNull(),
   },
   (table) => [
     // One governed invocation may create at most one account. The index is partial because every
@@ -289,8 +309,12 @@ export const communicationIssuance = commercePortalAuthSchema.table(
     issuedAt: timestamp('issued_at', { withTimezone: true }).notNull(),
     protectedValue: text('protected_value'),
     providerSubjectId: text('provider_subject_id').notNull(),
-    /** The template content digest the first protected release served; every later release must serve the same content. */
-    releasedContentDigest: text('released_content_digest'),
+    /**
+     * Per decided intent, the template content digest its first protected release served: every later release of that intent
+     * must serve the same content. Keyed by intent because one request may be decided into more than one PENDING_HANDOFF
+     * intent (Communications' catalog decides that, not Auth), each with a template of its own.
+     */
+    releasedContentDigests: jsonb('released_content_digests').$type<Readonly<Record<string, string>>>(),
     settledState: text('settled_state'),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },

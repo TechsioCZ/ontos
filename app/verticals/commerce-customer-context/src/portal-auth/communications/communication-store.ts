@@ -83,10 +83,12 @@ export interface PortalAuthCommunicationStoreService {
     tenantId: Option.Option<string>,
   ) => Effect.Effect<boolean, PortalAuthCommunicationUnavailable>;
   /**
-   * Pins the digest of the template content the issuance's value is released into, at its first release. Answers whether the
-   * issuance now serves exactly that content: false when an earlier release pinned other content (or no issuance exists).
+   * Pins, per intent, the digest of the template content the issuance's value is released into, at that intent's first
+   * release. Answers whether the intent now serves exactly that content: false when an earlier release of the SAME intent
+   * pinned other content (or no issuance exists). Another intent of the same request pins its own content.
    */
   readonly pinReleasedContent: (input: {
+    readonly intentId: string;
     readonly issuanceRef: PortalAuthIssuanceRef;
     readonly now: DateTime.Utc;
     readonly templateContentDigest: string;

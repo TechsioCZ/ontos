@@ -48,7 +48,7 @@ export interface CommunicationStoreDouble {
   readonly failNextRecord: Ref.Ref<boolean>;
   readonly issuances: Ref.Ref<ReadonlyMap<string, StoredIssuance>>;
   readonly outbox: Ref.Ref<ReadonlyMap<string, OutboxRow>>;
-  /** The template content digest each issuance's first protected release pinned. */
+  /** The template content digest each (issuance, intent)'s first protected release pinned, keyed `issuanceRef|intentId`. */
   readonly releasedContent: Ref.Ref<ReadonlyMap<string, string>>;
   readonly service: PortalAuthCommunicationStoreService;
 }
@@ -256,17 +256,18 @@ export const makeCommunicationStoreDouble = (): CommunicationStoreDouble => {
         return [expired.length, new Map([...all, ...replaced])] as const;
       }),
     holdsRequest: (tenantId) => Ref.get(outbox).pipe(Effect.map(holdsRequestOf(tenantId))),
-    pinReleasedContent: ({ issuanceRef, templateContentDigest }) =>
+    pinReleasedContent: ({ intentId, issuanceRef, templateContentDigest }) =>
       Effect.gen(function* pin() {
         if (!(yield* Ref.get(issuances)).has(issuanceRef)) {
           return false;
         }
+        const key = `${issuanceRef}|${intentId}`;
         return yield* Ref.modify(releasedContent, (pinned) => {
-          const earlier = pinned.get(issuanceRef);
+          const earlier = pinned.get(key);
           if (earlier !== undefined) {
             return [earlier === templateContentDigest, pinned] as const;
           }
-          return [true, new Map([...pinned, [issuanceRef, templateContentDigest]])] as const;
+          return [true, new Map([...pinned, [key, templateContentDigest]])] as const;
         });
       }),
     record,

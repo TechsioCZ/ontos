@@ -225,17 +225,19 @@ export const makeCommercePortalAuthCommunicationStore = (
         Effect.mapError(stateUnavailable),
       );
 
-  const pinReleasedContent: PortalAuthCommunicationStoreService['pinReleasedContent'] = (input) =>
-    database
+  /** One conditional write per (issuance, intent): the first release of an intent pins its content, later ones must match. */
+  const pinReleasedContent: PortalAuthCommunicationStoreService['pinReleasedContent'] = (input) => {
+    const pinnedOfIntent = sql`(${communicationIssuance.releasedContentDigests} ->> ${input.intentId}::text)`;
+    return database
       .update(communicationIssuance)
-      .set({ releasedContentDigest: input.templateContentDigest, updatedAt: dateOf(input.now) })
+      .set({
+        releasedContentDigests: sql`coalesce(${communicationIssuance.releasedContentDigests}, '{}'::jsonb) || jsonb_build_object(${input.intentId}::text, ${input.templateContentDigest}::text)`,
+        updatedAt: dateOf(input.now),
+      })
       .where(
         and(
           eq(communicationIssuance.issuanceRef, input.issuanceRef),
-          or(
-            isNull(communicationIssuance.releasedContentDigest),
-            eq(communicationIssuance.releasedContentDigest, input.templateContentDigest),
-          ),
+          or(sql`${pinnedOfIntent} IS NULL`, sql`${pinnedOfIntent} = ${input.templateContentDigest}::text`),
         ),
       )
       .returning({ issuanceRef: communicationIssuance.issuanceRef })
@@ -243,6 +245,7 @@ export const makeCommercePortalAuthCommunicationStore = (
         Effect.map((rows) => rows.length > 0),
         Effect.mapError(stateUnavailable),
       );
+  };
 
   const settle = (issuanceRef: PortalAuthIssuanceRef, state: IssuanceSettlement) =>
     DateTime.nowAsDate.pipe(
