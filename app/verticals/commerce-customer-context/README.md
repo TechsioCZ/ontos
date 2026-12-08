@@ -240,10 +240,19 @@ committed, the asked binding is the stored one, the invitation and proof are Cur
 administrator still manages the Counterparty's access. Work that is not visible as committed is
 unconfirmed, which releases nothing and proves nothing invalid.
 
-No job clears stored sealed values: their retention is an owner and Privacy decision. A value sealed under a
-replaced secret can no longer be opened, so it is never released. **Leave the secret unset** in a deployment
-until the owner decision OD-6 is closed and the relay credential is bound: until then no invitation message can
-be sent, and every Create or Resend would leave a delivery that blocks release publication until an operator resolves it.
+**Sealed proof material is owned by this module, and its retention is an open obligation handed to the Privacy
+owner (AD-12).** commerce-customer-context, the #326 invitation owner, seals, stores and alone opens the material
+(`counterparty_invitation_claim_proofs.sealed_delivery_material`). Once a proof is expired, revoked, claimed or
+rotated the release refuses it, but the material stays stored and decryptable with the deployment key. How long it
+may stay is not this module's decision: the Privacy owner decides it under a Privacy rule, with human confirmation.
+Until then the obligation is reported open (`src/database/sealed-proof-retention.ts`, test
+`tests/unit/sealed-proof-retention.test.ts`), with every retention input pending and none defaulted. **Nothing
+destroys the material automatically**: no state transition, trigger or sweep clears a sealed value (#1606 addendum
+§5, #1598 R1-R9 §3). Privacy's owner-inventory Read does not yet ask this module, so the obligation is declared here
+and not yet visible in Privacy. A value sealed under a replaced secret can no longer be opened, so it is never
+released. **Leave the secret unset** in a deployment until the owner decision OD-6 is closed and the relay credential
+is bound: until then no invitation message can be sent, and each Create or Resend leaves a delivery that waits, without
+blocking release publication, until the invitation expires.
 
 Communications asks through two Reads published in `@app/counterparty-invitation-contracts`, both
 Legal-Entity-scoped and answered only to the Communications module calling as the exact registered workload.
