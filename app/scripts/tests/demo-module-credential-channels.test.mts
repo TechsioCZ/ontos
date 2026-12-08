@@ -10,8 +10,8 @@ const channels = path.resolve(import.meta.dirname, '../demo/module-credential-ch
 
 /**
  * The local demo's channel helpers, driven by real bash and FIFOs: a handover never blocks (a dead server, or a live
- * process that never opened its channel), a live reader receives exactly its line, and the private channel directory
- * is gone once the launching shell exits.
+ * process that never opened its channel), a live reader receives both handovers on one FIFO, and the private
+ * channel directory is gone once the launching shell exits.
  */
 const HARNESS = `
 set -eu
@@ -37,16 +37,21 @@ kill "$idle"; wait "$idle" 2>/dev/null || true
 channel_open live
 # As up.sh launches a server: its file descriptor 3 is open on the FIFO before the handover happens.
 exec 8<>"$CHANNEL_DIR/live"
-( IFS= read -r got <&8; printf 'live=%s\\n' "$got" ) & reader=$!
+(
+  IFS= read -r got <&8; printf 'live=%s\\n' "$got"
+  IFS= read -r got <&8; printf 'rotated=%s\\n' "$got"
+) & reader=$!
 exec 8>&-
 echo "$reader" > "$PID_DIR/live.pid"
 hand_over live '{"credentials":{},"schemaVersion":1}'
+[ -p "$CHANNEL_DIR/live" ]
+hand_over live 'rotation-line'
 wait "$reader"
 rm -rf "$PID_DIR"
 `;
 
 it.live(
-  'hands a demo module its credential line without ever blocking, and removes the channels on exit',
+  'delivers both demo credential handovers on one FIFO and removes it on exit',
   () =>
     Effect.scoped(
       Effect.gen(function* demoChannels() {
@@ -64,6 +69,7 @@ it.live(
         expect(output).toContain('dead=refused');
         expect(output).toContain('idle=returned');
         expect(output).toContain('live={"credentials":{},"schemaVersion":1}');
+        expect(output).toContain('rotated=rotation-line');
         const directory = /^dir=(?<directory>.+)$/mu.exec(output)?.groups?.directory;
         expect(directory).toBeDefined();
         expect(directory === undefined ? true : existsSync(directory)).toBe(false);

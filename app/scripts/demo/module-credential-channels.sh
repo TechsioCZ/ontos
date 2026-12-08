@@ -23,10 +23,11 @@ hand_over() { # hand_over <app-id> <handover line>: write one module's handover 
     rm -f "$fifo"
     return 1
   fi
+  # Both boot handovers must reach the same FIFO. Refuse a missing channel rather than creating a file.
+  [ -p "$fifo" ] || return 1
   # Opened read-write, the FIFO never blocks the open, and one line fits the pipe buffer, so the write never blocks
   # either: if the server dies in between, the line is simply dropped with the last open end.
   exec 9<>"$fifo"
   printf '%s\n' "$2" >&9
   exec 9>&-
-  rm -f "$fifo"
 }

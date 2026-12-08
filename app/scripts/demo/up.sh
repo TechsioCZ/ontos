@@ -284,18 +284,6 @@ else
     say "WARN db:verify failed (placeholder seeds?): $(grep -E "failed|must" "$LOG_DIR/db-verify.log" | tail -2 | tr "\n" " ")"
 fi
 
-say "starting the outbox worker host"
-# It hosts every owner's workers, so it receives their keys on its private channel and holds each in its owner's slot.
-ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL="http://127.0.0.1:$COMPOSITION_PORT/active" \
-  ONTOS_DEMO_VERTICALS="$(IFS=,; echo "${VERTICALS[*]}")" ONTOS_MODULE_CREDENTIAL_HANDOVER=fd3 \
-  nohup "${WITH_ENV[@]}" node --experimental-strip-types ./scripts/outbox-worker-host.generated.mts \
-  >"$LOG_DIR/outbox-worker-host.log" 2>&1 </dev/null \
-  3< <(printf '%s' "$MODULE_CREDENTIALS" | "${WITH_ENV[@]}" node scripts/zerops/module-credential-handover.mts handover) &
-echo $! >"$PID_DIR/outbox-worker-host.pid"
-sleep 3
-kill -0 "$(cat "$PID_DIR/outbox-worker-host.pid")" 2>/dev/null ||
-  say "WARN outbox worker host exited; see $LOG_DIR/outbox-worker-host.log"
-
 # Real e-mail: after-commit dispatcher (ŠroubShop order e-mails, Nájempark payment reminders) over SMTP (Mailpit by default).
 say "starting the e-mail dispatcher (SMTP ${SMTP_HOST:-127.0.0.1}:${SMTP_PORT:-1025})"
 start email-dispatcher "${WITH_ENV[@]}" node scripts/demo/email-dispatcher/main.mts
@@ -319,6 +307,18 @@ MODULE_CREDENTIALS="$(ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL="http://127.0.0.1
 for id in "${VERTICALS[@]}"; do
   if is_caller "$id"; then hand_over_credential "$id" || true; fi
 done
+say "starting the outbox worker host"
+# It hosts every owner's workers, so it receives their keys on its private channel and holds each in its owner's slot.
+ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL="http://127.0.0.1:$COMPOSITION_PORT/active" \
+  ONTOS_DEMO_VERTICALS="$(IFS=,; echo "${VERTICALS[*]}")" ONTOS_MODULE_CREDENTIAL_HANDOVER=fd3 \
+  nohup "${WITH_ENV[@]}" node --experimental-strip-types ./scripts/outbox-worker-host.generated.mts \
+  >"$LOG_DIR/outbox-worker-host.log" 2>&1 </dev/null \
+  3< <(printf '%s' "$MODULE_CREDENTIALS" | "${WITH_ENV[@]}" node scripts/zerops/module-credential-handover.mts handover) &
+echo $! >"$PID_DIR/outbox-worker-host.pid"
+sleep 3
+kill -0 "$(cat "$PID_DIR/outbox-worker-host.pid")" 2>/dev/null ||
+  say "WARN outbox worker host exited; see $LOG_DIR/outbox-worker-host.log"
+
 if [ "${DEMO_RESET:-1}" = 0 ]; then
   # The reset command activates this release before seeding. On a restart, activate it here instead.
   step access-release "${WITH_ENV[@]}" node scripts/activate-access-catalog-release.mts
