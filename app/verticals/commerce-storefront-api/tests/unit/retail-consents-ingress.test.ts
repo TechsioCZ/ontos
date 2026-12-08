@@ -8,7 +8,7 @@ import {
 import { mapOwnerChangeFailure, restChangeCause } from '../../api/ingress/owner-outcome-mapping.ts';
 
 /*
- * The storefront's view of the customer's own marketing Consent (#332, #1412): only the allowlisted facts leave the
+ * The storefront's view of the customer's own Consent (#332, #1412): only the allowlisted facts leave the
  * edge, a change states exactly what the customer chose, and Privacy's refusals keep their meaning.
  */
 
@@ -16,10 +16,11 @@ const profileId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const noticeId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
 
 describe('Retail Consent projection', () => {
-  it('publishes only the channel, purpose meaning, state, decision, time, revision and Notice', () => {
+  it('publishes only the opaque id, channel, purpose meaning, state, decision, time, revision and Notice', () => {
     // Privacy's answer as decoded; anything more an owner might send is dropped as well.
     const owner = {
       channel: 'EMAIL',
+      consentId: 'consent-email-abc',
       decisionId: 'consent-self-service:1',
       effectiveAt: '2026-12-08T10:00:00.000Z',
       notice: { language: 'cs-CZ', noticeId, wording: 'Souhlasím.' },
@@ -27,13 +28,13 @@ describe('Retail Consent projection', () => {
       privacySubjectRef: { resourceId: 'subject:secret' },
       purposeMeaning: 'Obchodní sdělení',
       revision: 2,
-      scopeRef: 'marketing-email-abc',
+      scopeRef: 'scope:secret',
       state: 'GIVEN',
     } as const;
     const projected = projectConsent(owner);
     expect(projected).toStrictEqual({
       channel: 'EMAIL',
-      consentId: 'marketing-email-abc',
+      consentId: 'consent-email-abc',
       decisionId: 'consent-self-service:1',
       effectiveAt: '2026-12-08T10:00:00.000Z',
       notice: { language: 'cs-CZ', noticeId, wording: 'Souhlasím.' },
@@ -48,17 +49,37 @@ describe('Retail Consent projection', () => {
     expect(
       projectConsent({
         channel: 'SMS',
+        consentId: 'consent-sms-abc',
         purposeMeaning: 'Obchodní sdělení',
         revision: 0,
-        scopeRef: 'marketing-sms-abc',
         state: 'NOT_GIVEN',
       }),
     ).toStrictEqual({
       channel: 'SMS',
-      consentId: 'marketing-sms-abc',
+      consentId: 'consent-sms-abc',
       purposeMeaning: 'Obchodní sdělení',
       revision: 0,
       state: 'NOT_GIVEN',
+    });
+  });
+
+  it('publishes an own Consent that is not marketing without a channel or Notice', () => {
+    expect(
+      projectConsent({
+        consentId: 'consent-profiling-abc',
+        decisionId: 'consent-self-service:3',
+        effectiveAt: '2026-12-08T10:00:00.000Z',
+        purposeMeaning: 'Profilování',
+        revision: 1,
+        state: 'GIVEN',
+      }),
+    ).toStrictEqual({
+      consentId: 'consent-profiling-abc',
+      decisionId: 'consent-self-service:3',
+      effectiveAt: '2026-12-08T10:00:00.000Z',
+      purposeMeaning: 'Profilování',
+      revision: 1,
+      state: 'GIVEN',
     });
   });
 
@@ -67,7 +88,6 @@ describe('Retail Consent projection', () => {
       decision: 'WITHDRAWN',
       decisionId: 'consent-self-service:2',
       effectiveAt: '2026-12-08T11:00:00.000Z',
-      scope: { scopeRef: 'marketing-email-abc' },
     } as const;
     expect(projectConsentChange('marketing-email-abc', { decision })).toStrictEqual({
       consentId: 'marketing-email-abc',
@@ -86,19 +106,19 @@ describe('Retail Consent change', () => {
   it('gives with the Notice shown and withdraws without one, at the revision of If-Match', () => {
     const params = { consentId: 'marketing-email-abc', profileId };
     expect(consentChangePayload(params, { noticeId, state: 'GIVEN' }, 0)).toStrictEqual({
+      consentId: 'marketing-email-abc',
       decision: 'GRANTED',
       expectedRevision: 0,
       kind: 'OWN_RETAIL_PROFILE',
       noticeId,
       retailProfileId: profileId,
-      scopeRef: 'marketing-email-abc',
     });
     expect(consentChangePayload(params, { state: 'WITHDRAWN' }, 3)).toStrictEqual({
+      consentId: 'marketing-email-abc',
       decision: 'WITHDRAWN',
       expectedRevision: 3,
       kind: 'OWN_RETAIL_PROFILE',
       retailProfileId: profileId,
-      scopeRef: 'marketing-email-abc',
     });
   });
 

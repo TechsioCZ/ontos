@@ -1,6 +1,6 @@
 /**
- * Giving or withdrawing one marketing Consent of the signed-in Retail customer's own profile (#332, #1412). Privacy owns
- * the change; the list and its projection are in `retail-consents`.
+ * Giving one offered marketing Consent, or withdrawing any own Consent, of the signed-in Retail customer's own profile
+ * (#332, #1412). Privacy owns the change; the list and its projection are in `retail-consents`.
  */
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
@@ -77,7 +77,7 @@ export const RetailConsentChangeChannelApi = HttpApi.make('RetailConsentChangeCh
           ownerOperations: [CURRENT_APPLICATION, PRIVACY_CONSENT_SELF_SERVICE],
           permission: ownConsentPermission('consent.self-service'),
           purpose:
-            'Gives (`GIVEN`, stating the `noticeId` of the Notice the list showed) or withdraws (`WITHDRAWN`) one marketing Consent of the signed-in customer’s own profile, against its revision in `If-Match`. Withdrawing changes no subscription or communication preference. A Consent that is not the customer’s, unknown, or not one they may give answers `404` CONSENT_NOT_FOUND alike.',
+            'Gives (`GIVEN`, stating the `noticeId` of the Notice the list showed) one offered marketing Consent that is not given, or withdraws (`WITHDRAWN`) any own Consent the list showed as `GIVEN` or `UNRESOLVED`, of the signed-in customer’s own profile, against its revision in `If-Match` (a revision another change replaced answers `412`, also when both changes race). Withdrawing changes no subscription or communication preference. A Consent that is not the customer’s, unknown, already given, or not one they may give answers `404` CONSENT_NOT_FOUND alike.',
           waitingComponents: [],
         },
       }),

@@ -3149,7 +3149,7 @@
             "PUSH",
             "SMS"
           ],
-          "required": true,
+          "required": false,
           "type": "string"
         },
         "200.consents[].consentId": {

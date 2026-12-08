@@ -17475,7 +17475,6 @@
                           }
                         },
                         "required": [
-                          "channel",
                           "consentId",
                           "purposeMeaning",
                           "revision",
@@ -17661,7 +17660,7 @@
             }
           }
         },
-        "description": "The marketing Consent of the signed-in customer’s own profile, one per channel (`EMAIL`, `SMS`, `PHONE`, `PUSH`): the channels they decided and the channels the shop offers that they decided nothing on yet (`NOT_GIVEN`, revision `0`), each with the revision a change states and, where it can be given now, the Notice to show first.",
+        "description": "The Consent of the signed-in customer’s own profile: their marketing Consent per channel (`EMAIL`, `SMS`, `PHONE`, `PUSH`), the channels the shop offers that they decided nothing on yet (`NOT_GIVEN`, revision `0`), and, without a `channel`, every other own Consent they can withdraw (`GIVEN` or `UNRESOLVED`, withdraw only); each with an opaque `consentId`, the revision a change states and, where it can be given now, the Notice to show first.",
         "x-ontos-acceptance": {
           "negative": [
             {
@@ -17974,7 +17973,7 @@
             }
           }
         },
-        "description": "Gives (`GIVEN`, stating the `noticeId` of the Notice the list showed) or withdraws (`WITHDRAWN`) one marketing Consent of the signed-in customer’s own profile, against its revision in `If-Match`. Withdrawing changes no subscription or communication preference. A Consent that is not the customer’s, unknown, or not one they may give answers `404` CONSENT_NOT_FOUND alike.",
+        "description": "Gives (`GIVEN`, stating the `noticeId` of the Notice the list showed) one offered marketing Consent that is not given, or withdraws (`WITHDRAWN`) any own Consent the list showed as `GIVEN` or `UNRESOLVED`, of the signed-in customer’s own profile, against its revision in `If-Match` (a revision another change replaced answers `412`, also when both changes race). Withdrawing changes no subscription or communication preference. A Consent that is not the customer’s, unknown, already given, or not one they may give answers `404` CONSENT_NOT_FOUND alike.",
         "requestBody": {
           "content": {
             "application/json": {

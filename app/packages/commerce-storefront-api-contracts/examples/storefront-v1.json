@@ -2949,7 +2949,7 @@
               "consents": [
                 {
                   "channel": "EMAIL",
-                  "consentId": "marketing-email-1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d",
+                  "consentId": "consent-1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d",
                   "decisionId": "consent-self-service:dddddddd-dddd-4ddd-8ddd-dddddddddddd",
                   "effectiveAt": "2026-12-08T10:00:00.000Z",
                   "purposeMeaning": "Zasílání obchodních sdělení",
@@ -2958,7 +2958,7 @@
                 },
                 {
                   "channel": "SMS",
-                  "consentId": "marketing-sms-0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c",
+                  "consentId": "consent-0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c",
                   "notice": {
                     "language": "cs-CZ",
                     "noticeId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
@@ -2967,6 +2967,14 @@
                   "purposeMeaning": "Zasílání obchodních sdělení",
                   "revision": 0,
                   "state": "NOT_GIVEN"
+                },
+                {
+                  "consentId": "consent-7c6b5a4938271605f4e3d2c1b0a9988776655443",
+                  "decisionId": "consent-self-service:cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+                  "effectiveAt": "2026-11-20T09:00:00.000Z",
+                  "purposeMeaning": "Personalizace nabídek podle nákupů",
+                  "revision": 1,
+                  "state": "GIVEN"
                 }
               ],
               "profileId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
@@ -3005,7 +3013,7 @@
         {
           "request": {
             "method": "PUT",
-            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/consents/marketing-sms-0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/consents/consent-0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c",
             "headers": {
               "ontos-channel": "B2C",
               "x-correlation-id": "example-correlation-1",
@@ -3020,7 +3028,7 @@
           "response": {
             "status": 200,
             "body": {
-              "consentId": "marketing-sms-0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c",
+              "consentId": "consent-0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c",
               "decisionId": "consent-self-service:ffffffff-ffff-4fff-8fff-ffffffffffff",
               "effectiveAt": "2026-12-08T10:05:00.000Z",
               "state": "GIVEN"
@@ -3033,7 +3041,7 @@
         {
           "request": {
             "method": "PUT",
-            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/consents/marketing-sms-0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/consents/consent-0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c",
             "headers": {
               "ontos-channel": "B2C",
               "x-correlation-id": "example-correlation-1",

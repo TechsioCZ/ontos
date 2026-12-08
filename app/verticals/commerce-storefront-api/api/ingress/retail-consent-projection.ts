@@ -26,15 +26,17 @@ export const privacyOwnerRequest = Effect.fn('RetailConsents.request')(function*
   } satisfies OwnConsentClientRequest;
 });
 
-/** Only the allowlisted facts of one Consent: never a Privacy Subject, Party, scope dimension or evidence. */
+/** Only the allowlisted facts of one Consent: never a Privacy Subject, Party, scope reference, dimension or evidence. */
 export const projectConsent = (consent: OwnConsent): StorefrontConsent => {
   const projected: Types.Mutable<StorefrontConsent> = {
-    channel: consent.channel,
-    consentId: consent.scopeRef,
+    consentId: consent.consentId,
     purposeMeaning: consent.purposeMeaning,
     revision: consent.revision,
     state: consent.state,
   };
+  if (consent.channel !== undefined) {
+    projected.channel = consent.channel;
+  }
   if (consent.decisionId !== undefined) {
     projected.decisionId = consent.decisionId;
   }
@@ -66,11 +68,11 @@ export const consentChangePayload = (
   expectedRevision: number,
 ) => {
   const base = {
+    consentId,
     decision: state === 'GIVEN' ? ('GRANTED' as const) : ('WITHDRAWN' as const),
     expectedRevision,
     kind: 'OWN_RETAIL_PROFILE' as const,
     retailProfileId: profileId,
-    scopeRef: consentId,
   };
   return noticeId === undefined ? base : { ...base, noticeId };
 };

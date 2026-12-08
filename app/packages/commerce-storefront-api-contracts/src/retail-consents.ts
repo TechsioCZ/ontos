@@ -1,9 +1,10 @@
 /**
- * The signed-in Retail customer's own marketing Consent (#332, #1412): the channels they gave or withdrew Consent on,
- * the channels the shop offers that they decided nothing on yet, and giving or withdrawing one of them. Privacy owns
- * every answer; the customer names only their profile, a Consent the list showed, the revision they saw and, to give,
- * the Notice they were shown. No Privacy Subject, Party or evidence is published. A give or withdrawal is its own group
- * (`retail-consent-change`), so a read entrypoint never carries a change.
+ * The signed-in Retail customer's own Consent (#332, #1412): the marketing channels they gave or withdrew Consent on,
+ * the channels the shop offers that they decided nothing on yet, every other own Consent they can withdraw, and giving
+ * or withdrawing one of them. Privacy owns every answer; the customer names only their profile, a Consent the list
+ * showed, the revision they saw and, to give, the Notice they were shown. No Privacy Subject, Party, scope reference or
+ * evidence is published. A give or withdrawal is its own group (`retail-consent-change`), so a read entrypoint never
+ * carries a change.
  */
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
@@ -23,10 +24,13 @@ const instant = Schema.toEncoded(Schema.DateTimeUtcFromString);
 /** Privacy's reference of one recorded decision. */
 const decisionId = Schema.toEncoded(text.pipe(Schema.brand('ConsentDecisionId')));
 
-/** The Consent a list item names: Privacy's own reference, a selector Privacy checks; it grants nothing. */
+/** The Consent a list item names: Privacy's opaque id, stable for that Consent; a selector Privacy checks, it grants nothing. */
 export const StorefrontConsentIdSchema = Schema.toEncoded(text.pipe(Schema.brand('StorefrontConsentId')));
 export const StorefrontConsentChannelSchema = Schema.Literals(['EMAIL', 'SMS', 'PHONE', 'PUSH']);
-/** `UNRESOLVED`: Privacy holds decisions that contradict each other; the customer may withdraw it. */
+/**
+ * `NOT_GIVEN` also stands for a Consent the customer refused earlier, with no decision id or time. `UNRESOLVED`: Privacy
+ * holds decisions that contradict each other; the customer may withdraw it (one they cannot withdraw is not listed).
+ */
 export const StorefrontConsentStateSchema = Schema.Literals(['GIVEN', 'WITHDRAWN', 'NOT_GIVEN', 'UNRESOLVED']);
 
 /** A language tag such as `cs-CZ`. */
@@ -43,11 +47,13 @@ export const StorefrontConsentNoticeSchema = Schema.Struct({
 });
 
 /**
- * One marketing Consent of the customer. `revision` is what a change states in `If-Match` (`"<revision>"`): `0` while
- * nothing is decided. `notice` is present where the customer can give it now.
+ * One own Consent of the customer. `revision` is what a change states in `If-Match` (`"<revision>"`): `0` while nothing
+ * is decided. A marketing Consent names its `channel`, and `notice` is present where the customer can give it now. An
+ * item without `channel` is any other own Consent (another purpose, or more than a channel): it is listed while `GIVEN`
+ * or `UNRESOLVED`, has no `notice`, and the customer can only withdraw it.
  */
 export const StorefrontConsentSchema = Schema.Struct({
-  channel: StorefrontConsentChannelSchema,
+  channel: Schema.optionalKey(StorefrontConsentChannelSchema),
   consentId: StorefrontConsentIdSchema,
   decisionId: Schema.optionalKey(decisionId),
   effectiveAt: Schema.optionalKey(instant),
@@ -125,7 +131,7 @@ export const RetailConsentsChannelApi = HttpApi.make('RetailConsentsChannelApi')
           ownerOperations: [CURRENT_APPLICATION, PRIVACY_OWN_CONSENTS],
           permission: ownConsentPermission('own-consent.read'),
           purpose:
-            'The marketing Consent of the signed-in customer’s own profile, one per channel (`EMAIL`, `SMS`, `PHONE`, `PUSH`): the channels they decided and the channels the shop offers that they decided nothing on yet (`NOT_GIVEN`, revision `0`), each with the revision a change states and, where it can be given now, the Notice to show first.',
+            'The Consent of the signed-in customer’s own profile: their marketing Consent per channel (`EMAIL`, `SMS`, `PHONE`, `PUSH`), the channels the shop offers that they decided nothing on yet (`NOT_GIVEN`, revision `0`), and, without a `channel`, every other own Consent they can withdraw (`GIVEN` or `UNRESOLVED`, withdraw only); each with an opaque `consentId`, the revision a change states and, where it can be given now, the Notice to show first.',
           waitingComponents: [],
         },
       }),
