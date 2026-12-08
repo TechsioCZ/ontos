@@ -205,7 +205,8 @@ export const counterpartyInvitationAssessmentAnswer = Effect.fn('CounterpartyInv
     if (Option.isNone(address)) {
       return refused('CONTACT_NOT_CURRENT');
     }
-    if (!(yield* contactTied(services, input, decision.sealBinding))) {
+    // only a contact the company rule admitted is held to the tie again; a staff inviter's keeps the Party-read rule
+    if (decision.contactRule === 'COMPANY_TIE' && !(yield* contactTied(services, input, decision.sealBinding))) {
       return refused('CONTACT_NOT_TIED');
     }
     const [company, linkConfigured] = yield* Effect.all(
@@ -251,7 +252,7 @@ export const counterpartyInvitationReleaseAnswer = Effect.fn('CounterpartyInvita
     if (Option.isNone(endpoint)) {
       return refused('CONTACT_NOT_CURRENT');
     }
-    if (!(yield* contactTied(services, input, released))) {
+    if (released.contactRule === 'COMPANY_TIE' && !(yield* contactTied(services, input, released))) {
       return refused('CONTACT_NOT_TIED');
     }
     const company = yield* approvedCompanyName(services, input);

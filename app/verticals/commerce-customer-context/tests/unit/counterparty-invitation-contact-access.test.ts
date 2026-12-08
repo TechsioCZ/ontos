@@ -21,8 +21,9 @@ import { expect, it } from 'effect-rstest';
 
 import { CounterpartyAccessContractViolation } from '../../shared/domain/counterparty-access-contract-violation.ts';
 import { CounterpartyAccessUnavailable } from '../../shared/domain/counterparty-access-unavailable.ts';
+import { invitationContactRuleOf } from '../../shared/domain/invitation-contact-reference.ts';
+import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '../../shared/portal-auth-contracts.ts';
 import {
-  inviterManagesCounterpartyOver,
   requireInvitationContactUsing,
   requireReadableInvitationContact,
   requireTiedInvitationContact,
@@ -213,56 +214,62 @@ it.effect(
     }),
 );
 
-it.effect('tells a customer administrator from anyone else by the Counterparty access grant alone', () =>
-  Effect.gen(function* administrator() {
-    const asked: unknown[] = [];
-    const manages = (decision: 'ALLOWED' | 'DENIED' | 'UNAVAILABLE') =>
-      inviterManagesCounterpartyOver((input) => {
-        asked.push(input);
-        return Effect.succeed(decision);
-      })({
-        ...question,
-        inviter: { principalId: '30000000-0000-4000-8000-000000000001', tenantId },
-        scope: { kind: 'counterparty' },
-      });
-    expect(yield* manages('ALLOWED')).toBe(true);
-    expect(yield* manages('DENIED')).toBe(false);
-    expect(Schema.is(CounterpartyAccessUnavailable)(yield* Effect.flip(manages('UNAVAILABLE')))).toBe(true);
-    expect(asked).toStrictEqual(
-      Array.from({ length: 3 }, () => ({
-        counterpartyRef,
-        permission: 'counterparty.access.manage',
-        principal: { principalId: '30000000-0000-4000-8000-000000000001', tenantId },
-        scope: { kind: 'counterparty' },
-      })),
-    );
+const scopeOf = (authenticationNamespaceId: string | undefined) => ({ authenticationNamespaceId });
+
+it.effect(
+  'picks the rule by the kind of inviter: a portal administrator is held to the company, staff are not (T2-9)',
+  () =>
+    Effect.sync(() => {
+      expect(invitationContactRuleOf(scopeOf(COMMERCE_AUTHENTICATION_NAMESPACE_ID))).toBe('COMPANY_TIE');
+      // staff, whatever grants they hold, keep the Party-read rule
+      for (const namespace of ['core.staff', undefined]) {
+        expect(invitationContactRuleOf(scopeOf(namespace))).toBe('PARTY_READ');
+      }
+    }),
+);
+
+it.effect('asks only the one Read the rule names and answers which rule admitted the contact', () =>
+  Effect.gen(function* oneRule() {
+    const asked: string[] = [];
+    const inviter = { principalId: '30000000-0000-4000-8000-000000000001', tenantId };
+    const detail = yield* decodeAnswer(view);
+    const link = yield* decodeLink(tied);
+    const ask = (rule: 'COMPANY_TIE' | 'PARTY_READ') => {
+      asked.length = 0;
+      return requireInvitationContactUsing({
+        readContact: () => {
+          asked.push('contact');
+          return Effect.succeed(detail);
+        },
+        readLink: () => {
+          asked.push('link');
+          return Effect.succeed(link);
+        },
+        rule,
+        tenantId,
+      })({ ...question, inviter, scope: { kind: 'counterparty' } }).pipe(
+        Effect.map((admitted) => ({ admitted, asked: [...asked] })),
+      );
+    };
+    expect(yield* ask('COMPANY_TIE')).toStrictEqual({ admitted: 'COMPANY_TIE', asked: ['link'] });
+    expect(yield* ask('PARTY_READ')).toStrictEqual({ admitted: 'PARTY_READ', asked: ['contact'] });
   }),
 );
 
-it.effect(
-  'asks only the one Read that applies: the company rule to an administrator, the read rule to anyone else',
-  () =>
-    Effect.gen(function* oneRule() {
-      const asked: string[] = [];
-      const inviter = { principalId: '30000000-0000-4000-8000-000000000001', tenantId };
-      const detail = yield* decodeAnswer(view);
-      const link = yield* decodeLink(tied);
-      const ask = (administers: boolean) => {
-        asked.length = 0;
-        return requireInvitationContactUsing({
-          manages: () => Effect.succeed(administers),
-          readContact: () => {
-            asked.push('contact');
-            return Effect.succeed(detail);
-          },
-          readLink: () => {
-            asked.push('link');
-            return Effect.succeed(link);
-          },
-          tenantId,
-        })({ ...question, inviter, scope: { kind: 'counterparty' } }).pipe(Effect.map(() => [...asked]));
-      };
-      expect(yield* ask(true)).toStrictEqual(['link']);
-      expect(yield* ask(false)).toStrictEqual(['contact']);
-    }),
+it.effect('admits a staff inviter through a contact they may read that is not tied to the company', () =>
+  Effect.gen(function* staffUntied() {
+    const detail = yield* decodeAnswer(view);
+    const untied = yield* decodeLink({ outcome: 'NOT_TIED' });
+    const admitted = yield* requireInvitationContactUsing({
+      readContact: () => Effect.succeed(detail),
+      readLink: () => Effect.succeed(untied),
+      rule: 'PARTY_READ',
+      tenantId,
+    })({
+      ...question,
+      inviter: { principalId: '30000000-0000-4000-8000-000000000001', tenantId },
+      scope: { kind: 'counterparty' },
+    });
+    expect(admitted).toBe('PARTY_READ');
+  }),
 );

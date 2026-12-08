@@ -4,6 +4,7 @@ import type { Redacted } from 'effect';
 
 import { CounterpartyAccessUnavailable } from '../../shared/domain/counterparty-access-unavailable.ts';
 import type { CounterpartyAccessDomainError } from '../../shared/domain/access-error.ts';
+import type { InvitationContactRule } from '../../shared/domain/invitation-contact-reference.ts';
 import { InvitationClaimProofReferenceSchema } from '../../shared/domain/invitation-contract.ts';
 import type {
   CounterpartyInvitationProofSealBinding,
@@ -17,7 +18,8 @@ import type { CounterpartyInvitationReleaseSubject } from '../persistence/invita
 /**
  * The owner's one release judgement of an invitation proof (#326, #1662). A proof may leave only when its issuing
  * operation is committed, every part of the asked binding is the stored one, the invitation and proof are Current and the
- * inviting administrator still manages the Counterparty's access. It is judged anew every time it is asked.
+ * inviter still manages the Counterparty's access (Create and Resend require it of every inviter, portal or staff). It is
+ * judged anew every time it is asked.
  *
  * Three answers are kept apart: a REFUSED proof is proven not deliverable; an UNCONFIRMED one is not (yet) visible as
  * committed work and is neither releasable nor invalid; an owner that cannot answer is unavailable.
@@ -29,6 +31,8 @@ type CounterpartyInvitationNotReleasable =
 export type CounterpartyInvitationReleaseDecision =
   | CounterpartyInvitationNotReleasable
   | {
+      /** Which rule admitted the delivery contact; only a `COMPANY_TIE` proof is asked the company tie again. */
+      readonly contactRule: InvitationContactRule;
       readonly kind: 'RELEASABLE';
       readonly sealBinding: CounterpartyInvitationProofSealBinding;
       readonly sealed: string;
@@ -37,6 +41,7 @@ export type CounterpartyInvitationReleaseDecision =
 export type CounterpartyInvitationProofRelease =
   | CounterpartyInvitationNotReleasable
   | {
+      readonly contactRule: InvitationContactRule;
       /** The original delivery binding the invitation was issued for. */
       readonly deliveryMethod: CounterpartyInvitationProofSealBinding['deliveryMethod'];
       readonly deliveryReference: string;
@@ -101,6 +106,7 @@ export const decideCounterpartyInvitationRelease = Effect.fn('CounterpartyInvita
       Effect.mapError((failure) => unavailable(failure)),
     );
     return {
+      contactRule: row.contactRule,
       kind: 'RELEASABLE',
       sealBinding: {
         counterpartyResourceId: subject.counterpartyResourceId,
@@ -133,6 +139,12 @@ export const releaseCounterpartyInvitationProof = Effect.fn('CounterpartyInvitat
     }
     const proof = yield* proofSeal.open(decision.sealBinding, decision.sealed);
     const { deliveryMethod, deliveryReference } = decision.sealBinding;
-    return { deliveryMethod, deliveryReference, kind: 'RELEASED', proof } satisfies CounterpartyInvitationProofRelease;
+    return {
+      contactRule: decision.contactRule,
+      deliveryMethod,
+      deliveryReference,
+      kind: 'RELEASED',
+      proof,
+    } satisfies CounterpartyInvitationProofRelease;
   },
 );
