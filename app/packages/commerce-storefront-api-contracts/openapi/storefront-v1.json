@@ -19726,18 +19726,7 @@
         "security": [],
         "responses": {
           "204": {
-            "description": "<No Content>",
-            "headers": {
-              "idempotent-replayed": {
-                "schema": {
-                  "type": "string",
-                  "enum": [
-                    "true"
-                  ]
-                },
-                "required": false
-              }
-            }
+            "description": "<No Content>"
           },
           "400": {
             "description": "StorefrontInvalidRequestProblem",

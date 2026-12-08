@@ -601,7 +601,9 @@ The set and the clear state no instant: Customer Context takes its own commit in
 already the open preference keeps it and answers `UNCHANGED`). So every repeat under the same Idempotency-Key is the
 same content, and Core binds it to the first send: a repeat while the first send still runs waits for it, a repeat
 of a refused change answers the recorded refusal, and a repeat of a committed set answers the saved reply, which the
-edge marks `Idempotent-Replayed: true` when its revision is one the edge's own read already held.
+edge marks `Idempotent-Replayed: true` when its revision is one the edge's own read already held. A repeat of a
+committed clear finds no preference in the edge's read and answers `204` without asking the owner, so nothing tells a
+clear's repeat apart: the definition declares no `Idempotent-Replayed` on the clear.
 
 **No Retail profile can hold a payment term yet.** Customer Context's only Action that grants a payment term
 entitlement, `change-customer-payment-terms`, takes Counterparty profiles only, and no staff or owner path grants one
