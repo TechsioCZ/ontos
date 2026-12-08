@@ -532,6 +532,7 @@ describe('#1396 Rule: the Privacy owner public response maps to the three outcom
       kind: 'Indeterminate',
     });
     for (const cause of [
+      'CHANNEL_NOT_COVERED',
       'CONTEXT_NOT_CURRENT',
       'DATA_CATEGORY_OUTSIDE_USE',
       'RECIPIENT_MISMATCH',

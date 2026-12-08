@@ -220,10 +220,13 @@ export const resolvePreVerificationIntendedUse = (
       reasonCode: resolved.reasonCode === 'NO_CONTEXT' ? 'INTENDED_USE_NOT_CURRENT' : resolved.reasonCode,
     };
   }
+  if (resolved.policy.revision !== query.intendedUse.version) {
+    return { kind: 'NOT_EVALUATED', reasonCode: 'INTENDED_USE_NOT_CURRENT' };
+  }
   // the channel is material: a use configured for e-mail is not this use on another channel (T3-41)
-  return resolved.policy.revision === query.intendedUse.version && resolved.policy.channelRefs.includes(query.channel)
+  return resolved.policy.channelRefs.includes(query.channel)
     ? resolved
-    : { kind: 'NOT_EVALUATED', reasonCode: 'INTENDED_USE_NOT_CURRENT' };
+    : { kind: 'NOT_EVALUATED', reasonCode: 'CHANNEL_NOT_COVERED' };
 };
 
 /** The binding that a new bind of the same source subject produces: a later occurrence extends it, nothing reopens it. */
