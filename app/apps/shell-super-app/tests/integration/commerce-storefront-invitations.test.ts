@@ -231,6 +231,19 @@ const createsResendsAndRevokes = Effect.fn(function* createsResendsAndRevokes(
     422,
     'ACTION_IDEMPOTENCY_CONFLICT',
   );
+  // Under another key the same contact revision creates nothing: the pending invitation is answered `200` as it is.
+  const pending = yield* call(invitations, {
+    body: { ...statement, permissions: ['counterparty.profile.read'] },
+    idempotencyKey: yield* uuid,
+    method: 'POST',
+  });
+  expect(yield* decoded(world, pending, StorefrontCounterpartyInvitationCreateResponseSchema, 200)).toMatchObject({
+    invitation: { invitationId, permissions, revision, state: 'PENDING' },
+    outcome: 'ALREADY_PENDING',
+  });
+  expect(pending.headers.get('location')).toBe(`${apiBase}/${invitations}/${invitationId}`);
+  expect(pending.headers.get('etag')).toBe(entityTag(revision));
+  keepsOwnerFactsBack(pending, inviteeContact.contactPointId, representative.principalId);
 
   const invitation = `${invitations}/${invitationId}`;
   const deliveries = `${invitation}/deliveries?scope=COUNTERPARTY`;
