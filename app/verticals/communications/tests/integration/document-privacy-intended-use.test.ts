@@ -132,7 +132,7 @@ describe('documents under the intended-use Privacy flow (#1752 AC5)', () => {
       const { adapter, askedAtIntake, handOff, pins, privacy, world } = yield* setup();
       expect((yield* handOff).kind).toBe('HANDED_OFF');
       expect(adapter.requests).toHaveLength(1);
-      // one reading before the documents and one after them, each about the declared use of this recipient
+      // one reading before the documents, one after them and the final one before the permit, each about the declared use
       expect(
         privacy.asked
           .slice(askedAtIntake)
@@ -140,8 +140,11 @@ describe('documents under the intended-use Privacy flow (#1752 AC5)', () => {
       ).toStrictEqual([
         [FIXTURE_INTENDED_USE, 'customer-1'],
         [FIXTURE_INTENDED_USE, 'customer-1'],
+        [FIXTURE_INTENDED_USE, 'customer-1'],
       ]);
       expect(world.documents.asked.map(({ subject }) => subject)).toEqual([
+        'LINK:doc-1',
+        'LINK:doc-2',
         'LINK:doc-1',
         'LINK:doc-2',
         'LINK:doc-1',

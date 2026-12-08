@@ -146,7 +146,9 @@ describe('a document-bearing type end to end through the worker (#1409)', () => 
         ]);
         // the recipient and Privacy gates were asked in the SAME evaluation, before the owner and before the handoff
         expect(world.privacy.queries.length).toBeGreaterThan(0);
+        // composing, the last question of the preparation, and the final reading before the call permit
         expect(world.documents.asked).toEqual([
+          { kind: 'resolve', subject: 'LINK:doc-1' },
           { kind: 'resolve', subject: 'LINK:doc-1' },
           { kind: 'resolve', subject: 'LINK:doc-1' },
         ]);
@@ -442,8 +444,8 @@ describe('a Technical Retry hands off the SAME pinned Asset (#1409)', () => {
       yield* stepWith(world, handoff, intentId);
       expect(handoff.calls).toHaveLength(2);
       expect(handoff.calls[1]?.documents).toEqual(handoff.calls[0]?.documents);
-      // every Current question was asked again, twice per attempt, and still exactly one pin exists
-      expect(world.documents.asked).toHaveLength(4);
+      // every Current question was asked again, three times per attempt (the last after the begin), and still one pin exists
+      expect(world.documents.asked).toHaveLength(6);
       expect(yield* pinsOf(world, intentId)).toHaveLength(1);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );

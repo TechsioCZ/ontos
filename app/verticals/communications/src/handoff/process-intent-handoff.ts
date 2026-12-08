@@ -15,6 +15,7 @@ import {
   AudienceSlotKeySchema,
   CommunicationResourceRefSchema,
   MessageTypeIdSchema,
+  resourceRefKey,
 } from '../domain/catalog/vocabulary.ts';
 import { recoveryPolicyOf } from '../domain/catalog/message-type.ts';
 import { templateContractOf } from '../domain/catalog/template-contract.ts';
@@ -95,9 +96,10 @@ import { pinnedTemplateText } from '../services/template-revision-domain.service
  *    after the call leaves evidence that an effect may exist and no later processing resends blindly (I-09). A second worker
  *    that finds the attempt never calls out; an attempt without a provider answer stays unresolved until reconciliation. A
  *    transport that proves it submits nothing is recorded in the very transaction that began the attempt;
- * 6. a bound attempt is called only with its ONE call permit (#1656): a transaction of its own, committed right before the
- *    call, checks the pinned template and the language mode once more and the database checks the history, every proven stop
- *    and the window of this delivery. A refused call is recorded as not attempted and redelivered
+ * 6. a bound attempt is called only after one final Current reading (source, recipient, Privacy, documents) made after it was
+ *    begun (#1608 F, #1598 R5), and only with its ONE call permit (#1656): a transaction of its own, committed right before
+ *    the call, checks the pinned template and the language mode once more and the database checks the history, every proven
+ *    stop and the window of this delivery. A refused call is recorded as not attempted and redelivered
  *    (`CallNotAuthorizedRetryDue`). The holder that fails or is shut down before it asked the transport records the same
  *    (`recordNeverCalled`);
  * 7. no delivery completes over a PREPARED attempt without evidence of a presence, with or without a permit: it is deferred
@@ -826,6 +828,8 @@ type Prepared =
       readonly authorization: CallAuthorization;
       /** The binding and the submit handle, in memory only. */
       readonly bound: BoundSubmission;
+      /** What the message was prepared on: the final reading before the permit must still answer exactly this. */
+      readonly checked: { readonly endpoint: BoundEndpoint; readonly pins: readonly DocumentPin[] };
       readonly kind: 'BOUND';
       /** The stored pin with the verified digest, which the call permit checks once more. */
       readonly pinned: typeof SelectedLanguageDecisionSchema.Type;
@@ -1185,11 +1189,13 @@ const endingWith = (processing: HandoffProcessing): CallPermit => ({ kind: 'END'
 
 /**
  * Why a bound message is not submitted, a closed vocabulary for one log line: the pinned template or the language mode no
- * longer allows it, the database refused the permit, no time was left, or the permit was never confirmed to the holder (its
- * transaction failed, its acknowledgement was lost or the process is shutting down).
+ * longer allows it, the final Current reading (source, recipient, Privacy, documents) no longer allows it, the database
+ * refused the permit, no time was left, or the permit was never confirmed to the holder (its transaction failed, its
+ * acknowledgement was lost or the process is shutting down).
  */
 const CallRefusalSchema = Schema.Literals([
   'BLOCKED',
+  'CURRENT_GATE',
   'NO_TIME_LEFT',
   'PERMIT_NOT_CONFIRMED',
   'TEMPLATE_GATE',
@@ -1338,7 +1344,8 @@ const beginAttempt = Effect.fn('Communications.beginAttempt')(function* begin(
     if (outcome !== 'BOUND') {
       return yield* storeUnavailable('The provider binding of the begun attempt was refused');
     }
-    return { attemptId, authorization, bound, kind: 'BOUND', pinned } satisfies Prepared;
+    const checked = { endpoint: preparation.boundEndpoint, pins: preparation.pins };
+    return { attemptId, authorization, bound, checked, kind: 'BOUND', pinned } satisfies Prepared;
   }
   // no request is possible: the attempt never stays PREPARED, which would read as an unknown effect
   return {
@@ -1654,9 +1661,47 @@ const recordNeverCalled = (attempt: BoundAttempt, scoped: ScopedRunner, intentId
     Effect.flatMap((exit) => (Exit.isSuccess(exit) ? Effect.void : logDefect('CALL_REFUSAL_NOT_SAVED', exit.cause))),
   );
 
+const sameEndpoint = (left: BoundEndpoint, right: BoundEndpoint) =>
+  left.channel === right.channel &&
+  left.contactRevision === right.contactRevision &&
+  left.mask === right.mask &&
+  resourceRefKey(left.contactRef) === resourceRefKey(right.contactRef) &&
+  (left.snapshotRef === undefined || right.snapshotRef === undefined
+    ? left.snapshotRef === right.snapshotRef
+    : resourceRefKey(left.snapshotRef) === resourceRefKey(right.snapshotRef));
+
+/**
+ * The final Current reading of the attempt (#1608 F, #1598 R5, #1667): the source, the original recipient and endpoint,
+ * Privacy for the stored scope and the owner of every linked document, asked once more AFTER the attempt was begun and right
+ * before the permit transaction, with no connection held. Whatever moved since the message was prepared (a right withdrawn, a
+ * measure, another endpoint, another Asset) refuses the call: nothing was asked of the provider, and the redelivered
+ * evaluation records the owner's own stop. It returns whether the call may still be permitted.
+ */
+const finalReading = Effect.fnUntraced(function* readFinal(
+  { attemptId, checked }: BoundAttempt,
+  loaded: Loaded,
+  intentId: typeof MessageIntentIdSchema.Type,
+) {
+  if (loaded.kind !== 'OPEN') {
+    return false;
+  }
+  const reading = yield* ownerGates(loaded.document, loaded.pins, loaded.group);
+  if ('reasons' in reading || !sameEndpoint(reading.cleared.endpoint, checked.endpoint)) {
+    return false;
+  }
+  if (reading.cleared.documentRefs.length === 0) {
+    return checked.pins.length === 0;
+  }
+  const documents = yield* documentGate(loaded.pins, reading.cleared, { attemptId, intentId, pinned: checked.pins });
+  return documents.kind === 'CLEARED' && documents.toPin.length === 0;
+});
+
 /** Phase 2a, then the call and phase 3 only with a permit and time left. A refused call keeps its own follow-up. */
 const permitAndSubmit = Effect.fnUntraced(function* permitThenSubmit(attempt: BoundAttempt, context: CallContext) {
   const { intentId, loaded, scoped } = context;
+  if (!(yield* finalReading(attempt, loaded, intentId))) {
+    return yield* scoped((invoker) => refuseCall(invoker, attempt, { intentId, refusal: 'CURRENT_GATE' }));
+  }
   const permit = yield* scoped((invoker) => authorizeCall(invoker, attempt, context));
   if (permit.kind === 'END') {
     return permit.processing;
