@@ -16,7 +16,11 @@ import {
   ContactPointCounterpartyLinkResponseSchema,
   ContactPointCounterpartyLinkUnavailableProblemSchema,
 } from '@app/party-registry/apis/contact-point-counterparty-link';
-import { Effect, Schema } from 'effect';
+import { NodeCrypto } from '@effect/platform-node';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
+import { Effect, Option, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
 import { CounterpartyAccessContractViolation } from '../../shared/domain/counterparty-access-contract-violation.ts';
@@ -24,10 +28,12 @@ import { CounterpartyAccessUnavailable } from '../../shared/domain/counterparty-
 import { invitationContactRuleOf } from '../../shared/domain/invitation-contact-reference.ts';
 import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '../../shared/portal-auth-contracts.ts';
 import {
+  invitationContactAccessForScope,
   requireInvitationContactUsing,
   requireReadableInvitationContact,
   requireTiedInvitationContact,
 } from '../../src/integrations/invitation-contact-access.ts';
+import { CREATE_INVITATION_CONTACT_REQUIREMENTS } from '../../src/portal-auth/communications/requirement-keys.ts';
 
 const tenantId = '20000000-0000-4000-8000-000000000001';
 const contactPointId = '7c000000-0000-4000-8000-0000000000c1';
@@ -220,12 +226,49 @@ it.effect(
   'picks the rule by the kind of inviter: a portal administrator is held to the company, staff are not (T2-9)',
   () =>
     Effect.sync(() => {
-      expect(invitationContactRuleOf(scopeOf(COMMERCE_AUTHENTICATION_NAMESPACE_ID))).toBe('COMPANY_TIE');
+      expect(invitationContactRuleOf(scopeOf(COMMERCE_AUTHENTICATION_NAMESPACE_ID))).toStrictEqual(
+        Option.some('COMPANY_TIE'),
+      );
       // staff, whatever grants they hold, keep the Party-read rule
-      for (const namespace of ['core.staff', undefined]) {
-        expect(invitationContactRuleOf(scopeOf(namespace))).toBe('PARTY_READ');
+      expect(invitationContactRuleOf(scopeOf(STAFF_AUTHENTICATION_NAMESPACE_ID))).toStrictEqual(
+        Option.some('PARTY_READ'),
+      );
+      // any other session is neither: it has no rule at all
+      for (const namespace of ['core.staff', 'ontos.other.namespace.v1', undefined]) {
+        expect(invitationContactRuleOf(scopeOf(namespace))).toStrictEqual(Option.none());
       }
     }),
+);
+
+const unknownInviterSession = {
+  authBindingId: '30000000-0000-4000-8000-0000000000b1',
+  authContextRef: 'fictional-session:unknown-inviter',
+  authMethod: 'session' as const,
+  correlationId: 'unknown-inviter',
+  principalId: '30000000-0000-4000-8000-000000000001',
+  tenantId,
+};
+
+it.effect('refuses an inviter of an unknown kind before asking any Read, so no proof is issued (T2-9)', () =>
+  Effect.gen(function* unknownInviter() {
+    const crypto = yield* SecureRandom.SecureRandom;
+    for (const session of [
+      { ...unknownInviterSession, authenticationNamespaceId: 'ontos.other.namespace.v1' },
+      unknownInviterSession,
+    ]) {
+      const denied = yield* invitationContactAccessForScope(
+        trustVerifiedGatewayPrincipalContext(session, 'c'.repeat(64)),
+        crypto,
+        CREATE_INVITATION_CONTACT_REQUIREMENTS,
+      )({
+        ...question,
+        inviter: { principalId: session.principalId, tenantId },
+        scope: { kind: 'counterparty' },
+      }).pipe(Effect.flip);
+      expect(denied).toBeInstanceOf(CounterpartyAccessContractViolation);
+      expect(denied).toMatchObject({ code: 'inviter_authority_denied' });
+    }
+  }).pipe(Effect.provide(NodeCrypto.layer)),
 );
 
 it.effect('asks only the one Read the rule names and answers which rule admitted the contact', () =>
