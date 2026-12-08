@@ -1,11 +1,26 @@
+import {
+  CreateNonHumanPrincipalPayloadSchema,
+  IssueManagedApiKeyPayloadSchema,
+  ManagedApiKeyIssueResponseSchema,
+  ManagedApiKeyListPayloadSchema,
+  ManagedApiKeyListResponseSchema,
+  PrincipalMutationResponseSchema,
+  RegisterIntegrationWorkloadsPayloadSchema,
+  RegisterIntegrationWorkloadsResponseSchema,
+} from '../../apps/shell-super-app/shared/browser-api.ts';
 import { NodeServices } from '@effect/platform-node';
-import { Config, Console, Effect, Exit, FileSystem, Redacted, Schema } from 'effect';
-import { FetchHttpClient } from 'effect/http';
+import { Config, Console, Effect, Exit, Redacted, Schema } from 'effect';
+import { FetchHttpClient, HttpClientResponse } from 'effect/http';
+import path from 'node:path';
 
 import {
   CreateCartDraftPayloadSchema,
   CreateCartDraftResultSchema,
 } from '../../verticals/commerce-cart/shared/actions/create-cart-draft.ts';
+import {
+  InitializePopulationAuthorityPayloadSchema,
+  InitializePopulationAuthorityResultSchema,
+} from '../../verticals/commerce-cart/shared/actions/initialize-population-authority.ts';
 import {
   TemplateRevisionListRequestSchema,
   TemplateRevisionListResponseSchema,
@@ -40,41 +55,45 @@ import {
   SymmyCompanyRoutesResponseSchema,
 } from '../../verticals/symmy-integration/shared/apis/symmy-company-routes.ts';
 import { resetChildEnvironment, resetEnvironment } from '../siampark/reset-configuration.mts';
-import { demoId, demoTenantId, eshopDemoLegalEntityId } from './fixture-ids.mts';
+import { akrosDemoLegalEntityId, demoId, demoTenantId } from './fixture-ids.mts';
 import { validateLocalFixtureTarget } from './local-demo-fixtures.mts';
-import { seedCheckpointDirectory, seedWriteCheckpoint } from './seed-checkpoint.mts';
+import { localCommerceActionKey, seedLocalCommerceCatalog } from './local-commerce-catalog-fixtures.mts';
+import { localCommerceOperator, openCommerceOperatorSession } from './local-commerce-flow-shell.mts';
 import { connectSeedClient, DemoSeedError } from './seed-client.mts';
 import type { SeedClient } from './seed-client.mts';
 
-export const commerceFlowFixtureScope = { legalEntityId: eshopDemoLegalEntityId, tenantId: demoTenantId };
-const reason = 'Local demo: Kavárna Doma sample fixtures v1';
+export const commerceFlowFixtureScope = { legalEntityId: akrosDemoLegalEntityId, tenantId: demoTenantId };
+const catalogFixtureNamespace = 'local-commerce-catalog-v1';
+const symmyIdentityNamespace = 'local-commerce-flow.symmy';
+const reason = 'Local demo: Akros workshop fixtures v1';
 const fail = (message: string) => new DemoSeedError({ reason: message });
 
-export const promotionDraft = Schema.decodeUnknownEffect(CreatePromotionDraftPayloadSchema)({
-  meaning: {
-    activation: 'AUTOMATIC',
-    benefit: { kind: 'PERCENTAGE', percentage: '10' },
-    displayName: 'Ochutnávkový víkend – 10 % na košík',
-    effectivePeriod: { from: '2027-01-15T00:00:00.000Z', to: '2027-01-18T00:00:00.000Z' },
-    eligibility: {
-      commercialScopes: [
-        {
-          channelId: 'B2C',
-          marketId: demoId('commerce.market-catalog.market', 'kavarna-cz'),
-          sellingLegalEntityId: eshopDemoLegalEntityId,
-        },
-      ],
+export const promotionDraft = (marketId: string) =>
+  Schema.decodeUnknownEffect(CreatePromotionDraftPayloadSchema)({
+    meaning: {
+      activation: 'AUTOMATIC',
+      benefit: { kind: 'PERCENTAGE', percentage: '10' },
+      displayName: 'Víkend v dílně – 10 % na košík',
+      effectivePeriod: { from: '2027-01-15T00:00:00.000Z', to: '2027-01-18T00:00:00.000Z' },
+      eligibility: {
+        commercialScopes: [
+          {
+            channelId: 'B2C',
+            marketId,
+            sellingLegalEntityId: akrosDemoLegalEntityId,
+          },
+        ],
+      },
+      family: 'AUTOMATIC_CART',
+      target: 'MERCHANDISE_CART',
     },
-    family: 'AUTOMATIC_CART',
-    target: 'MERCHANDISE_CART',
-  },
-  promotionId: demoId('commerce.promotion.promotion', 'kavarna-tasting-weekend-v1'),
-  reason,
-});
+    promotionId: demoId('commerce.promotion.promotion', 'akros-workshop-weekend-v1'),
+    reason,
+  });
 
-const seedPromotion = (client: SeedClient) =>
+const seedPromotion = (client: SeedClient, marketId: string) =>
   Effect.gen(function* reconcilePromotion() {
-    const payload = yield* promotionDraft;
+    const payload = yield* promotionDraft(marketId);
     const read = client.call(
       'promotion',
       '/reads/read-promotions',
@@ -160,7 +179,7 @@ const seedTemplates = (client: SeedClient) =>
   Effect.gen(function* reconcileTemplates() {
     const scope = yield* Schema.decodeUnknownEffect(TemplateScopeSchema)({
       kind: 'legal-entity',
-      legalEntityId: eshopDemoLegalEntityId,
+      legalEntityId: akrosDemoLegalEntityId,
     });
     const payloads = yield* portalAuthCopyPreparePayloads({ reason, scope });
     return yield* Effect.forEach(
@@ -169,73 +188,35 @@ const seedTemplates = (client: SeedClient) =>
     );
   });
 
-const optionalText = (key: string) => Config.String(key).pipe(Config.withDefault(''));
-export const seedLocalCommerceFlow = Effect.gen(function* seedLocalCommerce() {
-  const environment = resetChildEnvironment(yield* resetEnvironment);
-  const { shellOrigin } = yield* validateLocalFixtureTarget(environment);
-  const target = { ...commerceFlowFixtureScope, shellUrl: shellOrigin };
-  const email = yield* Config.String('ONTOS_LOCAL_COMMERCE_OPERATOR_EMAIL').pipe(
-    Config.withDefault('eshop@kavarna.demo'),
-  );
-  const password = yield* Config.Redacted('ONTOS_DEMO_PASSWORD').pipe(
-    Config.withDefault(Redacted.make('password1234')),
-  );
-  const cartEntry = yield* optionalText('ONTOS_LOCAL_COMMERCE_CART');
-  const paymentConfiguration = yield* optionalText('ONTOS_LOCAL_COMMERCE_PAYMENT_CONFIGURATION_ID');
-  const symmyPrincipal = yield* optionalText('ONTOS_LOCAL_COMMERCE_SYMMY_PRINCIPAL_ID');
-  const cart =
-    cartEntry === ''
-      ? undefined
-      : yield* Schema.decodeUnknownEffect(
-          Schema.fromJsonString(
-            CreateCartDraftPayloadSchema.check(Schema.makeFilter(({ entries }) => entries.length > 0)),
-          ),
-        )(cartEntry);
-  const payment =
-    paymentConfiguration === ''
-      ? undefined
-      : yield* Schema.decodeUnknownEffect(ConfigurePaymentMethodEnablementPayloadSchema)({
-          customerConfigurationId: paymentConfiguration,
-          enabled: true,
-          method: 'DEFERRED_INVOICE',
-          reason,
-        });
-  const symmy =
-    symmyPrincipal === ''
-      ? undefined
-      : yield* Schema.decodeUnknownEffect(ManageSymmyRoutesPayloadSchema)({
-          changes: [
-            {
-              kind: 'enable',
-              routeKey: 'adminProducts',
-              settings: {
-                source: {
-                  issuerId: 'local-demo-symmy',
-                  sourceNamespace: 'kavarna-doma-demo',
-                },
-              },
-            },
-          ],
-          integrationPrincipalId: symmyPrincipal,
-          reason,
-        });
-  const fs = yield* FileSystem.FileSystem;
-  const checkpoint = seedWriteCheckpoint(
-    fs,
-    seedCheckpointDirectory(target, `.scratch/demo-seed/${environment.ONTOS_DEMO_DATABASE_NAME}`),
-  );
-  const client = yield* Effect.acquireRelease(connectSeedClient(target, email, password, checkpoint), (session) =>
-    Effect.ignore(session.signOut),
-  );
+type CatalogReport = Effect.Success<ReturnType<typeof seedLocalCommerceCatalog>>;
+type OperatorSession = Effect.Success<ReturnType<typeof openCommerceOperatorSession>>;
 
-  yield* Console.log(`Promotion draft: ${yield* seedPromotion(client)}`);
-  yield* Console.log(`Communications drafts (not activated): ${(yield* seedTemplates(client)).join(', ')}`);
-  if (cart === undefined) {
-    yield* Console.log(
-      'Cart not seeded: create-cart-draft needs ONTOS_LOCAL_COMMERCE_CART and tenant-wide initialize-population-authority.',
+export const cartFixturePayload = (
+  catalog: { readonly products: readonly Pick<CatalogReport['products'][number], 'productRef' | 'variantRef'>[] },
+  unitRef: (typeof CreateCartDraftPayloadSchema.Encoded.entries)[number]['quantity']['unitRef'],
+) =>
+  Schema.decodeUnknownEffect(
+    CreateCartDraftPayloadSchema.check(Schema.makeFilter(({ entries }) => entries.length > 0)),
+  )({
+    entries: catalog.products.map(({ productRef, variantRef }) => ({
+      kind: 'ADD',
+      quantity: { amount: '1', unitRef },
+      selection: { productRef, variantRef },
+    })),
+  });
+
+const seedCart = (client: SeedClient, operator: OperatorSession, cart: typeof CreateCartDraftPayloadSchema.Type) =>
+  Effect.gen(function* populateCart() {
+    const authority = yield* operator.tenantCartAction(
+      'initialize-population-authority',
+      InitializePopulationAuthorityPayloadSchema,
+      {},
+      InitializePopulationAuthorityResultSchema,
     );
-  } else {
-    const result = yield* client.call(
+    if (authority.tenantId !== demoTenantId) {
+      return yield* fail('Cart population authority returned a different tenant.');
+    }
+    const { cart: stored } = yield* client.call(
       'commerce-cart',
       '/commerce-cart/actions/create-cart-draft',
       CreateCartDraftPayloadSchema,
@@ -244,20 +225,33 @@ export const seedLocalCommerceFlow = Effect.gen(function* seedLocalCommerce() {
       true,
     );
     if (
-      result.cart.status !== 'OPEN' ||
-      result.cart.entries.length !== cart.entries.length ||
-      result.cart.legalEntityId !== target.legalEntityId ||
-      result.cart.cartRef.tenantId !== target.tenantId
+      stored.status !== 'OPEN' ||
+      stored.legalEntityId !== akrosDemoLegalEntityId ||
+      stored.cartRef.tenantId !== demoTenantId ||
+      stored.entries.length !== cart.entries.length ||
+      !cart.entries.every(({ quantity, selection }) =>
+        stored.entries.some(
+          (entry) =>
+            entry.selection.variantRef?.resourceId === selection.variantRef?.resourceId &&
+            entry.selection.productRef.resourceId === selection.productRef.resourceId &&
+            entry.quantity.amount === quantity.amount &&
+            entry.quantity.unitRef.resourceId === quantity.unitRef.resourceId,
+        ),
+      )
     ) {
-      return yield* fail('Cart owner did not return the expected open, populated draft.');
+      return yield* fail('Cart owner did not return the expected Akros draft with both real fixture selections.');
     }
-    yield* Console.log(`Open cart draft: ${result.cart.cartRef.resourceId}`);
-  }
-  if (payment === undefined) {
-    yield* Console.log(
-      'Payment not seeded: configure-payment-method-enablement needs ONTOS_LOCAL_COMMERCE_PAYMENT_CONFIGURATION_ID.',
-    );
-  } else {
+    return stored.cartRef.resourceId;
+  });
+
+const seedPayment = (client: SeedClient, customerConfigurationId: string) =>
+  Effect.gen(function* configureDeferredInvoice() {
+    const payment = yield* Schema.decodeUnknownEffect(ConfigurePaymentMethodEnablementPayloadSchema)({
+      customerConfigurationId,
+      enabled: true,
+      method: 'DEFERRED_INVOICE',
+      reason,
+    });
     const result = yield* client.call(
       'payment',
       '/payment/actions/configure-payment-method-enablement',
@@ -273,15 +267,107 @@ export const seedLocalCommerceFlow = Effect.gen(function* seedLocalCommerce() {
     ) {
       return yield* fail('Payment owner did not return the requested offline enablement.');
     }
-    yield* Console.log(
-      `Payment configuration ${result.customerConfigurationId}: deferred invoice enabled (no payment created).`,
-    );
-  }
-  if (symmy === undefined) {
-    yield* Console.log(
-      'Symmy not seeded: manage-symmy-routes needs ONTOS_LOCAL_COMMERCE_SYMMY_PRINCIPAL_ID and its company workload grants.',
-    );
-  } else {
+    return result.customerConfigurationId;
+  });
+
+const ensureSymmyKey = (
+  operator: OperatorSession,
+  principalId: typeof PrincipalMutationResponseSchema.Type.principalId & string,
+) =>
+  Effect.gen(function* ensureManagedKey() {
+    let offset = 0;
+    for (;;) {
+      const page = yield* operator
+        .post('/auth/identity/api-keys/managed/list', ManagedApiKeyListPayloadSchema, {
+          limit: 100,
+          offset,
+          scope: 'tenant-managed',
+        })
+        .pipe(Effect.flatMap(HttpClientResponse.schemaBodyJson(ManagedApiKeyListResponseSchema)));
+      const principal = page.items.find((item) => item.principalId === principalId);
+      if (principal !== undefined) {
+        if (principal.principalStatus !== 'active' || principal.integrationKind !== 'symmy') {
+          return yield* fail('Symmy fixture principal is not an active Symmy integration.');
+        }
+        if (principal.key !== null) {
+          if (!principal.key.enabled || principal.key.bindingStatus !== 'active') {
+            return yield* fail('Symmy fixture key was disabled; not replacing operator-managed state.');
+          }
+          return yield* Effect.void;
+        }
+        break;
+      }
+      if (page.nextOffset === null) {
+        return yield* fail('Core managed-key list did not show the newly created Symmy integration.');
+      }
+      offset = page.nextOffset;
+    }
+    // Route enrollment verifies an active binding. The one-time local secret is neither persisted nor used by the seed.
+    const issued = yield* operator
+      .post(
+        '/auth/identity/api-keys/managed',
+        IssueManagedApiKeyPayloadSchema,
+        { name: 'Local Akros Symmy reader', principalId, scope: 'tenant-managed' },
+        demoId(symmyIdentityNamespace, `key:${principalId}`),
+      )
+      .pipe(Effect.flatMap(HttpClientResponse.schemaBodyJson(ManagedApiKeyIssueResponseSchema)));
+    if (!issued.enabled) {
+      return yield* fail('Core did not enable the local Symmy API-key binding.');
+    }
+    return yield* Effect.void;
+  });
+
+const seedSymmy = (client: SeedClient, operator: OperatorSession) =>
+  Effect.gen(function* enrollSymmyReadRoute() {
+    const { principalId } = yield* operator
+      .post(
+        '/auth/identity/principals',
+        CreateNonHumanPrincipalPayloadSchema,
+        { displayName: 'Local demo — Akros Symmy reader', integrationKind: 'symmy', kind: 'integration' },
+        demoId(symmyIdentityNamespace, 'create-integration'),
+      )
+      .pipe(Effect.flatMap(HttpClientResponse.schemaBodyJson(PrincipalMutationResponseSchema)));
+    if (principalId === undefined) {
+      return yield* fail('Core create-non-human-principal returned no Symmy principal.');
+    }
+    yield* ensureSymmyKey(operator, principalId);
+    yield* operator.selectCompany;
+    const workloadKey = 'commerce.catalog.symmy-product-read';
+    const payload = yield* Schema.decodeUnknownEffect(RegisterIntegrationWorkloadsPayloadSchema)({
+      principalId,
+      workloadKeys: [workloadKey],
+    });
+    const binding = yield* operator
+      .post(
+        '/auth/identity/integration-workloads',
+        RegisterIntegrationWorkloadsPayloadSchema,
+        payload,
+        demoId(symmyIdentityNamespace, `register:${principalId}`),
+      )
+      .pipe(Effect.flatMap(HttpClientResponse.schemaBodyJson(RegisterIntegrationWorkloadsResponseSchema)));
+    if (
+      binding.legalEntityId !== akrosDemoLegalEntityId ||
+      binding.principalId !== principalId ||
+      !binding.workloads.some((workload) => workload.workloadKey === workloadKey)
+    ) {
+      return yield* fail('Core did not register the read-only Symmy workload for Akros.');
+    }
+    const symmy = yield* Schema.decodeUnknownEffect(ManageSymmyRoutesPayloadSchema)({
+      changes: [
+        {
+          kind: 'enable',
+          routeKey: 'adminProducts',
+          settings: {
+            source: {
+              issuerId: 'local-demo-symmy',
+              sourceNamespace: 'akros-workshop-demo',
+            },
+          },
+        },
+      ],
+      integrationPrincipalId: principalId,
+      reason,
+    });
     const result = yield* client.call(
       'symmy-integration',
       '/symmy-integration/actions/manage-symmy-routes',
@@ -301,17 +387,48 @@ export const seedLocalCommerceFlow = Effect.gen(function* seedLocalCommerce() {
     if (route === undefined || !snapshot.routes.some(({ active, routeId }) => active && routeId === route.routeId)) {
       return yield* fail('Symmy read-only product route was not active on owner readback.');
     }
-    yield* Console.log(`Symmy read-only product route: ${route.routeId} (no sync admitted).`);
-  }
-  yield* Console.log(
-    'Commerce order not seeded: prepare-order-commitment needs a buyer-authorized finalized request and its owner evidence; merchandise orders do not count.',
-  );
-  return yield* Effect.void;
-});
+    return route.routeId;
+  });
+
+export const seedLocalCommerceFlow = (catalogReport?: CatalogReport) =>
+  Effect.gen(function* seedLocalCommerce() {
+    const environment = resetChildEnvironment(yield* resetEnvironment);
+    const { shellOrigin } = yield* validateLocalFixtureTarget(environment);
+    const target = { ...commerceFlowFixtureScope, shellUrl: shellOrigin };
+    const password = yield* Config.Redacted('ONTOS_DEMO_PASSWORD').pipe(
+      Config.withDefault(Redacted.make('password1234')),
+    );
+    const client = yield* Effect.acquireRelease(
+      connectSeedClient(target, localCommerceOperator, password, localCommerceActionKey),
+      (session) => Effect.ignore(session.signOut),
+    );
+    const catalog =
+      catalogReport ??
+      (yield* seedLocalCommerceCatalog(
+        client,
+        path.join('.scratch', catalogFixtureNamespace, environment.ONTOS_DEMO_DATABASE_NAME, new URL(shellOrigin).host),
+      ));
+    const operator = yield* openCommerceOperatorSession(shellOrigin, password);
+    const cart = yield* cartFixturePayload(catalog, {
+      moduleId: 'commerce.catalog',
+      resourceId: demoId(catalogFixtureNamespace, 'unit-piece'),
+      resourceType: 'commerce.catalog.product-unit',
+      tenantId: demoTenantId,
+    });
+    yield* Console.log(`Promotion draft: ${yield* seedPromotion(client, catalog.market)}`);
+    yield* Console.log(`Communications drafts (not activated): ${(yield* seedTemplates(client)).join(', ')}`);
+    yield* Console.log(`Open cart draft: ${yield* seedCart(client, operator, cart)}`);
+    const paymentConfiguration = yield* seedPayment(client, `${catalogFixtureNamespace}:${akrosDemoLegalEntityId}`);
+    yield* Console.log(`Payment configuration ${paymentConfiguration}: deferred invoice enabled (no payment created).`);
+    yield* Console.log(`Symmy read-only product route: ${yield* seedSymmy(client, operator)} (no sync admitted).`);
+    yield* Console.log(
+      'Commerce order not seeded: commerce-cart/finalize-cart-candidate needs a buyer-owned purchase approval request; commerce-order/prepare-order-commitment also requires the owner quotation and tax candidate.',
+    );
+  });
 
 if (import.meta.main) {
   const exit = await Effect.runPromiseExit(
-    seedLocalCommerceFlow.pipe(
+    seedLocalCommerceFlow().pipe(
       Effect.scoped,
       Effect.provide(FetchHttpClient.layer),
       Effect.provideService(FetchHttpClient.RequestInit, { redirect: 'error' }),
