@@ -25,6 +25,7 @@ import { Reactivity } from 'effect/reactivity';
 
 import { loadSpiceDbConfig } from '../../../../packages/core-runtime/src/permissions/config.ts';
 import { makeCommunicationsApiRuntime } from '../../api/index.ts';
+import { PROVIDER_WEBHOOK_ENABLED_VARIABLE } from '../../api/provider-webhook/ingress.ts';
 import { unavailableMessageHandoffLayer } from '../../src/domain/handoff/message-handoff.ts';
 import type { MessageHandoff } from '../../src/domain/handoff/message-handoff.ts';
 import type { MessageIntentIdSchema } from '../../shared/communication-intake.ts';
@@ -143,6 +144,8 @@ const harness = Effect.fnUntraced(function* harness() {
     SPICEDB_CA_CERT: Option.getOrThrow(Option.fromUndefinedOr(spiceDb.caCertificate)),
     SPICEDB_ENDPOINT: spiceDb.endpoint,
     SPICEDB_PRESHARED_KEY: spiceDb.preSharedKey,
+    // the deployment flag that mounts the public route (AD-10); it is off unless set
+    [PROVIDER_WEBHOOK_ENABLED_VARIABLE]: 'true',
     ...webhookVariables(route, otherAccount, sandbox),
   });
   // a case can make the reading of the routes die with a detail no reply or log may repeat
@@ -451,7 +454,7 @@ describe('a signed callback over HTTP reaches the history through the protected 
             ),
           );
           expect(streamed.status).toBe(413);
-          // a body that is no JSON is refused by the framework before the route, and echoes nothing of it
+          // a signed body that is no JSON is refused by the route (the framework no longer parses it), and echoes nothing of it
           const broken = yield* context.call(requestOf(yield* sent.request(event, '{"to":"delivered@resend.dev"')));
           expect(broken.status).toBe(400);
           expect(leaksIn(['delivered@resend.dev'], [broken.body])).toStrictEqual([]);
@@ -850,9 +853,9 @@ describe('a signed callback over HTTP reaches the history through the protected 
             }),
           );
           expect(statuses).toStrictEqual([200, 400, 400, 503]);
-          // What a span reports: its name, attributes, events and the printed failure. LIMIT: the server span of a 503
-          // also holds the request object itself as its failure value (Effect's HTTP tracer), headers included, which
-          // only an exporter that serializes error objects would read; this deployment exports no span.
+          // What a span reports: its name, attributes, events and the printed failure. The route has no server span, whose
+          // failure value on a 503 would be the whole request (Effect's HTTP tracer); the unit canary
+          // `provider-webhook-ingress.test.ts` reads every exported span of a 503 as an exporter would.
           const spans = ended.mock.contexts.flatMap((span, index) => {
             const [, exit] = ended.mock.calls[index] ?? [];
             const failure = exit !== undefined && Exit.isFailure(exit) ? Cause.pretty(exit.cause) : '';
@@ -860,9 +863,9 @@ describe('a signed callback over HTTP reaches the history through the protected 
               ? [`${span.name} ${rendered([...span.attributes])} ${rendered(span.events)} ${failure}`]
               : [];
           });
-          // control: the spans of the program and of the server were captured, the failed one included
+          // control: the spans of the program were captured; the route makes no server span, failed or not
           expect(spans.some((span) => span.startsWith('ResendWebhook.receive'))).toBe(true);
-          expect(spans.some((span) => span.startsWith('POST ') && span.includes('503'))).toBe(true);
+          expect(spans.some((span) => span.startsWith('POST '))).toBe(false);
           expect(
             leaksIn(
               [
