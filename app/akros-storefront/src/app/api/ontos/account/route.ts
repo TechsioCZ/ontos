@@ -29,6 +29,14 @@ const replySchema = Schema.Struct({
   outcome: Schema.optionalKey(Schema.String),
 });
 const decodeReply = Schema.decodeUnknownResult(replySchema);
+const isEnrollmentRefusalCode = Schema.is(
+  Schema.Literals([
+    "enrollment_rejected",
+    "attempt_not_found",
+    "origin_not_trusted",
+    "enrollment_unavailable",
+  ]),
+);
 const decodeEnrollment = Schema.decodeUnknownResult(
   Schema.Struct({ state: Schema.optionalKey(Schema.String) }),
 );
@@ -266,7 +274,22 @@ const submissionRefusal = (
   responseHeaders: Headers,
 ) => {
   if (!response.ok) {
-    const message = accountMessage(t, response.status, result.code);
+    const registrationRefused =
+      data.operation === "register" && (response.status === 403 || response.status === 404);
+    if (registrationRefused || (data.operation === "register" && response.status >= 500)) {
+      storefrontRuntime.runSync(
+        Console.warn("[ontos] registration failed at Commerce", {
+          code: isEnrollmentRefusalCode(result.code) ? result.code : "unknown",
+          status: response.status,
+        }),
+      );
+    }
+    const offerAccountRecovery =
+      registrationRefused &&
+      (result.code === "enrollment_rejected" || result.code === "attempt_not_found");
+    const message = offerAccountRecovery
+      ? t.server.account.registrationRefused
+      : accountMessage(t, response.status, result.code);
     const rejection: AccountSubmissionResponse =
       data.operation === "login" && result.code === "verification_required"
         ? { code: "verification_required", message }

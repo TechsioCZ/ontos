@@ -1059,6 +1059,8 @@ export const cs = {
       missingCredentials: "Zadejte e-mail a heslo.",
       missingRegistrationId: "Chybí identifikátor registrace.",
       refused: "Účet nelze přihlásit nebo vytvořit. Zkontrolujte údaje a zkuste to znovu.",
+      registrationRefused:
+        "Registraci se nepodařilo dokončit. Zkontrolujte údaje. Pokud už máte účet, zkuste se přihlásit.",
       resetLinkInvalid:
         "Odkaz pro nastavení hesla vypršel nebo už byl použit. Požádejte prosím o nový.",
       sessionLimit:
