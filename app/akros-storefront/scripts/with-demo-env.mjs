@@ -3,6 +3,7 @@ import { NodeServices } from "@effect/platform-node";
 import { Effect, Exit, FileSystem, Queue, Schema, Stdio } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { fileURLToPath } from "node:url";
+import { parseEnv } from "node:util";
 
 class DemoEnvError extends Schema.TaggedError()("DemoEnvError", {}) {}
 
@@ -13,13 +14,15 @@ const program = Effect.gen(function* withDemoEnv() {
   const fs = yield* FileSystem.FileSystem;
   const stdio = yield* Stdio.Stdio;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  if (yield* fs.exists(file)) {
-    yield* Effect.try({
-      catch: () => new DemoEnvError(),
-      try: () => {
-        process.loadEnvFile(file);
-      },
-    });
+  const contents = (yield* fs.exists(file)) ? yield* fs.readFileString(file) : "";
+  const env = yield* Effect.try({
+    catch: () => new DemoEnvError(),
+    try: () => parseEnv(contents),
+  });
+  // The generic company in the shared demo file belongs to Kavárna.
+  delete env.ONTOS_STOREFRONT_LEGAL_ENTITY_ID;
+  if (env.ONTOS_AKROS_STOREFRONT_LEGAL_ENTITY_ID !== undefined) {
+    env.ONTOS_STOREFRONT_LEGAL_ENTITY_ID = env.ONTOS_AKROS_STOREFRONT_LEGAL_ENTITY_ID;
   }
   // Next owns every argument, including help, unknown flags and the "--" separator.
   const [command = "start", ...args] = yield* stdio.args;
@@ -35,6 +38,8 @@ const program = Effect.gen(function* withDemoEnv() {
       {
         cwd: app,
         detached: false,
+        env,
+        extendEnv: true,
         stderr: "inherit",
         stdin: "inherit",
         stdout: "inherit",

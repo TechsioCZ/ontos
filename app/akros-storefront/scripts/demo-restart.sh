@@ -34,7 +34,10 @@ set -m
 nohup mise exec -- node scripts/with-demo-env.mjs start > "$ROOT/.scratch/demo-logs/akros-storefront.log" 2>&1 </dev/null &
 echo $! > "$pidfile"
 for _ in $(seq 1 60); do
- if curl -fsS --max-time 10 http://127.0.0.1:3070/ >/dev/null; then echo '[akros] Ready http://localhost:3070'; exit 0; fi
+ if status="$(curl -fs --max-time 10 -o /dev/null -w '%{http_code}' http://127.0.0.1:3070/cs)" && [ "$status" = 200 ]; then
+   echo '[akros] Ready http://localhost:3070/cs'
+   exit 0
+ fi
  sleep 1
 done
 echo "[akros] Startup failed; see $ROOT/.scratch/demo-logs/akros-storefront.log" >&2
