@@ -3,7 +3,7 @@
 The route list is the [Storefront API definition](../../../packages/commerce-storefront-api-contracts/src/storefront-api.ts)
 and the OpenAPI document generated from it,
 [`openapi/storefront-v1.json`](../../../packages/commerce-storefront-api-contracts/openapi/storefront-v1.json), served by
-the edge at `/storefront/v1/openapi.json`: 41 published operations since the REST rework of 7 December 2026
+the edge at `/storefront/v1/openapi.json`: 42 published operations (41 after the REST rework of 7 December 2026, plus the preference set of 8 December)
 ([ADR-0037](../../../../docs/adr/0037-storefront-api-is-rest-defined-by-effect-httpapi.md)). Before the rework the list
 was a route inventory of 35 routes. Test revisions are those of the [acceptance evidence](acceptance.md), and what ran
 on the final tree of the rework is stated by its [run output](run-output/2026-12-07.md). Development input only: no
@@ -18,14 +18,14 @@ configuration name. The document holds `GET /storefront/v1/context`; the anonymo
 `/products/{productId}/variants/{variantId}/price` and `.../availability`; the anonymous `B2C` Content reads (a text
 by use key, a Product's and a Variant's text, the list of uses and the change feed); and `GET /storefront/v1/me`. For a
 signed-in Retail customer it holds profile and saved address reads and changes, the display price read, the payment
-term read and the payment term preference clear. For a signed-in B2B representative it holds the Counterparty
+term read and the payment term preference set and clear. For a signed-in B2B representative it holds the Counterparty
 profile, shared address book, access list, grant and revocation, the payment term read and an invitation revoke.
 
 The rework removed the three `change-resolutions` routes: a client that lost an answer repeats the change with the
 same `Idempotency-Key`
-([design](../../architecture/COMMERCE_STOREFRONT_API.md#repeating-a-change)). Six designed operations are not
-published, and nothing serves them: invitation create, its deliveries, invitation acceptance, the payment term
-preference change, and the Consent read and change (#326, #1405, #332). The
+([design](../../architecture/COMMERCE_STOREFRONT_API.md#repeating-a-change)). Five designed operations are not
+published, and nothing serves them: invitation create, its deliveries, invitation acceptance, and the Consent read
+and change (#326, #1405, #332). The payment term preference set was published on 8 December 2026. The
 [consumer reference](../../architecture/COMMERCE_STOREFRONT_API_CONSUMER.md) states the context and owners of each
 route, caching, diagnostic records, access, retention and limits, and what each unpublished operation waits on.
 Mechanics: [Commerce Storefront API](../../architecture/COMMERCE_STOREFRONT_API.md); decisions:
@@ -144,8 +144,8 @@ and [Deployment](../../architecture/DEPLOYMENT.md). An operator must, before fir
    `ONTOS_STOREFRONT_CURSOR_KEY`. A route without its key answers 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE`, and no
    other route is affected. The REST rework adds `products.price` (`maxOwnerAttempts` at least 6),
    `products.availability` (at least 5), `contents.read`, `contents.list` and `contents.changes` (at least 4),
-   `contents.product-read` and `contents.variant-read` (at least 6), `counterparty-invitation.revoke` (at least 2)
-   and `retail-payment-term-preference.clear` (at least 3), and drops the three `change-resolution` keys.
+   `contents.product-read` and `contents.variant-read` (at least 6), `counterparty-invitation.revoke` (at least 2),
+   `retail-payment-term-preference.clear` and `retail-payment-term-preference.set` (at least 3), and drops the three `change-resolution` keys.
    `products.list` needs at least 49, and its deadline also bounds its candidate scan
    ([runbook](../../../../docs/runbooks/commerce-storefront-client-credentials.md#deployment-configuration-commerce-storefront-api-edge)).
    A Tenant that already has the Retail or Counterparty portal role adopts the change lookup capability into it
