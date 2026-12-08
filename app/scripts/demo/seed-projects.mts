@@ -27,7 +27,7 @@ import { connectSeedClient, DemoSeedError } from './seed-client.mts';
 import type { SeedClient } from './seed-client.mts';
 
 const audience = 'projects';
-const writerEmail = 'obchod@demo.ontos';
+const reviewedWriterEmail = 'obchod@demo.ontos';
 
 export interface ProjectSpec {
   readonly name: string;
@@ -123,6 +123,7 @@ const ownerPrincipalId = (spec: ProjectSpec) => {
 
 export const seedProjects = Effect.fn('SeedProjects.seed')(function* seedProjects(
   shellUrl: string,
+  writerEmail: string,
   password: Redacted.Redacted,
   apply: boolean,
 ) {
@@ -165,7 +166,7 @@ const main = (apply: boolean) =>
     const password = yield* Config.Redacted('ONTOS_DEMO_PASSWORD').pipe(
       Config.withDefault(Redacted.make('password1234')),
     );
-    yield* Effect.scoped(seedProjects(shellUrl, password, apply));
+    yield* Effect.scoped(seedProjects(shellUrl, reviewedWriterEmail, password, apply));
     if (!apply) {
       yield* Console.log('No data changed. Run with --apply to add the missing projects.');
     }

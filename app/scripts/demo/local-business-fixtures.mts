@@ -31,6 +31,7 @@ import { seedSiamparkCaseRecords } from './seed-siampark-cases.mts';
 import { seedFacilityOperations } from './seed-siampark-ops.mts';
 
 const fail = (reason: string) => new DemoSeedError({ reason });
+const localOperatorEmail = 'operator@local-demo.example';
 const managementEmail = siamparkRentalPersonas[0].email;
 const customerName = 'Kavárna Na Nábřeží s.r.o.';
 const fixtureTime = '2026-10-05T09:00:00.000Z';
@@ -190,15 +191,19 @@ const main = (apply: boolean) =>
       target,
       `.scratch/local-business-fixtures/${environment.ONTOS_DEMO_DATABASE_NAME}`,
     );
-    const client = yield* Effect.acquireRelease(
+    const operator = yield* Effect.acquireRelease(
+      connectSeedClient(target, localOperatorEmail, password, seedWriteCheckpoint(fs, `${directory}/operator`)),
+      (session) => Effect.ignore(session.signOut),
+    );
+    const management = yield* Effect.acquireRelease(
       connectSeedClient(target, managementEmail, password, seedWriteCheckpoint(fs, directory)),
       (session) => Effect.ignore(session.signOut),
     );
-    yield* seedProjects(shellOrigin, password, true);
+    yield* seedProjects(shellOrigin, localOperatorEmail, password, true);
     yield* seedFacilityOperations(environment, { missingOnly: true, salesDemo: true, validateOnly: false });
-    yield* seedNotice(client);
+    yield* seedNotice(operator);
     const cases = yield* seedSiamparkCaseRecords(
-      client,
+      management,
       target,
       {
         external: demoId('workforce.employee', 'siampark-external'),
@@ -207,8 +212,8 @@ const main = (apply: boolean) =>
       directory,
     );
     yield* Console.log(`Nájempark: reviewed rental opportunities verified (${cases.items.length} total).`);
-    yield* seedActivities(client);
-    return yield* seedMetric(client);
+    yield* seedActivities(management);
+    return yield* seedMetric(operator);
   });
 
 if (import.meta.main) {
