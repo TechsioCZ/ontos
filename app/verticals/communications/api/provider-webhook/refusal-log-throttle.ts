@@ -2,8 +2,8 @@ import { Effect, Layer, Logger, References, Schema } from 'effect';
 
 /**
  * The log lines an anonymous caller of the public webhook route can cause (#1651): a refused signature, an unusable
- * route configuration (read for every request) and a contained defect. Each code and refusal reason says one line per
- * window; the next line after the window carries how many were left out. Every other line passes unchanged.
+ * route configuration (read for every request) and a contained defect. Each code, refusal reason and route says one
+ * line per window; the next line after the window carries how many were left out. Every other line passes unchanged.
  */
 
 const isThrottledCode = Schema.is(
@@ -55,8 +55,11 @@ export const refusalLogThrottleLive = Layer.unwrap(
       const [code] = messages;
       let passed = options;
       if (isThrottledCode(code)) {
-        const { reason } = options.fiber.getRef(References.CurrentLogAnnotations);
-        const left = admit(isReason(reason) ? `${code}:${reason}` : code, options.date.getTime());
+        // A refusal is logged only after its route was found, so its route key is a configured one: keyed by it, a
+        // flood on one route never hides another route's own refusals, and the keys stay bounded.
+        const { reason, routeKey } = options.fiber.getRef(References.CurrentLogAnnotations);
+        const key = [code, reason, routeKey].filter(isReason).join(':');
+        const left = admit(key, options.date.getTime());
         if (left === undefined) {
           return;
         }
