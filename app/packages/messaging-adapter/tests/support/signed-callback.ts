@@ -86,7 +86,7 @@ export const officialSuppressed = {
 export const officialTags = { category: 'confirm_email' };
 
 /** One event body; `tags` are the correlation tags of a submission of this adapter unless the case says otherwise. */
-export const eventBody = (type: string, extra: Fields = {}, tags: Fields = correlationTags) =>
+export const eventBody = (type: string, extra: Fields = {}, tags: Schema.Json = correlationTags) =>
   encodeJson({
     created_at: EVENT_CREATED_AT,
     data: data({ ...extra, tags }),
