@@ -140,13 +140,18 @@ const pricingGrants: readonly Grant[] = [
   pricingRevalidation('commerce-market-catalog'),
 ];
 const operatorGrants = pricingGrants;
+/** Customer Context's own opt-in names it as the source, as Pricing's does (ADR-0035, 8 December 2026). */
+const customerContextRevalidation: Grant = {
+  ...workloadGrant('delegation-revalidate', verifierPrincipalId, 'payment-term-catalog'),
+  sourceAudience: customerContext,
+};
 /**
  * What a customer who first reached Customer Context needs for its payment term preference: the storefront's grant
- * there and the operator's opt-in for Payment Term Catalog, which names no source (ADR-0035, 8 December 2026).
+ * there and the operator's opt-in for Payment Term Catalog.
  */
 const customerContextGrants: readonly Grant[] = [
   workloadGrant('gateway-context', storefrontPrincipalId, customerContext),
-  workloadGrant('delegation-revalidate', verifierPrincipalId, 'payment-term-catalog'),
+  customerContextRevalidation,
 ];
 /**
  * What an operator who had granted the pairs of an earlier release still holds: every destination, for every source.
@@ -758,6 +763,43 @@ it.effect('keeps Pricing’s relay off until an opt-in names it, whatever the Te
     expect(failureCode(yield* customerCase({ audience: customerContext, caller: 'pricing', grants: both }))).toBe(
       'issued',
     );
+  }),
+);
+
+it.effect('keeps Customer Context’s relay off until an opt-in names it, whatever else the Tenant granted', () =>
+  Effect.gen(function* customerContextOwnOptIn() {
+    const storefront = workloadGrant('gateway-context', storefrontPrincipalId, customerContext);
+    const unnamed = workloadGrant('delegation-revalidate', verifierPrincipalId, 'payment-term-catalog');
+    yield* expectRefusals(
+      {
+        'an opt-in naming Pricing': {
+          audience: 'payment-term-catalog',
+          caller: customerContext,
+          grants: [storefront, pricingRevalidation('payment-term-catalog')],
+        },
+        'an opt-in that names no source': {
+          audience: 'payment-term-catalog',
+          caller: customerContext,
+          grants: [storefront, unnamed],
+        },
+        'two opt-ins naming it': {
+          audience: 'payment-term-catalog',
+          caller: customerContext,
+          grants: [...customerContextGrants, customerContextRevalidation],
+        },
+      },
+      'forbidden',
+      { commerceAsked: false },
+    );
+    expect(
+      failureCode(
+        yield* customerCase({
+          audience: 'payment-term-catalog',
+          caller: customerContext,
+          grants: [...customerContextGrants, unnamed, pricingRevalidation('payment-term-catalog')],
+        }),
+      ),
+    ).toBe('issued');
   }),
 );
 

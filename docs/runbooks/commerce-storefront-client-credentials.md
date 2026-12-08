@@ -599,8 +599,9 @@ Restored on 8 December 2026 (ADR-0035 amendment) for `PUT retail-profiles/{profi
 until an operator grants it, **after** the security review named in the ADR. Beside the list above, with the same
 revalidation Principal and its Customer Context realm entry:
 
-- one `delegation-revalidate` entry with `"targetAudience": "payment-term-catalog"` and **no** `sourceAudience`
-  (a Pricing entry never admits Customer Context);
+- one `delegation-revalidate` entry with `"targetAudience": "payment-term-catalog"` and
+  `"sourceAudience": "commerce-customer-context"` (an entry naming no source, or Pricing, never admits Customer
+  Context);
 - the storefront's `gateway-context` entry with `"targetAudience": "commerce-customer-context"`, which every
   signed-in route already needs;
 - Customer Context's module credential and its entry in `ONTOS_GATEWAY_MODULE_BINDINGS`, as for any of its calls.

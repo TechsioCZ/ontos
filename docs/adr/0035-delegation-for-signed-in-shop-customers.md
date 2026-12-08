@@ -111,7 +111,8 @@ srest-07: restore the Shell customer-delegation pair Customer Context → Paymen
   only operation that admits caller `commerce-customer-context` is the Current read
   `payment.term-catalog.api.current-payment-terms` (subject `identity`: the Tenant's term definitions, nothing of a
   customer). No catalog Action is reachable; a unit test of the catalog fails if that list grows.
-- **Opt-in:** the operator's `delegation-revalidate` grant for Tenant and destination `payment-term-catalog`, naming no
-  source; Pricing's own named opt-in does not admit it. Every other rule above applies unchanged.
+- **Opt-in:** the operator's `delegation-revalidate` grant for Tenant and destination `payment-term-catalog`, naming
+  `sourceAudience: "commerce-customer-context"`, as Pricing's names `pricing`; a grant naming no source or another
+  source does not admit it. Every other rule above applies unchanged.
 - **Why:** the preference is a customer's own choice among terms it holds, which the owner validates against the
   catalog; without the relay the route could only refuse. The Consent pairs (Privacy) stay removed.

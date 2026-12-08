@@ -118,9 +118,9 @@ const grantsOf = (
   );
 
 /**
- * The operator's opt-in for one Tenant and destination: it names exactly one revalidation Principal. Pricing's relay is
- * switched on by itself (ADR-0036): only a grant that names it in `sourceAudience` admits it, and that grant admits no
- * other source.
+ * The operator's opt-in for one Tenant and destination: it names exactly one revalidation Principal. Each source's relay
+ * is switched on by itself (ADR-0035, ADR-0036): only a grant that names that source in `sourceAudience` admits it, and
+ * that grant admits no other source.
  */
 const requireOptIn = Effect.fn('GatewayDelegation.requireCustomerOptIn')(function* requireOptIn(input: {
   readonly audience: string;
@@ -131,11 +131,10 @@ const requireOptIn = Effect.fn('GatewayDelegation.requireCustomerOptIn')(functio
   if (Option.isNone(configuration)) {
     return yield* delegationForbidden();
   }
-  const namedSource = input.sourceAppId === PRICING.appId ? PRICING.appId : undefined;
   const [grant, ...others] = grantsOf(configuration.value, 'delegation-revalidate', {
     targetAudience: input.audience,
     tenantId: input.tenantId,
-  }).filter(({ sourceAudience }) => sourceAudience === namedSource);
+  }).filter(({ sourceAudience }) => sourceAudience === input.sourceAppId);
   if (grant === undefined || others.length > 0) {
     return yield* delegationForbidden();
   }

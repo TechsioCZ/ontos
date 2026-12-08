@@ -335,7 +335,14 @@ const withPaymentTerms = (
   const withCatalog: readonly Unit[] = [...units, paymentTermCatalog];
   return {
     ...setup,
-    grants: [...setup.grants, externalIdentityGrant(revalidation, principalId, tenantId, paymentTermCatalog)],
+    grants: [
+      ...setup.grants,
+      // Customer Context's own opt-in names it as the source, as Pricing's names Pricing.
+      {
+        ...externalIdentityGrant(revalidation, principalId, tenantId, paymentTermCatalog),
+        sourceAudience: customerContext,
+      },
+    ],
     installedApps: [...setup.installedApps, paymentTermCatalog],
     moduleKeys: [...setup.moduleKeys, 'payment.term-catalog'],
     units: withCatalog,
