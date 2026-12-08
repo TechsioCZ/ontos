@@ -35,7 +35,8 @@ const deliveryMatches = (payload: OutboxPayload, context: OutboxWorkerHandlerCon
  * The first hop of the invitation communication (#1405): the committed, secret-free reference to a newly sealed proof is
  * handed to this module's relay Action. It reads no invitation data, asks no other owner and sends nothing. The reference
  * exists only once its proof is committed. An unreachable or unconfigured relay is asked again while the invitation is
- * valid and the delivery ends at its expiry (`waitWhileInvitationValid`); only a delivery Core cannot verify fails.
+ * valid and the delivery ends at its expiry (`waitWhileInvitationValid`). A refusal of the relay Action and a delivery
+ * Core cannot verify fail at once: no wait can change them.
  */
 export const handleRequestCounterpartyInvitationCommunication = Effect.fn(
   'RequestCounterpartyInvitationCommunicationWorker.handle',
@@ -49,7 +50,7 @@ export const handleRequestCounterpartyInvitationCommunication = Effect.fn(
   const relay = yield* InvitationCommunicationRelay;
   return yield* relay.relay(payload, context).pipe(
     Effect.catchIf(
-      ({ code }) => code !== 'WORKER_CONTEXT_INVALID',
+      ({ code }) => code === 'INVITATION_RELAY_UNAVAILABLE' || code === 'INVITATION_RELAY_NOT_CONFIGURED',
       ({ code }) => waitWhileInvitationValid(payload, code),
     ),
   );
