@@ -1,3 +1,4 @@
+import { commercialDemoCompany } from '@app/core-runtime/demo-company-profiles';
 import { NodeServices } from '@effect/platform-node';
 import { Config, ConfigProvider, Console, Effect, Exit, FileSystem, Layer, Path, Result, Schema } from 'effect';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
@@ -193,8 +194,7 @@ const encodedPorts = Effect.gen(function* encodeDemoPortInputs() {
       { affiliation: 'employee', legalEntityId: demoLegalEntityId, principalId: demoAccounts[4].principalId },
     ],
     legalEntity: {
-      legalEntityId: demoLegalEntityId,
-      legalName: 'Nájempark DEMO s.r.o.',
+      ...commercialDemoCompany,
       registrationCountry: 'CZ',
       registrationNumber: 'DEMO-NAJEMPARK',
     },
