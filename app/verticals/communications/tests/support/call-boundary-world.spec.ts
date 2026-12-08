@@ -101,6 +101,23 @@ export const ackLost = (world: World, at: number) =>
     transaction.pipe(Effect.andThen(Effect.fail(new HandoffStoreUnavailable({ reason: 'injected lost ack' })))),
   );
 
+/** The transaction commits, its acknowledgement is lost and the worker is dead from then on: no clean-up reaches the store. */
+export const ackLostThenDies = (world: World, at: number) => {
+  let count = 0;
+  const real = scopedIn(world);
+  const runner: ScopedRunner = (program) =>
+    Effect.suspend(() => {
+      count += 1;
+      if (count < at) {
+        return real(program);
+      }
+      return count === at
+        ? real(program).pipe(Effect.andThen(Effect.fail(new HandoffStoreUnavailable({ reason: 'injected lost ack' }))))
+        : crashed();
+    });
+  return runner;
+};
+
 /** A gate a test opens: the stalled program says it arrived and waits to be released. */
 export const makeStall = Effect.fnUntraced(function* stall() {
   const arrived = yield* Deferred.make<null>();

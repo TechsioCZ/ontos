@@ -149,6 +149,14 @@ const allowedMigrationStatements: readonly Allowance[] = [
       'the same two finishing writes of a PREPARED attempt (the answer, and the unanswered close), re-declared under the one lock order; they remove no personal data and the append-only trigger refuses any later change',
     text: /update "communications"\."delivery_attempts"\s+set/iu,
   },
+  {
+    file: 'drizzle/20261208193243_close-unpermitted-attempt/migration.sql',
+    kind: /^raw SQL UPDATE$/u,
+    occurrences: 1,
+    reason:
+      'the single finishing write of a bound PREPARED attempt that never got its call permit, as NOT_ATTEMPTED after its window; it removes no personal data and the append-only trigger refuses any later change',
+    text: /update "communications"\."delivery_attempts"\s+set/iu,
+  },
 ];
 
 describe('No automatic destructive mechanism (#1410 AC-05 AC-12, PRIV-COM-05/06/16, E)', () => {
