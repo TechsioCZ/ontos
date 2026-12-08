@@ -5,12 +5,11 @@ export {
   FailureClassSchema,
   ObservationEvidenceSchema,
   ObservationKindSchema,
-  ProviderDropCauseSchema,
   ProviderKeySchema,
   ProviderObservationKeySchema,
   ProviderRefSchema,
 } from '@app/communications-contracts/message-handoff';
-export type { FailureClass, ObservationKind, ProviderDropCause } from '@app/communications-contracts/message-handoff';
+export type { FailureClass, ObservationKind } from '@app/communications-contracts/message-handoff';
 
 /**
  * Closed vocabularies of the truthful message history (#1402). Every value that can reach a history row is one of these

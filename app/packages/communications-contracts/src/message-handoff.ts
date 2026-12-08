@@ -139,15 +139,6 @@ export const FailureClassSchema = Schema.Literals(['BOUNCED_PERMANENT', 'BOUNCED
 export type FailureClass = typeof FailureClassSchema.Type;
 
 /**
- * Why the provider dropped a message after it accepted it, when its event says (HR-35, #1672). Only a drop
- * (`DROPPED_BY_PROVIDER`) has one, and only when the provider names it; absent, the drop is any other kind.
- * - PROVIDER_SUPPRESSION_LIST: the provider's own suppression list held the address, so nothing reached the recipient's
- *   server. It is a fact of the provider's account, not of the address elsewhere.
- */
-export const ProviderDropCauseSchema = Schema.Literals(['PROVIDER_SUPPRESSION_LIST']);
-export type ProviderDropCause = typeof ProviderDropCauseSchema.Type;
-
-/**
  * The minimal evidence of an observation: what it proves and how it is known (a provider event or a reconciliation),
  * never the provider payload. The basis is part of the type: a delivery claim or a failure after acceptance can only rest on
  * a provider event, and a proven non-acceptance only on a reconciliation.
@@ -159,19 +150,15 @@ export const ObservationEvidenceSchema = Schema.Union([
   }),
   Schema.Struct({ basis: Schema.Literal('RECONCILIATION'), kind: Schema.Literal('NON_ACCEPTANCE_PROVEN') }),
   Schema.Struct({ basis: Schema.Literal('PROVIDER_EVENT'), kind: Schema.Literal('DELIVERY_PROVEN') }),
+  /**
+   * A drop by the provider's own suppression list is a DROPPED_BY_PROVIDER like any other (AD-5): the provider's subtype
+   * stays in the provider's evidence and is no part of this contract.
+   */
   Schema.Struct({
     basis: Schema.Literal('PROVIDER_EVENT'),
-    /** Added under the same contract: a reader that does not know it still reads the drop it is. */
-    dropCause: Schema.optionalKey(ProviderDropCauseSchema),
     failureClass: FailureClassSchema,
     kind: Schema.Literal('DELIVERY_FAILED'),
-  }).check(
-    Schema.makeFilter(({ dropCause, failureClass }) =>
-      dropCause === undefined || failureClass === 'DROPPED_BY_PROVIDER'
-        ? undefined
-        : 'only a drop by the provider names a drop cause',
-    ),
-  ),
+  }),
 ]);
 
 /**

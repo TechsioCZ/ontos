@@ -739,7 +739,7 @@ describe('a signed callback over HTTP reaches the history through the protected 
             leaksIn(['FICTIONAL-defect-detail', 'delivered@resend.dev'], [defect.body, ...sink.output]),
           ).toStrictEqual([]);
 
-          // authentic, and deliberately no evidence: acknowledged
+          // authentic, and evidence no closed outcome can say (T3-26): acknowledged, never recorded as an observation
           expect(yield* context.deliver(yield* sent.request(sent.event({ type: 'email.delivery_delayed' })))).toBe(200);
           expect(yield* observationsOf(context.world, sent.intentId)).toStrictEqual([]);
 

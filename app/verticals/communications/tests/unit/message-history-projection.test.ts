@@ -739,27 +739,6 @@ const unfinished: readonly (readonly [string, ReturnType<typeof intentRecord>, D
     { capability: 'MESSAGING_ADAPTER', nextStep: 'SOURCE_OWNER_DECIDES', reasons: ['DROPPED_BY_PROVIDER'] },
   ],
   [
-    // HR-35: the same drop, but the provider said its own suppression list held the address
-    "a drop by the provider's suppression list after the send",
-    intentRecord({
-      facts: factsOf({
-        attempts: [attempt('ACCEPTED')],
-        observations: [
-          observation('DELIVERY_FAILED', {
-            dropCause: 'PROVIDER_SUPPRESSION_LIST',
-            failureClass: 'DROPPED_BY_PROVIDER',
-            observed: 3,
-          }),
-        ],
-      }),
-    }),
-    {
-      capability: 'MESSAGING_ADAPTER',
-      nextStep: 'SOURCE_OWNER_DECIDES',
-      reasons: ['DROPPED_BY_PROVIDER', 'PROVIDER_SUPPRESSION_LIST'],
-    },
-  ],
-  [
     'a soft bounce the provider may still deliver',
     intentRecord({
       facts: factsOf({
@@ -853,37 +832,10 @@ describe('Every unfinished message names why, who owns that and the one permitte
         includeProviderCorrelation: true,
       });
       expect(item.providerCorrelation?.[0]?.lastObservation?.failureClass).toBe('DROPPED_BY_PROVIDER');
+      // AD-5: a drop names no cause, whichever list of the provider held the address
       expect(item.providerCorrelation?.[0]?.lastObservation).not.toHaveProperty('dropCause');
-    }),
-  );
-
-  it.effect("tells a drop by the provider's suppression list apart from any other drop (HR-35, #1672)", () =>
-    Effect.gen(function* suppressionList() {
-      const dropped = intentRecord({
-        facts: factsOf({
-          attempts: [attempt('ACCEPTED')],
-          observations: [
-            observation('DELIVERY_FAILED', {
-              dropCause: 'PROVIDER_SUPPRESSION_LIST',
-              failureClass: 'DROPPED_BY_PROVIDER',
-              observed: 3,
-            }),
-          ],
-        }),
-      });
-      const item = yield* projectMessageHistoryItem(requestRecord([dropped]), dropped, {
-        includeEndpointMask: false,
-        includeProviderCorrelation: true,
-      });
-      expect(item.providerCorrelation?.[0]?.lastObservation).toMatchObject({
-        dropCause: 'PROVIDER_SUPPRESSION_LIST',
-        failureClass: 'DROPPED_BY_PROVIDER',
-      });
       const timeline = yield* projectTimeline(dropped);
-      expect(timeline.find(({ kind }) => kind === 'PROVIDER_OBSERVED')?.reasonCodes).toEqual([
-        'DROPPED_BY_PROVIDER',
-        'PROVIDER_SUPPRESSION_LIST',
-      ]);
+      expect(timeline.find(({ kind }) => kind === 'PROVIDER_OBSERVED')?.reasonCodes).toEqual(['DROPPED_BY_PROVIDER']);
     }),
   );
 

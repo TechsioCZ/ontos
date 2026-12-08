@@ -28,9 +28,10 @@ const handedOff = Effect.fn('ProviderSuppressionTest.handedOff')(function* send(
   world: World,
   recipient: string,
   occurrenceId: string,
+  providerKey?: string,
 ) {
   const { intentId, requestId } = yield* decideOne(world, recipient, occurrenceId);
-  const processing = yield* stepWith(world, handoffDouble(), intentId);
+  const processing = yield* stepWith(world, handoffDouble(undefined, providerKey), intentId);
   expect(processing.kind).toBe('HANDED_OFF');
   const [attempt] = yield* attemptsOf(world, intentId);
   if (attempt === undefined) {
@@ -43,8 +44,9 @@ const nextMessage = Effect.fn('ProviderSuppressionTest.nextMessage')(function* n
   world: World,
   recipient: string,
   occurrenceId: string,
+  providerKey?: string,
 ) {
-  const handoff = handoffDouble();
+  const handoff = handoffDouble(undefined, providerKey);
   const { intentId, requestId } = yield* decideOne(world, recipient, occurrenceId);
   return { handoff, intentId, processing: yield* stepWith(world, handoff, intentId), requestId };
 });
@@ -172,6 +174,34 @@ describe('a provider block of the original endpoint is fed into the last stoppab
       yield* ingest(world, step22Double.bounced(first.target, details('suppressed-1'), 'DROPPED_BY_PROVIDER'));
       expect((yield* nextMessage(world, 'customer-1', 'occurrence-2')).processing.kind).toBe('HANDED_OFF');
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live(
+    'a delivery through account Y never lifts a bounce reported through account X; a later delivery through X does (AD-4, T2-6)',
+    () =>
+      Effect.gen(function* accountScopedLift() {
+        const world = yield* setup(['customer-1']);
+        const ACCOUNT_X = 'resend:account-x:production';
+        const ACCOUNT_Y = 'resend:account-y:production';
+        const viaX = yield* handedOff(world, 'customer-1', 'occurrence-1', ACCOUNT_X);
+        const viaY = yield* handedOff(world, 'customer-1', 'occurrence-2', ACCOUNT_Y);
+        const laterViaX = yield* handedOff(world, 'customer-1', 'occurrence-3', ACCOUNT_X);
+        yield* ingest(world, step22Double.bounced(viaX.target, { ...details('bounce-x'), providerKey: ACCOUNT_X }));
+        // #1655 GOLD F9: an account-level block of X is not lifted automatically by a delivery through Y
+        yield* ingest(
+          world,
+          step22Double.delivered(viaY.target, { ...details('delivered-y'), providerKey: ACCOUNT_Y }),
+        );
+        const stillBlocked = yield* nextMessage(world, 'customer-1', 'occurrence-4', ACCOUNT_X);
+        expect(stillBlocked.processing).toMatchObject(stoppedAsProviderBounce);
+        expect(stillBlocked.handoff.calls).toHaveLength(0);
+        // the same account proving delivery later lifts its own block
+        yield* ingest(
+          world,
+          step22Double.delivered(laterViaX.target, { ...details('delivered-x'), providerKey: ACCOUNT_X }),
+        );
+        expect((yield* nextMessage(world, 'customer-1', 'occurrence-5', ACCOUNT_X)).processing.kind).toBe('HANDED_OFF');
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
   it.live('a bounce in one Tenant blocks nothing in another that holds the same references', () =>
