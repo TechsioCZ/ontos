@@ -312,7 +312,9 @@ const acceptsAStorefrontInvitationOnItsStorefrontOnly = Effect.fn(function* acce
     StorefrontInvitationAcceptanceResponseSchema,
   );
   expect(accepted).toMatchObject({ counterpartyId: input.counterpartyId, scope: 'STOREFRONT' });
-  const [subject] = yield* counterpartiesOf(world, customer);
+  const subject = (yield* counterpartiesOf(world, customer)).find(
+    ({ counterpartyId }) => counterpartyId === input.counterpartyId,
+  );
   expect(subject?.permissions).toEqual(expect.arrayContaining([...INVITED_PERMISSIONS, 'counterparty.access.read']));
 });
 
