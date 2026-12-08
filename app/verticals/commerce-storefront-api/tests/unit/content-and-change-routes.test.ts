@@ -1,10 +1,15 @@
 import { ClearRetailPaymentTermPreferenceViewRequestSchema } from '@app/commerce-customer-context-contracts/retail-payment-term-preference';
-import { RevokeCounterpartyAccessInvitationViewRequestSchema } from '@app/commerce-customer-context-contracts/counterparty-access-invitations';
+import {
+  CreateCounterpartyAccessInvitationViewRequestSchema,
+  ResendCounterpartyAccessInvitationViewRequestSchema,
+  RevokeCounterpartyAccessInvitationViewRequestSchema,
+} from '@app/commerce-customer-context-contracts/counterparty-access-invitations';
 import { makeStorefrontProblem } from '@app/commerce-storefront-api-contracts';
 import type {
   StorefrontChangeChannelContext,
   StorefrontChannelRequestContext,
 } from '@app/commerce-storefront-api-contracts/channel-request';
+import type { StorefrontCounterpartyInvitationCreateRequest } from '@app/commerce-storefront-api-contracts/counterparty-invitation';
 import { StorefrontContentSchema } from '@app/commerce-storefront-api-contracts/product-content';
 import { PublishedContentSetCursorSchema } from '@app/content-contracts/published-content-set';
 import { PublishedContentSchema } from '@app/content-contracts/published-projection';
@@ -21,7 +26,13 @@ import { contentOutcomeRefusals, mapContentReadFailure } from '../../api/ingress
 import { namedCatalog, projectContent } from '../../api/ingress/content-withholding.ts';
 import type { ShownCatalog } from '../../api/ingress/content-withholding.ts';
 import { answerChanges, answerRead, answerVariantRead } from '../../api/ingress/contents-ingress.ts';
-import { answerRevoke, revokeInvitationPayload } from '../../api/ingress/counterparty-invitation-ingress.ts';
+import {
+  answerCreate,
+  answerDeliver,
+  answerRevoke,
+  createInvitationPayload,
+  invitationChangePayload,
+} from '../../api/ingress/counterparty-invitation-ingress.ts';
 import { answerClear, clearPreferencePayload } from '../../api/ingress/retail-payment-term-preference-ingress.ts';
 
 /*
@@ -399,7 +410,7 @@ const revoke = (channel: StorefrontChangeChannelContext) =>
 
 describe('Counterparty invitation revoke', () => {
   it('states only references from the token and the path, which the owner view accepts', () => {
-    const payload = revokeInvitationPayload(channelOf(3), { counterpartyId, invitationId }, { scope: 'STOREFRONT' }, 3);
+    const payload = invitationChangePayload(channelOf(3), { counterpartyId, invitationId }, { scope: 'STOREFRONT' }, 3);
     expect(Schema.is(RevokeCounterpartyAccessInvitationViewRequestSchema)(payload)).toBe(true);
     expect(payload).toMatchObject({ expectedRevision: 3, scope: { kind: 'storefront', storefrontKey: 'shop-cz' } });
   });
@@ -441,6 +452,266 @@ describe('Counterparty invitation revoke', () => {
         3,
       );
       expect(result).toMatchObject({ problem: { code: 'ACTION_REVISION_CONFLICT', status: 412 } });
+    }),
+  );
+});
+
+const createAction = '/commerce-customer-context/actions/create-counterparty-access-invitation';
+const resendAction = '/commerce-customer-context/actions/resend-counterparty-access-invitation';
+const contactPointId = 'abababab-abab-4bab-8bab-abababababab';
+/** Never in an answer: what the owner keeps about the delivery, the inviter and the secret. */
+const secret = 'fictional-claim-proof-secret';
+const inviterId = 'cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd';
+const createBody: StorefrontCounterpartyInvitationCreateRequest = {
+  contactPoint: { contactPointId, revision: 2 },
+  expiresAt: '2026-12-15T10:00:00.000Z',
+  permissions: ['counterparty.profile.read'],
+  scope: 'COUNTERPARTY',
+};
+const create = (channel: StorefrontChangeChannelContext) =>
+  answerCreate({ params: { counterpartyId }, payload: createBody }, channel);
+const deliverInvitation = (channel: StorefrontChangeChannelContext) =>
+  answerDeliver({ params: { counterpartyId, invitationId }, query: { scope: 'COUNTERPARTY' } }, channel);
+
+/** The owner's whole invitation, with the members the view and the edge must leave behind. */
+const ownerInvitation = (revision: number, outcome: string) => () =>
+  Response.json({
+    claimProof: secret,
+    invitation: {
+      catalogVersion: '1',
+      claimProofVersion: 'commerce-invitation-proof.v1',
+      counterpartyRef: {
+        moduleId: 'party.registry',
+        resourceId: counterpartyId,
+        resourceType: 'party.registry.counterparty',
+        tenantId,
+      },
+      createdAt: '2026-12-08T10:00:00.000Z',
+      deliveryMethod: 'VERIFIED_CONTACT_POINT',
+      deliveryReference: `${contactPointId}:2`,
+      expiresAt: '2026-12-15T10:00:00.000Z',
+      grantProgress: [],
+      intendedPermissions: ['counterparty.profile.read'],
+      invitationRef: {
+        moduleId: 'commerce.customer-context',
+        resourceId: invitationId,
+        resourceType: 'commerce.customer-context.counterparty-access-invitation',
+        tenantId,
+      },
+      invitedBy: { principalId: inviterId, tenantId },
+      reason: 'storefront-customer-request',
+      revision,
+      scope: { kind: 'counterparty' },
+      secret,
+      state: 'PENDING',
+    },
+    outcome,
+  });
+
+const shownInvitation = (revision: number) => ({
+  createdAt: '2026-12-08T10:00:00.000Z',
+  expiresAt: '2026-12-15T10:00:00.000Z',
+  invitationId,
+  permissions: ['counterparty.profile.read'],
+  revision,
+  scope: 'COUNTERPARTY',
+  state: 'PENDING',
+});
+const unconfirmed = {
+  code: 'INVITATION_DELIVERY_UNCONFIRMED',
+  component: 'invitation',
+  messageKey: 'storefront.invitation.deliveryUnconfirmed',
+  retryable: false,
+  severity: 'warning',
+};
+const location = `/commerce-storefront-api-api/storefront/v1/counterparties/${counterpartyId}/invitations/${invitationId}`;
+
+/** Nothing the owner keeps about the delivery, the inviter or the secret reaches the storefront. */
+const keepsOwnerFactsBack = (text: string) => {
+  for (const kept of [secret, contactPointId, inviterId, 'storefront-customer-request', 'deliveryReference']) {
+    expect(text).not.toContain(kept);
+  }
+};
+
+describe('Counterparty invitation create', () => {
+  it('states the invitee as the one contact revision and the expiry as the owner instant, which the view accepts', () => {
+    const payload = createInvitationPayload(channelOf(), { params: { counterpartyId }, payload: createBody });
+    expect(Schema.is(CreateCounterpartyAccessInvitationViewRequestSchema)(payload)).toBe(true);
+    expect(payload).toMatchObject({
+      counterpartyRef: { resourceId: counterpartyId, tenantId },
+      deliveryMethod: 'VERIFIED_CONTACT_POINT',
+      deliveryReference: `${contactPointId}:2`,
+      expiresAt: '2026-12-15T10:00:00.000Z',
+      intendedPermissions: ['counterparty.profile.read'],
+      scope: { kind: 'counterparty' },
+    });
+  });
+
+  it.effect(
+    'forwards one create and answers 201 with Location, ETag and the unconfirmed delivery, never the secret',
+    () =>
+      Effect.gen(function* created() {
+        for (const outcome of ['CREATED', 'ALREADY_PENDING']) {
+          const { calls, result } = yield* run(create, { [createAction]: ownerInvitation(1, outcome) });
+          expect(calls.map(({ url }) => new URL(url).pathname)).toStrictEqual([
+            `/commerce-customer-context-api${createAction}`,
+          ]);
+          expect(result).toMatchObject({
+            answer: {
+              body: { invitation: shownInvitation(1), notices: [unconfirmed], outcome },
+              headers: { etag: 1, location },
+            },
+          });
+          const shown = 'answer' in result ? result.answer.body.invitation : {};
+          expect(Object.keys(shown).toSorted()).toStrictEqual(Object.keys(shownInvitation(1)).toSorted());
+          keepsOwnerFactsBack(JSON.stringify(result));
+        }
+      }),
+  );
+
+  it.effect('answers a repeat as the owner Action answers it: its saved reply, a committed one, or another body', () =>
+    Effect.gen(function* repeated() {
+      const first = yield* run(create, { [createAction]: ownerInvitation(1, 'CREATED') });
+      const repeat = yield* run(create, { [createAction]: ownerInvitation(1, 'CREATED') });
+      expect(repeat.result).toStrictEqual(first.result);
+      expect(repeat.calls).toHaveLength(1);
+      const committed = yield* run(create, {
+        [createAction]: () =>
+          Response.json(
+            {
+              _tag: 'CreateCounterpartyAccessInvitationActionAlreadyCommittedProblem',
+              code: 'action_already_committed',
+              detail: 'committed',
+              invocationId: 'invocation-1',
+              status: 409,
+              title: 'committed',
+              type: 'https://ontos.dev/problems/owner',
+            },
+            { headers: { 'content-type': 'application/problem+json' }, status: 409 },
+          ),
+      });
+      expect(committed.result).toMatchObject({ problem: { code: 'ACTION_ALREADY_COMMITTED', status: 409 } });
+      const otherBody = yield* run(create, {
+        [createAction]: ownerProblem(
+          'CreateCounterpartyAccessInvitationActionConflictProblem',
+          409,
+          'action_request_hash_conflict',
+        ),
+      });
+      expect(otherBody.result).toMatchObject({ problem: { code: 'ACTION_IDEMPOTENCY_CONFLICT', status: 422 } });
+    }),
+  );
+
+  it.effect(
+    'answers the owner refusals: a foreign Counterparty, an untied contact, an unreachable Party Registry',
+    () =>
+      Effect.gen(function* refusals() {
+        const cases = [
+          [
+            ownerProblem('CreateCounterpartyAccessInvitationActionForbiddenProblem', 403, 'action_permission_denied'),
+            'ACTION_PERMISSION_DENIED',
+            403,
+          ],
+          [
+            ownerProblem('CreateCounterpartyAccessInvitationActionForbiddenProblem', 403, 'grantor_not_authorized'),
+            'INVITATION_NOT_AUTHORIZED',
+            403,
+          ],
+          [
+            // a contact Party Registry does not tie to the Counterparty's company, as the owner answers it
+            ownerProblem('CreateCounterpartyAccessInvitationActionIneligibleProblem', 422, 'invitation_invalid'),
+            'ACTION_INVALID_INPUT',
+            422,
+          ],
+          [
+            () =>
+              Response.json(
+                {
+                  _tag: 'CreateCounterpartyAccessInvitationActionUnavailableProblem',
+                  code: 'counterparty_access_unavailable',
+                  detail: 'Party Registry could not say whether the delivery contact may be used',
+                  retryable: true,
+                  status: 503,
+                  title: 'unavailable',
+                  type: 'https://ontos.dev/problems/owner',
+                },
+                { headers: { 'content-type': 'application/problem+json' }, status: 503 },
+              ),
+            'ACTION_SERVICE_UNAVAILABLE',
+            503,
+          ],
+        ] as const;
+        for (const [answer, code, status] of cases) {
+          const { result } = yield* run(create, { [createAction]: answer });
+          expect(result).toMatchObject({ problem: { code, status } });
+          keepsOwnerFactsBack(JSON.stringify(result));
+        }
+      }),
+  );
+});
+
+describe('Counterparty invitation deliveries', () => {
+  it('states only references from the token and the path, which the owner view accepts', () => {
+    const payload = invitationChangePayload(
+      channelOf(3),
+      { counterpartyId, invitationId },
+      { scope: 'COUNTERPARTY' },
+      3,
+    );
+    expect(Schema.is(ResendCounterpartyAccessInvitationViewRequestSchema)(payload)).toBe(true);
+  });
+
+  it.effect('refuses a resend without If-Match before the owner is asked', () =>
+    Effect.gen(function* withoutRevision() {
+      const { calls, result } = yield* run(deliverInvitation, {});
+      expect(calls).toStrictEqual([]);
+      expect(result).toMatchObject({ problem: { code: 'ACTION_REVISION_REQUIRED', status: 428 } });
+    }),
+  );
+
+  it.effect('forwards one resend and answers 201 with the new revision and the unconfirmed delivery', () =>
+    Effect.gen(function* resent() {
+      for (const outcome of ['RESENT', 'ALREADY_SENT']) {
+        const { calls, result } = yield* run(deliverInvitation, { [resendAction]: ownerInvitation(4, outcome) }, 3);
+        expect(calls).toHaveLength(1);
+        expect(calls[0]?.body).toMatchObject({ expectedRevision: 3, invitationRef: { resourceId: invitationId } });
+        expect(result).toMatchObject({
+          answer: {
+            body: { invitation: shownInvitation(4), notices: [unconfirmed], outcome },
+            headers: { etag: 4, location },
+          },
+        });
+        keepsOwnerFactsBack(JSON.stringify(result));
+      }
+    }),
+  );
+
+  it.effect('answers an unknown invitation as not found and a stale If-Match as 412', () =>
+    Effect.gen(function* refused() {
+      const unknown = yield* run(
+        deliverInvitation,
+        {
+          [resendAction]: ownerProblem(
+            'ResendCounterpartyAccessInvitationActionNotFoundProblem',
+            404,
+            'invitation_not_found',
+          ),
+        },
+        3,
+      );
+      expect(unknown.result).toMatchObject({ problem: { code: 'CUSTOMER_DATA_NOT_FOUND', status: 404 } });
+      const stale = yield* run(
+        deliverInvitation,
+        {
+          [resendAction]: ownerProblem(
+            'ResendCounterpartyAccessInvitationActionConflictProblem',
+            409,
+            'invitation_revision_conflict',
+          ),
+        },
+        3,
+      );
+      expect(stale.result).toMatchObject({ problem: { code: 'ACTION_REVISION_CONFLICT', status: 412 } });
     }),
   );
 });

@@ -161,6 +161,9 @@ describe('Commerce Storefront header admission', () => {
         idempotencyKey: 'intent-1',
       });
       expect(yield* rejection(admit(action, { 'ontos-channel': 'B2C' }))).toBe('ACTION_IDEMPOTENCY_KEY_REQUIRED');
+      for (const invitation of ['counterparty-invitation.create', 'counterparty-invitation.deliver'] as const) {
+        expect(yield* rejection(admit(invitation, { 'ontos-channel': 'B2B' }))).toBe('ACTION_IDEMPOTENCY_KEY_REQUIRED');
+      }
       expect(yield* rejection(admit(action, { 'idempotency-key': 'x'.repeat(201), 'ontos-channel': 'B2C' }))).toBe(
         'REQUEST_INVALID',
       );

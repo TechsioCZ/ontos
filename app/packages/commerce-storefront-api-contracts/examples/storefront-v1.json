@@ -2832,6 +2832,181 @@
         }
       ]
     },
+    "counterparty-invitation.create": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/invitations",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "contactPoint": {
+                "contactPointId": "55555555-5555-4555-8555-555555555555",
+                "revision": 2
+              },
+              "expiresAt": "2026-12-15T10:00:00.000Z",
+              "permissions": [
+                "counterparty.profile.read",
+                "counterparty.address_book.use"
+              ],
+              "scope": "COUNTERPARTY"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": {
+              "invitation": {
+                "createdAt": "2026-12-08T10:00:00.000Z",
+                "expiresAt": "2026-12-15T10:00:00.000Z",
+                "invitationId": "77777777-7777-4777-8777-777777777777",
+                "permissions": [
+                  "counterparty.profile.read",
+                  "counterparty.address_book.use"
+                ],
+                "revision": 1,
+                "scope": "COUNTERPARTY",
+                "state": "PENDING"
+              },
+              "notices": [
+                {
+                  "code": "INVITATION_DELIVERY_UNCONFIRMED",
+                  "component": "invitation",
+                  "messageKey": "storefront.invitation.deliveryUnconfirmed",
+                  "retryable": false,
+                  "severity": "warning"
+                }
+              ],
+              "outcome": "CREATED"
+            },
+            "headers": {
+              "etag": "\"1\"",
+              "location": "/commerce-storefront-api-api/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/invitations/77777777-7777-4777-8777-777777777777"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/invitations",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "contactPoint": {
+                "contactPointId": "55555555-5555-4555-8555-555555555555",
+                "revision": 2
+              },
+              "expiresAt": "2026-12-15T10:00:00.000Z",
+              "permissions": [
+                "counterparty.profile.read",
+                "counterparty.address_book.use"
+              ],
+              "scope": "COUNTERPARTY"
+            }
+          },
+          "response": {
+            "status": 422,
+            "body": {
+              "_tag": "StorefrontIneligibleProblem",
+              "detail": "Některé zadané údaje nejsou platné. Zkontrolujte je prosím.",
+              "status": 422,
+              "title": "action invalid input",
+              "type": "https://ontos.dev/problems/commerce-storefront/action-invalid-input",
+              "code": "ACTION_INVALID_INPUT",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.action.invalidInput",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "counterparty-invitation.deliver": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/invitations/77777777-7777-4777-8777-777777777777/deliveries",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1",
+              "if-match": "\"1\""
+            },
+            "query": {
+              "scope": "COUNTERPARTY"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": {
+              "invitation": {
+                "createdAt": "2026-12-08T10:00:00.000Z",
+                "expiresAt": "2026-12-15T10:00:00.000Z",
+                "invitationId": "77777777-7777-4777-8777-777777777777",
+                "permissions": [
+                  "counterparty.profile.read",
+                  "counterparty.address_book.use"
+                ],
+                "revision": 2,
+                "scope": "COUNTERPARTY",
+                "state": "PENDING"
+              },
+              "notices": [
+                {
+                  "code": "INVITATION_DELIVERY_UNCONFIRMED",
+                  "component": "invitation",
+                  "messageKey": "storefront.invitation.deliveryUnconfirmed",
+                  "retryable": false,
+                  "severity": "warning"
+                }
+              ],
+              "outcome": "RESENT"
+            },
+            "headers": {
+              "etag": "\"2\"",
+              "location": "/commerce-storefront-api-api/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/invitations/77777777-7777-4777-8777-777777777777"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/invitations/77777777-7777-4777-8777-777777777777/deliveries",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "query": {
+              "scope": "COUNTERPARTY"
+            }
+          },
+          "response": {
+            "status": 428,
+            "body": {
+              "_tag": "StorefrontPreconditionProblem",
+              "detail": "Změna musí uvádět verzi údajů, kterou mění. Načtěte aktuální údaje a zkuste to znovu.",
+              "status": 428,
+              "title": "action revision required",
+              "type": "https://ontos.dev/problems/commerce-storefront/action-revision-required",
+              "code": "ACTION_REVISION_REQUIRED",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.action.revisionRequired",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
     "counterparty-invitation.revoke": {
       "availability": "PUBLISHED",
       "exchanges": [

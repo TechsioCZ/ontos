@@ -1,37 +1,70 @@
 /**
- * Counterparty access invitations (D21 #326 lifecycle, D22 #1405 delivery) as the storefront changes them.
+ * Counterparty access invitations (D21 #326 lifecycle, D22 #1405 delivery) as the storefront changes them: inviting a
+ * person, sending a pending invitation again (a new delivery) and revoking one.
  *
- * Only revoking a pending invitation is published. Creating one, sending it again and accepting one wait on owner
- * pieces this edge cannot supply:
- * - create and resend: Customer Context relays the inviter's assertion to Party Registry for the invitee's contact
- *   point, and the Shell admits no Commerce customer delegation commerce-customer-context → party-registry (ADR-0035).
- * - acceptance: the raw `claimProof` is redeemed only inside Customer Context's portal enrollment journey; no owner
- *   Action redeems it for a signed-in customer.
+ * Accepting one waits on an owner piece this edge cannot supply: the raw `claimProof` is redeemed only inside Customer
+ * Context's portal enrollment journey; no owner Action redeems it for a signed-in customer.
  *
  * Rules the edge keeps:
- * - The invitation secret is never answered, logged or returned.
+ * - The invitation secret is never answered, logged or returned; neither are the delivery reference, the inviter or
+ *   the reason the owner keeps.
  * - The inviter's authority and the Counterparty come from the token and the path, never from the body.
- * - A revoke is a change of a versioned resource: Idempotency-Key and `If-Match` with the revision the storefront read.
+ * - The invitee is named by one e-mail Contact Point revision. Customer Context asks Party Registry, as the inviting
+ *   customer, whether it belongs to the Counterparty's company (ADR-0035, amendment of 8 December 2026); a contact that
+ *   does not is refused as invalid input, revealing nothing about it.
+ * - Delivery state comes only from the owner. No owner answer confirms a delivery yet, so every created or resent
+ *   invitation carries the `INVITATION_DELIVERY_UNCONFIRMED` notice.
+ * - Every change needs an Idempotency-Key, and the owner Action answers a repeat itself (no change record covers
+ *   invitations). A resend and a revoke change a versioned invitation: `If-Match` with the revision the storefront holds.
  */
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 import { storefrontEndpoints } from './annotations.ts';
+import type { StorefrontEndpointFacts } from './annotations.ts';
 import { StorefrontChannelBoundary } from './channel-boundary.ts';
-import {
-  counterparty,
-  COUNTERPARTY_PERMISSION_CATALOG,
-  counterpartyTest,
-  composed,
-  CUSTOMER_CONTEXT,
-} from './endpoint-facts.ts';
+import { counterparty, COUNTERPARTY_PERMISSION_CATALOG, composed, CUSTOMER_CONTEXT } from './endpoint-facts.ts';
 import type { StorefrontProblemCode } from './error-catalogue.ts';
-import { StorefrontCounterpartyAccessScopeSchema } from './counterparty-access-grant.ts';
+import {
+  StorefrontCounterpartyAccessScopeSchema,
+  StorefrontCounterpartyPermissionSchema,
+  StorefrontGrantableCounterpartyPermissionSchema,
+} from './counterparty-access-grant.ts';
+import { StorefrontNoticesSchema } from './notices.ts';
+import { StorefrontPaymentTermInstantSchema } from './payment-term.ts';
 import { storefrontProblemSchemas } from './problems.ts';
-import { StorefrontRemovedSuccessSchema } from './request-headers.ts';
+import { StorefrontRemovedSuccessSchema, storefrontCreatedSuccess } from './request-headers.ts';
 import { StorefrontSelectorSchema } from './retail-address.ts';
 
 const CURRENT_APPLICATION = 'commerce.storefront-registry.api.current-storefront-application';
+/** What Customer Context itself asks Party Registry for a create and a resend, relaying the inviting customer. */
+const CONTACT_POINT_COUNTERPARTY_LINK = 'party.registry.api.contact-point-counterparty-link';
+
+/**
+ * One invitation change of a Counterparty Access Administrator: the edge asks only the owner Action. The owner Action's
+ * own idempotency answers a repeat, so no change record is asked first.
+ */
+const invitationChange = (entry: {
+  readonly action: string;
+  readonly errorCodes: readonly StorefrontProblemCode[];
+  readonly permission: string;
+  readonly purpose: string;
+}): StorefrontEndpointFacts => ({
+  acceptance: {
+    negative: [composed('refusals', 'ID-03', 'ID-04', 'RD-08')],
+    positive: [composed('invitations', 'ACT-06')],
+  },
+  audience: counterparty,
+  errorCodes: entry.errorCodes,
+  ownerIssues: [COUNTERPARTY_PERMISSION_CATALOG],
+  ownerOperations: [CURRENT_APPLICATION, `${CUSTOMER_CONTEXT}.${entry.action}`],
+  permission: entry.permission,
+  purpose: entry.purpose,
+  waitingComponents: [],
+});
+
+const StorefrontCounterpartyInvitationsParamsSchema = Schema.Struct({ counterpartyId: StorefrontSelectorSchema });
+export type StorefrontCounterpartyInvitationsParams = typeof StorefrontCounterpartyInvitationsParamsSchema.Type;
 
 export const StorefrontCounterpartyInvitationParamsSchema = Schema.Struct({
   counterpartyId: StorefrontSelectorSchema,
@@ -39,13 +72,77 @@ export const StorefrontCounterpartyInvitationParamsSchema = Schema.Struct({
 });
 export type StorefrontCounterpartyInvitationParams = typeof StorefrontCounterpartyInvitationParamsSchema.Type;
 
-/** The scope the invitation was made in: Counterparty-wide, or for this storefront. */
-export const StorefrontCounterpartyInvitationRevokeQuerySchema = Schema.Struct({
+/**
+ * The scope the invitation was made in, which a new delivery and a revoke name: Counterparty-wide, or for this
+ * storefront.
+ */
+export const StorefrontCounterpartyInvitationQuerySchema = Schema.Struct({
   scope: StorefrontCounterpartyAccessScopeSchema,
 });
-export type StorefrontCounterpartyInvitationRevokeQuery = typeof StorefrontCounterpartyInvitationRevokeQuerySchema.Type;
+export type StorefrontCounterpartyInvitationQuery = typeof StorefrontCounterpartyInvitationQuerySchema.Type;
 
-const revokeCodes = [
+/** One UTC instant exactly as Customer Context records one, `2026-12-15T10:00:00.000Z`; a date that does not exist is not one. */
+const instant = StorefrontPaymentTermInstantSchema;
+
+/** The invitee: one revision of an e-mail Contact Point that belongs to the Counterparty's company in Party Registry. */
+export const StorefrontInvitationContactPointSchema = Schema.Struct({
+  contactPointId: StorefrontSelectorSchema,
+  revision: Schema.Int.check(Schema.isBetween({ maximum: 999_999_999, minimum: 1 })),
+});
+
+export const StorefrontCounterpartyInvitationCreateRequestSchema = Schema.Struct({
+  contactPoint: StorefrontInvitationContactPointSchema,
+  /** When the invitation lapses unclaimed; the owner decides how far ahead it may be. */
+  expiresAt: instant,
+  permissions: Schema.Array(StorefrontGrantableCounterpartyPermissionSchema).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(15),
+  ),
+  scope: StorefrontCounterpartyAccessScopeSchema,
+});
+export type StorefrontCounterpartyInvitationCreateRequest =
+  typeof StorefrontCounterpartyInvitationCreateRequestSchema.Type;
+
+export const StorefrontInvitationStateSchema = Schema.Literals([
+  'PENDING',
+  'CLAIMING',
+  'CLAIMED',
+  'REVOKED',
+  'EXPIRED',
+]);
+
+/** One invitation as published: allowlisted fields only, never the proof, the delivery reference, inviter or reason. */
+export const StorefrontCounterpartyInvitationSchema = Schema.Struct({
+  createdAt: instant,
+  expiresAt: instant,
+  invitationId: StorefrontSelectorSchema,
+  permissions: Schema.Array(StorefrontCounterpartyPermissionSchema),
+  revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  scope: StorefrontCounterpartyAccessScopeSchema,
+  state: StorefrontInvitationStateSchema,
+});
+export type StorefrontCounterpartyInvitation = typeof StorefrontCounterpartyInvitationSchema.Type;
+
+/** `ALREADY_PENDING`: a pending invitation of the same contact, Permissions and scope is answered as it is. */
+export const StorefrontCounterpartyInvitationCreateResponseSchema = Schema.Struct({
+  invitation: StorefrontCounterpartyInvitationSchema,
+  notices: StorefrontNoticesSchema,
+  outcome: Schema.Literals(['CREATED', 'ALREADY_PENDING']),
+});
+export type StorefrontCounterpartyInvitationCreateResponse =
+  typeof StorefrontCounterpartyInvitationCreateResponseSchema.Type;
+
+/** `ALREADY_SENT`: the owner already sent this delivery under the same Idempotency-Key. */
+export const StorefrontCounterpartyInvitationDeliveryResponseSchema = Schema.Struct({
+  invitation: StorefrontCounterpartyInvitationSchema,
+  notices: StorefrontNoticesSchema,
+  outcome: Schema.Literals(['RESENT', 'ALREADY_SENT']),
+});
+export type StorefrontCounterpartyInvitationDeliveryResponse =
+  typeof StorefrontCounterpartyInvitationDeliveryResponseSchema.Type;
+
+/** What every invitation change can answer; a resend and a revoke add the refusals of a versioned change. */
+const createCodes = [
   'ACTION_ALREADY_COMMITTED',
   'ACTION_APPROVAL_REQUIRED',
   'ACTION_AUTHENTICATION_REQUIRED',
@@ -56,7 +153,6 @@ const revokeCodes = [
   'ACTION_PERMISSION_DENIED',
   'ACTION_RATE_LIMITED',
   'ACTION_REVISION_CONFLICT',
-  'ACTION_REVISION_REQUIRED',
   'ACTION_SERVICE_UNAVAILABLE',
   'AUTHORIZATION_UNAVAILABLE',
   'CUSTOMER_DATA_NOT_FOUND',
@@ -75,12 +171,35 @@ const revokeCodes = [
   'STOREFRONT_NOT_CURRENT',
   'STOREFRONT_NOT_PERMITTED',
 ] as const satisfies readonly StorefrontProblemCode[];
+const versionedCodes = [...createCodes, 'ACTION_REVISION_REQUIRED'] as const satisfies readonly StorefrontProblemCode[];
+
+/** The owner Action answers a repeat itself: invitations have no change record to ask first. */
+const ownerIdempotentRepeat =
+  ' A repeat with the same Idempotency-Key and body is answered by the owner Action from its saved reply (or ACTION_ALREADY_COMMITTED once that is gone), never sent twice; the same key with another body is ACTION_IDEMPOTENCY_CONFLICT. No change record covers invitations, so the answer carries no `Idempotent-Replayed`.';
+const unconfirmedDelivery =
+  ' The answer carries the INVITATION_DELIVERY_UNCONFIRMED notice: delivery state comes only from the owner, and no owner answer confirms one yet. The invitation secret is never in the answer.';
 
 const counterpartyInvitationEndpoints = [
+  HttpApiEndpoint.post('create', '/storefront/v1/counterparties/:counterpartyId/invitations', {
+    error: storefrontProblemSchemas,
+    params: StorefrontCounterpartyInvitationsParamsSchema,
+    payload: StorefrontCounterpartyInvitationCreateRequestSchema,
+    success: storefrontCreatedSuccess(StorefrontCounterpartyInvitationCreateResponseSchema),
+  }),
+  HttpApiEndpoint.post(
+    'deliver',
+    '/storefront/v1/counterparties/:counterpartyId/invitations/:invitationId/deliveries',
+    {
+      error: storefrontProblemSchemas,
+      params: StorefrontCounterpartyInvitationParamsSchema,
+      query: StorefrontCounterpartyInvitationQuerySchema,
+      success: storefrontCreatedSuccess(StorefrontCounterpartyInvitationDeliveryResponseSchema),
+    },
+  ),
   HttpApiEndpoint.delete('revoke', '/storefront/v1/counterparties/:counterpartyId/invitations/:invitationId', {
     error: storefrontProblemSchemas,
     params: StorefrontCounterpartyInvitationParamsSchema,
-    query: StorefrontCounterpartyInvitationRevokeQuerySchema,
+    query: StorefrontCounterpartyInvitationQuerySchema,
     success: StorefrontRemovedSuccessSchema,
   }),
 ] as const;
@@ -91,20 +210,24 @@ export const CounterpartyInvitationChannelApi = HttpApi.make('CounterpartyInvita
     .middleware(StorefrontChannelBoundary)
     .annotateMerge(
       storefrontEndpoints(counterpartyInvitationEndpoints, {
-        revoke: {
-          acceptance: {
-            negative: [composed('refusals', 'ID-03', 'ID-04', 'RD-08')],
-            positive: [counterpartyTest('ACT-06')],
-          },
-          audience: counterparty,
-          errorCodes: revokeCodes,
-          ownerIssues: [COUNTERPARTY_PERMISSION_CATALOG],
-          ownerOperations: [CURRENT_APPLICATION, `${CUSTOMER_CONTEXT}.revoke-counterparty-access-invitation`],
+        create: invitationChange({
+          action: 'create-counterparty-access-invitation',
+          errorCodes: createCodes,
+          permission: `${CUSTOMER_CONTEXT}.counterparty-access-invitation.create; Counterparty permission counterparty.access.manage for the Counterparty in the stated scope; only customer-delegable permissions; Customer Context then asks ${CONTACT_POINT_COUNTERPARTY_LINK} as the customer (Shell customer delegation, ADR-0035)`,
+          purpose: `Invites the person behind one e-mail Contact Point revision to the Counterparty with the stated permissions, Counterparty-wide or for this storefront. Answers \`201\` with \`Location\` and \`ETag\` of the invitation. A contact Party Registry does not tie to the Counterparty's company is refused as ACTION_INVALID_INPUT, revealing nothing about it.${unconfirmedDelivery}${ownerIdempotentRepeat}`,
+        }),
+        deliver: invitationChange({
+          action: 'resend-counterparty-access-invitation',
+          errorCodes: versionedCodes,
+          permission: `${CUSTOMER_CONTEXT}.counterparty-access-invitation.resend; Counterparty permission counterparty.access.manage for the Counterparty in the invitation's scope; Customer Context then asks ${CONTACT_POINT_COUNTERPARTY_LINK} about the stored contact as the customer (Shell customer delegation, ADR-0035)`,
+          purpose: `Sends a pending invitation again, as a new delivery with a new secret, against the revision in \`If-Match\`. Answers \`201\` with \`Location\` and the new \`ETag\` of the invitation; a delivery has no address of its own. An invitation that is not pending, or not the Counterparty's, is refused.${unconfirmedDelivery}${ownerIdempotentRepeat}`,
+        }),
+        revoke: invitationChange({
+          action: 'revoke-counterparty-access-invitation',
+          errorCodes: versionedCodes,
           permission: `${CUSTOMER_CONTEXT}.revoke-counterparty-access-invitation; Counterparty permission counterparty.access.manage for the Counterparty in the stated scope`,
-          purpose:
-            'Revokes a pending invitation to the Counterparty, against the revision in `If-Match`. An invitation already revoked answers the same `204`; a claimed or expired one is refused.',
-          waitingComponents: [],
-        },
+          purpose: `Revokes a pending invitation to the Counterparty, against the revision in \`If-Match\`. An invitation already revoked answers the same \`204\`; a claimed or expired one is refused.${ownerIdempotentRepeat}`,
+        }),
       }),
     ),
 );
