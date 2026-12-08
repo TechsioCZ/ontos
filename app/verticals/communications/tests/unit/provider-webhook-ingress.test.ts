@@ -292,6 +292,26 @@ describe('the route is mounted only when the deployment turns it on (AD-10)', ()
   );
 });
 
+describe('an authentic event that can never be read is acknowledged, a forged one is not (T3-28)', () => {
+  const route = routeOf(TENANT);
+
+  it.live(
+    'a signed unreadable body is answered 200 with nothing handed over; the same body forged is answered 400',
+    () =>
+      Effect.gen(function* poison() {
+        const served = serve({ configuration: enabledWith(webhookVariables(route)) });
+        const body = '{"to":"delivered@resend.dev"';
+        const signed = yield* deliveryTo(route, delivered(), body);
+        const forged = yield* deliveryTo({ ...route, signingSecrets: [freshSigningSecret()] }, delivered(), body);
+        const authentic = yield* answer(served, post(pathOf(route.routeKey), signed.rawBody, signedHeaders(signed)));
+        const refused = yield* answer(served, post(pathOf(route.routeKey), forged.rawBody, signedHeaders(forged)));
+        expect([authentic.status, refused.status, served.ingest.handovers.length]).toStrictEqual([200, 400, 0]);
+        expect(served.logs.some((line) => line.includes('PROVIDER_CALLBACK_UNREADABLE'))).toBe(true);
+        expect(leaksIn(['delivered@resend.dev'], served.logs)).toStrictEqual([]);
+      }),
+  );
+});
+
 describe('refusals an anonymous caller causes do not fill the logs (#1651, T2-1)', () => {
   it.live('1000 refused requests say a bounded number of lines, each refusal reason once per window', () =>
     Effect.gen(function* flooded() {

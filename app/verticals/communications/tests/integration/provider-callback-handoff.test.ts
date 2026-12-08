@@ -454,9 +454,10 @@ describe('a signed callback over HTTP reaches the history through the protected 
             ),
           );
           expect(streamed.status).toBe(413);
-          // a signed body that is no JSON is refused by the route (the framework no longer parses it), and echoes nothing of it
+          // a signed body that is no JSON is read by the route alone (the framework no longer parses it): authentic but
+          // unreadable, it is acknowledged so it is not redelivered as a poison event (T3-28), and echoes nothing of it
           const broken = yield* context.call(requestOf(yield* sent.request(event, '{"to":"delivered@resend.dev"')));
-          expect(broken.status).toBe(400);
+          expect(broken.status).toBe(200);
           expect(leaksIn(['delivered@resend.dev'], [broken.body])).toStrictEqual([]);
           // the framework's batch endpoint carries reads only, so it cannot deliver a callback
           const batched = yield* context.call(
@@ -852,7 +853,8 @@ describe('a signed callback over HTTP reaches the history through the protected 
               return answered;
             }),
           );
-          expect(statuses).toStrictEqual([200, 400, 400, 503]);
+          // the forged one is refused; the authentic unreadable one is acknowledged (T3-28)
+          expect(statuses).toStrictEqual([200, 400, 200, 503]);
           // What a span reports: its name, attributes, events and the printed failure. The route has no server span, whose
           // failure value on a 503 would be the whole request (Effect's HTTP tracer); the unit canary
           // `provider-webhook-ingress.test.ts` reads every exported span of a 503 as an exporter would.
